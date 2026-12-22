@@ -48,6 +48,8 @@ export interface StudioComfyClient extends ComfyClient {
 
 const DEFAULT_TIMEOUT_MS = 10_000
 const LONG_TIMEOUT_MS = 60_000
+/** Extra time an upload gets for its size: enough for 100 kB per second (a clip of 30 MB over a slow line to a rental). */
+export const uploadExtraMs = (bytes: number): number => Math.ceil(bytes / 100)
 
 export function createComfyClient(baseUrl: string, opts: ComfyClientOptions = {}): StudioComfyClient {
   const base = normalizeServerUrl(baseUrl)
@@ -364,7 +366,7 @@ export function createComfyClient(baseUrl: string, opts: ComfyClientOptions = {}
           const data = rec(await jsonBody(res, path))
           return { name: str(data.name) ?? name, subfolder: str(data.subfolder) ?? '' }
         },
-        longMs
+        longMs + uploadExtraMs(bytes.length)
       )
     },
 

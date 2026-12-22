@@ -6,6 +6,7 @@ import type { PhoneItem } from '@shared/phone'
 import { canGenerate, clampStrength, effectiveGpu, newLoraEntry, randomSeed, toggleTrigger } from '../lib/create'
 import { buildVideoRequest, initialVideoForm, restoreVideoForm, videoBlocker, videoFormFromItem, videoModels, type VideoForm } from '../lib/forms'
 import { prefStore } from '../lib/native'
+import { EXTENDED_CLIP_NOTE, isExtendedClip } from '../lib/gallery'
 import { scalePhoto } from '../lib/photo'
 import { link } from '../lib/remote'
 import { videoSaver } from '../lib/formSavers'
@@ -258,6 +259,10 @@ export const useVideo = create<VideoState>()((set, get) => {
       const cat = useCatalog.getState()
       const recipe = cat.recipes.find((r) => r.id === item.settings.recipeId)
       const form = get().form
+      if (isExtendedClip(item)) {
+        toast.error(EXTENDED_CLIP_NOTE)
+        return false
+      }
       if (!recipe || !modeOfTask(recipe.task)) {
         toast.error(`The recipe ${item.settings.recipeId} can't be used for Video here.`)
         return false

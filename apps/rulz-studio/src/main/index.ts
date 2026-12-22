@@ -7,7 +7,7 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, nativeThem
 import type { InputStore, Scheduler, Library } from './contracts'
 import { defaultLibraryFolder } from './dataFolder'
 import { backgroundLockData, isBackgroundMode, sentInBackground } from './backgroundMode'
-import { createInputStore, inputRefFromMediaUrl } from './inputs'
+import { clipRefFromMediaUrl, createInputStore, inputRefFromMediaUrl } from './inputs'
 import { createLibrary } from './library'
 import { isVideoPath, videoResponse } from './media'
 import { createRecipes } from './recipes'
@@ -274,7 +274,7 @@ async function serveFile(path: string, request: Request, contentType?: string): 
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
 }
 
-/** 'studio-media://item/<id>' with an optional '?thumb=1', and 'studio-media://input/<sha256>'; everything else is a 404. */
+/** 'studio-media://item/<id>' with an optional '?thumb=1', 'studio-media://input/<sha256>' and 'studio-media://clip/<sha256>'; everything else is a 404. */
 function registerMediaScheme(lib: Library, inputs: InputStore): void {
   protocol.handle('studio-media', async (request) => {
     const notFound = (): Response => new Response('Not found', { status: 404 })
@@ -284,6 +284,12 @@ function registerMediaScheme(lib: Library, inputs: InputStore): void {
         const ref = inputRefFromMediaUrl(u)
         const path = ref ? inputs.path(ref) : null
         return path ? await serveFile(path, request, 'image/png') : notFound()
+      }
+      if (u.hostname === 'clip') {
+        // a stored clip: an .mp4 with byte ranges, like a library video
+        const ref = clipRefFromMediaUrl(u)
+        const path = ref ? inputs.path(ref) : null
+        return path ? await serveFile(path, request, 'video/mp4') : notFound()
       }
       if (u.hostname !== 'item' || u.username || u.password || u.port || u.hash) return notFound()
       const rest = u.pathname.replace(/^\//, '')

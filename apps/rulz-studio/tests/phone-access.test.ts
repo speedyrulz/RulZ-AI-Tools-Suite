@@ -123,7 +123,7 @@ function makeJob(n: number, over: Partial<Job> = {}): Job {
 }
 
 /** A Studio phone host over fakes. Its library lives in a temp folder named with LEAK so every answer can be searched for it. */
-function makeHost(opts: Partial<PhoneHostDeps> & { bigBytes?: number } = {}) {
+function makeHost(opts: Partial<PhoneHostDeps> & { bigBytes?: number; extraRecipes?: unknown[] } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'StudioPhoneLEAK-'))
   const libDir = join(root, 'Library')
   const thumbs = join(root, 'thumbs')
@@ -229,6 +229,7 @@ function makeHost(opts: Partial<PhoneHostDeps> & { bigBytes?: number } = {}) {
     scheduler,
     recipes: {
       list: () => [
+        ...(opts.extraRecipes ?? []),
         {
           id: 'krea2-t2i',
           version: 1,
@@ -1272,5 +1273,31 @@ describe('review fixes, round 3', () => {
     // through the phone's view too, with the known server still named
     const v = serverView([{ id: 'manual:http://10.0.0.2:8188', name: 'Other', url: 'http://10.0.0.2:8188', source: 'manual', enabled: true }])
     expect(v.text('http://10.0.0.2:8188 and http://10.0.0.3:8188')).toBe('Other and a server')
+  })
+})
+
+describe('phone: extending a clip is for the computer', () => {
+  const EXT = { id: 'minimax-h3-video-extend', version: 1, family: 'minimax-h3-video', label: 'MiniMax H3 video (extend a clip)', task: 'extend-video', params: [], modelSlots: [], variants: [], sizes: [], graph: {} }
+  const refused = /only be extended on the computer/
+
+  it('leaves the extend recipe out of its list, and refuses to check or queue it, or any job that carries a clip', async () => {
+    const t = await setup({ extraRecipes: [EXT] })
+    const p = await t.paired()
+    const list = await p.ok<{ id: string }[]>('recipes.list')
+    expect(list.map((r) => r.id)).toEqual(['krea2-t2i'])
+    expect(await p.fails('recipes.check', 'minimax-h3-video-extend', 'default', {})).toMatch(refused)
+    const clip = `clip:${'c'.repeat(64)}`
+    const req = { settings: { ...settingsOf('x', 1), recipeId: 'minimax-h3-video-extend' }, count: 1, seedMode: 'fixed', gpu: 'both' }
+    expect(await p.fails('queue.submit', req)).toMatch(refused)
+    const other = { ...req, settings: { ...settingsOf('x', 1), values: { prompt: 'x', seed: 1, clip } } }
+    expect(await p.fails('queue.submit', other)).toMatch(refused)
+    expect(t.scheduler.submit).not.toHaveBeenCalled()
+    // an ordinary job still goes through
+    await p.ok('queue.submit', { settings: { ...settingsOf('x', 1), values: { prompt: 'x', seed: 1, clip: '' } }, count: 1, seedMode: 'fixed', gpu: 'both' })
+    expect(t.scheduler.submit).toHaveBeenCalledTimes(1)
+  })
+
+  it('has no channel for the clip store', () => {
+    for (const c of ['inputs.clipFromItem', 'inputs.clipInfo']) expect(PHONE_INVOKE.has(c)).toBe(false)
   })
 })

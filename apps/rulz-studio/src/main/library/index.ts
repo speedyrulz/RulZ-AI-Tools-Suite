@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { mkdir, readdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { LibraryItem, LibraryPage, LibraryQuery, PromptPattern, StudioSettings, TestRun, VideoInfo } from '@shared/types'
-import { VIDEO_FPS } from '@shared/video'
+import { EXTEND_MAX_TOTAL_FRAMES, VIDEO_FPS } from '@shared/video'
 import { WORKFLOW_RECIPE_ID } from '@shared/workflows'
 import type { Library, NewResult } from '../contracts'
 import { LibraryIndex } from './db'
@@ -117,6 +117,12 @@ function readSidecar(file: string): { item: LibraryItem } | { reason: string; un
       durationS: typeof v?.durationS === 'number' ? v.durationS : 0
     }
   } else delete item.video
+  // An extended clip's join list: a bad one is dropped, the clip stays (it plays as an ordinary video).
+  if (item.clip !== undefined) {
+    const joins = validJoins((item.clip as { joins?: unknown } | null)?.joins)
+    if (item.kind === 'video' && item.settings.recipeId !== WORKFLOW_RECIPE_ID && joins) item.clip = { joins }
+    else delete item.clip
+  }
   if (typeof item.testId !== 'string' || !item.testId) delete item.testId
   // M3: the gallery picture an edit started from; settings files from before M3 have none
   if (typeof item.sourceItemId !== 'string' || !item.sourceItemId) delete item.sourceItemId
@@ -127,6 +133,14 @@ function readSidecar(file: string): { item: LibraryItem } | { reason: string; un
     else delete item.promptPattern
   }
   return { item }
+}
+
+/** The join list of an extended clip as it was written to a settings file: whole frame numbers, each above the one
+ *  before, within the 60-second limit; undefined when it is not one (or empty: an unextended clip has no list). */
+function validJoins(v: unknown): number[] | undefined {
+  if (!Array.isArray(v) || v.length === 0 || v.length > 200) return undefined
+  const ok = v.every((j, i) => Number.isInteger(j) && j > 0 && j <= EXTEND_MAX_TOTAL_FRAMES && (i === 0 || j > v[i - 1]))
+  return ok ? (v as number[]) : undefined
 }
 
 /** A prompt pattern as it was written to a settings file, or undefined when it is not one. */
@@ -183,6 +197,15 @@ function workflowVideo(r: NewResult): VideoInfo | undefined {
 /** fps, frames and length of a video result: the server's metadata first, then the job's length setting at 24 fps. */
 function videoInfo(r: NewResult): VideoInfo | undefined {
   if (r.job.settings.recipeId === WORKFLOW_RECIPE_ID) return workflowVideo(r)
+  if (r.clip) {
+    // An extended clip is longer than the job's length setting (that is only what was rendered, with the cut part in
+    // it): never taken from there. Its frames come from the file or the server, or it is not filed.
+    const frames = posInt(r.video?.frames)
+    if (!frames) throw new Error('The length of the extended clip could not be read')
+    const fps = r.video?.fps !== undefined && r.video.fps > 0 ? r.video.fps : VIDEO_FPS
+    const durationS = r.video?.durationS !== undefined && r.video.durationS > 0 ? r.video.durationS : frames / fps
+    return { fps, frames, durationS: Math.round(durationS * 1000) / 1000 }
+  }
   const fps = r.video?.fps !== undefined && r.video.fps > 0 ? r.video.fps : VIDEO_FPS
   const frames = posInt(r.video?.frames) ?? posInt(r.job.settings.values.length) ?? 0
   const durationS = r.video?.durationS !== undefined && r.video.durationS > 0 ? r.video.durationS : frames / fps
@@ -417,6 +440,7 @@ export function createLibrary(opts: LibraryOptions): Library {
         sidecar,
         kind: isVideo ? 'video' : 'image',
         ...(video ? { video } : {}),
+        ...(video && r.clip ? { clip: { joins: [...r.clip.joins] } } : {}),
         width,
         height,
         createdAt: created,

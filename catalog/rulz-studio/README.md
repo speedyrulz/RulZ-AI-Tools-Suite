@@ -30,6 +30,7 @@ launcher entry.
 | MOSS Image (SFT and Base) | MOSS Image | 1024 x 1024, 25 steps | Text to image only; has a negative prompt; skip-layer guidance on, as in ComfyUI's template; about 14 GiB of RAM (estimate) |
 | MiniMax H3 video, text | MiniMax H3 Video | 1024 x 1024, 5 s (124 frames), 6 steps | Video page; RTX 50 card only; about 40 GiB of RAM; has sound |
 | MiniMax H3 video, reference picture | MiniMax H3 Video | 1024 x 1024, 5 s (124 frames), 6 steps | Video page; same needs, plus one reference picture |
+| MiniMax H3 video, extend | MiniMax H3 Video | The size of the clip, adds 4.3 s (141 frames rendered), 6 steps | Video page; same needs, plus a clip RulZ Render made with MiniMax H3 |
 
 Each recipe names default model files; the **Model** picker on the Create page lists the other files the server has.
 The Ideogram 4.6 and MOSS Image recipes follow ComfyUI's own templates and were rendered in a live test on an RTX 5060
@@ -232,11 +233,16 @@ What does not work:
 ## Video
 
 The **Video** page (between Edit and Test) makes a clip with MiniMax H3, using the Pika H3 Flex adapter and six
-sampling steps. A 5 second clip took about four minutes in the live tests (231 s for text mode). Two modes:
+sampling steps. A 5 second clip took about four minutes in the live tests (231 s for text mode). Three modes:
 
 - **Text:** the prompt alone.
 - **Reference picture:** one picture the clip starts from and keeps the look of. Open a file, or press **Make a
-  video** on a picture in the Gallery. There is no first-frame mode and no extending of a clip.
+  video** on a picture in the Gallery. There is no first-frame mode.
+- **Extend:** goes on from a clip. Open it in the Gallery and choose **Extend**, then say what happens next (name the
+  sounds too, or the new part tends to get quieter). The model sees the last 1.6 seconds again and adds 0.7 to 13.5
+  seconds in the size of the clip. The result is a new clip with both parts; the original stays. A clip can be extended
+  again, up to 60 seconds in all. It has to be a clip RulZ Render made with MiniMax H3, at least 2.3 seconds long and
+  under 99 MiB. The phone shows extended clips but cannot make them.
 
 **Length** is in seconds (1 to 15, default 5). The model takes lengths of 17 k + 5 frames at 24 frames per second, so
 the page rounds up and shows the frames: 5 s is 124 frames, 15 s is 362. The other settings are size presets, a seed

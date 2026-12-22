@@ -1,7 +1,7 @@
 // Fills a copy of a recipe graph with the user's settings. Values go into literal inputs by node id and input name;
 // nothing else in the graph is touched (gate G1: that is what makes the job identical to ComfyUI's own).
-import type { ApiGraph, ApiLink, InputRef, JobSettings, LoraInfo, LoraPick, ParamKey, Recipe, RecipeParam } from '@shared/types'
-import { INPUT_REF_RE, MAX_SEED, inputUploadName } from '@shared/types'
+import type { ApiGraph, ApiLink, ClipRef, InputRef, JobSettings, LoraInfo, LoraPick, ParamKey, Recipe, RecipeParam } from '@shared/types'
+import { CLIP_REF_RE, INPUT_REF_RE, MAX_SEED, clipUploadName, inputUploadName } from '@shared/types'
 import type { BuiltJob } from '../contracts'
 import { paramValueProblem } from './load'
 import { isLink } from './objectInfo'
@@ -22,29 +22,34 @@ function writeLiteral(graph: ApiGraph, node: string, input: string, value: strin
 /** Model folders that are not part of the loaded base set: LoRAs patch it, upscale models are small and separate. */
 const NOT_BASE = new Set(['loras', 'upscale_models'])
 
-const isInputParam = (p: RecipeParam): boolean => p.kind === 'image' || p.kind === 'mask'
+const isInputParam = (p: RecipeParam): boolean => p.kind === 'image' || p.kind === 'mask' || p.kind === 'video'
 
-/** No value for an image or mask param: undefined or ''. The build then leaves the recipe's literal alone (the
+/** No value for an image, mask or clip param: undefined or ''. The build then leaves the recipe's literal alone (the
  *  server check builds every recipe with no values at all); the scheduler refuses such a job before it is queued. */
 const noInput = (v: unknown): boolean => v === undefined || v === ''
 
 const missingInputMessage = (p: RecipeParam): string =>
-  p.kind === 'mask' ? 'Paint a mask first' : /reference/i.test(p.label) ? 'Pick a reference picture first' : 'Pick a picture to edit first'
+  p.kind === 'mask'
+    ? 'Paint a mask first'
+    : p.kind === 'video'
+      ? 'Pick a clip to extend first'
+      : /reference/i.test(p.label) ? 'Pick a reference picture first' : 'Pick a picture to edit first'
 
-/** The InputRef of an image or mask param, or a plain message when it is not a ref. */
-function checkInputRef(p: RecipeParam, v: unknown): InputRef {
-  if (typeof v === 'string' && INPUT_REF_RE.test(v)) return v
+/** The InputRef of an image or mask param (a ClipRef for a clip param), or a plain message when it is not a ref of
+ *  the right kind: a picture ref is never taken for a clip and the other way round. */
+function checkInputRef(p: RecipeParam, v: unknown): InputRef | ClipRef {
+  if (typeof v === 'string' && (p.kind === 'video' ? CLIP_REF_RE : INPUT_REF_RE).test(v)) return v
   throw new Error(missingInputMessage(p))
 }
 
 /** The input refs a job reads (image and mask params the variant does not hide), de-duplicated, in param order.
  *  Throws for a value that is there but not an InputRef; with `required`, also for a missing or '' value ("Pick a
  *  picture to edit first" / "Paint a mask first"). Empty for text-to-image recipes. */
-export function jobInputRefs(recipe: Recipe, settings: JobSettings, o: { required?: boolean } = {}): InputRef[] {
+export function jobInputRefs(recipe: Recipe, settings: JobSettings, o: { required?: boolean } = {}): (InputRef | ClipRef)[] {
   const variant = recipe.variants.find((v) => v.id === settings.variantId)
   const hidden = new Set<ParamKey>(variant?.hide ?? [])
   const given = settings.values ?? {}
-  const refs: InputRef[] = []
+  const refs: (InputRef | ClipRef)[] = []
   for (const p of recipe.params) {
     if (!isInputParam(p) || hidden.has(p.key)) continue
     const raw = given[p.key] ?? variant?.defaults[p.key] ?? p.default
@@ -59,7 +64,7 @@ export function jobInputRefs(recipe: Recipe, settings: JobSettings, o: { require
 }
 
 function checkValue(p: RecipeParam, v: unknown): string | number {
-  if (isInputParam(p)) return inputUploadName(checkInputRef(p, v))
+  if (isInputParam(p)) return p.kind === 'video' ? clipUploadName(checkInputRef(p, v)) : inputUploadName(checkInputRef(p, v))
   if (p.kind === 'seed') {
     if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v > MAX_SEED) {
       throw new Error(`Seed must be a whole number from 0 to ${MAX_SEED}, got ${JSON.stringify(v)}`)
@@ -142,14 +147,14 @@ export function buildJob(
   }
   const hidden = new Set<ParamKey>(variant.hide ?? [])
   let prompt = ''
-  const inputs: InputRef[] = []
+  const inputs: (InputRef | ClipRef)[] = []
   for (const p of recipe.params) {
     if (hidden.has(p.key)) continue
     // recipe default < variant default < the user's value
     const raw = given[p.key] ?? variant.defaults[p.key] ?? p.default
     if (isInputParam(p) && noInput(raw)) continue // no picture yet (a server check): the recipe's literal stays
     const value = checkValue(p, raw)
-    if (isInputParam(p) && !inputs.includes(raw as InputRef)) inputs.push(raw as InputRef)
+    if (isInputParam(p) && !inputs.includes(raw as InputRef)) inputs.push(raw as InputRef | ClipRef)
     if (p.key === 'prompt') {
       prompt = value as string
       continue // written below, with the trigger words

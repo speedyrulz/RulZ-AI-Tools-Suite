@@ -8,6 +8,9 @@ your servers, shows live previews and files every result in a gallery that remem
 
 ## Recent versions
 
+- **0.17.0**: extend a video clip. Open a MiniMax H3 clip in the Gallery and choose **Extend**, say what happens next and
+  how much to add; the result is a new, longer clip with sound, up to 60 seconds in all. The original stays. See
+  **Video** in the steps below (`RulZ-Render-Setup-0.17.0.exe`).
 - **0.16.1**: model files in subfolders work with ComfyUI on Windows. ComfyUI there lists them with a backslash
   (`krea2\krea2_turbo...`), so RulZ Render called them missing: Krea 2 Turbo could not run and its LoRA list was empty.
   Workflows saved on Linux or WSL that name such files now run on Windows too, and the other way round
@@ -163,6 +166,12 @@ your servers, shows live previews and files every result in a gallery that remem
    then **Generate**. The page shows a live preview frame and the time left; the finished clip plays on the page and
    goes to the gallery tagged `video`, where **Use these settings** brings it back to the Video page. Clips cannot be
    sent to Image Tournament or Image Grid, or used as an edit input.
+
+   **Extend a clip:** open a clip in the Gallery and choose **Extend**. Describe what happens next, sounds included
+   (without them the new part tends to get quieter), and choose how much to add: 0.7 to 13.5 seconds. The model sees the
+   last 1.6 seconds of the clip again and goes on from there, in the size of the clip. You get a new clip with both
+   parts, and it can be extended again, up to 60 seconds in all. It works for clips RulZ Render made with MiniMax H3,
+   at least 2.3 seconds long and under 99 MiB.
 
 ## Workflows
 

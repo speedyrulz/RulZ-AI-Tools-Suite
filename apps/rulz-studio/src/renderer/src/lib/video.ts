@@ -1,12 +1,12 @@
 import type { Job, LoraInfo, RecipeSummary } from '@shared/types'
-import { VIDEO_FPS, isVideoTask, videoFrames } from '@shared/video'
+import { EXTEND_MAX_TOTAL_FRAMES, EXTEND_MIN_FRAMES, EXTEND_OVERLAP, VIDEO_FPS, VIDEO_FRAME_STEP, extendMaxLength, extendedFrames, isVideoTask, videoFrames } from '@shared/video'
 
 // Pure logic of the Video page (M4).
 
-export type VideoMode = 'text' | 'reference'
+export type VideoMode = 'text' | 'reference' | 'extend'
 export type VideoSeedMode = 'random' | 'fixed' | 'last'
 
-export const VIDEO_MODE_LABELS: Record<VideoMode, string> = { text: 'Text', reference: 'Reference picture' }
+export const VIDEO_MODE_LABELS: Record<VideoMode, string> = { text: 'Text', reference: 'Reference picture', extend: 'Extend a clip' }
 export const VIDEO_SEED_LABELS: Record<VideoSeedMode, string> = { random: 'Random', fixed: 'Fixed', last: 'Same as last' }
 
 export const VIDEO_FAMILY = 'minimax-h3-video'
@@ -24,13 +24,16 @@ export const VIDEO_RAM_NOTE_BASE_GIB = 40
 export function modeOfTask(task: string | undefined): VideoMode | null {
   if (task === 'text-to-video') return 'text'
   if (task === 'reference-to-video') return 'reference'
+  if (task === 'extend-video') return 'extend'
   return null
 }
 
+/** The recipe task each mode runs. */
+export const VIDEO_MODE_TASKS: Record<VideoMode, string> = { text: 'text-to-video', reference: 'reference-to-video', extend: 'extend-video' }
+
 /** The recipe of a mode, if installed. */
 export function recipeForMode(recipes: RecipeSummary[], mode: VideoMode): RecipeSummary | undefined {
-  const task = mode === 'text' ? 'text-to-video' : 'reference-to-video'
-  return recipes.find((r) => r.task === task)
+  return recipes.find((r) => r.task === VIDEO_MODE_TASKS[mode])
 }
 
 export function videoRecipes(recipes: RecipeSummary[]): RecipeSummary[] {
@@ -67,6 +70,40 @@ export function clipSeconds(seconds: number): number {
 /** Seconds as shown in the length input: two decimals at most (display only; the frames are the truth). */
 export function shownSeconds(seconds: number): number {
   return Math.round(seconds * 100) / 100
+}
+
+/** The render length an extension starts at: the wanted one, or the longest the 60-second limit leaves room for. */
+export function defaultExtendLength(clipFrames: number, wanted: number): number {
+  const max = extendMaxLength(clipFrames)
+  return max > 0 ? Math.min(wanted, max) : wanted
+}
+
+/** A render length the slider can stand on: 56 + 17 k, within the range the clip leaves room for. */
+export function snapExtendLength(clipFrames: number | null, frames: number): number {
+  const max = clipFrames === null ? EXTEND_MAX_TOTAL_FRAMES : extendMaxLength(clipFrames)
+  const k = Math.round((frames - EXTEND_MIN_FRAMES) / VIDEO_FRAME_STEP)
+  const snapped = EXTEND_MIN_FRAMES + Math.max(0, k) * VIDEO_FRAME_STEP
+  return max > 0 ? Math.min(snapped, max) : snapped
+}
+
+/** What an extension of `length` frames adds, in seconds (the first EXTEND_OVERLAP frames are cut). */
+export function addedSeconds(length: number): number {
+  return (length - EXTEND_OVERLAP) / VIDEO_FPS
+}
+
+/** "Adds 4.3 s". */
+export function addsText(length: number): string {
+  return `Adds ${addedSeconds(length).toFixed(1)} s`
+}
+
+/** "13.7 s in total, at most 60 s". */
+export function totalText(clipFrames: number, length: number): string {
+  return `${(extendedFrames(clipFrames, length) / VIDEO_FPS).toFixed(1)} s in total, at most 60 s`
+}
+
+/** How long an extended clip is: "9.4 s". */
+export function clipLengthText(frames: number): string {
+  return `${(frames / VIDEO_FPS).toFixed(1)} s`
 }
 
 export function formatLeft(seconds: number): string {

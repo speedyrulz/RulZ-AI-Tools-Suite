@@ -37,7 +37,7 @@ While phone access is on, closing RulZ Render's window hides it in the tray, so 
 - **Create**: pick a recipe, models and LoRAs, write the prompt, and start a batch (count, seeds, size, the server to use or Auto). Your last settings are kept per computer.
 - **Video**: start a video clip, with a start picture from the gallery or from the phone.
 - **Queue**: running and waiting jobs with their progress; cancel a job or a whole batch.
-- **Gallery**: thumbnails, a full-screen preview, rating, the picture's settings, **Use these settings**, **Use as video start**, and share or save the file (pictures and video clips).
+- **Gallery**: thumbnails, a full-screen preview, rating, the picture's settings, **Use these settings**, **Use as video start**, and share or save the file (pictures and video clips). A clip that was extended on the computer plays here, but its settings cannot be used on the phone.
 - **Notifications**: "Batch finished" when a batch you started from any device ends, also for batches that finished while the phone was asleep or the app was closed (announced when it connects again).
 - **Several computers**: add more than one computer running RulZ Render and switch between them.
 

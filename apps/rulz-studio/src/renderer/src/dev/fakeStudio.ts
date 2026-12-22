@@ -2,6 +2,7 @@ import type { StudioApi } from '@shared/ipc'
 import { PHONE_DEFAULT_PORT, PHONE_LINK_SCHEME, type PhonePairing, type PhoneStatus } from '@shared/phone'
 import type { LikenessRecord, Person, ScorerState } from '@shared/likeness'
 import type { RentalState } from '@shared/rental'
+import { EXTEND_DEFAULT_FRAMES, EXTEND_MIN_FRAMES, extendedFrames, extendProblem, isVideoTask } from '@shared/video'
 import { createFakeRental, type FakeRentalControls, type RentalScenario } from './fakeRental'
 import type { Look } from '@shared/looks'
 import type { SendArrival } from '@shared/sendTo'
@@ -22,6 +23,7 @@ import {
 import {
   MAX_SEED,
   type BatchRequest,
+  type ClipInfo,
   type HandoffTargets,
   type InputInfo,
   type Job,
@@ -374,7 +376,7 @@ const VIDEO_SLOTS: RecipeSummary['modelSlots'] = [
   { slot: 'adapter', label: 'Adapter file', target: { node: '5', input: 'lora_name' }, folder: 'loras', filter: 'pika' }
 ]
 
-function videoRecipe(id: string, task: 'text-to-video' | 'reference-to-video', label: string): RecipeSummary {
+function videoRecipe(id: string, task: 'text-to-video' | 'reference-to-video' | 'extend-video', label: string): RecipeSummary {
   return {
     id,
     version: 1,
@@ -386,9 +388,10 @@ function videoRecipe(id: string, task: 'text-to-video' | 'reference-to-video', l
       param('seed', 'Seed', 'seed', 0),
       param('width', 'Width', 'int', 1024, { min: 256, max: 1536, step: 32 }),
       param('height', 'Height', 'int', 576, { min: 256, max: 1536, step: 32 }),
-      param('length', 'Length (frames)', 'int', 124, { min: 22, max: 362, step: 17 }),
+      task === 'extend-video' ? param('length', 'Length (frames)', 'int', EXTEND_DEFAULT_FRAMES, { min: EXTEND_MIN_FRAMES, max: 362, step: 17 }) : param('length', 'Length (frames)', 'int', 124, { min: 22, max: 362, step: 17 }),
       param('knots', 'Knots', 'text', VIDEO_KNOTS, { advanced: true }),
-      ...(task === 'reference-to-video' ? [param('image', 'Reference picture', 'image', '')] : [])
+      ...(task === 'reference-to-video' ? [param('image', 'Reference picture', 'image', '')] : []),
+      ...(task === 'extend-video' ? [param('clip', 'Clip to extend', 'video', '')] : [])
     ],
     modelSlots: VIDEO_SLOTS,
     variants: [
@@ -422,6 +425,40 @@ export const FAKE_VIDEO_RECIPES: RecipeSummary[] = [
   videoRecipe('minimax-h3-video-r2v', 'reference-to-video', 'MiniMax H3 video, reference picture')
 ]
 FAKE_RECIPES.push(...FAKE_VIDEO_RECIPES)
+
+/** The extend recipe: added by createFakeStudio({ withVideo: true }) only, so the pages that count recipes keep their numbers. */
+export const FAKE_EXTEND_RECIPE: RecipeSummary = videoRecipe('minimax-h3-video-extend', 'extend-video', 'MiniMax H3 video (extend a clip)')
+
+/** The stored clip an extension of `item` goes on from (what the real clipFromItem copies into the input store). */
+export function fakeClipInfo(item: LibraryItem): ClipInfo {
+  return {
+    ref: `clip:${fakeRef(`clip:${item.id}`).slice('input:'.length)}`,
+    width: item.width,
+    height: item.height,
+    frames: item.video?.frames ?? 0,
+    joins: [...(item.clip?.joins ?? [])],
+    bytes: 4_000_000
+  }
+}
+
+/** A clip that was extended once (124 + 141 - 39 = 226 frames), filed as a new item from the finished clip of makeVideoItem(). */
+export function makeExtendedVideoItem(): LibraryItem {
+  const source = makeVideoItem()
+  const info = fakeClipInfo(source)
+  const base = makeItem(8, FAKE_EXTEND_RECIPE, SERVERS[0], 'the sailor reaches the end of the wall and the gulls take off, waves and wind')
+  const frames = extendedFrames(info.frames, EXTEND_DEFAULT_FRAMES)
+  return {
+    ...base,
+    id: '20261210-120008-ab8c-1',
+    file: 'D:\\Example\\RulZ Studio\\20261210-120008-ab8c-1.mp4',
+    sidecar: 'D:\\Example\\RulZ Studio\\20261210-120008-ab8c-1.json',
+    kind: 'video',
+    video: { fps: 24, frames, durationS: frames / 24 },
+    clip: { joins: [info.frames] },
+    sourceItemId: source.id,
+    settings: { ...base.settings, values: { ...base.settings.values, length: EXTEND_DEFAULT_FRAMES, knots: VIDEO_KNOTS, clip: info.ref }, models: { ...base.settings.models } }
+  }
+}
 
 /** A finished 5 second clip for the Gallery (the fake has no real mp4; the tile and player are drawn all the same). */
 export function makeVideoItem(): LibraryItem {
@@ -522,10 +559,12 @@ export interface FakeState {
   savedGrids: Record<string, Uint8Array>
   /** M3: the input store, by ref. */
   inputs: Record<string, InputInfo>
+  /** Stored clips (extend), by ref. Delete an entry to make the file "gone". */
+  clips: Record<string, ClipInfo>
   /** What the next inputs.pickFile() returns (null = the dialog was cancelled). */
   nextPick: InputInfo | null
   /** M5: batches sent by queue.submitList. */
-  submittedLists: { jobs: { settings: JobSettings; promptPattern?: PromptPattern }[]; gpu: string }[]
+  submittedLists: { jobs: { settings: JobSettings; promptPattern?: PromptPattern }[]; gpu: string; sourceItemId?: string }[]
   /** Saved looks and wildcard lists (the window's own calls; the order of ids follows the saves). */
   looks: Look[]
   wildcardLists: WildcardList[]
@@ -853,8 +892,9 @@ export function makeWorkflowItem(i = 9, form: WorkflowForm = harbourForm(1)): Li
   }
 }
 
-/** `withVideo` adds the two video LoRA files and one finished clip (the tests of the other pages leave it off). */
-export function createFakeStudio(opts: { withVideo?: boolean; rental?: RentalScenario } = {}): FakeStudio {
+/** `withVideo` adds the two video LoRA files, the extend recipe and one finished clip (the tests of the other pages leave it off).
+ *  `withExtended` also adds a clip that was extended once, with its source clip's file stored. */
+export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boolean; rental?: RentalScenario } = {}): FakeStudio {
   const state: FakeState = {
     servers: structuredClone(SERVERS),
     statuses: [
@@ -883,6 +923,7 @@ export function createFakeStudio(opts: { withVideo?: boolean; rental?: RentalSce
     ],
     savedGrids: {},
     inputs: {},
+    clips: {},
     nextPick: null,
     submittedLists: [],
     looks: [],
@@ -926,6 +967,13 @@ export function createFakeStudio(opts: { withVideo?: boolean; rental?: RentalSce
     state.loras.push(...structuredClone(VIDEO_LORAS))
     state.files.loras = state.loras.map((l) => l.file)
     state.items.unshift(makeVideoItem())
+    state.recipes.push(structuredClone(FAKE_EXTEND_RECIPE))
+    if (opts.withExtended) {
+      const extended = makeExtendedVideoItem()
+      state.items.unshift(extended)
+      const info = fakeClipInfo(makeVideoItem())
+      state.clips[info.ref] = info
+    }
   }
 
   let built = false
@@ -987,6 +1035,15 @@ export function createFakeStudio(opts: { withVideo?: boolean; rental?: RentalSce
   const onlineIds = (): string[] =>
     state.servers.filter((s) => s.enabled && state.statuses.find((t) => t.id === s.id)?.online).map((s) => s.id)
 
+  /** The clip an extension made: the old clip plus the render without the 39 frames that are cut. */
+  function videoFields(recipe: RecipeSummary, values: JobSettings['values']): Partial<LibraryItem> {
+    const length = Number(values.length ?? 124)
+    if (recipe.task !== 'extend-video') return { kind: 'video', video: { fps: 24, frames: length, durationS: length / 24 } }
+    const old = state.clips[String(values.clip ?? '')]
+    const frames = extendedFrames(old?.frames ?? 124, length)
+    return { kind: 'video', video: { fps: 24, frames, durationS: frames / 24 }, clip: { joins: [...(old?.joins ?? []), old?.frames ?? 124] } }
+  }
+
   function advance(): LibraryItem | null {
     const running = state.jobs.find((j) => j.state === 'running')
     if (running) {
@@ -1002,9 +1059,8 @@ export function createFakeStudio(opts: { withVideo?: boolean; rental?: RentalSce
         createdAt: Date.now(),
         ...(running.settings.workflow ? { family: WORKFLOW_FAMILY, recipeLabel: running.settings.workflow.name } : {}),
         ...(running.promptPattern ? { promptPattern: structuredClone(running.promptPattern) } : {}),
-        ...(recipe.task === 'text-to-video' || recipe.task === 'reference-to-video'
-          ? { kind: 'video' as const, video: { fps: 24, frames: Number(running.settings.values.length ?? 124), durationS: Number(running.settings.values.length ?? 124) / 24 } }
-          : {})
+        ...(running.sourceItemId ? { sourceItemId: running.sourceItemId } : {}),
+        ...(isVideoTask(recipe.task) ? videoFields(recipe, running.settings.values) : {})
       })
       state.items.unshift(item)
       running.state = 'done'
@@ -1187,6 +1243,22 @@ export function createFakeStudio(opts: { withVideo?: boolean; rental?: RentalSce
         state.inputs[info.ref] = info
         return structuredClone(info)
       },
+      async clipFromItem(itemId) {
+        call(`inputs.clipFromItem:${itemId}`)
+        const item = itemOrThrow(itemId)
+        if (item.kind !== 'video' || !item.video) throw new Error('Only a clip can be extended.')
+        if (item.settings.workflow) throw new Error('A clip a workflow made cannot be extended here.')
+        if (!isVideoTask(state.recipes.find((r) => r.id === item.settings.recipeId)?.task)) throw new Error('Only clips made with the MiniMax H3 video recipes can be extended.')
+        const problem = extendProblem(item.video.frames)
+        if (problem) throw new Error(problem)
+        const info = fakeClipInfo(item)
+        state.clips[info.ref] = info
+        return structuredClone(info)
+      },
+      async clipInfo(ref) {
+        const info = state.clips[ref]
+        return info ? structuredClone(info) : null
+      },
       async pickFile() {
         call('inputs.pickFile')
         const info = state.nextPick
@@ -1198,7 +1270,8 @@ export function createFakeStudio(opts: { withVideo?: boolean; rental?: RentalSce
         return info ? structuredClone(info) : null
       },
       mediaUrl(ref) {
-        return svgDataUrl(ref.slice(6, 18))
+        // 'input:<sha>' or 'clip:<sha>'
+        return svgDataUrl(ref.slice(ref.indexOf(':') + 1).slice(0, 12))
       }
     },
     workflows: {
@@ -1335,6 +1408,7 @@ export function createFakeStudio(opts: { withVideo?: boolean; rental?: RentalSce
             pinnedServerId: req.gpu === 'both' ? undefined : req.gpu,
             createdAt: Date.now() + i,
             resultIds: [],
+            ...(req.sourceItemId ? { sourceItemId: req.sourceItemId } : {}),
             ...(j.promptPattern ? { promptPattern: structuredClone(j.promptPattern) } : {})
           })
         })
@@ -1361,7 +1435,8 @@ export function createFakeStudio(opts: { withVideo?: boolean; rental?: RentalSce
             state: 'queued',
             pinnedServerId: req.gpu === 'both' ? undefined : req.gpu,
             createdAt: Date.now() + i,
-            resultIds: []
+            resultIds: [],
+            ...(req.sourceItemId ? { sourceItemId: req.sourceItemId } : {})
           })
         }
         emitJobs()

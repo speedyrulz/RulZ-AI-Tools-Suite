@@ -12,6 +12,7 @@ import type { WorkflowsApi } from './workflows'
 import type {
   BatchRequest,
   CheckpointGroup,
+  ClipInfo,
   GpuChoice,
   HandoffTargets,
   InputInfo,
@@ -133,7 +134,12 @@ export interface StudioApi {
     pickFile(): Promise<InputInfo | null>
     /** Size and kind of a stored input; null when the file is gone. */
     info(ref: string): Promise<InputInfo | null>
-    /** URL for <img src> / fetch: 'studio-media://input/<sha256>'. */
+    /** Copies one of Studio's own MiniMax H3 clips into the input store, for extending it. Refused in plain words for
+     *  a workflow's video, another model's, and a clip extendProblem() turns down. */
+    clipFromItem(itemId: string): Promise<ClipInfo>
+    /** Facts of a stored clip; null when the file is gone. */
+    clipInfo(ref: string): Promise<ClipInfo | null>
+    /** URL for <img src> / <video src> / fetch: 'studio-media://input/<sha256>', for a clip 'studio-media://clip/<sha256>'. */
     mediaUrl(ref: string): string
   }
   promptSets: {

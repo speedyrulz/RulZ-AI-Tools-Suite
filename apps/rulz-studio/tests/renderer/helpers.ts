@@ -21,7 +21,7 @@ export interface Harness {
 }
 
 /** A fresh fake API and empty stores, loaded the way the app starts. */
-export async function boot(opts: { withVideo?: boolean; rental?: RentalScenario } = {}): Promise<Harness> {
+export async function boot(opts: { withVideo?: boolean; withExtended?: boolean; rental?: RentalScenario } = {}): Promise<Harness> {
   resetCreateModule()
   resetRentalModule()
   resetGalleryModule()
