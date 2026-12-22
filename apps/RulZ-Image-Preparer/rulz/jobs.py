@@ -15,6 +15,9 @@ WORDS_MAX = 200
 CLEAN_UP = {"none": None, "light": {"color": 20, "jpeg": 20, "detail": 0},
             "strong": {"color": 50, "jpeg": 50, "detail": 25}}
 NO_CLEAN_UP = {"color": 0, "jpeg": 0, "detail": 0}
+# How much bigger a picture can get when it is written again: quality 97 and lossless WebP take far more room than the
+# usual web picture (measured: up to 3.5 times for JPEG, 15 for a lossy WebP; the disk check stops a step, so not more).
+GROWS = {".jpg": 4, ".jpeg": 4, ".jpe": 4, ".jfif": 4, ".webp": 10}
 NEEDS_SETUP = "Open Auto crop in RulZ Image Preparer once to set it up."
 
 
@@ -59,14 +62,16 @@ class Prepare(rj.Step):
         elif words:
             problems += _crop_problems()
         disk = 0
-        if source is not None:  # the pictures are written again: about twice their size is room enough
+        if source is not None:
             size = 0
+            again = bool(words) or CLEAN_UP[request["settings"]["cleanUp"]] is not None  # else copied as they are
             for item in source.items:
                 try:
-                    size += (source.folder / Path(*item.file.split("/"))).stat().st_size
+                    size += ((source.folder / Path(*item.file.split("/"))).stat().st_size
+                             * (GROWS.get(Path(item.file).suffix.lower(), 2) if again else 2))
                 except OSError:
                     pass
-            disk = -(-2 * size // 2 ** 20)
+            disk = -(-size // 2 ** 20)
         return rj.Check(problems, vram_mb=SAM_VRAM_MB if words else 0, disk_mb=disk)
 
     def run(self, job):
@@ -94,17 +99,25 @@ class Prepare(rj.Step):
         crop, cleanup = CropSettings(), CLEAN_UP[s["cleanUp"]]
         for old in job.work.iterdir():  # what a start that was ended by force left half written
             if old.is_file():
-                old.unlink()
+                rj._steady(old.unlink)
 
         items = job.source.items
+        if find is not None and any(item.id not in job.finished for item in items):
+            # Before the pictures: a model that cannot be loaded was put down as every picture being unreadable.
+            job.progress("Loading the crop model")
+            try:
+                ai_mask.load()
+            except Exception as e:  # noqa: BLE001 - whatever it is, no picture is to blame
+                raise rj.JobError("failed", "The crop model could not be loaded. Open Auto crop in RulZ Image "
+                                            f"Preparer to check it. ({type(e).__name__})") from e
+            job.check_stop()
         total, started, made = len(items), time.monotonic(), 0
         for n, item in enumerate(items):
             job.check_stop()
             if item.id in job.finished:
                 continue
             left = (time.monotonic() - started) / made * (total - n) if made else None
-            job.progress(f"Preparing picture {n + 1} of {total}" if made or not find else
-                         "Loading the crop model and preparing the first picture", n, total, left)
+            job.progress(f"Preparing picture {n + 1} of {total}", n, total, left)
             ext = Path(item.file).suffix.lower()
             name = item.id + {".jpe": ".jpg", ".jfif": ".jpg"}.get(ext, ext)  # (the Captioner takes JPEG as .jpg)
             tmp = job.work / name
@@ -126,7 +139,10 @@ class Prepare(rj.Step):
             else:
                 job.done(item.id, name, item)
             finally:
-                tmp.unlink(missing_ok=True)
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:  # a virus scanner has it open: the picture is placed, and .work is emptied later
+                    pass
             made += 1
         job.progress("All pictures are prepared", total, total)
         return {}

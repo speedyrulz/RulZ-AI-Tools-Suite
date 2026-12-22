@@ -30,6 +30,7 @@ def install():
 
     state = os.environ.get("PRETEND_SAM_STATE", "ready")
     ai_mask.find = find
+    ai_mask.load = lambda: None
     ai_mask.torch_installed = lambda: state != "no_torch"
     ai_mask.libs_installed = lambda: True
     ai_mask.files_left = lambda: [("model.safetensors", 1, "")] if state == "no_model" else []
