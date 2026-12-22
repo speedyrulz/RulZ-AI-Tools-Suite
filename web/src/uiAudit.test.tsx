@@ -111,3 +111,20 @@ describe('the filters of Rent GPUs', () => {
     expect(highest().value).toBe('0.5')
   })
 })
+
+describe('Show more of Rent GPUs', () => {
+  it('goes on with the search on the page, not with filters changed since and not searched yet', async () => {
+    forgetGpuRoutes()
+    on('GET /api/v1/vast/filters', FILTERS)
+    on('POST /api/v1/vast/offers', (c) => [200, offers(c.body.offset ? [3] : [1, 2], 3)])
+    await mount(rentPanel())
+    await click(button('All offers'))
+    await typeIn(highest(), '4')
+    await click(button('Show more'))
+    const last = sent('POST', '/api/v1/vast/offers').pop()!.body
+    expect(last.offset).toBe(2)
+    expect(last.filters).toEqual({ price: [null, 0.5] })
+    await click(button('Search again'))
+    expect(sent('POST', '/api/v1/vast/offers').pop()!.body.filters).toEqual({ price: [null, 4] })
+  })
+})

@@ -213,14 +213,18 @@ export function RentPanel({ local, intents, onChanged, onRented }: { local: bool
   const [sheet, setSheet] = useState(false)
   const [rentFor, setRentFor] = useState<Offer | null>(null)
   const seq = useRef(0)
+  /** The filters of the search on the page: Show more goes on with these, whatever was changed since. */
+  const searched = useRef<FilterValues | null>(null)
   const lock = useRentLock()
   const sdata = schema.data
   useEffect(() => {
     if (sdata && !values) setValues({ ...sdata.defaults, ...(sdata.saved ?? {}) })
   }, [sdata, values])
 
-  const run = useCallback((m: 'fit' | 'all', vals: FilterValues | null, more = false) => {
+  const run = useCallback((m: 'fit' | 'all', now: FilterValues | null, more = false) => {
     const n = ++seq.current
+    const vals = more ? searched.current : now
+    searched.current = vals
     const offset = more ? res.ans?.offers.length ?? 0 : 0
     setRes((r) => ({ ans: more ? r.ans : null, error: null, loading: true }))
     searchOffers({ mode: m, ...(m === 'all' && vals ? { filters: vals } : {}), offset, limit: PAGE }).then(
