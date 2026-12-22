@@ -267,10 +267,6 @@ adjust:
     set:
       crop_augment: {value: face+bust, why: "Close-ups for the face and head-and-shoulders crops between them and the whole photos.", confidence: DOC, sources: [doc_trainer_3_28]}
     note: "Base renders weak faces for small or distant people and blends faces in multi-character close-ups: include distant shots with the face still sharp."
-  - id: low_median_mp
-    when: {median_mp_max: 0.4}
-    set:
-      resolutions: {value: [0.25], why: "The photos are under 0.4 MP: training above their size only upscales them.", confidence: DOC, sources: [doc_trainer_3_28]}
   - id: no_captions
     when: {has_captions: false}
     set:
@@ -287,6 +283,10 @@ adjust:
       transformer_quant: {value: int8_convrot, why: "int8 halves the 10 GB model at under 1% error (the trainer's wizard picks it from 11 GB).", confidence: DOC, sources: [doc_trainer_3_28]}
       resolutions: {value: [0.25, 0.5], why: "The wizard drops to 0.5 MP under 12 GB; smaller buckets keep the step small (512-only is poor, so 768 is kept).", confidence: DOC, sources: [doc_trainer_3_28, moss_buckets_2026_10]}
     note: "Not run on a 16 GB card here. Under 11 GB the trainer uses NVFP4 for the transformer."
+  - id: low_median_mp
+    when: {median_mp_max: 0.4}
+    set:
+      resolutions: {value: [0.25], why: "The photos are under 0.4 MP: training above their size only upscales them.", confidence: DOC, sources: [doc_trainer_3_28]}
 evaluate:
   strength: "1.0; some users judge at 1.5 because seed variance is high. Small deltas can vanish on int8 ComfyUI weights."
   sampler: "Base (not SFT), no turbo LoRA; er_sde or bong_tangent. If a LoRA looks like horror at about 60% likeness try skipping layer 26 (sometimes 22 or 24) on the uncond pass, but not layer 22 if you trained it."

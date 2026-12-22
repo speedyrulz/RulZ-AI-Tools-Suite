@@ -4,7 +4,7 @@ from datetime import datetime
 from pathlib import Path
 import json
 import yaml
-from .runs import ProbePoint, Run, best_points, main_probes
+from .runs import ProbePoint, Run, best_points, main_probes, run_error
 from . import settings
 
 # The export log, in settings.config_dir() beside settings.json: one JSON line per exported next config.
@@ -220,5 +220,7 @@ def compare(parent: Run, child: Run, record: ExportRecord | None = None) -> Comp
             verdict = f'{word}: combined likeness {delta:+.1f} (best step {p_side.best_step} -> {c_side.best_step}).'
     if not child.finished:
         verdict += ' The new run is still going.'
+    elif run_error(child):
+        verdict += ' The new run stopped with an error.'
     return Comparison(p_side, c_side, deltas, _settings_diff(parent.config, child.config),
                       list(record.fixes) if record else [], verdict, child.finished)

@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from nicegui import background_tasks, ui
+from nicegui import background_tasks, context, ui
 
 from .. import advisor, bridge, flawspot, marks, race, runs, settings, yourruns
 from . import common, theme
@@ -30,10 +30,17 @@ def status_line(text: str, icon: str, css: str) -> ui.row:
     return row
 
 
+def need_folder(path: Path) -> None:
+    """load_run reads a folder that is gone as an empty run: say so instead. Blocking."""
+    if not Path(path).is_dir():
+        raise FileNotFoundError(f"the run folder was not found (deleted, or its drive is not connected): {path}")
+
+
 def read_live(path: Path) -> tuple[Any, list[Any], float | None]:
     """Re-read a run folder: (the run, its live findings, the time of its newest data). Blocking: run it off the UI thread."""
     from .. import diagnose
 
+    need_folder(path)
     run = runs.load_run(path)
     return run, diagnose.live_findings(run), runs.data_time(run)
 
@@ -102,7 +109,9 @@ class LiveCheck:
             if run.finished:
                 self.box.clear()
                 with self.box:
-                    common.banner("The run has finished. Reload run for the full diagnosis.", "info", "info")
+                    error = runs.run_error(run)
+                    common.banner((f"The run stopped with an error: {error}" if error else "The run has finished.")
+                                  + " Reload run for the full diagnosis.", "error" if error else "info", "info")
                 self.stop()
                 return
             self.draw(findings, when)
@@ -268,10 +277,10 @@ def race_verdict_section(verdict: Any) -> None:
 def image_groups(run: Any) -> dict[int, list[Path]]:
     """The probe images and the sample images of a run grouped by step (samples with no step under -1). The probe
     images are those of the racer that owns the run's result, so a race does not mix its rows."""
-    racer = next((p.racer for p in runs.main_probes(run) if p.racer), "")
     groups: dict[int, list[Path]] = {}
-    for step, images in runs.probe_images_of(run, racer).items():
-        groups.setdefault(step, []).extend(images)
+    for racer in dict.fromkeys(p.racer for p in runs.main_probes(run)) or [""]:  # its probes after a race have no name
+        for step, images in runs.probe_images_of(run, racer).items():
+            groups.setdefault(step, []).extend(images)
     for step, images in runs.sample_steps(run).items():
         known = groups.setdefault(step, [])
         known.extend(img for img in images if img not in known)
@@ -632,15 +641,26 @@ def nearest(items: dict[int, list[Path]], step: int | None) -> tuple[int | None,
     return key, items[key]
 
 
-def run_datasets(cfg: dict) -> list[Path]:
-    """The dataset folders a config names (for the vast.ai push)."""
+def run_datasets(cfg: dict, root: Path | None = None) -> list[Path]:
+    """The dataset folders a config names (for the vast.ai push), those on this PC. root: the trainer's folder, where
+    it looks up a relative path."""
+    return [p for p in named_datasets(cfg, root) if p.is_dir()]
+
+
+def missing_datasets(cfg: dict, root: Path | None = None) -> list[Path]:
+    """The dataset folders a config names that are not on this PC."""
+    return [p for p in named_datasets(cfg, root) if not p.is_dir()]
+
+
+def named_datasets(cfg: dict, root: Path | None = None) -> list[Path]:
     paths: list[str] = []
     ds = cfg.get("datasets")
     if isinstance(ds, list):
-        paths += [d.get("path") for d in ds if isinstance(d, dict) and d.get("path")]
-    if cfg.get("dataset_dir"):
+        # the trainer takes a plain path as an entry too
+        paths += [p for d in ds if (p := d.get("path") if isinstance(d, dict) else d)]
+    if cfg.get("dataset_dir") and not paths:  # the trainer reads it only without a datasets list
         paths.append(cfg["dataset_dir"])
-    return [Path(p) for p in paths if isinstance(p, str) and Path(p).is_dir()]
+    return [Path(root or ".") / p for p in dict.fromkeys(p.strip() for p in paths if isinstance(p, str)) if p]
 
 
 def build(state: AppState) -> None:
@@ -699,6 +719,7 @@ def build(state: AppState) -> None:
         if not path_text:
             return
         try:
+            await common.io(need_folder, Path(path_text))
             run = await common.io(runs.load_run, Path(path_text))
             if mine != opened["n"]:
                 return
@@ -733,8 +754,13 @@ def build(state: AppState) -> None:
                 with detail_box:
                     common.banner(f"Could not read this run: {e}", "error", "info")
             return
-        state.run, state.findings = run, findings
+        state.run, state.findings, state.focus = run, findings, "run"
         state.changed()
+
+    def ask_ai() -> None:
+        state.focus = "run"
+        state.changed()
+        state.goto("advisor")
 
     run_select.on_value_change(lambda e: open_run(e.value))
 
@@ -761,6 +787,10 @@ def build(state: AppState) -> None:
 
     async def copy_to_comfy(run: Any, ck: Any, step: int | None, kind: str, btn: Any) -> None:
         """Copy a best checkpoint into the ComfyUI loras folder through the trainer's own code (RulZ AI Trainer 4.14.0+)."""
+        with context.client:  # the run's section goes when another run is opened: its result is still shown
+            await _copy_to_comfy(run, ck, step, kind, btn)
+
+    async def _copy_to_comfy(run: Any, ck: Any, step: int | None, kind: str, btn: Any) -> None:
         trainer = common.get_trainer()
         if trainer is None:
             ui.notify("Set the RulZ AI Trainer folder under Settings first.", type="warning")
@@ -808,13 +838,17 @@ def build(state: AppState) -> None:
             state.live_check = LiveCheck(run, live[0], live[1], lambda: opened["n"] == mine,
                                          lambda: open_run(str(run.path)))
         note = chart_note(run) if run.probes else ""
+        error = runs.run_error(run)
+        ending = "stopped with an error" if error else "finished" if run.finished else "not finished (or still running)"
         with common.section(run.job or run.path.name, "show_chart",
-                            f"{mid or 'unknown model'} | {'finished' if run.finished else 'not finished (or still running)'}"
+                            f"{mid or 'unknown model'} | {ending}"
                             f" | {len(run.probes)} probe points | {len(run.checkpoints)} checkpoints"
                             + (f" | {note}" if note else "")):
             ui.label(str(run.path)).classes("text-xs rulz-muted rulz-mono")
             if mark_info is not None:
                 MarkControl(run, mark_info, lambda: opened["n"] == mine)
+            if error:
+                status_line(f"The run stopped with an error: {error}", "error", "rz-err")
             for err in run.errors[:5]:
                 ui.label(err).classes("text-xs rz-warn")
             if run.probes:
@@ -855,19 +889,21 @@ def build(state: AppState) -> None:
                     if p is None:
                         continue
                     value = {"face": p.face, "body": p.body, "combined": p.combined}[name]
-                    ck = _checkpoint_near(run, p.step)
+                    cks = _checkpoints_near(run, p)  # two files for a model with two experts
                     step_key, images = best_images(run, p)
                     with ui.column().classes("gap-1 w-full"):
                         with ui.row().classes("items-center gap-3"):
                             ui.label(f"Best {name}: step {p.step}, score {common.fmt_num(value)}"
-                                     + (f" | checkpoint {ck.path.name}" if ck else "")) \
+                                     + (f" | checkpoint {' and '.join(c.path.name for c in cks)}" if cks else "")) \
                                 .classes("text-sm font-semibold")
-                            if ck and ck.path.suffix.lower() == ".safetensors":
-                                copy_btn = common.secondary_button("Copy to ComfyUI", "content_copy", small=True)
+                            for ck in cks:
+                                copy_btn = common.secondary_button(
+                                    "Copy to ComfyUI" + (f" ({ck.expert} noise)" if ck.expert else ""),
+                                    "content_copy", small=True)
                                 # the file is the nearest saved checkpoint, so its own step names it
-                                ck_step = ck.step if ck.step is not None else p.step
-                                copy_btn.on_click(lambda run=run, ck=ck, s=ck_step, name=name, copy_btn=copy_btn:
-                                                  copy_to_comfy(run, ck, s, name, copy_btn))
+                                kind = name + (f"_{ck.expert}_noise" if ck.expert else "")
+                                copy_btn.on_click(lambda run=run, ck=ck, kind=kind, copy_btn=copy_btn:
+                                                  copy_to_comfy(run, ck, ck.step, kind, copy_btn))
                         if step_key is not None and step_key != p.step:
                             ui.label(f"(probe images from the nearest saved step, {step_key})") \
                                 .classes("text-xs rulz-muted")
@@ -890,9 +926,9 @@ def build(state: AppState) -> None:
                 picker = ui.select({s: sample_label(s) for s in steps}, value=steps[0], label="Step") \
                     .props("outlined dense").classes("w-96")
                 if best_step is not None and best_step not in sample_groups and best_step >= 0:
-                    near, _ = nearest(sample_groups, best_step)
-                    ui.label(f"The best checkpoint is step {best_step}; no samples were rendered at that step "
-                             f"(nearest: step {near}).").classes("rz-tagline")
+                    near, _ = nearest({s: v for s, v in sample_groups.items() if s >= 0}, best_step)
+                    ui.label(f"The best checkpoint is step {best_step}; no samples were rendered at that step"
+                             + (f" (nearest: step {near})." if near is not None else ".")).classes("rz-tagline")
                 holder = ui.column().classes("w-full gap-1")
 
                 def show_samples(step: int) -> None:
@@ -943,7 +979,10 @@ def build(state: AppState) -> None:
                 ui.notify("No knowledge for this model, so no fixes can be proposed.", type="warning")
                 return
             symptoms = [f.symptom for f in findings if f.severity != "info"] + sorted(cur["visual"])
-            proposals = await common.io(diagnose.propose, knowledge, mid, list(dict.fromkeys(symptoms)))
+            proposals = await common.io(diagnose.propose, knowledge, mid, list(dict.fromkeys(symptoms)),
+                                        run.config)
+            if opened["n"] != mine:  # another run was opened meanwhile
+                return
             cur["proposals"], cur["checks"] = proposals, [pr.alternative_of is None for pr in proposals]
             common.promote(propose_btn, not proposals)  # with proposals the red button is Save YAML below
             state.proposals = proposals
@@ -1006,6 +1045,9 @@ def build(state: AppState) -> None:
         with common.section("Export the next config", "ios_share"):
             job_in = ui.input(label="Job name", value=diagnose.next_config(run, cur["proposals"], [])["job_name"]) \
                 .props("outlined dense").classes("w-80")
+            if run.config.get("resume_state") or run.config.get("finetune_resume"):
+                ui.label("This run was resumed from a saved state. The next config starts fresh, from step 0.") \
+                    .classes("text-xs rulz-muted")
             with ui.row().classes("items-center gap-2 flex-wrap"):
                 save_btn = common.primary_button("Save YAML", "save")  # the proposals are made: the red button moves here
                 val_btn = common.secondary_button("Validate", "rule")
@@ -1032,8 +1074,9 @@ def build(state: AppState) -> None:
                 header = common.export_header(m.name if m else mid, trainer.version if trainer else None)
                 return export.write(cfg, path, header, overwrite=overwrite)
 
-            def datasets_of(path: Path) -> list[Path]:
-                return run_datasets(export.load_trainer_config(path))
+            def datasets_of(path: Path, root: Path) -> tuple[list[Path], list[Path]]:
+                cfg = export.load_trainer_config(path)
+                return run_datasets(cfg, root), missing_datasets(cfg, root)
 
             async def note_export(job: str, path: Path, proposals: list, chosen: list[int]) -> None:
                 """Log which run this config came from. A failure only shows a small line: the export is done."""
@@ -1080,12 +1123,16 @@ def build(state: AppState) -> None:
                     elif kind == "local":
                         ok, msg = await common.io(bridge.queue_local, trainer, path, "RulZ AI Trainer Optimizer")
                     else:
-                        folders = await common.io(datasets_of, path)
+                        folders, missing = await common.io(datasets_of, path, trainer.root)
                         if not folders:
                             out.show("The config's dataset folders are not on this PC, so there is nothing to copy "
                                      "to vast.ai.", False)
                             return
-                        ok, msg = await common.io(bridge.queue_vast, trainer, path, job, folders)
+                        if missing:
+                            out.show(f"Saved {path}\nNot queued: these dataset folders of the config are not on this PC, "
+                                     "so the run could not train on them:\n" + "\n".join(map(str, missing)), False)
+                            return
+                        ok, msg = await common.queue_vast(trainer, path, job, folders, lambda: opened["n"] == gen)
                     out.show(f"{path}\n{msg}", ok)
                 except RunChanged:
                     out.show("The run changed; export again.", False)
@@ -1103,15 +1150,23 @@ def build(state: AppState) -> None:
             q_local.on_click(lambda: act("local"))
             q_vast.on_click(lambda: act("vast"))
             web_btn.on_click(open_trainer)
-            common.ghost_button("Ask an AI why this happened", "psychology", lambda: state.goto("advisor"))
+            common.ghost_button("Ask an AI why this happened", "psychology", ask_ai)
 
 
-def _checkpoint_near(run: Any, step: int | None) -> Any:
-    cks = [c for c in run.checkpoints if c.step is not None]
-    if not cks or step is None:
-        return None
-    best = min(cks, key=lambda c: abs(c.step - step))
-    return best if abs(best.step - step) <= max(50, step // 20) else None
+def _checkpoints_near(run: Any, point: Any) -> list[Any]:
+    """The step checkpoint nearest to a best point (both files of a two-expert model's), from the same racer as the point:
+    after a race only the last one racing goes on, under the run's own file names. [] when none is near."""
+    cks = [c for c in run.checkpoints if c.step is not None and c.racer == point.racer]
+    if not cks:
+        return []
+    near = min((c.step for c in cks), key=lambda s: abs(s - point.step))
+    if abs(near - point.step) > max(50, point.step // 20):
+        return []
+    files: dict = {}
+    for c in cks:  # in name order: a fine-tune's main file comes before its extra ranks (_r16)
+        if c.step == near:
+            files.setdefault(c.expert, c)
+    return [files[e] for e in sorted(files, key=str)]
 
 
 def probe_images(run: Any, images: list[Path]) -> None:

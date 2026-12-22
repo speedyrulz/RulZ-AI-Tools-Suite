@@ -4,18 +4,16 @@ import sys
 from pathlib import Path
 import tempfile
 import yaml
-from .recommend import Recommendation, coerce
-from .trainer_keys import KEYS, MODEL_KEYS
+from .recommend import Recommendation, coerce, kept_settings
+from .trainer_keys import KEYS
 
 
 def build_config(rec: Recommendation, job_name: str, base_config: dict | None = None, extra: dict | None = None) -> dict:
-    base = base_config or {}
-    cfg = {k: v for k, v in base.items() if k in MODEL_KEYS} if base.get('model_arch', 'auto') in ('auto', rec.model_id) else {}
-    if cfg.get('model_arch') == 'auto':
-        cfg.pop('model_arch')
-    preserved = {k: v for k, v in cfg.items() if k in MODEL_KEYS}
-    cfg.update(rec.config())
-    cfg.update(preserved)
+    cfg = rec.config()
+    # what the recommendation itself says for a kept setting is the base config's value already, unless it was made
+    # without this base config
+    recipe = {k: c.value for k, c in rec.choices.items() if c.origin != 'base_config'}
+    cfg.update(kept_settings(base_config or {}, rec.model_id, recipe)[0])
     cfg.update({k: v for k, v in (extra or {}).items() if k in KEYS})
     cfg['job_name'] = job_name
     return {k: coerce(k, v) for k, v in cfg.items()}
