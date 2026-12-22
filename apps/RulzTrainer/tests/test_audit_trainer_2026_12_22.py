@@ -103,6 +103,27 @@ def test_unwritable_exclusions_do_not_end_the_run(tmp_path, caplog):
     assert json.loads(watch.excluded_file.read_text()) == {"a": {"caption_hash": "h", "epoch": 3}}
 
 
+def test_stop_at_a_saved_state_lists_it_once(rig):  # noqa: F811
+    cfg, _, _ = rig
+    cfg.save_state, cfg.save_state_every = True, 2
+    import rulztrainer.trainer as T
+
+    original, seen = T.Trainer.save_state, []
+
+    def save_state(self, step, *a, **k):
+        out = original(self, step, *a, **k)
+        seen.append(list(self.status.data["states"]))
+        (self.job_dir / "STOP").write_text("")
+        return out
+
+    T.Trainer.save_state = save_state
+    try:
+        _go(cfg)
+    finally:
+        T.Trainer.save_state = original
+    assert len(seen) == 2 and seen[-1] == seen[0] and len(seen[-1]) == 1
+
+
 @pytest.mark.parametrize("own_state", [False, True])
 def test_resume_from_another_job_keeps_this_folders_states(rig, own_state):  # noqa: F811
     """keep_states counts the run a resume carries on; a state of another job's folder does not make an unrelated
