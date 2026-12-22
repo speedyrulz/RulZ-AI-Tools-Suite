@@ -277,11 +277,12 @@ def remote_rel_of(value, job: str) -> str | None:
 
 def _cap_lists(status: dict) -> dict:
     """An instance's status.json, bounded when it is read: top-level lists keep their last LIST_MAX items, nested
-    lists and dicts their first NEST_ITEMS, strings NEST_STRING characters, depth NEST_DEPTH, and NEST_TOTAL values in
-    all (what is past a bound is left out), so a hostile status cannot make the kept copy or each clean() of it big."""
+    lists and dicts their first NEST_ITEMS (the adapted rates' rows, lr_pools: all the trainer keeps), strings
+    NEST_STRING characters, depth NEST_DEPTH, and NEST_TOTAL values in all (what is past a bound is left out), so a
+    hostile status cannot make the kept copy or each clean() of it big."""
     budget = [NEST_TOTAL]
 
-    def cap(v, depth: int):
+    def cap(v, depth: int, most: int = NEST_ITEMS):
         if budget[0] <= 0:
             return None
         budget[0] -= 1
@@ -290,7 +291,7 @@ def _cap_lists(status: dict) -> dict:
         if isinstance(v, list):
             if depth >= NEST_DEPTH:
                 return []
-            items = v[-LIST_MAX:] if depth == 1 else v[:NEST_ITEMS]
+            items = v[-LIST_MAX:] if depth == 1 else v[:most]
             out = []
             for i in items:
                 c = cap(i, depth + 1)
@@ -303,7 +304,7 @@ def _cap_lists(status: dict) -> dict:
                 return {}
             out = {}
             for k, x in list(v.items())[:NEST_ITEMS]:
-                c = cap(x, depth + 1)
+                c = cap(x, depth + 1, most)
                 if budget[0] <= 0 and c is None:
                     break
                 out[str(k)[:200]] = c
@@ -312,7 +313,7 @@ def _cap_lists(status: dict) -> dict:
 
     out = {}
     for k, v in list(status.items())[:NEST_ITEMS]:
-        out[str(k)[:200]] = cap(v, 1)
+        out[str(k)[:200]] = cap(v, 1, LIST_MAX if k == "lr_pools" else NEST_ITEMS)
         if budget[0] <= 0:
             break
     return out
