@@ -37,6 +37,13 @@ function escapeStopsReply(e: KeyboardEvent): boolean {
   return true
 }
 
+/** Goes to another page. The field with the cursor loses it first, as with a click: many fields save when they lose it. */
+function goTo(page: Page): void {
+  const app = useApp.getState()
+  if (app.page !== page && document.activeElement instanceof HTMLElement) document.activeElement.blur()
+  app.setPage(page)
+}
+
 export function useShortcuts(): void {
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
@@ -64,7 +71,7 @@ export function useShortcuts(): void {
         else app.openPicker()
       } else if (key === 'n' && !e.shiftKey) {
         e.preventDefault()
-        app.setPage('chat')
+        goTo('chat')
         void useChat.getState().newChat()
       } else if (key === 'e') {
         e.preventDefault()
@@ -79,7 +86,7 @@ export function useShortcuts(): void {
         void app.updateSettings({ rightPanelOpen: !open })
       } else if (key in PAGE_KEYS) {
         e.preventDefault()
-        app.setPage(PAGE_KEYS[key])
+        goTo(PAGE_KEYS[key])
       }
     }
     window.addEventListener('keydown', onKey)

@@ -150,7 +150,7 @@ export function mapReasoning(b: Rec, def: CloudModelDef, maxTokens: number): Rec
   const own = isRec(b.reasoning) ? b.reasoning : {}
   let enabled: boolean | undefined = typeof kwargs.enable_thinking === 'boolean' ? kwargs.enable_thinking : undefined
   if (enabled === undefined && typeof own.enabled === 'boolean') enabled = own.enabled
-  if (enabled === undefined && own.effort === 'none') enabled = false
+  if (enabled === undefined && (b.reasoning_effort === 'none' || own.effort === 'none')) enabled = false
   if (enabled === false) return r.mandatory ? undefined : { effort: 'none' }
   const rawEffort = typeof b.reasoning_effort === 'string' ? b.reasoning_effort : typeof own.effort === 'string' ? own.effort : undefined
   const effort = rawEffort && rawEffort !== 'default' && rawEffort !== 'none' && (r.efforts.length ? r.efforts.includes(rawEffort) : KNOWN_EFFORTS.includes(rawEffort)) ? rawEffort : undefined
@@ -297,15 +297,20 @@ export class ReplyTranslator {
       .map(([i, c]) => ({ id: c.id || `call_${i}`, name: c.name, arguments: c.arguments }))
   }
 
+  /** The calls as the next request will hold them: arguments that are no JSON object (often '' for none) become '{}'. */
+  private keyCalls(): CallKey[] {
+    return this.callList().map((c) => ({ ...c, arguments: cleanArguments(c.arguments) }))
+  }
+
   /** Remembers the reply's details for the next tool round. */
   remember(cache: ReasoningCache): void {
-    const calls = this.callList()
+    const calls = this.keyCalls()
     if (calls.length && this.details.length) cache.put(this.slug, calls, this.details)
   }
 
   /** Same key the next request will compute for this reply's message (test aid). */
   key(): string {
-    return callsKey(this.slug, this.callList())
+    return callsKey(this.slug, this.keyCalls())
   }
 
   private addDetails(list: unknown[]): void {

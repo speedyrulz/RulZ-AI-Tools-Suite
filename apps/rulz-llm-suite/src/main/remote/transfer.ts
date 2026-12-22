@@ -51,13 +51,13 @@ export async function hashFile(
   const cache = opts.cache ?? sharedCache
   const hit = cache.get(key)
   if (hit) return { sha256: hit, size: st.size }
+  if (opts.signal?.aborted) throw abortError()
   const hash = createHash('sha256')
   let done = 0
   const stream = createReadStream(path, { highWaterMark: 4 << 20 })
   const onAbort = (): void => void stream.destroy(abortError())
   opts.signal?.addEventListener('abort', onAbort, { once: true })
   try {
-    if (opts.signal?.aborted) throw abortError()
     for await (const chunk of stream as AsyncIterable<Buffer>) {
       hash.update(chunk)
       done += chunk.length
@@ -116,71 +116,73 @@ export async function uploadFile(o: UploadOptions): Promise<{ size: number; sha2
   let restarted = false
   let failures = 0
   for (;;) {
-    check()
-    o.onProgress({ stage: `Checking ${name} on the instance`, bytesDone: 0, bytesTotal: total })
-    const state = await o.ssh.run(o.rentalId, uploadStateScript(o.slug, name), { signal: o.signal })
-    const final = Number(marker(state.stdout, 'FINAL') ?? -1)
-    let part = Number(marker(state.stdout, 'PART') ?? -1)
-    if (final === total) {
-      const done = await o.ssh.run(o.rentalId, uploadFinishScript(o.slug, name, total, sha, 'final'), { timeoutMs: 30 * 60_000, signal: o.signal })
-      if (marker(done.stdout, 'RESULT') === 'ok') {
+    try {
+      check()
+      o.onProgress({ stage: `Checking ${name} on the instance`, bytesDone: 0, bytesTotal: total })
+      const state = await o.ssh.run(o.rentalId, uploadStateScript(o.slug, name), { signal: o.signal })
+      const final = Number(marker(state.stdout, 'FINAL') ?? -1)
+      let part = Number(marker(state.stdout, 'PART') ?? -1)
+      if (final === total) {
+        const done = await o.ssh.run(o.rentalId, uploadFinishScript(o.slug, name, total, sha, 'final'), { timeoutMs: 30 * 60_000, signal: o.signal })
+        if (marker(done.stdout, 'RESULT') === 'ok') {
+          o.onProgress({ stage: `${name} is on the instance`, bytesDone: total, bytesTotal: total })
+          return { size: total, sha256: sha }
+        }
+        await o.ssh.run(o.rentalId, uploadDiscardScript(o.slug, name), { signal: o.signal })
+        part = -1
+      } else if (final >= 0) {
+        await o.ssh.run(o.rentalId, uploadDiscardScript(o.slug, name), { signal: o.signal })
+        part = -1
+      }
+      if (part > total) {
+        await o.ssh.run(o.rentalId, uploadDiscardScript(o.slug, name), { signal: o.signal })
+        part = -1
+      }
+      const offset = Math.max(0, part)
+      if (offset < total) {
+        let sent = 0
+        const counter = new Transform({
+          transform(chunk: Buffer, _enc, cb) {
+            sent += chunk.length
+            o.onProgress({ stage: `Uploading ${name}`, bytesDone: offset + sent, bytesTotal: total })
+            cb(null, chunk)
+          }
+        })
+        const src = open(o.localPath, offset)
+        src.on('error', (err: Error) => counter.destroy(err))
+        src.pipe(counter)
+        o.onProgress({ stage: `Uploading ${name}`, bytesDone: offset, bytesTotal: total })
+        try {
+          await o.ssh.run(o.rentalId, uploadAppendScript(o.slug, name), { stdin: counter, timeoutMs: 0, signal: o.signal })
+        } finally {
+          // An instance that stops reading early (full disk) leaves it open otherwise.
+          src.destroy()
+        }
+      }
+      o.onProgress({ stage: `Checking ${name} on the instance`, bytesDone: total, bytesTotal: total })
+      const fin = await o.ssh.run(o.rentalId, uploadFinishScript(o.slug, name, total, sha, 'part'), { timeoutMs: 30 * 60_000, signal: o.signal })
+      const result = marker(fin.stdout, 'RESULT')
+      if (result === 'ok') {
         o.onProgress({ stage: `${name} is on the instance`, bytesDone: total, bytesTotal: total })
         return { size: total, sha256: sha }
       }
-      await o.ssh.run(o.rentalId, uploadDiscardScript(o.slug, name), { signal: o.signal })
-      part = -1
-    } else if (final >= 0) {
-      await o.ssh.run(o.rentalId, uploadDiscardScript(o.slug, name), { signal: o.signal })
-      part = -1
-    }
-    if (part > total) {
-      await o.ssh.run(o.rentalId, uploadDiscardScript(o.slug, name), { signal: o.signal })
-      part = -1
-    }
-    const offset = Math.max(0, part)
-    if (offset < total) {
-      let sent = 0
-      const counter = new Transform({
-        transform(chunk: Buffer, _enc, cb) {
-          sent += chunk.length
-          o.onProgress({ stage: `Uploading ${name}`, bytesDone: offset + sent, bytesTotal: total })
-          cb(null, chunk)
-        }
-      })
-      const src = open(o.localPath, offset)
-      src.on('error', (err: Error) => counter.destroy(err))
-      src.pipe(counter)
-      o.onProgress({ stage: `Uploading ${name}`, bytesDone: offset, bytesTotal: total })
-      try {
-        await o.ssh.run(o.rentalId, uploadAppendScript(o.slug, name), { stdin: counter, timeoutMs: 0, signal: o.signal })
-      } catch (err) {
-        src.destroy()
-        if (err instanceof SshError && (err.kind === 'unreachable' || err.kind === 'transport') && ++failures <= retries) {
-          await sleep(Math.min(30_000, 1000 * 2 ** failures))
-          continue
-        }
-        throw err
+      if (result !== 'mismatch') {
+        if (++failures <= retries) continue
+        // What has arrived is not wrong, only not all of it (a full disk): the next setup goes on from there.
+        throw new Error(`${name} did not arrive completely. Try the setup again.`)
       }
+      // A resumed prefix is only trusted when the whole file matches: otherwise start over, once.
+      if (!restarted && offset > 0) {
+        await o.ssh.run(o.rentalId, uploadDiscardScript(o.slug, name), { signal: o.signal })
+        restarted = true
+        continue
+      }
+      await o.ssh.run(o.rentalId, uploadDiscardScript(o.slug, name), { signal: o.signal }).catch(() => undefined)
+      throw new Error(`${name} arrived damaged: its checksum on the instance differs from the file on this PC. Try the setup again.`)
+    } catch (err) {
+      // A lost connection, at whichever step: the next try goes on from what the instance has.
+      if (!(err instanceof SshError) || (err.kind !== 'unreachable' && err.kind !== 'transport') || ++failures > retries) throw err
+      await sleep(Math.min(30_000, 1000 * 2 ** failures))
     }
-    o.onProgress({ stage: `Checking ${name} on the instance`, bytesDone: total, bytesTotal: total })
-    const fin = await o.ssh.run(o.rentalId, uploadFinishScript(o.slug, name, total, sha, 'part'), { timeoutMs: 30 * 60_000, signal: o.signal })
-    const result = marker(fin.stdout, 'RESULT')
-    if (result === 'ok') {
-      o.onProgress({ stage: `${name} is on the instance`, bytesDone: total, bytesTotal: total })
-      return { size: total, sha256: sha }
-    }
-    if (result === 'short' && ++failures <= retries) continue
-    // A resumed prefix is only trusted when the whole file matches: otherwise start over, once.
-    if (!restarted && offset > 0) {
-      restarted = true
-      await o.ssh.run(o.rentalId, uploadDiscardScript(o.slug, name), { signal: o.signal })
-      continue
-    }
-    await o.ssh.run(o.rentalId, uploadDiscardScript(o.slug, name), { signal: o.signal }).catch(() => undefined)
-    throw new Error(
-      result === 'mismatch'
-        ? `${name} arrived damaged: its checksum on the instance differs from the file on this PC. Try the setup again.`
-        : `${name} did not arrive completely. Try the setup again.`
-    )
   }
 }

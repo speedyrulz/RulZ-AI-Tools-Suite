@@ -1,6 +1,7 @@
 // Reads text out of a PDF with pdf.js. It runs inside the PDF worker thread (or, in tests, in-process); the
 // main thread never parses a file. pdf.js is used for text only: no rendering, no scripts, no fonts, no network.
 import { existsSync } from 'node:fs'
+import { cutAt } from '@shared/tools'
 import { readOffice, type OfficeText } from './office'
 import { imageToPng, type RawImage } from './png'
 import { itemsToText, matchesOnPage, MAX_PAGE_CHARS, PdfProblem, parsePageRange, SEARCH_PAGES_SHOWN, type PageMatches, type PageText, type TextItemLike } from './text'
@@ -151,7 +152,7 @@ export async function runPdfJob(data: Uint8Array, job: PdfJob, opts: { cmapDir?:
         page.cleanup()
         const text = itemsToText(content.items as TextItemLike[])
         if (text.length <= MAX_PAGE_CHARS) return { page: n, text }
-        return { page: n, text: `${text.slice(0, MAX_PAGE_CHARS)}\n[This page has more text than can be read (${MAX_PAGE_CHARS.toLocaleString('en-US')} characters); the rest is left out.]` }
+        return { page: n, text: `${text.slice(0, cutAt(text, MAX_PAGE_CHARS))}\n[This page has more text than can be read (${MAX_PAGE_CHARS.toLocaleString('en-US')} characters); the rest is left out.]` }
       } catch {
         return { page: n, text: '', failed: true }
       }
