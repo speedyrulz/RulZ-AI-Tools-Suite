@@ -515,8 +515,8 @@ def build_workbook(result: dict, face_weight: float = 0.7, title: str = "Likenes
                 f'^Scale!$F${srow}))')
 
     def combined(f, b):
-        return (f'IF(AND({f}="",{b}=""),"",(IF({f}="",0,{f}*Scale!$B$10)+IF({b}="",0,{b}*Scale!$B$11))'
-                f'/(IF({f}="",0,Scale!$B$10)+IF({b}="",0,Scale!$B$11)))')
+        weights = f'(IF({f}="",0,Scale!$B$10)+IF({b}="",0,Scale!$B$11))'  # 0: nothing here, or only what weighs 0
+        return f'IF({weights}=0,"",(IF({f}="",0,{f}*Scale!$B$10)+IF({b}="",0,{b}*Scale!$B$11))/{weights})'
 
     # -------------------------------------------------------- By step: each checkpoint (formulas on Pictures)
     s0, s1 = 5, 4 + max(1, len(steps_rows))
