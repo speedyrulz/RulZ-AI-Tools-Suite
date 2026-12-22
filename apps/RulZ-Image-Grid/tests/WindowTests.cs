@@ -8,6 +8,8 @@ using System.Reflection;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -36,6 +38,13 @@ static class WindowTests
         SharpenWorkers(files);
         SharpenKeepsFinishedDecode(files);
         SwitchLooks(files);
+        TypedNumbers(files);
+        FitsAHugeGrid(files);
+        SmallScreens(files);
+        ButtonsAndStatus(dir, files);
+        AltGrIsNotCtrl();
+        LongMessages();
+        PageSizeOnClose();
     }
 
     // The new look's preview: switching both ways keeps the images, every layout setting, the selection and the
@@ -241,6 +250,200 @@ static class WindowTests
         {
             MainWindow.SharpenLoad = ImageLoader.Load;
             win?.Close();
+        }
+    }
+
+    // A number past the limit means the limit, not the digits typed before it went past ("250" used to leave 25).
+    static void TypedNumbers(List<string> files)
+    {
+        var w = ShowWindow();
+        var S = Get<GridSettings>(w, "S");
+        foreach (var t in new[] { "2", "25", "250" }) w.columnsBox.Box.Text = t;
+        Check(w.columnsBox.Value == 100 && S.Columns == 100, $"250 columns becomes the most there can be, 100 (got {S.Columns})");
+        w.paddingBox.Box.Text = "99999999999999";
+        Check(S.Padding == 5000, $"a number too long for an integer becomes the limit too (got {S.Padding})");
+        w.columnsBox.Box.Text = "";
+        w.columnsBox.Box.Text = "0";
+        Check(S.Columns == 100, "an empty box or a number under the limit changes nothing");
+        w.columnsBox.Box.Text = "4";
+        Check(S.Columns == 4, "a number inside the limits is used as typed");
+
+        w.SwitchLook(true); // its message boxes are windows of the app, which a test can close
+        var items = files.Take(2).Select(ImageLoader.ReadInfo).ToList();
+        var ex = new ExportWindow(w, S.ForExport(2), items) { ShowActivated = false };
+        ex.Show();
+        Pump(100);
+        var box = Get<TextBox>(ex, "scaleBox");
+        foreach (var t in new[] { "2", "25", "250" }) box.Text = t;
+        Check(Get<double>(ex, "percent") == 200, $"a 250% export scale becomes 200% (got {Get<double>(ex, "percent")})");
+        box.Text = "NaN";
+        box.Text = "";
+        Check(Get<double>(ex, "percent") == 200, "text that is not a number leaves the scale alone");
+        // Enter presses Save without the box losing the focus: it must show the scale that is saved.
+        items[0].Path += ".gone"; // stops the save at its message, before the Windows save dialog
+        string shown = null;
+        WithDialog(d => shown = box.Text, () => { Call(ex, "Save"); PumpUntil(() => shown != null, 5000); });
+        Check(shown == "200", "saving puts the scale that is used back in the box: " + (shown ?? "no message"));
+        ex.Close();
+        w.SwitchLook(false);
+        w.Close();
+    }
+
+    // Fit shows the whole grid even when that takes a zoom under 1%.
+    static void FitsAHugeGrid(List<string> files)
+    {
+        var w = ShowWindow();
+        var items = Get<List<ImageItem>>(w, "items");
+        w.AddFiles(files);
+        PumpUntil(() => Get<int>(w, "loading") == 0, 20000);
+        foreach (var it in items) it.PixelH = 60000;
+        w.columnsBox.Value = 1;
+        Call(w, "Rebuild");
+        w.FitNow();
+        Pump(100);
+        var layout = Get<GridLayout>(w, "layout");
+        double shown = layout.Height * Get<ScaleTransform>(w, "zoomT").ScaleY;
+        Check(shown <= w.scroller.ActualHeight, $"Fit shows all of a {layout.Height:0} px high grid ({shown:0} px in a view of {w.scroller.ActualHeight:0})");
+        Check(Math.Abs(Math.Exp(w.zoomSlider.Value) - Get<double>(w, "zoom")) < 1e-6, "and the slider agrees with the zoom");
+        double fit = Get<double>(w, "zoom");
+        Call(w, "SetZoom", fit / 2, true);
+        Check(Math.Abs(Get<double>(w, "zoom") - fit) < 1e-9, "zooming out stops at the whole grid");
+        Call(w, "SetZoom", 0.5, true);
+        Check(Math.Abs(Get<double>(w, "zoom") - 0.5) < 1e-9, "and zooming in still works");
+        w.Close();
+    }
+
+    // Windows open no bigger than the screen has room for, or their bottom buttons are under the taskbar.
+    static void SmallScreens(List<string> files)
+    {
+        var room = SystemParameters.WorkArea;
+        var w = ShowWindow();
+        Check(w.Width <= room.Width && w.Height <= room.Height, $"the main window fits the screen ({w.Width} x {w.Height} in {room.Width} x {room.Height})");
+        w.SwitchLook(true);
+        var ex = new ExportWindow(w, new GridSettings(), files.Take(1).Select(ImageLoader.ReadInfo).ToList());
+        Check(ex.Width <= room.Width && ex.Height <= room.Height, $"the Export window fits the screen ({ex.Width} x {ex.Height} in {room.Width} x {room.Height})");
+        ex.Close();
+        w.SwitchLook(false);
+        w.Close();
+    }
+
+    // The new look's header buttons follow the grid, and the status line follows the selection.
+    static void ButtonsAndStatus(string dir, List<string> files)
+    {
+        var w = ShowWindow();
+        w.SwitchLook(true);
+        Pump(100);
+        var items = Get<List<ImageItem>>(w, "items");
+        var remove = Get<Button>(w.CurrentLayout, "removeButton");
+        var clear = Get<Button>(w.CurrentLayout, "clearButton");
+
+        Check(!clear.IsEnabled, "Clear all is off while there is nothing to clear");
+        w.AddFiles(new[] { Path.Combine(dir, "forty") });
+        Check(Get<int>(w, "loading") == 1 && clear.IsEnabled, "Clear all can stop the first load");
+        if (clear.IsEnabled) clear.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        PumpUntil(() => Get<int>(w, "loading") == 0, 20000);
+        Check(items.Count == 0 && !clear.IsEnabled, $"and it did ({items.Count} images)");
+        w.ClearAllNow();
+
+        w.AddFiles(files);
+        PumpUntil(() => Get<int>(w, "loading") == 0, 20000);
+        Call(w, "Select", 0);
+        Check(remove.IsEnabled && w.statusText.Text.StartsWith("Selected: "), "selecting a tile turns Remove on and names it");
+        Call(w, "Select", -1);
+        Check(!remove.IsEnabled && !w.statusText.Text.StartsWith("Selected: "), "deselecting it takes both back: " + w.statusText.Text);
+        Call(w, "Select", 0);
+        w.ClearAllNow();
+        Check(!remove.IsEnabled, "Remove is off once the grid is empty");
+        Check(w.statusText.Text == "Cleared.", "and the status still says so: " + w.statusText.Text);
+        w.SwitchLook(false);
+        w.Close();
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool SetKeyboardState(byte[] keys);
+
+    // AltGr reaches the app as Ctrl+Alt: typing AltGr+E (the euro sign, or a Polish letter) is not Ctrl+E.
+    static void AltGrIsNotCtrl()
+    {
+        var w = ShowWindow();
+        w.SwitchLook(true);
+        bool Press(Key key, params int[] held)
+        {
+            var state = new byte[256];
+            foreach (int vk in held) state[vk] = 0x80;
+            var e = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(w), 0, key) { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+            // The grid is empty, so Export only says there is nothing to export; WithDialog closes that.
+            WithDialog(d => { }, () => { SetKeyboardState(state); w.RaiseEvent(e); });
+            SetKeyboardState(new byte[256]);
+            return e.Handled;
+        }
+        const int Ctrl = 0x11, LeftCtrl = 0xA2, Alt = 0x12, RightAlt = 0xA5;
+        Check(Press(Key.E, Ctrl, LeftCtrl), "Ctrl+E opens the export");
+        Check(!Press(Key.E, Ctrl, LeftCtrl, Alt, RightAlt), "AltGr+E is left to the box being typed in");
+        w.SwitchLook(false);
+        w.Close();
+    }
+
+    // The new look's messages can list fifteen long paths: all of the text can be reached.
+    static void LongMessages()
+    {
+        var w = ShowWindow();
+        w.SwitchLook(true);
+        string text = string.Join("\n", Enumerable.Range(1, 40).Select(n => "line " + n));
+        double shown = 0, needed = 0;
+        WithDialog(d =>
+        {
+            var body = Descendants(d).OfType<TextBlock>().First(t => t.Text == text);
+            shown = body.ActualHeight;
+            needed = 40 * body.LineHeight;
+        }, () => Dialogs.Show(w, "Long", text, MessageBoxButton.OK, MessageBoxImage.Warning));
+        Check(needed > 0 && shown >= needed - 1, $"a long message is not cut off ({shown:0} of {needed:0} px)");
+        w.SwitchLook(false);
+        w.Close();
+    }
+
+    // Closing the Settings panel straight after moving the page-size slider still applies it.
+    static void PageSizeOnClose()
+    {
+        var w = ShowWindow();
+        w.SwitchLook(true);
+        Pump(100);
+        Get<Button>(w.CurrentLayout, "settingsButton").RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        Pump(50);
+        var panel = Get<Border>(w.CurrentLayout, "sidePanel");
+        Descendants(panel).OfType<Slider>().Single().Value = 100;
+        Call(w.CurrentLayout, "ClosePanel", false);
+        Pump(700);
+        Check(Get<Settings>(w, "settings").Get("pageSize", "") == "100" && Math.Abs(Theme.Page - 1) < 1e-9, $"the page size chosen just before closing is kept ({Theme.Page})");
+        w.SetPageSize(90);
+        w.SwitchLook(false);
+        w.Close();
+    }
+
+    /// <summary>Runs something that may open one of the new look's dialogs: looks at the dialog, then closes it.</summary>
+    static void WithDialog(Action<Window> look, Action act)
+    {
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+        timer.Tick += (s, e) =>
+        {
+            foreach (var d in Application.Current.Windows.OfType<NewDialog>().Where(d => d.IsLoaded).ToList())
+            {
+                try { look(d); }
+                finally { d.Close(); }
+            }
+        };
+        timer.Start();
+        try { act(); }
+        finally { timer.Stop(); }
+    }
+
+    static IEnumerable<DependencyObject> Descendants(DependencyObject o)
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(o); i++)
+        {
+            var c = VisualTreeHelper.GetChild(o, i);
+            yield return c;
+            foreach (var d in Descendants(c)) yield return d;
         }
     }
 
