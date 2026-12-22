@@ -27,13 +27,18 @@ log = logging.getLogger("rulzmusic")
 REPO_ID = re.compile(r"^[A-Za-z0-9][\w.-]{0,95}/[A-Za-z0-9][\w.-]{0,95}$")
 COMPANIONS = (".workflow.json", ".NOTICE.txt", ".LICENSE.md")
 MAX_SAMPLES = 4
+DELTA_NAME = "finetune-delta.safetensors"  # rulzmusic.core.loop.DELTA_FILE (importing it loads torch)
 PUBLISHABLE_RIGHTS = ("own", "licensed", "public-domain", "other")
 BASE_MODELS = {
     "acestep15": {"base": "ACE-Step/acestep-v15-base", "sft": "ACE-Step/acestep-v15-sft",
                   "xl-base": "ACE-Step/acestep-v15-xl-base", "xl-sft": "ACE-Step/acestep-v15-xl-sft"},
     "stableaudio3": {v: f"stabilityai/stable-audio-3-{v}" for v in ("small-music-base", "small-sfx-base", "medium-base")},
+    "yue2": {"3b": "m-a-p/YuE2-3B"},
+    "heartmula": {"3b": "HeartMuLa/HeartMuLa-oss-3B-happy-new-year"},
 }
-FAMILY_NAMES = {"acestep15": "ACE-Step 1.5", "stableaudio3": "Stable Audio 3"}
+DEFAULT_VARIANTS = {"acestep15": "base", "stableaudio3": "small-music-base", "yue2": "3b", "heartmula": "3b"}
+FAMILY_NAMES = {"acestep15": "ACE-Step 1.5", "stableaudio3": "Stable Audio 3", "yue2": "YuE2",
+                "heartmula": "HeartMuLa"}
 RIGHTS_TEXT = {"own": "the songs are the trainer's own work", "licensed": "the songs were used under a licence",
                "public-domain": "the songs are in the public domain", "other": "see the note below"}
 
@@ -56,9 +61,11 @@ def run_config(run: str | Path) -> dict:
 
 def lora_files(run: str | Path) -> list[str]:
     """The LoRA files at the top of a run folder that can be published (the run's own, kept checkpoints, LoRAs
-    extracted from a fine-tune), newest first. Stable Audio 3's `_sa3` copy goes along with its LoRA instead."""
+    extracted from a fine-tune), newest first. Stable Audio 3's `_sa3` copy goes along with its LoRA instead; a
+    fine-tune's delta file is no LoRA."""
     run = Path(run)
-    files = [p for p in run.glob("*.safetensors") if p.is_file() and not p.stem.endswith("_sa3")]
+    files = [p for p in run.glob("*.safetensors") if p.is_file() and not p.stem.endswith("_sa3")
+             and p.name != DELTA_NAME]
     return [p.name for p in sorted(files, key=lambda p: p.stat().st_mtime, reverse=True)]
 
 
@@ -69,13 +76,17 @@ def companions(lora: Path) -> list[Path]:
 
 
 def lora_metadata(lora: Path) -> dict[str, str]:
+    """The file's metadata; ACE-Step's and Stable Audio 3's `rulzmusic_<name>` entries also as `<name>`, which is how
+    YuE2 and HeartMuLa write them."""
     try:
         from safetensors import safe_open
 
         with safe_open(str(lora), framework="pt") as f:
-            return dict(f.metadata() or {})
+            raw = dict(f.metadata() or {})
     except Exception as e:  # noqa: BLE001
         raise PublishError(f"{lora.name} is not a readable .safetensors file: {e}") from None
+    prefix = "rulzmusic_"
+    return {**{k[len(prefix):]: v for k, v in raw.items() if k.startswith(prefix)}, **raw}
 
 
 def lora_step(meta: dict[str, str]) -> int | None:
@@ -139,35 +150,45 @@ def _yaml_str(value: str) -> str:
 
 
 def model_card(cfg: dict, lora: Path, meta: dict[str, str], rights: dict[str, str], repo_id: str,
-               samples: list[str], tag: str = "", rights_note: bool = False) -> str:
+               samples: list[str], tag: str = "", rights_note: bool = False, samples_step: int | None = None) -> str:
     family = str(cfg.get("family") or "acestep15")
     model = cfg.get("model") if isinstance(cfg.get("model"), dict) else {}
     train = cfg.get("train") if isinstance(cfg.get("train"), dict) else {}
-    variant = str(model.get("variant") or ("base" if family == "acestep15" else "small-music-base"))
+    variant = str(model.get("variant") or DEFAULT_VARIANTS.get(family, ""))
     base = BASE_MODELS.get(family, {}).get(variant, "")
-    adapter = str(model.get("adapter") or "lora")
+    extracted = bool(meta.get("finetune"))  # a plain LoRA taken from a full fine-tune, whatever the run's adapter says
+    adapter = "lora" if extracted else str(model.get("adapter") or "lora")
     kind = adapter.upper() if adapter != "lokr" else "LoKr"
-    if model.get("dora"):
+    if model.get("dora") and not extracted:
         kind += " with DoRA"
     name = repo_id.split("/", 1)[1]
     sa3 = family == "stableaudio3"
-    front = ["---", f"base_model: {base}" if base else None, "library_name: comfyui",
+    comfy = family != "heartmula"  # ComfyUI has no HeartMuLa nodes
+    front = ["---", f"base_model: {base}" if base else None, "library_name: comfyui" if comfy else None,
              "tags:", "- lora", f"- {family}", "- text-to-audio", "- music", "- rulz-music-trainer",
-             "license: other" if sa3 else None,
+             "license: other" if sa3 else "license: cc-by-nc-4.0" if family == "yue2" else None,
              "license_name: stability-ai-community" if sa3 else None,
              "---"]
     lines = [l for l in front if l is not None]
     lines += ["", f"# {name}", "",
-              f"A {kind} for {FAMILY_NAMES.get(family, family)} ({variant}), trained with "
+              f"A {kind} {'extracted from a full fine-tune of' if extracted else 'for'} "
+              f"{FAMILY_NAMES.get(family, family)} ({variant}), trained with "
               "[RulZ Music Trainer](https://github.com/speedyrulz/RulZ-AI-Tools-Suite).", ""]
     if tag:
         lines += [f"Put **{tag}** in your caption: the songs it was trained on were captioned with it.", ""]
-    lines += ["## Use it", "",
-              f"- **ComfyUI:** put `{lora.name}` in `models/loras` and load it with *LoraLoaderModelOnly* on the "
-              f"{FAMILY_NAMES.get(family, family)} model. "
-              + (f"`{lora.stem}.workflow.json` is a ready workflow: drag it into ComfyUI. " if
-                 lora.with_name(lora.stem + ".workflow.json").is_file() else "")
-              + "Start at strength 1 and try 0.5 to 1.25."]
+    lines += ["## Use it", ""]
+    if comfy:
+        # YuE2's file also holds keys for the text encoder (its token expert), which the model-only node skips
+        loader = "LoraLoader* (model and CLIP)" if family == "yue2" else "LoraLoaderModelOnly*"
+        lines.append(f"- **ComfyUI:** put `{lora.name}` in `models/loras` and load it with *{loader} on the "
+                     f"{FAMILY_NAMES.get(family, family)} model. "
+                     + (f"`{lora.stem}.workflow.json` is a ready workflow: drag it into ComfyUI. " if
+                        lora.with_name(lora.stem + ".workflow.json").is_file() else "")
+                     + "Start at strength 1 and try 0.5 to 1.25.")
+    else:
+        lines.append(f"- `{lora.name}` names its layers after heartlib's own parameters (`<module>.lora_A.weight` and "
+                     "`<module>.lora_B.weight`, alpha / rank already in lora_B), for a loader that merges such files. "
+                     "ComfyUI has no built-in HeartMuLa nodes.")
     if sa3 and lora.with_name(lora.stem + "_sa3.safetensors").is_file():
         lines.append(f"- **Stability's own code:** `{lora.stem}_sa3.safetensors`.")
     lines += ["", "## Training", "", "| Setting | Value |", "| --- | --- |",
@@ -175,7 +196,7 @@ def model_card(cfg: dict, lora: Path, meta: dict[str, str], rights: dict[str, st
     if adapter == "lokr":
         lines.append(f"| LoKr factor | {model.get('lokr_factor', 8)} |")
     else:
-        lines.append(f"| Rank / alpha | {model.get('rank', '')} / {model.get('alpha', '')} |")
+        lines.append(f"| Rank / alpha | {meta.get('rank') or model.get('rank', '')} / {meta.get('alpha') or model.get('alpha', '')} |")
     step = lora_step(meta)
     rows = [("Steps", step if step is not None else train.get("steps")), ("Learning rate", train.get("lr")),
             ("Gradient accumulation", train.get("grad_accum")), ("Crop length (s)", model.get("max_seconds")),
@@ -190,12 +211,16 @@ def model_card(cfg: dict, lora: Path, meta: dict[str, str], rights: dict[str, st
     if rights_note and rights.get("note"):
         lines += ["", f"> {rights['note']}"]
     if samples:
-        lines += ["", "## Samples", "", "Rendered during training, at the step of this LoRA:", ""]
+        at = "" if samples_step is None else \
+            ", at the step of this LoRA" if samples_step == step else f", at step {samples_step}"
+        lines += ["", "## Samples", "", f"Rendered during training{at}:", ""]
         lines += [f"- [{Path(s).name}](samples/{Path(s).name})" for s in samples]
     if sa3:
         lines += ["", "## Licence", "",
                   "Stable Audio 3 is under the Stability AI Community License: this LoRA comes with the base model's "
                   "licence and notice files, which must stay with it. Powered by Stability AI."]
+    elif family in ("yue2", "heartmula") and meta.get("license"):
+        lines += ["", "## Licence", "", meta["license"]]
     else:
         lines += ["", "## Licence", "", "The base model's licence applies to the base model; see its model page."]
     return "\n".join(lines).rstrip() + "\n"
@@ -230,7 +255,9 @@ def stage(run: str | Path, lora_name: str, repo_id: str, folder: str | Path, inc
         for s in samples:
             shutil.copy2(s, folder / "samples" / s.name)
             names.append(f"samples/{s.name}")
-    card = model_card(cfg, lora, meta, rights, repo_id, [s.name for s in samples], custom_tag(cfg), rights_note)
+    at = re.fullmatch(r"step-(\d+)", samples[0].parent.name) if samples else None
+    card = model_card(cfg, lora, meta, rights, repo_id, [s.name for s in samples], custom_tag(cfg), rights_note,
+                      int(at.group(1)) if at else None)
     if sa3_license:
         card = card.replace("license_name: stability-ai-community\n",
                             "license_name: stability-ai-community\nlicense_link: LICENSE.md\n", 1)

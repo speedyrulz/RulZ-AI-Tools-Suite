@@ -819,6 +819,19 @@ def default_scorer_factory(prepare: dict, device: str):
                                   hf_cache_dir=prepare.get("hf_cache_dir") or None)
 
 
+def load_score_models(scorer) -> None:
+    """Download and load the scoring models this run uses now, not inside the first scored set: that is the self-check,
+    whose seconds tell the instance how fast this PC is. One that does not load is marked broken by the scorer."""
+    from .probes import Scorer
+
+    if not isinstance(scorer, Scorer):
+        return
+    for name in ("clap", "lyrics", "aesthetics"):
+        if name != "lyrics" or (scorer.supports_lyrics and not scorer.instrumental):  # (else it is never scored)
+            scorer._model(name)
+    scorer.offload()
+
+
 # MT: amendment 11, one class for the in-process path and every pool worker (RT's Renderer lives in probeworker.py)
 class Renderer:
     """Renders and scores songs on one GPU. In this process for one GPU, and inside each worker process of the pool.
@@ -844,6 +857,7 @@ class Renderer:
     def load(self, prepare: dict | None) -> dict:
         self.stage, self.nets = self.stage_factory(prepare, self.device)
         self.scorer = self.scorer_factory(prepare, self.device) if self.scorer_factory else None
+        load_score_models(self.scorer)
         self.info = device_info(self.device)
         self.rendered_on = f"{self.host} {self.info['gpu']}"
         return dict(self.info)
@@ -1011,6 +1025,8 @@ class Helper:
         self.next_prepare = 0.0
         self.not_ready_reason = ""
         self.rounds_done = 0
+        self.claims: set[tuple] = set()  # (run token, round) this helper claimed and has not put back
+        self.given_back: set[str] = set()  # rounds this helper lost in claimed/ and put back once
         self.tries = 0
         self.next_connect = 0.0
         self.wtries, self.wnext = 0, 0.0  # the worker's own backoff
@@ -1092,11 +1108,37 @@ class Helper:
                 self.status.update(state="not_ready", job=job, message=self.not_ready_reason)
             else:
                 self._start(self._prepare, entry)
+        elif self._give_back(job, entry.get("claimed")):
+            self.status.touch()  # the next look finds the round where it now is
         elif mine:
             self.status.update(job=job, behind=len(mine) - 1)
             self._start(self._render, entry, sorted(mine, key=lambda r: (self._kind(r) != "probe", r))[0])
         else:
             self.status.update(state="ready", job=job, behind=0, message=self.pool_note)
+
+    def _give_back(self, job: str, claimed) -> bool:
+        """Rounds this helper claimed that are still in claimed/ while its worker is idle: the connection dropped during
+        the round. The heartbeats go on, so the instance would wait for them. Each goes back to rounds/ once and is
+        rendered again; the second time it goes to failed/, so the instance renders it. True when one moved.
+        Any other round there may be in work at a second helper (another PC, another WebUI): left to the instance."""
+        base, moved = f"{job}/remote_render", False
+        for name in claimed or []:
+            if not isinstance(name, str) or not ROUND_NAME.fullmatch(name) or (self.token, name) not in self.claims:
+                continue
+            again = name in self.given_back
+            if again:
+                try:
+                    self.hb.write_json(f"{base}/claimed/{name}/error.json",
+                                       {"error": "the connection dropped twice during this round"})
+                except BridgeError:  # the instance took it back meanwhile
+                    continue
+            else:  # before the rename: from then on another helper may claim it, also when the reply is lost
+                self.claims.discard((self.token, name))
+            if self.hb.rename(f"{base}/claimed/{name}", f"{base}/{'failed' if again else 'rounds'}/{name}"):
+                log.warning("Round %s was left unfinished: %s", name, "failed" if again else "rendering it again")
+                self.given_back.add(name)
+                moved = True
+        return moved
 
     @staticmethod
     def _kind(round_name: str) -> str:
@@ -1138,6 +1180,7 @@ class Helper:
         self.local, self.scores, self.set_seconds = {}, [], {}
         self.last_beat = 0.0
         self.rounds_done = 0
+        self.given_back = set()
         self.pool_note, self.pool_lost = "", False
         self.status.update(rounds_done=0, last_round="", last_seconds=0.0, gpus=[])
 
@@ -1468,6 +1511,7 @@ class Helper:
         started = time.monotonic()
         if not w.rename(f"{base}/rounds/{name}", f"{base}/claimed/{name}"):
             return  # the trainer took it back first
+        self.claims.add((self.token, name))  # (only a sure claim: a lost reply may hide that another helper won)
         claim_time = time.monotonic() - started
         claimed = f"{base}/claimed/{name}"
         pool = self.pool  # (once: the tick thread may free it when the run ends)

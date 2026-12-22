@@ -42,9 +42,11 @@ fi
 export HF_HUB_ENABLE_HF_TRANSFER="${HF_HUB_ENABLE_HF_TRANSFER:-0}"
 
 args=()
+set -f  # the patterns are for the bucket, not for the files in this folder
 for pat in ${RULZMUSIC_MODEL_INCLUDE:-}; do
     args+=(--include "${pat}")
 done
+set +f
 
 mkdir -p "${DEST}"
 rm -f "${DEST}/.download_complete"

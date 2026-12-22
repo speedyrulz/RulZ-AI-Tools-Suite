@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from ..prep.store import fields_to_prepare, wanted_fields
+from ..prep.store import fields_to_prepare, song_in_dataset, wanted_fields
 
 FIELDS = ("caption", "lyrics", "bpm", "keyscale")  # the fields the page shows and edits
 FIELD_LABELS = {"caption": "caption", "lyrics": "lyrics", "bpm": "BPM", "keyscale": "key"}
@@ -252,7 +252,8 @@ def missing_count(rows: list[dict], form: dict[str, Any] | None = None, dataset:
         count += 1 if missing else 0
     if dup is not None and rows and count == 0:
         try:
-            rels = [Path(r["path"]).resolve().relative_to(Path(dataset).resolve()).as_posix() for r in rows]
+            placed = [song_in_dataset(dataset, r["path"]) for r in rows]  # a linked song keeps its place in the dataset
+            rels = [song.relative_to(root).as_posix() for root, song in placed]
             current = dup.report_current(Path(dataset), rels)
         except Exception:  # noqa: BLE001
             current = True

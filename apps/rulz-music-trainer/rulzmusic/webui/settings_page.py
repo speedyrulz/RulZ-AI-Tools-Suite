@@ -213,6 +213,7 @@ def build() -> None:
         def save() -> None:
             # Only the three folder fields are written, onto the file as it is now: this page was built earlier, and
             # another tab may have changed other fields since (the accepted model licence, the look).
+            before = str(st.settings.effective_output_dir())
             try:
                 saved = settings_mod.update(output_dir=(output.value or "").strip(),
                                             dataset_dir=(dataset_dir.value or "").strip(),
@@ -220,7 +221,9 @@ def build() -> None:
             except OSError as e:
                 notify_error(f"Could not save the settings: {e}")
                 return
-            st.form["output_root"] = str(saved.effective_output_dir())  # also back to the default when cleared
+            now = str(saved.effective_output_dir())
+            if now != before:  # also back to the default when cleared; else the Train page keeps a folder of its own
+                st.form["output_root"] = now
             st.dataset_dir = saved.dataset_dir or st.dataset_dir
             notify_ok("Settings saved.")
 

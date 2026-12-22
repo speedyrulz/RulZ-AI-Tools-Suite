@@ -9,6 +9,8 @@ separately), so it is checked here and left out of the `RunConfig` that is built
 from __future__ import annotations
 
 import dataclasses
+import math
+import os
 import re
 import stat
 from pathlib import Path
@@ -182,7 +184,7 @@ def ranks_of(form: dict) -> list[int]:
             number = float(item)
         except (TypeError, ValueError):
             raise ValueError("extract ranks must be whole numbers, like 64 or 32, 64") from None
-        if isinstance(item, bool) or number != int(number):
+        if isinstance(item, bool) or not math.isfinite(number) or number != int(number):
             raise ValueError("extract ranks must be whole numbers, like 64 or 32, 64")
         ranks.append(int(number))
     return ranks
@@ -201,7 +203,7 @@ def finetune_of(form: dict) -> dict[str, Any] | None:
 
 def list_deltas(output_root: str | Path) -> dict[str, str]:
     """{path: label} of the fine-tune delta files in the run folders of `output_root`, newest first."""
-    root = Path(str(output_root or ""))
+    root = Path(os.path.expanduser(str(output_root or "")))
     found: list[tuple[float, Path, int]] = []
     try:
         entries = list(root.iterdir()) if root.is_dir() else []
@@ -266,7 +268,7 @@ def _int(form: dict, key: str) -> int:
         number = float(value)
     except (TypeError, ValueError):
         raise ValueError(f"{key.replace('_', ' ')} must be a whole number") from None
-    if number != int(number):
+    if not math.isfinite(number) or number != int(number):
         raise ValueError(f"{key.replace('_', ' ')} must be a whole number")
     return int(number)
 
@@ -293,8 +295,13 @@ def _optional_float(form: dict, key: str) -> float | None:
         raise ValueError(f"{key.replace('_', ' ')} must be a number") from None
 
 
+def output_root_of(form: dict) -> Path:
+    """The form's output folder, with a leading ~ as the home folder (like the Settings page's)."""
+    return Path(os.path.expanduser(str(form.get("output_root") or "")))
+
+
 def job_dir_of(form: dict) -> Path:
-    return Path(str(form.get("output_root") or "")) / str(form.get("name") or "")
+    return output_root_of(form) / str(form.get("name") or "")
 
 
 def prompts_of(form: dict) -> list[dict[str, str]]:
@@ -309,7 +316,7 @@ def _parse_seed_item(value: Any) -> int:
         number = float(value)
     except (TypeError, ValueError):
         raise ValueError("probes.seeds must be a non-empty list of different whole numbers") from None
-    if number != int(number):
+    if not math.isfinite(number) or number != int(number):
         raise ValueError("probes.seeds must be a non-empty list of different whole numbers")
     return int(number)
 

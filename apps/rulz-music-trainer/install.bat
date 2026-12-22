@@ -22,7 +22,10 @@ set "TORCH_INDEX=%~1"
 if "%TORCH_INDEX%"=="" for /f "delims=" %%u in ('%PY% scripts\torch_index.py') do set "TORCH_INDEX=%%u"
 if "%TORCH_INDEX%"=="" set "TORCH_INDEX=https://download.pytorch.org/whl/cu130"
 rem torchaudio comes from the same index: the beat tracker needs it, and a torchaudio from PyPI would replace CUDA torch
-"%PY%" -m pip install --upgrade "torch>=2.9" torchaudio --index-url %TORCH_INDEX%
+rem with an index URL, --force-reinstall: pip counts an installed 2.9.1+cu130 as newer than 2.9.1+cu126 and keeps it
+set "FORCE="
+if not "%~1"=="" set "FORCE=--force-reinstall"
+"%PY%" -m pip install --upgrade %FORCE% "torch>=2.9" torchaudio --index-url %TORCH_INDEX%
 if errorlevel 1 goto :fail
 
 :requirements

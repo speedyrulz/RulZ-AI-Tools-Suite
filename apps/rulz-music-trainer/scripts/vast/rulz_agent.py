@@ -393,8 +393,9 @@ def update_state() -> dict | None:
 
 
 def cmd_status(args) -> int:
-    data = machine_status()
-    current = current_job_dir()
+    state = busy()
+    data = machine_status(state)
+    current = running_dir(state) or current_job_dir()  # MT: a race's run is in no job record
     if current is not None:
         status = read_json(current / "status.json", {}) or {}
         data["job"] = dict(status_brief(status), job=current.name, run_id=status.get("run_id"), entry=entry_of(current))
@@ -534,7 +535,7 @@ def cmd_snapshot(args) -> int:
     data["watchdog"] = watchdog_block(data["now"])
     data["autostop"] = autostop_block()
     data["boot_timer"] = boot_timer_contact()
-    current = current_job_dir()
+    current = running_dir(state) or current_job_dir()  # MT: a race's run is in no job record
     if current is not None:
         status = read_json(current / "status.json", {}) or {}
         data["job"] = dict(status_brief(status), job=current.name, running=job_dir_busy(current, state),
@@ -1552,6 +1553,8 @@ def cmd_file_done(args) -> int:
             record = sent_record(f"{rel}/{name}")
             if sha and not (record and record.get("sha256") == sha and record.get("size") == size):
                 if sha256_file(f) != sha.lower():
+                    f.unlink()  # as a single file's part: file-state then lists it as missing and it is sent again
+                    sent_record_path(f"{rel}/{name}").unlink(missing_ok=True)
                     show({"path": rel, "state": "mismatch", "file": name})
                     return 1
             total += size
@@ -1674,27 +1677,29 @@ class Progress:
     def __init__(self, job, size):
         self.job, self.size, self.done = job, size, 0
         self.lock, self.last, self.started = threading.Lock(), 0.0, time.time()
+        self.writing = threading.Lock()  # one writer of the state file at a time
 
     def add(self, n):
         with self.lock:
             self.done += n
 
     def write(self, state="running", error=None, force=False):
-        now = time.time()
-        if not force and now - self.last < 1.0:
-            return
-        self.last = now
-        data = {"dest": self.job["dest"], "state": state, "done": min(self.done, self.size), "size": self.size,
-                "pid": os.getpid(), "updated": now, "error": error,
-                "speed": round(self.done / max(1.0, now - self.started))}
-        try:
-            data["created"] = __import__("psutil").Process().create_time()
-        except Exception:
-            data["created"] = None
-        tmp = self.job["state"] + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f)
-        os.replace(tmp, self.job["state"])
+        with self.writing:
+            now = time.time()
+            if not force and now - self.last < 1.0:
+                return
+            self.last = now
+            data = {"dest": self.job["dest"], "state": state, "done": min(self.done, self.size), "size": self.size,
+                    "pid": os.getpid(), "updated": now, "error": error,
+                    "speed": round(self.done / max(1.0, now - self.started))}
+            try:
+                data["created"] = __import__("psutil").Process().create_time()
+            except Exception:
+                data["created"] = None
+            tmp = self.job["state"] + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+            os.replace(tmp, self.job["state"])
 
 
 def sha256_file(path):

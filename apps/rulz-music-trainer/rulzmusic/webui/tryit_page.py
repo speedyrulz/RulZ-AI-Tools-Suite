@@ -76,7 +76,7 @@ def run_defaults(run_dir: str | Path) -> dict[str, Any]:
             out[key] = samples[key]
     prompt = _first_prompt(cfg)
     out.update(caption=prompt["caption"], lyrics=prompt["lyrics"], family=cfg.family,
-               lyrics_supported=cfg.family == "acestep15")
+               lyrics_supported=cfg.family != "stableaudio3")  # the others sing
     return out
 
 
@@ -281,17 +281,21 @@ def build() -> None:
             elif not jobs:
                 results.clear()
                 view["painted"] = None
+                view["paint"] = view.get("paint", 0) + 1
 
         async def paint(job: str | None) -> None:
             """The renders of a job as a grid: one row per prompt, one player per strength."""
             if not job:
                 return
             status = await run.io_bound(read_status, job) or {}
+            if job != jobs_sel.value:  # another job was chosen while reading
+                return
             renders = [r for r in status.get("renders") or [] if isinstance(r, dict)]
             key = (job, len(renders), status.get("state"))
             if key == view["painted"]:
                 return
             view["painted"] = key
+            view["paint"] = mine = view.get("paint", 0) + 1  # a newer call replaces this one while its players load
             results.clear()
             run_dir = str(Path(job).parent.parent)
             audio.ROOTS.add(run_dir)
@@ -318,6 +322,8 @@ def build() -> None:
                                 ui.label("Base model" if s is None else f"Strength {s:g}").classes("text-sm")
                                 if r is not None:
                                     await audio_player(run_dir, Path(job) / r["path"])
+                                    if view["paint"] != mine:
+                                        return
                 with ui.row().classes("gap-2 items-center"):
                     for label in labels:
                         s = strengths_of[label]

@@ -443,8 +443,9 @@ class Api:
 
     def ssh_keys(self) -> list[str]:
         data = self.get("/api/v0/ssh/")
-        rows = data if isinstance(data, list) else data.get("keys") or data.get("ssh_keys") if isinstance(data, dict) \
-            else None
+        rows = data
+        if isinstance(data, dict):  # (an account without a key: an empty list)
+            rows = data.get("keys") if data.get("keys") is not None else data.get("ssh_keys")
         if not isinstance(rows, list):
             raise MarketError("vast.ai sent a key list the app could not read.", "unreadable", False)
         out = []
@@ -724,7 +725,8 @@ def _template_image(template: dict | None) -> tuple[str, float | None]:
     t = template or BUILTIN
     image = _text(t.get("image")) or BUILTIN_IMAGE
     tag = _text(t.get("tag"))
-    return (f"{image}:{tag}" if tag else image), (num(t.get("cuda")) or _tag_cuda(tag))
+    tagged = ":" in image.rsplit("/", 1)[-1]  # some templates have the tag in the image too
+    return (f"{image}:{tag}" if tag and not tagged else image), (num(t.get("cuda")) or _tag_cuda(tag))
 
 
 def _gpu_count_bounds(f: dict) -> tuple[int | None, int | None]:
@@ -1245,7 +1247,7 @@ def local_public_keys(ssh_dir: Path | None = None) -> list[str]:
     paths = []
     own = os.environ.get(music_identity.VAST_KEY_ENV)  # MT: the same variable as rulz_remote.ENV_KEY
     if own:
-        paths.append(Path(own + ".pub"))
+        paths.append(Path(own + ".pub").expanduser())  # (ssh -i takes a ~ too)
     base = ssh_dir or Path.home() / ".ssh"
     paths += [base / n for n in SSH_KEY_NAMES]
     keys = []
@@ -1479,10 +1481,14 @@ class Market:
     # -- ssh
 
     def ssh_key_state(self) -> str:
-        """`missing` (no public key on this PC), `on_account` or `not_on_account`."""
+        """`missing` (no public key on this PC), `on_account` or `not_on_account`. With RULZMUSIC_VAST_KEY set only the
+        key it names counts: ssh -i does not try the others."""
         keys = local_public_keys(self.ssh_dir)
         if not keys:
             return "missing"
+        own = os.environ.get(music_identity.VAST_KEY_ENV)
+        if own and Path(own + ".pub").expanduser().is_file():  # (without its .pub nothing is known about it)
+            keys = keys[:1]
         have = {_key_material(k) for k in self.api.ssh_keys()}
         return "on_account" if any(_key_material(k) in have for k in keys) else "not_on_account"
 
