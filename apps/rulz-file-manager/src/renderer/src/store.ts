@@ -444,6 +444,14 @@ export class FileManagerStore {
     this.set({ sel: S.click(this.state.sel, this.state.keys, path, mods), menu: null })
   }
 
+  /** A drag starts on this item: the selection goes along when the item is part of it, else the item alone. */
+  async dragOut(path: string): Promise<void> {
+    const { sel, keys } = this.state
+    const others = sel.selected.has(path) ? keys.filter((k) => k !== path && sel.selected.has(k)) : []
+    const r = await this.api.dragOut([path, ...others])
+    if (!r.ok) this.toast(r.error, 'error')
+  }
+
   clearSelection(): void {
     if (this.state.sel.selected.size > 0 || this.state.sel.focus !== null) this.set({ sel: S.emptySelection })
   }

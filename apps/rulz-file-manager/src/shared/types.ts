@@ -202,6 +202,8 @@ export interface FileManagerApi {
   /** The pinned folders changed, in this window or another. */
   onPins(listener: (pinned: string[]) => void): () => void
 
+  /** Hands these files to a drag of Windows, for other apps: they can copy or link them, never move them. The pressed one is first. */
+  dragOut(paths: string[]): Promise<Result<null>>
   /** Remembers the view of one folder. */
   setFolderView(folder: string, view: ViewMode): Promise<Result<null>>
   /** A folder's view changed, in this window or another: all of them. */

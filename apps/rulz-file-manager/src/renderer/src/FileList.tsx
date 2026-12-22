@@ -95,6 +95,37 @@ function onScrollbar(e: MouseEvent): boolean {
   return (e.clientX - r.left) / scale >= el.clientLeft + el.clientWidth || (e.clientY - r.top) / scale >= el.clientTop + el.clientHeight
 }
 
+/**
+ * Clicks and drags on the items. A press on an item that is already selected may be the start of a drag of the whole
+ * selection, so it changes the selection only when the button is let go without one, as in File Explorer.
+ */
+function useItemMouse(store: FileManagerStore): Pick<React.HTMLAttributes<HTMLDivElement>, 'onMouseDown' | 'onClick' | 'onDragStart'> {
+  const later = useRef<string | null>(null)
+  const pathOf = (e: MouseEvent): string | undefined => (e.target as HTMLElement).closest<HTMLElement>('[data-path]')?.dataset.path
+  return {
+    onMouseDown: (e) => {
+      later.current = null
+      if (e.button !== 0 || onScrollbar(e)) return
+      const path = pathOf(e)
+      if (!path) {
+        if ((e.target as HTMLElement).closest('.fm-head') === null) store.clearSelection()
+      } else if (!e.shiftKey && store.getState().sel.selected.has(path)) later.current = path
+      else store.clickItem(path, modsOf(e))
+    },
+    onClick: (e) => {
+      const path = later.current
+      later.current = null
+      if (path !== null && path === pathOf(e)) store.clickItem(path, modsOf(e))
+    },
+    onDragStart: (e) => {
+      e.preventDefault() // the page's own drag carries no files: Windows gets one from the main process
+      later.current = null
+      const path = pathOf(e)
+      if (path) void store.dragOut(path)
+    }
+  }
+}
+
 /** The items to draw: those in view, and the one being renamed, whose field must not go away when it is scrolled out. */
 function drawn(win: { start: number; end: number }, s: FMState): number[] {
   const out: number[] = []
@@ -192,19 +223,14 @@ export function DetailsView({ s, store }: ListProps): React.JSX.Element {
     if (row?.dataset.path) store.contextOnItem(row.dataset.path, e.clientX, e.clientY)
     else store.contextOnEmpty(e.clientX, e.clientY)
   }
-  const onMouseDown = (e: MouseEvent): void => {
-    if (e.button !== 0 || onScrollbar(e)) return
-    const row = (e.target as HTMLElement).closest<HTMLElement>('[data-path]')
-    if (row?.dataset.path) store.clickItem(row.dataset.path, modsOf(e))
-    else if ((e.target as HTMLElement).closest('.fm-head') === null) store.clearSelection()
-  }
+  const mouse = useItemMouse(store)
 
   const rows: React.JSX.Element[] = []
   for (const i of drawn(win, s)) {
     const e = s.rows[i] as Entry
     const kind = fileKind(e.name, e.isFolder)
     rows.push(
-      <div key={e.path} role="row" id={`fm-item-${i}`} aria-rowindex={i + 2} aria-selected={s.sel.selected.has(e.path)} data-path={e.path} className={rowClass(s, e)} style={{ gridTemplateColumns: template, top: i * ROW_HEIGHT, height: ROW_HEIGHT }}
+      <div key={e.path} role="row" id={`fm-item-${i}`} aria-rowindex={i + 2} aria-selected={s.sel.selected.has(e.path)} draggable={s.renaming?.path !== e.path} data-path={e.path} className={rowClass(s, e)} style={{ gridTemplateColumns: template, top: i * ROW_HEIGHT, height: ROW_HEIGHT }}
         onDoubleClick={(ev) => { if ((ev.target as HTMLElement).closest('input')) return; void store.openSelected() }}>
         {columns.map((c) => {
           if (c === 'name') {
@@ -239,7 +265,7 @@ export function DetailsView({ s, store }: ListProps): React.JSX.Element {
       aria-activedescendant={focusIndex >= win.start && focusIndex < win.end ? `fm-item-${focusIndex}` : undefined}
       onScroll={sc.onScroll}
       onKeyDown={onKeyDown}
-      onMouseDown={onMouseDown}
+      {...mouse}
       onContextMenu={onContext}
     >
       <div role="row" aria-rowindex={1} className="fm-head" style={{ gridTemplateColumns: template, height: HEAD_HEIGHT }}>
@@ -305,6 +331,7 @@ function Tile(props: { entry: Entry; index: number; left: number; top: number; w
       role="option"
       id={`fm-item-${props.index}`}
       aria-selected={s.sel.selected.has(e.path)}
+      draggable={s.renaming?.path !== e.path}
       data-path={e.path}
       className={`fm-tile ${rowClass(s, e).replace('fm-row', '')}`}
       style={{ left: props.left, top: props.top, width: props.width, height: props.height }}
@@ -364,12 +391,7 @@ export function IconView({ s, store, thumbs }: ListProps): React.JSX.Element {
     if (item?.dataset.path) store.contextOnItem(item.dataset.path, e.clientX, e.clientY)
     else store.contextOnEmpty(e.clientX, e.clientY)
   }
-  const onMouseDown = (e: MouseEvent): void => {
-    if (e.button !== 0 || onScrollbar(e)) return
-    const item = (e.target as HTMLElement).closest<HTMLElement>('[data-path]')
-    if (item?.dataset.path) store.clickItem(item.dataset.path, modsOf(e))
-    else store.clearSelection()
-  }
+  const mouse = useItemMouse(store)
 
   const tiles: React.JSX.Element[] = []
   for (const i of drawn(win, s)) {
@@ -394,7 +416,7 @@ export function IconView({ s, store, thumbs }: ListProps): React.JSX.Element {
       aria-activedescendant={focusIndex >= win.start && focusIndex < win.end ? `fm-item-${focusIndex}` : undefined}
       onScroll={sc.onScroll}
       onKeyDown={onKeyDown}
-      onMouseDown={onMouseDown}
+      {...mouse}
       onContextMenu={onContext}
     >
       <div className="fm-spacer" style={{ height: m.total + TILE_PAD * 2 }}>{tiles}</div>

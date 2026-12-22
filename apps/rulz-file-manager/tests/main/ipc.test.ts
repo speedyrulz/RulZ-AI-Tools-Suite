@@ -24,6 +24,7 @@ function app(w = new World(), change: Partial<IpcDeps> = {}) {
   const opened: string[] = []
   const pins: string[][] = []
   const views: object[] = []
+  const drags: string[][] = []
   const queue = new OperationQueue({ send: (id, p) => sent.push([id, p]) })
   const watchers = new FolderWatchers({ watch: () => ({ close: () => undefined, on: () => undefined }), notify: () => undefined })
   const handlers = createHandlers({
@@ -44,6 +45,7 @@ function app(w = new World(), change: Partial<IpcDeps> = {}) {
     settingsChanged: () => undefined,
     pinsChanged: (p) => pins.push([...p]),
     viewsChanged: (v) => views.push(v),
+    startDrag: async (_id, paths) => void drags.push(paths),
     places: () => [],
     drives: async () => [],
     startFolder: () => w.c,
@@ -59,7 +61,7 @@ function app(w = new World(), change: Partial<IpcDeps> = {}) {
     ...change
   })
   const call = <T>(name: string, ...args: unknown[]): Promise<T> => Promise.resolve(handlers.calls[name](1, ...args)) as Promise<T>
-  return { w, clip, sent, pins, views, opened, queue, handlers, call }
+  return { w, clip, sent, pins, views, drags, opened, queue, handlers, call }
 }
 
 describe('who may call', () => {
@@ -85,7 +87,7 @@ describe('who may call', () => {
     const listeners = new Map<string, (event: unknown, ...args: unknown[]) => unknown>()
     const { handlers } = app()
     registerIpc({ handle: (c, l) => void listeners.set(c, l) }, handlers.calls, (e) => (e === 'mine' ? 1 : null))
-    expect(listeners.size).toBe(26)
+    expect(listeners.size).toBe(27)
     for (const listener of listeners.values()) expect(() => listener('other')).toThrow('did not come from the app window')
     expect(listeners.get('files:places')!('mine')).toEqual([])
   })
@@ -246,6 +248,28 @@ describe('one operation at a time', () => {
     expect(await paste).toMatchObject({ ok: true, value: { cancelled: true } })
     expect(w.names(w.d)).toEqual([])
     expect(sent.at(-1)).toEqual([1, null])
+  })
+})
+
+describe('dragging files to other apps', () => {
+  it('hands over full paths, one drag at a time, and no name that Windows would take for another file', async () => {
+    let end: () => void = () => undefined
+    const { w, call, drags } = app()
+    const [a, b] = [join(w.c, 'a.txt'), join(w.c, 'b')]
+    expect(await call('dragOut', [a, b])).toEqual({ ok: true, value: null })
+    expect(drags).toEqual([[a, b]])
+    for (const bad of [[], ['a.txt'], [a, `${b}.`], 'x']) expect(await call('dragOut', bad)).toMatchObject({ ok: false })
+    expect(drags).toHaveLength(1)
+    const started: string[][] = []
+    const slow = app(new World(), { startDrag: (_id, p) => (started.push(p), new Promise<void>((r) => (end = r))) })
+    const first = slow.call('dragOut', [a])
+    await slow.call('dragOut', [b])
+    expect(started).toEqual([[a]])
+    end()
+    await first
+    void slow.call('dragOut', [b])
+    expect(started).toEqual([[a], [b]])
+    end()
   })
 })
 
