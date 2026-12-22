@@ -166,10 +166,43 @@ def test_a_read_only_file_in_holding_can_be_emptied(libs, tmp_path, make_st):
     lib.delete(lib.files()[0]['key'])
     assert acted(lib)['ok']
     (entry,) = lib.held()
-    lib.empty_held([entry['entry']])
+    lib.empty([entry['entry']])
     last = acted(lib)
     assert last['ok'], last
     assert lib.held() == [] and not list(Path(tmp_path / 'holding-win').rglob('*.safetensors'))
+
+
+@pytest.mark.skipif(not fsops.IS_WINDOWS, reason='the Windows read-only attribute')
+def test_the_plain_windows_delete_of_0_13_1_refuses_a_read_only_file(tmp_path, monkeypatch):
+    """The reason for FileDispositionInfoEx: with only the call 0.13.1 made, the file stays."""
+    import ctypes
+    f = tmp_path / 'a.bin'
+    f.write_bytes(b'x')
+    os.chmod(f, stat.S_IREAD)
+    real = ctypes.WinDLL
+
+    def only_plain(*a, **k):
+        dll = real(*a, **k)
+        call = dll.SetFileInformationByHandle
+        call.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+
+        def set_information(handle, kind, data, size):
+            return 0 if kind == 21 else call(handle, kind, data, size)
+
+        class Dll:
+            CreateFileW, CloseHandle = dll.CreateFileW, dll.CloseHandle
+            SetFileInformationByHandle = staticmethod(set_information)
+
+        return Dll
+
+    want = fsops.ident_of(str(f))
+    with monkeypatch.context() as mp:
+        mp.setattr(ctypes, 'WinDLL', only_plain)
+        with pytest.raises(PermissionError):
+            fsops._win_delete_if_same(str(f), want)
+    assert f.exists()
+    fsops._win_delete_if_same(str(f), want)
+    assert not f.exists()
 
 
 # ---------------------------------------------------------------- reading files
