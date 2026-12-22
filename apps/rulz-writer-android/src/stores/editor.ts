@@ -832,6 +832,8 @@ export function createEditor(now: () => number = Date.now): EditorStore {
       if (!draftsCache && !next.error && !next.conflict) savedUnread.add(draftKey(b.folder, b.path, computerId))
       if (next.error) {
         keepDraft(next)
+        // As after a refusal: the message on screen says that it is tried again.
+        if (isDirty(next) && !next.readOnly) schedule(RETRY_MS)
         return false
       }
       if (next.needsReload) {
@@ -888,6 +890,9 @@ export function createEditor(now: () => number = Date.now): EditorStore {
       const b = get().buffer
       // The file could not be saved from here the last time: it may have been put back since.
       if (b?.readOnly && mustKeep(b) && !b.conflict && (!(await writableAgain()) || !owns(c))) return
+      // Typing undone after the file changed on the computer: nothing is left to send or to compare, so the computer's
+      // text is read. (Not for a file that was removed there: its text on screen stays.)
+      if (b && !mustKeep(b) && b.changedOnDisk === 'changed') return refetch(b, false)
       await saveQueued(c)
     }
 

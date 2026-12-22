@@ -26,9 +26,9 @@ export function htmlTitle(html: string): string {
 /** Readable text of an HTML page. */
 export function htmlToText(html: string): string {
   let s = html
-  // Whole elements whose content is never text to read.
+  // Whole elements whose content is never text to read. Not <form>: ASP.NET pages put their whole body in one.
   s = s.replace(/<!--[\s\S]*?-->/g, ' ')
-  s = s.replace(/<(script|style|noscript|svg|template|head|iframe|canvas|form|select|button)\b[\s\S]*?<\/\1\s*>/gi, ' ')
+  s = s.replace(/<(script|style|noscript|svg|template|head|iframe|canvas|select|button|textarea)\b[\s\S]*?<\/\1\s*>/gi, ' ')
   // Page chrome: navigation, headers and footers of the page (not of an article's sections, which rarely use these tags).
   s = s.replace(/<(nav|footer|aside)\b[\s\S]*?<\/\1\s*>/gi, ' ')
   s = s.replace(/<h([1-6])\b[^>]*>/gi, (_m, n: string) => `\n\n${'#'.repeat(Number(n))} `)

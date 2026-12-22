@@ -368,6 +368,13 @@ function cleanTrashOutline(raw: unknown): TrashOutline {
   }
 }
 
+/** Whether the outline already lists the trashed scene, or the trashed chapter with all its scenes, under the same ids and files. */
+function stillListed(outline: NovelOutline, part: TrashOutline): boolean {
+  if (part.kind === 'chapter' && !findChapter(outline, part.chapter.id)) return false
+  const scenes = part.kind === 'scene' ? [part.scene] : part.chapter.scenes
+  return scenes.every((s) => findScene(outline, s.id)?.scene.file === s.file)
+}
+
 const json = (value: unknown): Buffer => Buffer.from(`${JSON.stringify(value, null, 2)}\n`, 'utf8')
 
 export class NovelStore {
@@ -744,20 +751,29 @@ export class NovelStore {
       for (let attempt = 0; ; attempt++) {
         await this.loadJson(p, true)
         if (p.blocked) throw new Error(`${p.blocked} The project is read-only until that file is fixed.`)
+        // Memory goes back to this whenever fn's change does not reach the disk.
+        const before = { project: p.project, outline: p.outline }
         const { result, project, outline } = await fn()
         const stale = async (rel: string): Promise<boolean> => {
           const disk = await readBytes(p.folder, join(p.folder, rel))
           return (disk ? sha256(disk) : '') !== p.hashes.get(rel)
         }
-        if ((project && (await stale('project.json'))) || (outline && (await stale('outline.json')))) {
-          if (attempt >= 2) throw new Error('The project files keep changing on disk. Try again in a moment.')
-          // fn mutated memory only; reload from disk and run it again.
-          p.hashes.delete('project.json')
-          p.hashes.delete('outline.json')
-          continue
+        try {
+          if ((project && (await stale('project.json'))) || (outline && (await stale('outline.json')))) {
+            if (attempt >= 2) throw new Error('The project files keep changing on disk. Try again in a moment.')
+            // fn mutated memory only; loadJson sees the changed hash, reloads that file, and fn runs again.
+            Object.assign(p, before)
+            continue
+          }
+          if (outline) {
+            await this.writeJson(p, 'outline.json', p.outline)
+            before.outline = p.outline
+          }
+          if (project) await this.writeJson(p, 'project.json', p.project)
+        } catch (err) {
+          Object.assign(p, before)
+          throw err
         }
-        if (outline) await this.writeJson(p, 'outline.json', p.outline)
-        if (project) await this.writeJson(p, 'project.json', p.project)
         return result
       }
     }))
@@ -1685,7 +1701,12 @@ export class NovelStore {
       const manifest: TrashManifest = await readManifest(p.folder, id)
       let next: NovelOutline | null = null
       // Check the outline side first (the manifest is untrusted JSON), so nothing is moved when it cannot be put back.
-      if (manifest.outline) next = reinsert(p.outline, cleanTrashOutline(manifest.outline))
+      if (manifest.outline) {
+        const part = cleanTrashOutline(manifest.outline)
+        // The outline still lists it (a crash before the delete's outline write, or an older outline.json put back):
+        // only the files are missing.
+        if (!stillListed(p.outline, part)) next = reinsert(p.outline, part)
+      }
       // S3: guided scene paths (GUIDED_TRASH_PATH) are taken into the file locks like the others.
       const lockRels = manifest.files.flatMap((f) => {
         const rel = restorableFrom(p.folder, f?.from)

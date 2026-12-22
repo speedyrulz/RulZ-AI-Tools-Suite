@@ -10,6 +10,8 @@ export interface StatRow {
   key: string
   name: string
   value: string
+  /** The value the passage has; a new row has none. */
+  original?: StatValue
 }
 
 /** Runs one save at a time: a second tap while a save runs is ignored (returns undefined). */
@@ -32,6 +34,11 @@ export function parseStatValue(value: string): StatValue {
     if (Number.isFinite(number)) return number
   }
   return value
+}
+
+/** A row's value to save. One that was not changed stays exactly as it was: the text "007" must not become 7. */
+export function statValueOf(row: StatRow): StatValue {
+  return row.original !== undefined && row.value === String(row.original) ? row.original : parseStatValue(row.value)
 }
 
 export function choicesForEdit(rows: ChoiceRow[]): NonNullable<AdventureEdit['choices']> {

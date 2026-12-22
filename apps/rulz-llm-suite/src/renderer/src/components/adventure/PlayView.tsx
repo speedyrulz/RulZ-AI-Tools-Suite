@@ -91,7 +91,10 @@ export function PlayView() {
     const text = typed.trim()
     if (!text || running || !node) return
     setTyped('')
-    void store.play({ kind: 'action', text })
+    // Refused: the text comes back, unless something new was typed meanwhile.
+    void store.play({ kind: 'action', text }).then((started) => {
+      if (!started) setTyped((cur) => (cur === '' ? text : cur))
+    })
   }
 
   const stepFor = (next: AdventureNode | undefined): string => (next ? stepLine(next.input) : '')

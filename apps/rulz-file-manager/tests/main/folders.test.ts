@@ -287,6 +287,12 @@ describe('settings and window place', () => {
     expect(s.set(null).theme).toBe('light')
     expect(s.set({ pinned: ['C:\\a\\', 'c:\\A', 'relative', 5, 'D:\\'] }).pinned).toEqual(['C:\\a', 'D:\\'])
     expect(s.set({ pinned: 'x' }).pinned).toHaveLength(2)
+    expect(s.set({ folderViews: { 'C:\\A\\': 'icons', 'D:\\': 'details', 'C:\\b': 'x', rel: 'icons' } }).folderViews).toEqual({ 'c:\\a': 'icons', 'd:\\': 'details' })
+    expect(Object.keys(s.set({ folderViews: ['icons'] }).folderViews)).toHaveLength(2)
+    const many = Object.fromEntries(Array.from({ length: 2001 }, (_, i) => [`C:\\${i}`, 'icons']))
+    const kept = Object.keys(s.set({ folderViews: many }).folderViews)
+    expect([kept.length, kept[0]]).toEqual([2000, 'c:\\1'])
+    expect([64, 208, 384, 100, 400, '144'].map((iconSize) => s.set({ iconSize }).iconSize)).toEqual([64, 208, 384, 384, 384, 384])
   })
 
   it('puts a window back only on a screen that exists', () => {

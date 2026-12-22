@@ -23,6 +23,9 @@ interface DatasetStore {
   remove: (id: string) => Promise<void>
 }
 
+/** The last run the user opened wins; the late answer for an earlier one is dropped. */
+let openSeq = 0
+
 const fail = (what: string) => (e: unknown) => toast.error(`${what}: ${errorMessage(e)}`)
 
 export const useDataset = create<DatasetStore>((set, get) => ({
@@ -48,18 +51,21 @@ export const useDataset = create<DatasetStore>((set, get) => ({
   }),
 
   open: async (id) => {
+    const seq = ++openSeq
     if (!id) return set({ run: null, live: {} })
     try {
-      set({ run: await invoke('dataset:get', id), live: {} })
+      const run = await invoke('dataset:get', id)
+      if (seq === openSeq) set({ run, live: {} })
     } catch (e) {
-      fail('Could not open the run')(e)
+      if (seq === openSeq) fail('Could not open the run')(e)
     }
   },
 
   create: async (req) => {
+    const seq = ++openSeq
     try {
       const run = await invoke('dataset:create', req)
-      set((s) => ({ run, live: {}, list: [summarize(run), ...s.list.filter((x) => x.id !== run.id)] }))
+      set((s) => ({ ...(seq === openSeq ? { run, live: {} } : {}), list: [summarize(run), ...s.list.filter((x) => x.id !== run.id)] }))
       await invoke('dataset:start', run.id)
       return true
     } catch (e) {

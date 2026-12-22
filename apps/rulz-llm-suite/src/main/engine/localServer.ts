@@ -14,6 +14,8 @@ export const FORCED_UNLOAD_WAIT_MS = 5000
 export const CLOSE_QUIET_MS = 15_000
 export const CLOSE_TOTAL_MS = 60_000
 const CLOSE_POLL_MS = 500
+/** How long the last output may still arrive after the process has ended. */
+const LAST_OUTPUT_MS = 250
 
 export interface LocalServerOptions {
   exe: string
@@ -76,8 +78,18 @@ export class LocalServerHandle implements ServerHandle {
       this.finish({ code: null })
     })
     proc.on('exit', (code) => {
-      this.deliver(`\n[process exited with code ${code}]\n`)
-      this.finish({ code })
+      const end = (): void => {
+        this.deliver(`\n[process exited with code ${code}]\n`)
+        this.finish({ code })
+      }
+      // Its last output, which says why it ended, may arrive after this event; 'close' follows it. The timer is for a
+      // pipe that something else keeps open.
+      if (![proc.stdout, proc.stderr].some((s) => s?.readableEnded === false)) return end()
+      const timer = setTimeout(end, LAST_OUTPUT_MS)
+      proc.once('close', () => {
+        clearTimeout(timer)
+        end()
+      })
     })
   }
 

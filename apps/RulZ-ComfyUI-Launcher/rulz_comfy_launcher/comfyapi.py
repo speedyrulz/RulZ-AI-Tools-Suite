@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from time import monotonic
 
 from PySide6.QtCore import QObject, QTimer, QUrl, Signal
-from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
+from PySide6.QtNetwork import QNetworkAccessManager, QNetworkProxy, QNetworkReply, QNetworkRequest
 
 _GIB = 1024 ** 3
 _DOT = chr(0xB7)
@@ -46,10 +46,10 @@ class ServerStatus:
         return sum(d.torch_vram_total for d in self.devices)
 
     def text(self) -> str:
-        gb = f"{self.server_vram_bytes / _GIB:.1f} GB"
-        if not self.busy:
-            return f"Idle {_DOT} {gb}"
-        return f"{self.running} running {_DOT} {self.pending} waiting {_DOT} {gb}"
+        parts = [f"{self.running} running", f"{self.pending} waiting"] if self.busy else ["Idle"]
+        if not self.devices or any(d.vram_total > 0 for d in self.devices):   # not for a server on the CPU
+            parts.append(f"{self.server_vram_bytes / _GIB:.1f} GB")
+        return f" {_DOT} ".join(parts)
 
 
 def _count(value) -> int | None:
@@ -85,12 +85,14 @@ def parse_system_stats(data) -> tuple[DeviceStatus, ...] | None:
     for i, d in enumerate(devices):
         if not isinstance(d, dict):
             continue
+        # For the CPU ComfyUI reports the PC's RAM in the memory fields: no GPU memory, so zero here.
+        card = d if d.get("type") not in ("cpu", "mps") else {}
         out.append(DeviceStatus(
             name=str(d.get("name", "")),
             index=_int(d.get("index"), i),
-            vram_total=_int(d.get("vram_total")),
-            vram_free=_int(d.get("vram_free")),
-            torch_vram_total=_int(d.get("torch_vram_total")),
+            vram_total=_int(card.get("vram_total")),
+            vram_free=_int(card.get("vram_free")),
+            torch_vram_total=_int(card.get("torch_vram_total")),
         ))
     return tuple(out)
 
@@ -141,6 +143,8 @@ class StatusPoller(QObject):
         self._fail_limit = max(1, int(fail_limit))
         self._watches: dict[str, _Watch] = {}
         self._nam = QNetworkAccessManager(self)
+        # The user's own server: never through a system proxy (as in ui/page_opener.py).
+        self._nam.setProxy(QNetworkProxy(QNetworkProxy.ProxyType.NoProxy))
         self._timer = QTimer(self)
         self._timer.setInterval(int(interval_ms))
         self._timer.timeout.connect(self.poll_now)

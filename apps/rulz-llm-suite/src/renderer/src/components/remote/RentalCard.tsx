@@ -149,6 +149,11 @@ export function RentalCard({ rental: r, models }: { rental: Rental; models: Remo
         <dl className="grid grid-cols-1 gap-x-6 gap-y-1.5 text-xs sm:grid-cols-2">
           <Fact label="Connection">
             <Badge tone={ssh.tone}>{ssh.label}</Badge>
+            {a.forgetHostKey && (
+              <Button size="sm" className="mt-1" disabled={busy} onClick={() => void run('remote:forgetHostKey', r.id)}>
+                Forget host key
+              </Button>
+            )}
           </Fact>
           <Fact label="Engine">
             <Badge tone={eng.tone}>{eng.label}</Badge>

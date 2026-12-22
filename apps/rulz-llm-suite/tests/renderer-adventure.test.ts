@@ -288,6 +288,17 @@ describe('adventure store', () => {
     expect(useAdventure.getState().remoteNodeId).toBeNull()
   })
 
+  it('play says whether a job was started, so a refused step keeps its typed text', async () => {
+    await openFixture()
+    const id = freshId()
+    invokeMock.mockImplementation(async (channel: string) => {
+      if (channel === 'adventure:play') throw new Error('The model is busy.')
+    })
+    expect(await useAdventure.getState().play({ kind: 'action', text: 'Wave' })).toBe(false)
+    invokeMock.mockImplementation(async (channel: string) => (channel === 'adventure:play' ? job({ id, status: 'preparing' }) : undefined))
+    expect(await useAdventure.getState().play({ kind: 'action', text: 'Wave' })).toBe(true)
+  })
+
   it('treats a job event that arrives before the play call returns as its own', async () => {
     await openFixture()
     const id = freshId()

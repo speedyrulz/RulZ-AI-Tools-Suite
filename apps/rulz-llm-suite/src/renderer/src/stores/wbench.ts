@@ -300,6 +300,9 @@ export const useWbench = create<WbenchState>((set, get) => {
     }
   }
 
+  /** The prompts file could not be read: saving would replace it with only what is shown. */
+  let promptsUnread = false
+
   return {
     loaded: false,
     entries: [],
@@ -312,7 +315,14 @@ export const useWbench = create<WbenchState>((set, get) => {
 
     init: once(async () => {
       try {
-        const [list, prompts] = await Promise.all([invoke('wbench:list'), invoke('wbench:prompts')])
+        const [list, prompts] = await Promise.all([
+          invoke('wbench:list'),
+          invoke('wbench:prompts').catch((e) => {
+            promptsUnread = true
+            toast.error(`Could not read your prompts: ${errorMessage(e)}`)
+            return []
+          })
+        ])
         // A run the file says is running was cut off: nothing runs on load.
         set((s) => ({
           entries: sortEntries(list.map((e) => (e.ok && e.run.status === 'running' && e.run.id !== s.activeId ? { ok: true as const, run: { ...e.run, status: 'stopped' as const } } : e))),
@@ -320,6 +330,8 @@ export const useWbench = create<WbenchState>((set, get) => {
           loaded: true
         }))
       } catch (e) {
+        // The prompts were dropped with the list: saving would replace the file with only what is shown.
+        promptsUnread = true
         set({ loaded: true })
         toast.error(`Could not read the writing benchmarks: ${errorMessage(e)}`)
       }
@@ -400,6 +412,10 @@ export const useWbench = create<WbenchState>((set, get) => {
 
     savePrompts: async (prompts) => {
       if (!get().loaded) return false
+      if (promptsUnread) {
+        toast.error('Your saved prompts could not be read, so nothing was saved over them. Restart the app to load them.')
+        return false
+      }
       try {
         set({ prompts: await invoke('wbench:savePrompts', prompts) })
         return true

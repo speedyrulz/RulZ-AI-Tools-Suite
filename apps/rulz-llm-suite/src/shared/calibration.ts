@@ -3,6 +3,10 @@ import { comboConfig, median, type BenchmarkRun } from './benchmark'
 import { PLE_TENSOR } from './ple'
 import type { LoadConfig, MemoryEstimate, ModelEntry } from './types'
 
+/** What a load keeps in system RAM: experts, override tensors, the per-layer embedding table and the layers left on the CPU. */
+export const ramHeldBytes = (e: Pick<MemoryEstimate, 'cpuExpertBytes' | 'cpuOverrideBytes' | 'cpuLayerBytes' | 'pleFileBytes'>): number =>
+  e.cpuExpertBytes + (e.cpuOverrideBytes ?? 0) + (e.cpuLayerBytes ?? 0) + (e.pleFileBytes ?? 0)
+
 export interface GpuFree { index: number; name: string; freeBytes: number }
 export interface VramSample {
   modelId: string
@@ -126,7 +130,7 @@ export function calibrate(raw: MemoryEstimate, cfg: LoadConfig, model: ModelEntr
   const totalBytes = Math.max(0, raw.totalBytes + gpuBytes - raw.gpuBytes)
   let verdict: MemoryEstimate['verdict'] = 'unknown'
   if (raw.freeVramBytes !== null) {
-    if (raw.cpuExpertBytes + (raw.cpuOverrideBytes ?? 0) > raw.freeRamBytes * 0.8) verdict = 'tight'
+    if (ramHeldBytes(raw) > raw.freeRamBytes * 0.8) verdict = 'tight'
     else if (perGpu.every((g) => g.bytes <= g.freeBytes * 0.95)) verdict = 'fits'
     else if (cfg.gpuLayers === 'auto' && totalBytes <= raw.freeVramBytes + raw.freeRamBytes * 0.8) verdict = 'partial'
     else verdict = 'tight'

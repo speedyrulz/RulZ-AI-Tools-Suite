@@ -548,6 +548,7 @@ class MainWindow(QMainWindow):
         self._autostart_waiting: set[str] = set()
         self._autostart_ids: list[str] | None = None   # remembered by begin_autostart
         self._autostart_refused: list[str] = []
+        self._autostart_held: set[str] = set()   # ticked, but still "Checking" when the others started
         self._quit_keeps_detached = False   # this exit leaves the servers that keep running alone
         self._orphans_told: set[str] = set()   # re-attached servers whose configuration was deleted
 
@@ -893,7 +894,7 @@ class MainWindow(QMainWindow):
             self._ensure_log(profile_id)
 
         def catalog_for(snapshot: Profile) -> Catalog:
-            return self.catalog_for(self.store.find(snapshot.id) or snapshot)
+            return self.catalog_for(snapshot)   # the settings it runs with, not later edits
 
         self.manager.reattach(catalog_for, self.store.settings.stop_timeout)
 
@@ -982,6 +983,11 @@ class MainWindow(QMainWindow):
         self._autostart_ids = None
         if ids is None:
             ids = [p.id for p in self.store.profiles if p.checked]
+        # A server the last launcher left running may still be looked for: whether it has to be started is
+        # known when that check is done (_on_state_changed).
+        self._autostart_held = {p.id for p in self.store.profiles
+                                if p.id in ids and p.checked and self._is_checking(p.id)
+                                and (answered or p.is_windows)}
         checked = [p for p in self.store.profiles
                    if p.id in ids and p.checked and not self.manager.is_busy(p.id)]
         if not answered:
@@ -993,8 +999,18 @@ class MainWindow(QMainWindow):
             self._tray_notice(message)
             if not checked:
                 return
-        if not checked:
-            return
+        if checked:
+            self._autostart(checked)
+
+    def _autostart_after_check(self, profile_id: str) -> None:
+        """The check of a ticked configuration that was held back is done: start it when its server is gone,
+        unless the user stopped or unticked it meanwhile."""
+        profile, inst = self.store.find(profile_id), self.manager.instance(profile_id)
+        if (self.control_available() and profile is not None and profile.checked
+                and not self.manager.is_busy(profile_id) and not (inst is not None and inst.stop_requested)):
+            self._autostart([profile])
+
+    def _autostart(self, checked: list[Profile]) -> None:
         result = self.start_unattended(checked, control.SOURCE_AUTOSTART)
         if result.unavailable:
             if result.message:   # a start question is open in the window; closing says nothing
@@ -1008,8 +1024,8 @@ class MainWindow(QMainWindow):
                 self._on_output(profile.id, f"\n{LOG_PREFIX}Not started at sign-in: {' '.join(reasons)}\n")
         # A batch starts one after the other and each queued one is checked again right before it starts
         # (it can still be refused then): the tray message waits until none is waiting any more.
-        self._autostart_waiting = {pid for pid in result.started if self.manager.state(pid) == State.QUEUED}
-        self._autostart_refused = names
+        self._autostart_waiting |= {pid for pid in result.started if self.manager.state(pid) == State.QUEUED}
+        self._autostart_refused += names
         self._autostart_notice_if_done()
         if result.started:
             self.statusBar().showMessage(f"Started at sign-in: {len(result.started)}.", 10000)
@@ -1924,6 +1940,9 @@ class MainWindow(QMainWindow):
         if profile_id in self._autostart_waiting and self.manager.state(profile_id) != State.QUEUED:
             self._autostart_waiting.discard(profile_id)   # it left the queue: started, or stopped by the user
             self._autostart_notice_if_done()
+        if profile_id in self._autostart_held and not self._is_checking(profile_id):
+            self._autostart_held.discard(profile_id)
+            QTimer.singleShot(0, self, lambda: self._autostart_after_check(profile_id))
         self._sync_status(profile_id, inst)
         was_active = profile_id in self._was_active
         is_active = inst is not None and inst.active
@@ -2563,7 +2582,8 @@ class MainWindow(QMainWindow):
             self._sync_polling()
             self.watcher.check_now()
         if self.isMinimized():
-            self.showNormal()
+            # Not showNormal(): that also ends "maximized".
+            self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
         self.show()
         self.raise_()
         self.activateWindow()
@@ -2672,6 +2692,7 @@ class MainWindow(QMainWindow):
         # Another program can cancel the logoff, and Qt does not report that. If the launcher is
         # still running a minute later, the session went on: back to normal closing.
         QTimer.singleShot(self.SESSION_CANCEL_MS, self, self._session_end_cancelled)
+        self.editor.env.commit_edit()
         self._save_timer.stop()
         self._page_opener.stop()
         self._save_now()
@@ -2702,6 +2723,8 @@ class MainWindow(QMainWindow):
     def _session_end_cancelled(self):
         if not self._closing_for_real:
             self._session_ending = False
+            if not self._quitting:
+                self._page_opener.resume()
 
     def _begin_quit(self, keep_detached: bool = False):
         """Stop the servers and exit once they have stopped. ``keep_detached``: leave the servers that keep
@@ -2752,6 +2775,7 @@ class MainWindow(QMainWindow):
         self._quitting = True
         self.control_http.stop()
         self._page_opener.stop()
+        self.editor.env.commit_edit()   # the title bar's X does not take the focus from an open cell
         while not self._save_now():
             self.setEnabled(True)
             answer = QMessageBox.warning(

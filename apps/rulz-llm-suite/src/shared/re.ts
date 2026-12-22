@@ -362,6 +362,6 @@ export const CLONE_STARTER_TOOLS = ['rea__build_reconstruction_obligation_ledger
 
 /** First user message of an RE session. */
 export function reFirstMessage(goal: string, target: string): string {
-  const text = goal.replaceAll('{target}', target).trim()
+  const text = goal.replaceAll('{target}', () => target).trim()
   return text.includes(target) ? text : `Target: ${target}\n\n${text}`
 }

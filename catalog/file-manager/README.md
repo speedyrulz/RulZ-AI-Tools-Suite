@@ -21,12 +21,16 @@ on your PC: Windows still opens folders with File Explorer unless you change tha
 
 - **Sidebar** with Home, Desktop, Downloads, Documents, Pictures, Music and Videos, and **This PC** with your drives and
   how much space each has left.
+- **Drag to other apps.** Drag files and folders from the list into another app, a folder in File Explorer or the desktop.
+  They are copied or used there; the originals always stay where they are.
 - **Pinned folders.** Right-click a folder, or the empty space of the folder you are in, and pick **Pin to sidebar**. It stays
   in the sidebar under **Pinned**. Right-click it there to open it in a new window or to unpin it; the folder itself stays.
 - **Back, forward, up and refresh**, and an address bar made of buttons for each folder. Click beside the buttons (or
   press Ctrl+L) to type a path.
 - **Details and Icons views.** Details has the columns Name, Date modified, Type and Size; click a column's head to sort
-  by it. Folders come first, and names sort the way Explorer sorts them (2 before 10). Icons shows picture thumbnails.
+  by it. Folders come first, and names sort the way Explorer sorts them (2 before 10). Icons shows picture thumbnails,
+  each in the picture's own shape; the slider beside **Sort** sets their size, from 64 to 384 pixels.
+  Each folder remembers which of the two you used last; **Settings** has the one for folders you have not switched yet.
 - **Search in folder.** Type in the search box to find files and folders by name, in the folder you are in and all its
   subfolders. `*` and `?` work as wildcards.
 - **File actions:** New folder, Cut, Copy, Paste, Rename and Delete in the toolbar and in the right-click menu.
@@ -89,7 +93,7 @@ Copying a file into its own folder makes "Name - Copy", then "Name - Copy (2)".
 ## What it cannot do yet
 
 - It does not replace File Explorer as the program Windows uses to open folders.
-- No drag and drop, no tabs, no preview pane.
+- You can drag files out, but not into the app or between its folders. No tabs, no preview pane.
 - No permanent delete (Shift+Delete) and no undo.
 - No zip files.
 - No functions for the other RulZ apps yet. Every command is one entry in `src/renderer/src/actions.ts`, which is where

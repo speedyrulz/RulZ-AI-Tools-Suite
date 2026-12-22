@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import itertools
 import json
 import logging
 import posixpath
@@ -607,13 +608,18 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             # slower one would put folder A's files under folder B's breadcrumbs, and act on the wrong folder.
             return
         table.props(remove='loading')
+        # A "new" folder the Hub has by now is a normal one: kept as new, it came back as a ghost once it was deleted.
+        state['virtual'] -= {e.path for e in entries if e.is_dir}
+        if entries:
+            parts = folder.split('/')
+            state['virtual'] -= {'/'.join(parts[:i + 1]) for i in range(len(parts))}
         if not settings.show_hidden:
             entries = [e for e in entries if not e.name.startswith('.')]
         known = state.setdefault('dates', {}).get((fs.revision, folder), {}) if not is_bucket else {}
         for e in entries:  # dates already fetched for this folder stay while a refresh fetches them again
             if e.modified is None and e.path in known:
                 e.modified = known[e.path]
-        state['entries'] = {e.path: e for e in entries}
+        state['entries'], state['entries_folder'] = {e.path: e for e in entries}, folder
         rows = [to_row(e) for e in entries]
         for v in sorted(state['virtual']):
             if posixpath.dirname(v) == folder:
@@ -711,6 +717,16 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         with table:
             ui.timer(0.05, refresh, once=True)
             ui.timer(0.3, load_summary, once=True)
+            if not is_bucket:  # the change is a new commit
+                loaded_history['ticket'] += 1
+                loaded_history.update(done=False, loading=False)
+                if panels.value == 'history':
+                    ui.timer(0.05, show_history, once=True)
+
+    def forget_new_marks(paths: list[str]) -> None:
+        """These folders are gone from their place: a "new" mark on them or inside them is over."""
+        state['virtual'] = {v for v in state['virtual']
+                            if not any(v == p or v.startswith(p + '/') for p in paths)}
 
     once = OnceGuard()  # a double click must open one preview / start one download
 
@@ -800,15 +816,20 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         ui.navigate.to(browse_url(kind, repo_id, '', name_))
 
     async def load_history() -> bool:
-        """True when the commits are shown, False when loading failed (the error was notified)."""
+        """True when the commits are shown, False when loading failed (the error was notified) or a change made
+        meanwhile asked for a newer list."""
+        ticket = loaded_history['ticket']
         history_box.clear()
         with history_box:
             ui.spinner().classes('self-center my-6')
         try:
             commits = await run.io_bound(fs.history)
         except Exception as e:  # noqa: BLE001
-            history_box.clear()
-            notify_error(e)
+            if ticket == loaded_history['ticket']:
+                history_box.clear()
+                notify_error(e)
+            return False
+        if ticket != loaded_history['ticket']:
             return False
         history_box.clear()
         base = hub.web_url(kind, repo_id)
@@ -829,16 +850,24 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         return True
 
     if not is_bucket:
-        loaded_history = {'done': False, 'loading': False}
+        loaded_history = {'done': False, 'loading': False, 'ticket': 0}
+
+        async def show_history() -> None:
+            if loaded_history['done'] or loaded_history['loading']:
+                return
+            ticket = loaded_history['ticket']
+            loaded_history['loading'] = True
+            done = False
+            try:
+                # Done only once it worked: after a failure the next visit to the tab tries again.
+                done = await load_history()
+            finally:
+                if ticket == loaded_history['ticket']:  # else a change reset both for a newer load
+                    loaded_history.update(done=done, loading=False)
 
         async def on_tab(e: events.ValueChangeEventArguments) -> None:
-            if e.value == 'history' and not loaded_history['done'] and not loaded_history['loading']:
-                loaded_history['loading'] = True
-                try:
-                    # Done only once it worked: after a failure the next visit to the tab tries again.
-                    loaded_history['done'] = await load_history()
-                finally:
-                    loaded_history['loading'] = False
+            if e.value == 'history':
+                await show_history()
         panels.on_value_change(on_tab)
 
     # ======================================================================== folder ops
@@ -864,12 +893,11 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
 
     # ======================================================================== upload
     async def confirm_upload(pairs: list[tuple[str | Path, str]], source_label: str,
-                             destination: str | None = None, public_note: str | None = None,
+                             destination: str, public_note: str | None = None,
                              warnings: list[str] | None = None, notes: list[str] | None = None
                              ) -> tuple[bool, str, bool]:
         """Show a summary of what will be uploaded. Returns (ok, commit message, create_pr).
-        ``destination``: text for the Destination line when it is not the open folder (a model card goes to the
-        repo root). ``public_note``: the public-repo warning (see public_warning). ``warnings``: problems found in a
+        ``destination``: text for the Destination line: the folder the paths were made for, not the one open now. ``public_note``: the public-repo warning (see public_warning). ``warnings``: problems found in a
         model card; Upload stays disabled until "Upload anyway" is ticked. ``notes``: plain extra lines under the
         destination."""
         seen: set[str] = set()
@@ -888,11 +916,10 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             check_failed = True
         overwrite_note = overwrite_check_warning(check_failed, is_bucket)
         total = await run.io_bound(_local_total, [s for s, _ in pairs])  # thousands of stat calls: not on the loop
-        dest = destination or state['folder'] or '(root)'
         with ui.dialog() as dialog, ui.card().classes('rulz-card w-[620px] max-w-[95vw] gap-3'):
             ui.label('Upload').classes('text-lg font-semibold')
             ui.label(f'{len(pairs)} file(s), {hub.human_size(total)} from {source_label}')
-            ui.label(f'Destination: {repo_id} / {dest}').classes('rulz-mono text-sm')
+            ui.label(f'Destination: {repo_id} / {destination}').classes('rulz-mono text-sm')
             for note in notes or []:
                 ui.label(note).classes('text-sm rulz-muted')
             anyway = None
@@ -987,7 +1014,11 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                 warnings = await run.io_bound(hub.card_warnings, card_dir, manifest)
         dropped: list[str] = []
         if pairs is None:
-            pairs = await run.io_bound(hub.local_items_to_uploads, paths, dest_folder)
+            try:
+                pairs = await run.io_bound(hub.local_items_to_uploads, paths, dest_folder)
+            except Exception as e:  # noqa: BLE001  (a folder that cannot be read)
+                notify_error(e)
+                return
             # Whatever was picked: a model card's card.json and civitai.txt never leave this computer.
             pairs, dropped = await run.io_bound(hub.drop_card_helpers, pairs)
             if dropped:
@@ -1011,7 +1042,8 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                 pairs, 'a model card', destination='(root) - the repo root, not the open folder',
                 public_note=public_warning(private), warnings=warnings)
         else:
-            ok, message, create_pr = await confirm_upload(pairs, 'this computer', notes=notes)
+            ok, message, create_pr = await confirm_upload(pairs, 'this computer', destination=dest_folder or '(root)',
+                                                          notes=notes)
         if not ok:
             return
         run_job(f'Upload {len(pairs)} file(s) to {repo_id}', lambda job: fs.upload(pairs, message, create_pr),
@@ -1021,6 +1053,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         tmp = Path(tempfile.mkdtemp(prefix='rulz-hf-up-'))
         staged: dict[str, Path] = {}
         tally = UploadTally()
+        dropped = itertools.count(1)
         dest_folder = state['folder']
 
         with ui.dialog() as dialog, ui.card().classes('rulz-card w-[640px] max-w-[95vw] gap-3'):
@@ -1029,17 +1062,24 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
 
             async def on_upload(e: events.UploadEventArguments) -> None:
                 filename = Path(e.file.name).name or 'file'
-                if filename in staged:
-                    ui.notify(f'"{filename}" was already dropped: the newer one replaces it', type='warning')
-                target = tmp / filename
+                # A folder of its own for each: two files with the same name arrive side by side.
+                target = tmp / str(next(dropped)) / filename
                 tally.saving += 1
                 try:
+                    target.parent.mkdir(parents=True, exist_ok=True)
                     await e.file.save(target)
                 finally:
                     tally.saving -= 1
-                staged[filename] = target
                 if dialog.is_deleted:  # Continue was pressed without this file: nothing left to update
                     return
+                before = staged.get(filename)
+                staged[filename] = target
+                if before is not None:
+                    ui.notify(f'Two files named "{filename}" were dropped: only the one that arrived last is '
+                              'uploaded. Rename one of them, or upload them one at a time.', type='warning')
+                    await run.io_bound(before.unlink, True)
+                    if dialog.is_deleted:
+                        return
                 count.set_text(f'{len(staged)} file(s) ready')
                 go.set_enabled(True)
 
@@ -1084,7 +1124,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             ui.notify('Nothing to upload: only model-card helper files were dropped, and those are never uploaded.',
                       type='warning')
             return
-        ok, message, create_pr = await confirm_upload(pairs, 'the browser',
+        ok, message, create_pr = await confirm_upload(pairs, 'the browser', destination=dest_folder or '(root)',
                                                       notes=[card_helpers_note(len(helpers))] if helpers else None)
         if not ok:
             await run.io_bound(shutil.rmtree, tmp, True)
@@ -1341,6 +1381,9 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         run_job(f'Download {label}', work_local, icon='download', success=lambda job: f'Saved to {job.result}')
 
     async def download_selected(via_browser: bool) -> None:
+        if not table.selected and state.get('entries_folder') != state['folder']:
+            ui.notify('This folder is still loading')  # the entries are the previous folder's
+            return
         entries = selected_entries() or [e for e in state['entries'].values() if e.raw is not None]
         if not entries:
             ui.notify('Nothing to download here')
@@ -1420,8 +1463,13 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         if not go_on:
             return
         op = fs.copy if copy else fs.move
+
+        def changed(job: Job) -> None:
+            if not copy and not create_pr:
+                forget_new_marks([e.path for e, _ in pairs if e.is_dir])
+            after_change(job)
         run_job(title, lambda job: op(plan, message, create_pr), icon='drive_file_move',
-                success=f'{verb} complete ({len(plan)} file(s))', after=after_change)
+                success=f'{verb} complete ({len(plan)} file(s))', after=changed)
 
     async def copy_to_dialog() -> None:
         sel = selected_entries()
@@ -1527,8 +1575,13 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             discard_dialog(dialog)
         if not go_on:
             return
+
+        def deleted(job: Job) -> None:
+            if not create_pr:
+                forget_new_marks([e.path for e in entries if e.is_dir])
+            after_change(job)
         run_job(f'Delete {len(entries)} item(s) from {repo_id}', lambda job: fs.delete(entries, message, create_pr),
-                icon='delete', success='Deleted', after=after_change)
+                icon='delete', success='Deleted', after=deleted)
 
     async def delete_selected() -> None:
         await delete_entries(selected_entries())
@@ -1678,12 +1731,14 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                 await run.io_bound(fs.write_bytes, entry.path, new_data, message, create_pr,
                                    **({'parent_commit': parent_sha} if parent_sha and not is_bucket else {}))
             except Exception as e:  # noqa: BLE001
-                notify_error(e)
+                with table:  # not in the preview's own slot: it may have been closed (and deleted) while saving
+                    notify_error(e)
                 return
             finally:
                 if not dialog.is_deleted:  # closed while saving: nothing left to update
                     save_btn.props(remove='loading')
-            notify_ok('Opened a pull request with your changes' if create_pr else 'Saved')
+            with table:
+                notify_ok('Opened a pull request with your changes' if create_pr else 'Saved')
             if not dialog.is_deleted:
                 dialog.close()
             after_change()
@@ -1752,7 +1807,9 @@ class UploadTally:
 def _pretty_json(text: str) -> str:
     """Indented JSON for the viewer (the text itself when it does not parse). A few MB take about a second."""
     try:
-        return json.dumps(json.loads(text), indent=2, ensure_ascii=False)
+        out = json.dumps(json.loads(text), indent=2, ensure_ascii=False)
+        out.encode('utf-8')  # half an emoji ("\\ud83d") cannot be sent to the page: show the file as it is written
+        return out
     except ValueError:
         return text
 
