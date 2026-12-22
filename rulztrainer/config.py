@@ -3230,7 +3230,8 @@ class TrainConfig:
         """lora_init: eva (eva.py). The eva_* settings are ignored while lora_init is default."""
         if self.lora_init not in ("default", "eva"):
             raise ValueError(f"lora_init must be default or eva, got {self.lora_init!r}")
-        rows = [r for r in (self.race_configs or []) if isinstance(r, dict)]
+        # (rows kept in the config while race is off take no part in the run)
+        rows = [r for r in (self.race_configs or []) if isinstance(r, dict)] if self.race else []
         uses = self.lora_init == "eva" or any(r.get("lora_init") == "eva" for r in rows)
         if not uses:
             return
