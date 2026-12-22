@@ -307,10 +307,11 @@ class RegionWatch:
         if not data.get("frozen"):
             return False
         try:
-            self.loss_curves = {c: Curve(**data["loss_curves"][c]) for c in COLUMNS}
-            self.ratio_curves = {p: Curve(**data["ratio_curves"][p]) for p in PROTECTED}
+            loss_curves = {c: Curve(**data["loss_curves"][c]) for c in COLUMNS}
+            ratio_curves = {p: Curve(**data["ratio_curves"][p]) for p in PROTECTED}
             if any("sigmas" not in rec for rec in (*data["loss_curves"].values(), *data["ratio_curves"].values())):
                 return False  # a state saved by 2.49.0, whose curves were read another way
+            self.loss_curves, self.ratio_curves = loss_curves, ratio_curves  # (a refused state leaves none behind)
             for key, rec in (data.get("pictures") or {}).items():
                 if key in self.stats:
                     self.stats[key] = PictureStat(key, int(rec.get("seen", 0)), dict(rec.get("start_n") or {}),
