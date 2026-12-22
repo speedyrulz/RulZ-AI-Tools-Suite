@@ -304,7 +304,8 @@ def token_positions(text: str, offsets: list, triggers: list[str], drop: int = 0
     trigger in `text` (offsets: the tokenizer's (start, end) per token)."""
     spans = []
     def lower(s: str) -> str:  # of the same length (one letter can lower to two): the offsets are `text`'s
-        return "".join(c.lower() if len(c.lower()) == 1 else c for c in s)
+        # letter by letter: a capital sigma at a word's end lowers to the common form, so the final form does too
+        return "".join(c.lower() if len(c.lower()) == 1 else c for c in s).replace("\u03c2", "\u03c3")
 
     low = lower(text)
     for trig in {t.strip() for t in triggers if t and t.strip()}:
