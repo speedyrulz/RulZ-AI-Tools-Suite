@@ -53,9 +53,10 @@ export function SendDialog({ onClose }: { onClose: () => void }) {
     return d ? { id: d.id, rev: d.rev } : null
   }, [])
 
-  const loadPreview = async (t: SendTarget) => {
+  /** `told`: why the plan is read again (the send was refused because it changed): it stays shown over the new plan. */
+  const loadPreview = async (t: SendTarget, told = '') => {
     setBusy(true)
-    setError('')
+    setError(told)
     setResult(null)
     try {
       const d = await draftRef()
@@ -95,10 +96,7 @@ export function SendDialog({ onClose }: { onClose: () => void }) {
     setBusy(false)
     setResult(res)
     if (isFinalResult(res)) setStage('sent')
-    else if (res.kind === 'changed' && pick) {
-      setError(res.text)
-      void loadPreview(pick)
-    }
+    else if (res.kind === 'changed' && pick) void loadPreview(pick, res.text)
   }
 
   const blocked = preview && choice ? sendBlocked(preview, choice, local, getRentLock()) : ''

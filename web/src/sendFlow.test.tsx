@@ -145,6 +145,25 @@ describe('send dialog', () => {
     expect(document.body.textContent).toContain('Sent it.')
   })
 
+  it('a plan that changed since it was read is read again, and the refusal stays on the page', async () => {
+    let previews = 0
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.endsWith('/sends/targets')) return json(200, { local: true, key: true, instances: [inst()], rent: { available: true, why: '', offers_route: '', mode: 'fit', route: '' }, version_here: '4.100.0' })
+      if (url.endsWith('/sends/preview')) { previews += 1; return json(200, preview()) }
+      if (url.endsWith('/api/v1/sends')) return json(409, { error: 'changed', message: 'A dataset changed since the preview.' })
+      return json(404, { code: 'nf', message: 'nf' })
+    }))
+    await act(async () => { root.render(createElement(SendDialog, { onClose: () => undefined })) })
+    await flush()
+    await click('[data-instance="11"] button')
+    await flush()
+    await click('[data-confirm="uploads"] [role="checkbox"]')
+    await act(async () => { btn('Send')!.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    await flush()
+    expect(previews).toBe(2)
+    expect(document.querySelector('.sd-err')?.textContent).toBe('A dataset changed since the preview. Look at the plan again before sending.')
+  })
+
   it('does not preview when a change could not be saved or an editor holds unsent text', async () => {
     const previews: string[] = []
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
