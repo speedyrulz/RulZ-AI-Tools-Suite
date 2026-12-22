@@ -8597,7 +8597,10 @@ def make_thumbs(images: list[Path], root: Path) -> list[Path]:
     from PIL import Image, ImageOps
 
     tdir = root / ".rulz_cache" / "thumbs"
-    tdir.mkdir(parents=True, exist_ok=True)
+    try:
+        tdir.mkdir(parents=True, exist_ok=True)
+    except OSError:  # a folder that cannot be written to (read-only): the pictures themselves
+        return list(images)
     out = []
     for img in images:
         try:
