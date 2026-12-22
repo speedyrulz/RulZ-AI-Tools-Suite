@@ -28,3 +28,9 @@ def test_a_bare_on_or_off_is_the_switchs_own_word(line):
     cfg = read(line)
     cfg.validate()
     assert getattr(cfg, key) == word
+
+
+def test_eva_with_race_rows_kept_while_the_race_is_off():
+    rows = [{"name": "a"}, {"name": "b", "lora_init": "eva"}]
+    TrainConfig(lora_init="eva", race_configs=rows).validate()
+    TrainConfig(eva_rho=99.0, race_configs=rows).validate()  # no EVA in this run: its settings are ignored
