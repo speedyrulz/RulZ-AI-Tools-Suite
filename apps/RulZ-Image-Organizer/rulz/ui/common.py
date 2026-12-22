@@ -229,7 +229,9 @@ def ctx_items(ctx, n: int) -> str:
 
 def show_in_explorer(path: str) -> None:
     if os.path.exists(path):
-        subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
+        # One command line, the path always in quotes: a list quotes it only when it has a space, and Explorer
+        # splits an unquoted path at its commas. A Windows path can't hold a quote.
+        subprocess.Popen(f'explorer /select,"{os.path.normpath(path)}"')
     elif os.path.isdir(os.path.dirname(path)):
         os.startfile(os.path.dirname(path))
 
