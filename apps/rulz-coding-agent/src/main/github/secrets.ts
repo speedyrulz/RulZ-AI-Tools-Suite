@@ -191,9 +191,11 @@ const CODE_FILE = /\.(?:[cm]?[jt]sx?|vue|svelte|astro|html?|pyw?|ipynb|ps[md]?1|
 
 /**
  * The start of a function call: `crypto.randomBytes(`, `list[0].take2<T>(`, PowerShell's `[Convert]::ToBase64String(`.
- * Not when a letter, digit or sign comes right after a closing bracket (`abc9(fK2m)vL4x`): that is no code.
+ * Not when a letter, digit or sign comes right after a closing bracket (`abc9(fK2m)vL4x`), nor when the text around it
+ * ends inside or right after the brackets (`"…;Password=abc9(fK2mQ7vL4x;…"`, `"…?token=abc9(fK2m)"`): that is no code,
+ * but a value inside a string or comment.
  */
-const CALL = '(?:\\[[\\w.]+\\]::)?[A-Za-z_$][\\w$]*(?:(?:\\?\\.|\\.|::|->)[A-Za-z_$][\\w$]*|\\[\\w+\\])*(?:<[\\w.[\\]]+>)?\\((?![^\\s"\'`,;]{0,200}\\)[\\w$#@%^~])'
+const CALL = '(?:\\[[\\w.]+\\]::)?[A-Za-z_$][\\w$]*(?:(?:\\?\\.|\\.|::|->)[A-Za-z_$][\\w$]*|\\[\\w+\\])*(?:<[\\w.[\\]]+>)?\\((?![^\\s"\'`,;]{0,200}\\)(?:[\\w$#@%^~]|!?["\'])|[\\w$#@%^~!&*+./=-]{2,200}\\w(?:["\';]|$))'
 const NAMED = '(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)["\']?\\s*[:=]\\s*'
 const VALUE = '([^\\s"\'`,;]{16,})'
 

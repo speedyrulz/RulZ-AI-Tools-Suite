@@ -87,6 +87,10 @@ export function gitInstalled(): Promise<boolean> {
 interface Coverage {
   leftOut: string[]
   kept: string[]
+  /** What `leftOut` was on the disk (see diskId), so it is known again when the task moved or renamed it. */
+  ids?: string[]
+  /** When the restore point was begun (ms); its commit only has whole seconds. */
+  at?: number
 }
 
 /** Paths are compared without case: Windows takes Video.mp4 and video.mp4 for the same file. */
@@ -104,6 +108,22 @@ function leftOutTest(c: Coverage): (rel: string) => boolean {
     }
     return false
   }
+}
+
+/**
+ * What a file or folder is on its disk, wherever it is moved to: its file number, and when it was made (a
+ * number is used again once its file is deleted). Null when it can't be read or the disk doesn't keep these.
+ */
+async function diskId(abs: string): Promise<string | null> {
+  const st = await fs.lstat(abs, { bigint: true }).catch(() => null)
+  return st && st.ino > 0n && st.birthtimeNs > 0n ? `${st.ino}:${st.birthtimeNs}` : null
+}
+
+/** `fn` for every item, a batch at a time. */
+async function inBatches<T, R>(items: T[], fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = []
+  for (let i = 0; i < items.length; i += 256) out.push(...(await Promise.all(items.slice(i, i + 256).map(fn))))
+  return out
 }
 
 /** Git folders whose leftover lock files were cleared since the app started. */
@@ -203,10 +223,15 @@ export class GitSnapshots implements Snapshotter {
   private async writeExcludes(): Promise<{ big: string[]; nested: string[] }> {
     const { big, nested } = await scanProject(this.workTree)
     const lines = ['# Managed by RulZ Coding Agent', ...SNAPSHOT_EXCLUDES, ...big.map((p) => `/${p.replace(/([*?[\]!#])/g, '\\$1')}`)]
-    const spec = ['.', ...nested.map((p) => `:(exclude,literal)${p}`)]
     await fs.mkdir(join(this.gitDir, 'info'), { recursive: true })
     await fs.writeFile(join(this.gitDir, 'info', 'exclude'), lines.join('\n') + '\n', 'utf8')
     await fs.writeFile(join(this.gitDir, 'info', 'attributes'), PLAIN_ATTRIBUTES, 'utf8')
+    // `git add` fails when a pathspec names a folder that is ignored, even one to leave out. It doesn't go into
+    // those by itself, so they aren't named. (check-ignore also "fails" when nothing is ignored.)
+    const ignored = nested.length
+      ? new Set(splitZ(await this.git(['check-ignore', '--no-index', '-z', '--stdin'], { input: nested.join('\0') + '\0' }).catch(() => '')))
+      : new Set<string>()
+    const spec = ['.', ...nested.filter((p) => !ignored.has(p)).map((p) => `:(exclude,literal)${p}`)]
     await fs.writeFile(this.specPath, spec.join('\n') + '\n', 'utf8')
     return { big, nested }
   }
@@ -223,7 +248,11 @@ export class GitSnapshots implements Snapshotter {
     // files of those folders (their own .git is never touched).
     const inNested = (await Promise.all(nested.map((rel) => filesUnder(this.workTree, rel, { leftOut })))).flatMap((f) => f ?? [])
     const tracked = nested.length ? splitZ(await this.git(['ls-files', '-z', '--', ...nested.map((rel) => `:(literal)${rel}`)])) : []
-    const paths = [...new Set([...(await this.ignoredKept(leftOut)), ...inNested, ...tracked])]
+    // What was one file (or a bare link to a repository) and is such a folder now: git can't hold both.
+    const nestedSet = new Set(nested)
+    const replaced = tracked.filter((p) => nestedSet.has(p))
+    if (replaced.length) await this.git(['update-index', '-z', '--force-remove', '--stdin'], { input: replaced.join('\0') + '\0' })
+    const paths = [...new Set([...(await this.ignoredKept(leftOut)), ...inNested, ...tracked.filter((p) => !nestedSet.has(p))])]
     if (paths.length) await this.git(['update-index', '--add', '--remove', '-z', '--stdin'], { input: paths.join('\0') + '\0' })
     await this.git(['commit', '--quiet', '--allow-empty', '--no-verify', '-m', message])
     return { commit: String(await this.git(['rev-parse', 'HEAD'])).trim(), coverage: { leftOut, kept: nested } }
@@ -275,7 +304,10 @@ export class GitSnapshots implements Snapshotter {
 
   async begin(_taskId: string, label: string): Promise<Snapshot> {
     await this.ensure()
+    const at = Date.now()
     const { commit, coverage } = await this.commitAll(`Before: ${label}`)
+    coverage.at = at
+    coverage.ids = (await inBatches(coverage.leftOut, (rel) => diskId(join(this.workTree, rel)))).filter((id) => id !== null)
     // Without this file (it couldn't be written, or an older version made the restore point), Undo is only more careful.
     await fs
       .mkdir(dirname(this.coveragePath(commit)), { recursive: true })
@@ -358,36 +390,58 @@ export class GitSnapshots implements Snapshotter {
     for (let i = 0; i + 1 < raw.length; i += 2) added.push({ path: raw[i + 1], id: raw[i].split(' ')[3] })
     if (!added.length) return []
     const coverage = await this.coverageOf(commit)
-    const contents = new Set<string>()
     const links: string[] = []
     // "<mode> <type> <id>\t<path>"
     for (const line of splitZ(await this.git(['ls-tree', '-r', '-z', commit]))) {
-      const [mode, , id] = line.slice(0, line.indexOf('\t')).split(' ')
-      contents.add(id)
       // A repository of its own that git stored as a bare link: its files were never looked at.
-      if (mode === '160000') links.push(line.slice(line.indexOf('\t') + 1))
+      if (line.startsWith('160000 ')) links.push(line.slice(line.indexOf('\t') + 1))
     }
     const wasLeftOut = leftOutTest({ leftOut: [...(coverage?.leftOut ?? []), ...links], kept: coverage?.kept ?? [] })
-    const madeAt = parseInt(String(await this.git(['rev-list', '-1', '--timestamp', commit])), 10) * 1000
+    const madeAt = coverage?.at ?? parseInt(String(await this.git(['rev-list', '-1', '--timestamp', commit])), 10) * 1000
     const keep: string[] = []
-    const unsure: string[] = []
-    for (const f of added) {
-      if (wasLeftOut(f.path)) keep.push(f.path)
-      // Content the restore point has comes back under its old name, so nothing is lost with this one.
-      else if (!contents.has(f.id)) unsure.push(f.path)
+    const unsure: { path: string; id: string }[] = []
+    const wasMoved = this.movedTest(new Set(coverage?.ids ?? []))
+    const moved = await inBatches(added, (f) => wasMoved(f.path))
+    added.forEach((f, i) => void (wasLeftOut(f.path) || moved[i] ? keep.push(f.path) : unsure.push(f)))
+    // A file older than the restore point which that doesn't have: something left out that the task took out
+    // of its folder, or a file from elsewhere. One written since then is the task's own, unless nothing says
+    // what was left out: a left-out file may then have been changed where it was.
+    const stats = await inBatches(unsure, (f) => fs.lstat(join(this.workTree, f.path)).catch(() => null))
+    const older = new Map<string, string[]>()
+    unsure.forEach((f, i) => {
+      const st = stats[i]
+      // A birth time of 0 means the disk doesn't keep one.
+      if (!st || st.birthtimeMs <= 0 || st.birthtimeMs >= madeAt || (coverage && st.mtimeMs >= madeAt)) return
+      const same = older.get(f.id)
+      if (same) same.push(f.path)
+      else older.set(f.id, [f.path])
+    })
+    if (!older.size) return keep
+    // Or it is one the restore point does have, moved: it comes back under its old name, where it is missing
+    // now. (The same content still in its place, such as an empty file, says nothing about this one.)
+    const back = new Map<string, number>()
+    const gone = splitZ(await this.git(['diff-tree', '-r', '-z', '--raw', '--no-abbrev', '--no-renames', '--diff-filter=DMT', commit, current]))
+    for (let i = 0; i + 1 < gone.length; i += 2) {
+      const id = gone[i].split(' ')[2]
+      back.set(id, (back.get(id) ?? 0) + 1)
     }
-    // A file older than the restore point whose content isn't in it: something left out that the task moved
-    // (a big ignored folder put elsewhere). One written since then is the task's own, unless nothing says what
-    // was left out: a left-out file may then have been changed where it was.
-    for (let i = 0; i < unsure.length; i += 256) {
-      const batch = unsure.slice(i, i + 256)
-      const stats = await Promise.all(batch.map((rel) => fs.lstat(join(this.workTree, rel)).catch(() => null)))
-      stats.forEach((st, k) => {
-        // A birth time of 0 means the disk doesn't keep one.
-        if (st && st.birthtimeMs > 0 && st.birthtimeMs < madeAt && (!coverage || st.mtimeMs < madeAt)) keep.push(batch[k])
-      })
-    }
+    for (const [id, paths] of older) if (paths.length > (back.get(id) ?? 0)) for (const p of paths) keep.push(p)
     return keep
+  }
+
+  /** Whether a file, or a folder it is in, is one of these (see diskId). */
+  private movedTest(ids: Set<string>): (rel: string) => Promise<boolean> {
+    const known = new Map<string, Promise<boolean>>()
+    const test = (rel: string): Promise<boolean> => {
+      if (!rel || !ids.size) return Promise.resolve(false)
+      let found = known.get(rel)
+      if (!found) {
+        found = diskId(join(this.workTree, rel)).then((id) => (id !== null && ids.has(id)) || test(rel.slice(0, Math.max(0, rel.lastIndexOf('/')))))
+        known.set(rel, found)
+      }
+      return found
+    }
+    return test
   }
 }
 

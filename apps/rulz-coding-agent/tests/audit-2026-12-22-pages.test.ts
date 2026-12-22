@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { jpegOrientation } from '../src/main/agent/imageProcess'
-import { formatPageReport, pageTarget, practicePageRefusal } from '../src/main/agent/pageCheck'
+import { formatPageReport, pageTarget, popupScript, practicePageRefusal } from '../src/main/agent/pageCheck'
 import { checkTarget, parseSaveCheck } from '../src/main/agent/savedChecks'
 import { checkPageInWindow } from '../src/main/project/pageWindow'
 
@@ -152,4 +152,21 @@ describe('the hidden window', () => {
     expect(r.messages.filter((m) => m.level === 'warning')).toHaveLength(200)
     expect(r.messages.filter((m) => m.level === 'error').map((m) => m.message)).toEqual(['Uncaught Error: broken for real'])
   })
+})
+
+it("answers alert, confirm and prompt, but lets a page have its own (a fixed property would be a script error there)", () => {
+  const logged: string[] = []
+  const w: Record<string, any> = { alert: 'real', confirm: 'real', prompt: 'real', print: 'real', Document: class { execCommand(): void {} } }
+  class Observer {
+    observe(): void {}
+  }
+  new Function('window', 'console', 'document', 'MutationObserver', popupScript('T'))(w, { debug: (m: string) => logged.push(m) }, {}, Observer)
+  w.alert('a')
+  expect([w.confirm('b'), w.prompt('c', 'd')]).toEqual([true, 'd'])
+  expect(logged).toEqual([
+    'T{"kind":"alert","message":"a"}',
+    'T{"kind":"confirm","message":"b","answer":"OK"}',
+    'T{"kind":"prompt","message":"c","answer":"d"}'
+  ])
+  for (const k of ['alert', 'confirm', 'prompt', 'print']) expect(Object.getOwnPropertyDescriptor(w, k)).toMatchObject({ writable: true, enumerable: true, configurable: true })
 })

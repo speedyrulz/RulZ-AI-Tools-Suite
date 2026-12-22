@@ -316,7 +316,8 @@ function decodeFile(buf: Buffer): DecodedFile {
   const runs: { byte: number; char: number; text: string }[] = []
   let char = 0
   let start = 0
-  let mixed = false
+  let multi = 0
+  let long = false
   const parts: string[] = []
   const run = (end: number): void => {
     const text = buf.toString('utf8', start, end)
@@ -327,7 +328,8 @@ function decodeFile(buf: Buffer): DecodedFile {
   for (let i = 0; i < buf.length; ) {
     const n = buf[i] < 0x80 ? 1 : utf8Length(buf, i)
     if (n) {
-      if (n > 1) mixed = true
+      if (n > 1) multi++
+      if (n > 2) long = true
       i += n
       continue
     }
@@ -337,6 +339,11 @@ function decodeFile(buf: Buffer): DecodedFile {
     start = ++i
   }
   run(buf.length)
+  // Mostly ANSI: two of its characters in a row can look like one of UTF-8 (the ß and the quote of „Spaß“).
+  if (multi && !long && runs.length - 1 > multi) {
+    const text = Array.from(buf, (b) => (b >= 0x80 && b <= 0x9f ? ANSI_80_9F[b - 0x80] : String.fromCharCode(b))).join('')
+    return { text, binary, byteAt: (i) => i, encode: encodeAnsi }
+  }
   return {
     text: parts.join(''),
     binary,
@@ -353,7 +360,7 @@ function decodeFile(buf: Buffer): DecodedFile {
       return r.byte + Buffer.byteLength(r.text.slice(0, i - r.char))
     },
     // Text that already has UTF-8 in it goes on that way; one with none of it is an ANSI file.
-    encode: (t) => (mixed ? Buffer.from(t, 'utf8') : encodeAnsi(t))
+    encode: (t) => (multi ? Buffer.from(t, 'utf8') : encodeAnsi(t))
   }
 }
 

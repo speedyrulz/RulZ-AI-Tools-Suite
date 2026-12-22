@@ -178,6 +178,9 @@ type StartOptions = {
 /** The app's own notes to the model, in front of the text of a request. */
 const withNotes = (notes: string[], text: string): string => (notes.length ? `${notes.map((n) => `[Note: ${n}]`).join('\n')}\n\n${text}` : text)
 
+/** A task that only ran the saved checks, or ended before its request was sent, never spoke to the model: there is nothing for it to forget. */
+const neverSent = (task: TaskRecord): boolean => !!task.request?.savedChecks || !!task.unsent
+
 /** What a coding practice task hears when it reaches for a command or an outside tool. */
 export const PRACTICE_REFUSAL = "Practice tasks can't run commands or use outside tools; use the file tools in this folder."
 /** The tools a coding practice task never gets: commands (and their background handles). */
@@ -883,9 +886,9 @@ export class ProjectSession {
       const changed = task.files.length > 0 && !task.undone
       if (changed) {
         await this.undoNow(task.id)
-        // The exchange goes too, so the model has nothing left to be told about, unless the summary describes part of it.
+        // The exchange goes too (or the model never had it), so the model has nothing left to be told about, unless the summary describes part of it.
         const range = exchangeRange(this.data.messages, task.id)
-        if (range && !this.data.messages[range.from].folded) this.data.notes.pop()
+        if (range ? !this.data.messages[range.from].folded : neverSent(task)) this.data.notes.pop()
       }
       this.forgetExchange(task.id, item.text, true)
       if (changed) this.notice(`Put back the files “${task.title}” changed, then ran your request again.`, 'info')
@@ -903,9 +906,7 @@ export class ProjectSession {
   /** `again`: the request is about to be run again (perhaps edited), so the model is not told to leave it alone. */
   private forgetExchange(taskId: string, text: string, again = false): void {
     const task = this.data.tasks.find((t) => t.id === taskId)
-    // A task that only ran the saved checks, or ended before its request was sent, never spoke to the model: there is
-    // nothing for it to forget.
-    const modelFree = !!task?.request?.savedChecks || !!task?.unsent
+    const modelFree = !!task && neverSent(task)
     const range = exchangeRange(this.data.messages, taskId)
     const opening = range && this.data.messages[range.from]
     const next = range ? this.data.messages[range.to] : undefined
@@ -1754,6 +1755,8 @@ export class ProjectSession {
     /** Checklist updates in a row with no step of the work between them. */
     let planOnly = 0
     let textCalls = 0
+    /** The last reply was the closing words along with ticking off the whole checklist: nothing more has to come (unless a note of the owner's follows). */
+    let closed = false
     let cutOffs = 0
     let overflowRetried = false
     const guard = new LoopGuard()
@@ -1789,7 +1792,7 @@ export class ProjectSession {
       const calls = turn.toolCalls
       // Nothing but thinking (some models write their tool call there, or stop right after it): ask for the rest. The empty
       // reply stays out of the history; some chat templates refuse one.
-      const empty = !calls.length && !content && turn.finishReason !== 'length'
+      const empty = !calls.length && !content && turn.finishReason !== 'length' && !(closed && this.data.messages.at(-1)?.role === 'tool')
       if (empty && ++textCalls <= MAX_TEXT_CALLS) {
         this.data.messages.push({
           role: 'user',
@@ -1875,6 +1878,7 @@ export class ProjectSession {
         if (signal.aborted) throw new StopTask()
         if (shots.length) await this.pushScreenshots(shots)
         shotsKept = true
+        closed = !!content && calls.every((c) => c.function.name === PLAN_TOOL) && !!task.plan?.length && task.plan.every((p) => p.status === 'done')
       } finally {
         // Stopped (or failed) before the screenshots got their place in the history: nothing would ever remove their files.
         if (!shotsKept && shots.length) await this.removeAttachments(shots.map((s) => s.id))

@@ -294,8 +294,8 @@ export class RemoteServer {
       this.conns.set(conn.info.id, conn)
       ws.on('pong', () => (conn.alive = true))
       ws.on('message', (d) => {
-        // A request that was still in the buffer when phone access was turned off is not run.
-        if (this.conns.has(conn.info.id)) void this.request(conn, parse(d))
+        // A request that was still on its way when phone access was turned off or the pairing code changed is not run.
+        if (ws.readyState === WebSocket.OPEN && this.conns.has(conn.info.id)) void this.request(conn, parse(d))
       })
       ws.on('close', () => {
         this.host.disconnected?.(conn.info.id)

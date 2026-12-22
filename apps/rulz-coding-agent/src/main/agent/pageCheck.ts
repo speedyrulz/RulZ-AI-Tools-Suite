@@ -909,10 +909,11 @@ export function popupScript(token: string): string {
     try {
       if (!w || w.__rulzPopups) return
       fix(w, '__rulzPopups', true)
-      fix(w, 'alert', function alert(message) { tell('alert', message) })
-      fix(w, 'confirm', function confirm(message) { tell('confirm', message, 'OK'); return true })
-      fix(w, 'prompt', function prompt(message, value) { const answer = value === undefined || value === null ? '' : String(value); tell('prompt', message, answer); return answer })
-      // Plain assignments: a page may have a \`function print\` or \`const print\` of its own, which a fixed one would break.
+      // Plain assignments: a page may have a \`function confirm\`, \`const prompt\` or \`function print\` of its own, which a
+      // fixed one would break. The browser's own are out of reach once replaced, also after a delete.
+      w.alert = function alert(message) { tell('alert', message) }
+      w.confirm = function confirm(message) { tell('confirm', message, 'OK'); return true }
+      w.prompt = function prompt(message, value) { const answer = value === undefined || value === null ? '' : String(value); tell('prompt', message, answer); return answer }
       // The events a page may wait for around printing are still sent.
       const printed = () => { tell('print', ''); for (const type of ['beforeprint', 'afterprint']) w.dispatchEvent(new w.Event(type)) }
       w.print = function print() { printed() }

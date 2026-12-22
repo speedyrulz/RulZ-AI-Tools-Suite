@@ -166,6 +166,17 @@ describe('removing or repeating a request', () => {
   }, 30_000)
 })
 
+it('run again of a request the model never got says nothing about undoing it either', async () => {
+  let bad = true
+  const h = await harness({ propsFor: () => (bad ? { status: 503, error: 'failed to load model' } : undefined) })
+  const a = await h.run('Make a todo app')
+  // Something in the folder changed while the model was loading.
+  a.files = [{ path: 'log.txt', change: 'created' }]
+  bad = false
+  await h.redo(a.id)
+  expect(h.last().at(-1)!.content).toBe('Make a todo app')
+}, 30_000)
+
 it('unloads extra tools that do not fit the context of the next task', async () => {
   const model = { id: MODEL, state: 'loaded' as const, loaded_context_length: 131072 }
   const tools = [1, 2, 3, 4, 5, 6].map((i) => ({ qualifiedName: `rea__t${i}`, server: 'rea', name: `t${i}`, description: 'd'.repeat(9000), inputSchema: { type: 'object' }, destructive: false }))
@@ -205,6 +216,26 @@ describe('replies without a usable answer', () => {
     expect(t.steps).toHaveLength(1)
     expect(h.requests[1].body.messages!.at(-1)!.content).toContain('no answer and no tool call')
     expect(h.requests[1].body.messages!.some((m) => m.role === 'assistant')).toBe(false)
+  }, 30_000)
+
+  it('takes closing words that came with the finished checklist as the answer', async () => {
+    const plan = (status: string): { name: string; args: unknown } => call('set_plan', { items: [{ text: 'Make a.txt', status }] })
+    const h = await harness({ turns: [{ content: 'Done: open a.txt.', toolCalls: [plan('done')] }, { content: '' }] })
+    expect((await h.run('Make a.txt')).outcome).toBe('done')
+    expect(h.requests).toHaveLength(2)
+    expect(h.notices().join()).not.toContain('without a final answer')
+    // With work left on the checklist it is asked to go on.
+    const g = await harness({ turns: [{ content: 'First a plan.', toolCalls: [plan('doing')] }, { content: '' }, { content: 'Made it.' }] })
+    await g.run('Make a.txt')
+    expect(g.requests).toHaveLength(3)
+    // So it is when the owner wrote something meanwhile.
+    let noted = false
+    const n = await harness(
+      { turns: [{ content: 'Done: open a.txt.', toolCalls: [plan('done')] }, { content: '' }, { content: 'Blue now.' }] },
+      { onEvent: (e, s) => void (e.type === 'plan' && !noted && ((noted = true), s.addNote('Make it blue'))) }
+    )
+    await n.run('Make a.txt')
+    expect(n.requests).toHaveLength(3)
   }, 30_000)
 
   it('and tells the owner when that does not help', async () => {

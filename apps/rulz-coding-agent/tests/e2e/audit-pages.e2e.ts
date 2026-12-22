@@ -81,6 +81,29 @@ describe('system dialogs', () => {
     expect(pageHasProblems(r)).toBe(false)
   })
 
+  it("runs a page with its own confirm, alert or prompt as a browser does", async () => {
+    const r = await check(
+      "<button onclick=\"confirm('Sure?')\">Ask</button><button onclick=\"prompt('Name?')\">Name</button><button onclick=\"alert('Hi')\">Say</button>" +
+        "<script>function confirm(t) { document.body.append(' own ' + t) }</script>" +
+        "<script>const prompt = (t) => document.body.append(' own ' + t)</script>" +
+        "<script>'use strict'; window.alert = (t) => document.body.append(' own ' + t)</script>",
+      [click('Ask'), click('Name'), click('Say')]
+    )
+    expect(ran(r)).toEqual(['done', 'done', 'done'])
+    expect(r.messages.filter((m) => m.level === 'error')).toEqual([])
+    expect(r.text).toContain('own Sure? own Name? own Hi')
+    expect(r.popups).toBeUndefined()
+  })
+
+  it('never shows a real dialog, also when the page takes the replacements away', async () => {
+    const r = await check(
+      "<button onclick=\"for (const k of ['alert', 'confirm', 'prompt', 'print']) { delete window[k]; try { window[k]('native ' + k) } catch (e) { document.body.append(' ' + k + ' gone') } } document.body.append(' end')\">Go</button>",
+      [click('Go')]
+    )
+    expect(ran(r)).toEqual(['done'])
+    expect(r.text).toContain('alert gone confirm gone prompt gone print gone end')
+  })
+
   it('answers file fields and file pickers without a dialog', async () => {
     const r = await check(
       '<input type="file" aria-label="Photo"><button onclick="(window.showOpenFilePicker ? showOpenFilePicker() : Promise.reject({ name: \'AbortError\' })).catch((e) => document.body.append(\' \' + e.name))">Open</button>',

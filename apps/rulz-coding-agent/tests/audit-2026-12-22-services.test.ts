@@ -280,6 +280,27 @@ describe('phone access off means off (outside1)', () => {
     }
   }, 20_000)
 
+  it('a request a phone sends after the pairing code was changed is not run', async () => {
+    const t = await setup()
+    const ws = new WebSocket(`ws://127.0.0.1:${t.port}/rulz`)
+    ws.on('error', () => undefined)
+    const closed = new Promise<void>((r) => ws.once('close', () => r()))
+    try {
+      await new Promise<void>((r) => ws.once('open', () => r()))
+      ws.send(JSON.stringify({ t: 'hello', token: 'tok', device: 'phone' }))
+      await new Promise<void>((r) => ws.once('message', () => r()))
+      t.server.setToken('new')
+      // The phone does not know yet that it was cut off.
+      ws.send(JSON.stringify({ t: 'invoke', id: '1', channel: 'task:start', args: [] }))
+      await closed
+      expect(t.calls).toEqual([])
+    } finally {
+      ws.terminate()
+      t.socket.destroy()
+      await t.server.close()
+    }
+  }, 20_000)
+
   it('that connection can not pair or run anything afterwards', async () => {
     const t = await setup()
     const off = t.server.close()
@@ -491,6 +512,8 @@ describe('the check for passwords and keys (outside2)', () => {
     ['a.tsx', 'const accessToken=localStorage.getItem(ACCESS_TOKEN_V2)'],
     ['a.js', 'const secret = base32Encode(randomBytes(20))'],
     ['a.js', '  password: bcrypt2.hashSync(req.body.password, 10),'],
+    ['a.js', 'const token = await2.getToken2(base+"/login"+id)'],
+    ['a.py', 'token = hashlib.sha256(rb"abc").hexdigest()'],
     ['a.vue', 'token = parts[1].trim2(value.length)'],
     ['a.py', 'token = secrets.token_urlsafe(32)'],
     ['a.py', 'token = hashlib.sha256(raw.encode()).hexdigest()'],
@@ -516,6 +539,10 @@ describe('the check for passwords and keys (outside2)', () => {
     ['a.js', "secret: 'crypto9.fK2(mQ7vL4xR8w'"],
     ['a.py', '# password: abc9(fK2mQ7)vL4xR8w'],
     ['a.py', '# password: q8F2kLm9Xv3Rt7Wz'],
+    ['a.cs', 'var c = "Server=db;User=sa;Password=Xk9(pQ2vL4xR8w7T;Encrypt=true";'],
+    ['a.cs', 'var c = "Server=db;User=sa;Password=Xk9(pQ2vL4xR8w7T";'],
+    ['a.py', 'URL = "https://h/x?token=ab9.fK2(mQ7vL4xR8w)"'],
+    ['a.js', '// password: Xk9(pQ2vL4xR8w7T'],
     ['a.js', 'const token=connect2db({password:"Zx9!qL2#vB7$wK4m"})']
   ]
   for (const [file, text] of keys) it(`still found in ${file || 'a commit message'}: ${text}`, () => expect(kinds(text, file)).toEqual(['password or key']))

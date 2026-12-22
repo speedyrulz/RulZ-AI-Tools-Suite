@@ -1,6 +1,6 @@
 // Regression tests for running commands and "Run my app" (audit of 22 December 2026).
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
@@ -78,6 +78,28 @@ describe.runIf(hasShell)('with a real PowerShell', { timeout: T }, () => {
     writeFileSync(join(cwd, 'read.cjs'), "let all = ''; process.stdin.on('data', (d) => (all += d.toString('hex'))).on('end', () => console.log('hex ' + all))")
     const r = await runCommand('"5" | node read.cjs', { cwd, timeoutMs: T })
     expect(r.output).toMatch(/hex 35(0d)?0a/)
+  })
+
+  // PowerShell doesn't wait for a program started like this, or for one with a window.
+  it.runIf(process.platform === 'win32')('an app PowerShell does not wait for counts as running, and Stop ends it', async () => {
+    writeFileSync(join(cwd, 'own.cjs'), "require('fs').writeFileSync('own.pid', String(process.pid)); setTimeout(() => {}, 60000)")
+    const alive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+    const run = new AppRunner(cwd, () => undefined, async () => undefined)
+    await run.start('Start-Process -WindowStyle Hidden node -ArgumentList own.cjs', true)
+    await expect.poll(() => existsSync(join(cwd, 'own.pid')) && readFileSync(join(cwd, 'own.pid'), 'utf8').length > 0, { timeout: 30_000 }).toBe(true)
+    const pid = Number(readFileSync(join(cwd, 'own.pid'), 'utf8'))
+    await new Promise((r) => setTimeout(r, 3000))
+    expect(run.get().running).toBe(true)
+    await run.stop()
+    expect(run.get().running).toBe(false)
+    await expect.poll(() => alive(pid), { timeout: 10_000 }).toBe(false)
   })
 
   it('Stop ends an app that PowerShell started and left behind', async () => {

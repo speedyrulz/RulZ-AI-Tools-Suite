@@ -107,6 +107,8 @@ interface Token {
 function plainStatements(command: string): Token[][] | null {
   const token = /([^\S\n]+)|(;|\n|&&|\|\|?)|"([^"\u201c-\u201f`$\n]*)"(?=$|[\s;|&])|'([^'\u2018-\u201b\n]*)'(?=$|[\s;|&])|([\w.,*:\/\\=+-]+)(?=$|[\s;|&])/y
   const text = command.replace(/\r\n/g, '\n').trim()
+  // PowerShell also ends a statement at a carriage return on its own.
+  if (text.includes('\r')) return null
   const statements: Token[][] = [[]]
   while (token.lastIndex < text.length) {
     const m = token.exec(text)
@@ -147,10 +149,11 @@ function shutdownMention(command: string): 'text' | 'argument' | null {
     else if ((/^(?:python3?|py)$/.test(program) && /^[\w.][\w.\\/-]*\.py$/.test(first)) || (program === 'node' && /^[\w.][\w.\\/-]*\.[cm]?js$/.test(first))) {
       runsScript = true
       // `python run.py shutdown /s` may pass the switch on, and shutdown does nothing without one.
-      mayHold = (i) => i > 0 && !args.slice(i + 1).some((a) => /(?:^|\s)[-/]/.test(a.text))
+      mayHold = (i) => i > 0 && /^[\w .,:=-]+$/.test(args[i].text) && !/\s-/.test(args[i].text) && !args.slice(i + 1).some((a) => /(?:^|\s)[-/]/.test(a.text))
     } else if (program === 'npm' && /^(?:run|test|install|ci)$/.test(first) && args.length <= 2) {
       runsScript = true
-      mayHold = (i) => first === 'run' && i === 1
+      // Only a script's name: npm can be a batch file, for which `&` in an argument starts a command.
+      mayHold = (i) => first === 'run' && i === 1 && /^[\w.:-]+$/.test(args[i].text)
     } else if (!ONLY_SHOWS.test(program) && !(program === 'git' && /^(?:add|status|diff|log|show|push)$/.test(first))) return null
     for (let i = 0; i < args.length; i++) {
       const text = normalizeCommand(args[i].text)
@@ -177,7 +180,8 @@ const KEEPS_CD =
 function withoutLastCdUp(command: string): string | null {
   const m = /[;\n]\s*(?:cd|set-location)[^\S\n]+\.\.[\\/]?\s*$/i.exec(command)
   const statements = m && plainStatements(command)
-  if (!statements || !statements.every(([name]) => !name.quoted && KEEPS_CD.test(name.text.toLowerCase()))) return null
+  // `Copy-Item alias:ri alias:cd` gives it another meaning too.
+  if (!statements || /(?:alias|function):/i.test(command) || !statements.every(([name]) => !name.quoted && KEEPS_CD.test(name.text.toLowerCase()))) return null
   return command.slice(0, m.index)
 }
 
@@ -627,6 +631,20 @@ function withMarkedRoot(script: string, root: string): string {
   })
 }
 
+/**
+ * A script in which a folder named like one of the project's path, but with a typographic dash for
+ * its `-`, keeps another name: normalizeCommand would make `Shop – Kopie` the project `Shop - Kopie`.
+ */
+function withOtherDashes(script: string, root: string): string {
+  if (!/[\u2010-\u2015\u2212]/.test(script)) return script
+  for (const folder of new Set(root.split(/[\\/]/))) {
+    if (!folder.includes('-')) continue
+    const name = folder.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/-/g, '[-\u2010-\u2015\u2212]')
+    script = script.replace(new RegExp(`(?<=[\\\\/:])${name}`, 'gi'), (found) => found.replace(/[\u2010-\u2015\u2212]/g, '\ue001'))
+  }
+  return script
+}
+
 /** `powershell -enc <base64>` (PowerShell takes -e, -ec and any start of -EncodedCommand). */
 const ENCODED = /\b(?:powershell|pwsh)(?:\.exe)?['"]?[^\n;|]*?\s-(?:e|ec|en\w*)[\s:]+['"]?([A-Za-z0-9+/]{8,}={0,2})(?=$|[\s'"])/gi
 
@@ -645,7 +663,9 @@ export function outsidePaths(command: string, root: string): string[] {
   // Quoted paths may contain spaces; check them whole, then look at the rest.
   const rest = command.replace(QUOTED_PATH, (_m, _q: string, p: string) => {
     if (!isInside(root, resolve(p))) found.push(p)
-    return ' '
+    // What a `$(...)` in it runs is checked too (`"C:\App\$(Remove-Item C:\Windows)"`).
+    const code = p.search(/\$[({]/)
+    return code < 0 ? ' ' : ` ${p.slice(code)} `
   })
   for (const m of rest.matchAll(ABS_PATH)) {
     const p = m[1].replace(/[.:]+$/, '')
@@ -730,7 +750,7 @@ export function classifyCommand(command: string, root: string): CommandVerdict {
   const mention = SHUTDOWN.test(text) ? shutdownMention(command) : null
   for (const r of REFUSE) if (matches(r, text) && !(mention && r.re === SHUTDOWN)) return { verdict: 'refuse', reason: r.reason }
   const findOutside = (parts: string[]): string[] =>
-    outsidePaths(parts.map((s) => normalizeCommand(withMarkedRoot(s, root))).join('\n'), markRoot(root)).map((p) => p.replaceAll(markRoot(root), () => root))
+    outsidePaths(parts.map((s) => normalizeCommand(withOtherDashes(withMarkedRoot(s, root), markRoot(root)))).join('\n'), markRoot(root)).map((p) => p.replaceAll(markRoot(root), () => root))
   let outside = findOutside(scripts)
   const split = splitCommand(text)
   let deleting = split.statements.filter((s) => s.deletes)

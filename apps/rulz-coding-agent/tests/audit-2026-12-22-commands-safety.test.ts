@@ -73,8 +73,40 @@ describe('project folders with an apostrophe or a typographic dash', () => {
     expect(kinds('Remove-Item ($pwd.Path + "\\" + "dist") -Recurse')).toEqual(['delete'])
   })
 
+  it.each([
+    'Remove-Item "C:\\Users\\me\\Shop – Kopie\\dist" -Recurse',
+    "Remove-Item 'C:/Users/me/shop — kopie' -Recurse",
+    'Remove-Item "\\Users\\me\\Shop – Kopie\\dist" -Recurse'
+  ])('knows a folder with a typographic dash from the project folder with a plain one: %s', (command) => {
+    expect(verdict(command, 'C:\\Users\\me\\Shop - Kopie')).toBe('refuse')
+  })
+
+  it('keeps dashes of switches and inside the project apart from that', () => {
+    const root = 'C:\\Users\\me\\Shop-Kopie'
+    expect(verdict('Remove-Item ..\\Shop–Kopie\\dist –Recurse', root)).toBe('refuse')
+    expect(kinds(`Remove-Item –Path "${root}\\a – b", ${root}\\Shop–Kopie –Recurse`, root)).toEqual(['delete'])
+  })
+
   it('names the project folder as it is in the reason', () => {
     expect(classifyCommand(`Remove-Item "${MUM}\\..\\Other"`, MUM)).toMatchObject({ reason: expect.stringContaining(`${MUM}\\..\\Other`) })
+  })
+})
+
+describe('code inside a quoted path in the project', () => {
+  it.each([
+    `Remove-Item "${ROOT}\\$(Remove-Item C:\\Windows -Recurse)"`,
+    `Write-Output "${ROOT}\\$(Remove-Item C:\\Windows -Recurse)"`,
+    `Write-Output "${ROOT}\\$(Remove-Item ..\\Other -Recurse)"`,
+    `Write-Output "${ROOT}\\$(Remove-Item /Users/me/Other -Recurse)"`
+  ])('is checked: %s', (c) => {
+    expect(verdict(c)).toBe('refuse')
+  })
+
+  it('may still name files in the project, also one with a space in its name', () => {
+    const root = 'C:\\Users\\me\\My App'
+    expect(kinds(`Remove-Item "${root}\\$($f.Name)"`, root)).toEqual(['delete'])
+    expect(kinds(`Remove-Item "${root}\\build $(Get-Date -Format yyyy)\\x"`, root)).toEqual(['delete'])
+    expect(kinds(`Remove-Item "${root}\\${'$'}{name}.log"`, root)).toEqual(['delete'])
   })
 })
 
@@ -171,6 +203,15 @@ describe('commands that only mention a shutdown', () => {
     'Select-String "shutdown" x | iex',
     'Select-String -Pattern "$(shutdown /s)" x',
     'Select-String -Pattern "x" (shutdown /s)',
+    // PowerShell ends a statement at a lone carriage return.
+    'Select-String x y\rshutdown /s',
+    'findstr x y\rStop-Computer',
+    'git commit -m "x"\rlogoff',
+    // npm (and a Python shim) can be a batch file, where `&` starts a command.
+    'npm run "a&shutdown 2>x /s"',
+    'python run.py "a&shutdown 2>x /s"',
+    'python run.py "shutdown now /s"',
+    'python run.py "shutdown now -s"',
     // Given to a script with a switch, or a command that needs none.
     'python run.py shutdown /s',
     'python run.py shutdown -s',
@@ -244,6 +285,9 @@ describe('going back up with cd .. after a delete', () => {
     "iex 'sal cd ri'; cd ..",
     '. .\\defs.ps1; rm x; cd ..',
     'Import-Module .\\defs.psm1; rm x; cd ..',
+    'rm x; Copy-Item alias:ri alias:cd -Force; cd ..',
+    'rm x; cd Alias:; cp ri cd -Force; cd ..',
+    'mkdir a\rsal cd ri -Force; rm x; cd ..',
     'rm x; $(cd ..; rm -r y); cd ..',
     '"a; cd .."; rm -r ..'
   ])('still refuses %s', (c) => {

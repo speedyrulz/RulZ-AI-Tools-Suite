@@ -1,6 +1,6 @@
 // Fixes of 22 December 2026: the file tools (encodings, line endings, searches), restore points and the syntax check.
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
@@ -51,6 +51,14 @@ describe('files1: an edit leaves the bytes around it alone', () => {
     put(root, 'mix.txt', mix('1'))
     expect((await editFile(root, { path: 'mix.txt', old_text: '→ value = 1', new_text: '→ value = ü' })).text).toBe('Edited mix.txt at line 3.')
     expect(bytes(root, 'mix.txt')).toEqual(mix('ü'))
+  })
+
+  it('in an ANSI file where two characters together look like UTF-8', async () => {
+    // DF 93: the end of „Spaß“, and also a character of UTF-8.
+    put(root, 'de.txt', latin1('Der \x84Spa\xdf\x93 f\xfcr alle\r\nEnde\r\n'))
+    expect((await readFile(root, { path: 'de.txt' })).text).toContain('„Spaß“ für')
+    expect((await editFile(root, { path: 'de.txt', old_text: 'Ende', new_text: 'Schöner' })).isError).toBe(false)
+    expect(bytes(root, 'de.txt')).toEqual(latin1('Der \x84Spa\xdf\x93 f\xfcr alle\r\nSch\xf6ner\r\n'))
   })
 
   it('in a UTF-8 file with a BOM and a real U+FFFD in it', async () => {
@@ -350,6 +358,113 @@ describe.runIf(await gitInstalled())('git restore points', { timeout: 120_000 },
     expect(bytes(root, 'video.mp4').toString()).toBe('compressed')
     expect(bytes(root, 'a.txt').toString()).toBe('a')
     expect(existsSync(join(root, 'new.txt'))).toBe(false)
+  })
+
+  it('review: what was left out is still there after it was moved and then edited', async () => {
+    const { root, snaps } = project()
+    put(root, '.gitignore', 'photos/\n')
+    many(root, 'photos', 1050)
+    big(root, 'video.mp4')
+    put(root, 'dist/app.js', 'built')
+    put(root, 'util.js', 'util')
+    await nextSecond()
+    const snap = await snaps.begin('t', 't')
+    renameSync(join(root, 'photos'), join(root, 'pictures'))
+    put(root, 'pictures/f1.jpg', 'edited')
+    renameSync(join(root, 'dist'), join(root, 'site'))
+    put(root, 'site/app.js', 'built, edited')
+    renameSync(join(root, 'video.mp4'), join(root, 'clip.mp4'))
+    truncateSync(join(root, 'clip.mp4'), 1000)
+    renameSync(join(root, 'util.js'), join(root, 'helpers.js'))
+    put(root, 'helpers.js', 'util, edited')
+    await snaps.restore(snap, 't')
+    expect(count(root, 'pictures')).toBe(1050)
+    expect(bytes(root, 'pictures/f1.jpg').toString()).toBe('edited')
+    expect(bytes(root, 'site/app.js').toString()).toBe('built, edited')
+    expect(bytes(root, 'clip.mp4').length).toBe(1000)
+    expect(bytes(root, 'util.js').toString()).toBe('util')
+    expect(existsSync(join(root, 'helpers.js'))).toBe(false)
+  })
+
+  it('review: a left-out file with the same content as one in the restore point is not deleted', async () => {
+    const { root, gitDir, snaps } = project()
+    put(root, '.gitignore', 'photos/\n')
+    many(root, 'photos', 1050)
+    put(root, 'photos/__init__.py', '')
+    put(root, 'src/__init__.py', '')
+    put(root, 'main.js', 'main')
+    await nextSecond()
+    const snap = await snaps.begin('t', 't')
+    renameSync(join(root, 'photos/__init__.py'), join(root, 'taken.py'))
+    renameSync(join(root, 'main.js'), join(root, 'moved.js'))
+    await snaps.restore(snap, 't')
+    expect(existsSync(join(root, 'taken.py'))).toBe(true)
+    expect(existsSync(join(root, 'moved.js'))).toBe(false)
+    expect(bytes(root, 'main.js').toString()).toBe('main')
+    // And with a restore point of an older version, where the folder is only no longer ignored.
+    renameSync(join(root, 'taken.py'), join(root, 'photos/__init__.py'))
+    const old = await snaps.begin('t2', 't2')
+    forgetLeftOut(gitDir)
+    put(root, '.gitignore', '')
+    await snaps.restore(old, 't2')
+    expect(count(root, 'photos')).toBe(1051)
+  })
+
+  it('review: files the task brought in with old dates are removed again', async () => {
+    const { root, snaps } = project()
+    put(root, 'a.txt', 'a')
+    const snap = await snaps.begin('t', 't')
+    // As npm, tar and Copy-Item do: the date of the original.
+    put(root, 'lib/old.js', 'unpacked')
+    utimesSync(join(root, 'lib/old.js'), 1e9, 1e9)
+    put(root, 'copy.txt', 'a')
+    utimesSync(join(root, 'copy.txt'), 1e9, 1e9)
+    await snaps.restore(snap, 't')
+    expect(existsSync(join(root, 'lib'))).toBe(false)
+    expect(existsSync(join(root, 'copy.txt'))).toBe(false)
+  })
+
+  it('review: a repository in a folder the project ignores does not stop restore points', async () => {
+    const { root, snaps } = project()
+    put(root, '.gitignore', 'vendor/\n/tools\n')
+    for (const dir of ['vendor/lib', 'tools']) {
+      put(root, `${dir}/r.txt`, 'r')
+      execFileSync('git', ['init', '-q'], { cwd: join(root, dir) })
+    }
+    const snap = await snaps.begin('t', 't')
+    put(root, 'vendor/lib/r.txt', 'edited')
+    rmSync(join(root, 'tools/r.txt'))
+    put(root, 'tools/new.txt', 'new')
+    await snaps.restore(snap, 't')
+    expect(bytes(root, 'vendor/lib/r.txt').toString()).toBe('r')
+    expect(bytes(root, 'tools/r.txt').toString()).toBe('r')
+    expect(existsSync(join(root, 'tools/new.txt'))).toBe(false)
+  })
+
+  it('review: a file, or a bare link of an older version, that is a folder with a repository now', async () => {
+    const { root, gitDir, snaps } = project()
+    put(root, 'tool', 'one file')
+    put(root, 'sub/r.txt', 'r')
+    const git = (args: string[], cwd: string): string => execFileSync('git', ['-c', 'user.name=a', '-c', 'user.email=a@a', ...args], { cwd, encoding: 'utf8' }).trim()
+    git(['init', '-q'], join(root, 'sub'))
+    git(['add', '.'], join(root, 'sub'))
+    git(['commit', '-qm', 'x'], join(root, 'sub'))
+    const snap = await snaps.begin('t', 't')
+    git(['--git-dir', gitDir, 'rm', '-r', '-q', '--cached', 'sub'], root)
+    git(['--git-dir', gitDir, 'update-index', '--add', '--cacheinfo', `160000,${git(['rev-parse', 'HEAD'], join(root, 'sub'))},sub`], root)
+    rmSync(join(root, 'tool'))
+    put(root, 'tool/r.txt', 'cloned')
+    git(['init', '-q'], join(root, 'tool'))
+    const next = await snaps.begin('t2', 't2')
+    put(root, 'tool/r.txt', 'edited')
+    put(root, 'sub/r.txt', 'edited')
+    await snaps.restore(next, 't2')
+    expect(bytes(root, 'tool/r.txt').toString()).toBe('cloned')
+    expect(bytes(root, 'sub/r.txt').toString()).toBe('r')
+    // The one file can't come back while the folder still holds the .git, which is never touched.
+    rmSync(join(root, 'tool/.git'), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+    await snaps.restore(snap, 't')
+    expect(bytes(root, 'tool').toString()).toBe('one file')
   })
 
   it('project2: lock files of a git that was killed are cleared once the app starts again', async () => {
