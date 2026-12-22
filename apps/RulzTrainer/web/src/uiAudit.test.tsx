@@ -6,6 +6,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RentPanel } from './GpusRent'
 import { forgetChoices } from './kept'
+import { SettingsPage, forgetSettingsKeep } from './SettingsPage'
 import { forgetGpuRoutes } from './useGpus'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -126,5 +127,42 @@ describe('Show more of Rent GPUs', () => {
     expect(last.filters).toEqual({ price: [null, 0.5] })
     await click(button('Search again'))
     expect(sent('POST', '/api/v1/vast/offers').pop()!.body.filters).toEqual({ price: [null, 4] })
+  })
+})
+
+const settings = (after: Record<string, unknown> = {}) => ({
+  local: true, native_dialog: true, history: { folder: 'D:/hist', missing: false, moving: false }, notify: { configured: false, channels: 0 },
+  after: { action: 'nothing', command: '', counting: false, seconds_left: null, notice: '', ...after }, autostop: null
+})
+const planOf = (path: string) => ({ plan: { path, old: 'D:/hist', files: 3, bytes: 10, has_old: true, warnings: [] } })
+const HISTORY = '/api/v1/settings/history'
+const folderBox = () => q<HTMLInputElement>('input[placeholder="E:/runs/_history"]')
+
+describe('the run records folder', () => {
+  beforeEach(() => {
+    forgetSettingsKeep()
+    on('GET /api/v1/settings', settings())
+  })
+  it('a folder picked with Browse takes the plan of the other folder away, so Move never moves somewhere the plan does not say', async () => {
+    on(`PUT ${HISTORY}`, (c) => [200, planOf(String(c.body.folder))])
+    on('POST /api/v1/settings/pick-folder', { path: 'F:/two' })
+    await mount(createElement(SettingsPage))
+    await typeIn(folderBox(), 'E:/one')
+    await click(button('Show the plan'))
+    expect(text()).toContain('The new folder is E:/one')
+    await click(button('Browse'))
+    expect(folderBox().value).toBe('F:/two')
+    expect(text()).not.toContain('The new folder is E:/one')
+    expect(text()).not.toContain('Move the records there')
+  })
+  it('a plan that comes after the folder was changed is not shown', async () => {
+    const late = held()
+    on(`PUT ${HISTORY}`, () => late.wait)
+    await mount(createElement(SettingsPage))
+    await typeIn(folderBox(), 'E:/one')
+    await click(button('Show the plan'))
+    await typeIn(folderBox(), 'F:/two')
+    await late.go([200, planOf('E:/one')])
+    expect(text()).not.toContain('Move the records there')
   })
 })
