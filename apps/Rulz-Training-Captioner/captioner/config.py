@@ -191,10 +191,15 @@ def _save(path, data):
             pass
 
 
+MAX_INT = 2**31 - 1  # what a number box in Settings can hold: a larger one kept Settings from opening
+
+
 def _fits(value, default):
     """True when a stored setting has the type its default has (bool is not taken for a number)."""
     if isinstance(default, bool) or isinstance(value, bool):
         return isinstance(value, bool) and isinstance(default, bool)
+    if isinstance(value, int) and isinstance(default, (int, float)) and abs(value) > MAX_INT:
+        return False
     if isinstance(default, float):
         return isinstance(value, (int, float))
     if isinstance(default, list):

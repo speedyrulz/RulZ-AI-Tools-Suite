@@ -1424,10 +1424,18 @@ class MainWindow(QMainWindow):
         dlg = CompareDialog([it["path"] for it in items], rows, [it["caption"] for it in items], self.prompts,
                             (self.sys_edit.toPlainText(), self.user_edit.toPlainText().strip()),
                             self._compare_endpoints, self._apply_changes, s, self)
+        dlg.cut_saved = self._compare_cut_off
         if clips:
             dlg.setWindowTitle(f"{dlg.windowTitle()} ({clips} clip(s) left out: Compare works on images only)")
             self.statusBar().showMessage(f"Compare prompts left out {clips} clip(s): it works on images only", 6000)
         dlg.exec()
+
+    def _compare_cut_off(self, path, text):
+        """Compare prompts saved a caption that hit the token limit: warn and mark it, as a job does."""
+        row = self.model.index_of.get(path)
+        if row is not None and self.model.items[row]["caption"] == text:  # not when the save failed or was skipped
+            self._log(f"WARNING {os.path.basename(path)}: {CUT_OFF}")
+            self.model.mark_cut_off(path)
 
     def export_dataset(self, selected_only=False):
         """File > Export dataset: copy the images and captions into a new dataset folder (export.py). The
