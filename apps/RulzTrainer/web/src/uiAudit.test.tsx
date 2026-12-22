@@ -4,6 +4,7 @@
 import { act, createElement, type ReactElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { BlindChooser } from './BlindCompare'
 import { AveragePanel } from './CompareAverage'
 import { ExperimentSection } from './CompareExperiment'
 import { ComparePage } from './ComparePage'
@@ -350,5 +351,22 @@ describe('Average after a lost reply', () => {
     await start()
     expect(text()).toContain('may have started')
     expect(text()).toContain('Averaging the second one')
+  })
+})
+
+describe('Blind compare cancelled while it starts', () => {
+  it('does not open the blind view any more, and ends the session the server made', async () => {
+    const steps = (id: string) => ({ id, ok: true, note: '', steps: [100, 200], default: 200 })
+    on('GET /api/v1/compare/blind/options', { runs: [steps('history:a'), steps('history:b')] })
+    const late = held()
+    on('POST /api/v1/compare/blind', () => late.wait)
+    const started = vi.fn()
+    await mount(createElement(BlindChooser, { runs: [{ id: 'history:a', name: 'A' }, { id: 'history:b', name: 'B' }] as never, step: 200, onStart: started, onClose: () => undefined }))
+    await click(button('Start'))
+    expect(sent('POST', '/api/v1/compare/blind')).toHaveLength(1)
+    await act(async () => { root!.render(null) }) // Cancel: the page takes the chooser away
+    await late.go([200, { session: 's9', pairs: [] }])
+    expect(started).not.toHaveBeenCalled()
+    expect(sent('DELETE', '/api/v1/compare/blind/s9')).toHaveLength(1)
   })
 })
