@@ -14615,8 +14615,11 @@ class Wizard(Guide):
         if not ok:
             ui.notify(why, type="warning")
             return
-        if await save_config_file(cfg, path):  # a file already there is replaced only after a yes
-            ui.notify(f"Saved {path}", type="positive")
+        try:
+            if await save_config_file(cfg, path):  # a file already there is replaced only after a yes
+                ui.notify(f"Saved {path}", type="positive")
+        except OSError as e:  # (a read-only folder, a file where the folder should be)
+            ui.notify(f"Could not save {path}: {e}", type="negative")
 
     async def render_review(self):
         if not hasattr(self, "review_box"):
@@ -22450,7 +22453,12 @@ def build_page(local: bool = True):
                                 status_msg.text = done["message"]
 
                             async def on_save():
-                                cfg = f.to_config()
+                                try:
+                                    cfg = f.to_config()
+                                except (TypeError, ValueError) as e:
+                                    status_msg.text = f"A setting is invalid: {e}"
+                                    ui.notify(status_msg.text, type="negative")
+                                    return
                                 path = cfg_path.value.strip() or f"configs/{cfg.job_name}.yaml"
                                 if _is_repo_example(path):
                                     status_msg.text = "configs/example.yaml ships with RulZ AI Trainer; save under another name."
@@ -22459,8 +22467,12 @@ def build_page(local: bool = True):
                                 if not ok:
                                     status_msg.text = why
                                     return
-                                if await save_config_file(cfg, path):  # a file already there: only after a yes
-                                    status_msg.text = f"Saved {path}"
+                                try:
+                                    if await save_config_file(cfg, path):  # a file already there: only after a yes
+                                        status_msg.text = f"Saved {path}"
+                                except OSError as e:  # (a read-only folder, a file where the folder should be)
+                                    status_msg.text = f"Could not save {path}: {e}"
+                                    ui.notify(status_msg.text, type="negative")
 
                             async def browse_cfg():
                                 start = cfg_path.value.strip()
