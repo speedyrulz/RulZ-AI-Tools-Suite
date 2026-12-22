@@ -51,3 +51,10 @@ def test_isolation_is_not_suggested_where_the_start_refuses_it(model, finetune):
     assert "isolation" not in G.wizard_recommendations(cfg, "character", [], None)
     lora = TrainConfig(model_path=RAW, trigger_word="gwelt")
     assert G.wizard_recommendations(lora, "character", [], None)["isolation"][0] is True
+
+
+def test_a_parallel_race_with_save_every_0_saves_the_final_file_only():
+    from rulztrainer.race_parallel import RaceParallelMixin
+
+    lane = SimpleNamespace(name="a", state={"step": 3}, cfg=TrainConfig(steps=10, save_every=0, sample_every=0))
+    assert RaceParallelMixin._rp_events(SimpleNamespace(), lane) is False  # it divided by zero after the first step
