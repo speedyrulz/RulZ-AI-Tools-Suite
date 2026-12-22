@@ -90,15 +90,32 @@ RulZ reads a group in this order: text in quotes, then a person's full name, the
 `standing`, `sitting` (seated), `lying down`, `arms raised` (hands up).
 
 ## Filters
-Click **Filters** to show a row of chips for each group. Click a chip to turn it on, click it again to turn it off. One chip per row is active at a time, and the button shows how many filters are on. Chips apply to the people in your search box, or to **anyone** if the box is empty. **Clear filters** resets them.
+Click **Filters** to show a row of chips for each group. Click a chip to turn it on, click it again to turn it off. One Expression, Direction or Pose chip per row is active at a time, and the button shows how many filters are on. Chips apply to the people in your search box, or to **anyone** if the box is empty. **Clear filters** resets them.
 
 | Row | Chips |
 | --- | --- |
 | Expression | Smiling, Neutral, Surprised, Sad, Angry, Scared |
 | Direction | Facing camera, Facing left, Facing right, Looking up, Looking down, Side profile, Head tilted |
 | Pose | Standing, Sitting, Lying down, Arms raised |
+| People | No people, and **Leave out person...** |
 
 `disgusted`, `smirking` and `not smiling` have no chip; type them in the search box.
+
+### People
+**No people** shows only photos (and videos) in which RulZ found no face. It works with dates, places, albums, favourites and AI tags: search `Paris 2019` and turn it on for your Paris photos without anyone in them.
+
+- People are found by their faces, so someone seen from behind or far away can still be in a photo.
+- Photos still waiting to be scanned, and files that couldn't be read, don't show. Videos show once their faces were looked for.
+- Something wrongly taken for a face hides its photo; mark it "not a face" in the viewer to get the photo back.
+
+**Leave out person...** hides photos by who is in them. Click it and pick someone; do it again to leave out more people. Every photo that shows any of them is hidden, whoever else is in it.
+
+- It works together with the search box and the other chips. For photos of Dad without Mom, search `Dad` and leave out Mom.
+- With an empty search box you see your whole library without those people.
+- Click a person's chip to show their photos again, or **Clear filters** to reset everything. The choice is not kept when you close the app.
+- Videos count too, if the person was found in them.
+- You can also pick someone you haven't named yet. If that group is later merged into another person or dissolved, it is no longer left out.
+- RulZ can only leave out a face it found and matched to the person. If someone still shows up, [[correct the face|Image-Organizer-People-and-Corrections]] and the photo goes.
 
 ## How accurate is it?
 Expression, direction and pose are **estimated by the computer** and will not always be right.

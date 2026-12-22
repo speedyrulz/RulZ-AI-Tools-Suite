@@ -198,8 +198,25 @@ def _take_terms(text: str, pattern) -> tuple[list[str], str]:
     return [next(g for g in m.groups() if g is not None).strip() for m in found], " ".join(out)
 
 
-def search(db: Database, text: str, extra_conditions: list[str] | None = None,
-           today: date | None = None, places_limit: int | None = None) -> SearchResult:
+def search(db: Database, text: str, extra_conditions: list[str] | None = None, today: date | None = None,
+           places_limit: int | None = None, leave_out: list[int] | None = None, no_people: bool = False) -> SearchResult:
+    """The photos a search text finds (see ``_search``), without those that show anyone in ``leave_out`` (person
+    ids), whoever else is in them. ``no_people``: only photos in which no face was found at all."""
+    found = _search(db, text, extra_conditions, today, places_limit)
+    if not (leave_out or no_people) or found.photo_ids == set():
+        return found
+    before = found.photo_ids if found.photo_ids is not None else db.photo_ids()
+    kept = before & db.photos_without_people() if no_people else before - db.search_faces(list(leave_out), [])
+    if before and not kept:
+        found.hint = ("Every photo that matches has people in it, or is still waiting to be scanned. Turn off "
+                      "No people in the filters to see them." if no_people else
+                      "Every photo that matches shows someone you left out. Look under People in the filters.")
+    found.photo_ids = kept
+    return found
+
+
+def _search(db: Database, text: str, extra_conditions: list[str] | None = None,
+            today: date | None = None, places_limit: int | None = None) -> SearchResult:
     """The photos a search text finds. ``places_limit``: when the text needs the places of photos and more positions
     than this are not worked out yet, ``places.NotReady`` is raised instead of working them out here (the window
     passes it, so that a big library is worked out in the background); None: always the full answer."""

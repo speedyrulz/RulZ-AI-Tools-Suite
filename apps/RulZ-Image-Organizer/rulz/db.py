@@ -660,6 +660,15 @@ class Database(UndoMixin):
                 f"SELECT id FROM photos WHERE kind=0 AND id IN ({','.join('?' * len(chunk))})", chunk)}
         return [i for i in ids if i in pictures]
 
+    def photo_ids(self) -> set[int]:
+        return {r[0] for r in self.q("SELECT id FROM photos")}
+
+    def photos_without_people(self) -> set[int]:
+        """Photos and videos that were looked through and have no face, named or not ("not a face" marks don't count).
+        One still waiting for its scan, or that couldn't be read, is not known to be without people."""
+        return {r[0] for r in self.q("SELECT id FROM photos p WHERE faces_done=1 AND error IS NULL AND NOT EXISTS "
+                                     "(SELECT 1 FROM faces f WHERE f.photo_id=p.id AND f.ignored=0)")}
+
     def video_ids(self) -> set[int]:
         return {r[0] for r in self.q("SELECT id FROM photos WHERE kind=1")}
 
