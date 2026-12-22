@@ -39,5 +39,17 @@ if ($Test) {
     # Run in its own process, so the check doesn't keep the .exe open in this PowerShell session.
     & .\bin\TournamentTests.exe --exe "bin\RulZ Image Tournament.exe"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    # The window itself, driven on a data folder of its own, and the .bat files.
+    & $csc /nologo /unsafe /main:AppTests /out:bin\AppTests.exe /win32manifest:app.manifest `
+        "/resource:assets\logo.png,RulZ.ImageTournament.logo.png" `
+        "/resource:assets\logo-light.png,RulZ.ImageTournament.logo-light.png" `
+        "/resource:assets\mark.png,RulZ.ImageTournament.mark.png" `
+        "/resource:assets\mark-light.png,RulZ.ImageTournament.mark-light.png" `
+        /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll `
+        "/r:$wpf\PresentationCore.dll" "/r:$wpf\WindowsBase.dll" /r:System.Xaml.dll `
+        /recurse:src\*.cs tests\AppTests.cs
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    & .\bin\AppTests.exe | Out-Host
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 Write-Host "Built bin\RulZ Image Tournament.exe"
