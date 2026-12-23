@@ -24,7 +24,8 @@ class SettingsSection(SettingsDialog):
         running = {"engine": window.engine, "device": window.device,
                    "idle_minutes": window.idle_minutes, "theme": window.mode}
         super().__init__(window.settings, window._card_lister, None, running,
-                         clear_enabled=not window.library_panel.is_running())
+                         clear_enabled=not (window.library_panel.is_running()
+                                            or window.library_panel.removing))
         self.setWindowFlags(Qt.WindowType.Widget)
         self.setModal(False)
         self.setMinimumWidth(0)
