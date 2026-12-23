@@ -758,8 +758,15 @@ def signature(root: Path | None = None) -> tuple:
     root = history_dir() if root is None else root
     if not root.is_dir():
         return ()
-    return tuple((p.name, st.st_mtime_ns, st.st_size) for p, st in ((p, p.stat()) for p in sorted(root.glob("*.json"))
-                                                  if not p.name.startswith("_")))
+    # one directory listing: on Windows its entries carry the size and time, so there is no stat per file. A record is
+    # written whole into a temporary file and moved into place (_write), so an entry never shows a half-written one.
+    try:
+        with os.scandir(root) as it:
+            entries = [(os.path.normcase(e.name), e) for e in it if not e.name.startswith("_")]
+    except OSError:  # (the folder went or cannot be listed: nothing in it, as a glob finds)
+        return ()
+    entries = sorted((ke for ke in entries if ke[0].endswith(".json")), key=lambda ke: ke[0])  # (as paths sort)
+    return tuple((e.name, st.st_mtime_ns, st.st_size) for e, st in ((e, e.stat()) for _, e in entries))
 
 
 def set_label(run_id: str, label: str, root: Path | None = None) -> bool:

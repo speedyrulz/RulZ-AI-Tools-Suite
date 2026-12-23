@@ -4,9 +4,10 @@ The region watch reads each picture once an epoch from its training step, at a r
 A sweep runs the model again on a picture at three fixed noise levels with fixed noise (as the training maps do), so
 between two sweeps only the weights change, and a picture's "learned" is measured against its own first sweep. It
 reads three noise levels per picture per sweep (four when Keel's lookahead follows the held-out score: the levels are
-a property of the RegionSweep, LOOKAHEAD_SIGMAS then, and a saved state with other levels starts the baseline over). Compatible pictures and levels are batched, and loaded pictures and
-fixed noise are kept on the CPU between sweeps up to a shared memory limit. Readings at another batch size can differ
-very slightly with bf16 kernels; a batch size reduced after a GPU memory error stays reduced for the rest of the run.
+a property of the RegionSweep, LOOKAHEAD_SIGMAS then, and a saved state with other levels starts the baseline over).
+Compatible pictures and levels are batched, and loaded pictures are kept on the CPU between sweeps up to a shared memory
+limit (their fixed noise is drawn again from its seed). Readings at another batch size can differ very slightly with bf16
+kernels; a batch size reduced after a GPU memory error stays reduced for the rest of the run.
 
 Two kinds of picture are swept:
   * training pictures (region_sweep_every, region_sweep_pictures): a clean per-picture reading, and what the "ahead"
@@ -103,6 +104,15 @@ def fixed_noise(key: str, level: int, shape, reader=None):
     return (reader or DEFAULT).draw(shape, g)
 
 
+def load_picture(arch, latent_path, text_path) -> tuple:
+    """A sweep picture from its cache files: (latents [1, C, h, w] fp32, embeds [1, S, D], mask [1, S])."""
+    from safetensors.torch import load_file
+
+    latents = load_file(str(latent_path))["latent"][None].float()
+    embeds, mask = arch.pad_embeds([load_file(str(text_path))["embeds"]])
+    return latents, embeds, mask
+
+
 SWEEP_BATCH = 12
 CACHE_BYTES = 4 * 1024 ** 3
 _cache_bytes = 0
@@ -119,9 +129,9 @@ def clear_cache():
 
 def _cache_identity(pr, sigmas=SIGMAS, reader=None):
     paths = (pr.get("latent_path"), pr.get("text_path"))
-    levels = tuple(float(x) for x in sigmas)  # (the noise tensors held depend on how many levels there are)
+    levels = tuple(float(x) for x in sigmas)  # (the size counted for an entry depends on how many levels there are)
     if reader is not None and reader.name != "noise":
-        levels += (reader.name,)  # (and on what they are: a noise tensor is not a code order)
+        levels += (reader.name,)  # (and on what is drawn for them: a noise tensor is not a code order)
     if not any(paths):
         return ("probe", id(pr), levels), None
     names = tuple(str(p) if p is not None else None for p in paths)
@@ -136,7 +146,9 @@ def _cache_identity(pr, sigmas=SIGMAS, reader=None):
 
 
 def _picture_data(pr, sigmas=SIGMAS, reader=None):
-    """Load a picture and its fixed noise (one tensor per level), retaining it on the CPU if the budget permits."""
+    """Load a picture (latents, embeds, mask), retaining it on the CPU if the budget permits. The budget counts its fixed
+    noise too (one tensor per level, drawn as it is read and never held): which pictures are kept decides which are
+    batched together, and a reading depends a little on its batch."""
     import torch
     global _cache_bytes
     identity, stamp = _cache_identity(pr, sigmas, reader)
@@ -149,10 +161,9 @@ def _picture_data(pr, sigmas=SIGMAS, reader=None):
     latents, embeds, mask = pr["load"]()
     latents = latents.to("cpu", torch.float32).clone()
     embeds, mask = embeds.to("cpu").clone(), mask.to("cpu").clone()
-    noises = tuple(fixed_noise(pr["key"], i, latents.shape, reader) for i in range(len(sigmas)))
-    tensors = (latents, embeds, mask, *noises)
-    size = sum(t.numel() * t.element_size() for t in tensors)
-    data = (latents, embeds, mask, noises)
+    data = (latents, embeds, mask)
+    noise = fixed_noise(pr["key"], 0, latents.shape, reader)  # (every level's has this size)
+    size = sum(t.numel() * t.element_size() for t in (*data, *[noise] * len(sigmas)))
     if _cache_bytes + size <= CACHE_BYTES:
         _cache_bytes += size
         # Retain fake probe dictionaries to prevent their ids being reused while cached.
@@ -171,7 +182,7 @@ def _forward_chunk(model, device, chunk, sigmas=SIGMAS, reader=None):
     latents = torch.cat([item[2][0] for item in chunk]).to(device, torch.float32)
     embeds = torch.cat([item[2][1] for item in chunk]).to(device)
     mask = torch.cat([item[2][2] for item in chunk]).to(device)
-    noise = torch.cat([item[2][3][item[1]] for item in chunk]).to(device)
+    noise = torch.cat([fixed_noise(pr["key"], i, data[0].shape, reader) for pr, i, data in chunk]).to(device)
     levels = torch.tensor([sigmas[item[1]] for item in chunk], device=device, dtype=torch.float32)
     given, held = reader.corrupt(latents, noise, levels)
     out = model(given, levels * 1000.0, embeds, mask)
@@ -229,7 +240,7 @@ def forward_readings(model, device, chosen: list[dict], averaged=None, sigmas=SI
                 items = [(pr, i, data) for i in range(len(sigmas))]
                 out[pr["key"]] = [None] * len(sigmas)
                 if cached:
-                    shape = tuple((tuple(t.shape), t.dtype) for t in data[:3])
+                    shape = tuple((tuple(t.shape), t.dtype) for t in data)
                     groups.setdefault(shape, []).extend(items)
                 else:
                     read_items(items)

@@ -41,23 +41,12 @@ from torch import nn
 
 from ..attention import sdpa
 from ..checkpointing import checkpointed
-from ..compiling import thread_prepare
+from ..familycommon import run_block
+from ..multigpu import module_device as _module_device
+from ..quant import linear_compute_dtype as _wdtype
 
 ROPE_THETA = 10000
 IMAGE_ROPE_SCALE = 0.5  # the checkpoint's image H/W position scale (config.json dit.image_rope_scale)
-
-
-def _wdtype(m: nn.Module) -> torch.dtype:
-    d = getattr(m, "compute_dtype", None)
-    return d if d is not None else m.weight.dtype
-
-
-def _module_device(m: nn.Module) -> torch.device | None:
-    p = next(m.parameters(), None)
-    if p is not None:
-        return p.device
-    b = next(m.buffers(), None)
-    return b.device if b is not None else None
 
 
 class RMSNorm(nn.Module):
@@ -286,11 +275,7 @@ class Flux3KleinTransformer(nn.Module):
         return cls(**{k: config[k] for k in cls.CONFIG_KEYS if k in config})
 
     def _run(self, block, *args):
-        thread_prepare()  # dynamo's limits in this thread (autograd recompute, data-parallel workers)
-        if (self.gradient_checkpointing and self.training and torch.is_grad_enabled()
-                and not getattr(block, "keep_activations", False)):  # see rulztrainer.checkpointing
-            return checkpointed(self, block, *args)
-        return block(*args)
+        return run_block(self, checkpointed, block, *args)
 
     def _temb(self, t: torch.Tensor, dtype, embedder: TimestepEmbedding) -> torch.Tensor:
         # the pipeline hands the model t / 1000 in the model's dtype, which multiplies it by 1000 in that dtype again

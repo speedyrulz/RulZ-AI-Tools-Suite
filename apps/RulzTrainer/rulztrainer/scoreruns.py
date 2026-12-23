@@ -31,6 +31,8 @@ import threading
 import time
 from pathlib import Path
 
+from .procs import process_created as _created_of  # (the process's create time, None when it cannot be read)
+
 ID_RE = re.compile(r"^sf\d{8}-\d{6}-[0-9a-f]{4}$")
 FINAL_STATES = ("done", "failed", "stopped")
 START_GRACE = 120.0
@@ -117,16 +119,6 @@ def _is_pid(pid) -> bool:
 
 def _is_time(x) -> bool:
     return isinstance(x, (int, float)) and not isinstance(x, bool)
-
-
-def _created_of(pid: int) -> float | None:
-    """The process's create time (psutil), None when psutil is missing or the process cannot be read."""
-    try:
-        import psutil
-
-        return psutil.Process(pid).create_time()
-    except Exception:  # noqa: BLE001
-        return None
 
 
 def _last_change(d: Path, meta: dict, st: dict) -> float:

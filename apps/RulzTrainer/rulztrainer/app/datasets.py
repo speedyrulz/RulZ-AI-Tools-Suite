@@ -22,6 +22,7 @@ import re
 import shutil
 import threading
 import time
+from collections import OrderedDict
 from pathlib import Path
 
 from rulztrainer import caption_text
@@ -41,6 +42,7 @@ THUMBS = 4
 PREVIEW_ROWS = 20
 KNOWN_SECONDS = 2.0  # known()'s owned part is kept this long (and while the datasets folder's change time holds)
 UPLOADS_KEPT = 512
+MEDIA_KEPT = 4  # datasets whose media lists the pictures page keeps
 NETWORK_NOTE = "Network folder: add it to use it."
 NOT_ADDED = "Add this folder to the list first."
 NO_DATASET = "No such dataset."
@@ -115,10 +117,21 @@ def read_raw(path: Path) -> bytes | None:
         return None
 
 
-def inside(path, folder) -> bool:
-    """True when `path`, its links and junctions resolved, is inside `folder` (resolved the same way)."""
+def real_root(folder) -> str | None:
+    """`folder` as inside() compares against it (links and junctions resolved, case-folded): for a loop over many files
+    of one dataset, which asks for it once. None when it cannot be resolved."""
     try:
-        real, root = os.path.normcase(os.path.realpath(path)), os.path.normcase(os.path.realpath(folder))
+        return os.path.normcase(os.path.realpath(folder))
+    except (OSError, ValueError):
+        return None
+
+
+def inside(path, folder, root: str | None = None) -> bool:
+    """True when `path`, its links and junctions resolved, is inside `folder` (resolved the same way). root:
+    real_root(folder) when the caller has it already; the path itself is resolved at every call."""
+    try:
+        real = os.path.normcase(os.path.realpath(path))
+        root = os.path.normcase(os.path.realpath(folder)) if root is None else root
     except (OSError, ValueError):
         return False
     return real.startswith(root.rstrip("\\/") + os.sep)
@@ -371,6 +384,8 @@ class Datasets:
         self.locks = Locks()
         self._extras: dict = {}  # (key, control folder) -> (folder stamp, thumbnails, videos, recordings)
         self._extras_lock = threading.Lock()
+        self._media: OrderedDict = OrderedDict()  # (key, control folder) -> (folder stamp, media lists), newest last
+        self._media_lock = threading.Lock()
         self._known: tuple | None = None  # (monotonic time, the datasets folder's change time, owned entries)
         self._known_lock = threading.Lock()
         self._uploads: dict = {}  # (dataset id, upload id) -> the target was there before the first piece
@@ -566,6 +581,30 @@ class Datasets:
                 self._extras[slot] = (stamp, thumbs, videos, recordings)
         return thumbs, videos, recordings
 
+    def _media_of(self, entry: dict, cdir: str) -> tuple:
+        """api.media(folder, cdir) (the pictures, the clips, the recordings), the last MEDIA_KEPT datasets' kept while
+        the folder's stamp holds (api.folder_stamp: the name, size and change time of every file under it, so a file
+        added, removed or renamed in any subfolder gives another one). Taken before the walk, so a change during it
+        is seen next time. The lists are copied out, never shared."""
+        folder = entry["abs"]
+        stamper = getattr(self.api, "folder_stamp", None)
+        stamp = stamper(folder) if stamper is not None else None
+        slot = (entry["key"], cdir)
+        if stamp is not None:
+            with self._media_lock:
+                held = self._media.get(slot)
+                if held is not None and held[0] == stamp:
+                    self._media.move_to_end(slot)
+                    return tuple(list(part) for part in held[1])
+        found = tuple(self.api.media(folder, cdir))
+        if stamp is not None:
+            with self._media_lock:
+                self._media[slot] = (stamp, tuple(list(part) for part in found))
+                self._media.move_to_end(slot)
+                while len(self._media) > MEDIA_KEPT:
+                    self._media.popitem(last=False)
+        return found
+
     def listing(self) -> list[dict]:
         side = draft_side(self.ui)
         base, api = self.base, self.api
@@ -615,16 +654,16 @@ class Datasets:
         return out
 
     # ---- pictures and captions
-    def caption_of(self, img: Path, json_wins: bool, folder: str) -> dict:
+    def caption_of(self, img: Path, json_wins: bool, folder: str, root: str | None = None) -> dict:
         """The picture's caption for the page; a caption that is a link out of the dataset, or cannot be read, is
-        that picture's "error" (its text is not read)."""
+        that picture's "error" (its text is not read). root: real_root(folder), for a caller that asks for many."""
         cap, is_json = self.api.caption_target(img, json_wins)
         try:
             file = rel_name(cap, folder)
         except ValueError:
             file = Path(cap).name
         out = {"file": file, "kind": "json" if is_json else "txt", "text": "", "stamp": "none"}
-        if not inside(cap, folder):
+        if not inside(cap, folder, root):
             out["error"] = LINK_OUT
             return out
         try:
@@ -648,9 +687,10 @@ class Datasets:
                 api.clean_parts(folder)  # (an upload left unfinished more than 6 h ago, as the classic tab opens it)
             except OSError:
                 pass
-        imgs, vids, *sounds = api.media(folder, cdir)  # (one walk for the pictures, the clips, the recordings and the edit pairs)
+        imgs, vids, *sounds = self._media_of(e, cdir)  # (one walk for the pictures, the clips and the recordings)
         page = imgs[offset:offset + limit]
         wins = self.json_wins(side)
+        root = real_root(folder)
         refs = {k: {path_key(p, self.base) for p in side[k]} for k in ("face_refs", "body_refs")}
         from .dsscan import look_map
 
@@ -662,7 +702,8 @@ class Datasets:
             except OSError:
                 size = None
             key = path_key(str(img), self.base)
-            pics.append({"name": rel_name(img, folder), "bytes": size, "caption": self.caption_of(img, wins, folder),
+            pics.append({"name": rel_name(img, folder), "bytes": size,
+                         "caption": self.caption_of(img, wins, folder, root),
                          "refs": {"face": key in refs["face_refs"], "body": key in refs["body_refs"]},
                          "look": looks.get(rel_name(img, folder))})
         pairs = api.edit_pairs(folder, cdir, imgs)
@@ -797,12 +838,13 @@ class Datasets:
         wins = self.json_wins(side)
         changes, json_skipped, no_caption, unreadable = [], 0, 0, 0
         seen: set[str] = set()  # (a.png and a.jpg read one a.txt: one change)
+        root = real_root(folder)
         for img in api.images(folder, cdir):
             cap, is_json = api.caption_target(img, wins)
             if is_json:
                 json_skipped += 1
                 continue
-            if not inside(cap, folder):
+            if not inside(cap, folder, root):
                 unreadable += 1
                 continue
             try:
@@ -873,11 +915,12 @@ class Datasets:
             written: list[dict] = []
             changed: list[str] = []
             failed: list[str] = []
+            root = real_root(e["abs"])
             try:
                 for c, snap in zip(plan["_all"], todo):
                     with self.writing(e):
                         try:
-                            now = read_raw(c["path"]) if inside(c["path"], e["abs"]) else b"\0link"
+                            now = read_raw(c["path"]) if inside(c["path"], e["abs"], root) else b"\0link"
                         except OSError:
                             now = b"\0unreadable"
                         if stamp_of(now) != c["stamp"]:  # (another program wrote it just now)

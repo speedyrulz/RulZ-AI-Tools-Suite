@@ -30,7 +30,6 @@ FONT_NAME = "Arial"
 
 # Palette shared with runreport.py
 INK_RGB = (26, 26, 25)
-MUTED_RGB = (107, 106, 99)
 GRID_RGB = (228, 227, 221)
 SURFACE_RGB = (244, 243, 239)
 CARD_RGB = (255, 255, 255)
@@ -534,18 +533,6 @@ def _build_grid_pages(
                 )
             )
     return pages
-
-
-def _build_grid_image(
-    test_dir: Path,
-    spec: dict,
-    results: dict,
-    cell: int = 256,
-    max_cols: int = DEFAULT_MAX_COLS,
-    max_rows: int = DEFAULT_MAX_ROWS,
-):
-    """Build the first grid page PIL image."""
-    return _build_grid_pages(test_dir, spec, results, cell=cell, max_cols=max_cols, max_rows=max_rows)[0]
 
 
 def export_grid_pages(

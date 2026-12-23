@@ -21,6 +21,7 @@ from torch import nn
 
 from .. import quant as Q
 from ..config import TrainConfig
+from ..familycommon import gpu_gb as _gpu_gb
 from ..moss import loading as moss_loading
 from ..moss import single_file as sf
 from .model import FiboTransformer
@@ -33,21 +34,6 @@ TRANSFORMER_CLASSES = ("BriaFibo2Transformer2DModel",)
 # keep the embedders, the timestep MLP, the adaLN modulations and the final layer in bf16
 QUANT_FILTER = lambda name: name.startswith(("layers.", "noise_refiner.", "perceiver."))  # noqa: E731
 AUTO_INT8_BELOW_GB = 22  # "auto" quantizes the bf16 (16 GB) transformer to int8 on GPUs with less memory
-
-
-def is_fibo_dir(model_dir: Path) -> bool:
-    cfg = model_dir / "transformer" / "config.json"
-    if not cfg.is_file():
-        return False
-    try:
-        return json.loads(cfg.read_text(encoding="utf-8")).get("_class_name") in TRANSFORMER_CLASSES
-    except (OSError, ValueError):
-        return False
-
-
-def _gpu_gb(device) -> float:
-    dev = torch.device(device)
-    return torch.cuda.get_device_properties(dev.index or 0).total_memory / 2**30
 
 
 def resolve_quant(quant: str, devices) -> str:

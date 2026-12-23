@@ -59,7 +59,6 @@ MIN_TRANSFORMERS = "5.14.1"  # the first version that writes (and reads) Gemma4U
 DISTILLED_MESSAGE = ("The distilled LTX-2.5 transformer (transformer/) is not trainable (its few-step schedule is "
                      f"baked in): train on transformer_full/ (set model_path to {REPO}) and sample with the "
                      "distilled LoRA (turbo_lora auto)")
-SINGLE_FILE_MESSAGE = lsf.LTX25_SINGLE_FILE_MESSAGE
 
 # the licence every saved LTX-2.5 LoRA names (LTX-2.x Community License Agreement, section 3.5: a transfer of a
 # fine-tuned derivative must come with written notice that it is subject to the agreement, and a company with $10M or

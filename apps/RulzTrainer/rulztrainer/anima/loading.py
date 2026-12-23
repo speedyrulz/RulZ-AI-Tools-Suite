@@ -33,6 +33,7 @@ from torch import nn
 
 from .. import quant as Q
 from ..config import TrainConfig
+from ..familycommon import auto_quant, flux3_gpu_gb
 from ..krea2.loading import decode_latents, decode_latents_grad, encode_images, grad_vae  # noqa: F401 (same VAE)
 from ..moss import loading as moss_loading
 from ..moss import single_file as sf
@@ -84,21 +85,7 @@ AUTO_BF16_FROM_GB, AUTO_INT8_FROM_GB = 12, 8
 def resolve_quant(quant: str, devices) -> str:
     """`auto`: bf16 with 12 GB+, int8 from 8 GB, else nvfp4, counting the memory of every GPU the model is split over. A
     model loaded on the CPU (a sampling model) is sized for the smallest GPU, where it will run."""
-    if quant != "auto" or not torch.cuda.is_available():
-        return "none" if quant == "auto" else quant
-    from ..flux3.loading import _gpu_gb
-
-    devices = [devices] if isinstance(devices, (str, torch.device)) else list(devices)
-    gpus = [d for d in devices if torch.device(d).type == "cuda"]
-    if gpus:
-        total, where = sum(_gpu_gb(d) for d in gpus), "+".join(str(d) for d in gpus)
-    else:
-        total = min(_gpu_gb(f"cuda:{i}") for i in range(torch.cuda.device_count()))
-        where = "the smallest GPU"
-    fmt = "none" if total >= AUTO_BF16_FROM_GB else "int8" if total >= AUTO_INT8_FROM_GB else "nvfp4"
-    if fmt != "none":
-        log.info("Anima transformer: auto quantization -> %s for %.0f GB (%s)", fmt, total, where)
-    return fmt
+    return auto_quant(quant, devices, AUTO_BF16_FROM_GB, AUTO_INT8_FROM_GB, "int8", "Anima transformer", flux3_gpu_gb)
 
 
 # ---------------------------------------------------------------- transformer

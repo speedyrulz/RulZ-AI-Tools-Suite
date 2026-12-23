@@ -29,7 +29,6 @@ third-party notices file:
 RulZ AI Trainer uses this copy only, never a `came_pytorch` package. step() is not wrapped in torch.no_grad():
 it reads p.grad.data and writes p.data, which autograd does not track.
 """
-import math
 
 import torch
 import torch.optim
