@@ -186,3 +186,12 @@ describe('the icons in the status bar', () => {
     expect(h.bars).toEqual([{ style: 'DARK' }])
   })
 })
+
+describe('the phone log', () => {
+  it('is not sent the calls between the page and the phone, which hold the whole text of the drafts', async () => {
+    const { default: config } = await import('../capacitor.config')
+    expect(config.android?.loggingBehavior).toBe('none')
+    // One at the top would be read only where this one is missing.
+    expect(config.loggingBehavior).toBeUndefined()
+  })
+})
