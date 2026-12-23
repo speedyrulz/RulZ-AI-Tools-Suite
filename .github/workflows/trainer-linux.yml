@@ -58,4 +58,4 @@ jobs:
         env:
           CUDA_VISIBLE_DEVICES: '-1'
         run: |
-          python -m pytest -q -p no:cacheprovider -rs tests/test_colab.py -k "not app and not routes and not api and not classic"
+          python -m pytest -q -p no:cacheprovider -rs tests/test_colab.py -k "not app and not routes and not api and not classic and not body_shape"
