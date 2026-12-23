@@ -507,15 +507,18 @@ export async function exportDataset(
     await train.commit().catch(async (err: NodeJS.ErrnoException) => {
       // Windows won't rename over a file another program has open, though it may still let it be written.
       if (err.syscall !== 'rename') throw err
-      const state = async (): Promise<string> => fs.stat(trainPath).then((s) => `${s.size}:${s.mtimeMs}`, () => 'gone')
-      const before = await state()
+      // Not writable either (read-only, or locked): this throws before anything is touched.
+      const existing = await fs.open(trainPath, 'r+').catch((e: NodeJS.ErrnoException) => {
+        if (e.code === 'ENOENT') return null
+        throw e
+      })
+      await existing?.close()
       try {
         await fs.copyFile(tmpPath, trainPath)
       } catch (copyErr) {
-        if ((await state()) === before) throw copyErr
-        // Stopped halfway (a full disk): the old file is damaged, so the finished export stays.
+        // It may have stopped halfway (a full disk) and left train.jsonl damaged, so the finished export stays.
         keepTmp = true
-        throw new Error(`train.jsonl could only be written in part (${(copyErr as Error).message}). The complete export is in ${tmpPath}`)
+        throw new Error(`train.jsonl could not be written and may be incomplete (${(copyErr as Error).message}). The complete export is in ${tmpPath}`)
       }
       await train.abort()
     })

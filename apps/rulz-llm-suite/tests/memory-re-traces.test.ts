@@ -203,6 +203,14 @@ describe('writing train.jsonl', () => {
     expect((await fs.readdir(out)).sort()).toEqual(['manifest.json', 'train.jsonl'])
   })
 
+  it('writes the file when there is none yet and the temporary file cannot be renamed', async () => {
+    await record('a', 'first', odd)
+    vi.spyOn(fs, 'rename').mockRejectedValue(Object.assign(new Error('in use'), { code: 'EPERM', syscall: 'rename' }))
+    expect((await exportDataset(new TraceStore(data), [session('a')], options())).kept).toBe(1)
+    expect((await written()).equals(Buffer.from(await whole(['a']), 'utf8'))).toBe(true)
+    expect((await fs.readdir(out)).sort()).toEqual(['manifest.json', 'train.jsonl'])
+  })
+
   it('keeps the finished export when writing into the existing file stops halfway', async () => {
     await record('a', 'first', odd)
     await fs.mkdir(out)
@@ -247,7 +255,11 @@ describe('writing train.jsonl', () => {
     },
     'the existing file can be neither replaced nor written': () => {
       vi.spyOn(fs, 'rename').mockRejectedValue(Object.assign(new Error('in use'), { code: 'EPERM', syscall: 'rename' }))
-      vi.spyOn(fs, 'copyFile').mockRejectedValue(new Error('disk full'))
+      const open = fs.open
+      vi.spyOn(fs, 'open').mockImplementation(async (path, flags, mode) => {
+        if (flags === 'r+') throw Object.assign(new Error('disk full'), { code: 'EPERM' })
+        return open(path, flags, mode)
+      })
     },
     // Windows gives the same code as for a file in use, but the temporary file is not whole: it must not be copied.
     'the temporary file cannot be finished': () => {
