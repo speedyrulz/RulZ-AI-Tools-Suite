@@ -26,7 +26,7 @@ from posematch.engine.errors import (
     classify_vram_failure,
 )
 from posematch.engine.session import EngineSession
-from posematch.imageio import load_image
+from posematch.imageio import load_image, pixel_count
 
 
 @dataclass
@@ -68,48 +68,68 @@ def _version(path: str | Path) -> tuple[int, int] | None:
     return st.st_size, st.st_mtime_ns
 
 
+# A larger image is not read ahead: two of them in memory at once can be too much for a small PC.
+READ_AHEAD_MAX_PIXELS = 50_000_000
+# An image nobody asked for (the run was stopped) is let go after this time.
+READ_AHEAD_HOLD_S = 30.0
+
+
 class ReadAhead:
     """The next image of a run, read on another thread while the engine works on this one.
 
-    It holds at most one image. What it read is used only when the file is still the same one (size
-    and modified time from before the reading); any failure is dropped, and the image is then read
-    again in the normal way, which gives the normal error.
+    It holds at most one image, for at most READ_AHEAD_HOLD_S. What it read is used only when the
+    file is still the same one (size and modified time from before the reading); any failure is
+    dropped, and the image is then read again in the normal way, which gives the normal error.
     """
 
     def __init__(self) -> None:
-        self._job: tuple[threading.Thread, tuple[str, bool], list] | None = None
+        # what was asked for, its result (empty if it failed), "it was read", "nobody needs it"
+        self._job: tuple[tuple[str, bool], list, threading.Event, threading.Event] | None = None
 
     def start(self, path: str | Path, thumbnail: bool) -> None:
+        self.clear()
         out: list = []
+        done, released = threading.Event(), threading.Event()
 
         def work() -> None:
             try:
                 version = _version(path)
-                if version is not None:
+                if version is not None and pixel_count(path) <= READ_AHEAD_MAX_PIXELS:
                     rgb, thumb = _read(path, thumbnail)
                     if not rgb.flags.writeable:
                         rgb = rgb.copy()  # NLF needs its own copy: made here, the model need not wait
                     out.append((version, rgb, thumb))
+                    del rgb, thumb
             except BaseException:  # noqa: BLE001 - read again, and reported, when its turn comes
                 pass
+            done.set()
+            released.wait(READ_AHEAD_HOLD_S)
+            out.clear()
 
-        thread = threading.Thread(target=work, name="read-ahead", daemon=True)
-        self._job = (thread, (os.fspath(path), thumbnail), out)
-        thread.start()
+        self._job = ((os.fspath(path), thumbnail), out, done, released)
+        threading.Thread(target=work, name="read-ahead", daemon=True).start()
 
     def take(self, path: str | Path, thumbnail: bool) -> tuple[np.ndarray, bytes | None] | None:
         """The image if it is the one that was read ahead, else None. Holds nothing afterwards."""
         job, self._job = self._job, None
-        if job is None or job[1] != (os.fspath(path), thumbnail):
+        if job is None:
             return None
-        job[0].join()
-        if not job[2]:
+        asked_for, out, done, released = job
+        try:
+            if asked_for != (os.fspath(path), thumbnail):
+                return None
+            done.wait()
+            version, rgb, thumb = out.pop()
+        except IndexError:  # it could not be read, is too large or was held too long
             return None
-        version, rgb, thumb = job[2].pop()
+        finally:
+            released.set()
         return (rgb, thumb) if version == _version(path) else None
 
     def clear(self) -> None:
-        self._job = None
+        job, self._job = self._job, None
+        if job is not None:
+            job[3].set()
 
 
 def analyse_path(
@@ -125,7 +145,7 @@ def analyse_path(
     """Read the image, make its thumbnail, load the engine, analyse.
 
     With `ahead`, an image that was read ahead is taken from it, and `next_path` (the image the
-    caller will ask for next) is read while the engine loads and works, unless the engine says
+    caller will ask for next) is read while the engine works, unless the engine says
     `read_ahead = False`. The answers are the same.
 
     1. imageio.load_image: an unreadable file raises ImageReadError, and the engine is not
@@ -138,9 +158,12 @@ def analyse_path(
     found = None if ahead is None else ahead.take(path, thumbnail)
     rgb, thumb = _read(path, thumbnail) if found is None else found
     height, width = rgb.shape[:2]
+    del found
+    ensure_loaded()
+    # Not before the load: an image that ends the process would then count as a failed load, which
+    # stops the whole run.
     if ahead is not None and next_path is not None and getattr(engine, "read_ahead", True):
         ahead.start(next_path, thumbnail)
-    ensure_loaded()
     t0 = time.perf_counter()
     try:
         people = list(engine.analyse(rgb, boxes))

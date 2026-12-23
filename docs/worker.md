@@ -44,11 +44,14 @@ prominence yourself), `analyse_s`, `thumbnail_jpeg` (`bytes` or `None`). The par
 - `boxes` is a list of `(x0, y0, x1, y1)` pixel boxes, passed to `engine.analyse`.
 - `next_path` is the file the caller will ask for next (an index run gives it). While the engine
   works, the worker reads that image and makes its thumbnail on another thread, one image at most.
+  It starts after the model is loaded, skips images over 50 megapixels, and lets go of an image
+  nobody asked for within 30 seconds.
   It is used only if the file's size and modified time are still the same when its turn comes;
   otherwise, or when reading it failed, the image is read again in the normal way. An engine with
   `read_ahead = False` (RTMW3D-x, which uses every processor core) switches this off. When the
-  worker crashes on an image that had a `next_path`, the index run tries that image once more
-  without it, because reading the next image may have been the cause.
+  worker crashes or the engine runs out of memory on an image that had a `next_path`, the index run tries that
+  image once more without it, because reading the next image may have been the cause. It does not
+  when the run was asked to stop.
 
 ## 2. The process
 
