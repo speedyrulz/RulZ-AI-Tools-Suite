@@ -822,6 +822,7 @@ VISIBLE: dict[str, dict] = {
                                   "automagic_taper")},
     # Automagic 5's rates by depth, and its recent moves behind Keel 5's history gate (Automagic 3 has neither)
     "automagic_depth_rates": _ALL(_AUTOMAGIC_ON, _IN("optimizer", *ON_A5)),
+    "automagic_momentum": _ALL(_AUTOMAGIC_ON, _IN("optimizer", "automagic5")),
     "keel_history": _ALL(_AUTOMAGIC_ON, _IN("optimizer", *KEEL_ON_A5)),
     # Automagic 3's sign history and trust region (Automagic 5 and Keel 5 have neither)
     **{k: _ALL(_AUTOMAGIC_ON, _IN("optimizer", "automagic3", *KEEL_ON_A3)) for k in (

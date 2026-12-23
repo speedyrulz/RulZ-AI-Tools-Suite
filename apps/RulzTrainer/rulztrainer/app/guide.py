@@ -1768,7 +1768,7 @@ EXPERIMENTS = [
              "muon steps each weight matrix as a whole, evening out the update across all its directions, at AdamW's "
              "learning rates; normuon (untested) is muon with each row's step evened out, OneTrainer's default "
              "Muon. automagic3 and automagic5 tune their own learning rate as they go; automagic5 is ostris's newest "
-             "(experimental in ai-toolkit), with a rate per pool of layers. keel5 is automagic5 with extra machinery "
+             "(experimental in ai-toolkit). keel5 is automagic5 with extra machinery "
              "aimed at a character's identity, and keel5_fb the same for the face and the body alike; keel3 and "
              "keel3_fb are those two on automagic3.",
      "tested": "The first keel (on automagic4, which RulZ AI Trainer no longer has) against adamw8bit, two seeds on "

@@ -472,3 +472,67 @@ def test_a_lora_step_launches_a_few_operations_per_tensor_not_one_set_each(name)
 
     one_by_one, batched = count(False), count(True)
     assert batched * 4 < one_by_one, (batched, one_by_one)
+
+
+# ---- ai-toolkit's changes of 21 Dec 2026 (4.170.0): the bf16 weight of 0, momentum, and the seeding left out
+
+@pytest.mark.parametrize("batch", [True, False])
+def test_a_rank_1_gradient_is_followed_from_the_first_step(batch):
+    """ai-toolkit seeds the tracked direction with the whole first gradient; a rank-1 one (a modulation layer's LoRA at
+    batch size 1) then leaves only rounding noise to scale up, and the step ignores the gradient. Left out here."""
+    gen = torch.Generator().manual_seed(0)
+    ps = _params([(16, 512)] * 2)
+    opt = Automagic5(ps, lr=1e-3, fused=False, batch=batch)
+    g = [torch.randn(16, 1, generator=gen) @ torch.randn(1, 512, generator=gen) for _ in ps]
+    for s in range(4):
+        before = [p.detach().clone() for p in ps]
+        _step(opt, ps, g, s)
+        for p, b, q in zip(ps, before, g):
+            assert float(torch.nn.functional.cosine_similarity((b - p.detach()).view(-1), q.view(-1), dim=0)) > 0.3
+
+
+@pytest.mark.parametrize("batch", [True, False])
+@pytest.mark.parametrize("bits", [4, 8, 16])
+def test_a_bf16_weight_of_zero_is_not_stuck_on_its_leftover_remainder(bits, batch):
+    ps = _params([(8, 8)] * 2, dtype=torch.bfloat16)
+    opt = Automagic5(ps, lr=1e-3, fused=False, kahan_bits=bits, batch=batch)
+    for p in ps:
+        with torch.no_grad():
+            p[0, :2] = 0.0
+        opt._init_state(p, opt.param_groups[0])
+        opt._get_kahan_rem(p, opt.state[p]).view(-1)[:2] = 0xBB if bits == 4 else -5
+    _step(opt, ps, [torch.ones(8, 8) + torch.eye(8) for _ in ps], 0)
+    for p in ps:
+        assert torch.isfinite(p).all() and (p[0, :2] != 0).all()
+
+
+@pytest.mark.parametrize("batch", [True, False])
+def test_momentum_steps_along_the_average_of_the_updates(batch):
+    grads = [torch.randn(6, 6, generator=torch.Generator().manual_seed(s)) for s in range(2)]
+    ps = _params([(6, 6)] * 2)
+    opt = Automagic5(ps, lr=1e-3, min_lr=1e-3, max_lr=1e-3, beta1=0.9, beta2=0.99, fused=False, batch=batch)
+    plain_ps = _params([(6, 6)] * 2)
+    plain = Automagic5(plain_ps, lr=1e-3, min_lr=1e-3, max_lr=1e-3, beta2=0.99, fused=False, batch=batch)
+    avg = torch.zeros(6, 6)
+    for s, g in enumerate(grads):
+        a, b = ps[0].detach().clone(), plain_ps[0].detach().clone()
+        _step(opt, ps, [g, g], s)
+        _step(plain, plain_ps, [g, g], s)
+        avg = 0.9 * avg + 0.1 * (b - plain_ps[0].detach()) / 1e-3  # (the plain step is the newest update)
+        assert torch.allclose((a - ps[0].detach()) / 1e-3, avg, atol=0.01)  # (the int8 average, fp32 weights near 1)
+    with pytest.raises(ValueError, match="beta1"):
+        Automagic5(ps, beta1=1.0)
+
+
+def test_momentum_is_automagic5s_alone(caplog):
+    opt = build_optimizer(TrainConfig(optimizer="automagic5", automagic_momentum=0.9), _params([(4, 4)]))
+    assert opt.use_momentum and opt.move_decay == 0.9 and opt.param_groups[0]["beta2"] == 0.99
+    off = build_optimizer(TrainConfig(optimizer="automagic5"), _params([(4, 4)]))
+    assert not off.use_momentum and off.move_decay == 63 / 64 and off.param_groups[0]["beta2"] == 0.999
+    with caplog.at_level("WARNING", logger="rulztrainer"):
+        keel = build_optimizer(TrainConfig(optimizer="keel5", automagic_momentum=0.9), _params([(4, 4)]))
+        build_optimizer(TrainConfig(optimizer="automagic3", automagic_momentum=0.9), _params([(4, 4)]))
+    assert not keel.use_momentum and keel.move_decay == 63 / 64
+    assert caplog.text.count("automagic_momentum is ignored") == 2
+    with pytest.raises(ValueError, match="automagic_momentum"):
+        TrainConfig(automagic_momentum=1.0, datasets=[{"path": "a"}]).validate()
