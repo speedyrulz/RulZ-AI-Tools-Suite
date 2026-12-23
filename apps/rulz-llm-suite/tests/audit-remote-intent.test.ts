@@ -21,7 +21,7 @@ it('a use that began after the first find is not lost to a second find', async (
       showInstance: async () => ({ ...inst }),
       currentUser: async () => ({ credit: 1 })
     } as unknown as VastApiClient
-    const ops = { probe: async () => ({ gpus: [], diskFreeBytes: 1, foreignProcesses: false, engines: [], watchdog: { armed: true }, models: [] }), armWatchdog: async () => ({ armed: true }), touch: async () => undefined, setInUse: () => undefined, disconnect: () => undefined, log: () => [] } as unknown as RentalOps
+    const ops = { probe: async () => ({ gpus: [], diskFreeBytes: 1, foreignProcesses: false, engines: [], watchdog: { armed: true }, models: [] }), armWatchdog: async () => ({ armed: true }), touch: async () => undefined, setInUse: () => undefined, disconnect: () => undefined } as unknown as RentalOps
     const secrets = { vastKey: async () => null, hfToken: async () => null, scrub: (s: string) => s } as unknown as Secrets
     const m = new RentalManager({ api, ops, secrets, models: { list: () => [] }, statePath, localEngineBuild: async () => null, sshKey: async () => ({ available: false, publicKeyPath: null, publicKey: null }), now: () => t })
     await m.load()

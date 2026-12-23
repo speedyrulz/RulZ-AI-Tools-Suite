@@ -114,7 +114,7 @@ def test_12_the_old_export_result_goes_with_a_new_recommendation(env):
 def test_2_captions_are_read_in_every_encoding_the_trainer_reads(tmp_path, codec):
     photo(tmp_path / 'a.png')
     (tmp_path / 'a.txt').write_bytes('ohwx, a caf\u00e9'.encode(codec))
-    sc = dataset_scan.scan([tmp_path], 'ohwx')
+    sc = dataset_scan.scan([tmp_path])
     assert sc.images[0].caption == 'ohwx, a caf\u00e9'
     assert sc.trigger_found == 'ohwx'
 
@@ -162,12 +162,12 @@ def no_captions_fires(knowledge_model, sc):
 def test_9_captioned_clips_count_as_captioned(tmp_path):
     for i in range(3):
         (tmp_path / f'{i}.mp4').write_bytes(b'x')
-    assert not dataset_scan.scan([tmp_path]).has_captions
+    assert not dataset_scan.scan([tmp_path]).captions_ok()
     assert no_captions_fires('minimax_h3', dataset_scan.scan([tmp_path]))
     for i in range(3):
         (tmp_path / f'{i}.txt').write_text('ohwx, walking', encoding='utf-8')
     sc = dataset_scan.scan([tmp_path])
-    assert sc.has_captions
+    assert sc.captions_ok()
     assert not no_captions_fires('minimax_h3', sc)
 
 
@@ -204,7 +204,7 @@ def test_10_a_sideways_phone_photo_is_portrait_and_matches_its_upright_copy(tmp_
 def test_6_only_a_different_trigger_is_reported(tmp_path, knowledge, trigger, warns):
     for i, color in enumerate(('red', 'green', 'blue')):
         photo(tmp_path / f'{i}.png', color=color, caption='ohwx woman, standing')
-    sc = dataset_scan.scan([tmp_path], trigger)
+    sc = dataset_scan.scan([tmp_path])
     model = next(iter(knowledge.models))
     rec = recommend.recommend(knowledge, model, sc, recommend.Goals(trigger=trigger))
     assert len(names_the_wrong_trigger(sc.warnings + rec.warnings)) == warns
@@ -371,7 +371,7 @@ def test_the_ai_context_counts_the_captions_the_model_reads(tmp_path):
     from rulz_optimizer.knowledge import load
     photo(tmp_path / 'a.png')
     (tmp_path / 'a.json').write_text('{"caption": "x"}', encoding='utf-8')
-    sc = dataset_scan.scan([tmp_path], 'ohwx')
+    sc = dataset_scan.scan([tmp_path])
     assert 'has captions: True' in advisor.build_context(load(), 'ideogram4', scan=sc)
     assert 'has captions: False' in advisor.build_context(load(), 'krea2', scan=sc)
 

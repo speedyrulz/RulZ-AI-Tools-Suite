@@ -14,7 +14,7 @@ import { PausedSave } from '../../lib/pausedSave'
 import { STYLE_PATH, useNovel } from '../../stores/novel'
 import { useApp } from '../../stores/app'
 import { modeDefaultsOf, useModels } from '../../stores/models'
-import { VarietyFields } from '../chat/InferencePanel'
+import { SliderRow, VarietyFields } from '../chat/InferencePanel'
 import { Badge, Button, Field, IconButton, NumberInput, Select, Slider, Switch } from '../ui'
 import { BufferBanners } from './Banners'
 import { CodeEditor } from './CodeEditor'
@@ -25,17 +25,6 @@ import { HistoryDialog } from './HistoryDialog'
 const saveIn = async ({ folder, patch }: { folder: string | null; patch: Partial<Pick<NovelProject, 'sampling' | 'budget'>> }): Promise<void> => {
   const store = useNovel.getState()
   if (store.folder === folder) await store.patchProject(patch)
-}
-
-function SliderRow({ label, hint, value, min, max, step, onChange, off }: { label: string; hint?: string; value: number; min: number; max: number; step: number; onChange: (v: number) => void; off?: boolean }) {
-  return (
-    <Field label={label} hint={off ? NOT_SUPPORTED : hint}>
-      <div className="flex items-center gap-2.5">
-        <Slider value={value} min={min} max={max} step={step} onChange={onChange} disabled={off} />
-        <NumberInput className="w-18" value={value} min={min} max={max} step={step} disabled={off} onChange={(v) => onChange(Math.min(max, Math.max(min, v ?? min)))} />
-      </div>
-    </Field>
-  )
 }
 
 export function ProjectPanel() {

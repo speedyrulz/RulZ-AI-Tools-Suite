@@ -7,7 +7,7 @@ import markLight from '../assets/mark-light.png'
 import { useData, FlowProvider } from './data'
 import { parseRoute, placeOf, type Route } from './route'
 import { answersFromWorkflow, defaultAnswers, fillDefaults, listsLoading, LISTS, savedFrom, type Answers, type ListId, type Lists } from './workflow'
-import { fracOf, stepIdName } from './model'
+import { fracOf, listsWanted, stepIdName } from './model'
 import { Rail, type MeterModel, type RunCardModel } from './ui/Rail'
 import * as I from './ui/icons'
 import { SetUp } from './screens/SetUp'
@@ -62,8 +62,11 @@ function Shell(): React.JSX.Element {
     document.documentElement.dataset.theme = theme
   }, [theme])
 
-  // the saved prompts, configs and test sets, read from the apps once; Try again by opening the screen again
+  // the saved prompts, configs and test sets, read from the apps when the set-up page opens (each read starts an app's Python,
+  // so not on the other pages, and not when leaving); Try again by opening the screen again
+  const wanted = listsWanted(route.page)
   useEffect(() => {
+    if (!wanted) return
     let live = true
     const read = (id: ListId): void => {
       const { app, kind, list } = LISTS[id]
@@ -76,7 +79,7 @@ function Shell(): React.JSX.Element {
     return () => {
       live = false
     }
-  }, [flow, route.page === 'setup'])
+  }, [flow, wanted])
 
   const setAnswers = useCallback((f: (a: Answers) => Answers) => setAnswersState((a) => f(a)), [])
   // what the answers leave open takes the first choice (the card, the saved prompt, config and test set)

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
-import type { McpServerConfig } from '@shared/types'
+import { cutAt } from '@shared/tools'
+import type { McpServerConfig, ToolResult } from '@shared/types'
 
 export const EMPTY_CONFIG = '{\n  "mcpServers": {}\n}\n'
 
@@ -105,4 +106,25 @@ export function contentToText(content: unknown): string {
       return JSON.stringify(c)
     })
     .join('\n')
+}
+
+const MAX_RESULT_CHARS = 24000
+
+/** The arguments of a tool call as the model wrote them (none = an empty object), or the answer to a call that is not JSON. */
+export function parseToolArgs(text: string): { args: Record<string, unknown> } | { error: ToolResult } {
+  try {
+    return { args: text.trim() ? JSON.parse(text) : {} }
+  } catch {
+    return { error: { text: `The tool arguments were not valid JSON: ${text}`, isError: true } }
+  }
+}
+
+/** A result cut to the length a model gets. */
+export function truncateResult(text: string): string {
+  return text.length > MAX_RESULT_CHARS ? `${text.slice(0, cutAt(text, MAX_RESULT_CHARS))}\n…[truncated ${text.length - MAX_RESULT_CHARS} characters]` : text
+}
+
+/** What a server's tool call returned, as text for the model. */
+export function toolResultText(res: Record<string, unknown>): string {
+  return truncateResult(contentToText(res.content) || (res.structuredContent ? JSON.stringify(res.structuredContent) : ''))
 }

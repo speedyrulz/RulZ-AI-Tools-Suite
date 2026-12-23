@@ -1373,11 +1373,16 @@ export class EngineUpdater {
     return out
   }
 
-  private async listCleanable(): Promise<EngineCleanupItem[]> {
+  /** The records Clean up offers. */
+  private async cleanable(): Promise<EngineBuildRecord[]> {
     await this.readEngine()
+    return this.deps.settings.get().engineBuilds.filter((b) => this.eligible(b))
+  }
+
+  /** The same with their sizes, for the window; a build folder is large, so measuring takes a while. */
+  private async listCleanable(): Promise<EngineCleanupItem[]> {
     const items: EngineCleanupItem[] = []
-    for (const b of this.deps.settings.get().engineBuilds) {
-      if (!this.eligible(b)) continue
+    for (const b of await this.cleanable()) {
       const exists = this.fs.exists(b.dir)
       items.push({ dir: b.dir, build: b.build, state: b.state, exists, bytes: exists ? await this.fs.dirSize(b.dir) : 0 })
     }
@@ -1414,7 +1419,7 @@ export class EngineUpdater {
       await this.settleEnginePathWrites()
       const dirs: string[] = []
       for (const d of rawDirs as string[]) if (!dirs.some((x) => samePath(x, d))) dirs.push(d)
-      const offered = await this.listCleanable()
+      const offered = await this.cleanable()
       for (const d of dirs) {
         const item = offered.find((o) => samePath(o.dir, d))
         if (!item) {

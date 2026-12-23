@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 import tempfile
 import yaml
+from .knowledge import load_yaml
 from .recommend import Recommendation, coerce, kept_settings
 from .trainer_keys import KEYS
 
@@ -85,7 +86,7 @@ def write(cfg: dict, path: Path, header: str, overwrite: bool = True) -> Path:
 
 def load_trainer_config(path: Path) -> dict:
     try:
-        value = yaml.safe_load(Path(path).read_text(encoding='utf-8'))
+        value = load_yaml(Path(path).read_text(encoding='utf-8'))
         return value if isinstance(value, dict) else {}
     except (OSError, yaml.YAMLError, UnicodeError):
         return {}

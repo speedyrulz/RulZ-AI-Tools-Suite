@@ -151,8 +151,7 @@ PROBE_LINES = 50  # about the most probe lines an AI gets
 
 def _captions_line(scan, model_id: str) -> str:
     """How many files have a caption, counted as the model reads them (clips, .json captions)."""
-    ok = scan.captions_ok(json=model_id in JSON_CAPTION_MODELS, videos=model_id in CLIP_MODELS) \
-        if hasattr(scan, "captions_ok") else _g(scan, "has_captions", False)
+    ok = scan.captions_ok(json=model_id in JSON_CAPTION_MODELS, videos=model_id in CLIP_MODELS)
     parts = [f"{_g(scan, 'captioned', 0)} images"]
     if json_only := _g(scan, "json_only", 0):
         parts.append(f"{json_only} images with a .json caption only")

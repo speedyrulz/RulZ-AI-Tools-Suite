@@ -108,6 +108,7 @@ export function setUpWorkflows(o: WorkflowsOptions): Workflows {
     settings,
     token,
     results,
+    loaded,
     gpus: () => gpus.get(),
     freeMb,
     jobApps: o.jobApps,

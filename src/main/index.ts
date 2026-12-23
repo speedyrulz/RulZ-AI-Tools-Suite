@@ -50,7 +50,7 @@ import { TrayIcon } from './trayIcon'
 import { UsageStore } from './usage'
 import { demoRentals, VastApi, type Timers } from './vastApi'
 import { machineListPath, readMachines, setIgnored } from './vastMachines'
-import { cleanWindowState, quitAfterFlush, startBounds, trackWindowState, type StartBounds } from './windowState'
+import { cleanWindowState, createCoverState, quitAfterFlush, startBounds, trackWindowState, type StartBounds } from './windowState'
 
 const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
 
@@ -550,6 +550,10 @@ async function main(): Promise<void> {
 
   const mainVisible = (): boolean =>
     !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()
+  /** Other windows cover the launcher completely, as its page last said ('window:covered'). */
+  const cover = createCoverState()
+  /** The running apps are looked for, one PowerShell every 10 seconds, only while the window can be seen. */
+  const syncWatching = (): void => apps.setWatching(mainVisible() && !cover.get())
 
   /** Once, for a window start and a tray start alike (not for a headless start from the jump list until it opens the window). */
   const interactive = (): void => {
@@ -657,9 +661,18 @@ async function main(): Promise<void> {
     }
   })
 
-  handle('apps:list', () => apps.views())
+  /**
+   * Looks at the installed apps' files first (bounded: a drive or share that does not answer gives up after a few seconds),
+   * for the handlers that read a card's `missing`. The views themselves never wait for the disk.
+   */
+  const looked = (): Promise<void> => apps.lookAtInstalls().catch(() => undefined)
+  handle('apps:list', async () => {
+    await looked()
+    return apps.views()
+  })
   handle('apps:refresh', async () => {
     await apps.refreshLatest(true)
+    await looked()
     return apps.views()
   })
   handle('apps:markSeen', (id) => apps.markSeen(id))
@@ -732,7 +745,10 @@ async function main(): Promise<void> {
     emitRow: (row) => broadcast('maintenance:row', row),
     emitProgress: (p) => broadcast('maintenance:diskProgress', p)
   })
-  handle('maintenance:check', () => maintenance.check())
+  handle('maintenance:check', async () => {
+    await looked()
+    return maintenance.check()
+  })
   handle('maintenance:report', (rows) => maintenance.report(rows))
   handle('maintenance:diskCached', () => maintenance.cachedDisk())
   handle('maintenance:diskMeasure', () => maintenance.measureDisk())
@@ -774,16 +790,38 @@ async function main(): Promise<void> {
     },
     log
   })
-  handle('settingsBackup:save', () => settingsBackup.backup())
-  handle('settingsBackup:open', () => settingsBackup.preview())
-  handle('settingsBackup:check', (confirmId) => settingsBackup.check(confirmId))
-  handle('settingsBackup:restore', (confirmId, choices) => settingsBackup.restore(confirmId, choices))
-  handle('settingsBackup:undoView', () => settingsBackup.undoView())
-  handle('settingsBackup:undo', (confirmId, closedByOwner) => settingsBackup.undo(confirmId, closedByOwner))
+  handle('settingsBackup:save', async () => {
+    await looked()
+    return settingsBackup.backup()
+  })
+  handle('settingsBackup:open', async () => {
+    await looked()
+    return settingsBackup.preview()
+  })
+  handle('settingsBackup:check', async (confirmId) => {
+    await looked()
+    return settingsBackup.check(confirmId)
+  })
+  handle('settingsBackup:restore', async (confirmId, choices) => {
+    await looked()
+    return settingsBackup.restore(confirmId, choices)
+  })
+  handle('settingsBackup:undoView', async () => {
+    await looked()
+    return settingsBackup.undoView()
+  })
+  handle('settingsBackup:undo', async (confirmId, closedByOwner) => {
+    await looked()
+    return settingsBackup.undo(confirmId, closedByOwner)
+  })
   handle('apps:log', (id) => apps.getLog(id))
 
+  handle('window:covered', (covered) => {
+    cover.set(covered)
+    syncWatching()
+  })
+
   // The Rentals page. What comes from the window is checked in rentals.ts (ids, the confirm id); none of these throws.
-  handle('rentals:state', () => rentals.state())
   handle('rentals:refresh', () => rentals.refresh())
   handle('rentals:watch', (open) => {
     rentals.setVisible(mainVisible())
@@ -924,28 +962,38 @@ async function main(): Promise<void> {
     )
     const win = createWindow(theme, start)
     mainWindow = win
+    cover.reset()
     win.once('ready-to-show', () => {
       windowShown = true
     })
-    // The running apps are looked for only while the window can be seen (not hidden to the tray, minimized or closed).
-    // The Rentals page's reads likewise.
+    // The running apps are looked for only while the window can be seen (not hidden to the tray, minimized, covered or
+    // closed). The Rentals page's reads likewise, except that a covered window goes on.
     const watch = (): void => {
-      apps.setWatching(!win.isDestroyed() && win.isVisible() && !win.isMinimized())
+      syncWatching()
       rentals.setVisible(mainVisible())
     }
-    win.on('show', watch)
+    const uncovered = (): void => {
+      cover.reset()
+      watch()
+    }
+    win.on('show', uncovered)
     win.on('hide', watch)
     win.on('minimize', watch)
-    win.on('restore', watch)
+    win.on('restore', uncovered)
+    win.on('focus', uncovered)
     win.on('closed', () => {
       apps.setWatching(false)
       rentals.setVisible(false)
       rentals.watch(false)
     })
     // A page that was reloaded or crashed never says that it was left. (did-navigate, not did-start-navigation: that
-    // one also comes for a link that is then opened in the browser instead.)
-    win.webContents.on('did-navigate', () => rentals.watch(false))
-    win.webContents.on('render-process-gone', () => rentals.watch(false))
+    // one also comes for a link that is then opened in the browser instead.) Nor that it is not covered any more.
+    const pageGone = (): void => {
+      rentals.watch(false)
+      uncovered()
+    }
+    win.webContents.on('did-navigate', pageGone)
+    win.webContents.on('render-process-gone', pageGone)
     // (The start-up work, finding installs and the update check, runs in `interactive`, once.)
     win.on('close', (e) => {
       // With the tray: hidden, and nothing is asked (nothing is quitting). Without it, or on the real quit: as before.

@@ -28,6 +28,7 @@ import {
   parseRemoteLoadPatch,
   pickModel,
   publicModelId,
+  publicModelIds,
   remoteLoadView,
   requestIdOf,
   resolveModel,
@@ -1259,8 +1260,8 @@ export class ApiServer {
   }
 
   /** The models a client can use: the library's, a rental's only while it is loaded on one, and OpenRouter's only when ticked for other apps. */
-  private visibleModels(): ModelEntry[] {
-    return this.deps.getModels().filter((m) => (m.cloud ? !!this.deps.cloudAllowed?.(m.id) : !m.remote || !!this.deps.instances.readyFor(m.id)))
+  private visibleModels(all = this.deps.getModels()): ModelEntry[] {
+    return all.filter((m) => (m.cloud ? !!this.deps.cloudAllowed?.(m.id) : !m.remote || !!this.deps.instances.readyFor(m.id)))
   }
 
   /** A model by the name a client sent; an OpenRouter one only by its exact id, and only while other apps may use it. */
@@ -1270,10 +1271,12 @@ export class ApiServer {
   }
 
   private listModels(): unknown {
-    return { object: 'list', data: this.visibleModels().map((m) => this.modelEntry(m)) }
+    const all = this.deps.getModels()
+    const ids = publicModelIds(all)
+    return { object: 'list', data: this.visibleModels(all).map((m) => this.modelEntry(m, ids.get(m))) }
   }
 
-  private modelEntry(m: ModelEntry): unknown {
+  private modelEntry(m: ModelEntry, publicId?: string): unknown {
     if (m.cloud) {
       return {
         id: m.id,
@@ -1290,7 +1293,7 @@ export class ApiServer {
     }
     const inst = this.deps.instances.readyFor(m.id)
     return {
-      id: publicModelId(m, this.deps.getModels()),
+      id: publicId ?? publicModelId(m, this.deps.getModels()),
       object: 'model',
       created: Math.floor(m.modifiedAt / 1000),
       owned_by: 'rulz',

@@ -99,7 +99,7 @@ import type { WritingChat, WritingModels } from '../writing/runs'
 import { loadSlotModel, pickSlot, type GuidedModelSlot } from './twoModels'
 import { runContinuity, type ContinuityEnd } from './continuity'
 import type { GuidedScenes, RecordTried, SceneBusy, StepCtx, StepOutcome } from './scenes'
-import { appendPart, readVersionFile, type GuidedStore } from './store'
+import { appendPart, readVersionFile, SCENE_BATCH, type GuidedStore } from './store'
 import { finishOf, type Allocated, type GuidedTraining, type SentRequest } from './training'
 
 const errText = (e: unknown): string => {
@@ -958,14 +958,18 @@ export class GuidedSceneRuns {
       const all = st.outline.chapters.flatMap((c) => c.scenes)
       const at = all.findIndex((s) => s.id === r.job.sceneId)
       let next: { sceneId: string; approvalId: string } | null = null
-      for (const s of all.slice(0, Math.max(0, at))) {
-        if (tried.has(s.id) || this.live(folder, s.id)) continue
-        const disk = await this.d.store.readScene(folder, s.id).catch(() => null)
-        const ap = disk?.index?.approved
-        const rec = disk && !disk.continuityDamaged ? disk.continuity : null
-        if (ap && rec && rec.approvalId === ap.id && rec.status === 'waiting') {
-          next = { sceneId: s.id, approvalId: ap.id }
-          break
+      const earlier = all.slice(0, Math.max(0, at)).map((s) => s.id).filter(validSceneId)
+      // A batch at a time, up to the first with a match; in it the earliest scene of the outline is taken.
+      for (let i = 0; i < earlier.length && !next; i += SCENE_BATCH) {
+        if (r.stopRequested) return
+        for (const disk of await this.d.store.readScenesLight(folder, earlier.slice(i, i + SCENE_BATCH)).catch(() => [])) {
+          if (tried.has(disk.sceneId) || this.live(folder, disk.sceneId)) continue
+          const ap = disk.index?.approved
+          const rec = disk.continuityDamaged ? null : disk.continuity
+          if (ap && rec && rec.approvalId === ap.id && rec.status === 'waiting') {
+            next = { sceneId: disk.sceneId, approvalId: ap.id }
+            break
+          }
         }
       }
       if (!next) return

@@ -72,16 +72,6 @@ export interface ProjectBits {
 /** A template whose entries have a name of their own. */
 export const needsName = (template: GuidedTemplateId): boolean => template !== 'overview' && template !== 'style'
 
-export const WIZARD_LABELS: Record<GuidedTemplateId, string> = {
-  overview: 'Story overview',
-  style: 'Writing style',
-  character: 'Character',
-  place: 'Place',
-  world: 'World entry',
-  group: 'Group',
-  item: 'Important item'
-}
-
 /** Lists in the checklist: the plural the user sees, and the word on the Add button. */
 export const ADD_LABELS: Partial<Record<GuidedTemplateId, string>> = {
   character: 'Add a character',

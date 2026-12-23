@@ -1,11 +1,14 @@
 """Checks that the installed libraries match requirements.txt. Run by the start scripts: python -m rulz_optimizer.depcheck
 
-Exit 0: every requirement is installed within its bounds and the libraries import. Exit 1: one plain line says what is
-missing or too old, and the start script runs pip. Anything this check cannot read counts as "not satisfied" (pip then
-runs, which is harmless). Standard library only: it runs before anything is known to be installed."""
+Exit 0: every requirement is installed within its bounds, the libraries' files are there and every package they need is
+installed. Exit 1: one plain line says what is missing or too old, and the start script runs pip. The libraries are not
+imported: nicegui alone takes about 2 seconds, and the app imports it again right after this check. Anything this check
+cannot read counts as "not satisfied" (pip then runs, which is harmless). Standard library only: it runs before anything
+is known to be installed."""
 
 from __future__ import annotations
 
+import importlib.util
 import re
 import sys
 from importlib import metadata
@@ -15,6 +18,7 @@ from typing import Callable
 REQUIREMENTS = Path(__file__).resolve().parent.parent / 'requirements.txt'
 _NAME = re.compile(r'^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(.*)$')
 _SPEC = re.compile(r'^(>=|<=|==|!=|>|<)\s*(\d+(?:\.\d+)*)(?:(?:a|b|c|rc|dev|post|\+)\S*)?$')  # 2.5.0rc1 -> 2.5.0: only the leading digits count
+_PLAIN_SPEC = re.compile(r'^(?:>=|<=|==|!=|>|<)\s*\d+(?:\.\d+)*$')  # a bound satisfies() can judge for certain
 _PRE = re.compile(r'[._-]?(?:alpha|beta|preview|pre|rc|dev|a|b|c)', re.IGNORECASE)  # after the numbers: pre-release
 _PLATFORM_MARKER = re.compile(r'''sys_platform\s*==\s*["']([A-Za-z0-9]+)["']''')  # the only environment marker used
 # The tray icon's package: wanted on Windows but never a reason to refuse to start (the start file installs it when it
@@ -66,16 +70,55 @@ def installed_version(name: str) -> str | None:
     return None
 
 
-def _imports_work() -> bool:
+def _module_there(name: str) -> bool:
+    """A leftover empty folder is a namespace package: a spec without an origin, which does not count."""
     try:
-        import PIL, nicegui, yaml  # noqa: F401, E401
+        spec = importlib.util.find_spec(name)
     except Exception:  # noqa: BLE001
+        return False
+    return spec is not None and spec.origin is not None
+
+
+def _libraries_complete(modules: tuple[str, ...] = ('PIL', 'nicegui', 'yaml'),
+                        roots: tuple[str, ...] = ('nicegui', 'pillow', 'pyyaml')) -> bool:
+    """The libraries' files are there and every package they need is installed within its bounds (what pip can repair).
+    A requirement with a marker is an extra or for another platform, and a bound in another form (~=, ==1.*)
+    or on the same number as an installed 1.0rc1 or 1.0.post1 cannot be judged here: both are skipped,
+    or pip would run at every start."""
+    try:
+        if not all(_module_there(name) for name in modules):
+            return False
+        todo, seen = list(roots), set()
+        while todo:
+            name = todo.pop()
+            key = re.sub(r'[-_.]+', '-', name).lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            for need in metadata.requires(name) or []:
+                if ';' in need:
+                    continue
+                m = _NAME.match(need)
+                if m is None:
+                    return False
+                have = installed_version(m.group(1))
+                bounds = [s.strip() for s in re.sub(r'\[[^\]]*\]|[()]', '', m.group(2)).split(',')]
+                if have is None:
+                    return False
+                plain = re.fullmatch(r'\d+(\.\d+)*', have) is not None
+                for bound in bounds:
+                    if not _PLAIN_SPEC.match(bound) or (not plain and satisfies(_VERSION.match(have).group(1), '==' + bound.lstrip('<>=! '))):
+                        continue  # 1.0.post1 or 1.0rc1 against 1.0: the numbers alone do not decide it
+                    if not satisfies(have, bound):
+                        return False
+                todo.append(m.group(1))
+    except Exception:  # noqa: BLE001  (no metadata for a package, or metadata that cannot be read)
         return False
     return True
 
 
 def problem(lines: list[str], version_of: Callable[[str], str | None] = installed_version,
-            imports_ok: Callable[[], bool] = _imports_work) -> str | None:
+            libraries_ok: Callable[[], bool] = _libraries_complete) -> str | None:
     """None when everything is fine, else one line saying what is wrong."""
     for raw in lines:
         line, _, marker = raw.split('#', 1)[0].partition(';')
@@ -94,8 +137,8 @@ def problem(lines: list[str], version_of: Callable[[str], str | None] = installe
         for spec in [s for s in rest.split(',') if s.strip()]:
             if not satisfies(have, spec):
                 return f'{name} {have} does not meet {spec.strip()} (requirements.txt: {line})'
-    if not imports_ok():
-        return 'nicegui, pyyaml or pillow is installed but cannot be imported'
+    if not libraries_ok():
+        return 'nicegui, pyyaml or pillow, or a package one of them needs, is missing or has the wrong version'
     return None
 
 

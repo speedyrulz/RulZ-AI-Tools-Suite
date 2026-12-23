@@ -2,10 +2,10 @@
 // asked once with --help; a load only passes an option that the build lists, that the model and the extra arguments allow,
 // and says in the log for every wanted option it leaves out. A load never fails because of these options.
 import { promises as fs } from 'node:fs'
-import { dirname, resolve } from 'node:path'
 import type { EngineOptionSupport, LoadConfig, ModelEntry } from '@shared/types'
 import { decensorExtraArg, moeCacheExtraArg, specTypeExtraArg } from '@shared/engineOptions'
-import { runCapture } from './process'
+import { HelpProbe } from './helpProbe'
+import type { runCapture } from './process'
 
 /** Whether a build lists an option; 'failed' = it could not be asked. */
 export type OptionSupport = 'yes' | 'no' | 'failed'
@@ -23,10 +23,6 @@ const MOE_CACHE_FLAGS = [/--moe-cache-fit(?![\w-])/, /--moe-cache-cpu-share(?![\
 const MOE_CACHE_FILE_FLAG = /--moe-cache-file(?![\w-])/
 /** Both flags must be listed: the strength is passed with the option. */
 const DECENSOR_FLAGS = [/--decensor(?![\w-])/, /--decensor-strength(?![\w-])/]
-const HELP_TIMEOUT_MS = 15_000
-/** How long a build that did not answer is not asked again: each try can hold up a load for the whole timeout. */
-const HELP_RETRY_MS = 10 * 60_000
-const MAX_CHECKED_ENGINES = 8
 
 /** The help text of --spec-type: its line and the indented lines under it, up to the next option. */
 function specTypeHelp(help: string): string {
@@ -57,48 +53,30 @@ export function parseEngineHelp(help: string): EngineSupport {
 const ALL_FAILED: EngineSupport = { moeCache: 'failed', moeCacheFile: 'failed', ngramSuffix: 'failed', decensor: 'failed' }
 
 export interface EngineOptionsOptions {
-  /** Runs llama-server --help; injectable for tests. */
+  /** Where the help text comes from, shared with fast resume; its own when not given. */
+  help?: HelpProbe
+  /** Runs llama-server --help for its own probe; injectable for tests. */
   capture?: typeof runCapture
 }
 
 export class EngineOptions {
-  private readonly cache = new Map<string, { answer: Promise<EngineSupport | 'failed'>; until: number }>()
+  private readonly probe: HelpProbe
   private last: EngineSupport | null = null
 
-  constructor(private readonly opts: EngineOptionsOptions = {}) {}
+  constructor(opts: EngineOptionsOptions = {}) {
+    this.probe = opts.help ?? new HelpProbe(opts.capture)
+  }
 
-  /** Asked once per build (path, size and modification time), and after a failed try again 10 minutes later. Never rejects. */
+  /** Asked once per build, and after a failed try again 10 minutes later (helpProbe.ts). Never rejects. */
   async support(exe: string): Promise<EngineSupport> {
-    let key: string
-    try {
-      const s = await fs.stat(exe)
-      key = `${resolve(exe)}|${s.size}|${s.mtimeMs}`
-    } catch {
-      return this.remember(ALL_FAILED)
-    }
-    const known = this.cache.get(key)
-    if (known && Date.now() < known.until) return this.remember(await known.answer)
-    const answer = (this.opts.capture ?? runCapture)(exe, ['--help'], dirname(exe), HELP_TIMEOUT_MS).then(
-      (r): EngineSupport | 'failed' => (r.code !== 0 ? 'failed' : parseEngineHelp(r.output)),
-      (): 'failed' => 'failed'
-    )
-    const asked = { answer, until: Infinity }
-    this.cache.set(key, asked)
-    if (this.cache.size > MAX_CHECKED_ENGINES) this.cache.delete(this.cache.keys().next().value!)
-    const result = await answer
-    if (result === 'failed') asked.until = Date.now() + HELP_RETRY_MS
-    return this.remember(result)
+    const help = await this.probe.help(exe)
+    this.last = help === null ? ALL_FAILED : parseEngineHelp(help)
+    return this.last
   }
 
   /** The latest answer, for code that cannot wait (the memory estimate); null before the first one. */
   known(): EngineSupport | null {
     return this.last
-  }
-
-  private remember(r: EngineSupport | 'failed'): EngineSupport {
-    const out: EngineSupport = r === 'failed' ? ALL_FAILED : r
-    this.last = out
-    return out
   }
 }
 

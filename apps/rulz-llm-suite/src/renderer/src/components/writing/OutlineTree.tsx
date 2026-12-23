@@ -1,11 +1,12 @@
 import { AlertTriangle, ArrowDown, ArrowUp, ChevronRight, Ellipsis, FilePlus2, FolderInput, GripVertical, Pencil, Plus, ScanSearch, Trash2 } from 'lucide-react'
-import { useRef, useState, type ReactNode } from 'react'
-import type { NovelChapter, NovelScene } from '@shared/novel'
+import { memo, useMemo, useRef, useState, type ReactNode } from 'react'
+import type { NovelChapter, NovelOutline, NovelScene, OutlineOp } from '@shared/novel'
 import { cn, formatNumber } from '../../lib/format'
 import { scenePath } from '../../lib/novelRun'
 import { liveWords, useNovel, type PatchResult } from '../../stores/novel'
 import { Button, DropdownMenu, IconButton, Input, Tooltip, type MenuItem } from '../ui'
 import { ConfirmDialog, NameDialog, STATUS_LABELS, StatusIcon } from './common'
+import { sceneMove, sceneNudge } from './outlineMoves'
 
 const SCENE_MIME = 'application/x-rulz-scene'
 const CHAPTER_MIME = 'application/x-rulz-chapter'
@@ -26,6 +27,32 @@ export function OutlineTree() {
   const [adding, setAdding] = useState<{ chapterId: string | null } | null>(null)
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   const [dropAt, setDropAt] = useState<string | null>(null)
+  const sceneActions = useMemo<SceneActions>(() => {
+    const change = (make: (outline: NovelOutline) => OutlineOp | null): void => {
+      const { state, patch } = useNovel.getState()
+      const op = state && make(state.outline)
+      if (op) void patch([op])
+    }
+    const move: SceneActions['move'] = (sceneId, toChapterId, beforeSceneId) => change((o) => sceneMove(o, sceneId, toChapterId, beforeSceneId))
+    return {
+      startRename: (id) => setRenaming({ kind: 'scene', id }),
+      rename: async (id, v, was) => {
+        const r = await useNovel.getState().setScene(id, 'title', v, { was })
+        if (r !== 'conflict') setRenaming(null)
+        return r
+      },
+      endRename: () => setRenaming(null),
+      dragOver: (id) => setDropAt(`s:${id}`),
+      dragLeave: (id) => setDropAt((d) => (d === `s:${id}` ? null : d)),
+      drop: (sceneId, toChapterId, beforeSceneId) => {
+        setDropAt(null)
+        move(sceneId, toChapterId, beforeSceneId)
+      },
+      move,
+      nudge: (sceneId, dir) => change((o) => sceneNudge(o, sceneId, dir)),
+      askDelete: (scene) => setDeleting({ kind: 'scene', id: scene.id, label: scene.title, detail: 'its text file' })
+    }
+  }, [])
   const store = useNovel.getState()
   if (!outline) return null
 
@@ -38,26 +65,11 @@ export function OutlineTree() {
     })
 
   // Moves use the position in the destination after the item has left its old place.
-  const moveSceneTo = (sceneId: string, toChapterId: string, beforeSceneId: string | null): void => {
-    const dest = outline.chapters.find((c) => c.id === toChapterId)
-    if (!dest || sceneId === beforeSceneId) return
-    const rest = dest.scenes.filter((s) => s.id !== sceneId)
-    const index = beforeSceneId ? rest.findIndex((s) => s.id === beforeSceneId) : rest.length
-    void store.patch([{ op: 'moveScene', sceneId, toChapterId, index: index < 0 ? rest.length : index }])
-  }
   const moveChapterTo = (chapterId: string, beforeChapterId: string | null): void => {
     if (chapterId === beforeChapterId) return
     const rest = outline.chapters.filter((c) => c.id !== chapterId)
     const index = beforeChapterId ? rest.findIndex((c) => c.id === beforeChapterId) : rest.length
     void store.patch([{ op: 'moveChapter', chapterId, index: index < 0 ? rest.length : index }])
-  }
-  const nudgeScene = (chapter: NovelChapter, ci: number, si: number, dir: -1 | 1): void => {
-    const scene = chapter.scenes[si]
-    if (dir === -1) {
-      if (si > 0) void store.patch([{ op: 'moveScene', sceneId: scene.id, toChapterId: chapter.id, index: si - 1 }])
-      else if (ci > 0) void store.patch([{ op: 'moveScene', sceneId: scene.id, toChapterId: outline.chapters[ci - 1].id, index: outline.chapters[ci - 1].scenes.length }])
-    } else if (si < chapter.scenes.length - 1) void store.patch([{ op: 'moveScene', sceneId: scene.id, toChapterId: chapter.id, index: si + 1 }])
-    else if (ci < outline.chapters.length - 1) void store.patch([{ op: 'moveScene', sceneId: scene.id, toChapterId: outline.chapters[ci + 1].id, index: 0 }])
   }
 
   // A rename sends the title it started from as the expectation; on a conflict the input stays open (Use mine / Discard mine).
@@ -120,7 +132,7 @@ export function OutlineTree() {
                   setDropAt(null)
                   const sid = e.dataTransfer.getData(SCENE_MIME)
                   const cid = e.dataTransfer.getData(CHAPTER_MIME)
-                  if (sid) moveSceneTo(sid, chapter.id, null)
+                  if (sid) sceneActions.move(sid, chapter.id, null)
                   else if (cid) moveChapterTo(cid, chapter.id)
                 }}
                 className={cn('group flex items-center rounded-md', dropAt === `c:${chapter.id}` && 'bg-accent-soft ring-1 ring-accent/50')}
@@ -165,44 +177,16 @@ export function OutlineTree() {
                     <SceneRow
                       key={scene.id}
                       scene={scene}
+                      chapterId={chapter.id}
+                      chapters={outline.chapters}
+                      first={ci === 0 && si === 0}
+                      last={ci === outline.chapters.length - 1 && si === chapter.scenes.length - 1}
+                      only={chapter.scenes.length <= 1}
                       selected={target?.kind === 'scene' && target.id === scene.id}
                       renaming={renaming?.kind === 'scene' && renaming.id === scene.id}
                       dropHere={dropAt === `s:${scene.id}`}
                       blocked={blocked}
-                      onOpen={() => void store.selectScene(scene.id)}
-                      onRename={async (v, was) => {
-                        const r = await store.setScene(scene.id, 'title', v, { was })
-                        if (r !== 'conflict') setRenaming(null)
-                        return r
-                      }}
-                      onCancelRename={() => setRenaming(null)}
-                      onDragOver={() => setDropAt(`s:${scene.id}`)}
-                      onDragLeave={() => setDropAt((d) => (d === `s:${scene.id}` ? null : d))}
-                      onDropScene={(sid) => {
-                        setDropAt(null)
-                        moveSceneTo(sid, chapter.id, scene.id)
-                      }}
-                      menu={[
-                        { label: 'Rename', icon: <Pencil size={13} />, onSelect: () => setRenaming({ kind: 'scene', id: scene.id }) },
-                        { label: 'Move up', icon: <ArrowUp size={13} />, disabled: ci === 0 && si === 0, onSelect: () => nudgeScene(chapter, ci, si, -1) },
-                        { label: 'Move down', icon: <ArrowDown size={13} />, disabled: ci === outline.chapters.length - 1 && si === chapter.scenes.length - 1, onSelect: () => nudgeScene(chapter, ci, si, 1) },
-                        ...(outline.chapters.length > 1
-                          ? [
-                              'sep' as const,
-                              ...outline.chapters
-                                .filter((c) => c.id !== chapter.id)
-                                .map((c) => ({ label: `Move to ${c.title}`, icon: <FolderInput size={13} />, onSelect: () => moveSceneTo(scene.id, c.id, null) }))
-                            ]
-                          : []),
-                        'sep' as const,
-                        {
-                          label: 'Delete scene…',
-                          icon: <Trash2 size={13} />,
-                          danger: true,
-                          disabled: chapter.scenes.length <= 1,
-                          onSelect: () => setDeleting({ kind: 'scene', id: scene.id, label: scene.title, detail: 'its text file' })
-                        }
-                      ]}
+                      actions={sceneActions}
                     />
                   ))}
                   <button className="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs text-faint hover:bg-hover hover:text-text disabled:opacity-40" disabled={blocked} onClick={() => setAdding({ chapterId: chapter.id })}>
@@ -330,37 +314,65 @@ function RenameInput({ value, onCommit, onCancel }: { value: string; onCommit: (
   )
 }
 
-function SceneRow({
+/** What a row can do. One object for the life of the tree, so it must read the outline when it runs. */
+interface SceneActions {
+  startRename: (sceneId: string) => void
+  rename: (sceneId: string, v: string, was: string) => Promise<PatchResult>
+  endRename: () => void
+  dragOver: (sceneId: string) => void
+  dragLeave: (sceneId: string) => void
+  drop: (sceneId: string, toChapterId: string, beforeSceneId: string) => void
+  move: (sceneId: string, toChapterId: string, beforeSceneId: string | null) => void
+  nudge: (sceneId: string, dir: -1 | 1) => void
+  askDelete: (scene: NovelScene) => void
+}
+
+// Memoised: a long outline has hundreds of rows, each with a menu, and a selection or a drag changes two of them.
+const SceneRow = memo(function SceneRow({
   scene,
+  chapterId,
+  chapters,
+  first,
+  last,
+  only,
   selected,
   renaming,
   dropHere,
   blocked,
-  menu,
-  onOpen,
-  onRename,
-  onCancelRename,
-  onDragOver,
-  onDragLeave,
-  onDropScene
+  actions
 }: {
   scene: NovelScene
+  chapterId: string
+  chapters: NovelChapter[]
+  /** The first scene of the book, the last one, and the only one of its chapter. */
+  first: boolean
+  last: boolean
+  only: boolean
   selected: boolean
   renaming: boolean
   dropHere: boolean
   blocked: boolean
-  menu: (MenuItem | 'sep')[]
-  onOpen: () => void
-  onRename: (v: string, was: string) => Promise<PatchResult>
-  onCancelRename: () => void
-  onDragOver: () => void
-  onDragLeave: () => void
-  onDropScene: (sceneId: string) => void
+  actions: SceneActions
 }) {
   const path = scenePath(scene)
   const words = useNovel((s) => liveWords(s, path))
   const missing = useNovel((s) => s.state?.missing.includes(path) ?? false)
   const dirty = useNovel((s) => !!s.buffers[path]?.dirty)
+  const menu: (MenuItem | 'sep')[] = [
+    { label: 'Rename', icon: <Pencil size={13} />, onSelect: () => actions.startRename(scene.id) },
+    { label: 'Move up', icon: <ArrowUp size={13} />, disabled: first, onSelect: () => actions.nudge(scene.id, -1) },
+    { label: 'Move down', icon: <ArrowDown size={13} />, disabled: last, onSelect: () => actions.nudge(scene.id, 1) },
+    ...(chapters.length > 1
+      ? [
+          'sep' as const,
+          ...chapters
+            .filter((c) => c.id !== chapterId)
+            .map((c) => ({ label: `Move to ${c.title}`, icon: <FolderInput size={13} />, onSelect: () => actions.move(scene.id, c.id, null) }))
+        ]
+      : []),
+    'sep' as const,
+    { label: 'Delete scene…', icon: <Trash2 size={13} />, danger: true, disabled: only, onSelect: () => actions.askDelete(scene) }
+  ]
   return (
     <div
       role="treeitem"
@@ -374,16 +386,16 @@ function SceneRow({
         if (e.dataTransfer.types.includes(SCENE_MIME)) {
           e.preventDefault()
           e.stopPropagation()
-          onDragOver()
+          actions.dragOver(scene.id)
         }
       }}
-      onDragLeave={onDragLeave}
+      onDragLeave={() => actions.dragLeave(scene.id)}
       onDrop={(e) => {
         const sid = e.dataTransfer.getData(SCENE_MIME)
         if (sid) {
           e.preventDefault()
           e.stopPropagation()
-          onDropScene(sid)
+          actions.drop(sid, chapterId, scene.id)
         }
       }}
       className={cn('group flex items-center rounded-md', selected ? 'bg-hover text-text' : 'text-body hover:bg-hover', dropHere && 'ring-1 ring-accent/60')}
@@ -392,10 +404,10 @@ function SceneRow({
       {renaming ? (
         <div className="flex min-w-0 flex-1 items-center gap-1.5 py-1 pr-1">
           <StatusIcon status={scene.status} className="shrink-0" />
-          <RenameInput value={scene.title} onCommit={onRename} onCancel={onCancelRename} />
+          <RenameInput value={scene.title} onCommit={(v, was) => actions.rename(scene.id, v, was)} onCancel={actions.endRename} />
         </div>
       ) : (
-        <button className="flex min-w-0 flex-1 items-center gap-1.5 py-1.5 pr-1 text-left text-[13px]" onClick={onOpen}>
+        <button className="flex min-w-0 flex-1 items-center gap-1.5 py-1.5 pr-1 text-left text-[13px]" onClick={() => void useNovel.getState().selectScene(scene.id)}>
           <Tooltip content={STATUS_LABELS[scene.status]}>
             <span className="shrink-0" aria-label={`Status: ${STATUS_LABELS[scene.status]}`}>
               <StatusIcon status={scene.status} />
@@ -421,4 +433,4 @@ function SceneRow({
       />
     </div>
   )
-}
+})

@@ -23,7 +23,7 @@ const BOOK = join(tmpdir(), 'novels', 'Book')
 function makeNovel(over: { blocked?: string | null } = {}) {
   const log: string[] = []
   const novel: WorldNovel = {
-    listProjects: async () => [{ folder: BOOK, title: 'Book (list)' }],
+    listProjectFolders: async () => [{ folder: BOOK, title: 'Book (list)' }],
     openProject: async (folder, owner) => {
       log.push(`open ${folder} ${owner}`)
       return {

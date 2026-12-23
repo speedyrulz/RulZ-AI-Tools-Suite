@@ -51,7 +51,8 @@ export interface OpsDeps {
 }
 
 const KEEPALIVE_MS = 60_000
-const MAX_LOG = 400
+/** A keepalive loop open for this long is connected: longer than ssh's ConnectTimeout (ssh.ts), after which it would have ended. */
+const KEEP_CONNECTED_MS = 20_000
 /** How often a gated download asks for a fresh signed address. */
 const GATED_TRIES = 12
 
@@ -89,9 +90,17 @@ export const llamaAssetNames = (tag: string): { llama: string; cudart: string } 
   cudart: `cudart-llama-${tag}-bin-ubuntu-cuda-12.8-x64.tar.gz`
 })
 
+interface HeadResult {
+  size: number | null
+  sha256: string | null
+  signedUrl?: string
+}
+
 interface KeepAlive {
   active: boolean
   proc: SshProcess | null
+  /** When `proc` was opened. */
+  openedAt: number
   ticker: NodeJS.Timeout | null
   retry: NodeJS.Timeout | null
   failures: number
@@ -100,7 +109,6 @@ interface KeepAlive {
 export class SshRentalOps implements RentalOps {
   private readonly fetchFn: typeof fetch
   private readonly cache: HashCache
-  private readonly logs = new Map<number, string[]>()
   private readonly keeps = new Map<number, KeepAlive>()
   private readonly running = new Map<number, Set<AbortController>>()
   private readonly digests = new Map<string, EngineInstallInput>()
@@ -113,17 +121,9 @@ export class SshRentalOps implements RentalOps {
 
   // ---------- Log and bookkeeping ----------
 
+  /** Into the rental's log, which the directory keeps. */
   private note(rentalId: number, line: string): void {
-    const clean = this.deps.secrets.scrub(line)
-    const buf = this.logs.get(rentalId) ?? []
-    buf.push(clean)
-    if (buf.length > MAX_LOG) buf.splice(0, buf.length - MAX_LOG)
-    this.logs.set(rentalId, buf)
-    this.deps.directory.note(rentalId, clean)
-  }
-
-  log(rentalId: number): string[] {
-    return [...(this.logs.get(rentalId) ?? [])]
+    this.deps.directory.note(rentalId, this.deps.secrets.scrub(line))
   }
 
   /** A controller that ends when `signal` does or when the rental is disconnected. */
@@ -309,7 +309,7 @@ export class SshRentalOps implements RentalOps {
    * Hugging Face redirects to: the instance downloads from that, so the token never leaves this PC ('' = there is no
    * such address). Redirects within huggingface.co (a renamed repository) are followed; no other host sees the token.
    */
-  async headFile(url: string, token: string | null): Promise<{ size: number | null; sha256: string | null; signedUrl?: string }> {
+  async headFile(url: string, token: string | null): Promise<HeadResult> {
     let res: Response
     let gated = false
     try {
@@ -361,13 +361,22 @@ export class SshRentalOps implements RentalOps {
   private async resolveHf(files: RemoteFile[]): Promise<void> {
     const token = (await this.deps.secrets.hfToken())?.value ?? null
     const todo = files.filter((f) => f.url && (f.size === null || f.sha256 === null))
+    await this.headFiles(todo, token, (f, h) => {
+      f.size ??= h.size
+      f.sha256 ??= h.sha256
+    })
+  }
+
+  /** headFile for each file, four at a time. Also notes whether the file is gated, unless there was no usable answer. */
+  private async headFiles(files: RemoteFile[], token: string | null, each?: (f: RemoteFile, h: HeadResult) => void): Promise<void> {
     let next = 0
     const worker = async (): Promise<void> => {
-      while (next < todo.length) {
-        const f = todo[next++]
+      while (next < files.length) {
+        const f = files[next++]
         const h = await this.headFile(f.url as string, token)
-        f.size ??= h.size
-        f.sha256 ??= h.sha256
+        if (h.signedUrl !== undefined) f.gated = true
+        else if (h.size !== null || h.sha256 !== null) f.gated = false
+        each?.(f, h)
       }
     }
     await Promise.all([worker(), worker(), worker(), worker()])
@@ -480,12 +489,10 @@ export class SshRentalOps implements RentalOps {
             }
           )
         const token = (await this.deps.secrets.hfToken())?.value ?? null
-        const open: RemoteFile[] = []
-        const gated: RemoteFile[] = []
-        for (const f of downloads) {
-          const h = token ? await this.headFile(f.url as string, token) : null
-          ;(h?.signedUrl === undefined ? open : gated).push(f)
-        }
+        // Not asked before (size and sha256 were known), or the request failed: a gated file must not go with the open ones.
+        if (token) await this.headFiles(downloads.filter((f) => f.gated === undefined), token)
+        const open = downloads.filter((f) => !f.gated)
+        const gated = downloads.filter((f) => f.gated)
         if (open.length) {
           const res = await fetchOnto(open, null)
           if (res.code !== 0) throw this.failure(res, 'The download failed.')
@@ -548,6 +555,9 @@ export class SshRentalOps implements RentalOps {
   // ---------- Keepalive ----------
 
   async touch(rentalId: number): Promise<void> {
+    // A held loop refreshes keepalive itself. A fresh one may still fail to connect, and tries only one route.
+    const k = this.keeps.get(rentalId)
+    if (k?.active && k.proc && Date.now() - k.openedAt > KEEP_CONNECTED_MS) return
     await this.deps.ssh.run(rentalId, touchScript(), { timeoutMs: 20_000 })
   }
 
@@ -558,7 +568,7 @@ export class SshRentalOps implements RentalOps {
       return
     }
     if (cur?.active) return
-    const k: KeepAlive = { active: true, proc: null, ticker: null, retry: null, failures: 0 }
+    const k: KeepAlive = { active: true, proc: null, openedAt: 0, ticker: null, retry: null, failures: 0 }
     this.keeps.set(rentalId, k)
     this.connectKeep(rentalId, k)
   }
@@ -575,6 +585,7 @@ export class SshRentalOps implements RentalOps {
     }
     k.proc = proc
     const startedAt = Date.now()
+    k.openedAt = startedAt
     // The remote loop touches keepalive for every line; ending stdin (EOF) ends the loop, so nothing is left behind.
     k.ticker = setInterval(() => proc.write('\n'), KEEPALIVE_MS)
     void proc.done.then((res) => {

@@ -9,7 +9,7 @@ import {
 import { sendPathOk } from '@shared/sendTo'
 import type { InstalledInfo } from '@shared/types'
 import type { RunnerInfo } from '../runner/lock'
-import { folderOf, insideReal, itemsOf, loadRun, outOf, ResultCache, rowOf, runIdOf, readLog, stateOf, STEP_ID, stepResult } from './flowFiles'
+import { folderOf, insideReal, itemsOf, loadRun, outOf, ResultCache, RunCache, rowOf, runIdOf, readLog, stateOf, STEP_ID, stepResult } from './flowFiles'
 import type { JobCommand } from './flowOptions'
 import type { FlowSettingsStore } from './flowSettings'
 
@@ -42,6 +42,8 @@ export interface FlowServiceDeps {
   /** The token of the picture URLs of this launcher session (32 hex). */
   token: string
   results?: ResultCache
+  /** The runs read before, by the times of their files: the overview and the pages read each run again only when it changed. */
+  loaded?: RunCache
   /** This PC's cards, read at most every few seconds. */
   gpus(): Promise<GpuFact[] | null>
   freeMb(dir: string): Promise<number | null>
@@ -110,9 +112,11 @@ export class FlowService {
   private readonly knownSaved = new Set<string>()
   private readonly optionsCache = new Map<string, { at: number; answer: Promise<Result<Options>> }>()
   private readonly results: ResultCache
+  private readonly loaded: RunCache
 
   constructor(private readonly d: FlowServiceDeps) {
     this.results = d.results ?? new ResultCache()
+    this.loaded = d.loaded ?? new RunCache()
   }
 
   // ---------- runs ----------
@@ -141,7 +145,8 @@ export class FlowService {
     const runs = []
     // (the newest first)
     for (const f of [...folders].reverse()) {
-      const run = await loadRun(f)
+      // (rowOf only reads the run, which the cache shares)
+      const run = await this.loaded.get(f)
       if (run) runs.push(rowOf(run, live !== null && runIdOf(live) === runIdOf(f)))
     }
     return { runs, live: live ? runIdOf(live) : null, unknownRunner: info === 'unknown' || (!!info && !live) }
@@ -150,7 +155,7 @@ export class FlowService {
   async run(id: unknown): Promise<Result<RunView>> {
     const folder = await this.folder(id)
     if (!folder) return { error: UNKNOWN_RUN }
-    const run = await loadRun(folder)
+    const run = await this.loaded.get(folder)
     if (!run) return { error: 'The files of this workflow cannot be read.' }
     const { info } = await this.aliveFolder()
     const alive = !!info && info !== 'unknown' && runIdOf(info.folder) === runIdOf(folder)
@@ -185,7 +190,7 @@ export class FlowService {
     const folder = await this.folder(id)
     if (!folder) return { error: UNKNOWN_RUN }
     if (typeof step !== 'string' || !STEP_ID.test(step)) return { error: NO_STEP }
-    const run = await loadRun(folder)
+    const run = await this.loaded.get(folder)
     if (!run) return { error: 'The files of this workflow cannot be read.' }
     const items = await itemsOf(run, step, this.d.token, this.results)
     return typeof items === 'string' ? { error: items } : { ok: items }

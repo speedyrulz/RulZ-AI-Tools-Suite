@@ -100,10 +100,9 @@ def test_runs7_preset_and_per_person_probe_images_are_listed_faces_first(tmp_pat
     images = ['step000200_check-full_studio_0.png', 'step000200_check-headshot_neutral_0.png', 'step000200_face_0.png',
               'step000200_body_0.png', 'step000200_anna_face_0.png', 'step000200_anna_check-upper_cafe_0.png']
     run = make(tmp_path, probes=images)
-    listed = [p.name for p in run.probe_images[200]]
+    listed = [p.name for p in runs.probe_images_of(run)[200]]  # no person is taken for a racer
     assert sorted(listed) == sorted(images)
     assert not any('check-' in n for n in listed[:3])
-    assert [p.name for p in runs.probe_images_of(run)[200]] == listed  # no person is taken for a racer
 
 
 def test_runs7_racer_prefix_is_still_read(tmp_path):

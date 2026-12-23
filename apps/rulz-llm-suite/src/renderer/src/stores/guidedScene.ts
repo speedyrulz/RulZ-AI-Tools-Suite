@@ -130,6 +130,9 @@ interface GuidedSceneState {
 
   init: () => Promise<void>
   enter: (folder: string | null) => void
+  /** The guided view is on screen or gone (GuidedView calls it). While it is gone, changes are read when it is back. */
+  setShown: (on: boolean) => void
+  /** Reads the project's scene list. Never two reads at once: a call during a read resolves after one more read that follows it. */
   loadList: () => Promise<void>
   openScene: (sceneId: string) => Promise<void>
   closeScene: () => void
@@ -212,6 +215,16 @@ const parseKey = (key: string): { folder: string; sceneId: string; kind: TypedKi
 let refreshTimer: ReturnType<typeof setTimeout> | null = null
 let listTimer: ReturnType<typeof setTimeout> | null = null
 let epoch = 0
+/** The project being read: the list belongs to it, so opening another scene does not drop a list on its way. */
+let project = 0
+/** The list read that runs now, with the one read that follows it (asked for while it ran). */
+let listRun: { project: number; done: Promise<void>; next: Promise<void> | null } | null = null
+/** The guided view is on screen; nothing else shows the list or the open scene. */
+let viewShown = true
+/** The list missed a change while the guided view was away. */
+let listStale = false
+/** The open scene missed a change while the guided view was away. */
+let sceneStale = false
 let catching = false
 let catchAgain = false
 let orphanSeq = 0
@@ -465,7 +478,7 @@ export const useGuidedScene = create<GuidedSceneState>((set, get) => {
     set((s) => ({ calling: Math.max(0, s.calling - 1) }))
     if (!still(ctx, e0)) {
       // The author left the scene: only its row in the list changes.
-      void get().loadList()
+      scheduleList()
       // `res: null`: a late answer is unusable by callers (no conflict panel, no item marks); the typed box keeps its text by the outcome.
       return { outcome: outcomeOf(res), res: null }
     }
@@ -486,7 +499,7 @@ export const useGuidedScene = create<GuidedSceneState>((set, get) => {
       // S4: a refusal may carry warnings too (the old record could not be settled).
       for (const w of res.warnings ?? []) toast.warning(w)
     }
-    void get().loadList()
+    scheduleList()
     return { outcome: outcomeOf(res), res }
   }
 
@@ -505,7 +518,7 @@ export const useGuidedScene = create<GuidedSceneState>((set, get) => {
     }
     if (get().job?.id === job.id) set({ job: null })
     void invoke('guided:dismiss', job.id).catch(() => undefined)
-    void get().loadList()
+    scheduleList()
   }
 
   const onSceneJob = (job: GuidedSceneJob): void => {
@@ -515,7 +528,7 @@ export const useGuidedScene = create<GuidedSceneState>((set, get) => {
       // Another scene's job (the continuity job's `then`, or a job started on another screen): only the strip and the list.
       const live = job.status === 'queued' || job.status === 'waiting' || job.status === 'writing'
       set({ elsewhere: live ? job : get().elsewhere?.id === job.id ? null : get().elsewhere })
-      if (!live) void get().loadList()
+      if (!live) scheduleList()
       return
     }
     if (!acceptJob(open, get().job, job)) return
@@ -553,11 +566,17 @@ export const useGuidedScene = create<GuidedSceneState>((set, get) => {
       void _gone
       set({ list: { ...list, scenes: rest } })
     }
-    if (act.row !== 'ignore') scheduleList()
+    // With no scene open the event is not used, but a view that is away reads the list when it is back.
+    if (act.row !== 'ignore' || (!viewShown && sameFolder(c.folder, get().folder))) scheduleList()
     if (act.reload) scheduleRefresh()
   }
 
+  /** Reads the list shortly: a call and the event it causes, or a burst of events, share one read. */
   const scheduleList = (): void => {
+    if (!viewShown) {
+      listStale = true
+      return
+    }
     if (listTimer) clearTimeout(listTimer)
     listTimer = setTimeout(() => {
       listTimer = null
@@ -565,7 +584,12 @@ export const useGuidedScene = create<GuidedSceneState>((set, get) => {
     }, 250)
   }
 
+  /** Reads the open scene shortly; while the guided view is away, once when it is back. */
   const scheduleRefresh = (): void => {
+    if (!viewShown) {
+      sceneStale = true
+      return
+    }
     if (refreshTimer) clearTimeout(refreshTimer)
     refreshTimer = setTimeout(() => {
       refreshTimer = null
@@ -629,6 +653,9 @@ export const useGuidedScene = create<GuidedSceneState>((set, get) => {
 
     enter: (folder) => {
       epoch++
+      project++
+      listStale = false
+      sceneStale = false
       cores.clear()
       lastMode.clear()
       lastScope.clear()
@@ -643,16 +670,35 @@ export const useGuidedScene = create<GuidedSceneState>((set, get) => {
       if (folder) void get().loadList()
     },
 
+    setShown: (on) => {
+      viewShown = on
+      if (!on) return
+      if (listStale) void get().loadList()
+      // The scene stays open behind the other panes, and the finished story's Update continuity sends the file hash of its view.
+      // When the scene loop is the pane shown, it has asked for this read already.
+      if (sceneStale) void get().reload()
+    },
+
     loadList: async () => {
       const folder = get().folder
       if (!folder) return
-      const e0 = epoch
-      try {
-        const list = await invoke('guided:scenes', folder)
-        if (e0 === epoch) set({ list, listError: null })
-      } catch (e) {
-        if (e0 === epoch) set({ listError: errorMessage(e) })
+      const p0 = project
+      // The read that runs may have passed the change already: one more read follows it, shared by all who ask meanwhile.
+      if (listRun?.project === p0) return (listRun.next ??= listRun.done.then(() => (p0 === project ? get().loadList() : undefined)))
+      listStale = false
+      const read = async (): Promise<void> => {
+        try {
+          const list = await invoke('guided:scenes', folder)
+          if (p0 === project) set({ list, listError: null })
+        } catch (e) {
+          if (p0 === project) set({ listError: errorMessage(e) })
+        }
+        if (listRun === run) listRun = null
       }
+      const run: NonNullable<typeof listRun> = { project: p0, done: Promise.resolve(), next: null }
+      listRun = run
+      run.done = read()
+      return run.done
     },
 
     openScene: async (sceneId) => {
@@ -664,6 +710,7 @@ export const useGuidedScene = create<GuidedSceneState>((set, get) => {
         return
       }
       const e0 = ++epoch
+      sceneStale = false
       set({ open: { folder, sceneId }, view: null, loading: true, loadError: null, job: null, text: noVersionText(), banner: null, conflict: null, refusedUndo: {}, showDismissed: false, superseded: {} })
       const ctx = { folder, sceneId }
       try {
@@ -689,6 +736,7 @@ export const useGuidedScene = create<GuidedSceneState>((set, get) => {
     reload: async () => {
       const open = get().open
       if (!open) return
+      sceneStale = false
       const ctx = { ...open }
       try {
         const view = await invoke('guided:scene', ctx.folder, ctx.sceneId)
@@ -1013,7 +1061,7 @@ export const useGuidedScene = create<GuidedSceneState>((set, get) => {
           fileHash = view.file.hash
         }
         const res = await invoke('guided:updateContinuity', { folder, sceneId, approvalId, fileHash })
-        if (e0 === epoch) void get().loadList()
+        if (e0 === epoch) scheduleList()
         if (!res.ok) for (const w of res.warnings ?? []) toast.warning(w)
         return res.ok ? null : resultBanner(res)
       } catch (e) {

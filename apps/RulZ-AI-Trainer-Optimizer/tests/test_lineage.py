@@ -31,7 +31,7 @@ def row(step, face=50, body=50, combined=50, face_seeds=None, body_seeds=None, n
 
 def proposal(symptom, **settings):
     sets = {k: Setting(k, v[1], 'why', 'high', [], op=v[0]) for k, v in settings.items()}
-    return Proposal(symptom, Fix(sets, None, 'why', 'high', []), None)
+    return Proposal(symptom, Fix(sets, None, 'why', 'high', []))
 
 
 def test_record_then_find_newest_wins(tmp_path):

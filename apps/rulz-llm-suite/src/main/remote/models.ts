@@ -360,6 +360,8 @@ export interface RemoteFile {
   /** Bytes; null = not known yet (a download is asked, an upload is read from disk). */
   size: number | null
   sha256: string | null
+  /** A download that needs the Hugging Face token; undefined = not known. */
+  gated?: boolean
 }
 
 const enc = (s: string): string => s.split('/').map(encodeURIComponent).join('/')

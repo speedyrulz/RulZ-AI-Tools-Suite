@@ -13,8 +13,6 @@ import {
   GUIDED_SCENE_LIMITS,
   GUIDED_STEP_ORDER,
   GUIDED_SUPERSEDED_PLANNED_LABEL,
-  GUIDED_TOO_MANY_CHANGES,
-  GUIDED_TOO_MANY_ENTRIES,
   GUIDED_UPDATE_EMPTY_MESSAGE,
   applyParagraphEdits,
   continuityBlockedMessage,
@@ -1058,9 +1056,6 @@ export function continuityModel(view: GuidedSceneView | null, can: SceneCan, ref
   }
 }
 
-/** Rows that stand for "past a ceiling" notes use these two sentences; the panel keeps them readable as they are. */
-export const CEILING_REASONS: readonly string[] = [GUIDED_TOO_MANY_ENTRIES, GUIDED_TOO_MANY_CHANGES]
-
 // ---------------------------------------------------------------------------------------------
 // Requests the screens build (every one carries the ids the screen showed)
 // ---------------------------------------------------------------------------------------------
@@ -1074,8 +1069,6 @@ export function askMoreFromPlanRequest(folder: string, sceneId: string, round: G
 // S4 (section 12): Reopen, Update continuity, Check, earlier approvals
 // ---------------------------------------------------------------------------------------------
 
-export const GUIDED_REOPEN_HINT = 'Continuity runs again when you approve it again.'
-export const GUIDED_UPDATE_HINT = 'Uses the text in the scene file now as the approved text, and runs continuity again with Undo.'
 export const GUIDED_FIX_NOT_FOUND_HINT = `${GUIDED_QUOTE_NOT_FOUND}. Select a paragraph in the text, then ask for the change.`
 
 /** The line under the step marks while a scene is reopened (12.9), or null. */

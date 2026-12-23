@@ -25,8 +25,3 @@ export function wbenchJudgeItems(run: WritingBenchRun, again = false): JudgeItem
   }
   return out
 }
-
-/** How many pairs the judge decided of how many there are. */
-export function judgedCount(items: { judge?: unknown }[]): number {
-  return items.filter((x) => !!x.judge).length
-}
