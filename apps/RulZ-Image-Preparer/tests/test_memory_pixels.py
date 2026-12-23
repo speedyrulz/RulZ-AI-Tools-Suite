@@ -161,6 +161,26 @@ class EditorCacheTests(Base):
             self.assertIs(again[3], first[3])
 
 
+class ColumnStripTests(unittest.TestCase):
+    """A plane enlarged some columns at a time, whatever OpenCV is installed (4.10 and 4.11 round the whole
+    differently)."""
+
+    def test_the_same_as_the_whole(self):
+        rng = np.random.default_rng(3)
+        for sw, sh, w, h in ((304, 190, 1219, 760), (375, 250, 1500, 1001), (1, 40, 3, 160), (40, 1, 257, 2)):
+            small = rng.random((sh, sw), np.float32)
+            full = cv2.resize(small, (w, h), interpolation=cv2.INTER_LINEAR)
+            columns = filters._upscaled(small, w, h)
+            got = np.hstack([columns(x0, min(w, x0 + 128)) for x0 in range(0, w, 128)])
+            np.testing.assert_array_equal(got, full, f"{sw}x{sh} to {w}x{h}")
+
+    def test_the_whole_is_used_where_strips_would_differ(self):
+        small = np.random.default_rng(4).random((20, 30), np.float32)
+        full = cv2.resize(small, (300, 200), interpolation=cv2.INTER_LINEAR)
+        with mock.patch.object(filters, "_strips_match", lambda: False):
+            np.testing.assert_array_equal(filters._upscaled(small, 300, 200)(128, 256), full[:, 128:256])
+
+
 class UntouchedTests(Base):
     def test_the_picture_and_the_cleaned_one_are_never_changed(self):
         pictures = [self.img, self.img.astype(np.float32) / 200 - 0.1]  # out of 0..1 too

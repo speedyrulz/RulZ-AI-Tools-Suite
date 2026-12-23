@@ -13,6 +13,7 @@ import os
 import threading
 from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass
+from functools import lru_cache
 
 import cv2
 import numpy as np
@@ -82,11 +83,29 @@ def _with_neighbours(lab: np.ndarray, reach: int):
     return parts
 
 
+@lru_cache(maxsize=1)
+def _strips_match() -> bool:
+    """Whether this OpenCV enlarges a few columns exactly as it does the whole: 4.10 and 4.11 (with Intel's IPP)
+    round the whole differently. Tried once, on a few sizes that differ there (0.02 s)."""
+    rng = np.random.default_rng(0)
+    for sw, sh, w, h in ((304, 190, 1219, 760), (375, 250, 1500, 1000), (129, 200, 513, 797)):
+        small = rng.random((sh, sw), np.float32)
+        full = cv2.resize(small, (w, h), interpolation=cv2.INTER_LINEAR)
+        wide = cv2.resize(small, (w, sh), interpolation=cv2.INTER_LINEAR)
+        for x0 in range(0, w, 128):
+            part = wide[:, x0:min(w, x0 + 128)]
+            if part.shape[1] > 1 and not np.array_equal(
+                    cv2.resize(part, (part.shape[1], h), interpolation=cv2.INTER_LINEAR), full[:, x0:x0 + 128]):
+                return False
+    return True
+
+
 def _upscaled(small: np.ndarray, w: int, h: int):
     """columns(x0, x1, out=None): those columns of cv2.resize(small, (w, h), interpolation=cv2.INTER_LINEAR), to the
     last bit, so that a big plane needn't exist all at once. `out`: a (h, x1 - x0) array that may be used for them.
     By columns, as OpenCV rounds the weights of a band of rows differently."""
-    if small.shape[1] == 1:  # OpenCV has a way of its own for one column: only the whole is the same
+    # OpenCV has a way of its own for one column: only the whole is the same
+    if small.shape[1] == 1 or not _strips_match():
         full = cv2.resize(small, (w, h), interpolation=cv2.INTER_LINEAR).reshape(h, w)
         return lambda x0, x1, out=None: full[:, x0:x1].copy()
     wide = cv2.resize(small, (w, small.shape[0]), interpolation=cv2.INTER_LINEAR)

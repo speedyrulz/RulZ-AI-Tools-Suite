@@ -136,6 +136,7 @@ class Prepare(rj.Step):
                         continue
                 if not found or find is None:  # the whole picture, cleaned up (copied as it is when that changes nothing)
                     batch.save_one(data.pop(), item.file, tmp, cleanup or NO_CLEAN_UP, None, BALANCED)
+                data.clear()
                 job.place(name, tmp)
             except (ValueError, cv2.error, MemoryError) as e:
                 job.leave_out(item.id, _reason(e), item)
