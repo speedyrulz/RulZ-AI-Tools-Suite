@@ -6391,10 +6391,10 @@ def _line(name: str, color: str, **kw) -> dict:
             "lineStyle": {"color": color, **kw.pop("lineStyle", {})}, **kw}
 
 
-def path_field(label: str, kind: str, value: str = "", width: str = "w-96", filetypes=None):
+def path_field(label: str, kind: str, value: str = "", width: str = "w-96", filetypes=None, on_pick=None):
     """Text input with a Browse button: a native dialog for a viewer at this machine's desktop, the in-page browser of
     the server's files otherwise (a vast.ai instance, a remote browser). width "w-full" makes the input fill its
-    container."""
+    container. on_pick: awaited after Browse filled the box."""
     full = width == "w-full"
     native = _native_dialogs  # this page's viewer, read while the page is built
     with ui.row().classes("rz-path items-center gap-1 no-wrap max-w-full" + (" w-full" if full else "")):
@@ -6404,6 +6404,8 @@ def path_field(label: str, kind: str, value: str = "", width: str = "w-96", file
             picked = await pick_path(kind, inp.value or "", filetypes, native)
             if picked:
                 inp.value = _relative(picked)
+                if on_pick is not None:
+                    await on_pick()
 
         ui.button(icon="folder_open" if kind == "dir" else "description", on_click=browse) \
             .props("flat dense round").tooltip(BROWSE_TIP[native])
@@ -22666,6 +22668,21 @@ def build_page(local: bool = True):
             vast_ui.sending_busy = False
         return True
 
+    async def open_colab() -> None:
+        """Google Colab: pack the form's run for the notebook, or bring one back (no send dialog: Colab is used in the
+        browser). An invalid setting only takes the packing away."""
+        if vast_ui.sending_busy:  # one dialog per page, as in send_job
+            return
+        vast_ui.sending_busy = True
+        try:
+            from rulztrainer import colabui
+
+            cfg = form_config()
+            await colabui.open_dialog(cfg.to_dict() if cfg is not None else None, cfg.job_name if cfg is not None else "",
+                                      ROOT, __version__, path_field)
+        finally:
+            vast_ui.sending_busy = False
+
     async def start_or_send():
         """The action bar's red button: start here, or send to vast.ai, as Run on says."""
         if run_on_remote():
@@ -27953,6 +27970,10 @@ def build_page(local: bool = True):
                 queue_note.on("click", lambda: goto("Monitor"))
                 if vast_ui is not None:
                     vast_ui.build_run_on()  # This PC | vast.ai
+                    if local:  # it reads and writes folders of this PC
+                        ui.button("Google Colab", icon="cloud_queue", on_click=open_colab, color=None) \
+                            .props("outline").classes("rz-icon-only") \
+                            .tooltip("Pack this run for a Google Colab notebook, or bring its results back")
                 queue_btn = ui.button("Add to queue", icon="playlist_add", on_click=queue_job, color=None) \
                     .props("outline").classes("rz-icon-only") \
                     .tooltip("Start this run after the current one (and any queued before it) is done")
@@ -28337,6 +28358,11 @@ instance is **stopped** (the default: the GPU stops billing, the disk stays), **
 rented, and only when every file is downloaded here) or **left running**. A send's steps, its countdown with **Keep
 running** and **Retry** are on the Fleet tab, and the send goes on when you close the dialog. A safety stop on the
 instance stops it if this computer is off.
+
+**Google Colab** (beside *Run on*, on the PC itself) trains a run on a Google GPU instead. *Pack the run* writes one
+file with the settings, the datasets and your own model files into a folder of Google Drive; *Open the notebook* opens
+the notebook in your browser, where *Runtime, Run all* trains it and saves to Drive as it goes. When Colab ends the
+session, *Run all* again goes on from the last saved state. *Copy to this PC* then copies the run into the output folder.
 
 ## Fleet: several vast.ai instances
 The **Fleet** tab (on your own computer, not on an instance) shows every vast.ai instance you have running on one

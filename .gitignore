@@ -13,3 +13,6 @@ configs/*
 .webui_draft.json
 .webui_draft.json.*
 .rulz_settings.json
+# runs packed for Google Colab (rulztrainer/colab.py), and what the notebook keeps on its machine
+colab_runs/
+.colab_*
