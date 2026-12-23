@@ -35,7 +35,7 @@ from .review import (
 from .runs import FINAL_STATUSES, MAX_TAGS, Run, RunManager, RunOptions, close_quietly
 from .search_queue import QueueError, QueueNotNow, QueueRunner, QueueStore
 from .seen import SEEN_FILE
-from .storage import RUN_FOLDER_RE, RunStorage, is_visible, json_bytes, run_tags, sweep_zips
+from .storage import RUN_FOLDER_RE, RunStorage, is_visible, joined, json_bytes, run_tags, sweep_zips
 from .urls import normalize_page_url
 from . import rulz_sendto
 from .dataset_export import register_export_routes, select_items
@@ -784,7 +784,7 @@ def create_app(
         if tag is not None and (not TAG_ID_RE.fullmatch(tag) or tag not in st.tag_ids()):
             raise HTTPException(422, "that search has no description with this tag name")
         return StreamingResponse(
-            st.iter_zip(min_confidence, tag),
+            joined(st.iter_zip(min_confidence, tag)),
             media_type="application/zip",
             headers={"Content-Disposition": _attachment(f"{st.folder.name}{'' if tag is None else '_' + tag}.zip")},
         )
@@ -1050,7 +1050,7 @@ def create_app(
 
         st, spec, files = await _in_thread(work)
         return StreamingResponse(
-            iter_export_zip(spec, files),
+            joined(iter_export_zip(spec, files)),
             media_type="application/zip",
             headers={"Content-Disposition": _attachment(f"{st.folder.name}_{tag}_labels.zip")},
         )

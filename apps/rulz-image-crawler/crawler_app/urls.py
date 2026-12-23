@@ -454,6 +454,7 @@ def original_candidates(url: str) -> list[str]:
 
 
 _DESCRIPTOR = re.compile(r"^(\d+(?:\.\d+)?)([wx])$")
+_SRCSET_URL = re.compile(r"[^\s,]\S*")  # commas and whitespace before a URL are skipped, commas inside it are not
 
 
 def parse_srcset(srcset: str) -> list[tuple[str, float]]:
@@ -464,13 +465,8 @@ def parse_srcset(srcset: str) -> list[tuple[str, float]]:
     out: list[tuple[str, float]] = []
     s = srcset or ""
     i, n = 0, len(s)
-    while i < n:
-        while i < n and (s[i].isspace() or s[i] == ","):
-            i += 1
-        start = i
-        while i < n and not s[i].isspace():
-            i += 1
-        url = s[start:i]
+    while found := _SRCSET_URL.search(s, i):
+        url, i = found.group(), found.end()
         descriptors = ""
         if url.endswith(","):
             url = url.rstrip(",")
@@ -478,8 +474,6 @@ def parse_srcset(srcset: str) -> list[tuple[str, float]]:
             end = s.find(",", i)
             end = n if end == -1 else end
             descriptors, i = s[i:end], end + 1
-        if not url:
-            continue
         score = 1000.0
         for d in descriptors.split():
             if m := _DESCRIPTOR.match(d.lower()):

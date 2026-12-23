@@ -106,7 +106,8 @@
   .slider input { flex: 1; min-width: 160px; }
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
   .card { border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: var(--bg);
-          display: flex; flex-direction: column; }
+          display: flex; flex-direction: column;
+          content-visibility: auto; contain-intrinsic-size: auto 325px; } /* thousands of cards: only those near the screen are laid out */
   .card .thumb { aspect-ratio: 4 / 3; background: var(--chip); display: block; }
   .card img { width: 100%; height: 100%; object-fit: contain; display: block; }
   .card .meta { padding: 8px 10px; font-size: 13px; display: flex; flex-direction: column; gap: 4px; flex: 1; }
@@ -155,6 +156,8 @@
   @media (max-width: 720px) { .review-cols, .side-by-side { grid-template-columns: 1fr; } }
   .review-cols h3, .rule-block h3 { font-size: 14px; font-weight: 600; margin: 0 0 8px; }
   .grid.small { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+  .grid.small .card { contain-intrinsic-size: auto 310px; } /* the usual heights, so that the page is as long as it will be */
+  #rvNear .card { contain-intrinsic-size: auto 255px; }
   .mark-row { display: flex; gap: 6px; margin-top: auto; padding-top: 6px; }
   .mark-row button { height: 30px; padding: 0 6px; font-size: 13px; border-radius: 6px; flex: 1 1 0; min-width: 0; gap: 4px; white-space: nowrap; }
   .mark-row button.mark-right[aria-pressed="true"], .mark-row button.mark-right[aria-pressed="true"]:hover:not(:disabled) {
