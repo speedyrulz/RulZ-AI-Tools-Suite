@@ -436,13 +436,14 @@ def test_slow_redraws_are_spaced_out_while_hashing_and_the_last_one_is_drawn(lib
     _dups(lib)
     state = {'running': True}
     monkeypatch.setattr(lib, 'hash_status', lambda: {'running': state['running'], 'paused': False, 'queue': 1})
-    monkeypatch.setattr(app_page, 'REDRAW_SLOW', -1.0)  # every redraw counts as slow
+    monkeypatch.setattr(app_page, 'REDRAW_SLOW', 0.01)
     monkeypatch.setattr(app_page, 'REDRAW_SPACING', 10 ** 6)
 
     async def check(page) -> None:
         drawn = []
         real = page._refresh_all_data
-        page._refresh_all_data = lambda force=True: (drawn.append(1), real(force))[1]
+        page._refresh_all_data = lambda force=True: (drawn.append(1), time.sleep(0.06), real(force))[2]  # a slow redraw, also
+        # for the Windows clock (15.6 ms steps)
         lib._index._bump()
         page._redraw_not_before = 0.0
         page.poll_status()
