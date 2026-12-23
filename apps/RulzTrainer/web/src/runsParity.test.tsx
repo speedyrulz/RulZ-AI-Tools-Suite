@@ -643,7 +643,7 @@ describe('a live vast.ai run this PC\'s Fleet has no record of', () => {
     expect(note.textContent).toContain("This run is on vast.ai, but this PC's Fleet has no record of it, so it cannot be stopped from here.")
     expect(note.textContent).not.toMatch(/classic/i)
     expect(note.querySelector('a')?.getAttribute('href')).toBe('/app/gpus')
-    expect(document.querySelector('.rp-cloudnote a[href="/"]')).toBeNull()
+    expect(document.querySelector('.rp-cloudnote a[href="/classic"]')).toBeNull()
   })
 
   it('is not shown while the page is about to move to the run\'s fleet address', async () => {

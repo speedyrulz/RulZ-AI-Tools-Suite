@@ -280,7 +280,7 @@ export function TrainPage() {
         ) : (
           <p className="rz-lede">Loading the settings.</p>
         )}
-        <p><a className="rz-btn rz-btn--secondary" href="/">Back to the classic UI</a></p>
+        <p><a className="rz-btn rz-btn--secondary" href="/classic">Open the classic UI</a></p>
       </div>
     )
   }

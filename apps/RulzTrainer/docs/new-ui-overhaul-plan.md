@@ -708,6 +708,9 @@ ship rules make no release for that. What was decided while doing it:
 
 ## Phase 7: 5.0.0
 
+**Done (5.0.0, 2026-12-23), on the owner's word.** `/` opens the new UI, the classic UI is at `/classic`. The README, the
+wiki's front page and the launcher's catalog lead with the new UI's pictures; `01` to `07` stay as pictures of the classic UI.
+
 The switch-over the feature map already describes (phase 8 there): the new UI becomes the default, the "Try the new
 UI" button and "Back to the classic UI" link swap. It happens only after the owner has looked at phases 1 to 6 on
 their own machine and said so.
