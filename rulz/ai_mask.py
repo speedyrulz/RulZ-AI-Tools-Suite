@@ -189,6 +189,11 @@ def _keep_text_off(net, dev, path: Path) -> None:
     for p in (*net.parameters(recurse=False), *net.buffers(recurse=False)):
         p.data = p.data.to(dev)
     net._text_file = path if _readable(net, path) else False
+    # What stays in RAM gets memory of its own: as loaded it is a view of the whole mapped model file, which would
+    # stay open (1.7 GB) as long as SAM is loaded.
+    for part in ("geometry_encoder",) if net._text_file else OFF_CARD:
+        for p in getattr(net, part).parameters():
+            p.data = p.data.clone()
     if net._text_file:
         for part in TEXT_PARTS:  # the buffers are tiny and are not in the file: they wait on the card
             for module in getattr(net, part).modules():

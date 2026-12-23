@@ -197,6 +197,14 @@ class TextPartTests(unittest.TestCase):
         ai_mask.release()
         self.assertEqual(len(ai_mask._texts), 0)
 
+    def test_what_stays_in_ram_does_not_keep_the_model_file_mapped(self):
+        loaded = {name: p.data_ptr() for name, p in self.net.geometry_encoder.named_parameters()}  # views of the file
+        want = {name: p.detach().clone() for name, p in self.net.geometry_encoder.named_parameters()}
+        self.off()
+        for name, p in self.net.geometry_encoder.named_parameters():
+            self.assertNotEqual(p.data_ptr(), loaded[name])
+            self.assertTrue(p.equal(want[name]))
+
     def test_only_the_last_few_words_are_kept(self):
         with mock.patch.object(ai_mask, "TEXTS_MAX", 1):
             for words, shade in (("dog", 1), ("horse", 1), ("dog", 2)):
