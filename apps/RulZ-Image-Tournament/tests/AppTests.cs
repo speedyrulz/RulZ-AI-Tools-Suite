@@ -668,6 +668,15 @@ static class AppTests
         }
     }
 
+    // Which pixels of two 32-bit pictures differ: how many, and the first few.
+    static string Difference(byte[] a, byte[] b, int width)
+    {
+        if (a.Length != b.Length) return " (another size)";
+        var at = Enumerable.Range(0, a.Length / 4).Where(i => BitConverter.ToInt32(a, 4 * i) != BitConverter.ToInt32(b, 4 * i)).ToList();
+        return at.Count == 0 ? "" : " (" + at.Count + " pixels differ: " + string.Join(", ", at.Take(6).Select(i =>
+            i % width + "," + i / width + " " + BitConverter.ToInt32(a, 4 * i).ToString("X8") + " for " + BitConverter.ToInt32(b, 4 * i).ToString("X8"))) + ")";
+    }
+
     // What the view should show: everything drawn anew.
     static byte[] DrawnAnew(CompareView view)
     {
@@ -711,7 +720,8 @@ static class AppTests
             Action<string> agrees = what =>
             {
                 Set(view, "_fast", false);
-                Check(Painted(view).SequenceEqual(DrawnAnew(view)), "the pictures are up to date: " + what);
+                byte[] shown = Painted(view), want = DrawnAnew(view);
+                Check(shown.SequenceEqual(want), "the pictures are up to date: " + what + Difference(shown, want, view.Width));
             };
             view.ShowPair(images[0], images[1], true);
             agrees("a pair");
@@ -762,6 +772,9 @@ static class AppTests
                 Check(i.Error == null && i.Mips.Count == 2 && Bytes(i.Bitmap).SequenceEqual(Bytes(solid)), "a JPEG XR file has its exact pixels: " + i.Error);
             File.WriteAllBytes(Path.Combine(p, "cut.wdp"), file.Take(file.Length / 3).ToArray());
             using (var i = LoadedImage.Load(Path.Combine(p, "cut.wdp"))) Console.WriteLine("      cut short: " + (i.Error ?? "opened"));
+            foreach (int n in new[] { file.Length / 3, 40 })
+                try { new WpfImaging.FormatConvertedBitmap(WpfImaging.BitmapDecoder.Create(new MemoryStream(file.Take(n).ToArray()), WpfImaging.BitmapCreateOptions.PreservePixelFormat, WpfImaging.BitmapCacheOption.OnLoad).Frames[0], System.Windows.Media.PixelFormats.Pbgra32, null, 0).CopyPixels(new byte[1301 * 803 * 4], 1301 * 4, 0); Console.WriteLine("      TEMP onload opened " + n); }
+                catch (Exception ex) { Console.WriteLine("      TEMP onload " + n + " " + ex.GetType() + ": " + ex.Message); }
             File.WriteAllBytes(Path.Combine(p, "head.wdp"), file.Take(40).ToArray());
             using (var i = LoadedImage.Load(Path.Combine(p, "head.wdp"))) Check(i.Error == "Unsupported or damaged image.", "only the start of one: " + i.Error);
         }
@@ -933,6 +946,19 @@ static class AppTests
             Check(WaitFor(() => Get(form, "_saving") == null) && (bool)Get(form, "_stateDue"), "a save that fails stays due");
         }
         Check(WaitFor(() => !(bool)Get(form, "_stateDue") && Get(form, "_saving") == null) && SavedState().MatchesPlayed == 1, "and is tried again");
+
+        // A save overtaken by an undo and a new pick of the same match: that pick's journal line stays.
+        string picks = DataFile("picks.txt");
+        var before = T(form).CopyToSave();
+        int undos = (int)Get(form, "_undos");
+        Call(form, "Undo");
+        WaitFor(() => !(bool)Get(form, "_busy"));
+        WaitFor(() => !(bool)Get(form, "_stateDue") && Get(form, "_saving") == null);
+        PickJournal.Append(picks, new PickEntry { Tournament = T(form).Id, Played = T(form).MatchesPlayed, KeepLeft = true, Left = T(form).Left, Right = T(form).Right });
+        Call(form, "WriteState", before, new Func<bool>(() => (int)Get(form, "_undos") == undos));
+        Check(PickJournal.Read(picks).Count == 1, "a save from before an undo leaves the new pick's journal line");
+        Call(form, "WriteState", before, null);
+        Check(PickJournal.Read(picks).Count == 0, "any other save prunes it");
         Close(form);
     }
 

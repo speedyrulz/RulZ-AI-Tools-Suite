@@ -102,6 +102,7 @@ namespace RulZ.ImageTournament
         bool _launchesPending, _launchesDelete;
         readonly SaveFailures _stateFailures = new SaveFailures();
         readonly SaveFailures _settingsFailures = new SaveFailures();
+        int _undos; // counts the undos, for a save that one overtook (see WriteState)
         Task<string> _saving; // tournament.txt is being written on a worker thread (see FlushState)
         PendingPick _pick; // the pick being carried out, while its losing file is handled
         UndoEntry _undoing; // the undo whose image is being moved back by _undoMove
@@ -527,6 +528,7 @@ namespace RulZ.ImageTournament
         void UndoPick(UndoEntry last)
         {
             _history.RemoveAt(_history.Count - 1);
+            Interlocked.Increment(ref _undos);
             _t.Restore(last.Before); // images added since the pick stay in
             if (last.MovedTo != null) _t.Remove(last.MovedTo);
             _lostInScan.Remove(last.Loser);
@@ -815,7 +817,8 @@ namespace RulZ.ImageTournament
             else
             {
                 Tournament copy = _t.CopyToSave();
-                _saving = Task.Run(() => WriteState(copy));
+                int undos = _undos;
+                _saving = Task.Run(() => WriteState(copy, () => Volatile.Read(ref _undos) == undos));
                 try { error = await _saving; }
                 finally { _saving = null; }
                 if (_closing || IsDisposed) return; // closing has saved what there is by now
@@ -849,14 +852,15 @@ namespace RulZ.ImageTournament
                 if (_launchesDelete) DeleteLaunches();
                 return DeleteState(out error);
             }
-            error = WriteState(_t);
+            error = WriteState(_t, null);
             if (error != null) return false;
             if (_launchesDelete) DeleteLaunches(); // its images were dealt with, and are saved now
             return true;
         }
 
         // Writes tournament.txt; null, or why it couldn't be written. Runs on a worker thread too: touches nothing but t.
-        static string WriteState(Tournament t)
+        // current: for PickJournal.Prune, false once a pick was undone since t was copied.
+        static string WriteState(Tournament t, Func<bool> current)
         {
             try
             {
@@ -875,7 +879,7 @@ namespace RulZ.ImageTournament
             catch (UnauthorizedAccessException ex) { return ex.Message; }
             // Written: the journal's lines for picks it now has can go (never throws, and a failure there doesn't
             // make this save count as failed).
-            PickJournal.Prune(PicksPath, t.Id, t.MatchesPlayed);
+            PickJournal.Prune(PicksPath, t.Id, t.MatchesPlayed, current);
             return null;
         }
 
