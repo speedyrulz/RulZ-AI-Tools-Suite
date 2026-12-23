@@ -3,7 +3,7 @@
 // violation (0xC0000005) before it installed anything. What it read is never used ($0 is put back right after), so the
 // block goes: the setup installs into the same folder as before. Runs before each build; fails when the block is not as
 // expected, so an electron-builder update cannot bring the crash back unseen.
-import { readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 
@@ -19,7 +19,8 @@ export function withoutUnsafeRead(text) {
   return nl.replace(block, () => DONE)
 }
 
-if (process.argv[1] && import.meta.filename === process.argv[1]) {
+// Run by itself, not loaded by its test. The real path: the project folder may be opened through a link.
+if (process.argv[1] && import.meta.filename === realpathSync(process.argv[1])) {
   const require = createRequire(import.meta.url)
   const file = join(dirname(require.resolve('app-builder-lib/package.json')), 'templates', 'nsis', 'multiUser.nsh')
   const text = readFileSync(file, 'utf8')
