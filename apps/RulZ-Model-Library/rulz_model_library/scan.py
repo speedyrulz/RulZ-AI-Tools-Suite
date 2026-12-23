@@ -209,7 +209,7 @@ def _scan_wsl(root: Root, distro: str, emit, note, cancel, known=None) -> bool:
         note(root.path, 'WSL is not available')
         return False
     state = {'done': False}
-    need: list[dict] = []  # pass 2: the listed files whose header has to be read
+    need: list[str] = []  # pass 2: the paths of the listed files whose header has to be read
 
     def full_record(line: dict) -> dict:
         return build_record(root, line['path'], int(line.get('size') or 0), float(line.get('mtime') or 0),
@@ -231,7 +231,7 @@ def _scan_wsl(root: Root, distro: str, emit, note, cancel, known=None) -> bool:
             elif error:  # a broken link: nothing to read
                 emit(full_record(dict(line, header=None)))
             else:
-                need.append(line)
+                need.append(line['path'])
         elif t == 'error':
             note(line.get('path') or root.path, line.get('message') or 'error')
         elif t == 'done':
@@ -251,7 +251,10 @@ def _scan_wsl(root: Root, distro: str, emit, note, cancel, known=None) -> bool:
     # again: a file that changed since the list is read as it is now, one that is gone gives no line). The paths go
     # to its stdin, one JSON line each (a path may hold a newline), never on the command line.
     state['done'] = False
-    data = ''.join(json.dumps({'root': root.path, 'path': line['path']}) + '\n' for line in need).encode('ascii')
+    data = bytearray()  # built in place: no list of lines and no second copy of the whole text
+    for path in need:
+        data += (json.dumps({'root': root.path, 'path': path}) + '\n').encode('ascii')
+    need.clear()  # not needed again, and pass 2 can take long
     rc = wsl.run_agent(distro, ['scan-headers'], on_line, cancel, idle_timeout=WSL_IDLE_TIMEOUT,
                        stall_timeout=WSL_STALL_TIMEOUT, input_data=data)
     if cancel is not None and cancel.is_set():

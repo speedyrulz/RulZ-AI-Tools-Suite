@@ -501,13 +501,19 @@ def _scan(path: str) -> dict:
             # file is walked.
             f.seek(0)
             data = f.read(PROBE_BYTES)
+            over = whole = False  # the file goes on past MAX_BYTES; data is the whole budget's read
             state, probe = _probe(data)
             # Not decided on the first 64 KiB (a long first value can hide what follows it): look again with the full
             # budget. Random bytes whose first byte is no opcode stay cheap: they are not read further.
             if (state != 'ok' and size > len(data) and head
                     and (state == 'more' or head[0] in _FIRST_BYTES)):
-                data += f.read(MAX_BYTES + 1 - len(data))
-                state, probe = _probe(data[:MAX_BYTES])
+                # read again from the start: adding to the first bytes would hold old, new and joined at once
+                f.seek(0)
+                data = b''
+                data = f.read(MAX_BYTES)
+                over = len(data) == MAX_BYTES and bool(f.read(1))
+                whole = True
+                state, probe = _probe(data)
             # A pickle: it reaches a STOP. A file whose walk met any reference, EXT, call or BUILD before it broke is
             # reported as a damaged pickle, and so is one that starts with PROTO. Anything else (random bytes) is not
             # a pickle; so is a safetensors/GGUF-shaped file whose walk broke having met no global at all.
@@ -515,24 +521,34 @@ def _scan(path: str) -> dict:
                     and ((not _has_proto(head) and not _saw_anything(probe))
                          or (_container_header(head, size) and not probe.refs and not probe.unresolved))):
                 return _result('not-pickle')
-            if state == 'ok' and len(data) < min(size, MAX_BYTES + 1):
-                # A walk that ends before the end of these first bytes (raw tensors behind the pickles) reads the same
-                # bytes and decides the same with the whole file in memory: the rest is not read at all.
-                acc = _Acc()
-                error = _walk_part(data, acc, multi=True)
-                if acc.pos < len(data):
-                    res = _result('pickle')
-                    res['error'] = error
-                    return _finish(res, acc)
-            if len(data) <min(size, MAX_BYTES + 1):
-                data += f.read(MAX_BYTES + 1 - len(data))
+            if state == 'ok' and not whole:
+                # A walk that ends before the end of the first bytes (raw tensors behind the pickles) reads the same
+                # bytes and decides the same with the whole file in memory: the rest is not read at all. Tried on what
+                # is in memory, then on 1 MiB; not on more, as each try walks a bigger pickle once more.
+                for step in (PROBE_BYTES, 1024 * 1024):
+                    step = min(step, MAX_BYTES)
+                    if len(data) < step:
+                        data += f.read(step - len(data))
+                    if len(data) >= min(size, MAX_BYTES + 1):
+                        break
+                    acc = _Acc()
+                    error = _walk_part(data, acc, multi=True)
+                    if acc.pos < len(data):
+                        res = _result('pickle')
+                        res['error'] = error
+                        return _finish(res, acc)
+            if not whole and len(data) < min(size, MAX_BYTES + 1):
+                f.seek(0)
+                data = b''  # dropped first, so only one copy of the file is held
+                data = f.read(MAX_BYTES)
+                over = len(data) == MAX_BYTES and bool(f.read(1))
     except OSError as e:
         res = _result('unreadable')
         res['error'] = 'The file could not be read (%s).' % (e.strerror or e)
         return res
     res = _result('pickle')
     acc = _Acc()
-    truncated = len(data) > MAX_BYTES
+    truncated = over or len(data) > MAX_BYTES  # the second: the first read alone was already past the budget
     res['error'] = _walk_part(data[:MAX_BYTES], acc, multi=True, truncated=truncated)
     return _finish(res, acc)
 
