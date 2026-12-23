@@ -48,29 +48,19 @@ jobs:
             return med(per)
           }
           ;(async () => {
-            const bare = () => P.powershell('1')
-            const list = async () => { const r = await P.listProcessesIn(dirs); if (r === null) throw new Error('listing failed') }
-            const seen = await P.listProcessesIn([nodeDir]); console.log('finds this node:', seen && seen.some((p) => p.pid === process.pid))
-            const count = () => Object.keys(snap()).length
-            console.log('processes', count())
-            await list(); await bare()
-            const B = await cost('PowerShell start alone', bare)
-            const before = snap(); const L = await cost('one look (22 app folders)', list); const after = snap()
-            const by = {}; for (const id in after) { const d = after[id].c - (before[id]?.n === after[id].n ? before[id].c : 0); if (d > 40) by[after[id].n] = (by[after[id].n] || 0) + d }
-            console.log('CPU ms by surviving processes over the 24 looks and idle blocks:', JSON.stringify(by))
-            await cost('one look with windows (Stop)', () => P.listProcessesIn(dirs, true), 6, 2)
-            P.keepListing(true); await list(); await list();
-          const K = await cost('one look, kept open (new)', list)
-          const kp=()=>Object.entries(snap()).filter(([,v])=>v.n==='powershell').map(([,v])=>v.m+' MB');console.log('kept memory',kp());for(let i=0;i<300;i++)await list();console.log('kept memory after 300 more looks',kp());P.keepListing(false);
-          // As many programs as a busy desktop.
-            const extra = Array.from({ length: 150 }, () => spawn('ping', ['-n', '600', '127.0.0.1'], { stdio: 'ignore', windowsHide: true }))
-            await wait(4000); console.log('processes', count())
-            const M = await cost('one look, 150 more programs running', list)
-            extra.forEach((p) => p.kill()); await wait(1500)
-            const slow = async (n) => { const i = await idle(11000); const a = cpu(), t = Date.now(); const w = []; for (let k = 0; k < 3; k++) { const s = performance.now(); await list(); w.push(performance.now() - s); await wait(10000) } const used = cpu().b - a.b - i * (Date.now() - t); console.log('every 10 s', n, 'CPU ms per look', (used / 3).toFixed(0), 'wall', w.map((x) => x.toFixed(0)).join('/')) }
-          for (let r = 0; r < 2; r++) { await slow('own'); P.keepListing(true); await list(); await slow('kept'); P.keepListing(false) }
-          // Stays not longer than the window is away, and not longer than this program.
-          await wait(33000); console.log('open 33 s after keep(false):', kp().length - 1)
+          const N = 9, list = async () => { if ((await P.listProcessesIn(dirs)) === null) throw new Error('listing failed') }
+          // CPU of the processes a look uses that live on after it, by the system's own accounting.
+          const used = (a, b) => { const o = {}; for (const id in b) { if (!/^(powershell|WmiPrvSE|svchost|lsass|conhost|csrss)$/.test(b[id].n) || a[id]?.n !== b[id].n) continue; o[b[id].n] = (o[b[id].n] || 0) + b[id].c - a[id].c } return o }
+          const show = (o) => Object.entries(o).filter(([, v]) => v).map(([k, v]) => k + ' ' + (v / N).toFixed(1)).join(', ')
+          await list(); await wait(20000)
+          for (const mode of ['idle', 'kept', 'own', 'kept', 'idle']) {
+            if (mode === 'kept') { P.keepListing(true); await list(); await list() }
+            await wait(2000); const a = snap(), c = cpu(), t = Date.now()
+            for (let k = 0; k < N; k++) { await wait(10000); if (mode !== 'idle') await list() }
+            const total = cpu().b - c.b; const b = snap()
+            console.log('real rhythm', mode.padEnd(5), 'ms per 10 s: whole PC', (total / N).toFixed(0), '| living processes:', show(used(a, b)))
+            if (mode === 'kept') P.keepListing(false)
+          }
           process.exit(0) })().catch((e) => { console.error(e); process.exit(1) })
           
           J
