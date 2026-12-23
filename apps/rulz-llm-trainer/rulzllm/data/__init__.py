@@ -79,6 +79,19 @@ def _data_config(cfg_data):
     raise TypeError(f"cfg_data must be a DataConfig or a mapping, not {type(cfg_data).__name__}")
 
 
+class SharedInts:
+    """Token sequences as tuples whose equal numbers are one int object. A tuple holds 8 bytes per token, but every int
+    above 256 made anew is another 32: a dataset of tens of millions of tokens repeats a vocabulary of about 150,000, so
+    with one object per number it takes a quarter of the RAM. The tuples compare, hash and convert as before."""
+
+    def __init__(self):
+        self._one: dict[int, int] = {}
+
+    def __call__(self, values) -> tuple[int, ...]:
+        values = values if isinstance(values, (list, tuple)) else list(values)
+        return tuple(map(self._one.setdefault, values, values))
+
+
 def _int_bytes(values) -> bytes:
     arr = array("i", values)  # 4 bytes on every platform this runs on
     if sys.byteorder != "little":
@@ -143,6 +156,7 @@ def _build(cfg_data, tokenizer, *, max_tokens: int) -> DatasetBuild:
     documents: list[str | None] = []  # a plain-text window's document name (its held-out group), else None
     owner: list[report.SourceReport] = []
     seen: set[str] = set()
+    ints = SharedInts()
     reports: list[report.SourceReport] = []
     for src_cfg in cfg.sources:
         src = formats.read_source(src_cfg.path, src_cfg.kind)
@@ -158,10 +172,11 @@ def _build(cfg_data, tokenizer, *, max_tokens: int) -> DatasetBuild:
             if overlap >= window or window < 2:  # only a text source windows (the chat kinds ignore both)
                 raise DataError(f"data.text_overlap ({overlap}) must be below the text window ({window}: "
                                 f"text_window capped at max_tokens)")
-            new = _text_samples(src, tokenizer, rep, seen, window=window, overlap=overlap)
+            new = _text_samples(src, tokenizer, rep, seen, window=window, overlap=overlap,
+                                ints=ints)
         else:
             new = _conversation_samples(src, kind, tokenizer, rep, seen, max_tokens=max_tokens,
-                                        long_sessions=cfg.long_sessions)
+                                        long_sessions=cfg.long_sessions, ints=ints)
         samples += [s for s, _ in new]
         documents += [doc for _, doc in new]
         owner += [rep] * len(new)
@@ -190,7 +205,7 @@ def _build(cfg_data, tokenizer, *, max_tokens: int) -> DatasetBuild:
 
 
 def _conversation_samples(src: formats.SourceRead, kind: str, tokenizer, rep: report.SourceReport, seen: set[str],
-                          *, max_tokens: int, long_sessions: str) -> list[tuple[Sample, None]]:
+                          *, max_tokens: int, long_sessions: str, ints: SharedInts) -> list[tuple[Sample, None]]:
     """(sample, None) per kept row: a conversation has no text document."""
     out = []
     pieces = Pieces(tokenizer)
@@ -207,13 +222,13 @@ def _conversation_samples(src: formats.SourceRead, kind: str, tokenizer, rep: re
         seen.add(sid)
         rep.keep_conversation(enc)
         out.append((Sample(sample_id=sid, source=str(src.file), kind=kind, task_id=row.task_id,
-                           input_ids=tuple(enc.input_ids), labels=tuple(enc.labels), n_trained=enc.n_trained,
+                           input_ids=ints(enc.input_ids), labels=ints(enc.labels), n_trained=enc.n_trained,
                            cut=enc.cut), None))
     return out
 
 
 def _text_samples(src: formats.SourceRead, tokenizer, rep: report.SourceReport, seen: set[str], *, window: int,
-                  overlap: int) -> list[tuple[Sample, str]]:
+                  overlap: int, ints: SharedInts) -> list[tuple[Sample, str]]:
     """(window sample, document name) per window; the document name is the held-out group of all its windows."""
     out = []
     for doc in src.docs:
@@ -227,7 +242,7 @@ def _text_samples(src: formats.SourceRead, tokenizer, rep: report.SourceReport, 
             sid = sample_id(doc.name, w, hashlib.sha256(_int_bytes(chunk)).hexdigest())
             n_trained = sum(1 for x in labels[1:] if x != cutting.IGNORE)
             made.append(Sample(sample_id=sid, source=str(doc.path), kind="text", task_id=None,
-                               input_ids=tuple(chunk), labels=tuple(labels), n_trained=n_trained, cut=None))
+                               input_ids=ints(chunk), labels=ints(labels), n_trained=n_trained, cut=None))
         made = [s for s in made if s.sample_id not in seen]
         if not made:
             rep.refuse(REFUSE_DUPLICATE, len(ids))

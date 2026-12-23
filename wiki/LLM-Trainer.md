@@ -308,6 +308,17 @@ The **Settings** page holds:
 
 ## Recent versions
 
+- **0.9.6:** **Less GPU memory and less RAM, with the same results.** Trained weights are bit for bit the same in CPU
+  tests of the old and the new version. The GPU figures below are calculated from the sizes of what is in memory.
+  - **GPU memory in a training step:** a layer's temporary data takes roughly 2 GiB less for an 8B model at 32,768
+    tokens, and about half that at 16,384. **Auto** for the layers that keep activations uses the room that frees up.
+  - **After training:** a run with probes or preference pairs now frees the model before the export, as other runs do.
+  - **RAM for the data:** the prepared samples take about a third of the RAM (465 MiB before, 165 MiB now for 10 million
+    tokens). Reading them from the data cache takes about a second longer for that amount. The data cache of an older
+    run is built once more after the update; a resume still continues exactly.
+  - **Reading JSONL:** a file is read line by line, no longer whole (a 185 MiB file took up to 1.4 GiB extra).
+  - **Two GPUs:** with **Block swap**, two copies share one set of the swapped weights in RAM, and the helper of
+    **Train + helper** no longer keeps its own copy of the data. The Fit planner's RAM figure follows.
 - **0.9.5:** **Faster training when your samples are shorter than the token limit.** **Auto** for the layers that keep
   activations now measures at your longest training sample, not at the limit, so more layers fit.
   - **Speed:** on an RTX 5060 Ti 16 GB with Qwen3-8B int8 and a 16,384 limit, training ran 2 % faster with samples up to

@@ -181,6 +181,12 @@ class Evaluator:
         self.pair_info: dict | None = None
         self.stop = set()
 
+    def release(self) -> None:
+        """Let go of the model, the LoRA and the dataset, which this object would otherwise keep in memory through the
+        run's export. Its status fields still work; it evaluates nothing more."""
+        self.model = self.lora = self.build = self.on_oom = None
+        self.pairs = []
+
     @property
     def has_probes(self) -> bool:
         return bool(self.probes)

@@ -231,34 +231,40 @@ def iter_json_rows(file: Path):
     """(index, object or None, refusal reason or None) per row. A file whose first character is "[" is one JSON
     array (index = element number); anything else is JSONL (index = line number, blank lines skipped). Lines are
     split on "\\n" only: JSON strings may hold U+2028, U+2029 or U+0085 raw (JSON.stringify and json.dumps write
-    them so), and str.splitlines() would cut such a row in two."""
+    them so), and str.splitlines() would cut such a row in two. JSONL is read line by line, never held whole (an export
+    of long sessions is hundreds of MB, and one emoji makes Python store the whole text at 4 bytes a character)."""
     try:
+        with open(file, encoding="utf-8-sig") as f:  # (the newline translation of Path.read_text)
+            first = next((s for s in map(str.lstrip, f) if s), "")
+        if not first.startswith("["):
+            with open(file, encoding="utf-8-sig") as f:
+                yield from _json_lines(f)
+            return
+        del first
         text = file.read_text(encoding="utf-8-sig")
     except UnicodeDecodeError:
         raise DataError(f"{file}: {REFUSE_NOT_UTF8}") from None
-    if text.lstrip().startswith("["):
-        try:
-            items = json.loads(text)
-        except ValueError:
-            # not one array: a JSONL file whose first row is itself an array (or a broken array). By lines when any
-            # line parses; else the one refusal of the whole file, as before
-            rows = list(_json_lines(text))
-            if any(err is None for _, _, err in rows):
-                yield from rows
-            else:
-                yield 1, None, REFUSE_JSON
-            return
-        if not isinstance(items, list):
-            yield 1, None, REFUSE_NOT_OBJECT
-            return
-        for i, obj in enumerate(items, 1):
-            yield i, obj, None
+    try:
+        items = json.loads(text)
+    except ValueError:
+        # not one array: a JSONL file whose first row is itself an array (or a broken array). By lines when any
+        # line parses; else the one refusal of the whole file, as before
+        rows = list(_json_lines(text.split("\n")))
+        if any(err is None for _, _, err in rows):
+            yield from rows
+        else:
+            yield 1, None, REFUSE_JSON
         return
-    yield from _json_lines(text)
+    del text
+    if not isinstance(items, list):
+        yield 1, None, REFUSE_NOT_OBJECT
+        return
+    for i, obj in enumerate(items, 1):
+        yield i, obj, None
 
 
-def _json_lines(text: str):
-    for i, line in enumerate(text.split("\n"), 1):
+def _json_lines(lines):
+    for i, line in enumerate(lines, 1):
         line = line.strip()
         if not line:
             continue

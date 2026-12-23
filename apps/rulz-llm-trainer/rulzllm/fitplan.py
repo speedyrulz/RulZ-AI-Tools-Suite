@@ -15,7 +15,7 @@ a warning and counts as unknown: memory.vram_limit_gb, else a 16 GB card, stands
      advice (None when it fits), suggestion: {base_format, max_tokens, fits, reason},
      cards: [{index, name, total_gb, used_gb, free_gb, fits: {bf16, int8, 4bit}}], confidence, warnings,
      note: "estimate; Check fit on the GPU measures it",
-     mode (gpus.mode), devices, copies (2 in two_copies: pinned_ram_gb counts every copy),
+     mode (gpus.mode), devices, copies (2 in two_copies: pinned_ram_gb covers both),
      per_card: [{index, name, free_gb, fits, card_gb_estimate, layers (split: "0-21", else null), + in split:
                  n_layers, budget_gb}]  (the chosen cards, for the config's base_format),
      assignment (split: card position per layer), ranges (split: ["0-21", "22-39"]), split_reason,
@@ -24,7 +24,7 @@ a warning and counts as unknown: memory.vram_limit_gb, else a 16 GB card, stands
     in the config's mode; one: devices[0] alone (fits_one_card).
 
 Modes (M3 contract section 4). one: devices[0] as always. two_copies: the whole-model estimate must fit EACH card's free
-memory (the pinned RAM is counted per copy; `config.two_copies_warning` goes into `warnings`). split: `split_for`
+memory (each copy pins its own layer inputs, both share the block-swapped weights; `config.two_copies_warning` goes into `warnings`). split: `split_for`
 (also what the trainer calls at run time with each card's measured free memory) puts the layers on the cards with
 rulzllm.multi.assign: per card its layers' weights and their LoRA/AdamW bytes, the worst layer's backward transient,
 the offload prefetch, the shared inputs and the allocator's slack; the primary adds the embeddings, the head and the
@@ -372,7 +372,7 @@ def per_format(a: Arch, cfg, base_format: str, tokens: int) -> dict:
     peak = sum(parts.values())
     return {"parts": parts, "peak": peak, "weights": sum(layer_w) + emb, "lora_params": n_lora,
             "transient_layer": worst, "transient_head": head, "transient_by_kind": trans,
-            "pinned": (inputs if offload else 0.0) + sum(layer_w[:swap])}
+            "pinned_inputs": inputs if offload else 0.0, "pinned_weights": sum(layer_w[:swap])}
 
 
 def slack(peak_bytes: float) -> float:
@@ -799,7 +799,7 @@ def estimate(cfg, *, cards: list[dict] | None = None, model: tuple[dict, int | N
             fits_mode = fits(r["peak"], card_free_gb=first_free, limit_gb=limit)
         out_formats[fmt] = {
             "weights_gb": _gb(r["weights"]), "peak_gb_estimate": _gb(r["peak"]),
-            "card_gb_estimate": _gb(card_need), "pinned_ram_gb": _gb(r["pinned"] * copies),
+            "card_gb_estimate": _gb(card_need), "pinned_ram_gb": _gb(r["pinned_inputs"] * copies + r["pinned_weights"]),
             "fits_one_card": fits(r["peak"], card_free_gb=first_free, limit_gb=limit), "fits_mode": fits_mode,
             "parts": {k: _gb(v) for k, v in r["parts"].items()},
             "transient_layer_gb": _gb(r["transient_layer"]), "transient_head_gb": _gb(r["transient_head"]),

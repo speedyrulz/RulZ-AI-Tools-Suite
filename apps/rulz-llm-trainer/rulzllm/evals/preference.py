@@ -287,6 +287,7 @@ def encode_pairs(tokenizer, pairs: list[Pair], *, max_tokens: int) -> tuple[list
     out: list[Encoded] = []
     refused: Counter = Counter()
     pieces = Pieces(tokenizer)
+    one: dict[int, int] = {}  # equal token ids as one int object (as rulzllm.data.SharedInts: a quarter of the RAM)
     for p in pairs:
         pieces.forget()  # (the two answers share the prompt's)
         sides = [_encode_side(tokenizer, p.prompt, p.tools, t, max_tokens, pieces) for t in (p.chosen, p.rejected)]
@@ -294,7 +295,7 @@ def encode_pairs(tokenizer, pairs: list[Pair], *, max_tokens: int) -> tuple[list
         if bad is not None:
             refused[bad] += 1
             continue
-        (ci, cl), (ri, rl) = sides
+        (ci, cl), (ri, rl) = [(list(map(one.setdefault, a, a)), list(map(one.setdefault, b, b))) for a, b in sides]
         out.append(Encoded(id=p.id, chosen_ids=ci, chosen_labels=cl, rejected_ids=ri, rejected_labels=rl))
     return out, refused
 

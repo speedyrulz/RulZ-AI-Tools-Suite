@@ -273,7 +273,8 @@ class Helper:
                             "layers": self.info.n_layers}
         build = None
         try:  # the run's own split (the trainer's data cache): which requests it trains on, so no such pair is scored
-            build = train.build_data(cfg, self.job, write=False, src=src)
+            if cfg.eval.pairs:  # (only the pairs need it, and it is the whole tokenized dataset)
+                build = train.build_data(cfg, self.job, write=False, src=src)
         except Exception as e:  # noqa: BLE001  (pairs beside a training source are then not scored; probes go on)
             self.errors.append(f"the run's data split could not be read: {type(e).__name__}: {e}"[:300])
             log.warning("%s", self.errors[-1])
@@ -282,6 +283,7 @@ class Helper:
                                    should_stop=self.check, on_oom=self.free, build=build)
         for note in self.evaluator.prepare():
             log.info("%s", note)
+        self.evaluator.build = None  # the pairs are chosen: a second copy of the trainer's dataset is not kept
         self.errors.extend(self.evaluator.errors)
 
     # ---- work

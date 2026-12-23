@@ -303,6 +303,10 @@ def test_two_copies_needs_every_card_and_counts_pinned_ram_per_copy():
     assert both["fits"] is True and both["copies"] == 2 and [c["fits"] for c in both["per_card"]] == [True, True]
     assert both["per_format"]["int8"]["pinned_ram_gb"] == 2 * one["pinned_ram_gb"] == 9.0
     assert both["per_format"]["int8"]["fits_mode"] is True and both["per_format"]["bf16"]["fits_mode"] is False
+    swap = {"memory": {"block_swap": 8}}  # both copies stream the swapped weights from one page-locked copy
+    one8 = _plan(cards=_smi(15.5, 15.5), **swap)["per_format"]["int8"]["pinned_ram_gb"]
+    both8 = _plan(cards=_smi(15.5, 15.5), **swap, **_gpus("two_copies", [0, 1]))["per_format"]["int8"]["pinned_ram_gb"]
+    assert one8 > 4.5 + 1.0 and both8 == pytest.approx(9.0 + one8 - 4.5, abs=0.02)
     lopsided = _plan(cards=_smi(15.5, 9.0), **_gpus("two_copies", [0, 1]))  # the second card has too little free
     assert lopsided["fits"] is False and [c["fits"] for c in lopsided["per_card"]] == [True, False]
     assert lopsided["per_format"]["int8"]["fits_one_card"] is True  # devices[0] alone would
