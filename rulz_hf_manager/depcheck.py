@@ -118,11 +118,13 @@ def fingerprint() -> str | None:
         app = os.path.realpath(REQUIREMENTS.parent)
         for folder in dict.fromkeys(sys.path):
             out.append(folder)
+            if os.path.isfile(folder):  # a zip
+                out.append(f'{os.stat(folder).st_mtime_ns} {os.stat(folder).st_size}')
             if not os.path.isdir(folder) or os.path.realpath(folder) in (app, os.path.join(app, 'rulz_hf_manager')):
                 continue
             for name in sorted(os.listdir(folder)):
                 if name != '__pycache__':  # filled while the app runs
-                    out.append(f'{name} {os.stat(os.path.join(folder, name)).st_mtime_ns}')
+                    out.append(f'{name} {os.lstat(os.path.join(folder, name)).st_mtime_ns}')
         return '\n'.join(out)
     except (OSError, ValueError):
         return None

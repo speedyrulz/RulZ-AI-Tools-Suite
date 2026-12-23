@@ -26,6 +26,7 @@ class FakeHub:
         self.requests: list[tuple[str, str]] = []
         self.commits: list[tuple[str, list[dict]]] = []
         self.wrong: set[str] = set()  # paths whose content is not what the listing says
+        self.cut: set[str] = set()  # paths whose next answer breaks off in the middle
         self.now = self.most = 0
         self.allowed: int | None = None  # file requests per ``window`` seconds; the next ones get 429
         self.window, self.refused = 1.0, 0
@@ -102,6 +103,14 @@ class FakeHub:
                 data = fake.files.get(repo, {}).get(name)
                 if data is None:
                     return self.answer(b'', 404, {'X-Error-Code': 'EntryNotFound'})
+                if name in fake.cut:
+                    fake.cut.discard(name)
+                    self.send_response(200)
+                    self.send_header('Content-Length', str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data[:2])
+                    self.close_connection = True
+                    return None
                 self.answer(b'other' if name in fake.wrong else data, headers={
                     'ETag': f'"{blob_id(data)}"', 'X-Repo-Commit': COMMIT})
 
