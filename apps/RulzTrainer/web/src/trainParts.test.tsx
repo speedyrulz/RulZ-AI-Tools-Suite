@@ -222,14 +222,14 @@ describe('the ticket', () => {
   it('sending: Start says it is starting, and no button can be pressed twice', () => {
     document.body.innerHTML = html(createElement(SummaryPanel, { st: st(ready), a: { ...actions, busy: 'start' } }), ctx({ draft: withData(guidedDraftFixture()) }))
     expect(document.querySelector('.sp-start')!.textContent).toBe('Starting...')
-    for (const sel of ['.sp-start', '.sp-queue', '.sp-send']) expect(document.querySelector<HTMLButtonElement>(sel)!.disabled).toBe(true)
+    for (const sel of ['.sp-start', '.sp-queue', '.sp-send', '.sp-colab']) expect(document.querySelector<HTMLButtonElement>(sel)!.disabled).toBe(true)
     document.body.innerHTML = html(createElement(SummaryPanel, { st: st(ready), a: { ...actions, busy: 'queue' } }), ctx({ draft: withData(guidedDraftFixture()) }))
     expect(document.querySelector('.sp-queue')!.textContent).toBe('Adding...')
   })
-  it('has Add to queue, Config and Send to vast.ai as three labelled buttons under Start', () => {
+  it('has Add to queue, Config, Send to vast.ai and Google Colab as labelled buttons under Start', () => {
     document.body.innerHTML = html(createElement(SummaryPanel, { st: st(ready), a: actions }))
-    const three = Array.from(document.querySelectorAll('.sp-pair button')).map((b) => b.textContent)
-    expect(three).toEqual(['Add to queue', 'Config', 'Send to vast.ai'])
+    const labels = Array.from(document.querySelectorAll('.sp-pair button')).map((b) => b.textContent)
+    expect(labels).toEqual(['Add to queue', 'Config', 'Send to vast.ai', 'Google Colab'])
     const kids = Array.from(document.querySelector('.sp-btns')!.children).map((e) => e.className)
     expect(kids.findIndex((c) => c.includes('sp-start'))).toBeLessThan(kids.findIndex((c) => c.includes('sp-pair')))
   })

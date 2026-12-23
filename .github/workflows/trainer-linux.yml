@@ -54,3 +54,8 @@ jobs:
           CUDA_VISIBLE_DEVICES: '-1'
         run: |
           python -m pytest -q -p no:cacheprovider -rs tests/test_vast_boot_timer.py
+      - name: What the Google Colab notebook runs, with a stand-in trainer (/proc)
+        env:
+          CUDA_VISIBLE_DEVICES: '-1'
+        run: |
+          python -m pytest -q -p no:cacheprovider -rs tests/test_colab.py -k "not app and not routes and not api and not classic and not body_shape"
