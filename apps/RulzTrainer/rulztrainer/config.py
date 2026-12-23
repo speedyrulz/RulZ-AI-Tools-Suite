@@ -2345,9 +2345,8 @@ class TrainConfig:
             raise ValueError("optimizer hull keeps FaceNet as a held-out judge: id_loss_backend facenet trains on it")
         if self.reward_steps > 0 or self.selftrain:
             raise ValueError("optimizer hull refuses reward_steps and selftrain: a judge's score must not train")
-        if self.race and (self.face_gold not in ("adaface", "facenet") or self.copy_check != "on"):
-            raise ValueError("optimizer hull in a race needs face_gold: adaface (or facenet) and copy_check: on (the "
-                             "guards that decide whether a row stays)")
+        if self.race:
+            self.validate_hull_race()
         if self.hull_regions not in ("off", "parts"):
             raise ValueError(f"hull_regions must be off or parts, got {self.hull_regions!r}")
         if not 0.5 <= self.hull_gain_body <= self.hull_gain_max or not 0.5 <= self.hull_gain_background <= 1.0:
@@ -2362,6 +2361,13 @@ class TrainConfig:
             if self.multi_gpu == "data_parallel" or self.race_parallel:
                 raise ValueError("hull_regions parts runs on the primary model copy only: multi_gpu data_parallel and "
                                  "race_parallel would dilute or skip its gains")
+
+    def validate_hull_race(self) -> None:
+        """The guards Hull needs in a race. race.validate calls it for each hull row too: a row's own validate() has the
+        race switch off."""
+        if self.face_gold not in ("adaface", "facenet") or self.copy_check != "on":
+            raise ValueError("optimizer hull in a race needs face_gold: adaface (or facenet) and copy_check: on (the "
+                             "guards that decide whether a row stays)")
 
     def validate_prodigyplus(self) -> None:
         """What optimizer prodigyplus (Prodigy + Schedule-Free) cannot run with: it finds its own rate and keeps two sets

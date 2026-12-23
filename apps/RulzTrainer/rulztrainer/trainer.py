@@ -4364,6 +4364,7 @@ class Trainer(RaceParallelMixin):
         scheduler.load_state_dict(st["scheduler"])
         if fresh_at is None:
             self._rescale_resumed_alpha_lr(optimizer, scheduler, st.get("config") or {})
+            self._rescale_resumed_hull_rho(optimizer, scheduler, st.get("config") or {})
         if fresh_at is not None and getattr(scheduler, "lr_lambdas", None):  # the schedule's rate at that step
             for g, base, fn in zip(optimizer.param_groups, scheduler.base_lrs, scheduler.lr_lambdas):
                 g["lr"] = base * fn(fresh_at)
@@ -4441,6 +4442,23 @@ class Trainer(RaceParallelMixin):
             scheduler.base_lrs = [b * r for b in scheduler.base_lrs]
         log.info("Training state was saved with Scale LR to alpha = rank at x%g, now x%g: its rates are scaled by "
                  "x%g and its weight decay by 1/%g", saved_f, now_f, r, r)
+
+    def _rescale_resumed_hull_rho(self, optimizer, scheduler, saved_config: dict) -> None:
+        """A Hull state saved at another hull_rho than the config's: loading it brought back the saved step, so the step
+        and the schedule's base move to the config's (at the same point of the schedule)."""
+        if self.cfg.optimizer.lower() != "hull":
+            return
+        saved, now = float(saved_config.get("hull_rho") or 0.0), float(self.cfg.hull_rho)
+        if saved <= 0 or abs(now - saved) <= 1e-12 * max(now, saved):
+            return
+        r = now / saved
+        for g in optimizer.param_groups:
+            g["lr"] = g["lr"] * r
+            if "initial_lr" in g:
+                g["initial_lr"] = g["initial_lr"] * r
+        if getattr(scheduler, "base_lrs", None):
+            scheduler.base_lrs = [b * r for b in scheduler.base_lrs]
+        log.info("Training state was saved with hull_rho %g, the config says %g: the run goes on at %g", saved, now, now)
 
     def _resume_controller(self) -> None:
         """A resumed run carries on with the likeness controller it had: its scale, best scores, patience, smoothing
@@ -5741,6 +5759,7 @@ class Trainer(RaceParallelMixin):
             self.status.data["saved"].append(str(path))
         v.alive = False
         self._race_sweep_publish(v, **({"finished": True} if finished else {"dropped": True}))
+        self._log_hull_rates(f"{v.name}: ", v.state.get("optimizer"), v.cfg)  # (its state goes: the end cannot say it)
         keep = {k: v.state[k] for k in ("step", "controller", "sweep", "sweep_epoch") if k in v.state}
         v.state.clear()
         v.state.update(keep)
@@ -5897,21 +5916,27 @@ class Trainer(RaceParallelMixin):
                 "scales": [m.alpha / m.rank for _, m in layers]}
 
     def _log_hull_report(self, optimizer) -> None:
-        """Hull's cap and frame rates at the end of a run, one line per race configuration still held."""
+        """Hull's cap and frame rates at the end of a run, one line per race configuration still held (_race_drop logged
+        those that left)."""
         rows = [(f"{v.name}: ", v.state.get("optimizer"), v.cfg) for v in self.race.variants] \
             if self.race is not None else [("", optimizer, self.cfg)]
         for who, opt, rcfg in rows:
-            report = getattr(opt, "report", None)
-            if report is not None:
-                r = report()
-                log.info("%sHull: safety cap bound on %.2f%% of layer-steps after step 20, factor cap on %.2f%% of all "
-                         "%d, %d frame fallbacks", who, 100 * r["safety_rate"], 100 * r["factor_rate"],
-                         r["layer_steps"], r["frame_fallbacks"])
-                if "armed_share" in r:
-                    log.info("%sHull regions: %.1f%% of layer-steps gained, mean gain cosine %.3f, lowest excess scale "
-                             "%.3f", who, 100 * r["armed_share"], r["gain_cosine"], r["excess_scale"])
-                elif rcfg.wants_parts():
-                    log.warning("%sHull regions were on, but no step was gained: this ran as plain Hull", who)
+            self._log_hull_rates(who, opt, rcfg)
+
+    @staticmethod
+    def _log_hull_rates(who: str, opt, rcfg) -> None:
+        report = getattr(opt, "report", None)
+        if report is None:
+            return
+        r = report()
+        log.info("%sHull: safety cap bound on %.2f%% of layer-steps after step 20, factor cap on %.2f%% of all "
+                 "%d, %d frame fallbacks", who, 100 * r["safety_rate"], 100 * r["factor_rate"],
+                 r["layer_steps"], r["frame_fallbacks"])
+        if "armed_share" in r:
+            log.info("%sHull regions: %.1f%% of layer-steps gained, mean gain cosine %.3f, lowest excess scale "
+                     "%.3f", who, 100 * r["armed_share"], r["gain_cosine"], r["excess_scale"])
+        elif rcfg.wants_parts():
+            log.warning("%sHull regions were on, but no step was gained: this ran as plain Hull", who)
 
     def _make_ema(self, cfg, injected, allow_cpu: bool = True):
         """The weight average. Its fp32 copy goes to system memory by the ema_on_cpu rule (ema.ema_placement); a race
