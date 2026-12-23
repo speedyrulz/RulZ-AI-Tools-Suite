@@ -28,7 +28,8 @@ import os
 import re
 import shutil
 import uuid
-from dataclasses import dataclass
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import torch
@@ -37,13 +38,14 @@ from safetensors.torch import save_file
 from torch import nn
 
 from rulzllm.common import quant
+from rulzllm.source import Source
 
 FORMAT = "rulz-llm-prepared-base/1"
 FORMAT_PREFIX = FORMAT.partition("/")[0] + "/"  # of every version
 MANIFEST = "manifest.json"
 _OWN_FILE = re.compile(r"config\.json|manifest\.json|model-\d{5}-of-\d{5}\.safetensors")  # all that save writes
 SHARD_BYTES = 2 * 1000 ** 3  # "up to 2 GB" per shard
-HASH_CHUNK = 16 * 1024 * 1024
+HASH_WORKERS = 4  # files hashed at a time (sha256_files)
 _COMMON = Path(quant.__file__).resolve().parent
 
 
@@ -51,29 +53,25 @@ class PreparedBaseError(RuntimeError):
     """A prepared base that cannot be used (a shard that fails its sha256, a tensor the model does not have, ...)."""
 
 
-@dataclass
-class Source:
-    """Where the original weights are: a local folder, or a Hugging Face repo resolved to its cache snapshot."""
-    path: Path  # folder with config.json, tokenizer files and the safetensors shards
-    repo_id: str | None = None
-    revision: str | None = None  # the snapshot's commit hash (hub only)
-    cache_root: Path | None = None  # the repo's folder in the HF cache (models--org--name), hub only
-
-    @property
-    def is_hub(self) -> bool:
-        return self.repo_id is not None
-
-
 # --------------------------------------------------------------------------------------------------- hashing helpers
 def sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        while True:
-            block = f.read(HASH_CHUNK)
-            if not block:
-                break
-            h.update(block)
-    return h.hexdigest()
+    with open(path, "rb", buffering=0) as f:  # (file_digest reads into one buffer)
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def sha256_files(paths) -> Iterator[str]:
+    """sha256_file of every path, in order as they come (an unreadable file raises at its turn), up to HASH_WORKERS files at a time (hashing releases the GIL): one core
+    hashes slower than an SSD reads, and a base is several shards of gigabytes each."""
+    paths = list(paths)
+    workers = min(HASH_WORKERS, len(paths), os.cpu_count() or 1)
+    if workers < 2:
+        yield from map(sha256_file, paths)
+        return
+    pool = ThreadPoolExecutor(workers)
+    try:
+        yield from pool.map(sha256_file, paths)
+    finally:
+        pool.shutdown(cancel_futures=True)
 
 
 def _sha256_text_file(path: Path) -> str:
@@ -107,12 +105,13 @@ def source_identity(src: Source, *, with_sha256: bool) -> dict:
         out.update(kind="hub", repo=src.repo_id, revision=src.revision)
         return out
     shards = {}
-    for p in source_shards(src):
+    files = source_shards(src)
+    for p in files:
         st = p.stat()
-        e = {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
-        if with_sha256:
-            e["sha256"] = sha256_file(p)
-        shards[p.name] = e
+        shards[p.name] = {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
+    if with_sha256:
+        for p, sha in zip(files, sha256_files(files)):
+            shards[p.name]["sha256"] = sha
     out.update(kind="local", shards=shards)
     return out
 
@@ -266,12 +265,13 @@ def save(model: nn.Module, folder: Path, header: dict, *, log=None, shard_bytes:
         tensors, aliases = _collect(model)
         cpu = _cpu_tensors(tensors)
         plan = _plan_shards(cpu, shard_bytes)
-        shards, where = {}, {}
-        for i, names in enumerate(plan, 1):
-            fname = f"model-{i:05d}-of-{len(plan):05d}.safetensors"
+        where = {}
+        files = [f"model-{i:05d}-of-{len(plan):05d}.safetensors" for i in range(1, len(plan) + 1)]
+        for fname, names in zip(files, plan):
             save_file({n: cpu[n] for n in names}, str(tmp / fname), metadata={"format": "pt"})
-            shards[fname] = {"sha256": sha256_file(tmp / fname), "size": (tmp / fname).stat().st_size}
             where.update({n: fname for n in names})
+        shards = {fname: {"sha256": sha, "size": (tmp / fname).stat().st_size}
+                  for fname, sha in zip(files, sha256_files(tmp / f for f in files))}
         model.config.save_pretrained(tmp)
         quantized = {n: {"fmt": m.fmt, "orig_shape": list(m.orig_shape), "group": int(m.group),
                          "bias": m.bias is not None}
@@ -346,15 +346,16 @@ def remove_leftovers(folder: Path, *, log=None) -> None:
 def verify_shards(folder: Path, manifest: dict) -> None:
     """sha256 of every shard against the manifest; PreparedBaseError naming the first shard that differs."""
     folder = Path(folder)
-    for fname, meta in sorted((manifest.get("shards") or {}).items()):
-        p = folder / fname
-        if not p.is_file():
-            raise PreparedBaseError(f"prepared base {folder}: shard {fname} is missing")
-        got = sha256_file(p)
+    shards = sorted((manifest.get("shards") or {}).items())
+    missing = next((i for i, (fname, _) in enumerate(shards) if not (folder / fname).is_file()), None)
+    there = shards[:missing]  # (a damaged shard before the missing one is named first)
+    for (fname, meta), got in zip(there, sha256_files(folder / fname for fname, _ in there)):
         if got != meta.get("sha256"):
             raise PreparedBaseError(
                 f"prepared base {folder}: shard {fname} fails its sha256 check (manifest {meta.get('sha256')}, file "
                 f"{got}). The file is damaged; delete {folder} so the base is prepared again from the original.")
+    if missing is not None:
+        raise PreparedBaseError(f"prepared base {folder}: shard {shards[missing][0]} is missing")
 
 
 def build_skeleton(folder: Path, manifest: dict, dtype: torch.dtype) -> nn.Module:

@@ -203,8 +203,38 @@ def display_state(status: dict | None, running: bool, started: float | None = No
     return value or "none"
 
 
+_run_rows: dict[str, tuple[tuple[int, int, int], dict]] = {}  # status.json -> ((inode, mtime_ns, size), row)
+
+
+def _run_row(folder: Path) -> dict | None:
+    """One row of list_runs, parsed again only when status.json was replaced (the trainer writes a new file each time,
+    so its inode, time or size differs)."""
+    path = folder / STATUS_FILE
+    try:
+        info = path.stat()
+    except OSError:
+        _run_rows.pop(str(path), None)
+        return None
+    key = (info.st_ino, info.st_mtime_ns, info.st_size)
+    hit = _run_rows.get(str(path))
+    if hit is not None and hit[0] == key:
+        return hit[1]
+    status = read_status(folder)
+    if status is None:  # half-written or briefly locked: look again next time
+        return None
+    row = {
+        "name": folder.name, "path": str(folder), "state": str(status.get("state") or ""),
+        "step": status.get("step") or 0, "steps": status.get("steps") or 0,
+        "updated": status.get("updated") or info.st_mtime, "started": status.get("started") or 0.0,
+        "status": {k: status[k] for k in ("state", "updated", "checkpoints") if k in status},
+    }
+    _run_rows[str(path)] = (key, row)
+    return row
+
+
 def list_runs(output_root: str | Path) -> list[dict]:
-    """The run folders under `output_root` that have a status.json, newest first."""
+    """The run folders under `output_root` that have a status.json, newest first. `status` in a row has the few keys
+    of it that display_state and export_page.checkpoint_rows read."""
     root = Path(output_root)
     runs = []
     try:
@@ -214,18 +244,9 @@ def list_runs(output_root: str | Path) -> list[dict]:
     for d in entries:
         if not d.is_dir() or d.name.startswith((".", "_")):
             continue
-        status = read_status(d)
-        if status is None:
-            continue
-        try:
-            mtime = (d / STATUS_FILE).stat().st_mtime
-        except OSError:
-            mtime = 0.0
-        runs.append({
-            "name": d.name, "path": str(d), "state": str(status.get("state") or ""),
-            "step": status.get("step") or 0, "steps": status.get("steps") or 0,
-            "updated": status.get("updated") or mtime, "started": status.get("started") or 0.0,
-        })
+        row = _run_row(d)
+        if row is not None:
+            runs.append(dict(row))
     runs.sort(key=lambda r: r["updated"], reverse=True)
     return runs
 
