@@ -1,8 +1,8 @@
 # New UI feature map (classic to new)
 
-The Trainer's web UI is being rewritten as a React front end (served at `/app/`) beside the classic NiceGUI UI (served
-at `/`). This map lists every feature of the classic UI, where it goes in the new one, and the phase that brings it.
-Every row must be done before the new UI becomes the default (phase 8), and so must every row under
+The Trainer's web UI was rewritten as a React front end (served at `/app/`) beside the classic NiceGUI UI (served at
+`/classic`). Since 5.0.0 `/` opens the new UI. This map lists every feature of the classic UI, where it goes in the new one, and the phase that brings it.
+Every row had to be done before the new UI became the default (phase 8, 5.0.0), and so did every row under
 "Overhaul (before 5.0.0)" below.
 
 **Keep it current:** every Trainer change that adds or moves a feature of the classic UI adds or edits its row here,
