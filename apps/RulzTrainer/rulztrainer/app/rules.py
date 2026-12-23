@@ -1575,8 +1575,10 @@ class RulesEngine:
 
         cleared = []
         if foreign("sample_model_path"):
+            own = self.w["sample_model_path"].value in {m["path"] for m in ARCH_SAMPLE_MODEL.values()}
             self.w["sample_model_path"].value = ""
-            cleared.append("sampling model")
+            if not own:  # (the one follow_family_sample_model set goes without a word)
+                cleared.append("sampling model")
         for key, mode, label in (("turbo_lora", "turbo_mode", "turbo LoRA"),
                                  ("sample_lora", "sample_lora_mode", "sampling LoRA"),
                                  ("training_adapter", "adapter_mode", "training adapter")):
