@@ -220,8 +220,8 @@ def replicate(model: nn.Module, device: torch.device, *, block_swap: int = 0) ->
 
     With `block_swap` on a GPU the first block_swap decoder layers stay in RAM, as place() leaves them: the copy gets
     its own Parameter / buffer objects over the SAME RAM storage (frozen weights are never written; block swap
-    rebinds `.data` per Parameter object, so the two copies' swaps never see each other's), and its own block swap
-    then pins its own copy. Call it before inject_lora and apply_memory: each copy gets its own LoRA, seam, memory
+    rebinds `.data` per Parameter object, so the two copies' swaps never see each other's), and the
+    trainer points it at the first copy's page-locked tensors (seam.share_swapped) before its own block swap. Call it before inject_lora and apply_memory: each copy gets its own LoRA, seam, memory
     state and activation offload."""
     import copy
 
