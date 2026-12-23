@@ -35,7 +35,7 @@ new UI.
 | Previous Runs | Queue again on the Fleet, with the upload check | Runs > Queue again > Queue on: Fleet (plan, then confirm) | parity | done (4.105.0) |
 | Previous Runs | Import old runs (and the start-up import) | Runs list > Import old runs; the server starts the import once | parity | done (4.105.0) |
 | Previous Runs | Keep newest N, Make report, Export spreadsheet | Run page Files and actions | 2 | done |
-| Classic header | "Try the new UI" button; "Back to the classic UI" link in the new UI | Classic header; new UI settings menu | 2 (link: 1) | done (both move with the switch-over, 5.0.0) |
+| Classic header | "Back to the new UI" button; "Open the classic UI" link in the new UI | Classic header; new UI settings menu | 2 (link: 1) | done (swapped with the switch-over, 5.0.0) |
 | Wizard W:11992 (7 pages) | Goal, model cards, photos, training, samples and probes, extras, review | Train, Guided | 3 | done (4.94.0; seeds and estimates 4.95.0) |
 | Train tab W:20884 (17 sections) | Every setting | Train, All settings (schema-driven) | 3 | done (4.84.0) |
 | Train > Job | Config load/save/upload/download/reset, identity preset | Train: recipes, the config menu | 3 | done (config menu, identity preset 4.84.0; recipes 4.94.0) |
@@ -94,7 +94,7 @@ done and the owner has looked at them.
 | 4 | The run page (a band with a progress ring and key-number tiles, views as pills, newest pictures, charts side by side) and the Runs list (card rows, a ring for a running run) | done (4.133.0) |
 | 5 | The other pages (Compare, Datasets, GPUs, Settings, Help, Search) at the new scale, same layout | Compare, Blind compare, Your votes and Test LoRAs done (4.134.0); Datasets, GPUs and vast.ai, Send and the folder browser done (4.135.0); Settings, the dialogs, toasts, help, search, first run and the viewer done (4.136.0) |
 | 6 | Light theme and polish | Done: the light theme pass (4.143.0), the keyboard and screen-reader pass (4.144.0), the first-time pass over Guided (4.145.0), and the four new-UI pictures retaken at the 90% page size (no version of its own) |
-| 7 | 5.0.0: the new UI becomes the default | |
+| 7 | 5.0.0: the new UI becomes the default | done (5.0.0) |
 
 ## Routes and stored keys that must keep working
 

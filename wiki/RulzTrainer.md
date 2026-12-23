@@ -25,8 +25,8 @@ Model details, download sizes and how much graphics memory each needs are in
 Experimental: **MiniMax H3**, **P-H3-Image**, **MiniMax-H3-Image**, **SDXL** and the video models **PAN 2**, **Wan 2.2 TI2V-5B**, **Wan 2.2 T2V-A14B**, **Wan 2.2 I2V-A14B**, **LTX-2.3** and **LTX-2.5** (all ten experimental). The seven video models, MiniMax H3, PAN 2, the three Wan 2.2 models, LTX-2.3 and LTX-2.5, also train on video clips; LTX-2.3 and LTX-2.5 train sound as well. The trained files load in ComfyUI, with two exceptions: FIBO 2.0 LoRAs load in diffusers, and PAN 2 needs a ComfyUI build with PAN 2 support (see [ComfyUI](RulzTrainer-ComfyUI)).
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/RulzTrainer/docs/screenshots/01-train-dark.png" width="46%">
-  <img src="https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/RulzTrainer/docs/screenshots/04-monitor.png" width="46%">
+  <img src="https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/RulzTrainer/docs/screenshots/09-new-ui-guided.png" width="46%">
+  <img src="https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/RulzTrainer/docs/screenshots/11-new-ui-run-page.png" width="46%">
 </p>
 
 ## Start here
@@ -80,6 +80,7 @@ The full reference, with every option and the measurements behind the defaults, 
 
 | Version | What changed |
 | --- | --- |
+| 5.0.0 | **The new UI is what opens now.** The trainer's address (http://127.0.0.1:7870), the launcher and the tray icon open the new UI. The classic UI is still there, at `/classic`: **Open the classic UI** in the new UI's gear menu goes to it, and the button in the classic header, now **Back to the new UI**, returns. Runs, datasets, the queue and saved configs are the same in both. If you reach the trainer through a name of your own that is not in `RULZ_ALLOWED_HOSTS`, that name still opens the classic UI. |
 | 4.170.6 | **Faster CAME, Prodigy + Schedule-Free and LoRA averages.** The two optimizers step a LoRA's tensors of one shape together instead of one by one, which takes far fewer operations per step. A seed soup, *Average now* and post-hoc EMA work on small matrices instead of each layer's full weights when all files are LoRAs of a moderate rank. On an RTX 5060 Ti with made-up weights, a step over a rank 16 LoRA of 1,444 tensors went from 407 to 28 ms with CAME and from 522 to 24 ms with Prodigy + Schedule-Free, for about 0.2 GB more memory during the step, and an average of 8 files from 2.2 to 0.4 s. The result can differ from before by rounding. Not yet tried in a training run on a real model. |
 | 4.170.5 | **Faster start, lists and pages, from a speed audit.** *Start:* the first page is ready sooner, because the WebUI no longer loads PyTorch's compiler or compiles its own code again at every start. *Runs, Test LoRAs and Intruder reduction:* a long list of runs opens in a fraction of the time, as the settings and status of runs that did not change are not read again. *Monitor and Charts:* much less work every second on a long run, and the Compare page's step slider follows the pointer. *Before training:* a photo used at several resolutions, or for its crops and masks, is decoded once, and the identity loss no longer searches your reference photos for faces twice. *vast.ai:* a folder of small files sent through a Hugging Face bucket no longer waits 5 seconds per file, and the Fleet's regular look reads far fewer run records. What is trained and shown stays the same. |
 | 4.170.4 | **RulZ AI Trainer Optimizer shows a saved dataset check about two seconds sooner.** Reading the check no longer loads PyTorch. Training is unchanged. |
