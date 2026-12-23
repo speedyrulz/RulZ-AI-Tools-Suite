@@ -237,6 +237,7 @@ class NlfEngine:
             warm_box: Box = (160.0, 120.0, 480.0, 360.0)
             for _ in range(WARMUP_CALLS):
                 self._estimate_raw(noise, [warm_box])  # results are thrown away
+            self._give_back()
         except BaseException:
             model = weights = canon = idx = None  # so the cache can really be emptied
             self.unload()
@@ -298,6 +299,19 @@ class NlfEngine:
     # -- analysis --------------------------------------------------------------------------
 
     def analyse(self, image_rgb: np.ndarray, boxes: Sequence[Box] | None = None) -> list[Person]:
+        people = self._analyse(image_rgb, boxes)
+        self._give_back()
+        return people
+
+    def _give_back(self) -> None:
+        """Hand the card memory that PyTorch keeps for the next call back to the other programs: about
+        half a gigabyte, for as long as the model waits. It costs the next call under a millisecond."""
+        if self._device.type == "cuda":
+            import torch  # noqa: PLC0415
+
+            torch.cuda.empty_cache()
+
+    def _analyse(self, image_rgb: np.ndarray, boxes: Sequence[Box] | None) -> list[Person]:
         if self._model is None or self._weights is None:
             raise RuntimeError("NlfEngine.analyse called before load()")
         img = np.ascontiguousarray(image_rgb)
