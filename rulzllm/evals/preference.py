@@ -257,12 +257,12 @@ def sha256_files(paths) -> str:
 
 
 # ------------------------------------------------------------------------------------------------ encoding
-def _encode_side(tokenizer, prompt: list[dict], tools, text: str, max_tokens: int):
+def _encode_side(tokenizer, prompt: list[dict], tools, text: str, max_tokens: int, pieces=None):
     """(ids, labels) of the prompt + one assistant answer with only the answer's tokens labelled, or a reason."""
     from rulzllm.data.template import Renderer, TemplateError, answer_start
 
     messages = [*prompt, {"role": "assistant", "content": text}]
-    r = Renderer(tokenizer, messages, tools)
+    r = Renderer(tokenizer, messages, tools, pieces=pieces)
     try:
         a = r.render(len(messages) - 1, True)
         full = r.render(len(messages), False)
@@ -282,10 +282,14 @@ def _encode_side(tokenizer, prompt: list[dict], tools, text: str, max_tokens: in
 def encode_pairs(tokenizer, pairs: list[Pair], *, max_tokens: int) -> tuple[list[Encoded], Counter]:
     """Token ids and answer-only labels of both answers of every pair; the pairs the template or the length refuse
     are left out and counted by reason."""
+    from rulzllm.data.template import Pieces
+
     out: list[Encoded] = []
     refused: Counter = Counter()
+    pieces = Pieces(tokenizer)
     for p in pairs:
-        sides = [_encode_side(tokenizer, p.prompt, p.tools, t, max_tokens) for t in (p.chosen, p.rejected)]
+        pieces.forget()  # (the two answers share the prompt's)
+        sides = [_encode_side(tokenizer, p.prompt, p.tools, t, max_tokens, pieces) for t in (p.chosen, p.rejected)]
         bad = next((s for s in sides if isinstance(s, str)), None)
         if bad is not None:
             refused[bad] += 1

@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from . import cutting, formats, heldout, report
 from .batching import step_plan
 from .formats import DataError
+from .template import Pieces
 
 __all__ = ["Sample", "DatasetBuild", "DataError", "build_dataset", "step_plan", "fingerprint", "sample_id"]
 
@@ -192,13 +193,14 @@ def _conversation_samples(src: formats.SourceRead, kind: str, tokenizer, rep: re
                           *, max_tokens: int, long_sessions: str) -> list[tuple[Sample, None]]:
     """(sample, None) per kept row: a conversation has no text document."""
     out = []
+    pieces = Pieces(tokenizer)
     for row in src.rows:
         sid = sample_id(src.name, row.index, row.content_hash)
         if sid in seen:
             rep.refuse(REFUSE_DUPLICATE)
             continue
         enc = cutting.encode_conversation(tokenizer, row.messages, row.tools, max_tokens=max_tokens,
-                                          long_sessions=long_sessions)
+                                          long_sessions=long_sessions, pieces=pieces)
         if isinstance(enc, cutting.Refusal):
             rep.refuse(enc.reason, enc.full_length)
             continue
