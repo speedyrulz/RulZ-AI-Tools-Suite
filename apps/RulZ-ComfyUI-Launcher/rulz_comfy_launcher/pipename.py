@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
-from .model import default_config_dir
+from .configdir import default_config_dir
 
 PREFIX = b"RCL1 "            # a control message: PREFIX + one JSON object + b"\n"
 MAX_LINE = 64 * 1024         # longest control line (prefix and newline included)

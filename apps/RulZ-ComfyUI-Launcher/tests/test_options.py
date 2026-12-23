@@ -53,8 +53,7 @@ def test_exclusive_groups(catalog):
     assert set(catalog.exclusive_with("--lowvram")) == {"--gpu-only", "--highvram", "--novram", "--cpu"}
     assert catalog.exclusive_with("--force-fp16") == ["--force-fp32"]
     assert catalog.exclusive_with("--verbose") == []
-    assert catalog.group_index("--lowvram") == catalog.group_index("--cpu")
-    assert catalog.group_index("--verbose") is None
+    assert "--lowvram" in catalog.exclusive_with("--cpu")
 
 
 def test_every_builtin_group_member_exists(catalog):

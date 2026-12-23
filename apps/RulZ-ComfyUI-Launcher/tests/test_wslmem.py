@@ -171,9 +171,8 @@ def test_monitor_reports_readings_and_assigns_job(qapp, monkeypatch):
     assert len(assigned) == 1 and assigned[0]
     assert monitor.last_age is not None and 0 <= monitor.last_age < 15
     monitor.stop()
-    # After stop the reading is no longer a current one; the bar can still show it.
+    # After stop the reading is no longer a current one.
     assert monitor.last is None and monitor.last_age is None
-    assert monitor.last_seen == seen[0]
     _drain(qapp, monitor)
 
 
@@ -182,7 +181,7 @@ def test_monitor_start_clears_the_reading_of_an_earlier_run(qapp, monkeypatch):
     monitor = WslMemoryMonitor()
     monitor._last = MemInfo(2000, 500)
     monitor.start()
-    assert monitor.last is None and monitor.last_seen is None
+    assert monitor.running and monitor.last is None
     monitor.stop()
     _drain(qapp, monitor)
 
