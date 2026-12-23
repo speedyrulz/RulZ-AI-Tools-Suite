@@ -1801,6 +1801,10 @@ def fetch_status(rel: str, size=None, again: bool = True) -> dict:
     return out
 
 
+SMALL_FETCH = 64 * 1024 * 1024  # bytes: file-fetch waits a moment for a file up to this size
+SMALL_FETCH_WAIT = 3.0  # seconds
+
+
 def cmd_file_fetch(args) -> int:
     """Start (or find already going) a detached download of a signed address into models/sent. The address, size and
     checksum come in the sent config (stdin of this program); the child gets them through a pipe. Answers with
@@ -1842,7 +1846,12 @@ def cmd_file_fetch(args) -> int:
         proc.stdin.write((json.dumps(child) + "\n").encode("utf-8"))
         proc.stdin.close()
     time.sleep(0.5)
-    show(fetch_status(rel, size))
+    now = fetch_status(rel, size)
+    end = time.monotonic() + SMALL_FETCH_WAIT
+    while size <= SMALL_FETCH and now["state"] in ("starting", "running") and time.monotonic() < end:
+        time.sleep(0.1)  # a small file is here in a moment: said in this answer, not in another connection's
+        now = fetch_status(rel, size)
+    show(now)
     return 0
 
 

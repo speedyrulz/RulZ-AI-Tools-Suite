@@ -443,6 +443,29 @@ class ResultView(QWidget):
 
 
 # ------------------------------------------------------------------ dialog
+_last_photo: tuple[tuple, np.ndarray] | None = None   # (path, size, date) and the pixels _reference() gave
+
+
+def _reference(path: str) -> np.ndarray | None:
+    """The reference photo's pixels, scaled down for the analysis; None when it can't be read. The last
+    one is kept: the dialog loads it again each time it opens, and a large photo takes most of a second."""
+    global _last_photo
+    try:
+        st = os.stat(path)
+        key = (path, st.st_size, st.st_mtime_ns)
+    except OSError:
+        key = None
+    if key is not None and _last_photo is not None and _last_photo[0] == key:
+        return _last_photo[1]
+    img = load_image(path)
+    if img is None:
+        return None
+    rgb = qimage_to_rgb(downscale(img))
+    if key is not None:
+        _last_photo = (key, rgb)
+    return rgb
+
+
 class ColorMatchDialog(QDialog):
     """Pick skin samples on the frame and a reference photo; returns the fitted tables."""
 
@@ -528,11 +551,11 @@ class ColorMatchDialog(QDialog):
             self._load_photo(p)
 
     def _load_photo(self, path: str):
-        img = load_image(path)
-        if img is None:
+        rgb = _reference(path)
+        if rgb is None:
             QMessageBox.warning(self, "Reference photo", f"Could not read:\n{path}")
             return
-        self.ref_rgb = qimage_to_rgb(downscale(img))
+        self.ref_rgb = rgb
         self.r_view.set_image(self.ref_rgb)
         self.photo_label.setText(path)
         _settings().setValue("ref_photo", path)

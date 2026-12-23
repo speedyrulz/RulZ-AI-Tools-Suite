@@ -45,6 +45,7 @@ import json
 import os
 import re
 import secrets
+import socket
 import subprocess
 import sys
 import threading
@@ -889,6 +890,16 @@ class Tray:
         return 0
 
 
+def port_listens(port: int, timeout: float = 0.5) -> bool:
+    """Whether any program listens on this PC's ``port``. A listening one takes the connection at once, but Windows needs
+    2 seconds to report that nobody does, so the HTTP questions below waited out their full time at every start."""
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout).close()
+        return True
+    except OSError:
+        return False
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     os.chdir(Path(__file__).resolve().parent)  # the app's folder: relative --icon / --log / program paths read from it
@@ -904,11 +915,12 @@ def main(argv: list[str] | None = None) -> int:
         tray.quit_event = create_quit_event(quit_event_name(args.name, args.port))
         if not tray.quit_event:
             tray.log("the quit event could not be created: only the icon's Quit can end this tray")
-        if is_our_app(args.port):  # a copy runs already (console mode, an old tray)
+        taken = port_listens(args.port)
+        if taken and is_our_app(args.port):  # a copy runs already (console mode, an old tray)
             if not background_mode():
                 webbrowser.open(local_url(args.port))
             return 0
-        if http_answers(local_url(args.port, STATUS_PATH), 1.5):  # something else answers on our port
+        if taken and http_answers(local_url(args.port, STATUS_PATH), 1.5):  # something else answers on our port
             tray.fail(f"{args.name} can't start: port {args.port} is already in use by another program. Close it, "
                       f"or start {args.name} on another port.")
             return 1

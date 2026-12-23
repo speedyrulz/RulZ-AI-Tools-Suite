@@ -439,6 +439,7 @@ def build_command(info: VideoInfo, start: float, end: float,
         if s.codec == "hevc_nvenc":
             cmd += ["-tag:v", "hvc1"]
         filters = video_filters(info, s)
+        skip_to_start(filters, start - k)
         if s.fps:
             filters.insert(0, trim_before_fps(start - k + duration))
         lag = made_up_lag(info) if sound else 0.0
@@ -473,11 +474,21 @@ def trim_before_fps(end: float) -> str:
     return f"trim=end={max(end - 0.001, 0.0):.6f}"
 
 
-def drops_frames(info: VideoInfo, rate: str) -> bool:
-    """Whether the output rate is below the source's: the fps filter then goes first, so the steps after it
-    skip the dropped frames."""
+def skip_to_start(filters: list[str], offset: float) -> None:
+    """Put a trim in the chain that drops the frames between the keyframe and the clip start, so the steps
+    after it don't work on frames nobody sees (the output -ss drops them only after the last filter).
+    offset: the clip start on the filters' clock. A millisecond early: the output -ss makes the exact cut.
+    It goes behind the frame-rate filter, which lays its frames by the ones before the start."""
+    at = next((i + 1 for i, f in enumerate(filters) if f.startswith("fps=")), 0)
+    if offset > 0.002 and at < len(filters):
+        filters.insert(at, f"trim=start={offset - 0.001:.6f}")
+
+
+def adds_no_frames(info: VideoInfo, rate: str) -> bool:
+    """Whether the output rate is the source's or below it: the fps filter then goes first, so the steps
+    after it skip the dropped frames and the ones before the clip start (see skip_to_start)."""
     try:
-        return float(Fraction(rate)) < info.fps - 1e-3
+        return float(Fraction(rate)) <= info.fps + 1e-3
     except (ValueError, ZeroDivisionError):
         return False
 
@@ -491,7 +502,7 @@ def video_filters(info: VideoInfo, s: ExportSettings) -> list[str]:
     # ffmpeg auto-applies the source's own rotation flag when re-encoding,
     # so only the app-chosen rotation needs a filter.
     filters = []
-    fps_early = bool(s.fps) and drops_frames(info, s.fps)
+    fps_early = bool(s.fps) and adds_no_frames(info, s.fps)
     if fps_early:
         filters.append(f"fps={s.fps}")
     if s.rotation:
@@ -590,6 +601,7 @@ def build_frames_command(info: VideoInfo, start: float, end: float, out_dir: str
     k = seek_keyframe(info, start)
     duration = max(end - start, 0.0)
     filters = frames_filters(info, s)
+    skip_to_start(filters, start - k)
     return ["ffmpeg", "-y", "-hide_banner", "-nostats", "-progress", "pipe:1",
             *upright_input(info), *reencode_input(info, start), "-i", src,
             "-ss", f"{max(start - k, 0.0):.6f}", "-t", f"{duration:.6f}",
@@ -762,7 +774,7 @@ def build_piped_commands(info: VideoInfo, start: float, end: float, out_path: st
     matrix = colour_matrix(info)
 
     dec_filters = [] if frames else [trim_before_fps(offset + duration)]
-    fps_early = not frames and drops_frames(info, rate)
+    fps_early = not frames and adds_no_frames(info, rate)
     if fps_early:
         dec_filters.append(f"fps={rate}")
     if base_rotation:
@@ -783,6 +795,7 @@ def build_piped_commands(info: VideoInfo, start: float, end: float, out_path: st
                            f":in_color_matrix={matrix}:in_range={in_range}:out_range=full")
     raw_fmt = "yuv420p" if yuv else "rgb24"
     dec_filters.append(f"format={raw_fmt}")
+    skip_to_start(dec_filters, offset)
 
     def decoder(hwaccel: bool) -> list[str]:
         cmd = ["ffmpeg", "-hide_banner", "-nostats", "-loglevel", "error"]

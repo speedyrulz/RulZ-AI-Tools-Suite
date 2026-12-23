@@ -29,6 +29,7 @@ from .core.tiltshift import BLUR_SHAPES
 PRESET_KIND = "rulz-distortion-repair"
 PRESET_VERSION = 1
 MAPPER_CACHE = 4
+_CV_TURN = {1: cv2.ROTATE_90_CLOCKWISE, 2: cv2.ROTATE_180, 3: cv2.ROTATE_90_COUNTERCLOCKWISE}
 
 
 # ------------------------------------------------------------------ orientation
@@ -36,6 +37,13 @@ def orient(px: np.ndarray, rot_cw: int, flip: bool) -> np.ndarray:
     """Turn px clockwise by rot_cw degrees (a multiple of 90), then mirror it left-right.
     The same transform the main window applies to its preview (QTransform.rotate, then mirrored)."""
     k = (int(rot_cw) // 90) % 4
+    # (a picture: the same result, several times faster)
+    if px.dtype == np.uint8 and px.ndim == 3 and px.shape[2] == 3 and px.size:
+        if k == 2 and flip:
+            return px[::-1]      # (only upside down)
+        if k:
+            px = cv2.rotate(px, _CV_TURN[k])
+        return cv2.flip(px, 1) if flip else px
     if k:
         px = np.rot90(px, -k)
     if flip:

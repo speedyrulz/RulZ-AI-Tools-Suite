@@ -2,7 +2,7 @@
 import type { MergeSourceKind } from '@shared/merge'
 import { subfolderOf } from '../merge/modelFiles'
 import { win32 } from 'node:path'
-import { walkFiles } from '../win/walk'
+import { compareNames, walkFileNames } from '../win/walk'
 
 const EXT = '.safetensors'
 // eslint-disable-next-line no-control-regex
@@ -15,7 +15,7 @@ const CONTROL = /[\u0000-\u001f\u007f]/
  */
 export async function listModelNames(modelsAbs: string, kind: MergeSourceKind): Promise<string[]> {
   const dir = win32.join(modelsAbs, subfolderOf(kind))
-  const files = await walkFiles(dir, { include: (_rel, name) => name.toLowerCase().endsWith(EXT) && name.length > EXT.length })
+  const files = await walkFileNames(dir, { include: (_rel, name) => name.toLowerCase().endsWith(EXT) && name.length > EXT.length })
   const out = new Set<string>()
   for (const f of files) {
     const name = f.rel.split('\\').join('/')
@@ -23,5 +23,5 @@ export async function listModelNames(modelsAbs: string, kind: MergeSourceKind): 
     if (name.split('/').some((p) => p === '' || p === '.' || p === '..')) continue
     out.add(name)
   }
-  return [...out].sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base', numeric: true }) || (a < b ? -1 : a > b ? 1 : 0))
+  return [...out].sort(compareNames)
 }

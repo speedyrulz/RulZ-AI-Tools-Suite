@@ -183,18 +183,22 @@ def build_helper_script(run_dir: str, token: str, tail_lines: int | None, pid: i
         f"RCL_B=$(cat {BOOT_ID_FILE} 2>/dev/null)",
         *where,
         # --pid: tail also ends when this script does, whatever ends it.
-        f'tail {first} -F --pid=$$ -- {log} 2>/dev/null &',
+        f'tail {first} -F -s 0.2 --pid=$$ -- {log} 2>/dev/null &',
         "RCL_T=$!",
+        # A pause without a new process: a read that times out on a pipe nothing is written to. Where that pipe
+        # cannot be made, sleep.
+        "exec {RCL_W}<> <(:)",
+        'rcl_pause() { read -r -t "$1" -u "$RCL_W" 2>/dev/null; [ $? -gt 128 ] || sleep 1; }',
         f"RCL_P={int(pid) if known else 0}",
         f"RCL_S={start if known else ''}",
         f"RCL_BO={boot_id if known else ''}",
         'if [ "$RCL_P" = 0 ]; then',
-        '  while [ ! -s "$RCL_D/pid" ]; do sleep 0.5; done',
+        '  while [ ! -s "$RCL_D/pid" ]; do rcl_pause 0.1; done',
         '  read -r RCL_P RCL_S RCL_BO < "$RCL_D/pid"',
         "fi",
         'case "$RCL_P" in ""|*[!0-9]*) RCL_P=0 ;; esac',
         "printf 'rcl-pid %s %s %s\\n' \"$RCL_P\" \"$RCL_S\" \"$RCL_BO\" >&2",
-        # What _START_TIME reads (the 20th word after the process name), with bash alone: this runs every second
+        # What _START_TIME reads (the 20th word after the process name), with bash alone: this runs 4 times a second
         # as long as the server does, and sed and cut would be about four new processes each time.
         "rcl_same() {",
         "  local s",
@@ -203,8 +207,8 @@ def build_helper_script(run_dir: str, token: str, tail_lines: int | None, pid: i
         "  set -- $s",
         '  [ "${20}" = "$RCL_S" ]',
         "}",
-        'while [ "$RCL_P" != 0 ] && [ -n "$RCL_S" ] && [ "$RCL_BO" = "$RCL_B" ] && rcl_same; do sleep 1; done',
-        "sleep 1",   # the last lines of the log reach tail first
+        'while [ "$RCL_P" != 0 ] && [ -n "$RCL_S" ] && [ "$RCL_BO" = "$RCL_B" ] && rcl_same; do rcl_pause 0.25; done',
+        "rcl_pause 0.5",   # the last lines of the log reach tail first
         'kill "$RCL_T" 2>/dev/null',
         'wait "$RCL_T" 2>/dev/null',
         f"printf 'rcl-end %s\\n' {token} >&2",

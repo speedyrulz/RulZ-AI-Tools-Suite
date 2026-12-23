@@ -1,7 +1,7 @@
 """The instance's side of "Send to vast.ai". Standard library only, Python 3.8+.
 
 RulZ Huggingface Manager pipes this file into ``python -`` over ssh on every call, with the call's arguments written
-into ``PAYLOAD`` below (base64 JSON), so nothing has to be installed on the instance beforehand and the instance always
+into ``PAYLOAD`` below (compressed JSON as base64), so nothing has to be installed on the instance beforehand and the instance always
 runs the same version as the app. Arguments never go on the command line: the Hugging Face token travels in this
 program's text on stdin, and the background download gets it through its environment only.
 
@@ -32,6 +32,7 @@ import tempfile
 import threading
 import time
 import traceback
+import zlib
 
 PAYLOAD = ''
 
@@ -216,17 +217,19 @@ def gpu_names() -> list:
 
 
 def cmd_info(p: dict) -> dict:
+    gpus = gpu_names()  # up to 10 s: before the transfer list, which the page shows as it is now
     jobs = list_jobs()
     return {
         'hostname': os.uname().nodename if hasattr(os, 'uname') else '',
         'home': os.path.expanduser('~'),
         'python': sys.executable, 'python_version': '%d.%d.%d' % sys.version_info[:3],
-        'gpus': gpu_names(),
+        'gpus': gpus,
         'workspace': disk('/workspace') if os.path.isdir('/workspace') else None,
         'home_disk': disk('~'),
         'hf_home': hf_home_candidates(),
         'suggestions': suggestions(),
         'running': sum(1 for j in jobs if j.get('state') not in FINAL),
+        'jobs': jobs,  # saves the page a second login just for this list
     }
 
 
@@ -861,7 +864,7 @@ def main() -> None:
     if len(sys.argv) >= 3 and sys.argv[1] == '--run':
         Runner(sys.argv[2]).run()
         return
-    payload = json.loads(base64.b64decode(PAYLOAD).decode('utf-8')) if PAYLOAD else {'cmd': 'info'}
+    payload = json.loads(zlib.decompress(base64.b64decode(PAYLOAD)).decode('utf-8')) if PAYLOAD else {'cmd': 'info'}
     cmd = payload.get('cmd')
     try:
         if cmd == 'watch':

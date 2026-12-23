@@ -615,9 +615,12 @@ async def build() -> None:
         async def refresh_tally() -> None:
             """The tally and its Keep buttons: outside blind mode only."""
             tally_card.clear()
+            view["tallied"] = tallied = view.get("tallied", 0) + 1  # a newer call replaces this one while it waits
             if blind_switch.value:
                 return
             table = await run.io_bound(votes.tally, root)
+            if tallied != view["tallied"]:
+                return
             rows = sorted(table.items(), key=lambda kv: (-(kv[1]["wins"] - kv[1]["losses"]), -kv[1]["wins"], kv[0]))
             with tally_card:
                 with card("Votes", "how_to_vote", "Blind votes only; the latest vote of each comparison counts."):
@@ -714,7 +717,7 @@ async def build() -> None:
             """A change handler that ignores the changes the page makes itself (see view["quiet"])."""
             return lambda _: None if view.get("quiet") else fn(*args)
 
-        await load_runs()
+        # before the first load: it waits for files, and a choice made meanwhile must not be lost
         group_select.on_value_change(when_user(group_changed))
         picks["a_run"].on_value_change(when_user(run_changed, "a"))
         picks["b_run"].on_value_change(when_user(run_changed, "b"))
@@ -722,3 +725,4 @@ async def build() -> None:
         picks["b_step"].on_value_change(when_user(choices_changed))
         pair_select.on_value_change(when_user(pair_changed))
         blind_switch.on_value_change(lambda _: blind_changed())
+        await load_runs()

@@ -672,12 +672,14 @@ the `current` topic, which the list lays over its row.
 ### `GET /api/v1/runs/{id}/pictures`
 
 ```json
-{"rev", "source": "folder" | "kept" | "none",
+{"rev", "images_rev", "source": "folder" | "kept" | "none",
  "probes":  [{"step", "summary", "images": [{"url", "kind", "seed", "person"?, "racer"?, "prompt"?, "face"?, "body"?, "combined"?}]}],
  "samples": [{"step", "summary", "images": [{"url", "media": "image|video|clip", "poster"?, "prompt_index"?, "racer"?, "score"?}]}],
  "newest":  [{"url", "media", "poster"?, "name", "modified", "score"?}]}
 ```
 
+- `images_rev`: the `run.images` topic's rev, taken just before the answer was read: the page reads the answer again only
+  when the topic says another one.
 - `probes` and `samples`: newest step last, grouped as the classic galleries group them (webui's `probe_steps` and
   `sample_steps`, through hooks), with each image's own scores. `newest`: the Samples tab's list (the folder's
   `samples/` pictures, newest first, at most 120; a video or clip beside a still as `sample_media` pairs them).

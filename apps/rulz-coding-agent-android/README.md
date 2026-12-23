@@ -227,6 +227,10 @@ from that source), or with the phone plugged in and USB debugging on: `adb insta
 Set `ANDROID_HOME` to the SDK folder, or create `android/local.properties` with `sdk.dir=C:\\Users\\you\\AppData\\Local\\Android\\Sdk`.
 To work on it in Android Studio: `npx cap open android`.
 
+The APK isn't debuggable, so it starts faster. To attach a debugger or open the page in `chrome://inspect`, build with
+`node scripts/gradle.mjs assembleDebug -PdevBuild` (in Android Studio, add `devBuild=true` to your own
+`~/.gradle/gradle.properties`).
+
 ## Releasing
 
 The app lives in `apps/rulz-coding-agent-android` of the RulZ AI Tools Suite repository. Bump `version` in

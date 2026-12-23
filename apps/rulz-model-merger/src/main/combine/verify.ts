@@ -4,7 +4,11 @@
 // not from the script, so a mistake in one of the two shows. Math.fround after every operation makes each one the float32
 // operation the contract asks for.
 import { createHash } from 'node:crypto'
+import { read } from 'node:fs'
 import { open, type FileHandle } from 'node:fs/promises'
+import { availableParallelism } from 'node:os'
+import { promisify } from 'node:util'
+import { Worker } from 'node:worker_threads'
 import type { CombineRecipe } from '@shared/combine'
 import { readSafetensorsHeader, type SafetensorsHeader } from '../models/safetensors'
 import { COMBINE_WIDTH, dataOrder, numel, type PlanTensor } from './plan'
@@ -327,10 +331,12 @@ export interface PickLimits {
 }
 
 /** Measured 2026-12-16 on FLUX.2 Klein 9B (bf16, two fine-tunes, with the version before Windows, which read the files over a
- *  network path): about 5.5 s for a layer of 67 M values, 29 to 32 s and 0.9 GiB of memory for all 16 picked layers. */
+ *  network path), on one thread: about 5.5 s for a layer of 67 M values, 29 to 32 s and 0.9 GiB of memory for all 16 picked
+ *  layers. */
 export const PICK_LIMITS: PickLimits = { layers: 16, layerValues: 110e6, totalValues: 500e6, copies: 4, copyBytes: 16 * 1024 ** 2 }
 
-/** Memory the check may use for one layer: it holds the layer of every file and, for TIES, one float32 per value. */
+/** Memory the check may use for the layers it works on at one time: it holds the layer of every file and, for TIES, one
+ *  float32 per value. */
 const LAYER_BYTES = 1.5 * 1024 ** 3
 
 /** PICK_LIMITS with smaller layers when the files are many or wide (five fp32 fine-tunes: 50 M values instead of 110 M). */
@@ -391,6 +397,8 @@ export interface CombineVerifyRequest extends CombineNumbers {
   /** What the script reported: per fine-tune (from 1) its layers that hold no numbers at all, by their names in its file. */
   nonFinite?: ScriptNonFinite[]
   limits?: PickLimits
+  /** The bundled worker file (worker.ts), for helper threads; without it everything runs on the calling thread. */
+  workerPath?: string
 }
 
 /** Fine-tunes (by position, from 0) the script took as no change for the tensor at `i`, by its report. */
@@ -399,15 +407,20 @@ function reportedEmpty(req: CombineVerifyRequest, i: number): number[] {
   return (req.nonFinite ?? []).flatMap((n) => (from[n.tune - 1] !== undefined && n.layers.includes(from[n.tune - 1]) ? [n.tune - 1] : []))
 }
 
+const readFd = promisify(read)
+
 class File {
-  private constructor(
-    private readonly fh: FileHandle,
-    readonly header: SafetensorsHeader
+  /** `fd` is good in every thread of the process. `fh`: only in the thread that opened the file, which closes it. */
+  constructor(
+    readonly fd: number,
+    readonly header: SafetensorsHeader,
+    private readonly fh: FileHandle | null = null
   ) {}
 
   static async open(path: string): Promise<File> {
     const header = await readSafetensorsHeader(path)
-    return new File(await open(path, 'r'), header)
+    const fh = await open(path, 'r')
+    return new File(fh.fd, header, fh)
   }
 
   async read(key: string): Promise<Stored> {
@@ -417,20 +430,143 @@ class File {
     const bytes = new Uint8Array(new ArrayBuffer(size))
     const start = 8 + this.header.headerBytes + t.offsets[0]
     for (let got = 0; got < size; ) {
-      const r = await this.fh.read(bytes, got, Math.min(size - got, 16 * 1024 ** 2), start + got)
+      const r = await readFd(this.fd, bytes, got, Math.min(size - got, 16 * 1024 ** 2), start + got)
       if (r.bytesRead === 0) throw new Error('A model file ended while it was read for the check.')
       got += r.bytesRead
     }
     return { dtype: t.dtype, bytes }
   }
 
-  close(): Promise<void> {
-    return this.fh.close()
+  async close(): Promise<void> {
+    await this.fh?.close()
   }
 }
 
+/** How often a layer had to be read to match: 1 or 2, or 0 when it did not match the second time either. */
+type Reads = 0 | 1 | 2
+
+/** Checks; on a difference once more, as a read can go wrong too. */
+async function readsToMatch(once: () => Promise<boolean>): Promise<Reads> {
+  return (await once()) ? 1 : (await once()) ? 2 : 0
+}
+
+/** Computes the layer at `i` and compares it. `files`: the base model, the fine-tunes, the saved file. */
+function checkPicked(req: CombineVerifyRequest, i: number, files: File[]): Promise<Reads> {
+  const a = files[0]
+  const saved = files[files.length - 1]
+  const tunes = files.slice(1, -1)
+  const t = req.tensors[i]
+  const from = t.from ?? []
+  return readsToMatch(async () => {
+    const [base, held, ...theirs] = await Promise.all([a.read(t.key), saved.read(t.key), ...tunes.map((f, x) => f.read(from[x]))])
+    const r = checkLayer(t.name, req, base, theirs.map((s, x) => ({ ...s, weight: req.tunes[x].weight })), held)
+    // The fine-tunes taken as no change must be exactly those the script named for this layer.
+    return r.kind === req.kinds[i] && r.differsAt === null && (r.empty ?? []).join() === reportedEmpty(req, i).join()
+  })
+}
+
+// ---- Helper threads
+
+export interface CombineHelperRequest extends CombineVerifyRequest {
+  helper: true
+  /** The files the check worker has open. A helper opens none itself: a thread that is stopped while it opens a file leaves
+   *  the handle open until the app ends, and the saved file could then not be moved. */
+  files: Array<{ fd: number; header: SafetensorsHeader }>
+}
+
+/** A helper's answer about layer `i`; null when it could not tell (a failed read, no memory). */
+type HelperAnswer = { i: number; reads: Reads | null }
+
+/** The body of a helper thread: checks the layers it is sent, one at a time. */
+export function serveLayers(req: CombineHelperRequest, port: { on(e: 'message', f: (i: number) => void): unknown; postMessage(m: HelperAnswer): void }): void {
+  const files = req.files.map((f) => new File(f.fd, f.header))
+  port.on('message', (i) => {
+    checkPicked(req, i, files).then(
+      (reads) => port.postMessage({ i, reads }),
+      () => port.postMessage({ i, reads: null })
+    )
+  })
+}
+
+/** Helper threads worth starting for layers that need this much memory: one per core (half of the logical processors), at
+ *  most 3 as more gave nothing, and no more than there are layers that fit into memory together. 0 when only one would run. */
+export function helperCount(needs: number[], cores = availableParallelism()): number {
+  let used = 0
+  const together = [...needs].sort((x, y) => x - y).filter((n) => (used += n) <= LAYER_BYTES).length
+  const n = Math.min(3, Math.floor(cores / 2), together)
+  return n > 1 ? n : 0
+}
+
+/** Checks layers on `count` helper threads, as many at a time as fit into LAYER_BYTES. Never rejects: a layer the helpers
+ *  could not settle is missing from the result. After a wrong layer only those before it in the file are still checked, as
+ *  the first wrong one is reported. The threads have ended when this resolves, so the files can be closed. */
+async function checkOnHelpers(req: CombineHelperRequest, count: number, layers: number[], need: (i: number) => number, onRight: () => void): Promise<Map<number, Reads>> {
+  const found = new Map<number, Reads>()
+  const alive = new Set<Worker>()
+  /** The layer each busy helper works on. */
+  const running = new Map<Worker, number>()
+  // Largest first, so the threads end at about the same time.
+  const waiting = [...layers].sort((x, y) => need(y) - need(x))
+  let firstWrong = Infinity
+  let used = 0
+  let ended = false
+  try {
+    await new Promise<void>((resolve) => {
+      const next = (): void => {
+        if (ended) return
+        for (const w of alive) {
+          if (running.has(w)) continue
+          const at = waiting.findIndex((i) => i < firstWrong && (running.size === 0 || used + need(i) <= LAYER_BYTES))
+          if (at < 0) break
+          const [i] = waiting.splice(at, 1)
+          running.set(w, i)
+          used += need(i)
+          w.postMessage(i)
+        }
+        if (alive.size === 0 || ![...running.values(), ...waiting].some((i) => i < firstWrong)) {
+          ended = true
+          resolve()
+        }
+      }
+      const release = (w: Worker): void => {
+        const i = running.get(w)
+        if (i !== undefined) used -= need(i)
+        running.delete(w)
+      }
+      for (let n = 0; n < count; n++) {
+        let w: Worker
+        try {
+          w = new Worker(req.workerPath!, { workerData: req })
+        } catch {
+          break
+        }
+        alive.add(w)
+        w.on('message', ({ i, reads }: HelperAnswer) => {
+          if (ended) return
+          release(w)
+          if (reads !== null) found.set(i, reads)
+          if (reads === 0) firstWrong = Math.min(firstWrong, i)
+          else if (reads) onRight()
+          next()
+        })
+        // 'exit' always follows; without a listener the error would end this thread too.
+        w.on('error', () => undefined)
+        w.on('exit', () => {
+          alive.delete(w)
+          release(w)
+          next()
+        })
+      }
+      next()
+    })
+  } finally {
+    await Promise.all([...alive].map((w) => w.terminate().catch(() => 0)))
+  }
+  return found
+}
+
 /** Resolves with the sentence about what was checked; rejects with a plain sentence when the file is not right. */
-export async function verifyCombined(req: CombineVerifyRequest, onProgress: (done: number, total: number) => void = () => undefined): Promise<string> {
+export async function verifyCombined(req: CombineVerifyRequest, onProgress: (done: number, total: number) => void = () => undefined, cores = availableParallelism()): Promise<string> {
   const files: File[] = []
   try {
     for (const path of [req.a, ...req.tunes.map((t) => t.path), req.saved]) files.push(await File.open(path))
@@ -456,32 +592,36 @@ export async function verifyCombined(req: CombineVerifyRequest, onProgress: (don
     let done = 0
     let twice = 0
     onProgress(0, total)
-    /** Reads and checks; on a difference once more, as a read can go wrong too. */
-    const check = async (key: string, once: () => Promise<boolean>): Promise<void> => {
-      if (!(await once())) {
-        twice++
-        if (!(await once())) {
-          throw new Error(`The app computed the layer ${key} itself and got other values than the saved model holds, so the model was not kept. Try again. If it happens again, check this computer's memory and disk.`)
-        }
+    const right = (): void => onProgress(++done, total)
+    const settle = (key: string, reads: Reads): void => {
+      if (reads === 0) {
+        throw new Error(`The app computed the layer ${key} itself and got other values than the saved model holds, so the model was not kept. Try again. If it happens again, check this computer's memory and disk.`)
       }
-      onProgress(++done, total)
+      if (reads === 2) twice++
     }
+    // On helper threads first. What they could not settle is checked below, on this thread.
+    const perValue = files.map(widest).reduce((n, d) => n + (COMBINE_WIDTH[d] ?? 4), 4)
+    const need = (i: number): number => numel(req.tensors[i]) * perValue
+    const helpers = req.workerPath ? helperCount(layers.map(need), cores) : 0
+    const known = helpers
+      ? await checkOnHelpers({ ...req, helper: true, files: files.map(({ fd, header }) => ({ fd, header })) }, helpers, layers, need, right)
+      : new Map<number, Reads>()
+    // In the order of the file, so the first wrong layer is the one that is named.
     for (const i of layers) {
-      const t = req.tensors[i]
-      const from = t.from ?? []
-      await check(t.key, async () => {
-        const [base, held, ...theirs] = await Promise.all([a.read(t.key), saved.read(t.key), ...tunes.map((f, x) => f.read(from[x]))])
-        const r = checkLayer(t.name, req, base, theirs.map((s, x) => ({ ...s, weight: req.tunes[x].weight })), held)
-        // The fine-tunes taken as no change must be exactly those the script named for this layer.
-        return r.kind === req.kinds[i] && r.differsAt === null && (r.empty ?? []).join() === reportedEmpty(req, i).join()
-      })
+      const reads = known.get(i)
+      settle(req.tensors[i].key, reads ?? (await checkPicked(req, i, files)))
+      if (reads === undefined) right()
     }
     for (const i of copies) {
       const { key } = req.tensors[i]
-      await check(key, async () => {
-        const [x, y] = await Promise.all([a.read(key), saved.read(key)])
-        return Buffer.compare(x.bytes, y.bytes) === 0
-      })
+      settle(
+        key,
+        await readsToMatch(async () => {
+          const [x, y] = await Promise.all([a.read(key), saved.read(key)])
+          return Buffer.compare(x.bytes, y.bytes) === 0
+        })
+      )
+      right()
     }
     const all = req.tensors.filter((t) => t.from).length
     const parts = [`Read back from the saved file and complete. The app computed ${layers.length} of ${all} layers itself: the same, bit for bit.`]

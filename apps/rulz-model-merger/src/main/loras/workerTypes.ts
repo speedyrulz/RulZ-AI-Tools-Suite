@@ -9,6 +9,10 @@ export interface LoraWorkerRequest {
   appVersion: string
   /** Header SHA-256 of each input, in order (null when unknown); stored in the saved metadata. */
   inputHeaderSha256: Array<string | null>
+  /** This worker's own file, for the threads it starts; without it everything runs on one. */
+  workerPath?: string
+  /** Number of helper threads, 0 for none. Default: what suits the machine (helperCount). */
+  helpers?: number
 }
 
 export interface LoraWorkerDone {
@@ -20,6 +24,8 @@ export interface LoraWorkerDone {
   verify: { ok: boolean; message: string }
   /** The metadata the file was saved with (key "rulz_model_merger" holds the record JSON). */
   metadata: Record<string, string>
+  /** Layers that helper threads worked out (0 when all of it ran on one thread). */
+  helperLayers?: number
 }
 
 export type LoraWorkerMessage =
@@ -33,9 +39,11 @@ export interface RankTableWorkerRequest {
   inputs: Array<{ name: string; path: string; weight: number }>
   /** The rank chosen on the page; its row is always in the table. */
   rank: number
+  workerPath?: string
+  helpers?: number
 }
 
 export type RankTableWorkerMessage =
   | { type: 'progress'; done: number; total: number }
-  | { type: 'tableDone'; table: LoraRankTable }
+  | { type: 'tableDone'; table: LoraRankTable; helperLayers?: number }
   | { type: 'error'; message: string }

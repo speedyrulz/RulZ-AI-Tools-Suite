@@ -690,6 +690,14 @@ Notes on the app's own server: GPU numbers, custom node packs, memory, extra opt
 
 ## Recent versions
 
+- **0.32.1:** Speed fixes from a second audit. Shrinking LoRAs and the rank table took about 60 % less time in tests on a
+  4-thread processor: they use up to half of the processor's threads (at most 8) and need somewhat more memory. fp16 and
+  bf16 files stay the same; an fp32 result can differ in the last digits. Combine fine-tunes is up to a third faster on
+  models with many small layers, and the app's own check after it takes a little over half the time. The SSIM step of
+  sweep scores takes about a fifth of the time or less. The Quantize page no longer asks ComfyUI's Python again each
+  time it opens (**Check** always does), and reads a model file without loading torch. An unchanged model keeps its
+  checksum for the next build or verification until the app is closed, so damage on the disk that changes no file time
+  in between is not noticed then. **Save grid image** no longer freezes the window, and a long History opens faster.
 - **0.32.0:** The Sweep page has **Use both cards**: a sweep is split by prompt or seed over two NVIDIA cards, with a second
   server of the app on the other card. The grid and Results say which card made each row, and History names the two cards. See Sweeps.
 - **0.31.1:** Speed fixes from an audit. Merging fp16 LoRAs took about a ninth of the time in tests, and reducing the rank

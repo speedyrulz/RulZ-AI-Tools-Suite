@@ -275,9 +275,51 @@ def latent_key(path: Path, transparent: bool | None = None, colour: str | None =
     return _file_key(path) + ("|on-white" if transparent else "") + colour
 
 
-def load_image_fit(path: Path, w: int, h: int, src_box=None) -> Image.Image:
+def upright_picture(path: Path) -> Image.Image:
     img = Image.open(path)
-    img = to_rgb(ImageOps.exif_transpose(img))
+    return to_rgb(ImageOps.exif_transpose(img))
+
+
+class UprightPictures:
+    """upright_picture() for a list of files read in about this order, each decoded once for its neighbouring uses (a
+    picture at several training resolutions, its face and bust crops): one decode of a phone photo takes longer than
+    the fitting. A picture is kept only while a later use of it is left, and at most KEEP of them; get() may be called
+    from several threads. The pictures are shared: read them, do not change them."""
+
+    KEEP = 3
+
+    def __init__(self, paths):
+        import threading
+        from collections import Counter, OrderedDict
+
+        self.left = Counter(str(p) for p in paths)
+        self.held: OrderedDict = OrderedDict()  # path -> Future
+        self.lock = threading.Lock()
+
+    def get(self, path: Path) -> Image.Image:
+        from concurrent.futures import Future
+
+        key = str(path)
+        with self.lock:
+            self.left[key] -= 1
+            fut = self.held.pop(key, None)
+            mine = fut is None
+            if mine:
+                fut = Future()
+            if self.left[key] > 0:
+                self.held[key] = fut  # the latest used last
+                while len(self.held) > self.KEEP:
+                    self.held.popitem(last=False)
+        if mine:
+            try:
+                fut.set_result(upright_picture(path))
+            except BaseException as e:  # noqa: BLE001  (each use raises it, as each decode would)
+                fut.set_exception(e)
+        return fut.result()
+
+
+def load_image_fit(path: Path, w: int, h: int, src_box=None, pictures: UprightPictures | None = None) -> Image.Image:
+    img = upright_picture(path) if pictures is None else pictures.get(path)
     if src_box is not None:
         img = img.crop(tuple(int(round(v)) for v in src_box))
     return ImageOps.fit(img, (w, h), method=Image.Resampling.LANCZOS, centering=(0.5, 0.5))
@@ -1145,6 +1187,8 @@ def cache_latents(items: list[Item], cfg: TrainConfig, vae, progress=None, vaes:
     log.info("Caching latents: %d of %d images need encoding%s", len(todo), len(items),
              f" (split across {', '.join(str(d) for _, d in workers)})" if len(workers) > 1 else "")
 
+    pictures = UprightPictures(it.image for it in todo if it.frames <= 1 and not it.audio_only)
+
     def prepare(it):
         if it.audio_only or not video_missing(it, cfg, arch):  # a recording has no picture; a clip may need its sound only
             return None
@@ -1152,7 +1196,7 @@ def cache_latents(items: list[Item], cfg: TrainConfig, vae, progress=None, vaes:
             return load_clip_fit(it.image, it.frames, it.width, it.height, cfg, arch.video_fps,
                                  sound=bool(getattr(it, "has_audio", False)))
         try:
-            img = load_image_fit(it.image, it.width, it.height, it.src_box)
+            img = load_image_fit(it.image, it.width, it.height, it.src_box, pictures)
         except OSError as e:  # a truncated file passes the header scan and fails here, inside a worker thread
             raise OSError(f"The picture {it.image} cannot be read ({e}): remove or replace it, then start again") from e
         return torch.from_numpy(np.asarray(img).copy()).permute(2, 0, 1).float() / 127.5 - 1.0

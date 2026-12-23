@@ -434,7 +434,8 @@ function nodeStr(v: unknown): string | null {
  */
 export async function probeServer(
   url: string,
-  gpus: GpuInfo[],
+  /** A promise is waited for only when a server answered, so the probe need not wait for nvidia-smi. */
+  gpus: GpuInfo[] | Promise<GpuInfo[]>,
   opts: { fetch?: typeof fetch; timeoutMs?: number } = {}
 ): Promise<RunningServer | null> {
   let base: string
@@ -470,7 +471,7 @@ export async function probeServer(
     version: info.version,
     devices: info.devices,
     cudaDevice: info.cudaDevice,
-    gpuIndexes: matchGpuIndexes(info.devices, gpus),
+    gpuIndexes: matchGpuIndexes(info.devices, await gpus),
     own: false
   }
 }

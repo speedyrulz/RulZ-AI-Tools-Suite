@@ -11,7 +11,8 @@ import os
 import re
 import threading
 import time
-from collections import OrderedDict
+from collections import Counter, OrderedDict
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +38,21 @@ _SAMPLE_IMAGE = re.compile(r"step(\d{6})_(\d+)\.png$")
 # ---------------------------------------------------------------- cleaning status.json
 
 
+@lru_cache(maxsize=16384)
+def _lexical(text: str, root: str, folder: str, real: str) -> str | None:
+    """_relative's part that asks no disk: the path below folder (or real), None when its text is in neither. Kept: a
+    long run's status.json lists thousands of pictures, the same ones at every poll."""
+    joined = text if _ABS.match(text) else os.path.join(root, text)
+    norm = os.path.normcase(os.path.normpath(joined))
+    for base in (folder, real):
+        b = os.path.normcase(os.path.normpath(base))
+        if norm.startswith(b.rstrip("\\/") + os.sep):
+            rel = os.path.normpath(joined)[len(os.path.normpath(base)) + 1:].replace("\\", "/")
+            if safe_parts(rel) is not None:
+                return rel
+    return None
+
+
 def _relative(value: str, folder: Path, real: Path, touched: list | None = None) -> str | None:
     """A path the trainer wrote, relative to the run's folder with forward slashes; None when it is outside it. A
     relative path is the trainer's own (relative to the app folder, where it ran). Lexical first (no disk access); then,
@@ -45,14 +61,9 @@ def _relative(value: str, folder: Path, real: Path, touched: list | None = None)
     text = str(value)
     if not text or "\x00" in text:
         return None
-    joined = text if _ABS.match(text) else os.path.join(ROOT, text)
-    norm = os.path.normcase(os.path.normpath(joined))
-    for base in (folder, real):
-        b = os.path.normcase(os.path.normpath(str(base)))
-        if norm.startswith(b.rstrip("\\/") + os.sep):
-            rel = os.path.normpath(joined)[len(os.path.normpath(str(base))) + 1:].replace("\\", "/")
-            if safe_parts(rel) is not None:
-                return rel
+    rel = _lexical(text, str(ROOT), str(folder), str(real))
+    if rel is not None:
+        return rel
     parts = [p for p in re.split(r"[\\/]+", text) if p]
     if touched is not None:
         touched.append(text)
@@ -529,11 +540,12 @@ def pictures_answer(run: Run, hooks: Hooks) -> dict:
     scores = status.get("face_scores") or []
     by_name = {Path(sc["image"]).name: sc for sc in scores if isinstance(sc, dict) and sc.get("image")}
     out_samples = []
+    beside = _suffixes(folder)
     if hooks.sample_steps is not None:
         for step, (summary, items) in sorted(hooks.sample_steps(samples, scores, names).items()):
             images = []
             for group, path, title, _scores in items:
-                media = _media(run, folder, path, hooks)
+                media = _media(run, folder, path, hooks, beside)
                 m = _SAMPLE_IMAGE.search(Path(path).name)
                 img = {**media}
                 if m:
@@ -545,7 +557,7 @@ def pictures_answer(run: Run, hooks: Hooks) -> dict:
                     img["score"] = score
                 images.append(img)
             out_samples.append({"step": int(step), "summary": summary, "images": images})
-    newest = _newest(run, folder, by_name, hooks)
+    newest = _newest(run, folder, by_name, hooks, beside)
     own = getattr(run, "own_file", None)
     if getattr(run, "subrun", False) and own is not None:  # a race configuration: its own sample pictures only
         newest = [n for n in newest if own(f"samples/{n['name']}")]
@@ -554,10 +566,23 @@ def pictures_answer(run: Run, hooks: Hooks) -> dict:
     return out
 
 
-def _media(run: Run, folder: Path, rel: str, hooks: Hooks) -> dict:
+def _suffixes(folder: Path) -> dict[str, int]:
+    """{file name without its ending: how many files of samples/ have it}: a picture alone in it has no clip beside it.
+    One listing instead of a few looks at the disk for each of a long run's pictures."""
+    try:
+        with os.scandir(Path(folder) / "samples") as it:
+            return Counter(os.path.normcase(os.path.splitext(e.name)[0]) for e in it)
+    except OSError:
+        return {}
+
+
+def _media(run: Run, folder: Path, rel: str, hooks: Hooks, beside: dict[str, int]) -> dict:
     """{"url", "media": image|video|clip, "poster"?} of a sample picture: its mp4 or animated webp beside it, else the
-    still."""
+    still. beside: _suffixes of the folder."""
     still = {"url": _file_url(run, rel), "media": "image"}
+    sub, _, name = rel.rpartition("/")
+    if sub == "samples" and beside.get(os.path.normcase(os.path.splitext(name)[0]), 0) == 1:
+        return still
     if hooks.sample_media is None or contained(folder, rel) is None:
         return still
     try:
@@ -571,7 +596,7 @@ def _media(run: Run, folder: Path, rel: str, hooks: Hooks) -> dict:
             "poster": _file_url(run, rel)}
 
 
-def _newest(run: Run, folder: Path, by_name: dict, hooks: Hooks) -> list[dict]:
+def _newest(run: Run, folder: Path, by_name: dict, hooks: Hooks, beside: dict[str, int]) -> list[dict]:
     d = contained(folder, "samples", want_dir=True)
     if d is None:
         return []
@@ -585,7 +610,7 @@ def _newest(run: Run, folder: Path, by_name: dict, hooks: Hooks) -> list[dict]:
     rows.sort(reverse=True)
     out = []
     for mtime, name in rows[:NEWEST_LIMIT]:
-        item = {**_media(run, folder, f"samples/{name}", hooks), "name": name, "modified": mtime}
+        item = {**_media(run, folder, f"samples/{name}", hooks, beside), "name": name, "modified": mtime}
         score = _sample_score(by_name.get(name))
         if score is not None:
             item["score"] = score

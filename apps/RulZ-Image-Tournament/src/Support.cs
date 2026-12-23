@@ -638,15 +638,20 @@ namespace RulZ.ImageTournament
         // timer can write one pick while the next one's file work runs). Never throws: a failed prune only leaves
         // lines that resuming skips (their pick numbers no longer match).
         // Lines of another tournament (one replaced or abandoned) go too.
-        public static void Prune(string path, int tournament, int played)
+        public static void Prune(string path, int tournament, int played) { Prune(path, tournament, played, null); }
+
+        // current is asked while no line can be written: false if a pick was undone since `played` was read. The match may
+        // have been decided again by now, and that pick's line has a lower number than `played`; the next save prunes.
+        public static void Prune(string path, int tournament, int played, Func<bool> current)
         {
-            // Runs on the UI thread (from a save). A worker writing its line holds the gate (on a slow drive, for
+            // Runs on the UI thread too (from the save when closing). A worker writing its line holds the gate (on a slow drive, for
             // a while): then this prune is skipped rather than freezing the window; the next save prunes.
             if (!System.Threading.Monitor.TryEnter(Gate)) return;
             try
             {
                 try
                 {
+                    if (current != null && !current()) return;
                     if (!File.Exists(path)) return;
                     List<string> lines = JournalFile.ReadLines(path);
                     if (lines == null) return;

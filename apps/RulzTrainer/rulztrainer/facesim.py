@@ -287,17 +287,15 @@ class FaceScorer:
     # ------------------------------------------------------------ embeddings
     def _load_bgr(self, path: str | Path) -> tuple[np.ndarray, float]:
         """BGR array for the detector (thumbnailed to 2048 px) and the scale back to source pixels."""
-        from PIL import Image, ImageOps
-        from .pictures import to_rgb
+        from .pictures import upright
 
-        with Image.open(path) as im:
-            im = to_rgb(ImageOps.exif_transpose(im))
-            scale = 1.0
-            if max(im.size) > 2048:  # detector input is resized anyway; keep memory sane
-                full = max(im.size)
-                im.thumbnail((2048, 2048))
-                scale = full / max(im.size)
-            return np.asarray(im)[:, :, ::-1].copy(), scale
+        im = upright(path)
+        scale = 1.0
+        if max(im.size) > 2048:  # detector input is resized anyway; keep memory sane
+            full = max(im.size)
+            im.thumbnail((2048, 2048))
+            scale = full / max(im.size)
+        return np.asarray(im)[:, :, ::-1].copy(), scale
 
     FALLBACK_PADS = (2, 4)  # the image shrunk this many times on a canvas of its own size, when a face fills the frame
 

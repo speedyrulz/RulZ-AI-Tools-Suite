@@ -612,6 +612,8 @@ files are the same runs as full fine-tunes.
 
 ## Recent versions
 
+- **0.24.7:** **Compare page: early choices count.** A run, step or probe picked while the Compare page is still loading is
+  no longer ignored.
 - **0.24.5:** **Less GPU memory held, faster Stable Audio 3 renders.** After a sample set, HeartMuLa's audio codec (6.2 GB)
   and YuE2's (0.5 GB) move to system RAM instead of staying on the GPU for the rest of the training. Preparing songs for
   HeartMuLa needs under 0.3 GB for the codec's token table instead of 6.2 GB. Stable Audio 3 sampling takes 26 to 59 %

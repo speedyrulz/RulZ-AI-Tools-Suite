@@ -48,14 +48,14 @@ namespace RulZ.ImageTournament
 
         public bool IsFirst { get; private set; }
 
-        public SingleInstance(string dataFolder) : this(@"Local\" + PipeNameFor(dataFolder), PipeNameFor(dataFolder))
+        public SingleInstance(string dataFolder) : this(null, PipeNameFor(dataFolder))
         {
         }
 
-        // The tests pass their own names.
+        // The tests pass their own names. No mutex name: the pipe's, in this Windows session.
         internal SingleInstance(string mutexName, string pipeName)
         {
-            _mutexName = mutexName;
+            _mutexName = mutexName ?? @"Local\" + pipeName;
             _pipeName = pipeName;
             LockState state = GetLock();
             // Not there and not creatable: the copy holding it may have just ended. Once more; if it is still
