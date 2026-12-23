@@ -17,6 +17,7 @@ log = logging.getLogger("rulz_optimizer")
 IS_WINDOWS = sys.platform.startswith("win")
 DEFAULT_PORT = 8775
 ADVISORS = ("claude", "codex", "grok", "agy", "none")
+UI_LOOKS = ("old", "new")
 
 
 def expand(path) -> Path:
@@ -51,6 +52,8 @@ class Settings:
     last: dict = field(default_factory=dict)  # last model, folders, goals
     dark_mode: str = "dark"  # dark | light
     look_chosen: bool = False
+    ui: str = "old"  # old | new: the look of the page (0.39.0 preview); only "new" is written
+    recent_runs: list = field(default_factory=list)  # the new look's rail: the last run folders opened (written when any)
     host: str = "127.0.0.1"
     port: int = DEFAULT_PORT
 
@@ -124,6 +127,7 @@ def _clean(settings: Settings) -> None:
     if isinstance(settings.port, bool) or not 1 <= settings.port <= 65535:
         settings.port = DEFAULT_PORT
     settings.run_roots = [p for p in settings.run_roots if isinstance(p, str) and p.strip()]
+    settings.recent_runs = [p for p in settings.recent_runs if isinstance(p, str) and p.strip()]
     settings.last = {k: v for k, v in settings.last.items()
                      if isinstance(v, _LAST_TYPES.get(k, object)) and not (k == "vram_gb" and isinstance(v, bool))}
     if "folders" in settings.last:
@@ -168,8 +172,21 @@ def _load() -> Settings:
     result = Settings(**values)
     if result.advisor not in ADVISORS:
         result.advisor = defaults.advisor
+    if result.ui not in UI_LOOKS:
+        result.ui = defaults.ui
     _clean(result)
     return result
+
+
+def to_dict(settings: Settings) -> dict:
+    """What settings.json holds: every field, but the look only when it is the new one (the old look is the default
+    and is left out, so a settings file of 0.38.5 and one written now in the old look are the same)."""
+    data = asdict(settings)
+    if data.get("ui") != "new":
+        data.pop("ui", None)
+    if not data.get("recent_runs"):
+        data.pop("recent_runs", None)
+    return data
 
 
 def save() -> bool:
@@ -191,7 +208,7 @@ def save() -> bool:
         fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=path.stem + "-", suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(asdict(settings), fh, indent=2)
+                json.dump(to_dict(settings), fh, indent=2)
             os.replace(tmp_name, path)
         except BaseException:
             try:

@@ -36,6 +36,27 @@ can ask an AI assistant on your PC for a second opinion.
 5. **Settings**: the RulZ AI Trainer folder, the default AI helper, export folder, extra run folders. The look (dark
    or light) is the sun / moon button at the top right.
 
+## The new look (preview)
+
+0.39.0 brings a preview of the new RulZ look. Click **Try the new UI** at the top right to switch, and
+**Settings > Appearance > Back to the old UI** to go back. The old look stays the default. The page is not reloaded, so
+your recommendation, the open run, your ticks and a question that is still waiting for its answer stay as they are.
+
+![Recommend in the new look](docs/screenshots/08-new-look.png)
+
+- **A rail on the left** with Recommend, Runs, Ask AI and Knowledge, and Settings and the light / dark button at its
+  foot. On a phone it becomes a bar at the bottom.
+- **Recent runs**: the last five runs you opened, one click away.
+- **A running card** while the page is waiting for something (a folder scan, a dataset check, an AI question, a queue),
+  and a **trainer card** that says whether RulZ AI Trainer is found and its WebUI is running.
+- **Recommend** in two columns on a wide window: what you fill in at the left, the result at the right with Export at
+  the top.
+- **Runs** in three views, **Overview**, **Samples** and **Fix it**, with your mark and **Find runs** in the header.
+- **Knowledge** with an *On this page* list on a wide window.
+- **Page size** (75 to 110 %, 90 % at first) in Settings, kept per browser.
+
+The new look's icons are from [Lucide](https://lucide.dev) (ISC license, see `THIRD_PARTY_NOTICES.md`).
+
 ## Install and run
 
 ![The same settings table in the light look](docs/screenshots/06-light.png)
@@ -322,4 +343,5 @@ trainer key list with default off. The Optimizer never turns it on in a recommen
 
 ## License
 
-MIT, except the RulZ name and logo (see `LOGO-NOTICE.md`).
+MIT, except the RulZ name and logo (see `LOGO-NOTICE.md`). The new look's icons are Lucide's (ISC): see
+`THIRD_PARTY_NOTICES.md`.

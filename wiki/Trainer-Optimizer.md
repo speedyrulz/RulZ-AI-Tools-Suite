@@ -82,6 +82,7 @@ It runs on your own computer and listens only to your own computer by default.
 
 | Version | Highlights |
 | --- | --- |
+| **0.39.0** | **Try the new UI (preview).** A button at the top right switches to the new RulZ look: a rail on the left with your recent runs, what is running and the state of RulZ AI Trainer; **Recommend** with your choices at the left and the result at the right; **Runs** in three views (Overview, Samples, Fix it); a page size setting. The page is not reloaded, so nothing you were doing is lost. The old look stays the default. See [The new look](Trainer-Optimizer-Getting-Started#the-new-look-preview). |
 | **0.38.5** | **Faster again.** The first page opens sooner after a start. **Recommend**: scanning a folder of JPEG photos is several times faster, and scanning again after you edited captions takes a moment, because images that did not change are not read again. With RulZ AI Trainer 4.170.4 the saved dataset check shows about two seconds sooner. **Runs**: finding runs, opening a long one and its live check take less time. |
 | **0.38.4** | **FLUX.2 Klein 9B recommendations sample without a turbo LoRA**, at 20 steps and CFG 3.5, as RulZ AI Trainer 4.170.3 does: the turbo LoRA recommended before broke every preview. The app also knows the settings the Trainer added up to that version. |
 | **0.38.3** | **Quit really ends everything.** Quit in the tray icon menu now also ends a program that the app started while it was shutting down. Before, such a program could stay running after the app was gone. |

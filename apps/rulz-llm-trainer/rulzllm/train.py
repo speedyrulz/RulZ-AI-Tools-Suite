@@ -92,8 +92,8 @@ A run, in order:
    on the (primary's) fp32 factors (betas 0.9 / 0.999, eps 1e-8) and the schedule.
 3. calibrating (keep_blocks auto, CUDA only; each card on its own, one after the other: the cards differ in free
    memory; a split model measures both cards at once, each its own peak, and verifies them together):
-   `calibrate` at data.max_tokens, then choose_kept_blocks against the
-   capacity (free plus what this process holds, at most the card and at most vram_limit_gb) less 1.25 GiB (room for
+   `calibrate` at the longest training sample's length (calibration_lengths), then choose_kept_blocks against the
+   capacity (free plus what this process holds, at most the card and at most vram_limit_gb) less 1.25 GiB or more (calibration_reserve: room for
    AdamW's state, allocated in step 1); a count above the three measured ones is run for real (two synthetic steps)
    and stepped down until it fits. The predicted peak is recorded next to the measured ones. The CPU keeps 0. Out
    of memory while measuring keeps 0; any other error fails the run. A resume keeps the counts the checkpoint
@@ -191,6 +191,7 @@ GiB = 1024 ** 3
 # left free below the capacity when choosing the kept layers: AdamW's state is allocated in step 1, after the
 # measurement (about 0.35 GiB for an 8B at rank 16)
 CALIBRATION_RESERVE = int(1.25 * GiB)
+CALIBRATION_SLACK = int(0.75 * GiB)  # of the reserve, what is not the LoRA's own (Trainer.calibration_reserve)
 LOG_FILE = "train.log"
 CONFIG_COPY = "config.yaml"
 DATA_CACHE = "data_cache"  # <job>/data_cache: rulzllm.data.cache
@@ -739,11 +740,12 @@ def verify_fits(oom: bool, retries: int, peak_reserved: float, capacity: float, 
 
 
 def plan_kept_blocks(cal: dict | None, capacity: int, *, reserve: int = CALIBRATION_RESERVE,
-                     verify: Callable[[int], bool | None] | None = None) -> tuple[int, dict]:
+                     verify: Callable[[int], bool | None] | None = None,
+                     most: int | None = None) -> tuple[int, dict]:
     """How many layers keep their activations, from `calibrate`'s figures (bytes) and the capacity (capacity_bytes).
     Budget = capacity - reserve; choose_kept_blocks predicts the count; a prediction above the measured three is
     verified with `verify(k)` (True / False / None = undetermined; rulzllm.common.checkpointing.verify_kept_counts
-    steps it down). Returns (count, figures for status.json: the measured peaks with 1 and 3 kept and the predicted
+    steps it down). `most`: a count not to go above (another sample length settled on it). Returns (count, figures for status.json: the measured peaks with 1 and 3 kept and the predicted
     peak of the chosen count, in GiB)."""
     from rulzllm.common import checkpointing as ck
 
@@ -766,6 +768,8 @@ def plan_kept_blocks(cal: dict | None, capacity: int, *, reserve: int = CALIBRAT
                       "reason": "three kept ran out of memory while measuring"}
     figures["per_block_gb"] = round(per_block / GiB, 3)
     predicted = ck.choose_kept_blocks(n, peak_one, per_block, budget)
+    if most is not None:
+        predicted = min(predicted, most)
     kept = predicted
     if predicted > ck.MEASURED_KEPT and verify is not None:
         kept = ck.verify_kept_counts({"gpu": predicted}, {"gpu": min(ck.MEASURED_KEPT, n)},
@@ -1454,6 +1458,33 @@ class Trainer:
         free, total = torch.cuda.mem_get_info(dev)
         return capacity_bytes(free, torch.cuda.memory_reserved(dev), total, self.cfg.memory.vram_limit_gb)
 
+    def calibration_lengths(self) -> list[int]:
+        """The sample lengths keep_blocks auto measures at, longest first; the smallest count over them is used.
+        First the longest training sample (at most data.max_tokens): samples run one at a time, so measuring at
+        max_tokens when every sample is shorter would keep fewer layers than fit (held-out passes have no backward and
+        keep nothing). Then, when that one runs a tiled MLP, the longest sample of at most memory.tile_mlp tokens: it
+        runs the MLP in one piece, and a kept layer then holds the MLP's own activations, which can be more than a
+        somewhat longer, tiled sample holds. Without data (bench_lengths): data.max_tokens."""
+        limit, tile = int(self.cfg.data.max_tokens), int(self.cfg.memory.tile_mlp or 0)
+        lengths = [min(limit, len(s.input_ids)) for s in self.build.train] if self.build else []
+        longest = max(lengths, default=limit)
+        whole = max((n for n in lengths if n <= tile), default=0) if longest > tile else 0
+        return [longest, whole] if whole else [longest]
+
+    def calibration_reserve(self, pos: int) -> int:
+        """Bytes left free on card `pos` when choosing its kept layers: CALIBRATION_RESERVE, more for a big LoRA. The
+        synthetic passes run without what a real step holds besides, per fp32 LoRA parameter on the card: the
+        gradients of the step's earlier samples, and AdamW's two states (not on a replica, which has no optimizer; not
+        those a resume has restored already, which the measured peaks include)."""
+        lora, dev = self.copy_on(pos).lora, self.cards[pos].device
+        need = 0
+        for p in lora.parameters() if lora is not None else ():
+            if p.device == dev:
+                trained = self.optimizer is not None and lora is self.lora
+                states = 2 if trained and not self.optimizer.state.get(p) else 0
+                need += 4 * p.numel() * (1 + states)
+        return max(CALIBRATION_RESERVE, need + CALIBRATION_SLACK)
+
     def calibrate_kept(self) -> None:
         """keep_blocks auto: measure and choose the kept-layer count (module docstring, 3.) of every card, one card
         after the other (each against its own capacity; a split model: every card at once, _calibrate_split); 0 on
@@ -1485,7 +1516,7 @@ class Trainer:
                   vram_predicted_peak_gb=max(predicted) if predicted else None, cards=self.card_rows())
 
     def _calibrate_card(self, pos: int) -> None:
-        """calibrate_kept for card `pos` (CUDA): its copy measured at data.max_tokens, the count chosen against this
+        """calibrate_kept for card `pos` (CUDA): its copy measured at calibration_lengths, the count chosen against this
         card's capacity and verified on it."""
         from rulzllm.model import calibrate
 
@@ -1494,9 +1525,14 @@ class Trainer:
         card.verified = []
 
         def measure() -> tuple[int, dict]:
-            cal = calibrate(copy.model, int(cfg.data.max_tokens), state=copy.mem)
-            free_cuda()
-            return plan_kept_blocks(cal, self.capacity(pos), verify=lambda k: self._verify_kept(k, pos))
+            plans = []
+            for n in self.calibration_lengths():
+                cal = calibrate(copy.model, n, state=copy.mem)
+                free_cuda()
+                plans.append(plan_kept_blocks(cal, self.capacity(pos), reserve=self.calibration_reserve(pos),
+                                              verify=lambda k, n=n: self._verify_kept(k, pos, n),
+                                              most=min((k for k, _ in plans), default=None)))
+            return min(plans, key=lambda p: p[0])  # (a tie: the longest sample's figures)
 
         def cleanup() -> None:
             self._clear_grads()
@@ -1516,7 +1552,8 @@ class Trainer:
         torch.cuda.reset_peak_memory_stats(card.device)  # a calibration's peak is not a training step's
         card.calibration = figures
         log.info("keep_blocks auto: %d of %d layers keep their activations at %d tokens%s (%s)", kept,
-                 figures.get("candidates", 0), cfg.data.max_tokens,
+                 figures.get("candidates", 0),
+                 figures.get("sample_len") or self.calibration_lengths()[0],
                  f" on {card.label()}" if len(self.cards) > 1 else "",
                  ", ".join(f"{k} {v}" for k, v in figures.items() if k not in ("kept", "candidates", "verified")))
 
@@ -1535,22 +1572,31 @@ class Trainer:
         plans: dict[int, tuple[int, dict]] = {}
 
         def measure() -> tuple[int, dict]:
-            cals = calibrate_cards(self.model, int(cfg.data.max_tokens), self.devices, state=self.mem)
-            free_cuda()
-            notes = split_cut_notes(cals, [c.label() for c in self.cards])
-            for c in self.cards:
-                plans[c.pos] = plan_kept_blocks(cals[c.pos], self.capacity(c.pos))
-                if notes[c.pos]:  # cut short by the other card: say so (plan_kept_blocks would blame this card)
-                    plans[c.pos][1].update(reason=notes[c.pos], cut_at=cals[c.pos]["cut_at"])
-            predicted = {p: k for p, (k, _) in plans.items()}
-            measured = {p: min(ck.MEASURED_KEPT, int(f.get("candidates") or 0)) for p, (_, f) in plans.items()}
-            if any(predicted[p] > measured[p] for p in predicted):
-                final = ck.verify_kept_counts(predicted, measured, self._verify_split_round)
-                for p, k in final.items():
-                    kept, figures = plans[p]
-                    if k != kept:
-                        figures.update(kept=k, predicted_peak_gb=round(predicted_peak(cals[p], k) / GiB, 2))
-                    plans[p] = (k, figures)
+            for n in self.calibration_lengths():
+                found: dict[int, tuple[int, dict]] = {}
+                cals = calibrate_cards(self.model, n, self.devices, state=self.mem)
+                free_cuda()
+                notes = split_cut_notes(cals, [c.label() for c in self.cards])
+                for c in self.cards:
+                    found[c.pos] = plan_kept_blocks(cals[c.pos], self.capacity(c.pos),
+                                                    reserve=self.calibration_reserve(c.pos),
+                                                    most=plans[c.pos][0] if c.pos in plans else None)
+                    if notes[c.pos]:  # cut short by the other card: say so (plan_kept_blocks would blame this card)
+                        found[c.pos][1].update(reason=notes[c.pos], cut_at=cals[c.pos]["cut_at"])
+                predicted = {p: k for p, (k, _) in found.items()}
+                measured = {p: min(ck.MEASURED_KEPT, int(f.get("candidates") or 0)) for p, (_, f) in found.items()}
+                if any(predicted[p] > measured[p] for p in predicted):
+                    final = ck.verify_kept_counts(
+                        predicted, measured,
+                        lambda counts, searching, n=n: self._verify_split_round(counts, searching, n))
+                    for p, k in final.items():
+                        kept, figures = found[p]
+                        if k != kept:
+                            figures.update(kept=k, predicted_peak_gb=round(predicted_peak(cals[p], k) / GiB, 2))
+                        found[p] = (k, figures)
+                for p, plan in found.items():  # the smallest count over the lengths (a tie: the longest sample's)
+                    if p not in plans or plan[0] < plans[p][0]:
+                        plans[p] = plan
             return plans[0][0], plans[0][1]
 
         def cleanup() -> None:
@@ -1565,8 +1611,8 @@ class Trainer:
             figures["layers"] = c.layers
             self._settle_card_calibration(c.pos, kept, figures)
 
-    def _verify_split_round(self, counts: dict[int, int], searching: list[int]) -> dict[int, bool | None]:
-        """One verify round of a split model: every card at its count (`counts`), two synthetic max_tokens steps back
+    def _verify_split_round(self, counts: dict[int, int], searching: list[int], n: int) -> dict[int, bool | None]:
+        """One verify round of a split model: every card at its count (`counts`), two synthetic `n`-token steps back
         to back, each searching card judged by its own reserved peak, allocator retries and out-of-memory count
         against its capacity less the calibration reserve (as verify_fits does for one card). An out-of-memory error
         fails only a searching card that ran out (its allocator's count, else the card the message names); one on a
@@ -1575,7 +1621,7 @@ class Trainer:
         from rulzllm.model.memory import oom_count, synthetic_step
         from rulzllm.multi import split as msplit
 
-        n = int(self.cfg.data.max_tokens)
+        reserve = {c.pos: self.calibration_reserve(c.pos) for c in self.cards}
         for p, k in counts.items():
             self.set_card_kept(p, k)
         caps, before = {}, {}
@@ -1600,7 +1646,7 @@ class Trainer:
         for c in self.cards:
             torch.cuda.synchronize(c.device)
             retries = torch.cuda.memory_stats(c.device).get("num_alloc_retries", 0) - before[c.pos][0]
-            stats[c.pos] = (torch.cuda.max_memory_reserved(c.device), retries, caps[c.pos] - CALIBRATION_RESERVE,
+            stats[c.pos] = (torch.cuda.max_memory_reserved(c.device), retries, caps[c.pos] - reserve[c.pos],
                             oom_count(c.device) - before[c.pos][1])
         self._clear_grads()
         free_cuda()
@@ -1615,26 +1661,26 @@ class Trainer:
         out = msplit.verify_round_outcomes(searching, stats, ran_out)
         for p in searching:
             peak, retries, budget, ooms = stats[p]
-            self.cards[p].verified.append({"kept": int(counts[p]), "fits": out.get(p), "peak_reserved_gb":
+            self.cards[p].verified.append({"kept": int(counts[p]), "sample_len": int(n), "fits": out.get(p), "peak_reserved_gb":
                                            round(peak / GiB, 2), "capacity_gb": round(caps[p] / GiB, 2),
                                            "budget_gb": round(budget / GiB, 2), "oom": bool(ooms > 0),
                                            "alloc_retries": int(retries)})
-            log.info("keep_blocks auto: verifying %d kept on %s: %s (peak reserved %.2f GiB, budget %.2f = capacity "
-                     "%.2f less the %.2f reserve%s)", counts[p], self.cards[p].label(),
+            log.info("keep_blocks auto: verifying %d kept at %d tokens on %s: %s (peak reserved %.2f GiB, budget %.2f = capacity "
+                     "%.2f less the %.2f reserve%s)", counts[p], n, self.cards[p].label(),
                      {True: "fits", False: "does not fit"}.get(out.get(p), "not known (the other card ran out)"),
-                     peak / GiB, budget / GiB, caps[p] / GiB, CALIBRATION_RESERVE / GiB,
+                     peak / GiB, budget / GiB, caps[p] / GiB, reserve[p] / GiB,
                      ", out of memory" if ooms > 0 else "")
         return out
 
-    def _verify_kept(self, k: int, pos: int = 0) -> bool | None:
-        """Two synthetic max_tokens steps back to back with `k` kept layers on card `pos`: passes with no
+    def _verify_kept(self, k: int, pos: int, n: int) -> bool | None:
+        """Two synthetic `n`-token steps back to back with `k` kept layers on card `pos`: passes with no
         out-of-memory error, no allocator retries and a reserved peak that leaves the calibration reserve plus
         checkpointing.verify_margin free (verify_fits)."""
         from rulzllm.model.memory import synthetic_step
 
         card = self.cards[pos]
         copy = self.copy_on(pos)
-        dev, n = card.device, int(self.cfg.data.max_tokens)
+        dev, reserve = card.device, self.calibration_reserve(pos)
         self.set_card_kept(pos, k)
         torch.cuda.synchronize(dev)
         free_cuda()
@@ -1658,15 +1704,15 @@ class Trainer:
         peak = torch.cuda.max_memory_reserved(dev)
         self._clear_grads()
         free_cuda()
-        ok = verify_fits(oom, retries, peak, capacity)
-        card.verified.append({"kept": int(k), "fits": bool(ok), "peak_reserved_gb": round(peak / GiB, 2),
+        ok = verify_fits(oom, retries, peak, capacity, reserve=reserve)
+        card.verified.append({"kept": int(k), "sample_len": int(n), "fits": bool(ok), "peak_reserved_gb": round(peak / GiB, 2),
                               "capacity_gb": round(capacity / GiB, 2),
-                              "budget_gb": round((capacity - CALIBRATION_RESERVE) / GiB, 2), "oom": oom,
+                              "budget_gb": round((capacity - reserve) / GiB, 2), "oom": oom,
                               "alloc_retries": int(retries)})
-        log.info("keep_blocks auto: verifying %d kept%s: %s (peak reserved %.2f GiB, budget %.2f = capacity %.2f "
-                 "less the %.2f reserve%s)", k, f" on {card.label()}" if len(self.cards) > 1 else "",
-                 "fits" if ok else "does not fit", peak / GiB, (capacity - CALIBRATION_RESERVE) / GiB,
-                 capacity / GiB, CALIBRATION_RESERVE / GiB, ", out of memory" if oom else "")
+        log.info("keep_blocks auto: verifying %d kept at %d tokens%s: %s (peak reserved %.2f GiB, budget %.2f = capacity %.2f "
+                 "less the %.2f reserve%s)", k, n, f" on {card.label()}" if len(self.cards) > 1 else "",
+                 "fits" if ok else "does not fit", peak / GiB, (capacity - reserve) / GiB,
+                 capacity / GiB, reserve / GiB, ", out of memory" if oom else "")
         return ok
 
     # ---- one step

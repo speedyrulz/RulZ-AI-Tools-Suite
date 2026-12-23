@@ -250,14 +250,14 @@ def _run(rgb: np.ndarray, damage: float, tile: int | None = None, cancel=None) -
     out = np.empty_like(rgb)
     tile = tile or _tile_size(torch, dev)
     step = tile - 2 * OVERLAP
-    for y0 in range(0, h, step):
-        for x0 in range(0, w, step):
+    # Every tile starts on the 8x8 grid, so JPEG blocks line up. Neighbours share 2 * OVERLAP pixels and each gives up
+    # OVERLAP of them; at the picture's own edges there is nothing to share, so a picture that fits in a tile is one.
+    for y0 in range(0, max(1, h - 2 * OVERLAP), step):
+        for x0 in range(0, max(1, w - 2 * OVERLAP), step):
             if cancel is not None and cancel():
                 raise Cancelled()
-            # tile with margin, snapped to the 8x8 grid so JPEG blocks line up
-            ty0, tx0 = max(0, y0 - OVERLAP) // 8 * 8, max(0, x0 - OVERLAP) // 8 * 8
-            ty1, tx1 = min(h, y0 + step + OVERLAP), min(w, x0 + step + OVERLAP)
-            t_ = rgb[ty0:ty1, tx0:tx1]
+            y1, x1 = min(h, y0 + tile), min(w, x0 + tile)
+            t_ = rgb[y0:y1, x0:x1]
             th, tw = t_.shape[:2]
             ph, pw = -th % 8, -tw % 8
             if ph or pw:
@@ -266,8 +266,9 @@ def _run(rgb: np.ndarray, damage: float, tile: int | None = None, cancel=None) -
             if dev.type == "cuda":
                 t = t.contiguous(memory_format=torch.channels_last)
             res = net(t, qf)[0, :, :th, :tw].float().clamp_(0, 1).cpu().numpy().transpose(1, 2, 0)
-            cy1, cx1 = min(h, y0 + step), min(w, x0 + step)
-            out[y0:cy1, x0:cx1] = res[y0 - ty0:cy1 - ty0, x0 - tx0:cx1 - tx0]
+            cy0, cx0 = y0 + OVERLAP if y0 else 0, x0 + OVERLAP if x0 else 0
+            cy1, cx1 = y1 if y1 == h else y1 - OVERLAP, x1 if x1 == w else x1 - OVERLAP
+            out[cy0:cy1, cx0:cx1] = res[cy0 - y0:cy1 - y0, cx0 - x0:cx1 - x0]
     return out
 
 

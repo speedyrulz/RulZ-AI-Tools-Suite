@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from nicegui import ui
+from nicegui import background_tasks, ui
 
 from .. import advisor, bridge, settings
 from . import common
@@ -16,13 +16,33 @@ NOT_SAVED = ("settings.json is damaged and could not be kept aside, so your chan
              "programs that use it and save again.")
 
 
+# The new look's tiles at the top of Settings: (anchor, name, Lucide icon)
+TILES = (("rz-set-trainer", "RulZ AI Trainer", "server"), ("rz-set-ai", "AI helper", "brain"),
+         ("rz-set-folders", "Folders", "folder"), ("rz-set-knowledge", "Knowledge base", "book-open"),
+         ("rz-set-look", "Appearance", "sun"))
+
+
 def build(state: AppState) -> None:
     cfg = settings.get()
+
+    def build_head() -> None:
+        from .new.frame import head as page_head
+        from .new.icons import svg
+        page_head("Settings", "Saved for every browser tab and the next start; Appearance applies at once.")
+        with ui.element("div").classes("rz-tiles"):
+            for name, title, icon in TILES:
+                with ui.element("button").classes("rz-tile").props("type=button") as tile:
+                    ui.html(svg(icon), sanitize=False)
+                    ui.label(title)
+                tile.on("click", lambda _=None, n=name: common.scroll_to(n))
+
+    common.new_part(state, build_head)
 
     if settings.is_protected():
         common.banner(NOT_SAVED, "warning", "info")
 
-    with common.section("RulZ AI Trainer", "dns", "The install this app validates and queues configs in."):
+    with common.section("RulZ AI Trainer", "dns", "The install this app validates and queues configs in.",
+                        anchor="rz-set-trainer"):
         trainer_in = ui.input(label="RulZ AI Trainer folder (empty: look next to this app)", value=cfg.trainer_dir) \
             .props("outlined dense clearable").classes("w-full max-w-3xl")
         trainer_label = ui.label("").classes("text-sm")
@@ -40,7 +60,8 @@ def build(state: AppState) -> None:
         show_trainer()
         common.secondary_button("Check", "search", show_trainer, small=True)
 
-    with common.section("AI helper", "psychology", "Which assistant the Ask AI tab uses by default."):
+    with common.section("AI helper", "psychology", "Which assistant the Ask AI tab uses by default.",
+                        anchor="rz-set-ai"):
         found = advisor.available()
         provider = ui.select({**{p: advisor.PROVIDER_LABELS[p] for p in advisor.PROVIDERS}, "none": "None"},
                              value=cfg.advisor, label="Default provider").props("outlined dense").classes("w-64")
@@ -53,7 +74,8 @@ def build(state: AppState) -> None:
                 ui.label(str(found[p]) if found[p] else "not installed").classes(
                     "text-xs " + ("rulz-muted" if found[p] else "rz-warn"))
 
-    with common.section("Folders", "folder", "Where configs are saved and where runs are searched."):
+    with common.section("Folders", "folder", "Where configs are saved and where runs are searched.",
+                        anchor="rz-set-folders"):
         export_in = ui.input(label="Export folder (empty: the trainer's configs folder, else Documents)",
                              value=cfg.export_dir).props("outlined dense clearable").classes("w-full max-w-3xl")
         export_now = ui.label(f"Currently: {common.export_dir()}").classes("text-xs rulz-muted")
@@ -62,7 +84,7 @@ def build(state: AppState) -> None:
         ui.label("The Runs tab always searches the trainer's output folder and the pulled vast.ai runs "
                  "(~/.rulz_vast/runs and ~/.rulz_vast/fleet/runs).").classes("text-xs rulz-muted")
 
-    with common.section("Knowledge base", "menu_book"):
+    with common.section("Knowledge base", "menu_book", anchor="rz-set-knowledge"):
         k, err = common.get_knowledge()
         ui.label(err if err else f"Loaded {len(k.models)} model file(s).").classes("text-sm")
 
@@ -75,6 +97,14 @@ def build(state: AppState) -> None:
             ui.notify(e or "Knowledge base reloaded. Reload the page to see it.", type="warning" if e else "positive")
 
         reload_btn = common.secondary_button("Reload knowledge", "refresh", reload_knowledge, small=True)
+
+    def build_appearance() -> None:
+        with common.section("Appearance", "visibility", "Applies at once, without Save settings.",
+                            anchor="rz-set-look"):
+            if state.frame is not None:
+                state.frame.appearance()
+
+    common.new_part(state, build_appearance)
 
     def save() -> None:
         cfg.trainer_dir = common.clean_path(trainer_in.value or "")
@@ -94,6 +124,8 @@ def build(state: AppState) -> None:
         export_now.set_text(f"Currently: {common.export_dir()}")
         for listener in state.on_settings_saved:
             listener()
+        if state.frame is not None:  # the rail's trainer card follows a new trainer folder
+            background_tasks.create(state.frame.refresh_trainer())
         ui.notify("Settings saved.", type="positive")
 
     common.primary_button("Save settings", "save", save)

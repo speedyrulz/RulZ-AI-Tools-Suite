@@ -323,7 +323,7 @@ def test_shrink_kept_blocks_steps_down_to_zero(tiny_tokenizer):
 
 
 def test_calibrate_is_cuda_only_and_the_synthetic_step_runs(model_dir):
-    """calibrate returns None on the CPU; the step it measures (synthetic max_tokens sample through hidden_states and
+    """calibrate returns None on the CPU; the step it measures (a synthetic sample of the given length through hidden_states and
     loss_sum) runs here, clears every gradient and leaves the kept count and the run's RNG untouched."""
     from rulzllm.model import apply_memory, calibrate
     from rulzllm.model.memory import synthetic_step

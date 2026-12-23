@@ -453,3 +453,32 @@ def test_an_old_optimizer_state_without_the_key_still_steps():
     opt2.load_state_dict(sd)
     opt2.param_groups[0].pop("orthograd_per_row", None)
     run(opt2, t, 2)
+
+
+@pytest.mark.parametrize("args", [PRODIGYPLUS_DEFAULT_ARGS, "d0=1e-5 eps=1e-8 factored=False split_groups=False"])
+def test_a_batched_step_is_the_step_of_each_tensor_alone(args):
+    """Tensors of one shape step together (step_batches): the same rate, weights and state as one at a time, within
+    fp32 rounding (a stack's dot products and norms add up in another order)."""
+    torch.manual_seed(0)
+    shapes = [(4, 48), (48, 4), (48,)] * 3 + [(5, 7)]
+    a = [torch.nn.Parameter(torch.randn(s) * (0.1 if s[0] != 48 else 0.0)) for s in shapes]
+    b = [torch.nn.Parameter(p.detach().clone()) for p in a]
+    goal = [torch.randn(s) for s in shapes]
+    cfg = cfg_of(prodigyplus_args=args)
+    alone, batched = (T.build_optimizer(cfg, [{"params": ps[:5]}, {"params": ps[5:]}]) for ps in (a, b))
+    alone.BATCH_MAX_NUMEL = 0
+    batched.BATCH_CHUNK_NUMEL = 2 * 4 * 48  # chunks of two, and one left over
+    for k in range(40):
+        for i, (p, q, t) in enumerate(zip(a, b, goal)):
+            noise = torch.randn_like(p)  # (a gradient along the weight itself leaves OrthoGrad only its rounding)
+            p.grad = None if i == k % 7 else (p.detach() - t + noise) * 1e-2
+            q.grad = None if p.grad is None else (q.detach() - t + noise) * 1e-2
+        alone.step()
+        batched.step()
+    for ga, gb in zip(alone.param_groups, batched.param_groups):
+        assert ga["d"] > ga["d0"] and ga["d"] == pytest.approx(gb["d"], rel=1e-5) and ga["k"] == gb["k"] == 41
+        assert ga["weight_sum"] == pytest.approx(gb["weight_sum"], rel=1e-5)
+    for p, q in zip(a, b):
+        sp, sq = alone.state[p], batched.state[q]
+        assert torch.allclose(p, q, rtol=1e-4, atol=1e-6) and torch.allclose(sp["z"], sq["z"], rtol=1e-4, atol=1e-6)
+        assert sp.keys() == sq.keys()
