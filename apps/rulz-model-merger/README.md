@@ -67,6 +67,8 @@ folder, with text encoder and VAE).
 - **Refresh models** on the Merge page reloads the server's model lists. They also reload by themselves after a merge,
   LoRA merge or quantize run puts a file into the models folder, and are retried a few times when loading fails.
 - **Cancel** removes only this merge from the queue or stops it while it runs, also on a server you share.
+- **When the server goes away:** the merge ends as failed when the app's own server stops. On a server by URL it ends after
+  about five minutes of refused connections, and **Cancel** works before that; the merge may still finish on that server.
 
 ![The Merge page with a weighted merge and its checks (made-up files)](docs/screenshots/04-merge-dark.png)
 - One merge runs at a time. On the CPU a merge of two 5 GB models takes about three minutes.
@@ -122,9 +124,10 @@ Each LoRA gets a weight (the slider covers −2 to 2, the number box takes −10
 - **Check before merging.** The app reads each LoRA's header and blocks the merge when a file cannot be merged (LoKr,
   LoHa, DoRA, LoCon mid weights, full diffs, OFT, BOFT, and the Trainer's combined files: OFT and BOFT are rotations,
   not low-rank changes, and cannot be merged with LoRAs here), when the LoRAs use different layer names (different trainers or model
-  types), when they share no layer, or when a shared layer has different shapes. It warns when they share less than
+  types; also two SDXL LoRAs that name the U-Net's layers differently), when they share no layer, or when a shared layer has different shapes. It warns when they share less than
   half their layers, name different base models, or add up to more than 8 GiB (the app holds them in memory). In the
-  shrink mode (and for the rank table) it also blocks LoRAs whose ranks add up to more than 4096 in one layer.
+  shrink mode (and for the rank table) it also blocks LoRAs whose ranks add up to more than 4096 in one layer, and a
+  LoRA that holds a value that is not a finite number stops with the name of the file and the layer.
 - **Check after saving.** The app reads the saved file back and compares 16 of its layers with the weighted sum of the
   inputs. For an exact merge they must agree within the rounding of the saved precision.
 - **Saving.** The result and its `.recipe.json` (inputs, weights, mode, rank, app version, the inputs' header hashes)
@@ -253,11 +256,13 @@ never changed. Measuring on a GPU rented on vast.ai works again since 0.30.0 (se
   Kandinsky ImageSR models have no such layer.
 - **Engine check.** The page checks the Python, torch, safetensors and comfy_kitchen of your ComfyUI environment.
   The app runs its engine from its own folder and checks every file against its checksum first. The engine is the
-  Model Quantization Optimizer 0.2.0, which works with ComfyUI's December 2026 workflow runner (the older copy could
+  Model Quantization Optimizer 0.4.3 (since 0.2.0 it works with ComfyUI's December 2026 workflow runner; the older copy could
   not measure or verify there).
 - **Source check before building.** The app reads only the file header and shows the model type, stored precision,
   size, the number of layers that can be quantized and the estimated size after int8 and after nvfp4. A file that is
-  already quantized (int8, nvfp4, mqo mixes) is blocked: quantize its bf16 or fp16 original instead. When the free
+  already quantized (int8, nvfp4, mqo mixes) is blocked: quantize its bf16 or fp16 original instead. A file
+  with diffusers layer names that ComfyUI renames while loading (Flux, SD3, AuraFlow, PixArt, Z-Image, SD and SDXL UNets)
+  is blocked too: ComfyUI would lose the scales of the quantized layers. Use the ComfyUI version of the model. When the free
   space in the models folder is below the estimate, the page warns.
 - **A run** hashes the source, builds the file in its own folder (`quant\<run>\` in the app's base folder), then moves
   it into `models/diffusion_models/quantized/`, where ComfyUI lists it. An existing file is never overwritten; the new
@@ -320,6 +325,8 @@ result is a report the **Mixes** section uses. **Where** sets whether it runs on
 
 **Mixes** picks a format for every layer from a report, to stay under an error budget or reach a file size, and
 builds the result. It works like the Model Quantization Optimizer's own dashboard and gives the same results.
+Layers the workflow never ran have made-up numbers in the report; they stay at int8 or bf16 unless you pin them, and the
+page says how many there are.
 
 - **Error budget** moves the layers that save the most size for the least error to nvfp4 until the sum of their
   errors reaches the budget; the others stay int8, and layers whose int8 error is above the **int8 protection
@@ -529,7 +536,7 @@ to see whether a difference holds for other seeds). With a **second setting** th
   work with Model file.
 - **Big sweeps ask first.** Above 64 images the app shows the number of images, and a time estimate from your latest
   finished sweep, before it starts. The most is 8 x 8 values on 4 pages (256 images).
-- **Use both cards (0.31.0)** renders a sweep on two graphics cards at the same time. It is off until you turn it on; the
+- **Use both cards (0.32.0)** renders a sweep on two graphics cards at the same time. It is off until you turn it on; the
   app remembers your choice.
   - **What it needs:** the own server running on one card, a second NVIDIA card in the PC, and at least 2 prompts or 2
     seeds. A sweep with only one prompt or seed cannot be split: **Start** and **Add to queue** stay off with the reason
@@ -554,7 +561,7 @@ to see whether a difference holds for other seeds). With a **second setting** th
   - **Results:** the Sweep page shows what each card is doing, with its own progress. The grid and the Results page say
     which card made each row, and History says that the sweep ran on two cards and names them. A sweep reopened or
     re-run from History keeps the option on and checks the cards again; the ticks are not carried over.
-  - **Older versions:** versions before 0.31.0 do not list sweeps on two cards. A queue that holds a two-card sweep and
+  - **Older versions:** versions before 0.32.0 do not list sweeps on two cards. A queue that holds a two-card sweep and
     is opened in an older version would run that sweep on one card.
 
 - **Your own workflow renders the images.** Pick a ComfyUI workflow saved in API format (in ComfyUI: Workflow >
@@ -604,7 +611,8 @@ sweep. The **Queue** page runs the added jobs one after another.
   they are when the job starts.
 - **A failed job stops the queue,** with the reason. Turn off **Stop the queue when a job fails** to go on with the next one.
 - **The server has to be the same one.** If ComfyUI cannot be reached, or you chose another server or other folders since
-  you added the job, the queue pauses and the job keeps waiting.
+  you added the job, the queue pauses and the job keeps waiting. Only when the answer to sending a merge got lost does the
+  job end as failed, because the server may have accepted it: check its queue before you run it again.
 - **Jobs you start by hand go first:** the queue waits until they are done.
 - **Memory:** before each job the app asks its own ComfyUI server to unload its models, when nothing runs on it. It never does
   that on a server it did not start.
@@ -638,7 +646,7 @@ speed and VRAM table above.
     folder (never into your ComfyUI venv); it needs internet once. The weights (about 233 MB) download the first time
     LPIPS is used. Without them you get SSIM, and the page says what is missing.
 - **Save this mix** sends the picked cell's value (or both values) to the Merge page. **Save grid image** saves one
-  labelled PNG of the whole grid, or of the page shown; **Save image** in the full-size view saves one cell.
+  labelled PNG of the whole grid, or of the page shown (scaled down to at most 4096 pixels wide and 24 million pixels); **Save image** in the full-size view saves one cell.
 
 | Dark | Light |
 | --- | --- |
@@ -718,7 +726,7 @@ version is not used: make a new one.
 | Minimum free memory | Below this much free memory you have to confirm before starting (default 24 GiB). A second ComfyUI that loads large models can use up the memory of your PC. |
 | Stop wait | Seconds between Ctrl+C and forcing the server to stop. |
 
-Sweeps on two cards (0.31.0) start a second server with the same settings, except: its base folder is the base folder with
+Sweeps on two cards (0.32.0) start a second server with the same settings, except: its base folder is the base folder with
 `-2` added, it uses the first free port found for it, and it runs on the other card. It has no setting of its own and no
 minimum free memory check: the Sweep page shows its own memory warning instead, which you tick before the sweep starts.
 
@@ -808,7 +816,7 @@ their tests no longer exist. A rental on this PC uses Windows' own OpenSSH, the 
 - Scores against a column have run on two real sweeps (4 and 9 images, Qwen-Image 2.1). **Model A alone** has been
   rendered once for one of them, on an RTX 4060 Ti (one image, 82 s with model loading); several pages only in
   automatic tests.
-- Sweeps on two cards (0.31.0) have not been tried on real cards yet.
+- Sweeps on two cards (0.32.0) have not been tried on real cards yet.
 - The Sweep page has been tested with 12 real workflows (Krea 2, Qwen-Image 2.1, FLUX.2 Klein); other workflow shapes
   may not be read correctly, and the app then says what it could not find.
 - The Results page and reopening a sweep from History have been tried with one real sweep (6 images); larger sweeps

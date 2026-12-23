@@ -29,6 +29,8 @@ BROWSER_UA = (
     "(KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
 )
 
+MAX_JPEG_COMMENT = 65533  # bytes
+
 
 class ImageError(Exception):
     """The image could not be fetched or decoded. Fails only that image."""
@@ -140,7 +142,10 @@ def prepare_image(raw: bytes, max_edge: int, min_short_edge: int, jpeg_quality: 
     except (UnidentifiedImageError, OSError, ValueError) as e:
         raise ImageError(f"cannot decode image: {e}") from e
 
-    ImageOps.exif_transpose(img, in_place=True)  # in place: the default returns a full copy (double memory at peak)
+    try:
+        ImageOps.exif_transpose(img, in_place=True)  # in place: the default returns a full copy (double memory at peak)
+    except Exception:  # noqa: BLE001 - damaged EXIF never fails a readable picture (when only rewriting the tags
+        pass  # failed, the pixels are turned already)
     # Before the resize too: Pillow's reduce() (used by reducing_gap) refuses I;16 images.
     img = _to_8bit(img)
     w, h = img.size
@@ -165,6 +170,11 @@ def prepare_image(raw: bytes, max_edge: int, min_short_edge: int, jpeg_quality: 
         mime = "image/png"
     else:
         img = img.convert("RGB")
+        # Pillow writes the picture's comment into the JPEG, and fails (or never ends, for a text) on one that is
+        # longer than a JPEG comment can be.
+        comment = img.info.get("comment") or b""
+        if len(comment.encode("utf-8", "replace") if isinstance(comment, str) else comment) > MAX_JPEG_COMMENT:
+            del img.info["comment"]
         img.save(buf, format="JPEG", quality=jpeg_quality)
         mime = "image/jpeg"
     data = buf.getvalue()

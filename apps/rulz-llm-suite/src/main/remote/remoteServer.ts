@@ -125,11 +125,13 @@ async function startRemote(deps: RemoteLauncherDeps, live: Registry, rentalId: n
   const base = `${check.root}/models/${slug}`
   const paths = remotePaths(base, files, launch.adapters)
   const draft = deps.draftFor(launch.model, launch.config)
-  const args = artifact
-    ? buildNinferArgs({ model: launch.model, config: launch.config, port: PORT_PLACEHOLDER, alias: launch.alias, modelPath: paths.main, artifact })
-    : buildRemoteArgs({ model: launch.model, config: launch.config, port: PORT_PLACEHOLDER, alias: launch.alias, paths, draft, gpus: check.gpus.map((g) => ({ index: g.index, freeBytes: Math.max(0, g.totalMiB - g.usedMiB) * 1048576 })) })
+  const buildArgs = (): string[] =>
+    artifact
+      ? buildNinferArgs({ model: launch.model, config: launch.config, port: PORT_PLACEHOLDER, alias: launch.alias, modelPath: paths.main, artifact })
+      : buildRemoteArgs({ model: launch.model, config: launch.config, port: PORT_PLACEHOLDER, alias: launch.alias, paths, draft, gpus: check.gpus.map((g) => ({ index: g.index, freeBytes: Math.max(0, g.totalMiB - g.usedMiB) * 1048576 })) })
   const used = files.map((f) => check.complete.find((c) => c.name === f.name) as CompleteEntry)
-  const hash = serverHash(tag, args, used)
+  let args = buildArgs()
+  let hash = serverHash(tag, args, used)
 
   // Every load has a new run id, so servers left behind (a lost connection, a closed app) are found by what runs on the
   // instance: one with the same hash that no live handle of this process owns is taken over, the others are stopped.
@@ -150,7 +152,12 @@ async function startRemote(deps: RemoteLauncherDeps, live: Registry, rentalId: n
       launch.note('A server of this model that was left running on the instance is used again.')
       remotePort = adopt.port
     } else {
-      if (others.length) check = await runCheck(deps, rentalId, tag, slug)
+      if (others.length) {
+        check = await runCheck(deps, rentalId, tag, slug)
+        // The split over the GPUs follows their free memory, which the stopped servers have given back.
+        args = buildArgs()
+        hash = serverHash(tag, args, used)
+      }
       preflight(deps, info, launch, check, artifact)
       launch.note(`Starting ${program} on ${info.label}...`)
       const est = ninfer ? null : (deps.estimate?.(launch.model, launch.config, check.gpus) ?? null)

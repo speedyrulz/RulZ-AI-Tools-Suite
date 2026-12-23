@@ -175,7 +175,7 @@ function Run({ view }: { view: RunView }): React.JSX.Element {
             {answerAt && <button type="button" className="rz-btn rz-btn--primary" onClick={() => go({ page: answerRoute(w, answerAt.id), id: view.id, step: answerAt.id })}><I.Eye className="rz-icon" aria-hidden />{answerAt.type === 'review' ? 'Review' : 'Look at the check'}</button>}
             {finished && <button type="button" className="rz-btn rz-btn--primary" onClick={() => go({ page: 'result', id: view.id })}><I.Trophy className="rz-icon" aria-hidden />See the result</button>}
             {offers.start && <button type="button" className="rz-btn rz-btn--primary" disabled={busy} onClick={() => void send({ request: 'start' })}><I.Play className="rz-icon" aria-hidden />Start</button>}
-            {offers.resume && <button type="button" className={`rz-btn ${answerAt || finished ? 'rz-btn--secondary' : 'rz-btn--primary'}`} disabled={busy || offers.busy} onClick={() => void send({ request: 'resume' })}><I.Play className="rz-icon" aria-hidden />Resume</button>}
+            {offers.resume && <button type="button" className={`rz-btn ${answerAt || finished ? 'rz-btn--secondary' : 'rz-btn--primary'}`} disabled={busy} onClick={() => void send({ request: 'resume' })}><I.Play className="rz-icon" aria-hidden />Resume</button>}
             {offers.pause && <button type="button" className="rz-btn rz-btn--secondary" disabled={busy} onClick={() => void send({ request: 'pause' })}><I.Pause className="rz-icon" aria-hidden />Pause</button>}
             {offers.stop && <button type="button" className="rz-btn rz-btn--secondary" disabled={busy || offers.busy} onClick={() => void send({ request: 'stop' })}><I.Stop className="rz-icon" aria-hidden />Stop</button>}
             {offers.closeAnyway ? (
@@ -189,7 +189,7 @@ function Run({ view }: { view: RunView }): React.JSX.Element {
           </>
         }
       />
-      {offers.busy && <StatusLine tone="wait">{view.state.wanted === 'pause' ? 'Pausing: it carries on until the picture it is on is done.' : view.state.wanted === 'close' ? 'Closing: its programs are being ended.' : 'Stopping: its programs are being ended.'}</StatusLine>}
+      {offers.busy && <StatusLine tone="wait">{view.state.wanted === 'pause' ? 'Pausing: it carries on until the picture it is on is done. Training and the LoRA test run to the end of their step first.' : view.state.wanted === 'close' ? 'Closing: its programs are being ended.' : 'Stopping: its programs are being ended.'}</StatusLine>}
       <StepPath nodes={nodes} label="Steps of this run" run />
       <PanelCard>
         <RunBand ring={{ bar: ringBar, kind: ringKind, label: `${name}${row?.progress ? ` ${row.progress.text}` : ''}` }} heading={heading} text={text}>

@@ -157,13 +157,13 @@ async function checkApp(view: AppView, deps: HealthDeps, shared: Shared): Promis
     repair = true
   }
 
-  // 3. WSL, for the apps that run in it.
+  // 3. WSL, for the apps that can use it.
   if (WSL_APPS.has(app.id)) {
     const list = await shared.wsl()
     if (list === null) items.push(item('warn', "Couldn't ask WSL (wsl.exe is missing or did not answer). The launcher does not install WSL."))
     else if (hasDistro(list)) items.push(item('ok', `WSL distro ${WSL_DISTRO} found`))
     else if (list.length) items.push(item('warn', `WSL has no ${WSL_DISTRO} distro (only other distros). The app can use another one if you set it in its settings.`))
-    else items.push(item('danger', `WSL has no distro installed. The app needs ${WSL_DISTRO}; the launcher does not install it.`))
+    else items.push(item('warn', 'WSL has no distro installed. The app only needs one for a ComfyUI that runs in WSL; the launcher does not install it.'))
   }
 
   // 4. Free space on the drive the app is installed on.

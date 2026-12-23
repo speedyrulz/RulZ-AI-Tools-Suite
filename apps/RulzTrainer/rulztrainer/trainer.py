@@ -50,7 +50,7 @@ from .trainclock import Clock
 from .ema import LoraEMA, ema_placement
 from . import quant as Q
 from .config import AUTOMAGIC, KEEL, KEEL_FB, ON_A5, REMOVED_OPTIMIZERS, MUON_EDGE_TARGETS, SCHEDULE_FREE, TrainConfig, alpha_lr_note, effective_optimizer, trained_optimizer, \
-    alpha_lr_factor, _saved_alpha_cfg, parse_prodigyplus_args, PRODIGYPLUS_DEFAULT_ARGS, \
+    alpha_lr_factor, SELF_SETTING_RATE, _saved_alpha_cfg, parse_prodigyplus_args, PRODIGYPLUS_DEFAULT_ARGS, \
     keel_band_weights, keel_consensus_mode, weight_noise_reason, module_dropout_reason
 from . import schedulefree
 from .config import EVERY_KEYS, side_to_mp, training_adapter_in_finetune
@@ -838,6 +838,13 @@ def build_optimizer(cfg: TrainConfig, params, pairs=None, ref_norms=None, scales
             kw.update(polarity_history=cfg.automagic_polarity_history, clip_threshold=cfg.automagic_clip_threshold)
         else:  # Automagic 5's stochastic rounding: its own stream from the run's seed, not the global one
             kw.update(seed=int(cfg.seed), auto_pools=bool(cfg.automagic_depth_rates))
+        if cfg.automagic_momentum > 0:
+            if name == "automagic5":  # upstream's step since e933faf: its beta2 goes with its momentum
+                kw.update(beta1=float(cfg.automagic_momentum), beta2=0.99)
+                log.info("automagic5: momentum %g (the step follows about the last %d updates; experimental)",
+                         cfg.automagic_momentum, round(1 / (1 - cfg.automagic_momentum)))
+            else:
+                log.warning("automagic_momentum is ignored with %s (automagic5 only)", name)
         if name in KEEL:
             from .optimizers.keel import Keel3, Keel5
 
@@ -2742,7 +2749,11 @@ class Trainer(RaceParallelMixin):
         # counts the elapsed time from it; `elapsed` below is only written at a step, so it stands still in a probe.
         self.status.update(stage="training", step=step, train_started=start)
         start_step = step
-        self.run_start_step = step  # what pruning counts as the run this one carries on (0: a fresh run)
+        # what pruning counts as the run this one carries on (0: a fresh run, or one resumed from another job's state:
+        # an earlier run's files in this folder are then not its own)
+        from .runplan import carries_on
+
+        self.run_start_step = step if carries_on(self.job_dir, cfg.resume_state) else 0
         compute_done = 0  # optimizer steps of every configuration (a race trains several)
         lr_reader = LearningRateReader()
         step_times: list[float] = []  # seconds per optimizer step, training only (no saves, samples or probes)
@@ -3952,7 +3963,8 @@ class Trainer(RaceParallelMixin):
                 "lookahead_stage": self._la_state(optimizer),  # Keel's timestep stage, source and progress mark
             }, tmp)
         log.info("Saved training state %s", state_dir)
-        self.status.data["states"].append(str(state_dir))
+        if str(state_dir) not in self.status.data["states"]:  # (a run stopped at a step whose state was just saved)
+            self.status.data["states"].append(str(state_dir))
         if self.cfg.keep_states > 0:
             import shutil
 
@@ -4352,6 +4364,7 @@ class Trainer(RaceParallelMixin):
         scheduler.load_state_dict(st["scheduler"])
         if fresh_at is None:
             self._rescale_resumed_alpha_lr(optimizer, scheduler, st.get("config") or {})
+            self._rescale_resumed_rate(optimizer, scheduler, st.get("config") or {})
         if fresh_at is not None and getattr(scheduler, "lr_lambdas", None):  # the schedule's rate at that step
             for g, base, fn in zip(optimizer.param_groups, scheduler.base_lrs, scheduler.lr_lambdas):
                 g["lr"] = base * fn(fresh_at)
@@ -4429,6 +4442,39 @@ class Trainer(RaceParallelMixin):
             scheduler.base_lrs = [b * r for b in scheduler.base_lrs]
         log.info("Training state was saved with Scale LR to alpha = rank at x%g, now x%g: its rates are scaled by "
                  "x%g and its weight decay by 1/%g", saved_f, now_f, r, r)
+
+    def _rescale_resumed_rate(self, optimizer, scheduler, saved_config: dict) -> None:
+        """A state saved at another learning_rate (hull_rho with Hull) than the config's: loading it brought back the
+        saved rates, so every group's rate and the schedule's base rates move by now / saved, at the same point of the
+        schedule and keeping what the run did to them (LoRA+ and adapter ratios, the likeness controller's factor).
+        Automagic, Keel and Prodigy + Schedule-Free find their own rate: theirs stays. lr_alpha_scale's factor is
+        _rescale_resumed_alpha_lr's."""
+        name, now, _ = effective_optimizer(self.cfg)
+        key = "learning_rate"
+        if name == "hull":
+            key, now = "hull_rho", self.cfg.hull_rho
+        elif name in SELF_SETTING_RATE:
+            return
+        if not saved_config.get(key):  # (a state that does not say what it was saved at)
+            return
+        if name == "hull":
+            saved = float(saved_config[key])
+        else:
+            old = _saved_alpha_cfg(saved_config)
+            if old is None:
+                return
+            saved = effective_optimizer(old)[1]  # (isolation's AdamW may train at another rate than the field's)
+        now = float(now)
+        if saved <= 0 or now <= 0 or abs(now - saved) <= 1e-9 * max(now, saved):
+            return
+        r = now / saved
+        for g in optimizer.param_groups:
+            g["lr"] = g["lr"] * r
+            if "initial_lr" in g:
+                g["initial_lr"] = g["initial_lr"] * r
+        if getattr(scheduler, "base_lrs", None):
+            scheduler.base_lrs = [b * r for b in scheduler.base_lrs]
+        log.info("Training state was saved with %s %g, the config says %g: the run goes on at %g", key, saved, now, now)
 
     def _resume_controller(self) -> None:
         """A resumed run carries on with the likeness controller it had: its scale, best scores, patience, smoothing
@@ -5682,6 +5728,10 @@ class Trainer(RaceParallelMixin):
             rr.schedule.drop(v.idx)
             log.info("Race: %s dropped by request at step %d (its own step count)", v.name, v.state.get("step", 0))
             self._race_drop(v)
+            if rr.schedule.awaiting is not None:  # race_pick: it was the last to be probed of a relay's last round
+                self._race_wait_pick()
+            for i in rr.schedule.just_dropped:  # that round over: the others have trained all their steps
+                self._race_drop(rr.variants[i])
             if was_active:
                 self._race_activate(rr.variants[rr.schedule.current])  # the dropped one is gone: nothing to park
                 switched = True
@@ -5725,6 +5775,7 @@ class Trainer(RaceParallelMixin):
             self.status.data["saved"].append(str(path))
         v.alive = False
         self._race_sweep_publish(v, **({"finished": True} if finished else {"dropped": True}))
+        self._log_hull_rates(f"{v.name}: ", v.state.get("optimizer"), v.cfg)  # (its state goes: the end cannot say it)
         keep = {k: v.state[k] for k in ("step", "controller", "sweep", "sweep_epoch") if k in v.state}
         v.state.clear()
         v.state.update(keep)
@@ -5881,21 +5932,27 @@ class Trainer(RaceParallelMixin):
                 "scales": [m.alpha / m.rank for _, m in layers]}
 
     def _log_hull_report(self, optimizer) -> None:
-        """Hull's cap and frame rates at the end of a run, one line per race configuration still held."""
+        """Hull's cap and frame rates at the end of a run, one line per race configuration still held (_race_drop logged
+        those that left)."""
         rows = [(f"{v.name}: ", v.state.get("optimizer"), v.cfg) for v in self.race.variants] \
             if self.race is not None else [("", optimizer, self.cfg)]
         for who, opt, rcfg in rows:
-            report = getattr(opt, "report", None)
-            if report is not None:
-                r = report()
-                log.info("%sHull: safety cap bound on %.2f%% of layer-steps after step 20, factor cap on %.2f%% of all "
-                         "%d, %d frame fallbacks", who, 100 * r["safety_rate"], 100 * r["factor_rate"],
-                         r["layer_steps"], r["frame_fallbacks"])
-                if "armed_share" in r:
-                    log.info("%sHull regions: %.1f%% of layer-steps gained, mean gain cosine %.3f, lowest excess scale "
-                             "%.3f", who, 100 * r["armed_share"], r["gain_cosine"], r["excess_scale"])
-                elif rcfg.wants_parts():
-                    log.warning("%sHull regions were on, but no step was gained: this ran as plain Hull", who)
+            self._log_hull_rates(who, opt, rcfg)
+
+    @staticmethod
+    def _log_hull_rates(who: str, opt, rcfg) -> None:
+        report = getattr(opt, "report", None)
+        if report is None:
+            return
+        r = report()
+        log.info("%sHull: safety cap bound on %.2f%% of layer-steps after step 20, factor cap on %.2f%% of all "
+                 "%d, %d frame fallbacks", who, 100 * r["safety_rate"], 100 * r["factor_rate"],
+                 r["layer_steps"], r["frame_fallbacks"])
+        if "armed_share" in r:
+            log.info("%sHull regions: %.1f%% of layer-steps gained, mean gain cosine %.3f, lowest excess scale "
+                     "%.3f", who, 100 * r["armed_share"], r["gain_cosine"], r["excess_scale"])
+        elif rcfg.wants_parts():
+            log.warning("%sHull regions were on, but no step was gained: this ran as plain Hull", who)
 
     def _make_ema(self, cfg, injected, allow_cpu: bool = True):
         """The weight average. Its fp32 copy goes to system memory by the ema_on_cpu rule (ema.ema_placement); a race
@@ -7351,9 +7408,9 @@ class Trainer(RaceParallelMixin):
         weights: dict[str, float] | None = dict(self.curriculum_w) if self.curriculum_w else None
         if (self.cfg.crop_augment or "none") != "none" and self.cfg.crop_augment_weight != 1.0:
             weights = weights or {}
-            for it in self.batcher.items:
-                if it.category not in ("image", "selftrain", "audio"):  # the crops (self-training has its own loss weight)
-                    weights[it.key] = weights.get(it.key, 1.0) * self.cfg.crop_augment_weight
+            # the crops alone (not a clip, a recording or a self-training picture); an item per training resolution shares one key
+            for key in {it.key for it in self.batcher.items if it.category in ("face_crop", "bust_crop")}:
+                weights[key] = weights.get(key, 1.0) * self.cfg.crop_augment_weight
         if self.loss_watch is not None:
             mask = self.loss_watch.sampling_mask()
             if any(v == 0.0 for v in mask.values()):

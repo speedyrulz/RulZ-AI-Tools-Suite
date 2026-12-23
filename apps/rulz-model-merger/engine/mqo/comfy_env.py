@@ -209,12 +209,29 @@ def torch_device():
     return torch.device("cpu")
 
 
-def register_folder(folder_name: str, directory) -> None:
-    """Add ``directory`` to ComfyUI's search path for models of ``folder_name``."""
+def register_folder(folder_name: str, directory, *, first: bool = False) -> None:
+    """Add ``directory`` to ComfyUI's search path for models of ``folder_name``; ``first`` puts it in front."""
     import folder_paths
 
-    folder_paths.add_model_folder_path(folder_name, str(directory))
+    if first:
+        folder_paths.add_model_folder_path(folder_name, str(directory), is_default=True)
+    else:
+        folder_paths.add_model_folder_path(folder_name, str(directory))
     folder_paths.filename_list_cache.pop(folder_paths.map_legacy(folder_name), None)
+
+
+def loaded_instead(folder_name: str, name: str, path) -> str | None:
+    """The other file ComfyUI would load for ``name``, or ``None`` when it finds ``path`` (or nothing)."""
+    import folder_paths
+
+    found = folder_paths.get_full_path(folder_name, name)
+    if found is None:
+        return None
+    try:
+        same = os.path.samefile(found, path)
+    except OSError:
+        same = os.path.normcase(os.path.abspath(found)) == os.path.normcase(os.path.abspath(path))
+    return None if same else str(found)
 
 
 def versions() -> dict:

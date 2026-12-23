@@ -387,6 +387,8 @@ class Separator:
         mix = torch.from_numpy(audio)
         ref = mix.mean(0)
         mean, std = ref.mean(), ref.std()
+        if float(std) < 1e-8:  # one channel is the other inverted: their mean is silent, the song is not
+            mean, std = mix.mean(), mix.std()
         if not torch.isfinite(std) or float(std) < 1e-8:  # silence
             return zeros
         mix = ((mix - mean) / std)[None]  # [1, 2, S], normalised the way Demucs' own separate does

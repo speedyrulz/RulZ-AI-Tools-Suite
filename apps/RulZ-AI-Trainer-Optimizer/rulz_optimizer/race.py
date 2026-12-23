@@ -38,6 +38,7 @@ SELF_TUNING = ('automagic3', 'automagic5', 'keel5', 'keel5_fb', 'keel3', 'keel3_
 AHEAD, BEHIND, CLOSE = 'ahead', 'behind', 'too close to call'
 NOT_ENOUGH = 'not enough probes yet'
 LEFT = 'left the race'
+NO_VERDICT = 'no verdict'  # the reference left the race: nothing trained over the same steps to compare with
 REFERENCE, NOISE_RULER = 'reference', 'noise ruler'
 
 
@@ -291,19 +292,21 @@ def race_verdict(run) -> RaceVerdict | None:
                        if not p.racer and p.combined is not None and p.step > labelled]
     if any(p.scale == 'norm' for p in probes):  # raw and normalised scores are not comparable
         probes = [p for p in probes if p.scale == 'norm']
-    # Rows probe in turn: while a race runs, compare only the steps every row still racing has reached, so a row
-    # that just took its next turn is not measured over a longer window than the others.
+    # Rows probe in turn: compare only the steps every row still racing has reached, so a row that just took its next
+    # turn is not measured over a longer window than the others. Also for a finished race: the trainer marks a stopped
+    # or crashed one done too, and in one that ran to the end every row reached the last step.
     last = {n: max((p.step for p in probes if p.racer == n), default=None) for n in names if n not in dropped}
     reached = [s for s in last.values() if s is not None and s >= half]  # (a row with none yet: not enough probes)
-    upto = min(reached) if reached and not run.finished else None
+    upto = min(reached) if reached else None
     means = {}
     for name in names:
         values = [p.combined for p in probes if p.racer == name and p.step >= half
                   and (upto is None or p.step <= upto)]
         means[name] = (sum(values) / len(values), len(values)) if values else (None, 0)
     reference = CURRENT if CURRENT in names else (names[0] if names else CURRENT)
-    ref_mean = means.get(reference, (None, 0))[0]
-    twin_mean = means.get(TWIN, (None, 0))[0] if TWIN in names else None
+    # A row that left trained fewer steps: it is no baseline for the others, and a twin that left is no ruler.
+    ref_mean = means.get(reference, (None, 0))[0] if reference not in dropped else None
+    twin_mean = means.get(TWIN, (None, 0))[0] if TWIN in names and TWIN not in dropped else None
     ruler, from_twin = RULER, False
     if ref_mean is not None and twin_mean is not None and abs(twin_mean - ref_mean) > RULER:
         ruler, from_twin = abs(twin_mean - ref_mean), True
@@ -320,6 +323,8 @@ def race_verdict(run) -> RaceVerdict | None:
             label = LEFT if left else REFERENCE if mean is not None else NOT_ENOUGH
         elif left:
             label = LEFT
+        elif mean is not None and reference in dropped:
+            label = NO_VERDICT
         elif mean is None or ref_mean is None:
             label = NOT_ENOUGH
         elif name == TWIN:
@@ -333,13 +338,16 @@ def race_verdict(run) -> RaceVerdict | None:
     others = [r for r in verdict.racers if r.name not in (reference, TWIN)]
     if ref_mean is None:
         if verdict.racers and verdict.racers[names.index(reference)].verdict == LEFT:
-            lines.append(f'No verdict: {reference} left the race before the second half of the run (from step '
-                         f'{half:g}), so there is nothing to compare with.')
+            when = (f'before the second half of the run (from step {half:g})' if means[reference][0] is None
+                    else 'before the end')
+            lines.append(f'No verdict: {reference} left the race {when}, so there is nothing to compare with.')
         else:
             lines.append(f'Not enough probes yet: {reference} has no probe in the second half of the run '
                          f'(from step {half:g}).')
     else:
-        if TWIN in names and twin_mean is None:
+        if TWIN in dropped:
+            lines.append(f'The twin row left the race before the end, so the ruler is {_fmt(RULER)} points.')
+        elif TWIN in names and twin_mean is None:
             lines.append(f'The twin row has no probe in the second half yet, so the ruler is {_fmt(RULER)} points.')
         elif TWIN in names:
             lines.append(f'The twin row (identical to {reference}) ended {_fmt(abs(twin_mean - ref_mean))} points '
@@ -359,10 +367,12 @@ def race_verdict(run) -> RaceVerdict | None:
         waiting = [r.name for r in others if r.verdict == NOT_ENOUGH]
         if waiting:
             lines.append(f"Not enough probes yet for {', '.join(waiting)} in the second half (from step {half:g}).")
-        gone = [r.name for r in others if r.verdict == LEFT]
-        if gone:
-            lines.append(f"{', '.join(gone)} left the race before the second half (from step {half:g}): no "
-                         f"verdict for {'it' if len(gone) == 1 else 'them'}.")
+        left = [r for r in others if r.verdict == LEFT]
+        for gone, when in (([r.name for r in left if r.mean is None], f'the second half (from step {half:g})'),
+                           ([r.name for r in left if r.mean is not None], 'the end')):
+            if gone:
+                lines.append(f"{', '.join(gone)} left the race before {when}: no "
+                             f"verdict for {'it' if len(gone) == 1 else 'them'}.")
     seed_text = f'seed {seed}' if seed is not None else 'one seed'
     lines.append(f'This is one race on {seed_text}: race again on seed {verdict.next_seed} and trust a row only if it '
                  f'is ahead (or behind) on both seeds.')

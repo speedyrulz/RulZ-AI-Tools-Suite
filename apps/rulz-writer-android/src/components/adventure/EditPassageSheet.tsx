@@ -3,7 +3,7 @@ import { useRef, useState } from 'react'
 import { toast } from 'sonner'
 import type { AdventureEdit, AdventureNode } from '@shared/adventure'
 import { Button, Field, IconButton, Input, Sheet, Textarea } from '../ui'
-import { choicesForEdit, createSaveGuard, parseStatValue, type ChoiceRow, type StatRow } from './editHelpers'
+import { choicesForEdit, createSaveGuard, statValueOf, type ChoiceRow, type StatRow } from './editHelpers'
 
 let nextKey = 0
 const newKey = (): string => String(++nextKey)
@@ -25,7 +25,7 @@ export function EditPassageSheet({
   const [inventory, setInventory] = useState(node.state.inventory.join('\n'))
   const [flags, setFlags] = useState(node.state.flags.join('\n'))
   const [stats, setStats] = useState<StatRow[]>(() => Object.entries(node.state.stats).map(([name, value]) => ({
-    key: newKey(), name, value: String(value)
+    key: newKey(), name, value: String(value), original: value
   })))
 
   const guard = useRef(createSaveGuard())
@@ -47,7 +47,7 @@ export function EditPassageSheet({
   }
   const save = (): void => {
     const stateStats = Object.fromEntries(
-      stats.filter((row) => row.name.trim()).map((row) => [row.name.trim(), parseStatValue(row.value)])
+      stats.filter((row) => row.name.trim()).map((row) => [row.name.trim(), statValueOf(row)])
     )
     const nextChoices = choicesForEdit(choices)
     const state = { inventory: lines(inventory), flags: lines(flags), stats: stateStats }

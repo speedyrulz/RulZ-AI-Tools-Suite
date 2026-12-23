@@ -229,8 +229,9 @@ export interface IpcInvoke {
   'keys:status': () => QuantKeysStatus
   /** Stores one key encrypted (Electron safeStorage); refuses when encryption is not available. Empty value = clear. */
   'keys:set': (name: QuantKeyName, value: string) => QuantKeysStatus
-  /** Reads VAST_API_KEY / HF_TOKEN / CIVITAI_TOKEN from a .env file (dialog when no path) and stores the ones found. */
-  'keys:importEnv': (path?: string) => QuantKeysStatus
+  /** Reads VAST_API_KEY / HF_TOKEN / CIVITAI_TOKEN from a .env file (dialog when no path) and stores the ones found.
+   *  Null when the dialog was cancelled. */
+  'keys:importEnv': (path?: string) => QuantKeysStatus | null
   /** Makes the app SSH key pair (<app data>\ssh\id_ed25519) with Windows' ssh-keygen if it is missing; never overwrites. */
   'keys:createSshKey': () => QuantKeysStatus
   /** Adds the app SSH public key to the vast.ai account (POST /ssh/) on the user's explicit click; no-op if it is there. */

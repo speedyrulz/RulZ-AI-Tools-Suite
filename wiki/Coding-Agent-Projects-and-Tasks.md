@@ -193,7 +193,7 @@ The **Queue** list above the message box shows each request and its state: waiti
 
 The agent is told what was undone at the start of its next task.
 
-Your own Git repositories are never touched: restore points live in a private repository in the app's data folder, not in a `.git` inside your project. `node_modules`, `dist`, `.venv`, `target` and files over 50 MB are left out.
+Your own Git repositories are never touched: restore points live in a private repository in the app's data folder, not in a `.git` inside your project. `node_modules`, `dist`, `.venv`, `target`, files over 50 MB and very big folders your `.gitignore` lists are left out. Since 0.34.0 Undo leaves such files as they are, also when the task made one small enough to fit; before, it could delete them.
 
 Since 0.15.0:
 - Your project's `.gitignore` doesn't decide what is kept, because it often lists files that matter, such as `.env` or a data folder. Only a whole ignored folder with more than 1,000 files or 100 MB (build output) stays out.

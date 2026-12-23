@@ -284,6 +284,7 @@ def build(state: AppState) -> None:
     models = knowledge.models if knowledge else {}
     written: dict[str, tuple[int, int] | None] = {}  # the config files this page wrote: only these are replaced without asking
     newest = {"n": 0}  # bumped when the model or the dataset changes: a recommendation made before is dropped
+    auto_job = {"name": ""}  # the job name this page filled in: it follows the model and trigger until the user types one
     # "Your runs": gen = the newest history request (an older, slower answer is dropped); status = idle, loading,
     # message (nothing to compare: the line says why) or ready (ev holds the evidence); arch_of = the history's
     # {run id: model family} for the estimate; undo = the recommendation before "Use this run's recipe"; box = the
@@ -357,7 +358,11 @@ def build(state: AppState) -> None:
                     return
                 with ui.row().classes("gap-6"):
                     for label, value in (("Images", sc.image_count), ("Videos", len(sc.videos)),
-                                         ("Captioned", f"{sc.captioned}/{sc.image_count}"),
+                                         ("Captioned", f"{sc.captioned}/{sc.image_count}"
+                                          + (f" (+{sc.json_only} .json)" if sc.json_only else "")),
+                                         *([("Captioned clips", f"{sc.videos_captioned}/{len(sc.videos)}"
+                                            + (f" (+{sc.videos_json_only} .json)" if sc.videos_json_only else ""))]
+                                           if sc.videos else []),
                                          ("Median MP", f"{sc.median_mp:.2f}"), ("Shortest side", f"{sc.min_side} px"),
                                          ("Near-duplicates", len(sc.duplicates)), ("Under 512 px", len(sc.small))):
                         with ui.column().classes("gap-0"):
@@ -391,7 +396,8 @@ def build(state: AppState) -> None:
 
             def resolutions() -> list | None:
                 rec = state.rec
-                value = rec.config().get("resolutions") if rec is not None else None
+                choice = rec.choices.get("resolutions") if rec is not None else None
+                value = choice.value if choice is not None else None
                 return value if isinstance(value, list) else None
 
             view = DatasetCheck(check_box, state.folders, trainer, knowledge, resolutions,
@@ -410,6 +416,8 @@ def build(state: AppState) -> None:
             trigger = (trigger_in.value or "").strip() or None
 
             async def run_check() -> None:
+                if mine != caption_slot["n"]:
+                    return  # asked for again before this one started: only the newest one reads the captions
                 try:
                     issues = await common.io(caption_check.check_captions, sc, trigger)
                 except Exception as e:  # noqa: BLE001
@@ -420,6 +428,11 @@ def build(state: AppState) -> None:
                     return
                 box.clear()
                 with box:
+                    warning = dataset_scan.trigger_warning(sc.trigger_found, trigger)
+                    if warning:
+                        with ui.row().classes("items-center gap-2 no-wrap"):
+                            ui.icon("warning").classes("rz-warn")
+                            ui.label(warning).classes("text-sm rz-warn")
                     if failed:
                         ui.label(failed).classes("text-xs rulz-muted")
                     for issue in issues:
@@ -456,13 +469,13 @@ def build(state: AppState) -> None:
                     ui.notify("Not a folder: " + ", ".join(missing), type="negative")
                     return
                 trigger = (trigger_in.value or "").strip() or _trigger_from(folders)
-                state.scan = await common.io(dataset_scan.scan, folders, trigger)
+                state.scan = await common.io(dataset_scan.scan, folders)
                 state.folders = folders
                 if not trigger_in.value:
                     trigger_in.set_value(trigger)
                 settings.get().last["folders"] = [str(f) for f in folders]
                 settings.get().last["trigger"] = trigger_in.value or ""
-                settings.save()
+                settings.save_quietly()
             except Exception as e:  # noqa: BLE001
                 ui.notify(f"Scan failed: {e}", type="negative")
             finally:
@@ -478,10 +491,10 @@ def build(state: AppState) -> None:
     with common.section("Goals", "flag", "What the LoRA is for and where it will train."):
         with ui.row().classes("items-end gap-6 w-full"):
             goal = ui.toggle({"likeness": "Likeness", "balanced": "Balanced", "quick": "Quick test"},
-                             value=last.get("goal", "balanced")).props("no-caps unelevated")
+                             value=_one_of(last.get("goal"), ("likeness", "quick"), "balanced")).props("no-caps unelevated")
             focus = ui.toggle({"face": "Face only", "face_body": "Face and body"},
-                              value=last.get("focus", "face_body")).props("no-caps unelevated")
-            target = ui.toggle({"local": "This PC", "vast": "vast.ai"}, value=last.get("target", "local")) \
+                              value=_one_of(last.get("focus"), ("face",), "face_body")).props("no-caps unelevated")
+            target = ui.toggle({"local": "This PC", "vast": "vast.ai"}, value=_one_of(last.get("target"), ("vast",), "local")) \
                 .props("no-caps unelevated")
             vram = ui.number(label="GPU memory (GB)", value=last.get("vram_gb"), min=0, format="%.0f") \
                 .props("outlined dense").classes("w-40")
@@ -541,17 +554,17 @@ def build(state: AppState) -> None:
 
     estimate_gen = {"n": 0}  # the newest estimate request: an older, slower one must not overwrite it
 
-    def estimate_inputs(rec: Any) -> tuple[str, int, int | None, int | None, str | None]:
+    def estimate_inputs(rec: Any) -> tuple[str, int, Any, int | None, str | None]:
         cfg = rec.config()
 
         def whole(value: Any) -> int | None:
             return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
         m = models.get(rec.model_id)
-        return rec.model_id, int(rec.steps), whole(cfg.get("resolution")), whole(cfg.get("batch_size")), \
+        return rec.model_id, int(rec.steps), estimate_mod.training_sizes(cfg), whole(cfg.get("batch_size")), \
             (m.name if m else None)
 
-    def estimate_both(arch: str, steps: int, resolution: int | None, batch_size: int | None,
+    def estimate_both(arch: str, steps: int, resolution: Any, batch_size: int | None,
                       name: str | None, arch_of: dict | None = None) -> tuple[Any, Any]:
         """Both estimates from the user's earlier runs (reads their files: runs in a worker thread). arch_of: the run
         history's {run id: model family}, which lets runs started with the family on Auto count."""
@@ -597,14 +610,15 @@ def build(state: AppState) -> None:
                             vram_gb=float(vram.value) if vram.value else None,
                             trigger=(trigger_in.value or "").strip() or None,
                             variant=variant_select.value or None,
-                            base_config=Path(base).expanduser() if base else None)
+                            base_config=settings.expand(base) if base else None)
         return g
 
     def remember_goals() -> None:
         s = settings.get()
         s.last.update({"goal": goal.value, "focus": focus.value, "target": target.value,
-                       "vram_gb": vram.value, "base_config": base_cfg.value or ""})
-        settings.save()
+                       "vram_gb": vram.value, "base_config": base_cfg.value or "",
+                       "trigger": (trigger_in.value or "").strip()})
+        settings.save_quietly()
 
     def reset_result() -> None:
         """Forget the recommendation and everything shown for it (the table, the Export card, the red button)."""
@@ -613,6 +627,7 @@ def build(state: AppState) -> None:
         yours.update(gen=yours["gen"] + 1, status="idle", message="", ev=None, arch_of=None, undo=None, box=None)
         state.rec = None
         result_box.clear()
+        written.clear()  # files of another model or dataset are not replaced without asking
         export_card.set_visibility(False)
         common.promote(save_btn, False)
         common.promote(rec_btn, True)
@@ -637,13 +652,7 @@ def build(state: AppState) -> None:
                 raceable = race.raceable(k, rec.model_id) if k else {}
                 blocked = race_blocker(rec) if raceable else ""
                 for key, c in rec.choices.items():
-                    srcs = []
-                    for sid in c.sources:
-                        try:
-                            from .. import knowledge as kmod
-                            srcs.append(kmod.source_text(k, rec.model_id, sid))
-                        except Exception:  # noqa: BLE001
-                            srcs.append(sid)
+                    srcs = common.source_texts(k, rec.model_id, c.sources)
                     if not srcs and c.origin == "trainer_wizard":
                         srcs.append(common.WIZARD_SOURCE)
                     mine_run = c.origin == yourruns.YOUR_RUN
@@ -660,19 +669,18 @@ def build(state: AppState) -> None:
                 draw_yours()
             if rec.evaluate:
                 with common.section("How to judge the checkpoints", "visibility"):
-                    for key, val in rec.evaluate.items():
-                        if isinstance(val, list):
-                            ui.label(f"{key}:").classes("text-sm font-semibold")
-                            for v in val:
-                                ui.label(f"- {v}").classes("text-sm")
-                        else:
-                            ui.label(f"{key}: {val}").classes("text-sm")
+                    common.evaluate_lines(rec.evaluate)
             if rec.open_questions:
                 with common.section("Open questions", "help_outline", "Nobody has settled these."):
                     for q in rec.open_questions:
                         ui.label(f"- {q}").classes("text-sm")
             with ui.row().classes("gap-2"):
-                common.secondary_button("Ask an AI about this", "psychology", lambda: state.goto("advisor"))
+                common.secondary_button("Ask an AI about this", "psychology", lambda: ask_ai())
+
+    def ask_ai() -> None:
+        state.focus = "rec"
+        state.changed()
+        state.goto("advisor")
 
     # ------------------------------------------------------------------ your runs
     def load_history() -> tuple[Any, dict]:
@@ -784,6 +792,10 @@ def build(state: AppState) -> None:
         return check_config(trainer, build_cfg(new_rec, job), header(new_rec))
 
     async def ask_recipe(ev: Any, values: dict) -> None:
+        with export_card:  # the button's own section is redrawn (a dialog inside it would go with it)
+            await recipe_dialog(ev, values)
+
+    async def recipe_dialog(ev: Any, values: dict) -> None:
         rec = state.rec
         if rec is None or ev.best is None:
             ui.notify("Press Recommend again: the model or dataset changed.", type="warning")
@@ -862,11 +874,7 @@ def build(state: AppState) -> None:
             with ui.row().classes("w-full justify-end gap-2"):
                 common.secondary_button("Cancel", on_click=lambda: dialog.submit(None)).props("autofocus")
                 use_btn = common.secondary_button("Use recipe", on_click=use)
-        try:
-            result = await dialog
-        finally:
-            if not dialog.is_deleted:
-                dialog.delete()
+        result = await common.answer_of(dialog)
         if result is None:
             return
         new_rec, unchecked = result  # unchecked: "" when the trainer accepted it, else the status line's note
@@ -876,6 +884,7 @@ def build(state: AppState) -> None:
         yours["undo"] = rec
         yours["unchecked"] = unchecked
         state.rec = new_rec
+        out.show("")
         show_result()
         state.changed()
 
@@ -885,12 +894,16 @@ def build(state: AppState) -> None:
             return
         yours["undo"] = None
         state.rec = before
+        out.show("")
         show_result()
         state.changed()
 
     async def do_recommend() -> None:
         if knowledge is None or not state.model_id or state.model_id not in models:
             ui.notify("No knowledge for this model: the knowledge base is not loaded.", type="warning")
+            return
+        if state.scan is not None and common.parse_folders(folders_box.value) != state.folders:
+            ui.notify("The dataset folders changed: press Scan folders first.", type="warning")
             return
         if state.scan is None:
             ui.notify("No dataset scanned: the recommendation uses defaults for the dataset size.", type="info")
@@ -917,9 +930,12 @@ def build(state: AppState) -> None:
         if started != newest["n"]:
             return  # the model or the dataset changed meanwhile: this result is for the old one
         state.rec = rec
+        state.focus = "rec"
+        out.show("")  # the last export's result was about the recommendation before
         mine_yours = begin_yours()  # the section starts with "Reading your runs..."
-        if not job_in.value:
-            job_in.set_value(_default_job(state))
+        if (job_in.value or "").strip() in ("", auto_job["name"]):
+            auto_job["name"] = _default_job(state)
+            job_in.set_value(auto_job["name"])
         export_card.set_visibility(True)
         common.promote(rec_btn, False)  # one red button per view: it moves to Save YAML
         common.promote(save_btn, True)
@@ -1005,7 +1021,7 @@ def build(state: AppState) -> None:
                         return f"{path}\n{msg}\nNot queued: RulZ AI Trainer does not accept this config.", False
                     if still is not None and not still():
                         return PAGE_CHANGED_LINE, False
-                ok, msg = await common.io(bridge.queue_vast, trainer, path, job, folders)
+                ok, msg = await common.queue_vast(trainer, path, job, folders, still)
             return f"{path}\n{msg}", ok
         except Exception as e:  # noqa: BLE001
             return f"Failed: {e}", False
@@ -1025,8 +1041,13 @@ def build(state: AppState) -> None:
             return
         hold_buttons()
         try:
-            text, ok = await export_one(kind, job, lambda p, overwrite: save_yaml(rec, job, p, overwrite))
-            out.show(text, ok)
+            text, ok = await export_one(kind, job, lambda p, overwrite: save_yaml(rec, job, p, overwrite),
+                                        still=lambda: state.rec is rec)
+            if state.rec is rec:
+                out.show(text, ok)
+            else:  # a line under another recommendation would read as if it were about that one
+                written.clear()
+                ui.notify(text, type="positive" if ok else "warning", multi_line=True)
         finally:
             release_buttons()
 
@@ -1061,6 +1082,10 @@ def build(state: AppState) -> None:
 
     # ------------------------------------------------------------------ race these
     async def ask_race(rec: Any, key: str) -> None:
+        with export_card:  # the clicked button's section is redrawn when the run history arrives, and the dialog with it
+            await race_dialog(rec, key)
+
+    async def race_dialog(rec: Any, key: str) -> None:
         """The "Race these" dialog of a disputed setting: pick the sides, see the rows, the cost and the notes, then
         save the race config or hand it to the trainer by the page's own Save / Validate / Queue paths."""
         if state.rec is not rec:
@@ -1224,11 +1249,9 @@ def build(state: AppState) -> None:
         twin_cb.on_value_change(lambda _: schedule())
         background_tasks.create(setup())
         try:
-            result = await dialog
+            result = await common.answer_of(dialog)
         finally:
             flow["gen"] += 1
-            if not dialog.is_deleted:
-                dialog.delete()
         if result is None:
             return
         kind, plan, with_second = result
@@ -1262,6 +1285,11 @@ def build(state: AppState) -> None:
             ui.notify(text.splitlines()[0], type="positive" if ok else "warning")
         finally:
             release_buttons()
+
+
+def _one_of(value: Any, others: tuple[str, ...], default: str) -> str:
+    """A remembered choice, or the default when the settings file holds something that is no option any more."""
+    return value if value in others else default
 
 
 def _default_job(state: AppState) -> str:

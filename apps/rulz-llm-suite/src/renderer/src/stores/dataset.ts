@@ -1,5 +1,5 @@
 // Dataset generator (0.74.0): the list of runs and the open run. Runs work in main; this store mirrors the open run from
-// dataset:changed events and the streaming text from dataset:delta.
+// dataset:changed and dataset:item events, and the streaming text from dataset:delta.
 import { create } from 'zustand'
 import { toast } from 'sonner'
 import type { DatasetCreate, DatasetRun, DatasetSummary, DatasetVerdict } from '@shared/dataset'
@@ -23,6 +23,9 @@ interface DatasetStore {
   remove: (id: string) => Promise<void>
 }
 
+/** The last run the user opened wins; the late answer for an earlier one is dropped. */
+let openSeq = 0
+
 const fail = (what: string) => (e: unknown) => toast.error(`${what}: ${errorMessage(e)}`)
 
 export const useDataset = create<DatasetStore>((set, get) => ({
@@ -37,6 +40,12 @@ export const useDataset = create<DatasetStore>((set, get) => ({
         run: s.run?.id === run.id ? run : s.run
       }))
     })
+    on('dataset:item', ({ item, summary }) => {
+      set((s) => ({
+        list: s.list.map((x) => (x.id === summary.id ? summary : x)),
+        run: s.run?.id === summary.id ? { ...s.run, status: summary.status, updatedAt: summary.updatedAt, items: s.run.items.map((i) => (i.id === item.id ? item : i)) } : s.run
+      }))
+    })
     on('dataset:delta', (d) => {
       if (get().run?.id === d.id) set((s) => ({ live: { ...s.live, [d.itemId]: d.text } }))
     })
@@ -48,18 +57,21 @@ export const useDataset = create<DatasetStore>((set, get) => ({
   }),
 
   open: async (id) => {
+    const seq = ++openSeq
     if (!id) return set({ run: null, live: {} })
     try {
-      set({ run: await invoke('dataset:get', id), live: {} })
+      const run = await invoke('dataset:get', id)
+      if (seq === openSeq) set({ run, live: {} })
     } catch (e) {
-      fail('Could not open the run')(e)
+      if (seq === openSeq) fail('Could not open the run')(e)
     }
   },
 
   create: async (req) => {
+    const seq = ++openSeq
     try {
       const run = await invoke('dataset:create', req)
-      set((s) => ({ run, live: {}, list: [summarize(run), ...s.list.filter((x) => x.id !== run.id)] }))
+      set((s) => ({ ...(seq === openSeq ? { run, live: {} } : {}), list: [summarize(run), ...s.list.filter((x) => x.id !== run.id)] }))
       await invoke('dataset:start', run.id)
       return true
     } catch (e) {

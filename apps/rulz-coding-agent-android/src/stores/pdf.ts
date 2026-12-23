@@ -1,7 +1,10 @@
 import { useEffect } from 'react'
+import { toast } from 'sonner'
+import { create } from 'zustand'
 import { invoke } from '../lib/api'
 import { isUnknownChannel } from '../lib/modeLogic'
-import { createPdfStore, type PdfSource } from '../lib/pdfUpload'
+import { createPdfStore, TOO_OLD_FOR_PDFS, type PdfSource } from '../lib/pdfUpload'
+import { link } from '../lib/remote'
 import { checkShared, releaseShared, sharedSources, type SharedPdf } from '../lib/share'
 import { useLink } from './link'
 import { useWorkspace } from './workspace'
@@ -10,7 +13,8 @@ export const usePdf = createPdfStore({
   begin: (project, name, bytes) => invoke('pdf:uploadBegin', project, name, bytes),
   chunk: (id, index, base64) => invoke('pdf:uploadChunk', id, index, base64),
   end: (id) => invoke('pdf:uploadEnd', id),
-  remove: (project, id) => invoke('pdf:remove', project, id)
+  remove: (project, id) => invoke('pdf:remove', project, id),
+  onOlder: () => void toast.error(TOO_OLD_FOR_PDFS)
 })
 
 /** A picked File, read one slice at a time (never the whole file in memory). */
@@ -43,6 +47,34 @@ const syncScope = (): void => {
 useLink.subscribe(syncScope)
 useWorkspace.subscribe(syncScope)
 syncScope()
+
+/**
+ * Whether the project on screen is the computer's open one now. After a drop (or another computer) the store still
+ * holds the old project until the next resync, and a share must not go into that one. `since`: the workspace's
+ * `synced` when the connection last dropped or the computer last changed; only a higher value is current. (The same
+ * rule as selectedReady in stores/alerts.ts.) `checking`: a share just arrived and the connection is being tested, as
+ * one that died while the phone slept still counts as connected.
+ */
+export const useProjectCurrent = create<{ since: number; checking: number }>(() => ({ since: useWorkspace.getState().synced, checking: 0 }))
+useLink.subscribe((s, prev) => {
+  if (s.currentId !== prev.currentId || s.state.kind !== 'connected') useProjectCurrent.setState({ since: useWorkspace.getState().synced })
+})
+
+/** Holds shares back until the connection has shown that it still works (at once when it is known to be down). */
+export function checkBeforeShare(): void {
+  if (!link.connected) return
+  const done = (): void => useProjectCurrent.setState((s) => ({ checking: s.checking - 1 }))
+  useProjectCurrent.setState((s) => ({ checking: s.checking + 1 }))
+  // Drops a dead connection. It may return at once (one is running already, from the app coming back), so what is
+  // waited for is an answer of our own: it fails when the connection is dropped.
+  void link.check()
+  invoke('server:status').then(done, done)
+}
+
+// "Too old" is only sure while connected: its app may be updated before the next connection, which finds out again.
+useLink.subscribe((s) => {
+  if (s.state.kind !== 'connected' && usePdf.getState().older) usePdf.setState({ older: false })
+})
 
 /** Computers that answered the PDF channels (in memory): they are not asked again. */
 const known = new Set<string>()

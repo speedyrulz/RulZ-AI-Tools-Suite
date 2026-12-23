@@ -429,6 +429,8 @@ class EngineWorker:
                     raise WorkerStopped("the worker was ended by unload() or close()")
                 raise _Died()
             if isinstance(item, _Broken):
+                if child.stopped:  # ended on purpose in the middle of a frame
+                    raise WorkerStopped("the worker was ended by unload() or close()")
                 raise _Protocol(item.message)
             return item
 

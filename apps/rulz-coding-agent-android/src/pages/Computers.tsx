@@ -4,7 +4,7 @@ import { linkProblem } from '../components/LinkStatus'
 import { LogoWordmark } from '../components/Logo'
 import { QrScanner } from '../components/QrScanner'
 import { Button, Field, IconButton, Input, Sheet, Spinner } from '../components/ui'
-import { cleanHost, DEFAULT_PORT, parsePairingLink, validHost, validPort, type Computer } from '../lib/computers'
+import { cleanHost, DEFAULT_PORT, parsePairingLink, typedName, validHost, validPort, type Computer } from '../lib/computers'
 import { agentState } from '../lib/agentState'
 import { cn } from '../lib/format'
 import { link } from '../lib/remote'
@@ -132,7 +132,8 @@ function AddComputer({ onDone }: { onDone: () => void }) {
     if (!validHost(h)) return setError('That doesn’t look like an address. Type the Tailscale address, like 100.88.114.32, or its name.')
     if (!validPort(p)) return setError('The port is a number, usually 7420.')
     if (!token.trim()) return setError('Type the pairing code shown on the computer.')
-    void add({ name: name.trim() || h.split('.')[0], host: h, port: p, token: token.trim() })
+    const { computers, currentId } = useLink.getState()
+    void add({ name: typedName(name, { host: h, port: p }, computers, currentId), host: h, port: p, token: token.trim() })
     onDone()
   }
 

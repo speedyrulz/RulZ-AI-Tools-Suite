@@ -193,6 +193,17 @@ describe('C4: queue rows and preview panes', () => {
     expect(cmp!({ job: a, serverName: 'x' }, { job: structuredClone(a), serverName: 'y' })).toBe(false)
   })
 
+  it('a job that waits only for RAM has the button that frees it, and other jobs do not', async () => {
+    const row = (j: Job): string => html(() => createElement('ul', null, createElement(JobRow, { job: j, serverName: undefined })))
+    const waiting = useJobs.getState().jobs.find((j) => j.canFreeMemory)!
+    expect(row(waiting)).toContain('memory</button>')
+    expect(row(waiting)).toContain('Unloads the models 4060 Ti (:8189) still keeps')
+    expect(row({ ...waiting, canFreeMemory: undefined })).not.toContain('memory</button>')
+    expect(row({ ...waiting, state: 'cancelled' })).not.toContain('memory</button>')
+    expect(await useJobs.getState().freeMemory(waiting.id)).toBe(true)
+    expect(await useJobs.getState().freeMemory('no-such-job')).toBe(false)
+  })
+
   it('sameJob compares content, not references', () => {
     const a = job()
     expect(sameJob(a, structuredClone(a))).toBe(true)

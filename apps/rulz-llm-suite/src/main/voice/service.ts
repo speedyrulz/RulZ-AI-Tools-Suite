@@ -6,7 +6,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { existsSync, promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import {
   cleanTranscript,
   isWav,
@@ -26,6 +26,8 @@ import { downloadFile, hfFileInfo, pickWhisperAsset } from './download'
 const EXE = process.platform === 'win32' ? '.exe' : ''
 const IDLE_MS = 10 * 60_000
 const MAX_WAV_BYTES = 50 * 1024 * 1024
+/** Names the folder of the whisper.cpp build downloaded last. */
+const LAST_BUILD = 'last-build.txt'
 const MAX_SPEAK_CHARS = 20_000
 
 export interface VoiceDeps {
@@ -64,7 +66,7 @@ export async function findFile(root: string, name: string, depth = 4): Promise<s
   const hit = entries.find((e) => e.isFile() && e.name.toLowerCase() === name.toLowerCase())
   if (hit) return join(root, hit.name)
   if (depth <= 0) return null
-  for (const e of entries.filter((x) => x.isDirectory()).sort((a, b) => b.name.localeCompare(a.name))) {
+  for (const e of entries.filter((x) => x.isDirectory()).sort((a, b) => b.name.localeCompare(a.name, undefined, { numeric: true }))) {
     const f = await findFile(join(root, e.name), name, depth - 1)
     if (f) return f
   }
@@ -100,7 +102,10 @@ export class VoiceService {
   private async whisperServerPath(): Promise<string | null> {
     const s = this.deps.settings().whisperServer.trim()
     if (s) return existsSync(s) ? s : null
-    return findFile(join(this.deps.dataDir, 'whisper'), `whisper-server${EXE}`)
+    const root = join(this.deps.dataDir, 'whisper')
+    // The build downloaded last, also when it is an older or a CPU one; without a record, the newest by name.
+    const last = (await fs.readFile(join(root, LAST_BUILD), 'utf8').catch(() => '')).trim()
+    return (last && (await findFile(join(root, basename(last)), `whisper-server${EXE}`))) || findFile(root, `whisper-server${EXE}`)
   }
 
   private whisperModelPath(): string | null {
@@ -193,6 +198,20 @@ export class VoiceService {
     const w = this.whisper
     this.whisper = null
     if (w?.proc) killTree(w.proc.pid, sync)
+  }
+
+  /** Stops whisper-server and waits (5 seconds at most) until it has ended. */
+  private async endWhisper(): Promise<void> {
+    const proc = this.whisper?.proc
+    this.stopWhisper()
+    if (!proc || proc.exitCode !== null || proc.signalCode !== null) return
+    await new Promise<void>((resolve) => {
+      const t = setTimeout(resolve, 5000)
+      proc.once('exit', () => {
+        clearTimeout(t)
+        resolve()
+      })
+    })
   }
 
   async transcribe(wav: Uint8Array): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
@@ -338,14 +357,15 @@ export class VoiceService {
         try {
           await (this.deps.unzip ?? tarUnzip)(zip, tmp)
           if (!(await findFile(tmp, `whisper-server${EXE}`))) throw new Error('The whisper.cpp download has no whisper-server.')
-          await fs.rm(into, { recursive: true, force: true })
+          // The new build replaces the one that may be running, and Windows does not delete a running program.
+          await this.endWhisper()
+          await fs.rm(into, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
           await fs.rename(tmp, into)
+          await fs.writeFile(join(root, LAST_BUILD), basename(into))
         } finally {
           await fs.rm(tmp, { recursive: true, force: true }).catch(() => undefined)
           await fs.rm(zip, { force: true }).catch(() => undefined)
         }
-        // A new build replaces the one that may be running.
-        this.stopWhisper()
       } else throw new Error('Unknown download.')
       this.download = null
       this.deps.onDownload(null)

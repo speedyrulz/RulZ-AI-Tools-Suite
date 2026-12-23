@@ -152,8 +152,8 @@ export function hasDistro(list: readonly string[], name = WSL_DISTRO): boolean {
   return list.some((d) => d.toLowerCase() === name.toLowerCase())
 }
 
-/** The apps that run inside WSL (read from their catalog entries and READMEs). */
-export const WSL_APPS: ReadonlySet<string> = new Set(['comfyui-launcher', 'model-merger'])
+/** The apps that can start programs inside WSL (read from their READMEs). None needs it: ComfyUI may run on Windows too. */
+export const WSL_APPS: ReadonlySet<string> = new Set(['comfyui-launcher'])
 
 /** The folder names a Python environment is made under (what the apps' setup steps and install.bat files create). */
 export function venvNames(app: CatalogApp): string[] {

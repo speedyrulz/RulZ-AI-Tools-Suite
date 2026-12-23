@@ -495,6 +495,7 @@ How often a checkpoint is saved and how many are kept. The final file and the be
   only this run's own checkpoints and states (and those it resumed from), so a job name used again neither deletes
   the new run's saves nor an earlier run's files.
 - **Training states** (`save_state`, on by default, keeps the newest 1) let you resume where a run stopped, with the best score, patience and likeness scale it had. Point *Resume from training state folder* at a `state_XXXXXX` folder in the job's output. Races and full fine-tunes keep no states.
+- **Changing the learning rate on resume.** A resumed run takes the learning rate you set now (with Hull, `hull_rho`), at the same point of its schedule, and the log says so (since 4.170.1; before, the saved rate stayed). Automagic, Keel and Prodigy + Schedule-Free keep the rate they found.
 - **Out-of-memory retries** (3.9.0, default 3, 0 = off): a run that ends because GPU or system memory ran out is started again by itself from its newest training state, before the next queued run, and one step lighter if it runs out again at about the same point. See [Troubleshooting](RulzTrainer-Troubleshooting#out-of-gpu-memory).
 - **Weight noise** (`weight_noise`, since 3.55.0, off by default) adds small random noise to the LoRA weights after each step. Ported from ai-toolkit-perceptual, whose authors report better likeness and less overcooking on small datasets; not yet measured here. Try 0.0125 with mode *relative*; turn on *Keep weight norm* (`weight_noise_bound_norm`) if the weight norm in the train log keeps climbing after the loss has settled. Samples can look worse mid-run with it on, so keep frequent saves or the best-checkpoint marker. Not for OFT, HRA or a fine-tune. The amount runs from 0 (off) to 0.1; `weight_noise_mode` is `relative` (the default: a share of each tensor's own size, so a zero `lora_up` gets none until it learns) or `absolute`.
 - **Weight average** (`lora_ema`, default 0.98; 0 = off) makes checkpoints, samples and probes use a smoothed copy of the weights (the decay is per image). It must be below 1.
@@ -537,7 +538,7 @@ What the Wizard suggests for a person and why, including when it recommends OFT 
 <details>
 <summary>More details</summary>
 
-For a person on Krea 2 the Wizard recommends **OFT**, the one confirmed gain in RulZ AI Trainer's tests (one small set, two seeds). It is a recommendation, not a starting value: the Wizard starts on a LoRA, because OFT files load in ComfyUI but not diffusers. OFT has not been tested together with the identity recipe the Wizard turns on, so check the pictures and the copy score. On Qwen-Image 2.1 OFT at the same lr 1e-4 overtrained (v2.47.3, one run each with AdamW 8-bit and Muon): fast early gains, then the face drifted away from the subject, training-photo backgrounds showed up in the test pictures and the copy score passed 0.6 by step 200. At half the rate, 5e-5 (v2.47.4, AdamW 8-bit), it held the face, was second only to Keel on likeness, and was the only run whose full-body test picture kept its framing and the outfit asked for. So on Qwen-Image 2.1 start OFT at about half Krea 2's rate; since v2.48.0 the Wizard suggests 5e-5 for OFT on Qwen-Image 2.1. With OFT chosen on Krea 2 the Wizard stops recommending LoRA Isolation, which added no likeness there and went over the copy limit on one seed; turn it on if other people pick up the subject's face.
+For a person on Krea 2 the Wizard recommends **OFT**, the one confirmed gain in RulZ AI Trainer's tests (one small set, two seeds; a later race on another set did not repeat it, one seed). It is a recommendation, not a starting value: the Wizard starts on a LoRA, because OFT files load in ComfyUI but not diffusers. OFT has not been tested together with the identity recipe the Wizard turns on, so check the pictures and the copy score. On Qwen-Image 2.1 OFT at the same lr 1e-4 overtrained (v2.47.3, one run each with AdamW 8-bit and Muon): fast early gains, then the face drifted away from the subject, training-photo backgrounds showed up in the test pictures and the copy score passed 0.6 by step 200. At half the rate, 5e-5 (v2.47.4, AdamW 8-bit), it held the face, was second only to Keel on likeness, and was the only run whose full-body test picture kept its framing and the outfit asked for. So on Qwen-Image 2.1 start OFT at about half Krea 2's rate; since v2.48.0 the Wizard suggests 5e-5 for OFT on Qwen-Image 2.1. With OFT chosen on Krea 2 the Wizard stops recommending LoRA Isolation, which added no likeness there and went over the copy limit on one seed; turn it on if other people pick up the subject's face.
 
 Besides memory and speed settings, the Wizard starts a character from rank/alpha 32, AdamW 8-bit and a learning rate of 1e-4, and recommends: a learning rate of 1e-5 with adafactor for a full fine-tune
 (and no rate for automagic3, automagic5, keel5, keel5_fb, keel3 or keel3_fb, which set their own); LoRA for a character (it reached likeness sooner than
@@ -1115,11 +1116,12 @@ AdamW, AdamW 8-bit, Adafactor, Muon, NorMuon, Automagic 3, Automagic 5, Keel, Ke
 (the rate you enter is the start; **Automagic lr groups** `by_type` gives the text-side, attention, feed-forward and
 other layers their own rate). Automagic 3 follows the signs of each weight's recent updates. **Automagic 5**
 (`optimizer: automagic5`, 4.159.0) is ai-toolkit's newest: an Adafactor step with each matrix's strongest direction
-rotated out of the way, every tensor's step evened to the same size, and one rate per pool of layers (early, middle and
-late depth, and the 1-D tensors) that rises while the gradient agrees with the recent moves and falls while it does
-not. ai-toolkit marks it experimental, and it has not been raced here yet. On a LoRA that makes two rates, the early and
-middle layers' and the late layers'; **Separate rates by depth** (`automagic_depth_rates`, 4.168.0, on by default) off leaves
-one for every layer. The Monitor names the rates on its *Learning rate* tile and draws each in its *Learning rate* chart
+rotated out of the way, every tensor's step evened to the same size, and one rate that rises while the gradient agrees
+with the recent moves and falls while it does not. ai-toolkit marks it experimental, and it has not been raced here yet.
+**Separate rates by depth** (`automagic_depth_rates`, 4.168.0, off by default since 4.170.0, as in ai-toolkit) gives a
+LoRA two rates, the early and middle layers' and the late layers'. **Momentum** (`automagic_momentum`, 4.170.0, 0 = off,
+`automagic5` only) lets each step follow an average of the last updates; ai-toolkit uses 0.9. It is not measured on a real
+model, so race it against 0 at full length with *Drop the lowest after each round* off. The Monitor names the rates on its *Learning rate* tile and draws each in its *Learning rate* chart
 (4.168.0; also for the `by_type` groups), and the log writes them every 100 steps. **Automagic 4 was removed in
 4.159.0** (ostris took it out of ai-toolkit as not working right): a config or training state naming `automagic4`,
 `keel` or `keel_fb` loads as `automagic5`, `keel5` or `keel5_fb`, and Automagic 4's own settings (Sensitivity
@@ -1322,7 +1324,7 @@ A later check found no reason to expect a gain: body gradients agreed no better 
 
 *Hull step* (`hull_rho`, on the Train tab under Optimization; the wizard does not offer Hull) is the size of a step, as a change relative to each layer's frozen weight. It has no default,
 so you have to set one. Start at 0.0002: in those reference races it matched AdamW 8-bit, while 0.0001 scored clearly
-lower without copying less. Four more runs of each, on one fictional character, tied too: best smoothed score 33.5 against 33.6, give or take about 6, with identical runs up to 10 points apart. That shows no gain from Hull, and it does not show the two are equal. AdamW 8-bit remains the recommendation, and Hull's development is paused. The learning-rate schedule acts on it, and *Learning rate* and
+lower without copying less. 0.001 is too high: in a race on another set (December 2026) it broke down after 580 steps, and 0.0002 tied AdamW again. A resumed run takes the step you set now (since 4.170.1; before, the saved one stayed). Four more runs of each, on one fictional character, tied too: best smoothed score 33.5 against 33.6, give or take about 6, with identical runs up to 10 points apart. That shows no gain from Hull, and it does not show the two are equal. AdamW 8-bit remains the recommendation, and Hull's development is paused. The learning-rate schedule acts on it, and *Learning rate* and
 *Max grad norm* are not what sets its step. Hull trains plain LoRAs only: LoKr, LoHa, GLoRA, OFT, DeLoRA, PSOFT, HRA, DoRA and fine-tuning are refused.
 So is anything that could raise its step or train on a judge: the likeness learning-rate controller, the curriculum,
 a *loss watch* multiplier above 1, a FaceNet identity loss, reward fine-tuning and self-training. In a race it needs the
@@ -1395,7 +1397,8 @@ The optimizer choices (`optimizer`) are `adamw` (default), `adamw8bit`, `adafact
 | `automagic_polarity_history` | 8 | Automagic 3 and Keel 3: the sign-history window (2 to 64). |
 | `automagic_clip_threshold` | 1.0 | Automagic 3 and Keel 3: the update's trust region (above 0). |
 | `automagic_groups` | `single` | `single` (one rate) or `by_type` (text, attention, feed-forward and other layers each adapt their own). |
-| `automagic_depth_rates` | on | Automagic 5 and Keel 5: a rate for the early and middle layers and one for the late ones. Off = one for every layer. |
+| `automagic_depth_rates` | off | Automagic 5 and Keel 5: a rate for the early and middle layers and one for the late ones. Off = one for every layer. On by default before 4.170.0. |
+| `automagic_momentum` | 0 | Automagic 5 only: each step follows an average of the last updates (0 = off, below 1; ai-toolkit uses 0.9). |
 | `automagic_lr_reset`, `automagic_lr_reset_to` | off, 0 | The saw-tooth reset ([Controlling the self-tuned rate](#controlling-the-self-tuned-rate-4240)). |
 | `automagic_taper`, `automagic_taper_to` | 0, 0 | The late taper: the last share of the run over which the rate falls, and the rate it ends on (0 = Min lr). |
 

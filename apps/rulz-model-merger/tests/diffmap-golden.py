@@ -110,7 +110,8 @@ check("identical models", summary["unchanged"] == 4 and summary["layers"] == 4 a
 bf, hf = {k: v.bfloat16() for k, v in base.items()}, {k: v.half() for k, v in base.items()}
 rows, _, _ = measure(model("A", bf), model("B", hf), {}, {})
 w = rows["block.lin.weight"]
-expect = w["a2"] * 4.0**-7 / 28 + w["b2"] * 4.0**-10 / 28
+step2 = lambda t, bits: sum(4.0 ** (math.frexp(v)[1] - 1 - bits) for v in t.double().flatten().tolist())
+expect = step2(bf["block.lin.weight"], 7) / 12 + step2(hf["block.lin.weight"], 10) / 12
 check("bf16 against fp16", math.isclose(w["f2"], expect, rel_tol=1e-9), "{} {}".format(w["f2"], expect))
 rows, _, _ = measure(model("A", bf), model("B", {k: v.clone() for k, v in bf.items()}))
 check("bf16 against bf16", rows["block.lin.weight"]["f2"] == 0.0)

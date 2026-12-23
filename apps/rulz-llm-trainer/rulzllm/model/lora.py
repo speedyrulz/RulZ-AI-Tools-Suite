@@ -262,7 +262,8 @@ def candidate_modules(model: nn.Module) -> list[tuple[str, nn.Module]]:
 
 def select_targets(model: nn.Module, targets, exclude: Iterable[str] = ()) -> list[str]:
     """The module paths `targets` selects (see the module docstring), minus `exclude` (PEFT's matching: exact path
-    or "." + suffix). An entry that selects nothing is refused (a typo must not train nothing silently)."""
+    or "." + suffix). An entry that selects nothing is refused (a typo must not train nothing silently), and so is
+    an `exclude` that leaves nothing."""
     exclude = list(exclude or [])
     _, _, layers_path = find_decoder(model)
     entries = ["all-linear"] if targets == "all-linear" else list(targets)
@@ -286,7 +287,10 @@ def select_targets(model: nn.Module, targets, exclude: Iterable[str] = ()) -> li
         if not any(suffix_match(n, [entry]) for n in chosen):
             raise ValueError(f"lora.exclude entry {entry!r} matches none of the targeted modules")
     order = {n: i for i, (n, _) in enumerate(cands)}
-    return sorted((n for n in chosen if not suffix_match(n, exclude)), key=order.__getitem__)
+    left = sorted((n for n in chosen if not suffix_match(n, exclude)), key=order.__getitem__)
+    if chosen and not left:
+        raise ValueError("lora.exclude leaves out every targeted module: nothing would be trained")
+    return left
 
 
 def head_and_embedding_names(model: nn.Module) -> set[str]:

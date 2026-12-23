@@ -4,7 +4,7 @@ import { existsSync, promises as fs } from 'node:fs'
 import { join } from 'node:path'
 import type { RunEvent, RunState } from '@shared/types'
 import { childPids } from '../agent/childPids'
-import { cleanOutput, killTree, startShell } from '../agent/commands'
+import { cleanOutput, lastChars, startShell, stopShell } from '../agent/commands'
 import { classifyCommand, classifyStartCommand } from '../agent/safety'
 
 /** A plain web page: opened in the browser rather than run. */
@@ -13,7 +13,8 @@ export const OPEN_PREFIX = 'open:'
 /** Guesses the start command from the project's files. */
 export async function detectRunCommand(root: string): Promise<string | null> {
   try {
-    const pkg = JSON.parse(await fs.readFile(join(root, 'package.json'), 'utf8')) as { scripts?: Record<string, string> }
+    // PowerShell 5.1 writes UTF-8 files with a byte-order mark, which npm accepts but JSON.parse doesn't.
+    const pkg = JSON.parse((await fs.readFile(join(root, 'package.json'), 'utf8')).replace(/^\uFEFF/, '')) as { scripts?: Record<string, string> }
     const script = pkg.scripts?.start ? 'npm start' : pkg.scripts?.dev ? 'npm run dev' : null
     if (script) return existsSync(join(root, 'node_modules')) ? script : `npm install; if ($LASTEXITCODE -eq 0) { ${script} }`
   } catch {
@@ -47,6 +48,7 @@ interface StartToken {
 
 export class AppRunner {
   private child: ChildProcess | null = null
+  private childStartedAt = 0
   private starting: StartToken | null = null
   private state: RunState = { running: false, command: null, source: 'none', output: '' }
 
@@ -111,7 +113,9 @@ export class AppRunner {
       return this.get()
     }
     this.set({ command, source, running: true, output: '', exitCode: undefined, url: undefined, opened: undefined, unknown: false, stoppedByOwner: false })
-    const child = startShell(command, this.root)
+    // Waits for a program with a window or one started by Start-Process, so it shows as running and Stop closes it.
+    this.childStartedAt = Date.now()
+    const child = startShell(command, this.root, { waitForStarted: true })
     this.child = child
     childPids.add(child.pid)
     // One decoder per stream: a character split across two chunks of one stream must not take bytes from the other.
@@ -121,7 +125,7 @@ export class AppRunner {
         const chunk = cleanOutput(decoder.decode(buf, { stream: true }))
         if (!chunk) return
         let output = this.state.output + chunk
-        if (output.length > MAX_OUTPUT) output = output.slice(-MAX_OUTPUT)
+        if (output.length > MAX_OUTPUT) output = lastChars(output, MAX_OUTPUT)
         this.state.output = output
         this.emit({ type: 'output', projectPath: this.root, chunk })
         if (!this.state.url) {
@@ -149,9 +153,12 @@ export class AppRunner {
       this.starting.cancelled = true
       await this.starting.promise.catch(() => undefined)
     }
-    if (this.child) {
+    const child = this.child
+    if (child) {
       this.state.stoppedByOwner = true
-      await killTree(this.child)
+      await stopShell(child, this.childStartedAt)
+      // Letting go of an exited shell's output ends it a moment later: wait, so the state returned is right.
+      for (let i = 0; i < 20 && this.child === child && (child.exitCode !== null || child.signalCode !== null); i++) await new Promise((r) => setTimeout(r, 50))
     }
     return this.get()
   }

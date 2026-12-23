@@ -939,7 +939,7 @@ describe('model files through ops', () => {
 
   const opsFor = (fetchImpl: typeof fetch) => {
     const o = opsHarness(fetchImpl)
-    const ops = new SshRentalOps({ directory: { info: () => rental(), use: () => () => undefined, note: () => undefined }, secrets, ssh: o.ssh, models: { get: () => hfDef }, getModel, fetch: fetchImpl })
+    const ops = new SshRentalOps({ directory: { info: () => rental(), use: () => () => undefined, note: (_i, l) => void o.notes.push(l) }, secrets, ssh: o.ssh, models: { get: () => hfDef }, getModel, fetch: fetchImpl })
     return { ...o, ops }
   }
 
@@ -1140,7 +1140,7 @@ describe('model files through ops', () => {
       const o = opsFor(head())
       o.setReply((text) => (text.includes('STOPPED') ? new SshError('unreachable', 'down') : complete(text)))
       expect((await cancelled(o)).message).toBe('aborted')
-      expect(o.ops.log(7).some((l) => l.includes('Could not stop the download on the instance'))).toBe(true)
+      expect(o.notes.some((l) => l.includes('Could not stop the download on the instance'))).toBe(true)
     })
 
     it('is not stopped on the instance when it fails without a cancel', async () => {
@@ -1214,7 +1214,8 @@ describe('model files through ops', () => {
     const o = opsFor(head())
     o.setReply(() => ({ code: 22, stdout: '@rz ERR=failed with hf_secret in it\n' }))
     await expect(o.ops.removeModelFiles(7, 'vast/h')).rejects.toThrow()
-    expect(o.ops.log(7).join('\n')).not.toContain('hf_secret')
+    await o.ops.armWatchdog(7, { autoStop: { enabled: true, idleMinutes: 30, capHours: 12, apiCountsAsUse: false }, capAt: null, origin: 'app' })
+    expect(o.notes).toEqual(['Watchdog: failed with *** in it'])
   })
 })
 

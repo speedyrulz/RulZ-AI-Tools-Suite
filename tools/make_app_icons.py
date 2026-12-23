@@ -172,6 +172,10 @@ APPS = {
           "a1.75 1.75 0 0 1-1.4 2.8z", W),
         circ(13.5, 6.5, 1, R, True), circ(17.5, 10.5, 1, R, True), circ(6.5, 12.5, 1, R, True),
         circ(8.5, 7.5, 1, R, True)], (0, 0)),
+    # Lucide folder-open: white folder, red front flap (drawn as two parts that join at the lower left).
+    "file-manager": ("RulZ File Manager", "folder-open", [
+        p("M4 20a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2", W),
+        p("m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4", R)], (0, 0)),
     # Two Lucide person-standing figures in the same pose: white one, red one that matches it.
     "pose-match": ("RulZ Pose and Body Match", "person-standing", [
         circ(7, 5, 1.5, W, True), p("m4.5 19 2.5-5 2.5 5", W), p("m3 8.5 4 1.5 4-1.5", W), p("M7 10v4", W),
@@ -333,6 +337,8 @@ INSTALL = [
     ("model-library", "RulZ-Model-Library/rulz_model_library/static/icon.png", "favicon", 64),
     ("rulz-studio", "rulz-studio/build/icon.png", "png", 1024),
     ("rulz-studio", "rulz-studio/build/icon.ico", "ico", ICO_SIZES),
+    ("file-manager", "rulz-file-manager/build/icon.png", "png", 1024),
+    ("file-manager", "rulz-file-manager/build/icon.ico", "ico", ICO_SIZES),
     ("pose-match", "RulZ-Pose-and-Body-Match/assets/icon.png", "png", 256),
     ("pose-match", "RulZ-Pose-and-Body-Match/assets/icon.ico", "ico", ICO_SIZES),
     ("pose-match", "RulZ-Pose-and-Body-Match/posematch/ui/assets/app-icon.ico", "ico", ICO_SIZES),

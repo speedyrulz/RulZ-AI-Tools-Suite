@@ -184,10 +184,13 @@ export function createCloudService(deps: CloudServiceDeps): CloudServiceHandle {
         return push()
       }
       try {
-        keyInfo = await readKey(k)
+        const info = await readKey(k)
+        // Another key was saved, or this one forgotten, while it was checked: the answer is about the old key.
+        if (keys.get() !== k) return push()
+        keyInfo = info
         lastError = null
       } catch (err) {
-        lastError = errText(err)
+        if (keys.get() === k) lastError = errText(err)
       }
       return push()
     },

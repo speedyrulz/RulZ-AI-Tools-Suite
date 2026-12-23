@@ -4,9 +4,11 @@ Steps
 -----
 1. The API-format workflow (``job["workflow"]``) is patched per run by :func:`patch_workflow`:
 
-   * **Prompt text**: starting from every ``positive`` input (and ``conditioning`` of a
-     ``*Guider`` node), links are followed upstream until a node with a literal string input
-     named ``text`` / ``prompt`` / ``text_g`` / ``text_l`` is found; those strings are replaced.
+   * **Prompt text**: starting from every ``positive`` input (and ``conditioning`` or ``cond1`` of
+     a ``*Guider`` node), links are followed upstream until a node with an input named as in
+     ``TEXT_KEYS`` (``text``, ``prompt``, ``clip_l``, ``t5xxl``, ...) is found; those inputs are
+     replaced, also when another node computes their text. ``negative`` inputs on the way are not
+     followed, and at a node with conditioning inputs only those are (not its mask or image).
      If no sampler-style node exists, every ``*TextEncode*`` node with a literal ``text`` that
      is not reachable from a ``negative`` input is replaced.
    * **Seed**: every literal integer input named ``seed`` or ``noise_seed``.
@@ -68,7 +70,12 @@ import torch
 from . import comfy_env
 from .inspect_model import natural_key, read_json, utc_now, write_json
 
-TEXT_KEYS = ("text", "prompt", "text_g", "text_l")
+TEXT_KEYS = ("text", "prompt", "text_g", "text_l",  # below: Flux, SD3, HiDream, Kandinsky 5, HunyuanDiT, Lumina 2
+             "clip_l", "clip_g", "t5xxl", "llama", "qwen25_7b", "bert", "mt5xl", "user_prompt")
+# Inputs the walk to the prompt text never follows: they lead to a model file, not to a prompt.
+_NOT_TEXT = ("model", "clip", "vae")
+# Inputs that carry a conditioning: positive, negative_A, conditioning_to, cond1 (but not a switch's ``condition``).
+_COND_KEY = re.compile(r"(positive|negative|cond(?!ition(?!ing)))", re.I)
 SEED_KEYS = ("seed", "noise_seed")
 LOADER_KEYS = ("unet_name", "ckpt_name", "diffusion_model_name", "model_name")
 _LOADER_CLASS = re.compile(r"(unet|checkpoint|diffusion_?model)\w*loader|loader\w*(unet|checkpoint|diffusion)", re.I)
@@ -101,30 +108,71 @@ def find_model_loader(workflow: dict, model_node=None) -> tuple[str, str]:
     raise ValueError("no model loader node found in the workflow; set job.model_node")
 
 
-def _trace_text_inputs(workflow: dict, start_keys, class_filter=None) -> list[tuple[str, str]]:
-    stack, seen, found = [], set(), []
-    for nid, node in workflow.items():
-        ins = node.get("inputs", {})
-        for k in start_keys:
-            if _is_link(ins.get(k)) and (class_filter is None or class_filter(str(node.get("class_type", "")))):
-                stack.append(str(ins[k][0]))
-    while stack:
-        nid = stack.pop()
-        if nid in seen:
-            continue
-        seen.add(nid)
-        node = workflow.get(nid)
-        if not node:
-            continue
-        ins = node.get("inputs", {})
-        texts = [k for k in TEXT_KEYS if isinstance(ins.get(k), str)]
-        if texts:
-            found += [(nid, k) for k in texts]
-            continue
-        for v in ins.values():
-            if _is_link(v):
-                stack.append(str(v[0]))
-    return found
+def _prompt_entry(node: dict):
+    """The positive conditioning link of a sampler or guider, or ``None``."""
+    ins = node.get("inputs", {})
+    if _is_link(ins.get("positive")):
+        return ins["positive"]
+    if "guider" in str(node.get("class_type", "")).lower():
+        for k in ("conditioning", "cond1"):  # cond1: DualCFGGuider, whose cond2 is the reference one
+            if _is_link(ins.get(k)):
+                return ins[k]
+    return None
+
+
+def _walk_inputs(ins: dict, side: str, wide: bool) -> list[str]:
+    """The nodes the prompt walk goes to from a node: only its conditioning inputs when it has any, so a mask or
+    control image made by a text-driven detector is not followed. ``wide`` follows every input. A node that carries
+    both conditionings (ControlNetApplyAdvanced) is left on the side the walk is on, and an input named exactly
+    ``positive`` goes before extra ones (``positive_pose`` of WanAnimate2ToVideo). Same rule as ``walkInputs`` in the
+    Model Merger's grid/template.ts."""
+    links = [(k.lower(), str(v[0])) for k, v in ins.items() if _is_link(v) and k not in _NOT_TEXT]
+    other = "negative"
+    if side == "negative":  # without a negative input the node gives its positive conditioning on both outputs
+        other = "positive" if any(k.startswith("negative") for k, _ in links) else None
+    mine = [(k, n) for k, n in links if other is None or not k.startswith(other)]
+    main = [(k, n) for k, n in mine if k == side]
+    cond = [] if wide else main or [(k, n) for k, n in mine if _COND_KEY.match(k)]
+    return [n for _, n in cond or mine]
+
+
+def _trace_text_inputs(workflow: dict, starts, side="positive") -> list[tuple[str, str]]:
+    """The prompt inputs (a string or a link) of every text encoder upstream of the ``starts`` links, nearest first."""
+    for wide in (False, True):
+        queue, seen, found = [str(link[0]) for link in starts], set(), []
+        while queue:
+            nid = queue.pop(0)
+            node = workflow.get(nid)
+            if nid in seen or not node:
+                continue
+            seen.add(nid)
+            if side == "negative" and node.get("class_type") == "ConditioningZeroOut":
+                continue
+            ins = node.get("inputs", {})
+            texts = [k for k in TEXT_KEYS if isinstance(ins.get(k), str) or _is_link(ins.get(k))]
+            if texts:
+                found += [(nid, k) for k in texts]
+            else:
+                queue += _walk_inputs(ins, side, wide)
+        if found:
+            return found
+    return []
+
+
+def _text_place(workflow: dict, nid: str, key: str) -> tuple[str, str]:
+    """Where the prompt of encoder input ``key`` is written: into a plain text box that only this encoder reads, else
+    into the input itself (a link there is replaced)."""
+    v = workflow[nid]["inputs"][key]
+    if _is_link(v):
+        src = str(v[0])
+        box = workflow.get(src, {}).get("inputs", {})
+        readers = {n for n, node in workflow.items()
+                   for w in node.get("inputs", {}).values() if _is_link(w) and str(w[0]) == src}
+        if len(box) == 1 and readers == {nid}:
+            k, text = next(iter(box.items()))
+            if k in TEXT_KEYS and isinstance(text, str):
+                return src, k
+    return nid, key
 
 
 def patch_workflow(workflow: dict, *, prompt: str | None = None, seed: int | None = None,
@@ -138,10 +186,13 @@ def patch_workflow(workflow: dict, *, prompt: str | None = None, seed: int | Non
         info["model_node"] = nid
         info["model_input"] = key
     if prompt is not None:
-        found = _trace_text_inputs(wf, ("positive",))
-        found += [f for f in _trace_text_inputs(wf, ("conditioning",), lambda c: "guider" in c.lower()) if f not in found]
+        entries = [(node, link) for node in wf.values() if (link := _prompt_entry(node))]
+        # Nodes on the way (ControlNetApplyAdvanced) have a positive input too; a sampler or guider also has a model.
+        samplers = [e for e in entries if _is_link(e[0]["inputs"].get("model"))]
+        found = _trace_text_inputs(wf, [link for _, link in samplers or entries])
         if not found:
-            negative = set(_trace_text_inputs(wf, ("negative",)))
+            starts = [n["inputs"]["negative"] for n in wf.values() if _is_link(n.get("inputs", {}).get("negative"))]
+            negative = set(_trace_text_inputs(wf, starts, "negative"))
             for nid in sorted(wf, key=natural_key):
                 ins = wf[nid].get("inputs", {})
                 if "textencode" in str(wf[nid].get("class_type", "")).lower() and isinstance(ins.get("text"), str):
@@ -151,6 +202,7 @@ def patch_workflow(workflow: dict, *, prompt: str | None = None, seed: int | Non
                 info["notes"].append("no sampler positive input found; replaced every non-negative text encoder")
         if not found:
             raise ValueError("no prompt text input could be located in the workflow")
+        found = list(dict.fromkeys(_text_place(wf, nid, k) for nid, k in found))
         for nid, k in found:
             wf[nid]["inputs"][k] = prompt
         info["text_inputs"] = found
@@ -167,12 +219,29 @@ def patch_workflow(workflow: dict, *, prompt: str | None = None, seed: int | Non
 
 
 def register_job_files(files: dict) -> None:
-    """Make ComfyUI search the folders holding the job's model and extra files."""
+    """Make ComfyUI search the folders holding the job's model and extra files, and find exactly these files.
+
+    ComfyUI takes the first folder that has the name, so a folder moves to the front when another file with the same
+    name would be loaded. ``ValueError`` when no order of the folders finds every file.
+    """
     model = Path(files["model"])
-    comfy_env.register_folder("diffusion_models", model.parent)
-    comfy_env.register_folder("checkpoints", model.parent)
+    wanted = [("diffusion_models", model, model.name), ("checkpoints", model, model.name)]
     for ef in files.get("extra_files", []):
-        comfy_env.register_folder(ef["comfy_folder"], Path(ef["path"]).parent)
+        wanted.append((ef["comfy_folder"], Path(ef["path"]), str(ef.get("name") or Path(ef["path"]).name)))
+    for folder, path, _ in wanted:
+        comfy_env.register_folder(folder, path.parent)
+    for _ in wanted:  # moving one folder can hide a file of another, which then moves in the next round
+        hidden = [(folder, path) for folder, path, _ in wanted if comfy_env.loaded_instead(folder, path.name, path)]
+        if not hidden:
+            return
+        for folder, path in hidden:
+            comfy_env.register_folder(folder, path.parent, first=True)
+    for folder, path, name in wanted:
+        other = comfy_env.loaded_instead(folder, path.name, path)
+        # a name with a sub-folder can still be exact where the bare file name is not
+        if other and (name == path.name or comfy_env.loaded_instead(folder, name, path)):
+            raise ValueError(f"ComfyUI would load {other} instead of {path}: several files have the name "
+                             f"{path.name}. Rename one of them, or move it out of the ComfyUI model folders.")
 
 
 def rejection_message(error, node_errors, custom_nodes_loaded: bool) -> str:

@@ -154,6 +154,7 @@
   "automagic_clip_threshold": ["automagic_clip_threshold"],
   "automagic_groups": ["automagic_groups"],
   "automagic_depth_rates": ["automagic_depth_rates"],
+  "automagic_momentum": ["automagic_momentum"],
   "keel_gauge": ["keel_gauge"],
   "keel_gauge_eps": ["keel_gauge_eps"],
   "keel_cautious": ["keel_cautious"],

@@ -35,6 +35,9 @@ class BasePanel(CollapsiblePanel):
     def _toggle_enabled(self, on: bool):
         if not on:
             self._drop_wheel_edits()
+            tool = getattr(self.ctl, "tool", None)
+            if tool and tool[0] == self.module:
+                self.ctl.switch_off_tool()
         self.p.enabled = on
         self.ctl.edited(self.module, commit=True)
 
@@ -228,10 +231,14 @@ class PerspectivePanel(BasePanel):
         if on:
             self.ctl.run_auto_perspective()
         else:
-            self.p.mode = "verticals" if not self.p.lines else self.p.mode
-            if self.p.mode == "auto":
-                self.p.mode = "verticals"
-            self.p.auto_angles = None
+            p = self.p
+            if p.mode == "auto" and p.drawn_mode:
+                p.mode = p.drawn_mode       # back to the lines drawn before Auto
+            elif p.mode == "auto":
+                p.mode, p.lines = "verticals", []   # lines of an unknown mode fit no other one
+            elif not p.lines:
+                p.mode = "verticals"
+            p.auto_angles, p.drawn_mode = None, ""
             self.ctl.edited(self.module, commit=True)
 
     def _auto_mode(self, _):

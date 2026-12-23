@@ -302,9 +302,13 @@ class AIController(QObject):
         lock = threading.Lock()
         all_down = threading.Event()
         last_down = [""]
+        abandoned = threading.Event()  # this job is over (saving failed): the workers send nothing more
 
         def give_up() -> bool:
-            return self._stop.is_set() or all_down.is_set()
+            return self._stop.is_set() or all_down.is_set() or abandoned.is_set()
+
+        def wait(seconds: float) -> bool:
+            return self._stop.wait(seconds) or abandoned.is_set()
 
         def work(it: _Item):
             ep = None
@@ -328,7 +332,7 @@ class AIController(QObject):
             try:
                 system, user = prompts(it)
                 reply, finish = client.chat_with_retry(
-                    ep, conn.api_key, system, user, b64, wait=self._stop.wait, max_tokens=max_tokens,
+                    ep, conn.api_key, system, user, b64, wait=wait, max_tokens=max_tokens,
                     temperature=s["temperature"], disable_thinking=s["disable_thinking"], timeout=s["timeout"])
                 value = parse(reply, finish)
             except EndpointDown as e:
@@ -394,6 +398,7 @@ class AIController(QObject):
                     self._emit(self.progress, done + failed, total, f"{title} · {done + failed:,} of {total:,}")
             # requests already on their way finished above; their results are kept
         finally:
+            abandoned.set()  # first: the save below can fail too
             if batch:
                 save(batch)
                 self._emit(self.saved)

@@ -1357,8 +1357,10 @@ def _download(address_fn, part: Path, size: int, sha256: str, label: str, progre
                     break
                 h.update(block)
     address = address_fn()
-    tries = 0
+    tries, mark = 0, have
     while have < size:
+        if have > mark:  # bytes arrived since the last failure: the count starts again
+            tries, mark = 0, have
         if _cancelled(cancel):
             raise ZipRefused("Cancelled.", "cancelled")
         if not _cdn_ok(address):
@@ -1414,6 +1416,11 @@ def _download(address_fn, part: Path, size: int, sha256: str, label: str, progre
                 if tries > 6:
                     raise ValueError(f"The download kept failing ({type(e).__name__}).") from None
                 continue
+        if have < size:  # the server ended early without an error: a failed try, so it cannot loop for ever
+            tries += 1
+            if tries > 6:
+                raise ValueError("The download kept ending early.")
+            time.sleep(min(30, 2 ** tries))
     if have != size or h.hexdigest() != sha256:
         try:
             part.unlink()

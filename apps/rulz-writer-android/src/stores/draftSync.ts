@@ -333,13 +333,15 @@ export function initDraftSync(): void {
       })()
       return
     }
-    // A file that was gone is there again (restored from the trash): its text can go.
+    // A file that was gone is there again (restored from the trash): its text can go. (A scene that never had a file is
+    // not known as gone: the computer refused its text because the scene was not in the outline.)
     const before = prev.state && pathsOf(prev.state)
     const now = pathsOf(s.state)
     const computerId = currentComputer()?.id
     const back = allDrafts().some(([key, d]) => {
       const f = parseDraftKey(key)
-      return !!f && d.needs?.why === 'gone' && f.computerId === computerId && f.folder === s.state!.folder && now.has(f.path) && !before?.has(f.path)
+      const gone = d.needs?.why === 'gone' || (d.needs?.why === 'refused' && d.baseHash === '')
+      return !!f && gone && f.computerId === computerId && f.folder === s.state!.folder && now.has(f.path) && !before?.has(f.path)
     })
     if (back) void sendDrafts()
   })

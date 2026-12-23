@@ -1,6 +1,7 @@
 // Pure logic of the measuring run (Q2): request checks, the model files a workflow loads, job.json for `mqo run`,
 // what the engine's source and node-pack checks print, progress lines and the issue list of quant:checkMeasure. No I/O.
 import { createHash } from 'node:crypto'
+import { win32 } from 'node:path'
 import type { GridTemplateInfo } from '@shared/grid'
 import {
   MEASURE_MAX_PROMPTS,
@@ -108,6 +109,11 @@ const LOADERS: Record<string, Array<{ input: string; folder: string }>> = {
 }
 /** Folders ComfyUI also reads under an older name. */
 const LEGACY_FOLDERS: Record<string, string[]> = { text_encoders: ['clip'] }
+/** VAELoader choices that are no file of their own: pixel_space needs none, the others are made from an encoder and a decoder file in vae_approx (ComfyUI nodes.py). */
+const NO_VAE_FILE = 'pixel_space'
+const PAIRED_VAES = ['taesd', 'taesdxl', 'taesd3', 'taef1', 'taef2', 'taeqi2_1']
+/** VAELoader files with one of these names (any extension) are read from vae_approx. */
+const APPROX_VAE_FILE = /^(?:taehv|lighttaew2_2|lighttaew2_1|lighttaehy1_5|taeltx_2|taeh3)\.[^./\\]+$/
 const MODEL_EXT = /\.(safetensors|sft|ckpt|pt|pth|bin|gguf)$/i
 
 export interface WorkflowFile {
@@ -120,10 +126,14 @@ export interface WorkflowFile {
   candidates: string[]
 }
 
-/** Every model file the (pruned) workflow loads besides the node `skipId`, and loader nodes this app does not know. */
-export function workflowFiles(nodes: Nodes, skipId: string): { files: WorkflowFile[]; unknown: string[] } {
+/**
+ * Every model file the (pruned) workflow loads besides the node `skipId`, loader nodes this app does not know, and the
+ * VAEs ComfyUI makes from a pair of files in vae_approx (taesd ...).
+ */
+export function workflowFiles(nodes: Nodes, skipId: string): { files: WorkflowFile[]; unknown: string[]; pairedVaes: string[] } {
   const files = new Map<string, WorkflowFile>()
   const unknown = new Set<string>()
+  const pairedVaes = new Set<string>()
   for (const [id, n] of Object.entries(nodes)) {
     if (id === skipId) continue
     const known = LOADERS[n.class_type]
@@ -131,15 +141,24 @@ export function workflowFiles(nodes: Nodes, skipId: string): { files: WorkflowFi
       for (const k of known) {
         const v = n.inputs[k.input]
         if (typeof v !== 'string' || v.trim() === '') continue
-        const key = `${k.folder}\u0001${v}`
+        let folder = k.folder
+        if (n.class_type === 'VAELoader') {
+          if (v === NO_VAE_FILE) continue
+          if (PAIRED_VAES.includes(v)) {
+            pairedVaes.add(v)
+            continue
+          }
+          if (APPROX_VAE_FILE.test(v)) folder = 'vae_approx'
+        }
+        const key = `${folder}\u0001${v}`
         const hit = files.get(key)
         if (hit) hit.nodes.push(id)
         else {
           files.set(key, {
             nodes: [id],
-            comfyFolder: k.folder,
+            comfyFolder: folder,
             name: v,
-            candidates: [k.folder, ...(LEGACY_FOLDERS[k.folder] ?? [])].map((f) => `${f}/${v.replace(/\\/g, '/')}`)
+            candidates: [folder, ...(LEGACY_FOLDERS[folder] ?? [])].map((f) => `${f}/${v.replace(/\\/g, '/')}`)
           })
         }
       }
@@ -151,7 +170,7 @@ export function workflowFiles(nodes: Nodes, skipId: string): { files: WorkflowFi
       }
     }
   }
-  return { files: [...files.values()], unknown: [...unknown] }
+  return { files: [...files.values()], unknown: [...unknown], pairedVaes: [...pairedVaes] }
 }
 
 /**
@@ -169,6 +188,9 @@ export function baseName(name: string): string {
   const parts = name.replace(/\\/g, '/').split('/')
   return parts[parts.length - 1]
 }
+
+/** Upper then lower case folds like Python's casefold (mqo checks names with it): "Straße" and "strasse" clash. */
+const fold = (n: string): string => n.toUpperCase().toLowerCase()
 
 export interface WorkflowInputFile {
   readers: Array<{ nodeId: string; input: string }>
@@ -200,8 +222,6 @@ export function workflowInputFiles(nodes: Nodes): WorkflowInputFile[] {
     if (hit) { hit.readers.push({ nodeId, input: loader.input }); continue }
     const base = baseName(relativePath)
     let name = base
-    // Upper then lower case folds like Python's casefold (mqo checks names with it): "Straße" and "strasse" clash.
-    const fold = (n: string): string => n.toUpperCase().toLowerCase()
     for (let i = 2; names.has(fold(name)); i++) name = `${i}_${base}`
     names.add(fold(name))
     files.set(key, { readers: [{ nodeId, input: loader.input }], folder, relativePath, name })
@@ -219,18 +239,62 @@ export function flattenInputNames(workflow: Record<string, unknown>, files: Work
 
 /**
  * Two workflow files of one folder that would get the same plain name once the folders are dropped (mqo gives ComfyUI
- * one folder per file, so the workflow names its files by their plain names). Returns the clashing names.
+ * one folder per file, so the workflow names its files by their plain names). Windows ignores the case of a name, so
+ * names that differ only in case clash too. Returns the clashing names.
  */
 export function nameClashes(files: WorkflowFile[]): string[] {
   const seen = new Map<string, string>()
   const clash = new Set<string>()
   for (const f of files) {
-    const key = `${f.comfyFolder}/${baseName(f.name)}`
+    const key = `${f.comfyFolder}/${fold(baseName(f.name))}`
+    const path = fold(f.name.replace(/\\/g, '/'))
     const prev = seen.get(key)
-    if (prev !== undefined && prev !== f.name) clash.add(baseName(f.name))
-    seen.set(key, f.name)
+    if (prev !== undefined && prev !== path) clash.add(baseName(f.name))
+    seen.set(key, path)
   }
   return [...clash]
+}
+
+/**
+ * Chosen files that no search order lets ComfyUI find. The engine orders the folders so that every chosen file is found:
+ * a folder must come before each folder that holds another file with the name of its chosen file. Only when these demands
+ * go round in a circle is there no such order; one hidden file per folder that is left is returned. The standard folders
+ * never matter: a chosen folder can always go in front of them. `isFile` looks a path up on this PC.
+ */
+export async function shadowedFiles(
+  files: Array<{ comfy_folder: string; name: string; source: string }>,
+  isFile: (path: string) => Promise<boolean>
+): Promise<Array<{ name: string; other: string }>> {
+  const dirKey = (f: { source: string }): string => fold(win32.dirname(f.source))
+  const out: Array<{ name: string; other: string }> = []
+  for (const kind of new Set(files.map((f) => f.comfy_folder))) {
+    let left = files.filter((f) => f.comfy_folder === kind)
+    while (left.length) {
+      const hidden: Array<{ name: string; other: string }> = []
+      let last: string | null = null
+      // A folder that hides no file of the others can be searched last, so it is out of the way.
+      for (const [key, dir] of new Map(left.map((f) => [dirKey(f), win32.dirname(f.source)]))) {
+        let hit: { name: string; other: string } | null = null
+        for (const f of left) {
+          const other = win32.join(dir, f.name)
+          if (dirKey(f) === key || !(await isFile(other))) continue
+          hit = { name: f.name, other }
+          break
+        }
+        if (!hit) {
+          last = key
+          break
+        }
+        hidden.push(hit)
+      }
+      if (last === null) {
+        out.push(...hidden)
+        break
+      }
+      left = left.filter((f) => dirKey(f) !== last)
+    }
+  }
+  return out
 }
 
 /** Sets every loader file input of the workflow to its plain name (the folder part is dropped), as job.json's extra files are named. */

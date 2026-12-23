@@ -49,7 +49,8 @@ def test_settings_round_trip_and_bad_files(tmp_path, monkeypatch):
     monkeypatch.setenv("RULZLLM_APP_DIR", str(tmp_path))
     assert ws.app_dir() == tmp_path
     assert ws.load().theme == "dark" and ws.load().effective_output_dir() == tmp_path / "output"
-    s = ws.Settings(theme="light", output_dir="D:/runs", llama_cpp_dir="D:/llama.cpp", models_dir="D:/m")
+    runs = str(tmp_path / "runs")  # absolute on every system (D:/runs is not on Linux)
+    s = ws.Settings(theme="light", output_dir=runs, llama_cpp_dir="D:/llama.cpp", models_dir="D:/m")
     ws.save(s)
     assert ws.load() == s
     (tmp_path / ws.SETTINGS_FILE).write_text("[1, 2]", encoding="utf-8")

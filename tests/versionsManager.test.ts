@@ -252,6 +252,11 @@ describe('the App branches workflow', () => {
     expect(found.map((a) => a.id).sort()).toEqual(sourceApps.map((a) => a.id).sort())
   })
 
+  it('comes from an auto-tag.yml run no other merge can cancel (its queue is per merge)', () => {
+    const auto = readFileSync(join(root, '.github', 'workflows', 'auto-tag.yml'), 'utf8').replace(/\r\n/g, '\n')
+    expect(auto).toContain('\nconcurrency:\n  group: auto-tag-${{ inputs.after || github.sha }}\n  cancel-in-progress: false\n')
+  })
+
   it('always splits main\'s latest commit, also on a tag run (never the tag\'s own commit)', () => {
     expect(yml).not.toContain('ref_type')
     expect(yml).toContain('git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main')

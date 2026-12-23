@@ -76,7 +76,7 @@ RACE_KEYS: dict[str, tuple[str, ...]] = {
         "adam_beta2", "adam_eps", "max_grad_norm", "lora_plus_ratio", "oftlora_oft_lr_ratio", "combined_lokr_lr_ratio", "lora_ema", "automagic_min_lr",
         "automagic_max_lr", "automagic_lr_reset", "automagic_lr_reset_to", "automagic_taper",
         "automagic_taper_to", "automagic_polarity_history",
-        "automagic_clip_threshold", "automagic_groups", "automagic_depth_rates", "keel_gauge", "keel_gauge_eps", "keel_cautious", "keel_pair_sigma", "keel_bands",
+        "automagic_clip_threshold", "automagic_groups", "automagic_depth_rates", "automagic_momentum", "keel_gauge", "keel_gauge_eps", "keel_cautious", "keel_pair_sigma", "keel_bands",
         "keel_band_weights", "keel_consensus", "keel_consensus_power", "keel_consensus_mode", "keel_history", "keel_lookahead",
         "keel_lookahead_pullback", "keel_lookahead_lr", "keel_lookahead_lr_to", "keel_lookahead_lock", "keel_lookahead_grace", "keel_face_gain", "keel_face_gain_max",
         "keel_face_gain_beta", "keel_body_weight", "hull_rho", "hull_betas", "hull_state_dtype", "hull_clip",
@@ -190,14 +190,16 @@ def format_overrides(overrides: dict) -> str:
         if isinstance(v, bool):
             return "true" if v else "false"
         if isinstance(v, float):
-            return f"{v:g}"
+            short = f"{v:g}"  # six digits: the editor reads the text back, so a longer number is written in full
+            return short if float(short) == v else repr(v)
         return f'"{v}"' if isinstance(v, str) and re.search(r"[,\[\]\s]", v) else str(v)
 
     return ", ".join(f"{k}={fmt(v)}" for k, v in overrides.items())
 
 
 def _coerce(base, key: str, value):
-    """Match the type of the setting's default (an int where a float is expected, a single name for a list)."""
+    """Match the type of the setting's default (an int where a float is expected, a single name for a list,
+    a number where a text is expected)."""
     default = getattr(base, key)
     if isinstance(default, bool):
         return bool(value)
@@ -207,6 +209,8 @@ def _coerce(base, key: str, value):
         return int(value)
     if isinstance(default, list) and isinstance(value, str):
         return [value]
+    if isinstance(default, str) and isinstance(value, (int, float)) and not isinstance(value, bool):
+        return str(value)  # lora_blocks=12, selftrain_at=0.4: a text that reads as a number
     return value
 
 
@@ -321,6 +325,8 @@ def validate(cfg) -> None:
     for name, vcfg, _ in variant_configs(cfg):
         try:
             vcfg.validate()
+            if vcfg.optimizer.lower() == "hull":  # (a row's validate() has the race switch off)
+                vcfg.validate_hull_race()
         except ValueError as e:
             raise ValueError(f"race configuration '{name}': {e}") from e
         if vcfg.network_type == "delora":  # a race parks each configuration's weights and switches kinds on shared layers
@@ -662,7 +668,8 @@ class RaceSchedule:
     def drop(self, idx: int) -> None:
         """Take a configuration out of the race at any time, probed this round or not (a manual drop). The race goes
         on without it: a round it was the last one of to be probed ends here, with this drop standing in for the
-        round's own (nobody else is dropped for that round); one left makes it the winner."""
+        round's own (nobody else is dropped for that round); one left makes it the winner. A relay's last round ends
+        the race as in record: just_dropped lists the others, who leave with it (with pick, after choose)."""
         if self.done or idx not in self.alive:
             raise ValueError(f"configuration {idx} is not in the race")
         self.alive.remove(idx)
@@ -672,22 +679,35 @@ class RaceSchedule:
         self.steps.pop(idx, None)
         self.dropped[idx] = self.round
         self.manual.add(idx)
+        self.just_dropped = []
         if self.done:
             self.pending = []
             return
         if not self.pending:
-            entry = {"round": self.round, "scores": {self.names[i]: self.scores.get(i) for i in self.alive},
-                     "steps": {self.names[i]: self.steps.get(i) for i in self.alive},
+            here = [i for i in self.members if i in self.alive or i in self.left]  # (left: out earlier this round)
+            entry = {"round": self.round, "scores": {self.names[i]: self.scores.get(i) for i in here},
+                     "steps": {self.names[i]: self.steps.get(i) for i in here},
                      "dropped": self.names[idx], "manual": True}
+            if self.left:
+                entry["left"] = {self.names[i]: w for i, w in self.left.items()}
+            final = self.follow and bool(self.total_steps) and all((self.steps.get(i) or 0) >= self.total_steps
+                                                                   for i in self.alive)
             if self.follow:  # the round still names its leader (nobody continues from it: weights stay as they are)
                 self.leader = max(self.alive, key=lambda i: (-math.inf if self.scores.get(i) is None
                                                              else self.scores[i], -i))
                 entry["leader"] = self.names[self.leader]
+            if final:
+                entry["final"] = True
+                if self.pick:
+                    entry["suggested"] = self.names[self.leader]
+                    self.awaiting = self.leader
+                else:
+                    self._relay_final(self.round)
             self.close = 0  # this drop stood in for the round's own: nobody was too close to call
             self.history.append(entry)
             self.round += 1
             self.scores, self.steps, self.left, self.spared = {}, {}, {}, {}
-            self.pending = list(self.alive)
+            self.pending = [] if self.done else list(self.alive)
             self.members = list(self.alive)
 
     def state(self) -> dict:
@@ -976,6 +996,8 @@ def follow_leader(win: Variant, v: Variant) -> list[str]:
             for p, st in wo.state.items():
                 vo.state[p] = {k: t.detach().clone() if torch.is_tensor(t) else copy.deepcopy(t) for k, t in st.items()}
             v.offloaded = list(win.offloaded)
+            if hasattr(vo, "unify_pool_lrs"):  # Automagic 5: the winner may keep separate rates by depth, v one
+                vo.unify_pool_lrs()
         else:
             notes.append(f"{v.name}'s optimizer ({type(vo).__name__}) starts over: {win.name} uses "
                          f"{type(wo).__name__ if wo is not None else 'none'}")

@@ -281,6 +281,16 @@
 </details>
 
 <details>
+<summary>RulZ File Manager</summary>
+
+- [[Overview|File-Manager]]
+- [Keys and file safety](File-Manager-Keys-and-File-Safety)
+
+[README (full reference)](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/rulz-file-manager/README.md#readme)
+
+</details>
+
+<details>
 <summary>RulZ Huggingface Manager</summary>
 
 - [[Overview|HF-Manager]]

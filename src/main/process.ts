@@ -1,5 +1,5 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
-import { existsSync, realpathSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { get as httpGet } from 'node:http'
 import { isAbsolute, join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
@@ -134,13 +134,16 @@ export function runCommand(run: string[], opts: RunOptions): Promise<number> {
   })
 }
 
-/** Runs a short command and returns its trimmed stdout, or null if it fails or isn't found. */
-export function capture(file: string, args: string[], timeoutMs = 8000, env?: Record<string, string>): Promise<string | null> {
+/**
+ * Runs a short command and returns its trimmed stdout, or null if it fails or isn't found. A command that wrote nothing
+ * there gives its stderr instead (some print their version to it); `stdoutOnly` when an empty answer means something.
+ */
+export function capture(file: string, args: string[], timeoutMs = 8000, env?: Record<string, string>, stdoutOnly = false): Promise<string | null> {
   return new Promise((resolve) => {
     const options = { timeout: timeoutMs, windowsHide: true, ...(env ? { env: { ...process.env, ...env } } : {}) }
     execFile(file, args, options, (err, stdout, stderr) => {
       if (err) resolve(null)
-      else resolve((stdout || stderr).toString().trim())
+      else resolve((stdout || (stdoutOnly ? '' : stderr)).toString().trim())
     })
   })
 }
@@ -237,18 +240,10 @@ function killOne(pid: number, waitMs: number): Promise<boolean> {
       const code = (err as (Error & { code?: unknown }) | null)?.code
       const reported = /ERROR/i.test(String(stdout) + String(stderr))
       const failed = (err !== null && code !== 128) || (reported && code !== 128)
-      const alive = (): boolean => {
-        try {
-          process.kill(pid, 0)
-          return true
-        } catch (e) {
-          return (e as NodeJS.ErrnoException).code === 'EPERM'
-        }
-      }
       const start = Date.now()
       const look = (): void => {
         if (failed) return resolve(false)
-        if (!alive()) return resolve(true)
+        if (!pidAlive(pid)) return resolve(true)
         if (Date.now() - start >= waitMs) return resolve(false)
         setTimeout(look, 50)
       }
@@ -331,20 +326,6 @@ export async function refreshPath(): Promise<void> {
     merged.push(e)
   }
   process.env.PATH = merged.join(';')
-}
-
-/**
- * Names of the programs in `listing` (one executable path per line) that live inside `dir`. Pure, for tests.
- */
-export function programsInside(listing: string | null, dir: string): string[] {
-  if (!listing) return []
-  const root = dir.replace(/[\\/]+$/, '').toLowerCase() + '\\'
-  const names = new Set<string>()
-  for (const raw of listing.split(/\r?\n/)) {
-    const path = raw.trim().replace(/\//g, '\\')
-    if (path && path.toLowerCase().startsWith(root)) names.add(path.slice(path.lastIndexOf('\\') + 1))
-  }
-  return [...names].sort()
 }
 
 /**
@@ -539,15 +520,6 @@ export async function signalTray(mutex: string, event: string): Promise<TraySign
   if (r.code === TRAY_EXIT.noEvents) return 'old'
   if (r.code === TRAY_EXIT.signalled) return 'signalled'
   return 'error'
-}
-
-/** The real path of a file or folder (links and junctions followed), or null when it can't be resolved. */
-export function realPathOf(path: string): string | null {
-  try {
-    return realpathSync.native(path)
-  } catch {
-    return null
-  }
 }
 
 /** GET on this PC only: the response's status and the start of its body, or null when nothing answered within `timeoutMs`. */

@@ -1,4 +1,4 @@
-// "Use both cards" on the Sweep page (0.31.0): the pure logic (check key, ticks, reasons, request part, estimate, labels), the sweep
+// "Use both cards" on the Sweep page (0.32.0): the pure logic (check key, ticks, reasons, request part, estimate, labels), the sweep
 // store (check, ticks, request, cancel of a start, Reopen and Re-run) and the parts that draw it. The renderer is loaded with
 // dynamic imports, as grid-ui.test.ts does, so this file is typechecked like the other node tests.
 import { beforeEach, describe, expect, it, vi } from 'vitest'

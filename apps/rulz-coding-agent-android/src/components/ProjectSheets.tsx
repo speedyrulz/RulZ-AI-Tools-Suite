@@ -25,7 +25,13 @@ export function HistorySheet({ open, onOpenChange }: { open: boolean; onOpenChan
     if (!open) setConfirm(null)
   }, [open])
 
-  if (confirm) {
+  // The task may be undone or gone by now (another project opened on the computer): back to the list then.
+  const stale = !!confirm && !tasks.some((t) => t.id === confirm.id && !t.undone)
+  useEffect(() => {
+    if (stale) setConfirm(null)
+  }, [stale])
+
+  if (confirm && !stale) {
     const undone = tasksUndoneBy(tasks, confirm)
     return (
       <Sheet
@@ -116,8 +122,15 @@ export function NotesSheet({ open, onOpenChange }: { open: boolean; onOpenChange
   // Fill the box from the saved notes only when the sheet opens: a change on the computer while typing must not wipe the text.
   const latest = useRef(memory)
   latest.current = memory
+  // The project the box was filled for: the computer can switch to another one while this is open.
+  const path = useWorkspace((s) => s.project?.path)
+  const latestPath = useRef(path)
+  latestPath.current = path
+  const typedFor = useRef(path)
   useEffect(() => {
-    if (open) setText(latest.current)
+    if (!open) return
+    setText(latest.current)
+    typedFor.current = latestPath.current
   }, [open])
 
   return (
@@ -132,7 +145,7 @@ export function NotesSheet({ open, onOpenChange }: { open: boolean; onOpenChange
           <Button
             variant="primary"
             onClick={async () => {
-              if (await setMemory(text)) onOpenChange(false)
+              if (await setMemory(text, typedFor.current)) onOpenChange(false)
             }}
           >
             Save

@@ -44,7 +44,7 @@ import { WORKFLOW_COUNT_MAX, WORKFLOW_FAMILY, WORKFLOW_RECIPE_ID } from '@shared
 import { readMp4Facts } from '../workflows/mp4'
 import { WORKFLOW_NOT_RENTED, isWorkflowJob, type WorkflowRunner } from '../workflows/runner'
 import { outputsOf } from '../workflows/savers'
-import { blocker, pickServer, type PickCandidate } from './pick'
+import { blocker, pickServer, type PickCandidate, type PickRequest } from './pick'
 import { cleanGpuName, describeComfyError, errMsg, hostKey, sleep, sniffExt, toGiB, wholeFile } from './util'
 
 /** What a render queue that has run empty did: for the job note (one per queue, not one per picture). */
@@ -226,6 +226,8 @@ const ROOM_SETTLES_MS = 15_000
 const ROOM_AGAIN_MS = 60_000
 const ROOM_TRIES = 3
 const EMPTIED_MARGIN_GIB = 2
+/** After the user had a server's memory freed: how long until the button is offered on that machine again. */
+const FREE_AGAIN_MS = 60_000
 /** Files looked for by name per picture output of a workflow whose history is gone. */
 const PROBE_MAX = 64
 
@@ -294,6 +296,14 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
   /** Rentals asked to let go of the models they keep, so that the next job fits: for which job, when, how often in a
    *  row, and whether the rental took the request. */
   const roomAsked = new Map<string, { job: string; at: number; times: number; done: boolean }>()
+  /** Waiting jobs that lack only RAM on an idle server of the user's own, and the servers whose models could go. Made
+   *  anew in every dispatch pass; one job per machine, since freeing it once serves them all. */
+  let freeOffers = new Map<string, string[]>()
+  let nextOffers = new Map<string, string[]>()
+  /** Servers that are being asked to unload right now: nothing is sent there meanwhile. */
+  const freeing = new Set<string>()
+  /** Per machine: when the user last had its memory freed, until the next job starts there. */
+  const freedAt = new Map<string, number>()
   let dispatchSeq = 0
   let pollsStarted = 0
   let started = false
@@ -476,7 +486,12 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
   }
 
   function list(): Job[] {
-    return structuredClone(jobs)
+    const out = structuredClone(jobs)
+    for (const j of out) {
+      const ids = j.state === 'waiting' ? freeOffers.get(j.id) : undefined
+      if (ids) j.canFreeMemory = ids.map((id) => rts.get(id)?.handle.config.name ?? id).join(' and ')
+    }
+    return out
   }
 
   // ------------------------------------------------------------------ servers
@@ -1724,6 +1739,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
   /** The reasons outside the RAM and feed rules why rt cannot take the job now. */
   function blockedBy(job: Job, rt: ServerRt, fit: WorkflowFit | undefined): string | undefined {
     const { name } = rt.handle.config
+    if (freeing.has(rt.handle.config.id)) return `${name} is freeing its memory`
     if (fit?.error) return fit.error
     if (fit && fit.missing.length > 0) return `${name} lacks nodes this workflow uses (${fit.missing.join(', ')})`
     const keeper = heldFree.get(machineOf(rt.handle.config))
@@ -1770,6 +1786,91 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       // asked again in a minute
     }
     return true
+  }
+
+  /** Nothing runs or waits on this server, from any program, as far as its last /queue and Studio's own list say. */
+  function idle(rt: ServerRt): boolean {
+    const q = rt.queue
+    if (!rt.online || !q || q.running.length > 0 || q.pending.length > 0) return false
+    return !jobs.some((j) => j.serverId === rt.handle.config.id && (j.state === 'queued' || j.state === 'running'))
+  }
+
+  /** Lacks RAM on a server of the user's own that could otherwise take the job now. */
+  function onlyLacksRam(c: PickCandidate, req: PickRequest): boolean {
+    if (c.rental || c.holds || !c.online || c.feedBusy || c.blockedBy || c.ramFreeGiB === undefined) return false
+    if (req.requiresRtx50 && !isRtx50(c.gpuName)) return false
+    return c.ramFreeGiB - c.reservedGiB < c.ramNeedGiB + req.ramMarginGiB
+  }
+
+  /**
+   * ComfyUI keeps the last models in RAM until its next job, so a job that needs more than is left would wait for ever
+   * (seen live on 2026-12-22, H3 video after Krea 2). On the user's own PC Studio does not unload them by itself: other
+   * programs may use that ComfyUI. It offers the user a button on the job instead, while the server is idle.
+   */
+  function offerRoom(job: Job, cands: PickCandidate[], req: PickRequest): void {
+    for (const c of cands) {
+      const rt = rts.get(c.id)
+      if (!rt || !onlyLacksRam(c, req) || !idle(rt)) continue
+      const machine = machineOf(rt.handle.config)
+      const freed = freedAt.get(machine)
+      if (freed !== undefined && now() - freed < FREE_AGAIN_MS) continue
+      // servers on one PC share its RAM: what an idle neighbour keeps loaded is in the way as well
+      const ids = [...rts.values()]
+        .filter((r) => r.handle.config.enabled && !isRental(r.handle.config) && machineOf(r.handle.config) === machine && !!r.handle.client.freeMemory && idle(r))
+        .map((r) => r.handle.config.id)
+      if (ids.length === 0) continue
+      const taken = [...nextOffers.values()].flat()
+      if (!ids.some((id) => taken.includes(id))) nextOffers.set(job.id, ids)
+      return
+    }
+  }
+
+  /** What the wait reason adds once the user has had the memory freed and it is still not enough. */
+  function freedNote(cands: PickCandidate[], req: PickRequest): string {
+    for (const c of cands) {
+      const rt = rts.get(c.id)
+      const freed = rt && onlyLacksRam(c, req) ? freedAt.get(machineOf(rt.handle.config)) : undefined
+      if (freed === undefined) continue
+      if (now() - freed < ROOM_SETTLES_MS) return '. ComfyUI is unloading its models'
+      return '. ComfyUI was asked to unload its models and that was not enough: close other programs, or lower the RAM margin in Settings'
+    }
+    return ''
+  }
+
+  /** The user pressed the button of offerRoom(). */
+  async function freeMemory(jobId: string): Promise<void> {
+    const job = find(jobId)
+    const ids = job?.state === 'waiting' ? freeOffers.get(jobId) : undefined
+    if (!ids) throw new Error('This job does not wait for the memory of ComfyUI any more.')
+    const targets = ids.filter((id) => !freeing.has(id)).flatMap((id) => rts.get(id) ?? [])
+    if (targets.length === 0) return // a second click while the first is on its way
+    for (const rt of targets) freeing.add(rt.handle.config.id) // from here on no job is sent there
+    let done = 0
+    let failed: string | undefined
+    try {
+      for (const rt of targets) {
+        const { client, config } = rt.handle
+        try {
+          rt.queue = await client.queue() // the offer rests on a poll that may be seconds old
+          if (stopped || !syncServers().includes(rt)) continue // closing, or the server was switched off meanwhile
+          if (!idle(rt) || !client.freeMemory) continue
+          clearHeld(rt)
+          await client.freeMemory()
+          clearHeld(rt)
+          freedAt.set(machineOf(config), now())
+          done++
+        } catch (e) {
+          failed = `${config.name} did not free its memory: ${errMsg(e)}`
+        }
+      }
+    } finally {
+      for (const rt of targets) freeing.delete(rt.handle.config.id)
+      if (done > 0) for (const offers of [freeOffers, nextOffers]) offers.delete(jobId) // a pass may be under way
+      emitJobs()
+      kick()
+    }
+    if (failed) throw new Error(failed)
+    if (done === 0 && !stopped) throw new Error('ComfyUI is busy with another job or was switched off, so its models were left loaded.')
   }
 
   async function tryDispatch(job: Job, servers: ServerRt[]): Promise<void> {
@@ -1895,7 +1996,8 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     if ('reason' in pick) {
       keepFree(job, pool, fits)
       if (rentalId && pool.length === 1 && (await makeRoom(job, pool[0], cands[0], req.ramMarginGiB))) return
-      setWait(job, /GiB free RAM, has/.test(pick.reason) ? pick.reason + offlineNote(pool) : pick.reason)
+      offerRoom(job, cands, req)
+      setWait(job, /GiB free RAM, has/.test(pick.reason) ? pick.reason + offlineNote(pool) + freedNote(cands, req) : pick.reason)
       return
     }
     const chosen = cands.find((c) => c.id === pick.id) as PickCandidate
@@ -1929,7 +2031,8 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       const why = blocker(fresh, req)
       if (why) {
         keepFree(job, [rt], fits)
-        setWait(job, `Waiting: ${why}${/GiB free RAM, has/.test(why) ? offlineNote(pool) : ''}`)
+        offerRoom(job, [fresh], req)
+        setWait(job, `Waiting: ${why}${/GiB free RAM, has/.test(why) ? offlineNote(pool) + freedNote([fresh], req) : ''}`)
         return
       }
     }
@@ -1943,6 +2046,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     if (rentalId && !rentalTakes(job, rentalId, built.models ?? [])) return
     if (fits.get(pick.id)?.alone) exclusive.add(job.id)
     roomAsked.delete(pick.id)
+    freedAt.delete(machineOf(rt.handle.config))
     await send(job, rt, built, plan, chosen)
   }
 
@@ -2239,6 +2343,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     if (servers.some((r) => !r.polled)) await poll()
     else if (jobs.some((j) => j.state === 'waiting')) await freshStats(servers)
     heldFree.clear()
+    nextOffers = new Map()
     for (const job of jobs.filter((j) => j.state === 'waiting')) {
       if (job.state !== 'waiting' || stopped) continue
       try {
@@ -2247,6 +2352,9 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
         console.warn(`RulZ Render: dispatch of ${job.id} failed: ${errMsg(e)}`)
       }
     }
+    const changed = JSON.stringify([...nextOffers]) !== JSON.stringify([...freeOffers])
+    freeOffers = nextOffers
+    if (changed) emitJobs()
   }
 
   function dispatch(): Promise<void> {
@@ -2565,6 +2673,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     async cancelAll() {
       for (const j of jobs.filter((x) => !TERMINAL.has(x.state))) await cancelJob(j)
     },
+    freeMemory,
     clearFinished() {
       // a rental's finished jobs stay counted: its manager decides by them what may be thrown away
       for (const id of new Set(jobs.map(rentalIdOf))) {

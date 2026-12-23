@@ -55,7 +55,8 @@ CREATE TABLE IF NOT EXISTS people(
     name TEXT,
     cover_face_id INTEGER,
     hidden INTEGER NOT NULL DEFAULT 0,
-    created_at REAL
+    created_at REAL,
+    merged INTEGER NOT NULL DEFAULT 0        -- 1: the user merged someone into it, so a regroup leaves it together
 );
 CREATE TABLE IF NOT EXISTS faces(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -202,6 +203,7 @@ CREATE TABLE IF NOT EXISTS undo_values(
 # older version when it is opened. Existing faces get attrs_done=0 and body_done=0, so they are analyzed once.
 # A new release adds its own columns here, and (if they need an index) their CREATE INDEX to AFTER_MIGRATIONS.
 COLUMN_MIGRATIONS = [
+    ("people", "merged", "INTEGER NOT NULL DEFAULT 0"),
     ("faces", "expression", "TEXT"), ("faces", "expr_conf", "REAL"), ("faces", "yaw", "REAL"),
     ("faces", "pitch", "REAL"), ("faces", "roll", "REAL"),
     ("faces", "attrs_done", "INTEGER NOT NULL DEFAULT 0"),
@@ -613,6 +615,7 @@ class Database(UndoMixin):
                 marks = ",".join("?" * len(chunk))
                 face_ids += [r[0] for r in self.q(f"SELECT id FROM faces WHERE photo_id IN ({marks})", chunk)]
                 self.x(f"DELETE FROM photos WHERE id IN ({marks})", chunk)
+            self._repair_covers(self._people_with_cover(face_ids))
         # The files go after the commit, in short locked chunks, so thousands of deletes never hold the write
         # lock for long. SQLite hands the highest deleted ids to the next new rows: a chunk skips ids the other
         # connection has reused (a face tagged in the viewer keeps its new crop), and the lock keeps a new row
@@ -629,6 +632,13 @@ class Database(UndoMixin):
 
         self.after_commit(remove_files)  # outside a transaction: now
         return photo_ids, face_ids
+
+    def _people_with_cover(self, face_ids: list[int]) -> set[int]:
+        """Whose profile photo is one of these faces. Theirs is picked again in the transaction that deletes the face: a
+        stale one would be repaired inside the user's next edit, whose undo then finds the old face gone and is
+        refused."""
+        return {r[0] for chunk in _chunks(face_ids, 500) for r in self.q(
+            f"SELECT id FROM people WHERE cover_face_id IN ({','.join('?' * len(chunk))})", chunk)}
 
     def _existing(self, table: str, ids: list[int]) -> set[int]:
         return {r[0] for r in self.q(f"SELECT id FROM {table} WHERE id IN ({','.join('?' * len(ids))})", ids)}
@@ -660,21 +670,32 @@ class Database(UndoMixin):
                 f"SELECT id FROM photos WHERE kind=0 AND id IN ({','.join('?' * len(chunk))})", chunk)}
         return [i for i in ids if i in pictures]
 
+    def photo_ids(self) -> set[int]:
+        return {r[0] for r in self.q("SELECT id FROM photos")}
+
+    def photos_without_people(self) -> set[int]:
+        """Photos and videos that were looked through and have no face, named or not ("not a face" marks don't count).
+        One still waiting for its scan, or that couldn't be read, is not known to be without people."""
+        return {r[0] for r in self.q("SELECT id FROM photos p WHERE faces_done=1 AND error IS NULL AND NOT EXISTS "
+                                     "(SELECT 1 FROM faces f WHERE f.photo_id=p.id AND f.ignored=0)")}
+
     def video_ids(self) -> set[int]:
         return {r[0] for r in self.q("SELECT id FROM photos WHERE kind=1")}
 
     def stats(self) -> dict:
         """Counts for the pages. ``photos`` is everything in the library, ``videos`` how many of those are videos.
         ``pending``: waiting for a scan to look for faces, without the videos while that is switched off;
-        ``videos_pending``: the videos nobody was looked for in yet, whatever the switch says."""
-        r = self.one("""SELECT
+        ``videos_pending``: the videos nobody was looked for in yet, whatever the switch says. ``people`` and ``named``
+        leave out a named person without faces, as ``people()`` does."""
+        has_face = "EXISTS(SELECT 1 FROM faces f WHERE f.person_id=people.id AND f.ignored=0)"
+        r = self.one(f"""SELECT
             (SELECT COUNT(*) FROM photos) AS photos,
             (SELECT COUNT(*) FROM photos WHERE faces_done=0) AS pending,
             (SELECT COUNT(*) FROM photos WHERE kind=1) AS videos,
             (SELECT COUNT(*) FROM photos WHERE kind=1 AND faces_done=0) AS videos_pending,
             (SELECT COUNT(*) FROM faces WHERE ignored=0) AS faces,
-            (SELECT COUNT(*) FROM people) AS people,
-            (SELECT COUNT(*) FROM people WHERE name IS NOT NULL) AS named""")
+            (SELECT COUNT(*) FROM people WHERE {has_face}) AS people,
+            (SELECT COUNT(*) FROM people WHERE name IS NOT NULL AND {has_face}) AS named""")
         out = dict(r)
         if out["videos_pending"] and not self.video_faces_on():
             out["pending"] -= out["videos_pending"]
@@ -730,6 +751,7 @@ class Database(UndoMixin):
         with self.transaction():
             for chunk in _chunks(face_ids, 500):
                 self.x(f"DELETE FROM faces WHERE id IN ({','.join('?' * len(chunk))})", chunk)
+            self._repair_covers(self._people_with_cover(face_ids))
             reused = not self.ids_never_reused()
             for fid in face_ids:
                 if keep_for_undo and self.keep_crop_for_undo(fid):
@@ -800,25 +822,43 @@ class Database(UndoMixin):
         return Person(r["id"], r["name"], r["cover_face_id"], bool(r["hidden"]), r["photos"], r["faces"]) if r else None
 
     def person_by_name(self, name: str) -> Person | None:
-        r = self.one("SELECT id FROM people WHERE name=? COLLATE NOCASE", (name.strip(),))
-        return self.person(r[0]) if r else None
+        """The person with this name, ignoring upper and lower case (any language, not just ASCII). Of several, the one
+        spelled exactly like this, else the oldest. (Not casefold: "Weiss" and "Weiß" are two names.)"""
+        name = name.strip()
+        want = name.lower()
+        if not want:
+            return None
+        same = [r for r in self.q("SELECT id, name FROM people WHERE name IS NOT NULL ORDER BY id")
+                if r["name"].lower() == want]
+        r = next((r for r in same if r["name"] == name), same[0] if same else None)
+        return self.person(r["id"]) if r else None
 
     def create_person(self, name: str | None = None) -> int:
         name = name.strip() if name else None
         return self.x("INSERT INTO people(name, created_at) VALUES(?,?)", (name or None, time.time())).lastrowid
 
+    # PersonGone when a scan or regroup removed the person since the screen was drawn: the user hears it wasn't saved.
     def rename_person(self, person_id: int, name: str | None) -> None:
         name = name.strip() if name else None
-        self.x("UPDATE people SET name=? WHERE id=?", (name or None, person_id))
+        if not self.x("UPDATE people SET name=? WHERE id=?", (name or None, person_id)).rowcount:
+            raise PersonGone(person_id)
 
     def set_hidden(self, person_id: int, hidden: bool) -> None:
-        self.x("UPDATE people SET hidden=? WHERE id=?", (int(hidden), person_id))
+        if not self.x("UPDATE people SET hidden=? WHERE id=?", (int(hidden), person_id)).rowcount:
+            raise PersonGone(person_id)
 
     def set_cover(self, person_id: int, face_id: int) -> None:
-        self.x("UPDATE people SET cover_face_id=? WHERE id=?", (face_id, person_id))
+        """Use one of the person's faces as their profile photo. Gone if the person, or this face of theirs, is."""
+        if not self.x("UPDATE people SET cover_face_id=? WHERE id=? AND EXISTS("
+                      "SELECT 1 FROM faces f WHERE f.id=? AND f.person_id=people.id)",
+                      (face_id, person_id, face_id)).rowcount:
+            raise Gone(person_id, face_id)
 
     def merge_people(self, source_ids: list[int], target_id: int) -> None:
         with self.transaction():
+            for pid in (*source_ids, target_id):
+                if self.one("SELECT 1 FROM people WHERE id=?", (pid,)) is None:
+                    raise PersonGone(pid)
             for sid in source_ids:
                 if sid == target_id:
                     continue
@@ -829,10 +869,14 @@ class Database(UndoMixin):
                 self.x("DELETE FROM rejections WHERE person_id=? AND face_id IN "
                        "(SELECT id FROM faces WHERE person_id=?)", (target_id, target_id))
                 self.x("DELETE FROM people WHERE id=?", (sid,))
+                self.x("UPDATE people SET merged=1 WHERE id=?", (target_id,))
+            self._repair_covers({target_id})  # a named person who had no faces left has no profile photo yet
 
     def ungroup_person(self, person_id: int) -> None:
         """Dissolve a group: its faces become unassigned and will not be auto-regrouped together."""
         with self.transaction():
+            if self.one("SELECT 1 FROM people WHERE id=?", (person_id,)) is None:
+                raise PersonGone(person_id)
             self.x("UPDATE faces SET person_id=NULL, assigned_by='user' WHERE person_id=?", (person_id,))
             self.x("DELETE FROM people WHERE id=?", (person_id,))
 

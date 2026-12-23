@@ -9,7 +9,8 @@ let loading: Promise<Echarts> | null = null
 
 /** The chart code loads once, on the first chart, in its own chunk. */
 function loadCharts(): Promise<Echarts> {
-  loading ??= import('./charts').then((m) => m.echarts)
+  // a failed load is not kept: the next chart asks again
+  loading ??= import('./charts').then((m) => m.echarts, (e: unknown) => { loading = null; throw e })
   return loading
 }
 
@@ -26,7 +27,7 @@ export function Chart(props: { label: string; make: (c: ChartColors) => EChartsC
     let dead = false
     loadCharts().then((e) => {
       if (!dead) setReady(e)
-    })
+    }, () => undefined)
     return () => {
       dead = true
     }

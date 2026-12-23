@@ -176,11 +176,34 @@ def _rate(v):
         return 0.0
 
 
+def _tag_duration(tags):
+    """Seconds of a stream's DURATION tag, "00:00:02.003000000"; 0 when missing or odd. DURATION-eng (mkvmerge) counts
+    only without one: ffmpeg copies it from the source as it is and writes its own DURATION next to it."""
+    plain, named = 0.0, 0.0
+    for k, v in (tags or {}).items():
+        k = k.lower()
+        if k == "duration" or k.startswith("duration-"):
+            try:
+                h, m, s = str(v).split(":")
+                sec = _float(int(h) * 3600 + int(m) * 60 + float(s))
+            except ValueError:
+                continue
+            if k == "duration":
+                plain = sec
+            else:
+                named = max(named, sec)
+    return plain or named
+
+
 def parse_probe(data):
     """Info from ffprobe's JSON. The video stream's duration is preferred (the container's can be longer
-    than the picture), then the container's, then frame count / frame rate."""
+    than the picture), then the stream's DURATION tag (mkv and webm only have that), then the container's,
+    then frame count / frame rate."""
     st = (data.get("streams") or [{}])[0] or {}
-    dur = _float(st.get("duration")) or _float((data.get("format") or {}).get("duration"))
+    dur = _float(st.get("duration"))
+    if not dur:  # the smaller one: a tag copied from a longer original can be stale
+        known = (_tag_duration(st.get("tags")), _float((data.get("format") or {}).get("duration")))
+        dur = min((d for d in known if d), default=0.0)
     if not dur:
         n, fps = _float(st.get("nb_frames")), _rate(st.get("avg_frame_rate"))
         dur = n / fps if n and fps else 0.0
@@ -192,7 +215,7 @@ def probe(path, timeout=PROBE_TIMEOUT, tag="probe", stamp=None):
     if not have_ffmpeg():
         raise RuntimeError(MISSING_MSG)
     args = [shutil.which("ffprobe"), "-v", "error", "-select_streams", "v:0",
-            "-show_entries", "format=duration:stream=duration,width,height,nb_frames,avg_frame_rate",
+            "-show_entries", "format=duration:stream=duration,width,height,nb_frames,avg_frame_rate:stream_tags",
             "-of", "json", "-i", str(path)]
     code, out, err = _run(args, timeout, tag, stamp)
     if code != 0:
@@ -255,11 +278,11 @@ def extract_frames(path, n, max_side, cancel=None, tag="frames"):
                 break
         if data and data not in seen:
             seen.add(data)
-            frames.append(data)
+            frames.append((at, data))
     if not frames:
         raise RuntimeError(f"No picture could be read from {os.path.basename(str(path))}"
                            + (f": {last_err}" if last_err else "."))
-    return frames
+    return [data for _, data in sorted(frames, key=lambda f: f[0])]  # one tried earlier can come before the others
 
 
 def frames_b64(path, n, max_side, cancel=None):

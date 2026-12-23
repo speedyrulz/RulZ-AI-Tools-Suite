@@ -2100,13 +2100,21 @@ def _load_modules(injected: dict[str, LoRALinear], state: dict, path, role: str 
             if alpha is not None:
                 m.alpha = float(alpha)
                 m.scale = m.alpha / m.rank
+            else:  # none recorded: the file's change is at scale 1 (LoHa: one factor of the product; GLoRA: both terms)
+                with torch.no_grad():
+                    for p in ("loha_w1_a",) if m.kind == "loha" else ("glora_a1", "glora_b1"):
+                        have[p].mul_(1.0 / m.scale)
             loaded.append(name)
             continue
         if kind == "lokr":
             key = next((p + name for p in (COMFY_PREFIX, PEFT_PREFIX, "") if f"{p}{name}.lokr_w1" in state), None)
             if key is None:
                 continue
-            w1, w2 = state[f"{key}.lokr_w1"], state[f"{key}.lokr_w2"]
+            w1, w2 = state[f"{key}.lokr_w1"], state.get(f"{key}.lokr_w2")
+            if w2 is None:
+                raise ValueError(f"{Path(str(path)).name}: {name} has no full lokr_w2 (LyCORIS stores it as a low-rank "
+                                 "pair, lokr_w2_a / lokr_w2_b, unless full_matrix is set); this trainer continues only "
+                                 "LoKr files with full factors")
             if w1.shape != m.lokr_w1.shape or w2.shape != m.lokr_w2.shape:
                 raise ValueError(f"LoKr shape mismatch for {name}: file has w1 {tuple(w1.shape)} w2 {tuple(w2.shape)}, "
                                  f"factor {m.factor} gives {tuple(m.lokr_w1.shape)} {tuple(m.lokr_w2.shape)}")
@@ -2140,18 +2148,16 @@ def _load_modules(injected: dict[str, LoRALinear], state: dict, path, role: str 
             m.lora_up.weight.copy_(up.float())
         if folded is not None:
             m.alpha = alpha
-        elif peft and key.startswith(COMFY_PREFIX):
-            alpha = state.get(f"{key}.alpha")
-            if alpha is None:  # comfy_ab: the file's delta is lora_B @ lora_A at scale 1; keep the module's alpha
-                with torch.no_grad():
-                    m.lora_up.weight.mul_(1.0 / m.scale)
-        elif peft:
+        elif peft and not key.startswith(COMFY_PREFIX):
             alpha = (peft_meta.get("alpha_pattern") or {}).get(name, peft_meta.get("lora_alpha"))
         else:
             alpha = state.get(f"{key}.alpha")
         if alpha is not None:
             m.alpha = float(alpha)
             m.scale = m.alpha / m.rank
+        else:  # comfy_ab, or a file that records none: its delta is up @ down at scale 1; keep the module's alpha
+            with torch.no_grad():
+                m.lora_up.weight.mul_(1.0 / m.scale)
         loaded.append(name)
     with torch.no_grad():
         for m in dora_fresh:  # m = ||W + delta|| per input column: the loaded LoRA's effect unchanged (scale 1)
@@ -2523,8 +2529,14 @@ def attach_extra_lora(model: nn.Module, path: str, strength: float = 1.0,
                     if a * c != module.out_features or b * d != module.in_features:
                         missed.append(name)
                         continue
+                elif first.shape[1] != module.in_features or second.shape[0] != module.out_features:
+                    missed.append(name)  # (the same layer names on a model of another width)
+                    continue
                 module.extras.append((ekind, first, second, scale * strength))
             else:
+                if value.numel() != module.out_features:
+                    missed.append(name)
+                    continue
                 module.extra_biases.append((value, strength))
             matched.add(target)
     if missed:

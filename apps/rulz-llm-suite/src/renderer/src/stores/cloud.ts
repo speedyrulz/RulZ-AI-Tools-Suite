@@ -7,7 +7,9 @@ import type { CloudCatalog, CloudIpcInvoke, CloudState } from '@shared/cloud'
 import type { IpcInvoke } from '@shared/ipc'
 import { errorMessage, invoke, on } from '../lib/api'
 import { once } from '../lib/once'
-import { useModels } from './models'
+import { callBusy, callKey, channelBusy, newer } from '../lib/stateCalls'
+
+export { callKey, newer }
 
 /** The channels whose reply is the new CloudState. */
 export type CloudStateChannel = {
@@ -26,11 +28,6 @@ interface CloudStore {
   run: <K extends CloudStateChannel>(channel: K, ...args: Parameters<IpcInvoke[K]>) => Promise<CloudState | null>
   loadCatalog: (refresh: boolean) => Promise<void>
 }
-
-export const callKey = (channel: string, args: unknown[]): string => `${channel}:${JSON.stringify(args)}`
-
-/** An event can overtake the reply to an action; the older of the two must not win. */
-export const newer = (have: CloudState | null, got: CloudState): { state: CloudState } => ({ state: have && have.rev > got.rev ? have : got })
 
 export const useCloud = create<CloudStore>((set, get) => ({
   state: null,
@@ -86,11 +83,7 @@ export const useCloud = create<CloudStore>((set, get) => ({
 }))
 
 /** Is this exact call in flight (for disabling its button)? */
-export const isBusy = (s: Pick<CloudStore, 'inflight'>, channel: CloudStateChannel, ...args: unknown[]): boolean => !!s.inflight[callKey(channel, args)]
+export const isBusy: (s: Pick<CloudStore, 'inflight'>, channel: CloudStateChannel, ...args: unknown[]) => boolean = callBusy
 
 /** Any call of a channel in flight, whatever its arguments. */
-export const isChannelBusy = (s: Pick<CloudStore, 'inflight'>, channel: CloudStateChannel): boolean =>
-  Object.keys(s.inflight).some((k) => k.startsWith(`${channel}:`))
-
-/** Connects a cloud model through the models store (it becomes the active model). Null after a toast on failure. */
-export const connectCloudModel = (modelId: string): ReturnType<ReturnType<typeof useModels.getState>['ensure']> => useModels.getState().ensure(modelId)
+export const isChannelBusy: (s: Pick<CloudStore, 'inflight'>, channel: CloudStateChannel) => boolean = channelBusy

@@ -287,6 +287,9 @@ def _all_in_one(cfg: TrainConfig, model_dir: Path | None, field: str = "transfor
             if not Path(value).is_file():
                 raise FileNotFoundError(f"{f} does not exist: {value!r}")
             return Path(value)
+    own = Path(cfg.model_path or "").expanduser()
+    if own.is_file():  # model_path names the file itself: not another LTX-2.3 file beside it
+        return own
     if model_dir is None:
         raise FileNotFoundError("LTX-2.3: no transformer_file is set and no model folder was resolved")
     return _in_dir(Path(model_dir))

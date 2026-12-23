@@ -530,7 +530,7 @@ function sampleJobs(): Job[] {
   return [
     base(0, { state: 'running', serverId: SERVERS[0].id, startedAt: NOW, queuedAt: NOW, progress: { value: 12, max: 20 } }),
     base(1, { state: 'queued', serverId: SERVERS[1].id, queuedAt: NOW }),
-    base(2, { state: 'waiting', waitReason: 'Waiting for 11.3 GiB of free memory on the 4060 Ti (:8189)' })
+    base(2, { state: 'waiting', waitReason: 'Waiting: 4060 Ti (:8189) needs 50.4 GiB free RAM, has 42.7', canFreeMemory: '4060 Ti (:8189)' })
   ]
 }
 
@@ -1459,6 +1459,12 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
       },
       async cancelAll() {
         for (const j of state.jobs) if (['queued', 'waiting', 'running'].includes(j.state)) j.state = 'cancelled'
+        emitJobs()
+      },
+      async freeMemory(jobId) {
+        const j = state.jobs.find((x) => x.id === jobId)
+        if (!j?.canFreeMemory) throw new Error('This job does not wait for the memory of ComfyUI any more.')
+        j.canFreeMemory = undefined
         emitJobs()
       },
       async clearFinished() {

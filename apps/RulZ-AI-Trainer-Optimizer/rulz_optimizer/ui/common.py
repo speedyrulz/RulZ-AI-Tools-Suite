@@ -8,14 +8,13 @@ import os
 import re
 import secrets
 import subprocess
-import sys
 import threading
 import urllib.parse
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterable, Iterator
 
 from nicegui import app, run, ui
 from starlette.responses import FileResponse, Response
@@ -108,8 +107,10 @@ class AppState:
     proposals: list = field(default_factory=list)
     folders: list[Path] = field(default_factory=list)
     tabs: Any = None
+    focus: str = ""  # "run" or "rec": what was opened, made or asked about last (which model the Ask AI tab is about)
     look: Any = None  # the PageLook of this browser tab (charts follow it)
     on_context_change: list[Callable[[], None]] = field(default_factory=list)
+    on_settings_saved: list[Callable[[], None]] = field(default_factory=list)
 
     def changed(self) -> None:
         for fn in self.on_context_change:
@@ -199,7 +200,7 @@ def clean_path(text: str) -> str:
 
 
 def parse_folders(text: str) -> list[Path]:
-    return [Path(clean_path(line)).expanduser() for line in (text or "").splitlines() if clean_path(line)]
+    return [settings.expand(clean_path(line)) for line in (text or "").splitlines() if clean_path(line)]
 
 
 def get_trainer() -> bridge.TrainerInstall | None:
@@ -214,9 +215,9 @@ def run_roots(extra: str = "") -> list[Path]:
 
     trainer = get_trainer()
     out = list(runs.default_roots(trainer.root if trainer else None))
-    out += [Path(p).expanduser() for p in settings.get().run_roots if p]
+    out += [settings.expand(p) for p in settings.get().run_roots if p]
     if extra:
-        out.append(Path(clean_path(extra)).expanduser())
+        out.append(settings.expand(clean_path(extra)))
     return out
 
 
@@ -293,7 +294,7 @@ class Output:
 # or write to the trainer's folders. Ending the app in the middle of one cuts it off.
 _BUSY_LABELS = {"ask": "A question to an AI helper", "validate": "A config check", "queue_local": "A run being queued",
                 "queue_vast": "A run being queued on vast.ai", "ask_flaws": "An AI look at sample images",
-                "dataset_check_run": "A dataset check"}
+                "dataset_check_run": "A dataset check", "comfy_copy": "A copy to ComfyUI"}
 _inflight: dict[int, str] = {}
 _inflight_lock = threading.Lock()
 _inflight_next = 0
@@ -409,12 +410,34 @@ async def confirm(question: str, yes: str, detail: str = "", no: str = "Cancel")
         with ui.row().classes("w-full justify-end gap-2"):
             secondary_button(no, on_click=lambda: dialog.submit(False)).props("autofocus")
             secondary_button(yes, on_click=lambda: dialog.submit(True))
+    return await answer_of(dialog) is True
+
+
+async def answer_of(dialog: ui.dialog) -> Any:
+    """Open the dialog and wait for what it submits (None when it is closed). It is deleted afterwards, so closed ones
+    do not pile up."""
     try:
-        result = await dialog
+        return await dialog
     finally:
         if not dialog.is_deleted:
             dialog.delete()
-    return result is True
+
+
+async def queue_vast(trainer: Any, path: Path, job: str, folders: list[Path],
+                     still: Callable[[], bool] | None = None) -> tuple[bool, str]:
+    """bridge.queue_vast; when the config names other files of this PC, the fleet tool wants them confirmed: show its
+    list, and queue only after a yes. still(): false once the page changed, then nothing is queued."""
+    ok, msg = await io(bridge.queue_vast, trainer, path, job, folders)
+    files = None if ok else bridge.needs_upload_ok(msg)
+    if files is None:
+        return ok, msg
+    if not await confirm("Send these files to vast.ai too?", "Send and queue",
+                         f"The config names files on this PC outside the dataset folders. They are copied to the rented "
+                         f"instance when the run starts:\n\n{files}"):
+        return False, "Not queued: the files were not sent."
+    if still is not None and not still():
+        return False, "Not queued: the page changed meanwhile."
+    return await io(bridge.queue_vast, trainer, path, job, folders, True)
 
 
 def _path_key(path: Path) -> str:
@@ -627,6 +650,21 @@ def section(title: str, icon: str, subtitle: str = "") -> ui.card:
     return card
 
 
+def simple_table(heads: Iterable[str], rows: Iterable[Iterable[Any]]) -> None:
+    """A table of plain text cells made of plain elements (no HTML injection)."""
+    with ui.element("table").classes("rz-set-table"):
+        with ui.element("thead"), ui.element("tr"):
+            for head in heads:
+                with ui.element("th"):
+                    ui.label(head)
+        with ui.element("tbody"):
+            for cells in rows:
+                with ui.element("tr"):
+                    for cell in cells:
+                        with ui.element("td"):
+                            ui.label(str(cell))
+
+
 def settings_table(rows: list[tuple]) -> None:
     """key / value / why / confidence / sources rows as a table made of plain elements (no HTML injection). A row may
     carry two more items: a small muted line under the why, and the job of the run the value was copied from (then the
@@ -662,6 +700,30 @@ def settings_table(rows: list[tuple]) -> None:
                         ui.label(sources)
 
 
+def source_texts(k: Any, model_id: str, ids: list[str]) -> list[str]:
+    """What each source id of a setting stands for in words; the id itself when it cannot be looked up."""
+    from .. import knowledge
+
+    out = []
+    for sid in ids:
+        try:
+            out.append(knowledge.source_text(k, model_id, sid))
+        except Exception:  # noqa: BLE001
+            out.append(sid)
+    return out
+
+
+def evaluate_lines(evaluate: dict) -> None:
+    """The "how to judge the checkpoints" lines of a model: "key: value", and a list as its own lines under the key."""
+    for key, val in evaluate.items():
+        if isinstance(val, list):
+            ui.label(f"{key}:").classes("text-sm font-semibold")
+            for v in val:
+                ui.label(f"- {v}").classes("text-sm")
+        else:
+            ui.label(f"{key}: {val}").classes("text-sm")
+
+
 RACE_TIP = ("Train the recommendation and the other side or sides of this disputed setting on the same images, "
             "and read which one wins from the likeness probes.")
 
@@ -689,7 +751,3 @@ def provider_choices() -> tuple[dict[str, str], dict[str, Any], str | None]:
     first = wanted if wanted in advisor.PROVIDERS and found.get(wanted) else \
         next((p for p in advisor.PROVIDERS if found.get(p)), None)
     return options, found, first
-
-
-def python_is_windows() -> bool:
-    return sys.platform.startswith("win")

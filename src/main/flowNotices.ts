@@ -16,8 +16,14 @@ export interface NoticeDeps {
   runs(): Promise<string[]>
   notify(notice: Notice): void
   everyMs?: number
+  /** The clock for the slower looks, in ms (tests only). */
+  now?(): number
   log?(line: string): void
 }
+
+/** A run that is done or closed only changes when the user goes on with it: its files are looked at this often. */
+const SETTLED_EVERY_MS = 60_000
+const SETTLED: readonly Status[] = ['done', 'closed']
 
 const TOLD: readonly Status[] = ['waiting-for-you', 'done', 'failed']
 
@@ -29,6 +35,10 @@ interface Seen {
   workflow: Workflow | null
   /** The folder was there at the first look: its first state is only noted, never announced. */
   quiet: boolean
+  /** It was done or closed then. */
+  settled: boolean
+  /** Not looked at before this time (a settled run; the list of runs only grows, so most are). */
+  restUntil: number
 }
 
 /** What a notice says of a run that came to this status. */
@@ -89,9 +99,11 @@ export class FlowNotices {
     // A folder that was there at the first look only takes note of the first state it can read, also when that is later.
     let seen = this.seen.get(folder)
     if (!seen) {
-      seen = { file: '', key: null, workflow: null, quiet: first }
+      seen = { file: '', key: null, workflow: null, quiet: first, settled: false, restUntil: 0 }
       this.seen.set(folder, seen)
     }
+    const now = (this.d.now ?? (() => performance.now()))()
+    if (now < seen.restUntil) return
     const file = join(folder, 'state.json')
     let sig: string
     try {
@@ -101,7 +113,10 @@ export class FlowNotices {
       // Not begun, or not there now.
       return
     }
-    if (seen.file === sig) return
+    if (seen.file === sig) {
+      if (seen.settled) seen.restUntil = now + SETTLED_EVERY_MS
+      return
+    }
     let state
     try {
       seen.workflow ??= readWorkflow(JSON.parse(await readFile(join(folder, 'workflow.json'), 'utf8')))
@@ -119,6 +134,8 @@ export class FlowNotices {
     const changed = seen.key === null ? !seen.quiet : seen.key !== key
     seen.file = sig
     seen.key = key
+    seen.settled = SETTLED.includes(state.status)
+    seen.restUntil = seen.settled ? now + SETTLED_EVERY_MS : 0
     if (!changed || !TOLD.includes(state.status)) return
     const step = workflow.steps.find((x) => x.id === state.step) ?? null
     const notice = noticeOf(workflow.name, state.status, step && { type: step.type, ...(step.type === 'job' ? { kind: step.kind } : {}) }, at?.error?.message ?? null)

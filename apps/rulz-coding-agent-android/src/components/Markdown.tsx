@@ -3,6 +3,8 @@ import { Check, Copy } from 'lucide-react'
 import { Children, isValidElement, memo, useMemo, useState, type ReactElement, type ReactNode } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { toast } from 'sonner'
+import { copyToClipboard } from '../lib/clipboard'
 import { cn } from '../lib/format'
 import { openInBrowser } from '../lib/native'
 
@@ -26,9 +28,11 @@ export function CodeBlock({ code, lang, streaming = false }: { code: string; lan
         <button
           className="flex items-center gap-1 rounded px-2 py-1 active:bg-hover"
           onClick={() => {
-            void navigator.clipboard.writeText(code)
-            setCopied(true)
-            setTimeout(() => setCopied(false), 1200)
+            void copyToClipboard(code).then((ok) => {
+              if (!ok) return void toast.error('The phone wouldn’t copy that. Try again.')
+              setCopied(true)
+              setTimeout(() => setCopied(false), 1200)
+            })
           }}
         >
           {copied ? <Check size={12} /> : <Copy size={12} />}

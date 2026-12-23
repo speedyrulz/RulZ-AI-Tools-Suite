@@ -287,6 +287,9 @@ export interface Job {
   promptId?: string
   pinnedServerId?: string // gpu choice was a single server
   waitReason?: string // shown in the queue while state is 'waiting'
+  /** Only in what the window is sent, never saved: the job waits for RAM while the ComfyUI named here is idle, so the
+   *  pages offer to have it let go of the models it keeps loaded. */
+  canFreeMemory?: string
   createdAt: number
   queuedAt?: number
   startedAt?: number

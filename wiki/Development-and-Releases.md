@@ -64,7 +64,7 @@ where the launcher finds it.
 <details>
 <summary>More details</summary>
 
-Only if the *Auto tag* run failed, push the tag on the merge commit by hand:
+Each merge gets its own *Auto tag* run, so merges seconds apart are all tagged. Only if that run failed, push the tag on the merge commit by hand:
 
 ```
 git tag image-organizer-v1.3.0 <merge commit>
@@ -74,7 +74,7 @@ git push origin image-organizer-v1.3.0
 The tag prefixes are `rulz-trainer-v`, `music-trainer-v`, `llm-trainer-v`, `trainer-optimizer-v`, `training-captioner-v`,
 `image-preparer-v`, `hf-manager-v`, `model-library-v`, `image-organizer-v`, `image-tournament-v`,
 `rulz-image-crawler-v`, `image-grid-v`, `clip-extractor-v`, `llm-suite-v`, `coding-agent-v`, `comfyui-launcher-v`,
-`model-merger-v`, `coding-agent-android-v` and `writer-android-v`. The launcher's own releases use plain `v1.2.3`
+`model-merger-v`, `file-manager-v`, `coding-agent-android-v` and `writer-android-v`. The launcher's own releases use plain `v1.2.3`
 tags and are the only ones marked *Latest*.
 
 - **Push app tags one at a time.** GitHub starts no workflow for any of them when more than three tags arrive in one
@@ -160,7 +160,8 @@ README into `catalog/` and add 2–4 screenshots.
 6. List it in the suite's root `README.md`: a row in the app table as `[Name](apps/<folder>)` with a **Guide** link,
    and its backticked tag prefix (such as ``model-library-v``) in the tag-prefix line. A per-app test such as
    `tests/model-library.test.ts` checks both, and that the workflows and the tools above list the app.
-7. Give it a page in this wiki and a section in `_Sidebar.md`.
+7. Give it a page in this wiki and a section in `_Sidebar.md`. Edit pages in the
+   repository's `wiki/` folder: *Wiki sync* publishes them on merge, and overwrites changes made on the wiki itself.
 8. Run `npm test` before you push: the tests check the catalog, the README and the workflows.
 
 </details>

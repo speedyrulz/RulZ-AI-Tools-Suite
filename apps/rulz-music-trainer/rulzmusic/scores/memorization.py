@@ -6,6 +6,10 @@ import unicodedata
 
 import numpy as np
 
+from rulzmusic.prep.analysis import CQT_MIN_RATE
+
+from .lyrics import _CJK
+
 CHROMA_HOP_SECONDS = 0.25
 MELODY_WINDOW_SECONDS = 10.0
 # Measured 2026-11-29 with tools/eval_memorization.py on JamendoLyrics' 20 English songs: a 30 s excerpt of a song
@@ -24,11 +28,14 @@ def chroma(wave: np.ndarray, sr: int) -> np.ndarray:
     """Return frame-normalised CQT chroma at approximately the configured hop."""
     import librosa
 
+    wave = np.asarray(wave, dtype=np.float32)
+    if not wave.size:
+        return np.zeros((12, 0), dtype=np.float32)
+    if sr < CQT_MIN_RATE:
+        wave, sr = librosa.resample(wave, orig_sr=sr, target_sr=22050), 22050
     # CQT's seven octaves require a hop divisible by 64 for downsampling.
     hop = max(64, round(sr * CHROMA_HOP_SECONDS / 64) * 64)
-    if not np.asarray(wave).size:
-        return np.zeros((12, 0), dtype=np.float32)
-    values = librosa.feature.chroma_cqt(y=np.asarray(wave, dtype=np.float32), sr=sr, hop_length=hop)
+    values = librosa.feature.chroma_cqt(y=wave, sr=sr, hop_length=hop)
     norms = np.linalg.norm(values, axis=0, keepdims=True)
     return np.divide(values, norms, out=np.zeros_like(values), where=norms > 0)
 
@@ -56,8 +63,20 @@ def melody_copy(render: np.ndarray, track: np.ndarray) -> float:
 def _ngrams(text: str) -> list[tuple[str, ...]]:
     text = re.sub(r"\[[^\]]*\]", " ", unicodedata.normalize("NFKC", text or "").casefold())
     text = "".join(" " if unicodedata.category(c)[0] in "PS" else c for c in text)
-    words = text.split()
-    return [tuple(words[i:i + LYRIC_NGRAM]) for i in range(len(words) - LYRIC_NGRAM + 1)]
+    # Chinese, Japanese and Korean characters count one by one, as in the word error rate (line breaks differ between a
+    # transcript and the lyrics, and there are no spaces). Each is worth half a word: a run of 6 matches by chance.
+    words = _CJK.sub(lambda m: f" {m.group(0)} ", text).split()
+    halves = [1 if _CJK.match(w) else 2 for w in words]
+    grams, end, size = [], 0, 0
+    for start in range(len(words)):
+        while size < 2 * LYRIC_NGRAM and end < len(words):
+            size += halves[end]
+            end += 1
+        if size < 2 * LYRIC_NGRAM:
+            break
+        grams.append(tuple(words[start:end]))
+        size -= halves[start]
+    return grams
 
 
 def lyric_overlap(transcript: str, lyrics: str, exclude: str = "") -> float:

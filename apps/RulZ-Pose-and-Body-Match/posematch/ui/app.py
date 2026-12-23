@@ -28,7 +28,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def resolve_data_dir(arg: Path | None) -> Path:
     if arg is not None:
-        return arg
+        return Path(os.path.abspath(arg))  # file links need a full path
     from posematch.library.datadir import default_data_dir
 
     return default_data_dir()

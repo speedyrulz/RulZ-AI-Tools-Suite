@@ -1,4 +1,5 @@
 import type { Job } from '@shared/types'
+import { FreeMemoryButton } from '../FreeMemoryButton'
 import { ImageIcon } from 'lucide-react'
 import { useRef } from 'react'
 import { api } from '../../lib/api'
@@ -106,6 +107,7 @@ export function PreviewPane() {
         {job && (
           <div className="space-y-1.5">
             <ProgressBar value={jobFraction(job)} />
+            <FreeMemoryButton job={job} />
             <div className="flex justify-between text-xs text-faint tabular-nums">
               <span>{job.progress ? `Step ${job.progress.value} of ${job.progress.max}` : (job.waitReason ?? '')}</span>
               {job.error && <span className="text-danger-text">{job.error}</span>}

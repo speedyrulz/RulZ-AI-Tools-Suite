@@ -1607,8 +1607,12 @@ class TrainConfig:
     automagic_clip_threshold: float = 1.0  # automagic3 and keel3: update trust region
     automagic_groups: str = "single"  # automagic3/5 and keel: single (one adaptive lr) | by_type (text / attention / feed-forward
     #                                   / other layers each adapt their own; Fizgig's setup for Krea 2's text fusion)
-    automagic_depth_rates: bool = True  # automagic5 and keel5: an lr each for the first ~7/8 of a group's layers and
-    #                                     for the last ~1/8 (more parts on a fine-tune), as upstream; False = one
+    automagic_depth_rates: bool = False  # automagic5 and keel5: an lr each for the first ~7/8 of a group's layers and
+    #                                      for the last ~1/8 (more parts on a fine-tune); False = one, as upstream
+    #                                      since 20 Dec 2026 (True before 4.170.0)
+    automagic_momentum: float = 0.0  # automagic5 only: beta1, the step follows an average of the recent updates (0.9 =
+    #                                  upstream since 21 Dec 2026, about the last 10 steps); 0 = off. Not Keel 5: its
+    #                                  gates read a longer history from the same buffer
     keel_gauge: bool = True  # keel: the r x r gauge preconditioner on each LoRA pair's gradient (lora_up by the down's
     #                          Gram, lora_down by the up's), so neither factor takes the whole update
     keel_gauge_eps: float = 0.01  # keel: the preconditioner's floor as a fraction of the larger Gram's mean diagonal
@@ -2208,7 +2212,8 @@ class TrainConfig:
     def __post_init__(self) -> None:
         # YAML 1.1 and race rows read a bare on / off as true / false: the switches with an "off" mode take it back
         # (dp_balance: off read as false failed validate; multi_gpu: on is refused there instead of read as true)
-        for name in ("face_gold", "copy_check", "dp_balance", "hull_regions", "multi_gpu", "likeness_per_person"):
+        for name in ("face_gold", "copy_check", "dp_balance", "hull_regions", "multi_gpu", "likeness_per_person",
+                     "ema_on_cpu", "remote_render"):
             if isinstance(getattr(self, name), bool):
                 setattr(self, name, "on" if getattr(self, name) else "off")
         if self.transformer_link:  # a pasted Civitai token= never stays in a config (nor in the run's saved copy)
@@ -2340,9 +2345,8 @@ class TrainConfig:
             raise ValueError("optimizer hull keeps FaceNet as a held-out judge: id_loss_backend facenet trains on it")
         if self.reward_steps > 0 or self.selftrain:
             raise ValueError("optimizer hull refuses reward_steps and selftrain: a judge's score must not train")
-        if self.race and (self.face_gold not in ("adaface", "facenet") or self.copy_check != "on"):
-            raise ValueError("optimizer hull in a race needs face_gold: adaface (or facenet) and copy_check: on (the "
-                             "guards that decide whether a row stays)")
+        if self.race:
+            self.validate_hull_race()
         if self.hull_regions not in ("off", "parts"):
             raise ValueError(f"hull_regions must be off or parts, got {self.hull_regions!r}")
         if not 0.5 <= self.hull_gain_body <= self.hull_gain_max or not 0.5 <= self.hull_gain_background <= 1.0:
@@ -2357,6 +2361,13 @@ class TrainConfig:
             if self.multi_gpu == "data_parallel" or self.race_parallel:
                 raise ValueError("hull_regions parts runs on the primary model copy only: multi_gpu data_parallel and "
                                  "race_parallel would dilute or skip its gains")
+
+    def validate_hull_race(self) -> None:
+        """The guards Hull needs in a race. race.validate calls it for each hull row too: a row's own validate() has the
+        race switch off."""
+        if self.face_gold not in ("adaface", "facenet") or self.copy_check != "on":
+            raise ValueError("optimizer hull in a race needs face_gold: adaface (or facenet) and copy_check: on (the "
+                             "guards that decide whether a row stays)")
 
     def validate_prodigyplus(self) -> None:
         """What optimizer prodigyplus (Prodigy + Schedule-Free) cannot run with: it finds its own rate and keeps two sets
@@ -2686,6 +2697,10 @@ class TrainConfig:
         self.sample_downscale = int(float(self.sample_downscale))
         if not 1 <= self.sample_downscale <= 4:
             raise ValueError(f"sample_downscale must be 1 to 4 (1 = save as rendered), got {self.sample_downscale!r}")
+        if not float(self.timestep_shift) > 0.0:
+            raise ValueError(f"timestep_shift must be above 0 (1 = no shift), got {self.timestep_shift!r}")
+        if not 0.0 <= float(self.lora_dropout) < 1.0:
+            raise ValueError(f"lora_dropout must be 0 (off) or more and below 1, got {self.lora_dropout!r}")
         if self.sample_sampler not in SAMPLE_SAMPLERS:
             raise ValueError(f"sample_sampler must be one of {', '.join(SAMPLE_SAMPLERS)}, got {self.sample_sampler!r}")
         self.sample_lcm_noise, self.sample_lcm_noise_end = float(self.sample_lcm_noise), float(self.sample_lcm_noise_end)
@@ -2784,6 +2799,14 @@ class TrainConfig:
         if int(self.batch_size) < 1 or int(self.gradient_accumulation) < 1:
             raise ValueError("batch_size and gradient_accumulation must be 1 or more (gradient_accumulation 0 would "
                              "train no image and save the LoRA untrained)")
+        if not self.finetune:
+            kind = self.network_type
+            if int(self.lora_rank) < 1 and (kind in ALPHA_SCALED_KINDS + ("delora", "psoft", "hra")
+                                            or _combined.has_part(kind, "lora")):
+                raise ValueError(f"lora_rank must be 1 or more, got {self.lora_rank!r}")
+            if (alpha_scaled_lora(self) or _combined.has_part(kind, "lora")) and not float(self.lora_alpha) > 0:
+                raise ValueError(f"lora_alpha must be above 0, got {self.lora_alpha!r}: it scales every update by alpha / "
+                                 "rank, so at 0 the LoRA would train nothing and be saved empty")
         if not 0.0 <= float(self.caption_dropout) <= 1.0:
             raise ValueError(f"caption_dropout is a share of the steps, 0 to 1, got {self.caption_dropout!r}")
         if self.int8_backward not in ("bf16", "int8"):
@@ -2947,6 +2970,8 @@ class TrainConfig:
         self.validate_audio_preservation()
         if self.timestep_sampling == "logsnr" and self.logsnr_std <= 0:
             raise ValueError("logsnr_std must be above 0")
+        if self.timestep_sampling in ("content", "style") and self.content_power <= 0:
+            raise ValueError("content_power must be above 0; 0 trains every step at one noise level")
         if self.timestep_buckets < 0 or self.timestep_buckets == 1:
             raise ValueError("timestep_buckets must be 0 (off) or 2 and more")
         if self.high_noise_downscale and not 0.5 <= self.high_noise_downscale <= 0.95:
@@ -3028,6 +3053,8 @@ class TrainConfig:
                 raise ValueError("automagic_taper_to must be 0 (Min lr) or above")
             if self.automagic_taper_to >= self.automagic_max_lr:
                 raise ValueError("automagic_taper_to must be below automagic_max_lr")
+        if not 0 <= self.automagic_momentum < 1:
+            raise ValueError("automagic_momentum must be 0 (off) or above, and below 1 (ai-toolkit uses 0.9)")
         if not 2 <= self.automagic_polarity_history <= 64:
             raise ValueError("automagic_polarity_history must be between 2 and 64")
         if self.automagic_clip_threshold <= 0:
@@ -3221,7 +3248,8 @@ class TrainConfig:
         """lora_init: eva (eva.py). The eva_* settings are ignored while lora_init is default."""
         if self.lora_init not in ("default", "eva"):
             raise ValueError(f"lora_init must be default or eva, got {self.lora_init!r}")
-        rows = [r for r in (self.race_configs or []) if isinstance(r, dict)]
+        # (rows kept in the config while race is off take no part in the run)
+        rows = [r for r in (self.race_configs or []) if isinstance(r, dict)] if self.race else []
         uses = self.lora_init == "eva" or any(r.get("lora_init") == "eva" for r in rows)
         if not uses:
             return
@@ -3805,10 +3833,38 @@ class TrainConfig:
         """`data` with the number options that arrived as text turned back into numbers. YAML reads `1e-4` and
         `1e-08` (an exponent without a decimal point) as text, in a hand-written file and in a config that was sent
         as JSON alike, and a text learning rate then fails in a comparison with a message that names no setting.
-        Text that is no number is left for validate to refuse."""
+        Text that is no number is left for validate to refuse. The other way round too: a whole number written as
+        2.0e+3 or 16.0 is an int option's int, and a bare number in a text option (lora_blocks: 5) is its text. The
+        numbers in a list and the settings of a race row are read the same way. A setting with nothing after its colon
+        (null) is not given: a number, a list or a quantization takes its default, a text is empty, and in a race row
+        the shared setting stays (a switch left blank stays off, as null always was)."""
         kinds = {f.name: str(f.type) for f in dataclasses.fields(cls)}
+        plain = cls() if any(v is None for v in data.values()) else None
         out = dict(data)
         for key, value in data.items():
+            kind = kinds.get(key, "")
+            if value is None and key == "device":  # (no GPU named: the pages write it so, and a run picks one)
+                continue
+            if value is None and kind.startswith(("int", "float", "list", "str")):
+                out[key] = "" if kind == "str" and key not in QUANT_FIELDS else getattr(plain, key)
+                continue
+            if key == "race_configs" and isinstance(value, list):
+                out[key] = [cls.numbers({k: v for k, v in r.items() if v is not None}) if isinstance(r, dict) else r
+                            for r in value]
+                continue
+            if kind in ("list[str]", "list[float]", "list[int]") and isinstance(value, (str, int, float)):
+                if not isinstance(value, bool):  # (face_refs: a.png, resolutions: 1)
+                    out[key] = value = [value] if str(value).strip() else []
+            if kind in ("list[float]", "list[int]") and isinstance(value, list):
+                item = kind[5:-1]
+                out[key] = [cls._number(v, item) if isinstance(v, (str, float)) else v for v in value]
+                continue
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                if kind == "str":
+                    out[key] = str(value)
+                elif kind == "int":
+                    out[key] = cls._number(value, kind)
+                continue
             if isinstance(value, str) and kinds.get(key) == "bool":  # a quoted 'false' is a true value otherwise
                 word = value.strip().lower()
                 if word in ("true", "yes", "on", "1"):
@@ -3818,16 +3874,19 @@ class TrainConfig:
                 continue
             if not isinstance(value, str) or kinds.get(key) not in ("float", "int"):
                 continue
-            try:
-                number = float(value.strip())
-            except ValueError:
-                continue
-            if kinds[key] == "int":
-                if number != int(number):
-                    continue
-                number = int(number)
-            out[key] = number
+            out[key] = cls._number(value, kinds[key])
         return out
+
+    @staticmethod
+    def _number(value, kind: str):
+        """`value` (text or a number) as a "float" or "int" option holds it; unchanged when it is no such number."""
+        try:
+            number = float(value)
+            if kind == "int":
+                return int(number) if number == int(number) else value
+        except (ValueError, OverflowError):  # (int() of nan and inf)
+            return value
+        return number
 
     @staticmethod
     def upgrade(data: dict) -> dict:
@@ -3837,6 +3896,11 @@ class TrainConfig:
         read (REMOVED_KEYS) go. A copy when anything changes."""
         if not isinstance(data, dict):
             return data
+        rows = data.get("race_configs")
+        if isinstance(rows, list):  # a race row's settings are a config's own
+            new = [TrainConfig.upgrade(r) for r in rows]
+            if new != rows:
+                data = {**data, "race_configs": new}
         opt = data.get("optimizer")
         renamed = isinstance(opt, str) and opt.strip().lower() in REMOVED_OPTIMIZERS
         if "every_unit" not in data and not renamed and not any(k in data for k in REMOVED_KEYS):

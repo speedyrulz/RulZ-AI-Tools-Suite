@@ -323,9 +323,20 @@ def remove_duplicates(db: Database, requests: list[Request], progress: Progress 
     """Send each photo to the Recycle Bin and move the user's work on it to its keeper. A photo that can't be removed
     safely is skipped and listed; the job ends early when ``recycle`` says so. ``bins``: a new one unless a test gives
     one (the room in each Recycle Bin is read again for each job)."""
+    stop = should_stop or (lambda: False)
+    return send_all(db, requests, lambda req, bins, twins, deleted: _remove_one(db, req, bins, twins, stop, deleted),
+                    "Removing duplicates…", _batch_problem(requests), progress, stop, bins)
+
+
+def send_all(db: Database, requests: list, one: Callable, doing: str, refused: str | None,
+             progress: Progress | None, should_stop: Callable[[], bool] | None,
+             bins: recycle.Bins | None) -> RemoveResult:
+    """The job around each photo that goes to the Recycle Bin, for duplicates and for rulz/remove.py: progress,
+    cancelling, what is skipped and when to stop. ``one(request, bins, twins, deleted)`` sends one photo and adds what
+    ``delete_photos`` returned to ``deleted``. ``refused``: why the whole batch is not done, if it isn't."""
     should_stop = should_stop or (lambda: False)
     res = RemoveResult(total=len(requests))
-    why = recycle.available() or _batch_problem(requests)
+    why = recycle.available() or refused
     if why:
         res.skipped = len(requests)
         res.problems.append(("", f"Nothing was removed: {why}"))
@@ -345,10 +356,10 @@ def remove_duplicates(db: Database, requests: list[Request], progress: Progress 
             res.skipped += len(requests) - n
             break
         if progress is not None:
-            progress(n, len(requests), f"Removing duplicates… {n + 1:,} of {len(requests):,}")
+            progress(n, len(requests), f"{doing} {n + 1:,} of {len(requests):,}")
         deleted: list[tuple[list[int], list[int]]] = []
         try:
-            got = _remove_one(db, req, bins, twins, should_stop, deleted)
+            got = one(req, bins, twins, deleted)
         except Exception as e:  # noqa: BLE001 - the library or a drive failed: not a moment to go on deleting
             got = recycle.Recycled(recycle.STOPPED, f"it could not be removed ({recycle.transfer._why(e)})")
         if got.status == recycle.DONE:
@@ -366,7 +377,7 @@ def remove_duplicates(db: Database, requests: list[Request], progress: Progress 
             break
         res.skipped += 1
     if progress is not None and not res.stopped:
-        progress(len(requests), len(requests), f"Removing duplicates… {len(requests):,} of {len(requests):,}")
+        progress(len(requests), len(requests), f"{doing} {len(requests):,} of {len(requests):,}")
     if res.removed:
         try:
             db.cleanup_people()
@@ -375,7 +386,7 @@ def remove_duplicates(db: Database, requests: list[Request], progress: Progress 
     return res
 
 
-def _twins(db: Database, requests: list[Request]) -> dict[int, list[tuple[int, str]]]:
+def _twins(db: Database, requests: list) -> dict[int, list[tuple[int, str]]]:
     """For each photo to remove: the other library photos with its size and fingerprint. One of them can be the very
     same file, seen through a linked folder, and would go with it."""
     wanted = {r.photo_id for r in requests}
@@ -389,7 +400,7 @@ def _twins(db: Database, requests: list[Request]) -> dict[int, list[tuple[int, s
     return {i: [t for t in classes[key] if t[0] != i] for i, key in key_of.items()}
 
 
-def _skip(reason: str) -> recycle.Recycled:
+def skip(reason: str) -> recycle.Recycled:
     return recycle.Recycled(recycle.SKIPPED, reason)
 
 
@@ -407,41 +418,41 @@ def _remove_one(db: Database, req: Request, bins, twins, should_stop, deleted: l
     sql = "SELECT id, path, size, mtime, fp, faces_done, error, kind FROM photos WHERE id=?"
     row, keep = db.one(sql, (req.photo_id,)), db.one(sql, (req.keeper_id,))
     if row is None or row["path"] != req.path or _version(row) != tuple(req.version):
-        return _skip(CHANGED)
+        return skip(CHANGED)
     if keep is None or keep["path"] != req.keeper_path or _version(keep) != tuple(req.keeper_version):
-        return _skip(KEEPER_CHANGED)
+        return skip(KEEPER_CHANGED)
     if row["kind"] or keep["kind"]:
-        return _skip(VIDEO)
+        return skip(VIDEO)
     if _dismissed(db, row["id"], keep["id"]):
-        return _skip(DISMISSED)
+        return skip(DISMISSED)
     unreliable = f"the photo to keep ({os.path.basename(keep['path'])}) can't be relied on: "
     held = {r[0] for r in db.q(recycle.HELD)}  # each time: an earlier photo of this job can have become one
     if row["id"] in held:
-        return _skip(HELD)
+        return skip(HELD)
     if keep["id"] in held:
-        return _skip(unreliable + HELD)
+        return skip(unreliable + HELD)
     why = checks.row_reason(row)
     if why is not None:
-        return _skip(why[1])
+        return skip(why[1])
     why = checks.row_reason(keep)
     if why is not None:
-        return _skip(unreliable + why[1])
+        return skip(unreliable + why[1])
     for _, other in twins.get(row["id"], ()):
         if recycle._same(row["path"], other):
-            return _skip("it is the same file as another photo in your library, seen through a linked folder")
+            return skip("it is the same file as another photo in your library, seen through a linked folder")
     if recycle._same(row["path"], keep["path"]):
-        return _skip("it is the same file as the photo to keep")
+        return skip("it is the same file as the photo to keep")
     if req.kind == IDENTICAL and _faces_disagree(db, row["id"], keep["id"]):
-        return _skip(CONFLICT)
+        return skip(CONFLICT)
     try:
         # Open until the photo is in the bin: Windows doesn't let anyone delete or rename an open file.
         kept = open(keep["path"], "rb")
     except OSError as e:
-        return _skip(f"the photo to keep can't be read ({recycle.transfer._why(e)})")
+        return skip(f"the photo to keep can't be read ({recycle.transfer._why(e)})")
     with kept:
         state = os.fstat(kept.fileno())
         if state.st_size != keep["size"]:
-            return _skip("the photo to keep just changed")
+            return skip("the photo to keep just changed")
         kind = req.kind
 
         def verify(photo) -> str | None:

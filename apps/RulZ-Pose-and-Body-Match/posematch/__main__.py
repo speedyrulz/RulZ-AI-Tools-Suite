@@ -127,7 +127,7 @@ def _vram_text(exc: NotEnoughVramError, device: str) -> str:
 def _cmd_add(data_dir: Path, args: argparse.Namespace) -> int:
     result = add_sources(data_dir, args.name, args.paths, recursive=not args.no_subfolders)
     if result.created:
-        print(f"created library {args.name!r}")
+        print(f"created library {args.name.strip()!r}")  # as it is stored
     for s in result.added:
         extra = "" if s.kind == "file" else (" (with subfolders)" if s.recursive else " (no subfolders)")
         print(f"added {s.kind}: {s.path}{extra}")
@@ -197,7 +197,9 @@ def _describe(summary: IndexSummary) -> list[str]:
             f"{path} ({problem})"
         )
     if summary.not_listed:
-        lines.append(f"{summary.not_listed} files were skipped because their source was not listed")
+        lines.append(f"{summary.not_listed} files were skipped because they could not be reached")
+    for path in summary.unusable_names:
+        lines.append(f"warning: skipped, its name has a character that cannot be saved; rename it: {path}")
     load = "not loaded" if summary.model_load_s is None else f"{summary.model_load_s:.2f} s"
     lines.append(f"time: {summary.seconds:.1f} s; model load: {load}")
     return lines
@@ -312,6 +314,10 @@ def _print_rank(args, result: RankResult, person_count: int, query_facing) -> No
 
 def _write_json(path: str, payload: dict) -> None:
     text = json.dumps(payload, indent=2, allow_nan=False, ensure_ascii=False)
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:  # half a UTF-16 pair in a file name: written as an escape
+        text = json.dumps(payload, indent=2, allow_nan=False)
     target = Path(path)
     fd, tmp = tempfile.mkstemp(dir=target.parent if str(target.parent) else ".",
                                prefix=target.name + ".", suffix=".tmp")

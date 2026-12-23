@@ -275,12 +275,15 @@ export interface QuantReportLayer {
   name: string
   block: string
   kind: string
-  shape: [number, number]
+  /** null when an imported report has none (normalizeReport). */
+  shape: [number, number] | null
   params: number
   calls_per_step?: number
   allowed: QuantFormat[]
   bytes: Partial<Record<QuantFormat, number>>
-  error: Partial<Record<QuantFormat, { rel_mse: number; cosine?: number }>>
+  error: Partial<Record<QuantFormat, { rel_mse: number; cosine?: number; model_mse?: number }>>
+  /** "synthetic": measured on made-up inputs, because the workflow never ran the layer. */
+  error_source?: string
   /** null when not benchmarked. */
   time_ms?: Partial<Record<QuantFormat, number>> | null
 }
@@ -598,6 +601,8 @@ export interface QuantRentalState {
   destroyed: boolean | null
   /** From uploads.json when the job had a build block. */
   uploads: Array<{ name: string; remotePath: string | null; bytes: number | null; status: 'built' | 'uploaded' | 'failed'; error: string | null }>
+  /** How many times a cancel could not be delivered to the engine: Cancel must then be pressed again. */
+  stopFailed?: number
 }
 
 /** One ignored or favorite vast.ai machine (docs/vast-ignore-contract.md). */

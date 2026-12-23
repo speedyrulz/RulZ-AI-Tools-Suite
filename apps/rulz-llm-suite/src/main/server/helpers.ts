@@ -15,8 +15,18 @@ import { KV_CACHE_TYPES, REASONING_EFFORTS, type AdapterEntry, type DraftKind, t
 export function publicModelId(model: ModelEntry, all: ModelEntry[]): string {
   if (model.cloud) return model.id
   const dupes = all.filter((m) => !m.cloud && m.name.toLowerCase() === model.name.toLowerCase())
-  return dupes.length > 1 ? model.id : model.name
+  return publicIdOf(model, dupes.length)
 }
+
+/** publicModelId of every model of `all`, by entry, with the names counted once. */
+export function publicModelIds(all: ModelEntry[]): Map<ModelEntry, string> {
+  const named = new Map<string, number>()
+  for (const m of all) if (!m.cloud) named.set(m.name.toLowerCase(), (named.get(m.name.toLowerCase()) ?? 0) + 1)
+  return new Map(all.map((m) => [m, publicIdOf(m, named.get(m.name.toLowerCase()) ?? 0)]))
+}
+
+/** `sameName`: how many models that are not OpenRouter's have the model's name, itself included. */
+const publicIdOf = (model: ModelEntry, sameName: number): string => (model.cloud || sameName > 1 ? model.id : model.name)
 
 /**
  * Finds the model a request asked for. Accepts the public id, the library path, the file name

@@ -57,7 +57,7 @@ def test_sawtooth_reset_and_climb_again(opt_name):
     climbed_after_reset = False
     saw_first_reset = False
 
-    for _ in range(80):
+    for _ in range(120):  # (one rate: a reset about every 52 steps, counted once)
         _const_sign_step(model, opt, x, target)
         prev = int(counter.item()) if counter is not None else 0
         counter = reset_lr_at_ceiling(opt, cfg.automagic_lr_reset_to, counter)

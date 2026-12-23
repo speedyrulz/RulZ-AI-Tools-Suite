@@ -9,9 +9,17 @@ export interface SharedPdf {
   name: string
   size: number
   type?: string
+  /** The phone could not open it, so its size isn't known: refused with that reason, not as an empty file. */
+  unreadable?: boolean
 }
 
 export type SharedItem = { kind: 'text'; text: string } | { kind: 'pdfs'; files: SharedPdf[] }
+
+/** A share nothing could be read from: only a sentence to show, nothing to add. */
+export interface SharedProblem {
+  kind: 'error'
+  text: string
+}
 
 interface SharePlugin {
   /** The share the app was opened with or received since, once; null when there is none. */
@@ -28,10 +36,11 @@ const Share = registerPlugin<SharePlugin>('Share')
 export const SHARE_CHUNK_BYTES = 512 * 1024
 
 /** Checks what native sent; anything that doesn't look right is dropped. */
-export function parseShared(raw: unknown): SharedItem | null {
+export function parseShared(raw: unknown): SharedItem | SharedProblem | null {
   if (!raw || typeof raw !== 'object') return null
   const r = raw as { kind?: unknown; text?: unknown; files?: unknown }
   if (r.kind === 'text') return typeof r.text === 'string' && r.text.trim() ? { kind: 'text', text: r.text.trim() } : null
+  if (r.kind === 'error') return typeof r.text === 'string' && r.text ? { kind: 'error', text: r.text } : null
   if (r.kind === 'pdfs' && Array.isArray(r.files)) {
     const files: SharedPdf[] = []
     for (const f of r.files as Record<string, unknown>[]) {
@@ -40,7 +49,8 @@ export function parseShared(raw: unknown): SharedItem | null {
           id: f.id,
           name: typeof f.name === 'string' && f.name ? f.name : 'shared.pdf',
           size: typeof f.size === 'number' && f.size >= 0 ? f.size : 0,
-          type: typeof f.type === 'string' ? f.type : undefined
+          type: typeof f.type === 'string' ? f.type : undefined,
+          ...(f.unreadable === true ? { unreadable: true } : {})
         })
       }
     }
@@ -59,11 +69,13 @@ export function mergeSharedText(draft: string, text: string): string {
 
 /** Which shared PDFs fit (same limits and sentences as the picker); `have` is how many PDFs the message already has. */
 export function checkShared(files: SharedPdf[], have: number): { accepted: SharedPdf[]; problems: string[] } {
+  const readable = files.filter((f) => !f.unreadable)
   const { accepted, problems } = checkPicked(
-    files.map((f) => ({ name: f.name, size: f.size, type: f.type })),
+    readable.map((f) => ({ name: f.name, size: f.size, type: f.type })),
     have
   )
-  return { accepted: accepted.map((i) => files[i]), problems }
+  const unreadable = files.filter((f) => f.unreadable).map((f) => `${f.name} could not be read from this phone. Share it again.`)
+  return { accepted: accepted.map((i) => readable[i]), problems: [...unreadable, ...problems] }
 }
 
 /** Decodes base64 from native. */
@@ -103,17 +115,21 @@ export function sharedSource(file: SharedPdf, read: (offset: number, length: num
 }
 
 /** The shared files as sources for the PDF upload (native reads each piece when the upload asks for it). */
-export const sharedSources = (files: SharedPdf[]): PdfSource[] => files.map((f) => sharedSource(f, (offset, length) => Share.readChunk({ id: f.id, offset, length })))
+export const sharedSources = (files: SharedPdf[]): PdfSource[] => files.map((f) => ({ ...sharedSource(f, (offset, length) => Share.readChunk({ id: f.id, offset, length })), release: () => releaseShared([f]) }))
 
 export const releaseShared = (files: SharedPdf[]): void => {
   if (files.length) void Share.release({ ids: files.map((f) => f.id) }).catch(() => undefined)
 }
 
-/** What the notice says while a shared item waits, in plain words; null when it can be used now. */
-export function waitingFor(item: SharedItem, s: { connected: boolean; hasProject: boolean; busy: boolean; hasComputer?: boolean }): string | null {
+/**
+ * What the notice says while a shared item waits, in plain words; null when it can be used now. `current` false: the
+ * project on screen is from before the connection dropped, and the computer may have another one open by now.
+ */
+export function waitingFor(item: SharedItem, s: { connected: boolean; hasProject: boolean; busy: boolean; hasComputer?: boolean; current?: boolean }): string | null {
   const what = item.kind === 'text' ? (/^https?:\/\/\S+$/i.test(item.text) ? 'the shared link' : 'the shared text') : item.files.length === 1 ? 'the shared PDF' : 'the shared PDFs'
   if (s.hasComputer === false) return `Add a computer to use ${what}.`
   if (!s.connected) return `Connect to your computer to add ${what}.`
+  if (s.current === false) return `Checking which project is open on your computer before adding ${what}.`
   if (!s.hasProject) return `Open a project to add ${what}.`
   if (item.kind === 'pdfs' && s.busy) return `Waiting for the current task to finish before adding ${what}.`
   return null
@@ -143,7 +159,7 @@ export function onShared(fn: () => void): { ready: Promise<void>; stop: () => vo
 }
 
 /** The pending share from native, once. */
-export async function takeShared(): Promise<SharedItem | null> {
+export async function takeShared(): Promise<SharedItem | SharedProblem | null> {
   try {
     return parseShared((await Share.takePending()).item)
   } catch {

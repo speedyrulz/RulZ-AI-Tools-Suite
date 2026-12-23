@@ -20,6 +20,7 @@ file and the note says so. The file is written atomically and never changes the 
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +46,11 @@ SA3_TEXT = "t5gemma_b_b_ul2.safetensors"
 SA3_REPO = "https://huggingface.co/Comfy-Org/stable-audio-3"
 ACE_KEYS = [f"{root} {mode}" for root in ("C", "C#", "Db", "D", "D#", "Eb", "E", "F", "F#", "Gb", "G", "G#", "Ab",
                                            "A", "A#", "Bb", "B") for mode in ("major", "minor")]
+# the choices of TextEncodeAceStepAudio1.5's language and timesignature lists
+ACE_LANGUAGES = ("en", "ja", "zh", "es", "de", "fr", "pt", "ru", "it", "nl", "pl", "tr", "vi", "cs", "fa", "id", "ko",
+                 "uk", "hu", "ar", "sv", "ro", "el")
+ACE_METERS = ("2", "3", "4", "6")
+_KEY = re.compile(r"([A-Ga-g])([#b]?)\s*(?:((?i:major|minor|maj|min)|M|m)(?![A-Za-z])|$)")
 DEFAULT_SECONDS = 120.0
 
 
@@ -93,11 +99,26 @@ def _int(value: Any, default: int, low: int, high: int) -> int:
 
 
 def _key(value: Any) -> str:
-    text = " ".join(str(value or "").replace("maj", "major ").replace("min", "minor ").split()).strip()
-    for k in ACE_KEYS:
-        if text.lower() == k.lower() or text.lower().startswith(k.lower() + " "):
-            return k
-    return "C major"
+    """The node's name of a key written as "F# minor", "F#m", "Dmaj", "Bb" (major); "C major" for anything else."""
+    m = _KEY.match(str(value or "").strip().replace("\u266f", "#").replace("\u266d", "b"))
+    if m is None:
+        return "C major"
+    mode = m[3] or ""
+    key = f"{m[1].upper()}{m[2]} {'minor' if mode == 'm' or mode.lower().startswith('min') else 'major'}"
+    return key if key in ACE_KEYS else "C major"
+
+
+def _language(value: Any) -> str:
+    """The node's code of a language ("pt-BR" -> "pt", Cantonese -> "zh"); "en" for one it does not have."""
+    code = re.split(r"[-_]", str(value or "").strip().lower())[0]
+    code = {"yue": "zh"}.get(code, code)
+    return code if code in ACE_LANGUAGES else "en"
+
+
+def _meter(value: Any) -> str:
+    """The node's beats per bar of a time signature (3, "3/4", "6/8"); "4" for one it does not have."""
+    beats = str(value or "").split("/")[0].strip()
+    return beats if beats in ACE_METERS else "4"
 
 
 def _note(lines: list[str]) -> str:
@@ -106,7 +127,7 @@ def _note(lines: list[str]) -> str:
 
 def ace_workflow(variant: str, lora_name: str, caption: str, lyrics: str, *, bpm: Any = None, keyscale: Any = None,
                  seconds: float = DEFAULT_SECONDS, seed: int = 0, strength: float = 1.0, language: str = "en",
-                 steps: int = 50, cfg: float = 6.0) -> dict:
+                 steps: int = 50, cfg: float = 6.0, timesignature: Any = None) -> dict:
     """The ACE-Step 1.5 graph for a LoRA trained on `variant`."""
     dit = ACE_DIT.get(variant, ACE_DIT["base"])
     lm = ACE_TEXT_LM_XL if variant.startswith("xl") else ACE_TEXT_LM_2B
@@ -118,7 +139,7 @@ def ace_workflow(variant: str, lora_name: str, caption: str, lyrics: str, *, bpm
     vae = g.node("VAELoader", [ACE_VAE], outputs=["VAE"], pos=(0, 360))
     text = g.node("TextEncodeAceStepAudio1.5",
                   [caption, lyrics or "[Instrumental]", int(seed), "fixed", _int(bpm, 120, 10, 300), float(seconds),
-                   "4", language or "en", _key(keyscale), True, 2, 0.85, 0.9, 0, 0],
+                   _meter(timesignature), _language(language), _key(keyscale), True, 2, 0.85, 0.9, 0, 0],
                   [("clip", "CLIP")], ["CONDITIONING"], pos=(360, 180), size=(420, 520))
     zero = g.node("ConditioningZeroOut", None, [("conditioning", "CONDITIONING")], ["CONDITIONING"], pos=(820, 180))
     latent = g.node("EmptyAceStep1.5LatentAudio", [float(seconds), 1], outputs=["LATENT"], pos=(820, 300))
@@ -193,10 +214,12 @@ def sa3_workflow(variant: str, lora_name: str, caption: str, *, seconds: float =
 
 def _first_prompt(cfg: Any) -> dict[str, Any]:
     """The prompt a workflow starts with: the run's first sample prompt, else the first training song (held-out
-    songs skipped) with its custom tag, lyrics, BPM and key. Never raises: an empty prompt is the fallback."""
+    songs skipped): its caption as training sees it (with the custom tag), lyrics, BPM, key and time signature.
+    Never raises: an empty prompt is the fallback."""
     from .train import read_sidecars, scan_dataset
 
-    out: dict[str, Any] = {"caption": "", "lyrics": "", "bpm": None, "keyscale": None, "language": "en"}
+    out: dict[str, Any] = {"caption": "", "lyrics": "", "bpm": None, "keyscale": None, "timesignature": None,
+                           "language": "en"}
     model = dict(getattr(cfg, "model", None) or {})
     try:
         root = Path(cfg.dataset)
@@ -211,13 +234,18 @@ def _first_prompt(cfg: Any) -> dict[str, Any]:
     except Exception:  # noqa: BLE001 (the dataset may not be on this machine: a run downloaded from vast.ai)
         side = {}
     caption = str(side.get("caption") or "")
-    if cfg.family == "acestep15":
+    if cfg.family == "stableaudio3":
+        from .families.stableaudio3.stage import prompt_text
+
+        caption = prompt_text(side)
+    else:
         from .families.acestep15.stage import custom_caption
 
         caption = custom_caption(caption, str(side.get("custom_tag") or model.get("custom_tag") or ""),
                                  str(model.get("tag_position") or "prepend"))
     out.update(caption=caption, lyrics=str(side.get("lyrics") or ""), bpm=side.get("bpm"),
-               keyscale=side.get("keyscale"), language=str(side.get("language") or "en"))
+               keyscale=side.get("keyscale"), timesignature=side.get("timesignature"),
+               language=str(side.get("language") or "en"))
     prompts = ((getattr(cfg, "samples", None) or {}).get("prompts") or [])
     if prompts and isinstance(prompts[0], dict):
         out["caption"] = str(prompts[0].get("caption") or out["caption"])
@@ -238,8 +266,9 @@ def workflow_for(cfg: Any, lora_file: str | Path, *, strength: float = 1.0, seco
     name = Path(lora_file).name
     if cfg.family == "acestep15":
         return ace_workflow(variant or "base", name, prompt["caption"], prompt["lyrics"], bpm=prompt["bpm"],
-                            keyscale=prompt["keyscale"], language=prompt["language"],
-                            seconds=float(seconds or DEFAULT_SECONDS), seed=seed, strength=strength)
+                            keyscale=prompt["keyscale"], timesignature=prompt["timesignature"],
+                            language=prompt["language"], seconds=float(seconds or DEFAULT_SECONDS),
+                            seed=seed, strength=strength)
     if cfg.family == "stableaudio3":
         from .families.stableaudio3.stage import variant_max_seconds
 

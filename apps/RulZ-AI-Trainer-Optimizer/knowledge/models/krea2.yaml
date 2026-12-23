@@ -247,10 +247,6 @@ adjust:
     set:
       crop_augment: {value: face+bust, why: "Close-ups for the face and head-and-shoulders crops between them and the whole photos; the build comes from the whole photos.", confidence: DOC, sources: [doc_trainer_3_28]}
     note: "Body shape needs full-body shots: 10 full-body photos in 40 were not enough to teach height and build. Add standing full-body pictures with varied crops, not more close-ups."
-  - id: low_median_mp
-    when: {median_mp_max: 0.4}
-    set:
-      resolutions: {value: [0.25], why: "The photos are under 0.4 MP: training above their size only upscales them (soft sources tank quality from the first save).", confidence: DOC, sources: [doc_trainer_3_28]}
   - id: no_captions
     when: {has_captions: false}
     set:
@@ -268,6 +264,10 @@ adjust:
       transformer_quant: {value: nvfp4, why: "NVFP4 is 8 GB against int8's 13.5 GB; the trainer picks int8 only from 22 GB. Slower (fp4 weights are expanded each step).", confidence: DOC, sources: [doc_trainer_3_28]}
       text_encoder_quant: {value: int8, why: "Halves the 9 GB text encoder so it fits on the card for caching.", confidence: DOC, sources: [doc_trainer_3_28]}
     note: "Untested here on a 16 GB card. One user could not fit ConvRot int8 but ran NVFP4."
+  - id: low_median_mp
+    when: {median_mp_max: 0.4}
+    set:
+      resolutions: {value: [0.25], why: "The photos are under 0.4 MP: training above their size only upscales them (soft sources tank quality from the first save).", confidence: DOC, sources: [doc_trainer_3_28]}
   - id: goal_quick
     when: {goal: quick}
     set:

@@ -37,7 +37,8 @@ Upload files or folders from this computer (best for big files), drag and drop s
   read straight from disk. Folders keep their structure. Jump to a place on the left (Home, Desktop, Downloads,
   your drives) or paste a path in the box at the top, tick files and folders, then click **Select**. A folder with
   more than 5,000 items shows 5,000 at a time; type in **Filter** to search the whole folder. `.git`,
-  `__pycache__`, `.ipynb_checkpoints` and `.cache\huggingface` folders are left out.
+  `__pycache__`, `.ipynb_checkpoints` and `.cache\huggingface` folders are left out. If a folder inside cannot be
+  read, nothing is uploaded and the message names it (since 1.15.0).
 - **Drag & drop files:** through the browser. Fine for small files.
 - **Push a whole folder** (repos) or **Sync a folder** (buckets): see below.
 

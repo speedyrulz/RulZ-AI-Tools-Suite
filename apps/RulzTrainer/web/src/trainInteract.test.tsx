@@ -431,6 +431,20 @@ function extended(s: Server): void {
 const race3 = (id: string) => draftFixture({ id, values: { ...draftFixture().values, race: true, race_configs: [{ name: 'c1', hull_betas: [] }, { name: 'c2', hull_betas: [] }, { name: 'c3', hull_betas: [] }] } })
 const rowText = (n: number) => byLabel(`Hull betas of configuration ${n}`)
 
+describe('Add configuration', () => {
+  it('names the new row with a number no row has: the server refuses a race with a name twice', async () => {
+    const s = new Server(race3('r5name'))
+    install(s)
+    await mount(RACE)
+    await ready(s)
+    await click(q('[aria-label="Remove configuration 1"]'))
+    await click(q('.tf-race [data-act="add"]'))
+    await advance(400)
+    await until(() => s.patches.length > 0, 'the PATCH')
+    expect((s.patches.at(-1)!.set!.race_configs as { name: string }[]).map((r) => r.name)).toEqual(['c2', 'c3', 'c4'])
+  })
+})
+
 describe('round 5: an editor that holds unsent text', () => {
   it('turns Start off with the setting named, until the row reads or is removed; a click that got through is refused too', async () => {
     const s = new Server(race3('r5a'))

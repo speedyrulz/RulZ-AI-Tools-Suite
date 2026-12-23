@@ -1,10 +1,17 @@
 // The part of a sweep cell that does not depend on a grid: queue one prompt, wait for its end, fetch its image. Shared by
 // GridService (sweep cells) and the reference renderer (Model A alone). Behaviour is the one runCell always had.
-import type { HistoryEntry, HistoryImage, ComfyEventHandlers } from '../comfy/client'
+import { randomUUID } from 'node:crypto'
+import { ComfyError, type ComfyEventHandlers, type HistoryEntry, type HistoryImage } from '../comfy/client'
 import type { MergeClient } from '../merge/runner'
 
-/** The part of ComfyClient the grid uses: the runner's, plus reading an image. */
+/** The part of ComfyClient the grid uses: the runner's, plus a prompt id of its own and reading an image. */
 export interface GridClient extends MergeClient {
+  queuePrompt(
+    prompt: Record<string, unknown>,
+    clientId: string,
+    extraData?: Record<string, unknown>,
+    promptId?: string
+  ): Promise<{ promptId: string; number: number }>
   viewImage(img: HistoryImage): Promise<Buffer>
 }
 
@@ -23,6 +30,8 @@ export interface RenderState {
   /** A cancel has begun; the run pauses before its next prompt. */
   cancelRequested: boolean
   cancelling: Promise<void> | null
+  /** A cancel could not reach the server: from then on timeouts count like any failure, so the run ends soon. */
+  cancelFailed?: boolean
   /** The queuePrompt call in flight (never rejects), or the last one. */
   submitting: Promise<void> | null
 }
@@ -30,6 +39,8 @@ export interface RenderState {
 export interface RenderTiming {
   pollMs?: number
   historyRetryMs?: number
+  /** How long a server may leave every request unanswered before it counts as lost (default 10 minutes). */
+  silentMs?: number
 }
 
 export type RenderOutcome = { status: 'ok'; bytes: Buffer; ext: string } | { status: 'error'; message: string } | { status: 'cancelled' }
@@ -40,32 +51,65 @@ export function wakeUp(st: Pick<RenderState, 'wake'>): void {
   w?.()
 }
 
-/** Waits for this prompt's end: websocket events first, with history looked at every pollMs as a safety net. */
-export async function waitForPrompt(st: RenderState, promptId: string, timing: RenderTiming): Promise<{ ok: boolean; message: string }> {
+const SILENT_MS = 10 * 60_000
+
+/** The client's timeout: no HTTP status and not refused. A server that loads a big model can be this slow. */
+const timedOut = (e: unknown): boolean => e instanceof ComfyError && e.status === undefined && e.unreachable !== true
+
+/** Counts failed requests in a row. Three failures mean the server is gone; timeouts only after silentMs without an answer. */
+class Contact {
+  private failures = 0
+  private silentSince: number | null = null
+  constructor(
+    private readonly st: Pick<RenderState, 'cancelFailed'>,
+    private readonly silentMs = SILENT_MS
+  ) {}
+
+  answered(): void {
+    this.failures = 0
+    this.silentSince = null
+  }
+
+  /** Throws ConnectionLost when it is time to give up. */
+  failed(e: unknown): void {
+    if (timedOut(e) && !this.st.cancelFailed) {
+      this.failures = 0
+      this.silentSince ??= Date.now()
+      if (Date.now() - this.silentSince < this.silentMs) return
+    } else if (++this.failures < 3) return
+    throw new ConnectionLost(`Lost the connection to ComfyUI: ${(e as Error).message}`)
+  }
+}
+
+/**
+ * Waits for this prompt's end: websocket events first, with history looked at every pollMs as a safety net. `accepted` is
+ * false when the server never answered the submit, so it may not have the prompt.
+ */
+export async function waitForPrompt(st: RenderState, promptId: string, timing: RenderTiming, accepted = true): Promise<{ ok: boolean; message: string }> {
   const pollMs = timing.pollMs ?? 3000
-  let failures = 0
+  const contact = new Contact(st, timing.silentMs)
   let missing = 0
   for (;;) {
     const seen = st.outcomes.get(promptId)
     if (seen) return seen
     if (st.cancelled) return { ok: false, message: 'Cancelled' }
-    let timedOut = false
+    let due = false
     await Promise.race([
       new Promise<void>((r) => {
         st.wake = r
       }),
       sleep(pollMs).then(() => {
-        timedOut = true
+        due = true
       })
     ])
     st.wake = null
-    if (st.outcomes.has(promptId) || st.cancelled || !timedOut) continue
+    if (st.outcomes.has(promptId) || st.cancelled || !due) continue
     let h: HistoryEntry | null
     try {
       h = await st.client.history(promptId)
-      failures = 0
+      contact.answered()
     } catch (e) {
-      if (++failures >= 3) throw new ConnectionLost(`Lost the connection to ComfyUI: ${(e as Error).message}`)
+      contact.failed(e)
       continue
     }
     if (!h) {
@@ -76,7 +120,12 @@ export async function waitForPrompt(st: RenderState, promptId: string, timing: R
       } catch {
         continue
       }
-      if (missing >= 3) return { ok: false, message: 'ComfyUI no longer knows this prompt; it may have been cleared or the server restarted.' }
+      if (missing >= 3) {
+        const message = accepted
+          ? 'ComfyUI no longer knows this prompt; it may have been cleared or the server restarted.'
+          : 'ComfyUI was too busy to answer and did not take this prompt.'
+        return { ok: false, message }
+      }
       continue
     }
     missing = 0
@@ -92,11 +141,22 @@ export async function waitForPrompt(st: RenderState, promptId: string, timing: R
 export async function renderPrompt(st: RenderState, prompt: Record<string, unknown>, outputs: Set<string>, clientId: string, timing: RenderTiming): Promise<RenderOutcome> {
   if (st.cancelled) return { status: 'cancelled' }
   let promptId: string
+  let accepted = true
+  // An id made here, so a submit that got no answer in time can still be found (and stopped) on the server.
+  const wantedId = randomUUID()
   try {
-    const submit = st.client.queuePrompt(prompt, clientId).then((r) => {
-      st.promptId = r.promptId
-      return r.promptId
-    })
+    const submit = st.client.queuePrompt(prompt, clientId, undefined, wantedId).then(
+      (r) => {
+        st.promptId = r.promptId
+        return r.promptId
+      },
+      (e: unknown) => {
+        if (!timedOut(e)) throw e
+        accepted = false
+        st.promptId = wantedId
+        return wantedId
+      }
+    )
     st.submitting = submit.then(
       () => undefined,
       () => undefined
@@ -110,7 +170,7 @@ export async function renderPrompt(st: RenderState, prompt: Record<string, unkno
   }
   st.promptId = promptId
   if (st.cancelled) return { status: 'cancelled' }
-  const outcome = await waitForPrompt(st, promptId, timing)
+  const outcome = await waitForPrompt(st, promptId, timing, accepted)
   // The cancel's own interrupt ends the prompt with an "Interrupted" error: let the cancel finish first, and when it
   // worked the cell is cancelled (cancelUnfinished), not an error.
   if (!outcome.ok && st.cancelRequested && st.cancelling) await st.cancelling.catch(() => undefined)
@@ -118,20 +178,24 @@ export async function renderPrompt(st: RenderState, prompt: Record<string, unkno
   if (!outcome.ok) return { status: 'error', message: outcome.message }
   // ComfyUI sends execution_success before it writes the history entry, so the entry may appear a moment later.
   let found: { nodeId: string; image: HistoryImage } | undefined
-  let historyFailures = 0
+  const contact = new Contact(st, timing.silentMs)
   let lastHistoryError = ''
-  for (let attempt = 0; attempt < 8; attempt++) {
-    if (attempt > 0) {
+  let looks = 0
+  for (let first = true; looks < 8; first = false) {
+    if (!first) {
       await sleep(timing.historyRetryMs ?? 250)
       if (st.cancelled) return { status: 'cancelled' }
     }
-    // Like waitForPrompt: one failed look is not a lost connection, three in a row are.
+    // Like waitForPrompt: one failed look is not a lost connection, and a timeout is not a look.
     try {
       const history = await st.client.history(promptId)
-      historyFailures = 0
+      looks++
+      contact.answered()
+      lastHistoryError = ''
       found = history?.images.find((i) => outputs.has(i.nodeId))
     } catch (e) {
-      if (++historyFailures >= 3) throw new ConnectionLost(`Lost the connection to ComfyUI: ${(e as Error).message}`)
+      contact.failed(e)
+      if (!timedOut(e)) looks++
       lastHistoryError = (e as Error).message
       continue
     }
@@ -139,16 +203,17 @@ export async function renderPrompt(st: RenderState, prompt: Record<string, unkno
   }
   if (!found) {
     // The last looks failed: say so, rather than claiming ComfyUI returned no image.
-    return { status: 'error', message: historyFailures > 0 ? `ComfyUI's history could not be read: ${lastHistoryError}` : 'ComfyUI finished without returning an image.' }
+    return { status: 'error', message: lastHistoryError ? `ComfyUI's history could not be read: ${lastHistoryError}` : 'ComfyUI finished without returning an image.' }
   }
+  contact.answered()
   let bytes: Buffer | undefined
-  for (let tries = 1; bytes === undefined; tries++) {
+  while (bytes === undefined) {
     try {
       bytes = await st.client.viewImage(found.image)
     } catch (e) {
       const status = (e as { status?: unknown }).status
       if (typeof status === 'number') return { status: 'error', message: `The image could not be fetched: ${(e as Error).message}` }
-      if (tries >= 3) throw new ConnectionLost(`Lost the connection to ComfyUI: ${(e as Error).message}`)
+      contact.failed(e)
       await sleep(timing.historyRetryMs ?? 250)
       if (st.cancelled) return { status: 'cancelled' }
     }

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { toast } from 'sonner'
 import { DEFAULT_MAX_OUTPUT_TOKENS, KV_CACHE_TYPES, REASONING_EFFORTS, recommendedSampling } from '@shared/defaults'
 import { CLOUD_CONTEXT_NOTE, MODE_LABEL } from '@shared/modes'
 import { clampFillLimit, fillChoices, fillSummary, MAX_FILL_GB, MIN_FILL_GB, parseTensorSplit, rebalanceSplit, splitChoice, splitChoicePatch, toPercents } from '@shared/split'
@@ -373,6 +374,15 @@ function Loading({ model, mode, readOnly }: { model: string; mode?: AgentMode; r
   const [saving, setSaving] = useState(false)
   const estimate = useEstimate(model, info, draft, mode)
   const refreshModes = useModes((s) => s.refresh)
+  /** The model and mode on screen now ('' once closed): a save takes as long as the reload, and another may be picked meanwhile. */
+  const shown = useRef('')
+  const mine = `${model}|${mode ?? 'all'}`
+  useEffect(() => {
+    shown.current = mine
+    return () => {
+      shown.current = ''
+    }
+  }, [mine])
 
   useEffect(() => {
     setInfo(null)
@@ -421,12 +431,15 @@ function Loading({ model, mode, readOnly }: { model: string; mode?: AgentMode; r
     setNotice('')
     try {
       const next = await invoke('models:setLoadSettings', model, config, mode)
-      setInfo(next)
-      setDraft(next.config)
-      if (next.reloadBlocked) setNotice(`Saved, but the model was not reloaded: ${next.reloadBlocked}`)
+      if (shown.current === mine) {
+        setInfo(next)
+        setDraft(next.config)
+        if (next.reloadBlocked) setNotice(`Saved, but the model was not reloaded: ${next.reloadBlocked}`)
+      }
       void refreshModes(model, true)
     } catch (e) {
-      setError(errorMessage(e))
+      if (shown.current === mine) setError(errorMessage(e))
+      else toast.error(`The load settings of ${model} were not saved: ${errorMessage(e)}`)
     } finally {
       setSaving(false)
     }
@@ -622,7 +635,8 @@ export function ModelSettings({ model }: { model: string }) {
       <div>
         <div className="mb-1 text-[12px] font-medium tracking-wide text-muted uppercase">How it writes</div>
         <p className="mb-2 text-[11px] text-faint">Saved for this model only. Empty boxes use the value shown in grey.</p>
-        <Sampling model={model} modes={modes} />
+        {/* A box keeps the text typed in it, so each model gets its own boxes: one's text must not be saved for another. */}
+        <Sampling key={model} model={model} modes={modes} />
       </div>
       <div>
         <div className="mb-1 flex items-center gap-3">

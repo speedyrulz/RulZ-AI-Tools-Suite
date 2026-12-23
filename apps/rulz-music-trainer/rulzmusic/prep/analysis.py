@@ -13,6 +13,7 @@ MINOR_PROFILE = np.array([6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 
 
 BPM_SOURCE = "beat_this"  # which beat tracker ran last: "beat_this", or "librosa" when beat_this could not be used
 KEY_SOURCE = "chroma"
+CQT_MIN_RATE = 11025  # librosa's seven-octave CQT reaches above 4 kHz, more than an 8 kHz song holds
 _tracker_state = {"failed": False}
 
 
@@ -73,6 +74,8 @@ def keyscale(wave, sr) -> str | None:
     wave = _mono(wave)
     if not wave.size or not np.any(wave):
         return None
+    if sr < CQT_MIN_RATE:
+        wave, sr = librosa.resample(wave, orig_sr=sr, target_sr=22050), 22050
     chroma = librosa.feature.chroma_cqt(y=wave, sr=sr).mean(axis=1)
     if not np.isfinite(chroma).all() or np.std(chroma) == 0:
         return None

@@ -37,6 +37,8 @@ Lossless cuts land exactly on In and Out in MP4, MOV, MKV, WebM, MPEG-TS, FLV an
 - **A clip from an AVI** keeps that extra frame also when you save it as MP4 or MOV.
 - **H.264 or HEVC inside an AVI** needs a recent ffmpeg for this, because AVI doesn't store when each frame is shown and ffmpeg has to work it out. With an older one (for HEVC, version 6.1.1 is too old) the clip can lose those last frames. It can also lose them when Out is on the very last frame of the video. Update ffmpeg, or use NVENC if every frame matters.
 
+**H.264 or HEVC with B-frames inside an AVI** is the one case the app can't cut exactly: such a file doesn't say in which order the frames are shown, so the preview and the clip can be a few frames off. If you need exact cuts, remake the file in a format that stores frame times (MP4 or MKV) from its original source. **WMV files with B-frames** can be cut losslessly only from the first frame; use NVENC for the others.
+
 **Rotation** alone does not block Lossless: it is stored as a rotation flag in the file, which every mainstream player honours. MPEG-TS (`.ts`, `.m2ts`, `.mts`), AVI and FLV files have no such flag, so a rotated lossless cut of them is saved as **MKV** (the dialog says so, and won't take a `.ts`/`.avi`/`.flv` name for it). An AVI with B-frames (many DivX/Xvid and H.264 AVIs) has no timestamps MKV can take, so rotating one needs NVENC. If you need the pixels themselves rotated, choose NVENC.
 
 If you save a lossless cut in a format that can't hold one of the source's tracks (an MKV with ASS subtitles saved as `.mp4`, an iPhone metadata track), the cut is done again with just the video and audio, and the *Saved* message tells you.

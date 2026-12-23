@@ -2,7 +2,6 @@
 // Nothing here talks to the main process or reads a store, so all of it is tested (tests/renderer-cloud.test.ts).
 import {
   DEFAULT_DAILY_LIMIT_USD,
-  MAX_CLOUD_SESSIONS,
   MIN_CONTEXT_LIMIT,
   MIN_DAILY_LIMIT_USD,
   MIN_REPLY_LIMIT,
@@ -16,7 +15,7 @@ import {
   type CloudState,
   type SamplerSupport
 } from '@shared/cloud'
-import type { LoadedInstance, ModelEntry } from '@shared/types'
+import type { LoadedInstance } from '@shared/types'
 
 export const OPENROUTER_KEYS_URL = 'https://openrouter.ai/keys'
 export const CATALOG_ROW_CAP = 100
@@ -25,17 +24,12 @@ export const LIMIT_WARN_SHARE = 0.8
 
 export const GOES_TO_OPENROUTER = 'Text, images and tool results of chats with these models go to OpenRouter and to the provider that answers.'
 
-/** The model entry is an OpenRouter one (the window never trusts the id alone: a file can sit in a folder of that name). */
-export const isCloudEntry = (m: { cloud?: unknown } | null | undefined): boolean => !!m?.cloud
-
 /** The model with this id is an OpenRouter model, by its entry when the list has it, else by the id. */
 export function isCloudId(id: string | null | undefined, models: { id: string; cloud?: unknown }[]): boolean {
   if (!id) return false
   const m = models.find((x) => x.id === id)
   return m ? !!m.cloud : isCloudModelId(id)
 }
-
-export const isCloudInstance = (i: Pick<LoadedInstance, 'cloud'> | null | undefined): boolean => !!i?.cloud
 
 /** "$3.00 in · $15.00 out per million tokens", or "Free". */
 export function priceLine(info: Pick<CloudModelInfo, 'prices' | 'free'>): string {
@@ -203,14 +197,6 @@ export function freeLeftText(n: number | null | undefined): string {
 }
 
 // ---------- Where a cloud model runs (batch runs) ----------
-
-/** The one host of a cloud model: OpenRouter, up to MAX_CLOUD_SESSIONS tasks at once. */
-export const CLOUD_SESSION_LIMIT = MAX_CLOUD_SESSIONS
-
-/** A model's price class for the picker and lists: the entry's own info. */
-export function entryPrice(m: Pick<ModelEntry, 'cloud'>): string {
-  return m.cloud ? priceShort(m.cloud.info) : ''
-}
 
 /** "$0.0042" for a reply that cost something, null when it cost nothing or is unknown. */
 export const costText = (micro: number | undefined): string | null => (micro === undefined || micro <= 0 ? null : formatUsd(micro))

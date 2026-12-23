@@ -589,6 +589,8 @@ describe('Open in browser', () => {
     await m.pollRunning()
     expect(view(m, LIB).browserUrl).toBe('http://127.0.0.1:8800/')
     fakeTrays = [tray('RulZ Model Library', 8785)]
+    // (the same programs on the same candidate ports: a found tray is believed for a minute)
+    clock += 60_000
     await m.pollRunning()
     expect(view(m, LIB).browserUrl).toBe('http://127.0.0.1:8785/')
   })
@@ -620,6 +622,8 @@ describe('Open in browser', () => {
     await m.pollRunning()
     expect(view(m, WEB).browserUrl).not.toBeNull()
     trayFails = true
+    // (nothing changed: the tray is probed again after a minute)
+    clock += 60_000
     await m.pollRunning()
     expect(view(m, WEB).browserUrl).toBeNull()
     expect(view(m, WEB).running).toBe(true)
@@ -1391,7 +1395,8 @@ describe('a look that a Stop overtook', () => {
     listGate = new Promise<void>((r) => (release = r))
     gateCall = 1
     const poll = m.pollRunning()
-    await Promise.resolve()
+    // The look first asks for the real paths of the installs (a few turns), then lists.
+    for (let i = 0; i < 20; i++) await Promise.resolve()
     expect(listCalls).toBe(1)
     // The Stop runs meanwhile and ends.
     expect((await m.stop(WEB)).stopped).toBe(true)

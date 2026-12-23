@@ -271,7 +271,9 @@ def read_clip_audio(
             except Exception:  # noqa: BLE001 - unseekable stream: decode from start
                 pass
 
-        resampler = av.AudioResampler(format="fltp", layout="stereo", rate=int(sample_rate))
+        # a mono file is resampled as mono and duplicated: swresample's own mono -> stereo mix is 3 dB quieter
+        mono = int(getattr(stream.layout, "nb_channels", 0) or getattr(stream.codec_context, "channels", 0) or 2) == 1
+        resampler = av.AudioResampler(format="fltp", layout="mono" if mono else "stereo", rate=int(sample_rate))
         out = np.zeros((2, target_samples), dtype=np.float32)
         cur_sample: int | None = None
 

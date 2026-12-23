@@ -108,6 +108,22 @@ function stripThinking(text: string): string {
   return text.replace(/<think>[\s\S]*?<\/think>/g, '').replace(/^[\s\S]*<\/think>/, '').trim()
 }
 
+/** The JSON object that starts at `start`, as text: braces inside its strings do not count. Null when it never closes. */
+function objectAt(text: string, start: number): string | null {
+  let depth = 0
+  let quoted = false
+  for (let i = start; i < text.length; i++) {
+    const c = text[i]
+    if (quoted) {
+      if (c === '\\') i++
+      else if (c === '"') quoted = false
+    } else if (c === '"') quoted = true
+    else if (c === '{') depth++
+    else if (c === '}' && --depth === 0) return text.slice(start, i + 1)
+  }
+  return null
+}
+
 /** The judge's answer read: which shown response won ('1', '2' or 'tie') and why. Null when it gave no verdict. */
 export function parseJudgeAnswer(raw: string): { pick: '1' | '2' | 'tie'; reason: string } | null {
   const text = stripThinking(raw)
@@ -117,8 +133,9 @@ export function parseJudgeAnswer(raw: string): { pick: '1' | '2' | 'tie'; reason
   }
   const cut = (r: string): string => r.replace(/\s+/g, ' ').trim().slice(0, JUDGE_REASON_MAX)
   // The last JSON object in the text that has a winner.
-  const objects = text.match(/\{[^{}]*\}/g) ?? []
-  for (const o of objects.reverse()) {
+  for (let at = text.lastIndexOf('{'); at >= 0; at = at > 0 ? text.lastIndexOf('{', at - 1) : -1) {
+    const o = objectAt(text, at)
+    if (!o) continue
     try {
       const j = JSON.parse(o) as { winner?: unknown; reason?: unknown }
       const pick = norm(j.winner)
@@ -127,8 +144,13 @@ export function parseJudgeAnswer(raw: string): { pick: '1' | '2' | 'tie'; reason
       // not JSON: try the next one
     }
   }
-  const m = text.match(/winner\W{0,4}(?:is\s+)?(?:response[\s_]*)?(1|2|tie|a|b)\b/i)
-  if (m) {
+  // No whole JSON: a "winner" field with a verdict first, then the first sentence that names the winner.
+  const fields = [...text.matchAll(/"winner"\s*:\s*"([^"]*)"/gi)].reverse()
+  const named = [...text.matchAll(/winner\W{0,4}(?:is\s+)?(?:a\s+(?=tie\b|draw\b))?(?:response[\s_]*)?(1|2|tie|draw|a|b)\b/gi)]
+  for (const m of [...fields, ...named]) {
+    // "The winner is a close call": an article, not response A. No article stands before "because" and the like.
+    const after = text.slice(m.index + m[0].length)
+    if (/winner\W+(?:is\s+)?a$/.test(m[0]) && !/[:=]/.test(m[0]) && /^\s+(?!(?:because|since|as|due|by|over|and|but|thanks)(?![\w-]))\w/i.test(after)) continue
     const pick = norm(m[1])
     if (pick) return { pick, reason: cut(text.replace(m[0], '')) }
   }

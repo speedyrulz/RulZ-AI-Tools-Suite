@@ -206,6 +206,12 @@ class VastDialog(QDialog):
         self.hidden_btn.setVisible(False)
         self._update_buttons()
 
+    def done(self, r):
+        """Closed (Rent, Cancel or X): a search still under way shows nothing any more."""
+        self._search_gen += 1
+        self._searching = None
+        super().done(r)
+
     def n_images(self):
         return self.counts[self.which.currentData()]
 

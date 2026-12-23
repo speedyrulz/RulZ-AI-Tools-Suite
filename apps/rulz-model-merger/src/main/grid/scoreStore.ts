@@ -1,6 +1,6 @@
 // scores.json in a grid's folder: read with checks, written with tmp + rename, one queue per grid. grid.json is never
 // touched. A missing, damaged or newer-version file reads as "no scores"; a newer-version file is never overwritten.
-import { readFile, rename, writeFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { GridCard, GridJob } from '@shared/grid'
 import {
@@ -13,6 +13,7 @@ import {
   type ScoreReference,
   type ScoresFile
 } from '@shared/scores'
+import { renameWithRetry } from '../win/retry'
 
 export const SCORES_FILE = 'scores.json'
 export const NEWER_TEXT = 'The scores of this grid were saved by a newer version of the app, so this version does not change them. Update the app to score this grid.'
@@ -140,7 +141,7 @@ export class ScoreStore {
       const target = this.path(job.id)
       const tmp = `${target}.${++this.seq}.tmp`
       await writeFile(tmp, `${JSON.stringify(file, null, 2)}\n`, 'utf8')
-      await rename(tmp, target)
+      await renameWithRetry(tmp, target)
     })
     const settled = run.then(
       () => undefined,

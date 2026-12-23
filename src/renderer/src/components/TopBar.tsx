@@ -127,7 +127,7 @@ export function TopBar({
         </IconButton>
         <IconButton
           label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-          onClick={() => void setTheme(theme === 'dark' ? 'light' : 'dark')}
+          onClick={() => void act(() => setTheme(theme === 'dark' ? 'light' : 'dark'))}
         >
           {theme === 'dark' ? <Sun className="size-4" /> : <Moon className="size-4" />}
         </IconButton>

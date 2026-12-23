@@ -13,7 +13,7 @@ import {
   loraSummary,
   loraVerifyText,
   progressFraction,
-  splitName,
+  sourcesText,
   verifyText
 } from '../../lib/merge'
 import { extractFromMergeState } from '../../lib/extract'
@@ -44,7 +44,7 @@ function copyText(text: string): void {
 
 function summary(job: MergeJob): string {
   const r = job.recipe
-  const sources = r.mode === 'bake' ? splitName(r.a).file : `${splitName(r.a).file} and ${splitName(r.b).file}${r.c ? ` and ${splitName(r.c).file}` : ''}`
+  const sources = sourcesText(r)
   const loras = loraSummary(r.loras ?? [], r.kind)
   return loras ? `${sources} + LoRAs: ${loras}` : sources
 }

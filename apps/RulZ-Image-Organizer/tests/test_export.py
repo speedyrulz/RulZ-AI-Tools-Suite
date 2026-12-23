@@ -694,11 +694,11 @@ def test_export_temp_files_are_random_and_only_ours_are_removed(db, tmp_path, mo
     assert res.written == 0 and res.reasons["not written"] == 1
     assert sorted(os.listdir(out)) == [theirs.name] and theirs.read_bytes() == b"someone else's"
     made_temps = []
-    real = export.transfer.tempfile.mkstemp
-    monkeypatch.setattr(export.transfer.tempfile, "mkstemp", lambda **kw: made_temps.append(kw) or real(**kw))
+    real = export.transfer._open_temp
+    monkeypatch.setattr(export.transfer, "_open_temp", lambda *a: made_temps.append(a) or real(*a))
     monkeypatch.setattr(export, "_save_jpeg", lambda im, dest: im.save(dest, "JPEG"))
     res = export.export_training_set(db, person, str(out), TrainingOptions())
-    assert res.written == 1 and made_temps and made_temps[0]["dir"] == str(out)
+    assert res.written == 1 and made_temps and made_temps[0][0] == str(out)
     assert sorted(os.listdir(out)) == [theirs.name, "Anna_0001.jpg"]
 
 

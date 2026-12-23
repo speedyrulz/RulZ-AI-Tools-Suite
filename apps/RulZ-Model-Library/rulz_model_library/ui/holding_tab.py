@@ -10,7 +10,7 @@ from nicegui import background_tasks, run, ui
 
 from ..space import not_checked
 from .actions import DEBOUNCE_SECONDS, REASON_LABELS, ActionDialogs, holding_days
-from .common import fmt_date, fmt_size, notify_error
+from .common import fmt_date, fmt_size, in_slot, notify_error
 
 HISTORY_COLUMNS: list[dict[str, Any]] = [
     {'name': 'when', 'label': 'When', 'field': 'when', 'align': 'left'},
@@ -147,10 +147,12 @@ class HoldingTab:
         try:
             entries = await run.io_bound(self.library.held)
         except ValueError as exc:
-            notify_error(str(exc))
+            with in_slot(self._list_box):
+                notify_error(str(exc))
             return
         except Exception as exc:
-            notify_error(f'Could not read the holding folders: {exc}')
+            with in_slot(self._list_box):
+                notify_error(f'Could not read the holding folders: {exc}')
             return
         if token != self._token:
             return

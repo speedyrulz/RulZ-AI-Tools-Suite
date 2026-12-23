@@ -368,10 +368,21 @@ function cleanTrashOutline(raw: unknown): TrashOutline {
   }
 }
 
+/** Whether the outline already lists the trashed scene, or the trashed chapter with all its scenes, under the same ids and files. */
+function stillListed(outline: NovelOutline, part: TrashOutline): boolean {
+  if (part.kind === 'chapter' && !findChapter(outline, part.chapter.id)) return false
+  const scenes = part.kind === 'scene' ? [part.scene] : part.chapter.scenes
+  return scenes.every((s) => findScene(outline, s.id)?.scene.file === s.file)
+}
+
 const json = (value: unknown): Buffer => Buffer.from(`${JSON.stringify(value, null, 2)}\n`, 'utf8')
+
+type WordCounts = Map<string, { key: string; words: number }>
 
 export class NovelStore {
   private projects = new Map<string, OpenProject>()
+  /** The word counts of the last project list, by file path (listProjects): a file with the same time and size is not read again. */
+  private listWords: WordCounts = new Map()
 
   constructor(private opts: StoreOptions) {}
 
@@ -387,28 +398,49 @@ export class NovelStore {
     return dir
   }
 
-  async listProjects(): Promise<NovelProjectSummary[]> {
+  /** The projects in the projects folder, in no set order; null when the folder could not be read. */
+  private async projectsInRoot(): Promise<{ folder: string; title: string; project: NovelProject | null }[] | null> {
     const root = await this.root()
-    const out: NovelProjectSummary[] = []
-    for (const e of await fs.readdir(root, { withFileTypes: true }).catch(() => [])) {
+    const entries = await fs.readdir(root, { withFileTypes: true }).catch(() => null)
+    if (!entries) return null
+    const out: { folder: string; title: string; project: NovelProject | null }[] = []
+    for (const e of entries) {
       if (!e.isDirectory() || e.name.startsWith('.')) continue
       const folder = join(root, e.name)
       const pj = await readBytes(folder, join(folder, 'project.json')).catch(() => null)
       if (!pj) continue
-      const mtime = (await fs.stat(join(folder, 'project.json')).catch(() => null))?.mtime.toISOString() ?? ''
       try {
         const project = normalizeProject(parseJsonBytes(pj, 'project.json'), e.name)
-        out.push({ id: project.id, title: project.title, folder, updatedAt: project.updatedAt, words: await this.countWords(folder) })
+        out.push({ folder, title: project.title, project })
       } catch {
         // Broken project.json: still listed so the user can open it and see why it is blocked.
-        out.push({ id: '', title: e.name, folder, updatedAt: mtime, words: 0 })
+        out.push({ folder, title: e.name, project: null })
       }
     }
+    return out
+  }
+
+  /** The folders and titles listProjects shows, without counting any words. */
+  async listProjectFolders(): Promise<{ folder: string; title: string }[]> {
+    return ((await this.projectsInRoot()) ?? []).map(({ folder, title }) => ({ folder, title }))
+  }
+
+  async listProjects(): Promise<NovelProjectSummary[]> {
+    const found = await this.projectsInRoot()
+    if (!found) return []
+    const out: NovelProjectSummary[] = []
+    // Only the files of this list are kept, so the counts of deleted scenes and projects go.
+    const counts: WordCounts = new Map()
+    for (const { folder, title, project } of found) {
+      if (project) out.push({ id: project.id, title, folder, updatedAt: project.updatedAt, words: await this.countWords(folder, counts) })
+      else out.push({ id: '', title, folder, updatedAt: (await fs.stat(join(folder, 'project.json')).catch(() => null))?.mtime.toISOString() ?? '', words: 0 })
+    }
+    this.listWords = counts
     return out.sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0))
   }
 
   /** Words in a closed project's scenes; 0 when the outline cannot be read. */
-  private async countWords(folder: string): Promise<number> {
+  private async countWords(folder: string, counts: WordCounts): Promise<number> {
     try {
       const bytes = await readBytes(folder, join(folder, 'outline.json'))
       if (!bytes) return 0
@@ -416,8 +448,19 @@ export class NovelStore {
       let n = 0
       for (const c of outline.chapters) {
         for (const s of c.scenes) {
-          const b = await readBytes(folder, join(folder, 'manuscript', s.file)).catch(() => null)
-          if (b) n += wordCount(decodeBytes(b).text)
+          const path = join(folder, 'manuscript', s.file)
+          // Before the read, so a write in between is seen next time.
+          const st = await fs.stat(path).catch(() => null)
+          if (!st) continue
+          const key = `${st.mtimeMs}:${st.size}`
+          let hit = this.listWords.get(path)
+          if (hit?.key !== key) {
+            const b = await readBytes(folder, path).catch(() => null)
+            if (!b) continue
+            hit = { key, words: wordCount(decodeBytes(b).text) }
+          }
+          counts.set(path, hit)
+          n += hit.words
         }
       }
       return n
@@ -744,20 +787,29 @@ export class NovelStore {
       for (let attempt = 0; ; attempt++) {
         await this.loadJson(p, true)
         if (p.blocked) throw new Error(`${p.blocked} The project is read-only until that file is fixed.`)
+        // Memory goes back to this whenever fn's change does not reach the disk.
+        const before = { project: p.project, outline: p.outline }
         const { result, project, outline } = await fn()
         const stale = async (rel: string): Promise<boolean> => {
           const disk = await readBytes(p.folder, join(p.folder, rel))
           return (disk ? sha256(disk) : '') !== p.hashes.get(rel)
         }
-        if ((project && (await stale('project.json'))) || (outline && (await stale('outline.json')))) {
-          if (attempt >= 2) throw new Error('The project files keep changing on disk. Try again in a moment.')
-          // fn mutated memory only; reload from disk and run it again.
-          p.hashes.delete('project.json')
-          p.hashes.delete('outline.json')
-          continue
+        try {
+          if ((project && (await stale('project.json'))) || (outline && (await stale('outline.json')))) {
+            if (attempt >= 2) throw new Error('The project files keep changing on disk. Try again in a moment.')
+            // fn mutated memory only; loadJson sees the changed hash, reloads that file, and fn runs again.
+            Object.assign(p, before)
+            continue
+          }
+          if (outline) {
+            await this.writeJson(p, 'outline.json', p.outline)
+            before.outline = p.outline
+          }
+          if (project) await this.writeJson(p, 'project.json', p.project)
+        } catch (err) {
+          Object.assign(p, before)
+          throw err
         }
-        if (outline) await this.writeJson(p, 'outline.json', p.outline)
-        if (project) await this.writeJson(p, 'project.json', p.project)
         return result
       }
     }))
@@ -1685,7 +1737,12 @@ export class NovelStore {
       const manifest: TrashManifest = await readManifest(p.folder, id)
       let next: NovelOutline | null = null
       // Check the outline side first (the manifest is untrusted JSON), so nothing is moved when it cannot be put back.
-      if (manifest.outline) next = reinsert(p.outline, cleanTrashOutline(manifest.outline))
+      if (manifest.outline) {
+        const part = cleanTrashOutline(manifest.outline)
+        // The outline still lists it (a crash before the delete's outline write, or an older outline.json put back):
+        // only the files are missing.
+        if (!stillListed(p.outline, part)) next = reinsert(p.outline, part)
+      }
       // S3: guided scene paths (GUIDED_TRASH_PATH) are taken into the file locks like the others.
       const lockRels = manifest.files.flatMap((f) => {
         const rel = restorableFrom(p.folder, f?.from)

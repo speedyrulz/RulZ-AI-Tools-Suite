@@ -59,7 +59,7 @@ Since 0.22.0 (with RulZ LLM Suite 0.27.0) the **Practice** tab works like the Su
   - **Nobody approves anything in a batch run.** Tools that would ask for your OK are allowed for that task, questions to you get the answer "decide this yourself", and an agent that gets stuck ends that task as an error. Commands the [safety rules](Coding-Agent-Approvals-and-Safety) refuse are still refused. Only use batch runs with kits you trust: the agent runs their programs on this computer.
 - **Scoreboard**: every saved run, newest first (200 kept), with its label, model, score (solved of graded tries), tasks solved, median tool rounds and time. Open one for the per-family scores and each task's result, with the answer given and the right one. **Remove** deletes a run (not while it runs).
 
-Since **0.23.0** the counts, **failed** tries and **Only unsolved** are those of the model in use (RulZ LLM Suite 0.34.0 or later; before that all models count together). A batch run on a model on a [rented computer](Coding-Agent-Model-Settings#models-on-a-rented-computer) needs a yes, for every run, and stops when the model moves to a rental during the run.
+Since **0.23.0** the counts, **failed** tries and **Only unsolved** are those of the model in use (RulZ LLM Suite 0.34.0 or later; before that all models count together). A batch run on a model on a [rented computer](Coding-Agent-Model-Settings#models-on-a-rented-computer) needs a yes, for every run, and stops when the model moves to a rental during the run. Since 0.34.0 a batch run stops when another model is picked or loaded meanwhile, because its results are for one model.
 
 </details>
 

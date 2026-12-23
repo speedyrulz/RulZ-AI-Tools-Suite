@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GRID_MEMORY_CODE, GRID_START_CANCELLED, GRID_VERSION, gridCardOfPage, gridRowParts, type GridJob } from '@shared/grid'
 import type { RunningServer } from '@shared/types'
+import { ComfyError } from '../src/main/comfy/client'
 import { BusyError, TargetError } from '../src/main/queue/busy'
 import { BASE, CARD1, CARD2, GIB, makeRig, objectInfo, PORT1, until, type Rig } from './fixtures/twoGpu'
 
@@ -226,7 +227,7 @@ describe('the start is refused', () => {
     await refused(over, {}, /may need about 17\.0 GiB of memory and only 20\.0 GiB is free/, TargetError)
     const { id } = await r.grids.start(r.req(over, { confirmed: [GRID_MEMORY_CODE] }))
     expect((await r.ended(id)).status).toBe('done')
-    expect(r.second.logTail()).toMatch(/20\.0 GiB of memory is free[\s\S]*ready after [\d.]+ s/)
+    expect(r.second.logTail()).toMatch(/20\.0 GiB of memory was free[\s\S]*ready after [\d.]+ s/)
     // Sizes that are not known never ask.
     await idle()
     r.memory.sizes = {}
@@ -610,15 +611,16 @@ describe('a prompt the server may still render when its part ends without a canc
     expect(asked).toEqual([['card1-p1']])
   })
 
-  it('is left alone on a server the app did not start', async () => {
+  it('is only taken from the queue, never interrupted, on a server the app did not start', async () => {
     r.live.mode = 'url'
     r.comfy2.holdFrom = 1
     const { id } = await r.grids.start(r.oneCard())
     await until(() => r.comfy2.holding === 1)
     r.comfy2.lost = true
     expect((await r.ended(id)).status).toBe('error')
+    await until(() => r.comfy2.deleted.length === 1, 'its prompt to be taken back')
     await new Promise((done) => setTimeout(done, 20))
-    expect([r.comfy2.deleted, r.comfy2.interrupted]).toEqual([[], []])
+    expect([r.comfy2.deleted, r.comfy2.interrupted]).toEqual([[['card2-p1']], []])
   })
 })
 
@@ -701,5 +703,70 @@ describe('Model A alone of a sweep on two cards', () => {
     const job = await r.ended(id)
     expect(job.referencesError).toBeNull()
     expect(existsSync(join(r.gridsDir, id, 'scores.json'))).toBe(false)
+  })
+})
+
+describe('the fixes of 0.31.0 on two cards', () => {
+  const silent = (): never => {
+    throw new ComfyError('ComfyUI did not answer in time')
+  }
+
+  it('load a model file in a sub-folder by the name each server uses', async () => {
+    const models = ['sub\\x.safetensors', 'sub\\y.safetensors']
+    r.comfy1.info = r.comfy2.info = objectInfo(models)
+    const sent: Record<string, string[]> = { card1: [], card2: [] }
+    for (const c of [r.comfy1, r.comfy2]) {
+      const queue = c.client.queuePrompt
+      c.client.queuePrompt = (prompt, ...rest) => {
+        const loader = Object.values(prompt as Record<string, { class_type: string; inputs: Record<string, unknown> }>).find((n) => n.class_type === 'UNETLoader')
+        sent[c.tag].push(String(loader?.inputs.unet_name))
+        return queue(prompt, ...rest)
+      }
+    }
+    await r.startFirst()
+    const over = { axis: { kind: 'modelFile' as const, loraIndex: null, values: [0, 1], models: ['sub/x.safetensors', 'sub/y.safetensors'] }, prompts: ['one', 'two'] }
+    const { id } = await r.grids.start(r.req(over))
+    expect((await r.ended(id)).status).toBe('done')
+    expect(sent).toEqual({ card1: models, card2: models })
+  })
+
+  it('keep a card whose server is only slow to answer', async () => {
+    r.comfy2.holdFrom = 1
+    await r.startFirst()
+    let looks = 0
+    const history = r.comfy2.client.history
+    r.comfy2.client.history = async (id) => (++looks <= 8 ? silent() : history(id))
+    const { id } = await r.grids.start(r.req())
+    await until(() => looks >= 6, 'more unanswered looks than a lost server gets')
+    r.comfy2.release()
+    const job = await r.ended(id)
+    expect(job.status).toBe('done')
+    expect(job.cells.every((c) => c.status === 'done')).toBe(true)
+  })
+
+  it('end the sweep soon when a cancel did not reach the first card and it stays silent', async () => {
+    r.comfy1.holdFrom = r.comfy2.holdFrom = 1
+    await r.startFirst()
+    const { id } = await r.grids.start(r.req())
+    await until(() => r.comfy1.holding === 1 && r.comfy2.holding === 1)
+    r.comfy1.client.history = async () => silent()
+    r.comfy1.stopFails = true
+    await expect(r.grids.cancel(id)).rejects.toThrow(/did not reach the server/)
+    const job = await r.ended(id)
+    expect(job.status).toBe('error')
+    expect(job.error).toMatch(/Lost the connection/)
+    await idle()
+  })
+
+  it('take back the prompt of Model A alone when the first card is lost while it renders', async () => {
+    r.comfy1.holdFrom = 5
+    await r.startFirst()
+    const { id } = await r.grids.start(r.req({}, { references: true }))
+    await until(() => r.comfy1.holding === 1)
+    r.comfy1.lost = true
+    const job = await r.ended(id)
+    expect(job.status).toBe('done')
+    expect(job.referencesError).toMatch(/Lost the connection/)
+    await until(() => r.comfy1.interrupted.includes('card1-p5'), 'the prompt to be taken back')
   })
 })

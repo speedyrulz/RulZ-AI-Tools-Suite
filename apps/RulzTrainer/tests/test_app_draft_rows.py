@@ -152,14 +152,13 @@ def test_odd_rows_the_editor_keeps_are_taken_as_sent(tmp_path, key, row):
     assert out["fields"][key]["yours"]
 
 
-def test_known_limit_a_race_rows_float_keeps_six_significant_digits(tmp_path):
-    """Known limit (race.format_overrides writes a float with :g, the classic editor's row text): a long float and a
-    whole number sent as a float come back rounded to 6 significant digits, reported overridden; a whole number of
-    10 digits is kept."""
+def test_a_race_rows_float_keeps_all_its_digits(tmp_path):
+    """race.format_overrides (the classic editor's row text) writes a float in full: until 4.169.1 it rounded to 6
+    significant digits, and a long learning rate trained at another value than the one typed."""
     d = new(tmp_path)
     out = patch(d, {"race_configs": [{"name": "a", "learning_rate": 3.1415927, "seed": 1234567.0}]})
-    assert out["overridden"] == ["race_configs"]
-    assert out["values"]["race_configs"] == [{"name": "a", "learning_rate": 3.14159, "seed": 1234570.0}]
+    assert out["values"]["race_configs"] == [{"name": "a", "learning_rate": 3.1415927, "seed": 1234567}]
+    assert out["overridden"] == []
     out = patch(d, {"race_configs": [{"name": "a", "seed": 1234567890}]})
     assert out["overridden"] == [] and out["values"]["race_configs"] == [{"name": "a", "seed": 1234567890}]
 

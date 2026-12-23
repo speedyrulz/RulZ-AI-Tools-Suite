@@ -797,7 +797,7 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         elif subject and krea and cfg.network_type == "oft":
             r["isolation"] = (False, "with OFT on Krea 2 it added no likeness and went over the copy limit (one seed); "
                                      "turn it on if other people in your pictures pick up the subject's face")
-        else:
+        elif not cfg.finetune and "isolation" not in capabilities.rules_for(cfg.arch_name()):  # (validate refuses it)
             r["isolation"] = (bool(subject), "keeps the subject's face off other people (Fizgig: strangers reading as "
                                              "the subject 48 of 50 -> 0 of 50); about 1.5-2x the training time, and "
                                              "watch for memorised photos" if subject else
@@ -1189,6 +1189,7 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
     # these are step counts: where the user counts that interval in epochs, no suggestion is made
     if cfg.save_every_unit == "epochs":
         r.pop("save_every", None)
+        r.pop("keep_checkpoints", None)  # (its count of checkpoints reads the interval as steps)
     if cfg.sample_every_unit == "epochs":
         r.pop("sample_every", None)
     fam = cfg.arch_name()
@@ -1720,7 +1721,8 @@ EXPERIMENTS = [
              "the layer's input side like OFT's that starts exactly at the base model; its file is a plain LoRA.",
      "tested": "OFT is the one confirmed gain in RulZ AI Trainer's tests: 43.4 and 42.9 combined on two seeds, 14 to 15 "
                "points over its own base rows on face and body, on all 8 probe seeds, and still rising at step 2000. "
-               "One small set of a generated character on Krea 2; the copy check crossed its limit once (0.59 at the "
+               "One small set of a generated character on Krea 2; a later race on another set did not repeat the lead "
+               "(42.8 against 42.4, one seed). The copy check crossed its limit once (0.59 at the "
                "last probe on one seed), so check the pictures. LoKr factor 8 tied plain here (29.5, one seed) with "
                "the lowest body score of the adapters, unlike Fizgig, who measured it as 'the highest likeness we've "
                "ever measured, with noticeably more natural skin than standard LoRA on the same data'. The badge and these "
@@ -1767,7 +1769,7 @@ EXPERIMENTS = [
              "muon steps each weight matrix as a whole, evening out the update across all its directions, at AdamW's "
              "learning rates; normuon (untested) is muon with each row's step evened out, OneTrainer's default "
              "Muon. automagic3 and automagic5 tune their own learning rate as they go; automagic5 is ostris's newest "
-             "(experimental in ai-toolkit), with a rate per pool of layers. keel5 is automagic5 with extra machinery "
+             "(experimental in ai-toolkit). keel5 is automagic5 with extra machinery "
              "aimed at a character's identity, and keel5_fb the same for the face and the body alike; keel3 and "
              "keel3_fb are those two on automagic3.",
      "tested": "The first keel (on automagic4, which RulZ AI Trainer no longer has) against adamw8bit, two seeds on "
@@ -2240,6 +2242,7 @@ class Guide:
         self.follow_model_auto()
         # the family's values may change what the previews take (Ideogram 4: no turbo LoRA): once more
         self.apply([k for k in ("sample_steps", "sample_cfg", "probe_steps", "probe_cfg") if k in self.recs])
+        self.apply(["block_swap"])  # counted again for the rank, type and optimizer that came in after it
         self.notify("Set up for " + {"style": "a style", "object": "an object"}.get(self.goal, "a character / person")
                     + " LoRA with the recommended settings", "info")
 

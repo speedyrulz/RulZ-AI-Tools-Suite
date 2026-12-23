@@ -174,11 +174,6 @@ export function finalLine(id: string, at: string, text: string | null, reason: R
 
 let told = false
 
-/** Forgets that the failure was told (tests; a new session starts with it forgotten anyway). */
-export function resetRecordWarning(): void {
-  told = false
-}
-
 function tellOnce(): void {
   if (told) return
   told = true

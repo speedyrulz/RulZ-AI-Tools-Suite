@@ -13,7 +13,7 @@ export const GRID_PROMPT_MAX = 2000
 export const GRID_ASK_CELLS = 64
 /** Newest grid.json layout of a sweep on one card (see gridRecordVersion). */
 export const GRID_VERSION = 2
-/** The layout of a sweep that ran on two cards. Apps before 0.31.0 hide it: they would render its references on one card. */
+/** The layout of a sweep that ran on two cards. Apps before 0.32.0 hide it: they would render its references on one card. */
 export const GRID_TWO_GPU_VERSION = 3
 
 /**
@@ -110,7 +110,7 @@ export interface GridRequest {
   seeds?: number[]
   /** Windows path of the template JSON (must have loaded without error). */
   templatePath: string
-  /** Render on two cards. Absent: one card (the connected server), as every sweep before 0.31.0. */
+  /** Render on two cards. Absent: one card (the connected server), as every sweep before 0.32.0. */
   twoGpus?: GridTwoGpus
 }
 
@@ -292,7 +292,7 @@ export interface GridTwoGpuState {
 }
 
 /**
- * The `version` of a grid.json: 3 for a sweep on two cards (apps before 0.31.0 do not show it), 2 for a request that only an app from 0.22.0 on can show (a second setting, or blockRatio),
+ * The `version` of a grid.json: 3 for a sweep on two cards (apps before 0.32.0 do not show it), 2 for a request that only an app from 0.22.0 on can show (a second setting, or blockRatio),
  * else undefined (the field is left out, as before). It is only a "too new" gate for readers: what a grid holds is read
  * from the request's own fields.
  */
@@ -357,13 +357,13 @@ export function axisLabel(axis: GridAxis, recipe: MergeRecipe, value: number): s
   const v = String(Math.round(value * 10000) / 10000)
   if (axis.kind === 'modelFile') {
     const m = axis.models?.[Math.round(value)] ?? ''
-    return (m.split('/').pop() ?? m).replace(/\.safetensors$/i, '') || `Model ${Math.round(value) + 1}`
+    return (m.split(/[\\/]/).pop() ?? m).replace(/\.safetensors$/i, '') || `Model ${Math.round(value) + 1}`
   }
   if (axis.kind === 'ratio') return `Ratio ${v}`
   if (axis.kind === 'multiplier') return `Multiplier ${v}`
   if (axis.kind === 'blockRatio') return `${blockKeysLabel(axis.blockKeys ?? [])} ratio ${v}`
   const l = axis.loraIndex !== null ? recipe.loras[axis.loraIndex] : undefined
-  const name = l ? (l.name.split('/').pop() ?? l.name).replace(/\.safetensors$/i, '') : 'LoRA'
+  const name = l ? (l.name.split(/[\\/]/).pop() ?? l.name).replace(/\.safetensors$/i, '') : 'LoRA'
   return `${name} strength ${v}`
 }
 

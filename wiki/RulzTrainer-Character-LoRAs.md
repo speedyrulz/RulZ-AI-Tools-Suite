@@ -466,7 +466,8 @@ Settings that help the LoRA learn the person rather than the background: more we
   on the body's weights, and the token gain adds a body share next to the face's (it needs person masks). With the
   gain off, the default, it differs from Keel by the vote alone. The first version tied `keel` on one seed of one set.
 - **OFT** is the one confirmed likeness gain in RulZ AI Trainer's tests so far: 14 to 15 points over its own base rows on
-  two seeds of one small Krea 2 set, on face and body. Check its copy score. **DoRA** showed a small gap on one seed. See
+  two seeds of one small Krea 2 set, on face and body. A later race on another set did not repeat it (42.8 against 42.4,
+  one seed). Check its copy score. **DoRA** showed a small gap on one seed. See
   [Training options](RulzTrainer-Training-options) and the [results](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/RulzTrainer/docs/experimental-test-results.md).
 - **Newer adapter kinds** (opt-in): LoHa and GLoRA (4.52.0), DeLoRA (4.53.0), PSOFT (4.58.0) and HRA (4.60.0), and the
   EVA start for a LoRA (`lora_init: eva`, 4.54.0). None has a likeness measurement here yet; what each does is on

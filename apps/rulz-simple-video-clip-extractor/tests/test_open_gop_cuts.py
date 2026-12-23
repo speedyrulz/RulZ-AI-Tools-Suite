@@ -129,10 +129,11 @@ def test_every_out_keyframe_keeps_the_frames_before_it(source, tmp_path, kind, e
 
 
 def test_a_closed_gop_cut_runs_the_same_command_as_before(source):
-    """(The expected times are the ones 1.12.0 used; since 1.13.2 an MKV's clock starts at In.)"""
-    for ext, clock, ss, t in (("mp4", [], "0.800000", "1.533333"),
+    """(The expected times are the ones 1.12.0 used; since 1.13.2 an MKV's clock starts at In, and MP4 and TS cuts
+    end 5 us earlier, so that rounded times can't let the Out keyframe through.)"""
+    for ext, clock, ss, t in (("mp4", [], "0.800000", "1.533328"),
                               ("mkv", ["-itsoffset", "0.131435"], "0.931435", "1.533000"),
-                              ("ts", [], "0.823223", "1.533333")):
+                              ("ts", [], "0.823223", "1.533328")):
         info = source("closed", ext).info
         out = os.path.abspath(f"cut.{ext}")
         assert build_command(info, info.keyframes[1], info.keyframes[3], out, LOSSLESS) == [

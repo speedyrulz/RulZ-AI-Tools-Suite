@@ -15,7 +15,8 @@ card with no block swap and a LoRA of the same shape, and then:
   memory and closes it, and loads those tensors into its own LoRA before it uses them, so the trainer's pruning
   (`keep_checkpoints`) can delete the folder at any moment (a read that fails because the folder went is recorded and
   the helper moves on to the newest). When it falls behind (several complete checkpoints it has not done) it skips to
-  the newest and records which it skipped (`skipped`);
+  the newest and records which it skipped (`skipped`). Only when the probes are not due at the newest, it first answers
+  those of the newest one behind it that is due (else a steady lag could miss every due checkpoint);
 * for a checkpoint: the probes when `probes_due` says so (eval.probe_every), and the preference pairs always (in helper
   mode eval.pairs_every is ignored: pairs are scored at checkpoints only); writing the same files the trainer would
   (`probes/step-N.jsonl`, `preference/step-N.json`, each whole or not at all);
@@ -323,10 +324,27 @@ class Helper:
         except Exception as e:  # noqa: BLE001
             return f"unreadable LoRA file ({type(e).__name__}: {e})"
 
-    def evaluate_checkpoint(self, step: int) -> str:
-        """Everything the config asks of checkpoint `step`: returns "done", "nothing" (not due, nothing to do) or
-        "gone" (the folder was pruned, or unreadable, before it could be read)."""
+    def probes_wanted(self, step: int, total: int) -> bool:
+        """Whether checkpoint `step` still needs its probes answered (`total`: the run's steps, 0 = not known)."""
         ev, cfg = self.evaluator, self.cfg
+        return (ev.has_probes and not ev.probes_done(step) and eprobes.probes_due(
+            step, save_every=int(cfg.train.save_every or 0), probe_every=int(cfg.eval.probe_every), total=total))
+
+    def due_behind(self, newest: int, behind: list[int]) -> int | None:
+        """When the probes are not due at `newest`: the newest step of `behind` whose probes are due, else None."""
+        try:
+            total = int(ckptio.read_state(ckptio.step_dir(self.job, newest)).get("total_steps") or 0)
+        except Exception:  # noqa: BLE001  (gone already: evaluate_checkpoint records that; the grid decides here)
+            total = 0
+        if not behind or self.probes_wanted(newest, total):
+            return None
+        return next((s for s in reversed(behind) if self.probes_wanted(s, total)), None)
+
+    def evaluate_checkpoint(self, step: int, *, pairs: bool = True) -> str:
+        """Everything the config asks of checkpoint `step` (without `pairs`: its probes only): returns "done",
+        "nothing" (not due, nothing to do) or "gone" (the folder was pruned, or unreadable, before it could be
+        read)."""
+        ev = self.evaluator
         got = self.read_checkpoint(step)
         if isinstance(got, str):
             self.skipped.append({"step": int(step), "why": f"the checkpoint could not be read ({got[:160]})"})
@@ -334,9 +352,8 @@ class Helper:
             return "gone"
         state, raw = got
         total = int(state.get("total_steps") or 0)
-        need_probes = (ev.has_probes and not ev.probes_done(step) and eprobes.probes_due(
-            step, save_every=int(cfg.train.save_every or 0), probe_every=int(cfg.eval.probe_every), total=total))
-        need_pairs = ev.has_pairs and not ev.preference_done(step)
+        need_probes = self.probes_wanted(step, total)
+        need_pairs = pairs and ev.has_pairs and not ev.preference_done(step)
         if not (need_probes or need_pairs):
             return "nothing"
         self.lora.load_raw(raw)  # copied into this card's LoRA: the checkpoint folder is no longer needed
@@ -367,22 +384,26 @@ class Helper:
         if not todo:
             return "exit" if kind == "drain" else "idle"
         newest, behind = todo[-1], todo[:-1]
+        due = self.due_behind(newest, behind)
         for s in behind:  # fallen behind: the older ones are not worth catching up on
+            if s == due:
+                continue
             self.finished.add(s)
             self.skipped.append({"step": int(s), "why": f"fell behind: skipped to the newest checkpoint, step-{newest}"})
             log.info("Behind: step-%d skipped, going to step-%d", s, newest)
-        try:
-            result = self.evaluate_checkpoint(newest)
-        except EvalStop:
-            raise
-        except Exception as e:  # noqa: BLE001  (this checkpoint failed: recorded, the next one is tried)
-            msg = f"step-{newest}: {type(e).__name__}: {e}"
-            log.error("%s\n%s", msg, traceback.format_exc())
-            self.errors.append(msg[:300])
-            result = "error"
-        self.finished.add(newest)
-        if result in ("done", "nothing") and newest not in self.done:
-            self.done.append(newest)
+        for step in ([] if due is None else [due]) + [newest]:  # (the older one first: it is pruned sooner)
+            try:
+                result = self.evaluate_checkpoint(step, pairs=step == newest)
+            except EvalStop:
+                raise
+            except Exception as e:  # noqa: BLE001  (this checkpoint failed: recorded, the next one is tried)
+                msg = f"step-{step}: {type(e).__name__}: {e}"
+                log.error("%s\n%s", msg, traceback.format_exc())
+                self.errors.append(msg[:300])
+                result = "error"
+            self.finished.add(step)
+            if result in ("done", "nothing") and step not in self.done:
+                self.done.append(step)
         self.write(state="idle")
         return "worked"
 
@@ -486,6 +507,8 @@ class HelperProcess:
         kwargs: dict = {}
         if sys.platform == "win32":
             kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP  # a Ctrl+C in the console spares it
+        else:
+            kwargs["start_new_session"] = True  # the same: a terminal's Ctrl+C goes to its foreground process group
         self._log = open(self.job / HELPER_LOG, "ab")
         self._log.write(f"--- helper started {time.strftime('%Y-%m-%d %H:%M:%S')} on {self.device} ---\n".encode())
         self._log.flush()

@@ -232,10 +232,6 @@ adjust:
     set:
       crop_augment: {value: face+bust, why: "Close-ups for the face, head-and-shoulders crops between them and the whole photos; the build comes from the whole photos.", confidence: DOC, sources: [doc_trainer_3_28]}
     note: "Body identity needs wide shots with real poses in the set: close portraits learn first, wide and new-pose views lag, and all our runs lost body framing between steps 1,000 and 1,600. Mask or drop photos where the head does not match the body."
-  - id: low_median_mp
-    when: {median_mp_max: 0.4}
-    set:
-      resolutions: {value: [0.25], why: "The photos are under 0.4 MP: training above their size only upscales them, and soft sources tank quality from the first save.", confidence: DOC, sources: [doc_trainer_3_28, atk_dataset_quality_2026_06]}
   - id: no_captions
     when: {has_captions: false}
     set:
@@ -252,6 +248,10 @@ adjust:
       transformer_quant: {value: int8_convrot, why: "int8 is 7.3 GB against bf16's 14.2 GB (the trainer's auto picks it from 11 GB).", confidence: DOC, sources: [doc_trainer_3_28]}
       resolutions: {value: [0.5], why: "One half-megapixel bucket keeps the step small; another trainer's sweet spot.", confidence: GUESS, sources: [web_fizgig_qwen_2026_09]}
     note: "Untested here on a 16 GB card; one user asked whether rank 32 and qfloat8 defaults suit a 16 GB card and got no settings reply."
+  - id: low_median_mp
+    when: {median_mp_max: 0.4}
+    set:
+      resolutions: {value: [0.25], why: "The photos are under 0.4 MP: training above their size only upscales them, and soft sources tank quality from the first save.", confidence: DOC, sources: [doc_trainer_3_28, atk_dataset_quality_2026_06]}
 evaluate:
   strength: "1.0. Judge the trained LoRA with the training adapter OFF (it is never saved in the file)."
   sampler: "Euler Bong Tangent or res_multistep beta; trainer samples are less misleading than on Ideogram but Comfy settings change the verdict."

@@ -75,7 +75,7 @@ const EMPTY_STATE: ServerState = { status: 'stopped', port: null, url: null, pid
 
 /** The next start only finds a server that server.json names. */
 const unconfirmedMessage = (l: Launch): string =>
-  `ComfyUI (pid ${l.rec?.pid ?? 'unknown'}) ${STOP_UNCONFIRMED}, so you may still have a server running. Try Stop again, or end it in Task Manager${l.written ? '; the next start cleans it up' : ''}.`
+  `ComfyUI (pid ${l.rec?.pid ?? 'unknown'}) ${STOP_UNCONFIRMED}, so you may still have a server running. End it in Task Manager${l.written ? ', or start the server again: the start stops the old one first' : ''}.`
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
@@ -179,6 +179,8 @@ export class OwnServer extends EventEmitter {
     if (this.launch === launch && this.st.status === 'running') {
       this.set(launch, { status: 'error', pid: null, error: `The ComfyUI server stopped unexpectedly.\n${this.lastLogLines()}`.trim() })
     }
+    // The process is certainly gone (the state 'error' or 'stopped' alone does not say that).
+    this.emit('exited', launch.url)
   }
 
   /** True while the recorded leftover still runs as that same process; also true when Windows cannot be asked. */
@@ -451,6 +453,9 @@ export class OwnServer extends EventEmitter {
       cancelled: false
     }
     this.launch = launch
+    // A new start is a new log: an error must not quote the run before it.
+    this.lines = []
+    this.partial = ''
     this.set(launch, { status: 'starting', port, url, pid: null, device: s.device, startedAt: null, error: null })
 
     const cancelled = (): { state: ServerState; cancelled: boolean } => ({ state: this.state(), cancelled: true })

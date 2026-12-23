@@ -43,6 +43,8 @@ export function GuidedView() {
   useEffect(() => {
     void useGuidedScene.getState().init()
     void useGuidedStory.getState().init()
+    useGuidedScene.getState().setShown(true)
+    return () => useGuidedScene.getState().setShown(false)
   }, [])
 
   if (!folder) return null

@@ -154,16 +154,17 @@ export class FlowWatch {
     const flowDir = join(this.d.userData, 'flow')
     const list = await signature(flowDir, ['runs.json'])
     if (stale()) return
-    if (list !== null && list !== this.list) {
-      if (this.list !== null) overview = true
-      this.list = list
-    }
     let folders: string[] = []
     try {
       folders = await this.d.runs()
     } catch {
       // (tried again on the next tick)
       return
+    }
+    if (stale()) return
+    if (list !== null && list !== this.list) {
+      if (this.list !== null) overview = true
+      this.list = list
     }
     const info = await this.d.alive().catch(() => 'unknown' as const)
     if (stale()) return

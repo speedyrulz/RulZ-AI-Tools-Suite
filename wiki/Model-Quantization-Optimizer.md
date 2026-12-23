@@ -8,6 +8,11 @@ from a measurement and compare the result with the original.
 
 ## Recent versions
 
+- **0.4.3**: Fixes from an audit. A run loads exactly the file you chose when another one in ComfyUI's folders has the
+  same name. The negative prompt is kept when ControlNet, inpaint or image-to-video nodes sit in between, and Flux, SD3
+  and HiDream text nodes work. A slow upload or download on a rented machine is limited by the time and spend caps, not
+  by a fixed hour. Layers that give NaN or infinite values stay at bf16 and are named in the notes, so the finished
+  report can still be opened.
 - **0.4.2**: Safer vast.ai runs. The backup that destroys a rented machine when the run is closed or crashes now also
   survives the program that started it on Windows, opens no window, and is started again when it ends. A second stop no
   longer interrupts the destroy, a stop in the moment of renting looks for the machine for about a minute, and the

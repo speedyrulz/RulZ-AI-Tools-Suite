@@ -81,33 +81,64 @@ def plan(captions, edit):
 
 
 # ---- banned words: removing them from captions
-_SPACES = re.compile(r"[ \t]{2,}")
-_COMMAS = re.compile(r"([,;])(?:\s*[,;])+")
-_BEFORE_MARK = re.compile(r"\s+([,.;:!?])")
-_COMMA_BEFORE_STOP = re.compile(r"[,;]\s*(?=[.!?])")
+_GAP = " \t\r\n\u00a0,;"  # what separates words and tags
+# the same after a removed word, but not the ";" that starts a tag of its own: ", ;)" or ", ;d"
+_GAP_AFTER = re.compile(r"(?:[ \t\r\n\u00a0,]|;(?![^\s,;])|(?<!,)(?<!,\s);(?![^\w\s,;]))*")
+_BREAK = re.compile(r"[\r\n]\s*")
+_STOP_AFTER = re.compile(r"[.!?:]+|[ \t]+[.!?:](?=\s|$)")  # the removed word's sentence ends here
 
 
-def tidy_after_removal(text):
-    """What is left of a caption once words were taken out: no double spaces, no empty list items
-    ("a, , b" -> "a, b"), no separator at the start or the end, no space before a comma or period."""
-    text = _SPACES.sub(" ", text)
-    text = _BEFORE_MARK.sub(r"\1", text)
-    text = _COMMAS.sub(r"\1", text)
-    text = _COMMA_BEFORE_STOP.sub("", text)
-    return text.strip().lstrip(" ,;").rstrip(" ,;").strip()
+def _close_gap(left, right, last):
+    """`left` and `right` of a removed word as one text: one separator where there were two, none at the start
+    or the end (`last`: nothing was removed after `right`), no space or comma before a sentence's stop."""
+    body = left.rstrip(_GAP)
+    before = left[len(body):]
+    stop = _STOP_AFTER.match(right)
+    if stop:
+        rest = right[stop.end():]
+        # nothing else in that sentence: its stop goes too ("NSFW. A woman" -> "A woman")
+        if (not body or _BREAK.search(before) or body[-1] in ".!?:") and (not rest or rest[0] in _GAP):
+            return _close_gap(left, rest, last)
+        return body + right.lstrip(" \t")
+    after = _GAP_AFTER.match(right).group()
+    rest = right[len(after):]
+    if not body or (last and not rest):
+        return body + rest
+    breaks = _BREAK.findall(before) + _BREAK.findall(after)
+    if breaks:  # a line break stays; so does the comma in front of it, not the one the removed word had
+        head = _BREAK.split(before if _BREAK.search(before) else after)[0]
+        return body + "".join(c for c in head if c in ",;")[:1] + max(breaks, key=len) + rest
+    mark = "".join(c for c in before + after if c in ",;")[:1]
+    space = (after or before)[-1:].isspace() if mark else bool(before or after)
+    return body + mark + (" " if space else "") + rest
+
+
+def cut_out(caption, rx):
+    """(caption without what `rx` matches, number of matches). Only the commas and spaces around each match are
+    tidied: the rest may hold tags like ":d", ";)" or "...", which a tidy of the whole caption broke."""
+    kept, at = [], 0
+    for m in rx.finditer(caption):
+        kept.append(caption[at:m.start()])
+        at = m.end()
+    if not kept:
+        return caption, 0
+    kept.append(caption[at:])
+    text = kept[0]
+    for k, right in enumerate(kept[1:], 2):
+        text = _close_gap(text, right, k == len(kept))
+    return text, len(kept) - 1
 
 
 def remove_words(caption, words):
     """(caption without `words`, number removed). Whole words or phrases, any case; just the words go, no
     grammar repair. Without a match the caption is returned as it is. A caption that nothing is left of
     comes back as "" (the caller decides what to do with it)."""
-    rx = check.word_regex([w.strip() for w in words if w and w.strip()])
+    rx = check.word_regex([w.strip() for w in words if w and w.strip()], possessive=True)
     if rx is None:
         return caption, 0
-    new, n = rx.subn("", caption)
+    new, n = cut_out(caption, rx)
     if not n:
         return caption, 0
-    new = tidy_after_removal(new)
     return (new if new.strip(" \t\r\n,;.:!?-") else ""), n
 
 

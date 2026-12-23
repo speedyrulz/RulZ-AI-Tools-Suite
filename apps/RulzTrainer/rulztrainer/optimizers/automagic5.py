@@ -1,5 +1,6 @@
 """Automagic v5 optimizer, ported from ai-toolkit (https://github.com/ostris/ai-toolkit),
-toolkit/optimizers/automagic5.py at commit bc9db99 (20 Dec 2026). Copyright (c) 2024 Ostris, LLC. MIT License.
+toolkit/optimizers/automagic5.py at commit e933faf (21 Dec 2026; before 4.170.0, bc9db99).
+Copyright (c) 2024 Ostris, LLC. MIT License.
 
 Upstream marks it experimental and under active development ("expect breaking changes and bugs").
 
@@ -20,6 +21,19 @@ still launch 8 kernels and about 110 small operations per tensor). Tensors over 
 that only one tensor has, and bf16 with 4-bit Kahan remainders (packed per tensor) keep the per-tensor step (fused
 where Triton runs). A batch's stochastic rounding draws differ from one tensor at a time's; the maths is the same.
 The vote's lr nudge is three foreach launches per pool instead of two per tensor.
+
+Upstream's defaults at that commit are beta1 0.9 (momentum), beta2 0.99 and one vote pool per param group. Here beta1
+defaults to 0 and beta2 to 0.999, the step as it was at bc9db99; build_optimizer passes 0.99 with a beta1 above 0
+(automagic_momentum), which is then upstream's step but for the next paragraph. Momentum takes the recent moves' buffer
+over: they become an average of about 1 / (1 - beta1) steps, not 64, so Keel 5, whose history gate reads the long one
+and whose cautious mask covers one step's update, is never given it.
+
+One part of e933faf is left out: it seeds each matrix's tracked directions with the whole first gradient on step 0, so
+that element [0, 0] does not get a first step of a few times the average. Where the gradient is close to rank 1 (a
+LoRA on a modulation layer at batch size 1) that rotates all of it onto one element, and the factored scaling then
+blows the rounding noise in the rest up to the size of the step: measured on 16 x 512 matrices, the first step's cosine
+with the gradient fell from about 0.6 to 0, and stayed at 0 for as long as the gradient kept its direction. The spike
+itself made no measurable difference to training.
 
 Since 4.168.0 a subclass may gate the step by each element's own history (`history`, Keel 5's keel_history; the maths
 is at _history_scale): off here, and off it is the step above, bitwise. pool_rates() names every vote pool with its lr
@@ -290,6 +304,7 @@ if _HAS_TRITON:
             hist_c=0.0,  # its strength this step
             hist_inv=0.0,  # 1 / (HISTORY_Z0 x the recent moves' noise level)
             HIST: tl.constexpr = False,
+            USE_MOMENTUM: tl.constexpr = False,  # step along the recent moves (beta1 > 0), not the update
         ):
             pid = tl.program_id(0)
             offs = pid * BLOCK + tl.arange(0, BLOCK)
@@ -306,7 +321,6 @@ if _HAS_TRITON:
                 u = u * tl.load(gain_ptr)
             elif GAIN_MODE == 2:
                 u = u * tl.load(gain_ptr + offs, mask=mask, other=0.0)
-            u_step = u * update_gain if HAS_UG else u
             lr = tl.load(lr_ptr)
 
             m_scale = tl.load(move_scale_ptr)
@@ -315,6 +329,9 @@ if _HAS_TRITON:
                 * m_scale
             )
             m_new = move_decay * m_old + (1.0 - move_decay) * u
+            u_step = m_new if USE_MOMENTUM else u
+            if HAS_UG:
+                u_step = u_step * update_gain
             if HIST:  # RulzTrainer: a step size only (the recent moves above keep the ungated update)
                 a = tl.minimum(tl.abs(m_new) * hist_inv, 1.0)
                 h = (1.0 - hist_c) + hist_c * a * a
@@ -324,12 +341,14 @@ if _HAS_TRITON:
             p_val = tl.load(p_ptr + offs, mask=mask, other=0.0).to(tl.float32)
             if DTYPE_CODE == 1 and KAHAN_BITS == 16:
                 rem = tl.load(rem_ptr + offs, mask=mask, other=0).to(tl.int32)
-                p_bits = p_val.to(tl.int32, bitcast=True) + rem
-                p_val = p_bits.to(tl.float32, bitcast=True)
+                p_i32 = p_val.to(tl.int32, bitcast=True)
+                rem = tl.where((p_i32 & 0x7FFFFFFF) == 0, 0, rem)
+                p_val = (p_i32 + rem).to(tl.float32, bitcast=True)
             elif DTYPE_CODE == 1 and KAHAN_BITS == 8:
                 rem = tl.load(rem_ptr + offs, mask=mask, other=0).to(tl.int32)
-                p_bits = p_val.to(tl.int32, bitcast=True) + (rem << 8)
-                p_val = p_bits.to(tl.float32, bitcast=True)
+                p_i32 = p_val.to(tl.int32, bitcast=True)
+                rem = tl.where((p_i32 & 0x7FFFFFFF) == 0, 0, rem)
+                p_val = (p_i32 + (rem << 8)).to(tl.float32, bitcast=True)
 
             upd_w = u_step + wd * p_val if HAS_WD else u_step
             new_p = p_val - lr * upd_w
@@ -419,6 +438,7 @@ if _HAS_TRITON:
             hist_c=0.0,
             hist_inv=0.0,
             HIST: tl.constexpr = False,
+            USE_MOMENTUM: tl.constexpr = False,  # step along the recent moves (beta1 > 0), not the update
         ):
             pid = tl.program_id(0)
             pair_offs = pid * HALF_BLOCK + tl.arange(0, HALF_BLOCK)
@@ -445,16 +465,20 @@ if _HAS_TRITON:
                 u_e = u_e * tl.load(gain_ptr)
             elif GAIN_MODE == 2:
                 u_e = u_e * tl.load(gain_ptr + e_offs, mask=mask_e, other=0.0)
-            s_e = u_e * update_gain if HAS_UG else u_e
             m_old_e = tl.load(move_i8_ptr + e_offs, mask=mask_e, other=0).to(tl.float32) * m_scale
             m_new_e = move_decay * m_old_e + (1.0 - move_decay) * u_e
+            s_e = m_new_e if USE_MOMENTUM else u_e
+            if HAS_UG:
+                s_e = s_e * update_gain
             if HIST:
                 a_e = tl.minimum(tl.abs(m_new_e) * hist_inv, 1.0)
                 h_e = (1.0 - hist_c) + hist_c * a_e * a_e
                 s_e = s_e * h_e
                 tl.atomic_add(hist_sum_ptr, tl.sum(tl.where(mask_e, h_e, 0.0), axis=0))
             p_e = tl.load(p_ptr + e_offs, mask=mask_e, other=0.0).to(tl.float32)
-            p_e = (p_e.to(tl.int32, bitcast=True) + (rem_e << 12)).to(tl.float32, bitcast=True)
+            pe_i32 = p_e.to(tl.int32, bitcast=True)
+            rem_e = tl.where((pe_i32 & 0x7FFFFFFF) == 0, 0, rem_e)
+            p_e = (pe_i32 + (rem_e << 12)).to(tl.float32, bitcast=True)
             new_e = p_e - lr * (s_e + wd * p_e if HAS_WD else s_e)
             b_e = new_e.to(tl.uint32, bitcast=True)
             b20_e = (b_e + (tl.randint(seed, e_offs).to(tl.uint32) & 0xFFF)) & 0xFFFFF000
@@ -468,16 +492,20 @@ if _HAS_TRITON:
                 u_o = u_o * tl.load(gain_ptr)
             elif GAIN_MODE == 2:
                 u_o = u_o * tl.load(gain_ptr + o_offs, mask=mask_o, other=0.0)
-            s_o = u_o * update_gain if HAS_UG else u_o
             m_old_o = tl.load(move_i8_ptr + o_offs, mask=mask_o, other=0).to(tl.float32) * m_scale
             m_new_o = move_decay * m_old_o + (1.0 - move_decay) * u_o
+            s_o = m_new_o if USE_MOMENTUM else u_o
+            if HAS_UG:
+                s_o = s_o * update_gain
             if HIST:
                 a_o = tl.minimum(tl.abs(m_new_o) * hist_inv, 1.0)
                 h_o = (1.0 - hist_c) + hist_c * a_o * a_o
                 s_o = s_o * h_o
                 tl.atomic_add(hist_sum_ptr, tl.sum(tl.where(mask_o, h_o, 0.0), axis=0))
             p_o = tl.load(p_ptr + o_offs, mask=mask_o, other=0.0).to(tl.float32)
-            p_o = (p_o.to(tl.int32, bitcast=True) + (rem_o << 12)).to(tl.float32, bitcast=True)
+            po_i32 = p_o.to(tl.int32, bitcast=True)
+            rem_o = tl.where((po_i32 & 0x7FFFFFFF) == 0, 0, rem_o)
+            p_o = (po_i32 + (rem_o << 12)).to(tl.float32, bitcast=True)
             new_o = p_o - lr * (s_o + wd * p_o if HAS_WD else s_o)
             b_o = new_o.to(tl.uint32, bitcast=True)
             b20_o = (b_o + (tl.randint(seed, o_offs).to(tl.uint32) & 0xFFF)) & 0xFFFFF000
@@ -589,13 +617,13 @@ def _probe_triton_device(device: torch.device) -> bool:
                 else ((0, rem_i8),)
             )
             for kahan_bits, rem_dummy in kahan_modes:
-                for has_wd in (False, True):
+                for has_wd, momentum in ((False, False), (True, False), (False, True), (True, True)):
                     max_abs_i32.zero_()
                     _am5_weight_and_move_kernel[(1,)](
                         p_dummy, rem_dummy, work, move_i8, move_scale, lr, stats, u_sq,
-                        max_abs_i32, 0.01 if has_wd else 0.0, 63.0 / 64.0, 12345,
+                        max_abs_i32, 0.01 if has_wd else 0.0, 0.9 if momentum else 63.0 / 64.0, 12345,
                         numel, float(numel), HAS_WD=has_wd, DTYPE_CODE=dtype_code,
-                        KAHAN_BITS=kahan_bits, BLOCK=1024,
+                        KAHAN_BITS=kahan_bits, BLOCK=1024, USE_MOMENTUM=momentum,
                     )
                     assert torch.isfinite(p_dummy.float()).all()
         # RulzTrainer: Keel 5's gains, on the weights a LoRA trains in (bf16, int8 Kahan) and fp32
@@ -621,14 +649,17 @@ def _probe_triton_device(device: torch.device) -> bool:
                     assert torch.isfinite(p_dummy.float()).all()
         rem_u8 = torch.zeros(((numel + 1) // 2,), dtype=torch.uint8, device=device)
         p_bf16_dummy = torch.ones((rows, cols), dtype=torch.bfloat16, device=device)
-        for has_wd, gain_mode, gain in ((False, 0, None), (True, 0, None), (False, 2, gain_all)):
+        for has_wd, gain_mode, gain, momentum in ((False, 0, None, False), (True, 0, None, False),
+                                                  (False, 2, gain_all, False), (False, 0, None, True),
+                                                  (True, 0, None, True)):
             max_abs_i32.zero_()
             _am5_weight_and_move_k4_kernel[(1,)](
                 p_bf16_dummy, rem_u8, work, move_i8, move_scale, lr, stats, u_sq,
-                max_abs_i32, 0.01 if has_wd else 0.0, 63.0 / 64.0, 12345,
+                max_abs_i32, 0.01 if has_wd else 0.0, 0.9 if momentum else 63.0 / 64.0, 12345,
                 numel, float(numel), HAS_WD=has_wd, HALF_BLOCK=512,
                 gain_ptr=gain, update_gain=0.5, GAIN_MODE=gain_mode, HAS_UG=gain_mode != 0,
                 hist_sum_ptr=hist_sum if gain_mode else None, hist_c=0.5, hist_inv=1.0, HIST=gain_mode != 0,
+                USE_MOMENTUM=momentum,
             )
             assert torch.isfinite(p_bf16_dummy.float()).all()
         _am5_quantize_move_sr_kernel[(1,)](
@@ -663,6 +694,8 @@ class Automagic5(Automagic3):
        normalizes each tensor's update to unit RMS.
 
     2. Pooled raw-gradient cosine-SNR lr controller (fixes v4's explosion).
+       With beta1 above 0 the average below runs over about 1 / (1 - beta1)
+       steps and is itself the step (un-renormalized momentum).
        Each element keeps a 64-step EMA of its unit updates (``recent_move``),
        stored as per-tensor symmetric int8 with unbiased stochastic rounding
        (1 byte/param, matching v3's memory footprint). Before updating
@@ -689,6 +722,7 @@ class Automagic5(Automagic3):
         lr: float = 1e-6,
         min_lr: float = 1e-8,
         max_lr: float = 1e3,
+        beta1: float = 0.0,
         beta2: float = 0.999,
         eps: float = 1e-30,
         weight_decay: float = 0.0,
@@ -704,6 +738,8 @@ class Automagic5(Automagic3):
         seed: Optional[int] = None,
         batch: bool = True,
     ):
+        if not 0.0 <= beta1 < 1.0:
+            raise ValueError(f"beta1 ({beta1}) must be in [0, 1)")
         if not 0.0 <= move_decay < 1.0:
             raise ValueError(f"move_decay ({move_decay}) must be in [0, 1)")
         if not 0.0 <= snr_decay < 1.0:
@@ -715,7 +751,10 @@ class Automagic5(Automagic3):
         kahan_bits = 0 if not kahan else int(kahan_bits)
         if kahan_bits not in (0, 4, 8, 16):
             raise ValueError(f"kahan_bits ({kahan_bits}) must be 0, 4, 8, or 16")
-        self.move_decay = float(move_decay)
+        self.beta1 = float(beta1)
+        self.use_momentum = self.beta1 > 0.0
+        # With momentum the one int8 buffer is both the step and what the lr controller compares the gradient with
+        self.move_decay = self.beta1 if self.use_momentum else float(move_decay)
         self.snr_decay = float(snr_decay)
         self.lr_rate = float(lr_rate)
         self.dir_decay = float(dir_decay)
@@ -1060,7 +1099,7 @@ class Automagic5(Automagic3):
                 new_v_vec.mul_(torch.where(torch.dot(new_v_vec, dom_v) >= 0.0, 1.0, -1.0))
                 u_norm = new_u.norm()
                 v_norm = new_v_vec.norm()
-                dir_alpha = 1.0 - self.dir_decay
+                dir_alpha = 1.0 - self.dir_decay  # (step 0 too: the module docstring says why)
                 u_w = dir_alpha * (u_norm > 1e-12).to(torch.float32)
                 v_w = dir_alpha * (v_norm > 1e-12).to(torch.float32)
                 new_dom_u = dom_u * (1.0 - u_w) + (new_u / u_norm.clamp(min=1e-12)) * u_w
@@ -1163,7 +1202,7 @@ class Automagic5(Automagic3):
             else:
                 gain_mode, gain = 2, gain.expand(p.shape).contiguous()
         gains = dict(gain_ptr=gain, update_gain=float(update_gain) if update_gain is not None else 1.0,
-                     GAIN_MODE=gain_mode, HAS_UG=update_gain is not None)
+                     GAIN_MODE=gain_mode, HAS_UG=update_gain is not None, USE_MOMENTUM=self.use_momentum)
         hist_c, hist_inv = self._history_scale(self._history_age(state)) if self.history > 0.0 else (0.0, 0.0)
         hist_sum = None
         if hist_c > 0.0:
@@ -1316,7 +1355,7 @@ class Automagic5(Automagic3):
                 new_v.mul_(torch.where(torch.dot(new_v, dom_v) >= 0.0, 1.0, -1.0))
                 u_norm = new_u.norm()
                 v_norm = new_v.norm()
-                dir_alpha = 1.0 - self.dir_decay
+                dir_alpha = 1.0 - self.dir_decay  # (step 0 too: the module docstring says why)
                 u_w = dir_alpha * (u_norm > 1e-12).to(torch.float32)
                 v_w = dir_alpha * (v_norm > 1e-12).to(torch.float32)
                 # (RulzTrainer: u_w and v_w multiply, as in the fused path; upstream's alpha=u_w read each 0-dim
@@ -1365,6 +1404,8 @@ class Automagic5(Automagic3):
             update.mul_(gain)
 
         recent_move.mul_(self.move_decay).add_(update, alpha=1.0 - self.move_decay)
+        if self.use_momentum:  # step along the average (a copy: the rounding below changes it in place)
+            update = recent_move.clone()
         if self.history > 0.0:  # a step size only too: the recent moves and the vote keep the ungated update
             hist_c, hist_inv = self._history_scale(self._history_age(state))
             if hist_c > 0.0:
@@ -1387,16 +1428,19 @@ class Automagic5(Automagic3):
         elif p.dtype == torch.bfloat16 and self.kahan_bits > 0:
             rem = self._get_kahan_rem(p, state)
             p_bits = p.to(torch.float32).view(torch.int32)
+            # A leftover remainder at a weight of exactly 0 is dropped: a negative one would wrap the bits into a NaN
+            # that rounds back to 0 every step
+            nz = (p_bits & 0x7FFFFFFF) != 0
             if self.kahan_bits == 16:
-                new_p_fp32 = (p_bits + rem.to(torch.int32)).view(torch.float32)
+                new_p_fp32 = (p_bits + rem.to(torch.int32).mul_(nz)).view(torch.float32)
             elif self.kahan_bits == 8:
-                new_p_fp32 = (p_bits + (rem.to(torch.int32) << 8)).view(torch.float32)
+                new_p_fp32 = (p_bits + (rem.to(torch.int32) << 8).mul_(nz)).view(torch.float32)
             else:
                 packed = rem.to(torch.int32)
                 lo = ((packed & 0xF) ^ 8) - 8
                 hi = (((packed >> 4) & 0xF) ^ 8) - 8
                 rem_flat = torch.stack((lo, hi), dim=-1).reshape(-1)[: p.numel()].view_as(p)
-                new_p_fp32 = (p_bits + (rem_flat << 12)).view(torch.float32)
+                new_p_fp32 = (p_bits + (rem_flat << 12).mul_(nz)).view(torch.float32)
             if wd != 0.0:
                 update.add_(new_p_fp32, alpha=wd)
             new_p_fp32.addcmul_(update, lr_t, value=-1.0)
@@ -1569,6 +1613,8 @@ class Automagic5(Automagic3):
                                      for g in gains]))
 
         recent_move.mul_(self.move_decay).add_(update, alpha=1.0 - self.move_decay)
+        if self.use_momentum:  # step along the average (a copy: the rounding below changes it in place)
+            update = recent_move.clone()
         gate = None
         if self.history > 0.0:  # (each tensor's own warm-up and noise level; one pair of numbers when they agree)
             scales = [self._history_scale(self._history_age(st)) for st in states]
@@ -1603,10 +1649,11 @@ class Automagic5(Automagic3):
             rems = [self._get_kahan_rem(p, st) for p, st in zip(ps, states)]
             rem = torch.stack(rems)
             p_bits = pw.to(torch.float32).view(torch.int32)
+            nz = (p_bits & 0x7FFFFFFF) != 0  # (as in _update_param: no remainder on a weight of exactly 0)
             if self.kahan_bits == 16:
-                new_p_fp32 = (p_bits + rem.to(torch.int32)).view(torch.float32)
+                new_p_fp32 = (p_bits + rem.to(torch.int32).mul_(nz)).view(torch.float32)
             else:
-                new_p_fp32 = (p_bits + (rem.to(torch.int32) << 8)).view(torch.float32)
+                new_p_fp32 = (p_bits + (rem.to(torch.int32) << 8).mul_(nz)).view(torch.float32)
             if wd != 0.0:
                 update.add_(new_p_fp32, alpha=wd)
             new_p_fp32.addcmul_(update, lr_t, value=-1.0)
@@ -1663,6 +1710,17 @@ class Automagic5(Automagic3):
         mat.baddbmm_(proj_row, (hv * (-bv)).unsqueeze(1))
 
     # ----------------------------------------------------------- optimizer API
+
+    @torch.no_grad()
+    def unify_pool_lrs(self) -> None:
+        """Give every vote pool one rate again, the median of its tensors' (RulzTrainer): a relay race hands over another
+        optimizer's state tensor by tensor, and that one's pools may be split differently (automagic_depth_rates)."""
+        for _, pool_params, _, _ in self._pools:
+            lrs = [st["lr"] for p in pool_params if (st := self.state.get(p)) and "lr" in st]
+            if lrs:
+                med = torch.stack([t.to(lrs[0].device) for t in lrs]).median()
+                for t in lrs:
+                    t.copy_(med)
 
     def _apply_group_votes(self) -> None:
         for pi, (group, pool_params, _, _) in enumerate(self._pools):
@@ -1821,6 +1879,11 @@ class Automagic5(Automagic3):
                     lrs.append(lr_src)
             if lrs:
                 dev = lrs[0].device
+                spread = torch.stack([t.to(torch.float32).to(dev) for t in lrs])
+                lo, hi = float(spread.min()), float(spread.max())
+                if hi > lo * 1.001:  # (saved with separate rates by depth, or by Automagic 4: they become one)
+                    log.info("Automagic 5: the saved learning rates of %d tensors (%.2e to %.2e) go on as one, their "
+                             "median; automagic_depth_rates keeps early and late layers apart", len(lrs), lo, hi)
                 pool_med[pi] = (
                     torch.stack([t.to(torch.float32).to(dev) for t in lrs])
                     .log_()

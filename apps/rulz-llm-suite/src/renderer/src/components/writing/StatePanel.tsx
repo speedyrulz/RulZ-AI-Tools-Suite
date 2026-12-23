@@ -40,7 +40,7 @@ export function StatePanel() {
   const state = useNovel((s) => s.state)
   const target = useNovel((s) => s.target)
   const lastSceneId = useNovel((s) => s.lastSceneId)
-  const gen = useNovel((s) => s.gen)
+  const generating = useNovel((s) => !!s.gen)
   const [view, setView] = useState<View>('before')
   const [notes, setNotes] = useState<string[]>([])
   const [editing, setEditing] = useState<string | null>(null)
@@ -152,7 +152,7 @@ export function StatePanel() {
       <PanelSection
         title="Tracked state"
         action={
-          <Button size="sm" disabled={readOnly || !!gen} title={why ?? (scene ? `Record changes in "${scene.title}"` : 'Open a scene first')} onClick={() => scene && void useNovel.getState().updateState(scene.id)}>
+          <Button size="sm" disabled={readOnly || generating} title={why ?? (scene ? `Record changes in "${scene.title}"` : 'Open a scene first')} onClick={() => scene && void useNovel.getState().updateState(scene.id)}>
             Update state
           </Button>
         }

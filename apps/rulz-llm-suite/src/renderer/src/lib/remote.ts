@@ -412,6 +412,7 @@ export interface RentalActions {
   stopUsing: boolean
   forget: boolean
   setupEngine: boolean
+  forgetHostKey: boolean
   keepRunning: boolean
   extendCap: boolean
   autoStopSettings: boolean
@@ -428,6 +429,7 @@ export function rentalActions(r: Rental): RentalActions {
     stopUsing: r.origin === 'attached' && !gone,
     forget: gone,
     setupEngine: r.rentalStatus === 'running' && r.ssh.state === 'ok' && r.engine.state !== 'ready' && r.engine.state !== 'working',
+    forgetHostKey: r.rentalStatus === 'running' && r.ssh.state === 'failed' && r.ssh.hostKeyChanged === true,
     keepRunning: r.countdown !== null,
     extendCap: !gone && r.capAt !== null,
     autoStopSettings: !gone
@@ -517,12 +519,6 @@ export interface HostChoice {
   valid: boolean
   /** Why not, in a sentence; '' when valid. */
   why: string
-}
-
-/** Does a model id name a remote model (the run then uses rentals only); a local one runs on this PC only. */
-export function hostKindFor(modelId: string | null | undefined): 'local' | 'vast' | 'cloud' {
-  if (modelId && isCloudModelId(modelId)) return 'cloud'
-  return isRemoteModelId(modelId) ? 'vast' : 'local'
 }
 
 /** The model a batch run uses: the one in the RE settings if the list has it, else the active one (the batch store's rule). */
@@ -677,9 +673,6 @@ export function loadPlan(modelId: string, rentals: Rental[]): LoadPlan {
   if (!running.length) return { kind: 'go', sentence: 'No vast.ai instance is running. Start or rent one on the vast.ai page, then set this model up on it.' }
   return { kind: 'go', sentence: 'No running vast.ai instance has this model set up. Set it up on the vast.ai page.' }
 }
-
-/** Remote models that are loaded, shown with their host: the badge text. */
-export const hostBadge = (host: { label: string } | undefined): string => (host ? host.label : 'This PC')
 
 /** A sentence for the chat banner of a pool-owned chat. */
 export const POOL_CHAT_TEXT = 'A batch run is using this chat'

@@ -667,6 +667,7 @@ class Renderer:
         self.workflow = workflow
         self.model_node = job.get("model_node")
         calibrate.register_job_files(files)
+        self.extra_files = files.get("extra_files") or []
         self.runner = calibrate.WorkflowRunner(work_dir)
         self.output_dir = Path(work_dir) / "output"
         self.temp_dir = Path(work_dir) / "temp"
@@ -681,7 +682,7 @@ class Renderer:
 
         cal = self._cal
         model_path = Path(model_path)
-        cal.register_job_files({"model": model_path, "extra_files": []})
+        cal.register_job_files({"model": model_path, "extra_files": self.extra_files})
         col = cal.Collector([], timestep_samples=1, steps=max(j["steps"] for j in jobs))
         col.capture = []
         col.track_vram = True

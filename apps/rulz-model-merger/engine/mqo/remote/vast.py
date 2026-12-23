@@ -680,11 +680,13 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
         return min(max_hours - used, (max_cost - used * rate) / rate) * 3600
 
     def copy_file(source, target, *, recursive=False, check=True, per=3600):
+        """``per``: time limit of this copy in seconds; None for big files, which only the caps limit (a slow upload
+        takes hours, and ssh's keep-alive ends a dead connection)."""
         left = remaining()
         if left <= 0:
             raise _CapReached()
         try:
-            return _scp(host, port, source, target, recursive=recursive, check=check, timeout=min(per, left), known_hosts=known_hosts)
+            return _scp(host, port, source, target, recursive=recursive, check=check, timeout=left if per is None else min(per, left), known_hosts=known_hosts)
         except subprocess.TimeoutExpired:
             if remaining() <= 0:
                 raise _CapReached() from None
@@ -707,7 +709,7 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
         """Copy the remote folder ``name`` into ``target`` through a staging folder. True when it all arrived."""
         for _ in range(attempts):
             stage.mkdir(parents=True, exist_ok=True)
-            result = copy_file(f"root@{host}:{REMOTE}/{name}", stage, recursive=True, check=False)
+            result = copy_file(f"root@{host}:{REMOTE}/{name}", stage, recursive=True, check=False, per=None)
             got = stage / name
             if result.returncode == 0 and got.is_dir() and (required is None or (got / required).is_file()):
                 shutil.copytree(got, target, dirs_exist_ok=True)
@@ -890,7 +892,7 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
                             # with a quoted mv.
                             plain = f"{REMOTE}/inputs/.upload-{n}"
                             remote("mkdir -p " + shlex.quote(remote_path.rsplit("/", 1)[0]))
-                            copy_file(local, f"root@{host}:{plain}")
+                            copy_file(local, f"root@{host}:{plain}", per=None)
                             remote(f"mv -f -- {shlex.quote(plain)} {shlex.quote(remote_path)}")
                         from mqo import packs
                         total = 0

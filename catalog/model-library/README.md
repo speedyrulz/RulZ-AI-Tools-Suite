@@ -35,7 +35,8 @@ hashing and file actions carry on while the page is drawn again.
   Problems and Runs, with counts), **Space** and **Holding**. At its foot: Help, the theme and Settings. Under 1240
   pixels wide the rail shows icons only; under 700 pixels the places move to a bar at the bottom.
 - **What runs now** (a scan, hashing, a re-check, a file action) shows in the rail on every page, with **Pause** and
-  **Cancel**. Under it, the free space of each drive that holds a folder you scan.
+  **Cancel**. Under it, the free space of each drive that holds a folder you scan. In a narrow window it is a ring:
+  click it for the text and the buttons.
 - **Search** is in the rail: **Ctrl+K** jumps to it.
 - **Rescan** and **Hash all** are at the top of the Library; **Check a workflow** and **Export CSV** are in its **...**
   menu. The selected file's panel stays beside the table, and on a narrower window it slides in from the right.
@@ -363,6 +364,7 @@ What you can find there:
   `notes.json` cannot be read, the app changes nothing in it, notes become read-only, and a message at the top of the
   page says so; when the backup is good, **Use the backup** puts it back and keeps the unreadable file as
   `notes.json.broken-<date>`.
+- `holding-folders.json`: the holding folders in use, so files you deleted stay listed after you remove a source.
 - `previews/`: Civitai pictures downloaded when **Download Civitai preview pictures** is on.
 - `app.lock`: lets the app tell that it is already running. It is empty; do not delete it while the app runs.
 - `settings.json.broken-<date>`, `settings.json.bak.broken-<date>` and `index.sqlite.broken-<date>`: a file the app

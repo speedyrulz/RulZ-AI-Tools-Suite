@@ -47,7 +47,7 @@ import type { MergeRecipe } from '@shared/merge'
 import { PURE_A_NAME, PURE_A_TEMP_NAME, type PureARender } from '@shared/scores'
 import { comboOptions, parseCapabilities } from '../comfy/parse'
 import { placeReferences, pureARecipe, quietly, referenceName, referenceTempName } from './references'
-import { renderPrompt, sleep, stopPrompt, wakeUp, type GridClient, type RenderState } from './render'
+import { ConnectionLost, renderPrompt, sleep, stopPrompt, wakeUp, type GridClient, type RenderState } from './render'
 import { ScoreStore } from './scoreStore'
 import { filesOf, ONE_PAGE, pageCountOf, sameCard, serverDifference, twoCardRecordReadable, twoGpuProblems } from './twoGpu'
 import { blockNodeOptions } from '../merge/inspect'
@@ -120,6 +120,8 @@ interface Ctx {
   info: GridTemplateInfo
   serverVersion: string | null
   blockInputs: string[] | null
+  /** Model file sweeps: the server's own spelling of a file (backslashes on Windows), by its name with forward slashes. */
+  serverNames: Map<string, string>
   /** [the server the sweep was started on, the second server]. */
   lanes: Lane[]
   writing: Promise<void>
@@ -629,6 +631,7 @@ export class GridService extends EventEmitter {
       template: Record<string, unknown>
       info: GridTemplateInfo
       blockInputs: string[] | null
+      serverNames: Map<string, string>
       check: (objectInfo: Record<string, unknown>) => Promise<{ error: string | null }>
     }
   ): Promise<{ client: GridClient; lanes: GridLane[] }> {
@@ -795,16 +798,29 @@ export class GridService extends EventEmitter {
     // An empty LoRA list skips the LoRA check, so a first LoRA added to an empty folder would never be looked for.
     const lorasUnlisted =
       !modelFile && (checked.loras ?? []).some((l) => !!l.name) && parseCapabilities(objectInfo).loras.length === 0
+    let refetched = false
     if (wasCached && ((checkedInfo.error !== null && checkedInfo.onlyMissingFiles) || lorasUnlisted)) {
       objectInfo = await this.objectInfo(url, client, true)
+      refetched = true
       checkedInfo = await check(objectInfo)
     }
     if (checkedInfo.error !== null) throw new Error(checkedInfo.error)
     const blockInputs = checkedInfo.blockInputs
+    // The own server's files are checked on disk, so a cached node list may still lack one: its spelling is needed too.
+    const lacksModel = (names: string[]): boolean => {
+      const have = new Set(names.map(normalizeModelName))
+      return (req.axis.models as string[]).some((m) => !have.has(m))
+    }
+    let unetNames = modelFile ? (unetNamesFromObjectInfo(objectInfo) ?? []) : []
+    if (modelFile && wasCached && !refetched && lacksModel(unetNames)) {
+      const fresh = await this.objectInfo(url, client, true).catch(() => null)
+      if (fresh) unetNames = unetNamesFromObjectInfo(fresh) ?? []
+    }
+    const serverNames = new Map(unetNames.map((n) => [normalizeModelName(n), n]))
     const template = recOf(json)
 
     this.checkpoint(start)
-    const two = start ? await this.startSecond(req, start, { conn, objectInfo, template, info, blockInputs, check: (i) => check(i, false) }) : null
+    const two = start ? await this.startSecond(req, start, { conn, objectInfo, template, info, blockInputs, serverNames, check: (i) => check(i, false) }) : null
     const id = this.newId()
     if (!ID_PATTERN.test(id)) throw new Error('The grid id is not valid.')
     const dir = join(this.d.gridsDir, id)
@@ -837,6 +853,7 @@ export class GridService extends EventEmitter {
       info,
       serverVersion: conn.version,
       blockInputs,
+      serverNames,
       lanes: two
         ? [newLane(0, client, true, new Set(two.lanes[0].pages)), newLane(1, two.client, true, new Set(two.lanes[1].pages))]
         : [newLane(0, client, conn.own, null)],
@@ -853,7 +870,9 @@ export class GridService extends EventEmitter {
       // The same text that was parsed and checked above.
       await writeFile(join(dir, 'template.json'), templateText, 'utf8')
       this.checkpoint(start)
-      await this.persist(ctx)
+      await this.persist(ctx).catch((e: Error) => {
+        throw new Error(`The grid could not be saved: ${e.message}`)
+      })
       this.checkpoint(start)
     } catch (e) {
       // A sweep that never ran leaves no folder behind.
@@ -1013,10 +1032,10 @@ export class GridService extends EventEmitter {
   /**
    * The lane ends without a cancel (its connection is lost, or the other server is gone), but its server may still be there and
    * render: the prompt it was sent is taken back. Tried once in the background, with the timeouts of the client, so the end of
-   * the sweep neither waits for it nor depends on it. Only on the app's own servers.
+   * the sweep neither waits for it nor depends on it.
    */
   private dropPrompt(lane: Lane): void {
-    if (lane.own) void stopPrompt(lane, true).catch(() => undefined)
+    void stopPrompt(lane, lane.own).catch(() => undefined)
   }
 
   // ---------------------------------------------------------------- two cards: the end of a lane
@@ -1111,6 +1130,8 @@ export class GridService extends EventEmitter {
       }
     } catch (e) {
       ctx.refError ??= `Model A alone could not be rendered on ${state.card.name}: ${(e as Error).message}`
+      // The server may only be silent: its prompt should not go on unseen.
+      if (e instanceof ConnectionLost) this.dropPrompt(lane)
     }
   }
 
@@ -1176,12 +1197,13 @@ export class GridService extends EventEmitter {
   }
 
   /** The prompt of one cell. Throws a plain message when the cell has no value or the workflow does not fit. */
-  private cellPrompt(req: GridRequest, f: Pick<Ctx, 'template' | 'info' | 'blockInputs'>, cell: GridCellRef): Record<string, unknown> {
+  private cellPrompt(req: GridRequest, f: Pick<Ctx, 'template' | 'info' | 'blockInputs' | 'serverNames'>, cell: GridCellRef): Record<string, unknown> {
     const axis = req.axis
     if (axis.kind === 'modelFile') {
       const model = axis.models?.[Math.round(axis.values[cell.col])]
       if (!model) throw new Error('This column has no model file.')
-      return (this.tpl().buildModelFilePrompt ?? buildModelFilePrompt)(f.template, f.info, model, gridCellPrompt(req, cell.row), gridCellSeed(req, cell.row))
+      const name = f.serverNames.get(model) ?? model
+      return (this.tpl().buildModelFilePrompt ?? buildModelFilePrompt)(f.template, f.info, name, gridCellPrompt(req, cell.row), gridCellSeed(req, cell.row))
     }
     const yi = gridRowParts(req, cell.row).yi
     const missing = (v: unknown): boolean => typeof v !== 'number' || !Number.isFinite(v)
@@ -1298,6 +1320,7 @@ export class GridService extends EventEmitter {
       } catch (e) {
         if (lane.index === 0) {
           lane.cancelRequested = false
+          lane.cancelFailed = true
           throw e
         }
         // This server is only here for the sweep: ending it ends the prompt.

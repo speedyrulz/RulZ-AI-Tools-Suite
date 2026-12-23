@@ -640,6 +640,10 @@ class SendManager:
             if (row is None and self._confirmed_gone(iid)) or (row is not None and not row["billing"] and row["status"] != "running"):
                 self._drop_pending(iid)
                 continue
+            if any(x["instance"] == iid and x["state"] in LIVE for x in self._all()):
+                self._drop_pending(iid)  # a Retry, or another send, uses the instance now: its own end decides
+                self._warn(p["send"], "stop", None)
+                continue
             verdict, why = self._stop_verdict(iid)
             if verdict == "stop":
                 self._drop_pending(iid)
@@ -1095,6 +1099,8 @@ class SendManager:
                 x["queued"] = x["queueing"] = None  # nothing of it is queued or running: it queues once more
                 x["entry"] = None
         self._mut(sid, change)
+        with self._edit() as data:  # a stop that did not get through is asked for again: not under this try
+            data["stops"] = [x for x in data["stops"] if x["instance"] != s["instance"] or not x.get("failed")]
         with self._guard:
             self._cancel.pop(sid, None)
         return self.get(sid)
@@ -1821,8 +1827,14 @@ class SendManager:
         if not snap.get("ok"):
             raise _Retry(snap.get("error") or "the instance did not answer")
         have, marks = set(snap.get("datasets") or []), snap.get("dataset_marks") or {}
+
+        def there(d) -> bool:  # as _w_datasets decides it: one that changed goes beside the old, so it needs its room
+            if d["name"] not in have or d.get("kind") == "files" or not Path(d["path"]).exists():
+                return d["name"] in have
+            digest = remote.dataset_digest(Path(d["path"]))
+            return digest in (marks.get(d["name"]), marks.get(f"{d['name']}_{digest[:8]}"))
         need = sum(f["bytes"] for f in files) + sum(d["bytes"] for d in plan.datasets
-                                                    if d.get("kind") != "hf_zip" and d["name"] not in have)
+                                                    if d.get("kind") != "hf_zip" and not there(d))
         for d in plan.datasets:  # a zip from Hugging Face: the zip and its unpacked copy are there at once
             if d.get("kind") == "hf_zip":
                 mark = hf_mark(d)
@@ -1864,6 +1876,8 @@ class SendManager:
                     raise _Fatal(f"The dataset folder {local.name} is no longer here.")
                 digest = remote.dataset_digest(local)
                 final = name
+                if name not in have or marks.get(name) == digest:  # (an earlier try may have gone beside it)
+                    self._mut(sid, lambda x, a=name: x["renames"].pop(a, None))
                 if name in have and marks.get(name) == digest:
                     done += size
                     continue
@@ -1903,6 +1917,8 @@ class SendManager:
         """_hf_zip's dataset part; returns the folder's name on the instance."""
         sid, name, src = s["id"], ds["name"], ds["source"]
         mark, final = hf_mark(ds), name
+        if name not in have or marks.get(name) == mark:  # (an earlier try may have gone beside it)
+            self._mut(sid, lambda x, a=name: x["renames"].pop(a, None))
         if name in have and marks.get(name) == mark:
             return final
         if name in have:
@@ -2219,7 +2235,10 @@ class SendManager:
         return job
 
     def _entry(self, s: dict, config: dict) -> dict:
-        modes = kinds_for(s["after"], self.fleet.read()["settings"]["download"])
+        rules = self.fleet.read()["settings"]["download"]
+        modes = kinds_for(s["after"], rules)
+        if modes and "states" not in rules and self.fleet.interruptible({"instance": s["instance"]}):
+            modes["states"] = "during"  # Automatic on an interruptible rental: "at the end" would be less than that
         if isinstance(config, dict) and "job_name" in config:  # (the send's name, which the check may have numbered)
             config = dict(config, job_name=s["job"])
         try:
@@ -2285,7 +2304,9 @@ class SendManager:
         if rec is not None or found == "running":
             self._advance(sid, "queue", "queued")
             return
-        line = next((r for r in q["recent"] if r.get("id") == sid), None)
+        # (a line from before this queueing is an earlier try's, which Retry left behind: it says nothing about this one)
+        line = next((r for r in q["recent"] if r.get("id") == sid
+                     and (r.get("time") or 0) >= (s.get("queueing") or 0)), None)
         if line and line.get("error"):
             self._fail(sid, f"The instance refused the run: {clean(line['error'])}", step="queue")
             return

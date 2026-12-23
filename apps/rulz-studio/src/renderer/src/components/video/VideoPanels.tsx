@@ -1,4 +1,5 @@
 import type { LoraInfo } from '@shared/types'
+import { FreeMemoryButton } from '../FreeMemoryButton'
 import { MAX_SEED } from '@shared/types'
 import { EXTEND_MIN_FRAMES, EXTEND_OVERLAP, VIDEO_FRAME_STEP, VIDEO_MAX_FRAMES, VIDEO_MAX_SECONDS, VIDEO_MIN_SECONDS, extendMaxLength, extendProblem } from '@shared/video'
 import { AlertTriangle, ChevronDown, Clapperboard, Dices, FolderOpen, Loader2, Plus, Search, StretchHorizontal, X } from 'lucide-react'
@@ -615,6 +616,7 @@ export function VideoPreview() {
       {job && !clip && (
         <div className="space-y-1.5">
           <ProgressBar value={jobFraction(job)} />
+          <FreeMemoryButton job={job} />
           <div className="flex justify-between text-xs text-faint tabular-nums">
             <span>{job.progress && left !== 'Decoding' ? `Step ${job.progress.value} of ${job.progress.max}` : (job.waitReason ?? '')}</span>
             {left && <span aria-label="Time left">{left}</span>}

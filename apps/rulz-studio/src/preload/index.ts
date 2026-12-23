@@ -37,6 +37,7 @@ const api: StudioApi = {
     cancel: call('queue.cancel'),
     cancelBatch: call('queue.cancelBatch'),
     cancelAll: call('queue.cancelAll'),
+    freeMemory: call('queue.freeMemory'),
     clearFinished: call('queue.clearFinished')
   },
   library: {

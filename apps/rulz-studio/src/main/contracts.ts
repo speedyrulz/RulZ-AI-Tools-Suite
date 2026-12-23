@@ -123,8 +123,9 @@ export interface ComfyClient {
   deletePending(promptIds: string[]): Promise<void>
   /** Interrupts the running prompt only if it is the given one (checked against /queue first). */
   interruptIfRunning(promptId: string): Promise<boolean>
-  /** POST /free: the server lets go of the models it keeps, once nothing runs. Only ever sent to a rental, which runs
-   *  nothing but Studio's jobs. Optional like modelFolders. */
+  /** POST /free: the server lets go of the models it keeps, once nothing runs. Studio sends it by itself only to a
+   *  rental, which runs nothing but its jobs; to the user's own server only when they ask (Scheduler.freeMemory).
+   *  Optional like modelFolders. */
   freeMemory?(): Promise<void>
   /** GET /view; resolves null on 404. */
   fetchFile(file: { filename: string; subfolder: string; type: string }): Promise<Uint8Array | null>
@@ -305,6 +306,9 @@ export interface Scheduler {
   cancel(jobId: string): Promise<void>
   cancelBatch(batchId: string): Promise<void>
   cancelAll(): Promise<void>
+  /** The user asks ComfyUI to unload the models it keeps, for a waiting job whose canFreeMemory is set. Asks only
+   *  servers whose queue is empty at that moment; throws in plain words when none was asked. */
+  freeMemory(jobId: string): Promise<void>
   clearFinished(): void
 }
 

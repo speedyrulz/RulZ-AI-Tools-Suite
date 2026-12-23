@@ -263,6 +263,14 @@ def most_bytes(shared, a, rank):
     return total
 
 
+def same_table(x, y):
+    """Equal shape and values. Compared as float64: torch cannot compare fp8 with another type."""
+    import torch
+
+    x, y = (t.to(torch.float64) if t.is_floating_point() else t for t in (x, y))
+    return x.shape == y.shape and torch.equal(x, y)
+
+
 def extract(a, b, rank, progress=lambda done, total: None, room=None):
     """({key: tensor}, summary). `room` checks the disk for the most bytes the file can have."""
     import torch
@@ -313,7 +321,7 @@ def extract(a, b, rank, progress=lambda done, total: None, room=None):
             diffs += 1
         del d
         progress(i + 1, len(shared))
-    tables = sum(1 for k, v in a.tables.items() if k in b.tables and not (v.shape == b.tables[k].shape and torch.equal(v, b.tables[k])))
+    tables = sum(1 for k, v in a.tables.items() if k in b.tables and not same_table(v, b.tables[k]))
     if not tensors:
         raise Stop("Nothing to extract: B has the same weights as A. Nothing was saved.")
     one_sided = sorted((set(a.weights) | set(a.tables) | a.unused) ^ (set(b.weights) | set(b.tables) | b.unused))

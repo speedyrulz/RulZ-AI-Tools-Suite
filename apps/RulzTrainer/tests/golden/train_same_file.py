@@ -11,7 +11,7 @@ placeholders: the proof is about the files written, the merge checks are tested 
 machine's GPUs on both sides (webui._gpus for the page, the GPU hook for the draft).
 
 The race row with a long number: on the classic page the settings text is typed (the page parses it at full precision)
-and the page is reloaded before its files are taken (the reload formats the row with 6 significant digits, as a PATCH
+and the page is reloaded before its files are taken (the reload formats the row anew, as a PATCH
 does at once); the classic Save before the reload is recorded too (`before_reload`), as the listed difference.
 
 python train_same_file.py <out.json> [case,case]"""

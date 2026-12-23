@@ -257,6 +257,9 @@ export function pendingMessage(n: number): string | null {
 
 export const isPlanJobRunning = (job: GuidedPlanJob): boolean => ['queued', 'waiting', 'writing'].includes(job.status)
 
+/** A job the computer lost (RulZ LLM Suite was closed or restarted while it ran). */
+export const JOB_GONE_MESSAGE = 'The computer no longer has this job, so it may not have finished.'
+
 export function planJobTitle(job: GuidedPlanJob): string {
   if (job.status === 'queued') return 'Waiting for the computer…'
   if (job.status === 'waiting') return 'Waiting for the model…'
@@ -337,6 +340,11 @@ export function actGuideOfDraft(d: ActDraft): { guide: GuidedActGuide } | { prob
   const guide: GuidedActGuide = { split: d.split, list: d.list.map((a) => ({ id: a.id, name: a.name, summary: a.summary, chapters: d.split === 'author' ? actCountOf(a.chapters) : null })) }
   const problem = actGuideProblem(guide, { newIds: true })
   return problem ? { problem } : { guide: cleanActGuide(guide) }
+}
+
+/** The draft as a new guide, after the guide it was started from was removed: the old act ids mean nothing any more. */
+export function newActDraft(d: ActDraft): ActDraft {
+  return { ...d, list: d.list.map((a) => ({ ...a, id: '' })) }
 }
 
 /** The acts' counts added up (author split); a count that is not a number counts as 0. */

@@ -8,7 +8,7 @@ from typing import Any
 
 from nicegui import run, ui
 
-from .common import (copy_path, flag_label, flag_tone, fmt_date, fmt_size, kind_label, notify_error, notify_ok,
+from .common import (copy_path, flag_label, flag_tone, fmt_date, fmt_size, kind_label, notify_error, notify_ok, page_slot,
                      open_in_explorer)
 
 
@@ -148,7 +148,7 @@ class ProblemsTab:
                 'not repaired, moved or deleted.')
         self._accept_key = key
         if self._accept_dialog is None:  # made once and reused
-            with ui.dialog() as dialog, ui.card().classes('rulz-card p-4 gap-3 max-w-[560px]'):
+            with page_slot(), ui.dialog() as dialog, ui.card().classes('rulz-card p-4 gap-3 max-w-[560px]'):
                 ui.label('Accept the new contents?').classes('rz-title')
                 self._accept_text = ui.label(text).classes('text-sm')
                 with ui.row().classes('w-full justify-end gap-2'):

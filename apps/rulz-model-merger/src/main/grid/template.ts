@@ -11,17 +11,22 @@ const LOADER_CLASSES = ['UNETLoader', 'CheckpointLoaderSimple']
 const IMAGE_OUTPUT_CLASSES = ['SaveImage', 'PreviewImage']
 /** Video outputs: used only when there is no image output; their decoded frames are previewed as images. */
 const VIDEO_OUTPUT_CLASSES = ['SaveVideo', 'SaveWEBM', 'SaveAnimatedWEBP', 'SaveAnimatedPNG', 'VHS_VideoCombine']
-const TEXT_KEYS = ['text', 'prompt', 'text_g', 't5xxl']
-/** Prompt inputs an encoder may carry side by side (SDXL: text_g + text_l, Flux: clip_l + t5xxl). */
-const SIBLING_KEYS = ['text', 'prompt', 'text_g', 'text_l', 'clip_l', 't5xxl']
+/**
+ * Prompt inputs of the encoders, the main one first. Some carry several side by side (SDXL: text_g + text_l, Flux: clip_l +
+ * t5xxl, SD3: + clip_g, HiDream: + llama, Kandinsky 5: qwen25_7b, HunyuanDiT: bert + mt5xl); Lumina 2 has
+ * user_prompt. The same names as TEXT_KEYS in the engine's calibrate.py.
+ */
+const TEXT_KEYS = ['text', 'prompt', 'text_g', 't5xxl', 'text_l', 'clip_l', 'clip_g', 'llama', 'qwen25_7b', 'bert', 'mt5xl', 'user_prompt']
 
 /** The main prompt input plus its siblings on the same node that hold a string or a link. */
 function promptInputNames(n: Node | undefined, main: string): string[] {
   if (!n) return [main]
-  return [main, ...SIBLING_KEYS.filter((k) => k !== main && (typeof n.inputs[k] === 'string' || isLink(n.inputs[k])))]
+  return [main, ...TEXT_KEYS.filter((k) => k !== main && (typeof n.inputs[k] === 'string' || isLink(n.inputs[k])))]
 }
 /** Inputs the prompt walk does not follow (they never lead to the text). */
 const SKIP_KEYS = new Set(['model', 'clip', 'vae'])
+/** Inputs that carry a conditioning: positive, negative_A, conditioning_to, cond1 (but not a switch's `condition`). */
+const COND_KEY = /^(positive|negative|cond(?!ition(?!ing)))/i
 const SEED_KEYS = ['seed', 'noise_seed']
 
 const UI_FORMAT_ERROR =
@@ -102,6 +107,19 @@ function bypassDeviceNodes(out: Nodes): void {
     delete out[id]
     for (const m of Object.values(out)) {
       for (const [k, v] of Object.entries(m.inputs)) if (isLink(v) && v[0] === id) m.inputs[k] = [...src]
+    }
+  }
+}
+
+/** Replaces linked seeds and steps with a literal number (the linked one when it is found; mqo sets the real one). */
+function literalSeedsAndSteps(out: Nodes): void {
+  for (const n of Object.values(out)) {
+    for (const key of [...SEED_KEYS, 'steps']) {
+      const v = n.inputs[key]
+      if (!isLink(v)) continue
+      const hit = resolveNumber(out, v[0], new Set(), key === 'steps' ? ['steps'] : SEED_KEYS)
+      // The engine only sets whole numbers.
+      n.inputs[key] = Math.round(hit ? (out[hit.id].inputs[hit.input] as number) : 1)
     }
   }
 }
@@ -196,15 +214,33 @@ function isSamplerLike(n: Node): boolean {
 
 function samplerEntryLink(n: Node): Link | null {
   if (isLink(n.inputs.positive)) return n.inputs.positive
-  if (/guider/i.test(n.class_type) && isLink(n.inputs.conditioning)) return n.inputs.conditioning
-  return null
+  if (!/guider/i.test(n.class_type)) return null
+  if (isLink(n.inputs.conditioning)) return n.inputs.conditioning
+  // DualCFGGuider: cond1 is the full prompt, cond2 the reference one.
+  return isLink(n.inputs.cond1) ? n.inputs.cond1 : null
 }
 
 /**
- * Breadth-first walk backward from `startId` for the first encoder-like node: one whose text / prompt (then text_g,
- * t5xxl) input is a string or a link. With `stopAtZeroOut` the walk does not pass through ConditioningZeroOut.
+ * The nodes the prompt walk goes to from `n`: only its conditioning inputs when it has any, so a mask or control image made
+ * by a text-driven detector is not followed. `wide` follows every input. At nodes that carry both conditionings
+ * (InpaintModelConditioning, ControlNetApplyAdvanced) the walk stays on its side, and an input named exactly `positive` goes
+ * before extra ones (positive_pose of WanAnimate2ToVideo). Same rule as _walk_inputs in the engine's calibrate.py.
  */
-function findEncoder(nodes: Nodes, startId: string, stopAtZeroOut: boolean): { id: string; input: string } | null {
+function walkInputs(n: Node, side: 'positive' | 'negative', wide: boolean): string[] {
+  const links = Object.entries(n.inputs).flatMap(([k, v]) => (isLink(v) && !SKIP_KEYS.has(k) ? [{ key: k.toLowerCase(), from: v[0] }] : []))
+  // Without a negative input such a node gives its positive conditioning on both outputs.
+  const other = side === 'positive' ? 'negative' : links.some((l) => l.key.startsWith('negative')) ? 'positive' : null
+  const mine = other ? links.filter((l) => !l.key.startsWith(other)) : links
+  const main = mine.filter((l) => l.key === side)
+  const cond = wide ? [] : main.length > 0 ? main : mine.filter((l) => COND_KEY.test(l.key))
+  return (cond.length > 0 ? cond : mine).map((l) => l.from)
+}
+
+/**
+ * Breadth-first walk backward from `startId` for the first encoder-like node: one with a prompt input (TEXT_KEYS) that is a
+ * string or a link. The negative walk does not pass through ConditioningZeroOut.
+ */
+function findEncoder(nodes: Nodes, startId: string, side: 'positive' | 'negative', wide = false): { id: string; input: string } | null {
   const seen = new Set<string>()
   let queue = [startId]
   while (queue.length > 0) {
@@ -212,12 +248,12 @@ function findEncoder(nodes: Nodes, startId: string, stopAtZeroOut: boolean): { i
     for (const id of queue) {
       if (seen.has(id) || !nodes[id]) continue
       seen.add(id)
-      if (stopAtZeroOut && nodes[id].class_type === 'ConditioningZeroOut') continue
+      if (side === 'negative' && nodes[id].class_type === 'ConditioningZeroOut') continue
       for (const key of TEXT_KEYS) {
         const v = nodes[id].inputs[key]
         if (typeof v === 'string' || isLink(v)) return { id, input: key }
       }
-      for (const [k, v] of Object.entries(nodes[id].inputs)) if (isLink(v) && !SKIP_KEYS.has(k)) next.push(v[0])
+      next.push(...walkInputs(nodes[id], side, wide))
     }
     queue = next
   }
@@ -234,15 +270,15 @@ function primitiveString(n: Node | undefined): string | null {
   return keys.length === 1 && keys[0] === 'value' ? v : null
 }
 
-/** Follows a linked seed to the node that holds the literal number. */
-function resolveSeed(nodes: Nodes, id: string, seen: Set<string>): { id: string; input: string } | null {
+/** Follows a linked seed (or steps, with those `keys`) to the node that holds the literal number. */
+function resolveNumber(nodes: Nodes, id: string, seen: Set<string>, keys = SEED_KEYS): { id: string; input: string } | null {
   if (seen.has(id) || !nodes[id]) return null
   seen.add(id)
-  for (const key of [...SEED_KEYS, 'value']) {
+  for (const key of [...keys, 'value']) {
     const v = nodes[id].inputs[key]
     if (typeof v === 'number') return { id, input: key }
     if (isLink(v) && key !== 'value') {
-      const r = resolveSeed(nodes, v[0], seen)
+      const r = resolveNumber(nodes, v[0], seen, keys)
       if (r) return r
     }
   }
@@ -344,11 +380,14 @@ export function inspectTemplate(json: unknown, path: string): GridTemplateInfo {
   const up = upstream(nodes, [primary])
   // Only samplers on the path from the chosen loader to the primary output count.
   const onPath = ids.filter((id) => samplerEntryLink(nodes[id]) !== null && up.has(id) && fed.has(id))
-  const hits = onPath.flatMap((id) => {
-    const link = samplerEntryLink(nodes[id]) as Link
-    const found = findEncoder(nodes, link[0], false)
-    return found ? [{ id, link, found }] : []
-  })
+  const search = (wide: boolean): Array<{ id: string; link: Link; found: { id: string; input: string } }> =>
+    onPath.flatMap((id) => {
+      const link = samplerEntryLink(nodes[id]) as Link
+      const found = findEncoder(nodes, link[0], 'positive', wide)
+      return found ? [{ id, link, found }] : []
+    })
+  let hits = search(false)
+  if (hits.length === 0) hits = search(true)
   if (hits.length === 0) {
     return fail('The app could not find the positive prompt: no sampler leads back to a text prompt node.')
   }
@@ -383,16 +422,24 @@ export function inspectTemplate(json: unknown, path: string): GridTemplateInfo {
     inputs: promptInputNames(nodes[info.promptInput.id], info.promptInput.input)
   })
   const seen = new Set<string>()
+  const computed: Array<{ id: string; input: string; from: string }> = []
   for (const id of ids) {
     if (!live.has(id)) continue
     for (const key of SEED_KEYS) {
       const v = nodes[id].inputs[key]
-      const hit = typeof v === 'number' ? { id, input: key } : isLink(v) ? resolveSeed(nodes, v[0], new Set()) : null
+      const hit = typeof v === 'number' ? { id, input: key } : isLink(v) ? resolveNumber(nodes, v[0], new Set()) : null
       if (hit && !seen.has(`${hit.id}\u0000${hit.input}`)) {
         seen.add(`${hit.id}\u0000${hit.input}`)
         info.seedInputs.push(hit)
       }
+      if (!hit && isLink(v)) computed.push({ id, input: key, from: v[0] })
     }
+  }
+  // A seed computed by another node: the seed replaces the link, unless the result already follows a seed set above.
+  const direct = info.seedInputs.map((s) => s.id)
+  for (const c of computed) {
+    const feeds = upstream(nodes, [c.from])
+    if (!direct.some((id) => feeds.has(id))) info.seedInputs.push({ id: c.id, input: c.input })
   }
 
   // Warnings
@@ -401,7 +448,7 @@ export function inspectTemplate(json: unknown, path: string): GridTemplateInfo {
   }
   const neg = nodes[samplerId].inputs.negative
   if (isLink(neg) && !(neg[0] === entry[0] && neg[1] !== entry[1])) {
-    const negFound = findEncoder(nodes, neg[0], true)
+    const negFound = findEncoder(nodes, neg[0], 'negative')
     if (negFound && negFound.id === info.promptInput.id && negFound.input === info.promptInput.input) {
       info.warnings.push('The negative prompt uses the same text node as the positive prompt, so changing the prompt changes both.')
     }
@@ -496,7 +543,7 @@ export function checkTemplateForModelFile(info: GridTemplateInfo): string | null
 
 /**
  * One cell of a Model file sweep: the template as it is, with its own UNETLoader pointed at `modelName` (relative to
- * diffusion_models, forward slashes; weight_dtype and everything else stay). No merge graph; the template's LoRA loaders
+ * diffusion_models, spelled as the server lists it; weight_dtype and everything else stay). No merge graph; the template's LoRA loaders
  * stay as they are.
  */
 export function buildModelFilePrompt(
@@ -519,7 +566,8 @@ export function buildModelFilePrompt(
  * The workflow a measurement calibrates with: the template cut down to what its primary image output needs. The model
  * loader stays as it is (mqo swaps the file name), the prompt input (also when it came from another node, e.g. an LLM
  * or vision node) is set to the literal `prompt`, the primary output becomes a PreviewImage and everything that does
- * not feed it is removed. Seeds and steps stay as they are; mqo sets them per calibration run.
+ * not feed it is removed. mqo sets seeds and steps per run, but only where they are literal numbers, so linked ones
+ * become literals here.
  */
 export function buildMeasureWorkflow(template: Record<string, unknown>, info: GridTemplateInfo, prompt: string): Record<string, unknown> {
   if (info.error) throw new Error(info.error)
@@ -537,6 +585,7 @@ export function buildMeasureWorkflow(template: Record<string, unknown>, info: Gr
   if (!primary || !out[primary]) throw new Error('The workflow has no image output; load the workflow again.')
   toPreview(out, primary)
   bypassDeviceNodes(out)
+  literalSeedsAndSteps(out)
   const keep = upstream(out, [primary])
   const result: Record<string, unknown> = {}
   for (const [id, n] of Object.entries(out)) if (keep.has(id)) result[id] = n

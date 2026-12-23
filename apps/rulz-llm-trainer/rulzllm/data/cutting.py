@@ -69,7 +69,7 @@ def encode_conversation(tokenizer, messages: list[dict], tools: list | None, *, 
         return Refusal(f"{SKIP_TEMPLATE_ERROR}: {str(e)[:120]}")
     total = len(r.assistant_indices())
     if len(full) <= max_tokens:
-        return _finish(full, label_turns(r, full), None, len(full), total, 0)
+        return _finish(full, label_turns(r, full, limit=max_tokens), None, len(full), total, 0)
     if long_sessions == "drop":
         return Refusal(REFUSE_LONG, len(full))
     if long_sessions == "cut":
@@ -81,6 +81,8 @@ def _finish(ids, lab: Labelled, cut: str | None, full_length: int, total: int,
             cut_off: int) -> Encoded | Refusal:
     if lab.n_trained == 0:
         return Refusal(refusal_reason(lab), full_length)
+    if lab.ids is not None:
+        ids = lab.ids
     return Encoded(input_ids=list(ids), labels=lab.labels, n_trained=lab.n_trained, cut=cut, full_length=full_length,
                    turns_total=total, turns_trained=lab.turns_trained, turns_unstable=lab.turns_unstable,
                    turns_cut_off=cut_off)
@@ -124,7 +126,8 @@ def _cut(r: Renderer, full, total: int, max_tokens: int) -> Encoded | Refusal:
         return Refusal(REFUSE_LONG_FIRST_TURN, len(full))
     ids = r.render(last + 1)
     kept_turns = len(r.assistant_indices(last + 1))
-    return _finish(ids, label_turns(r, ids, last + 1), CUT_AT_TURN, len(full), total, total - kept_turns)
+    return _finish(ids, label_turns(r, ids, last + 1, limit=max_tokens), CUT_AT_TURN, len(full), total,
+                   total - kept_turns)
 
 
 def turn_units(messages: list[dict]) -> tuple[int, list[list[int]]]:
@@ -190,7 +193,8 @@ def _middle(tokenizer, messages: list[dict], tools: list | None, full, total: in
         if len(ids) > max_tokens:
             continue
         kept_turns = len(r.assistant_indices())
-        enc = _finish(ids, label_turns(r, ids), MIDDLE_DROPPED, len(full), total, total - kept_turns)
+        enc = _finish(ids, label_turns(r, ids, limit=max_tokens), MIDDLE_DROPPED, len(full), total,
+                      total - kept_turns)
         if isinstance(enc, Encoded):
             return enc
         if kept_turns:  # a count with no assistant turn left says nothing about why the long one did not fit

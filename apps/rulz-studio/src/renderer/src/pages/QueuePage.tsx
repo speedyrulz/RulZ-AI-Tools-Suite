@@ -4,6 +4,7 @@ import { AlertTriangle, Film, ListOrdered, Trash2, X } from 'lucide-react'
 import { memo, useEffect, useState } from 'react'
 import { videoTimeLeft } from '../lib/video'
 import { useCatalog } from '../stores/catalog'
+import { FreeMemoryButton } from '../components/FreeMemoryButton'
 import { sameJob } from '../components/create/PreviewPane'
 import { Badge, Button, Card, ConfirmDialog, EmptyState, PageTitle, ProgressBar, StatusChip } from '../components/ui'
 import { api } from '../lib/api'
@@ -109,10 +110,11 @@ export const JobRow = memo(function JobRow({ job, serverName }: { job: Job; serv
         {isActive(job) && job.state !== 'waiting' && <ProgressBar value={jobFraction(job)} />}
         {job.waitReason && job.state === 'waiting' && (
           <p className="flex items-center gap-1.5 text-xs text-warn-text">
-            <AlertTriangle size={12} />
+            <AlertTriangle size={12} className="shrink-0" />
             {job.waitReason}
           </p>
         )}
+        <FreeMemoryButton job={job} />
         {job.error && <p className="truncate text-xs text-danger-text">{job.error}</p>}
       </div>
       {isActive(job) && (

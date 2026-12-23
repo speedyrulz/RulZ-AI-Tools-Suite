@@ -214,9 +214,23 @@ def endpoints_from_urls(urls: str, model: str, slots: int) -> list[dict]:
     return out
 
 
+def _host(url: str) -> str | None:
+    """The host in an address; None when the address can't be read ("http://[::1:11434")."""
+    try:
+        return (urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return None
+
+
+def _unreadable(eps: list[dict]) -> str | None:
+    """Why nothing can be sent when one of the addresses can't be read, else None."""
+    bad = next((ep["url"] for ep in eps if _host(ep["url"]) is None), None)
+    return None if bad is None else f"The server address can't be read: {bad}. Check it for a typing mistake."
+
+
 def is_loopback(url: str) -> bool:
     """True for a server on this computer (localhost, 127.x.x.x, ::1)."""
-    host = (urlsplit(url).hostname or "").lower()
+    host = _host(url) or ""
     if host == "localhost" or host.endswith(".localhost"):
         return True
     try:
@@ -238,8 +252,9 @@ class Connection:
 
     @property
     def remote(self) -> bool:
-        """Some endpoint isn't on this PC: photos would be sent over the network."""
-        return any(not is_loopback(ep["url"]) for ep in self.endpoints)
+        """Some endpoint isn't on this PC: photos would be sent over the network. (An address that can't be read
+        gets nothing sent: that is a ``problem``.)"""
+        return any(_host(ep["url"]) is not None and not is_loopback(ep["url"]) for ep in self.endpoints)
 
 
 def resolve(s: dict) -> Connection:
@@ -250,6 +265,8 @@ def resolve(s: dict) -> Connection:
         conn = Connection("own", "external", eps, s["api_key"].strip(), model)
         if not eps:
             conn.problem = "Type the address of your AI server in Library ▸ AI tagging and search."
+        elif _unreadable(eps):
+            conn.problem = _unreadable(eps)
         elif not model:
             conn.problem = ("Choose a model in Library ▸ AI tagging and search (for Ollama, a vision model such "
                             "as qwen2.5vl:7b; Load models lists what the server has).")
@@ -265,6 +282,8 @@ def resolve(s: dict) -> Connection:
             if not eps:
                 conn.problem = ("The Training Captioner has no server address set (its Settings ▸ Backend ▸ "
                                 "Endpoint URLs).")
+            else:
+                conn.problem = _unreadable(eps)
             return conn
         model = os.path.basename(cap["model"]) if cap["model"] else ""
         conn = Connection("captioner", "managed", [], "", model or "llama-server", cap)

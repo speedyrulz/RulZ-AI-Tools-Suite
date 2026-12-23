@@ -8,6 +8,7 @@ with `O_CREAT | O_EXCL` and holding the owner's pid. A lock whose pid is dead is
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import sys
 import threading
@@ -95,10 +96,16 @@ def _acquire(path: Path, timeout: float) -> None:
     while True:
         try:
             fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except (FileExistsError, PermissionError):  # PermissionError: Windows, a file that is being deleted
-            if _take_over_if_stale(path):
+        except (FileExistsError, PermissionError) as e:
+            # PermissionError: the folder cannot be written. On Windows also a lock file that is being deleted: that one
+            # is gone in a moment, so it is tried again until the deadline.
+            denied = isinstance(e, PermissionError)
+            late = time.monotonic() >= deadline
+            if denied and (sys.platform != "win32" or (late and not path.exists())):
+                raise PermissionError(f"cannot write in {path.parent}: check the permissions of this folder") from e
+            if _take_over_if_stale(path) and not denied:
                 continue
-            if time.monotonic() >= deadline:
+            if late:
                 owner = _read_owner(path)
                 raise TimeoutError(f"the dataset is busy (locked by process {owner or '?'}): try again in a moment")
             time.sleep(0.02)
@@ -151,8 +158,31 @@ def dataset_lock(dataset: str | Path, timeout: float | None = None):
 # ----------------------------------------------------------------------------------------------------------------
 
 def temp_name(path: Path) -> Path:
-    """A temp file next to `path` that no other writer uses (pid and a random suffix)."""
-    return path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    """A temp file next to `path` that no other writer uses (pid and a random part). The name is short and does not
+    hold the target's: a song's name may already be as long as the file system allows."""
+    return path.with_name(f".{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+
+
+def json_bytes(data: Any, **options: Any) -> bytes:
+    """`data` as readable UTF-8 JSON. Text that UTF-8 cannot hold (a file name in another encoding, on Linux) is written
+    with \\u escapes instead, and reads back the same."""
+    try:
+        return json.dumps(data, ensure_ascii=False, **options).encode("utf-8")
+    except UnicodeEncodeError:
+        return json.dumps(data, ensure_ascii=True, **options).encode("ascii")
+
+
+def song_in_dataset(dataset: str | Path, audio: str | Path) -> tuple[Path, Path]:
+    """The dataset folder (resolved) and the song's path under it. A song that is a link to a file elsewhere keeps its
+    own place in the dataset: its sidecars, record and stems belong to the link. Compare the two with `relative_to`: a
+    song outside the dataset is returned resolved."""
+    root = Path(dataset).resolve()
+    song = Path(os.path.abspath(audio))
+    for base in (root, Path(os.path.abspath(dataset))):
+        if song.is_relative_to(base):
+            return root, root / song.relative_to(base)
+    real = song.parent.resolve() / song.name
+    return root, real if real.is_relative_to(root) else song.resolve()
 
 
 def atomic_write(path: Path, payload: bytes) -> None:

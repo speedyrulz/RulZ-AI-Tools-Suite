@@ -512,7 +512,7 @@ for other seeds). With a second setting each prompt or seed is a page of its own
   different blocks. It does not work with Model file.
 - **Big sweeps ask first:** above 64 images you see the number of images and, when an earlier sweep gives one, a time
   estimate. The most is 8 x 8 values on 4 pages (256 images).
-- **Use both cards** (0.31.0) renders a sweep on two graphics cards at the same time. It is off until you turn it on;
+- **Use both cards** (0.32.0) renders a sweep on two graphics cards at the same time. It is off until you turn it on;
   the app remembers your choice.
   - **It needs** the own server on one card, a second NVIDIA card and at least 2 prompts or 2 seeds. A sweep with one
     prompt or seed cannot be split: Start and Add to queue stay off with the reason until you turn the option off, and
@@ -556,7 +556,7 @@ for other seeds). With a second setting each prompt or seed is a page of its own
   that is already running finishes and its image is dropped).
 - Speed on an RTX 4060 Ti, Krea 2 int8 at 1 megapixel and 8 steps: about 60 s for the first image with model loading,
   about 40 s for each of the others.
-- Sweeps on two cards (0.31.0) have not been tried on real cards yet.
+- Sweeps on two cards (0.32.0) have not been tried on real cards yet.
 
 ![The Sweep page with seed rows (made-up files, drawn sample images)](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/rulz-model-merger/docs/screenshots/09-sweep-seeds-dark.png)
 
@@ -687,8 +687,16 @@ Notes on the app's own server: GPU numbers, custom node packs, memory, extra opt
 
 ## Recent versions
 
-- **0.31.0:** The Sweep page has **Use both cards**: a sweep is split by prompt or seed over two NVIDIA cards, with a second
+- **0.32.0:** The Sweep page has **Use both cards**: a sweep is split by prompt or seed over two NVIDIA cards, with a second
   server of the app on the other card. The grid and Results say which card made each row, and History names the two cards. See Sweeps.
+- **0.31.0:** Fixes from an audit. A merge ends as failed when its ComfyUI stops, instead of blocking every later merge.
+  Anima Base files (`net.` names) and LoRAs with diffusers block names (SD 1.5) can be merged and baked, and so can two
+  models that both mix int8 and nvfp4. **Reopen** of a per-block merge keeps untouched blocks on the share of A. Sweeps
+  write the prompt into the positive node when ControlNet or inpaint nodes sit in between, work with model files in
+  sub-folders, and no longer give up on a server that is only busy. Measure and Verify load exactly the file you chose
+  when another one has the same name, use your seeds and steps when the workflow links them, and work with Flux and SD3
+  text nodes. Quantize refuses files with diffusers layer names, which came out broken before. Compare models no longer
+  shows plain bf16 or fp8 rounding as a change. The engine is now Model Quantization Optimizer 0.4.3.
 - **0.30.0:** Measuring on a GPU rented on vast.ai works again, now on Windows (OpenSSH of Windows, the app's own SSH
   key). A record is written before anything is rented, and a new **Rented machines** card on the Quantize page, a badge
   in the side bar and checks after each run, at app start and when Windows wakes up show any machine that is not known

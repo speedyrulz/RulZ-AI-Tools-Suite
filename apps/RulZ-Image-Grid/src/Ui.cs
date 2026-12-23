@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -130,7 +131,11 @@ namespace RulZImageGrid
             };
             box.TextChanged += (s, e) =>
             {
-                if (int.TryParse(box.Text, out var v) && v >= this.min && v <= this.max && v != this.value)
+                // Past the limit means the limit: ignoring "250" would leave the 25 typed on the way there. The box
+                // itself is put right when it loses the focus.
+                if (!double.TryParse(box.Text, NumberStyles.Integer, CultureInfo.CurrentCulture, out var typed) || !(typed >= this.min)) return;
+                int v = (int)Math.Min(typed, this.max);
+                if (v != this.value)
                 {
                     this.value = v;
                     ValueChanged?.Invoke(v);

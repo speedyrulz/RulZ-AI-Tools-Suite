@@ -8,6 +8,9 @@ your servers, shows live previews and files every result in a gallery that remem
 
 ## Recent versions
 
+- **0.18.0**: a job that waits for RAM while ComfyUI is idle now has a **Free ComfyUI's memory** button. Before, a video
+  could wait for ever behind the models of an earlier job. See **How jobs are shared out** below
+  (`RulZ-Render-Setup-0.18.0.exe`).
 - **0.17.0**: extend a video clip. Open a MiniMax H3 clip in the Gallery and choose **Extend**, say what happens next and
   how much to add; the result is a new, longer clip with sound, up to 60 seconds in all. The original stays. See
   **Video** in the steps below (`RulZ-Render-Setup-0.17.0.exe`).
@@ -312,6 +315,11 @@ your own cards. Imported ComfyUI workflows do not run on a rental.
 - **RAM rule:** ComfyUI servers on one PC share its memory (inside WSL, the WSL VM's), and two big model loads at once can
   run it out. Before a job makes a server load models, RulZ Render checks that the free RAM ComfyUI reports covers what the recipe needs plus a safety
   margin (12 GiB by default, set in Settings). Otherwise the job waits and the Queue page says why.
+- **Free ComfyUI's memory:** ComfyUI keeps the models of earlier jobs in RAM, so a big job (a video after Krea 2, say) can
+  wait for memory that nothing else releases. While that ComfyUI is idle, the waiting job has this button, on the Queue
+  page and under the live preview. It has ComfyUI unload its models, and the job starts by itself once enough RAM is free.
+  RulZ Render never unloads anything on your own servers without that click. If it was not enough, the job says so: close
+  other programs, or lower the RAM margin in Settings.
 - A server that already has the job's models loaded gets it first. nvfp4 recipes (Krea 2 Turbo, MiniMax H3 Image)
   prefer an RTX 50 card. Video runs only on an RTX 50 card; with **Both** chosen it waits for that card.
 - Free VRAM never makes a job wait: ComfyUI keeps the last models on the card and frees them when the next job asks.

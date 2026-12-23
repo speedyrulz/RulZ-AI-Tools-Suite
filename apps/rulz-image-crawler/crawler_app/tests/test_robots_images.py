@@ -357,6 +357,7 @@ def test_a_blocked_redirect_keeps_what_an_earlier_search_saw(tmp_path, redirect_
     old = f"{url}go/secret.jpg"
 
     async def keep_prior(self, robots, cand, blocked_origins):
+        self.seen.add_urls([old])  # as _pipeline does with the earlier list
         self._prior_urls.add(old)  # as if it got here as a promoted backup, which the seen check leaves out
         return cand
 

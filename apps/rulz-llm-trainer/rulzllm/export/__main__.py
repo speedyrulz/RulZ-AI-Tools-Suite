@@ -82,6 +82,17 @@ def _peft_folder_from_checkpoint(job_dir: Path, step: int, cfg, base_path: Path,
     return peft_io.save_peft(lora_set, info, base_path, out_dir)
 
 
+def _drop_latest_check(out_dir: Path) -> None:
+    """Remove `logits_check.json` (the copy of the latest verdict; the per-step ones stay) before a new GGUF is written:
+    a resumed run exports into the same folder, and a check that is off or cannot run must not leave the old verdict
+    standing for the new file."""
+    latest = out_dir / "logits_check.json"
+    try:
+        latest.unlink(missing_ok=True)
+    except PermissionError:  # Windows: a page is reading it at this moment; it can still be emptied
+        latest.write_text("null\n", encoding="utf-8")
+
+
 def export_job(job_dir, step: int | None = None, *, peft_dir=None, do_gguf: bool | None = None,
                do_check: bool | None = None, out_dir=None, base_path=None, cache_dir=None, appdata=None,
                log=print) -> dict:
@@ -125,6 +136,7 @@ def export_job(job_dir, step: int | None = None, *, peft_dir=None, do_gguf: bool
         gguf_name = f"{cfg.name}-{step_tag}-lora-f32.gguf"
         if Path(gguf_name).name != gguf_name or ".." in gguf_name:  # rulzllm.config refuses such names; a hand-edited
             raise ExportError(f"the run name {cfg.name!r} is not a plain file name")  # config.yaml must not escape
+        _drop_latest_check(out_dir)
         gguf = to_gguf(peft_out, base, out_dir / gguf_name,
                        llama_cpp_dir=cfg.export.llama_cpp_dir, appdata=appdata)
         result["gguf"] = str(gguf)
@@ -182,6 +194,11 @@ def main(argv: list[str] | None = None) -> int:
                          "trainer wrote to <job dir>/export is never replaced)")
     ap.add_argument("--peft-dir", type=Path, default=None, help="export this PEFT folder instead of a checkpoint")
     a = ap.parse_args(argv)
+    if hasattr(sys.stdout, "reconfigure"):  # redirected on Windows it has the code page: a path outside it must not
+        sys.stdout.reconfigure(errors="backslashreplace")  # end the export with a UnicodeEncodeError
+    import yaml
+    from safetensors import SafetensorError
+
     # No flag: the job config decides. --gguf alone: adapter without the check. --check: both.
     do_gguf = True if (a.gguf or a.check) else None
     do_check = True if a.check else (False if a.gguf else None)
@@ -190,6 +207,11 @@ def main(argv: list[str] | None = None) -> int:
         res = export_job(a.job_dir, step, peft_dir=a.peft_dir, do_gguf=do_gguf, do_check=do_check, out_dir=out_dir)
     except (ExportError, NotImplementedError) as e:
         print(f"export failed: {e}", file=sys.stderr)
+        return 1
+    except (OSError, ValueError, yaml.YAMLError, SafetensorError) as e:
+        # a mistake in config.yaml (ConfigError is a ValueError), a full disk, an adapter save_peft refuses, a damaged
+        # file. The type stays in the message: these can also come from a bug.
+        print(f"export failed: {type(e).__name__}: {e}", file=sys.stderr)
         return 1
     print(f"export: wrote {res['out_dir']}")
     check = res["logits_check"]

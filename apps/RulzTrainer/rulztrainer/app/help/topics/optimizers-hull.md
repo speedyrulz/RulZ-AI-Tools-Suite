@@ -28,7 +28,7 @@ summary: Hull moves each layer by a fixed share of its own weight per step. It i
 
 ## Hull step
 
-**Hull step** (`hull_rho`, default 0) is how far each step moves a layer, as a share of that layer's own weight. It is required: the default 0 is not a working value. Start at 0.0002. In races on one set it matched AdamW 8-bit, and 0.0001 scored clearly lower without copying less (`docs/keel-test-results.md`). Runs vary a lot, so watch the copy score. The learning-rate schedule acts on it.
+**Hull step** (`hull_rho`, default 0) is how far each step moves a layer, as a share of that layer's own weight. It is required: the default 0 is not a working value. Start at 0.0002. In races on one set it matched AdamW 8-bit, and 0.0001 scored clearly lower without copying less (`docs/keel-test-results.md`). 0.001 is too high: in a race on another set it broke down after 580 steps. Runs vary a lot, so watch the copy score. The learning-rate schedule acts on it. A resumed run takes the step you set now, not the saved one.
 
 ## Body regions
 

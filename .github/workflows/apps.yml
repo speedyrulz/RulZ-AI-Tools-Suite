@@ -34,6 +34,7 @@ on:
       - 'comfyui-launcher-v*'
       - 'model-merger-v*'
       - 'rulz-studio-v*'
+      - 'file-manager-v*'
       - 'coding-agent-android-v*'
       - 'writer-android-v*'
       - 'studio-android-v*'
@@ -120,6 +121,7 @@ jobs:
             [comfyui-launcher]=RulZ-ComfyUI-Launcher
             [model-merger]=rulz-model-merger
             [rulz-studio]=rulz-studio
+            [file-manager]=rulz-file-manager
             [coding-agent-android]=rulz-coding-agent-android
             [writer-android]=rulz-writer-android
             [studio-android]=rulz-studio-android
@@ -586,6 +588,7 @@ jobs:
             'comfyui-launcher'   = @{ dir = 'RulZ-ComfyUI-Launcher'; name = 'RulZ ComfyUI Launcher'; kind = 'python' }
             'model-merger'       = @{ dir = 'rulz-model-merger'; name = 'RulZ Model Merger'; kind = 'electron' }
             'rulz-studio'        = @{ dir = 'rulz-studio'; name = 'RulZ Render'; kind = 'electron' }
+            'file-manager'       = @{ dir = 'rulz-file-manager'; name = 'RulZ File Manager'; kind = 'electron' }
             'coding-agent-android' = @{ dir = 'rulz-coding-agent-android'; name = 'RulZ Coding Agent for Android'; kind = 'android' }
             'writer-android'     = @{ dir = 'rulz-writer-android'; name = 'RulZ Writer for Android'; kind = 'android' }
             'studio-android'     = @{ dir = 'rulz-studio-android'; name = 'RulZ Render for Android'; kind = 'android' }
@@ -619,7 +622,7 @@ jobs:
             'quantization-optimizer' { (Select-String -Path "$env:DIR/mqo/__init__.py" -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
             'comfyui-android-remote' { (Select-String -Path "$env:DIR/app/build.gradle.kts" -Pattern 'versionName\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
             'comfyui-launcher' { (Select-String -Path "$env:DIR/rulz_comfy_launcher/__init__.py" -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
-            { $_ -in 'llm-suite', 'coding-agent', 'coding-agent-android', 'writer-android', 'studio-android', 'model-merger', 'rulz-studio' } { (Get-Content "$env:DIR/package.json" -Raw | ConvertFrom-Json).version }
+            { $_ -in 'llm-suite', 'coding-agent', 'coding-agent-android', 'writer-android', 'studio-android', 'model-merger', 'rulz-studio', 'file-manager' } { (Get-Content "$env:DIR/package.json" -Raw | ConvertFrom-Json).version }
             default { '' }   # source apps are released from the branch; the tag is the version
           }
           # The phone shows versionName; package.json and build.gradle must agree.

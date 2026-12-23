@@ -21,6 +21,7 @@ import {
   cellAriaLabel,
   filterLayerIndexes,
   formatError,
+  layerErrorText,
   formatMs,
   groupByBlock,
   layerKinds,
@@ -692,8 +693,6 @@ export function LayersTable() {
               {indexes.slice(0, shown).map((i) => {
                 const l = layers[i]
                 const saved = timeSavedMs(l)
-                const e8 = l.error.int8_convrot?.rel_mse
-                const e4 = l.error.nvfp4?.rel_mse
                 return (
                   <tr key={l.name} className="border-t border-border">
                     <td className="max-w-[22rem] px-3 py-1.5">
@@ -702,8 +701,8 @@ export function LayersTable() {
                     </td>
                     <td className="px-3 py-1.5">{l.kind}</td>
                     <td className="px-3 py-1.5">{formatBytes(layerSize(l))}</td>
-                    <td className="px-3 py-1.5">{e8 === undefined ? '-' : formatError(e8)}</td>
-                    <td className="px-3 py-1.5">{e4 === undefined ? '-' : formatError(e4)}</td>
+                    <td className="px-3 py-1.5">{layerErrorText(l, 'int8_convrot')}</td>
+                    <td className="px-3 py-1.5">{layerErrorText(l, 'nvfp4')}</td>
                     <td className="px-3 py-1.5">{saved === null ? '-' : formatMs(saved)}</td>
                     <td className="px-3 py-1.5">{assignments[l.name] ? FORMAT_NAME[assignments[l.name]] : '-'}</td>
                     <td className="px-3 py-1.5">

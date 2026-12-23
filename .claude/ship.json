@@ -400,6 +400,22 @@
       "notes": "In the launcher catalog since M5 (catalog.ts entry, catalog/rulz-studio, README row): re-run tools/sync_catalog.py rulz-studio after a README change, which makes it a launcher change too. Tags rulz-studio-v<version> release it through apps.yml."
     },
     {
+      "id": "file-manager",
+      "name": "RulZ File Manager",
+      "paths": ["apps/rulz-file-manager/**"],
+      "version": {
+        "source": "files",
+        "files": [
+          { "path": "apps/rulz-file-manager/package.json", "json": "version" },
+          { "path": "apps/rulz-file-manager/package-lock.json", "json": "version" },
+          { "path": "apps/rulz-file-manager/package-lock.json", "json": ["packages", "", "version"] }
+        ]
+      },
+      "release": { "expectAssets": ["RulZ-File-Manager-Setup-*.exe", "RulZ-File-Manager-Setup-*.exe.blockmap", "SHA256SUMS"] },
+      "wiki": { "pages": ["File-Manager*.md"] },
+      "notes": "In the launcher catalog (catalog.ts entry, catalog/file-manager, README row): re-run tools/sync_catalog.py file-manager after a README change, which makes it a launcher change too. Tags file-manager-v<version> release it through apps.yml."
+    },
+    {
       "id": "workflow-to-bucket",
       "name": "RulZ Workflow to Bucket Helper",
       "paths": ["apps/RulZ-Workflow-to-Bucket-Helper/**"],

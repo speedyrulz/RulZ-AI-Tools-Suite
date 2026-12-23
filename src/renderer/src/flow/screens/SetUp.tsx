@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { Facts, FolderPick } from '@shared/flow/window'
 import { useData } from '../data'
-import { fieldProblems, firstStop, LISTS, parseStrengths, problemsOf, setupSteps, appName, type Answers, type ListId, type Lists, type Load, type Problem, type Saved, type SetupId } from '../workflow'
+import { fieldProblems, firstStop, parseStrengths, problemsOf, setupSteps, appName, type Answers, type Lists, type Load, type Problem, type Saved, type SetupId } from '../workflow'
 import { stepIcon } from '../icons'
 import * as I from '../ui/icons'
 import { Field, PageHead, StatusLine, SwitchRow, Seg, TintTile, UnitInput, type Tint } from '../ui/parts'
@@ -54,7 +54,7 @@ function SavedSelect({ id, label, list, value, onChange, hint }: { id: string; l
   return (
     <Field id={id} label={label} hint={list.state === 'loading' ? 'Reading the list…' : hint}>
       <select className="rz-select" id={id} value={at >= 0 ? String(at) : ''} disabled={data.length === 0} aria-describedby={`${id}-h`} onChange={(e) => onChange(data[Number(e.target.value)])}>
-        {at < 0 && <option value="" disabled>{list.state === 'loading' ? 'Loading…' : 'None to choose'}</option>}
+        {at < 0 && <option value="" disabled>{list.state === 'loading' ? 'Loading…' : value && data.length > 0 ? `${value.name} (no longer saved in the app)` : 'None to choose'}</option>}
         {data.map((x, i) => <option key={`${x.name}-${i}`} value={String(i)}>{x.name}</option>)}
       </select>
     </Field>
@@ -326,6 +326,3 @@ export function SetUp({ answers: a, setAnswers, lists, facts, onStart }: SetUpPr
     </>
   )
 }
-
-export { LISTS }
-export type { ListId }

@@ -185,8 +185,13 @@ export function savedFrom(o: Options, list: string): Saved[] {
   return (o[list] ?? []).map((x) => ({ name: x.name, value: x.value }))
 }
 
-/** Fills what the answers leave open with the first choice: the card, the saved prompt, config and test set. */
-export function fillDefaults(a: Answers, facts: Facts | null, lists: Lists): Answers {
+/**
+ * Fills what the answers leave open with the first choice: the card, the saved prompt, config and test set. One that was
+ * chosen from `before` (the lists as they were) and has been saved again in its app since is taken as it is now. One that
+ * came from an older run ("Use these settings again") stays as that run had it. One its app no longer has stays too, and
+ * the screen says so.
+ */
+export function fillDefaults(a: Answers, facts: Facts | null, lists: Lists, before: Lists = lists): Answers {
   let next = a
   const set = (change: Partial<Answers>): void => {
     next = { ...next, ...change }
@@ -196,7 +201,12 @@ export function fillDefaults(a: Answers, facts: Facts | null, lists: Lists): Ans
     const l = lists[id]
     if (l.state !== 'ready' || l.data.length === 0) return
     const have = next[key]
-    if (!have || !l.data.some((x) => x.name === have.name)) set({ [key]: l.data[0] } as Partial<Answers>)
+    const old = before[id]
+    const same = (x: Saved): boolean => x.name === have?.name && JSON.stringify(x.value) === JSON.stringify(have.value)
+    const fromList = !!have && old.state === 'ready' && old.data.some(same)
+    if (have && (!fromList || l.data.some(same))) return
+    const now = have ? l.data.find((x) => x.name === have.name) : l.data[0]
+    if (now) set({ [key]: now } as Partial<Answers>)
   }
   pickFirst('caption', 'prompt')
   pickFirst('train', 'config')

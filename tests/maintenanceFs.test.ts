@@ -857,7 +857,7 @@ describe('checkAll on a fake PC', () => {
   it('checks WSL once for the apps that run in it', async () => {
     const files = ['D:\\Apps\\C', 'D:\\Apps\\C\\RulZ ComfyUI Launcher.exe']
     const a = view('comfyui-launcher', { dir: 'D:\\Apps\\C', launchPath: 'D:\\Apps\\C\\x.exe', managed: false })
-    const b = view('model-merger', { dir: 'D:\\Apps\\C', launchPath: 'D:\\Apps\\C\\x.exe', managed: false })
+    const b = view('comfyui-launcher', { dir: 'D:\\Apps\\C', launchPath: 'D:\\Apps\\C\\x.exe', managed: false })
     const ok = fakePc({ files })
     const rows = await checkAll([a, b], ok)
     expect(ok.calls.wsl).toBe(1)
@@ -865,7 +865,7 @@ describe('checkAll on a fake PC', () => {
     const other = await checkAll([a], fakePc({ files, wsl: async () => ['Debian'] }))
     expect(other[0].items.find((i) => /WSL/.test(i.text))?.level).toBe('warn')
     const none = await checkAll([a], fakePc({ files, wsl: async () => [] }))
-    expect(none[0].items.find((i) => /WSL/.test(i.text))?.level).toBe('danger')
+    expect(none[0].items.find((i) => /WSL/.test(i.text))?.level).toBe('warn') // a ComfyUI on Windows needs none
     const unreachable = await checkAll([a], fakePc({ files, wsl: async () => null }))
     expect(unreachable[0].items.find((i) => /WSL/.test(i.text))?.level).toBe('warn')
   })

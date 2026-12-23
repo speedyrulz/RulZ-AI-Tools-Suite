@@ -53,10 +53,14 @@ export default defineConfig({
     resolve: {
       alias: {
         ...shared,
-        '@renderer': resolve(__dirname, 'src/renderer/src')
+        '@renderer': resolve(__dirname, 'src/renderer/src'),
+        // The README parser runs in a worker (lib/readme.worker.ts). This package's "browser" build needs `document`,
+        // which a worker does not have, so use its plain build (it works anywhere).
+        'decode-named-character-reference': resolve(__dirname, 'node_modules/decode-named-character-reference/index.js')
       }
     },
     plugins: [react(), tailwindcss(), productionCsp()],
+    worker: { format: 'es' },
     build: {
       rollupOptions: {
         // flow.html is the Workflows window: the guide's new look, with its own stylesheet and no Tailwind.

@@ -191,13 +191,14 @@ describe('start: refusals', () => {
     await expect(f.runner.start(recipe)).rejects.toThrow('Model B is missing. Ratio out of range.')
     expect(f.client.queued).toHaveLength(0)
   })
-  it('passes the block node inputs to validateRecipe and stores the completed recipe', async () => {
+  it('passes the block node inputs to validateRecipe, sends and stores the completed recipe, and keeps the user\'s blocks in the job', async () => {
     const f = setup()
     blockOpts.mockReturnValue([{ node: 'ModelMergeBlocks', inputs: ['input', 'middle', 'out'], match: null }])
     const job = await f.runner.start({ ...recipe, mode: 'blocks', blockNode: 'ModelMergeBlocks', ratio: 0.3, blocks: { middle: 0.9 } })
     expect(blockOpts.mock.calls[0][1]).toBeNull()
     expect(validate.mock.calls[0][2]).toEqual(['input', 'middle', 'out'])
-    expect(job.recipe.blocks).toEqual({ input: 0.3, middle: 0.9, out: 0.3 })
+    // History and Reopen show the job's recipe: a block the user left alone must still follow the share of A.
+    expect(job.recipe.blocks).toEqual({ middle: 0.9 })
     const q = f.client.queued[0] as { extra: { extra_pnginfo: { modelmerger_recipe: { recipe: MergeRecipe } } } }
     expect(q.extra.extra_pnginfo.modelmerger_recipe.recipe.blocks).toEqual({ input: 0.3, middle: 0.9, out: 0.3 })
   })

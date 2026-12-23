@@ -86,8 +86,14 @@ function combineForm(c: ReturnType<typeof useCombine.getState>): unknown {
   return { recipe: c.recipe }
 }
 
+/** What the Quantize form holds (compared before Re-run starts). */
+function quantForm(): unknown {
+  const { source, format, outputName } = useQuant.getState()
+  return { source, format, outputName }
+}
+
 /** What the Sweep form and the Merge recipe hold (compared before Re-run starts a grid). */
-function gridForm(): unknown {
+function gridForm(): Record<string, unknown> {
   const g = useGrid.getState()
   return {
     recipe: useMerge.getState().recipe,
@@ -198,9 +204,17 @@ export const useHistory = create<HistoryStore>((set, get) => ({
       await useVerify.getState().rerun(e.job.request)
       return
     }
-    const ok = await get().reopen(e)
+    const reopening = get().reopen(e)
+    // A sweep's form is filled at once, but its workflow file loads after that: an edit made meanwhile counts too.
+    const filled = e.kind === 'grid' ? snapshotOf({ ...gridForm(), template: null }) : ''
+    const ok = await reopening
     if (e.kind === 'quantize') {
+      const snap = snapshotOf(quantForm())
       await useQuant.getState().ensureReady()
+      if (snapshotChanged(snap, quantForm())) {
+        toast.error(CHANGED_TEXT)
+        return
+      }
       const reason = quantBlockReason({ ...blockState(useQuant.getState()), measureBusy: useMeasure.getState().jobs.some((j) => measureJobIsActive(j.status)), verifyBusy: useVerify.getState().jobs.some((j) => verifyJobIsActive(j.status)), lpipsBusy: useQuant.getState().lpipsInstalling })
       if (reason) {
         toast.error(`Re-run did not start: ${reason}`)
@@ -313,6 +327,10 @@ export const useHistory = create<HistoryStore>((set, get) => ({
       return
     }
     if (!ok) return // the workflow could not be loaded; a toast said so
+    if (snapshotChanged(filled, { ...gridForm(), template: null })) {
+      toast.error(CHANGED_TEXT)
+      return
+    }
     // What the form holds now is what the user asked to run again. Take it before waiting: an edit made while the Merge page
     // checks the files, or a block node or fixed block values the check replaces, then stops the Re-run.
     const snap = snapshotOf(gridForm())

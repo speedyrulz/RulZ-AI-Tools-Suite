@@ -17,7 +17,8 @@ import { promises as fs, type Stats } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import type { PromptCacheSettings } from '@shared/types'
 import { readJson, writeJsonAtomic } from '../util/jsonFile'
-import { runCapture, splitArgs } from './process'
+import { HelpProbe } from './helpProbe'
+import { type runCapture, splitArgs } from './process'
 
 /** Shorter prompts are processed again quickly enough; also llama-server's --cache-disk-min-tokens. */
 export const PROMPT_CACHE_MIN_TOKENS = 8000
@@ -33,10 +34,6 @@ const ONE_CLOSE_BYTES = 8 * GB
 const MAX_GROWTH_BYTES = 16 * GB
 /** Every option a load passes must be known: llama-server does not start with one it does not know. */
 const CACHE_OPTIONS = [/--cache-disk(?![\w-])/, /--cache-disk-max-size(?![\w-])/, /--cache-disk-min-tokens(?![\w-])/]
-const HELP_TIMEOUT_MS = 15_000
-/** How long a build that did not answer is not asked again: each try can hold up a load for the whole timeout. */
-const HELP_RETRY_MS = 10 * 60_000
-const MAX_CHECKED_ENGINES = 8
 /** How often the new files of a loaded model that held a deleted chat are deleted: it can still write that text. */
 const DISCARD_SWEEP_MS = 60_000
 
@@ -108,7 +105,9 @@ export interface PromptCacheOptions {
   /** `<userData>/prompt-cache`. */
   root: string
   settings: () => PromptCacheSettings
-  /** Runs llama-server --help; injectable for tests. */
+  /** Where the help text comes from, shared with the load options; its own when not given. */
+  help?: HelpProbe
+  /** Runs llama-server --help for its own probe; injectable for tests. */
   capture?: typeof runCapture
   /** Free bytes on the drive of a folder; injectable for tests. */
   freeBytes?: (dir: string) => Promise<number>
@@ -196,7 +195,7 @@ export class PromptCache {
   private readonly indexPath: string
   /** Every operation on the files and the index takes its turn here. */
   private tail: Promise<unknown> = Promise.resolve()
-  private readonly support = new Map<string, { answer: Promise<CacheSupport>; until: number }>()
+  private readonly probe: HelpProbe
   /** Deleted in this session, with how often: a late request of one of them must not be saved. */
   private readonly deletedOwners = new Map<string, number>()
   /** Owners known to be on disk, per run, so most requests wait for nothing. */
@@ -207,6 +206,7 @@ export class PromptCache {
 
   constructor(private readonly opts: PromptCacheOptions) {
     this.indexPath = join(opts.root, 'index.json')
+    this.probe = opts.help ?? new HelpProbe(opts.capture)
   }
 
   get folder(): string {
@@ -234,25 +234,9 @@ export class PromptCache {
 
   /** Whether llama-server has the disk prompt cache: asked once per build, and after a failed try again 10 minutes later. */
   async supports(exe: string): Promise<CacheSupport> {
-    let key: string
-    try {
-      const s = await fs.stat(exe)
-      key = `${resolve(exe)}|${s.size}|${s.mtimeMs}`
-    } catch {
-      return 'failed'
-    }
-    const known = this.support.get(key)
-    if (known && Date.now() < known.until) return known.answer
-    const answer = (this.opts.capture ?? runCapture)(exe, ['--help'], dirname(exe), HELP_TIMEOUT_MS).then(
-      (r): CacheSupport => (r.code !== 0 ? 'failed' : CACHE_OPTIONS.every((o) => o.test(r.output)) ? 'yes' : 'no'),
-      (): CacheSupport => 'failed'
-    )
-    const asked = { answer, until: Infinity }
-    this.support.set(key, asked)
-    if (this.support.size > MAX_CHECKED_ENGINES) this.support.delete(this.support.keys().next().value!)
-    const result = await answer
-    if (result === 'failed') asked.until = Date.now() + HELP_RETRY_MS
-    return result
+    const help = await this.probe.help(exe)
+    if (help === null) return 'failed'
+    return CACHE_OPTIONS.every((o) => o.test(help)) ? 'yes' : 'no'
   }
 
   /**

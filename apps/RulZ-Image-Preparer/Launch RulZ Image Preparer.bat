@@ -12,6 +12,11 @@ if exist "%EXE%" (
 if not exist ".venv\Scripts\pythonw.exe" (
     echo Setting up RulZ Image Preparer for the first time...
     python -m venv .venv || goto :nopython
+)
+rem Asked at every start: after an install that failed or was closed halfway, the app could not start, and said nothing.
+".venv\Scripts\python.exe" -c "import PySide6.QtWidgets, cv2, numpy" >nul 2>nul
+if errorlevel 1 (
+    echo Installing what RulZ Image Preparer needs...
     ".venv\Scripts\python.exe" -m pip install --quiet -r requirements.txt || goto :failed
 )
 start "" ".venv\Scripts\pythonw.exe" run.py

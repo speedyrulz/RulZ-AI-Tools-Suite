@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 STEMS_DIR = ".rulz_stems"  # rulzmusic.prep.stems.STEMS_DIR: inside a dataset, only its *.flac and *.stems.json travel
+PREP_DIR = ".rulz_prep"  # rulzmusic.prep.store.STORE_DIR: only the lyric timings directly in it travel (*.timing.json)
 MODEL_KEYS = ("model_dir", "dit_dir", "vae_dir", "text_encoder_dir")  # local model folders in the config's model section
 PATH_KEYS = {"dataset", "output_dir", "cache_dir", "resume_from", "finetune.resume", *(f"model.{k}" for k in MODEL_KEYS),
              "model.hf_cache_dir"}
@@ -73,8 +74,9 @@ def _travels_in_stems(name: str) -> bool:
 
 def _inventory(path: Path) -> tuple[int, int, int]:
     """(files, bytes, stems files) of what a send carries of `path`: a file as it is; a folder without hidden files and
-    folders, except that `.rulz_stems` goes with its `*.flac` and `*.stems.json` only (the cache, the preparation
-    folder and `.rulz_dataset.json` stay here). Every file is opened once, so an unreadable one is found now."""
+    folders, except that `.rulz_stems` goes with its `*.flac` and `*.stems.json` only and `.rulz_prep` with its lyric
+    timings only (the cache, the preparation records and `.rulz_dataset.json` stay here). Every file is opened once, so
+    an unreadable one is found now."""
     if path.is_file():
         with path.open("rb"):
             pass
@@ -89,8 +91,11 @@ def _inventory(path: Path) -> tuple[int, int, int]:
         in_stems = not inside and Path(base).relative_to(path).parts[0] == STEMS_DIR
         if in_stems:
             names = [n for n in names if _travels_in_stems(n)]
+        elif Path(base).relative_to(path).parts == (PREP_DIR,):
+            dirs[:] = []
+            names = [n for n in names if n.endswith(".timing.json")]
         else:
-            dirs[:] = [d for d in dirs if not d.startswith(".") or (inside and d == STEMS_DIR)]
+            dirs[:] = [d for d in dirs if not d.startswith(".") or (inside and d in (STEMS_DIR, PREP_DIR))]
             names = [n for n in names if not n.startswith(".")]
         for name in names:
             item = Path(base) / name

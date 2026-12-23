@@ -47,6 +47,8 @@ export function EntryEditor({ entryId }: { entryId: string }) {
   const buffer = useNovel((s) => s.buffers[path])
   const blocked = useNovel((s) => !!s.state?.blocked)
   const [historyOpen, setHistoryOpen] = useState(false)
+  // What is typed in Name while it has focus: an empty name reads back as the file name.
+  const [name, setName] = useState<string | null>(null)
   // The body editor keeps its own text while typing; it restarts only when the file changed from outside.
   const [generation, setGeneration] = useState(0)
   const ownVersion = useRef(buffer?.version ?? 0)
@@ -59,6 +61,7 @@ export function EntryEditor({ entryId }: { entryId: string }) {
   useEffect(() => {
     ownVersion.current = useNovel.getState().buffers[path]?.version ?? 0
     setGeneration(0)
+    setName(null)
   }, [path])
 
   // What the body editor starts with; typing never feeds back into it (formatting could shift the cursor).
@@ -88,7 +91,15 @@ export function EntryEditor({ entryId }: { entryId: string }) {
         <div className="flex items-end gap-3">
           <div className="min-w-0 flex-1">
             <Field label="Name">
-              <Input value={entry.name} disabled={readOnly} onChange={(e) => write({ name: e.target.value })} />
+              <Input
+                value={name ?? entry.name}
+                disabled={readOnly}
+                onChange={(e) => {
+                  setName(e.target.value)
+                  write({ name: e.target.value })
+                }}
+                onBlur={() => setName(null)}
+              />
             </Field>
           </div>
           <div className="w-36">

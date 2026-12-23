@@ -1,13 +1,20 @@
 import { Plug } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { normalizeServerUrl } from '@shared/serverUrl'
+import type { ConnectionStatus } from '@shared/types'
 import { call } from '../../lib/api'
 import { useApp } from '../../stores/app'
 import { Button, Card, DebouncedInput, Dialog, Field, StatusChip } from '../ui'
 
-/** Compares URLs ignoring case, scheme and trailing slashes. */
-function sameUrl(a: string | null, b: string): boolean {
-  const n = (u: string): string => u.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/+$/, '')
-  return a !== null && n(a) === n(b) && n(b) !== ''
+/** Whether a status answers for the typed text. The main process normalizes the address the same way (it drops a path,
+ *  query, fragment and default port), and for text it cannot use it answers with no address and the reason. */
+function isStatusOf(status: ConnectionStatus, typed: string): boolean {
+  if (status.own || typed.trim() === '') return false
+  try {
+    return status.url === normalizeServerUrl(typed)
+  } catch (e) {
+    return status.url === null && status.error === (e as Error).message
+  }
 }
 
 export function UrlCard({ url, onUrl }: { url: string; onUrl: (v: string) => Promise<void> }) {
@@ -19,7 +26,7 @@ export function UrlCard({ url, onUrl }: { url: string; onUrl: (v: string) => Pro
   const flush = useRef<(() => Promise<void>) | null>(null)
 
   // Only a status for the URL in the field counts.
-  const shown = status && !status.own && sameUrl(status.url, draft) ? status : null
+  const shown = status && isStatusOf(status, draft) ? status : null
   const needsAccept = !!shown && shown.reachable && !shown.sharedQueueAccepted
 
   // The dialog is for the server it names: close it if the field changes.
@@ -34,7 +41,7 @@ export function UrlCard({ url, onUrl }: { url: string; onUrl: (v: string) => Pro
       const s = await call('comfy:status')
       if (!s) return
       setStatus(s)
-      if (s.reachable && !s.own && !s.sharedQueueAccepted && sameUrl(s.url, draft)) setAsking(true)
+      if (s.reachable && !s.sharedQueueAccepted && isStatusOf(s, draft)) setAsking(true)
     } finally {
       setChecking(false)
     }

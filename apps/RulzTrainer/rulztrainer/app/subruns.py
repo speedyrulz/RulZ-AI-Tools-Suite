@@ -315,9 +315,11 @@ def race_configs_answer(parent: Run, facts: RaceFacts) -> dict:
 
 
 def _train_config(data: dict):
-    """A TrainConfig from a recorded config, leniently (webui.config_from_dict): unknown keys dropped."""
+    """A TrainConfig from a recorded config, leniently (webui.config_from_dict): an older version's keys brought over,
+    unknown keys dropped."""
     from rulztrainer.config import TrainConfig
 
+    data = TrainConfig.upgrade(data)
     known = {f.name for f in dataclasses.fields(TrainConfig)}
     return TrainConfig(**TrainConfig.numbers({k: v for k, v in data.items() if k in known}))
 

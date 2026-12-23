@@ -269,8 +269,9 @@ export class SecondServer extends EventEmitter {
     o.onStarting?.()
     const now = this.d.now ?? Date.now
     const began = now()
-    if (memory.freeBytes !== null) this.server.note(`Starting the second server on ${o.card.name}; ${gib(memory.freeBytes)} GiB of memory is free.`)
     const st = await this.server.start(port, o.ticket, settings)
+    // After the start: a new start begins a new log.
+    if (memory.freeBytes !== null) this.server.note(`${gib(memory.freeBytes)} GiB of memory was free when the second server on ${o.card.name} was started.`)
     live()
     if (st.status !== 'running' || !st.url) throw new TargetError(`The second server on ${o.card.name} could not be started: ${st.error ?? 'it stopped.'}`)
     this.server.note(`The second server was ready after ${Math.round((now() - began) / 100) / 10} s.`)

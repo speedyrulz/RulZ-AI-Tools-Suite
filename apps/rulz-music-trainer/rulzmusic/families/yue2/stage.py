@@ -32,7 +32,8 @@ from torch import nn
 
 from ...core.stage import CacheField, Stage
 from ...core.window import Window
-from ..acestep15.stage import custom_caption, load_audio_stereo, resolve_device, torch_dtype
+from ..acestep15.stage import (AUDIO_RULE, custom_caption, load_audio_stereo, mono_entry_current, resolve_device,
+                               torch_dtype)
 
 log = logging.getLogger("rulzmusic")
 
@@ -42,6 +43,7 @@ LATENT_CHANNELS = 64
 TARGETS = ("qkv_proj", "o_proj", "gate_up_proj", "down_proj")
 EXPERTS = ("both", "nar", "ar")
 AUDIO_SOURCES = ("mix", "instrumental")
+TOKENIZER_BLOCK = 30  # seconds: the semantic tokenizer reads such blocks and drops a last one under a second
 PROMPT_FORMAT = 1  # version of the caption/lyrics -> prompt rule, part of the cache key
 TOKENIZER_JSON_KEY = "text_encoders.yue2_tokenizer_json"
 NAR_PREFIX, AR_PREFIX = "nar.", "ar."
@@ -82,6 +84,8 @@ class YuE2Settings:
             raise ValueError("alpha, max_seconds and cache_max_seconds must be above 0")
         if float(self.ar_loss_weight) < 0 or int(self.ar_max_tokens) < 0:
             raise ValueError("ar_loss_weight and ar_max_tokens must not be negative")
+        if self.experts == "ar" and float(self.ar_loss_weight) == 0:
+            raise ValueError("experts: ar needs an ar_loss_weight above 0 (no other loss trains that expert)")
         unknown = sorted(set(self.targets) - set(TARGETS))
         if not self.targets or unknown:
             raise ValueError(f"targets must be some of {', '.join(TARGETS)}")
@@ -242,6 +246,14 @@ class YuE2Stage(Stage):
         return [CacheField("target_latents", True, fp["vae"]), CacheField("tokens", True, fp["tokens"]),
                 CacheField("prompt_ids", False, fp["prompt"])]
 
+    def entry_current(self, entry: dict, item: dict) -> bool:
+        """Whether build_cache would still give this cached entry: entries without "audio_rule" have shifted tokens
+        when the song's last tokenizer block is under a second long."""
+        rest = int(entry["song_length"]) % int(TOKENIZER_BLOCK * FRAME_RATE)
+        if "audio_rule" not in entry and 0 < rest < FRAME_RATE:
+            return False
+        return mono_entry_current(entry, item)
+
     def sample_caption(self, item: dict) -> str:
         return custom_caption(item.get("caption", ""), item.get("custom_tag", ""),
                               item.get("tag_position", self.settings.tag_position))
@@ -259,17 +271,22 @@ class YuE2Stage(Stage):
         if wave.shape[0] == 1:
             wave = wave.expand(2, -1)
         wave = wave[:, : int(s.cache_max_seconds * SAMPLE_RATE)]
+        # The tokenizer drops a last block under a second and stretches the other tokens over it: pad that block with
+        # silence to a second (the extra tokens are cut below).
+        rest = wave.shape[1] % (TOKENIZER_BLOCK * SAMPLE_RATE)
+        pad = SAMPLE_RATE - rest if 0 < rest < SAMPLE_RATE else 0
         with torch.no_grad():
             vae = self.get_vae()
             param = next(vae.parameters())
             latents = vae.encode(wave[None].to(param.device, param.dtype))[0].transpose(0, 1).float().cpu()
-            tokens = self.semantic().tokenize(wave, SAMPLE_RATE).long().cpu()
+            tokens = self.semantic().tokenize(nn.functional.pad(wave, (0, pad)), SAMPLE_RATE).long().cpu()
         n = min(latents.shape[0], tokens.shape[0])
         if n < 1:
             raise ValueError(f"{item.get('audio_path', 'the song')} is too short for YuE2 (under one 40 ms frame)")
         ids = prompt_ids(self.tokenizer(), self.sample_caption(item), item.get("lyrics") or "")
         return {"target_latents": latents[:n], "tokens": tokens[:n].to(torch.int32),
-                "prompt_ids": torch.tensor(ids, dtype=torch.int32), "song_length": int(n)}
+                "prompt_ids": torch.tensor(ids, dtype=torch.int32), "song_length": int(n),
+                "audio_rule": AUDIO_RULE}
 
     # ---- the model
     def _build_model(self) -> nn.Module:
@@ -321,7 +338,9 @@ class YuE2Stage(Stage):
         latents = cached["target_latents"][sl].float()
         return {"latents": latents, "tokens": cached["tokens"][sl].long(),
                 "song_tokens": cached["tokens"].long(), "prompt_ids": cached["prompt_ids"].long(),
-                "whole": window.start == 0 and window.end >= int(cached["song_length"])}
+                "whole": window.start == 0 and window.end >= int(cached["song_length"]),
+                # False for a song cut at cache_max_seconds: its last frame is not the song's end
+                "complete": int(cached["song_length"]) < int(self.settings.cache_max_seconds * FRAME_RATE)}
 
     def collate(self, examples: list[dict]) -> dict[str, Any]:
         if len(examples) != 1:
@@ -329,7 +348,7 @@ class YuE2Stage(Stage):
         e = examples[0]
         return {"latents": e["latents"][None], "frame_mask": torch.ones(1, e["latents"].shape[0], dtype=torch.bool),
                 "tokens": e["tokens"][None], "song_tokens": e["song_tokens"][None],
-                "prompt_ids": e["prompt_ids"][None], "whole": e["whole"]}
+                "prompt_ids": e["prompt_ids"][None], "whole": e["whole"], "complete": e["complete"]}
 
     # ---- flow
     def _inputs(self, model: nn.Module, prompt: torch.Tensor, tokens: torch.Tensor, end: bool = True
@@ -345,11 +364,13 @@ class YuE2Stage(Stage):
         ids = torch.cat([prompt.to(device), after])
         return model.ar.embed(ids)[None].to(model.ar.dtype), after
 
-    def ar_loss(self, model: nn.Module, prompt: torch.Tensor, song: torch.Tensor) -> torch.Tensor:
-        """Next-token cross entropy of the AR expert over `song + MUSIC_END` (or its first ar_max_tokens tokens)."""
+    def ar_loss(self, model: nn.Module, prompt: torch.Tensor, song: torch.Tensor, complete: bool = True
+                ) -> torch.Tensor:
+        """Next-token cross entropy of the AR expert over `song + MUSIC_END` (or its first ar_max_tokens tokens, or
+        the song alone when it is not `complete`)."""
         limit = self.settings.ar_max_tokens or song.shape[0]
         limit = min(limit, song.shape[0])
-        embeds, targets = self._inputs(model, prompt, song[:limit], end=limit == song.shape[0])
+        embeds, targets = self._inputs(model, prompt, song[:limit], end=complete and limit == song.shape[0])
         _, hidden = model.ar.prefill(embeds, return_hidden=True)
         n = targets.shape[0]
         hidden = hidden[0, -n - 1: -1]
@@ -366,7 +387,8 @@ class YuE2Stage(Stage):
         embeds, _ = self._inputs(model, prompt, batch["tokens"][0])
         train_ar = (torch.is_grad_enabled() and self.settings.ar_loss_weight > 0
                     and self.trained_settings is not None and self.trained_settings.experts != "nar")
-        batch["ar_ce"] = self.ar_loss(model, prompt, batch["song_tokens"][0]) if train_ar else None
+        batch["ar_ce"] = (self.ar_loss(model, prompt, batch["song_tokens"][0], batch.get("complete", True))
+                          if train_ar else None)
         with torch.no_grad():  # the flow loss must not train the AR through its cache
             cache, _ = model.ar.prefill(embeds)
         cache = [(k.detach(), v.detach()) for k, v in cache]
@@ -416,9 +438,9 @@ class YuE2Stage(Stage):
                 wave = pipe.decode(latents)[0].cpu()
             base = re.sub(r"[^A-Za-z0-9._-]+", "_", str(prompt.get("name") or "")).strip("._") or "prompt"
             name, n = base, 2
-            while name in used:
+            while name.lower() in used:  # two prompts never share a file, also on Windows
                 name, n = f"{base}_{n}", n + 1
-            used.add(name)
+            used.add(name.lower())
             path = folder / f"{name}.wav"
             sf.write(str(path), wave.T.numpy(), SAMPLE_RATE)
             yield {"step": int(step), "name": name, "path": str(path),
