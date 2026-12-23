@@ -24,6 +24,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import torch
+import torch.nn.functional as F
 from safetensors.torch import load_file
 
 from . import combined as CB
@@ -84,6 +85,19 @@ def delta_of(entry: tuple, device="cpu") -> torch.Tensor:
     return (second @ first) * scale
 
 
+def _in_small_basis(deltas: list[tuple], device="cpu"):
+    """(changes, up basis [out, k], down basis [in, k]) of one layer's LoRA ingredients [(weight, entry)]: each change is
+    small [k, k] with up basis @ change @ down basis.T = delta_of(entry). The bases are orthonormal, so norms, cosines and
+    singular values are the full matrices', without making one ([out, in] is up to 100 million numbers a layer)."""
+    ups = [e[2].to(device, torch.float32) for _, e in deltas]
+    downs = [e[1].to(device, torch.float32) for _, e in deltas]
+    q_up, r_up = torch.linalg.qr(torch.cat(ups, 1))
+    q_down, r_down = torch.linalg.qr(torch.cat(downs, 0).T)
+    ranks = [d.shape[0] for d in downs]
+    small = [(u @ d.T) * e[3] for u, d, (_, e) in zip(r_up.split(ranks, 1), r_down.split(ranks, 1), deltas)]
+    return small, q_up, q_down
+
+
 def is_lora(entry: tuple) -> bool:
     return entry[0] == "lora"
 
@@ -114,7 +128,12 @@ def cook(ingredients: list[dict], weights=None, rank: int = 32, strength: float 
     soup_sq = ing_sq = kept_sq = 0.0
     for name in names:
         deltas = [(wi, ing[name]) for wi, ing in zip(w, ingredients) if name in ing]  # a missing layer counts 0
-        dense = [delta_of(e, device) for _, e in deltas]
+        basis = None
+        if (all(is_lora(e) for _, e in deltas)  # and the small matrices are small: else the full ones are faster
+                and 2 * sum(e[1].shape[0] for _, e in deltas) <= min(deltas[0][1][2].shape[0], deltas[0][1][1].shape[1])):
+            dense, *basis = _in_small_basis(deltas, device)
+        else:
+            dense = [delta_of(e, device) for _, e in deltas]
         avg = sum(wi * d for (wi, _), d in zip(deltas, dense))
         norm = float(avg.norm())
         if norm < min_norm:
@@ -133,6 +152,12 @@ def cook(ingredients: list[dict], weights=None, rank: int = 32, strength: float 
         else:
             down, up = lowrank_factors(avg, rank)
             kept_sq += float((up.to(device) @ down.to(device)).norm()) ** 2
+            if basis is not None:
+                q_up, q_down = basis
+                more = min(int(rank), q_up.shape[0], q_down.shape[0]) - down.shape[0]
+                down, up = down.to(device) @ q_down.T, q_up @ up.to(device)
+                if more > 0:  # a rank above the ingredients' together: the file has the rank asked for, the rest is 0
+                    down, up = F.pad(down, (0, 0, 0, more)), F.pad(up, (0, more))
         r = down.shape[0]
         parts = {"lora_down": (down * strength).contiguous().cpu(), "lora_up": up.contiguous().cpu()}
         stubs[name] = SimpleNamespace(kind="lora", alpha=float(r), rank=r, factor=8, trainable=True,
