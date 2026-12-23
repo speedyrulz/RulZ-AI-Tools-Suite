@@ -11,7 +11,7 @@ from nicegui import run, ui
 
 from .. import hub
 from ..platform_utils import quick_locations, to_local_path
-from .common import SIZE_FORMAT_JS, KeySelectTable, await_dialog, fmt_date, notify_error
+from .common import SIZE_FORMAT_JS, KeySelectTable, await_dialog, fmt_date, name_error, notify_error
 
 _last_local_dir: Path | None = None
 
@@ -117,7 +117,9 @@ async def pick_local(mode: str = 'any', title: str | None = None, start: str | P
                     path_input.on('keydown.enter', lambda: go(Path(to_local_path(path_input.value or ''))))
                     ui.button(icon='refresh', on_click=lambda: go(state['cwd'])).props('flat round dense')
                 with ui.row().classes('w-full items-center gap-3'):
-                    search = ui.input(placeholder='Filter...').props('dense outlined clearable').classes('w-60')
+                    # debounce: a filter change sends the whole table (up to ROW_LIMIT rows), so not on every key
+                    search = ui.input(placeholder='Filter...').props('dense outlined clearable debounce=250') \
+                        .classes('w-60')
                     async def set_hidden(e) -> None:
                         state['hidden'] = e.value
                         await go(state['cwd'])
@@ -286,7 +288,7 @@ async def pick_remote_folder(fs: hub.RemoteFS, start: str = '', title: str = 'Ch
 
     async def new_folder() -> None:
         from .common import prompt
-        name = await prompt('New folder', 'Folder name', validation=_name_error)
+        name = await prompt('New folder', 'Folder name', validation=name_error)
         if name:
             path = hub.join(state['folder'], name)
             state['virtual'].add(path)
@@ -338,11 +340,3 @@ async def pick_remote_folder(fs: hub.RemoteFS, start: str = '', title: str = 'Ch
 
     await show(state['folder'])
     return await await_dialog(dialog)
-
-
-def _name_error(v: str) -> str | None:
-    try:
-        hub.validate_name(v)
-    except ValueError as e:
-        return str(e)
-    return None
