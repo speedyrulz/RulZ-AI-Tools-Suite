@@ -1,34 +1,66 @@
 import { ArrowLeft, ChevronRight, CornerLeftUp, File as FileIcon, Folder, Lock } from 'lucide-react'
-import { useEffect, useMemo } from 'react'
+import { memo, useEffect, useMemo } from 'react'
 import { toast } from 'sonner'
 import { contentMessage, crumbs, languageOf, limitLines, LINES_CUT_MESSAGE, parentDir, tapEntry, TRUNCATED_MESSAGE } from '../lib/browseLogic'
 import { cn, formatBytes } from '../lib/format'
 import { escapeHtml, highlightKnown } from '../lib/highlight'
+import { htmlBlocks } from '../lib/textBlocks'
 import { useBrowse } from '../stores/browse'
 import { useLink } from '../stores/link'
 import { useWorkspace } from '../stores/workspace'
+import { useGrowing } from './TextBlocks'
 import { Button } from './ui'
 
 const HIGHLIGHT_LIMIT = 200_000
 
+/** Lines of a file built in one go. */
+const PIECE_LINES = 400
+
+interface Shown {
+  text: string
+  path: string
+  pieces: string[]
+  numbers: string
+  cut: boolean
+}
+
+/** The file last shown, coloured and cut into pieces: leaving the Browse tab drops it from the page. Kept while it is open. */
+let last: Shown | null = null
+
+function shownFile(text: string, path: string): Shown {
+  if (last?.path === path && last.text === text) return last
+  // At most MAX_SHOWN_LINES lines are rendered (and numbered); the rest of the file is never split.
+  const shown = limitLines(text)
+  const colours = shown.text.length <= HIGHLIGHT_LIMIT ? highlightKnown(shown.text, languageOf(path)) : null
+  const numbers = Array.from({ length: shown.lines }, (_, i) => i + 1).join('\n')
+  return (last = { text, path, pieces: htmlBlocks(colours ?? escapeHtml(shown.text), PIECE_LINES), numbers, cut: shown.cut })
+}
+
+/** Memoized: the lines that are there stay as they are while more are added below. */
+const Piece = memo(function Piece({ html }: { html: string }) {
+  return <span className="block" dangerouslySetInnerHTML={{ __html: html }} />
+})
+
 /** Read-only code view: line numbers (not selectable) and highlighted text (selectable). */
 function CodeView({ text, path }: { text: string; path: string }) {
-  // At most MAX_SHOWN_LINES lines are rendered (and numbered); the rest of the file is never split.
-  const shown = useMemo(() => limitLines(text), [text])
-  // The object is kept, not only the text: React writes the HTML again for every new object.
-  const html = useMemo(() => {
-    const colours = shown.text.length <= HIGHLIGHT_LIMIT ? highlightKnown(shown.text, languageOf(path)) : null
-    return { __html: colours ?? escapeHtml(shown.text) }
-  }, [shown, path])
-  const numbers = useMemo(() => Array.from({ length: shown.lines }, (_, i) => i + 1).join('\n'), [shown])
+  const { pieces, numbers, cut } = useMemo(() => shownFile(text, path), [text, path])
+  // The first lines at once, the others right after, a piece at a time.
+  // By path: a file read again while it is open keeps what is there, and the reader's place in it.
+  const count = useGrowing(pieces.length, path)
   if (!text) return <p className="p-3 text-[12px] text-faint">(empty file)</p>
   return (
     <div className="w-max min-w-full">
       <div className="flex font-mono text-[11.5px] leading-relaxed">
         <pre aria-hidden className="m-0 w-10 shrink-0 pr-1.5 text-right text-faint select-none">{numbers}</pre>
-        <pre className="m-0 pr-3"><code className="hljs !bg-transparent !p-0" dangerouslySetInnerHTML={html} /></pre>
+        <pre className="m-0 pr-3">
+          <code className="hljs !bg-transparent !p-0">
+            {pieces.slice(0, count).map((html, i) => (
+              <Piece key={i} html={html} />
+            ))}
+          </code>
+        </pre>
       </div>
-      {shown.cut && <p className="px-3 py-2 text-[12px] text-faint">{LINES_CUT_MESSAGE}</p>}
+      {cut && <p className="px-3 py-2 text-[12px] text-faint">{LINES_CUT_MESSAGE}</p>}
     </div>
   )
 }
@@ -50,6 +82,10 @@ export function FileBrowser() {
   useEffect(() => {
     void useBrowse.getState().refresh()
   }, [scopeKey, running, linked])
+
+  useEffect(() => {
+    if (!file) last = null
+  }, [file])
 
   if (!project) return null
   const act = useBrowse.getState()

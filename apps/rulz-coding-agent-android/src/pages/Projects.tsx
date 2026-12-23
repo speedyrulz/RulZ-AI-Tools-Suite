@@ -9,6 +9,7 @@ import { errorMessage, invoke } from '../lib/api'
 import { relativeTime } from '../lib/format'
 import { useApp } from '../stores/app'
 import { useLink } from '../stores/link'
+import { useRecent } from '../stores/recent'
 import { useUi } from '../stores/ui'
 import { useWorkspace } from '../stores/workspace'
 
@@ -21,7 +22,11 @@ export function Projects() {
   const running = useWorkspace((s) => s.running)
   const open = useWorkspace((s) => s.open)
   const create = useWorkspace((s) => s.create)
-  const [recent, setRecent] = useState<ProjectInfo[]>([])
+  const computerId = computer?.id ?? ''
+  // Undefined until the computer's first answer.
+  const list = useRecent((s) => s.lists[computerId])
+  const recent: ProjectInfo[] = list ?? []
+  const setList = useRecent((s) => s.setList)
   const [name, setName] = useState('')
   const [parent, setParent] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -37,7 +42,7 @@ export function Projects() {
     void invoke('projects:recent').then(
       (list) => {
         if (!live) return
-        setRecent(list)
+        setList(computerId, list)
         setLoadError('')
       },
       (e) => live && setLoadError(errorMessage(e))
@@ -45,7 +50,7 @@ export function Projects() {
     return () => {
       live = false
     }
-  }, [current?.path, linkKind])
+  }, [current?.path, linkKind, computerId, setList])
 
   const folder = `${(parent ?? settings.projectsDir).replace(/[\\/]+$/, '')}\\${name.trim() || '…'}`
   const createProject = async (): Promise<void> => {
@@ -118,6 +123,8 @@ export function Projects() {
             </div>
             {loadError && recent.length === 0 ? (
               <p className="px-2 py-4 text-sm text-danger-text">Couldn’t load your projects: {loadError}</p>
+            ) : !list ? (
+              <p className="px-2 py-4 text-sm text-faint">Loading…</p>
             ) : recent.length === 0 ? (
               <p className="px-2 py-4 text-sm text-faint">No projects yet. Create one above.</p>
             ) : (
@@ -135,7 +142,7 @@ export function Projects() {
                     </button>
                     <IconButton label="Remove from this list (the folder is kept)" onClick={async () => {
                         try {
-                          setRecent(await invoke('projects:forget', p.path))
+                          setList(computerId, await invoke('projects:forget', p.path))
                         } catch (e) {
                           toast.error(errorMessage(e))
                         }

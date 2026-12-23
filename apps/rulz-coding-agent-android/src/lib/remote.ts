@@ -29,6 +29,17 @@ const MAX_BACKOFF_MS = 15_000
 const CHECK_TIMEOUT_MS = 10_000
 /** The same while a big request (a piece of a PDF) is still going out: over a slow connection the check waits behind it. */
 const BUSY_CHECK_TIMEOUT_MS = 60_000
+/** Channels that answer with a whole project, which can be megabytes: the check's own answer waits behind it. */
+const BIG_ANSWER_CHANNELS: ReadonlySet<string> = new Set(['projects:current', 'projects:open', 'projects:create'])
+/** How long after such a request the connection may stay silent, and how long when the owner has just come back to the app. */
+const BIG_ANSWER_MS = 30_000
+const BIG_ANSWER_RESUME_MS = 15_000
+/** The check when the app comes back to the front: the owner is looking at it. */
+export const RESUME_CHECK_TIMEOUT_MS = 5000
+/** A socket that has not opened after this long is given up when the owner comes back or presses Try again. */
+const STUCK_OPEN_MS = 2000
+/** A connection that lasted this long and then dropped is tried again at once (one that never lasts is not, or it would go round and round). */
+const LASTED_MS = 10_000
 /** A request of at least this many characters is a big one. */
 const BIG_REQUEST_CHARS = 100_000
 
@@ -38,6 +49,10 @@ interface Pending {
   timer: ReturnType<typeof setTimeout>
   /** So much to send that the requests after it have to wait on a slow connection. */
   big: boolean
+  /** When it was sent, if its answer can be big. */
+  bigAnswerSince: number | null
+  /** The question of a connection check. */
+  check: boolean
 }
 
 type SocketLike = Pick<WebSocket, 'send' | 'close' | 'readyState'> & {
@@ -53,6 +68,8 @@ export class RemoteLink implements RulzApi {
   private device = 'Android phone'
   private ws: SocketLike | null = null
   private attempt = 0
+  /** When the socket was made, while it has not opened yet. */
+  private openingSince: number | null = null
   private retryTimer: ReturnType<typeof setTimeout> | null = null
   private heartbeat: ReturnType<typeof setInterval> | null = null
   private nextId = 1
@@ -113,14 +130,17 @@ export class RemoteLink implements RulzApi {
   /** Tries again right away (the app came back to the front, or the owner pressed Try again). */
   retryNow(): void {
     if (!this.computer || this.connected) return
-    if (this.ws && this.state.kind === 'connecting') return
+    if (this.ws && this.state.kind === 'connecting' && (this.openingSince === null || Date.now() - this.openingSince < STUCK_OPEN_MS)) return
     this.attempt = 0
     this.drop()
     this.open()
   }
 
-  /** After the phone slept, the connection can look open but be dead; a quick request tells. */
-  check(): Promise<void> {
+  /**
+   * After the phone slept, the connection can look open but be dead; a quick request tells. `limitMs`: how long the
+   * answer may take when nothing else is on its way.
+   */
+  check(limitMs = CHECK_TIMEOUT_MS): Promise<void> {
     // A refused code isn't tried again by itself: each try would count towards the computer's
     // wrong-code limit. The banner's "Try again" (retryNow) does it on purpose.
     const socket = this.ws
@@ -128,20 +148,33 @@ export class RemoteLink implements RulzApi {
       if (this.state.kind !== 'denied' && this.state.kind !== 'outdated') this.retryNow()
       return Promise.resolve()
     }
-    if (this.checking?.socket === socket) return this.checking.done
-    const done = this.checkSocket(socket).finally(() => {
+    if (this.checking?.socket === socket) {
+      // A shorter check doesn't wait for the longer one under way. Whichever ends first reconnects; the other then sees another socket.
+      return limitMs < CHECK_TIMEOUT_MS ? this.checkSocket(socket, limitMs) : this.checking.done
+    }
+    const done = this.checkSocket(socket, limitMs).finally(() => {
       if (this.checking?.socket === socket) this.checking = null
     })
     this.checking = { socket, done }
     return done
   }
 
-  private async checkSocket(socket: SocketLike): Promise<void> {
+  /** How long the computer may take to answer a check now, given what else is on its way. */
+  private checkTimeout(limitMs: number): number {
+    // Not another check's own question: that says nothing about the connection.
+    const pending = [...this.pending.values()].filter((p) => !p.check)
+    if (pending.some((p) => p.big)) return BUSY_CHECK_TIMEOUT_MS
+    const since = pending.flatMap((p) => p.bigAnswerSince ?? [])
+    // Counted from the request: one sent before the phone slept gets no more time.
+    if (since.length) return Math.max(CHECK_TIMEOUT_MS, (limitMs < CHECK_TIMEOUT_MS ? BIG_ANSWER_RESUME_MS : BIG_ANSWER_MS) - (Date.now() - Math.max(...since)))
+    return pending.length ? Math.max(CHECK_TIMEOUT_MS, limitMs) : limitMs
+  }
+
+  private async checkSocket(socket: SocketLike, limitMs: number): Promise<void> {
     const before = this.received
-    const busy = [...this.pending.values()].some((p) => p.big)
     try {
       // Any answer will do, so the smallest one: server:status would send the computer's whole model list each time.
-      await this.request('app:info', [], busy ? BUSY_CHECK_TIMEOUT_MS : CHECK_TIMEOUT_MS)
+      await this.request('app:info', [], this.checkTimeout(limitMs), true)
     } catch {
       if (!this.computer || this.ws !== socket) return
       // Something else arrived meanwhile: slow, not dead. Dropping it would fail everything on its way.
@@ -173,7 +206,7 @@ export class RemoteLink implements RulzApi {
     return () => this.stateListeners.delete(listener)
   }
 
-  private request(channel: string, args: unknown[], timeoutMs: number): Promise<unknown> {
+  private request(channel: string, args: unknown[], timeoutMs: number, check = false): Promise<unknown> {
     const ws = this.ws
     if (!ws || !this.connected) return Promise.reject(new Error(`Not connected to ${this.computer?.name ?? 'your computer'}.`))
     const id = String(this.nextId++)
@@ -183,7 +216,7 @@ export class RemoteLink implements RulzApi {
         this.pending.delete(id)
         reject(new Error('Your computer took too long to answer.'))
       }, timeoutMs)
-      this.pending.set(id, { resolve, reject, timer, big: data.length >= BIG_REQUEST_CHARS })
+      this.pending.set(id, { resolve, reject, timer, big: data.length >= BIG_REQUEST_CHARS, bigAnswerSince: BIG_ANSWER_CHANNELS.has(channel) ? Date.now() : null, check })
       try {
         ws.send(data)
       } catch (e) {
@@ -218,10 +251,13 @@ export class RemoteLink implements RulzApi {
       return
     }
     this.ws = ws
+    this.openingSince = Date.now()
     let settled = false
+    let welcomedAt: number | null = null
     const openTimer = setTimeout(() => ws.close(), OPEN_TIMEOUT_MS)
 
     ws.onopen = () => {
+      if (this.ws === ws) this.openingSince = null
       ws.send(JSON.stringify({ t: 'hello', token: c.token, device: this.device, protocol: REMOTE_PROTOCOL }))
     }
     ws.onmessage = (ev) => {
@@ -244,6 +280,7 @@ export class RemoteLink implements RulzApi {
             return
           }
           this.attempt = 0
+          welcomedAt = Date.now()
           this.setState({ kind: 'connected', name: String(msg.name ?? c.name), version: String(msg.version ?? '') })
           this.heartbeat = setInterval(() => void this.check(), 40_000)
           break
@@ -282,15 +319,16 @@ export class RemoteLink implements RulzApi {
       if (this.heartbeat) clearInterval(this.heartbeat)
       this.heartbeat = null
       this.failPending(`Lost the connection to ${c.name}.`)
-      this.lost(settled ? 'The connection dropped.' : `Can't reach ${c.name}.`)
+      const lasted = welcomedAt !== null && Date.now() - welcomedAt >= LASTED_MS
+      this.lost(settled ? 'The connection dropped.' : `Can't reach ${c.name}.`, lasted && !this.backgroundIdle)
     }
   }
 
-  /** The socket closed on its own: try again later, a little slower each time. */
-  private lost(error: string): void {
+  /** The socket closed on its own: try again later, a little slower each time. `now`: the first try doesn't wait. */
+  private lost(error: string, now = false): void {
     if (!this.computer) return
     this.attempt++
-    const delay = Math.min(1000 * 2 ** Math.min(this.attempt - 1, 7), this.backgroundIdle ? Math.max(90_000, this.maxBackoffMs) : this.maxBackoffMs)
+    const delay = now ? 0 : Math.min(1000 * 2 ** Math.min(this.attempt - 1, 7), this.backgroundIdle ? Math.max(90_000, this.maxBackoffMs) : this.maxBackoffMs)
     this.setState({ kind: 'connecting', attempt: this.attempt, error })
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null
