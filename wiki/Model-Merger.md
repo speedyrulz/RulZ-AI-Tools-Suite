@@ -664,6 +664,13 @@ Notes on the app's own server: GPU numbers, custom node packs, memory, extra opt
 
 ## Recent versions
 
+- **0.31.1:** Speed fixes from an audit. Merging fp16 LoRAs took about a ninth of the time in tests, and reducing the rank
+  and the rank table about half, with the same result files. Compare models, Combine fine-tunes and the move of a
+  finished model to another drive need less processor time. Browsing many large sweeps no longer fills the memory:
+  images are kept up to about 400 MB, or what is on screen when that is more. The Measure form reads an unchanged model
+  file once instead of at every edit, and for vast.ai it loads your custom nodes at most once a minute; the **Check**
+  button, the price check and the start always read them again. Builds and verifications no longer read the whole model
+  a second time before they begin.
 - **0.31.0:** Fixes from an audit. A merge ends as failed when its ComfyUI stops, instead of blocking every later merge.
   Anima Base files (`net.` names) and LoRAs with diffusers block names (SD 1.5) can be merged and baked, and so can two
   models that both mix int8 and nvfp4. **Reopen** of a per-block merge keeps untouched blocks on the share of A. Sweeps

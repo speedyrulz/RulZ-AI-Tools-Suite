@@ -6,12 +6,9 @@ import { gridIsActive } from '../../lib/grid'
 import { useApp } from '../../stores/app'
 import { useGrid } from '../../stores/grid'
 import { useScores } from '../../stores/scores'
-import { Button, CancelButton, Card, Field, StatusChip } from '../ui'
+import { Button, CancelButton, Card, Field, SELECT_CLASS, StatusChip } from '../ui'
 import { LpipsInstall } from './LpipsInstall'
 import { useShownEntry } from './ScoreLine'
-
-const SELECT_CLASS =
-  'h-9 w-full rounded-lg border border-border bg-panel px-3 text-[13px] focus:border-accent disabled:cursor-not-allowed disabled:opacity-45'
 
 /** "Compare with": pick a reference, score the images, see the progress. The numbers appear under the cells. */
 export function ScoreCard({ job }: { job: GridJob }) {

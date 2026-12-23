@@ -135,29 +135,6 @@ export function parseCountries(text: string): string[] | null {
   return parts.map((p) => p.toUpperCase())
 }
 
-function sourceFamily(raw: string): 'hf' | 'civitai' | null {
-  const source = raw.trim()
-  if (source.startsWith('hf:') || source.startsWith('hf-bucket:')) return 'hf'
-  if (source.startsWith('civitai:')) return 'civitai'
-  if (/^https:\/\/(www\.)?civitai\.com\//i.test(source)) return 'civitai'
-  return null
-}
-
-/** Hugging Face or Civitai tokens this form would need on the rented machine. */
-export function tokenNeeds(form: Pick<VastFormFields, 'sourceMode' | 'remoteSource' | 'extraMode' | 'extraRemote' | 'buildOn'>): { hf: boolean; civitai: boolean } {
-  const sources: string[] = []
-  if (form.sourceMode === 'remote') sources.push(form.remoteSource)
-  for (const [key, mode] of Object.entries(form.extraMode)) if (mode === 'remote') sources.push(form.extraRemote[key] ?? '')
-  let hf = form.buildOn
-  let civitai = false
-  for (const source of sources) {
-    const family = sourceFamily(source)
-    if (family === 'hf') hf = true
-    if (family === 'civitai') civitai = true
-  }
-  return { hf, civitai }
-}
-
 /** The first thing wrong with the rental form, or null when a vast request can be built. Pass `{ sources: false }` for
  *  the check so it can list the workflow's extra files before the user enters remote sources. */
 export function vastInputsReason(form: VastFormFields, opts?: { sources?: boolean }): string | null {
@@ -243,40 +220,10 @@ export function extraSourcesFromForm(form: VastFormFields, opts?: { validOnly?: 
   return out
 }
 
-/**
- * Everything that clears the spend-cap tick: the cap and the rental options, the source, the extra files and the
- * build. Calibration and the workflow are not in here (they only make the price check stale).
- * A local measurement is one key, so editing hidden rental fields does not matter.
- */
-export function rentalDecisionKey(form: VastFormFields): string {
-  if (form.target !== 'vast') return 'local'
-  return JSON.stringify({
-    sourceMode: form.sourceMode,
-    remoteSource: form.sourceMode === 'remote' ? form.remoteSource.trim() : '',
-    extraMode: form.extraMode,
-    extraRemote: form.extraRemote,
-    vast: form.vast,
-    countries: form.countriesText.trim(),
-    buildOn: form.buildOn,
-    targets: form.buildOn ? form.buildTargets : [],
-    upload: form.buildOn ? form.buildUpload.trim() : ''
-  })
-}
-
 /** The cap stored when the user ticks the box, or null when they clear it. */
 export function confirmedCapAfterTick(on: boolean, capUsd: number): number | null {
   if (!on || !(typeof capUsd === 'number' && Number.isFinite(capUsd) && capUsd > 0)) return null
   return capUsd
-}
-
-/**
- * The tick after an edit. A different rental decision clears it. A tick that is not the cap now shown is cleared too,
- * so a changed cap never stays confirmed.
- */
-export function capTickAfterOptionChange(confirmedCapUsd: number | null, prevKey: string, nextKey: string, capUsd: number): number | null {
-  if (prevKey !== nextKey) return null
-  if (confirmedCapUsd !== capUsd) return null
-  return confirmedCapUsd
 }
 
 export type PriceFreshness = 'checking' | 'failed' | 'ready' | 'missing'
@@ -300,10 +247,8 @@ export interface VastGate {
   encryptionAvailable: boolean | null
   vastKey: boolean
   hfToken: boolean
-  civitaiToken: boolean
   sshKey: boolean
   needsHf: boolean
-  needsCivitai: boolean
   price: PriceFreshness
   priceError: string | null
   capConfirmed: boolean
@@ -321,11 +266,6 @@ export function vastGateReason(g: VastGate): string | null {
   if (g.price !== 'ready') return 'Check the price for these options.'
   if (!g.capConfirmed) return 'Tick the box to confirm the spend cap.'
   return null
-}
-
-/** The form error first, then the keys, price and cap. */
-export function vastStartReason(inputError: string | null, gate: VastGate): string | null {
-  return inputError ?? vastGateReason(gate)
 }
 
 /** The confirm box. The second sentence is only there when tokens go to the machine. */

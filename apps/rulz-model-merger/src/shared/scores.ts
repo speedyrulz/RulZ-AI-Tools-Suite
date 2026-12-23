@@ -1,6 +1,6 @@
 // Similarity scores of a sweep (0.23.0): every cell compared with a reference image, SSIM and (when the package and its
 // weights are there) LPIPS. Kept in scores.json next to grid.json; grid.json is never touched by this feature.
-import { gridPageCount, gridRowParts, type GridCellRef, type GridRequest } from './grid'
+import { gridRowParts, type GridCellRef, type GridRequest } from './grid'
 
 export const SCORES_VERSION = 1
 
@@ -120,10 +120,6 @@ export function referenceProblem(req: GridRequest, ref: unknown): string | null 
 
 export function sameReference(a: ScoreReference | null | undefined, b: ScoreReference | null | undefined): boolean {
   return !!a && !!b && referenceKey(a) === referenceKey(b)
-}
-
-export function pureAPageCount(req: GridRequest): number {
-  return gridPageCount(req)
 }
 
 /** Is this a cell of the reference itself (a column reference: the column's own cells)? */

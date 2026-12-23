@@ -1,6 +1,5 @@
 import { Copy, ShieldCheck } from 'lucide-react'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { toast } from 'sonner'
+import { useLayoutEffect, useMemo, useRef } from 'react'
 import type { QuantJob } from '@shared/quant'
 import { cn } from '../../lib/format'
 import { formatElapsed, jobElapsed } from '../../lib/merge'
@@ -17,25 +16,8 @@ import {
 import { TerminalBuffer } from '../../lib/terminal'
 import { useQuant } from '../../stores/quant'
 import { useVerify } from '../../stores/quantVerify'
+import { copyText, useNow } from '../jobs'
 import { Button, CancelButton, Card, IconButton, StatusChip } from '../ui'
-
-export function useNow(active: boolean): number {
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    if (!active) return
-    setNow(Date.now())
-    const t = window.setInterval(() => setNow(Date.now()), 1000)
-    return () => window.clearInterval(t)
-  }, [active])
-  return now
-}
-
-export function copyText(text: string, done: string): void {
-  navigator.clipboard.writeText(text).then(
-    () => toast.success(done),
-    () => toast.error('Could not copy.')
-  )
-}
 
 /** The log of one run, drawn the way a terminal draws it (progress lines update in place). */
 export function QuantLog({ text, height = 'h-72', label = 'Quantize log' }: { text: string; height?: string; label?: string }) {
@@ -82,7 +64,7 @@ function Result({ job }: { job: QuantJob }) {
     <div className="mt-3 space-y-2">
       <div className="flex items-center gap-1">
         <code className="min-w-0 flex-1 rounded-md border border-border bg-panel px-2 py-1 font-mono text-xs break-all select-text">{out.modelName}</code>
-        <IconButton label="Copy model name" onClick={() => copyText(out.modelName, 'Copied')}>
+        <IconButton label="Copy model name" onClick={() => copyText(out.modelName)}>
           <Copy size={14} />
         </IconButton>
       </div>

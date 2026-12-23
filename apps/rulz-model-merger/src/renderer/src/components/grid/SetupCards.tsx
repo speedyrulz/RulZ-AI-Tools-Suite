@@ -26,10 +26,7 @@ import { useGrid } from '../../stores/grid'
 import { useMerge } from '../../stores/merge'
 import { AxisValuesEditor } from './AxisEditor'
 import { ModelFilesEditor } from './ModelFilesEditor'
-import { Badge, Button, Card, Field, IconButton, NumberInput, Segmented } from '../ui'
-
-const SELECT_CLASS =
-  'h-9 w-full rounded-lg border border-border bg-panel px-3 text-[13px] focus:border-accent disabled:cursor-not-allowed disabled:opacity-45'
+import { Badge, Button, Card, Field, IconButton, NumberInput, Segmented, SELECT_CLASS } from '../ui'
 
 export function TemplateCard() {
   const template = useGrid((s) => s.template)

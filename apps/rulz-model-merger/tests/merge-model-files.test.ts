@@ -14,8 +14,7 @@ import {
   resolveModelsDir,
   sidecarKeptNote,
   sourcePath,
-  subfolderOf,
-  toUncPath
+  subfolderOf
 } from '../src/main/merge/modelFiles'
 
 let dir: string
@@ -38,7 +37,6 @@ describe('models folder and names', () => {
   it('uses the models folder setting, else <ComfyUI>\\models, and plain Windows paths', () => {
     expect(modelsPath(settings({ comfyDir: 'C:\\ai\\ComfyUI', modelsDir: '' }))).toBe('C:\\ai\\ComfyUI\\models')
     expect(modelsPath(settings({ modelsDir: 'E:\\models ' }))).toBe('E:\\models')
-    expect(toUncPath('C:\\a\\b')).toBe('C:\\a\\b')
     expect(subfolderOf('checkpoint')).toBe('checkpoints')
     expect(subfolderOf('diffusion')).toBe('diffusion_models')
     expect(subfolderOf('lora')).toBe('loras')

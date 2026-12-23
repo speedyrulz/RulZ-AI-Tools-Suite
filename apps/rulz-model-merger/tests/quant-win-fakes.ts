@@ -25,7 +25,7 @@ export const GPUS: GpuInfo[] = [
 ]
 /** nvidia-smi's UUIDs of GPUS (index 0 and 1). */
 export const GPU_UUIDS: Record<number, string> = { 0: 'GPU-11111111-2222-3333-4444-555555555555', 1: 'GPU-66666666-7777-8888-9999-aaaaaaaaaaaa' }
-export const PROBE_OUT = 'RULZ_PYTHON=3.12.3\nRULZ_TORCH=2.8.0\nRULZ_SAFETENSORS=0.6\nRULZ_PSUTIL=7.0.0\nRULZ_KITCHEN=\nRULZ_LPIPS=\n'
+export const PROBE_OUT = 'RULZ_PYTHON=3.12.3\nRULZ_TORCH=2.8.0\nRULZ_SAFETENSORS=0.6\nRULZ_PSUTIL=7.0.0\nRULZ_KITCHEN=\n'
 
 export const inspectData = (over: Partial<QuantInspect> = {}): QuantInspect => ({
   layers: [

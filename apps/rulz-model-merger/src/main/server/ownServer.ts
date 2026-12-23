@@ -60,10 +60,7 @@ interface Launch {
   readonly baseDir: string
   proc: ServerProcess | null
   exited: boolean
-  waiters: Array<() => void>
   rec: LaunchRecord | null
-  /** The record written to server.json (null until written). */
-  written: ServerRecord | null
   cancelled: boolean
 }
 
@@ -155,9 +152,6 @@ export class OwnServer extends EventEmitter {
   private markExited(launch: Launch): void {
     if (launch.exited) return
     launch.exited = true
-    const w = launch.waiters
-    launch.waiters = []
-    for (const f of w) f()
     if (this.launch === launch && this.st.status === 'running') {
       this.set(launch, { status: 'error', pid: null, error: `The ComfyUI server stopped unexpectedly.\n${this.lastLogLines()}`.trim() })
     }
@@ -242,7 +236,6 @@ export class OwnServer extends EventEmitter {
     const written: ServerRecord = { pid: rec.pid, creationDate: q.info.creationDate, port: launch.port, baseDir: launch.baseDir }
     try {
       await this.files.writeRecord(launch.baseDir, written)
-      launch.written = written
     } catch (e) {
       this.note(`Could not write server.json: ${(e as Error).message}`)
     }
@@ -338,9 +331,7 @@ export class OwnServer extends EventEmitter {
       baseDir: baseDirOf(s),
       proc: null,
       exited: true,
-      waiters: [],
       rec: null,
-      written: null,
       cancelled: false
     }
     this.launch = launch

@@ -121,8 +121,6 @@ export interface QuantProbe {
   comfyKitchen: string | null
   safetensors: string | null
   lpips: string | null
-  /** Always false on Windows (there is no systemd-run). Runs are guarded by the engine's memory guard. */
-  systemdRun: boolean
   /** psutil in ComfyUI's Python (ComfyUI needs it); null when it is missing or not checked. */
   psutil?: string | null
   /** The NVIDIA cards nvidia-smi lists, by name (index order); absent when not checked. */
