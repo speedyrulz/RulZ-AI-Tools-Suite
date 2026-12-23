@@ -3,8 +3,8 @@ using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("RulZ Image Tournament")]
 [assembly: System.Reflection.AssemblyProduct("RulZ Image Tournament")]
-[assembly: System.Reflection.AssemblyVersion("1.8.4.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.8.4.0")]
+[assembly: System.Reflection.AssemblyVersion("1.8.5.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.8.5.0")]
 // csc doesn't add this on its own (Visual Studio does). Without it .NET runs the app with the defaults of .NET 4.5:
 // paths over 260 characters blocked, and WinForms' accessibility improvements (screen readers, high-contrast
 // colours) left off. build.ps1 -Test checks it's in the built .exe.
@@ -53,6 +53,11 @@ namespace RulZ.ImageTournament
                         return;
                     }
                 }
+
+                // .NET notes which methods a start compiles, and compiles those ahead on another processor at the next start:
+                // the first pair is there about 10% sooner. Nothing is noted before the folder exists (the first start).
+                System.Runtime.ProfileOptimization.SetProfileRoot(Settings.Folder);
+                System.Runtime.ProfileOptimization.StartProfile("startup.profile");
 
                 // Listen before the window is built: the first-run question opens from its constructor, and a
                 // launch during it used to wait 10 seconds and then open a second copy. Until the window is shown

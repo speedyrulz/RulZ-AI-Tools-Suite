@@ -30,21 +30,10 @@ jobs:
           git worktree add --quiet "$env:RUNNER_TEMP\old" origin/main
           Copy-Item -Recurse "$env:RUNNER_TEMP\old\apps\RulZ-Image-Tournament\src" old-src
           Build old-src old; Build src new
-          Copy-Item -Recurse src prof-src
-          $p = Get-Content -Raw prof-src\Program.cs
-          $a = 'string launches = MainForm.LaunchesPath;'; if (-not $p.Contains($a)) { exit 1 }
-          Set-Content prof-src\Program.cs $p.Replace($a, 'System.IO.Directory.CreateDirectory(Settings.Folder); System.Runtime.ProfileOptimization.SetProfileRoot(Settings.Folder); System.Runtime.ProfileOptimization.StartProfile("startup.profile"); ' + $a)
-          Build prof-src prof
-          Copy-Item -Recurse src gdip-src
-          $p = Get-Content -Raw gdip-src\CompareView.cs
-          $a = 'Copy(_still, g, ClientRectangle);'; if (-not $p.Contains($a)) { exit 1 }
-          Set-Content gdip-src\CompareView.cs $p.Replace($a, 'g.CompositingMode = CompositingMode.SourceCopy; g.InterpolationMode = InterpolationMode.NearestNeighbor; g.PixelOffsetMode = PixelOffsetMode.Half; g.DrawImage(_still, ClientRectangle, 0, 0, _still.Width, _still.Height, GraphicsUnit.Pixel); g.CompositingMode = CompositingMode.SourceOver;')
-          Build gdip-src gdip
           & bin\bench-old.exe "$env:RUNNER_TEMP\img" old | Tee-Object r.txt; & bin\bench-new.exe "$env:RUNNER_TEMP\img" new | Tee-Object -Append r.txt
           & bin\bench-new.exe "$env:RUNNER_TEMP\img" new2 | Tee-Object -Append r.txt; & bin\bench-old.exe "$env:RUNNER_TEMP\img" old2 | Tee-Object -Append r.txt
-          & bin\bench-gdip.exe "$env:RUNNER_TEMP\img" gdip | Tee-Object -Append r.txt; & bin\bench-gdip.exe "$env:RUNNER_TEMP\img" gdip2 | Tee-Object -Append r.txt
           '=== TABLE'
           $r = Get-Content r.txt | Where-Object { $_ -like '*|*|*' } | ForEach-Object { , ($_ -split '\|') }
-          foreach ($n in ($r | ForEach-Object { $_[1] } | Select-Object -Unique)) { $v = foreach ($w in 'old', 'old2', 'new', 'new2', 'gdip', 'gdip2') { ($r | Where-Object { $_[0] -eq $w -and $_[1] -eq $n } | ForEach-Object { $_[2] }) }; "$n | old $($v[0]) $($v[1]) | new $($v[2]) $($v[3]) | gdip copy $($v[4]) $($v[5])" }
+          foreach ($n in ($r | ForEach-Object { $_[1] } | Select-Object -Unique)) { $v = foreach ($w in 'old', 'old2', 'new', 'new2') { ($r | Where-Object { $_[0] -eq $w -and $_[1] -eq $n } | ForEach-Object { $_[2] }) }; "$n | old $($v[0]) $($v[1]) | new $($v[2]) $($v[3])" }
           '=== START'
-          ./tests/bench/startup.ps1 -Exe (Resolve-Path bin\old.exe).Path, (Resolve-Path bin\new.exe).Path, (Resolve-Path bin\prof.exe).Path -Images "$env:RUNNER_TEMP\img"
+          ./tests/bench/startup.ps1 -Exe (Resolve-Path bin\old.exe).Path, (Resolve-Path bin\new.exe).Path -Images "$env:RUNNER_TEMP\img"

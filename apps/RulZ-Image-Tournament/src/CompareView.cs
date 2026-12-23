@@ -3,7 +3,6 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Linq;
-using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
@@ -411,8 +410,11 @@ namespace RulZ.ImageTournament
                 }
                 if (!_fast) _stillOf = of;
             }
-            Copy(_still, g, ClientRectangle);
-            g.PixelOffsetMode = PixelOffsetMode.Half; // for the shapes drawn over the images
+            g.CompositingMode = CompositingMode.SourceCopy;
+            g.InterpolationMode = InterpolationMode.NearestNeighbor;
+            g.PixelOffsetMode = PixelOffsetMode.Half; // also for the shapes drawn over the images
+            g.DrawImage(_still, ClientRectangle, 0, 0, size.Width, size.Height, GraphicsUnit.Pixel);
+            g.CompositingMode = CompositingMode.SourceOver;
             return true;
         }
 
@@ -422,39 +424,6 @@ namespace RulZ.ImageTournament
             _still = null;
             _stillOf = null;
         }
-
-        // Copies the still to the screen's buffer with GDI, several times faster than GDI+ (4K: 62 ms there, measured).
-        static void Copy(Bitmap still, Graphics g, Rectangle to)
-        {
-            var bits = still.LockBits(new Rectangle(Point.Empty, still.Size), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
-            int lines;
-            try
-            {
-                var info = new BitmapInfo { Size = 40, Width = still.Width, Height = -still.Height, Planes = 1, BitCount = 32 };
-                IntPtr hdc = g.GetHdc();
-                try { lines = SetDIBitsToDevice(hdc, to.X, to.Y, (uint)still.Width, (uint)still.Height, 0, 0, 0, (uint)still.Height, bits.Scan0, ref info, 0); }
-                finally { g.ReleaseHdc(hdc); }
-            }
-            finally { still.UnlockBits(bits); }
-            if (lines > 0) return;
-            g.CompositingMode = CompositingMode.SourceCopy;
-            g.InterpolationMode = InterpolationMode.NearestNeighbor;
-            g.PixelOffsetMode = PixelOffsetMode.Half;
-            g.DrawImage(still, to, 0, 0, still.Width, still.Height, GraphicsUnit.Pixel);
-            g.CompositingMode = CompositingMode.SourceOver;
-        }
-
-        [StructLayout(LayoutKind.Sequential)]
-        struct BitmapInfo
-        {
-            public int Size, Width, Height;
-            public short Planes, BitCount;
-            public int Compression, SizeImage, XPerMeter, YPerMeter, Used, Important, Colors;
-        }
-
-        [DllImport("gdi32.dll")]
-        static extern int SetDIBitsToDevice(IntPtr hdc, int x, int y, uint w, uint h, int srcX, int srcY, uint startLine, uint lines,
-            IntPtr bits, ref BitmapInfo info, uint usage);
 
         // ---------- Drawing the next pair ahead ----------
 

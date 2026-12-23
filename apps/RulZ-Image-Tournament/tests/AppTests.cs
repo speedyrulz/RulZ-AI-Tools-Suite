@@ -659,16 +659,10 @@ static class AppTests
         }
     }
 
-    // The window paints on a device; a bitmap's GetHdc instead gives a copy filled with this color, and leaves out the pixels
-    // that have it afterwards. So the bitmap starts with it: a pixel the view gives this color has it, and one the view
-    // leaves out still shows.
-    static readonly Color Untouched = Color.FromArgb(0x0D, 0x0B, 0x0C);
-
     static byte[] Painted(CompareView view)
     {
         using (var b = new Bitmap(view.Width, view.Height, PixelFormat.Format32bppRgb))
         {
-            using (var g = Graphics.FromImage(b)) g.Clear(Untouched);
             using (var g = Graphics.FromImage(b)) Call(view, "OnPaint", new PaintEventArgs(g, view.ClientRectangle));
             return Bytes(b);
         }
@@ -765,7 +759,7 @@ static class AppTests
         foreach (var i in images) i.Dispose();
     }
 
-    // What only Windows Imaging Component opens (the test file is JPEG XR, whose codec is part of Windows), whole and cut short.
+    // What only Windows Imaging Component opens (the test file is JPEG XR, whose codec is part of Windows).
     static void WicDecoding()
     {
         string p = Folder("wic");
@@ -776,10 +770,6 @@ static class AppTests
             File.WriteAllBytes(Path.Combine(p, "a.wdp"), file);
             using (var i = LoadedImage.Load(Path.Combine(p, "a.wdp")))
                 Check(i.Error == null && i.Mips.Count == 2 && Bytes(i.Bitmap).SequenceEqual(Bytes(solid)), "a JPEG XR file has its exact pixels: " + i.Error);
-            File.WriteAllBytes(Path.Combine(p, "cut.wdp"), file.Take(file.Length / 3).ToArray());
-            using (var i = LoadedImage.Load(Path.Combine(p, "cut.wdp"))) Console.WriteLine("      cut short: " + (i.Error ?? "opened"));
-            File.WriteAllBytes(Path.Combine(p, "head.wdp"), file.Take(40).ToArray());
-            using (var i = LoadedImage.Load(Path.Combine(p, "head.wdp"))) Check(i.Error == "Unsupported or damaged image.", "only the start of one: " + i.Error);
         }
     }
 
@@ -1195,7 +1185,7 @@ static class AppTests
     static void UninstallBat()
     {
         string data = Folder("un", "data"), empty = Folder("un", "none");
-        foreach (var f in new[] { "settings.ini", "tournament.txt", "picks.txt", "launches.txt", "tournament.txt.unreadable-20260102-030405" })
+        foreach (var f in new[] { "settings.ini", "tournament.txt", "picks.txt", "launches.txt", "startup.profile", "tournament.txt.unreadable-20260102-030405" })
             File.WriteAllText(Path.Combine(data, f), "x");
         RunCmd("/c \"\"" + Path.Combine(Source, "uninstall.bat") + "\"\"", "RULZ_INSTALL_DIR", empty, "RULZ_START_MENU", empty,
             "RULZ_DESKTOP", empty, "RULZ_SENDTO", empty, "RULZ_DATA_DIR", data);

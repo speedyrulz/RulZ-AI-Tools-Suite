@@ -117,10 +117,7 @@ namespace RulZ.ImageTournament
         {
             using (var ms = new MemoryStream(data))
             {
-                // No cache: the pixels are decoded straight into bmp below, while ms is still open. With OnLoad they were
-                // first decoded into a full-size copy of WPF's own (10 to 16% more time for a photo, measured).
-                var decoder = BitmapDecoder.Create(ms, BitmapCreateOptions.PreservePixelFormat | BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.None);
-                if (decoder.Frames.Count == 0) throw new FileFormatException(); // cut short: without a cache that is no error
+                var decoder = BitmapDecoder.Create(ms, BitmapCreateOptions.PreservePixelFormat | BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.OnLoad);
                 BitmapFrame frame = decoder.Frames[0];
                 var src = new FormatConvertedBitmap(frame, System.Windows.Media.PixelFormats.Pbgra32, null, 0);
                 int w = src.PixelWidth, h = src.PixelHeight;
