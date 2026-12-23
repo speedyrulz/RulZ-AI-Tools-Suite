@@ -25,10 +25,6 @@ log = logging.getLogger('rulz_hf_manager')
 # Formatting
 # --------------------------------------------------------------------------------------------------
 
-def fmt_size(n: int | float | None) -> str:
-    return hub.human_size(n) if n is not None else ''
-
-
 def fmt_date(dt: datetime | None) -> str:
     if not dt:
         return ''
@@ -73,6 +69,15 @@ def masked_hint(secret: str, empty: str = '') -> str:
         return empty
     shown = f'{secret[:3]}...{secret[-4:]}' if len(secret) > 12 else '****'
     return f'Saved: {shown} (type a new one to replace it)'
+
+
+def name_error(v: str) -> str | None:
+    """Why ``v`` cannot be a file or folder name on the Hub (None when it can): the ``validation`` of a prompt."""
+    try:
+        hub.validate_name(v)
+    except ValueError as e:
+        return str(e)
+    return None
 
 
 def browse_url(kind: str, repo_id: str, path: str = '', rev: str | None = None) -> str:
@@ -124,6 +129,15 @@ def run_job(title: str, fn: Callable[[Job], Any], *, icon: str = 'sync',
         in_client(client, lambda: notify_error(job.error, prefix=f'{title} failed: '))
 
     return manager.submit(title, fn, icon=icon, on_success=ok, on_error=failed, limited=limited)
+
+
+async def show_folder(path: Path) -> None:
+    """Open a folder in the file manager. In a worker thread: a sleeping network drive (or wslpath) can take seconds,
+    and on the event loop that stops every tab."""
+    client = ui.context.client  # the button can be gone by then: the list it sits in is rebuilt
+    if not await run.io_bound(open_folder, path) and not client.is_deleted:
+        with client:
+            ui.notify('Could not open the folder')
 
 
 # --------------------------------------------------------------------------------------------------
@@ -399,8 +413,7 @@ def _job_list(refs: dict | None = None) -> None:
                 with ui.row().classes('items-center gap-1'):
                     ui.label(str(result)).classes('text-xs rulz-mono rulz-muted ellipsis max-w-[250px]')
                     ui.button('Open folder', icon='folder_open',
-                              on_click=lambda r=result: open_folder(r) or ui.notify('Could not open the folder')
-                              ).props('flat dense size=sm no-caps')
+                              on_click=lambda r=result: show_folder(r)).props('flat dense size=sm no-caps')
 
 
 # --------------------------------------------------------------------------------------------------
@@ -472,11 +485,29 @@ def frame(active: str = '', repo: tuple[str, str] | None = None) -> Iterator[Pag
         yield look
 
 
+def account_menu(ident: hub.Identity, small: str = 'text-xs') -> None:
+    """The menu of the account button, in both looks. ``small``: the size of its second lines."""
+    with ui.menu():
+        with ui.column().classes('p-3 gap-0'):
+            ui.label(ident.fullname or ident.name).classes('font-semibold')
+            ui.label(f'@{ident.name}').classes(f'{small} rulz-muted')
+            if ident.token_role:
+                ui.label(f'Token: {ident.token_name or "unnamed"} ({ident.token_role})').classes(f'{small} rulz-muted')
+            elif ident.is_oauth:
+                until = f' until {ident.expires:%d %b %Y}' if ident.expires else ''
+                ui.label(f'Login token (OAuth){until}').classes(f'{small} rulz-muted')
+        ui.separator()
+        ui.menu_item('Settings', on_click=lambda: ui.navigate.to('/settings'))
+        ui.menu_item('Open my profile on huggingface.co',
+                     on_click=lambda: ui.navigate.to(f'{hub.endpoint()}/{ident.name}', new_tab=True))
+
+
 @contextmanager
 def old_frame(active: str = '') -> Iterator[PageLook]:
     """Header + activity drawer + centered content column. Yields the tab's look (dark or light)."""
     look = PageLook()
     ui.page_title(APP_NAME)
+    state = {'version': -1, 'active': 0, 'shown': -1, 'shape': None}
 
     with ui.right_drawer(value=False, fixed=True).props('width=400 bordered').classes('p-3 gap-3') as drawer:
         with ui.row().classes('w-full items-center no-wrap gap-2'):
@@ -486,7 +517,9 @@ def old_frame(active: str = '') -> Iterator[PageLook]:
             ui.button('Clear finished', on_click=manager.clear_finished, color=None) \
                 .props('flat dense no-caps size=sm').classes('rz-icon-btn')
             ui.button(icon='close', on_click=drawer.hide, color=None).props('flat round dense').classes('rz-icon-btn')
-        jobs_view = ui.refreshable(_job_list)
+        # Empty until the drawer is first opened (tick sets the shape then): up to 60 cards nobody sees went out with
+        # every page.
+        jobs_view = ui.refreshable(lambda refs: _job_list(refs) if state['shape'] is not None else None)
         job_refs: dict = {}
         jobs_view(job_refs)
 
@@ -525,8 +558,6 @@ def old_frame(active: str = '') -> Iterator[PageLook]:
                 ui.tooltip('Switch between the dark and the light look')
             avatar_slot = ui.row().classes('items-center')
 
-    state = {'version': -1, 'active': 0, 'shown': -1, 'shape': None}
-
     def tick() -> None:
         version, n = manager.version, manager.active_count
         if version != state['version']:
@@ -549,6 +580,7 @@ def old_frame(active: str = '') -> Iterator[PageLook]:
             else:
                 _update_job_cards(job_refs)
     ui.timer(0.7, tick)
+    drawer.on_value_change(lambda e: tick() if e.value else None)  # opened: show the list at once
 
     async def load_identity() -> None:
         try:
@@ -563,20 +595,7 @@ def old_frame(active: str = '') -> Iterator[PageLook]:
                         ui.image(ident.avatar).classes('w-8 h-8 rounded-full')
                     else:
                         ui.icon('account_circle', size='md')
-                    with ui.menu():
-                        with ui.column().classes('p-3 gap-0'):
-                            ui.label(ident.fullname or ident.name).classes('font-semibold')
-                            ui.label(f'@{ident.name}').classes('text-xs rulz-muted')
-                            if ident.token_role:
-                                ui.label(f'Token: {ident.token_name or "unnamed"} ({ident.token_role})') \
-                                    .classes('text-xs rulz-muted')
-                            elif ident.is_oauth:
-                                until = f' until {ident.expires:%d %b %Y}' if ident.expires else ''
-                                ui.label(f'Login token (OAuth){until}').classes('text-xs rulz-muted')
-                        ui.separator()
-                        ui.menu_item('Settings', on_click=lambda: ui.navigate.to('/settings'))
-                        ui.menu_item('Open my profile on huggingface.co',
-                                     on_click=lambda: ui.navigate.to(f'{hub.endpoint()}/{ident.name}', new_tab=True))
+                    account_menu(ident)
             else:
                 ui.button('Add token', icon='key', on_click=lambda: ui.navigate.to('/settings')) \
                     .props('unelevated color=primary no-caps dense').classes('px-3')

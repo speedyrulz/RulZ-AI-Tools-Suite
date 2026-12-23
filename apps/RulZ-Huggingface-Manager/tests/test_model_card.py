@@ -394,14 +394,14 @@ def test_server_folder_paths_warn(tmp_path, text):
 def test_normal_upload_of_card_folder_leaves_out_card_json_and_civitai(tmp_path):
     job = make_job(tmp_path)
     pairs = hub.local_items_to_uploads([job / 'card'], 'models')
-    kept, dropped = hub.drop_card_files(job / 'card', pairs)
+    kept, dropped = hub.drop_card_helpers(pairs)
     dests = [d for _, d in kept]
-    assert sorted(dropped) == ['card.json', 'civitai.txt']
+    assert sorted(dropped) == ['models/card/card.json', 'models/card/civitai.txt']
     assert not any(d.endswith(('card.json', 'civitai.txt')) for d in dests)
     assert 'models/card/README.md' in dests and len(dests) == len(UPLOAD)
 
 
-def test_drop_card_files_leaves_other_picks_alone(tmp_path):
+def test_drop_card_helpers_leaves_other_picks_alone(tmp_path):
     job = make_job(tmp_path)
     pairs = hub.local_items_to_uploads([job / LORA], '')
-    assert hub.drop_card_files(job / 'card', pairs) == (pairs, [])
+    assert hub.drop_card_helpers(pairs) == (pairs, [])

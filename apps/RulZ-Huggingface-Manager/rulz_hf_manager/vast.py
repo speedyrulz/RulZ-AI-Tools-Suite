@@ -305,7 +305,7 @@ def same_instance(a: Conn | None, b: Conn | None) -> bool:
         return False
     if a.instance_id and b.instance_id:
         return str(a.instance_id) == str(b.instance_id)
-    return (a.host.lower(), int(a.port), a.user) == (b.host.lower(), int(b.port), b.user)
+    return same_address(a, b)
 
 
 def same_address(a: Conn | None, b: Conn | None) -> bool:
@@ -906,13 +906,6 @@ class ShellRun:
                 self.proc.wait(timeout=2)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
-
-
-def run_shell(command: str, cwd: str = '/workspace') -> ShellRun:
-    conn = attached()
-    if not conn:
-        raise VastError('No vast.ai instance attached. Attach one on the vast.ai page first.')
-    return ShellRun(conn, command, cwd)
 
 
 def ssh_login_command(conn: Conn) -> list[str]:
