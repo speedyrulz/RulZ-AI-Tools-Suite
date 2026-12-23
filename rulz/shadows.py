@@ -51,6 +51,7 @@ FLOOD_STEP = 0.05  # how finely lit ground and bright things are grown, level by
 SPOT_MARGIN = 2.0
 SPOT_REACH = 1 / 32
 SPOT_TRIM = 4.5  # median distances (about 3 spreads) over the plain shadow's median: darker is a dark thing
+STRIP_PIXELS = 1 << 16  # the last full-size steps go through the painted box this many pixels at a time
 MAX_LIFT = 2.5  # natural log: at most ~12x brighter
 GAMMA = 2.2
 LUMA = np.array([0.0722, 0.7152, 0.2126], np.float32)  # B, G, R weights of luminance
@@ -484,7 +485,8 @@ def lift_shadows(bgr: np.ndarray, edit: ShadowEdit, lighting: Lighting | None = 
     # in the shadow's soft edge, often one in a shallow shadow on ground whose texture is about as strong as the
     # shadow, the part of a lit gap near a bright thing in it or at its mouth, and partly one under lighting that
     # changes a lot across the picture.
-    part_r = np.clip(gap_r / depth, 0.0, 1.0)
+    gap_r /= depth  # in place, here and below: new full-size memory costs about as much as the arithmetic
+    part_r = np.clip(gap_r, 0.0, 1.0, out=gap_r)
     part_s = cv2.resize(_pasted(part_r, reach, h, w), fs, interpolation=cv2.INTER_AREA)
     not_lit = np.clip((cv2.GaussianBlur(part_s, (0, 0), 3.0) - 0.1) / 0.25, 0.0, 1.0)
     window = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * CLOSE_RADIUS + 1,) * 2)
@@ -503,9 +505,11 @@ def lift_shadows(bgr: np.ndarray, edit: ShadowEdit, lighting: Lighting | None = 
     # (about a twentieth of the depth more at most, on the inner side of a soft edge).
     filled += (1.0 - filled) * np.clip((filled - 0.85) / 0.1, 0.0, 1.0)
     filled = cv2.resize(filled, (w, h), interpolation=cv2.INTER_LINEAR)[box]
-    share = np.maximum(part_r[inner], deep * filled)
-    lift = depth * share * (s * mb)
-    out = lin * np.exp(lift)[..., None]
+    deep *= filled
+    lift = np.maximum(part_r[inner], deep, out=deep)  # each pixel's share of the depth
+    lift *= depth
+    mb *= s
+    lift *= mb
 
     # Match the shadow's tint (often blue from the sky) to the surroundings. It's measured in a band on
     # each side of the edge (inside the shadow, and outside the painting), where the surface is usually
@@ -517,17 +521,35 @@ def lift_shadows(bgr: np.ndarray, edit: ShadowEdit, lighting: Lighting | None = 
     ring = (cv2.dilate(painted, k) > 0) & (outside > 0)
     shaded = (lift_s > 0.5 * s * depth).astype(np.uint8)
     shaded = (shaded > 0) & (cv2.erode(shaded, k) == 0)  # the shadow's inner edge band
+    cast = None
     if shaded.sum() >= 8 and ring.sum() >= 8:
         cast = np.median(tint[shaded], axis=0) - np.median(tint[ring], axis=0)
         cast = np.clip(cast - cast @ LUMA, -0.5, 0.5)
-        amount = np.clip(lift / max(s * depth, 1e-3), 0.0, 1.0)
-        out *= np.exp(-cast[None, None, :] * amount[..., None])
 
-    # Roll off highlights that the lift pushed past white, keeping their color.
-    peak = out.max(axis=2)
-    soft = np.where(peak > 0.9, 0.9 + 0.1 * (1.0 - np.exp(-(peak - 0.9) / 0.1)), peak)
-    k = np.divide(soft, peak, out=np.ones_like(peak), where=peak > 1e-6)
-    k = 1.0 + (k - 1.0) * np.clip(lift / 0.1, 0.0, 1.0)  # only where something was lifted
-    out *= k[..., None]
-    result[box] = cv2.pow(np.clip(out, 0.0, 1.0), 1.0 / GAMMA)
+    # The steps from here to the last are pixel by pixel, so they go a few rows and one color channel at a time:
+    # what they work on stays in the processor's cache, instead of a dozen passes over the whole box, each into new
+    # memory. (Not the powers: cv2.pow rounds the last few numbers of an array differently.)
+    rows = max(1, STRIP_PIXELS // lift.shape[1])
+    for top in range(0, lift.shape[0], rows):
+        strip = slice(top, top + rows)
+        part = lift[strip]
+        gain = np.exp(part)
+        out = cv2.split(lin[strip])
+        amount = np.clip(part / max(s * depth, 1e-3), 0.0, 1.0) if cast is not None else None
+        for c, ch in enumerate(out):
+            ch *= gain
+            if cast is not None:
+                ch *= np.exp(-cast[c] * amount)
+        # Roll off highlights that the lift pushed past white, keeping their color.
+        peak = np.maximum(np.maximum(out[0], out[1]), out[2])
+        high = peak > 0.9
+        if high.any():
+            peak = peak[high]
+            soft = (0.9 + 0.1 * (1.0 - np.exp(-(peak - 0.9) / 0.1))) / peak
+            k = np.ones_like(part)
+            k[high] = 1.0 + (soft - 1.0) * np.clip(part[high] / 0.1, 0.0, 1.0)  # only where something was lifted
+            for ch in out:
+                ch *= k
+        lin[strip] = cv2.merge(out)
+    result[box] = cv2.pow(np.clip(lin, 0.0, 1.0, out=lin), 1.0 / GAMMA)
     return result

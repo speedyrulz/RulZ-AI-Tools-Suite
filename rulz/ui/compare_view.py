@@ -380,19 +380,38 @@ class CompareView(QWidget):
             self.setCursor(Qt.ClosedHandCursor)
         self._last = pos
 
+    def _update_brush(self, *points: QPointF | None):
+        """Repaint only around these points, as far as the brush reaches. A mouse move with the brush changes no more
+        than that, and a repaint of the whole view took 10-60 ms, longer the longer the stroke."""
+        r = self._brush_px() * self.scale() + 4  # its outline's width, and rounding at fractional screen scaling
+        area = QRectF()
+        for q in points:
+            if q is not None:
+                area = area.united(QRectF(q.x() - r, q.y() - r, 2 * r, 2 * r))
+        self.update(area.toAlignedRect())
+
     def mouseMoveEvent(self, e):
         pos = e.position()
-        self._mouse = pos
+        old, self._mouse = self._mouse, pos
         if self._drag == "paint":
             q = self._to_picture(pos)
             # keep points a few screen pixels apart so long strokes stay light
             t, last = self._stroke_target(), self._stroke[-1]
             if abs(q.x() - last.x()) * t.width() + abs(q.y() - last.y()) * t.height() >= 3:
                 self._stroke.append(q)
-            self.update()
+                # the tint is painted over the original, in the first pane, whichever pane the stroke is made in
+                t = self._target(self._panes()[0])
+                self._update_brush(old, pos, *(QPointF(t.left() + s.x() * t.width(), t.top() + s.y() * t.height())
+                                               for s in (last, q)))
+            else:
+                self._update_brush(old, pos)
         elif self._drag == "split":
+            before = self._split_x()
             self._split = max(0.0, min(1.0, pos.x() / max(1, self.width())))
-            self.update()
+            x0, x1 = sorted((before, self._split_x()))  # only what the divider and its handle passed over
+            self.update(QRectF(x0 - 20, 0, x1 - x0 + 40, self.height()).toAlignedRect())
+            if self.tool:  # picked with its key during the drag: its circle is drawn at the mouse too
+                self._update_brush(old, pos)
         elif self._drag == "pan" and self._orig is not None:
             if self._zoom is None:  # start panning from the fitted view
                 self._zoom = self._fit_scale()
@@ -402,7 +421,8 @@ class CompareView(QWidget):
             self.update()
         elif self.tool:
             self.setCursor(Qt.BlankCursor)
-            self.update()
+            if self._orig is not None:
+                self._update_brush(old, pos)
         else:
             self.setCursor(Qt.SplitHCursor if self._near_split(pos) else Qt.OpenHandCursor)
         self._last = pos
