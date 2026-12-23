@@ -452,6 +452,8 @@ The app shows a message at the top of the page in these cases.
 
 ## Recent versions
 
+- **0.13.3:** **Quit really ends everything.** Quit in the tray icon menu now also ends a program that the app started
+  while it was shutting down. Before, such a program could stay running after the app was gone.
 - **0.13.2:** Fixes from an audit. **Keep one copy of each** could not be confirmed (its second window closed at once),
   and open Rename, Move and Delete windows could close by themselves. Files you deleted stay in **Holding**, and are
   removed after the set days, when you remove the last source on a drive and when a WSL source is a link to a Windows
