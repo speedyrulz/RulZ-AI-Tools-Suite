@@ -128,8 +128,6 @@ def log_path(folder: Path | None = None) -> Path:
 
 def settings_to_dict(s: Settings) -> dict:
     d = asdict(s)
-    d['roots'] = [asdict(r) for r in s.roots]
-    d['workflow_folders'] = [asdict(f) for f in s.workflow_folders]
     if d.get('ui') == 'old':  # 0.12.0: written only when the new look is chosen
         del d['ui']
     return d
@@ -240,7 +238,6 @@ def settings_from_dict(data) -> Settings:
     return _check_settings(data)[0]
 
 
-SETTINGS_STATES = ('ok', 'missing', 'unreadable', 'damaged', 'invalid')
 READ_TRIES = 5
 READ_RETRY_DELAY = 0.3  # 5 tries over about 1.5 s
 

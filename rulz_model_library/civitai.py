@@ -154,47 +154,17 @@ def _open(req):
     return urllib.request.build_opener(_SameSiteRedirect).open(req, timeout=TIMEOUT)
 
 
-def fetch(sha256: str) -> dict:
-    """One request. Returns the parsed answer or {'not_found': True, 'checked_at': ...}; raises CivitaiError."""
+def _get_json(url: str, limit: int) -> dict | None:
+    """One request (in its turn). The answer as parsed JSON, None for a 404; raises CivitaiError."""
     _wait_turn()
-    req = urllib.request.Request(URL % sha256.lower(),
-                                 headers={'User-Agent': 'RulZ-Model-Library/%s' % __version__,
-                                          'Accept': 'application/json'})
+    req = urllib.request.Request(url, headers={'User-Agent': 'RulZ-Model-Library/%s' % __version__,
+                                               'Accept': 'application/json'})
     try:
         with _open(req) as resp:
-            body = _read_capped(resp)
+            body = _read_capped(resp, limit)
     except urllib.error.HTTPError as e:
         if e.code == 404:
-            return {'not_found': True, 'checked_at': time.time()}
-        raise CivitaiError('Civitai answered %s' % e.code, code=e.code,
-                           retry_after=_retry_after(e) if e.code in (429, 503) else None)
-    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as e:
-        raise CivitaiError('could not reach Civitai: %s' % getattr(e, 'reason', e))
-    try:
-        data = json.loads(body.decode('utf-8'))
-    except (ValueError, UnicodeDecodeError):
-        raise CivitaiError('Civitai sent something that is not JSON')
-    if not isinstance(data, dict):
-        raise CivitaiError('Civitai sent an unexpected answer')
-    return parse(data)
-
-
-def fetch_model(model_id: int) -> dict:
-    """0.8.0: the models answer for one Civitai model number (every version in it). Returns the answer as parsed JSON,
-    or {'not_found': True} for a 404; raises CivitaiError. Same User-Agent, spacing, redirect rule and timeout as
-    fetch(); the body may be up to MODEL_MAX_BODY."""
-    if not isinstance(model_id, int) or isinstance(model_id, bool) or model_id <= 0:
-        raise ValueError('a Civitai model number is needed')
-    _wait_turn()
-    req = urllib.request.Request(MODEL_URL % model_id,
-                                 headers={'User-Agent': 'RulZ-Model-Library/%s' % __version__,
-                                          'Accept': 'application/json'})
-    try:
-        with _open(req) as resp:
-            body = _read_capped(resp, MODEL_MAX_BODY)
-    except urllib.error.HTTPError as e:
-        if e.code == 404:
-            return {'not_found': True}
+            return None
         raise CivitaiError('Civitai answered %s' % e.code, code=e.code,
                            retry_after=_retry_after(e) if e.code in (429, 503) else None)
     except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as e:
@@ -206,6 +176,22 @@ def fetch_model(model_id: int) -> dict:
     if not isinstance(data, dict):
         raise CivitaiError('Civitai sent an unexpected answer')
     return data
+
+
+def fetch(sha256: str) -> dict:
+    """One request. Returns the parsed answer or {'not_found': True, 'checked_at': ...}; raises CivitaiError."""
+    data = _get_json(URL % sha256.lower(), MAX_BODY)
+    return {'not_found': True, 'checked_at': time.time()} if data is None else parse(data)
+
+
+def fetch_model(model_id: int) -> dict:
+    """0.8.0: the models answer for one Civitai model number (every version in it). Returns the answer as parsed JSON,
+    or {'not_found': True} for a 404; raises CivitaiError. Same User-Agent, spacing, redirect rule and timeout as
+    fetch(); the body may be up to MODEL_MAX_BODY."""
+    if not isinstance(model_id, int) or isinstance(model_id, bool) or model_id <= 0:
+        raise ValueError('a Civitai model number is needed')
+    data = _get_json(MODEL_URL % model_id, MODEL_MAX_BODY)
+    return {'not_found': True} if data is None else data
 
 
 def lookup(sha256: str, index=None, force: bool = False) -> dict:

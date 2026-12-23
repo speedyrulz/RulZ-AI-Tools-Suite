@@ -25,6 +25,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -41,7 +42,6 @@ log = logging.getLogger(__name__)
 __all__ = ['Library', 'Root', 'Settings', 'Side', 'RootKind']
 
 FLAG_ORDER = ('damaged?', 'changed on disk', 'copies differ', 'hash mismatch', 'unsafe pickle', 'duplicate')
-COMMIT_EVERY = 200  # no longer used by the scan (see SCAN_BATCH); kept for old imports
 SCAN_BATCH = 50  # scanned files collected in memory before one short write transaction
 SCAN_FLUSH_SECONDS = 0.5  # ... or this long since the last write, whichever comes first
 DISCOVERY_TIMEOUT = 30.0  # the whole distro search at start; after it no distro is resolved
@@ -243,13 +243,16 @@ class Library:
         self._startup_cancel = threading.Event()  # stops the distro search (timeout or close)
         self._unanswered = False  # the distro search timed out: WSL did not answer
         # the hash worker's wait for the startup ends when the queue is cancelled (cancel() + wait_idle())
-        self._hash = HashQueue(self._index, lambda: self._wsl_distro(self._hash._cancel), on_done=None,
+        self._hash = HashQueue(self._index, lambda: self._wsl_distro(self._hash._cancel),
                                on_idle=self._after_hashing, on_verify_done=self._verify_done)
         self._wall = time.time  # the clock of the re-check schedule (tests replace it)
         self._scan_cancel = threading.Event()
         self._scan = {'running': False, 'root': '', 'files': 0, 'errors': [], 'finished_at': self._index.last_finished()}
         self._cache: tuple | None = None
         self._cache_lock = threading.Lock()
+        # derived from the records of _assemble() on demand: (the records, the result), valid while those are current
+        self._dup_cache: tuple | None = None
+        self._real_cache: tuple | None = None
         self._civ = {'running': False, 'done': 0, 'total': 0, 'errors': 0, 'stopped': ''}
         # 0.8.0: the Civitai update check (see updates.py): its own status, thread and daily schedule
         self._upd = {'running': False, 'done': 0, 'total': 0, 'errors': 0, 'stopped': ''}
@@ -1149,6 +1152,7 @@ class Library:
             log.exception('scan failed')
             self._scan['errors'].append('scan failed: %s' % e)
         finally:
+            self._bump_extra()  # pages look again once: a preview or sample next to an unchanged file is not in the index
             with self._lock:
                 self._scan.update(running=False, root='')
                 if finished:
@@ -1354,10 +1358,21 @@ class Library:
             # Copies of one file: in different sources (a Trainer LoRA copied into ComfyUI) or in folders of the same
             # name. Same-named files in different folders of one source are usually different files (the Trainer's
             # state_000200/lora.safetensors and state_000805/lora.safetensors), not copies.
-            for i, a in enumerate(members):
-                for b in members[i + 1:]:
-                    if a['sha256'] != b['sha256'] and (a['root_id'] != b['root_id'] or parent(a) == parent(b)):
-                        differ_keys.update((a['key'], b['key']))
+            # Counted, not compared pair by pair (a group can hold thousands of files): a member differs when a
+            # member with another hash has the same parent folder name, or is in another source.
+            shas = Counter(m['sha256'] for m in members)
+            if len(shas) < 2:
+                continue
+            in_root = Counter(m['root_id'] for m in members)
+            both = Counter((m['root_id'], m['sha256']) for m in members)
+            by_parent: dict[str, set] = {}
+            for m in members:
+                by_parent.setdefault(parent(m), set()).add(m['sha256'])
+            for m in members:
+                root, sha = m['root_id'], m['sha256']
+                elsewhere = len(members) - shas[sha] - in_root[root] + both[root, sha]
+                if elsewhere or len(by_parent[parent(m)]) > 1:
+                    differ_keys.add(m['key'])
 
         records = []
         for r in rows:
@@ -1509,10 +1524,15 @@ class Library:
                 total += int(r['size'] or 0)
         hashed = sum(1 for r in records if r['sha256'] and r['hash_state'] == 'done')
         return {'files': len(records), 'bytes': total, 'hashed': hashed,
-                'duplicate_bytes': sum(g['wasted'] for g in self.duplicates())}
+                'duplicate_bytes': sum(g['wasted'] for g in self._dup_groups())}
 
-    def duplicates(self) -> list[dict]:
+    def _dup_groups(self) -> list[dict]:
+        """duplicates() with the shared records themselves: read only, never handed out. Kept while the records are the
+        current ones (the table's footer asks again on every filter and search)."""
         records, _ = self._assemble()
+        cached = self._dup_cache
+        if cached is not None and cached[0] is records:
+            return cached[1]
         groups: dict[str, list[dict]] = {}
         for r in records:
             if r['sha256'] and r['hash_state'] == 'done':
@@ -1524,9 +1544,13 @@ class Library:
                 continue
             size = int(members[0]['size'] or 0)
             out.append({'sha256': sha, 'size': size, 'count': len(real), 'wasted': size * (len(real) - 1),
-                        'files': [dict(m) for m in members]})
+                        'files': members})
         out.sort(key=lambda g: (-g['wasted'], g['sha256']))
+        self._dup_cache = (records, out)
         return out
+
+    def duplicates(self) -> list[dict]:
+        return [dict(g, files=[dict(m) for m in g['files']]) for g in self._dup_groups()]
 
     def problems(self) -> list[dict]:
         records, _ = self._assemble()
@@ -1987,7 +2011,7 @@ class Library:
                     continue
                 if sha and r['hash_state'] == 'done' and sha not in seen:
                     seen.add(sha)
-                    cached = self._index.get_civitai(sha)
+                    cached = r['civitai']  # read only: the record is shared
                     if not civitai.fresh(cached):
                         shas.append(sha)
                     else:  # known already: only the picture is missing (when the setting is on)
@@ -2015,7 +2039,8 @@ class Library:
                                     self._civ['errors'] += 1
                                     self._civ['done'] += 1
                                 break
-                            wait = min(e.retry_after, 300.0) if e.retry_after is not None else (30.0, 60.0, 120.0)[slowdowns]
+                            wait = (min(e.retry_after, updates.RETRY_AFTER_MAX) if e.retry_after is not None
+                                    else updates.SLOWDOWN_WAITS[slowdowns])
                             slowdowns += 1
                             log.warning('civitai: %s, waiting %d s (%d of 3)', e, wait, slowdowns)
                             if self._shutdown.wait(wait):  # close() ends the wait at once
@@ -2034,7 +2059,7 @@ class Library:
                         break
                 if stop or self._closed:
                     break
-                if streak >= 5:
+                if streak >= updates.FAILURE_STREAK:
                     log.warning('civitai: five failures in a row, stopping')
                     stop = ('Five lookups in a row failed. The lookup stopped; check the internet connection and '
                             'start it again.')
@@ -2339,6 +2364,7 @@ class Library:
                 with self._lock:
                     if self._inert or not self._settings.civitai_previews:
                         self._pv_queue.clear()
+                        self._pv_gens.clear()
                     if not self._pv_queue:
                         self._pv_thread = None
                         return
@@ -2412,6 +2438,7 @@ class Library:
             self._pv_gen += 1  # a download in flight is dropped instead of saved
         with self._lock:
             self._pv_queue.clear()
+            self._pv_gens.clear()
         removed = size = failed = 0
         for path, n in self._preview_cache_files():
             try:
@@ -2717,10 +2744,22 @@ class Library:
         return 'These workflows use this file and will not find it after %s: %s%s.' % (
             what, ', '.join(names), ' (and %d more)' % more if more > 0 else '')
 
+    def _by_real(self) -> dict[str, list[dict]]:
+        """real_id -> the current records with it, in their order. Kept while the records are the current ones."""
+        records = self._assemble()[0]
+        cached = self._real_cache
+        if cached is not None and cached[0] is records:
+            return cached[1]
+        out: dict[str, list[dict]] = {}
+        for r in records:
+            out.setdefault(r['real_id'], []).append(r)
+        self._real_cache = (records, out)
+        return out
+
     def _other_side_warning(self, op: str, row: dict) -> list[str]:
         """The rows of the other side (Windows, WSL) that are this very file or links to it."""
         real = batch.physical(row['side'], row['real_path'] or row['path'], (self._active,), long_names=False)
-        others = [r for r in self._assemble()[0] if r['side'] != row['side'] and r['real_id'] == real]
+        others = [r for r in self._by_real().get(real, []) if r['side'] != row['side']]
         if not others:
             return []
         what = {'delete': 'will not find it any more', 'rename': 'will not find it under its old name'}.get(
@@ -2767,11 +2806,12 @@ class Library:
 
     def _plan(self, op: str, key: str = '', new_name: str = '', root_id: str = '', folder: str = '',
               entry: str = '', listings: dict | None = None, hold_dry: dict | None = None,
-              empty_all: bool = False) -> dict:
+              empty_all: bool = False, warnings: bool = True) -> dict:
         """Plan an action (dry runs, nothing changes). Raises ValueError or OpFailed with the refusal. listings
         (Empty only): one call's own holding folder listings, see _fresh_entry. hold_dry (Delete only, the batch):
         key -> (request, dry-run answer or the OpFailed it gave), used only when the request is the one this plan
-        makes now; otherwise the dry run is made here as usual."""
+        makes now; otherwise the dry run is made here as usual. warnings=False (a running batch, which shows no
+        dialog): the texts for the dialog are left out; they need the whole library view, which each moved file resets."""
         self._refuse_if_inert()
         if op in ('rename', 'move', 'delete'):
             row = self._index.get(key or '')
@@ -2814,7 +2854,7 @@ class Library:
                                    for f in plan['files']])
             else:
                 self._plan_move(info, base, root_id, folder)
-            info['warnings'] = self._warnings(op, row, root, info['cross'])
+            info['warnings'] = self._warnings(op, row, root, info['cross']) if warnings else []
             if unproven:  # Delete only (the others are refused above)
                 info['warnings'].insert(0, inbox.UNPROVEN_DELETE_WARNING)
             if info.get('shared'):
