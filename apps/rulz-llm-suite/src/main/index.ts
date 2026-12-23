@@ -35,6 +35,7 @@ import { GpuOrderStore } from './engine/gpuOrderStore'
 import { HardwareMonitor } from './engine/hardware'
 import { McpManager } from './mcp/manager'
 import { InstanceManager, LoadNeedsUnloadError, resolveAdapters, type LoadOptions } from './engine/instances'
+import { HelpProbe } from './engine/helpProbe'
 import { EngineOptions, moeCacheForEstimate, toOptionSupport } from './engine/engineOptions'
 import { engineEnv, runCapture } from './engine/process'
 import { PromptCache } from './engine/promptCache'
@@ -49,7 +50,7 @@ import { ServerEmbedder } from './rag/embedder'
 import { RagService } from './rag/service'
 import { VoiceService } from './voice/service'
 import { ragBlock, withinBudget } from '@shared/rag'
-import { createModelCatalog } from './models/catalog'
+import { createModelCatalog, withoutTensorSizes } from './models/catalog'
 import { ModelLibrary } from './models/library'
 import { ApiServer } from './server/apiServer'
 import { resolveModel } from './server/helpers'
@@ -223,8 +224,8 @@ async function main(): Promise<void> {
   const library = new ModelLibrary(
     join(userData, 'gguf-cache.json'),
     () => settings.get().modelsDir,
-    () => broadcast('models:changed', catalog.list()),
-    (adapters) => broadcast('adapters:changed', adapters)
+    () => broadcast('models:changed', modelsForWindow()),
+    (adapters) => broadcast('adapters:changed', withoutTensorSizes(adapters))
   )
 
   // `model`: the model the preview is for. With "Fill one GPU first" its own loaded instance counts as free too, since a reload
@@ -266,7 +267,9 @@ async function main(): Promise<void> {
   let calibrationBuild: string | undefined
   // What the llama.cpp build can do. An estimate cannot wait for the answer: it uses the latest one, and where there is
   // none the preview assumes the build has the options, while auto-unload (which frees memory on it) assumes it has not.
-  const engineOptions = new EngineOptions()
+  // One --help per build, for these options and for fast resume.
+  const engineHelp = new HelpProbe()
+  const engineOptions = new EngineOptions({ help: engineHelp })
   const moeCacheSupport = (cfg: LoadConfig, unknown: 'yes' | 'no'): MoeCacheSupport => moeCacheForEstimate(cfg, engineOptions.known(), engineEnv(), unknown)
   const rawEstimate = (model: ModelEntry, cfg: LoadConfig, kept?: readonly string[]) =>
     estimateMemory({ ...model, draft: draftFor(model, cfg) }, cfg, freeMemory(cfg, kept, model.id), adapterBytes(cfg), moeCacheSupport(cfg, 'yes'))
@@ -340,7 +343,7 @@ async function main(): Promise<void> {
       await Promise.allSettled(there.map((i) => instances.unload(i.instanceId)))
     },
     onChange: (state) => broadcast('remote:changed', state),
-    onModels: () => broadcast('models:changed', catalog.list())
+    onModels: () => broadcast('models:changed', modelsForWindow())
   })
   // OpenRouter models (docs/cloud-design.md). instances, apiServer and catalog are used only when a call comes in, so they may come later.
   const cloud = createCloudService({
@@ -349,7 +352,7 @@ async function main(): Promise<void> {
     appVersion: app.getVersion(),
     onChange: (state) => broadcast('cloud:changed', state),
     onModels: () => {
-      broadcast('models:changed', catalog.list())
+      broadcast('models:changed', modelsForWindow())
       // Connected models read their limits again, and one that is gone from the list is ejected.
       void instances.refreshCloud().catch((err) => console.error('Could not refresh the OpenRouter models:', cloud.scrub(err)))
     },
@@ -363,9 +366,10 @@ async function main(): Promise<void> {
     forgetDefaults: (modelId) => forgetModel(modelId)
   })
   const catalog = createModelCatalog(library, remote.models, cloud.models)
+  const modelsForWindow = (): ModelEntry[] => withoutTensorSizes(catalog.list())
 
   // Fast resume (docs/feature-plan-2026-12.md, feature 5): the folder llama-server keeps long processed prompts in.
-  const promptCache = new PromptCache({ root: join(userData, 'prompt-cache'), settings: () => settings.get().promptCache })
+  const promptCache = new PromptCache({ root: join(userData, 'prompt-cache'), settings: () => settings.get().promptCache, help: engineHelp })
   const instances = new InstanceManager({
     engine,
     promptCache,
@@ -516,6 +520,17 @@ async function main(): Promise<void> {
   // Old attempts' copies of the task binaries pile up; drop those older than 30 days, off the startup path.
   // Practice starts and grading wait for it, so the sweep never removes a folder one of them is using.
   const practicePruned = prunePracticeFolders(practiceRoot).catch(() => undefined)
+  const practicePrepare = async (kitDir: string, taskId: string): Promise<{ target: string; prompt: string; family: string; tier: string }> => {
+    await practicePruned
+    const { target, prompt, task } = await preparePractice(kitDir, practiceRoot, taskId)
+    return { target, prompt, family: task.family, tier: task.tier }
+  }
+  const practiceGrade = async (kitDir: string, taskId: string, target: string, finalText: string): Promise<{ answer: string | null; passed: boolean; expected: string }> => {
+    const answer = extractAnswer(finalText)
+    await practicePruned
+    const { passed, expected } = await gradePractice(kitDir, practiceRoot, taskId, target, answer)
+    return { answer, passed, expected }
+  }
   const batches = new BatchStore(join(userData, 're-batches.json'))
   const apiRe = (id: string): string => API_RE_PREFIX + id
   benchStore.onChange = (runs) => { sampleIndex = samplesFromRuns(runs) }
@@ -661,17 +676,9 @@ async function main(): Promise<void> {
           models: library.map((m) => ({ id: m.id, name: m.name }))
         })
       },
-      preparePractice: async (taskId) => {
-        await practicePruned
-        const { target, prompt, task } = await preparePractice(settings.get().re.kitDir, practiceRoot, taskId)
-        return { target, prompt, family: task.family, tier: task.tier }
-      },
-      gradePractice: async (taskId, target, text) => {
-        const answer = extractAnswer(text)
-        await practicePruned
-        const { passed, expected } = await gradePractice(settings.get().re.kitDir, practiceRoot, taskId, target, answer)
-        return { answer, passed, expected }
-      },
+      // The kit folder is read on each call: the setting can change while the server runs.
+      preparePractice: (taskId) => practicePrepare(settings.get().re.kitDir, taskId),
+      gradePractice: (taskId, target, text) => practiceGrade(settings.get().re.kitDir, taskId, target, text),
       // The kit field saves `{ re: { ...re, kitDir } }` through settings:update. That handler does not
       // broadcast; the window applies its own reply. re:changed is the event the page already follows
       // when another app changes RE data.
@@ -881,10 +888,10 @@ async function main(): Promise<void> {
   handle('engineUpdate:cleanupList', () => updater.cleanupList())
   handle('engineUpdate:cleanup', (dirs) => updater.cleanup(dirs))
 
-  handle('models:list', () => catalog.list())
+  handle('models:list', () => modelsForWindow())
   handle('models:rescan', async () => {
     await library.scan()
-    return catalog.list()
+    return modelsForWindow()
   })
   handle('models:trash', async (modelId) => {
     const model = catalog.get(modelId)
@@ -896,7 +903,7 @@ async function main(): Promise<void> {
     await forgetModel(modelId)
     await library.scan()
   })
-  handle('adapters:list', () => library.listAdapters())
+  handle('adapters:list', () => withoutTensorSizes(library.listAdapters()))
   handle('adapters:trash', async (adapterId) => {
     const adapter = library.getAdapter(adapterId)
     if (!adapter) throw new Error('Adapter not found')
@@ -1072,6 +1079,7 @@ async function main(): Promise<void> {
     models: modelsAdapter(catalog, instances, { by: 'window' }),
     gate: modelGate,
     onChange: (run) => broadcast('dataset:changed', run),
+    onItem: (e) => broadcast('dataset:item', e),
     onDelta: (d) => broadcast('dataset:delta', d)
   })
   // Judge model (0.76.0).
@@ -1218,17 +1226,6 @@ async function main(): Promise<void> {
     return exportDataset(traces, sessions, opts)
   })
   handle('re:practiceList', (kitDir) => listPractice(kitDir))
-  const practicePrepare = async (kitDir: string, taskId: string): Promise<{ target: string; prompt: string; family: string; tier: string }> => {
-    await practicePruned
-    const { target, prompt, task } = await preparePractice(kitDir, practiceRoot, taskId)
-    return { target, prompt, family: task.family, tier: task.tier }
-  }
-  const practiceGrade = async (kitDir: string, taskId: string, target: string, finalText: string): Promise<{ answer: string | null; passed: boolean; expected: string }> => {
-    const answer = extractAnswer(finalText)
-    await practicePruned
-    const { passed, expected } = await gradePractice(kitDir, practiceRoot, taskId, target, answer)
-    return { answer, passed, expected }
-  }
   handle('re:practicePrepare', practicePrepare)
   handle('re:practiceGrade', practiceGrade)
 
@@ -1775,13 +1772,14 @@ async function main(): Promise<void> {
     sessionEnding = true
     flushTimeoutMs = 1000
     void flushNovel()
+    void datasets.flush()
   })
   mainWindow.on('show', destroyTray)
   mainWindow.on('focus', () => hardware.poke())
   hardware.start()
   void remote.load().catch((err) => console.error('Could not read the vast.ai state:', remote.scrub(err)))
   // The OpenRouter models are known once its files are read, maybe after the window asked for the list.
-  void cloud.load().then(() => broadcast('models:changed', catalog.list())).catch((err) => console.error('Could not read the OpenRouter state:', cloud.scrub(err)))
+  void cloud.load().then(() => broadcast('models:changed', modelsForWindow())).catch((err) => console.error('Could not read the OpenRouter state:', cloud.scrub(err)))
   // Document folders are brought up to date once the embedding model is known.
   void library.scan().then(() => rag.catchUp())
   void engine.getInfo().then((info) => { calibrationBuild = info.version })
@@ -1799,6 +1797,12 @@ async function main(): Promise<void> {
       void settleRentals().then((ok) => {
         if (ok) app.quit()
       })
+      return
+    }
+    // Finished dataset items that wait for the next save (bounded, like the batch run below).
+    if (datasets.unsaved) {
+      e.preventDefault()
+      void Promise.race([datasets.flush(), new Promise((r) => setTimeout(r, 5000))]).finally(() => app.quit())
       return
     }
     // The batch run notes which tasks it did not finish.

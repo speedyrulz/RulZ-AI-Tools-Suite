@@ -21,7 +21,6 @@ import {
   type GuidedSuggestCard,
   type GuidedTemplateId
 } from '@shared/guided'
-import { templateOfKind } from '@shared/guidedTemplates'
 import { aiBusyReason } from '../lib/aiBusy'
 import { errorMessage, invoke, on } from '../lib/api'
 import {
@@ -999,9 +998,3 @@ export const useGuided = create<GuidedState>((set, get) => {
     }
   }
 })
-
-/** The checklist wizard that holds an entry: entries without the template key follow their kind. */
-export function templateOfEntry(docs: GuidedDocRef[], entryId: string, kind: Parameters<typeof templateOfKind>[0]): GuidedTemplateId | null {
-  return docs.find((d) => d.entryId === entryId)?.template ?? templateOfKind(kind)
-}
-

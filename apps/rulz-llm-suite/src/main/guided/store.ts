@@ -314,6 +314,30 @@ export class GuidedStore {
     return this.serial(folder, () => readSceneDisk(resolve(folder), sceneId))
   }
 
+  /** What the scene list needs of these scenes (SceneLight), in the order asked for. */
+  readScenesLight(folder: string, sceneIds: string[]): Promise<SceneLight[]> {
+    return this.inBatches(folder, sceneIds, (root, id) => readSceneFolder(root, id, true))
+  }
+
+  /** Only index.json of these scenes, in the order asked for. A scene id that is not valid reads as not started. */
+  readSceneIndexes(folder: string, sceneIds: string[]): Promise<SceneIndexRead[]> {
+    return this.inBatches(folder, sceneIds, async (root, id) => {
+      if (!validSceneId(id)) return { index: null, damaged: null }
+      const { index, damaged } = await readIndexFile(root, id)
+      return { index, damaged }
+    })
+  }
+
+  /** Reads SCENE_BATCH scenes at a time; each batch is one step on this store's chain, so writes get their turn between. */
+  private async inBatches<T>(folder: string, sceneIds: string[], read: (root: string, sceneId: string) => Promise<T>): Promise<T[]> {
+    const root = resolve(folder)
+    const out: T[] = []
+    for (let i = 0; i < sceneIds.length; i += SCENE_BATCH) {
+      out.push(...(await this.serial(folder, () => Promise.all(sceneIds.slice(i, i + SCENE_BATCH).map((id) => read(root, id))))))
+    }
+    return out
+  }
+
   /**
    * Runs `fn` with write access to one scene folder: on this store's chain, inside NovelStore.withScene (the scene must
    * be in the fresh outline). `fn` must not call another GuidedStore or NovelStore method (it would wait for itself).
@@ -346,6 +370,9 @@ export class GuidedStore {
 // ---------------------------------------------------------------------------------------------
 // S3 scene folders: reading (never throws for a damaged file), the disk tests of 11.1, and SceneTx (the writes)
 // ---------------------------------------------------------------------------------------------
+
+/** How many scenes are read at the same time when many are looked at. */
+export const SCENE_BATCH = 8
 
 const PART_FILE = /^(v-[a-z0-9]{10})\.part$/
 const VERSION_FILE = /^(v-[a-z0-9]{10})\.(md|part)$/
@@ -410,8 +437,31 @@ export interface SceneDisk {
   snapshots: string[]
 }
 
+/** The part of a scene folder a summary is made of (GuidedStore.readScenesLight). */
+export type SceneLight = Pick<SceneDisk, 'sceneId' | 'index' | 'damaged' | 'parts' | 'mdVersions' | 'continuity' | 'continuityDamaged'>
+export type SceneIndexRead = Pick<SceneDisk, 'index' | 'damaged'>
+
+/** Reads index.json; `unread` = its text could not be read at all. */
+async function readIndexFile(root: string, sceneId: string): Promise<SceneIndexRead & { unread: boolean }> {
+  let text: string | null
+  try {
+    text = await readText(root, join(sceneDir(root, sceneId), 'index.json'))
+  } catch (e) {
+    return { index: null, damaged: `${GUIDED_SCENE_DAMAGED_MESSAGE} It could not be read (${errText(e)}).`, unread: true }
+  }
+  if (text === null) return { index: null, damaged: null, unread: false }
+  const parsed = parseSceneIndex(text, sceneId)
+  if ('damaged' in parsed) return { index: null, damaged: `${GUIDED_SCENE_DAMAGED_MESSAGE} ${parsed.damaged}`, unread: false }
+  return { index: parsed.index, damaged: null, unread: false }
+}
+
 /** Reads a scene folder. Never writes; a damaged part is named, never thrown. */
-export async function readSceneDisk(root: string, sceneId: string): Promise<SceneDisk> {
+export function readSceneDisk(root: string, sceneId: string): Promise<SceneDisk> {
+  return readSceneFolder(root, sceneId, false)
+}
+
+/** readSceneDisk; with `light`, only what SceneLight holds is read (the rest stays empty). */
+async function readSceneFolder(root: string, sceneId: string, light: boolean): Promise<SceneDisk> {
   const out: SceneDisk = {
     sceneId,
     index: null,
@@ -430,34 +480,23 @@ export async function readSceneDisk(root: string, sceneId: string): Promise<Scen
     snapshots: []
   }
   const dir = sceneDir(root, sceneId)
-  out.snapshots = (await namesIn(root, join(dir, 'continuity-old'))).filter((n) => parseSnapshotName(n) !== null).sort()
+  if (!light) out.snapshots = (await namesIn(root, join(dir, 'continuity-old'))).filter((n) => parseSnapshotName(n) !== null).sort()
   const bad = (id: string, kind: 'round' | 'plan' | 'version' | 'change'): void => {
     if (!out.damagedParts.includes(id)) out.damagedParts.push(id)
     out.damagedLabels[id] = guidedDamagedPartLabel(kind)
   }
-  let indexText: string | null
-  try {
-    indexText = await readText(root, join(dir, 'index.json'))
-  } catch (e) {
-    out.damaged = `${GUIDED_SCENE_DAMAGED_MESSAGE} It could not be read (${errText(e)}).`
-    return out
-  }
+  const read = await readIndexFile(root, sceneId)
+  out.damaged = read.damaged
+  if (read.unread) return out
   for (const name of await namesIn(root, join(dir, 'versions'))) {
     const m = VERSION_FILE.exec(name)
     if (!m) continue
     if (m[2] === 'part') out.parts.push(m[1])
     else out.mdVersions.push(m[1])
   }
-  if (indexText !== null) {
-    const parsed = parseSceneIndex(indexText, sceneId)
-    if ('damaged' in parsed) {
-      out.damaged = `${GUIDED_SCENE_DAMAGED_MESSAGE} ${parsed.damaged}`
-      return out
-    }
-    out.index = parsed.index
-  }
-  const ix = out.index
-  if (ix) {
+  if (read.damaged !== null) return out
+  const ix = (out.index = read.index)
+  if (ix && !light) {
     for (const r of ix.rounds) {
       const t = await readText(root, join(dir, 'rounds', `${r.id}.json`)).catch(() => null)
       const p = t === null ? null : parseRound(t, r.id)
@@ -475,7 +514,7 @@ export async function readSceneDisk(root: string, sceneId: string): Promise<Scen
     // damaged; the next changing call renames it (settleParts).
     for (const v of ix.versions) if (!out.mdVersions.includes(v.id) && !out.parts.includes(v.id)) bad(v.id, 'version')
   }
-  const changes = (await namesIn(root, join(dir, 'changes'))).map((n) => CHANGE_FILE.exec(n)?.[1]).filter((x): x is string => !!x)
+  const changes = light ? [] : (await namesIn(root, join(dir, 'changes'))).map((n) => CHANGE_FILE.exec(n)?.[1]).filter((x): x is string => !!x)
   out.changeIds = changes
   for (const id of changes) {
     const t = await readText(root, join(dir, 'changes', `${id}.json`)).catch(() => null)
@@ -601,9 +640,6 @@ export async function guidedWorkOf(folder: string, sceneIds: string[]): Promise<
 
 /** The byte hash of a file's bytes, '' when it does not exist (the NovelTextFile.hash and saveFile convention). */
 export const fileHashOf = (bytes: Buffer | null): string => (bytes ? sha256(bytes) : '')
-
-/** A scene-folder write refused because the index is damaged (11.1: the file is never reset or written). */
-export class SceneDamagedError extends Error {}
 
 /**
  * The writes of one scene step (GuidedStore.scene). Every file goes through writeBytesAtomic into .rulz/tmp (LF, a

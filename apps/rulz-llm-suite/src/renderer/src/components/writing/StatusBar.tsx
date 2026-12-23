@@ -1,6 +1,5 @@
 import { CircleAlert, CircleCheck, LoaderCircle, TriangleAlert } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { wordCount } from '@shared/novelText'
 import { formatNumber } from '../../lib/format'
 import { scenePath } from '../../lib/novelRun'
 import { entryPath, liveWords, sceneOf, useNovel } from '../../stores/novel'
@@ -14,7 +13,7 @@ export function StatusBar() {
   const path = target?.kind === 'scene' ? (found ? scenePath(found.scene) : null) : target?.kind === 'entry' ? entryPath(target.id) : null
   const b = path ? buffers[path] : undefined
   const snap = { buffers, state }
-  const scene = found && path ? wordCount(b?.text ?? '') : 0
+  const scene = b && path ? liveWords(snap, path) : 0
   const chapter = found ? (state?.outline.chapters.find((c) => c.id === found.chapterId)?.scenes.reduce((n, s) => n + liveWords(snap, scenePath(s)), 0) ?? 0) : 0
   const book = state ? state.outline.chapters.reduce((n, c) => n + c.scenes.reduce((m, s) => m + liveWords(snap, scenePath(s)), 0), 0) : 0
 

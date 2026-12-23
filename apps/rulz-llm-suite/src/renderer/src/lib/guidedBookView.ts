@@ -6,7 +6,6 @@ import {
   GUIDED_BOOK_AUTHOR_MESSAGE,
   GUIDED_BOOK_FORMATS,
   GUIDED_BOOK_LANGUAGE_MESSAGE,
-  GUIDED_DEFAULT_LANGUAGE,
   GUIDED_LANGUAGE_TAG,
   GUIDED_QUESTIONS_PER_ROUND,
   guidedAutoQuestions,
@@ -195,5 +194,3 @@ export function settingsOf(setup: GuidedSetup): StorySettings {
 export const QUESTIONS_PER_ROUND_CHOICES: readonly number[] = Array.from({ length: GUIDED_QUESTIONS_PER_ROUND.max - GUIDED_QUESTIONS_PER_ROUND.min + 1 }, (_, i) => GUIDED_QUESTIONS_PER_ROUND.min + i)
 
 export const DRAFT_METHOD_LABELS: Record<GuidedDraftMethod, string> = { beats: 'Beat by beat', whole: 'In one go' }
-
-export const DEFAULT_LANGUAGE = GUIDED_DEFAULT_LANGUAGE

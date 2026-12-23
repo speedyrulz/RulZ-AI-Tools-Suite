@@ -285,8 +285,10 @@ export function parseGgufBuffer(bytes: Buffer, fileSize: number): GgufHeader {
 
 /**
  * The GGUF info of a model from the headers of its files: `first` is the header of the first (or only) file, `others`
- * those of the other shards (null = a shard whose header could not be read). The same merge the model library makes
- * for split models on disk: expert and tensor sizes are only given when every shard was read.
+ * those of the other shards (null = a shard whose header could not be read). Used for the files on disk and for remote ones.
+ * Split models keep their MTP (nextn) layers at the end, in the last shard, spread their experts over every shard, and can
+ * hold a big table alone in a shard (Qwen4's per-layer token embeddings), so every tensor list counts: expert and tensor
+ * sizes are only given when every shard was read.
  */
 export function infoFromHeaders(first: GgufHeader, others: (GgufHeader | null)[], fileName: string): GgufInfo {
   if (!others.length) return toGgufInfo(first.kv, fileName, first.hasNextn, first.expertBytes, first.tensorSizes)

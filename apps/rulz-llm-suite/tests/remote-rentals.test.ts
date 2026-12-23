@@ -149,8 +149,7 @@ class Harness {
     missingBytes: async () => this.missing,
     touch: async () => undefined,
     setInUse: (_id, v) => void this.inUseCalls.push(v),
-    disconnect: () => undefined,
-    log: () => ['ops line secretkey-1234']
+    disconnect: () => undefined
   }
 
   secrets: Secrets = {
@@ -977,7 +976,7 @@ describe('quit', () => {
 })
 
 describe('logs and secrets', () => {
-  it('merges ops lines with its own notes, scrubbed and capped at 500', async () => {
+  it('keeps its notes, scrubbed and capped at 500', async () => {
     const h = new Harness()
     const id = await h.running()
     for (let i = 0; i < 600; i++) h.m.note(id, `line ${i} secretkey-1234`)

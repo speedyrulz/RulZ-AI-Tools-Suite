@@ -25,7 +25,6 @@ import {
   actIndexOf,
   actRenameClash,
   actRenames,
-  actsCanonHash,
   authorPlanCheck,
   cleanActGuide,
   matchActCounts,
@@ -456,6 +455,3 @@ export function staleCheckMessage(check: { basis?: string } | null | undefined, 
   if (!check) return null
   return storyCheckStale(check, actGuideOf(plan), canonRulesOf(setup)) ? GUIDED_STALE_CHECK_MESSAGE : null
 }
-
-/** What the check's basis would be now (for tests and comparisons). */
-export const currentCheckBasis = (plan: GuidedPlanFile | null | undefined, setup: Pick<GuidedSetup, 'canonRules'> | null | undefined): string | undefined => actsCanonHash(actGuideOf(plan), canonRulesOf(setup))

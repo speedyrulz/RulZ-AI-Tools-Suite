@@ -8,8 +8,11 @@ import type { RemoteIpcInvoke, RemoteState } from '@shared/remote'
 import type { LoadConfig, LoadedInstance } from '@shared/types'
 import { errorMessage, invoke, on } from '../lib/api'
 import { once } from '../lib/once'
+import { callBusy, callKey, channelBusy, newer } from '../lib/stateCalls'
 import { WBENCH_BUSY, wbenchRunning } from '../lib/wbenchFlag'
 import { useModels } from './models'
+
+export { callKey, newer }
 
 /** The channels whose reply is the new RemoteState. */
 export type RemoteStateChannel = {
@@ -26,11 +29,6 @@ interface RemoteStore {
   /** Runs a channel; the new state replaces the old. Null (after a toast) on failure or when the same call is already running. */
   run: <K extends RemoteStateChannel>(channel: K, ...args: Parameters<IpcInvoke[K]>) => Promise<RemoteState | null>
 }
-
-export const callKey = (channel: string, args: unknown[]): string => `${channel}:${JSON.stringify(args)}`
-
-/** An event can overtake the reply to an action; the older of the two must not win. */
-export const newer = (have: RemoteState | null, got: RemoteState): { state: RemoteState } => ({ state: have && have.rev > got.rev ? have : got })
 
 export const useRemote = create<RemoteStore>((set, get) => ({
   state: null,
@@ -71,15 +69,10 @@ export const useRemote = create<RemoteStore>((set, get) => ({
 }))
 
 /** Is this exact call in flight (for disabling its button)? */
-export const isBusy = (s: Pick<RemoteStore, 'inflight'>, channel: RemoteStateChannel, ...args: unknown[]): boolean => !!s.inflight[callKey(channel, args)]
+export const isBusy: (s: Pick<RemoteStore, 'inflight'>, channel: RemoteStateChannel, ...args: unknown[]) => boolean = callBusy
 
 /** Any call of a channel in flight, whatever its arguments. */
-export const isChannelBusy = (s: Pick<RemoteStore, 'inflight'>, channel: RemoteStateChannel): boolean =>
-  Object.keys(s.inflight).some((k) => k.startsWith(`${channel}:`))
-
-export function rentalById(state: RemoteState | null, id: number): RemoteState['rentals'][number] | undefined {
-  return state?.rentals.find((r) => r.id === id)
-}
+export const isChannelBusy: (s: Pick<RemoteStore, 'inflight'>, channel: RemoteStateChannel) => boolean = channelBusy
 
 /**
  * Loads a set-up remote model on a running rental (config null = the model's saved settings). It never rents or

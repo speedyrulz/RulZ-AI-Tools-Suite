@@ -8,7 +8,7 @@ import { ModeReloadBar } from '../components/models/ModeReloadBar'
 import { BatchResults, BatchStart } from '../components/re/BatchRuns'
 import { PracticeSets, readSavedSet, saveSet } from '../components/re/PracticeSets'
 import { Badge, Button, Field, IconButton, Input, NumberInput, Select, Switch, Textarea, Tooltip } from '../components/ui'
-import { errorMessage, invoke, on } from '../lib/api'
+import { errorMessage, invoke } from '../lib/api'
 import { cn, formatBytes, relativeTime } from '../lib/format'
 import { batchModelId } from '../lib/remote'
 import { useApp } from '../stores/app'
@@ -609,7 +609,8 @@ function Sessions() {
   const summaries = useChat((s) => s.summaries)
   const open = useChat((s) => s.open)
   const setPage = useApp((s) => s.setPage)
-  const [traces, setTraces] = useState<Map<string, ReTraceInfo>>(new Map())
+  const list = useReTraces((s) => s.traces)
+  const traces = useMemo(() => new Map(list.map((t) => [t.conversationId, t])), [list])
   const [filter, setFilter] = useState<ReOutcome | 'all'>('all')
   const [outcomes, setOutcomes] = useState<ReOutcome[]>(['solved'])
   const [skipTrimmed, setSkipTrimmed] = useState(true)
@@ -617,15 +618,11 @@ function Sessions() {
   const [skipModels, setSkipModels] = useState<string[]>([])
   const [exporting, setExporting] = useState(false)
 
-  const refresh = useCallback(() => {
-    void invoke('re:traces')
-      .then((list) => setTraces(new Map(list.map((t) => [t.conversationId, t]))))
-      .catch(() => undefined)
-  }, [])
+  const refresh = useReTraces((s) => s.refresh)
   // Summaries change as sessions run, so the recorded counts follow them; other apps' sessions
-  // announce themselves.
+  // announce themselves, which the store follows.
+  useEffect(() => useReTraces.getState().init(), [])
   useEffect(refresh, [refresh, summaries])
-  useEffect(() => on('re:changed', refresh), [refresh])
 
   // Chats with RE details, then sessions other apps ran through the API server.
   const all: SessionRow[] = [

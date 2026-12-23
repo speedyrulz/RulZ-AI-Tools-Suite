@@ -401,8 +401,16 @@ export interface DatasetIpcInvoke {
   'dataset:importInputs': () => { inputs: DatasetInput[]; file: string } | null
 }
 
+/** One changed item, and its run's new numbers. */
+export interface DatasetItemEvent {
+  item: DatasetItem
+  summary: DatasetSummary
+}
+
 export interface DatasetIpcEvents {
-  /** A run changed (status, an item finished, a verdict). Streaming text arrives as dataset:delta. */
+  /** A run changed as a whole (started, waiting, finished, items written again). */
   'dataset:changed': DatasetRun
+  /** One item changed (being written, finished, a verdict or an edit). Streaming text arrives as dataset:delta. */
+  'dataset:item': DatasetItemEvent
   'dataset:delta': { id: string; itemId: string; text: string }
 }

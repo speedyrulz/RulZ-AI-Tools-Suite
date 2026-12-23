@@ -37,7 +37,7 @@ export interface PhoneService {
 
 export function createPhoneService(setup: PhoneSetup): PhoneService {
   const handlers = new PhoneHandlers({
-    projectFolders: async () => (await setup.novel.listProjects()).map((p) => p.folder),
+    projectFolders: async () => (await setup.novel.listProjectFolders()).map((p) => p.folder),
     ownsProject: (owner, folder) => setup.novel.ownersOf(folder).includes(owner)
   })
   handlers.registerAll(novelPhoneHandlers(setup.novel))

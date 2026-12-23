@@ -146,17 +146,23 @@ export class DiscoverService {
 
   /** The repository's files at `revision` (the newest commit when none), from the cache while it is fresh. */
   private async listing(repo: string, revision: string | null): Promise<Listing> {
+    const cached = (rev: string): Listing | null => {
+      const hit = this.listings.get(`${repo}@${rev}`)
+      return hit && this.now() - hit.at < LISTING_TTL_MS ? hit : null
+    }
+    // A verdict or download of a commit whose list is known needs nothing from the info; only the newest commit is asked for.
+    const known = revision !== null ? cached(revision) : null
+    if (known) return known
     const info = await repoInfo(this.hub, repo)
     const rev = revision ?? info.sha ?? 'main'
-    const key = `${repo}@${rev}`
-    const hit = this.listings.get(key)
-    if (hit && this.now() - hit.at < LISTING_TTL_MS) return hit
+    const hit = cached(rev)
+    if (hit) return hit
     const files = await listRepoFiles(this.hub, repo, rev)
     const listing: Listing = { repo, revision: rev, gated: info.gated, private: info.private, files, at: this.now() }
     // Only a commit id is cached for good; "main" moves.
     if (/^[0-9a-f]{40}$/.test(rev)) {
       if (this.listings.size >= LISTING_MAX) this.listings.delete(this.listings.keys().next().value as string)
-      this.listings.set(key, listing)
+      this.listings.set(`${repo}@${rev}`, listing)
     }
     return listing
   }
