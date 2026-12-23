@@ -10,6 +10,8 @@ two people side by side with their skeletons, and a match can be dragged straigh
 
 ## Recent versions
 
+- **0.3.7**: NLF-L needs about 160 MiB less graphics memory, with the same results: the parts of the model that the
+  app never uses are let go of after loading.
 - **0.3.6**: less memory, with the same results. **Photos**: opening, previewing or analysing a 24 MP photo needs 25%
   less memory at its peak, 45% less when the photo is stored sideways, and 70% less for a transparent PNG. **Large
   libraries**: loading 100,000 saved results needs half the memory, and ranking them needs far less. **Compare**: the

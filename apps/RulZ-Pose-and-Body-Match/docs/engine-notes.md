@@ -371,10 +371,19 @@ fixed to `cuda:0`, so the process must see exactly one card.
 
 **Loading.** Order: unload what was loaded; file exists; size; card lookup; at least
 3,072 MiB free on the card; SHA-256; `use_only`; `torch.jit.load`; the model's `coco_19` joint
-names must be the expected 19; weights; two warm-up calls with one box on a 480 x 640 noise
+names must be the expected 19; weights; the unused parts of the model are freed; two warm-up calls with one box on a 480 x 640 noise
 image. After any failed load the engine is unloaded. Measured: 23.2 s and 26.0 s for the whole
 `load()`, and 42.9 s in a third run. The cause of the longer load was not looked into; other
 programs were at work on both cards at the time.
+
+**Unused parts.** 164 of the model's 523 MiB are read only by the parametric and SMPL calls, or to make
+the weights of the points asked for: the body models, their fitters, the `parametric_*` tensors and
+`crop_model.heatmap_head.weight_field`. `_free_unused` empties them once our weights are made, so
+those calls no longer work on the loaded model (the adapter makes none). Checked on the real file on
+a CPU in float32 (which needs a stand-in for `batch_norm_elemt`, and leaves out the detector, which
+only runs on CUDA): poses and uncertainties are bit-identical, for one and three passes.
+`test_freeing_the_unused_parts_saves_memory_and_changes_no_number` in `tests/test_nlf_gpu.py` checks it
+on a card. The memory figures above are from before this change.
 
 **Call times with the adapter.** One box, warm: 0.07 to 0.17 s. The first call of the own
 detector: 4.6 s. In the harness, with every box of the image in one call (1 to 6 people):
