@@ -128,7 +128,11 @@ def _plan(
     summary.members = len(members)
     analyses = {
         r["file_id"]: r
-        for r in conn.execute("SELECT * FROM analyses WHERE engine_id = ?", (engine_id,))
+        for r in conn.execute(
+            "SELECT file_id, size, mtime_ns, status FROM analyses WHERE engine_id = ? AND file_id IN ("
+            "SELECT sf.file_id FROM source_files sf JOIN sources s ON s.id = sf.source_id "
+            "WHERE s.library_id = ?)", (engine_id, library_id),
+        )
     }
     todo = []
     for m in members:

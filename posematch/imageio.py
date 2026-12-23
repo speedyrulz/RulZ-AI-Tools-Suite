@@ -89,7 +89,7 @@ def load_image(path: str | Path) -> np.ndarray:
                 rgba = img.convert("RGBA")
                 white = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
                 img = Image.alpha_composite(white, rgba)
-            rgb = img.convert("RGB")
+            rgb = img if img.mode == "RGB" else img.convert("RGB")  # convert always copies
             return np.ascontiguousarray(np.asarray(rgb, dtype=np.uint8))
     except ImageReadError:
         raise

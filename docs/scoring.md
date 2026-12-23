@@ -223,6 +223,11 @@ this document describes them, and the bake-off harness (and later the compare vi
 `BatchScores.pair_score(i)` and `FacingBatch.facing(i)` build the `PairScore` and `Facing` of
 one reference.
 
+`score_batch` is two steps, which a caller that only changes the weights can use itself:
+`compare_batch(query, ref_joints, ref_conf, allow_mirror, *, has_joint_conf)` does nearly all of the
+work and does not depend on the weights, and `weigh_batch(compared, weights)` gives the
+`BatchScores`.
+
 The equivalence test, `tests/test_scoring_batch.py`, gates every change to either one:
 
 - On several thousand random and hand-made pairs, and both values of `allow_mirror` and
