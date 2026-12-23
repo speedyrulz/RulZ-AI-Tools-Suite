@@ -1,0 +1,44 @@
+name: Temporary installer check
+on: { push: { branches: ['claude/tmp-installer-check-1223'] } }
+permissions: { contents: read }
+jobs:
+  t:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: npm ci --no-audit --no-fund
+      - run: node node_modules/electron/install.js
+      - run: npm run build:win -- --publish never
+        env: { CSC_IDENTITY_AUTO_DISCOVERY: 'false' }
+      - name: Install to a folder with a space and a curly quote, start, look
+        shell: pwsh
+        run: |
+          $dir = "C:\Test Apps\O$([char]0x2019)Brien\Suite"
+          $s = (Get-ChildItem dist\*Setup*.exe)[0].FullName
+          $p = Start-Process $s -ArgumentList ('/S /currentuser /D="' + $dir + '"') -Wait -PassThru
+          "setup exit $($p.ExitCode)"
+          $exe = Join-Path $dir 'RulZ AI Tools Suite.exe'
+          if (-not (Test-Path $exe)) { throw 'not installed to the folder asked for' }
+          function Run($name) {
+            $a = Start-Process $exe -PassThru -ArgumentList '--remote-debugging-port=9333'
+            Start-Sleep 15
+            $t = (Invoke-RestMethod http://127.0.0.1:9333/json/list) | Where-Object type -eq page
+            "$name : exited=$($a.HasExited) page=$($t.title) $($t.url)"
+            if ($a.HasExited -or -not $t) { throw "$name did not start" }
+            Stop-Process -Id $a.Id -Force; Start-Sleep 3
+          }
+          Run 'normal'
+          $k = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders'
+          $old = (Get-ItemProperty $k).Personal
+          Set-ItemProperty $k Personal 'Q:\Gone\Documents'
+          Run 'documents on a missing drive'
+          Set-ItemProperty $k Personal $old
+          Set-Content "$env:APPDATA\RulZ AI Tools Suite\settings.json" '{"theme":"blue","installRoot":5}'
+          Run 'unknown theme'
+          $line = 'x ' + [char]0x2019 + ' y'
+          $q = "'" + $line.Replace([string][char]0x2019, [string][char]0x2019 * 2) + "'"
+          "doubled quote parses: " + ((powershell.exe -NoProfile -Command "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $q.Length") -eq '5')
+          powershell.exe -NoProfile -Command "'$line'.Length"; "single quote exit: $LASTEXITCODE"; exit 0
