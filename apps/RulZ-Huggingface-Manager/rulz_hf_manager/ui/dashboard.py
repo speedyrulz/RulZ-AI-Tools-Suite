@@ -17,7 +17,7 @@ _carry: dict = {}  # the type and the filter, kept over the reload that switches
 @ui.page('/')
 async def dashboard_page() -> None:
     settings = config.get()
-    state: dict = {'rows': [], 'namespaces': [], 'ident': None}
+    state: dict = {'rows': [], 'namespaces': []}
 
     with frame('hub') as look:
         new = look.new
@@ -294,7 +294,6 @@ async def dashboard_page() -> None:
         except Exception as e:  # noqa: BLE001
             ident = None
             notify_error(e, prefix='Could not verify your token: ')
-        state['ident'] = ident
         if ident:
             state['namespaces'] = ident.namespaces
             ns_select.set_options(ident.namespaces)

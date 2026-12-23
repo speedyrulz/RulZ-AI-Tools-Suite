@@ -166,7 +166,7 @@ def test_reconnect_saves_the_new_address_of_the_attached_instance(monkeypatch):
 
 def test_send_dialog_helpers_use_the_captured_conn(remote_calls):
     vast.save_attached(B)
-    asyncio.run(vast_page.instance_info(force=True, conn=A))
+    asyncio.run(vast_page.instance_info(A))
     assert remote_calls[-1][0] == 'info' and remote_calls[-1][1] == A
 
 
