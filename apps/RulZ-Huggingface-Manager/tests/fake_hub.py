@@ -1,0 +1,119 @@
+"""A small Hub on this computer: real HTTP for the real huggingface_hub, with a wait per request so that a test or a
+measurement can tell requests sent together from requests sent one after the other."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import unquote, urlsplit
+
+COMMIT = 'c' * 40
+
+
+def blob_id(data: bytes) -> str:
+    return hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest()
+
+
+class FakeHub:
+    """``files``: {repo id: {path: content}}. ``requests`` lists (method, path), ``most`` is the most at one time."""
+
+    def __init__(self, files: dict[str, dict[str, bytes]], wait: float = 0.0) -> None:
+        self.files, self.wait = files, wait
+        self.requests: list[tuple[str, str]] = []
+        self.commits: list[tuple[str, list[dict]]] = []
+        self.wrong: set[str] = set()  # paths whose content is not what the listing says
+        self.now = self.most = 0
+        lock = threading.Lock()
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = 'HTTP/1.1'
+            disable_nagle_algorithm = True
+
+            def log_message(self, *a) -> None:
+                pass
+
+            def answer(self, body: bytes, code: int = 200, headers: dict | None = None) -> None:
+                self.send_response(code)
+                for k, v in {'Content-Length': str(len(body)), **(headers or {})}.items():
+                    self.send_header(k, v)
+                self.end_headers()
+                if self.command != 'HEAD':
+                    self.wfile.write(body)
+
+            def handle_one(self) -> None:
+                body = self.rfile.read(int(self.headers.get('Content-Length') or 0))
+                path = unquote(urlsplit(self.path).path)
+                with lock:
+                    fake.requests.append((self.command, path))
+                    fake.now += 1
+                    fake.most = max(fake.most, fake.now)
+                try:
+                    time.sleep(fake.wait)
+                    self.route(path, body)
+                finally:
+                    with lock:
+                        fake.now -= 1
+            do_GET = do_POST = do_HEAD = handle_one  # noqa: N815
+
+            def route(self, path: str, body: bytes) -> None:
+                parts = path.strip('/').split('/')
+                if parts[0] == 'api':
+                    repo, what = '/'.join(parts[2:4]), (parts[4] if len(parts) > 4 else '')
+                    files = fake.files.get(repo)
+                    if files is None:
+                        return self.answer(b'{"error":"no"}', 404, {'X-Error-Code': 'RepoNotFound'})
+                    if what == 'paths-info':
+                        form = json.loads(body) if body[:1] == b'{' else None
+                        asked = form['paths'] if form else [unquote(x.split('=', 1)[1].replace('+', ' '))
+                                                            for x in body.decode().split('&') if x.startswith('paths=')]
+                        return self.answer(json.dumps([fake.info(files, p) for p in asked if p in files]).encode())
+                    if what == 'tree':
+                        under = '/'.join(parts[6:])
+                        return self.answer(json.dumps([fake.info(files, p) for p in sorted(files)
+                                                       if not under or p.startswith(under + '/')]).encode())
+                    if what == 'commit':
+                        with lock:
+                            fake.commits.append((repo, [json.loads(x) for x in body.splitlines()]))
+                        return self.answer(json.dumps({'commitUrl': f'https://huggingface.co/{repo}/commit/{COMMIT}',
+                                                       'commitOid': COMMIT, 'success': True}).encode())
+                    if what == 'preupload':
+                        return self.answer(json.dumps({'files': [
+                            {'path': f['path'], 'uploadMode': 'regular', 'shouldIgnore': False}
+                            for f in json.loads(body)['files']]}).encode())
+                    return self.answer(json.dumps({'id': repo, 'sha': COMMIT, 'siblings': []}).encode())
+                repo, name = '/'.join(parts[0:2]), '/'.join(parts[4:])
+                data = fake.files.get(repo, {}).get(name)
+                if data is None:
+                    return self.answer(b'', 404, {'X-Error-Code': 'EntryNotFound'})
+                self.answer(b'other' if name in fake.wrong else data, headers={
+                    'ETag': f'"{blob_id(data)}"', 'X-Repo-Commit': COMMIT})
+
+        class Server(ThreadingHTTPServer):
+            daemon_threads = True
+            request_queue_size = 64
+        self.server = Server(('127.0.0.1', 0), Handler)
+        self.url = f'http://127.0.0.1:{self.server.server_address[1]}'
+        threading.Thread(target=self.server.serve_forever, args=(0.05,), daemon=True).start()
+
+    @staticmethod
+    def info(files: dict, path: str) -> dict:
+        return {'type': 'file', 'path': path, 'size': len(files[path]), 'oid': blob_id(files[path])}
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+    def committed(self) -> dict:
+        """The last commit: {path: content} of the added files, and the deleted paths under None."""
+        out: dict = {None: []}
+        for line in self.commits[-1][1]:
+            if line['key'] == 'file':
+                out[line['value']['path']] = base64.b64decode(line['value']['content'])
+            elif line['key'] == 'deletedFile':
+                out[None].append(line['value']['path'])
+        return out

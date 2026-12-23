@@ -41,6 +41,18 @@ def own_config_dir(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def nothing_remembered(monkeypatch, tmp_path):
+    """What the app remembers for speed starts empty in each test, and the start-up check writes no stamp into the
+    Python that runs the tests."""
+    app = str(Path(__file__).resolve().parents[1])
+    if app not in sys.path:
+        sys.path.insert(0, app)
+    from rulz_hf_manager import depcheck, hub
+    monkeypatch.setattr(depcheck, 'STAMP', tmp_path / 'depcheck-stamp')
+    hub._listings_changed()
+
+
+@pytest.fixture(autouse=True)
 def no_vast_key_files(monkeypatch):
     """No vastai CLI key file is ever read. HOME is moved above, but in WSL ``_key_files`` also looks in the Windows
     home (``windows_home_in_wsl``), which holds the owner's real key: a test that reached the real list_instances would

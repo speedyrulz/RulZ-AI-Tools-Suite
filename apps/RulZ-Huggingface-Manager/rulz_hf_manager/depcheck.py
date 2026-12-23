@@ -2,16 +2,21 @@
 
 Exit 0: every requirement is installed within its bounds and the libraries import. Exit 1: one plain line says what is
 missing or too old, and the start script runs pip. Anything this check cannot read counts as "not satisfied" (pip then
-runs, which is harmless). Standard library only: it runs before anything is known to be installed."""
+runs, which is harmless). Standard library only: it runs before anything is known to be installed.
+
+Importing the libraries takes about half a second, on every start. So a check that passed inside a virtual environment is
+remembered there (``STAMP``), and while Python, requirements.txt, this file and everything directly in site-packages are
+exactly as they were, the next start does not repeat it."""
 
 from __future__ import annotations
 
+import os
 import re
 import sys
-from importlib import metadata
 from pathlib import Path
 from typing import Callable
 
+STAMP = Path(sys.prefix) / '.rulz-hf-depcheck'
 REQUIREMENTS = Path(__file__).resolve().parent.parent / 'requirements.txt'
 _NAME = re.compile(r'^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(.*)$')
 _SPEC = re.compile(r'^(>=|<=|==|!=|>|<)\s*(\d+(?:\.\d+)*)(?:(?:a|b|c|rc|dev|post|\+)\S*)?$')  # 2.5.0rc1 -> 2.5.0: only the leading digits count
@@ -58,6 +63,8 @@ def applies_here(marker: str) -> bool:
 
 
 def installed_version(name: str) -> str | None:
+    from importlib import metadata  # here: the quick path does not need it
+
     for candidate in (name, name.replace('_', '-'), name.replace('-', '_')):
         try:
             return metadata.version(candidate)
@@ -99,7 +106,49 @@ def problem(lines: list[str], version_of: Callable[[str], str | None] = installe
     return None
 
 
+def fingerprint() -> str | None:
+    """Everything a passed check depends on, as text; None when it cannot be told (or outside a virtual environment).
+    Installing, upgrading or removing any package changes a name or a time directly in site-packages."""
+    if sys.prefix == sys.base_prefix:
+        return None
+    try:
+        out = [sys.version, sys.prefix, Path(__file__).read_text(encoding='utf-8'),
+               REQUIREMENTS.read_text(encoding='utf-8-sig')]
+        for folder in sorted({p for p in sys.path if p.rstrip('/\\').endswith(('site-packages', 'dist-packages'))}):
+            out.append(folder)
+            for name in sorted(os.listdir(folder)):
+                if name != '__pycache__':  # filled while the app runs
+                    out.append(f'{name} {os.stat(os.path.join(folder, name)).st_mtime_ns}')
+        return '\n'.join(out)
+    except (OSError, ValueError):
+        return None
+
+
+def passed_before(now: str | None) -> bool:
+    try:
+        return now is not None and STAMP.read_text(encoding='utf-8') == now
+    except (OSError, ValueError):
+        return False
+
+
+def remember(now: str | None) -> None:
+    if now is None:
+        return
+    part = STAMP.with_name(f'{STAMP.name}.{os.getpid()}')
+    try:
+        part.write_text(now, encoding='utf-8', newline='\n')
+        os.replace(part, STAMP)
+    except (OSError, ValueError):  # a read-only folder: the next start checks again
+        try:
+            part.unlink()
+        except OSError:
+            pass
+
+
 def main() -> int:
+    now = fingerprint()  # before the check: a change made while it runs is checked at the next start
+    if passed_before(now):
+        return 0
     try:
         lines = read_requirements()
     except OSError as e:
@@ -109,6 +158,7 @@ def main() -> int:
     if message:
         print(message)
         return 1
+    remember(now)
     return 0
 
 
