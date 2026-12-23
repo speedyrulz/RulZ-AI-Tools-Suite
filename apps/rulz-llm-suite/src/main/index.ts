@@ -749,7 +749,7 @@ async function main(): Promise<void> {
     embedder,
     watch: true,
     readPdf: async (path, signal) => {
-      const r = await pdfReader.run(new Uint8Array(await fs.readFile(path)), { type: 'pages', pages: null, maxChars: 20_000_000 }, signal)
+      const r = await pdfReader.run(await fs.readFile(path), { type: 'pages', pages: null, maxChars: 20_000_000 }, signal)
       return r.pages ?? []
     },
     onChange: (folders) => broadcast('rag:changed', folders)

@@ -120,6 +120,11 @@ export class DocumentCache {
     }
   }
 
+  clear(): void {
+    this.entries.clear()
+    this.chars = 0
+  }
+
   get size(): number {
     return this.entries.size
   }
@@ -286,8 +291,8 @@ async function parsePdf(bytes: Buffer, src: Source, opts: DocumentOptions): Prom
   if (!opts.reader) throw new DocumentProblem(`Document ${quoted(src.name)}: PDF reading is not available here.`)
   let result
   try {
-    // A copy: the worker reader takes over the buffer it is given.
-    result = await opts.reader.run(Uint8Array.from(bytes), { type: 'document', pages: src.pages, maxPages: MAX_DOCUMENT_PAGES, images: opts.vision, maxImages: MAX_DOCUMENT_IMAGES }, opts.signal)
+    // No copy: the worker reader may take over the buffer, and nothing reads these bytes after this.
+    result = await opts.reader.run(bytes, { type: 'document', pages: src.pages, maxPages: MAX_DOCUMENT_PAGES, images: opts.vision, maxImages: MAX_DOCUMENT_IMAGES }, opts.signal)
   } catch (e) {
     if (e instanceof PdfProblem) throw new DocumentProblem(`Document ${quoted(src.name)}: ${e.message}`)
     throw e
@@ -316,7 +321,7 @@ async function parseOffice(bytes: Buffer, src: Source, opts: DocumentOptions): P
   if (!opts.reader) throw new DocumentProblem(`Document ${quoted(src.name)}: Office files cannot be read here.`)
   let office
   try {
-    office = (await opts.reader.run(Uint8Array.from(bytes), { type: 'office' }, opts.signal)).office
+    office = (await opts.reader.run(bytes, { type: 'office' }, opts.signal)).office
   } catch (e) {
     if (e instanceof PdfProblem) throw new DocumentProblem(`Document ${quoted(src.name)}: ${e.message}`)
     throw e

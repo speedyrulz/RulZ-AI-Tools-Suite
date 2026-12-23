@@ -48,6 +48,8 @@ export class ServerEmbedder implements Embedder {
   private running: { key: string; ready: Promise<string> } | null = null
   private idle: NodeJS.Timeout | null = null
   private busy = 0
+  /** Goes up with every dispose(), so that a start still under way can tell that it is not wanted any more. */
+  private generation = 0
   private tail: string[] = []
 
   constructor(private readonly deps: ServerEmbedderDeps) {}
@@ -61,9 +63,12 @@ export class ServerEmbedder implements Embedder {
     const key = `${model.path}|${model.gpuLayers}`
     if (this.running?.key === key) return this.running.ready
     this.dispose()
+    const generation = this.generation
     const ready = (async () => {
       const exe = await this.deps.resolveExe()
       const port = await freePort()
+      // Disposed or replaced meanwhile: a server spawned now would not be tracked, and would hold its memory until the app closes.
+      if (generation !== this.generation) throw new Error('The embedding server start was cancelled: it was stopped or the embedding model changed. Try again.')
       const env = { ...engineEnv() }
       // CPU only: hide the GPUs, so a CUDA build does not take memory on them either.
       if (model.gpuLayers === 0) env.CUDA_VISIBLE_DEVICES = ''
@@ -168,6 +173,7 @@ export class ServerEmbedder implements Embedder {
   }
 
   dispose(sync = false): void {
+    this.generation++
     if (this.idle) clearTimeout(this.idle)
     this.idle = null
     const p = this.proc
