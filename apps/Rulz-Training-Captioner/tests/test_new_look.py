@@ -220,9 +220,11 @@ def test_the_selection_bar_follows_the_selection(win, tmp_path):
     f = win.frame
     assert f.sel_bar.isHidden()
     win.grid.selectAll()
+    QApplication.processEvents()  # the bar follows once the selection has settled
     assert not f.sel_bar.isHidden() and f.sel_count.text() == "3 selected"
     assert f.sel_buttons["remove"].objectName() == "danger"
     win.grid.clearSelection()
+    QApplication.processEvents()
     assert f.sel_bar.isHidden()
 
 

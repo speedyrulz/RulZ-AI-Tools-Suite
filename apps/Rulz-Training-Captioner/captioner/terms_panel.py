@@ -25,7 +25,7 @@ class TermsModel(QAbstractTableModel):
         self.order = (1, Qt.DescendingOrder)  # (column, order) the rows are kept in
         self.num_font = QFont()
         try:  # tabular figures, so the digits line up (Qt 6.7+)
-            self.num_font.setFeature("tnum", 1)
+            self.num_font.setFeature(QFont.Tag("tnum"), 1)
         except Exception:
             pass
 
@@ -90,6 +90,7 @@ class TermsPanel(QWidget):
         self.get_captions, self.apply = get_captions, apply
         self.active = ""      # the term the grid is filtered by
         self._dirty = True    # the counts are out of date (or never made)
+        self._counter = terms.TermCounter()
 
         self.mode_box = QComboBox()
         for key, label in terms.MODES:
@@ -190,14 +191,15 @@ class TermsPanel(QWidget):
         if self._dirty:
             self.refresh()
 
-    def refresh(self, force=False):  # always recounts when visible; `force` is kept for callers that pass it
+    def refresh(self, force=False):  # always looks again when visible; `force` is kept for callers that pass it
         """Count again. While the panel is hidden nothing is counted: it happens when it is shown."""
         if not self.isVisible():
             self._dirty = True
+            self._counter.clear()
             return
         selected = self.selected_term()
         captions = [c for _row, c in self.get_captions()]
-        rows, filled = terms.count_terms(captions, self.mode, self.hide_common.isChecked())
+        rows, filled = self._counter.count(captions, self.mode, self.hide_common.isChecked())
         self.model.set_rows(rows, filled)
         self._dirty = False
         self.total_label.setText(f"{len(rows):,} terms in {filled:,} captions")
