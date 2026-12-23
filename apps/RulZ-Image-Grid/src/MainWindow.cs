@@ -894,12 +894,14 @@ namespace RulZImageGrid
             remove.Click += (s, a) => RemoveSelected();
             var show = new MenuItem { Header = "Show in File Explorer" };
             var path = items[idx].Path;
-            show.Click += (s, a) => Process.Start("explorer.exe", $"/select,\"{path}\"");
+            show.Click += (s, a) => Process.Start(ExplorerAt(path));
             menu.Items.Add(remove);
             menu.Items.Add(show);
             menu.IsOpen = true;
             e.Handled = true;
         }
+
+        internal static ProcessStartInfo ExplorerAt(string path) => new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"");
 
         // ───────────────────────── adding / removing images ─────────────────────────
 

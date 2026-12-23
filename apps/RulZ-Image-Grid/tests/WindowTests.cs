@@ -52,6 +52,77 @@ static class WindowTests
         ThemeSwaps();
         StartingLook();
         MemoryAfterClearAll(files);
+        SharpenChangedFile(dir, files);
+        ShowMissingFile(dir, files);
+        LockedSettings();
+    }
+
+    // Zooming in on an image that was cropped since it was added keeps its small copy instead of a stretched picture.
+    static void SharpenChangedFile(string dir, List<string> files)
+    {
+        string path = Path.Combine(dir, "zoomed.jpg");
+        void Write(int width, int height)
+        {
+            var enc = new JpegBitmapEncoder();
+            enc.Frames.Add(BitmapFrame.Create(BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgr24, null, new byte[width * height * 3], width * 3)));
+            using (var fs = File.Create(path)) enc.Save(fs);
+        }
+        Write(1200, 800);
+        var w = ShowWindow();
+        try
+        {
+            w.AddFiles(new[] { path });
+            PumpUntil(() => Get<int>(w, "loading") == 0, 20000);
+            var sharp = Get<Dictionary<ImageItem, BitmapSource>>(w, "sharp");
+            w.ZoomActualSize();
+            Check(PumpUntil(() => sharp.Count == 1, 10000), "100% loads a sharper copy");
+            w.FitNow();
+            w.ClearAllNow();
+            w.AddFiles(new[] { path });
+            PumpUntil(() => Get<int>(w, "loading") == 0, 20000);
+            Write(800, 800);
+            w.ZoomActualSize();
+            Pump(1500);
+            Check(sharp.Count == 0, "a cropped file is not stretched over its tile");
+        }
+        finally { w.Close(); File.Delete(path); }
+    }
+
+    // Show in File Explorer on a file that is gone says so, instead of opening some other folder.
+    static void ShowMissingFile(string dir, List<string> files)
+    {
+        var w = ShowWindow();
+        w.SwitchLook(true);
+        string said = null, gone = Path.Combine(dir, "gone away.jpg");
+        var show = typeof(MainWindow).GetMethod("ShowInExplorer", Private);
+        Check(show != null, "Show in File Explorer looks for the file first");
+        if (show != null)
+            WithDialog(d => said = string.Join(" ", Descendants(d).OfType<TextBlock>().Select(t => t.Text)), () =>
+            {
+                show.Invoke(w, new object[] { gone });
+                PumpUntil(() => said != null, 5000);
+            });
+        Check(said != null && said.Contains("gone away.jpg"), "a file that is gone is reported: " + (said ?? "nothing said"));
+        w.SwitchLook(false);
+        w.Close();
+    }
+
+    // A settings file another program holds for a moment as the app starts is not taken for a first run.
+    static void LockedSettings()
+    {
+        var s = new Settings();
+        s.Set("theme", "light");
+        s.Set("ui", "new");
+        s.Save();
+        string file = Path.Combine(Settings.Folder, "settings.ini");
+        Check(File.Exists(file), "the test's settings are saved");
+        var held = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.None);
+        var release = new Thread(() => { Thread.Sleep(150); held.Dispose(); });
+        release.Start();
+        var read = Settings.Load();
+        release.Join();
+        Check(read.Get("theme", "") == "light" && read.Get("ui", "") == "new", "settings locked for a moment are still read");
+        File.Delete(file);
     }
 
     // The memory of removed images is given back soon, though the app then sits idle and never collects garbage itself.
