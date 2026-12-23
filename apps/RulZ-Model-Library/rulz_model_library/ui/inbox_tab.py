@@ -275,12 +275,11 @@ class InboxTab:
         self._ticked_touched: set[str] = set()  # keys whose tick the user set
         self._edits: dict[str, dict[str, str]] = {}  # key -> the root and folder the user edited (kept per key)
         self._edits_path = ''  # the inbox folder those edits belong to
-        self._known: set[str] = set()
         self.busy = False
-        self.loaded = False
         self._box: Any = None
         self._status_label: Any = None
         self._error_box: Any = None
+        self._shown_error = ''
         self._move_btn: Any = None
         self._move_tip: Any = None
         self._summary: Any = None
@@ -365,7 +364,6 @@ class InboxTab:
         self.status = dict(data.get('status') or {})
         rows = copy.deepcopy(list(data.get('rows') or []))
         waiting = copy.deepcopy(list(data.get('waiting') or []))
-        self.loaded = True
         self._show_status()
         if self.on_count is not None:
             self.on_count(int(self.status.get('ready') or 0) if self.status.get('on') else 0)
@@ -417,7 +415,6 @@ class InboxTab:
         self.ticks = {k: v for k, v in self.ticks.items() if k in keys}
         self.dest = {k: v for k, v in self.dest.items() if k in keys}
         self._ticked_touched &= keys
-        self._known = keys
 
     @staticmethod
     def _blocked(r: dict[str, Any]) -> bool:
@@ -439,8 +436,11 @@ class InboxTab:
                 self._status_label.set_text(f'{last_check_text(self.status.get("last_poll"))} · {ready:,} ready · '
                                             f'{waiting:,} waiting')
         if self._error_box is not None:
-            self._error_box.clear()
             err = str(self.status.get('error') or self.info.get('error') or '')
+            if err == self._shown_error:
+                return
+            self._shown_error = err
+            self._error_box.clear()
             if err:
                 with self._error_box:
                     with ui.row().classes('w-full items-start gap-2 rz-banner err no-wrap inbox-error'):
@@ -491,7 +491,6 @@ class InboxTab:
 
     def _render_row(self, r: dict[str, Any]) -> None:
         key = r['key']
-        blocked = self._blocked(r)
         dest = self.dest.get(key) or {'root_id': '', 'folder': ''}
         options = self._root_options()
         with ui.row().classes('w-full items-start gap-3 py-2 rz-file-row no-wrap inbox-row'):

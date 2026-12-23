@@ -5,7 +5,7 @@ aligning the song's lyrics (the sidecar text, never changed here) to a Whisper t
 records a hash of the lyrics and the song's size and modification time; once either changes it is ignored until timed
 again.
 
-Everything here except `transcribe_chunks` is pure and runs on the CPU.
+Everything here runs on the CPU; the transcript comes from `rulzmusic.prepare` (its Whisper adapter).
 """
 from __future__ import annotations
 

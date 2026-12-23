@@ -13,9 +13,12 @@ const when = (ts: number): string => {
   return d.toDateString() === new Date().toDateString() ? `Today, ${time}` : `${d.toLocaleDateString([], { day: 'numeric', month: 'short' })}, ${time}`
 }
 
+/** For the closed sheet: it stays mounted, and the tasks change with every piece of output. */
+const NO_TASKS: TaskRecord[] = []
+
 /** Every task in the project, newest first, with "Go back to before this" on each. */
 export function HistorySheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
-  const tasks = useWorkspace((s) => s.tasks)
+  const tasks = useWorkspace((s) => (open ? s.tasks : NO_TASKS))
   const running = useWorkspace((s) => s.running)
   const undo = useWorkspace((s) => s.undo)
   const selectTask = useWorkspace((s) => s.selectTask)

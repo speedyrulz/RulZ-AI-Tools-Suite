@@ -51,20 +51,8 @@ export function addSceneOps(chapterId: string, title: string): { ops: OutlineOp[
   return { ops: [{ op: 'addScene', chapterId, sceneId, title: title.trim() || 'Untitled scene', index: null }], sceneId }
 }
 
-export function renameSceneOps(sceneId: string, title: string): OutlineOp[] {
-  return [{ op: 'setScene', sceneId, field: 'title', value: title.trim() || 'Untitled scene' }]
-}
-
-export function renameChapterOps(chapterId: string, title: string): OutlineOp[] {
-  return [{ op: 'setChapter', chapterId, field: 'title', value: title.trim() || 'Untitled chapter' }]
-}
-
 export function setStatusOps(sceneId: string, status: SceneStatus): OutlineOp[] {
   return [{ op: 'setScene', sceneId, field: 'status', value: status }]
-}
-
-export function setBeatsOps(sceneId: string, beats: string): OutlineOp[] {
-  return [{ op: 'setScene', sceneId, field: 'beats', value: beats }]
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -34,7 +34,7 @@ from typing import Any, Awaitable, Callable
 from fastapi import Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from .storage import REPLACE_TRIES, _unlink_quietly, json_bytes
+from .storage import _unlink_quietly, json_bytes, replace_retrying
 from .urls import cookie_domain_ok, origin_ok, signin_host, signin_key
 
 log = logging.getLogger("crawler_app.signin")
@@ -120,14 +120,7 @@ def write_session(sessions_dir: Path, key: str, state: dict[str, Any]) -> Path:
             os.chmod(tmp, 0o600)  # this user only, where the file system has such modes
         except OSError:
             pass
-        for attempt in range(REPLACE_TRIES):
-            try:
-                os.replace(tmp, path)
-                return path
-            except PermissionError:
-                if attempt == REPLACE_TRIES - 1:
-                    raise
-                time.sleep(0.05)
+        replace_retrying(tmp, path)
     finally:
         _unlink_quietly(tmp)  # gone already once replaced
     return path
@@ -236,7 +229,7 @@ class SigninManager:
     """The one sign-in window there can be at a time, and its last cookie snapshot.
 
     `launcher(playwright)` returns the Browser to open the window in (tests pass a headless one); the manager
-    starts Playwright itself on the first sign-in and stops it in aclose()."""
+    starts Playwright itself for a sign-in and stops it when that one is saved or discarded, or in aclose()."""
 
     def __init__(self, sessions_dir: Path, launcher: Launcher | None = None):
         self.sessions_dir = Path(sessions_dir)
@@ -306,9 +299,8 @@ class SigninManager:
             except BaseException as e:  # also a cancel (shutdown) in the middle: the browser is never left running
                 if browser is not None:
                     await _close_quietly("sign-in browser", browser.close)
-                if self._shut and self._pw is not None:
-                    pw, self._pw = self._pw, None
-                    await _close_quietly("sign-in Playwright driver", pw.stop)
+                if self._shut:
+                    await self._stop_driver()
                 if not isinstance(e, Exception):
                     raise
                 if self._shut:  # also a launch that failed because shutdown stopped Playwright under it
@@ -354,6 +346,7 @@ class SigninManager:
                 raise SigninError(500, f"Could not save the sign-in: {e.strerror or type(e).__name__}")
             count = len(snap["cookies"])
             await self._reset()
+            await self._stop_driver()
         log.info("sign-in saved for %s (%d cookies)", site, count)
         return {"saved": site, "cookies": count}
 
@@ -361,6 +354,7 @@ class SigninManager:
         async with self._lock:
             had = self._site
             await self._reset()
+            await self._stop_driver()
         if had:
             log.info("sign-in to %s discarded", had)
         return {"discarded": had}
@@ -381,11 +375,16 @@ class SigninManager:
         finally:
             if locked:
                 self._lock.release()
+        await self._stop_driver()
+
+    # -- internals
+
+    async def _stop_driver(self) -> None:
+        """Ends this module's own Playwright (a process of about 145 MB); the next start() makes a new one. Forgotten
+        before the wait: one whose stop hangs is never used again."""
         pw, self._pw = self._pw, None
         if pw is not None:
             await _close_quietly("sign-in Playwright driver", pw.stop)
-
-    # -- internals
 
     async def _take(self, full: bool = False) -> dict[str, Any] | None:
         """A filtered snapshot of the open window's context; None when it cannot be read (closed, hung).

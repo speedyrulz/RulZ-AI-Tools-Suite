@@ -277,6 +277,8 @@ describe('checkMeasure', () => {
     expect(missing.extraFiles[1].found).toBe(false)
     writeFileSync(vae, '')
     expect(codes(await f.svc.checkMeasure(mreq({ workflowPath: 'C:\\gone.json' })))).toEqual(['block:workflow'])
+    // Another file now: the answer for the old one is not asked for again.
+    writeFileSync(f.source, Buffer.alloc(4001))
     f.inspectJson = JSON.stringify(inspectData({ already_quantized: true }))
     expect(codes(await f.svc.checkMeasure(mreq()))).toEqual(['block:source'])
   })

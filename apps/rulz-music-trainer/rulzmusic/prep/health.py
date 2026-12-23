@@ -113,6 +113,13 @@ def _silences(level: np.ndarray, rate: int) -> list[tuple[float, float]]:
     return [(s * 0.1, e * 0.1) for s, e in zip(edges[0::2], edges[1::2])]
 
 
+def _long_issues(seconds: float, long_seconds: float) -> list[dict]:
+    if not long_seconds or seconds <= long_seconds + 1.0:
+        return []
+    return [_issue("long", "info", f"{seconds / 60:.1f} minutes long: only the first {long_seconds:.0f} s "
+                                   "are encoded for training.")]
+
+
 def check_wave(wave: np.ndarray, rate: int, long_seconds: float = DEFAULT_LONG_S) -> tuple[list[dict], dict]:
     """The audio checks of one decoded song. Returns (issues, facts)."""
     issues: list[dict] = []
@@ -163,10 +170,7 @@ def check_wave(wave: np.ndarray, rate: int, long_seconds: float = DEFAULT_LONG_S
         diff = float(np.max(np.abs(wave[0] - wave[1]))) if samples else 0.0
         if diff < 1e-4:
             issues.append(_issue("fake_stereo", "info", "Both channels are the same (mono in a stereo file)."))
-    if long_seconds and seconds > long_seconds + 1.0:
-        issues.append(_issue("long", "info", f"{seconds / 60:.1f} minutes long: only the first {long_seconds:.0f} s "
-                                             "are encoded for training."))
-    return issues, facts
+    return issues + _long_issues(seconds, long_seconds), facts
 
 
 def _stamp(path: Path) -> list:
@@ -182,6 +186,20 @@ def _load_store(root: Path) -> dict:
     if not isinstance(data, dict) or data.get("version") != VERSION or not isinstance(data.get("songs"), dict):
         return {}
     return data
+
+
+def _stored_songs(store: dict, long_seconds: float) -> dict[str, dict]:
+    """The store's results as a check with `long_seconds` gives them: only the "long" note depends on it, and the stored
+    length is enough to make that note again."""
+    songs = {rel: old for rel, old in store.get("songs", {}).items() if isinstance(old, dict)}
+    if store.get("long_seconds") == long_seconds:
+        return songs
+    for rel, old in songs.items():
+        facts = old.get("facts") or {}
+        if "silence" in facts:  # else check_wave stopped before the length check (NaN samples, no audio)
+            kept = [x for x in old.get("issues") or [] if x.get("code") != "long"]
+            songs[rel] = {**old, "issues": kept + _long_issues(facts["seconds"], long_seconds)}
+    return songs
 
 
 def _save_store(root: Path, data: dict) -> None:
@@ -247,8 +265,7 @@ def check_folder(folder: str | Path, long_seconds: float = DEFAULT_LONG_S,
 
     root = Path(folder)
     paths = list(songs) if songs is not None else scan_dataset(root)
-    store = _load_store(root)
-    stored = store.get("songs", {}) if store.get("long_seconds") == long_seconds else {}
+    stored = _stored_songs(_load_store(root), long_seconds)
     results: dict[str, dict] = {}
     sidecars: dict[str, dict] = {}
     decoded = 0
@@ -270,7 +287,7 @@ def check_folder(folder: str | Path, long_seconds: float = DEFAULT_LONG_S,
             results[rel] = {"issues": [_issue("unreadable", "error", f"Cannot read the file: {e}")], "facts": {}}
             continue
         old = stored.get(rel)
-        if isinstance(old, dict) and old.get("stamp") == stamp:
+        if old is not None and old.get("stamp") == stamp:
             results[rel] = {"issues": list(old.get("issues") or []), "facts": dict(old.get("facts") or {}), "stamp": stamp}
             continue
         try:
@@ -284,8 +301,9 @@ def check_folder(folder: str | Path, long_seconds: float = DEFAULT_LONG_S,
         results[rel] = {"issues": issues, "facts": facts, "stamp": stamp}
     if progress is not None:
         progress(len(results), len(paths), "")
-    if not stopped:
-        _save_store(root, {"version": VERSION, "long_seconds": long_seconds, "songs": results})
+    if not stopped or decoded:  # stopped: what was decoded is kept, with the older results of the songs not reached
+        songs_kept = {**stored, **results} if stopped else results
+        _save_store(root, {"version": VERSION, "long_seconds": long_seconds, "songs": songs_kept})
     per_text, dataset_issues = text_issues(list(results), sidecars)
     report: dict[str, dict] = {}
     for rel, res in results.items():

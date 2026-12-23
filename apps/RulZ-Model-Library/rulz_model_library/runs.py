@@ -83,9 +83,15 @@ def _norm(side: str, path: str) -> str:
     return ntpath.normcase(ntpath.normpath(path)).rstrip('\\')
 
 
-def _under(side: str, path: str, folder: str) -> bool:
+def _nearest(side: str, path: str, folders: dict) -> str:
+    """The deepest of `folders` (normalized paths) that path lies inside, or ''."""
     sep = '/' if side == 'wsl' else '\\'
-    return path.startswith(folder + sep)
+    i = path.rfind(sep)
+    while i > 0:
+        if path[:i] in folders:
+            return path[:i]
+        i = path.rfind(sep, 0, i)
+    return ''
 
 
 def link(files: list[dict], runs: list[dict]) -> dict[str, dict | None]:
@@ -106,11 +112,7 @@ def link(files: list[dict], runs: list[dict]) -> dict[str, dict | None]:
     by_sha: dict[str, dict] = {}
     for f in files:
         side = f['side']
-        path = _norm(side, f['path'])
-        best = ''
-        for folder in by_dir.get(side, {}):
-            if _under(side, path, folder) and len(folder) > len(best):
-                best = folder
+        best = _nearest(side, _norm(side, f['path']), by_dir.get(side, {}))
         if not best:
             continue
         candidates = sorted(by_dir[side][best], key=lambda r: r['started'])

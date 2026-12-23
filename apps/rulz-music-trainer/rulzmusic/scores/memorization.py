@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from functools import lru_cache
 
 import numpy as np
 
@@ -11,6 +12,7 @@ from rulzmusic.prep.analysis import CQT_MIN_RATE
 from .lyrics import _CJK
 
 CHROMA_HOP_SECONDS = 0.25
+CHROMA_VERSION = 1  # bump when chroma() changes: the training songs' chroma is cached (prep/chroma_cache.py)
 MELODY_WINDOW_SECONDS = 10.0
 # Measured 2026-11-29 with tools/eval_memorization.py on JamendoLyrics' 20 English songs: a 30 s excerpt of a song
 # scored at least 0.999 against it, re-encoded at 96 kbps 0.989, 2 semitones higher 0.982, 6% faster 0.936 to 0.981;
@@ -48,16 +50,20 @@ def melody_copy(render: np.ndarray, track: np.ndarray) -> float:
     n, m = render.shape[1], track.shape[1]
     if n < window or m < window:
         return 0.0
-    shifted = np.stack([np.roll(render, shift, axis=0) for shift in range(12)])  # [12, 12 bins, n]
-    sim = np.einsum("skn,km->snm", shifted, track)  # [12, n, m] frame cosines for every key shift
-    # cumulative sums along the diagonals: run[:, i, j] = sim[:, i, j] + run[:, i - 1, j - 1]; one loop over the
-    # render's frames (a few hundred), each a vector operation over every shift and track frame
-    run = np.zeros((12, n + 1, m + 1), dtype=np.float64)
+    shifted = np.concatenate([np.roll(render, shift, axis=0).T for shift in range(12)])  # [12 * n, 12 bins]
+    sim = (shifted @ track).reshape(12, n, m)  # frame cosines for every key shift
+    # sums[:, j + 1]: the last `window` frames of the diagonal ending at render frame i and track frame j; one loop over
+    # the render's frames (a few hundred), each a vector operation over every shift and track frame
+    sums, after = np.zeros((12, m + 1), dtype=np.float64), np.zeros((12, m + 1), dtype=np.float64)
+    best = 0.0
     for i in range(n):
-        run[:, i + 1, 1:] = run[:, i, :-1] + sim[:, i, :]
-    # a window of `window` frames ending at render frame i and track frame j
-    sums = run[:, window:, window:] - run[:, :-window, :-window]
-    return float(np.clip(sums.max() / window, 0.0, 1.0))
+        np.add(sums[:, :-1], sim[:, i], out=after[:, 1:])
+        if i >= window:  # the frame that falls out of the window
+            after[:, window + 1:] -= sim[:, i - window, :m - window]
+        sums, after = after, sums
+        if i >= window - 1:
+            best = np.maximum(best, sums[:, window:].max())
+    return float(np.clip(best / window, 0.0, 1.0))
 
 
 def _ngrams(text: str) -> list[tuple[str, ...]]:
@@ -79,6 +85,12 @@ def _ngrams(text: str) -> list[tuple[str, ...]]:
     return grams
 
 
+@lru_cache(maxsize=1024)
+def _gram_set(text: str) -> frozenset[tuple[str, ...]]:
+    """A training song's six-grams: every render of a run is compared with the same songs."""
+    return frozenset(_ngrams(text))
+
+
 def lyric_overlap(transcript: str, lyrics: str, exclude: str = "") -> float:
     """Share of eligible transcript six-grams appearing in a training lyric."""
     excluded = set(_ngrams(exclude))
@@ -93,8 +105,13 @@ def check(render_chroma: np.ndarray, tracks: dict[str, np.ndarray], transcript: 
     melody_scores = {name: melody_copy(render_chroma, value) for name, value in tracks.items()}
     melody_track = max(melody_scores, key=melody_scores.get) if melody_scores else None
     melody = melody_scores[melody_track] if melody_track is not None else 0.0
-    lyric_scores = ({name: lyric_overlap(transcript, value, prompt_lyrics) for name, value in lyrics.items()}
-                    if transcript is not None else {})
+    lyric_scores = {}
+    if transcript is not None and lyrics:  # lyric_overlap for every song, with the render's side worked out once
+        excluded = set(_ngrams(prompt_lyrics))
+        grams = [gram for gram in _ngrams(transcript) if gram not in excluded]
+        for name, value in lyrics.items():
+            found = _gram_set(value)
+            lyric_scores[name] = sum(gram in found for gram in grams) / len(grams) if grams else 0.0
     lyrics_track = max(lyric_scores, key=lyric_scores.get) if lyric_scores else None
     lyric_score = lyric_scores[lyrics_track] if lyrics_track is not None else (0.0 if transcript is not None else None)
     return {"melody": melody, "melody_track": melody_track, "lyrics": lyric_score, "lyrics_track": lyrics_track,

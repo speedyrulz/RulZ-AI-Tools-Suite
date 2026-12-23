@@ -138,14 +138,14 @@ class RunsTab:
         self.extra: dict[str, set[str]] = {}  # run id -> copies found elsewhere the user ticked to move too
         self._known: dict[str, set[str]] = {}  # run id -> keys of its files when the ticks were last merged
         self.busy = False
-        self.loaded = False
         self._box: Any = None
         self._summary: Any = None
         self._buttons: dict[str, Any] = {}
         self._counts: dict[str, Any] = {}
         self._tips: dict[str, Any] = {}  # run id -> the tooltip of its button
-        self._sig: Any = None
         self._token = 0
+        self._reading = False
+        self._again: bool | None = None  # asked again during a read (True: with force)
 
     def build(self) -> None:
         with ui.column().classes('w-full gap-3'):
@@ -169,7 +169,22 @@ class RunsTab:
         """Read the runs in the background (runs_view reads the index and the pictures), then draw them."""
         if self._box is None:
             return
-        background_tasks.create(self.refresh_async(force), name='runs-refresh')
+        if self._reading:  # one read at a time: it looks into the run folders
+            self._again = bool(self._again) or force
+            return
+        self._reading = True
+        background_tasks.create(self._read(force), name='runs-refresh')
+
+    async def _read(self, force: bool) -> None:
+        try:
+            while True:
+                self._again = None
+                await self.refresh_async(force)
+                if self._again is None:
+                    return
+                force = self._again
+        finally:
+            self._reading = False
 
     async def refresh_async(self, force: bool = False) -> None:
         self._token += 1
@@ -184,7 +199,6 @@ class RunsTab:
             return
         runs = list(runs or [])
         RUN_PICTURES.set_from_runs(runs)
-        self.loaded = True
         if not force and runs == self.runs:
             return
         self.runs = copy.deepcopy(runs)

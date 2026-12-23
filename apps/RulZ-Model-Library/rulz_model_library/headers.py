@@ -588,22 +588,6 @@ def tensor_facts(path, fmt: str) -> dict:
     return out
 
 
-def diffusion_only(path, fmt: str) -> bool:
-    """The file holds a diffusion model and nothing else (no VAE, no text encoder, not a LoRA): a GGUF file, or a
-    safetensors file whose tensor names show none of NOT_DIFFUSION_PREFIXES and no LoRA marker. Never raises."""
-    if fmt == 'gguf':
-        return True
-    if fmt not in ('safetensors', 'sft'):
-        return False
-    try:
-        names = list(read_safetensors(path)['tensors'])
-    except Exception:  # noqa: BLE001
-        return False
-    if not names or any(m in n for n in names for m in LORA_MARKERS):
-        return False
-    return not any(n.startswith(NOT_DIFFUSION_PREFIXES) for n in names)
-
-
 # ------------------------------------------------------------------ classify
 
 def classify(rel_path: str, fmt: str, header):

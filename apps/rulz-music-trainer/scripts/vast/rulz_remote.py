@@ -608,12 +608,11 @@ def fleet_move_in_progress() -> dict | None:
 def cmd_pull(args) -> int:
     """Copy a job's files here. Files already here at the same size are skipped, so this can repeat during a run."""
     if not args.dest and fleet_move_in_progress():
-        raise SystemExit("The downloads folder is being moved (from the WebUI's Fleet page). Try again when that is "
-                         "done, or pass --dest.")
+        raise SystemExit("The downloads folder is being moved. Try again when that is done, or pass --dest.")
     root = pulls_root()
     if not args.dest and root != PULLS and not root.is_dir():
-        raise SystemExit(f"The downloads folder {root} was not found (is the drive connected?). Change it on the "
-                         "WebUI's Fleet page, or pass --dest.")
+        raise SystemExit(f"The downloads folder {root} was not found (is the drive connected?). Connect "
+                         "it, or pass --dest.")
     dest = Path(args.dest) if args.dest else root / str(args.remote.conn["id"])
     # MT: removed the LoRA tests' --tests download
     extra = [a for what in args.what or [] for a in ("--what", what)]

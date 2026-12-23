@@ -73,7 +73,8 @@ interface MeasureStore {
   startReason: () => string | null
   /** Runs the check after a short pause (at once when delay is 0); clears it when the inputs are incomplete. */
   scheduleCheck: (delay?: number) => void
-  runCheck: () => Promise<void>
+  /** `fresh`: the user asked for it, so the custom node packs are read again too. */
+  runCheck: (fresh?: boolean) => Promise<void>
   start: () => Promise<void>
   /** Asks vast.ai what this request would cost. Rents nothing. */
   checkPrice: () => Promise<void>
@@ -235,10 +236,8 @@ export const useMeasure = create<MeasureStore>((set, get) => ({
       encryptionAvailable: keys.status ? keys.status.encryptionAvailable : null,
       vastKey: keys.status?.set.VAST_API_KEY ?? false,
       hfToken: keys.status?.set.HF_TOKEN ?? false,
-      civitaiToken: keys.status?.set.CIVITAI_TOKEN ?? false,
       sshKey: keys.status?.sshKey.exists ?? false,
       needsHf: m.form.buildOn,
-      needsCivitai: false,
       price: priceState({ busy: m.offerBusy, error: currentOfferError(m.offerError, m.offerErrorKey, currentKey), offerKey: m.offerKey, currentKey, hasOffer: m.offer !== null }),
       priceError: currentOfferError(m.offerError, m.offerErrorKey, currentKey),
       capConfirmed: currentKey !== '' && m.confirmedFor === currentKey && m.confirmedCapUsd === m.form.vast.maxTotalUsd
@@ -263,7 +262,7 @@ export const useMeasure = create<MeasureStore>((set, get) => ({
     else checkTimer = window.setTimeout(() => void get().runCheck(), delay)
   },
 
-  runCheck: async () => {
+  runCheck: async (fresh = false) => {
     window.clearTimeout(checkTimer)
     const req = buildMeasureRequest(useQuant.getState().source, get().form, [], { sources: false })
     if (!req || get().checkInputsReason()) {
@@ -275,7 +274,7 @@ export const useMeasure = create<MeasureStore>((set, get) => ({
     const key = checkKey(req)
     set({ checking: true, checkError: null, confirmed: key === checkedKey ? get().confirmed : [] })
     try {
-      const check = await invoke('quant:checkMeasure', { ...req, confirmed: [] })
+      const check = await (fresh ? invoke('quant:checkMeasure', { ...req, confirmed: [] }, true) : invoke('quant:checkMeasure', { ...req, confirmed: [] }))
       if (seq !== checkSeq) return
       // The inputs moved while the check was out: its answer describes another request.
       if (checkKey(buildMeasureRequest(useQuant.getState().source, get().form, [], { sources: false })) !== key) return

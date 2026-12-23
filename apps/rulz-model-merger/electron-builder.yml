@@ -23,6 +23,7 @@ extraResources:
     to: engine/win
     filter:
       - '**/*'
+      - '!**/test_*.py'
       - '!**/__pycache__/**'
       - '!**/*.pyc'
 win:

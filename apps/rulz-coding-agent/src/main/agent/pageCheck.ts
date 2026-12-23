@@ -109,7 +109,7 @@ export interface PageReport {
   screenshotProblem?: string
 }
 
-const LOCAL_HOST = /^(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)$/i
+export const LOCAL_HOST = /^(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)$/i
 
 /** Most places where a "?" or "#" in a page's path is tried as the end of the file's name. */
 const MAX_PATH_CUTS = 20
@@ -245,7 +245,7 @@ export async function practicePageRefusal(root: string, input: unknown): Promise
   }
 }
 
-const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n)}…` : s)
+export const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n)}…` : s)
 const MAX_TEXT = 3000
 const MAX_LINES = 15
 
@@ -660,12 +660,21 @@ export const PAGE_COLLECT_SCRIPT = `(target) => {
     return [...new Set(out.filter(Boolean))]
   }
   // The nearest text around the control, whatever it is. A saved check may name it, so it is still compared first.
+  // Many controls share the same parents: each parent's text is read once per call, and cut once per label.
+  const inner = new Map()
+  const rests = new Map()
+  const restOf = (p, own) => {
+    if (!inner.has(p)) { inner.set(p, squash(p.innerText)); rests.set(p, new Map()) }
+    const t = inner.get(p)
+    const known = rests.get(p)
+    if (!known.has(own)) known.set(own, squash(own ? t.split(own).join(' ') : t).slice(0, 80))
+    return known.get(own)
+  }
   const nearest = (el, own) => {
     let p = el.parentElement
     for (let i = 0; p && i < 6; i++, p = p.parentElement) {
-      const t = squash(p.innerText)
-      const rest = squash(own ? t.split(own).join(' ') : t)
-      if (rest) return rest.slice(0, 80)
+      const rest = restOf(p, own)
+      if (rest) return rest
     }
     return ''
   }

@@ -878,12 +878,6 @@ export function clampPage(req: GridRequest, page: number): number {
   return Math.min(Math.max(0, Math.floor(Number.isFinite(page) ? page : 0)), Math.max(0, gridPageCount(req) - 1))
 }
 
-/** True when row `row` belongs to the page shown. Without a second setting every row is shown. */
-export function rowOnPage(req: GridRequest, page: number, row: number): boolean {
-  if (!req.axisY) return true
-  return gridRowParts(req, row).page === page
-}
-
 /** "page 2, column 3, row 1" for a cell; the page is left out when the grid has one. Without a second setting: "column 3, row 1". */
 export function cellPlaceText(req: GridRequest, c: GridCellRef): string {
   if (!req.axisY) return `column ${c.col + 1}, row ${c.row + 1}`
@@ -940,6 +934,32 @@ export function dropGridImages(images: Record<string, string>, gridId: string): 
   const next: Record<string, string> = {}
   for (const [k, v] of Object.entries(images)) if (!k.startsWith(`${gridId}/`)) next[k] = v
   return next
+}
+
+/** The image cache holds at most this many characters (about 400 MB) besides the images in use. */
+export const IMAGE_CACHE_MAX_CHARS = 400_000_000
+
+/** The cache cut down to `max` characters: the oldest images go first, one that `keep` says is in use never does, even when
+ *  that leaves the cache over the cap. Returns the same object when nothing goes. */
+export function capImages(images: Record<string, string>, keep: (key: string) => boolean, max = IMAGE_CACHE_MAX_CHARS): Record<string, string> {
+  let total = 0
+  for (const v of Object.values(images)) total += v.length
+  if (total <= max) return images
+  const next: Record<string, string> = {}
+  let dropped = false
+  for (const [k, v] of Object.entries(images)) {
+    if (total > max && !keep(k)) {
+      total -= v.length
+      dropped = true
+    } else next[k] = v
+  }
+  return dropped ? next : images
+}
+
+/** Cache keys of the finished images of `cells` (what a screen shows). */
+export function doneImageKeys(job: GridJob, cells: GridCellRef[]): string[] {
+  const keep = wanted(cells)
+  return job.cells.filter((c) => keep(c) && c.status === 'done' && c.file).map((c) => imageKey(job.id, c.file as string))
 }
 
 /** At most this many cell images are fetched at once. */

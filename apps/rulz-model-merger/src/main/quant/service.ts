@@ -19,7 +19,7 @@
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { execFile } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { readFileSync, type Stats } from 'node:fs'
 import { chmod, link, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir, totalmem } from 'node:os'
 import { dirname, join, resolve, win32 } from 'node:path'
@@ -141,6 +141,7 @@ import {
   workflowFiles,
   workflowInputFiles,
   type CustomNodePackSpec,
+  type NodePacksResult,
   type SourceCheckEntry,
   type WorkflowFile
 } from './measure'
@@ -185,16 +186,21 @@ import {
   engineExitMessage,
   engineQuickFailure,
   engineSpec,
+  fileIdentity,
   EXIT_ENGINE_CHANGED,
   gpuDevice,
   onlineSpec,
   parseGpuUuids,
   runEngine,
+  sameIdentity,
   sha256File,
+  SHA_CACHE_FILE,
+  shaCacheText,
   verifyEngineFiles,
   VERIFY_REUSE,
   type EngineDevice,
   type EngineOutcome,
+  type FileIdentity,
   type KeyValues
 } from './winEngine'
 
@@ -474,6 +480,11 @@ const WORKFLOW_MAX_BYTES = 5 * 1024 * 1024
 const REPORT_MAX_BYTES = 64 * 1024 * 1024
 const SOURCE_OK_MS = 10 * 60000
 const SOURCE_BAD_MS = 45000
+/** Model files whose `mqo inspect` answer is kept. */
+const INSPECTS_KEPT = 8
+/** How long a check of the form may use a node pack list again; a price check and a start always read the packs. */
+const NODE_PACKS_MS = 60000
+const NODE_PACKS_KEPT = 8
 
 type AnyJob = QuantJob | QuantMeasureJob | QuantVerifyJob
 
@@ -558,7 +569,6 @@ interface MeasurePrep {
   inputFiles: Array<{ source: string; name: string }>
   /** target "vast" only: local custom node packs to upload and install on the rental. */
   customNodePacks?: CustomNodePackSpec[]
-  systemdRun: boolean
   /** target "vast": bytes of the local files mqo uploads. */
   uploadBytes?: number | null
 }
@@ -577,7 +587,6 @@ interface VerifyPrep {
   workflow: Record<string, unknown>
   extraFiles: Array<{ comfy_folder: string; name: string; source: string }>
   inputFiles: Array<{ source: string; name: string }>
-  systemdRun: boolean
   lpips: boolean
 }
 
@@ -591,14 +600,14 @@ interface Active {
   /** A saved mix: its mqo recipe and the checksum the source file must have. */
   mixPlan: { recipe: Record<string, unknown>; modelSha256: string } | null
   /** A measurement: its request, the device of a local run (Windows) and, for a rental, its state. */
-  measure: { req: QuantMeasureRequest; systemdRun: boolean; installDir: string; vast: VastRun | null; device: EngineDevice | null } | null
+  measure: { req: QuantMeasureRequest; vast: VastRun | null; device: EngineDevice | null } | null
   /** Hides every line that holds a key; applied to each output line before it is kept or logged. */
   mask: (text: string) => string
   /**
    * A verification: its request, the sidecar facts, its device and the hard link to the quantized file in the run
    * folder (with the file's identity, so only that very file's link is ever removed).
    */
-  verify: { req: QuantVerifyRequest; prep: VerifyPrep; installDir: string; images: number; device: EngineDevice; link: VerifyLink | null } | null
+  verify: { req: QuantVerifyRequest; prep: VerifyPrep; images: number; device: EngineDevice; link: VerifyLink | null } | null
   /** Every run but a rental: its engine process and the stop of its checksum. */
   win: WinRun | null
   cancelled: boolean
@@ -970,8 +979,8 @@ export class QuantService extends EventEmitter {
 
   /**
    * The source check on Windows: the file in `<models>\diffusion_models`, its size, the free disk, and `mqo inspect
-   * --json` (no GPU, at most 3 minutes). A name outside the folder throws; a missing file or a failed inspect is a
-   * problem of the result.
+   * --json` (no GPU, at most 3 minutes; the answer for an unchanged file is used again, see inspectFile). A name outside
+   * the folder throws; a missing file or a failed inspect is a problem of the result.
    */
   private async inspectWin(name: string, s: OwnServerSettings): Promise<{ info: QuantSourceInfo; insp: QuantInspect | null; modelsAbs: string; file: string }> {
     const modelsAbs = await resolveModelsWin(s)
@@ -982,8 +991,9 @@ export class QuantService extends EventEmitter {
     if (!st?.isFile()) {
       return { info: analyzeSource(rel, null, null, 'The file was not found in the diffusion models folder.', freeBytes), insp: null, modelsAbs, file }
     }
+    let manifest: EngineManifest
     try {
-      await this.ensureEngine()
+      manifest = (await this.ensureEngine()).manifest
     } catch (e) {
       return { info: analyzeSource(rel, st.size, null, `The engine cannot be used: ${(e as Error).message}`, freeBytes), insp: null, modelsAbs, file }
     }
@@ -995,6 +1005,43 @@ export class QuantService extends EventEmitter {
     } catch (e) {
       return { info: analyzeSource(rel, st.size, null, (e as Error).message, freeBytes), insp: null, modelsAbs, file }
     }
+    const { insp, error } = await this.inspectFile(s, file, st, root, manifest)
+    return { info: analyzeSource(rel, st.size, insp, error, freeBytes), insp, modelsAbs, file }
+  }
+
+  /** `mqo inspect` answers and runs still going, by file, size, times, Python, ComfyUI folder and engine; oldest first. */
+  private readonly inspects = new Map<string, Promise<{ insp: QuantInspect | null; error: string | null }>>()
+
+  /**
+   * One `mqo inspect` per unchanged file: calls that overlap share the run, later ones its answer (treat it as read-only).
+   * Only a good answer is kept, and only when the file did not change meanwhile; a build still checksums the whole file.
+   */
+  private async inspectFile(s: OwnServerSettings, file: string, st: Stats, root: string, manifest: EngineManifest): Promise<{ insp: QuantInspect | null; error: string | null }> {
+    if (this.disposed) return { insp: null, error: 'The app is closing.' }
+    const keyOf = (x: Stats): string =>
+      JSON.stringify([win32.resolve(file), x.size, x.mtimeMs, x.ctimeMs, x.ino, pythonOf(s), comfyDirOf(s), manifestDigest(manifest)])
+    const key = keyOf(st)
+    let run = this.inspects.get(key)
+    if (!run) {
+      const mine = this.runInspect(s, file, root).then(async (r) => {
+        const after = r.insp ? await stat(file).catch(() => null) : null
+        if (this.inspects.get(key) === mine && (!after || keyOf(after) !== key)) this.inspects.delete(key)
+        return r
+      })
+      run = mine
+    }
+    // Put (back) at the end, so the one that was not used for longest goes first.
+    this.inspects.delete(key)
+    this.inspects.set(key, run)
+    for (const k of this.inspects.keys()) {
+      if (this.inspects.size <= INSPECTS_KEPT) break
+      this.inspects.delete(k)
+    }
+    return run
+  }
+
+  /** Runs `mqo inspect --json` once. Never throws. */
+  private async runInspect(s: OwnServerSettings, file: string, root: string): Promise<{ insp: QuantInspect | null; error: string | null }> {
     let insp: QuantInspect | null = null
     let error: string | null = null
     try {
@@ -1011,7 +1058,7 @@ export class QuantService extends EventEmitter {
     } catch (e) {
       error = (e as Error).message
     }
-    return { info: analyzeSource(rel, st.size, insp, error, freeBytes), insp, modelsAbs, file }
+    return { insp, error }
   }
 
   // ---- run ----
@@ -1246,11 +1293,6 @@ export class QuantService extends EventEmitter {
     return 'installed'
   }
 
-  /** What a local run needs from this PC besides the files: no systemd-run any more (the memory cap goes to the engine's guard). */
-  private async envFacts(): Promise<{ systemdRun: boolean; lpips: string | null }> {
-    return { systemdRun: false, lpips: await this.lpipsVersion() }
-  }
-
   /**
    * A GPU run must not share its card with the ComfyUI server on port 8188 (GET /system_stats, short timeout): a block
    * when that server reports the chosen card, and a block when it is there but did not tell which card it uses (a
@@ -1448,8 +1490,11 @@ export class QuantService extends EventEmitter {
     return { gpus, caps }
   }
 
-  /** The checks of quant:checkMeasure; `prep` is set when nothing blocks. */
-  private async checkInternal(req: QuantMeasureRequest, ignoreBusy: boolean): Promise<{ check: QuantMeasureCheck; prep: MeasurePrep | null }> {
+  /**
+   * The checks of quant:checkMeasure; `prep` is set when nothing blocks. `fresh`: read the custom node packs now (a price
+   * check and a start), never from an earlier check.
+   */
+  private async checkInternal(req: QuantMeasureRequest, ignoreBusy: boolean, fresh: boolean): Promise<{ check: QuantMeasureCheck; prep: MeasurePrep | null }> {
     const issues: QuantMeasureIssue[] = []
     const add = (level: QuantMeasureIssue['level'], code: string, message: string): void => {
       issues.push({ level, code, message })
@@ -1463,7 +1508,7 @@ export class QuantService extends EventEmitter {
     if (!ignoreBusy && this.busy) add('block', 'busy', this.busyText())
     if (!valid) return { check: { issues, extraFiles, workflowWarnings, runs }, prep: null }
     if (req.target === 'vast') {
-      return this.checkVast(req, issues, add, runs, problems.length > 0)
+      return this.checkVast(req, issues, add, runs, problems.length > 0, fresh)
     }
 
     const s = structuredClone(this.d.settings())
@@ -1497,8 +1542,8 @@ export class QuantService extends EventEmitter {
 
     // device, memory, tools
     const { gpus, caps } = await this.deviceFacts(req.device)
-    const env = await this.envFacts()
-    for (const i of deviceIssues(req, { gpus, computeCaps: caps, ownServerGpu: this.d.ownServerGpu?.() ?? null, lpips: env.lpips })) {
+    const lpips = await this.lpipsVersion()
+    for (const i of deviceIssues(req, { gpus, computeCaps: caps, ownServerGpu: this.d.ownServerGpu?.() ?? null, lpips })) {
       issues.push(i)
     }
     const server = await this.comfyServerIssue(req.device, gpus)
@@ -1508,12 +1553,12 @@ export class QuantService extends EventEmitter {
     const prep: MeasurePrep | null =
       blocked || !modelsAbs || !modelPath || !workflow || !modelNode
         ? null
-        : { settings: s, modelsAbs, modelPath, modelNode, workflow, extraFiles: resolved, inputFiles: wf.inputFiles, systemdRun: env.systemdRun }
+        : { settings: s, modelsAbs, modelPath, modelNode, workflow, extraFiles: resolved, inputFiles: wf.inputFiles }
     return { check: { issues, extraFiles, workflowWarnings, runs }, prep }
   }
 
-  async checkMeasure(req: QuantMeasureRequest): Promise<QuantMeasureCheck> {
-    return (await this.checkInternal(normalized(req), false)).check
+  async checkMeasure(req: QuantMeasureRequest, fresh = false): Promise<QuantMeasureCheck> {
+    return (await this.checkInternal(normalized(req), false, fresh)).check
   }
 
   // ---- vast.ai (Q5) ----
@@ -1690,7 +1735,8 @@ export class QuantService extends EventEmitter {
     issues: QuantMeasureIssue[],
     add: (level: QuantMeasureIssue['level'], code: string, message: string) => void,
     runs: number,
-    invalid: boolean
+    invalid: boolean,
+    fresh: boolean
   ): Promise<{ check: QuantMeasureCheck; prep: MeasurePrep | null }> {
     const s = structuredClone(this.d.settings())
     const remoteModel = typeof req.remoteSource === 'string' && req.remoteSource !== ''
@@ -1801,19 +1847,11 @@ export class QuantService extends EventEmitter {
     let customNodePacks: CustomNodePackSpec[] = []
     const readyForPacks = !invalid && !issues.some((i) => i.level === 'block') && !!workflow && !!modelNode && (remoteModel || !!modelPath)
     if (readyForPacks) {
-      let scratchDir: string | null = null
       try {
         const comfyRoot = comfyDirOf(s)
         if (!(await isComfyFolder(comfyRoot))) throw new Error(`The ComfyUI folder was not found at ${comfyRoot}.`)
-        await this.ensureEngine()
-        scratchDir = await this.makeRunDirWin(s, `packs-${this.newJobId()}`.slice(0, 64))
-        const workflowFile = win32.join(scratchDir, 'workflow.json')
-        await writeFileAtomic(workflowFile, `${JSON.stringify(workflow, null, 2)}\n`)
-        // No key goes along: this loads the user's own custom nodes.
-        const r = await this.online(s, { command: 'node-packs', args: ['node-packs', '--comfy-root', comfyRoot, '--workflow', workflowFile], cwd: scratchDir, keys: {}, timeoutMs: 120000 })
-        // Not its output: a custom node's own error text could hold its own API key, which no masker knows.
-        if (r.code !== 0) throw new Error(`mqo node-packs stopped with exit code ${r.code ?? 'unknown (it did not answer in time)'} while loading your custom nodes.`)
-        const foundPacks = parseNodePacks(r.stdout)
+        const { manifest } = await this.ensureEngine()
+        const foundPacks = await this.nodePacksOf(s, comfyRoot, workflow, manifest, fresh)
         if (foundPacks.missing.length > 0) {
           const cls = foundPacks.missing.join(', ')
           const verb = foundPacks.missing.length === 1 ? 'is' : 'are'
@@ -1836,8 +1874,6 @@ export class QuantService extends EventEmitter {
         const mask = this.storedKeysMasker()
         const reason = mask((e as Error).message || 'The engine did not answer.').replace(/\s+/g, ' ').trim().slice(0, 300)
         add('block', 'node-packs-failed', `Could not check custom node packs: ${reason}`)
-      } finally {
-        await this.dropOwnFolder(s, scratchDir)
       }
     }
 
@@ -1905,10 +1941,59 @@ export class QuantService extends EventEmitter {
             extraFiles: resolved,
             inputFiles: wf.inputFiles,
             ...(customNodePacks.length ? { customNodePacks } : {}),
-            systemdRun: false,
             uploadBytes
           }
     return { check: { issues, extraFiles: wf.extraFiles, workflowWarnings: wf.workflowWarnings, runs, uploadBytes }, prep }
+  }
+
+  /** Node pack lists of the form's checks, and runs still going (`at` null); see nodePacksOf. */
+  private readonly nodePacks = new Map<string, { at: number | null; run: Promise<NodePacksResult> }>()
+
+  /**
+   * The custom node packs this workflow uses. A run loads all of the user's custom nodes and depends only on the node
+   * types, so the checks of the form share a run and use a good answer again for a minute. `fresh` always runs, and its
+   * answer replaces the kept one: the next check then shows the packs (and their confirm code) as they are now. An
+   * answer that blocks the rental (a failure, a missing node, a bad or too large pack) is not kept: a repair shows at once.
+   */
+  private nodePacksOf(s: OwnServerSettings, comfyRoot: string, workflow: Record<string, unknown>, manifest: EngineManifest, fresh: boolean): Promise<NodePacksResult> {
+    const types = [...new Set(Object.values(workflow).map((n) => String((n as { class_type?: unknown } | null)?.class_type)))].sort()
+    const key = JSON.stringify([win32.resolve(comfyRoot), pythonOf(s), types, manifestDigest(manifest)])
+    const hit = fresh ? undefined : this.nodePacks.get(key)
+    if (hit) {
+      const age = hit.at === null ? 0 : this.now() - hit.at
+      if (age >= 0 && age < NODE_PACKS_MS) return hit.run
+    }
+    const entry: { at: number | null; run: Promise<NodePacksResult> } = { at: null, run: this.runNodePacks(s, comfyRoot, workflow) }
+    this.nodePacks.delete(key)
+    this.nodePacks.set(key, entry)
+    for (const k of this.nodePacks.keys()) {
+      if (this.nodePacks.size <= NODE_PACKS_KEPT) break
+      this.nodePacks.delete(k)
+    }
+    const drop = (): void => {
+      if (this.nodePacks.get(key) === entry) this.nodePacks.delete(key)
+    }
+    entry.run.then((r) => {
+      entry.at = this.now()
+      if (r.missing.length || r.packs.some((p) => p.problem) || r.packs.reduce((sum, p) => sum + p.bytes, 0) > NODE_PACKS_MAX_BYTES) drop()
+    }, drop)
+    return entry.run
+  }
+
+  /** Runs `mqo node-packs` once, in a folder of its own that is removed again. */
+  private async runNodePacks(s: OwnServerSettings, comfyRoot: string, workflow: Record<string, unknown>): Promise<NodePacksResult> {
+    const scratchDir = await this.makeRunDirWin(s, `packs-${this.newJobId()}`.slice(0, 64))
+    try {
+      const workflowFile = win32.join(scratchDir, 'workflow.json')
+      await writeFileAtomic(workflowFile, `${JSON.stringify(workflow, null, 2)}\n`)
+      // No key goes along: this loads the user's own custom nodes.
+      const r = await this.online(s, { command: 'node-packs', args: ['node-packs', '--comfy-root', comfyRoot, '--workflow', workflowFile], cwd: scratchDir, keys: {}, timeoutMs: 120000 })
+      // Not its output: a custom node's own error text could hold its own API key, which no masker knows.
+      if (r.code !== 0) throw new Error(`mqo node-packs stopped with exit code ${r.code ?? 'unknown (it did not answer in time)'} while loading your custom nodes.`)
+      return parseNodePacks(r.stdout)
+    } finally {
+      await this.dropOwnFolder(s, scratchDir)
+    }
   }
 
   /** Why nothing may be rented or priced now: without the list of ignored machines one of them could be picked. */
@@ -1962,7 +2047,7 @@ export class QuantService extends EventEmitter {
     if (!raw || typeof raw !== 'object' || raw.target !== 'vast') throw new Error('The dry run is for a measurement on vast.ai.')
     const req = normalized(raw)
     if (this.disposed) throw new Error('The app is closing.')
-    const { check, prep } = await this.checkInternal(req, true)
+    const { check, prep } = await this.checkInternal(req, true, true)
     const blocks = check.issues.filter((i) => i.level === 'block')
     if (blocks.length) throw new Error(blocks.map((i) => i.message).join(' '))
     if (!prep) throw new Error('The measurement cannot be planned.')
@@ -2558,7 +2643,7 @@ export class QuantService extends EventEmitter {
     let madeRunDir: string | null = null
     try {
       const req = normalized(raw)
-      const { check, prep } = await this.checkInternal(req, true)
+      const { check, prep } = await this.checkInternal(req, true, true)
       const blocks = check.issues.filter((i) => i.level === 'block')
       if (blocks.length) throw new Error(blocks.map((i) => i.message).join(' '))
       const confirmed = Array.isArray(req.confirmed) ? req.confirmed : []
@@ -2638,7 +2723,7 @@ export class QuantService extends EventEmitter {
         ...(vast ? { rental: emptyRental() } : {})
       }
       a = this.newActive(job, s, prep.modelsAbs, '', null)
-      a.measure = { req: job.request, systemdRun: false, installDir: '', vast: null, device }
+      a.measure = { req: job.request, vast: null, device }
       if (!vast) a.win = { proc: null, cancelled: false, abort: new AbortController() }
       if (keys) {
         a.mask = makeMasker(Object.values(keys))
@@ -2669,6 +2754,8 @@ export class QuantService extends EventEmitter {
         }
       }
     } catch (e) {
+      // A refused start: the next check reads the node packs again, so a tick is always asked for what is there now.
+      this.nodePacks.clear()
       if (this.currentRental) this.unwatch(this.currentRental)
       this.currentRental = null
       await this.dropRunDirWin(madeRunDir, ['workflow.json', 'job.json'])
@@ -2853,21 +2940,21 @@ export class QuantService extends EventEmitter {
 
     // device, memory, tools
     const { gpus, caps } = await this.deviceFacts(req.device)
-    const env = await this.envFacts()
-    const facts_ = { gpus, computeCaps: caps, ownServerGpu: this.d.ownServerGpu?.() ?? null, lpips: env.lpips }
+    const lpips = await this.lpipsVersion()
+    const facts_ = { gpus, computeCaps: caps, ownServerGpu: this.d.ownServerGpu?.() ?? null, lpips }
     for (const i of deviceIssues({ device: req.device, memCapGb: req.memCapGb, benchmark: false } as never, facts_)) {
       if (i.code === 'lpips-missing') continue
       issues.push({ ...i, message: i.message.replace('Measuring on the CPU takes hours and gives no speed numbers.', 'Verifying on the CPU takes hours and gives no speed numbers.').replace('the measurement may run out of memory', 'the verification may run out of memory').replace('The measurement may run out of memory.', 'The verification may run out of memory.') })
     }
     const server = await this.comfyServerIssue(req.device, gpus)
     if (server) issues.push(server)
-    if (!env.lpips) add('info', 'lpips-missing', 'LPIPS will be empty: install lpips on the Engine card.')
+    if (!lpips) add('info', 'lpips-missing', 'LPIPS will be empty: install lpips on the Engine card.')
 
     const blocked = issues.some((i) => i.level === 'block')
     const prep: VerifyPrep | null =
       blocked || !modelsAbs || !targetPath || !sourceAbs || !facts || !wf.workflow || !wf.modelNode
         ? null
-        : { settings: s, modelsAbs, targetPath, sourcePath: sourceAbs, facts, modelNode: wf.modelNode, workflow: wf.workflow, extraFiles: wf.resolved, inputFiles: wf.inputFiles, systemdRun: false, lpips: !!env.lpips }
+        : { settings: s, modelsAbs, targetPath, sourcePath: sourceAbs, facts, modelNode: wf.modelNode, workflow: wf.workflow, extraFiles: wf.resolved, inputFiles: wf.inputFiles, lpips: !!lpips }
     return done(prep)
   }
 
@@ -2996,7 +3083,7 @@ export class QuantService extends EventEmitter {
         result: null
       }
       a = this.newActive(job, s, prep.modelsAbs, '', null)
-      a.verify = { req: job.request, prep, installDir: '', images: check.images, device, link: made }
+      a.verify = { req: job.request, prep, images: check.images, device, link: made }
       a.win = { proc: null, cancelled: false, abort: new AbortController() }
       if (this.disposed) throw new Error('The app is closing.')
     } catch (e) {
@@ -3534,6 +3621,31 @@ export class QuantService extends EventEmitter {
     }
   }
 
+  /** sha256 of a whole file, and which file that was: null when it changed (or could not be looked at) meanwhile. */
+  private async hashSource(path: string, signal: AbortSignal): Promise<{ sha: string; id: FileIdentity | null }> {
+    const before = await fileIdentity(path)
+    const sha = await (this.d.hashFile ?? sha256File)(path, signal)
+    const after = await fileIdentity(path)
+    return { sha, id: before && after && sameIdentity(before, after) ? after : null }
+  }
+
+  /**
+   * Leaves the checksum just made in the run folder for the engine, which would read the whole file again otherwise. The
+   * engine compares path, size and modification time and hashes by itself when one differs. Returns the file, or null
+   * when none was written (then the engine hashes as well).
+   */
+  private async saveSourceHash(runDir: string, source: string, sha: string, id: FileIdentity | null): Promise<string | null> {
+    const text = id ? shaCacheText(source, id, sha) : null
+    if (!text) return null
+    const file = win32.join(runDir, SHA_CACHE_FILE)
+    try {
+      await writeFileAtomic(file, text)
+      return file
+    } catch {
+      return null
+    }
+  }
+
   /**
    * A quick quantize or mix build on Windows: check the engine, checksum the source (in Node), write the recipe, run
    * `mqo build` (CPU, memory guard), write the recipe file next to the result, and publish it with moveNoOverwrite.
@@ -3561,8 +3673,9 @@ export class QuantService extends EventEmitter {
       this.setStage(a, 'hash')
       const source = sourcePathWin(a.modelsAbs, 'diffusion', job.recipe.source)
       let sha: string
+      let hashed: FileIdentity | null
       try {
-        sha = await (this.d.hashFile ?? sha256File)(source, win.abort.signal)
+        ;({ sha, id: hashed } = await this.hashSource(source, win.abort.signal))
       } catch (e) {
         ensureNotCancelled()
         throw new Error(`The source file could not be read for its checksum: ${(e as Error).message}`)
@@ -3584,11 +3697,13 @@ export class QuantService extends EventEmitter {
       const recipePath = win32.join(runDir, 'recipe.json')
       await writeFileAtomic(recipePath, `${JSON.stringify(mqoRecipe, null, 2)}\n`)
 
+      const shaCache = await this.saveSourceHash(runDir, source, sha, hashed)
+
       // build (CPU only: quick quantize and mix builds never use a GPU)
       this.setStage(a, 'build')
       job.progress = { done: 0, total }
       this.emitJob(a)
-      const spec = engineSpec(s, { helpersDir: this.helpersDir(), cwd: runDir, args: ['build', recipePath, '--model', source, '--out', builtPath], device: { kind: 'cpu' } })
+      const spec = engineSpec(s, { helpersDir: this.helpersDir(), cwd: runDir, args: ['build', recipePath, '--model', source, '--out', builtPath], device: { kind: 'cpu' }, shaCache })
       let b: EngineOutcome
       try {
         b = await runEngine(win, this.winCtx(), spec, {
@@ -4160,8 +4275,9 @@ export class QuantService extends EventEmitter {
       this.setStage(a, 'prepare')
       // The original must be the file the target was made from (the sidecar holds its checksum).
       let sha: string
+      let hashed: FileIdentity | null
       try {
-        sha = await (this.d.hashFile ?? sha256File)(v.prep.sourcePath, win.abort.signal)
+        ;({ sha, id: hashed } = await this.hashSource(v.prep.sourcePath, win.abort.signal))
       } catch (e) {
         ensureNotCancelled()
         throw new Error(`The original model could not be read for its checksum: ${(e as Error).message}`)
@@ -4170,6 +4286,7 @@ export class QuantService extends EventEmitter {
       if (sha.toLowerCase() !== facts.sourceSha256) {
         throw new Error(`The original model (${facts.source}) is not the file this one was made from: its checksum differs from the one in the recipe file.`)
       }
+      await this.saveSourceHash(runDir, v.prep.sourcePath, sha, hashed)
       // mqo's own check, so a target that does not match its recipe is found before anything is built.
       const upToDate = await this.reuseCheck(s, runDir, facts.outputName, sha.toLowerCase(), win)
       ensureNotCancelled()

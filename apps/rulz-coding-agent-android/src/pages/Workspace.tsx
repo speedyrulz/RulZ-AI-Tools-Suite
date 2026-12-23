@@ -2,12 +2,12 @@ import type { PromptAnswer, TimelineItem } from '@shared/types'
 import { ArrowLeft, ArrowUp, Binary, Brain, Check, ChevronDown, ChevronRight, Clock, Cloud, CornerDownRight, EllipsisVertical, MessageSquarePlus, Paperclip, Server, SlidersHorizontal, History, ListPlus, LoaderCircle, NotebookPen, Package, Play, ScanSearch, Settings, Sparkles, Square, Trophy, Undo2, Wrench, X } from 'lucide-react'
 import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { splitThink, thinkingOpen } from '@shared/think'
-import { CloudBadge, modelLabel, RentalBadge, RentalGoneNote } from '../components/common'
+import { CloudBadge, modelLabel, RentalBadge, RentalGoneNote, sortedModels } from '../components/common'
 import { PdfChips, SentPdfChip } from '../components/PdfChips'
 import { FileBrowser } from '../components/FileBrowser'
 import { useBrowseSupported } from '../stores/browse'
 import { ReloadBar } from '../components/ReloadBar'
-import { sourceOf, usePdf, usePdfScope } from '../stores/pdf'
+import { sourceOf, usePdf } from '../stores/pdf'
 import { toast } from 'sonner'
 import { LogoMark } from '../components/Logo'
 import { MessageActions } from '../components/MessageActions'
@@ -108,7 +108,7 @@ function ModelSheet({ open, onOpenChange, current }: { open: boolean; onOpenChan
   useEffect(() => {
     if (open) void useApp.getState().refreshSettings()
   }, [open])
-  const sorted = [...models].sort((a, b) => Number(b.loaded) - Number(a.loaded) || a.id.localeCompare(b.id))
+  const sorted = sortedModels(models)
   return (
     <Sheet open={open} onOpenChange={onOpenChange} title="AI model" description={running ? 'You can switch once the task is done.' : undefined}>
       <div className="pb-2">
@@ -241,8 +241,9 @@ function Tabs() {
 
 function MoreSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const running = useWorkspace((s) => s.running)
-  const tasks = useWorkspace((s) => s.tasks)
-  const run = useWorkspace((s) => s.run)
+  // Not the whole tasks or run: this stays mounted, and both change with every piece of output.
+  const undoTask = useWorkspace((s) => undoableTask(s.tasks))
+  const appRunning = useWorkspace((s) => !!s.run?.running)
   const memory = useWorkspace((s) => s.memory)
   const startRun = useWorkspace((s) => s.startRun)
   const stopRun = useWorkspace((s) => s.stopRun)
@@ -252,7 +253,6 @@ function MoreSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open:
   const go = useUi((s) => s.go)
   const setTab = useUi((s) => s.setTab)
   const [sheet, setSheet] = useState<'undo' | 'share' | 'history' | 'notes' | 're' | 'coding' | null>(null)
-  const undoTask = undoableTask(tasks)
   // Nothing left to undo while it asks (undone on the computer, or a newer task without a restore point).
   useEffect(() => {
     if (sheet === 'undo' && !undoTask) setSheet(null)
@@ -279,7 +279,7 @@ function MoreSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open:
     <>
       <Sheet open={open} onOpenChange={onOpenChange} title="Project">
         <div className="pb-2">
-          {run?.running
+          {appRunning
             ? row(<Square size={19} />, 'Stop my app', () => void stopRun())
             : row(<Play size={19} />, 'Run my app', () => {
                 setTab('app')
@@ -690,7 +690,6 @@ function Composer() {
   // While a task runs, what is typed is a note for it (RulZ Coding Agent 0.11.0 or later; an older computer keeps the box as it was).
   const noting = composerMode(running, answering, notesSupported) === 'note'
   const waiting = visibleNotes(notes, running, notesSupported)
-  usePdfScope()
   const pdfChips = usePdf((s) => s.chips)
   const pdfOlder = usePdf((s) => s.older)
   const pdfBlocked = pdfChips.some((c) => c.state !== 'ready')

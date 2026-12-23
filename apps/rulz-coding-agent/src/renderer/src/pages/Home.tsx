@@ -118,7 +118,6 @@ export function Home() {
                       <span className="shrink-0 text-xs text-faint">{relativeTime(p.lastOpened)}</span>
                     </button>
                     <IconButton
-                      size="sm"
                       label="Remove from this list (the folder is kept)"
                       className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
                       onClick={async () => setRecent(await invoke('projects:forget', p.path))}

@@ -169,7 +169,7 @@ describe('checking that the connection still works', () => {
     l.connect(pc('a', A, 0), 'Pixel')
     sockets[0].onopen!()
     sockets[0].reply({ t: 'welcome', protocol: REMOTE_PROTOCOL, version: '1', name: 'pc' })
-    return { l, sockets, checks: () => sockets[0].sent.filter((m) => m.channel === 'server:status').length }
+    return { l, sockets, checks: () => sockets[0].sent.filter((m) => m.channel === 'app:info').length }
   }
 
   it.each([0.3, 0.4, 0.5])('a 10 MB PDF gets through at %s Mbit/s', async (mbit) => {

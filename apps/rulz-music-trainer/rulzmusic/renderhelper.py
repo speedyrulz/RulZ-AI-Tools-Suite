@@ -82,7 +82,6 @@ SELFCHECK_MAX = 0.08
 SELFCHECK_STEP = -1  # a step no run has: the scorer then reports `from_start` (cosine to the baseline) and fills nothing
 DEFAULT_SAMPLE_PROMPTS = 2  # the default sample set (train.default_sample_prompts) when the run names none
 STATES = ("connecting", "preparing", "ready", "rendering", "not_ready", "idle", "stopped", "error")
-GPU_STATES = ("loading", "ready", "rendering", "dropped", "load_failed")  # the states of an entry of the status file's gpus
 KINDS = ("probe", "sample")
 STAGE_FACTORY = "rulzmusic.renderhelper:default_stage_factory"  # "module:attr" names for the pool's worker processes
 SCORER_FACTORY = "rulzmusic.renderhelper:default_scorer_factory"
@@ -967,6 +966,9 @@ def job_ok(job) -> bool:
     return windows_safe_part(job)
 
 
+OWNER_FILE = "owner.txt"  # in the work folder: which helper wrote it last
+
+
 def run_folder(work_dir: Path, token) -> Path:
     """This PC's folder for a run: named by a hash of the instance's run token, never by the token itself, so no token
     (say "../..") can point it outside work_dir."""
@@ -1003,6 +1005,7 @@ class Helper:
         self.status = status or Status(opts.status_file, opts.instance, opts.device)
         self.work_dir = Path(opts.work_dir) if opts.work_dir else (
             (Path(opts.status_file).parent if opts.status_file else state_dir()) / f"{opts.instance}_work")
+        self.owner = f"{os.getpid()}-{time.time_ns()}"  # (see OWNER_FILE)
         self.stop = threading.Event()
         self.hb: Bridge | None = None  # the main loop's connection
         self.wb: Bridge | None = None  # the worker's
@@ -1290,6 +1293,7 @@ class Helper:
         self.pool_note = ""
         shutil.rmtree(self.work_dir, ignore_errors=True)  # an earlier run's references and rounds
         work.mkdir(parents=True, exist_ok=True)
+        (self.work_dir / OWNER_FILE).write_text(self.owner, encoding="utf-8")
         local["refs_dir"], covered, baseline = None, set(), {}
         if refs_name and meta_name:
             self.status.update(message="Fetching the run's references.")
@@ -1663,6 +1667,15 @@ class Helper:
                 t.join(10)
         if pool is not None:
             pool.kill_all()  # (one that was still starting when the first call ran)
+        if not self._busy() and not (loop is not None and loop.is_alive()):
+            # the references: instance ids are new for each rental, so no later helper would clear this folder. Only
+            # while it is still ours: a restarted WebUI's helper for the same instance uses the same folder.
+            try:
+                ours = (self.work_dir / OWNER_FILE).read_text(encoding="utf-8") == self.owner
+            except (OSError, ValueError):
+                ours = False
+            if ours:
+                shutil.rmtree(self.work_dir, ignore_errors=True)
         self.status.close(state="stopped", message="Stopped.")
         log.info("Stopped.")
 

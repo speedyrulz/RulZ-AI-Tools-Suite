@@ -78,10 +78,9 @@ SHADOWS: dict = {t["name"]: t["value"] for t in TOKENS["shadow"]["tokens"]}
 
 CONTROL_SM, CONTROL_MD, CONTROL_LG = SIZE["control-sm"], SIZE["control-md"], SIZE["control-lg"]
 TOPBAR_HEIGHT = SIZE["topbar"]
-ICON_MD, ICON_SM, ICON_LG = SIZE["icon-md"], SIZE["icon-sm"], SIZE["icon-lg"]
+ICON_MD, ICON_SM = SIZE["icon-md"], SIZE["icon-sm"]
 RADIUS_SM, RADIUS_MD, RADIUS_LG = RADIUS["radius-sm"], RADIUS["radius-md"], RADIUS["radius-lg"]
-RADIUS_XL, RADIUS_FULL = RADIUS["radius-xl"], RADIUS["radius-full"]
-RADIUS_2XL = RADIUS["radius-2xl"]
+RADIUS_XL = RADIUS["radius-xl"]
 
 
 def pt(px: float) -> float:
@@ -152,8 +151,8 @@ def set_look(new: bool, page: int | None = None) -> None:
     """Use the old or the new look, the new one at ``page`` percent. Call ``apply`` and
     ``restyle`` afterwards to show it in what is open."""
     global NEW_LOOK, PAGE, SCALE
-    global CONTROL_SM, CONTROL_MD, CONTROL_LG, TOPBAR_HEIGHT, ICON_MD, ICON_SM, ICON_LG
-    global RADIUS_SM, RADIUS_MD, RADIUS_LG, RADIUS_XL, RADIUS_FULL, RADIUS_2XL
+    global CONTROL_SM, CONTROL_MD, CONTROL_LG, TOPBAR_HEIGHT, ICON_MD, ICON_SM
+    global RADIUS_SM, RADIUS_MD, RADIUS_LG, RADIUS_XL
     NEW_LOOK = bool(new)
     if page is not None:
         PAGE = clean_page_size(page)
@@ -179,9 +178,9 @@ def set_look(new: bool, page: int | None = None) -> None:
 
     CONTROL_SM, CONTROL_MD, CONTROL_LG = SIZE["control-sm"], SIZE["control-md"], SIZE["control-lg"]
     TOPBAR_HEIGHT = SIZE["topbar"]
-    ICON_MD, ICON_SM, ICON_LG = SIZE["icon-md"], SIZE["icon-sm"], SIZE["icon-lg"]
+    ICON_MD, ICON_SM = SIZE["icon-md"], SIZE["icon-sm"]
     RADIUS_SM, RADIUS_MD, RADIUS_LG = RADIUS["radius-sm"], RADIUS["radius-md"], RADIUS["radius-lg"]
-    RADIUS_XL, RADIUS_FULL, RADIUS_2XL = RADIUS["radius-xl"], RADIUS["radius-full"], RADIUS["radius-2xl"]
+    RADIUS_XL = RADIUS["radius-xl"]
     _use(_mode)
 
 
@@ -189,10 +188,6 @@ def set_look(new: bool, page: int | None = None) -> None:
 # Layout margins and spacing are kept in guide pixels at 100% (a Qt property on the layout), so a
 # look or page-size switch can set them again. ``adopt`` records what a layout was built with.
 _BASE_PROP = "rulzBase"
-
-
-def _scaled_px(value: float) -> int:
-    return round(value * SCALE)
 
 
 def adopt(root: QWidget) -> None:
@@ -226,14 +221,14 @@ def _apply_base(layout: QLayout) -> None:
     if not base:
         return
     left, top, right, bottom, spacing, vspacing = (float(v) for v in base)
-    layout.setContentsMargins(_scaled_px(left), _scaled_px(top), _scaled_px(right), _scaled_px(bottom))
+    layout.setContentsMargins(px(left), px(top), px(right), px(bottom))
     if isinstance(layout, QGridLayout):
         if spacing >= 0:
-            layout.setHorizontalSpacing(_scaled_px(spacing))
+            layout.setHorizontalSpacing(px(spacing))
         if vspacing >= 0:
-            layout.setVerticalSpacing(_scaled_px(vspacing))
+            layout.setVerticalSpacing(px(vspacing))
     elif spacing >= 0:
-        layout.setSpacing(_scaled_px(spacing))
+        layout.setSpacing(px(spacing))
 
 
 def restyle(root: QWidget) -> None:
@@ -274,11 +269,6 @@ def mode() -> str:
 
 def is_dark() -> bool:
     return _mode == DARK
-
-
-def palette_for(name: str) -> dict[str, str]:
-    key = LIGHT if name == LIGHT else DARK
-    return {token: values[key] for token, values in COLOR_TOKENS.items()}
 
 
 _RGBA = re.compile(r"rgba\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*([\d.]+)\s*\)")
@@ -513,10 +503,6 @@ def _scaled(path: Path, height: int, ratio: float = 2.0) -> QPixmap:
 
 def mark_pixmap(height: int = 24) -> QPixmap:
     return _scaled(mark_file(), height)
-
-
-def logo_pixmap(height: int = 44) -> QPixmap:
-    return _scaled(logo_file(), height)
 
 
 def app_icon() -> QIcon:

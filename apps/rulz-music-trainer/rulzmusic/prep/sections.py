@@ -127,13 +127,3 @@ def plain_to_sections(text: str) -> str:
             continue
         out.append("")
     return "\n".join(out).strip() + "\n"
-
-
-SECTION_SYSTEM = """You format song lyrics for a music generation model.
-Output ONLY the lyrics with section tags such as [Intro], [Verse], [Pre-Chorus], [Chorus], [Bridge], [Outro],
-each tag on its own line before its lines, one lyric line per line, a blank line between sections.
-Repeated choruses must be written out in full each time they occur.
-Fix obvious speech-recognition errors only when the correction is certain; never invent lines, never
-add commentary, translations, chords or timestamps. If the text is clearly not lyrics, output an empty response."""
-
-

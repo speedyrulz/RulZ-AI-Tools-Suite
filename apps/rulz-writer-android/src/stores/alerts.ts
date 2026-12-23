@@ -4,10 +4,11 @@ import { LocalNotifications } from '@capacitor/local-notifications'
 import { create } from 'zustand'
 import { alertForJob, DEFAULT_ALERT_PREFS, projectTitleFor, statusLine, type Alert, type AlertPrefs } from '../lib/alerts'
 import { isRunning, jobLine, newlyFinished } from '../lib/jobs'
+import { errorMessage } from '../lib/format'
 import { isNative, loadPref, savePref } from '../lib/native'
 import { link } from '../lib/remote'
 import { isChapterCheckJob, setChapterSummarySink } from './chapterCheck'
-import { useJobs } from './jobs'
+import { anyJobRunning, useJobs } from './jobs'
 import { currentComputer, useLink } from './link'
 import { useProject } from './project'
 
@@ -25,7 +26,6 @@ interface KeepAlive {
   stop(): Promise<void>
   setBusy(o: { busy: boolean }): Promise<void>
   notify(o: { id: number; channel: string; title: string; body: string }): Promise<void>
-  cancel(o: { id: number }): Promise<void>
   notificationStatus(): Promise<{ allowed: boolean; problem?: string | null }>
   batteryStatus(): Promise<{ unrestricted: boolean }>
   openBatterySettings(): Promise<void>
@@ -60,8 +60,7 @@ interface AlertsState {
 let active = true
 let finishedCount = 0
 let started = false
-const message = (e: unknown): string => (e instanceof Error ? e.message : String(e))
-const anyRunning = (): boolean => Object.values(useJobs.getState().jobs).some(isRunning)
+const anyRunning = (): boolean => anyJobRunning(useJobs.getState().jobs)
 
 export const useAlerts = create<AlertsState>((set, get) => {
   /** Resolves true when the notification was posted. */
@@ -73,7 +72,7 @@ export const useAlerts = create<AlertsState>((set, get) => {
       set({ last: { title: a.title, at: Date.now() } })
       return true
     } catch (e) {
-      set({ last: { title: a.title, at: Date.now(), error: message(e) } })
+      set({ last: { title: a.title, at: Date.now(), error: errorMessage(e) } })
       return false
     }
   }
@@ -106,7 +105,7 @@ export const useAlerts = create<AlertsState>((set, get) => {
       }
       set({ backgroundError: '' })
     } catch (e) {
-      set({ backgroundError: message(e) })
+      set({ backgroundError: errorMessage(e) })
     }
   }
 

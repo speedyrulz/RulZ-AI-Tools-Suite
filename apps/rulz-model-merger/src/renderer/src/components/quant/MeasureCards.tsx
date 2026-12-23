@@ -32,7 +32,8 @@ import { useMix } from '../../stores/quantMix'
 import { VAST_CANCEL_TEXT } from '../../lib/quantVast'
 import { Badge, Button, CancelButton, Card, Checkbox, DebouncedInput, Dialog, Field, NumberInput, StatusChip, Switch } from '../ui'
 import { DevicePicker } from '../server/DevicePicker'
-import { QuantLog, useNow } from './RunCard'
+import { useNow } from '../jobs'
+import { QuantLog } from './RunCard'
 import { VastRunDetails } from './VastCards'
 
 export const PROMPT_AREA =
@@ -381,7 +382,7 @@ export function MeasureCheckCard() {
       title="Check"
       description="Looks at the workflow, the model files it loads, the device and memory before anything is loaded. It runs again when you change something."
       actions={
-        <Button size="sm" disabled={checking || inputsReason !== null} onClick={() => void runCheck()}>
+        <Button size="sm" disabled={checking || inputsReason !== null} onClick={() => void runCheck(true)}>
           <RefreshCw size={14} className={checking ? 'animate-spin' : undefined} />
           Check
         </Button>

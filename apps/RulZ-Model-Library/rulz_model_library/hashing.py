@@ -7,6 +7,7 @@ read before hashing and again after; the hash is stored with the ones it was mad
 from __future__ import annotations
 
 import hashlib
+import heapq
 import logging
 import os
 import sqlite3
@@ -49,16 +50,19 @@ def same_identity(got, want) -> bool:
 
 
 class HashQueue:
-    def __init__(self, index, distro: Callable[[], str], on_done: Callable[[list[str]], None] | None = None,
+    def __init__(self, index, distro: Callable[[], str],
                  on_idle: Callable[[], None] | None = None,
                  on_verify_done: Callable[[dict], None] | None = None) -> None:
         self.index = index
         self._distro = distro
-        self._on_done = on_done
         self._on_idle = on_idle
         self._on_verify_done = on_verify_done
         self._lock = threading.Lock()
         self._pending: dict[str, int] = {}  # key -> size
+        # (size, order queued, key) of the queued keys, smallest first. _next_key skips an entry that is not in
+        # _pending any more.
+        self._heap: list[tuple[int, int, str]] = []
+        self._queued_n = 0
         self._pending_real: dict[tuple, str] = {}  # (side, real_path) -> key
         self._rows_real: dict[str, tuple] = {}  # queued key -> (side, real_path)
         self._current: str | None = None
@@ -106,9 +110,7 @@ class HashQueue:
         keys are queued as given."""
         self._gate.set()
         if keys is None:
-            rows = [r for r in self.index.all_files()
-                    if (not r['sha256'] or r['hash_state'] in ('stale', 'error'))
-                    and (root_ids is None or r['root_id'] in root_ids)]
+            rows = [r for r in self.index.unhashed_files() if root_ids is None or r['root_id'] in root_ids]
         else:
             rows = [r for r in (self.index.get(k) for k in keys) if r]
         # a broken link has no bytes to hash (its error says so already)
@@ -125,6 +127,8 @@ class HashQueue:
                 if real in self._blocked:
                     continue
                 self._pending[r['key']] = int(r['size'] or 0)
+                self._queued_n += 1
+                heapq.heappush(self._heap, (int(r['size'] or 0), self._queued_n, r['key']))
                 self._pending_real[real] = r['key']
                 self._rows_real[r['key']] = real
                 self._total_bytes += int(r['size'] or 0)
@@ -152,15 +156,16 @@ class HashQueue:
                 self._vtotal = self._vdone = self._vbytes_total = self._vbytes_done = 0
                 self._verrors = []
             at = 0
+            waiting = {(j['side'], j['real_path']): j for j in self._vpending}
             for job in jobs:
                 real = (job['side'], job['real_path'])
                 if real in self._blocked or real == self._current_real:
                     continue
-                queued = [j for j in self._vpending if (j['side'], j['real_path']) == real]
-                if queued:
+                queued = waiting.get(real)
+                if queued is not None:
                     if front:
-                        self._vpending.remove(queued[0])
-                        self._vpending.insert(at, queued[0])
+                        self._vpending.remove(queued)
+                        self._vpending.insert(at, queued)
                         at += 1
                     continue
                 if front:
@@ -168,6 +173,7 @@ class HashQueue:
                     at += 1
                 else:
                     self._vpending.append(job)
+                waiting[real] = job
                 self._vtotal += 1
                 self._vbytes_total += int(job.get('size') or 0)
                 added += 1
@@ -202,6 +208,7 @@ class HashQueue:
         """Drop the queue and stop the file being hashed."""
         with self._lock:
             self._pending.clear()
+            self._heap.clear()
             self._pending_real.clear()
             self._rows_real.clear()
             self._vpending.clear()
@@ -216,9 +223,12 @@ class HashQueue:
         real = (side, real_path)
         with self._lock:
             self._blocked[real] = self._blocked.get(real, 0) + 1
-            for key in [k for k, r in self._pending_keys_real() if r == real]:
-                self._pending.pop(key, None)
-                self._version += 1
+            for key in [k for k, r in self._rows_real.items() if r == real]:
+                self._rows_real.pop(key, None)
+                if self._pending.pop(key, None) is not None:
+                    self._heap = [e for e in self._heap if e[2] != key]  # queued again, it goes behind its equals
+                    heapq.heapify(self._heap)
+                    self._version += 1
             self._pending_real.pop(real, None)
             self._vpending = [j for j in self._vpending if (j['side'], j['real_path']) != real]
         end = time.monotonic() + timeout
@@ -240,13 +250,14 @@ class HashQueue:
             else:
                 self._blocked.pop(real, None)
 
-    def _pending_keys_real(self) -> list:
-        """(key, (side, real_path)) of the queued keys (caller holds the lock)."""
-        out = []
-        for key in self._pending:
-            row = self._rows_real.get(key)
-            out.append((key, row))
-        return out
+    def _next_key(self) -> str:
+        """The smallest queued file, the first queued one of equal sizes (caller holds the lock; _pending is not
+        empty)."""
+        while self._heap:
+            size, _n, key = heapq.heappop(self._heap)
+            if self._pending.get(key) == size:
+                return key
+        return min(self._pending, key=self._pending.get)  # _pending was filled without start()
 
     def wait_idle(self, timeout: float) -> bool:
         """Wait for the worker thread to end (after cancel()). False when it is still running after timeout."""
@@ -326,6 +337,7 @@ class HashQueue:
                 with self._lock:
                     if self._closed or (not self._pending and not self._vpending):
                         self._worker = None
+                        self._heap.clear()
                         if self._current is not None:
                             self._version += 1
                         self._current = None
@@ -343,7 +355,7 @@ class HashQueue:
                         self._version += 1
                     else:
                         vjob = None
-                        key = min(self._pending, key=self._pending.get)
+                        key = self._next_key()
                         size = self._pending.pop(key)
                         queued_real = self._rows_real.pop(key, None)  # released in the finally, whatever the job does
                         self._version += 1
@@ -565,11 +577,6 @@ class HashQueue:
             exp = ((r or {}).get('hf') or {}).get('expected_sha256')
             if exp and exp != result['sha256']:
                 log.warning('hash mismatch: %s is %s, the cache says %s', k, result['sha256'], exp)
-        if self._on_done:
-            try:
-                self._on_done(keys)
-            except Exception:
-                log.exception('after-hash hook failed')
 
     def _store_hash(self, side: str, real: str, result: dict) -> list[str]:
         """Write a finished hash. A locked or busy index is tried again (hours of hashing must not be thrown away

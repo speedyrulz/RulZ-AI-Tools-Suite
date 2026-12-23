@@ -169,17 +169,28 @@ def cache_dir_ok(folder) -> bool:
     return _plain_in(d, folder)
 
 
-def local_candidates(model_path) -> list[str]:
+def folder_names(folder) -> dict[str, str]:
+    """The names in a folder, by the form local_candidates looks them up in ({} when it cannot be listed)."""
+    by_name: dict[str, str] = {}
+    try:
+        names = os.listdir(folder)
+    except (OSError, ValueError):
+        return by_name
+    for n in sorted(names):
+        by_name.setdefault(n.casefold() if FOLD_CASE else n, n)
+    return by_name
+
+
+def local_candidates(model_path, by_name: dict[str, str] | None = None) -> list[str]:
+    """by_name: folder_names() of the model's folder, when the caller asks for several files of one folder."""
     try:
         p = Path(str(model_path))
         stem = p.stem
-        names = os.listdir(p.parent)
     except (OSError, ValueError):
         return []
     fold = FOLD_CASE
-    by_name: dict[str, str] = {}
-    for n in sorted(names):
-        by_name.setdefault(n.casefold() if fold else n, n)
+    if by_name is None:
+        by_name = folder_names(p.parent)
     out: list[str] = []
     for tail in _CANDIDATE_TAILS:
         want = stem + tail

@@ -4,6 +4,7 @@ import { create } from 'zustand'
 import { toast } from 'sonner'
 import type { QueueState } from '@shared/types'
 import { errorMessage, invoke, on } from '../lib/api'
+import { samePath } from '../lib/projectState'
 import { queueAddProblem } from '../lib/queueLogic'
 import { useWorkspace } from './workspace'
 
@@ -21,8 +22,6 @@ interface QueueStore {
   stop: () => Promise<void>
   clearDone: () => Promise<void>
 }
-
-const samePath = (a: string | undefined, b: string | undefined): boolean => !!a && !!b && a.toLowerCase() === b.toLowerCase()
 
 export const useQueue = create<QueueStore>((set, get) => {
   const path = (): string | undefined => useWorkspace.getState().project?.path

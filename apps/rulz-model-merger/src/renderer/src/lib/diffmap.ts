@@ -288,8 +288,6 @@ export function mapTicks(blocks: DiffBlock[], ticked: ReadonlySet<string>, input
   return { inputs: inputs.filter((i) => hit.has(i)), dropped }
 }
 
-export const inputsOfBlocks = (blocks: DiffBlock[], ticked: ReadonlySet<string>, inputs: readonly string[]): string[] => mapTicks(blocks, ticked, inputs).inputs
-
 /** The ticks as they are on screen for the grouping `inputs`: the default ones while the user has not ticked anything;
  *  the user's own ones, made under the grouping `tickInputs`, followed to the blocks of the current grouping through
  *  their layers (a name that no longer exists is never counted or kept). Uncovered layers are never ticked. */

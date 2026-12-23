@@ -340,6 +340,32 @@ describe('A11: run memos of jobs the computer no longer lists', () => {
   })
 })
 
+describe('run memos: only for results that are put in the text', () => {
+  it('a check keeps no copy of the scene, each prose action does, and dismissing forgets it', async () => {
+    const { useJobs } = await import('../src/stores/jobs')
+    const { cardRequest, isProseAction, PROSE_ACTIONS } = await import('../src/lib/runs')
+    useJobs.setState({ jobs: {}, memos: {}, removedAt: {}, receivedAt: {} })
+    const start = async (action: 'checkScene' | 'summarizeScene' | 'continue', id: string): Promise<void> => {
+      const run = useJobs.getState().run(cardRequest('F', action, { text: 'The scene.', baseHash: 'h' }, { sceneId: 's1' }))
+      await flush()
+      take('writing:run').resolve(job(id))
+      await run
+    }
+    await start('checkScene', 'c')
+    await start('summarizeScene', 's')
+    expect(useJobs.getState().memos).toEqual({})
+    await start('continue', 'p')
+    expect(useJobs.getState().memos).toMatchObject({ p: { text: 'The scene.', baseHash: 'h', folder: 'F' } })
+    void useJobs.getState().dismiss('c')
+    expect(Object.keys(useJobs.getState().memos)).toEqual(['p'])
+    void useJobs.getState().dismiss('p')
+    expect(useJobs.getState().memos).toEqual({})
+    // As the computer's isProseAction has them (novelPrompts.ts of the desktop app).
+    expect([...new Set(PROSE_ACTIONS.map((a) => a.action))].sort()).toEqual(['condense', 'continue', 'dialogue', 'draftScene', 'expand', 'rewrite'])
+    expect(isProseAction('updateState')).toBe(false)
+  })
+})
+
 // ---- addresses (A12) and notification titles (A13) ----
 
 describe('A12: typed addresses and pairing links', () => {

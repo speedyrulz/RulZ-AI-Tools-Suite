@@ -301,14 +301,6 @@ select {
   border-top: 1px solid var(--border);
   margin: 1.6em 0;
 }
-.md [align='center'] {
-  text-align: center;
-}
-
-.md .katex-display {
-  overflow-x: auto;
-  overflow-y: hidden;
-}
 
 /* ---------- Code highlighting (highlight.js classes) ---------- */
 .hljs {
@@ -392,20 +384,6 @@ select {
 .dark .hljs-meta,
 .dark .hljs-deletion {
   color: #fca5a5;
-}
-
-@keyframes pulse-dot {
-  0%,
-  80%,
-  100% {
-    opacity: 0.25;
-  }
-  40% {
-    opacity: 1;
-  }
-}
-.typing-dot {
-  animation: pulse-dot 1.2s infinite ease-in-out;
 }
 
 /* ---------- Diff view ---------- */

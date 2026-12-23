@@ -101,14 +101,23 @@ export function fixedExcludeOf(path: string): string | null {
 }
 
 /** A path the owner left out (`Leave this file out`), or a file inside a folder they left out; case-insensitive. */
-export function leftOutBy(path: string, leftOut: readonly string[]): string | null {
-  const p = segments(path).join('/').toLowerCase()
-  for (const entry of leftOut) {
-    const e = segments(entry).join('/').toLowerCase()
-    if (!e) continue
-    if (p === e || p.startsWith(`${e}/`)) return entry
+export const leftOutBy = (path: string, leftOut: readonly string[]): string | null => leftOutMatcher(leftOut)(path)
+
+/** leftOutBy for many paths: the list is read once. Of several entries that match, the first in the list is the answer. */
+export function leftOutMatcher(leftOut: readonly string[]): (path: string) => string | null {
+  const plain = (path: string): string => segments(path).join('/').toLowerCase()
+  const at = new Map<string, number>()
+  leftOut.forEach((entry, i) => {
+    const e = plain(entry)
+    if (e && !at.has(e)) at.set(e, i)
+  })
+  return (path) => {
+    if (!at.size) return null
+    const p = plain(path)
+    let first = at.get(p) ?? Infinity
+    for (let i = p.indexOf('/'); i >= 0; i = p.indexOf('/', i + 1)) first = Math.min(first, at.get(p.slice(0, i)) ?? Infinity)
+    return first === Infinity ? null : leftOut[first]
   }
-  return null
 }
 
 /** An info/exclude line that matches exactly this path from the project's top folder. */
@@ -351,18 +360,6 @@ export function textEncoding(bytes: Buffer): { enc: Encoding; skip: number } | n
   return u16 ? { enc: u16, skip: 0 } : null
 }
 
-/** A file's bytes as text (see textEncoding), or null for binary. */
-export function decodeText(bytes: Buffer): string | null {
-  const t = textEncoding(bytes)
-  if (!t) return null
-  const body = bytes.subarray(t.skip)
-  if (t.enc === 'utf8') return body.toString('utf8')
-  if (t.enc === 'utf16le') return body.toString('utf16le')
-  const swapped = Buffer.from(body.subarray(0, body.length & ~1))
-  swapped.swap16()
-  return swapped.toString('utf16le')
-}
-
 /** Binary formats that may be sent once their strings were checked: pictures, PDFs, archives, fonts, WebAssembly, sound and video. */
 export function knownBinaryKind(b: Buffer): string | null {
   const at = (i: number, ...bytes: number[]): boolean => bytes.every((x, k) => b[i + k] === x)
@@ -407,8 +404,9 @@ async function breathe(deadline: number | undefined): Promise<void> {
 /**
  * Looks through a whole file's bytes, a chunk at a time, yielding between chunks.
  * - Text (valid UTF-8, or UTF-16): every line with every pattern, with line numbers.
- * - Every file, text or not: its readable runs (ASCII, and UTF-16LE) of 8+ characters with the recognised key formats,
- *   so a key can't hide in a mixed file (an ASCII header, then UTF-16 text).
+ * - Every file that is not UTF-8 through and through: its readable runs (ASCII, and UTF-16LE) of 8+ characters with the recognised key formats,
+ *   so a key can't hide in a mixed file (an ASCII header, then UTF-16 text). In a UTF-8 file those runs are only pieces
+ *   of the lines already checked with every pattern (it has no zero byte, so no UTF-16 either).
  */
 export async function scanBlob(bytes: Buffer, file: string, deadline?: number): Promise<BlobScan> {
   const hits: SecretHit[] = []
@@ -466,8 +464,13 @@ export async function scanBlob(bytes: Buffer, file: string, deadline?: number): 
       await breathe(deadline)
     }
     if (!more) scan(carry + decoder.end())
+    if (t.enc === 'utf8') {
+      // A small file never got to the pause in the loop.
+      await breathe(deadline)
+      return { hits, more, binary: null }
+    }
   }
-  // The readable runs of every file.
+  // The readable runs of any other file.
   for (let at = 0; at < bytes.length && !more; at += CHUNK) {
     const raw = bytes.subarray(Math.max(0, at - OVERLAP), Math.min(bytes.length, at + CHUNK)).toString('latin1')
     const runs = [...(raw.match(/[\x20-\x7e]{8,}/g) ?? []), ...(raw.match(/(?:[\x20-\x7e]\x00){8,}/g) ?? []).map((r) => r.replace(/\x00/g, ''))]

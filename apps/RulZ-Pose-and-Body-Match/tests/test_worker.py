@@ -45,7 +45,7 @@ from posematch.engine.runner import InProcessRunner  # noqa: E402
 from posematch.engine.worker_client import EngineWorker  # noqa: E402
 from posematch.gpu import Card  # noqa: E402
 from posematch.imageio import ImageReadError, load_image  # noqa: E402
-from posematch.library.thumbs import thumb_name, write_thumbnail  # noqa: E402
+from posematch.library.thumbs import thumb_name, thumbnail_jpeg, write_thumbnail_bytes  # noqa: E402
 
 UUID_A = "GPU-00000000-0000-0000-0000-00000000000a"
 UUID_B = "GPU-00000000-0000-0000-0000-00000000000b"
@@ -166,8 +166,9 @@ def test_worker_results_equal_in_process_results(rec, make, tmp_path):
                 assert a.thumbnail_jpeg == b.thumbnail_jpeg and a.thumbnail_jpeg
                 same_people(a.people, b.people)
                 saw_nan |= any(np.isnan(p.joints3d).any() for p in a.people)
-            # The thumbnail bytes are the bytes write_thumbnail has always written.
-            written = write_thumbnail(tmp_path / "data", str(path), 1, 2, load_image(path))
+            # The thumbnail bytes are the bytes thumbnail_jpeg makes of the image.
+            written = write_thumbnail_bytes(
+                tmp_path / "data", str(path), 1, 2, thumbnail_jpeg(load_image(path)))
             assert written.read_bytes() == a.thumbnail_jpeg
             assert written.name == thumb_name(str(path), 1, 2)
         assert saw_nan, "the fixtures should include joints with NaN coordinates"

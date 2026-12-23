@@ -17,6 +17,7 @@ from .urls import (
     best_from_srcsets,
     browser_url,
     css_urls,
+    is_svg_url,
     looks_like_image_file,
     normalize_image_url,
     normalize_page_url,
@@ -88,15 +89,15 @@ EXTRACT_JS = r"""() => {
       link: i.closest('a[href]') ? href(i.closest('a[href]')) : null,
     };
   });
-  const bgs = [];
+  const bgs = new Set();  // each once: a page's icons can all share one long inline picture
   for (const el of document.querySelectorAll('body *')) {
     const bg = getComputedStyle(el).backgroundImage;
-    if (bg && bg !== 'none') bgs.push(bg);
+    if (bg && bg !== 'none') bgs.add(bg);
   }
   const og = [...document.querySelectorAll('meta[property="og:image"], meta[name="og:image"]')]
     .map(m => m.getAttribute('content')).filter(Boolean);
   const links = [...document.querySelectorAll('a[href]')].map(href).filter(Boolean);
-  return {base: document.baseURI, imgs, bgs, og, links};
+  return {base: document.baseURI, imgs, bgs: [...bgs], og, links: [...new Set(links)]};
 }"""
 
 
@@ -219,20 +220,6 @@ class PageResult:
     url: str  # final URL after redirects
     images: list[ImageCandidate]
     links: list[str]  # normalized absolute page URLs, not yet filtered for site/robots
-
-
-def is_svg_url(url: str | None) -> bool:
-    """An SVG address (a data: URL or a path ending .svg/.svgz): vector images are never fetched, so they
-    must not count toward the image budget. .ico and .cur are not here: Pillow reads them."""
-    if not url:
-        return False
-    if url[:15].lower() == "data:image/svg+":
-        return True
-    try:
-        path = urlsplit(url).path.lower()
-    except ValueError:
-        return False
-    return path.endswith((".svg", ".svgz"))
 
 
 # A lazy-load attribute that is only a switch (data-lazy="true", data-original="1"), not an address.
@@ -399,8 +386,9 @@ async def load_page(
     on_page: Callable[[Any], Awaitable[None]] | None = None,
 ) -> PageResult:
     """`keep(final_url)` False (a redirect left the crawl): the page is returned empty, without the
-    scrolling and waiting, which are the slow part. `on_page(page)` (a signed-in crawl's request guard) is awaited
-    before the page loads anything; when it raises, the page is closed and not loaded (PageError)."""
+    scrolling and waiting, which are the slow part. `on_page(page)` (a signed-in crawl's
+    request guard) is awaited before the page loads anything; when it raises, the page is closed and not
+    loaded (PageError)."""
     page = await context.new_page()
     try:
         if on_page is not None:

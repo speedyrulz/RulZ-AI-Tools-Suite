@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .common.finetune import FineTuneError, extract_delta_file, read_delta_metadata
+from .common.machine import cap_cpu_threads
 from .train import RunConfig
 
 log = logging.getLogger("rulzmusic")
@@ -135,6 +136,7 @@ def main(argv: list[str] | None = None, stage_factory: StageFactory = build_offl
     parser.add_argument("--name", help="file name stem (default: the run's name in the delta)")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
+    cap_cpu_threads()
     try:
         paths = extract(args.delta, args.rank, args.out, args.config, args.name, stage_factory)
     except (ValueError, FileNotFoundError, OSError) as e:

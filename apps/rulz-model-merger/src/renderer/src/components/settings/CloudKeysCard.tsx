@@ -4,7 +4,7 @@ import { QUANT_KEY_NAMES, type QuantKeyName } from '@shared/quant'
 import { KEY_LABEL, keySourceLabel } from '../../lib/keys'
 import { canAddSshKey, keysInputDisabled, keysStorageReason } from '../../lib/quantVast'
 import { useKeys } from '../../stores/keys'
-import { copyText } from '../quant/RunCard'
+import { copyText } from '../jobs'
 import { Button, Card, Dialog, Field, Input, StatusChip } from '../ui'
 
 function KeyRow({ name }: { name: QuantKeyName }) {

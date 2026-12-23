@@ -138,30 +138,42 @@ def scan_library(conn: sqlite3.Connection, library_id: int) -> ScanResult:
         if any(size is None for _path, size, _mtime in found) and not os.path.lexists(source.path):
             result.missing.append(source.path)
             continue
-        ids: list[int] = []
+        ids: set[int] = set()
         kept: set[int] = set()  # known files that could not be stat-ed now
         with transaction(conn):
             for path, size, mtime_ns in found:
-                if size is None:
-                    row = conn.execute(
-                        "SELECT id FROM files WHERE key = ? AND size IS NOT NULL", (file_key(path),)
-                    ).fetchone()
-                    if row is not None:
-                        ids.append(int(row["id"]))
-                        kept.add(int(row["id"]))
-                        continue
-                conn.execute(
-                    "INSERT INTO files(key, path, size, mtime_ns) VALUES (?, ?, ?, ?) "
-                    "ON CONFLICT(key) DO UPDATE SET path = excluded.path, "
-                    "size = excluded.size, mtime_ns = excluded.mtime_ns",
-                    (file_key(path), path, size, mtime_ns),
-                )
-                row = conn.execute("SELECT id FROM files WHERE key = ?", (file_key(path),)).fetchone()
-                ids.append(int(row["id"]))
-            conn.execute("DELETE FROM source_files WHERE source_id = ?", (source.id,))
+                key = file_key(path)
+                row = conn.execute(
+                    "SELECT id, path, size, mtime_ns FROM files WHERE key = ?", (key,)
+                ).fetchone()
+                if row is None:
+                    cur = conn.execute(
+                        "INSERT INTO files(key, path, size, mtime_ns) VALUES (?, ?, ?, ?)",
+                        (key, path, size, mtime_ns),
+                    )
+                    ids.add(int(cur.lastrowid))  # type: ignore[arg-type]
+                    continue
+                file_id = int(row["id"])
+                ids.add(file_id)
+                if size is None and row["size"] is not None:
+                    kept.add(file_id)
+                elif (row["path"], row["size"], row["mtime_ns"]) != (path, size, mtime_ns):
+                    conn.execute(
+                        "UPDATE files SET path = ?, size = ?, mtime_ns = ? WHERE id = ?",
+                        (path, size, mtime_ns, file_id),
+                    )
+            # Only the difference is written: a scan that finds nothing new changes no row.
+            before = {
+                int(r["file_id"])
+                for r in conn.execute("SELECT file_id FROM source_files WHERE source_id = ?", (source.id,))
+            }
             conn.executemany(
-                "INSERT OR IGNORE INTO source_files(source_id, file_id) VALUES (?, ?)",
-                [(source.id, i) for i in ids],
+                "DELETE FROM source_files WHERE source_id = ? AND file_id = ?",
+                [(source.id, i) for i in sorted(before - ids)],
             )
-        result.fresh_file_ids.update(i for i in ids if i not in kept)
+            conn.executemany(
+                "INSERT INTO source_files(source_id, file_id) VALUES (?, ?)",
+                [(source.id, i) for i in sorted(ids - before)],
+            )
+        result.fresh_file_ids.update(ids - kept)
     return result

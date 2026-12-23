@@ -33,7 +33,6 @@ const probe = (over: Partial<QuantProbe> = {}): QuantProbe => ({
   comfyKitchen: '0.2',
   safetensors: '0.6',
   lpips: null,
-  systemdRun: false,
   problems: [],
   warnings: [],
   ...over

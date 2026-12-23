@@ -196,6 +196,7 @@ class LoRAParametrization(nn.Module):
         s = self.lora_strength
         if s == 1.0:
             return mag
+        base_norm = base_norm()  # RulZ edit: a callable, so strength 1 really skips the reduction
         return base_norm + s * (mag - base_norm)
     def _delta_dropout(self):
         """_delta() with training-time dropout applied — used by the forwards."""
@@ -255,7 +256,7 @@ class LoRAParametrization(nn.Module):
         V_hat = V / (V.norm(dim=self._norm_dim, keepdim=True) + 1e-12)
         mag = self._blend_magnitude(
             self.magnitude.unsqueeze(self._norm_dim),
-            W_2d.norm(dim=self._norm_dim, keepdim=True),
+            lambda: W_2d.norm(dim=self._norm_dim, keepdim=True),
         )
         return (V_hat * mag).view(orig_shape).to(W.dtype)
 
@@ -271,12 +272,12 @@ class LoRAParametrization(nn.Module):
         # reconstructs W0 rather than a rescaled W0.
         V_r = V / (V.norm(dim=1, keepdim=True) + 1e-12)
         intermediate = self._blend_magnitude(
-            self.magnitude_r.unsqueeze(1), W_2d.norm(dim=1, keepdim=True)
+            self.magnitude_r.unsqueeze(1), lambda: W_2d.norm(dim=1, keepdim=True)
         ) * V_r
         # Column-normalize, then scale by column magnitudes
         H_c = intermediate / (intermediate.norm(dim=0, keepdim=True) + 1e-12)
         mag_c = self._blend_magnitude(
-            self.magnitude_c.unsqueeze(0), W_2d.norm(dim=0, keepdim=True)
+            self.magnitude_c.unsqueeze(0), lambda: W_2d.norm(dim=0, keepdim=True)
         )
         return (H_c * mag_c).view(orig_shape).to(W.dtype)
 
@@ -294,7 +295,7 @@ class LoRAParametrization(nn.Module):
         V_hat = V / (V.norm(dim=self._norm_dim, keepdim=True) + 1e-12)
         mag = self._blend_magnitude(
             self.magnitude.unsqueeze(self._norm_dim),
-            W_2d.norm(dim=self._norm_dim, keepdim=True),
+            lambda: W_2d.norm(dim=self._norm_dim, keepdim=True),
         )
         return (V_hat * mag).view(orig_shape).to(W.dtype)
 
@@ -307,11 +308,11 @@ class LoRAParametrization(nn.Module):
         V = W_2d + self.scaling * self.lora_strength * delta
         V_r = V / (V.norm(dim=1, keepdim=True) + 1e-12)
         intermediate = self._blend_magnitude(
-            self.magnitude_r.unsqueeze(1), W_2d.norm(dim=1, keepdim=True)
+            self.magnitude_r.unsqueeze(1), lambda: W_2d.norm(dim=1, keepdim=True)
         ) * V_r
         H_c = intermediate / (intermediate.norm(dim=0, keepdim=True) + 1e-12)
         mag_c = self._blend_magnitude(
-            self.magnitude_c.unsqueeze(0), W_2d.norm(dim=0, keepdim=True)
+            self.magnitude_c.unsqueeze(0), lambda: W_2d.norm(dim=0, keepdim=True)
         )
         return (H_c * mag_c).view(orig_shape).to(W.dtype)
 

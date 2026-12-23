@@ -68,13 +68,7 @@ def _run_config(run: Path) -> RunConfig:
 
 def _export_checkpoint(run: str | Path, step: int, name: str | None = None) -> dict:
     run = Path(run)
-    config = run / "run_config.json"
-    if config.is_file():
-        cfg = RunConfig.from_dict(json.loads(config.read_text(encoding="utf-8")))
-    elif (run / "config.yaml").is_file():
-        cfg = RunConfig.from_yaml(run / "config.yaml")
-    else:
-        raise FileNotFoundError(f"no run_config.json or config.yaml in {run}")
+    cfg = _run_config(run)
     if cfg.family != "acestep15":
         from importlib import import_module
         from .families import family_module

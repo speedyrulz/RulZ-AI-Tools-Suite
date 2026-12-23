@@ -33,6 +33,8 @@ The engine (engine/mqo, hash-pinned, never edited) is run from the outside with 
 6. When a machine was asked for. One line each on STDERR, for the app only: "RULZ_RENT_ASKED" right before the engine's
    one request that rents, "RULZ_RENT_ID <id>" when it gave a machine, "RULZ_RENT_REFUSED" when vast.ai definitely refused
    (the engine's own words, REFUSED below). A run that ends by itself without the first line rented nothing.
+7. The model's checksum. For ``build`` with RULZ_SHA_CACHE set, build.build_model gets that file as its sha_cache: the
+   app has just checksummed the model. The engine still hashes the model itself unless path, size and time all match.
 
 Exit codes of its own: 87 wrong GPU, 88 engine changed / guard did not start (86 comes from the engine's guard).
 Limit: the guard is a polled soft cap (a thread, every 0.25 s). A native call that holds the GIL, or a machine that
@@ -42,6 +44,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import inspect
 import io
 import json
 import os
@@ -246,6 +249,24 @@ def install_comfy_env(expect_gpu: str | None, user_dir: str | None, expect_uuid:
     comfy_env.setup = setup
 
 
+def install_sha_cache(argv: list[str], cache: str | None) -> None:
+    """Give ``build`` the app's checksum file. An engine without that argument simply hashes the model itself."""
+    if not cache or argv[:1] != ["build"]:
+        return
+    from mqo import build
+
+    original = getattr(build, "build_model", None)
+    if not callable(original) or "sha_cache" not in inspect.signature(original).parameters:
+        return
+
+    def build_model(*args, **kwargs):
+        kwargs.setdefault("sha_cache", cache)
+        return original(*args, **kwargs)
+
+    build_model.__wrapped__ = original
+    build.build_model = build_model
+
+
 def is_rental(argv: list[str]) -> bool:
     """``run <job>`` with a job for vast.ai. Reads only the job file: this must be known before anything is imported."""
     if argv[:1] != ["run"] or "--force-local" in argv:
@@ -365,6 +386,7 @@ def main(argv: list[str] | None = None) -> int:
         rental.install()
     required = guard_required(args)
     install_comfy_env(os.environ.get("RULZ_EXPECT_GPU"), os.environ.get("RULZ_MQO_USER_DIR"), os.environ.get("RULZ_EXPECT_GPU_UUID"))
+    install_sha_cache(args, os.environ.get("RULZ_SHA_CACHE"))
     sys.argv = ["mqo", *args]
     code: object = 0
     try:

@@ -226,6 +226,8 @@ export function checkLayer(name: string, r: CombineNumbers, a: Stored, tunes: Ar
   if (partly !== undefined) return withEmpty({ kind: kindNow, differsAt: partly })
   if (who.length === 0) {
     // The base model's bytes, compared as bytes (a NaN is never equal to itself as a number).
+    if (Buffer.compare(a.bytes, saved.bytes) === 0) return withEmpty({ kind: 'u', differsAt: null })
+    // Slow, so only to find where they differ.
     const at = a.bytes.findIndex((b, i) => b !== saved.bytes[i])
     return withEmpty({ kind: 'u', differsAt: at < 0 ? null : Math.floor(at / COMBINE_WIDTH[a.dtype]) })
   }

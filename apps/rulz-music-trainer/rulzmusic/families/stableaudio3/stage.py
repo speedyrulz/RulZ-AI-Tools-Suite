@@ -28,7 +28,6 @@ from __future__ import annotations
 
 import contextlib
 import gc
-import json
 import logging
 import math
 import random
@@ -43,6 +42,7 @@ import numpy as np
 import torch
 from torch import nn
 
+from ...core.names import unique_names
 from ...core.stage import CacheField, Stage
 from ...core.window import Window
 from ..acestep15.stage import (AUDIO_RULE, custom_caption, fingerprint, load_audio_stereo, mono_entry_current,
@@ -66,7 +66,6 @@ SECONDS_MAX = 384  # the seconds_total conditioner's range is 0..384
 SILENCE_EXTENSION_SECONDS = 4.0  # train_lora.py silence_extension_scale_seconds
 MASK_TYPE_PROBABILITIES = (0.1, 0.8, 0.1)  # random segments, full mask, causal (train_lora.py inpainting_config)
 MASK_LOSS_WEIGHT = 1.0  # train_lora.py: the context frames' mean loss is added with this weight
-CFG_DROPOUT = 0.1  # DiffusionCondTrainingWrapper's cfg_dropout_prob: set train.caption_dropout to this
 SILENCE_FRAMES = 256  # SAME frames of silence kept in each cache entry for the extension (tiled when longer)
 DURATION_PADDING_SECONDS = 6.0  # StableAudioModel.generate duration_padding_sec
 PROMPT_FORMAT = 1  # version of the caption -> prompt rule, part of the cache key
@@ -266,9 +265,6 @@ class StableAudio3Stage(Stage):
     crop_multiple = 1
     supports_lyrics = False
     batch_size = 1  # train.check_loop_for_family refuses more; collate too
-    default_caption_dropout = CFG_DROPOUT  # the official CFG dropout, for the run's train.caption_dropout
-    adapter_roots = {"dit": {"module": "model", "export_prefix": "diffusion_model.", "targets": (),
-                             "defaults": {"rank": 16, "alpha": 16.0}}}
 
     def __init__(self, settings: SA3Settings | None = None, files: SA3Files | None = None, *, codec: Any = None,
                  text_encoder: Any = None, tokenizer: Any = None,
@@ -716,7 +712,6 @@ class StableAudio3Stage(Stage):
         device = next(p for p in model.model.parameters()).device
         folder = Path(out_dir) / f"step-{step:06d}"
         folder.mkdir(parents=True, exist_ok=True)
-        used: set[str] = set()
         try:
             with torch.no_grad():
                 new = [c for c in dict.fromkeys(str(p.get("caption") or "") for p in prompts)
@@ -728,14 +723,9 @@ class StableAudio3Stage(Stage):
                     gc.collect()
                     if torch.cuda.is_available():
                         torch.cuda.empty_cache()
-                for prompt in prompts:
+                for prompt, name in zip(prompts, unique_names([p.get("name") for p in prompts])):
                     wave = self.adapted_wave(model, str(prompt.get("caption") or ""), seconds, seed, steps,
                                              guidance, device)
-                    base = re.sub(r"[^A-Za-z0-9._-]+", "_", str(prompt.get("name") or "")).strip("._") or "prompt"
-                    name, n = base, 2
-                    while name.lower() in used:  # two prompts never share a file, also on Windows
-                        name, n = f"{base}_{n}", n + 1
-                    used.add(name.lower())
                     path = folder / f"{name}.wav"
                     sf.write(str(path), wave.T.numpy(), SAMPLE_RATE)
                     yield {"step": int(step), "name": name, "path": str(path),
@@ -826,10 +816,6 @@ class StableAudio3Stage(Stage):
             raise FileNotFoundError(f"the Stability AI Community License file is missing ({path}); it is copied "
                                     "beside every export")
         return Path(path)
-
-
-def read_json(path: str | Path) -> dict:
-    return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
 def tiny_model_config(medium_like: bool = False, latent_dim: int = 16, text_tokens: int = 8) -> dict:

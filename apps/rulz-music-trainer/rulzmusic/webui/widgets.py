@@ -69,10 +69,8 @@ def bound_fields(form: dict[str, Any], on_change: Callable[[], None]):
             on_change()
         return handler
 
-    def text(label: str, key: str, hint: str = "", mono: bool = False) -> ui.input:
+    def text(label: str, key: str, hint: str = "") -> ui.input:
         el = ui.input(label, value=form.get(key, ""), on_change=put(key)).props("outlined dense").classes("w-full")
-        if mono:
-            el.classes("rulz-mono")
         if hint:
             set_hint(el, hint)
         return el

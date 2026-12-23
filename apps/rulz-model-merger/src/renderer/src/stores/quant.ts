@@ -3,7 +3,7 @@ import { toast } from 'sonner'
 import type { QuantJob, QuantLpipsStatus, QuantProbe, QuantSourceInfo, QuickQuantFormat, QuickQuantRecipe } from '@shared/quant'
 import { call, errText, invoke } from '../lib/api'
 import { fileSavedInModels } from '../lib/capabilities'
-import { appendLog, buildQuantRecipe, defaultOutputName, mergeSnapshot, quantBlockReason, upsertQuantJob, type QuantBlockState } from '../lib/quant'
+import { appendLog, buildQuantRecipe, defaultOutputName, mergeSnapshot, upsertQuantJob, type QuantBlockState } from '../lib/quant'
 import { refreshModelLists, useApp } from './app'
 import { useQueue } from './queue'
 
@@ -41,6 +41,8 @@ interface QuantStore {
   /** Log text per job id. */
   logs: Record<string, string>
   runProbe: () => Promise<void>
+  /** The check of a page that opens: a check of the same ComfyUI that still runs is not started again. */
+  probeOnOpen: () => Promise<void>
   loadLpips: () => Promise<void>
   /** Runs pip install lpips (the user confirmed it); the pip lines arrive on logs['lpips-install']. */
   installLpips: () => Promise<void>
@@ -53,7 +55,6 @@ interface QuantStore {
   openWithSource: (name: string) => void
   /** Fills the form from a saved recipe (History > Reopen); the output name is kept as saved. */
   replaceRecipe: (recipe: QuickQuantRecipe) => void
-  blockReason: () => string | null
   /** Resolves when the engine check and the source check are not running (starting them when they never ran). */
   ensureReady: () => Promise<void>
   start: () => Promise<void>
@@ -65,6 +66,14 @@ interface QuantStore {
 }
 
 let probeSeq = 0
+/** The ComfyUI the newest engine check was started for. */
+let probedComfy = ''
+
+/** The settings the engine check depends on. */
+function comfyKey(): string {
+  const own = useApp.getState().settings?.ownServer
+  return JSON.stringify([own?.comfyDir, own?.python, own?.modelsDir])
+}
 let listSeq = 0
 let inspectSeq = 0
 
@@ -123,6 +132,7 @@ export const useQuant = create<QuantStore>((set, get) => ({
 
   runProbe: async () => {
     const seq = ++probeSeq
+    probedComfy = comfyKey()
     set({ probing: true, probeError: null })
     try {
       const probe = await invoke('quant:probe')
@@ -133,6 +143,10 @@ export const useQuant = create<QuantStore>((set, get) => ({
       if (seq !== probeSeq) return
       set({ probe: null, probing: false, probeError: errText(e) })
     }
+  },
+
+  probeOnOpen: async () => {
+    if (!get().probing || probedComfy !== comfyKey()) await get().runProbe()
   },
 
   loadLpips: async () => {
@@ -226,8 +240,6 @@ export const useQuant = create<QuantStore>((set, get) => ({
     set({ format: recipe.format === 'mix' ? get().format : recipe.format, outputName: recipe.outputName, nameTouched: true, source: recipe.source, info: null, inspectError: null })
     void get().inspect()
   },
-
-  blockReason: () => quantBlockReason(blockState(get())),
 
   ensureReady: async () => {
     if (!get().probe && !get().probing) void get().runProbe()

@@ -416,7 +416,8 @@ describe('B9: a tool server that connects after dispose is closed at once', () =
     const dir = mkdtempSync(join(base, 'mcp '))
     const config = join(dir, 'mcp.json')
     const marker = join(dir, 'stdin closed.txt')
-    // A server that is slow to answer the handshake, and leaves a marker when its input is closed.
+    const started = join(dir, 'started.txt')
+    // A server that is slow to answer the handshake, and leaves a marker when it starts and when its input is closed.
     const script = join(dir, 'slow server.mjs')
     writeFileSync(
       script,
@@ -425,22 +426,44 @@ describe('B9: a tool server that connects after dispose is closed at once', () =
         "import { writeFileSync } from 'node:fs'",
         'const rl = createInterface({ input: process.stdin })',
         'process.stdin.on("close", () => { writeFileSync(process.argv[2], "closed"); process.exit(0) })',
+        'writeFileSync(process.argv[3], "started")',
         'rl.on("line", (line) => {',
         '  let msg; try { msg = JSON.parse(line) } catch { return }',
         '  if (msg.method === "initialize") setTimeout(() => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: msg.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "slow", version: "1" } } }) + "\\n"), 400)',
         '})'
       ].join(String.fromCharCode(10))
     )
-    writeFileSync(config, JSON.stringify({ mcpServers: { slow: { command: process.execPath, args: [script, marker] } } }))
+    writeFileSync(config, JSON.stringify({ mcpServers: { slow: { command: process.execPath, args: [script, marker, started] } } }))
     const servers = new ToolServers(config)
     const starting = servers.start()
-    await sleep(100)
+    // Its process runs, and the handshake is still open (the library loads on first use, so a fixed wait can be too short).
+    const startBy = Date.now() + 10_000
+    while (!existsSync(started) && Date.now() < startBy) await sleep(10)
+    expect(existsSync(started)).toBe(true)
     await servers.dispose()
     await starting
     const deadline = Date.now() + 5000
     while (!existsSync(marker) && Date.now() < deadline) await sleep(50)
     // The late connection was shut down, not kept: its process saw its input close.
     expect(existsSync(marker)).toBe(true)
+    expect(servers.tools()).toEqual([])
+  }, 20_000)
+
+  it('starts no process at all when dispose comes before the server is started', async () => {
+    const dir = mkdtempSync(join(base, 'mcp '))
+    const config = join(dir, 'mcp.json')
+    const started = join(dir, 'started.txt')
+    const script = join(dir, 'server.mjs')
+    writeFileSync(script, 'import { writeFileSync } from "node:fs"; writeFileSync(process.argv[2], "started")')
+    writeFileSync(config, JSON.stringify({ mcpServers: { late: { command: process.execPath, args: [script, started] } } }))
+    // The first change is reported once the connection is noted down, before its process exists.
+    let disposed: Promise<void> | undefined
+    const servers: ToolServers = new ToolServers(config, () => void (disposed ??= servers.dispose()))
+    await servers.start()
+    await disposed
+    expect(disposed).toBeDefined()
+    await sleep(1000)
+    expect(existsSync(started)).toBe(false)
     expect(servers.tools()).toEqual([])
   }, 20_000)
 })

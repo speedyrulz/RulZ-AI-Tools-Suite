@@ -407,10 +407,12 @@ def _spectrogram(ax, folder, row, title=None):
 
 class _Doc:
     """Top-down layout in inches. Single-page mode (pdf=None) lays everything on one tall figure of height `height`
-    and `finish()` returns it; PDF mode starts a new page when the next block does not fit."""
+    and `finish()` returns it; PDF mode starts a new page when the next block does not fit. `figures`, when given a
+    list, holds the figures that are still open, for the caller to close when the layout fails."""
 
-    def __init__(self, plt, height, pdf=None, header="", sections=None):
+    def __init__(self, plt, height, pdf=None, header="", sections=None, figures=None):
         self.plt, self.H, self.pdf, self.header, self.sections = plt, height, pdf, header, sections
+        self.figures = [] if figures is None else figures
         self.fig = self.ax = None
         self.y = MARGIN
         self.new_page()
@@ -418,8 +420,9 @@ class _Doc:
     def new_page(self):
         if self.fig is not None and self.pdf is not None:
             self.pdf.savefig(self.fig)
-            self.plt.close(self.fig)
+            self.close()
         self.fig = self.plt.figure(figsize=(WIDTH, self.H), dpi=100, facecolor=PALETTE["background"])
+        self.figures.append(self.fig)
         self.ax = self.fig.add_axes([0, 0, 1, 1])
         self.ax.set_xlim(0, WIDTH)
         self.ax.set_ylim(self.H, 0)
@@ -428,6 +431,10 @@ class _Doc:
         if self.header and self.pdf is not None:
             self.text(MARGIN, self.y - .2, self.header, 9, "muted")
             self.y += .25
+
+    def close(self):
+        self.plt.close(self.fig)
+        self.figures.remove(self.fig)
 
     def ensure(self, h):
         if self.pdf is not None and self.y + h > self.H - MARGIN and self.y > MARGIN + .5:
@@ -535,7 +542,7 @@ class _Doc:
     def finish(self):
         if self.pdf is not None:
             self.pdf.savefig(self.fig)
-            self.plt.close(self.fig)
+            self.close()
             return None
         return self.fig
 
@@ -566,8 +573,8 @@ def _footer_lines(doc, info):
         doc.para(f"Rights: {_show(rights)}", 9.5)
 
 
-def _overview(plt, height, folder, infos, race, sections=None):
-    doc = _Doc(plt, height, sections=sections)
+def _overview(plt, height, folder, infos, race, sections=None, figures=None):
+    doc = _Doc(plt, height, sections=sections, figures=figures)
     doc.title(f"{'Race' if race else 'Run'} report: {folder.name}")
     if race:
         doc.para(f"{len(infos)} runs, shown side by side. The report does not pick a winner.", 10, "muted")
@@ -671,9 +678,9 @@ def _dataset_rows(songs):
             for n, c, l in songs]
 
 
-def _details(plt, pdf, info, sections):
+def _details(plt, pdf, info, sections, figures=None):
     name, status, config = info["name"], info["status"], info["config"]
-    doc = _Doc(plt, PDF_HEIGHT, pdf=pdf, header=f"{name} — details", sections=sections)
+    doc = _Doc(plt, PDF_HEIGHT, pdf=pdf, header=f"{name} — details", sections=sections, figures=figures)
     doc.title(name)
     if info["summary"]:
         doc.para(info["summary"], 10)
@@ -766,13 +773,14 @@ def make_report(folder, png=True, pdf=True, sections=None) -> dict:
         infos = [_info(folder, {}, {})]
     out = folder / "report"
     out.mkdir(parents=True, exist_ok=True)
-    # Lay the page out once on a tall sheet to measure it, then again on a sheet of exactly that height.
-    probe, end = _overview(plt, 80.0, folder, infos, race)
-    plt.close(probe.fig)
-    height = min(max(end + MARGIN, 6.0), MAX_PICTURE_HEIGHT)
-    doc, _ = _overview(plt, height, folder, infos, race, sections=sections)
-    fig = doc.finish()
+    figures = []  # this report's open figures only: another thread may be drawing its own
     try:
+        # Lay the page out once on a tall sheet to measure it, then again on a sheet of exactly that height.
+        probe, end = _overview(plt, 80.0, folder, infos, race, figures=figures)
+        probe.close()
+        height = min(max(end + MARGIN, 6.0), MAX_PICTURE_HEIGHT)
+        doc, _ = _overview(plt, height, folder, infos, race, sections=sections, figures=figures)
+        fig = doc.finish()
         if png:
             path = out / f"{folder.name}_report.png"
             fig.savefig(path, dpi=100, facecolor=PALETTE["background"])
@@ -782,10 +790,11 @@ def make_report(folder, png=True, pdf=True, sections=None) -> dict:
             with PdfPages(path) as document:
                 document.savefig(fig)
                 for info in infos:
-                    _details(plt, document, info, sections)
+                    _details(plt, document, info, sections, figures)
             result["pdf"] = str(path)
     finally:
-        plt.close(fig)
+        for figure in figures:
+            plt.close(figure)
         _mel_cache.clear()
     return result
 

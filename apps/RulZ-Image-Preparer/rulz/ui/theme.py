@@ -26,8 +26,8 @@ C: dict = dict(DARK)  # active palette, filled by apply()
 
 # Segoe Fluent Icons / Segoe MDL2 Assets code points
 GLYPH = dict(
-    add="", folder="", back="", prev="", next="", save="",
-    delete="", clear="", image="", reset="", fit="", zoom="", crop="",
+    add="", back="", prev="", next="", save="",
+    delete="", clear="", reset="", crop="",
 )
 
 

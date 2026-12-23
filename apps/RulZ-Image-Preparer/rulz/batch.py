@@ -58,9 +58,11 @@ def plan_save(data: np.ndarray, name: str, settings: dict, shadow: ShadowEdit | 
     color = settings.get("color", 0) > 0
     painted = shadow is not None and shadow.active
     copy = can and not others
-    # Only a picture that would be copied is decoded small. With color noise removal on, its grayscale
-    # decides, so a non-JPEG (which has no small decode) is decoded in full and used for the processing too.
-    small = COPY_CHECK_SIDE if copy and not (color and data[:2].tobytes() != b"\xff\xd8") else None
+    # Decoded small only when it will surely be copied, as anything else is needed in full right after: a painted
+    # picture hardly ever is copied, and with color noise removal on only a grayscale one is, which a JPEG's header
+    # tells. Only a JPEG has a small decode: another file is decoded in full once, and that picture used.
+    jpeg = imageio._jpeg_info(data) if data[:2].tobytes() == b"\xff\xd8" else None
+    small = COPY_CHECK_SIDE if copy and jpeg and not painted and not (color and jpeg[2] != 1) else None
     img = imageio.decode(data, name, small)
     if copy and color and not is_gray(img):
         copy = False
@@ -95,15 +97,19 @@ def save_one(data: np.ndarray, name: str, dst: Path, settings: dict, shadow: Sha
 
 def crop_one(data: np.ndarray, name: str, dst: Path, find: FindSettings, crop: CropSettings, mode: str,
              cleanup: dict | None = None, shadow: ShadowEdit | None = None, found: Found | None = None,
-             cancel=None) -> bool:
+             cancel=None, keep=None) -> bool:
     """Crop one picture to what `find` finds in it (or to `found`, when that was done already) and write it to
     `dst`, cleaned up first when `cleanup` is given (what Crop all does for each). False when nothing was found:
     nothing is written then. Errors and ai_jpeg.Cancelled are raised as in save_one; here `cancel` also counts after
     the search and before writing, as a cancelled crop can outlive its screen: its picture must not come later and
-    replace one saved there since."""
+    replace one saved there since. `keep` is called with the Found of a search made here, to pass back as `found`."""
     img = imageio.decode(data, name)
-    mask = found.mask if found is not None else ai_mask.find(
-        img, find.prompt, find.confidence, find.mask_threshold, find.best_only)[0]
+    if found is not None:
+        mask = found.mask
+    else:
+        mask, scores = ai_mask.find(img, find.prompt, find.confidence, find.mask_threshold, find.best_only)
+        if keep is not None:
+            keep(Found.of(mask, scores, img.shape[:2]))
     if cancel is not None and cancel():
         raise ai_jpeg.Cancelled()
     box = crop_box(mask, crop, *img.shape[:2])

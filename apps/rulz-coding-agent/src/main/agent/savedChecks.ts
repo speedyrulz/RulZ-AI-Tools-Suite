@@ -5,7 +5,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { resolve } from 'node:path'
 import type { CheckResultKind, SavedCheckInfo } from '@shared/types'
-import { describePageAction, pageTarget, parsePageActions, splitPagePath, type PageAction, type PageReport, type PageTarget } from './pageCheck'
+import { clip, describePageAction, LOCAL_HOST, pageTarget, parsePageActions, splitPagePath, type PageAction, type PageReport, type PageTarget } from './pageCheck'
 import { isInside, resolveInProject } from './pathGuard'
 
 /** Where a check's page is. A file keeps its query and #route ("index.html#/cart"; versions before that stored only the file). A server page keeps only its path (with query and #fragment): the host and port can change between runs. */
@@ -68,8 +68,6 @@ export const MIN_CHECK_MS = 3000
 export const isActive = (c: SavedCheck): boolean => !c.retiredAt
 
 export const newCheckId = (): string => `c${randomBytes(4).toString('hex')}`
-
-const LOCAL_HOST = /^(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)$/i
 
 /** The page as a short text: the server path, or the file. */
 export const pageLabel = (p: SavedCheckPage): string => (p.kind === 'server' ? `${p.path} on your app's server` : p.path)
@@ -191,7 +189,6 @@ export function couldNotRunReason(r: PageReport, ctx: JudgeContext = {}): string
 }
 
 const squash = (s: string): string => s.replace(/\s+/g, ' ').trim().toLowerCase()
-const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n)}…` : s)
 
 /**
  * The verdict on one run of a check: "works" when the steps ran, every expected text is there (case and spacing

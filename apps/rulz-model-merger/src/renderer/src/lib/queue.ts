@@ -106,13 +106,3 @@ export function queuePosition(entries: QueueEntry[], id: string): number | null 
 export function canRetry(e: QueueEntry): boolean {
   return queueEntryEnded(e.status) && (e.kind !== 'invalid' || e.rawKind !== null)
 }
-
-/** The progress of a job as a share 0..1 and a short text, from what the job stores hold; null when there is none to show. */
-export function progressText(p: { done: number; total: number } | { value: number; max: number } | null | undefined): { fraction: number; text: string } | null {
-  if (!p) return null
-  const done = 'done' in p ? p.done : p.value
-  const total = 'total' in p ? p.total : p.max
-  if (!Number.isFinite(done) || !Number.isFinite(total) || total <= 0) return null
-  const fraction = Math.min(1, Math.max(0, done / total))
-  return { fraction, text: `${Math.round(fraction * 100)}%` }
-}

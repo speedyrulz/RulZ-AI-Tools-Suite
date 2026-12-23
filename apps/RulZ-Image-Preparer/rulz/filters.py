@@ -84,13 +84,16 @@ def _color_noise(lab: np.ndarray, strength: float) -> None:
     _smooth_chroma(lab, radius, 0.0002 + 0.004 * s * s, min(1.0, 0.3 + s))
 
 
-def _jpeg_balanced(lab: np.ndarray, strength: float) -> None:
+def _jpeg_balanced(lab: np.ndarray, strength: float, gray: bool = False) -> None:
     """Fast: edge-preserving smoothing of lightness, plus color smoothing guided by lightness
     (JPEG stores color at half resolution, which leaves blocky color edges)."""
     # JPEG artifacts live on a fixed 8-pixel grid, so these sizes are in pixels, not relative.
     s = strength / 100.0
     lab[:, :, 0] = cv2.bilateralFilter(lab[:, :, 0] * 2.55, 7, 3.0 + 22.0 * s, 2.0 + 2.0 * s) / 2.55
-    _smooth_chroma(lab, round(3 + 5 * s), 5e-5 + 9.5e-4 * s * s, 1.0)
+    if gray:  # there's no color to smooth, only the conversion's rounding: more than half the time for nothing
+        lab[:, :, 1:] = 0.0
+    else:
+        _smooth_chroma(lab, round(3 + 5 * s), 5e-5 + 9.5e-4 * s * s, 1.0)
 
 
 def _jpeg_best(bgr: np.ndarray, strength: float, cancel=None) -> np.ndarray:
@@ -120,9 +123,11 @@ def _scale(dtype) -> float:
     return 255.0 if dtype == np.uint8 else 65535.0 if dtype == np.uint16 else 1.0
 
 
-def _to_float(img: np.ndarray) -> tuple[np.ndarray, float]:
-    scale = _scale(img.dtype)
-    return (img.astype(np.float32) / scale if scale != 1.0 else img.astype(np.float32)), scale
+def _to_float(img: np.ndarray) -> np.ndarray:
+    f, scale = img.astype(np.float32), _scale(img.dtype)
+    if scale != 1.0:
+        f /= np.float32(scale)  # in place, here and in _finish: a 24 MP picture is 288 MB at this depth
+    return f
 
 
 def is_noop(settings: dict) -> bool:
@@ -174,7 +179,7 @@ class Stage:
 
 
 def _float_bgr(img: np.ndarray, gray: bool) -> np.ndarray:
-    f, _ = _to_float(img if gray else img[:, :, :3])
+    f = _to_float(img if gray else img[:, :, :3])
     return cv2.cvtColor(f.reshape(f.shape[:2]), cv2.COLOR_GRAY2BGR) if gray else f
 
 
@@ -197,8 +202,9 @@ def _prepare(img: np.ndarray, jpeg: int, mode: str, shadow, cleaned: np.ndarray 
                 cleaned = np.ascontiguousarray(_jpeg_best(f, jpeg, cancel))
             else:
                 lab = cv2.cvtColor(f, cv2.COLOR_BGR2Lab)
-                _jpeg_balanced(lab, jpeg)
+                _jpeg_balanced(lab, jpeg)  # not as `gray`: the lift would turn that rounding into up to 2 levels
                 cleaned = cv2.cvtColor(lab, cv2.COLOR_Lab2BGR)
+                del lab  # not kept through the lift: 288 MB for a 24 MP picture
         f, jpeg = cleaned, 0
     else:
         f, cleaned = _float_bgr(img, gray), None
@@ -210,7 +216,7 @@ def _prepare(img: np.ndarray, jpeg: int, mode: str, shadow, cleaned: np.ndarray 
         f = lift_shadows(f, shadow, lighting)  # a new picture: `cleaned` is never changed
     lab = cv2.cvtColor(f, cv2.COLOR_BGR2Lab)
     if jpeg:  # Balanced without shadow areas: straight in Lab
-        _jpeg_balanced(lab, jpeg)
+        _jpeg_balanced(lab, jpeg, gray)
     return Stage(lab, gray, alpha, _scale(img.dtype), img.dtype, img.shape), cleaned, lighting
 
 
@@ -222,10 +228,14 @@ def _finish(stage: Stage, color: int, detail: int, keep: bool = False) -> np.nda
     if detail:
         _detail(lab, detail)
 
-    out = np.clip(cv2.cvtColor(lab, cv2.COLOR_Lab2BGR), 0.0, 1.0)
+    out = cv2.cvtColor(lab, cv2.COLOR_Lab2BGR)
+    np.clip(out, 0.0, 1.0, out=out)
     if stage.gray:
         out = cv2.cvtColor(out, cv2.COLOR_BGR2GRAY).reshape(stage.shape)
-    out = np.round(out * stage.scale).astype(stage.dtype) if stage.scale != 1.0 else out.astype(stage.dtype)
+    if stage.scale != 1.0:
+        out *= np.float32(stage.scale)
+        np.rint(out, out=out)
+    out = out.astype(stage.dtype, copy=False)
     if stage.alpha is not None:
         out = np.concatenate([out, stage.alpha], axis=2)
     return out
@@ -266,15 +276,24 @@ def process_crop(img: np.ndarray, box: tuple[int, int, int, int], settings: dict
     """process(img)[box], but when it gives the same picture only the box plus a margin is cleaned up.
 
     Color noise removal (its filter size follows the picture size) and shadow areas (measured over the
-    whole picture) need the whole picture. cancel: see process().
+    whole picture) need the whole picture; only the steps after them are done on the box. cancel: see process().
     """
     x0, y0, x1, y1 = box
     shadow = shadow if shadow is not None and shadow.active else None
-    if shadow is not None or _color_setting(img, settings) > 0:
-        return np.ascontiguousarray(process(img, settings, mode, shadow=shadow, cancel=cancel)[y0:y1, x0:x1])
+    color = _color_setting(img, settings)
     h, w = img.shape[:2]
     # snapped to the 8-px grid so JPEG blocks stay where the filters expect them
     mx0, my0 = max(0, x0 - REGION_MARGIN) // 8 * 8, max(0, y0 - REGION_MARGIN) // 8 * 8
     mx1, my1 = min(w, x1 + REGION_MARGIN), min(h, y1 + REGION_MARGIN)
-    out = process(np.ascontiguousarray(img[my0:my1, mx0:mx1]), settings, mode, cancel=cancel)
+    if shadow is not None or color > 0:
+        stage = _prepare(img, settings.get("jpeg", 0), mode, shadow, cancel=cancel)[0]
+        if color:
+            _color_noise(stage.lab, color)
+        stage.lab = stage.lab[my0:my1, mx0:mx1].copy()  # a copy, so the whole picture's can go
+        if stage.alpha is not None:
+            stage.alpha = stage.alpha[my0:my1, mx0:mx1]
+        stage.shape = stage.lab.shape[:2] + stage.shape[2:]
+        out = _finish(stage, 0, settings.get("detail", 0))
+    else:
+        out = process(np.ascontiguousarray(img[my0:my1, mx0:mx1]), settings, mode, cancel=cancel)
     return np.ascontiguousarray(out[y0 - my0:y1 - my0, x0 - mx0:x1 - mx0])

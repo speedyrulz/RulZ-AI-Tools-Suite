@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import threading
 import time
 from pathlib import Path
@@ -18,7 +17,7 @@ from typing import Any
 
 from image_detection.rubrics import TAG_ID_RE
 
-from .storage import REPLACE_TRIES, _unlink_quietly, json_bytes
+from .storage import _unlink_quietly, json_bytes, move_aside, replace_retrying
 
 log = logging.getLogger("crawler_app.checklists")
 
@@ -108,13 +107,8 @@ class ChecklistStore:
                 return [{k: e[k] for k in _FIELDS} for e in doc["checklists"] if _entry_ok(e)]
             if all(_entry_ok(e) for e in doc["checklists"]):
                 return [{k: e[k] for k in _FIELDS} for e in doc["checklists"]]
-        aside = self.path.with_name(f"{self.path.name}.bad-{time.strftime('%Y%m%d-%H%M%S')}")
-        n = 2
-        while aside.exists():  # two bad files in one second
-            aside = self.path.with_name(f"{self.path.name}.bad-{time.strftime('%Y%m%d-%H%M%S')}-{n}")
-            n += 1
         try:
-            os.replace(self.path, aside)
+            aside = move_aside(self.path)
         except OSError as e:
             # Not moved, so the next save would overwrite it: refuse instead.
             raise ChecklistError(500, f"The saved checklists file is damaged and could not be moved aside: {e}")
@@ -128,14 +122,7 @@ class ChecklistStore:
         tmp = self.path.with_name(self.path.name + ".part")
         try:
             tmp.write_bytes(json_bytes({"version": VERSION, "checklists": entries}, indent=2))
-            for attempt in range(REPLACE_TRIES):
-                try:
-                    os.replace(tmp, self.path)
-                    return
-                except PermissionError:
-                    if attempt == REPLACE_TRIES - 1:
-                        raise
-                    time.sleep(0.05)
+            replace_retrying(tmp, self.path)
         except OSError as e:
             _unlink_quietly(tmp)
             raise ChecklistError(500, f"Could not save the checklists: {e}")

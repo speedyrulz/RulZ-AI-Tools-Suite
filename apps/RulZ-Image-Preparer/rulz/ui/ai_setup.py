@@ -6,12 +6,9 @@ from __future__ import annotations
 
 import importlib
 import importlib.metadata
-import http.client
 import re
 import sys
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 from PySide6.QtCore import QProcess, QThread, Signal
@@ -79,6 +76,11 @@ class _Download(QThread):
 
     def _fetch(self, url: str, part: Path, size: int, base: int, total: int):
         """Gets url into part (resuming a part already there) until it holds `size` bytes."""
+        # Here, not at the top: only this one-time download needs them, and they took ~55 ms of every start.
+        import http.client
+        import urllib.error
+        import urllib.request
+
         last_new_byte = time.monotonic()
         fails = 0
         restarts = 0
@@ -345,6 +347,23 @@ class _SetupDialog(QDialog):
                     _orphans.remove(dl)
         super().reject()
 
+    def done(self, r):
+        # The download's last signal came from inside its run(): it must have ended before this window, which holds
+        # it, is deleted (see _set_up). One that Cancel left running is held by _orphans instead.
+        if self._dl is not None and self._dl not in _orphans:
+            self._dl.wait()
+        super().done(r)
+
+
+def _set_up(dialog: type[_SetupDialog], parent) -> bool:
+    """Run a setup window; True when it finished. Deleted afterwards: it is the main window's child, and each one
+    opened (also a cancelled one) stayed in memory until the app closed."""
+    dlg = dialog(parent)
+    try:
+        return dlg.exec() == QDialog.Accepted
+    finally:
+        dlg.deleteLater()
+
 
 class AISetupDialog(_SetupDialog):
     title = "Set up Best quality mode"
@@ -412,7 +431,7 @@ def ensure_ready(parent) -> bool:
     """True when Best quality can run; otherwise offers the setup and returns its outcome."""
     if ai_jpeg.status() == ai_jpeg.READY:
         return True
-    return AISetupDialog(parent).exec() == QDialog.Accepted and ai_jpeg.status() == ai_jpeg.READY
+    return _set_up(AISetupDialog, parent) and ai_jpeg.status() == ai_jpeg.READY
 
 
 def cpu_warning() -> str:
@@ -428,4 +447,4 @@ def ensure_crop_ready(parent) -> bool:
     """True when Auto crop can run; otherwise offers the setup and returns its outcome."""
     if ai_mask.status() == ai_mask.READY:
         return True
-    return CropSetupDialog(parent).exec() == QDialog.Accepted and ai_mask.status() == ai_mask.READY
+    return _set_up(CropSetupDialog, parent) and ai_mask.status() == ai_mask.READY
