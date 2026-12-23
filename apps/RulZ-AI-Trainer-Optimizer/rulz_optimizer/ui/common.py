@@ -662,9 +662,11 @@ def build_main_page() -> None:
     ui.add_css(new_style.css())  # scoped to body.rz-new: it changes nothing while the page is in the old look
     ui.add_head_html(new_style.head_html(state.new))
     try:
-        _pages[ui.context.client.id] = state
+        cid = ui.context.client.id
+        _pages[cid] = state
         # on_delete, not on_disconnect: a page that lost its connection for a moment comes back as the same client
-        ui.context.client.on_delete(lambda cid=ui.context.client.id: _pages.pop(cid, None))
+        # no parameter: NiceGUI fills a handler's only one with the client, default or not, and the page stayed for good
+        ui.context.client.on_delete(lambda: _pages.pop(cid, None))
     except Exception:  # noqa: BLE001  (no client: a test that builds a page by hand)
         pass
     rail_slot = ui.element("div").classes("rz-new-only")  # the new look's rail and top bar, built on first use
