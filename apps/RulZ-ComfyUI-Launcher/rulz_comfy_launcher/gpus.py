@@ -14,6 +14,8 @@ from dataclasses import dataclass
 
 from PySide6.QtCore import QObject, QProcess, QTimer, Signal
 
+from .sysexe import system_exe
+
 _QUERY = "index,uuid,name,pci.bus_id,memory.used,memory.total,utilization.gpu,temperature.gpu"
 
 
@@ -95,11 +97,19 @@ def pick_least_used(gpus: list[GpuInfo], allowed_uuids: list[str],
 
 
 def find_nvidia_smi() -> str:
+    if sys.platform != "win32":
+        return shutil.which("nvidia-smi") or ""
+    # Windows' own folder first: a lookup by name finds an nvidia-smi.exe planted in the working folder.
+    fixed = system_exe("nvidia-smi.exe")
+    if os.path.isabs(fixed):
+        return fixed
     found = shutil.which("nvidia-smi")
-    if found:
+    if found and os.path.isabs(found):   # one from the working folder comes back as .\\nvidia-smi.exe
         return found
-    candidate = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "nvidia-smi.exe")
-    return candidate if os.path.exists(candidate) else ""
+    # Where drivers before about 2020 put it.
+    old = os.path.join(os.environ.get("ProgramW6432") or os.environ.get("ProgramFiles") or r"C:\Program Files",
+                       "NVIDIA Corporation", "NVSMI", "nvidia-smi.exe")
+    return old if os.path.isfile(old) else ""
 
 
 def read_once(timeout_seconds: float = 5.0) -> list[GpuInfo] | None:
@@ -143,6 +153,7 @@ class GpuMonitor(QObject):
         self._reading: list[GpuInfo] = []   # the cards of the reading that is coming in
         self._proc: QProcess | None = None
         self._wanted = False
+        self._failed_runs = 0   # processes in a row that ended without reading a card
         self._restart = QTimer(self)
         self._restart.setSingleShot(True)
         self._restart.timeout.connect(self._start_process)
@@ -198,6 +209,7 @@ class GpuMonitor(QObject):
             info = parse_gpu_line(raw.decode("utf-8", errors="replace"))
             if info is None:
                 continue
+            self._failed_runs = 0
             # One line per card, in index order: a line that does not go up starts the next reading, and a
             # card that was not in the finished one is gone.
             if self._reading and info.index <= self._reading[-1].index:
@@ -221,5 +233,11 @@ class GpuMonitor(QObject):
         if self._proc is not None:
             self._proc.deleteLater()
             self._proc = None
+        self._failed_runs += 1
+        if self._failed_runs >= 2 and self._gpus:
+            # The run after this one gave nothing either (the driver crashed, the card is gone): old numbers
+            # must not look live, nor choose the card of a start.
+            self._gpus = {}
+            self.updated.emit()
         if self._wanted:
             self._restart.start(5000)

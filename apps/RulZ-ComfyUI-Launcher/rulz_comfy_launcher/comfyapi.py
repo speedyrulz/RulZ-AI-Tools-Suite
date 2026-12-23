@@ -8,6 +8,7 @@ notices a server that stopped answering, so a stuck server is not mistaken for a
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass
 from time import monotonic
 
@@ -79,7 +80,7 @@ def parse_queue_size(data) -> tuple[int, int] | None:
 def _int(value, default: int = 0) -> int:
     if isinstance(value, bool):
         return default
-    if isinstance(value, (int, float)):
+    if isinstance(value, int) or (isinstance(value, float) and math.isfinite(value)):   # JSON's 1e999, NaN
         return int(value)
     return default
 
@@ -110,7 +111,7 @@ def parse_system_stats(data) -> tuple[DeviceStatus, ...] | None:
 def _loads(raw: bytes):
     try:
         return json.loads(bytes(raw).decode("utf-8", "replace"))
-    except ValueError:
+    except (ValueError, RecursionError):   # RecursionError: lists nested thousands deep
         return None
 
 
@@ -152,9 +153,12 @@ class StatusPoller(QObject):
     _FULL_QUEUE = "/queue"
 
     def __init__(self, interval_ms: int = 5000, timeout_ms: int = 3000, fail_limit: int = 3,
-                 parent: QObject | None = None):
+                 parent: QObject | None = None, *, deadline_ms: int = 30000,
+                 max_bytes: int = 64 * 1024 * 1024):
         super().__init__(parent)
-        self._timeout_ms = int(timeout_ms)
+        self._timeout_ms = int(timeout_ms)       # without any new data
+        self._deadline_ms = int(deadline_ms)     # for a whole answer, also one that keeps trickling
+        self._max_bytes = int(max_bytes)         # a long /queue is a few MB
         self._fail_limit = max(1, int(fail_limit))
         self._watches: dict[str, _Watch] = {}
         self._nam = QNetworkAccessManager(self)
@@ -218,6 +222,10 @@ class StatusPoller(QObject):
             # The user's own server on this PC, often with a self-signed certificate.
             reply.sslErrors.connect(lambda _errs, r=reply: r.ignoreSslErrors())
         reply.finished.connect(lambda: self._on_finished(w, kind, reply, path))
+        # An aborted reply finishes with an error: a failed round. The timer goes with the reply.
+        reply.downloadProgress.connect(
+            lambda received, _total, r=reply: r.abort() if received > self._max_bytes else None)
+        QTimer.singleShot(self._deadline_ms, reply, reply.abort)
 
     def _abort(self, w: _Watch) -> None:
         replies, w.replies = list(w.replies.values()), {}
