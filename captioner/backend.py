@@ -16,7 +16,7 @@ from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QImageReader, QPainter
 
 from . import check, decode_gate, folder_settings, placeholders, video, winjob
-from .config import VIDEO_SYSTEM, VIDEO_USER
+from .config import SECRET_ARGS, VIDEO_SYSTEM, VIDEO_USER
 from .lazy_requests import requests
 
 CREATE_NO_WINDOW = 0x08000000
@@ -230,7 +230,7 @@ class ServerManager:
             env = self.server_env(env_over)
             tag = f"[:{port}"
             tag += f" GPU {env_over['CUDA_VISIBLE_DEVICES']}]" if env_over else "]"
-            log(f"{tag} launching: {' '.join(cmd)}")
+            log(f"{tag} launching: " + SECRET_ARGS.sub(r"\1***", " ".join(cmd)))
             with self._lock:  # stop() can't miss a process launched while it runs
                 if self._cancelled(gen):
                     raise StartCancelled("Cancelled")
@@ -326,6 +326,24 @@ class ServerManager:
         self._kill([p for p, _ in procs])
 
 
+def _default_scheme(address):
+    """http or https for an address typed without one: http for a server on this PC or network (or with a port of
+    its own), https for a hosted one, so the API key and the images never go there unencrypted."""
+    try:
+        parts = urlsplit("//" + address)
+        host, port = parts.hostname or "", parts.port
+    except ValueError:
+        return "http"
+    if port is not None:
+        return "https" if port == 443 else "http"
+    try:
+        ip = ipaddress.ip_address(host)
+        return "http" if ip.is_private or ip.is_loopback or ip.is_link_local else "https"
+    except ValueError:
+        local = "." not in host or host.endswith((".local", ".lan", ".localhost", ".home.arpa", ".internal"))
+        return "http" if local else "https"
+
+
 def external_endpoints(s):
     out = []
     for line in s["external_urls"].replace(",", "\n").splitlines():
@@ -334,8 +352,9 @@ def external_endpoints(s):
             u = u[:-len("/chat/completions")].rstrip("/")
         if u:
             if "://" not in u:  # "localhost:1234": requests has no way to send to it
-                u = "http://" + u
-            if not u.endswith("/v1"):
+                u = f"{_default_scheme(u)}://{u}"
+            # a base URL with a version of its own (.../v1beta/openai, .../api/v3) is used as it is
+            if not re.search(r"/v\d+\w*(/|$)", u.split("://", 1)[1]):
                 u += "/v1"
             out.append({"url": u, "model": s["external_model"] or "default",
                         "slots": max(1, int(s["slots_per_server"])), "name": u})
@@ -546,7 +565,13 @@ _IMAGE_WORDS = re.compile(r"image|media|multimodal|mmproj|vision|picture|frame|v
 def _read_reply(r):
     """(text, finish_reason) of a 200 reply. Some servers send an error, or nothing, with status 200: then the
     server's own words are raised, instead of "'choices'"."""
-    data = r.json()
+    try:
+        data = r.json()
+    except ValueError:  # a web page, or nothing: InvalidJSONError is not retried
+        began = " ".join(str(getattr(r, "text", "") or "").split())[:200] or "(nothing)"
+        raise requests.exceptions.InvalidJSONError(
+            "The reply is not from an OpenAI-compatible server. Check the server's address (Endpoint URLs in "
+            f"Settings ▸ Backend). It sent: {began}") from None
     choices = data.get("choices") if isinstance(data, dict) else None
     choice = choices[0] if isinstance(choices, list) and choices else None
     message = choice.get("message") if isinstance(choice, dict) else None
@@ -573,6 +598,9 @@ def request_caption(ep, image_b64, system, user, s, session):
         {"type": "text", "text": user or ("Describe this video clip." if len(frames) > 1 else "Describe this image.")},
         *({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + b64}} for b64 in frames),
     ]})
+    if not s["api_key"].isascii():  # it can't go into a request, and the error for that doesn't name the key
+        raise RuntimeError("The API key in Settings ▸ Backend has a character no key has, such as … or •. It may be "
+                           "the shortened key a web page shows: paste the whole key.")
     headers = {"Authorization": "Bearer " + s["api_key"]} if s["api_key"] else {}
     body = {"model": ep["model"], "messages": msgs, "temperature": float(s["temperature"]), "stream": False}
     budget = int(s["thinking_budget"])

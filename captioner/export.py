@@ -105,6 +105,13 @@ def _volume_name(shown):
     return name or "images"
 
 
+def _count_in(name):
+    """The repeat count a folder name carries (5_anna: 5), or None. A number above MAX_REPEAT is a year or a date
+    (2024_trip), part of the name."""
+    m = REPEAT_RE.match(name)
+    return int(m.group(1)) if m and int(m.group(1)) <= MAX_REPEAT else None
+
+
 def layout(folders, repeats=None):
     """{folder key: exported path parts} for `folders` ({folder key: shown path}). Every source folder keeps
     its own name: the folders are laid out below their common ancestor (one level up when that ancestor is
@@ -140,6 +147,8 @@ def layout(folders, repeats=None):
             taken[name.casefold()] = k
             rel[k] = (name,)
             starts[k] = len(v) - 1
+    # with a repeat anywhere the Trainer's Folder repeats is turned on, and it would read 2024_trip as 2024 times
+    used = any(repeats.get(k, 1) > 1 for k in folders) or any((_count_in(c) or 0) > 1 for v in rel.values() for c in v)
     out, resolved, taken = {}, {}, set()
     for k in sorted(rel, key=lambda x: (len(parts[x]), cf[x])):  # ancestors first
         full, final = parts[k], ()
@@ -152,10 +161,12 @@ def layout(folders, repeats=None):
             rk = fs.key_of(Path(*full[:end]))
             source = rk in folders
             cnt = repeats.get(rk, 1) if source else 1
-            m = REPEAT_RE.match(comp)
+            own = _count_in(comp)
+            above = _inherited(final)
             if cnt > 1:
-                name = f"{cnt}_{comp[m.end(1) + 1:] if m else comp}"
-            elif source and not m and _inherited(final) > 1:
+                name = f"{cnt}_{comp.split('_', 1)[1] if own is not None else comp}"
+            elif source and own is None and ((used and REPEAT_RE.match(comp)) or 1 < above
+                                             and (used or above <= MAX_REPEAT)):
                 name = f"1_{comp}"  # RulZ Trainer uses the nearest N_ folder: say "once" for this one
             else:
                 name = comp
@@ -211,7 +222,7 @@ def build_plan(items, repeats=None, leave_flagged=False):
         plan.not_trainer += os.path.splitext(path)[1].lower() not in TRAINER_EXTS
     plan.folders = sorted(((k, shown[k], counts[k], os.sep.join(lay[k])) for k in shown),
                           key=lambda t: t[1].lower())
-    plan.repeats_used = any(REPEAT_RE.match(p) for k in lay for p in lay[k])
+    plan.repeats_used = any(_count_in(p) is not None for k in lay for p in lay[k])
     return plan
 
 

@@ -34,7 +34,6 @@ _NUMBERS = {"temperature": (0, 2, False), "max_tokens": (16, 8192, True), "max_i
             "thinking_budget": (-1, 32768, True)}  # low, high, whole numbers only
 _FLAGS = ("disable_thinking", "single_line")
 _TEXTS = ("system", "user", "prefix", "suffix")
-_SECRET = re.compile(r"(--(?:api-key|api-key-file|hf-token)\s+)\S+", re.I)
 
 
 def read_settings() -> dict:
@@ -137,7 +136,7 @@ def _qt():
 
 
 def _log(line: str) -> None:
-    print(_SECRET.sub(r"\1***", str(line)), file=sys.stderr, flush=True)
+    print(config.SECRET_ARGS.sub(r"\1***", str(line)), file=sys.stderr, flush=True)
 
 
 def _sentence(text: str) -> str:
@@ -264,9 +263,7 @@ class _Captions:
     def _save_state(self) -> None:
         data = {"asked": [r.item.id for r in self.recs if r.asked], "cut": [r.item.id for r in self.recs if r.cut],
                 "refused": sorted(self.refused)}
-        tmp = self.state.with_name(self.state.name + ".part")
-        tmp.write_text(json.dumps(data), encoding="utf-8")
-        os.replace(tmp, self.state)
+        rj._write_file(self.state, json.dumps(data).encode("utf-8"))  # tries again while a scanner has it open
 
     # -- the work
     def go(self) -> None:

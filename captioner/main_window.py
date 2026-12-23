@@ -1,3 +1,4 @@
+import html
 import os
 import subprocess
 import threading
@@ -32,6 +33,7 @@ from .settings_dialog import SettingsDialog
 from .terms_panel import TermsPanel
 from .vast_dialog import VastDialog
 from .vast_engine import VastEngine
+from .wheel import guard_combo
 
 MANAGED_KEYS = ("llama_server", "model", "mmproj", "gpus", "gpu_mode", "tensor_split", "ctx_size", "ngl",
                 "slots_per_server", "extra_args", "base_port", "disable_thinking", "thinking_budget")
@@ -257,6 +259,7 @@ class MainWindow(QMainWindow):
         w = self.prompt_widget = QWidget()
         v = QVBoxLayout(w)
         self.prompt_combo = QComboBox()
+        guard_combo(self.prompt_combo)  # another entry replaces the prompt being typed
         self.prompt_combo.currentIndexChanged.connect(self._prompt_selected)
         self._sections = []  # (label, the old look's text, the new look's)
         v.addWidget(self._section("SAVED PROMPTS", "Saved prompts"))
@@ -439,6 +442,12 @@ class MainWindow(QMainWindow):
         name, ok = QInputDialog.getText(self, "Save prompt", "Name:", text=self.prompt_combo.currentText())
         name = name.strip()
         if not ok or not name:
+            return
+        # the prompt that is selected may be saved over, as with Save; another one only after a question
+        i = self.prompt_combo.currentIndex()
+        current = self.prompts[i]["name"] if 0 <= i < len(self.prompts) else None
+        if name != current and any(p["name"] == name for p in self.prompts) and QMessageBox.question(
+                self, "Save prompt", f"Replace the saved prompt '{name}'?") != QMessageBox.Yes:
             return
         entry = {"name": name, "system": self.sys_edit.toPlainText(), "user": self.user_edit.toPlainText().strip()}
         for i, p in enumerate(self.prompts):
@@ -707,6 +716,30 @@ class MainWindow(QMainWindow):
                 self.grid.closeEditor(ed, QAbstractItemDelegate.NoHint)
         return True
 
+    def _save_kept(self, paths=None):
+        """Try again to save the typed captions whose save failed before (their box said the text is kept), of these
+        images or of all. Returns the images whose text still can't be saved."""
+        left = []
+        for row, it in enumerate(self.model.items):
+            typed = it.get("unsaved")
+            if typed is None or (paths is not None and it["path"] not in paths):
+                continue
+            try:
+                self.model.setData(self.model.index(row), typed)
+            except RuntimeError as e:
+                self._log(str(e))
+                left.append(it["path"])
+        return left
+
+    def _may_drop_typed(self, title, ask, paths=None):
+        """True when no typed caption is lost by going on: all are saved now, or the user gives them up."""
+        left = self._save_kept(paths)
+        if not left:
+            return True
+        names = "\n".join(os.path.basename(p) for p in left[:5]) + ("\n…" if len(left) > 5 else "")
+        return QMessageBox.question(self, title, f"{len(left)} caption(s) you typed could not be saved:\n\n{names}"
+                                    f"\n\n{ask}") == QMessageBox.Yes
+
     def send_folder_to_trainer(self):
         """File > Send folder to RulZ AI Trainer: the folder the listed images lie in. The Trainer reads the whole
         folder, so before asking the launcher this looks (on a thread of its own) for images in it that are not in the
@@ -802,6 +835,8 @@ class MainWindow(QMainWindow):
             if not self._save_open_editors():  # Qt drops an open box with its card, unsaved
                 self.statusBar().showMessage("Nothing was removed: a caption could not be saved", 8000)
                 return
+            if not self._may_drop_typed("Remove images", "Remove the image(s) and drop that text?", gone):
+                return
             rows = [self.model.index_of[p] for p in gone if p in self.model.index_of]
             # don't spend GPU time on images that are off the list
             if self.job_engine.active:
@@ -818,6 +853,8 @@ class MainWindow(QMainWindow):
         if (self.model.items or self.adding) and QMessageBox.question(self, "Clear list", "Remove all images from the list?\n(Files on disk are not touched.)") == QMessageBox.Yes:
             if not self._save_open_editors():  # the text typed there would go with the list
                 self.statusBar().showMessage("The list was not cleared: a caption could not be saved", 8000)
+                return
+            if not self._may_drop_typed("Clear list", "Clear the list and drop that text?"):
                 return
             self.add_gen += 1  # images still being scanned are dropped too
             self._no_job_note()
@@ -1509,13 +1546,24 @@ class MainWindow(QMainWindow):
         items = [self.model.items[r] for r in rows]
         dlg = CompareDialog([it["path"] for it in items], rows, [it["caption"] for it in items], self.prompts,
                             (self.sys_edit.toPlainText(), self.user_edit.toPlainText().strip()),
-                            self._compare_endpoints, self._apply_changes, s, self)
+                            self._compare_endpoints, self._save_compared, s, self)
         dlg.cut_saved = self._compare_cut_off
         if clips:
             dlg.setWindowTitle(f"{dlg.windowTitle()} ({clips} clip(s) left out: Compare works on images only)")
             self.statusBar().showMessage(f"Compare prompts left out {clips} clip(s): it works on images only", 6000)
         dlg.exec()
         dlg.deleteLater()
+
+    def _save_compared(self, changes, label):
+        """_apply_changes for Compare prompts. Its window closes after saving, so a caption that was not saved goes
+        into the log, as one of a job does."""
+        paths = [(self.model.items[r]["path"], text) for r, text in changes]
+        result = self._apply_changes(changes, label)
+        for path, text in paths:
+            row = self.model.index_of.get(path)
+            if row is None or self.model.items[row]["caption"] != tidy(text):
+                self._log(f"Compare prompts: caption of {os.path.basename(path)} not saved: {text}")
+        return result
 
     def _compare_cut_off(self, path, text):
         """Compare prompts saved a caption that hit the token limit: warn and mark it, as a job does."""
@@ -1705,10 +1753,15 @@ class MainWindow(QMainWindow):
         self._post_job_note(reason)  # before the box below: it stays open until you are back at the PC
         if reason:
             self._log(reason.replace("\n\n", " "))
+            # part of it can come from the rented machine: never shown as HTML, which could load a file or a share
+            if "<" in reason:
+                reason = "<p>" + html.escape(reason).replace("\n", "<br>") + "</p>"
             QMessageBox.warning(self, "Caption on vast.ai" if remote else "Captioning stopped", reason)
 
     def closeEvent(self, e):
-        if self.engine.active and QMessageBox.question(self, "Quit", "Captioning is in progress. Quit anyway?") != QMessageBox.Yes:
+        # also while the model still loads for a job that waits for it
+        if (self.engine.active or self.pending_job) and QMessageBox.question(
+                self, "Quit", "Captioning is in progress. Quit anyway?") != QMessageBox.Yes:
             e.ignore()
             return
         if self.vast.active:
@@ -1720,6 +1773,10 @@ class MainWindow(QMainWindow):
                     "destroyed instead (nothing of yours is on it yet).") != QMessageBox.Yes:
                 e.ignore()
                 return
+        if not self._typed_done():  # before anything is stopped
+            e.ignore()
+            return
+        if self.vast.active:
             self.vast.abandon()
         self._closing = True  # what other apps hand over is not shown any more
         for t in (self._recv_timer, self._recv_drain):
@@ -1741,10 +1798,33 @@ class MainWindow(QMainWindow):
                 self.servers.stop()
         e.accept()
 
+    def _typed_done(self):
+        """Before quitting: save every typed caption. False when one can't be saved and the user wants to stay."""
+        saved = self._save_open_editors()  # says which one failed
+        left = self._save_kept()
+        if saved and not left:
+            return True
+        if QMessageBox.question(self, "Quit", "A caption you typed could not be saved (see the log). Quit without "
+                                "it?") != QMessageBox.Yes:
+            return False
+        for path in left:
+            self.model.forget_unsaved(path)
+        docs = [ed.document() for ed in self.grid.viewport().findChildren(CaptionEditor)]
+        try:
+            docs += [self._preview.edit.document()] if self._preview is not None else []
+        except RuntimeError:  # the window is already deleted
+            pass
+        for doc in docs:  # or closing them would try to save, and warn, again
+            doc.setModified(False)
+        return True
+
     # ------------------------------------------------------------------ Caption on vast.ai
     def caption_on_vast(self):
         if self._busy():
             self.statusBar().showMessage("A captioning job is running: wait for it or stop it first", 4000)
+            return
+        if missing := vast.missing_ssh():  # before anything is rented
+            QMessageBox.warning(self, "Caption on vast.ai", missing)
             return
         self._commit_open_editors()
         self._apply_search()
