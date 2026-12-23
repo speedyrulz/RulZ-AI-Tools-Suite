@@ -67,7 +67,7 @@ const service = (over: Partial<DatasetDeps> = {}): DatasetService => {
   })
 }
 const onDisk = (id: string): DatasetRun => JSON.parse(readFileSync(join(dir, 'datasets', `${id}.json`), 'utf8'))
-const until = (ok: () => boolean | Promise<boolean>): Promise<void> => vi.waitFor(async () => expect(await ok()).toBe(true), { timeout: 10_000, interval: 5 })
+const until = (ok: () => boolean | Promise<boolean>, timeout = 10_000): Promise<void> => vi.waitFor(async () => expect(await ok()).toBe(true), { timeout, interval: 5 })
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'rulz-opt-dataset-'))
@@ -118,22 +118,25 @@ describe('a dataset run', () => {
   it('still counts as unsaved while the file is being written, so closing the app then waits for it', async () => {
     holdFrom = 2
     const s = service()
-    const { id } = await s.create({ title: 'T', config, inputs: inputs(3) })
+    const { id } = await s.create({ title: 'T', config, inputs: inputs(4) })
     await s.start(id)
     await until(() => held.length === 1)
     let letGo = (): void => undefined
     h.hold = new Promise((r) => (letGo = r))
     const before = h.writes.length
-    // The wait is over and the write has begun, but it has not ended.
-    await until(() => h.writes.length > before)
+    // On a slow PC the first two items may have been saved by now, so a third one finishes: a save comes in any case.
+    held[0]()
+    await until(() => held.length === 2)
+    // The wait is over and the write has begun, but it has not ended. (After a slow save the app waits up to 30 s.)
+    await until(() => h.writes.length > before, 35_000)
     expect(s.unsaved).toBe(true)
     const flushed = s.flush()
     letGo()
     await flushed
-    expect(onDisk(id).items.filter((i) => i.state === 'done')).toHaveLength(2)
+    expect(onDisk(id).items.filter((i) => i.state === 'done')).toHaveLength(3)
     expect(s.unsaved).toBe(false)
     await s.stopAll()
-  })
+  }, 60_000)
 
   it('writes finished items after a while during a run', async () => {
     holdFrom = 2
