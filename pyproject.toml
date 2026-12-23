@@ -22,4 +22,4 @@ rulz-ai-trainer-optimizer = "rulz_optimizer.main:main"
 include = ["rulz_optimizer*"]
 
 [tool.setuptools.package-data]
-rulz_optimizer = ["static/*"]
+rulz_optimizer = ["static/*", "ui/design/*"]
