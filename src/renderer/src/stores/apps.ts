@@ -9,6 +9,8 @@ import { errorMessage, invoke, on } from '../lib/api'
 import { applyThemeClass, initialTheme } from '../lib/theme'
 
 const LOG_LIMIT = 3000
+/** As in the main process (LOG_SLACK in apps.ts there). */
+const LOG_SLACK = 500
 const FINISHED = new Set(['done', 'error', 'cancelled'])
 let initialized = false
 
@@ -79,7 +81,7 @@ export const useApps = create<AppsState>((set, get) => ({
     initialized = true
     on('apps:changed', (apps) => set({ apps }))
     // A batch of lines (pip can print hundreds a second) is one store update.
-    on('job:log', (lines) => set((s) => ({ logs: appendLogLines(s.logs, lines, LOG_LIMIT) })))
+    on('job:log', (lines) => set((s) => ({ logs: appendLogLines(s.logs, lines, LOG_LIMIT, LOG_SLACK) })))
     on('job:update', (job) => {
       const prev = get().jobs[job.appId]
       // A new job starts with a fresh log.
