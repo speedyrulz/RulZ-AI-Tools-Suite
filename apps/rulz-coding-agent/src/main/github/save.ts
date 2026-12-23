@@ -12,7 +12,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, join, parse, resolve, sep } from 'node:path'
 import type { GithubPlan, GithubProblem, GithubRepoInfo, GithubSaved, GithubStatus, TaskRecord } from '@shared/types'
 import { projectKey } from '../project/store'
-import { excludeLine, FIXED_EXCLUDES, fixedExcludeOf, leftOutBy, MAX_HITS_PER_FILE, scanBlob, scanText } from './secrets'
+import { excludeLine, FIXED_EXCLUDES, fixedExcludeOf, leftOutMatcher, MAX_HITS_PER_FILE, scanBlob, scanText } from './secrets'
 import { credentialHelper, findPrograms, ghEnv, gitEnv, gitVersionOk, OLD_GIT, type Programs, type RunResult, type Runner } from './tools'
 
 /** The project as the save sees it: its folder, its saved data (read and written), and how to save that data. */
@@ -618,7 +618,7 @@ export class GithubSaver {
   private async stage(
     p: Programs,
     t: SaveTarget
-  ): Promise<{ blobs: { path: string; sha: string; size: number }[]; nested: string[]; ownerLeftOut: string[]; problems: GithubProblem[] }> {
+  ): Promise<{ blobs: { path: string; sha: string; size: number }[]; nested: string[]; problems: GithubProblem[] }> {
     const root = t.root
     await this.gitOk(p, root, ['read-tree', '--empty'])
     const problems: GithubProblem[] = []
@@ -636,7 +636,8 @@ export class GithubSaver {
     const fileSizes = await sizesOf(listed.map((f) => join(root, f)))
     const big = listed.filter((_f, i) => fileSizes[i] > this.maxFileBytes)
     // One the owner left out (a .gitignore `!` can let it back in) is simply not taken.
-    for (const f of big) if (!leftOutBy(f, t.data.githubLeftOut ?? [])) problems.push({ file: f, what: `over ${Math.round(this.maxFileBytes / 1024 / 1024)} MB` })
+    const leftOut = leftOutMatcher(t.data.githubLeftOut ?? [])
+    for (const f of big) if (!leftOut(f)) problems.push({ file: f, what: `over ${Math.round(this.maxFileBytes / 1024 / 1024)} MB` })
     const nested: string[] = []
     const spec = join(this.gitDirOf(root), 'info', 'rulz-add-pathspec')
     for (let tries = 0; ; tries++) {
@@ -656,19 +657,16 @@ export class GithubSaver {
       return { mode, sha, path: line.slice(tab + 1) }
     })
     const remove: string[] = []
-    const ownerLeftOut: string[] = []
     const kept: { path: string; sha: string }[] = []
     const realRoot = await fs.realpath(root)
     const inside = `${realRoot.toLowerCase()}${sep}`
-    const leftOut = t.data.githubLeftOut ?? []
     for (const e of entries) {
       if (e.mode === '160000') {
         nested.push(e.path)
         remove.push(e.path)
         continue
       }
-      if (leftOutBy(e.path, leftOut)) {
-        ownerLeftOut.push(e.path)
+      if (leftOut(e.path)) {
         remove.push(e.path)
         continue
       }
@@ -702,7 +700,7 @@ export class GithubSaver {
       if (size > this.maxFileBytes) problems.push({ file: k.path, what: `over ${Math.round(this.maxFileBytes / 1024 / 1024)} MB` })
       else blobs.push({ ...k, size })
     }
-    return { blobs, nested: [...new Set(nested)].sort(), ownerLeftOut: ownerLeftOut.sort(), problems }
+    return { blobs, nested: [...new Set(nested)].sort(), problems }
   }
 
   /**
@@ -710,7 +708,8 @@ export class GithubSaver {
    * lists) and those the owner left out.
    */
   private async linksToCheck(p: Programs, t: SaveTarget): Promise<string[]> {
-    const found = (await findLinks(t.root, this.deps.maxFolders ?? MAX_FOLDERS)).filter((l) => !leftOutBy(l, t.data.githubLeftOut ?? []))
+    const leftOut = leftOutMatcher(t.data.githubLeftOut ?? [])
+    const found = (await findLinks(t.root, this.deps.maxFolders ?? MAX_FOLDERS)).filter((l) => !leftOut(l))
     if (!found.length) return []
     // Asked both as a file and as a folder (a link to a folder is a folder to the .gitignore rules that end in /).
     const ignored = new Set<string>()

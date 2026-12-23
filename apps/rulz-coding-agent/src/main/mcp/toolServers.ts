@@ -4,15 +4,18 @@
 import { existsSync, promises as fs } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
-import { StreamableHTTPClientTransport, StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import type { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import type { ToolServerStatus } from '@shared/types'
 import { contentToText, qualifyToolNames, readToolConfig, searchTools, type ToolServerConfig } from './config'
 
 /** Tool calls that take longer than this are given up (REA's decompiler can take a while). */
 const CALL_TIMEOUT_MS = 5 * 60_000
 const MAX_LOG = 100
+
+/** The protocol's library is only needed once a server starts, so it is loaded then (a chunk of its own), not at every start of the app. */
+type Sdk = typeof import('./sdk')
+let sdk: Sdk | undefined
+const loadSdk = async (): Promise<Sdk> => (sdk ??= await import('./sdk'))
 
 export interface ToolInfo {
   /** Name the model calls, e.g. "rea__open_binary". */
@@ -39,6 +42,8 @@ interface Connection {
   retired?: Client
 }
 
+const SHUT_DOWN = 'The tool server was shut down while it was starting.'
+
 /** Folders where npx-style launchers live but that an app started from Explorer may lack on its PATH. */
 function launcherDirs(): string[] {
   const home = homedir()
@@ -54,7 +59,7 @@ function launcherDirs(): string[] {
  * A web tool server no longer knows this session (it was restarted, or the session ran out). The protocol's answer is
  * 404; many servers say 400 and name the session. Either way the request was refused, so nothing ran.
  */
-const sessionGone = (e: unknown): boolean => e instanceof StreamableHTTPError && (e.code === 404 || (e.code === 400 && /session/i.test(e.message)))
+const sessionGone = (e: unknown): boolean => !!sdk && e instanceof sdk.StreamableHTTPError && (e.code === 404 || (e.code === 400 && /session/i.test(e.message)))
 
 export class ToolServers {
   private connections = new Map<string, Connection>()
@@ -107,6 +112,9 @@ export class ToolServers {
     }
     conn.starting = (async () => {
       try {
+        const { Client, getDefaultEnvironment, StdioClientTransport, StreamableHTTPClientTransport } = await loadSdk()
+        // dispose() ran meanwhile: no server is started any more.
+        if (conn.disposed) throw new Error(SHUT_DOWN)
         const client = new Client({ name: 'RulZ Coding Agent', version: '1.0.0' })
         if (cfg.url) {
           await client.connect(new StreamableHTTPClientTransport(new URL(cfg.url), { requestInit: cfg.headers ? { headers: cfg.headers } : undefined }))
@@ -125,7 +133,7 @@ export class ToolServers {
           // server's process) would otherwise live on after the app is gone.
           await client.close().catch(() => undefined)
           status.state = 'error'
-          status.error = 'The tool server was shut down while it was starting.'
+          status.error = SHUT_DOWN
           return
         }
         conn.client = client

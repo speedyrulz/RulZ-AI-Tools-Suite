@@ -17,11 +17,6 @@ export function formatBytes(bytes: number | null | undefined, digits = 1): strin
   return `${v.toFixed(i >= 3 ? digits : 0)} ${units[i]}`
 }
 
-export function formatNumber(n: number | null | undefined): string {
-  if (n === null || n === undefined || !Number.isFinite(n)) return '—'
-  return n.toLocaleString('en-US')
-}
-
 export function formatCompact(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n % 1_000_000 ? 1 : 0)}M`
   if (n >= 1000) return `${(n / 1000).toFixed(n % 1000 ? 1 : 0)}K`
@@ -54,6 +49,9 @@ export function relativeTime(ts: number): string {
   return new Date(ts).toLocaleDateString()
 }
 
-export function uid(): string {
-  return crypto.randomUUID()
+/** "Today, 14:05" or "3 Dec, 14:05". */
+export function formatWhen(ts: number, today = 'Today'): string {
+  const d = new Date(ts)
+  const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+  return d.toDateString() === new Date().toDateString() ? `${today}, ${time}` : `${d.toLocaleDateString([], { day: 'numeric', month: 'short' })}, ${time}`
 }

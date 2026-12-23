@@ -1,5 +1,5 @@
 import { Ban, Check, ChevronRight, Circle, CircleDot, FileMinus, FilePen, FilePlus, Hourglass, LoaderCircle, Minus, X } from 'lucide-react'
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { diffLines, withContext } from '@shared/diff'
 import type { ChangedFile, FileDiff, PlanItem, Step } from '@shared/types'
 import { errorMessage, invoke } from '../lib/api'
@@ -14,6 +14,7 @@ export function SidePanel() {
   const task = shownTask(tasks, selected)
   /** The open diff, with the task it was clicked in: another task may start (and be shown here) while it is being read. */
   const [diff, setDiff] = useState<{ taskId: string; file: ChangedFile } | null>(null)
+  const closeDiff = useCallback(() => setDiff(null), [])
   // Its task is gone (another project was opened, or History deleted it): there is nothing left to show.
   useEffect(() => {
     if (diff && !tasks.some((t) => t.id === diff.taskId)) setDiff(null)
@@ -73,7 +74,7 @@ export function SidePanel() {
           )}
         </div>
       </section>
-      <DiffDialog taskId={diff?.taskId ?? ''} file={diff?.file ?? null} onClose={() => setDiff(null)} />
+      <DiffDialog taskId={diff?.taskId ?? ''} file={diff?.file ?? null} onClose={closeDiff} />
     </aside>
   )
 }
@@ -202,7 +203,8 @@ const StepRow = memo(function StepRow({ step }: { step: Step }) {
 /** A big new or deleted file is shown in part first: every line is its own row on screen. */
 const MAX_SHOWN_LINES = 2000
 
-function DiffDialog({ taskId, file, onClose }: { taskId: string; file: ChangedFile | null; onClose: () => void }) {
+/** Kept as is while a command prints: a big diff has thousands of rows. */
+const DiffDialog = memo(function DiffDialog({ taskId, file, onClose }: { taskId: string; file: ChangedFile | null; onClose: () => void }) {
   const project = useWorkspace((s) => s.project)
   const [diff, setDiff] = useState<FileDiff | null>(null)
   const [error, setError] = useState('')
@@ -272,4 +274,4 @@ function DiffDialog({ taskId, file, onClose }: { taskId: string; file: ChangedFi
       </div>
     </Dialog>
   )
-}
+})

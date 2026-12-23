@@ -6,12 +6,11 @@ import { X } from 'lucide-react'
 import { forwardRef, useEffect, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react'
 import { cn } from '../lib/format'
 
-type Variant = 'primary' | 'secondary' | 'ghost' | 'outline' | 'danger'
+type Variant = 'primary' | 'secondary' | 'ghost' | 'danger'
 
 const VARIANTS: Record<Variant, string> = {
   primary: 'bg-accent text-accent-fg hover:bg-accent-hover font-medium shadow-[0_6px_20px_-8px_rgb(237_0_13/0.8)] disabled:shadow-none',
   secondary: 'bg-panel-2 text-text border border-border hover:bg-hover hover:border-border-strong',
-  outline: 'border border-accent/70 text-link hover:bg-accent-soft hover:border-accent',
   ghost: 'hover:bg-hover text-muted hover:text-text',
   danger: 'bg-danger-bg text-danger-text border border-danger-border hover:bg-danger-hover'
 }
@@ -36,17 +35,15 @@ export const Button = forwardRef<
 
 export const IconButton = forwardRef<
   HTMLButtonElement,
-  ButtonHTMLAttributes<HTMLButtonElement> & { label: string; active?: boolean; size?: 'sm' | 'md' }
->(function IconButton({ label, active, size = 'md', className, children, ...props }, ref) {
+  ButtonHTMLAttributes<HTMLButtonElement> & { label: string }
+>(function IconButton({ label, className, children, ...props }, ref) {
   return (
     <Tooltip content={label}>
       <button
         ref={ref}
         aria-label={label}
         className={cn(
-          'inline-flex items-center justify-center rounded-lg text-muted transition-colors hover:bg-hover hover:text-text disabled:pointer-events-none disabled:opacity-40',
-          size === 'sm' ? 'size-9' : 'size-9',
-          active && 'bg-hover text-text',
+          'inline-flex size-9 items-center justify-center rounded-lg text-muted transition-colors hover:bg-hover hover:text-text disabled:pointer-events-none disabled:opacity-40',
           className
         )}
         {...props}
@@ -184,7 +181,6 @@ export function Dialog({
             'fixed top-1/2 left-1/2 z-50 flex max-h-[88vh] w-[min(560px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-border bg-panel shadow-[0_30px_80px_-20px_var(--shadow)] focus:outline-none',
             className
           )}
-          aria-describedby={description ? undefined : undefined}
           onFocusOutside={keepOnFocusOutside ? (e) => e.preventDefault() : undefined}
         >
           <div className="flex items-start justify-between gap-4 border-b border-border px-5 py-3.5">
@@ -212,7 +208,6 @@ export interface MenuItem {
   label: string
   icon?: ReactNode
   onSelect: () => void
-  danger?: boolean
   disabled?: boolean
 }
 
@@ -234,10 +229,7 @@ export function DropdownMenu({ trigger, items, align = 'end' }: { trigger: React
                 key={i}
                 disabled={item.disabled}
                 onSelect={item.onSelect}
-                className={cn(
-                  'flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-[13px] outline-none data-[disabled]:opacity-40 data-[highlighted]:bg-hover',
-                  item.danger && 'text-danger-text'
-                )}
+                className="flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-[13px] outline-none data-[disabled]:opacity-40 data-[highlighted]:bg-hover"
               >
                 {item.icon}
                 {item.label}

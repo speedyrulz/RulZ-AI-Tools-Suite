@@ -47,8 +47,6 @@ DEFAULT_DEADLINE = 1800.0  # a round that does not say its deadline
 EWMA = 0.5  # weight of the newest measurement in a GPU's seconds per song
 DEFAULT_RENDERER = "rulzmusic.renderhelper:Renderer"  # MT: C's class (amendment 11), resolved inside the worker
 
-GPU_STATES = ("loading", "ready", "rendering", "dropped", "load_failed")
-
 
 class Stopping(Exception):
     """The helper is stopping: the caller leaves (and the pool kills what is still running)."""
@@ -426,7 +424,7 @@ class Slot:
     name: str = ""
     uuid: str = ""
     vram_gb: float | None = None
-    state: str = "loading"
+    state: str = "loading"  # loading, ready, rendering, dropped or load_failed (also in the status file's gpus)
     worker: object = None
     renders: int = 0  # chunks answered: the first is a warm-up and is not timed
     rates: dict = field(default_factory=dict)  # round kind -> seconds per song (EWMA)

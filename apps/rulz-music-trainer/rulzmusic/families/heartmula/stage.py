@@ -21,7 +21,6 @@ import gc
 import hashlib
 import json
 import logging
-import re
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -30,6 +29,7 @@ import numpy as np
 import torch
 from torch import nn
 
+from ...core.names import unique_names
 from ...core.stage import CacheField, Stage
 from ...core.window import Window
 from ..acestep15.stage import (AUDIO_RULE, custom_caption, load_audio_stereo, mono_entry_current, resolve_device,
@@ -448,8 +448,7 @@ class HeartMuLaStage(Stage):
         device = model.device
         folder = Path(out_dir) / f"step-{step:06d}"
         folder.mkdir(parents=True, exist_ok=True)
-        used: set[str] = set()
-        for prompt in prompts:
+        for prompt, name in zip(prompts, unique_names([p.get("name") for p in prompts])):
             ids = prompt_ids(self.tokenizer(), str(prompt.get("caption") or ""), str(prompt.get("lyrics") or ""))
             toks, mask, muq = prompt_rows(torch.tensor(ids))
             gen = torch.Generator(device=device).manual_seed(int(seed))
@@ -464,11 +463,6 @@ class HeartMuLaStage(Stage):
             wave = wave[..., : int(codes.shape[1] / FRAME_RATE * SAMPLE_RATE)]
             if wave.ndim == 1:
                 wave = wave[None]
-            base = re.sub(r"[^A-Za-z0-9._-]+", "_", str(prompt.get("name") or "")).strip("._") or "prompt"
-            name, n = base, 2
-            while name.lower() in used:  # two prompts never share a file, also on Windows
-                name, n = f"{base}_{n}", n + 1
-            used.add(name.lower())
             path = folder / f"{name}.wav"
             sf.write(str(path), wave.T.numpy(), SAMPLE_RATE)
             yield {"step": int(step), "name": name, "path": str(path),

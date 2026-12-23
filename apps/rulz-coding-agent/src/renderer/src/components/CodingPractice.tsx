@@ -2,13 +2,12 @@ import { ChevronDown, ChevronRight, FolderOpen, LoaderCircle, Play, Square, Tras
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { averageTaskMs, CODING_GPU_NOTE, CODING_MINUTES_PER_TASK, codingScoreboard, MAX_CODING_ATTEMPTS, planCodingRun, scoreText, summarizeCodingRun } from '@shared/coding'
-import { CLOUD_BATCH_NOTE, cloudText, RENTAL_NOTE } from '@shared/modes'
 import type { CodingItem, CodingItemStatus, CodingKit, CodingRun, CodingSelection, CodingState } from '@shared/types'
 import { errorMessage, invoke, on } from '../lib/api'
 import { formatDuration, relativeTime } from '../lib/format'
 import { activeModelId, useApp } from '../stores/app'
-import { modelLabel, rentalText } from './common'
-import { Badge, Button, Dialog, Field, IconButton, NumberInput, ProgressBar, Select, Switch } from './ui'
+import { modelLabel, OffMachineConsent } from './common'
+import { Badge, Button, Dialog, Field, IconButton, NumberInput, ProgressBar, Select } from './ui'
 
 export const CODING_STATUS_TONE: Record<CodingItemStatus, 'neutral' | 'ok' | 'warn' | 'danger' | 'accent'> = {
   pending: 'neutral',
@@ -143,25 +142,7 @@ function StartBox({ kit, runs, onState }: { kit: CodingKit; runs: CodingRun[]; o
         {avg !== null && planned > 0 && <> About {formatDuration(avg * planned)} for {planned} {planned === 1 ? 'task' : 'tasks'}, from past runs.</>} Each task runs in a new folder of
         its own, unattended: it may only change files in that folder (no commands, no outside tools), for at most {CODING_MINUTES_PER_TASK} minutes. Your project opens again at the end. Practice folders are deleted after 30 days.
       </div>
-      {offMachine && (
-        <div className="space-y-1.5 rounded-lg border border-warn/40 bg-warn/10 p-3 text-[13px]">
-          <div>
-            {cloud ? (
-              <>
-                <Badge tone="warn">{cloudText({ cloud })}</Badge> {modelLabel(modelId)} runs on OpenRouter. {CLOUD_BATCH_NOTE}
-              </>
-            ) : (
-              <>
-                <Badge tone="warn">{rentalText({ rental })}</Badge> {modelLabel(modelId)} runs on a rented computer. {RENTAL_NOTE.replace('This model runs on a rented computer. ', '')}
-              </>
-            )}
-          </div>
-          <label className="flex items-center gap-2">
-            <Switch checked={offYes} onCheckedChange={setOffYes} label={cloud ? 'Yes, run this practice on OpenRouter' : 'Yes, run this practice on the rented computer'} />{' '}
-            {cloud ? 'Yes, run this practice on OpenRouter' : 'Yes, run this practice on the rented computer'}
-          </label>
-        </div>
-      )}
+      {offMachine && <OffMachineConsent modelId={modelId} rental={rental} cloud={cloud} what="practice" checked={offYes} onChange={setOffYes} />}
       <div className="flex items-center gap-3">
         <div className="flex-1" />
         <span className="text-[13px] tabular-nums text-muted">

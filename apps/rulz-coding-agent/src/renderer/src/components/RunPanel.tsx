@@ -39,7 +39,7 @@ export function RunPanel() {
         <div className="rounded-xl border border-border bg-panel p-4">
           <div className="flex items-start justify-between gap-3">
             <p className="text-sm">I don't know how to start this app yet.</p>
-            <IconButton size="sm" label="Close" onClick={() => setHidden(true)}>
+            <IconButton label="Close" onClick={() => setHidden(true)}>
               <X size={14} />
             </IconButton>
           </div>
@@ -113,7 +113,7 @@ export function RunPanel() {
               <Square size={11} fill="currentColor" /> Stop app
             </Button>
           )}
-          <IconButton size="sm" label="Hide" onClick={() => setHidden(true)}>
+          <IconButton label="Hide" onClick={() => setHidden(true)}>
             <X size={14} />
           </IconButton>
         </div>

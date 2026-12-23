@@ -20,7 +20,6 @@ from ..train import AUDIO_EXTS
 
 PEAK_BINS = 400
 AUDIO_ROUTE = "/music-audio"
-_CACHE_LIMIT = 512
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -35,7 +34,7 @@ def _stamp(path: Path) -> tuple:
 class _Memo:
     """A small least-recently-used dict, safe to use from worker threads."""
 
-    def __init__(self, limit: int = _CACHE_LIMIT) -> None:
+    def __init__(self, limit: int) -> None:
         self.limit = limit
         self.data: OrderedDict = OrderedDict()
         self.lock = threading.Lock()
@@ -55,7 +54,7 @@ class _Memo:
                 self.data.popitem(last=False)
 
 
-_durations = _Memo()
+_durations = _Memo(20_000)  # more than a dataset's songs: they are read in the same order, so a smaller one never hits
 _peaks = _Memo(64)
 
 
@@ -88,6 +87,8 @@ def duration_seconds(path: str | Path) -> float:
     except Exception:  # noqa: BLE001 - soundfile cannot read m4a / aac / opus-in-mp4 and others: PyAV does
         try:
             seconds = _duration_av(path)
+        except OSError:  # locked or offline just now: not remembered
+            return 0.0
         except Exception:  # noqa: BLE001
             seconds = 0.0
     _durations.put(key, seconds)

@@ -41,6 +41,7 @@ import tempfile
 import threading
 import time
 import uuid
+from collections import deque
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -73,6 +74,8 @@ FINAL = ("done", "failed", "cancelled")
 LIVE = ("going", "waiting", "running", "interrupted")
 AFTER_RANK = {"leave": 0, "stop": 1, "destroy": 2}  # the mildest choice of several sends wins
 DEADLINES = {"boot": 25 * 60.0, "reach": 10 * 60.0, "setup": 45 * 60.0, "queue": 30 * 60.0, "run": 20 * 60.0}
+RACY_NS = 200_000_000  # a sends.json newer than this (ns) is read again next time (see _shared)
+ERRORS_KEPT = 100  # of SendManager.errors, the newest
 DCHECK_LIMIT = 600.0  # a check before a destroy that has not answered in this long counts as failed
 COUNTDOWN = 180.0  # seconds from "every condition holds" to the after-run action
 LOOK_EVERY = 15.0  # seconds between this manager's own looks at an instance (the Fleet's last look is used when newer)
@@ -248,7 +251,7 @@ class SendManager:
         self.path = self.home / "sends.json"
         self.lock = QueueLock(self.home / "sends.json.lock")
         self.holder = None
-        self.errors: list[str] = []  # what tick() caught (a bug must not stop the other sends)
+        self.errors: deque[str] = deque(maxlen=ERRORS_KEPT)  # what tick() caught (a bug must not stop the other sends)
         self._ticking = threading.Lock()
         self._guard = threading.Lock()
         self._cancel: dict[str, threading.Event] = {}
@@ -258,6 +261,8 @@ class SendManager:
         self._rows_map: dict[int, dict] = {}
         self._rows_at = -1e18
         self._rows_ok = False
+        self._parsed: tuple | None = None  # (_stamp, sends.json as _read gives it): see _shared
+        self._bak_of = None  # the _stamp of the sends.json that .bak is a copy of (see _mut)
         self._noted: dict[str, float] = {}
         self._gone_seen: dict[int, float] = {}
         self._prov_at: dict[str, tuple[float, bool]] = {}  # MT: the last look at the install mark, per send
@@ -332,9 +337,9 @@ class SendManager:
     def _check_orphans(self) -> None:
         """A rental of this app that no send owns any more (the send is gone, or ended before it reached the instance)
         and that vast.ai still bills: one loud alert, and a warning on the send. Nothing is stopped silently."""
-        sends = {s["id"]: s for s in self._all()}
+        sends = {s["id"]: s for s in self._peek()}
         rows = self._rows()
-        done = set(self._read()["alerted"])
+        done = set(self._shared()["alerted"])
         self._check_started(sends, rows, done)
         for rental in self.market.rentals():
             sid, iid = rental.get("send"), rental["id"]
@@ -383,11 +388,12 @@ class SendManager:
             return data, ""
         return None, f"{path.name} could not be read ({last}), so it is left alone ({self.home})."
 
-    def _read(self) -> dict:
+    def _read(self, first=None) -> dict:
         """sends.json. Only a missing file starts empty. One that is empty, unreadable or not what it should be is
         replaced by the last good copy (sends.json.bak) with the bad one kept beside it and an alert; without a good
-        copy it raises SendError and is never written over."""
-        data, problem = self._read_file(self.path)
+        copy it raises SendError and is never written over. `first`: the _read_file answer for it, when that was
+        asked for already."""
+        data, problem = self._read_file(self.path) if first is None else first
         if problem:
             good, bad = self._read_file(self.path.with_name(self.path.name + ".bak"))
             if good is None or bad:
@@ -405,11 +411,44 @@ class SendManager:
             except Exception:  # noqa: BLE001
                 pass
             data = good
-        data = data or {}
+        return self._normal(data or {})
+
+    @staticmethod
+    def _normal(data: dict) -> dict:
         for name in ("sends", "stops", "pending_stops", "alerted", "timer_offs"):
             if not isinstance(data.get(name), list):
                 data[name] = []
         return data
+
+    def _stamp(self):
+        """What tells one version of sends.json from another. Every write puts a new file in place (os.replace), so the
+        file index changes with it even when two writes land in one clock tick at the same size. None: no file, or
+        a file system without file indexes (then nothing is kept)."""
+        try:
+            st = self.path.stat()
+        except OSError:
+            return None
+        return (st.st_mtime_ns, st.st_size, st.st_ino, st.st_dev) if st.st_ino else None
+
+    def _shared(self) -> dict:
+        """sends.json as _read gives it, parsed again only when the file is another version (_stamp). Shared between
+        callers and threads: nothing may change it. A file that is missing or bad is never kept: _read decides then
+        (the last good copy, the alert). A file written in the last RACY_NS is read again next time, in case a
+        coarse clock lets a second write look like the first."""
+        with self._locked():
+            at = time.time_ns()
+            stamp = self._stamp()  # (before the read: a file replaced meanwhile only makes the next look read again)
+            kept = self._parsed
+            if stamp is not None and kept is not None and kept[0] == stamp:
+                return kept[1]
+            self._parsed = None
+            data, problem = self._read_file(self.path)
+            if problem or data is None:
+                return self._read((data, problem))
+            data = self._normal(data)
+            if stamp is not None and at - stamp[0] >= RACY_NS:
+                self._parsed = (stamp, data)
+            return data
 
     def _write_file(self, data: dict) -> None:
         """Whole or not at all: written and fsynced beside it, the last good file kept as .bak, then put in place."""
@@ -449,20 +488,49 @@ class SendManager:
             self._write_file(data)
 
     def _all(self) -> list[dict]:
-        with self._locked():
-            return copy.deepcopy(self._read()["sends"])
+        """Every send, as copies the caller may change."""
+        return copy.deepcopy(self._shared()["sends"])
+
+    def _live(self) -> list[dict]:
+        """Every send that is not over, as copies the caller may change."""
+        return copy.deepcopy([s for s in self._shared()["sends"] if s["state"] not in FINAL])
+
+    def _peek(self) -> list[dict]:
+        """Every send, shared: for a caller that only reads them and does not hand them on to one that changes them."""
+        return self._shared()["sends"]
 
     def _raw(self, sid: str) -> dict | None:
-        return next((s for s in self._all() if s["id"] == sid), None)
+        """One send as a copy the caller may change (None: no such send)."""
+        return copy.deepcopy(next((s for s in self._peek() if s["id"] == sid), None))
 
     def _mut(self, sid: str, change) -> dict | None:
-        """Apply change(send) to the saved send and return a copy of it (None: no such send)."""
-        with self._edit() as data:
+        """Apply change(send) to the saved send and return a copy of it (None: no such send). A change that leaves the
+        send as it was writes nothing (a running send is noted the same at every step)."""
+        with self._locked():
+            data = self._read()
             s = next((x for x in data["sends"] if x["id"] == sid), None)
             if s is None:
                 return None
+            before = json.dumps(s, default=str)
             change(s)
+            if json.dumps(s, default=str) != before:
+                self._write_file(data)
+            else:
+                self._catch_up_bak()
             return copy.deepcopy(s)
+
+    def _catch_up_bak(self) -> None:
+        """Make .bak a copy of the newest sends.json, once per version. A write leaves .bak one change behind, and it
+        was the identical writes _mut no longer makes that caught it up: without this, a recovery could lose the last
+        change (a rented instance's id). Called with the lock held, right after sends.json was read and found good."""
+        stamp = self._stamp()
+        if stamp is not None and stamp == self._bak_of:
+            return
+        try:
+            shutil.copy2(self.path, self.path.with_name(self.path.name + ".bak"))
+            self._bak_of = stamp
+        except OSError:
+            pass  # (tried again at the next unchanged step)
 
     def _event(self, kind: str, **fields) -> None:
         with self.fleet.edit() as st:
@@ -593,12 +661,12 @@ class SendManager:
         return "stop", ""
 
     def _in_use(self, iid) -> bool:
-        return any(x["instance"] == iid and x["state"] in LIVE for x in self._all())
+        return any(x["instance"] == iid and x["state"] in LIVE for x in self._peek())
 
     def _stop_waits(self, iid) -> bool:
         """A stop asked for earlier is still to be made (or followed) there."""
         with self._locked():
-            data = self._read()
+            data = self._shared()
         return any(x["instance"] == iid for x in data["stops"] + data["pending_stops"])
 
     def _add_pending_stop(self, s: dict) -> None:
@@ -618,7 +686,7 @@ class SendManager:
         running"."""
         now = self.now()
         with self._locked():
-            pending = copy.deepcopy(self._read()["pending_stops"])
+            pending = copy.deepcopy(self._shared()["pending_stops"])
         for p in pending:
             if now < p["next"]:
                 continue
@@ -801,7 +869,7 @@ class SendManager:
         """vast.ai's instances joined with the Fleet's last look (section 10)."""
         rows, snaps, st = self._rows(), self.fleet.snapshots(), self.fleet.read()
         by_instance: dict[int, list[str]] = {}
-        for s in self._all():
+        for s in self._peek():
             if s["instance"] is not None and s["state"] in LIVE:
                 by_instance.setdefault(s["instance"], []).append(s["id"])
         out = []
@@ -840,7 +908,7 @@ class SendManager:
     def _was_set_up(self, iid) -> bool:
         """MT: a send or a run of this app got there before. A stopped machine answers no look, and one installed beside
         RulZ AI Trainer (or with a label of its own) carries no mark of ours."""
-        return any(x["instance"] == int(iid) and x["steps"]["setup"]["state"] == "done" for x in self._all()) \
+        return any(x["instance"] == int(iid) and x["steps"]["setup"]["state"] == "done" for x in self._peek()) \
             or bool(self.fleet.runs(instance=iid))
 
     def create(self, job: str, config: dict, root, *, instance=None, start: bool = False, rent: dict | None = None,
@@ -1121,11 +1189,11 @@ class SendManager:
 
     def sends(self, active: bool = False) -> list[dict]:
         """Every send, newest first (active: only those under way: going, waiting, running, interrupted)."""
-        items = sorted(self._all(), key=lambda s: s["created"], reverse=True)
+        items = sorted(self._peek(), key=lambda s: s["created"], reverse=True)
         return [self._view(s) for s in items if not active or s["state"] in LIVE]
 
     def get(self, sid: str) -> dict:
-        s = self._raw(sid)
+        s = next((x for x in self._peek() if x["id"] == sid), None)  # (_view builds a new dict from it)
         if s is None:
             raise SendError(f"No send {sid!r}.")
         return self._view(s)
@@ -1151,7 +1219,7 @@ class SendManager:
         except Exception:  # noqa: BLE001  (a view never fails on the Fleet's state)
             race = {}
         states = {r["name"]: r.get("state") for r in race.get("runs") or []}
-        return {"race": {"name": s["job"], "setting": s["race"].get("setting"), "values": s["race"].get("values"),
+        return {"race": {"name": s["job"], "setting": s["race"].get("setting"), "values": copy.deepcopy(s["race"].get("values")),
                          "state": race.get("state") or "queued"},
                 "runs": [{"name": n, "state": states.get(n) or "pending"} for n in s.get("runs") or []]}
 
@@ -1349,7 +1417,7 @@ class SendManager:
         """A stop asked for before the instance was used again: for a newer send, or with a run or a queue entry active
         there."""
         iid = stop["instance"]
-        if self._newer_send(self._all(), stop):
+        if self._newer_send(self._peek(), stop):
             return True
         if entries_on(self.fleet.read(), iid):
             return True
@@ -1376,7 +1444,7 @@ class SendManager:
         try:
             try:
                 self._rows()
-                sends = self._all()
+                sends = self._live()
             except SendError as e:  # sends.json cannot be read or locked: nothing is done this round
                 self.errors.append(clean(e))
                 return
@@ -1464,7 +1532,7 @@ class SendManager:
                 stopping = s["after"] in ("stop", "destroy") and self.race_done(s)
             # never under a send that is not over yet (its run may go on there): once that is over
             stopping = stopping and not any(x["instance"] == iid and x["state"] in LIVE
-                                            and x["step"] not in ("download", "after") for x in self._all())
+                                            and x["step"] not in ("download", "after") for x in self._peek())
             if stopping:
                 text += " The run is over, so it is being stopped (not destroyed)."
             if stopping or not s.get("unreach_alerted"):
@@ -1516,7 +1584,7 @@ class SendManager:
 
     def _stopping(self, iid) -> bool:
         with self._locked():
-            return any(x["instance"] == int(iid) for x in self._read()["stops"])
+            return any(x["instance"] == int(iid) for x in self._shared()["stops"])
 
     # ---- the watchdog (contract section 6, amendment 1)
 
@@ -1580,7 +1648,7 @@ class SendManager:
             self._mut(s["id"], lambda x: x["watch"].update(need_disarm=True))
             self._add_off(s)
         if any(x["instance"] == s["instance"] and x["id"] != s["id"] and x["state"] in LIVE and x["after"] != "leave"
-               for x in self._all()):  # another send still needs the guards: this one's turn comes when that is over
+               for x in self._peek()):  # another send still needs the guards: this one's turn comes when that is over
             return
         if self._switch_off(s["instance"], self._timer_there(s), armed):
             self._mut(s["id"], lambda x: x["watch"].update(armed=False, need_disarm=False))
@@ -1738,7 +1806,7 @@ class SendManager:
 
     def _offs(self) -> list[dict]:
         with self._locked():
-            return copy.deepcopy(self._read()["timer_offs"])
+            return copy.deepcopy(self._shared()["timer_offs"])
 
     def _drop_off(self, iid, send: str | None = None) -> None:
         """`send`: only when that send asked for it last."""
@@ -1755,7 +1823,7 @@ class SendManager:
             if now < p["next"]:
                 continue
             iid = p["instance"]
-            wants = [x for x in self._all() if x["instance"] == iid and x["state"] in LIVE and x["after"] != "leave"]
+            wants = [x for x in self._peek() if x["instance"] == iid and x["state"] in LIVE and x["after"] != "leave"]
             if any(x["id"] == p["send"] or x["created"] > p["since"] for x in wants):
                 self._drop_off(iid)
                 continue
@@ -2445,7 +2513,7 @@ class SendManager:
 
     def _after_runs(self) -> None:
         """The after-run action, once per instance, when every send of it is over (see after_decision)."""
-        sends = self._all()
+        sends = self._live()
         for iid in sorted({s["instance"] for s in sends if s["instance"] is not None and s["step"] == "after"
                            and s["state"] in ("going", "waiting")}):
             group = [s for s in sends if s["instance"] == iid and s["step"] == "after" and s["state"] in ("going", "waiting")]
@@ -2486,8 +2554,8 @@ class SendManager:
                                + (f" (not destroy: {decision['downgrade']})" if decision["downgrade"] else ""))
                 continue
             # the countdown is over: every condition is looked at again with a fresh snapshot
-            now_action = mildest([s["after"] for s in self._all() if s["id"] in ids])
-            facts = self._after_facts(iid, group, [s for s in self._all() if s["instance"] == iid
+            now_action = mildest([s["after"] for s in self._peek() if s["id"] in ids])
+            facts = self._after_facts(iid, group, [s for s in self._peek() if s["instance"] == iid
                                                    and s["state"] not in FINAL and s["step"] != "after"],
                                       now_action, need=due)
             if facts.get("check_pending"):
@@ -2535,7 +2603,7 @@ class SendManager:
                  "not_rebooting": not self.fleet._rebooting(inst), "not_updating": not self.fleet._updating(inst, snap)}
         if action != "destroy":
             return facts
-        ids = {x["id"] for x in self._all() if x["instance"] == iid}
+        ids = {x["id"] for x in self._peek() if x["instance"] == iid}
         ours = [r for r in runs if r.get("send") in ids or r.get("entry") in ids]
         facts["runs_done"] = bool(ours) and all(r.get("state") == "done" for r in ours)
         for x in group:  # MT 0.9.0 (amendment 1): every reserved run of a race send ran and ended done
@@ -2748,7 +2816,7 @@ class SendManager:
 
     def _read_stops(self) -> list[dict]:
         with self._locked():
-            return copy.deepcopy(self._read()["stops"])
+            return copy.deepcopy(self._shared()["stops"])
 
 
 def main(argv=None) -> int:

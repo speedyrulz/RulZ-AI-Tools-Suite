@@ -19,7 +19,6 @@ from .vastui import is_local_viewer
 
 DEFAULT_PORT = 7880
 PING_PATH = "/api/rulz-ping"
-_LoopsStarted = False
 
 
 def _kit_card(title: str = "", icon: str = "", hint: str = "", classes: str = ""):
@@ -229,7 +228,7 @@ def register_pages() -> None:
 
     from . import (compare_page, dataset_page, fleet_page, monitor_page, player, rent_page, settings_page, train_page,
                    tryit_page, wizard_page)
-    from .jobs import list_runs
+    from .jobs import has_runs
 
     if not hasattr(app.config, "reconnect_timeout"):
         app.config.reconnect_timeout = 3.0
@@ -240,7 +239,7 @@ def register_pages() -> None:
     @ui.page("/")
     def index():
         st = state.get()
-        if st.jobs.is_running() or list_runs(st.output_root()):
+        if st.jobs.is_running() or has_runs(st.output_root()):
             return RedirectResponse("/monitor")
         return RedirectResponse("/wizard")
 

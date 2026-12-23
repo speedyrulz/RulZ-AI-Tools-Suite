@@ -9,11 +9,13 @@
 - AutoStop: "stop this instance when the runs are done". Armed from the Monitor, kept in output/_autostop.json so a
   restarted WebUI still knows, and disarmed before the stop is sent so a restarted instance does not stop again.
 
-Nothing here imports torch: the WebUI calls it from its polling timers.
+Nothing here imports torch when the WebUI calls it from its polling timers; only cap_cpu_threads does, which the
+command-line programs call.
 """
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -21,6 +23,8 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+log = logging.getLogger("rulzmusic")
 
 ROOT = Path(__file__).resolve().parents[2]  # MT: the app root (this file is in rulzmusic/common/)
 AUTOSTOP_FILE = ROOT / "output" / "_autostop.json"
@@ -134,6 +138,26 @@ def cpu_thread_cap(threads: int, quota: float | None, env=None) -> int | None:
         return None
     cap = max(1, int(quota))
     return cap if threads > cap else None
+
+
+def cap_cpu_threads() -> int | None:
+    """MT: PyTorch's CPU threads down to the container's CPU quota when it starts more than that, so the work done on
+    the CPU (a fine-tune's LoRA extraction, scoring, dataset preparation) is not throttled. Left alone without a quota
+    or when the user set OMP_NUM_THREADS / MKL_NUM_THREADS. Returns the new count, or None when nothing changed. For
+    the start of a command-line program, never the WebUI process."""
+    try:
+        import torch
+
+        quota, before = cpu_quota(), torch.get_num_threads()
+        cap = cpu_thread_cap(before, quota)
+        if cap is None:
+            return None
+        torch.set_num_threads(cap)
+    except Exception as e:  # noqa: BLE001  (never a reason for a run not to start)
+        log.debug("CPU thread cap skipped: %s", e)
+        return None
+    log.info("CPU threads: %d instead of %d (this container's CPU quota is %.1f)", cap, before, quota)
+    return cap
 
 
 def _container_env(env=None, env_file: Path = _ENV_FILE) -> dict[str, str]:

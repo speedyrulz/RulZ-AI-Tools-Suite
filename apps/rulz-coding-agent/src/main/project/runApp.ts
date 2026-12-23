@@ -59,7 +59,8 @@ export class AppRunner {
   ) {}
 
   get(): RunState {
-    return { ...this.state }
+    // The kept output runs a little over the limit between cuts (see take below); what is shown never does.
+    return { ...this.state, output: lastChars(this.state.output, MAX_OUTPUT) }
   }
 
   private set(patch: Partial<RunState>): void {
@@ -125,7 +126,8 @@ export class AppRunner {
         const chunk = cleanOutput(decoder.decode(buf, { stream: true }))
         if (!chunk) return
         let output = this.state.output + chunk
-        if (output.length > MAX_OUTPUT) output = lastChars(output, MAX_OUTPUT)
+        // Cut only once it is a quarter over: cutting copies it all, too much for every line of a chatty app.
+        if (output.length > MAX_OUTPUT * 1.25) output = lastChars(output, MAX_OUTPUT)
         this.state.output = output
         this.emit({ type: 'output', projectPath: this.root, chunk })
         if (!this.state.url) {

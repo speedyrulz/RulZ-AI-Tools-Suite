@@ -8,9 +8,10 @@ from typing import Any
 
 import torch
 
+from ...core.config import setting
 from ...core.stage import Family
-from .stage import (LATENT_CHANNELS, LATENT_RATE, SAMPLE_RATE, VARIANTS, AceStepAcousticStage, AceStepFiles,
-                    AceStepSettings, resolve_device, torch_dtype)
+from .stage import (LATENT_RATE, SAMPLE_RATE, VARIANTS, AceStepAcousticStage, AceStepFiles, AceStepSettings,
+                    resolve_device, torch_dtype)
 
 MAIN_REPO = "ACE-Step/Ace-Step1.5"
 # The 2B turbo model is a folder of MAIN_REPO (DIT_FOLDERS["turbo"]); every other variant has a repo of its own. The XL
@@ -28,11 +29,6 @@ OVERLAP_SAMPLES = 96000  # 2 s at 48 kHz, as in ACE-Step's tiled_vae_encode
 HOP = int(SAMPLE_RATE // LATENT_RATE)  # 1920 audio samples per latent frame
 
 
-def _setting(cfg: Any, name: str, default: Any = None) -> Any:
-    value = cfg.get(name) if isinstance(cfg, dict) else getattr(cfg, name, None)
-    return default if value is None else value
-
-
 def _need(folder: Path, names: tuple[str, ...], what: str) -> Path:
     missing = [n for n in names if not (folder / n).exists()]
     if missing:
@@ -45,8 +41,6 @@ class AceStepCodec:
 
     sample_rate = SAMPLE_RATE
     channels = 2
-    latent_rate = LATENT_RATE
-    latent_channels = LATENT_CHANNELS
 
     def __init__(self, vae_dir: str | Path | None = None, dtype: str = "bfloat16", device: str = "auto",
                  vae: torch.nn.Module | None = None) -> None:
@@ -134,12 +128,12 @@ class AceStep15Family(Family):
         """Local files for the variant in `cfg` (a dict or object with `variant`, and optionally `dit_dir`, `vae_dir`,
         `text_encoder_dir`, `hf_cache_dir`). A folder that is not given comes from the Hugging Face cache, downloading
         only the needed files there."""
-        variant = _setting(cfg, "variant", self.settings.variant)
+        variant = setting(cfg, "variant", self.settings.variant)
         if variant not in self.variants:
             raise ValueError(f"variant must be one of {self.variants}, not {variant!r}")
-        cache_dir = _setting(cfg, "hf_cache_dir")
-        dit_dir, vae_dir = _setting(cfg, "dit_dir"), _setting(cfg, "vae_dir")
-        text_dir = _setting(cfg, "text_encoder_dir")
+        cache_dir = setting(cfg, "hf_cache_dir")
+        dit_dir, vae_dir = setting(cfg, "dit_dir"), setting(cfg, "vae_dir")
+        text_dir = setting(cfg, "text_encoder_dir")
         main_root: Path | None = None
 
         def main_repo(patterns: list[str]) -> Path:

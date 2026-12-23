@@ -6,6 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from ...core.config import setting
 from ...core.stage import Family
 from .stage import YuE2Files, YuE2Settings, YuE2Stage
 
@@ -15,16 +16,10 @@ HEAD_REPO = "Mothersuperior/yue2-mothersuperior-realaudio-tokenizer-v4"
 MERT_REPO = "m-a-p/MERT-v2-FullSong"
 LICENSE_NAME = "CC BY-NC 4.0"
 LICENSE_URL = "https://huggingface.co/m-a-p/YuE2-3B"
-DOWNLOAD_GB = 8.2  # the bf16 checkpoint 7.8 GB, MERT about 0.4 GB, the head 0.17 GB
 
 
 class LicenseNotAccepted(PermissionError):
     """YuE2's weights are non-commercial: used only after that was confirmed."""
-
-
-def _setting(cfg: Any, name: str, default: Any = None) -> Any:
-    value = cfg.get(name) if isinstance(cfg, dict) else getattr(cfg, name, None)
-    return default if value is None else value
 
 
 class YuE2Family(Family):
@@ -44,12 +39,12 @@ class YuE2Family(Family):
     def resolve(self, cfg: Any, local_only: bool = False) -> YuE2Files:
         """Local files: `model_dir` holding yue2_3b_bf16.safetensors (and optionally the head file), else the Hugging
         Face downloads. Refused unless `license_accepted` is True."""
-        if _setting(cfg, "license_accepted", False) is not True:
+        if setting(cfg, "license_accepted", False) is not True:
             raise LicenseNotAccepted(f"YuE2's weights are under {LICENSE_NAME} (non-commercial): accept that in the "
                                      "WebUI before the model is downloaded or used")
-        head_name = _setting(cfg, "tokenizer_head", self.settings.tokenizer_head)
-        folder = _setting(cfg, "model_dir")
-        cache = _setting(cfg, "hf_cache_dir")
+        head_name = setting(cfg, "tokenizer_head", self.settings.tokenizer_head)
+        folder = setting(cfg, "model_dir")
+        cache = setting(cfg, "hf_cache_dir")
         if folder is not None:
             root = Path(folder)
             ckpt = next((p for p in (root / "yue2_3b_bf16.safetensors", root / CHECKPOINT_FILE) if p.is_file()), None)
