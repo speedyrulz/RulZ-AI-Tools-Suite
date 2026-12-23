@@ -67,8 +67,8 @@ export const Button = forwardRef<
 
 export const IconButton = forwardRef<
   HTMLButtonElement,
-  ButtonHTMLAttributes<HTMLButtonElement> & { label: string; active?: boolean; size?: 'sm' | 'md' }
->(function IconButton({ label, active, size = 'md', className, children, ...props }, ref) {
+  ButtonHTMLAttributes<HTMLButtonElement> & { label: string; active?: boolean; /** Has no effect: both sizes look the same. */ size?: 'sm' | 'md' }
+>(function IconButton({ label, active, size: _size, className, children, ...props }, ref) {
   return (
     <Tooltip content={label}>
       <button
@@ -76,7 +76,7 @@ export const IconButton = forwardRef<
         aria-label={label}
         className={cn(
           'inline-flex items-center justify-center rounded-lg text-muted transition-colors hover:bg-hover hover:text-text disabled:pointer-events-none disabled:opacity-40',
-          size === 'sm' ? 'size-9' : 'size-9',
+          'size-9',
           active && 'bg-hover text-text',
           className
         )}
@@ -250,7 +250,7 @@ export function Dialog({
             'fixed top-1/2 left-1/2 z-50 flex max-h-[88vh] w-[min(560px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-border bg-panel shadow-[0_30px_80px_-20px_var(--shadow)] focus:outline-none',
             className
           )}
-          aria-describedby={description ? undefined : undefined}
+          aria-describedby={undefined}
           onFocusOutside={keepOnFocusOutside ? (e) => e.preventDefault() : undefined}
         >
           <div className="flex items-start justify-between gap-4 border-b border-border px-5 py-3.5">

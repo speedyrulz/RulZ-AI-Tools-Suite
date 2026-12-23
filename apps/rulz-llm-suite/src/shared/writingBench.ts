@@ -4,8 +4,6 @@ import type { LoadAdapter, LoadConfig, SamplingParams } from './types'
 import { DEFAULT_LOAD_CONFIG, DEFAULT_SAMPLING } from './defaults'
 import { cleanVerdict, type JudgeVerdict } from './judge'
 
-export const WBENCH_FORMAT = 1
-
 export interface BenchPrompt {
   id: string
   title: string

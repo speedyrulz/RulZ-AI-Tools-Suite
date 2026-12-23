@@ -30,7 +30,7 @@ const str = (v: unknown, what: string): string => {
 
 /** The slice of NovelStore that reading a project's world uses. */
 export interface WorldNovel {
-  listProjects(): Promise<{ folder: string; title: string }[]>
+  listProjectFolders(): Promise<{ folder: string; title: string }[]>
   openProject(folder: string, owner: string): Promise<NovelProjectState>
   closeProject(folder: string, owner: string): Promise<void>
 }
@@ -46,7 +46,7 @@ const normalise = (folder: string): string => {
  */
 export async function readWorld(novel: WorldNovel, folder: unknown, owner: string): Promise<AdventureWorld> {
   if (typeof folder !== 'string' || !isAbsolute(folder)) throw new Error('The project folder must be a full path.')
-  const listed = (await novel.listProjects()).find((p) => normalise(p.folder) === normalise(folder))
+  const listed = (await novel.listProjectFolders()).find((p) => normalise(p.folder) === normalise(folder))
   if (!listed) throw new Error('That Writing project was not found in the projects folder.')
   const st = await novel.openProject(listed.folder, owner)
   try {

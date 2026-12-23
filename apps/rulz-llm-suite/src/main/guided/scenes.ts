@@ -100,7 +100,7 @@ import { wordCount } from '@shared/novelText'
 import { decodeBytes, readBytes, serialized, sha256 } from '../novel/files'
 import { readJournal } from '../novel/journal'
 import { reconcilePlanned } from './continuity'
-import { fileHashOf, readSceneDisk, readSnapshotFile, readVersionFile, type GuidedStore, type SceneDisk, type SceneTx } from './store'
+import { fileHashOf, readSceneDisk, readSnapshotFile, readVersionFile, SCENE_BATCH, type GuidedStore, type SceneDisk, type SceneIndexRead, type SceneLight, type SceneTx } from './store'
 import { applyRecordTry, DISABLED_RECORDER, entryFor1b, GUIDED_RECORD_FAILED_WARNING, namedApprovals, newApprovalRecord, type GuidedRecorder, type GuidedRecordTry } from './trainingEntries'
 import type { GuidedTraining } from './training'
 
@@ -373,15 +373,19 @@ export class GuidedScenes {
     const st = await this.d.novel.projectState(folder)
     const scenes: Record<string, GuidedSceneSummary> = {}
     const seen: Record<string, { approvedAt: string | null; reapproved: boolean }> = {}
-    for (const c of st.outline.chapters) {
-      for (const s of c.scenes) {
-        if (!validSceneId(s.id)) continue
-        if (!(await fs.stat(join(st.folder, ...sceneFolderPath(s.id).split('/'))).catch(() => null))) continue
-        const disk = await this.d.store.readScene(st.folder, s.id)
-        const bytes = await readBytes(st.folder, join(st.folder, 'manuscript', s.file)).catch(() => null)
-        scenes[s.id] = this.summary(disk, fileHashOf(bytes), this.live(st.folder, s.id))
-        if (disk.index?.approved) seen[s.id] = { approvedAt: disk.index.approved.at, reapproved: (disk.index.earlier ?? []).length > 0 }
-      }
+    const all = st.outline.chapters.flatMap((c) => c.scenes).filter((s) => validSceneId(s.id))
+    for (let i = 0; i < all.length; i += SCENE_BATCH) {
+      const batch = all.slice(i, i + SCENE_BATCH)
+      const there = await Promise.all(batch.map((s) => fs.stat(join(st.folder, ...sceneFolderPath(s.id).split('/'))).catch(() => null)))
+      const found = batch.filter((_, n) => there[n])
+      const disks = await this.d.store.readScenesLight(st.folder, found.map((s) => s.id))
+      const hashes = await Promise.all(found.map(async (s) => fileHashOf(await readBytes(st.folder, join(st.folder, 'manuscript', s.file)).catch(() => null))))
+      // Filled in outline order, whichever read ended first.
+      found.forEach((s, n) => {
+        scenes[s.id] = this.summary(disks[n], hashes[n], this.live(st.folder, s.id))
+        const ix = disks[n].index
+        if (ix?.approved) seen[s.id] = { approvedAt: ix.approved.at, reapproved: (ix.earlier ?? []).length > 0 }
+      })
     }
     // S4 (12.2): the "Written before" lines, worked out on read from the summaries just read.
     const lines = writtenBefore(st.outline, seen)
@@ -395,12 +399,12 @@ export class GuidedScenes {
     const f = validSceneId(sceneId) ? findScene(st.outline, sceneId) : null
     if (!f) return null
     if (!(await fs.stat(join(st.folder, ...sceneFolderPath(sceneId).split('/'))).catch(() => null))) return null
-    const disk = await this.d.store.readScene(st.folder, sceneId)
+    const [disk] = await this.d.store.readScenesLight(st.folder, [sceneId])
     const bytes = await readBytes(st.folder, join(st.folder, 'manuscript', f.scene.file)).catch(() => null)
     return this.summary(disk, fileHashOf(bytes), this.live(st.folder, sceneId))
   }
 
-  private summary(disk: SceneDisk, fileHash: string, live: GuidedSceneJob | null): GuidedSceneSummary {
+  private summary(disk: SceneLight, fileHash: string, live: GuidedSceneJob | null): GuidedSceneSummary {
     const ix = disk.index ? this.shownIndex(disk, live) : null
     const record = disk.continuityDamaged ? null : disk.continuity
     const words = (id: string | null | undefined): number => (id ? (ix?.versions.find((v) => v.id === id)?.words ?? 0) : 0)
@@ -431,7 +435,7 @@ export class GuidedScenes {
    * The index as a screen sees it (11.2): a leftover .part with no live job shows as a finished version marked stopped,
    * step review; a leftover drafting step with nothing to show goes back as Stop says. In memory only.
    */
-  private shownIndex(disk: SceneDisk, live: GuidedSceneJob | null, partTexts?: Map<string, string>): GuidedSceneIndex | null {
+  private shownIndex(disk: SceneLight, live: GuidedSceneJob | null, partTexts?: Map<string, string>): GuidedSceneIndex | null {
     const ix = disk.index
     if (!ix || live) return ix
     // An approved scene never drafts (S4, 12.4): a .part there is a Reopen or Update continuity cut short, not a draft.
@@ -492,7 +496,7 @@ export class GuidedScenes {
       job: live,
       // S4 (12.3), worked out on read.
       dismissed: [...(st.dismissed?.[sceneId] ?? [])],
-      writtenBefore: index?.approved ? await this.writtenBeforeOf(st, sceneId) : [],
+      writtenBefore: index?.approved ? await this.writtenBeforeOf(st, sceneId, disk) : [],
       earlier: [...(index?.earlier ?? [])].reverse().map((e) => ({
         approvalId: e.id,
         at: e.at,
@@ -504,17 +508,20 @@ export class GuidedScenes {
     return view
   }
 
-  /** The "Written before ... was approved again" lines of one approved scene (12.2): the scenes before it are read. */
-  private async writtenBeforeOf(st: NovelProjectState, sceneId: string): Promise<{ sceneId: string; label: string }[]> {
+  /**
+   * The "Written before ... was approved again" lines of one approved scene (12.2): `own` is its index as read, and the
+   * index files of the scenes before it are read. One that is damaged or not there is skipped.
+   */
+  private async writtenBeforeOf(st: NovelProjectState, sceneId: string, own: SceneIndexRead): Promise<{ sceneId: string; label: string }[]> {
     const all = st.outline.chapters.flatMap((c) => c.scenes)
     const at = all.findIndex((s) => s.id === sceneId)
     const seen: Record<string, { approvedAt: string | null; reapproved: boolean }> = {}
-    for (const s of all.slice(0, at + 1)) {
-      if (!validSceneId(s.id)) continue
-      const disk = await this.d.store.readScene(st.folder, s.id).catch(() => null)
-      const ix = disk?.index
-      if (ix?.approved) seen[s.id] = { approvedAt: ix.approved.at, reapproved: (ix.earlier ?? []).length > 0 }
-    }
+    const before = all.slice(0, Math.max(0, at)).map((s) => s.id)
+    const read = [...(await this.d.store.readSceneIndexes(st.folder, before)), own]
+    ;[...before, sceneId].forEach((id, n) => {
+      const ix = read[n].index
+      if (ix?.approved) seen[id] = { approvedAt: ix.approved.at, reapproved: (ix.earlier ?? []).length > 0 }
+    })
     return writtenBefore(st.outline, seen)[sceneId] ?? []
   }
 

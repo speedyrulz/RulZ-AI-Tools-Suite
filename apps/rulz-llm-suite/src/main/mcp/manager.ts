@@ -7,14 +7,13 @@ import { FILE_TOOL_DEFS, FILE_TOOLS_SERVER, runFileTool, type FileToolDeps } fro
 import { WEB_TOOL_DEFS } from '../web/tools'
 import { PYTHON_TOOL_DEF } from '../python/sandbox'
 import type { FileToolScope } from '@shared/types'
-import { cutAt, toolDefinition } from '@shared/tools'
+import { toolDefinition } from '@shared/tools'
 import type { PdfReader } from '../pdf/reader'
 import { writeTextAtomic } from '../util/jsonFile'
-import { contentToText, EMPTY_CONFIG, parseMcpConfig, qualifyToolName, qualifyToolNames, readMcpConfigFile } from './config'
+import { EMPTY_CONFIG, parseMcpConfig, parseToolArgs, qualifyToolName, qualifyToolNames, readMcpConfigFile, toolResultText, truncateResult } from './config'
 import { killTree, killTreesSync, launcherDirs, McpScope, SCOPED_SERVERS, SCOPES_OPEN_MESSAGE, type ScopedProcess } from './scopes'
 
 const MAX_LOG = 200
-const MAX_RESULT_CHARS = 24000
 const CALL_TIMEOUT_MS = 120_000
 /** How long a stdio server gets to exit by itself once its input is closed. */
 const EXIT_GRACE_MS = 1500
@@ -426,36 +425,21 @@ export class McpManager {
     if (signal?.aborted) return stopped
     const found = this.findTool(call.name)
     if (found?.conn === this.builtin) {
-      let args: Record<string, unknown> = {}
-      try {
-        args = call.arguments.trim() ? JSON.parse(call.arguments) : {}
-      } catch {
-        return { text: `The tool arguments were not valid JSON: ${call.arguments}`, isError: true }
-      }
-      const res = await runFileTool(found.tool.name, args, signal, files, { pdf: this.pdf, skills: this.skills, web: this.web, python: this.python })
+      const parsed = parseToolArgs(call.arguments)
+      if ('error' in parsed) return parsed.error
+      const res = await runFileTool(found.tool.name, parsed.args, signal, files, { pdf: this.pdf, skills: this.skills, web: this.web, python: this.python })
       if (signal?.aborted) return stopped
-      return res.text.length > MAX_RESULT_CHARS
-        ? { ...res, text: `${res.text.slice(0, cutAt(res.text, MAX_RESULT_CHARS))}\n…[truncated ${res.text.length - MAX_RESULT_CHARS} characters]` }
-        : res
+      return { ...res, text: truncateResult(res.text) }
     }
     if (!found?.conn.client) return { text: `Tool "${call.name}" is not available.`, isError: true }
-    let args: Record<string, unknown> = {}
-    if (call.arguments.trim()) {
-      try {
-        args = JSON.parse(call.arguments)
-      } catch {
-        return { text: `The tool arguments were not valid JSON: ${call.arguments}`, isError: true }
-      }
-    }
+    const parsed = parseToolArgs(call.arguments)
+    if ('error' in parsed) return parsed.error
     try {
-      const res = await found.conn.client.callTool({ name: found.tool.name, arguments: args }, undefined, {
+      const res = await found.conn.client.callTool({ name: found.tool.name, arguments: parsed.args }, undefined, {
         timeout: CALL_TIMEOUT_MS,
         signal
       })
-      let text = contentToText(res.content)
-      if (!text && res.structuredContent) text = JSON.stringify(res.structuredContent)
-      if (text.length > MAX_RESULT_CHARS) text = `${text.slice(0, cutAt(text, MAX_RESULT_CHARS))}\n…[truncated ${text.length - MAX_RESULT_CHARS} characters]`
-      return { text, isError: !!res.isError }
+      return { text: toolResultText(res), isError: !!res.isError }
     } catch (err) {
       if (signal?.aborted) return stopped
       return { text: `Tool call failed: ${(err as Error).message}`, isError: true }

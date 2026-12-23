@@ -521,12 +521,6 @@ export interface HostChoice {
   why: string
 }
 
-/** Does a model id name a remote model (the run then uses rentals only); a local one runs on this PC only. */
-export function hostKindFor(modelId: string | null | undefined): 'local' | 'vast' | 'cloud' {
-  if (modelId && isCloudModelId(modelId)) return 'cloud'
-  return isRemoteModelId(modelId) ? 'vast' : 'local'
-}
-
 /** The model a batch run uses: the one in the RE settings if the list has it, else the active one (the batch store's rule). */
 export function batchModelId(wanted: string | null | undefined, models: { id: string }[], activeModelId: string | null): string | null {
   return wanted && models.some((m) => m.id === wanted) ? wanted : activeModelId
@@ -679,9 +673,6 @@ export function loadPlan(modelId: string, rentals: Rental[]): LoadPlan {
   if (!running.length) return { kind: 'go', sentence: 'No vast.ai instance is running. Start or rent one on the vast.ai page, then set this model up on it.' }
   return { kind: 'go', sentence: 'No running vast.ai instance has this model set up. Set it up on the vast.ai page.' }
 }
-
-/** Remote models that are loaded, shown with their host: the badge text. */
-export const hostBadge = (host: { label: string } | undefined): string => (host ? host.label : 'This PC')
 
 /** A sentence for the chat banner of a pool-owned chat. */
 export const POOL_CHAT_TEXT = 'A batch run is using this chat'

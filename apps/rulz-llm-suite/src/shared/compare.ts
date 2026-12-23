@@ -112,8 +112,6 @@ export function sessionTitle(prompt: string): string {
   return one.length > 60 ? `${one.slice(0, 57)}...` : one || 'Compare'
 }
 
-export const otherSlot = (s: CompareSlot): CompareSlot => (s === 'a' ? 'b' : 'a')
-
 /** Which candidate is shown in column A, and which in column B, for a turn. */
 export function columnsOf(turn: Pick<CompareTurn, 'flip'>): { A: CompareSlot; B: CompareSlot } {
   return turn.flip ? { A: 'b', B: 'a' } : { A: 'a', B: 'b' }

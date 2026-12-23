@@ -17,6 +17,7 @@ import {
   summarize,
   type DatasetCreate,
   type DatasetItem,
+  type DatasetItemEvent,
   type DatasetRun,
   type DatasetSummary,
   type DatasetVerdict
@@ -32,7 +33,10 @@ export interface DatasetDeps {
   chat: WritingChat
   models: WritingModels
   gate: ModelGateLike
+  /** The whole run, when more than one item or its status changed. */
   onChange: (run: DatasetRun) => void
+  /** One item changed. A run can hold thousands, so the others are not sent with it. */
+  onItem?: (e: DatasetItemEvent) => void
   onDelta: (d: { id: string; itemId: string; text: string }) => void
   now?: () => number
   newId?: () => string
@@ -48,12 +52,22 @@ interface Active {
 }
 
 const DELTA_EVERY_MS = 250
+/** Finished items are saved together: after this wait, longer for a run whose file takes long to write. */
+const SAVE_MIN_MS = 1000
+const SAVE_MAX_MS = 30_000
+const SAVE_WAIT_FACTOR = 100
 
 export class DatasetService {
   private runs = new Map<string, DatasetRun>()
   private loaded: Promise<void> | null = null
   private active = new Map<string, Active>()
+  /** The last save of each run, until it ended. */
   private saving = new Map<string, Promise<void>>()
+  /** Runs with finished items that are not saved yet. */
+  private saveTimers = new Map<string, NodeJS.Timeout>()
+  /** How long the last save of a run took. */
+  private saveMs = new Map<string, number>()
+  private closing = false
   private readonly dir: string
   private readonly now: () => number
   private readonly newId: () => string
@@ -89,18 +103,61 @@ export class DatasetService {
     return this.loaded
   }
 
-  private save(run: DatasetRun): Promise<void> {
-    run.updatedAt = this.now()
-    const data = structuredClone(run)
-    const next = (this.saving.get(run.id) ?? Promise.resolve()).then(() => (this.runs.has(run.id) ? writeJsonAtomic(this.file(run.id), data) : undefined))
+  private save(run: DatasetRun, data = structuredClone(run)): Promise<void> {
+    this.dropTimer(run.id)
+    const next = (this.saving.get(run.id) ?? Promise.resolve()).then(async () => {
+      if (!this.runs.has(run.id)) return
+      const t = performance.now()
+      await writeJsonAtomic(this.file(run.id), data)
+      this.saveMs.set(run.id, performance.now() - t)
+    })
     const tail = next.catch((err) => console.warn(`Could not save dataset run ${run.id}: ${(err as Error).message}`))
     this.saving.set(run.id, tail)
+    void tail.then(() => {
+      if (this.saving.get(run.id) === tail) this.saving.delete(run.id)
+    })
     return tail
   }
 
+  private dropTimer(id: string): void {
+    clearTimeout(this.saveTimers.get(id))
+    this.saveTimers.delete(id)
+  }
+
+  private saveSoon(run: DatasetRun): void {
+    if (this.closing) return void this.save(run)
+    if (this.saveTimers.has(run.id)) return
+    const wait = Math.min(SAVE_MAX_MS, Math.max(SAVE_MIN_MS, (this.saveMs.get(run.id) ?? 0) * SAVE_WAIT_FACTOR))
+    const t = setTimeout(() => void this.save(run), wait)
+    t.unref()
+    this.saveTimers.set(run.id, t)
+  }
+
   private changed(run: DatasetRun): void {
-    void this.save(run)
-    this.deps.onChange(structuredClone(run))
+    run.updatedAt = this.now()
+    const data = structuredClone(run)
+    void this.save(run, data)
+    this.deps.onChange(data)
+  }
+
+  private itemChanged(run: DatasetRun, item: DatasetItem): void {
+    run.updatedAt = this.now()
+    this.deps.onItem?.({ item: structuredClone(item), summary: summarize(run) })
+  }
+
+  /** Whether finished items wait to be saved or are being written now. False once flush() was called: it is asked for once. */
+  get unsaved(): boolean {
+    return !this.closing && (this.saveTimers.size > 0 || this.saving.size > 0)
+  }
+
+  /** Saves what waits, and from now on every finished item at once (the app is closing). */
+  async flush(): Promise<void> {
+    this.closing = true
+    for (const id of [...this.saveTimers.keys()]) {
+      const run = this.runs.get(id)
+      if (run) void this.save(run)
+    }
+    await Promise.all(this.saving.values())
   }
 
   private async get(id: string): Promise<DatasetRun> {
@@ -144,7 +201,10 @@ export class DatasetService {
       await a.done
     }
     this.runs.delete(run.id)
+    this.dropTimer(id)
     await this.saving.get(id)
+    this.saving.delete(id)
+    this.saveMs.delete(id)
     await fs.rm(this.file(id), { force: true })
   }
 
@@ -161,7 +221,8 @@ export class DatasetService {
       if (item.state === 'running') throw new Error('Wait until the output is written.')
       item.edited = patch.edited === null || patch.edited.trim() === item.output.trim() ? null : patch.edited
     }
-    this.changed(run)
+    this.itemChanged(run, item)
+    void this.save(run)
     return structuredClone(item)
   }
 
@@ -171,8 +232,10 @@ export class DatasetService {
       Object.assign(item, { state: 'pending', output: '', edited: null, verdict: null, error: null, stopReason: null, tokens: null, tokensPerSecond: null, seed: Math.floor(Math.random() * 2_000_000_000) })
     }
     if (run.status === 'done') run.status = 'idle'
+    // start() reports the change itself.
+    if (!this.active.has(id)) return this.start(id)
     this.changed(run)
-    return this.active.has(id) ? structuredClone(run) : this.start(id)
+    return structuredClone(run)
   }
 
   stop(id: string, now: boolean): void {
@@ -201,7 +264,7 @@ export class DatasetService {
     return structuredClone(run)
   }
 
-  /** Waits for every run to stop (for tests and the app quitting). */
+  /** Waits for every run to stop (for tests). */
   async stopAll(): Promise<void> {
     for (const id of this.active.keys()) this.stop(id, true)
     await Promise.all([...this.active.values()].map((a) => a.done))
@@ -236,10 +299,12 @@ export class DatasetService {
         } finally {
           taken()
         }
-        this.changed(run)
+        this.itemChanged(run, item)
+        this.saveSoon(run)
         // A model that could not be loaded fails every item of that model: say it once, and skip them.
         if (item.state === 'error' && item.error?.startsWith('Could not load')) {
           for (const x of run.items) if (x.state === 'pending' && x.modelId === item.modelId) Object.assign(x, { state: 'error', error: item.error })
+          this.changed(run)
         }
       }
     } finally {
@@ -255,7 +320,8 @@ export class DatasetService {
     const m = run.config.models.find((x) => x.modelId === item.modelId)
     item.state = 'running'
     item.error = null
-    this.changed(run)
+    // Not saved: a run read from its file starts an item that was being written again anyway.
+    this.itemChanged(run, item)
     let instanceId: string
     try {
       instanceId = (await this.deps.models.ensure(item.modelId, 'chat')).instanceId

@@ -377,8 +377,12 @@ function stillListed(outline: NovelOutline, part: TrashOutline): boolean {
 
 const json = (value: unknown): Buffer => Buffer.from(`${JSON.stringify(value, null, 2)}\n`, 'utf8')
 
+type WordCounts = Map<string, { key: string; words: number }>
+
 export class NovelStore {
   private projects = new Map<string, OpenProject>()
+  /** The word counts of the last project list, by file path (listProjects): a file with the same time and size is not read again. */
+  private listWords: WordCounts = new Map()
 
   constructor(private opts: StoreOptions) {}
 
@@ -394,28 +398,49 @@ export class NovelStore {
     return dir
   }
 
-  async listProjects(): Promise<NovelProjectSummary[]> {
+  /** The projects in the projects folder, in no set order; null when the folder could not be read. */
+  private async projectsInRoot(): Promise<{ folder: string; title: string; project: NovelProject | null }[] | null> {
     const root = await this.root()
-    const out: NovelProjectSummary[] = []
-    for (const e of await fs.readdir(root, { withFileTypes: true }).catch(() => [])) {
+    const entries = await fs.readdir(root, { withFileTypes: true }).catch(() => null)
+    if (!entries) return null
+    const out: { folder: string; title: string; project: NovelProject | null }[] = []
+    for (const e of entries) {
       if (!e.isDirectory() || e.name.startsWith('.')) continue
       const folder = join(root, e.name)
       const pj = await readBytes(folder, join(folder, 'project.json')).catch(() => null)
       if (!pj) continue
-      const mtime = (await fs.stat(join(folder, 'project.json')).catch(() => null))?.mtime.toISOString() ?? ''
       try {
         const project = normalizeProject(parseJsonBytes(pj, 'project.json'), e.name)
-        out.push({ id: project.id, title: project.title, folder, updatedAt: project.updatedAt, words: await this.countWords(folder) })
+        out.push({ folder, title: project.title, project })
       } catch {
         // Broken project.json: still listed so the user can open it and see why it is blocked.
-        out.push({ id: '', title: e.name, folder, updatedAt: mtime, words: 0 })
+        out.push({ folder, title: e.name, project: null })
       }
     }
+    return out
+  }
+
+  /** The folders and titles listProjects shows, without counting any words. */
+  async listProjectFolders(): Promise<{ folder: string; title: string }[]> {
+    return ((await this.projectsInRoot()) ?? []).map(({ folder, title }) => ({ folder, title }))
+  }
+
+  async listProjects(): Promise<NovelProjectSummary[]> {
+    const found = await this.projectsInRoot()
+    if (!found) return []
+    const out: NovelProjectSummary[] = []
+    // Only the files of this list are kept, so the counts of deleted scenes and projects go.
+    const counts: WordCounts = new Map()
+    for (const { folder, title, project } of found) {
+      if (project) out.push({ id: project.id, title, folder, updatedAt: project.updatedAt, words: await this.countWords(folder, counts) })
+      else out.push({ id: '', title, folder, updatedAt: (await fs.stat(join(folder, 'project.json')).catch(() => null))?.mtime.toISOString() ?? '', words: 0 })
+    }
+    this.listWords = counts
     return out.sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0))
   }
 
   /** Words in a closed project's scenes; 0 when the outline cannot be read. */
-  private async countWords(folder: string): Promise<number> {
+  private async countWords(folder: string, counts: WordCounts): Promise<number> {
     try {
       const bytes = await readBytes(folder, join(folder, 'outline.json'))
       if (!bytes) return 0
@@ -423,8 +448,19 @@ export class NovelStore {
       let n = 0
       for (const c of outline.chapters) {
         for (const s of c.scenes) {
-          const b = await readBytes(folder, join(folder, 'manuscript', s.file)).catch(() => null)
-          if (b) n += wordCount(decodeBytes(b).text)
+          const path = join(folder, 'manuscript', s.file)
+          // Before the read, so a write in between is seen next time.
+          const st = await fs.stat(path).catch(() => null)
+          if (!st) continue
+          const key = `${st.mtimeMs}:${st.size}`
+          let hit = this.listWords.get(path)
+          if (hit?.key !== key) {
+            const b = await readBytes(folder, path).catch(() => null)
+            if (!b) continue
+            hit = { key, words: wordCount(decodeBytes(b).text) }
+          }
+          counts.set(path, hit)
+          n += hit.words
         }
       }
       return n

@@ -18,7 +18,7 @@ import { formatCompact } from '../../lib/format'
 import { Button, Dialog, Field, IconButton, Input, NumberInput, Select, Slider, Switch, Textarea } from '../ui'
 import { AdapterPanel } from './AdapterPanel'
 
-function SliderRow({
+export function SliderRow({
   label,
   hint,
   value,

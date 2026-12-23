@@ -6,15 +6,13 @@ import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { FileToolScope, ToolResult, WireToolCall } from '@shared/types'
-import { cutAt } from '@shared/tools'
-import { contentToText } from './config'
+import { parseToolArgs, toolResultText } from './config'
 
 /** Servers that get a private process per scope. REA is the one that keeps an open target. */
 export const SCOPED_SERVERS: readonly string[] = ['rea']
 
 /** Calls in a scope get longer than shared ones: three REA processes analysing at once take minutes on a first binary. */
 export const SCOPE_CALL_TIMEOUT_MS = 300_000
-export const MAX_RESULT_CHARS = 24000
 
 /** The sentence config changes and restarts are refused with while a run holds scopes. */
 export const SCOPES_OPEN_MESSAGE = 'A practice run is using the MCP servers; stop it first.'
@@ -125,14 +123,8 @@ export class McpScope {
     if (this.closed) return { text: 'The practice run has ended.', isError: true }
     const where = this.deps.locate(call.name)
     if (!where || !this.deps.scoped.has(where.server)) return this.deps.shared(call, signal, files)
-    let args: Record<string, unknown> = {}
-    if (call.arguments.trim()) {
-      try {
-        args = JSON.parse(call.arguments)
-      } catch {
-        return { text: `The tool arguments were not valid JSON: ${call.arguments}`, isError: true }
-      }
-    }
+    const parsed = parseToolArgs(call.arguments)
+    if ('error' in parsed) return parsed.error
     let proc: ScopedProcess
     try {
       proc = await this.process(where.server)
@@ -141,11 +133,8 @@ export class McpScope {
       return { text: `Tool call failed: could not start ${where.server} for this task: ${(err as Error).message}`, isError: true }
     }
     try {
-      const res = await proc.callTool(where.tool, args, { timeout: this.deps.timeoutMs ?? SCOPE_CALL_TIMEOUT_MS, signal })
-      let text = contentToText(res.content)
-      if (!text && res.structuredContent) text = JSON.stringify(res.structuredContent)
-      if (text.length > MAX_RESULT_CHARS) text = `${text.slice(0, cutAt(text, MAX_RESULT_CHARS))}\n…[truncated ${text.length - MAX_RESULT_CHARS} characters]`
-      return { text, isError: !!res.isError }
+      const res = await proc.callTool(where.tool, parsed.args, { timeout: this.deps.timeoutMs ?? SCOPE_CALL_TIMEOUT_MS, signal })
+      return { text: toolResultText(res), isError: !!res.isError }
     } catch (err) {
       if (signal?.aborted) return stopped
       if (!proc.alive()) {

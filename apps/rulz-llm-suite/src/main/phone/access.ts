@@ -23,6 +23,7 @@ export class PhoneAccess {
   private readonly addresses: () => string[]
   private readonly dnsName: () => Promise<string | undefined>
   private listeningOn: string[] = []
+  /** The port last listened on, or last reported while there is no Tailscale address. */
   private listeningPort = 0
   /** The pairing code the server holds. */
   private serverToken = ''
@@ -143,8 +144,11 @@ export class PhoneAccess {
     this.watch ??= setInterval(() => void this.serial(() => this.apply()), WATCH_MS)
     const addresses = this.addresses()
     if (!addresses.length) {
+      // Nothing new since the last look; a changed port still has to be reported.
+      if (this.state === 'no-tailscale' && !this.server.listening && s.phonePort === this.listeningPort) return
       await this.server.close()
       this.listeningOn = []
+      this.listeningPort = s.phonePort
       this.state = 'no-tailscale'
       this.error = undefined
       this.changed()

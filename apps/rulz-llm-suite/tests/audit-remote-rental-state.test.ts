@@ -74,8 +74,7 @@ function harness() {
     missingBytes: async () => h.missing,
     touch: async () => undefined,
     setInUse: (_id, v) => void (h.keepalive = v),
-    disconnect: () => void (h.keepalive = false),
-    log: () => []
+    disconnect: () => void (h.keepalive = false)
   }
   const secrets: Secrets = { vastKey: async () => ({ value: 'k', source: 't' }), hfToken: async () => null, setVastKey: async () => undefined, setHfToken: async () => undefined, scrub: (s) => s }
   const m = new RentalManager({

@@ -622,11 +622,16 @@ function makeBuffer(f: NovelTextFile): Buffer {
   }
 }
 
+// The words of each open buffer. Counting reads the whole text, and the outline and the status bar ask at every store change.
+const counted = new WeakMap<Buffer, { text: string; words: number }>()
+
 /** Live word count of a scene: the editor's text when it is open, else what the disk had. */
 export function liveWords(s: Pick<NovelState, 'buffers' | 'state'>, path: string): number {
   const b = s.buffers[path]
-  if (b) return wordCount(b.text)
-  return s.state?.words[path] ?? 0
+  if (!b) return s.state?.words[path] ?? 0
+  let c = counted.get(b)
+  if (c?.text !== b.text) counted.set(b, (c = { text: b.text, words: wordCount(b.text) }))
+  return c.words
 }
 
 export function sceneOf(state: NovelProjectState | null, sceneId: string): { scene: NovelScene; chapterId: string } | null {
@@ -652,7 +657,12 @@ export const useNovel = create<NovelState>((set, get) => {
   const patchBuffer = (path: string, fn: (b: Buffer) => Partial<Buffer>): void => {
     set((s) => {
       const b = s.buffers[path]
-      return b ? { buffers: { ...s.buffers, [path]: { ...b, ...fn(b) } } } : s
+      if (!b) return s
+      const next = { ...b, ...fn(b) }
+      // Most changes are flags; the count holds as long as the text is the same (liveWords compares it).
+      const c = counted.get(b)
+      if (c) counted.set(next, c)
+      return { buffers: { ...s.buffers, [path]: next } }
     })
   }
 

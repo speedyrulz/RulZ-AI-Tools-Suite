@@ -598,10 +598,8 @@ export class RentalManager implements RentalDirectory {
   }
 
   log(rentalId: number): string[] {
-    const rec = this.recs.get(rentalId)
-    if (!rec) return []
-    const lines = [...this.deps.ops.log(rentalId), ...rec.notes].map((l) => this.scrub(l))
-    return lines.slice(-MAX_LOG_LINES)
+    // Scrubbed again: a secret may have been saved after the line was written.
+    return (this.recs.get(rentalId)?.notes ?? []).map((l) => this.scrub(l))
   }
 
   // ---------- RentalDirectory ----------

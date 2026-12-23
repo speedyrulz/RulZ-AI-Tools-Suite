@@ -24,6 +24,8 @@ export const MAX_FILES = 20_000
 export const MAX_TEXT_BYTES = 5 * 1024 * 1024
 export const MAX_PDF_BYTES = 200 * 1024 * 1024
 const WATCH_DELAY_MS = 5_000
+/** An index stays in memory this long after its last use (as the embedding server does). */
+const KEEP_LOADED_MS = 5 * 60_000
 
 interface StoredChunk {
   text: string
@@ -53,6 +55,15 @@ interface Loaded {
   /** Chunk i is files[order[i].file].chunks[order[i].k]. */
   order: { file: string; k: number }[]
   vectors: Float32Array
+  /** A search used it (an index only read for an update is let go again). */
+  searched: boolean
+}
+
+/** Where each vector's chunk is: file by file, in the order they were written. */
+function orderOf(index: IndexFile): Loaded['order'] {
+  const order: Loaded['order'] = []
+  for (const [file, f] of Object.entries(index.files)) f.chunks.forEach((_, k) => order.push({ file, k }))
+  return order
 }
 
 interface FolderRecord {
@@ -121,6 +132,8 @@ export function watchMatters(event: string, name: string): boolean | 'folder' {
 export class RagService {
   private folders: FolderRecord[] = []
   private loaded = new Map<string, Loaded>()
+  /** Drop an index from `loaded` once it was not used for a while. */
+  private keepTimers = new Map<string, NodeJS.Timeout>()
   private indexing = new Map<string, { done: number; total: number }>()
   private queue: { id: string; full: boolean }[] = []
   private runningId: string | null = null
@@ -216,7 +229,7 @@ export class RagService {
     this.watchers.get(id)?.close()
     this.watchers.delete(id)
     this.folders.splice(i, 1)
-    this.loaded.delete(id)
+    this.unload(id)
     await this.save()
     await fs.rm(join(this.deps.dataDir, id), { recursive: true, force: true }).catch(() => undefined)
     this.changed()
@@ -259,20 +272,38 @@ export class RagService {
     return join(this.deps.dataDir, id)
   }
 
+  private unload(id: string): void {
+    this.loaded.delete(id)
+    clearTimeout(this.keepTimers.get(id))
+    this.keepTimers.delete(id)
+  }
+
+  /** Holds an index in memory until it was not used for a while. Not that of a folder removed meanwhile. */
+  private keep(id: string, l: Loaded): Loaded {
+    if (this.disposed || !this.folders.some((f) => f.id === id)) return l
+    this.loaded.set(id, l)
+    clearTimeout(this.keepTimers.get(id))
+    const t = setTimeout(() => this.unload(id), KEEP_LOADED_MS)
+    t.unref?.()
+    this.keepTimers.set(id, t)
+    return l
+  }
+
   private async load(id: string): Promise<Loaded | null> {
     const hit = this.loaded.get(id)
-    if (hit) return hit
+    if (hit) return this.keep(id, hit)
     try {
       const index = JSON.parse(await fs.readFile(join(this.dir(id), 'index.json'), 'utf8')) as IndexFile
       if (index.version !== RAG_INDEX_VERSION) return null
       const buf = await fs.readFile(join(this.dir(id), 'vectors.bin'))
-      const vectors = new Float32Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength))
-      const order: Loaded['order'] = []
-      for (const [file, f] of Object.entries(index.files)) f.chunks.forEach((_, k) => order.push({ file, k }))
+      // Copied only when the floats do not start where a Float32Array can.
+      const vectors = buf.byteOffset % 4 === 0 && buf.byteLength % 4 === 0
+        ? new Float32Array(buf.buffer, buf.byteOffset, buf.byteLength / 4)
+        : new Float32Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength))
+      const order = orderOf(index)
       if (vectors.length !== order.length * index.dim) return null
-      const l = { index, order, vectors }
-      this.loaded.set(id, l)
-      return l
+      // An update that ended while these files were read has put the newer index here.
+      return this.keep(id, this.loaded.get(id) ?? { index, order, vectors, searched: false })
     } catch {
       return null
     }
@@ -300,6 +331,7 @@ export class RagService {
     try {
       if (!model) throw new Error('Choose an embedding model in Settings ▸ Document folders first.')
       if (!existsSync(rec.path)) throw new Error('The folder is gone.')
+      const wasLoaded = this.loaded.has(id)
       const old = full ? null : await this.load(id)
       const reuse = old && old.index.model === model ? old : null
       // A folder that cannot be listed now (a locked drive, say) must not empty its index.
@@ -380,10 +412,13 @@ export class RagService {
         const tmp = randomBytes(3).toString('hex')
         await fs.writeFile(join(this.dir(id), `vectors.bin.${tmp}`), Buffer.from(flat.buffer, flat.byteOffset, flat.byteLength))
         await fs.writeFile(join(this.dir(id), `index.json.${tmp}`), JSON.stringify(next))
+        // Should a rename fail, the next use reads what is on the disk.
+        this.unload(id)
         await fs.rename(join(this.dir(id), `vectors.bin.${tmp}`), join(this.dir(id), 'vectors.bin'))
         await fs.rename(join(this.dir(id), `index.json.${tmp}`), join(this.dir(id), 'index.json'))
-        this.loaded.delete(id)
-      }
+        // The next search or update uses it as it is, without reading it back.
+        this.keep(id, { index: next, order: orderOf(next), vectors: flat, searched: false })
+      } else if (!wasLoaded && !this.loaded.get(id)?.searched) this.unload(id)
       Object.assign(rec, { indexedAt: Date.now(), model, files: Object.keys(next.files).length, chunks: vecs.length, skipped: next.skipped, error: undefined })
     } catch (e) {
       if (!signal.aborted) rec.error = (e as Error).message
@@ -435,23 +470,29 @@ export class RagService {
     for (const id of folderIds) {
       const rec = this.folders.find((f) => f.id === id)
       const l = rec ? await this.load(id) : null
+      if (l) l.searched = true
       if (rec && l && l.index.model === model && l.order.length) sets.push({ rec, l })
     }
     if (!sets.length || !query.trim()) return []
     const [q] = await this.deps.embedder.embed([embedPrefixes(model).query + query.slice(0, cutAt(query, 4000))], signal)
-    const scored: { score: number; rec: FolderRecord; l: Loaded; i: number }[] = []
+    // The best k so far, best first; of equal ones the first found stays in front.
+    const best: { score: number; rec: FolderRecord; l: Loaded; i: number }[] = []
     for (const s of sets) {
       const { dim } = s.l.index
+      const v = s.l.vectors
       if (dim !== q.length) continue
       for (let i = 0; i < s.l.order.length; i++) {
         let d = 0
         const off = i * dim
-        for (let j = 0; j < dim; j++) d += q[j] * s.l.vectors[off + j]
-        scored.push({ score: d, rec: s.rec, l: s.l, i })
+        for (let j = 0; j < dim; j++) d += q[j] * v[off + j]
+        if (Number.isNaN(d) || (best.length >= k && !(d > best[k - 1]?.score))) continue
+        let at = best.length
+        while (at > 0 && d > best[at - 1].score) at--
+        best.splice(at, 0, { score: d, rec: s.rec, l: s.l, i })
+        if (best.length > k) best.pop()
       }
     }
-    scored.sort((a, b) => b.score - a.score)
-    return scored.slice(0, k).map(({ score, rec, l, i }) => {
+    return best.map(({ score, rec, l, i }) => {
       const o = l.order[i]
       const c = l.index.files[o.file].chunks[o.k]
       return {
@@ -473,5 +514,6 @@ export class RagService {
     for (const w of this.watchers.values()) w.close()
     this.watchers.clear()
     for (const t of this.timers.values()) clearTimeout(t)
+    for (const id of [...this.loaded.keys()]) this.unload(id)
   }
 }

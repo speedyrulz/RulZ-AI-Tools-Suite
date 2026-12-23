@@ -133,15 +133,14 @@ async function readBook(d: BookDeps, folder: string): Promise<BookRead> {
   {
     let versions = 0
     let manuscripts = 0
-    for (const chapter of st.outline.chapters) {
-      if (isBlankChapter(chapter, st.words, started)) continue
-      for (const s of chapter.scenes) {
-        manuscripts += await sizeOf(join(root, 'manuscript', s.file))
-        const ap = (await d.store.readScene(root, s.id).catch(() => null))?.index?.approved
-        if (!ap) continue
-        const vdir = join(root, ...sceneFolderPath(s.id).split('/'), 'versions')
-        versions += (await sizeOf(join(vdir, `${ap.versionId}.md`))) || (await sizeOf(join(vdir, `${ap.versionId}.part`)))
-      }
+    const used = st.outline.chapters.filter((chapter) => !isBlankChapter(chapter, st.words, started)).flatMap((chapter) => chapter.scenes)
+    const indexes = await d.store.readSceneIndexes(root, used.map((s) => s.id))
+    for (const [n, s] of used.entries()) {
+      manuscripts += await sizeOf(join(root, 'manuscript', s.file))
+      const ap = indexes[n].index?.approved
+      if (!ap) continue
+      const vdir = join(root, ...sceneFolderPath(s.id).split('/'), 'versions')
+      versions += (await sizeOf(join(vdir, `${ap.versionId}.md`))) || (await sizeOf(join(vdir, `${ap.versionId}.part`)))
     }
     if (versions > budget.version || manuscripts > budget.file) tooLong()
   }
@@ -154,10 +153,10 @@ async function readBook(d: BookDeps, folder: string): Promise<BookRead> {
       const s = chapter.scenes[i]
       const label = `Chapter ${n}, Scene ${i + 1}`
       files.set(s.id, s.file)
-      const disk = await d.store.readScene(root, s.id).catch(() => null)
-      const ix = disk?.index ?? null
-      if (!disk || disk.damaged || !ix) {
-        preview.problems.push(disk?.damaged ? `${label} cannot be read.` : `${label} is not approved.`)
+      // Read again right before the scene's text, one scene at a time, so an approval made meanwhile is seen.
+      const [{ index: ix, damaged }] = await d.store.readSceneIndexes(root, [s.id])
+      if (damaged || !ix) {
+        preview.problems.push(damaged ? `${label} cannot be read.` : `${label} is not approved.`)
         continue
       }
       const ap = ix.approved

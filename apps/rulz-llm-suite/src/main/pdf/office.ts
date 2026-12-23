@@ -438,16 +438,6 @@ function listedParts(main: string, rels: string, base: string, listTag: string, 
   return out
 }
 
-/** Which Office format a zip archive is, or null for another kind of zip file. */
-export function officeKindOf(data: Uint8Array): OfficeKind | null {
-  if (!hasZipMagic(data)) return null
-  const entries = listEntries(data)
-  if (entries.has('word/document.xml')) return 'docx'
-  if (entries.has('ppt/presentation.xml')) return 'pptx'
-  if (entries.has('xl/workbook.xml')) return 'xlsx'
-  return null
-}
-
 /** The text of a Word, PowerPoint or Excel file. Throws a PdfProblem for anything else or a damaged file. */
 export function readOffice(data: Uint8Array): OfficeText {
   if (hasOle2Magic(data)) throw bad('This is an old Word, Excel or PowerPoint file (.doc, .xls, .ppt). Save it as .docx, .xlsx or .pptx to have it read.')

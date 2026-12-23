@@ -1,5 +1,5 @@
 // Dataset generator (0.74.0): the list of runs and the open run. Runs work in main; this store mirrors the open run from
-// dataset:changed events and the streaming text from dataset:delta.
+// dataset:changed and dataset:item events, and the streaming text from dataset:delta.
 import { create } from 'zustand'
 import { toast } from 'sonner'
 import type { DatasetCreate, DatasetRun, DatasetSummary, DatasetVerdict } from '@shared/dataset'
@@ -38,6 +38,12 @@ export const useDataset = create<DatasetStore>((set, get) => ({
       set((s) => ({
         list: s.list.some((x) => x.id === run.id) ? s.list.map((x) => (x.id === run.id ? summarize(run) : x)) : [summarize(run), ...s.list],
         run: s.run?.id === run.id ? run : s.run
+      }))
+    })
+    on('dataset:item', ({ item, summary }) => {
+      set((s) => ({
+        list: s.list.map((x) => (x.id === summary.id ? summary : x)),
+        run: s.run?.id === summary.id ? { ...s.run, status: summary.status, updatedAt: summary.updatedAt, items: s.run.items.map((i) => (i.id === item.id ? item : i)) } : s.run
       }))
     })
     on('dataset:delta', (d) => {

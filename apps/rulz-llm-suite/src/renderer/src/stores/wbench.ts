@@ -4,8 +4,6 @@
 import { create } from 'zustand'
 import type { JudgeVerdict } from '@shared/judge'
 import { toast } from 'sonner'
-import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
-import type { LoadConfig, StreamEvent } from '@shared/types'
 import {
   newRun,
   nextOutput,
@@ -16,8 +14,10 @@ import {
   type WritingBenchRun
 } from '@shared/writingBench'
 import { aiBusyReason } from '../lib/aiBusy'
-import { errorMessage, invoke, on } from '../lib/api'
+import { errorMessage, invoke } from '../lib/api'
+import { followChat } from '../lib/chatStream'
 import { uid } from '../lib/format'
+import { savedLoadConfig } from '../lib/loadDefaults'
 import { once } from '../lib/once'
 import { setWbenchRunning } from '../lib/wbenchFlag'
 import { acquireModelLock, heldToken, isCloudModel, type ModelLockHold } from '../lib/modelLock'
@@ -33,7 +33,6 @@ import {
   type BenchReplyResult,
   type WbenchStop
 } from '../lib/wbenchRunner'
-import { useApp } from './app'
 import { readyInstance, useModels } from './models'
 
 export interface NewBenchRun {
@@ -94,18 +93,9 @@ const judgeSaves = new Map<string, ReturnType<typeof setTimeout>>()
 
 const ABORT_GRACE_MS = 5000
 const FLUSH_MS = 90
-const streams = new Map<string, (e: StreamEvent) => void>()
-let subscribed = false
-
-function ensureSubscribed(): void {
-  if (subscribed) return
-  subscribed = true
-  on('chat:event', (e) => streams.get(e.requestId)?.(e))
-}
 
 /** Starts one benchmark reply: prefitted messages, thinking off, the candidate's sampling with the output's seed. */
 function startBenchReply(input: BenchReplyInput, runId: string): BenchReply {
-  ensureSubscribed()
   const requestId = uid()
   let finish: (r: BenchReplyResult) => void = () => undefined
   const done = new Promise<BenchReplyResult>((resolve) => (finish = resolve))
@@ -115,11 +105,11 @@ function startBenchReply(input: BenchReplyInput, runId: string): BenchReply {
   const end = (r: BenchReplyResult): void => {
     if (ended) return
     ended = true
-    streams.delete(requestId)
+    unfollow()
     input.onText(text)
     finish(r)
   }
-  streams.set(requestId, (e) => {
+  const unfollow = followChat(requestId, (e) => {
     if (e.type === 'delta') {
       if (!e.content) return
       text += e.content
@@ -217,16 +207,6 @@ export const useWbench = create<WbenchState>((set, get) => {
     const next = fn(cur)
     set((s) => ({ entries: s.entries.map((e) => (e.ok && e.run.id === id ? { ok: true as const, run: next } : e)) }))
     return next
-  }
-
-  /** The model's own saved load settings, else the app default, else the built-in default. */
-  const savedLoadConfig = async (modelId: string): Promise<LoadConfig> => {
-    const fallback = useApp.getState().settings?.defaultLoadConfig ?? DEFAULT_LOAD_CONFIG
-    try {
-      return (await invoke('models:getDefaults', modelId))?.config ?? fallback
-    } catch {
-      return fallback
-    }
   }
 
   /** Loads the candidate's model with its adapters and load settings if needed; null (after a toast) if it cannot be used. */

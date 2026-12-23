@@ -182,27 +182,63 @@ export function fetchPage(url: string, deps: WebToolDeps, signal?: AbortSignal, 
   })
 }
 
+interface PageText {
+  url: string
+  status: number
+  title: string
+  text: string
+  at: number
+}
+
+/** The last long pages of each user of the tool, so their next parts need no new download. */
+const longPages = new WeakMap<WebToolDeps, Map<string, PageText>>()
+const KEEP_PAGES = 4
+const KEEP_PAGE_CHARS = 6 * 1024 * 1024
+const KEEP_PAGE_MS = 5 * 60_000
+
+/** Makes `page` the newest of the kept ones and drops the oldest over the limits. */
+function keepPage(pages: Map<string, PageText>, key: string, page: PageText): void {
+  pages.set(key, page)
+  let chars = [...pages.values()].reduce((n, p) => n + p.text.length, 0)
+  for (const [k, p] of pages) {
+    if (pages.size <= KEEP_PAGES && chars <= KEEP_PAGE_CHARS) break
+    pages.delete(k)
+    chars -= p.text.length
+  }
+}
+
 const clampInt = (v: unknown, def: number, min: number, max: number): number => (typeof v === 'number' && Number.isFinite(v) ? Math.max(min, Math.min(max, Math.floor(v))) : def)
 
 /** fetch_url: the page's text, one part of it. */
 export async function fetchUrlTool(args: Record<string, unknown>, deps: WebToolDeps, signal?: AbortSignal): Promise<{ text: string; isError: boolean }> {
   const url = typeof args.url === 'string' ? args.url.trim() : ''
   if (!url) return { text: 'Give the address to read in url.', isError: true }
-  let page: FetchedPage
-  try {
-    page = await fetchPage(url, deps, signal)
-  } catch (e) {
-    return { text: `Could not read ${url}: ${(e as Error).message}`, isError: true }
+  const pages = longPages.get(deps) ?? new Map<string, PageText>()
+  longPages.set(deps, pages)
+  // With the switch in the key, a page read while local addresses were allowed is checked again once they are not.
+  const key = `${deps.settings().allowLocal} ${url}`
+  const kept = pages.get(key)
+  // From the start a page is always read anew.
+  let page = kept && !signal?.aborted && clampInt(args.offset, 0, 0, Infinity) > 0 && Date.now() - kept.at < KEEP_PAGE_MS ? kept : null
+  if (!page) {
+    pages.delete(key)
+    let got: FetchedPage
+    try {
+      got = await fetchPage(url, deps, signal)
+    } catch (e) {
+      return { text: `Could not read ${url}: ${(e as Error).message}`, isError: true }
+    }
+    const ct = got.contentType.toLowerCase()
+    if (ct && !/text\/|json|xml|javascript/.test(ct)) return { text: `${got.url} is ${got.contentType.split(';')[0]}, not text, so it was not read.`, isError: true }
+    const isHtml = /html/.test(ct) || (!ct && /<html|<body/i.test(got.body.slice(0, 2000)))
+    page = { url: got.url, status: got.status, title: isHtml ? htmlTitle(got.body) : '', text: isHtml ? htmlToText(got.body) : got.body, at: Date.now() }
   }
-  const ct = page.contentType.toLowerCase()
-  if (ct && !/text\/|json|xml|javascript/.test(ct)) return { text: `${page.url} is ${page.contentType.split(';')[0]}, not text, so it was not read.`, isError: true }
-  const isHtml = /html/.test(ct) || (!ct && /<html|<body/i.test(page.body.slice(0, 2000)))
-  const title = isHtml ? htmlTitle(page.body) : ''
-  const text = isHtml ? htmlToText(page.body) : page.body
+  const { title, text } = page
   const offset = cutAt(text, clampInt(args.offset, 0, 0, Math.max(0, text.length)))
   const max = clampInt(args.max_chars, 12000, 500, 20000)
   const part = text.slice(offset, cutAt(text, offset + max))
   const end = offset + part.length
+  if (page !== kept && page.status < 400 && part.length < text.length) keepPage(pages, key, page)
   const head = [`${title ? `${title}\n` : ''}${page.url}${page.status >= 400 ? ` (HTTP ${page.status})` : ''}`, `Characters ${offset.toLocaleString('en-US')}–${end.toLocaleString('en-US')} of ${text.length.toLocaleString('en-US')}.`]
   const tail = end < text.length ? `\n\n[More: call fetch_url with offset ${end}.]` : ''
   return { text: `${head.join('\n')}\n\n${part || '(no text)'}${tail}`, isError: page.status >= 400 }
