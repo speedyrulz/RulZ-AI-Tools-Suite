@@ -103,7 +103,7 @@ class NewFrame:
         ui.timer(TICK_SECONDS, self.tick)
         ui.timer(0.01, self._load_identity, once=True)
         ui.timer(0.3, self.refresh_meter, once=True)
-        ui.timer(METER_SECONDS, self.refresh_meter)
+        ui.timer(METER_SECONDS, self.refresh_meter, immediate=False)  # the line above did the first one
         return self.content
 
     def _mark(self) -> None:
@@ -229,7 +229,9 @@ class NewFrame:
             ui.label('Uploads, downloads, moves and copies. They keep running when you change pages.') \
                 .classes('text-sm rulz-muted')
             with ui.column().classes('w-full gap-3 mt-2'):
-                self._jobs_view = ui.refreshable(_job_list)
+                # empty until the panel is first opened, as in the old look's drawer
+                self._jobs_view = ui.refreshable(
+                    lambda refs: _job_list(refs) if self._state['shape'] is not None else None)
                 self._jobs_view(self._job_refs)
         panel.set_visibility(False)
         self._panel = panel
@@ -365,6 +367,7 @@ class NewFrame:
         self.show_account(ident)
 
     def show_account(self, ident: Any) -> None:
+        from ..common import account_menu
         if self._account is None:
             return
         self._account.clear()
@@ -385,20 +388,7 @@ class NewFrame:
                 else:
                     ui.html(svg('circle-user', 24), sanitize=False)
                 ui.label(f'@{name}').classes('rz-account-name rz-wide-only')
-                with ui.menu():
-                    with ui.column().classes('p-3 gap-0'):
-                        ui.label(ident.fullname or ident.name).classes('font-semibold')
-                        ui.label(f'@{ident.name}').classes('text-sm rulz-muted')
-                        if ident.token_role:
-                            ui.label(f'Token: {ident.token_name or "unnamed"} ({ident.token_role})') \
-                                .classes('text-sm rulz-muted')
-                        elif ident.is_oauth:
-                            until = f' until {ident.expires:%d %b %Y}' if ident.expires else ''
-                            ui.label(f'Login token (OAuth){until}').classes('text-sm rulz-muted')
-                    ui.separator()
-                    ui.menu_item('Settings', on_click=lambda: ui.navigate.to('/settings'))
-                    ui.menu_item('Open my profile on huggingface.co',
-                                 on_click=lambda: ui.navigate.to(f'{hub.endpoint()}/{ident.name}', new_tab=True))
+                account_menu(ident, small='text-sm')
 
     # ------------------------------------------------------------------ for the pages
 

@@ -17,7 +17,7 @@ import tempfile
 import threading
 import time
 import zipfile
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path, PureWindowsPath
@@ -158,16 +158,16 @@ class Identity:
     def namespaces(self) -> list[str]:
         return [self.name, *self.orgs]
 
-    @property
-    def can_write(self) -> bool:
-        return self.token_role != 'read'
-
 
 _who_cache: dict[str | None, tuple[float, Identity | None]] = {}
+_who_lock = threading.Lock()
+_who_asking: dict[str | None, Future] = {}  # token -> the request running now, shared by everyone who asks meanwhile
 
 
 def whoami(force: bool = False) -> Identity | None:
-    """Return who the token belongs to, or None when no (valid) token is available."""
+    """Return who the token belongs to, or None when no (valid) token is available. A page's frame and the page itself
+    ask at the same moment, and the Hub limits this request heavily: callers that come while one runs share its answer
+    (or its error). ``force`` always asks anew."""
     token = configured_token()
     cached = _who_cache.get(token)
     if cached and not force and time.time() - cached[0] < 300:
@@ -175,6 +175,33 @@ def whoami(force: bool = False) -> Identity | None:
     if token_source() == 'none':
         _who_cache[token] = (time.time(), None)
         return None
+    if force:
+        ident = _ask_identity()
+        _who_cache[token] = (time.time(), ident)
+        return ident
+    mine: Future = Future()
+    with _who_lock:
+        asking = _who_asking.setdefault(token, mine)
+    if asking is not mine:
+        return asking.result()
+    try:
+        ident = _ask_identity()
+    except BaseException as e:
+        mine.set_exception(e)
+        raise
+    else:
+        with _who_lock:
+            if _who_asking.get(token) is mine:  # not after forget_identity(): this answer may be the old login's
+                _who_cache[token] = (time.time(), ident)
+        mine.set_result(ident)
+        return ident
+    finally:
+        with _who_lock:
+            if _who_asking.get(token) is mine:
+                del _who_asking[token]
+
+
+def _ask_identity() -> Identity:
     info = api().whoami()
     auth = info.get('auth') or {}
     access = auth.get('accessToken') or {}
@@ -196,12 +223,13 @@ def whoami(force: bool = False) -> Identity | None:
     )
     if ident.avatar.startswith('/'):
         ident.avatar = 'https://huggingface.co' + ident.avatar
-    _who_cache[token] = (time.time(), ident)
     return ident
 
 
 def forget_identity() -> None:
-    _who_cache.clear()
+    with _who_lock:
+        _who_cache.clear()
+        _who_asking.clear()
 
 
 # A request that ran out of time (see make_limits_hook): huggingface_hub's own client is httpx2; httpx where installed.
@@ -466,11 +494,13 @@ def list_namespace(namespace: str, kinds: tuple[str, ...] = KINDS) -> list[RepoR
     rows: list[RepoRow] = []
     errors: list[Exception] = []
     listers = {'model': models, 'dataset': datasets, 'space': spaces, 'bucket': buckets}
-    for kind in kinds:
-        try:
-            rows.extend(listers[kind]())
-        except Exception as e:  # noqa: BLE001  (one failing type must not hide the others)
-            errors.append(e)
+    # All at once: the wait is the slowest listing, not the sum of the four. Collected in the order of ``kinds``.
+    with ThreadPoolExecutor(max_workers=len(listers), thread_name_prefix='hf-list') as pool:
+        for listing in [pool.submit(listers[kind]) for kind in kinds]:
+            try:
+                rows.extend(listing.result())
+            except Exception as e:  # noqa: BLE001  (one failing type must not hide the others)
+                errors.append(e)
     if errors and not rows:
         raise errors[0]
     return rows
@@ -802,22 +832,6 @@ def card_warnings(card_dir: str | Path, manifest: dict[str, Any]) -> list[str]:
     return warnings
 
 
-def drop_card_files(card_dir: str | Path, pairs: list[tuple[Path, str]]) -> tuple[list[tuple[Path, str]], list[str]]:
-    """For a normal upload of a card folder: the pairs without the card's card.json and civitai.txt, and the names
-    left out."""
-    skip = {(Path(card_dir) / n).resolve(): n for n in CARD_NEVER_UPLOADED}
-    kept: list[tuple[Path, str]] = []
-    dropped: list[str] = []
-    for local, dest in pairs:
-        name = skip.get(Path(local).resolve())
-        if name:
-            if name not in dropped:
-                dropped.append(name)
-        else:
-            kept.append((local, dest))
-    return kept, dropped
-
-
 def card_upload_pairs(card_dir: str | Path, manifest: dict[str, Any]) -> list[tuple[Path, str]]:
     """(local file, repo path) for a validated card: each listed file from the card folder to the same path at the
     repo root, whatever folder is open. card.json and civitai.txt are never included."""
@@ -954,9 +968,9 @@ def local_relative_files(folder: Path, ignore_patterns: list[str]) -> set[str]:
     return set(filter_repo_objects(rel, ignore_patterns=[*ignore_patterns, *DEFAULT_IGNORE_PATTERNS]))
 
 
-def job_tqdm(job: Job, file_size: int | None = None):
-    """A tqdm class that reports progress into a Job instead of the console. ``file_size``: the class goes to a
-    single file's download, whose byte bar is the whole job's progress."""
+def job_tqdm(job: Job, file_size: int):
+    """A tqdm class for a single file's download that reports into a Job instead of the console: the file's byte bar is
+    the whole job's progress. ``file_size``: 0 when unknown."""
 
     class JobTqdm(hf_tqdm):
         def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -970,28 +984,16 @@ def job_tqdm(job: Job, file_size: int | None = None):
             self._job_n += n or 0
             self._job_report()
 
-        def __iter__(self):  # type: ignore[override]
-            for item in self.iterable:
-                yield item
-                self._job_n += 1
-                self._job_report()
-
         def _job_report(self) -> None:
-            total = getattr(self, 'total', None)
-            if self._job_unit == 'B':
-                if file_size is not None:
-                    # hf_hub_download: an http bar named after the file, or xet's pair "<file>: reconstructing file"
-                    # (file bytes written) and "<file>: downloading bytes" (network bytes: compressed and deduplicated,
-                    # so fewer than the file's). Only file bytes count, or a finished download read "376.0 KB of
-                    # 527.6 KB".
-                    if not self._job_desc.endswith(': downloading bytes'):
-                        done = min(self._job_n, file_size) if file_size else self._job_n
-                        job.set(progress=min(1.0, done / file_size) if file_size else None,
-                                detail=f'{human_size(done)} of {human_size(file_size)}')
-                elif self._job_desc.startswith('Downloading'):
-                    job.set(detail=f'{human_size(self._job_n)} transferred')
-            elif total:
-                job.set(progress=min(1.0, self._job_n / total), message=f'{int(self._job_n)}/{int(total)} files')
+            # hf_hub_download: an http bar named after the file, or xet's pair "<file>: reconstructing file"
+            # (file bytes written) and "<file>: downloading bytes" (network bytes: compressed and deduplicated,
+            # so fewer than the file's). Only file bytes count, or a finished download read "376.0 KB of
+            # 527.6 KB".
+            if self._job_unit != 'B' or self._job_desc.endswith(': downloading bytes'):
+                return
+            done = min(self._job_n, file_size) if file_size else self._job_n
+            job.set(progress=min(1.0, done / file_size) if file_size else None,
+                    detail=f'{human_size(done)} of {human_size(file_size)}')
 
     return JobTqdm
 
@@ -1104,9 +1106,9 @@ class RemoteFS:
             if missing:  # same refusal as BucketFS._server_copy
                 raise ValueError(f'Missing content hash for {len(missing)} file(s); refresh and try again.')
             hashes = _bucket_hashes_now(self.api, self.repo_id, [f.path for f in files])
-            pairs = [(f, join(dest_folder, _rel_to_selection(f, entries))) for f in files]
-            self.api.batch_bucket_files(dest_id, copy=[('bucket', self.repo_id, hashes[f.path], d)
-                                                         for f, d in pairs])
+            self.api.batch_bucket_files(dest_id, copy=[
+                ('bucket', self.repo_id, hashes[f.path], join(dest_folder, rel))
+                for f, rel in zip(files, _rel_to_selection(files, entries))])
         elif dest_kind == 'bucket':
             # git's own metadata, which copy_files never copies to a bucket: asked for alone it is an error.
             entries = [e for e in entries if e.is_dir or e.name != '.gitattributes']
@@ -1116,9 +1118,16 @@ class RemoteFS:
                     and bucket_path_is_folder(dest_id, dest_folder) is False:
                 # copy_files would take the file as the target and write every selected file over it.
                 raise ValueError(f'"{dest_folder}" is a file in {dest_id}, not a folder. Choose another folder.')
-            for i, e in enumerate(entries):
+            total = len(entries)
+            ticked = [e.path for e in entries if not e.is_dir]
+            if len(ticked) > 1:  # copy_files makes up to four requests for each file: many go in one batch instead
                 if job:
-                    job.set(progress=i / len(entries), message=e.path)
+                    job.set(message=f'{len(ticked)} files')
+                copied = self._copy_files_to_bucket(ticked, dest_id, dest_folder)
+                entries = [e for e in entries if e.is_dir or e.path not in copied]
+            for i, e in enumerate(entries, total - len(entries)):
+                if job:
+                    job.set(progress=i / total, message=e.path)
                 # Name the destination folder explicitly ("sel/x.bin" -> "<dest>/sel/x.bin", like the other copy
                 # paths) and copy the folder's *contents* into it (source ends in "/"). Without that slash,
                 # copy_files nests the folder when the destination already exists: a second copy went to
@@ -1144,18 +1153,33 @@ class RemoteFS:
                                                                     for f in files], raise_on_missing_files=True)
                 if job:
                     job.set(message='Committing to repository...')
-                ops = [CommitOperationAdd(join(dest_folder, _rel_to_selection(f, entries)),
-                                          str(local_target(Path(tmp), f.path))) for f in files]
+                ops = [CommitOperationAdd(join(dest_folder, rel), str(local_target(Path(tmp), f.path)))
+                       for f, rel in zip(files, _rel_to_selection(files, entries))]
                 self.api.create_commit(dest_id, ops, repo_type=dest_kind, revision=dest_revision,
                                        commit_message=message or f'Copy {len(files)} file(s) from bucket {self.repo_id}')
         else:
             files = self.expand(entries)
-            ops = [CommitOperationCopy(src_path_in_repo=f.path,
-                                       path_in_repo=join(dest_folder, _rel_to_selection(f, entries)),
+            ops = [CommitOperationCopy(src_path_in_repo=f.path, path_in_repo=join(dest_folder, rel),
                                        src_revision=self.revision, src_repo_id=self.repo_id, src_repo_type=self.kind)
-                   for f in files]
+                   for f, rel in zip(files, _rel_to_selection(files, entries))]
             self.api.create_commit(dest_id, ops, repo_type=dest_kind, revision=dest_revision,
                                    commit_message=message or f'Copy {len(files)} file(s) from {self.repo_id}')
+
+    def _copy_files_to_bucket(self, paths: list[str], dest_id: str, dest_folder: str) -> set[str]:
+        """Copy single repo files into a bucket folder server-side in one batch, with the same operations copy_files
+        sends one by one. Returns the paths copied; the others (a small git file, which has no Xet hash, or one that
+        is gone) are left to copy_files."""
+        hashes: dict[str, str] = {}
+        for i in range(0, len(paths), 500):
+            for item in self.api.get_paths_info(self.repo_id, paths[i:i + 500], repo_type=self.kind,
+                                                revision=self.revision):
+                if getattr(item, 'xet_hash', None):
+                    hashes[item.path] = item.xet_hash
+        if hashes:
+            self.api.batch_bucket_files(dest_id, copy=[
+                (self.kind, self.repo_id, xet_hash, join(dest_folder, posixpath.basename(path)))
+                for path, xet_hash in hashes.items()])
+        return set(hashes)
 
     def download_to_temp(self, entries: list[Entry], job: Job | None = None) -> tuple[Path, str]:
         """Download entries for the browser: a single file as-is, otherwise a .zip. Returns (path, filename)."""
@@ -1176,6 +1200,7 @@ class RemoteFS:
                     if f.is_file() and not rel.startswith('.cache/huggingface/'):  # the download's notes
                         arc = rel[len(base) + 1:] if base and rel.startswith(base + '/') else rel
                         zf.write(f, arc, compress_type=zip_method(f))
+            shutil.rmtree(root, ignore_errors=True)  # only the zip is served: the files would double the space it takes
             return zip_path, name
         except BaseException:
             # A failed download (a file gone, the network, disk full) leaves a partial folder that nothing else
@@ -1219,12 +1244,27 @@ def _bucket_hashes_now(a: HfApi, bucket_id: str, paths: list[str], strict: bool 
     return now
 
 
-def _rel_to_selection(f: Entry, selection: list[Entry]) -> str:
-    """Path of a file relative to the parent folder of the selected entry it belongs to."""
-    for e in selection:
-        if f.path == e.path or (e.is_dir and f.path.startswith(e.path + '/')):
-            return f.path[len(e.parent) + 1:] if e.parent else f.path
-    return f.name
+def _rel_to_selection(files: list[Entry], selection: list[Entry]) -> list[str]:
+    """Each file's path relative to the parent folder of the selected entry it belongs to (the first one in
+    ``selection`` that is the file or a folder above it). Looked up by path: comparing every file with every selected
+    entry took 0.36 s for 5,000 ticked files, and four times as long for twice as many."""
+    exact: dict[str, int] = {}
+    folders: dict[str, int] = {}
+    for i, e in enumerate(selection):
+        exact.setdefault(e.path, i)
+        if e.is_dir:
+            folders.setdefault(e.path, i)
+    out: list[str] = []
+    for f in files:
+        hits = [exact[f.path]] if f.path in exact else []
+        above = posixpath.dirname(f.path)
+        while above and folders:
+            if above in folders:
+                hits.append(folders[above])
+            above = posixpath.dirname(above)
+        parent = selection[min(hits)].parent if hits else f.parent
+        out.append(f.path[len(parent) + 1:] if parent else f.path)
+    return out
 
 
 def repo_file_checksums(item: Any) -> tuple[str | None, str | None]:
@@ -1258,11 +1298,11 @@ class RepoFS(RemoteFS):
         return Entry(item.path, False, size=item.size, modified=modified, lfs=item.lfs is not None,
                      xet_hash=item.xet_hash, raw=item, sha256=sha256, blob_id=blob_id)
 
-    def list_dir(self, folder: str, expand: bool = False) -> list[Entry]:
+    def list_dir(self, folder: str) -> list[Entry]:
         # Without expand: asking for every file's last commit is about 10x slower (2.6 s against 0.3 s for 300 files),
         # so the file list comes first and last_commit_dates() fills the dates in afterwards.
         items = self.api.list_repo_tree(self.repo_id, path_in_repo=folder or None, recursive=False,
-                                        expand=expand, repo_type=self.kind, revision=self.revision)
+                                        expand=False, repo_type=self.kind, revision=self.revision)
         return [self._entry(i) for i in items]
 
     def last_commit_dates(self, folder: str, limit: int = DATES_LIMIT,
@@ -1299,9 +1339,6 @@ class RepoFS(RemoteFS):
             if e.modified:
                 out[e.path] = e.modified
         return out
-
-    def list_folders(self, folder: str) -> list[str]:
-        return sorted(e.path for e in self.list_dir(folder) if e.is_dir)
 
     def list_files(self, folder: str = '') -> list[Entry]:
         items = self.api.list_repo_tree(self.repo_id, path_in_repo=folder or None, recursive=True,
