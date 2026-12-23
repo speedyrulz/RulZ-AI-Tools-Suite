@@ -93,6 +93,19 @@ describe('shared helpers', () => {
     expect(settingsSchema.parse({ rag: { ...DEFAULT_RAG_SETTINGS, topK: 500 } }).rag.topK).toBe(DEFAULT_RAG_SETTINGS.topK)
   })
 
+  it.each([
+    [512, '512'],
+    [2048, '2048'],
+    [8192, '8192'],
+    [32768, '8192'],
+    [0, '8192'],
+    [null, '8192'],
+    [undefined, '8192']
+  ])('sizes the embedding server for a model context of %s: %s tokens', (contextLength, tokens) => {
+    const a = embedServerArgs('m.gguf', 5000, 99, contextLength)
+    for (const flag of ['-c', '-b', '-ub']) expect(a[a.indexOf(flag) + 1]).toBe(tokens)
+  })
+
   it('starts the embedding server on this PC only', () => {
     const a = embedServerArgs('m.gguf', 5000, 0)
     expect(a).toContain('--embedding')

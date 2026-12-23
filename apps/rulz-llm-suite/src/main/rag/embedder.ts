@@ -7,6 +7,7 @@ import { cutAt } from '@shared/tools'
 import { engineEnv, freePort, killTree } from '../engine/process'
 
 export const EMBED_BATCH = 16
+const MAX_TOKENS = 8192
 const IDLE_MS = 5 * 60_000
 const START_TIMEOUT_MS = 180_000
 
@@ -18,10 +19,17 @@ export interface Embedder {
   dispose(): void
 }
 
+export interface EmbeddingModel {
+  path: string
+  gpuLayers: number
+  /** The model's own context length from its file, when known. */
+  contextLength?: number | null
+}
+
 export interface ServerEmbedderDeps {
   resolveExe: () => Promise<string>
   /** The embedding model's file and settings, or null when none is chosen. */
-  model: () => { path: string; gpuLayers: number } | null
+  model: () => EmbeddingModel | null
   spawnProcess?: (cmd: string, args: string[], env: NodeJS.ProcessEnv) => ChildProcess
   fetch?: typeof fetch
   log?: (line: string) => void
@@ -34,9 +42,19 @@ export function normalize(v: number[]): Float32Array {
   return Float32Array.from(v, (x) => x * s)
 }
 
+/**
+ * Tokens per text (and so per batch) that the server is sized for. llama-server refuses a text longer than the model's own
+ * context anyway, but would still reserve memory (VRAM with GPU layers) for a batch of the size it is given.
+ * Never less than the model's context: that would split texts that fit, which changes their vectors.
+ */
+export function embedBatchTokens(contextLength?: number | null): number {
+  return contextLength && contextLength > 0 ? Math.min(MAX_TOKENS, contextLength) : MAX_TOKENS
+}
+
 /** llama-server arguments for an embedding server. */
-export function embedServerArgs(model: string, port: number, gpuLayers: number): string[] {
-  return ['-m', model, '--embedding', '--host', '127.0.0.1', '--port', String(port), '--n-gpu-layers', String(gpuLayers), '-c', '8192', '-b', '8192', '-ub', '8192', '--parallel', '1']
+export function embedServerArgs(model: string, port: number, gpuLayers: number, contextLength?: number | null): string[] {
+  const n = String(embedBatchTokens(contextLength))
+  return ['-m', model, '--embedding', '--host', '127.0.0.1', '--port', String(port), '--n-gpu-layers', String(gpuLayers), '-c', n, '-b', n, '-ub', n, '--parallel', '1']
 }
 
 /** llama-server's refusal of a text longer than the model's context (512 tokens for many embedding models). */
@@ -59,8 +77,8 @@ export class ServerEmbedder implements Embedder {
     return m ? basename(m.path).replace(/\.gguf$/i, '') : null
   }
 
-  private start(model: { path: string; gpuLayers: number }): Promise<string> {
-    const key = `${model.path}|${model.gpuLayers}`
+  private start(model: EmbeddingModel): Promise<string> {
+    const key = `${model.path}|${model.gpuLayers}|${embedBatchTokens(model.contextLength)}`
     if (this.running?.key === key) return this.running.ready
     this.dispose()
     const generation = this.generation
@@ -72,7 +90,7 @@ export class ServerEmbedder implements Embedder {
       const env = { ...engineEnv() }
       // CPU only: hide the GPUs, so a CUDA build does not take memory on them either.
       if (model.gpuLayers === 0) env.CUDA_VISIBLE_DEVICES = ''
-      const args = embedServerArgs(model.path, port, model.gpuLayers)
+      const args = embedServerArgs(model.path, port, model.gpuLayers, model.contextLength)
       this.deps.log?.(`$ ${exe} ${args.join(' ')}`)
       const proc = this.deps.spawnProcess ? this.deps.spawnProcess(exe, args, env) : spawn(exe, args, { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
       this.proc = proc
