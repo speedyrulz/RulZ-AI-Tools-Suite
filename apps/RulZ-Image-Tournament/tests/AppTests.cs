@@ -59,7 +59,9 @@ static class AppTests
         foreach (Action test in new Action[] { NestedLosers, LosersSetting, LostDuringScan, LostBeforeTheQuestion, AmpersandInName, UndoAfterAddingTheLoser, AbandonWhileAdding,
             MaximizedWhileMinimized, ChampionZoom, StartupScaling, SliderThenEscape, SliderLosesTheMouse, RightClickOnChoice, LoserLine,
             NothingFoundHint, DragDialogByTitle, HugeImage, HalfAnEmoji, SettingsHeldOpen,
-            SameDecodedPixels, LoadedAsBefore, FirstPageOnly, LoadMemory, WicDecoding, PicturesDrawnOnce, DrawnAhead, DrawnAheadInTheWindow, PreloadsWithinBudget, FastDrawing, SavedWhilePlaying, ResumedPairReady, MissingInOrder, NoRepeatedLayout, LogoLoadedOnce, SettingsWrittenOnChange, UndoStopsAtDeleted, OldLookFonts, Recycling, FolderDialog, LaunchBat, UninstallBat, InstallBat, BuildInBrackets })
+            SameDecodedPixels, LoadedAsBefore, FirstPageOnly, LoadMemory, WicDecoding, PicturesDrawnOnce, DrawnAhead, DrawnAheadInTheWindow, PreloadsWithinBudget, FastDrawing, SavedWhilePlaying, ResumedPairReady, MissingInOrder, NoRepeatedLayout, LogoLoadedOnce, SettingsWrittenOnChange, UndoStopsAtDeleted, OldLookFonts, Recycling, FolderDialog,
+            ClosedBeforeShown, DismissedResume, UnpluggedDrive, LoserAlreadyGone, CopiedNotMoved, UndoDuringAScan, SendNoteCleared, ChampionFileGone, ExplorerByFullPath, ErrorTexts,
+            LaunchBat, LaunchBatFailedBuild, UninstallBat, InstallBat, InstallBatOtherAlphabet, BuildInBrackets })
         {
             _errors.Clear();
             try { test(); }
@@ -1333,6 +1335,209 @@ static class AppTests
         Check(RecycleBin.Send(null, path) && !File.Exists(path), "a file is sent to the Recycle Bin");
     }
 
+    // ---------- fixes of 1.8.7 ----------
+
+    static void WriteSaved(params string[] files)
+    {
+        var t = new Tournament();
+        t.Start(files);
+        using (var w = new StreamWriter(DataFile("tournament.txt"))) t.Save(w);
+    }
+
+    static string[] Pictures(string folder, int count) { return Enumerable.Range(1, count).Select(n => Picture(folder, n + ".png")).ToArray(); }
+
+    static void ClosedBeforeShown()
+    {
+        var files = Pictures(Folder("early close"), 4);
+        var form = Open(f => { WriteSaved(files); f.Load += delegate { f.Close(); }; }, new string[0]);
+        Close(form);
+        Check(File.Exists(DataFile("tournament.txt")) && SavedState().Remaining == 4, "a close before the window is shown keeps the saved tournament");
+    }
+
+    static void DismissedResume()
+    {
+        var files = Pictures(Folder("dismissed"), 4);
+        foreach (string how in new[] { "Esc", "X", "Alt+F4", "Start over" })
+        {
+            var form = Open();
+            WriteSaved(files);
+            WithDialog(() => Call(form, "OfferResume"), d =>
+            {
+                if (how == "Esc") Call(d, "ProcessDialogKey", Keys.Escape);
+                else if (how == "X") ((IButtonControl)Get(d, "_close")).PerformClick();
+                else if (how == "Alt+F4") d.Close();
+                else ((IButtonControl)Get(d, "_no")).PerformClick();
+            });
+            Pump(50);
+            bool kept = File.Exists(DataFile("tournament.txt"));
+            Check(kept == (how != "Start over"), how + " on the Resume question " + (how == "Start over" ? "deletes" : "keeps") + " the saved tournament");
+            Close(form);
+            Check(File.Exists(DataFile("tournament.txt")) == kept, "and closing the app changes nothing");
+        }
+    }
+
+    static void PickRefused(MainForm form, string expected, string what)
+    {
+        Pump(300);
+        int played = T(form).MatchesPlayed;
+        string said = null;
+        WithDialog(() => Call(form, "Choose", true), d => said = ((TextBox)Get(d, "_body")).Text);
+        Check(WaitFor(() => !(bool)Get(form, "_busy")) && T(form).MatchesPlayed == played, what + " isn't recorded");
+        Check(said != null && said.Contains(expected), "and the message says why: " + said);
+    }
+
+    static void UnpluggedDrive()
+    {
+        string p = Folder("subst");
+        Pictures(p, 4);
+        string drive = "XYWVUTSRQ".Select(c => c + ":").First(d => !Directory.Exists(d + "\\"));
+        RunCmd("/c subst " + drive + " \"" + p + "\"");
+        try
+        {
+            var form = Open();
+            Add(form, Enumerable.Range(1, 4).Select(n => drive + "\\" + n + ".png").ToArray());
+            RunCmd("/c subst " + drive + " /d");
+            Check(!Directory.Exists(drive + "\\"), "the drive is gone");
+            PickRefused(form, "can't be reached", "a pick with the drive unplugged");
+            RunCmd("/c subst " + drive + " \"" + p + "\"");
+            Pick(form, true);
+            Check(File.Exists(Path.Combine(p, "Losers", "2.png")), "with the drive back the same pick works");
+            Close(form);
+        }
+        finally { RunCmd("/c subst " + drive + " /d"); }
+    }
+
+    static void LoserAlreadyGone()
+    {
+        string p = Folder("gone"), deep = Folder("gone", "deep");
+        var form = Open();
+        Add(form, Picture(p, "1.png"), Picture(p, "2.png"), Picture(p, "3.png"), Picture(deep, "4.png"));
+        File.Delete(T(form).Right);
+        Pick(form, true);
+        Directory.Delete(deep, true);
+        Pick(form, true);
+        Check(T(form).MatchesPlayed == 2, "a loser that was deleted, or its folder, still counts as handled");
+        Close(form);
+    }
+
+    static void CopiedNotMoved()
+    {
+        string here = Path.GetPathRoot(_temp), other = null;
+        foreach (var d in DriveInfo.GetDrives().Where(d => d.IsReady && d.DriveType == DriveType.Fixed && !string.Equals(d.Name, here, StringComparison.OrdinalIgnoreCase)))
+        {
+            other = Path.Combine(d.Name, Path.GetFileName(_temp));
+            try { Directory.CreateDirectory(other); break; }
+            catch (IOException) { other = null; }
+            catch (UnauthorizedAccessException) { other = null; }
+        }
+        if (other == null) { Console.WriteLine("skip: no second drive for a move that only copies"); return; }
+        try
+        {
+            string p = Folder("two drives");
+            var form = Open("losersFolder=" + other);
+            Add(form, Pictures(p, 4));
+            string loser = T(form).Right;
+            using (new FileStream(loser, FileMode.Open, FileAccess.Read, FileShare.Read))
+                PickRefused(form, "used by another process", "a move of a file that is open elsewhere");
+            Check(File.Exists(loser) && Directory.GetFiles(other).Length == 0, "the original stays, and no copy");
+            // Without the right to delete there Windows can copy the file, leave the original and call it moved.
+            string me = Environment.UserDomainName + "\\" + Environment.UserName;
+            RunCmd("/c icacls \"" + p + "\" /deny \"" + me + "\":(DC) & icacls \"" + loser + "\" /deny \"" + me + "\":(DE)");
+            try
+            {
+                PickRefused(form, "", "a pick whose loser may not be deleted");
+                Check(File.Exists(loser) && Directory.GetFiles(other).Length == 0, "the original stays, and no copy");
+            }
+            finally { RunCmd("/c icacls \"" + p + "\" /remove:d \"" + me + "\" & icacls \"" + loser + "\" /remove:d \"" + me + "\""); }
+            loser = T(form).Right;
+            Pick(form, true);
+            Check(!File.Exists(loser) && File.Exists(Path.Combine(other, Path.GetFileName(loser))), "a move to another drive still works");
+            Close(form);
+        }
+        finally { Directory.Delete(other, true); }
+    }
+
+    static void UndoDuringAScan()
+    {
+        string p = Folder("undo in scan"), extra = Picture(Folder("undo in scan 2"), "9.png");
+        var form = Open();
+        Add(form, Pictures(p, 4));
+        Pick(form, true);
+        string moved = Path.Combine(p, "Losers", "2.png");
+        Check(File.Exists(moved), "the loser was moved");
+        Set(form, "_collecting", true);
+        form.Undo();
+        Check(WaitFor(() => T(form).MatchesPlayed == 0 && !(bool)Get(form, "_busy")), "undone during a scan");
+        Call(form, "AddFound", new List<string> { moved, extra });
+        Check(!T(form).Contains(moved) && T(form).Contains(extra), "the image moved back isn't added again under its old name");
+        WaitFor(() => (bool)Get(form, "_ready"));
+        Pick(form, true);
+        if (!T(form).Contains(moved)) Call(form, "AddFound", new List<string> { moved }); // a notice otherwise, which nothing answers
+        Check(File.Exists(moved) && T(form).Contains(moved), "picked again, it can be added from the Losers folder");
+        Set(form, "_collecting", false);
+        Close(form);
+    }
+
+    static void SendNoteCleared()
+    {
+        foreach (string ui in new[] { "new", "old" })
+        {
+            var form = Open("ui=" + ui, "loserAction=3");
+            Add(form, Pictures(Folder("note " + ui), 2));
+            Pick(form, true);
+            Set(form, "_sendNote", "Asked the launcher");
+            var line = (Control)Get(form.CurrentLayout, ui == "new" ? "_line" : "_lblStatus");
+            form.CurrentLayout.ShowStatus(new StatusInfo { Champion = T(form).Champion, SendNote = "Asked the launcher", MatchesPlayed = 1, TotalMatches = 1 });
+            Check(line.Text.Contains("Asked the launcher"), "the note shows (" + ui + " look)");
+            Call(form, "UpdateSendButton");
+            Check(!line.Text.Contains("Asked the launcher"), "and goes from the status line when it ends early");
+            Close(form);
+        }
+    }
+
+    static void ChampionFileGone()
+    {
+        var form = Open("loserAction=3");
+        Add(form, Pictures(Folder("champion gone"), 2));
+        Pick(form, true);
+        File.Delete(T(form).Champion);
+        Pump(300);
+        string said = null;
+        // Before this fix Explorer opened on some other folder: don't start it here.
+        if (typeof(MainForm).GetMethod("ExplorerStart", Any) == null) Check(false, "Show in Explorer looks whether the champion is there");
+        else
+        {
+            WithDialog(() => form.OnLeftButton(), d => said = d.Text);
+            Check(said != null && said.Contains("could not be found"), "Show in Explorer says the champion's file is gone: " + said);
+        }
+        Close(form);
+    }
+
+    static void ExplorerByFullPath()
+    {
+        var m = typeof(MainForm).GetMethod("ExplorerStart", Any);
+        var info = m == null ? null : (ProcessStartInfo)m.Invoke(null, new object[] { @"C:\a b\c.png" });
+        Check(info != null && Path.IsPathRooted(info.FileName) && File.Exists(info.FileName) && !info.UseShellExecute
+            && info.Arguments == "/select,\"C:\\a b\\c.png\"", "Explorer is started by its full path");
+    }
+
+    static void ErrorTexts()
+    {
+        string p = Folder("errors");
+        foreach (string ext in new[] { ".heic", ".HEIF", ".avif", ".webp" })
+        {
+            string f = Path.Combine(p, "x" + ext);
+            File.WriteAllText(f, "not a picture at all");
+            using (var image = LoadedImage.Load(f))
+                Check(image.Error != null && image.Error.Contains("Microsoft Store") == (ext != ".webp"), ext + ": " + image.Error);
+        }
+        var m = typeof(LoadedImage).GetMethod("NewBitmap", Any);
+        Exception thrown = null;
+        try { if (m != null) ((Bitmap)m.Invoke(null, new object[] { 40000, 40000 })).Dispose(); }
+        catch (TargetInvocationException ex) { thrown = ex.InnerException; }
+        Check(thrown is OutOfMemoryException, "a picture that doesn't fit in memory is reported as too large");
+    }
+
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     static extern IntPtr FindWindow(string windowClass, string title);
 
@@ -1411,6 +1616,15 @@ static class AppTests
         Check(got == @"C:\p q\a.jpg + C:\p\b.jpg", "launch.bat called from a script: " + got);
     }
 
+    static void LaunchBatFailedBuild()
+    {
+        string dir = Folder("nobuild"), marker = Path.Combine(_temp, "marker.txt");
+        File.Copy(Path.Combine(Source, "launch.bat"), Path.Combine(dir, "launch.bat"));
+        File.WriteAllText(Path.Combine(dir, "build.ps1"), "exit 1");
+        string text = RunCmd("/c \"\"" + Path.Combine(dir, "launch.bat") + "\" C:\\p\\a&echo.>marker.txt&b.jpg\"");
+        Check(text.Contains("Build failed.") && !File.Exists(marker), "after a failed build, launch.bat runs no part of a dropped name as a command: " + text);
+    }
+
     static void UninstallBat()
     {
         string data = Folder("un", "data"), empty = Folder("un", "none");
@@ -1442,6 +1656,25 @@ static class AppTests
             "RULZ_START_MENU", start, "RULZ_DESKTOP", desktop, "RULZ_SENDTO", send);
         bool all = new[] { start, desktop, send }.All(d => File.Exists(Path.Combine(d, "RulZ Image Tournament.lnk")));
         Check(all && text.Contains("Installed."), "install.bat with a bracket in the Desktop's path" + (all && text.Contains("Installed.") ? "" : ": " + text));
+    }
+
+    // Letters outside the PC's code page, and an & in the install folder.
+    static void InstallBatOtherAlphabet()
+    {
+        string name = "\u0141ukasz \u65E5\u672C", src = Folder("inst2", name, "src"), app = Path.Combine(_temp, "inst2", name, "app & x");
+        CopySource(src);
+        string start = Folder("inst2", name, "start"), desktop = Folder("inst2", name, "desktop"), send = Folder("inst2", name, "send");
+        var env = new[] { "RULZ_INSTALL_DIR", app, "RULZ_START_MENU", start, "RULZ_DESKTOP", desktop, "RULZ_SENDTO", send, "RULZ_DATA_DIR", Path.Combine(_temp, "none") };
+        var links = new[] { start, desktop, send }.Select(d => Path.Combine(d, "RulZ Image Tournament.lnk")).ToArray();
+        string text = RunCmd("/c \"\"" + Path.Combine(src, "install.bat") + "\"\"", env);
+        Check(links.All(File.Exists) && text.Contains("Installed."), "install.bat with letters outside the code page: " + text);
+        Check(text.Contains("app & x") && !text.Contains("cannot find the path") && !text.Contains("not recognized"), "and an & in the install folder");
+        // A shortcut keeps its target as UTF-16 text too.
+        string exe = Path.Combine(app, "RulZ Image Tournament.exe");
+        Check(File.Exists(links[0]) && System.Text.Encoding.Unicode.GetString(File.ReadAllBytes(links[0])).Contains(name)
+            | (File.Exists(links[0]) && System.Text.Encoding.Unicode.GetString(File.ReadAllBytes(links[0]).Skip(1).ToArray()).Contains(name)), "the shortcut has the folder's real name");
+        text = RunCmd("/c \"\"" + Path.Combine(src, "uninstall.bat") + "\"\"", env);
+        Check(!links.Any(File.Exists) && !File.Exists(exe) && text.Contains("and its shortcuts"), "uninstall.bat removes them again: " + text);
     }
 
     static void BuildInBrackets()
