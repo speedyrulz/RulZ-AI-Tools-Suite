@@ -415,9 +415,9 @@ def test_read_ahead_keeps_file_order_and_counts(tmp_path, fake_service, monkeypa
     accepted: list[str] = []
     real_accept = Run._accept
 
-    async def accept(self, img, q):
+    async def accept(self, img, q, **kwargs):
         accepted.append(img.url.rsplit("\\", 1)[-1].rsplit("/", 1)[-1])
-        await real_accept(self, img, q)
+        await real_accept(self, img, q, **kwargs)
 
     monkeypatch.setattr(Run, "_accept", accept)
     run = asyncio.run(_run_to_end(_folder_run(tmp_path, fake_service, src)))

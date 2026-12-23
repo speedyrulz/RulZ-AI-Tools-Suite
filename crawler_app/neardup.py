@@ -120,6 +120,7 @@ class NearDupIndex:
         self.max_distance = MAX_DISTANCE.get(mode, 0)
         self.enabled = mode in MAX_DISTANCE
         self._items: dict[str, _Item] = {}  # sha256 -> item
+        self._hashes: dict[str, int] = {}  # sha256 -> its hash, in the same order: what every lookup goes through
         self._groups = itertools.count(1)
 
     def check(self, key: str, fp: Fingerprint | None) -> tuple[str, int | None, asyncio.Event | None]:
@@ -134,8 +135,11 @@ class NearDupIndex:
             return "new", None, None
         best: tuple[int, int] | None = None  # (distance, group) of the nearest smaller near-duplicate
         pending: asyncio.Event | None = None
-        for item in self._items.values():
-            if not near(fp, item.fp, self.max_distance):
+        value, most = fp.hash, self.max_distance
+        # On the event loop, once per picture, through every picture before it: the hashes alone first.
+        for k in [k for k, h in self._hashes.items() if (value ^ h).bit_count() <= most]:
+            item = self._items[k]
+            if not near(fp, item.fp, most):
                 continue
             if item.fp.area >= fp.area:
                 if item.state == "judged":
@@ -149,6 +153,7 @@ class NearDupIndex:
             return "wait", None, pending
         group = best[1] if best is not None else next(self._groups)
         self._items[key] = _Item(fp, group, "pending")
+        self._hashes[key] = value
         return "new", group, None
 
     def judged(self, key: str) -> None:
@@ -161,6 +166,7 @@ class NearDupIndex:
         """A copy that could not be judged (a model or save error, or a cancel) leaves the index, so a later
         copy, or one waiting for it, is judged."""
         item = self._items.pop(key, None)
+        self._hashes.pop(key, None)
         if item is not None:
             item.done.set()
 

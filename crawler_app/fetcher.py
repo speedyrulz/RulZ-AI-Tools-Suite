@@ -13,6 +13,7 @@ import io
 import re
 import time
 import warnings
+from collections import Counter, deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import AsyncIterator, Awaitable, Callable
@@ -70,6 +71,13 @@ class RateLimited(FetchError):
         self.retry_after_s = retry_after_s
 
 
+def _host(url: str) -> str:
+    try:
+        return "" if url[:5].lower() == "data:" else urlsplit(url).hostname or ""
+    except ValueError:  # an address nobody can read: the download says so
+        return ""
+
+
 class HostGate:
     """Per-host politeness for image downloads: at most `per_host` requests at once. After a 429 on a
     guessed original, that host's guesses are skipped (the page's own copy is fetched instead) until
@@ -104,8 +112,12 @@ class HostGate:
         if first and self.on_limited:
             self.on_limited(host, retry_after_s, hold)
 
+    def hold_left(self, host: str) -> float:
+        """The seconds until `host` may be asked again (0 or less: it may be now)."""
+        return self._hold_until.get(host, 0.0) - time.monotonic()
+
     async def wait_hold(self, host: str) -> None:
-        while (left := self._hold_until.get(host, 0.0) - time.monotonic()) > 0:
+        while (left := self.hold_left(host)) > 0:
             await asyncio.sleep(left)
 
     @contextlib.asynccontextmanager
@@ -119,6 +131,62 @@ class HostGate:
                 if not self.holding(host):
                     yield
                     return
+
+
+class FetchLine:
+    """The pictures waiting to be downloaded, at most `size` of them (put waits then). get() gives the oldest one whose
+    host has a download slot free and is not on hold, so a slow, dead or rate-limited host keeps `per_host` workers
+    busy, not all of them; the pictures of one host stay in order. The gate still does the actual limiting: a picture's
+    later addresses can be on another host. Event-loop only: nothing is awaited between a look and the change after it."""
+
+    def __init__(self, size: int, gate: HostGate):
+        self._size = size
+        self._gate = gate
+        self._waiting: deque[tuple[tuple[str, ...], ImageCandidate]] = deque()  # (the hosts of its addresses, it)
+        self._busy: Counter[str] = Counter()  # host -> workers on its pictures
+        self._ended = False
+        self._changed = asyncio.Event()
+
+    def _wake(self) -> None:
+        self._changed.set()
+        self._changed = asyncio.Event()  # who waits from now on waits for the next change
+
+    async def put(self, cand: ImageCandidate | None) -> None:
+        """None: no more will come."""
+        if cand is None:
+            self._ended = True
+        else:
+            hosts = tuple(_host(u) for u in cand.urls)
+            while len(self._waiting) >= self._size:
+                await self._changed.wait()
+            self._waiting.append((hosts, cand))
+        self._wake()
+
+    async def get(self) -> tuple[str, ImageCandidate] | None:
+        """(host, picture), or None once there are no more. Give the host back with done(host) after the download."""
+        while True:
+            soonest: float | None = None  # when the first hold of a host that has pictures waiting ends
+            for i, (hosts, cand) in enumerate(self._waiting):
+                # The address fetch_image starts with: it leaves out guesses on a host that asked to slow down.
+                host = next((h for n, h in enumerate(hosts) if n >= cand.guesses or not self._gate.cooling(h)), hosts[0])
+                if (left := self._gate.hold_left(host)) > 0:
+                    soonest = left if soonest is None else min(soonest, left)
+                elif self._busy[host] < self._gate.per_host:
+                    del self._waiting[i]
+                    self._busy[host] += 1
+                    self._wake()  # room for one more
+                    return host, cand
+            if self._ended and not self._waiting:
+                return None
+            try:
+                async with asyncio.timeout(soonest):  # not wait_for: on Python 3.11 it can swallow a Cancel
+                    await self._changed.wait()
+            except TimeoutError:
+                pass  # a hold ended
+
+    def done(self, host: str) -> None:
+        self._busy[host] -= 1
+        self._wake()
 
 
 def _retry_after(value: str | None) -> float:
