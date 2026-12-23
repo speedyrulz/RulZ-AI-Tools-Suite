@@ -334,7 +334,10 @@ namespace RulZImageGrid
             {
                 double w = 0;
                 for (int r = 0; r < L.Rows; r++)
-                    w = Math.Max(w, TextMetrics.Width(s.RowLabel(r), s.LabelFont, true));
+                {
+                    var text = s.RowLabel(r);
+                    if (text.Length > 0) w = Math.Max(w, TextMetrics.Width(text, s.LabelFont, true));
+                }
                 if (w <= 0) w = TextMetrics.Width("Row 00", s.LabelFont, true); // room for the on-screen placeholder
                 L.RowHeaderW = Math.Ceiling(w) + L.LabelGap;
             }

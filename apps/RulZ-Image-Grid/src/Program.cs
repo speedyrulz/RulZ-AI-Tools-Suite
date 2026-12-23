@@ -1,4 +1,6 @@
 using System;
+using System.Runtime;
+using System.Runtime.CompilerServices;
 using System.Windows;
 
 [assembly: System.Reflection.AssemblyTitle("RulZ Image Grid")]
@@ -39,6 +41,20 @@ namespace RulZImageGrid
 
         [STAThread]
         public static void Main(string[] args)
+        {
+            // From the second start on, .NET compiles the methods the last start used on another thread. It keeps their
+            // list in the settings folder, and does nothing where that folder doesn't exist yet or can't be written.
+            if (!BackgroundMode.IsOn())
+            {
+                ProfileOptimization.SetProfileRoot(Settings.Folder);
+                ProfileOptimization.StartProfile("startup.profile");
+            }
+            Run(args);
+        }
+
+        // A method of its own, so that compiling it comes after the profile has started.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static void Run(string[] args)
         {
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             app.DispatcherUnhandledException += (s, e) =>
