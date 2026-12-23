@@ -656,6 +656,22 @@ def _passing(e: Exception, path: str) -> bool:
         or getattr(e, "code", None) == -4 or _unreachable(path)
 
 
+def _twins(engine_factory: Callable[[], FaceEngine]) -> Callable[[], FaceEngine]:
+    """A factory for the threads of one pool: the first engine is a whole one, the others are twins of it, which share
+    its big models."""
+    lock = threading.Lock()
+    first: list[FaceEngine] = []
+
+    def make() -> FaceEngine:
+        with lock:
+            if not first:
+                first.append(engine_factory())
+                return first[0]
+        return first[0].twin() if isinstance(first[0], FaceEngine) else engine_factory()
+
+    return make
+
+
 def _prepare(row, engine_factory: Callable[[], FaceEngine]) -> tuple:
     """Runs on a pool thread: decode, thumbnail, metadata, face detection and face crops.
 
@@ -735,8 +751,9 @@ def process_pending(db: Database, progress: Progress, changed: Callable[[], None
 
     done = skipped = 0
     # Detection runs on these threads too. OpenCV DNN already spreads each call over several cores and
-    # every thread loads its own models (~90 MB before buffers), so a handful of threads is enough.
+    # every thread needs a detector of its own (~150 MB with its buffers), so a handful of threads is enough.
     workers = max(2, min(4, (os.cpu_count() or 4) // 2))
+    engine_factory = _twins(engine_factory)
     pool = ThreadPoolExecutor(workers)
     rows = iter(pending)
     window: deque = deque()
@@ -1296,6 +1313,7 @@ def process_videos(db: Database, progress: Progress, changed: Callable[[], None]
         return should_stop() or not db.video_faces_on()
 
     workers = max(2, min(4, (os.cpu_count() or 4) // 2))
+    engine_factory = _twins(engine_factory)
     pool = ThreadPoolExecutor(workers)
     try:
         for n, row in enumerate(rows, 1):

@@ -105,6 +105,10 @@ def server_env(env_over: dict) -> dict:
     order), but CUDA numbers the fastest card first unless CUDA_DEVICE_ORDER says otherwise."""
     env = dict(os.environ)
     env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
+    # llama-server keeps the state of earlier requests in memory, up to 8 GB of it, for chats that go on. Requests
+    # about photos have little in common, so it only fills up. As a variable: older versions ignore it, but would
+    # refuse to start with an argument they don't know. The user's own variable or extra argument comes first.
+    env.setdefault("LLAMA_ARG_CACHE_RAM", "0")
     env.update(env_over)
     return env
 
@@ -135,14 +139,24 @@ class _Connection(http.client.HTTPConnection):
 def healthy(port: int, timeout: float = 2.0, connect_timeout: float = CONNECT_TIMEOUT) -> bool:
     """GET http://127.0.0.1:{port}/health answers 200 (proxies ignored). llama-server answers 503 while
     it loads the model. Connecting is limited to `connect_timeout` (at most `timeout`)."""
+    return _health(port, timeout, connect_timeout)[0] == 200
+
+
+def loading(port: int) -> bool:
+    """A llama-server listens there that is still loading its model (not just any server that answers 503)."""
+    status, body = _health(port, 2.0, 2.0)
+    return status == 503 and b"loading model" in body.lower()
+
+
+def _health(port: int, timeout: float, connect_timeout: float) -> tuple[int | None, bytes]:
+    """(status, start of the body) of /health; (None, b"") without an answer."""
     conn = _Connection(HOST, port, timeout, min(timeout, connect_timeout))
     try:
         conn.request("GET", "/health")
         resp = conn.getresponse()
-        resp.read()
-        return resp.status == 200
+        return resp.status, resp.read()[:2000]
     except (OSError, http.client.HTTPException, ValueError, OverflowError):  # OverflowError: port > 65535
-        return False
+        return None, b""
     finally:
         conn.close()
 
@@ -226,6 +240,12 @@ class LlamaServers:
             servers = list(self._servers)
         return bool(servers) and all(s.alive() for s in servers)
 
+    def any_left(self) -> bool:
+        """One of the servers this object started is alive: with one per graphics card, another may have crashed."""
+        with self._lock:
+            servers = list(self._servers)
+        return any(s.alive() for s in servers)
+
     def ensure(self, cap: dict, first_port: int, disable_thinking: bool,
                log: Callable[[str], None], cancelled: Callable[[], bool]) -> tuple[list[dict], str]:
         """Return (endpoints, source): the Captioner's running servers ('captioner'), or this object's
@@ -244,8 +264,8 @@ class LlamaServers:
                     raise Cancelled("Cancelled")
 
             slots = max(1, int(cap["slots_per_server"]))
-            theirs = self._captioner_endpoints(cap, slots)
-            if theirs:
+
+            def use(theirs: list[dict]) -> tuple[list[dict], str]:
                 log("Using the Training Captioner's running llama-server "
                     f"({', '.join(ep['name'] for ep in theirs)}).")
                 mine = self._take_all()
@@ -253,6 +273,10 @@ class LlamaServers:
                     log("Stopping RulZ's own llama-server: the Training Captioner's is running.")
                     _kill(mine)
                 return theirs, "captioner"
+
+            theirs = self._captioner_endpoints(cap, slots)
+            if theirs:
+                return use(theirs)
             check()
 
             plan = build_plan(cap, first_port)
@@ -267,6 +291,11 @@ class LlamaServers:
             if stale:
                 log(f"Restarting RulZ's llama-server: {why_not}.")
                 _kill(stale)
+            check()
+            self._wait_while_captioner_loads(cap, log, check)
+            theirs = self._captioner_endpoints(cap, slots)  # it may just have got ready
+            if theirs:
+                return use(theirs)
             check()
             self._validate(cap, [port for port, _, _ in launches], log)
             return self._start(launches, key, slots, gen, log, check), "own"
@@ -300,6 +329,19 @@ class LlamaServers:
             if port_in_use(port) and healthy(port, connect_timeout=2.0):
                 found.append(_endpoint(port, over, slots))
         return found
+
+    def _wait_while_captioner_loads(self, cap: dict, log: Callable[[str], None], check: Callable[[], None]) -> None:
+        """Starting a server here while the Captioner's are loading their model would load it into the same graphics
+        card a second time."""
+        ports = [port for port, _, _ in build_plan(cap, cap["base_port"]) if 0 < port < 65536]
+        deadline = time.monotonic() + START_TIMEOUT
+        waited = False
+        while time.monotonic() < deadline and any(port_in_use(p) and loading(p) for p in ports):
+            if not waited:
+                log("Waiting for the Training Captioner's llama-server: it is loading the model.")
+                waited = True
+            check()
+            time.sleep(POLL_INTERVAL)
 
     def _reusable(self, key) -> tuple[list[dict], str]:
         """(this object's endpoints, "") when its servers match `key`, are alive and answer, else

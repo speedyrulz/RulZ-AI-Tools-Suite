@@ -274,6 +274,7 @@ def test_drawn_faces_are_named_one_at_a_time(qapp):
 
     db = SimpleNamespace(_undo_depth=0)
     v = SimpleNamespace(ctx=SimpleNamespace(db=db), _tag_queue=[], _tagging=False, _embeds=2, order=[],
+                        _engine_timer=SimpleNamespace(start=lambda: None),
                         _tag_timer=SimpleNamespace(start=lambda: v.order.append("timer")))
     v._next_tag = lambda: Viewer._next_tag(v)
 

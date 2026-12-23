@@ -1,5 +1,7 @@
 """Fixes of the 2026 audit in the library itself: profile photos after a rescan, names in any language, edits of a
 person who is gone, counts, regrouping with hidden groups, and the face behind a drawn box."""
+import threading
+
 import numpy as np
 import pytest
 
@@ -200,6 +202,7 @@ def embed():
         eng._detect_raw = detect
         eng.analyze_row = lambda crop, row: (used.append(found[int(row[13])]) or np.ones(128, np.float32), FaceAttrs())
         eng.expression = lambda face: (None, None)
+        eng.recognizer_lock = threading.Lock()
         eng.recognizer = type("R", (), {"feature": staticmethod(lambda face: np.ones((1, 128), np.float32))})()
         box = tuple(v / 1000 for v in drawn)
         face = eng._embed_region(np.zeros((1000, 1000, 3), np.uint8), box)
