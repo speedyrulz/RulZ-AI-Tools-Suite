@@ -659,10 +659,16 @@ static class AppTests
         }
     }
 
+    // The window paints on a device; a bitmap's GetHdc instead gives a copy filled with this color, and leaves out the pixels
+    // that have it afterwards. So the bitmap starts with it: a pixel the view gives this color has it, and one the view
+    // leaves out still shows.
+    static readonly Color Untouched = Color.FromArgb(0x0D, 0x0B, 0x0C);
+
     static byte[] Painted(CompareView view)
     {
         using (var b = new Bitmap(view.Width, view.Height, PixelFormat.Format32bppRgb))
         {
+            using (var g = Graphics.FromImage(b)) g.Clear(Untouched);
             using (var g = Graphics.FromImage(b)) Call(view, "OnPaint", new PaintEventArgs(g, view.ClientRectangle));
             return Bytes(b);
         }
@@ -772,9 +778,6 @@ static class AppTests
                 Check(i.Error == null && i.Mips.Count == 2 && Bytes(i.Bitmap).SequenceEqual(Bytes(solid)), "a JPEG XR file has its exact pixels: " + i.Error);
             File.WriteAllBytes(Path.Combine(p, "cut.wdp"), file.Take(file.Length / 3).ToArray());
             using (var i = LoadedImage.Load(Path.Combine(p, "cut.wdp"))) Console.WriteLine("      cut short: " + (i.Error ?? "opened"));
-            foreach (int n in new[] { file.Length / 3, 40 })
-                try { new WpfImaging.FormatConvertedBitmap(WpfImaging.BitmapDecoder.Create(new MemoryStream(file.Take(n).ToArray()), WpfImaging.BitmapCreateOptions.PreservePixelFormat, WpfImaging.BitmapCacheOption.OnLoad).Frames[0], System.Windows.Media.PixelFormats.Pbgra32, null, 0).CopyPixels(new byte[1301 * 803 * 4], 1301 * 4, 0); Console.WriteLine("      TEMP onload opened " + n); }
-                catch (Exception ex) { Console.WriteLine("      TEMP onload " + n + " " + ex.GetType() + ": " + ex.Message); }
             File.WriteAllBytes(Path.Combine(p, "head.wdp"), file.Take(40).ToArray());
             using (var i = LoadedImage.Load(Path.Combine(p, "head.wdp"))) Check(i.Error == "Unsupported or damaged image.", "only the start of one: " + i.Error);
         }
