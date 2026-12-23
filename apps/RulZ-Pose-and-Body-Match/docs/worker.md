@@ -69,6 +69,9 @@ Environment: a copy of the parent's, plus
   and `CUDA_VISIBLE_DEVICES=<the card's UUID>`. The device string the child passes to
   `engine.load()` is the resolved UUID, not the name. An unknown name fails at first need with
   an `EngineLoadError` (type name `GpuError`) that lists the cards; no process is started.
+  A child started right after that lookup also gets the card's facts in `POSEMATCH_CARD`, so that
+  NLF need not run `nvidia-smi` again. They are used once and only within 15 seconds; NLF asks
+  again before it refuses a card for too little free memory;
 - The parent never imports torch.
 - `POSEMATCH_EXTRA_ENGINES` (comma-separated module names, each with an `ENGINE_FACTORIES`
   dict) adds engines to the registry in the parent and the child. Tests use it.

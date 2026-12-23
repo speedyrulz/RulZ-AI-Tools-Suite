@@ -20,7 +20,9 @@ Rules:
   (same thread, same runner), then answers the stop flag. A failing search never ends the run.
 * ``unload_now`` and ``set_engine`` act at once for a runner that can be stopped from another
   thread (``is_thread_safe_runner``: the EngineWorker); other runners (InProcessRunner) get
-  the call queued for the engine thread, which runs it between images.
+  the call queued for the engine thread, which runs it between images. ``set_engine`` closes
+  the old EngineWorker on a thread of its own (ending the process can take seconds), and no new
+  runner is made before that is done: two models must not need the card's memory at once.
 * ``shutdown`` stops everything and joins both threads.
 
 Dialogs are never opened with ``exec()`` anywhere in this package.
@@ -132,6 +134,7 @@ class EngineHost(QObject):
         self._index_req: _Run | None = None
         self._active_run: _Run | None = None
         self._commands: list[tuple[str, Any]] = []
+        self._closing: list[threading.Thread] = []  # each closes the runner of an earlier engine
         self._shutdown = False
         # state shared with the scoring thread, guarded by _score_cond
         self._score_cond = threading.Condition()
@@ -243,7 +246,6 @@ class EngineHost(QObject):
         """Switch engine or card: bump the generation, stop any run, close the old runner. The
         new runner is made on next use. Replies from before this call are dropped."""
         engine = create_engine(engine_name)  # raises before anything changes if the name is wrong
-        direct: Any = None
         with self._cond:
             self._generation += 1
             self._engine_name, self._device, self._idle_minutes = engine_name, device, idle_minutes
@@ -255,7 +257,10 @@ class EngineHost(QObject):
             old, self._runner = self._runner, None
             if old is not None:
                 if is_thread_safe_runner(old):
-                    direct = old
+                    closing = threading.Thread(
+                        target=self._close_quietly, args=(old,), name="posematch-closing", daemon=True)
+                    closing.start()
+                    self._closing.append(closing)
                 else:
                     self._commands.append(("close", old))
             self._cond.notify_all()
@@ -264,8 +269,6 @@ class EngineHost(QObject):
             self._score_slot = None
         self.engine_id = engine.engine_id
         self.has_joint_conf = engine.has_joint_conf
-        if direct is not None:
-            self._close_quietly(direct)
         self._set_status("not loaded")
 
     def set_idle_minutes(self, idle_minutes: float) -> None:
@@ -317,6 +320,8 @@ class EngineHost(QObject):
             self._close_quietly(direct)
         self._engine_thread.join(timeout_s)
         self._score_thread.join(timeout_s)
+        for closing in list(self._closing):
+            closing.join(timeout_s)
 
     # -- UI-thread delivery -----------------------------------------------------------------
     def _post(self, kind: str, token: Any, generation: int, signal: str | None, *args: Any) -> None:
@@ -355,9 +360,15 @@ class EngineHost(QObject):
             pass
 
     def _runner_for(self, generation: int) -> Any:
-        """The current runner, made on first use. None if the engine changed since the request."""
+        """The current runner, made on first use, after the runner of an earlier engine is closed.
+        None if the engine changed since the request, or at shutdown."""
         with self._cond:
-            if generation != self._generation:
+            closing = list(self._closing)
+        for thread in closing:
+            thread.join()
+        with self._cond:
+            self._closing = [t for t in self._closing if t not in closing]
+            if generation != self._generation or self._shutdown:
                 return None
             if self._runner is None:
                 factory = self._factory or default_runner_factory

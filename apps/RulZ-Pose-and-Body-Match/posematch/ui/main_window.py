@@ -61,6 +61,7 @@ NOTE_WIDTH = 420  # the note for hand-over results (the top bar's, or the new lo
 NOTE_SECONDS = 10  # how long a note stays
 CLEAR_BUSY_NOTE = "An analysis is running, so nothing was cleared. Try again when it ends."
 CLEARING_NOTE = "Clearing saved results ..."
+REMOVING_BUSY_NOTE = "A library is being removed. Try again when that ends."
 CLEARING_BUSY_NOTE = "Saved results are being cleared. Try again when that ends."
 COMPARE_CLEARED = "The input, the library or the engine changed. Open a result again to compare it."
 ANALYSING_INPUT = "Analysing the input image…"
@@ -269,6 +270,7 @@ class MainWindow(QMainWindow):
         self.library_panel.library_edited.connect(self._reload_and_rescore)
         self.library_panel.analyse_requested.connect(self._start_index)
         self.library_panel.stop_requested.connect(h.stop_index)
+        self.library_panel.removing_changed.connect(self._on_removing_changed)
         self.controls.changed.connect(self._request_score)
         self.controls.changed.connect(self._update_compare)
         self.controls.filters_changed.connect(
@@ -293,6 +295,7 @@ class MainWindow(QMainWindow):
                 self.compare.close()
             self.host.shutdown()  # stops the threads and leaves no worker process
             self.flipped_copies.shutdown()
+            self.library_panel.finish_removing()
             clearing = self._clear_thread
             if clearing is not None:
                 clearing.join()  # it holds the data lock: let it finish, never cut it off
@@ -608,13 +611,17 @@ class MainWindow(QMainWindow):
     def _set_running(self, running: bool, library: str = "") -> None:
         self.library_panel.set_running(running)
         if self.settings_dialog is not None:
-            self.settings_dialog.set_clear_enabled(not running)
+            self.settings_dialog.set_clear_enabled(not running and not self.library_panel.removing)
         self._index_state = (running, 0, 0, library)
         self.ui.index_changed(*self._index_state)
 
+    def _on_removing_changed(self, removing: bool) -> None:
+        if self.settings_dialog is not None:
+            self.settings_dialog.set_clear_enabled(not removing and not self.library_panel.is_running())
+
     def _start_index(self, library: str) -> None:
-        if self.clearing:
-            self.show_note("error", CLEARING_BUSY_NOTE)
+        if self.clearing or self.library_panel.removing:
+            self.show_note("error", CLEARING_BUSY_NOTE if self.clearing else REMOVING_BUSY_NOTE)
             return
         self._invalidate()  # the saved results are about to change
         self._set_running(True, library)
@@ -682,7 +689,7 @@ class MainWindow(QMainWindow):
         running = {"engine": self.engine, "device": self.device,
                    "idle_minutes": self.idle_minutes, "theme": self.mode}
         dialog = SettingsDialog(self.settings, self._card_lister, self, running,
-                                clear_enabled=not self.library_panel.is_running())
+                                clear_enabled=not (self.library_panel.is_running() or self.library_panel.removing))
         dialog.applied.connect(self._on_settings_applied)
         dialog.clear_results_requested.connect(self._confirm_clear_results)
         self._adopt_dialog("settings_dialog", dialog)
@@ -691,6 +698,9 @@ class MainWindow(QMainWindow):
     def _confirm_clear_results(self) -> None:
         if self.library_panel.is_running():
             self.show_note("error", CLEAR_BUSY_NOTE)
+            return
+        if self.library_panel.removing:
+            self.show_note("error", REMOVING_BUSY_NOTE)
             return
         if self.clearing:
             self.show_note("error", CLEARING_BUSY_NOTE)
@@ -716,8 +726,8 @@ class MainWindow(QMainWindow):
     def _clear_results(self) -> None:
         """Delete every saved analysis and thumbnail. It runs in a thread (it can take many seconds
         for a large library); the rest happens in ``_on_clear_finished`` on the UI thread."""
-        if self.clearing:
-            self.show_note("error", CLEARING_BUSY_NOTE)
+        if self.clearing or self.library_panel.removing:
+            self.show_note("error", CLEARING_BUSY_NOTE if self.clearing else REMOVING_BUSY_NOTE)
             return
         data_dir = self.data_dir
 

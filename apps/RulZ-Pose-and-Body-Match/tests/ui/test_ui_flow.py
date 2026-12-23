@@ -479,6 +479,7 @@ def test_library_dialog_shows_errors_and_remove_asks_first(qapp, tmp_path, build
     assert panel.current_library() == "Poses"
     panel.confirm_remove_library()
     panel.dialog.confirm_button.click()
+    pump(qapp, lambda: not panel.removing, what="the removal")
     assert panel.current_library() is None
     assert (folder / "ref_a_p30.png").exists()  # the image files are untouched
 
