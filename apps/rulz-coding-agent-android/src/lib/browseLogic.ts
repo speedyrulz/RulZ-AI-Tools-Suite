@@ -151,6 +151,10 @@ export interface BrowseState {
   back: () => boolean
 }
 
+/** The file showing is this text already. */
+const sameText = (file: FileView | null, path: string, content: ProjectFileContent): boolean =>
+  file?.state === 'ready' && file.path === path && file.content.kind === 'text' && content.kind === 'text' && file.content.size === content.size && file.content.text === content.text
+
 const keyOf = (s: BrowseScope | null): string => (s ? `${s.computer}\n${s.project}` : '')
 
 export function createBrowseStore(deps: BrowseDeps) {
@@ -187,6 +191,8 @@ export function createBrowseStore(deps: BrowseDeps) {
       try {
         const content = await deps.read(scope.project, path)
         if (epoch !== fileEpoch || keyOf(get().scope) !== key) return
+        // Read again and nothing changed: the text on screen stays the one in memory, not a second copy next to it.
+        if (quiet && sameText(get().file, path, content)) return
         set({ file: { path, state: 'ready', content } })
       } catch (e) {
         if (epoch !== fileEpoch || keyOf(get().scope) !== key) return
