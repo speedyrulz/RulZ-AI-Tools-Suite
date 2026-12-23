@@ -288,3 +288,29 @@ def test_race_plan_and_example_config():
         race_plan.apply_setting(dict(base, model={"rank": 16, "variant": "xl"}), "rank", 8)
     cfg = yaml.safe_load((Path(__file__).parents[1] / "configs" / "heartmula-example.yaml").read_text(encoding="utf-8"))
     assert cfg["family"] == "heartmula" and rc.validate_config(cfg) == []
+
+
+def test_audio_encoder_features_with_the_installed_transformers():
+    """transformers 5.16 stopped returning hidden_states from a bare Wav2Vec2ConformerEncoder: tokenizing crashed. Every
+    other extractor runs for real here too, on tiny widths."""
+    from rulzmusic.families.heartmula.vendor.heartcodec.models.feature_extractors import HeartCodecFeatureExtractors
+
+    torch.manual_seed(0)
+    small = {"hidden_size": 32, "num_attention_heads": 2, "intermediate_size": 32}
+    net = HeartCodecFeatureExtractors({
+        "whisper_config": {"d_model": 32, "encoder_layers": 1, "encoder_attention_heads": 2, "encoder_ffn_dim": 32},
+        "wavlm_config": small, "muencoder_config": {"conv_dim": 8, "conformer_config": small}})
+    audio = torch.randn(1, 2, 24000 * 2 // 1920 * 1920 + 240) * 0.1
+    acoustic, semantic, whisper, wavlm = net(audio)
+    frames = (audio.shape[-1] - 240) // 960
+    assert [f.shape for f in (acoustic, semantic, whisper, wavlm)] == [(1, frames, 64)] * 4
+
+    mu = net.muencoder  # the same states, taken from an encoder cut off after 2 and after 11 layers
+    layers, mu.conformer.layer_norm = mu.conformer.layers, torch.nn.Identity()
+    wave = audio.flatten(0, 1)
+    mel = (mu.preprocessor_melspec_2048(wave[..., :frames * 960])[..., :-1] - mu.mean) / mu.std
+    for got, count in ((acoustic, 2), (semantic, 11)):
+        mu.conformer.layers = layers[:count]
+        want = mu.conformer(mu.conv(mel)).last_hidden_state
+        assert torch.equal(got, net._stereo_features(want, 1))
+    assert not any(layer._forward_hooks for layer in layers)

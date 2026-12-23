@@ -152,6 +152,8 @@ For each source of the library:
 - Every file found is stat-ed and its `files` row is added, or updated if it differs (`path`, `size`,
   `mtime_ns`; a damaged modified time outside the range of a signed 64-bit number is held at the
   end of that range).
+- The files are stat-ed one by one on a fast disk; when that turns out to be slow (a network
+  drive), up to 16 at a time (`library/files.py`). `load_reference_set` does the same.
 - A file that is already known but cannot be stat-ed now keeps its row and its saved analysis;
   without a valid analysis it is counted as "not listed". If the source itself is gone by then (a drive
   that dropped), the source is reported as missing and nothing of it changes.

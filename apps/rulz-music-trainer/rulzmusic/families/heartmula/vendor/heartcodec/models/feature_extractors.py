@@ -200,10 +200,22 @@ class MuEncoder(nn.Module):
         samples = waveform.shape[-1] // 960 * 960
         mel = self.preprocessor_melspec_2048(waveform[..., :samples])[..., :-1]
         mel = ((mel - self.mean) / self.std).to(self.conv.linear.weight.dtype)
-        hidden_states = self.conformer(
-            self.conv(mel), output_hidden_states=True, return_dict=True
-        ).hidden_states
-        return hidden_states[2], hidden_states[11]
+        # RulZ edit: the states after layers 2 and 11 come from the layers themselves. From transformers 5.16 on the
+        # encoder no longer returns hidden_states when it is called without its Wav2Vec2ConformerModel.
+        states = {}
+
+        def keep(index):
+            def hook(module, args, output):
+                states[index] = output[0] if isinstance(output, tuple) else output
+            return hook
+
+        handles = [self.conformer.layers[i - 1].register_forward_hook(keep(i)) for i in (2, 11)]
+        try:
+            self.conformer(self.conv(mel))
+        finally:
+            for handle in handles:
+                handle.remove()
+        return states[2], states[11]
 
 
 class HeartCodecFeatureExtractors(nn.Module):

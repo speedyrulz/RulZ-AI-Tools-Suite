@@ -20,6 +20,7 @@ import numpy as np
 from posematch.contract import NUM_JOINTS, Person, ScoreWeights
 from posematch.scoring import BatchComparison, compare_batch, facing_batch, weigh_batch
 
+from .files import map_files
 from .store import (
     LibraryNotFound,
     MEMBERS_SQL,
@@ -178,6 +179,13 @@ def _stack_saved(rows: list[Any]) -> tuple[np.ndarray, np.ndarray]:
     )
 
 
+def _stat_or_none(path: str) -> os.stat_result | None:
+    try:
+        return os.stat(path)
+    except (OSError, ValueError):
+        return None
+
+
 def load_reference_set(
     data_dir: str | Path, library_name: str, engine_id: str, has_joint_conf: bool
 ) -> ReferenceSet:
@@ -227,12 +235,8 @@ def load_reference_set(
             )
         }
         conn.execute("COMMIT")  # ends the read transaction; nothing was written
-        stats: dict[int, os.stat_result | None] = {}
-        for m in members:
-            try:
-                stats[m["id"]] = os.stat(m["path"])
-            except (OSError, ValueError):
-                stats[m["id"]] = None
+        stats = dict(zip(
+            [m["id"] for m in members], map_files(_stat_or_none, [m["path"] for m in members]), strict=True))
         # Rows are read in full before the connection closes; the stat calls above are done.
         member_rows = [(m["id"], m["key"], m["path"]) for m in members]
         library_real_name = lib["name"]

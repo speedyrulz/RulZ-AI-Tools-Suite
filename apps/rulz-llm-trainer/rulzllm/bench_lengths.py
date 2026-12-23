@@ -4,7 +4,8 @@ A measurement (M4 contract section 5, plan 5.4 item 6), not a feature: how fast 
 and what sample packing would gain on the config's data.
 
 1. The config's model is loaded on ONE card (gpus.mode is forced to one, the first of gpus.devices; the CPU without
-   CUDA) with the run's memory settings (keep_blocks auto is calibrated at data.max_tokens as a run does; an out-of-
+   CUDA) with the run's memory settings (keep_blocks auto is calibrated at data.max_tokens; a run
+   calibrates at its longest training sample and may keep more layers; an out-of-
    memory step halves the kept layers and runs again, as a training step does). For each length: `warmup` untimed
    forward + backward passes (kernels compile per shape), then `--steps` timed ones of a synthetic sample with every
    token trained (rulzllm.model.memory.synthetic_step: batch 1, the same path as a training step's forward and backward,

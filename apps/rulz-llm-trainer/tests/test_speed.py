@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import torch
 from conftest import APP, SPECIALS, TOOLS, _train_tokenizer, make_re_sample
 
 BITS = ["key ", " the", "\n", "\n\n", "  ", "0x5A", "é", "e\u0301", "鍵", "\U0001f511", "\x00", "\u2581", "\r\n", "<", "|>", "<|im_",
@@ -287,3 +288,94 @@ def test_list_runs_parses_a_status_file_once(tmp_path, monkeypatch):
     assert [r["name"] for r in jobs.list_runs(tmp_path)] == ["b"]
     (tmp_path / "b" / "status.json").unlink()
     assert jobs.list_runs(tmp_path) == []
+
+
+def _kept_trainer(train, lengths, n_cards=1, max_tokens=100, tile=0, lora=None):
+    from types import SimpleNamespace as NS
+
+    t = object.__new__(train.Trainer)
+    t.cfg = NS(data=NS(max_tokens=max_tokens), memory=NS(vram_limit_gb=None, tile_mlp=tile))
+    t.build = NS(train=[NS(input_ids=range(n)) for n in lengths], held_out=[NS(input_ids=range(90))])
+    t.cards = [NS(pos=p, device=torch.device("cpu"), verified=[], layers="0-9", label=lambda p=p: f"card {p}")
+               for p in range(n_cards)]
+    t.devices = [c.device for c in t.cards]
+    t.model = t.mover = None
+    t.mem = NS(block_swap=None)
+    t.lora = lora
+    t.optimizer = NS(state={})
+    t.copies = [NS(cards=list(range(n_cards)), model=None, mem=t.mem, lora=lora)]
+    return t
+
+
+def test_the_lengths_keep_blocks_auto_measures_at():
+    """The longest training sample, never past max_tokens, never a held-out one; with a tiled MLP also the longest
+    sample that runs untiled."""
+    from rulzllm import train
+
+    for lengths, tile, want in (([30, 60], 0, [60]), ([300], 0, [100]), ([], 20, [100]), ([15, 20, 30, 60], 20, [60, 20]),
+                                ([10, 20], 20, [20]), ([30, 60], 20, [60])):
+        assert _kept_trainer(train, lengths, tile=tile).calibration_lengths() == want
+    t = _kept_trainer(train, [60])
+    t.build = None
+    assert t.calibration_lengths() == [100]
+
+
+def test_the_calibration_reserve_grows_with_the_lora():
+    from types import SimpleNamespace as NS
+
+    from rulzllm import train
+
+    def reserve(millions, replica=False, restored=False):
+        p = torch.empty(millions * 10 ** 6, device="meta")
+        t = _kept_trainer(train, [60], lora=NS(parameters=lambda: [p]))
+        t.cards[0].device = p.device
+        if replica:
+            t.lora = None
+        if restored:
+            t.optimizer.state = {p: {"exp_avg": 1}}
+        return t.calibration_reserve(0)
+
+    assert reserve(43) == train.CALIBRATION_RESERVE  # rank 16 on an 8B: as before
+    assert reserve(350) == 12 * 350 * 10 ** 6 + train.CALIBRATION_SLACK
+    # gradients only: a replica has no optimizer, and a resume's restored states are in the measured peaks
+    assert reserve(350, replica=True) == reserve(350, restored=True) == 4 * 350 * 10 ** 6 + train.CALIBRATION_SLACK
+
+
+@pytest.mark.parametrize("n_cards", [1, 2])
+@pytest.mark.parametrize("heavy", [60, 20])
+def test_keep_blocks_auto_keeps_what_fits_at_every_length(monkeypatch, n_cards, heavy):
+    """One card and a split model: measuring and verifying both run at each length, and the smallest count is used."""
+    import rulzllm.model as model_pkg
+    from rulzllm import train
+    from rulzllm.model import memory
+
+    gib = 1024 ** 3
+    t = _kept_trainer(train, [15, 20, 60], n_cards, tile=20)
+    measured, stepped, kept = [], [], {}
+
+    def cal(n):
+        measured.append(n)
+        return {"sample_len": n, "n_candidates": 40, "kept": [1, 3], "oom_at": None, "peak_reserved": {},
+                "peak_one": gib, "per_block": gib if n != heavy else 2 * gib}
+
+    monkeypatch.setattr(model_pkg, "calibrate", lambda m, n, state=None: cal(n))
+    monkeypatch.setattr(memory, "calibrate_cards", lambda m, n, d, state=None: [cal(n) for _ in d])
+    monkeypatch.setattr(memory, "synthetic_step", lambda m, s, n, seed=0: stepped.append(n))
+    monkeypatch.setattr(memory, "oom_count", lambda d: 0)
+    monkeypatch.setattr(train, "free_cuda", lambda: None)
+    for name, value in (("synchronize", None), ("reset_peak_memory_stats", None), ("memory_stats", {}),
+                        ("max_memory_reserved", 0)):
+        monkeypatch.setattr(torch.cuda, name, lambda *a, _v=value, **k: _v)
+    monkeypatch.setattr(t, "capacity", lambda pos=0: 12 * gib, raising=False)
+    monkeypatch.setattr(t, "set_card_kept", lambda p, k: kept.__setitem__(p, k) or k, raising=False)
+    if n_cards == 1:
+        t._calibrate_card(0)
+    else:
+        t._calibrate_split()
+    # peak 1 GiB + 1 (light) or 2 (heavy) per further layer: 10 or 5 layers; the second search starts at the first's count
+    assert sorted(set(measured)) == [20, 60] and sorted(set(stepped)) == [20, 60]
+    few, many = {60: (5, 5), 20: (5, 10)}[heavy]
+    for p in range(n_cards):
+        assert [(v["sample_len"], v["kept"]) for v in t.cards[p].verified] == [(60, many), (20, few)]
+        assert kept[p] == few
+    assert t.cards[0].calibration["sample_len"] == heavy

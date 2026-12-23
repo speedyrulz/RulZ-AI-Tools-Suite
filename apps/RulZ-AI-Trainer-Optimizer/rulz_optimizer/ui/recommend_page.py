@@ -292,12 +292,57 @@ def build(state: AppState) -> None:
     yours: dict[str, Any] = {"gen": 0, "status": "idle", "message": "", "ev": None, "arch_of": None, "undo": None,
                              "box": None}
 
+    head: dict[str, Any] = {}  # the new look's page header: its line under the title
+
+    def build_head() -> None:
+        from .new.frame import head as page_head
+        _title, head["line"], actions = page_head("Recommend", "")
+        with actions:
+            btn = common.secondary_button("Open RulZ AI Trainer", "open_in_new")
+        head["out"] = Output()
+        btn.on_click(lambda: common.start_webui(btn, head["out"]))
+        show_head()
+
+    def show_head() -> None:
+        from .new.frame import set_line
+        parts = []
+        m = models.get(state.model_id or "")
+        if state.model_id:
+            parts.append(m.name if m else state.model_id)
+        if state.scan is not None:
+            parts.append(f"{state.scan.image_count} images")
+        trigger_box, vram_box = inputs.get("trigger"), inputs.get("vram")
+        trigger = (trigger_box.value or "").strip() if trigger_box is not None else ""
+        if trigger:
+            parts.append(f'trigger "{trigger}"')
+        if vram_box is not None and vram_box.value:
+            parts.append(f"{float(vram_box.value):.0f} GB")
+        set_line(head.get("line"), " · ".join(parts))
+
+    inputs: dict[str, Any] = {}  # the fields show_head reads, once they exist
+    empty: dict[str, Any] = {}  # the new look's empty state of the results
+    go: dict[str, Any] = {}  # the new look's own Recommend settings button
+
+    def promote_rec(primary: bool) -> None:
+        for btn in (rec_btn, go.get("btn")):
+            if btn is not None and not btn.is_deleted:
+                common.promote(btn, primary)
+
+    def show_empty() -> None:
+        box = empty.get("box")
+        if box is not None and not box.is_deleted:
+            box.set_visibility(state.rec is None)
+
+    common.new_part(state, build_head)
+    state.on_context_change.append(lambda: show_head() if head else None)
+
     if kerr:
         common.banner(f"{kerr} The real knowledge base is added separately; until then pick a model by its id and "
                       "no recommendation can be made.", "warning", "info")
 
     # ------------------------------------------------------------------ model
-    with common.section("Model", "memory", "The RulZ AI Trainer architecture to train a character LoRA on."):
+    with common.section("Model", "memory", "The RulZ AI Trainer architecture to train a character LoRA on.",
+                        step=1) as model_card:
         options = {mid: f"{m.name} ({mid})" for mid, m in models.items()} or {a: a for a in common.arch_ids()}
         first = last.get("model") if last.get("model") in options else (next(iter(options), None))
         state.model_id = first
@@ -335,7 +380,8 @@ def build(state: AppState) -> None:
 
     # ------------------------------------------------------------------ dataset
     with common.section("Dataset", "photo_library",
-                        "Folders of images (or clips) and their caption files. One folder per line."):
+                        "Folders of images (or clips) and their caption files. One folder per line.",
+                        step=2) as dataset_card:
         folders_box = ui.textarea(label="Dataset folders", value="\n".join(last.get("folders", []) or [])) \
             .props("outlined dense autogrow").classes("w-full max-w-3xl")
         with ui.row().classes("items-center gap-3"):
@@ -488,7 +534,7 @@ def build(state: AppState) -> None:
         scan_btn.on_click(do_scan)
 
     # ------------------------------------------------------------------ goals
-    with common.section("Goals", "flag", "What the LoRA is for and where it will train."):
+    with common.section("Goals", "flag", "What the LoRA is for and where it will train.", step=3) as goals_card:
         with ui.row().classes("items-end gap-6 w-full"):
             goal = ui.toggle({"likeness": "Likeness", "balanced": "Balanced", "quick": "Quick test"},
                              value=_one_of(last.get("goal"), ("likeness", "quick"), "balanced")).props("no-caps unelevated")
@@ -514,14 +560,15 @@ def build(state: AppState) -> None:
                           type="warning")
 
         detect.on_click(detect_vram)
-        with ui.row().classes("items-center gap-3"):
+        with ui.row().classes("items-center gap-3 rz-old-only"):  # the new look has its own under the steps (build_go)
             rec_btn = common.primary_button("Recommend settings", "auto_fix_high")
 
     # ------------------------------------------------------------------ result
     result_box = ui.column().classes("w-full gap-3")
 
     # ------------------------------------------------------------------ export
-    export_card = common.section("Export", "ios_share", "Save the config, or hand it to RulZ AI Trainer.")
+    export_card = common.section("Export", "ios_share", "Save the config, or hand it to RulZ AI Trainer.") \
+        .classes("rz-export")
     export_card.set_visibility(False)
     with export_card:
         job_in = ui.input(label="Job name").props("outlined dense").classes("w-80")
@@ -534,13 +581,44 @@ def build(state: AppState) -> None:
             with ui.column().classes("gap-1 items-start max-w-xs"):
                 q_vast = common.secondary_button("Queue on vast.ai", "cloud_upload")
                 vast_estimate = ui.column().classes("gap-0")  # the time and cost estimate for a rented GPU
-            webui_btn = common.ghost_button("Open RulZ AI Trainer", "open_in_new")
+            webui_btn = common.ghost_button("Open RulZ AI Trainer", "open_in_new") \
+                .classes("rz-old-only")  # the new look has it in the page header
         out = Output()
         trainer_line = ui.label("").classes("text-xs rulz-muted")
         ui.label("The local queue only starts runs while the RulZ AI Trainer WebUI is running. The vast.ai queue "
                  "copies the dataset to the instance and starts the run on the first idle one, while the WebUI's "
                  "Fleet tab (or the fleet daemon) is watching.").classes("text-xs rulz-muted")
         instances_box = ui.column().classes("gap-0")
+
+    # the new look puts the inputs in a column beside the results (a grid in CSS); the old look stacks them as before
+    rec_grid = ui.column().classes("rz-rec-grid w-full gap-3")
+    with rec_grid:
+        inputs_col = ui.column().classes("rz-rec-inputs w-full gap-3")
+        results_col = ui.column().classes("rz-rec-results w-full gap-3")
+    for card in (model_card, dataset_card, goals_card):
+        card.move(inputs_col)
+    result_box.move(results_col)
+    export_card.move(results_col)
+
+    def build_empty() -> None:
+        from .new.frame import empty_state
+        empty["box"] = empty_state("sliders-horizontal", "No recommendation yet",
+                                   "Pick the model, scan your dataset folders and set your goals, then press "
+                                   "Recommend settings. The settings table and the export show up here.")
+        show_empty()
+
+    def build_go() -> None:
+        go["btn"] = common.primary_button("Recommend settings", "auto_fix_high", do_recommend) \
+            .bind_enabled_from(rec_btn, "enabled")
+        promote_rec(state.rec is None)
+
+    with results_col:
+        common.new_part(state, build_empty)
+    with inputs_col:
+        common.new_part(state, build_go, "rz-rec-go")
+    inputs.update(trigger=trigger_in, vram=vram)
+    trigger_in.on_value_change(lambda _: show_head() if head else None)
+    vram.on_value_change(lambda _: show_head() if head else None)
 
     def show_instances() -> None:
         instances_box.clear()
@@ -630,10 +708,12 @@ def build(state: AppState) -> None:
         written.clear()  # files of another model or dataset are not replaced without asking
         export_card.set_visibility(False)
         common.promote(save_btn, False)
-        common.promote(rec_btn, True)
+        promote_rec(True)
+        show_empty()
 
     def show_result() -> None:
         result_box.clear()
+        show_empty()
         rec = state.rec
         if rec is None:
             return
@@ -937,7 +1017,7 @@ def build(state: AppState) -> None:
             auto_job["name"] = _default_job(state)
             job_in.set_value(auto_job["name"])
         export_card.set_visibility(True)
-        common.promote(rec_btn, False)  # one red button per view: it moves to Save YAML
+        promote_rec(False)  # one red button per view: it moves to Save YAML
         common.promote(save_btn, True)
         trainer = common.get_trainer()
         trainer_line.set_text(f"RulZ AI Trainer: {trainer.root} (version {trainer.version or '?'})" if trainer else

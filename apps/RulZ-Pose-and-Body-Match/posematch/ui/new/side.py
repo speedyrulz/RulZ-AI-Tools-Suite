@@ -24,7 +24,8 @@ class SettingsSection(SettingsDialog):
         running = {"engine": window.engine, "device": window.device,
                    "idle_minutes": window.idle_minutes, "theme": window.mode}
         super().__init__(window.settings, window._card_lister, None, running,
-                         clear_enabled=not window.library_panel.is_running())
+                         clear_enabled=not (window.library_panel.is_running()
+                                            or window.library_panel.removing))
         self.setWindowFlags(Qt.WindowType.Widget)
         self.setModal(False)
         self.setMinimumWidth(0)
@@ -39,6 +40,7 @@ class SettingsSection(SettingsDialog):
         self.applied.connect(window._on_settings_applied)
         self.clear_results_requested.connect(window._confirm_clear_results)
         window.settings_dialog = self
+        window._sync_clear_button()
         self._move_apply_up()
         self._add_appearance()
         self.outer.addStretch(1)  # the panel's content packs to the top

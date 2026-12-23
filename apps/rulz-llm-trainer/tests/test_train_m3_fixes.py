@@ -397,6 +397,15 @@ def test_split_calibration_says_which_card_ran_out(tmp_path, tiny_model_dir, re_
     monkeypatch.setattr(torch.cuda, "reset_peak_memory_stats", lambda *a, **k: None)
     try:
         t._calibrate_split()
+        # the optimizer's states count until they exist (a resume restores them before it measures)
+        params = [p for p in t.lora.parameters()]
+        monkeypatch.setattr(train, "CALIBRATION_RESERVE", 0)
+        monkeypatch.setattr(train, "CALIBRATION_SLACK", 0)
+        assert t.calibration_reserve(0) == 12 * sum(p.numel() for p in params)
+        for p in params:
+            p.grad = torch.zeros_like(p)
+        t.optimizer.step()
+        assert t.calibration_reserve(0) == 4 * sum(p.numel() for p in params)
         c0, c1 = t.cards[0].calibration, t.cards[1].calibration
         assert c0["reason"] == "card 1 (cpu) ran out of memory with 1 kept; this card's 3-kept figure was not measured"
         assert c0["cut_at"] == 3 and c0["kept"] == 1 and c0["layers"] == "0"

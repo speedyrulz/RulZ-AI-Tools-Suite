@@ -87,7 +87,8 @@ allocated under a limit of 14.8 GiB, at about 540 tokens a second.
   process may take on each card. The Monitor shows memory as numbers against that limit.
 - The MLP is cut into tiles, the checkpointed layer inputs wait in RAM (**Activation offload**), and the frozen weights
   of some layers can wait there too (**Block swap**).
-- **Layers that keep activations** is measured before step 1 (**Auto**). If a step still runs out of memory, the trainer
+- **Layers that keep activations** is measured before step 1 (**Auto**), at the length of your longest training sample.
+  If a step still runs out of memory, the trainer
   keeps one layer fewer and repeats the step; at zero it stops and says what to change.
 
 The **Fit planner** estimates the peak per card for each base format and the chosen GPU mode from the model's
@@ -307,6 +308,12 @@ The **Settings** page holds:
 
 ## Recent versions
 
+- **0.9.5:** **Faster training when your samples are shorter than the token limit.** **Auto** for the layers that keep
+  activations now measures at your longest training sample, not at the limit, so more layers fit.
+  - **Speed:** on an RTX 5060 Ti 16 GB with Qwen3-8B int8 and a 16,384 limit, training ran 2 % faster with samples up to
+    6,000 tokens and 4 % faster with samples up to 3,000. Samples close to the limit train as fast as before.
+  - **Start-up:** measuring took 15 to 38 seconds longer in these tests, so a run of a few minutes gains nothing.
+  - **Large LoRA ranks:** more GPU memory is kept free for the LoRA's own training state.
 - **0.9.4:** **Faster data checks, loading and Monitor.** The results are the same; only the time changes.
   - **Data:** building the data from long tool sessions is about 10 times faster (16 test sessions: 20 s before, 1.9 s
     now), also with **middle** for long sessions. The data cache of an older run is built once more after the update;

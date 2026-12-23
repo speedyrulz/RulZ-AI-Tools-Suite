@@ -41,6 +41,30 @@ def build(state: AppState) -> None:
                      "models/<arch>.yaml).").classes("text-sm rulz-muted")
         return
 
+    head: dict[str, Any] = {}
+    toc: list[tuple[str, str]] = []  # (anchor, title) of the sections shown now, for "On this page"
+
+    def build_head() -> None:
+        from .new.frame import head as page_head
+        head["title"], head["line"], _actions = page_head("Knowledge", "")
+        show_head()
+
+    def show_head() -> None:
+        from .new.frame import set_line
+        if "title" not in head or head["title"].is_deleted:
+            return
+        m = knowledge.models.get(pick.value) if "pick" in head else None
+        head["title"].set_text(m.name if m else "Knowledge")
+        set_line(head["line"], f"{m.kind} · updated {m.updated} · read-only" if m else "Read-only")
+
+    def anchor(key: str, title: str) -> str:
+        name = f"rz-k-{key}"
+        toc.append((name, title))
+        return name
+
+    common.new_part(state, build_head)
+    page_start = len(ui.context.slot.children)  # what this tab builds from here on goes beside "On this page"
+
     problems = common.knowledge_problems()
     if problems:
         with common.section("Problems in the knowledge base", "report_problem",
@@ -55,6 +79,7 @@ def build(state: AppState) -> None:
         options = {mid: f"{m.name} ({mid})" for mid, m in knowledge.models.items()}
         pick = ui.select(options, value=next(iter(options), None), label="Model") \
             .props("outlined dense").classes("w-full max-w-xl")
+        head["pick"] = pick
         legend = ui.row().classes("gap-3 items-center")
         with legend:
             for conf in common.CONF_HELP:
@@ -64,26 +89,31 @@ def build(state: AppState) -> None:
 
     def show() -> None:
         box.clear()
+        toc.clear()
+        show_head()
         m = knowledge.models.get(pick.value)
         if m is None:
+            show_toc()
             return
         with box:
-            with common.section(f"{m.name}", "memory", f"{m.kind} | updated {m.updated}"):
+            with common.section(f"{m.name}", "memory", f"{m.kind} | updated {m.updated}",
+                                anchor=anchor("model", m.name)):
                 ui.label(m.summary or "").classes("text-sm")
                 if m.model_preset or m.model_path:
                     ui.label(f"Model preset: {m.model_preset or '-'} | model path: {m.model_path or '-'}") \
                         .classes("text-xs rulz-muted rulz-mono")
             if m.facts:
-                with common.section("Facts", "fact_check"):
+                with common.section("Facts", "fact_check", anchor=anchor("facts", "Facts")):
                     for f in m.facts:
                         with ui.row().classes("items-start gap-2 no-wrap"):
                             common.conf_chip(f.get("confidence"))
                             ui.label(f.get("text", "")).classes("text-sm")
             if m.base:
-                with common.section("Character starting recipe", "tune"):
+                with common.section("Character starting recipe", "tune",
+                                    anchor=anchor("recipe", "Character starting recipe")):
                     common.settings_table(setting_rows(knowledge, m.id, m.base))
             if m.steps:
-                with common.section("Steps", "format_list_numbered"):
+                with common.section("Steps", "format_list_numbered", anchor=anchor("steps", "Steps")):
                     ui.label(", ".join(f"{k}: {v}" for k, v in m.steps.items()
                                        if k not in ("why", "confidence", "sources"))).classes("text-sm rulz-mono")
                     if m.steps.get("why"):
@@ -91,7 +121,8 @@ def build(state: AppState) -> None:
                             common.conf_chip(m.steps.get("confidence"))
                             ui.label(str(m.steps["why"])).classes("text-sm")
             if m.adjust:
-                with common.section("Adjustments by dataset and goal", "rule"):
+                with common.section("Adjustments by dataset and goal", "rule",
+                                    anchor=anchor("adjust", "Adjustments by dataset and goal")):
                     for rule in m.adjust:
                         with ui.column().classes("gap-1 w-full"):
                             ui.label(f"{rule.id}: when {rule.when}").classes("text-sm font-semibold")
@@ -99,11 +130,12 @@ def build(state: AppState) -> None:
                                 ui.label(rule.note).classes("text-xs rulz-muted")
                             common.settings_table(setting_rows(knowledge, m.id, rule.set))
             if m.evaluate:
-                with common.section("How to evaluate", "visibility"):
+                with common.section("How to evaluate", "visibility", anchor=anchor("evaluate", "How to evaluate")):
                     common.evaluate_lines(m.evaluate)
             flaws = list(m.flaws) + list(knowledge.general_flaws)
             if flaws:
-                with common.section("Known flaws and fixes", "build_circle"):
+                with common.section("Known flaws and fixes", "build_circle",
+                                    anchor=anchor("flaws", "Known flaws and fixes")):
                     for fl in flaws:
                         sym = knowledge.symptoms.get(fl.symptom)
                         ui.label(sym.label if sym else fl.symptom).classes("text-sm font-semibold")
@@ -116,18 +148,21 @@ def build(state: AppState) -> None:
                                 ui.label("; ".join(parts + ([fix.action] if fix.action else []))
                                          + (f"  ({fix.why})" if fix.why else "")).classes("text-sm")
             if m.open_questions:
-                with common.section("Open questions", "help_outline", "Nobody has settled these."):
+                with common.section("Open questions", "help_outline", "Nobody has settled these.",
+                                    anchor=anchor("open", "Open questions")):
                     for q in m.open_questions:
                         ui.label(f"- {q}").classes("text-sm")
-            with common.section("Sources", "link"):
+            with common.section("Sources", "link", anchor=anchor("sources", "Sources")):
                 for sid, src in m.sources.items():
                     ui.label(f"{sid}: {src.get('kind', '')} | {src.get('where', '')} | {src.get('date', '')}"
                              + (f" | {src.get('people')} people" if src.get("people") else "")
                              + (f" | {src.get('url')}" if src.get("url") else "")).classes("text-xs rulz-muted")
+        show_toc()
 
     # ------------------------------------------------------------------ where the knowledge is thin
     with common.section("Where the knowledge is thin", "troubleshoot",
-                        "What is still a guess, only reported, disputed, old or open, so a test run can aim at it."):
+                        "What is still a guess, only reported, disputed, old or open, so a test run can aim at it.",
+                        anchor="rz-k-thin"):
         gaps_box = ui.column().classes("w-full gap-2")
         overview_box = ui.column().classes("w-full gap-2")
 
@@ -167,11 +202,40 @@ def build(state: AppState) -> None:
     rules = knowledge.general.get("dataset_rules") or []
     if rules:
         with common.section("Dataset rules", "photo_library",
-                            "Informational: advice on the dataset itself. The recommendation does not change settings for these."):
+                            "Informational: advice on the dataset itself. The recommendation does not change settings for these.",
+                            anchor="rz-k-rules"):
             for rule in rules:
                 with ui.column().classes("gap-0 w-full"):
                     ui.label(str(rule.get("id", "")).replace("_", " ").capitalize()).classes("text-sm font-semibold")
                     ui.label(str(rule.get("text", ""))).classes("text-sm")
+
+    # the new look: this tab's sections in a column, with "On this page" beside them on wide windows
+    toc_box: dict[str, Any] = {}
+
+    def build_toc() -> None:
+        toc_box["box"] = ui.element("nav").classes("rz-toc w-full").props('aria-label="On this page"')
+        show_toc()
+
+    def show_toc() -> None:
+        box_el = toc_box.get("box")
+        if box_el is None or box_el.is_deleted:
+            return
+        box_el.clear()
+        with box_el:
+            ui.label("On this page").classes("rz-rail-label")
+            extra = [("rz-k-thin", "Where the knowledge is thin")] + ([("rz-k-rules", "Dataset rules")] if rules else [])
+            for name, title in [*toc, *extra]:
+                link = ui.label(title).classes("rz-toc-link cursor-pointer").props("role=link tabindex=0")
+                link.on("click", lambda _=None, n=name: common.scroll_to(n))
+                link.on("keydown.enter", lambda _=None, n=name: common.scroll_to(n))
+
+    built = list(ui.context.slot.children)[page_start:]
+    grid = ui.element("div").classes("rz-know-grid w-full nicegui-column gap-3")
+    with grid:
+        main = ui.column().classes("w-full gap-3 min-w-0")
+        common.new_part(state, build_toc, "rz-toc-col w-full")
+    for el in built:
+        el.move(main)
 
     pick.on_value_change(lambda _: (show(), show_gaps()))
     show()

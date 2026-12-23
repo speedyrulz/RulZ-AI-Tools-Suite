@@ -103,9 +103,11 @@ def _upright(im: Image.Image) -> tuple[Image.Image, bool]:
     return im, turn in _SIDEWAYS
 
 
-def load(path: str, max_side: int, srgb: bool = False) -> LoadedImage:
+def load(path: str, max_side: int, srgb: bool = False, quick: bool = False) -> LoadedImage:
     """Decode the photo (EXIF-oriented, RGB, at most ``max_side`` on the long side). ``srgb``: apply the embedded
-    colour profile first, on the photo's own mode (before any conversion to RGB)."""
+    colour profile first, on the photo's own mode (before any conversion to RGB). ``quick``: for showing only. A JPEG
+    at least twice as long as ``max_side`` is always decoded at a reduced scale; the pixels differ a little from the
+    ones that faces and look-alikes are found from."""
     with Image.open(path) as im:
         w, h = im.size
         exif = _read_exif(im)
@@ -113,7 +115,9 @@ def load(path: str, max_side: int, srgb: bool = False) -> LoadedImage:
         position = _exif_position(exif)
         if im.format in ("JPEG", "MPO"):  # MPO: JPEG with a second (3D / depth) frame, common from phones
             # Decode at a reduced scale – much faster for big camera files.
-            im.draft("RGB", (max_side, max_side))
+            # Pillow keeps both sides at least as long as asked: a square holds a 3:2 photo back, its own shape doesn't.
+            box = tuple(max(1, side * max_side // max(w, h)) for side in (w, h)) if quick else (max_side, max_side)
+            im.draft("RGB", box)
         im.load()
         icc = im.info.get("icc_profile") if srgb else None
         im, sideways = _upright(im)
