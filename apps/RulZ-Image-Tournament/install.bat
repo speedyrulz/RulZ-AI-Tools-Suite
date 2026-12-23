@@ -12,7 +12,8 @@ rem RULZ_START_MENU, RULZ_DESKTOP and RULZ_SENDTO are read by tools\shortcuts.ps
 
 echo Building %APP%...
 powershell -NoProfile -ExecutionPolicy Bypass -File "%SRC%build.ps1"
-if errorlevel 1 goto :failed
+rem Not "if errorlevel 1": PowerShell ends with a negative number when the script file is missing.
+if not "%errorlevel%"=="0" goto :failed
 
 echo Installing to "%RULZ_INSTALL_DIR%"
 if not exist "%RULZ_INSTALL_DIR%" mkdir "%RULZ_INSTALL_DIR%"
@@ -24,7 +25,7 @@ if errorlevel 1 (
 copy /y "%SRC%README.md" "%RULZ_INSTALL_DIR%\" >nul
 
 powershell -NoProfile -ExecutionPolicy Bypass -File "%SRC%tools\shortcuts.ps1" -Do Add <nul
-if errorlevel 1 goto :failed
+if not "%errorlevel%"=="0" goto :failed
 
 echo.
 echo Installed. Start it from the Start Menu or the Desktop shortcut.

@@ -1634,6 +1634,12 @@ static class AppTests
             "RULZ_DESKTOP", empty, "RULZ_SENDTO", empty, "RULZ_DATA_DIR", data);
         Check(!Directory.Exists(data), "uninstall.bat deletes all the saved data when asked to: "
             + (Directory.Exists(data) ? string.Join(", ", Directory.GetFiles(data).Select(Path.GetFileName)) : "gone"));
+
+        string alone = Path.Combine(Folder("un", "alone"), "uninstall.bat");
+        File.Copy(Path.Combine(Source, "uninstall.bat"), alone);
+        string text = RunCmd("/c \"\"" + alone + "\"\"", "RULZ_INSTALL_DIR", empty, "RULZ_START_MENU", empty,
+            "RULZ_DESKTOP", empty, "RULZ_SENDTO", empty, "RULZ_DATA_DIR", data);
+        Check(text.Contains("not every shortcut"), "uninstall.bat without its script says the shortcuts are left: " + text);
     }
 
     static void CopySource(string to)

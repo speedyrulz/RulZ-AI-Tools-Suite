@@ -25,7 +25,8 @@ endlocal
 if exist "%EXE%" goto :start
 echo Building RulZ Image Tournament...
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0build.ps1"
-if errorlevel 1 goto :build_failed
+rem Not "if errorlevel 1": PowerShell ends with a negative number when the script file is missing.
+if not "%errorlevel%"=="0" goto :build_failed
 
 :start
 if defined DROP goto :dropped

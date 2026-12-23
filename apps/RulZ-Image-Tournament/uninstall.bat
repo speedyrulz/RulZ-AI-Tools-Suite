@@ -10,7 +10,8 @@ if not defined RULZ_DATA_DIR set "RULZ_DATA_DIR=%APPDATA%\%APP%"
 
 set "LEFT="
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\shortcuts.ps1" -Do Remove <nul
-if errorlevel 1 set "LEFT=1"
+rem Not "if errorlevel 1": PowerShell ends with a negative number when the script file is missing.
+if not "%errorlevel%"=="0" set "LEFT=1"
 
 rem Delete only the files install.bat copied, then the folder if it's empty.
 del "%RULZ_INSTALL_DIR%\%APP%.exe" 2>nul
