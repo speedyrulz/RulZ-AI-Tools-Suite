@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QCoreApplication, QEvent, QItemSelectionModel, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QItemSelection, QItemSelectionModel
 from PySide6.QtGui import QColor, QFont, QImage
 from PySide6.QtWidgets import QApplication
 
@@ -44,6 +44,7 @@ def new(win):
     mode = theme.current()
     win.switch_look(True, save=False)
     yield win
+    win.set_page_size(90)  # it is saved: the next window would start with it
     theme.set_mode(mode)
     win.switch_look(False, save=False)
     theme.set_look(False, 90)
@@ -190,6 +191,35 @@ def test_a_new_filter_keeps_a_big_selection_as_qt_would(win, tmp_path, monkeypat
             got.append((_paths(win), win.grid.currentIndex().data(model.PathRole)))
         seen.append(got)
     assert seen[0] == seen[1] and len(seen[0][0][0]) == 60
+
+
+def test_a_shift_click_after_a_new_filter_adds_to_the_selection(win, tmp_path, monkeypatch):
+    win.model.add_entries(_entries(tmp_path, 90))
+    sm, seen = win.grid.selectionModel(), []
+    for limit in (10 ** 9, 0):
+        monkeypatch.setattr(main_window, "BIG_SELECTION", limit)
+        win.filter_box.setCurrentIndex(0)
+        win.grid.selectAll()
+        win.filter_box.setCurrentIndex(2)
+        win.filter_box.setCurrentIndex(0)
+        # what the grid does for Shift+click: this range takes the place of the one still being made
+        sm.select(QItemSelection(win.proxy.index(0, 0), win.proxy.index(3, 0)), QItemSelectionModel.SelectCurrent)
+        seen.append(win._selected_rows())
+    assert seen[0] == seen[1] and len(seen[1]) > 60
+
+
+def test_a_run_that_ends_while_the_old_frame_is_taken_down(new, monkeypatch):
+    """Taking it down saves an open caption box; a failed save shows a box, and the run goes on behind it."""
+    old, seen = new.frame, []
+    take_down = old.teardown
+
+    def box_open():
+        new._show_log()  # what the end of a run with failures does
+        seen.append(new.updatesEnabled())
+        take_down()
+    old.teardown = box_open
+    new.set_page_size(100)
+    assert seen == [True] and new.frame is not old
 
 
 def test_an_open_caption_box_stays_open_through_a_new_filter(win, tmp_path, monkeypatch):
