@@ -533,14 +533,19 @@ def test_only_the_photo_that_stays_gets_people_rows(qapp, window, tmp_path, monk
     assert built  # a photo that can't be opened still says who is in it
 
 
-def test_moving_the_mouse_repaints_the_tiles_it_leaves_and_enters(qapp, window, tmp_path):  # noqa: F811
+def test_moving_the_mouse_repaints_the_tiles_it_leaves_and_enters(qapp):
     from PySide6.QtCore import QObject, QPointF, Qt
     from PySide6.QtGui import QMouseEvent
 
-    _library(window, tmp_path)
-    window.data_changed()
-    window.navigate(window.PHOTOS)
-    grid = window.photos.grid
+    from rulz.ui import theme
+    from rulz.ui.tilegrid import Section, Tile, TileGrid
+
+    # A grid of its own: in the app's window, background work can ask for a full repaint at the same moment.
+    theme.apply(qapp)
+    grid = TileGrid(tile_size=130)
+    grid.resize(900, 700)
+    grid.set_sections([Section(None, [Tile(key=i, image="") for i in range(30)])])
+    grid.show()
     for _ in range(5):
         qapp.processEvents()
 
@@ -566,6 +571,7 @@ def test_moving_the_mouse_repaints_the_tiles_it_leaves_and_enters(qapp, window, 
     second = move(1)
     qapp.processEvents()
     grid.viewport().removeEventFilter(seen)
+    grid.close()
     assert grid.hover == 1 and seen.areas
     whole = grid.viewport().rect()
     for area in seen.areas:
