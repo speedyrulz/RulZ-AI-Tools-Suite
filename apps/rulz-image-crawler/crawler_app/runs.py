@@ -1364,7 +1364,7 @@ class Run:
         tags = [Tag(t["id"], t["rubric"]) for t in self.opts.tags]
         n = self._in_flight()
         in_flight = asyncio.Semaphore(n)
-        calls = asyncio.Semaphore(n)
+        calls = asyncio.Semaphore(n * len(tags))
 
         async def one(img: FetchedImage) -> None:
             try:
@@ -1453,7 +1453,7 @@ class Run:
         """Checks one image and saves it if it matches; False when the check or the save failed."""
         # The hash is already known: the engine doesn't hash the bytes again.
         # `shared`: the descriptions' calls decode and resize the picture once between them.
-        inp = ImageInput(img.sha256, mime=img.mime, data=img.data, sha256=img.sha256, shared={})
+        inp = ImageInput(img.sha256, mime=img.mime, data=img.data, sha256=img.sha256, shared={}, go=self._resume)
         outs = await asyncio.gather(*(self._classify_tag(inp, tag, calls) for tag in tags))
         # Counted once per image whatever the number of descriptions: an error in any one of them makes
         # the image an error, and the engine skips (too small) for all of them alike.
