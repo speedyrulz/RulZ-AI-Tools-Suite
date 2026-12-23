@@ -211,13 +211,14 @@ describe('writing train.jsonl', () => {
     expect((await fs.readdir(out)).sort()).toEqual(['manifest.json', 'train.jsonl'])
   })
 
-  it('keeps the finished export when writing into the existing file stops halfway', async () => {
+  // Also when the existing file looks untouched: its size and time do not prove that.
+  for (const halfway of [true, false]) it(`keeps the finished export when writing into the existing file ${halfway ? 'stops halfway' : 'fails at once'}`, async () => {
     await record('a', 'first', odd)
     await fs.mkdir(out)
     await fs.writeFile(join(out, 'train.jsonl'), 'old train')
     vi.spyOn(fs, 'rename').mockRejectedValue(Object.assign(new Error('in use'), { code: 'EPERM', syscall: 'rename' }))
     vi.spyOn(fs, 'copyFile').mockImplementation(async (_from, to) => {
-      await fs.writeFile(to, '{"half')
+      if (halfway) await fs.writeFile(to, '{"half')
       throw new Error('no space left')
     })
     const failed = await exportDataset(new TraceStore(data), [session('a')], options()).then(
@@ -227,6 +228,7 @@ describe('writing train.jsonl', () => {
     const left = (await fs.readdir(out)).filter((n) => n.endsWith('.tmp'))
     expect(left).toHaveLength(1)
     expect(failed).toContain('no space left')
+    expect(await fs.readFile(join(out, 'train.jsonl'), 'utf8')).toBe(halfway ? '{"half' : 'old train')
     expect(failed).toContain(join(out, left[0]))
     expect((await fs.readFile(join(out, left[0]))).equals(Buffer.from(await whole(['a']), 'utf8'))).toBe(true)
   })
