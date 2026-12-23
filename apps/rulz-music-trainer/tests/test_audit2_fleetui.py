@@ -171,6 +171,50 @@ async def test_the_per_run_rules_show_the_rule_in_force_and_stay_open(env):
 
 
 @pytest.mark.anyio
+async def test_a_look_at_a_run_draws_only_that_runs_row(env):
+    fl = Holder.fleet = FakeFleet([inst(5)], [rec(env, key=k, job=f"run-{k}") for k in ("r1", "r2", "r3")], root=env.tmp)
+
+    def row(user, key):
+        return one(user, f"fleet-run-{key}")
+
+    def order(user):
+        def place(key):
+            holder = row(user, key).parent_slot.parent
+            return holder.parent_slot.children.index(holder)
+
+        return sorted(("r1", "r2", "r3"), key=place)
+
+    async with simulate() as user:
+        await open_fleet(user)
+        await user.should_see("run-r3", retries=30)
+        first = {k: row(user, k).id for k in ("r1", "r2", "r3")}
+        fl._runs = [dict(r, step=150, total=900) if r["key"] == "r2" else r for r in fl._runs]
+        await user.should_see("step 150 / 900", retries=60)
+        assert row(user, "r2").id != first["r2"]
+        assert (row(user, "r1").id, row(user, "r3").id) == (first["r1"], first["r3"])
+        second = row(user, "r2").id
+        fl._runs = [fl._runs[2], fl._runs[0], fl._runs[1]]  # another order: the same rows, moved
+        assert await wait_until(lambda: order(user) == ["r3", "r1", "r2"])
+        assert [row(user, k).id for k in ("r1", "r2", "r3")] == [first["r1"], second, first["r3"]]
+        fl._runs = fl._runs[1:]
+        await user.should_not_see("run-r3", retries=60)
+        await user.should_see("step 150 / 900")
+
+
+@pytest.mark.anyio
+async def test_two_records_with_one_key_are_both_shown_and_follow_changes(env):  # a copied file in the runs folder
+    fl = Holder.fleet = FakeFleet([inst(5)], [rec(env, key=k, job=j) for k, j in
+                                              (("r1", "run-a"), ("r1", "run-b"), ("r2", "run-c"))], root=env.tmp)
+    async with simulate() as user:
+        await open_fleet(user)
+        await user.should_see("run-c", retries=30)
+        assert len(user.find(marker="fleet-run-r1").elements) == 2
+        fl._runs = [fl._runs[2], fl._runs[0], dict(fl._runs[1], step=150, total=900)]
+        await user.should_see("step 150 / 900", retries=60)
+        assert len(user.find(marker="fleet-run-r1").elements) == 2
+
+
+@pytest.mark.anyio
 async def test_seconds_between_downloads_is_saved_when_typing_is_done(env):
     fl = Holder.fleet = FakeFleet([], [], root=env.tmp)
     async with simulate() as user:

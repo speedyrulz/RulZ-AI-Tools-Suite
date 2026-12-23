@@ -104,7 +104,7 @@ def check_request(req: Any) -> dict[str, Any]:
 
 
 def run_config(run: Path):
-    from .train import RunConfig
+    from .runsettings import RunConfig
 
     path = run / "run_config.json"
     if path.is_file():

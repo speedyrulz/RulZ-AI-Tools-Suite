@@ -261,7 +261,7 @@ def check_folder(folder: str | Path, long_seconds: float = DEFAULT_LONG_S,
                  stop: Callable[[], bool] | None = None, songs: Iterable[Path] | None = None) -> dict[str, Any]:
     """Check every song of a dataset folder. Returns {"songs": {rel: {"issues", "facts"}}, "dataset": [issues],
     "counts": {severity: n}, "checked": n, "decoded": n, "stopped": bool}. Stored results of unchanged songs are reused."""
-    from ..train import read_sidecars, scan_dataset
+    from ..runsettings import read_sidecars, scan_dataset
 
     root = Path(folder)
     paths = list(songs) if songs is not None else scan_dataset(root)
@@ -319,7 +319,7 @@ def check_folder(folder: str | Path, long_seconds: float = DEFAULT_LONG_S,
 def last_report_counts(folder: str | Path) -> dict[str, int] | None:
     """{severity: n} of the stored audio results that are still current (no decoding, no text checks), or None when the
     folder was never checked or a song changed since. For the wizard's quick look."""
-    from ..train import scan_dataset
+    from ..runsettings import scan_dataset
 
     root = Path(folder)
     store = _load_store(root)

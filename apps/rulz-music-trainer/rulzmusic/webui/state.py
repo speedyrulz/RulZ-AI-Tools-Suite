@@ -18,18 +18,20 @@ from .jobs import EncodeJob, JobManager, PrepJob, RaceJob, TryJob
 from .runconfig import form_defaults
 
 
-_GPU_PROBE = ("import json, torch\n"
-              "p = torch.cuda.get_device_properties(0)\n"
-              "print(json.dumps({'name': p.name, 'gb': p.total_memory / 1024 ** 3}))\n")
+_GPU_PROBE = ("import json\n"
+              "try:\n    import torch\n    there = torch.cuda.is_available()\n"
+              "except Exception:\n    there = False\n"
+              "p = torch.cuda.get_device_properties(0) if there else None\n"
+              "print(json.dumps(p and {'name': p.name, 'gb': p.total_memory / 1024 ** 3}))\n")
 
 
 def detect_gpu() -> dict[str, Any] | None:
     """`{"name", "gb"}` of the CUDA GPU training would use, or None when there is none.
 
-    `torch.cuda.is_available()` decides (it only counts the devices). The name and memory come from torch's own
-    device list, asked in a short-lived child process with this process's environment: training sees the same devices
+    `torch.cuda.is_available()` decides (None too when torch is missing or broken). It, the name and the memory come
+    from torch's own device list, asked in a short-lived child process with this process's environment: training sees the same devices
     in the same order, and its GPU is always torch's device 0 (CUDA_VISIBLE_DEVICES renumbers the visible ones from
-    0). Not in this process: `get_device_properties` initializes CUDA, and the WebUI would then hold GPU memory for
+    0). Not in this process: the WebUI does not import torch, and `get_device_properties` initializes CUDA, and the WebUI would then hold GPU memory for
     the rest of its life, memory the training process (a child) could not use. nvidia-smi lists the cards in another
     order on some PCs (PCI order against torch's fastest-first), so it is only the fallback when the child cannot say.
     Blocks for a few seconds: call it from a worker thread."""
@@ -37,16 +39,11 @@ def detect_gpu() -> dict[str, Any] | None:
     if visible is not None and visible.strip() in ("", "-1"):
         return None
     try:
-        import torch
-
-        if not torch.cuda.is_available():
-            return None
-    except Exception:  # noqa: BLE001
-        return None
-    try:
         out = subprocess.run([sys.executable, "-c", _GPU_PROBE], capture_output=True, text=True, timeout=120,
                              check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
         data = json.loads(out.strip().splitlines()[-1])
+        if data is None:  # the child looked and there is none: nvidia-smi is not asked
+            return None
         return {"name": str(data["name"]), "gb": float(data["gb"])}
     except Exception:  # noqa: BLE001
         pass

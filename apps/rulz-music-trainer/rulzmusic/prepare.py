@@ -49,7 +49,7 @@ from .prep.omni import has_words
 from .prep.store import (ANALYSIS_FIELDS, CAPTION_FIELDS, LYRICS_FIELDS, STORE_DIR, atomic_write as _atomic_write,
                          dataset_lock, fields_to_prepare, json_bytes, record_is_current, song_in_dataset, temp_name,
                          wanted_fields)
-from .train import AUDIO_EXTS, _cache_name, _read_text, scan_dataset
+from .runsettings import AUDIO_EXTS, _cache_name, _read_text, scan_dataset
 
 log = logging.getLogger("rulzmusic")
 
@@ -931,7 +931,7 @@ class PrepJob:
         """Time the lyric lines of every song whose sidecar lyrics have no current timings (all with `--redo`). The
         lyrics themselves are never changed; a song whose transcript is too far from its lyrics gets an empty timing
         file (training then pairs its whole lyrics with every crop, as without timings)."""
-        from .train import read_sidecars
+        from .runsettings import read_sidecars
 
         timing = get_timing()
         todo = []

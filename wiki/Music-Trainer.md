@@ -612,6 +612,15 @@ files are the same runs as full fine-tunes.
 
 ## Recent versions
 
+- **0.24.8:** **Faster start, less repeated work.**
+  - The WebUI answers about 1 second after it is started instead of 3.5 to 4.5, and uses about 110 MB of RAM instead of
+    370 to 400: it no longer loads PyTorch, which only the jobs it starts need.
+  - Monitor: opening a run with 320 samples a second time takes 0.4 s instead of 7 s, the first time about half.
+  - Fleet: while a run trains, only its own row under Past runs is drawn again (100 runs: 75 ms instead of 307 ms).
+  - Training with DoRA works out each layer's weight norm once per step instead of up to 8 times. **Keep this one** for
+    ACE-Step takes 2.2 s instead of 3.5 s.
+  - Stable Audio 3 and HeartMuLa's audio codec load 2 to 9 s sooner: their weights are no longer filled with random
+    numbers first. (All measured on a 4-core PC without a GPU.)
 - **0.24.7:** **Compare page: early choices count.** A run, step or probe picked while the Compare page is still loading is
   no longer ignored.
 - **0.24.5:** **Less GPU memory held, faster Stable Audio 3 renders.** After a sample set, HeartMuLa's audio codec (6.2 GB)

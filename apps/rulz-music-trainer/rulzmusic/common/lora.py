@@ -141,7 +141,7 @@ _FROZEN = {"depth": 0, "round": 0}  # frozen_adapters(): nesting depth and rende
 @contextmanager
 def frozen_adapters():
     """While samples and probes render the adapters do not change, so DoRA computes each layer's norm once per round
-    instead of on every denoising step (training forwards, with gradients on, always recompute it)."""
+    instead of on every denoising step. (MT: training forwards keep it too, until the weights change: dora_input_scale.)"""
     _FROZEN["round"] += 1
     _FROZEN["depth"] += 1
     try:
@@ -329,6 +329,7 @@ class LoRALinear(nn.Module):
         self.w_col_norm: torch.Tensor | None = None  # ||W|| per input column (CPU fp32), DoRA's starting magnitude
         self.dropout = nn.Dropout(dropout) if dropout > 0 else nn.Identity()
         self.kind = kind
+        self._dora_norm: tuple | None = None  # dora_input_scale's (key, norm)
         self.init_adapter()
         self.scale = self.alpha / self.rank if kind == "lora" else 1.0
         self.set_kind(kind)
@@ -416,6 +417,7 @@ class LoRALinear(nn.Module):
     @torch.no_grad()
     def init_adapter(self, generator=None) -> None:
         """Fresh weights for the active kind (init_parts)."""
+        self._dora_norm = None
         params = self.adapter_params()
         for part, w in self.init_parts(self.kind, generator=generator).items():
             params[part].data = w.to(params[part].device)
@@ -426,6 +428,7 @@ class LoRALinear(nn.Module):
         freed (empty). The active ones keep their data when their shape still fits, else they are fresh (init)."""
         if kind not in KINDS:
             raise ValueError(f"network_type must be one of {KINDS}, got {kind!r}")
+        self._dora_norm = None
         self.kind = kind
         if block is not None:
             self.block = int(block)
@@ -452,12 +455,17 @@ class LoRALinear(nn.Module):
 
     def dora_input_scale(self) -> torch.Tensor:
         """DoRA's per-input-column scale m / ||W + delta||_col [in]; the norm is computed without gradient (the
-        DoRA paper's memory saving), the magnitude m trains. Inside frozen_adapters() without gradients the norm is
-        kept for the round (keyed on the weights' storage and version as well)."""
+        DoRA paper's memory saving), the magnitude m trains. The norm is kept while the factors it is made of stay the
+        same (their storage and version, and the scale): MT in training too, where the micro-batches of a step and
+        their activation-checkpointing recomputes all need the same one; without gradients only inside
+        frozen_adapters(), for the round. A write that does not raise a tensor's version (a fused optimizer, a copy
+        into p.data) would go unseen: set _dora_norm to None after one."""
         key = None
-        if _FROZEN["depth"] and not torch.is_grad_enabled():
-            key = (_FROZEN["round"], *((p.data_ptr(), p._version) for p in self.adapter_params().values()))
-            cached = getattr(self, "_dora_norm", None)
+        training = torch.is_grad_enabled()
+        if training or _FROZEN["depth"]:
+            key = (None if training else _FROZEN["round"], self.scale,
+                   *((p.data_ptr(), p._version) for n, p in self.adapter_params().items() if n != "dora_scale"))
+            cached = self._dora_norm
             if cached is not None and cached[0] == key:
                 return self.dora_scale / cached[1]
         norm = self.merged_col_norm() + DORA_EPS

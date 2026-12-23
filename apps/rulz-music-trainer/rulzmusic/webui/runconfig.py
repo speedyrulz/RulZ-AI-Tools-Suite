@@ -19,8 +19,8 @@ from typing import Any
 import yaml
 
 from ..core.config import FINETUNE_DEFAULT_LR, FINETUNE_OPTIMIZERS, SCHEDULERS, LoopConfig
-from ..families.acestep15.stage import ADAPTERS, BASE_PRECISIONS, TRAIN_VARIANTS, VARIANTS, AceStepSettings
-from ..train import FILE_KEYS, RunConfig, check_finetune_config, check_loop_for_family
+from ..families.acestep15.settings import ADAPTERS, BASE_PRECISIONS, TRAIN_VARIANTS, VARIANTS, AceStepSettings
+from ..runsettings import FILE_KEYS, RunConfig, check_finetune_config, check_loop_for_family
 from .jobs import job_name_error
 
 FAMILIES = ("acestep15", "stableaudio3", "yue2", "heartmula")
@@ -74,7 +74,7 @@ def _load_sa3_stage() -> Any | None:
     try:
         import importlib
 
-        return importlib.import_module("rulzmusic.families.stableaudio3.stage")
+        return importlib.import_module("rulzmusic.families.stableaudio3.settings")
     except Exception:  # noqa: BLE001
         return None
 

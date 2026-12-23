@@ -19,7 +19,7 @@ pytest.importorskip("nicegui.testing.user_simulation")
 from nicegui import ui  # noqa: E402
 from nicegui.element import Element  # noqa: E402
 
-from rulzmusic import probes, train  # noqa: E402
+from rulzmusic import probes, runsettings  # noqa: E402
 from rulzmusic.webui import audio, compare_page, dataset, jobs, monitor_page, settings_page, tryit_page  # noqa: E402
 from test_audit_webui import anyio_backend, env, make_dataset, simulate, wait_until, wav  # noqa: E402,F401
 
@@ -532,13 +532,13 @@ def test_a_file_that_is_locked_for_a_moment_is_read_again(tmp_path, monkeypatch)
 def test_the_held_out_songs_need_one_scan_or_none(tmp_path, monkeypatch):
     for i in range(12):
         (tmp_path / f"s{i}.wav").write_bytes(b"")
-    scans, real = [], train.scan_dataset
+    scans, real = [], runsettings.scan_dataset
 
     def scan(folder):
         scans.append(1)
         return real(folder)
 
-    monkeypatch.setattr(train, "scan_dataset", scan)
+    monkeypatch.setattr(runsettings, "scan_dataset", scan)
     monkeypatch.setattr(dataset, "scan_dataset", scan)
     picked = probes.choose_held_out(tmp_path)
     scans.clear()
@@ -587,3 +587,31 @@ async def test_a_tick_reads_the_job_once_and_paints_new_renders(env, monkeypatch
         put_status(job, state="done", done=1, total=1,
                    renders=[{"name": "p1", "label": "s1", "strength": 1.0, "path": "s1/p1.wav"}])
         await user.should_see("Strength 1", retries=50)
+
+
+# ---------------------------------------------------------------- waveforms (2026-12-23)
+
+
+def test_the_waveforms_of_a_run_with_hundreds_of_samples_are_computed_once(tmp_path, monkeypatch):
+    files = [wav(tmp_path / f"s{i:03d}.wav", 0.1) for i in range(130)]
+    calls, real = [], audio._peaks_soundfile
+    monkeypatch.setattr(audio, "_peaks_soundfile", lambda path, bins: (calls.append(path), real(path, bins))[1])
+    for _ in range(2):  # a page draws them in the same order each time
+        for f in files:
+            audio.compute_peaks(f)
+    assert len(calls) == len(files)
+
+
+@pytest.mark.parametrize("subtype", ["PCM_16", "PCM_24", "FLOAT"])
+def test_waveform_values_are_those_of_a_float_read(tmp_path, subtype):
+    import numpy as np
+    import soundfile as sf
+
+    data = np.random.default_rng(1).uniform(-1, 1, (5000, 2)).astype("float32")
+    data[0], data[1] = -1.0, 32767 / 32768
+    path = tmp_path / "a.wav"
+    sf.write(path, data, 48000, subtype=subtype)
+    read = sf.read(path, dtype="float32", always_2d=True)[0]
+    lo, hi, seconds = audio._peaks_soundfile(path, 50)
+    assert np.array_equal(lo, read.reshape(50, -1).min(1)) and np.array_equal(hi, read.reshape(50, -1).max(1))
+    assert seconds == pytest.approx(5000 / 48000)

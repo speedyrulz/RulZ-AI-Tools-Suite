@@ -216,7 +216,7 @@ def _first_prompt(cfg: Any) -> dict[str, Any]:
     """The prompt a workflow starts with: the run's first sample prompt, else the first training song (held-out
     songs skipped): its caption as training sees it (with the custom tag), lyrics, BPM, key and time signature.
     Never raises: an empty prompt is the fallback."""
-    from .train import read_sidecars, scan_dataset
+    from .runsettings import read_sidecars, scan_dataset
 
     out: dict[str, Any] = {"caption": "", "lyrics": "", "bpm": None, "keyscale": None, "timesignature": None,
                            "language": "en"}
@@ -235,11 +235,11 @@ def _first_prompt(cfg: Any) -> dict[str, Any]:
         side = {}
     caption = str(side.get("caption") or "")
     if cfg.family == "stableaudio3":
-        from .families.stableaudio3.stage import prompt_text
+        from .families.stableaudio3.settings import prompt_text
 
         caption = prompt_text(side)
     else:
-        from .families.acestep15.stage import custom_caption
+        from .families.acestep15.settings import custom_caption
 
         caption = custom_caption(caption, str(side.get("custom_tag") or model.get("custom_tag") or ""),
                                  str(model.get("tag_position") or "prepend"))
@@ -270,7 +270,7 @@ def workflow_for(cfg: Any, lora_file: str | Path, *, strength: float = 1.0, seco
                             language=prompt["language"], seconds=float(seconds or DEFAULT_SECONDS),
                             seed=seed, strength=strength)
     if cfg.family == "stableaudio3":
-        from .families.stableaudio3.stage import variant_max_seconds
+        from .families.stableaudio3.settings import variant_max_seconds
 
         variant = variant or "small-music-base"
         longest = variant_max_seconds(variant) if variant in SA3_CKPT else DEFAULT_SECONDS

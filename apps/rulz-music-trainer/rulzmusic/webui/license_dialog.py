@@ -18,14 +18,14 @@ DEFAULT_GEMMA_URL = "https://ai.google.dev/gemma/terms"
 
 
 def license_info() -> dict[str, str]:
-    """Read the Stable Audio 3 licence constants lazily from `rulzmusic.families.stableaudio3.family`."""
+    """Read the Stable Audio 3 licence constants lazily from `rulzmusic.families.stableaudio3.settings`."""
     name = DEFAULT_LICENSE_NAME
     license_url = DEFAULT_LICENSE_URL
     register_url = DEFAULT_REGISTER_URL
     gemma_url = DEFAULT_GEMMA_URL
     notice_text = ""
     try:
-        fam = importlib.import_module("rulzmusic.families.stableaudio3.family")
+        fam = importlib.import_module("rulzmusic.families.stableaudio3.settings")
         name = str(getattr(fam, "LICENSE_NAME", name) or name)
         license_url = str(getattr(fam, "LICENSE_URL", license_url) or license_url)
         register_url = str(getattr(fam, "REGISTER_URL", register_url) or register_url)

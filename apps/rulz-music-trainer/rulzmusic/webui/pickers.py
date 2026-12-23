@@ -9,7 +9,7 @@ from pathlib import Path
 
 from nicegui import run, ui
 
-from ..train import AUDIO_EXTS
+from ..runsettings import AUDIO_EXTS
 from .frame import ask, notify_error
 from .theme import button
 

@@ -15,7 +15,7 @@ class Player(ui.element, component="player.js"):
     def __init__(self, url: str, peaks: list, duration: float, filename: str) -> None:
         super().__init__()
         self._props["url"] = url
-        self._props["peaks"] = peaks
+        self._props["peaks"] = tuple(map(tuple, peaks))  # NiceGUI would wrap each inner list in an observable list
         self._props["duration"] = duration
         self._props["filename"] = filename
 

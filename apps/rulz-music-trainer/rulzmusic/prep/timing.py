@@ -186,7 +186,7 @@ def segments(lyrics: str, timing: Sequence[dict], song_seconds: float, max_secon
 
 # ---- the file
 def timing_path(dataset: str | Path, audio: str | Path) -> Path:
-    from ..train import _cache_name
+    from ..runsettings import _cache_name
     from .store import STORE_DIR, song_in_dataset
 
     root, song = song_in_dataset(dataset, audio)
