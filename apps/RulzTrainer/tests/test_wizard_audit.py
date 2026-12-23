@@ -56,7 +56,7 @@ def test_one_gpu_says_so_and_none_says_nothing():
 
 # ---- W3: "auto" counts as a turbo LoRA only for a family that has one
 
-@pytest.mark.parametrize("model", [ZIMAGE, KLEIN4])
+@pytest.mark.parametrize("model", [ZIMAGE, KLEIN4, KLEIN9])
 def test_probes_keep_the_preview_cfg_where_auto_attaches_no_turbo_lora(model):
     cfg = TrainConfig(model_path=model)
     assert cfg.turbo_lora == "auto" and not webui.turbo_lora_applies(cfg)
@@ -66,7 +66,7 @@ def test_probes_keep_the_preview_cfg_where_auto_attaches_no_turbo_lora(model):
     assert "turbo" not in r["probe_steps"][1].split("without a turbo LoRA")[0]
 
 
-@pytest.mark.parametrize("model", [MOSS, KREA, KLEIN9])
+@pytest.mark.parametrize("model", [MOSS, KREA])
 def test_a_family_with_a_turbo_lora_still_probes_at_cfg_1(model):
     cfg = TrainConfig(model_path=model)
     assert webui.turbo_lora_applies(cfg)
@@ -87,6 +87,7 @@ def test_the_unfinished_probe_check_follows_the_real_turbo_lora():
         cfg = TrainConfig(model_path=model, probe_steps=8, probe_every=25, face_refs=["a"], body_refs=["b"], **kw)
         return [t for lvl, t in webui.review_issues(cfg, "character", None, 1) if "unfinished" in t]
 
+    assert issues(KLEIN9)  # a setup saved while Klein 9B still had a turbo LoRA (before 4.170.2)
     assert issues(ZIMAGE)  # "auto" attaches nothing on Z-Image: 8-step probes come out unfinished
     assert not issues(MOSS)  # MOSS-Image's turbo LoRA makes 8 steps right
     assert not issues(ZIMAGE, turbo_lora="x.safetensors")
