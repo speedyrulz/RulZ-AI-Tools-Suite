@@ -6,6 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from ...core.config import setting
 from ...core.stage import Family
 from .stage import HeartMuLaFiles, HeartMuLaSettings, HeartMuLaStage
 
@@ -14,16 +15,10 @@ CODEC_REPO = "HeartMuLa/HeartCodec-oss-20260123"
 ENCODER_REPO = "HeartMuLa/HeartCodec-oss-encoder"
 GEN_REPO = "HeartMuLa/HeartMuLaGen"
 LICENSE_NAME = "Apache-2.0"
-DOWNLOAD_GB = 24.5
 # local folder names: heartlib's own ckpt layout (README) and the repo names
 LOCAL = {"model": ("HeartMuLa-oss-3B", "HeartMuLa-oss-3B-happy-new-year"),
          "codec": ("HeartCodec-oss", "HeartCodec-oss-20260123"),
          "encoder": ("HeartCodec-oss-encoder",)}
-
-
-def _setting(cfg: Any, name: str, default: Any = None) -> Any:
-    value = cfg.get(name) if isinstance(cfg, dict) else getattr(cfg, name, None)
-    return default if value is None else value
 
 
 class HeartMuLaFamily(Family):
@@ -42,7 +37,7 @@ class HeartMuLaFamily(Family):
     def resolve(self, cfg: Any, local_only: bool = False) -> HeartMuLaFiles:
         """`model_dir` laid out as heartlib's ckpt folder (HeartMuLa-oss-3B/, HeartCodec-oss/,
         HeartCodec-oss-encoder/, tokenizer.json), else the four Hugging Face repositories."""
-        folder = _setting(cfg, "model_dir")
+        folder = setting(cfg, "model_dir")
         if folder is not None:
             root = Path(folder)
 
@@ -58,7 +53,7 @@ class HeartMuLaFamily(Family):
             return HeartMuLaFiles(find("model"), find("codec"), find("encoder"), tok)
         from huggingface_hub import hf_hub_download, snapshot_download
 
-        cache = _setting(cfg, "hf_cache_dir")
+        cache = setting(cfg, "hf_cache_dir")
 
         def snap(repo: str) -> Path:
             return Path(snapshot_download(repo, cache_dir=cache, local_files_only=local_only,

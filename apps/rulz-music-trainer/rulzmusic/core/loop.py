@@ -19,6 +19,7 @@ import numpy as np
 import torch
 from safetensors.torch import load_file, save_file
 
+from ..common.lora import frozen_adapters
 from .cache import atomic_write_bytes
 from .config import FinetuneConfig, LoopConfig, no_resume
 from .ema import EMA_FILE, EMA_META, ParamEMA
@@ -127,7 +128,7 @@ def eval_mode(nets: dict[str, torch.nn.Module]):
     for net in nets.values():
         net.eval()
     try:
-        with torch.no_grad():
+        with torch.no_grad(), frozen_adapters():  # DoRA's norms once per render, not once per denoising step
             yield
     finally:
         for k, net in nets.items():

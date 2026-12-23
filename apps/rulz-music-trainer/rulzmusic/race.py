@@ -28,6 +28,7 @@ import yaml
 
 # MT: the race settings, value parsing, run names and run configs live in race_plan (light, no torch at import)
 from . import race_plan
+from .prep.store import atomic_write
 from .race_plan import (MAX_VALUES, MIN_VALUES, RACE_SETTINGS, TIMESTEP_MODES, _parse_one,  # noqa: F401
                         _validate_family_model, _value_text, apply_setting, family_adapters, parse_values)
 
@@ -37,31 +38,11 @@ RACE_FILE = "race.json"
 STOP_FILE = "STOP"
 VERSION = 1
 TRAINER_ENV = "RULZ_RACE_TRAINER"
-RUN_STATES = ("pending", "running", "done", "stopped", "failed")
 TERMINATE_WAIT = 10.0  # seconds a child gets to end after terminate(), then kill()
 KILL_WAIT = 5.0
 
 
 # ---------------------------------------------------------------------------------------------------- race.json
-
-def _atomic_write(path: Path, payload: bytes) -> None:
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    try:
-        tmp.write_bytes(payload)
-        for attempt in range(6):  # on Windows a reader can briefly lock the target
-            try:
-                os.replace(tmp, path)
-                return
-            except PermissionError:
-                if attempt == 5:
-                    raise
-                time.sleep(0.05 * (attempt + 1))
-    finally:
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
-
 
 def read_race(folder: str | Path) -> dict | None:
     """The race folder's race.json, or None when it is missing, half-written or not a race."""
@@ -73,7 +54,7 @@ def read_race(folder: str | Path) -> dict | None:
 
 
 def write_race(folder: str | Path, race: dict) -> None:
-    _atomic_write(Path(folder) / RACE_FILE, json.dumps(race, indent=2).encode("utf-8"))
+    atomic_write(Path(folder) / RACE_FILE, json.dumps(race, indent=2).encode("utf-8"))
 
 
 def _run_names(output_root: Path, race_name: str, setting: str, values: list) -> list[str]:

@@ -16,6 +16,12 @@ FLOAT_SETTINGS = ("lr", "max_grad_norm", "timestep_mean", "timestep_std", "times
 WHOLE_SETTINGS = ("steps", "warmup_steps", "batch_size", "grad_accum", "seed", "save_every")
 
 
+def setting(cfg: Any, name: str, default: Any = None) -> Any:
+    """One value of a config section given as a mapping or an object; None counts as not set."""
+    value = cfg.get(name) if isinstance(cfg, dict) else getattr(cfg, name, None)
+    return default if value is None else value
+
+
 def _number(name: str, value: Any) -> float:
     """`value` (a number, or text holding one) as a finite float; a ValueError names the setting."""
     try:
