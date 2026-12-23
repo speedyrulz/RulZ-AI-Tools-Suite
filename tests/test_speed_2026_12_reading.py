@@ -206,7 +206,8 @@ def counted_reads(monkeypatch):
 def test_many_changes_of_one_run_leave_one_cache_entry(tmp_path, fresh_cache):
     for i in range(1, 8):
         folder = make_speed_run(tmp_path, per_step=float(i))
-        os.utime(folder / 'status.json', ns=(10**18 + i, 10**18 + i))
+        os.utime(folder / 'config.yaml', ns=(10**18, 10**18))
+        os.utime(folder / 'status.json', ns=(10**18 + i * 10**9,) * 2)  # whole seconds: NTFS keeps steps of 100 ns
         [speed] = estimate.run_speeds([tmp_path])
         assert speed.seconds_per_step == pytest.approx(float(i))
     assert len(estimate.SPEED_CACHE) == 1

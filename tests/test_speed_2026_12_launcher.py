@@ -225,9 +225,12 @@ def test_a_needed_package_must_be_within_its_bounds(site, need, complete):
     assert depcheck._libraries_complete(('rootlib',), ('rootlib',)) is complete
 
 
-def test_a_post_release_of_a_needed_package_does_not_start_pip(site):
-    _dist(site, 'postlib', version='1.0.post1')
+@pytest.mark.parametrize('version, bound, complete', [
+    ('1.0.post1', '!=1.0', True), ('1.0rc1', '>=1.0', True), ('1.0.post1', '>=0.5', True),  # valid, or not judged here
+    ('1.0.post1', '>=2.0', False), ('1.0rc1', '>=2.0', False), ('2.1.post1', '<2.0', False)])
+def test_a_post_or_pre_release_of_a_needed_package(site, version, bound, complete):
+    _dist(site, 'postlib', version=version)
     _module(site, 'rootlib')
-    _dist(site, 'rootlib', requires=['postlib!=1.0'])
+    _dist(site, 'rootlib', requires=['postlib' + bound])
     importlib.invalidate_caches()
-    assert depcheck._libraries_complete(('rootlib',), ('rootlib',)) is True
+    assert depcheck._libraries_complete(('rootlib',), ('rootlib',)) is complete
