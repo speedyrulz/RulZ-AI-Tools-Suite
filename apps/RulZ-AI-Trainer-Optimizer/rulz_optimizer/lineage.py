@@ -125,10 +125,11 @@ def _holds_run(folder: Path) -> bool:
 
 def _config_job(folder: Path, wanted=None):
     """The job_name in the folder's config.yaml. A plain `wanted` name (letters, digits, _ . -: written to YAML
-    as it is) that the text does not contain is answered with None without parsing."""
+    as it is, unless its line has a \\ escape) that the text does not contain is answered with None without parsing."""
     try:
         text = (folder / 'config.yaml').read_text(encoding='utf-8', errors='replace')
-        if isinstance(wanted, str) and wanted not in text and re.fullmatch(r'[A-Za-z0-9_.-]+', wanted):
+        if isinstance(wanted, str) and wanted not in text and re.fullmatch(r'[A-Za-z0-9_.-]+', wanted) \
+                and not re.search(r'job_name.*\\', text):
             return None
         cfg = load_yaml(text)
     except (OSError, ValueError, yaml.YAMLError):

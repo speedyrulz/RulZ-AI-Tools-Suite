@@ -153,3 +153,25 @@ def test_scan_takes_the_caption_extension_by_keyword_only(tmp_path):
     assert dataset_scan.scan([tmp_path], caption_ext='.cap').images[0].caption == 'a portrait of a woman'
     with pytest.raises(TypeError):
         dataset_scan.scan([tmp_path], 'ohwx')
+
+
+def test_a_run_whose_page_fails_half_way_leaves_no_listener(env):
+    base = env.tmp / 'runs'
+    base.mkdir()
+    write_run(base, 'bad', [row(100 * k, 40 + k) for k in range(1, 5)])
+
+    def boom(run):
+        raise RuntimeError('half-way')
+
+    async def scenario(h):
+        before = len(h.state.look._listeners)
+        select = await find_runs(h, base)
+        added = []
+        real = h.state.look.on_change
+        env.monkeypatch.setattr(h.state.look, 'on_change', lambda fn: added.append(1) or real(fn))
+        env.monkeypatch.setattr(runs, 'best_points', boom)
+        select.set_value(str(base / 'bad'))
+        await wait_for(lambda: any('Could not read this run' in t for t in h.labels('runs')), what='the error')
+        assert added and len(h.state.look._listeners) == before
+
+    env(scenario)

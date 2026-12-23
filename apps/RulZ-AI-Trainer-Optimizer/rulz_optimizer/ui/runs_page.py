@@ -681,13 +681,17 @@ def build(state: AppState) -> None:
     opened = {"n": 0}  # the newest pick: a slower, older load must not render over it
     shown: dict[str, Any] = {"retheme": None}  # the look listener of the run shown now
 
+    def drop_retheme() -> None:
+        """A chart that is gone must not keep its run alive through the look's listener."""
+        if state.look is not None and shown["retheme"] is not None:
+            state.look.off(shown["retheme"])
+        shown["retheme"] = None
+
     async def open_run(path_text: str) -> None:
         opened["n"] += 1
         mine = opened["n"]
         detail_box.clear()
-        if state.look is not None and shown["retheme"] is not None:
-            state.look.off(shown["retheme"])  # the chart goes with the box: its listener must not keep the run alive
-        shown["retheme"] = None
+        drop_retheme()
         state.live_check = None  # its section is gone with the box; its timer stops itself (alive() is false now)
         state.run, state.findings, state.proposals = None, [], []  # nothing of the previous run stays as the context
         cur.update(proposals=[], checks=[], visual=set())
@@ -726,6 +730,7 @@ def build(state: AppState) -> None:
         except Exception as e:  # noqa: BLE001
             if mine == opened["n"]:
                 detail_box.clear()
+                drop_retheme()
                 with detail_box:
                     common.banner(f"Could not read this run: {e}", "error", "info")
             return

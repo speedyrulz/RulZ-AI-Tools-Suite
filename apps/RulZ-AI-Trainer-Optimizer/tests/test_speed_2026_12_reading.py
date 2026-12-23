@@ -291,3 +291,23 @@ def test_a_run_speed_keeps_its_run_id(tmp_path, fresh_cache):
     (folder / 'status.json').write_text(json.dumps(status), encoding='utf-8')
     [speed] = estimate.run_speeds([tmp_path], {'99': 'krea2'})
     assert speed.arch == 'krea2' and speed.run_id == '99'
+
+
+# ----------------------------------------------------------------------------------------------- what the fast loader refuses
+
+@pytest.mark.parametrize('text', [
+    '{"job_name": "anna \\ud83d\\ude00"}',              # JSON as json.dumps writes an emoji
+    'datasets: [{path: C:/data/a, caption_ext:}]\n'])
+def test_text_only_the_slow_loader_reads_is_still_read(text):
+    assert knowledge.load_yaml(text) == yaml.safe_load(text)
+
+
+def test_the_error_of_a_bad_config_names_the_faulty_line():
+    with pytest.raises(yaml.YAMLError, match='trigger_word: ohwx: woman'):
+        knowledge.load_yaml('steps: 1\ntrigger_word: ohwx: woman\n')
+
+
+def test_an_escaped_plain_job_name_is_found(tmp_path):
+    folder = write_config(tmp_path / 'candidate', 'job_name: "elena\\x5fkrea2"\n')
+    rec = lineage.ExportRecord('c', '', 'elena_krea2', [], 'x', 't')
+    assert lineage.locate_parent_run(rec, [folder]) == folder

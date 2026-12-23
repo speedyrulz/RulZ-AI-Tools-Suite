@@ -204,3 +204,22 @@ def test_a_failing_python_call_leaves_the_defaults(copy):
     (copy.app / 'rulz_optimizer' / 'settings.py').write_text('raise RuntimeError("no")\n', encoding='utf-8')
     ours, app_args = _tray(copy, '')
     assert ours[ours.index('--port') + 1] == '8775'
+
+
+@pytest.mark.skipif(not WIN, reason='start-windows.bat needs cmd.exe')
+def test_a_line_python_prints_first_is_not_taken_for_the_host(copy):
+    (copy.site / 'sitecustomize.py').write_text(COUNT + 'print("Warning: some package is old")\n', encoding='utf-8')
+    _save(copy, json.dumps({'port': 9305}))
+    ours, app_args = _tray(copy, '')
+    assert ours[ours.index('--port') + 1] == '9305'
+
+
+@pytest.mark.parametrize('need, complete', [
+    ('helper-lib==1.0', True), ('helper-lib[fast]>=0.5,<2', True), ('helper-lib (>=1.0)', True), ('helper-lib==2.0', False),
+    ('Helper_Lib>=1.1', False), ('helper-lib[fast]<1', False),
+    ('helper-lib~=3.0', True), ('helper-lib==9.*', True), ('helper-lib>=9.0rc1', True)])  # not judged here
+def test_a_needed_package_must_be_within_its_bounds(site, need, complete):
+    _module(site, 'rootlib')
+    _dist(site, 'rootlib', requires=[need])
+    importlib.invalidate_caches()
+    assert depcheck._libraries_complete(('rootlib',), ('rootlib',)) is complete
