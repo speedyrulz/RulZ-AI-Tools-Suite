@@ -687,7 +687,7 @@ def _alive(pid: int) -> bool:
         k.CloseHandle(ctypes.c_void_p(h))
 
 
-def _standin_tray(tmp_path, monkeypatch, mode):
+def _standin_tray(tmp_path, monkeypatch, mode, starter=()):
     import socket
     import time
 
@@ -698,7 +698,7 @@ def _standin_tray(tmp_path, monkeypatch, mode):
     script.write_text(STANDIN, encoding="utf-8")
     pidfile = tmp_path / "child.pid"
     a = rulz_tray.parse_args(["--name", "Stand-in", "--port", str(port), "--log", str(tmp_path / "app.log"), "--",
-                              sys.executable, str(script), str(port), mode, str(pidfile)])
+                              sys.executable, *starter, str(script), str(port), mode, str(pidfile)])
     tray = rulz_tray.Tray(a)
     monkeypatch.setattr(rulz_tray, "message_box", lambda *a: 0)
     tray.start_server()
@@ -735,8 +735,11 @@ def test_standin_quits_gracefully_without_a_kill(tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the tray runs on Windows")
-def test_standin_child_started_during_the_shutdown_is_ended_too(tmp_path, monkeypatch):
-    tray, child = _standin_tray(tmp_path, monkeypatch, "graceful-late")
+@pytest.mark.parametrize("below", [False, True], ids=["the server itself", "a starter, as a venv's python.exe is"])
+def test_standin_child_started_during_the_shutdown_is_ended_too(tmp_path, monkeypatch, below):
+    # (below: the tray's process only starts the real server, which has ended when the tray looks for the late child)
+    starter = ("-c", "import subprocess, sys; sys.exit(subprocess.call([sys.executable, *sys.argv[1:]]))") if below else ()
+    tray, child = _standin_tray(tmp_path, monkeypatch, "graceful-late", starter)
     late = None
     try:
         assert tray.stop_server() is True and tray.proc.returncode == 0
