@@ -352,7 +352,24 @@ class KeptAnswerTests(unittest.TestCase):
             for i in range(8):
                 ai_mask.find(np.full((60, 80, 3), i, np.uint8), "dog")
                 self.assertLessEqual(sum(size for _, size in ai_mask._answers.values()), 3_000_000)
-            self.assertTrue(1 < len(ai_mask._answers) < 8)
+            kept = len(ai_mask._answers)
+            self.assertTrue(1 < kept < 8)
+            # the same list again: the kept ones aren't searched, though not all fit
+            runs = self.runs
+            for i in range(8):
+                ai_mask.find(np.full((60, 80, 3), i, np.uint8), "dog", 0.3)
+            self.assertEqual(self.runs - runs, 8 - kept)
+            # other words take the place of the old ones
+            for i in range(8):
+                ai_mask.find(np.full((60, 80, 3), i, np.uint8), "cat")
+            self.assertEqual({k[1] for k in ai_mask._answers}, {"cat"})
+            ai_mask._answers.clear()
+            ai_mask.ANSWERS_MAX_BYTES = 0
+            ai_mask.find(self.img, "dog")
+            self.assertEqual(len(ai_mask._answers), 0)
+            ai_mask.ANSWERS_MAX_BYTES = 3_000_000
+            ai_mask.find(self.img, "dog")
+            self.assertEqual(len(ai_mask._answers), 1)
         finally:
             ai_mask.ANSWERS_MAX_BYTES = saved
         ai_mask.release()

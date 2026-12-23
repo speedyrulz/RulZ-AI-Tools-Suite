@@ -11,7 +11,6 @@ import hashlib
 import importlib.util
 import sys
 import threading
-from collections import OrderedDict
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -115,8 +114,8 @@ _release_pending = False
 _releases = 0  # how many times release() was called (see warm_up_task)
 # What the network answered for the last pictures, in normal memory, so that another confidence, mask threshold or
 # "best match" doesn't run it again. Used with _lock held and emptied with the model.
-_answers: OrderedDict = OrderedDict()  # (network, words, picture) -> (answer, its bytes)
-ANSWERS_MAX_BYTES = 256 << 20  # 2 MB for most pictures, 20 MB for a crowd; the oldest go first
+_answers: dict = {}  # (network, words, picture) -> (answer, its bytes)
+ANSWERS_MAX_BYTES = 256 << 20  # 2 MB for most pictures, 20 MB for a crowd (see _keep); 0 keeps none
 LOWEST_CONFIDENCE = 0.05  # the lowest the screen offers: surer matches than this are kept
 
 
@@ -169,7 +168,7 @@ def release() -> None:
 
 def _keep(key, out) -> None:
     """Remember the network's answer: only the matches some setting can still show, as all 200 take 33 MB."""
-    if getattr(out, "pred_logits", None) is None:
+    if not ANSWERS_MAX_BYTES or getattr(out, "pred_logits", None) is None:
         return
     scores = out.pred_logits.sigmoid()  # scored as post_process_instance_segmentation does
     if out.presence_logits is not None:
@@ -178,9 +177,16 @@ def _keep(key, out) -> None:
     kept = {"pred_logits": out.pred_logits[:, sure].cpu(), "pred_boxes": out.pred_boxes[:, sure].cpu(),
             "pred_masks": out.pred_masks[:, sure].cpu(),
             "presence_logits": None if out.presence_logits is None else out.presence_logits.cpu()}
-    _answers[key] = kept, sum(t.numel() * t.element_size() for t in kept.values() if t is not None)
-    while sum(size for _, size in _answers.values()) > ANSWERS_MAX_BYTES:
-        _answers.popitem(last=False)
+    size = sum(t.numel() * t.element_size() for t in kept.values() if t is not None)
+    room = ANSWERS_MAX_BYTES - size - sum(s for _, s in _answers.values())
+    # When full, answers for other words go. Not those for these words: a list is searched in the same order every
+    # time, so making room by dropping its oldest would drop each picture just before its turn.
+    for old in [k for k in _answers if k[1] != key[1]]:
+        if room >= 0:
+            break
+        room += _answers.pop(old)[1]
+    if room >= 0:
+        _answers[key] = kept, size
 
 
 def _answer(rgb: np.ndarray, prompt: str, confidence: float):
@@ -190,7 +196,6 @@ def _answer(rgb: np.ndarray, prompt: str, confidence: float):
     net, proc, dev, dtype = _load()
     key = (net, prompt, rgb.shape, hashlib.blake2b(rgb.data).digest())
     if confidence >= LOWEST_CONFIDENCE and key in _answers:
-        _answers.move_to_end(key)
         return SimpleNamespace(**{k: None if t is None else t.to(dev) for k, t in _answers[key][0].items()})
     out = net(**proc(images=Image.fromarray(rgb), text=prompt, return_tensors="pt").to(dev, dtype))
     _keep(key, out)
