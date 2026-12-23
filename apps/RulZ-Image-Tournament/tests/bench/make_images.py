@@ -14,3 +14,5 @@ for name, w, h in (("1mp", 1024, 1024), ("4mp", 1664, 2432), ("12mp", 4000, 3000
         im.save(f"{out}/{name}-{i}.jpg", quality=92)
         if name != "24mp": im.save(f"{out}/{name}-{i}.png", compress_level=4)
         if name in ("1mp", "4mp"): im.save(f"{out}/{name}-{i}.webp", quality=90)
+im = photo(4000, 3000, 7); e = Image.Exif(); e[0x112] = 6
+im.save(f"{out}/12mp-turned.jpg", quality=92, exif=e)

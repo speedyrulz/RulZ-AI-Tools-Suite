@@ -2,7 +2,7 @@ name: Tournament bench (temporary)
 on:
   push:
     branches: ['claude/exciting-heisenberg-ri9r23']
-    paths: ['.github/workflows/tmp-tournament-bench.yml', 'apps/RulZ-Image-Tournament/tests/bench/**']
+    paths: ['.github/workflows/tmp-tournament-bench.yml', 'apps/RulZ-Image-Tournament/tests/bench/**', 'apps/RulZ-Image-Tournament/src/**']
 permissions:
   contents: read
 jobs:
@@ -12,17 +12,33 @@ jobs:
     defaults: { run: { shell: pwsh, working-directory: apps/RulZ-Image-Tournament } }
     steps:
       - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
       - run: |
           (Get-CimInstance Win32_Processor | Select-Object -First 1).Name; (Get-CimInstance Win32_VideoController).Name; (Get-CimInstance Win32_OperatingSystem).Caption
           python -m pip install --quiet pillow numpy
           python tests/bench/make_images.py "$env:RUNNER_TEMP\img"
-          Get-ChildItem "$env:RUNNER_TEMP\img" | Format-Table Name, Length
+          Get-ChildItem "$env:RUNNER_TEMP\img" | Measure-Object Length -Sum | Out-Null
+          powershell -File tests/bench/wdp.ps1 "$env:RUNNER_TEMP\img"
       - run: |
-          ./build.ps1
-          $wpf = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\WPF"
-          & "$wpf\..\csc.exe" /nologo /optimize+ /unsafe /main:Explore /out:bin\Explore.exe /win32manifest:app.manifest "/resource:assets\logo.png,RulZ.ImageTournament.logo.png" /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll "/r:$wpf\PresentationCore.dll" "/r:$wpf\WindowsBase.dll" /r:System.Xaml.dll /recurse:src\*.cs tests\bench\Explore.cs
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & bin\Explore.exe "$env:RUNNER_TEMP\img"
-      - run: |
-          Copy-Item "bin\RulZ Image Tournament.exe" bin\now.exe
-          ./tests/bench/startup.ps1 -Exe (Resolve-Path bin\now.exe).Path -Images "$env:RUNNER_TEMP\img"
+          function Build($src, $name) {
+            $wpf = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\WPF"
+            $o = '/nologo', '/optimize+', '/unsafe', '/win32manifest:app.manifest', '/resource:assets\logo.png,RulZ.ImageTournament.logo.png', '/resource:assets\logo-light.png,RulZ.ImageTournament.logo-light.png', '/resource:assets\mark.png,RulZ.ImageTournament.mark.png', '/resource:assets\mark-light.png,RulZ.ImageTournament.mark-light.png', '/r:System.dll', '/r:System.Core.dll', '/r:System.Drawing.dll', '/r:System.Windows.Forms.dll', "/r:$wpf\PresentationCore.dll", "/r:$wpf\WindowsBase.dll", '/r:System.Xaml.dll', "/recurse:$src\*.cs"
+            & "$wpf\..\csc.exe" @o /main:Compare "/out:bin\bench-$name.exe" tests\bench\Compare.cs; if ($LASTEXITCODE) { exit 1 }
+            & "$wpf\..\csc.exe" @o /target:winexe /win32icon:assets\app.ico "/out:bin\$name.exe"; if ($LASTEXITCODE) { exit 1 }
+          }
+          mkdir bin | Out-Null
+          git worktree add --quiet "$env:RUNNER_TEMP\old" origin/main
+          Copy-Item -Recurse "$env:RUNNER_TEMP\old\apps\RulZ-Image-Tournament\src" old-src
+          Build old-src old; Build src new
+          Copy-Item -Recurse src prof-src
+          $p = Get-Content -Raw prof-src\Program.cs
+          $a = 'string launches = MainForm.LaunchesPath;'; if (-not $p.Contains($a)) { exit 1 }
+          Set-Content prof-src\Program.cs $p.Replace($a, 'System.IO.Directory.CreateDirectory(Settings.Folder); System.Runtime.ProfileOptimization.SetProfileRoot(Settings.Folder); System.Runtime.ProfileOptimization.StartProfile("startup.profile"); ' + $a)
+          Build prof-src prof
+          & bin\bench-old.exe "$env:RUNNER_TEMP\img" old | Tee-Object r.txt; & bin\bench-new.exe "$env:RUNNER_TEMP\img" new | Tee-Object -Append r.txt
+          & bin\bench-new.exe "$env:RUNNER_TEMP\img" new2 | Tee-Object -Append r.txt; & bin\bench-old.exe "$env:RUNNER_TEMP\img" old2 | Tee-Object -Append r.txt
+          '=== TABLE'
+          $r = Get-Content r.txt | Where-Object { $_ -like '*|*|*' } | ForEach-Object { , ($_ -split '\|') }
+          foreach ($n in ($r | ForEach-Object { $_[1] } | Select-Object -Unique)) { $v = foreach ($w in 'old', 'old2', 'new', 'new2') { ($r | Where-Object { $_[0] -eq $w -and $_[1] -eq $n } | ForEach-Object { $_[2] }) }; "$n | old $($v[0]) $($v[1]) | new $($v[2]) $($v[3])" }
+          '=== START'
+          ./tests/bench/startup.ps1 -Exe (Resolve-Path bin\old.exe).Path, (Resolve-Path bin\new.exe).Path, (Resolve-Path bin\prof.exe).Path -Images "$env:RUNNER_TEMP\img"
