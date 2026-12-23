@@ -1125,7 +1125,11 @@ def quantize_module_linears(model: nn.Module, fmt: str, min_dim: int = 1024, log
     if fmt in ("none", "auto", None):
         return 0
     count = 0
-    for name, module in list(model.named_modules()):
+    # names only: a list of the modules would keep every replaced layer's full weight alive until the end
+    names = [name for name, module in model.named_modules() if isinstance(module, nn.Linear)]
+    module = None
+    for name in names:
+        module = model.get_submodule(name)
         if (not isinstance(module, nn.Linear) or (name_filter is not None and not name_filter(name))
                 or not can_quantize(module.weight, fmt, min_dim)):
             continue
@@ -1134,7 +1138,7 @@ def quantize_module_linears(model: nn.Module, fmt: str, min_dim: int = 1024, log
         parent_name, _, child = name.rpartition(".")
         parent = model.get_submodule(parent_name) if parent_name else model
         setattr(parent, child, ql.to(module.weight.device))
-        del module
+        del module, qw, ql
         count += 1
     if log:
         log.info("Quantized %d Linear layers to %s", count, fmt)

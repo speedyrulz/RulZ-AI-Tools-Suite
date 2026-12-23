@@ -1,6 +1,7 @@
 # Vendored from github.com/ostris/ai-toolkit, extensions_built_in/audio_models/yue2/src/model.py (MIT, Copyright (c)
 # 2024 Ostris, LLC; see LICENSE in this folder). Changed: the ai-toolkit imports and mixins are removed, only
-# the bf16 checkpoint loads (no int8 convrot repack), into a model built on the meta device.
+# the bf16 checkpoint loads (no int8 convrot repack), into a model built on the meta device; prefill can leave out its
+# key/value cache.
 """YuE2 AR + NAR mixture-of-transformers backbone in the ComfyUI repack layout.
 
 Two 28-layer Qwen3-shaped experts share one architecture:
@@ -197,17 +198,19 @@ class YuE2AR(YuE2Expert):
         # never touch embed_tokens.weight: the int8 checkpoint's table dequantizes the whole vocab on that property
         return self.model.embed_tokens(ids.to(self.device))
 
-    def prefill(self, inputs_embeds: torch.Tensor, return_hidden: bool = False):
+    def prefill(self, inputs_embeds: torch.Tensor, return_hidden: bool = False, return_cache: bool = True):
         """Causal pass over [B, L, H]. Returns per-layer post-rope (k, v) as
-        [B, kv_heads, L, head_dim] plus (optionally) the final normed hidden."""
+        [B, kv_heads, L, head_dim] plus (optionally) the final normed hidden.
+        ``return_cache=False``: the cache list stays empty (the AR loss does not read it)."""
         b, l, _ = inputs_embeds.shape
         positions = torch.arange(l, device=inputs_embeds.device)[None].expand(b, -1)
         cos, sin = rope_cos_sin(positions, self.cfg.head_dim, self.cfg.rope_theta)
         x = inputs_embeds
         cache: List[Tuple[torch.Tensor, torch.Tensor]] = []
         for layer in self.model.layers:
-            x, kv = self._run_layer(layer, x, cos, sin, None, True, True)
-            cache.append(kv)
+            x, kv = self._run_layer(layer, x, cos, sin, None, True, return_cache)
+            if return_cache:
+                cache.append(kv)
         hidden = self.model.norm(x) if return_hidden else None
         return cache, hidden
 
