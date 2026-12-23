@@ -1111,11 +1111,13 @@ class Run:
                 if robots:
                     # The loop below waits for the answers it needs, picture by picture; the others come in meanwhile.
                     room = o.max_images - self.stats["images_found"]
-                    new = [
-                        c for c in page.images if (c.short_edge is None or c.short_edge >= s.min_short_edge)
-                        and not any(u in self._prior_urls for u in c.ids)
-                        and (not any(u in seen_images for u in c.ids) or _linked_alone(c, seen_images) is not None)
-                    ]
+                    new = []  # as the loop will take them
+                    for c in page.images:
+                        for known in (seen_images, self._prior_urls):
+                            if c is not None and any(u in known for u in c.ids):
+                                c = _linked_alone(c, known)
+                        if c is not None and (c.short_edge is None or c.short_edge >= s.min_short_edge):
+                            new.append(c)
                     asking = asyncio.ensure_future(robots.ask_ahead([
                         u for c in new[:room] for u in c.urls
                         if u.startswith(("http://", "https://")) and not (self._signed_in and risky_link(u))
