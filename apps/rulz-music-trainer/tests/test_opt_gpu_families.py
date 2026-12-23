@@ -11,12 +11,9 @@ from torch.nn.utils import parametrize
 import test_heartmula
 import test_stableaudio3
 import test_yue2
-from rulzmusic.families.acestep15.family import AceStepCodec
 from rulzmusic.families.heartmula import stage as hm
 from rulzmusic.families.stableaudio3 import stage as sa3
 from rulzmusic.families.yue2.vendor.pipeline import YuE2Pipeline
-from test_audit_data import FakeTextEncoder, render_stage
-from test_acestep15_stage import FakeTokenizer
 
 PROMPTS = [{"name": "a", "caption": "x"}, {"name": "b", "caption": "y"}]
 
@@ -114,61 +111,6 @@ def test_yue2_moves_its_vae_off_the_gpu_after_a_failure_and_leaves_an_injected_o
     stage.files = None
     full(stage, nets, tmp_path)
     assert moves[2:] == ["cpu:0"]
-
-
-# ---- ACE-Step's VAE is read once per run, not once per seed (findings 4, 25)
-
-@pytest.fixture
-def vae_dir(tmp_path):
-    from diffusers import AutoencoderOobleck
-
-    torch.manual_seed(0)
-    vae = AutoencoderOobleck(encoder_hidden_size=8, downsampling_ratios=[2, 4], channel_multiples=[1, 2],
-                             decoder_channels=8, decoder_input_channels=64)
-    vae.save_pretrained(tmp_path / "vae")
-    return tmp_path / "vae"
-
-
-def test_acestep_reads_its_vae_once_over_the_seeds_of_a_probe_set(tmp_path, monkeypatch, vae_dir):
-    from diffusers import AutoencoderOobleck
-
-    loads, load = [], AutoencoderOobleck.from_pretrained
-    monkeypatch.setattr(AutoencoderOobleck, "from_pretrained", lambda *a, **k: (loads.append(a), load(*a, **k))[1])
-    stage, nets, _ = render_stage(tmp_path, FakeTextEncoder().eval(), FakeTokenizer(), [])
-    codec = stage.codec = AceStepCodec(vae_dir, "float32", "cpu")
-    del stage.get_codec  # the stage's own, not render_stage's stand-in
-    for seed in (42, 7, 1234, 99):
-        stage.render_all(nets, PROMPTS, 0.4, seed, 8, 5.0, tmp_path / "s", 0)
-        assert codec._offloaded and codec._vae is not None
-    assert len(loads) == 1
-    stage.release_encoders()  # after caching it is still dropped
-    assert codec._vae is None
-    codec.vae
-    assert len(loads) == 2 and not codec._offloaded
-
-
-def test_an_offloaded_acestep_vae_leaves_nothing_behind_and_decodes_the_same(monkeypatch, vae_dir):
-    codec = AceStepCodec(vae_dir, "float32", "cpu")
-    latents = torch.randn(1, 6, 64, generator=torch.Generator().manual_seed(1))
-    before = codec.decode(latents)
-    vae = codec.vae
-    codec.offload()
-    assert torch.equal(codec.decode(latents), before) and codec.vae is vae
-    # the old weight_norm hook keeps its computed weight outside the parameters, where .to() does not reach: watch
-    # with a move to "meta" in place of "cpu", the only other device here
-    to = vae.to
-    monkeypatch.setattr(vae, "to", lambda device: to("meta" if device == "cpu" else device))
-    moved = []
-    tensor_to = torch.Tensor.to
-    monkeypatch.setattr(torch.Tensor, "to", lambda t, *a, **k: (moved.append(a), tensor_to(t, "meta"))[1])
-    codec.offload()
-    monkeypatch.undo()
-    left = [name for name, m in vae.named_modules() for v in vars(m).values()
-            if isinstance(v, torch.Tensor) and v.device.type != "meta"]
-    assert moved and left == []
-    injected = AceStepCodec(vae=torch.nn.Linear(2, 2))
-    injected.offload()
-    assert not injected._offloaded
 
 
 # ---- HeartMuLa's quantizer without its decoder (finding 21)

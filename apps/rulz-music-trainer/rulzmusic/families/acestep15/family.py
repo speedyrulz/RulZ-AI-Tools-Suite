@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Any
 
 import torch
-from torch.nn.utils.weight_norm import WeightNorm
 
 from ...core.config import setting
 from ...core.stage import Family
@@ -58,32 +57,10 @@ class AceStepCodec:
 
             self._vae = AutoencoderOobleck.from_pretrained(str(self.vae_dir), torch_dtype=torch_dtype(self.dtype_name))
             self._vae.to(resolve_device(self.device_name)).eval()
-        elif self._offloaded:  # kept in system RAM by offload(): back to the device, no disk read
-            self._vae.to(resolve_device(self.device_name))
-        self._offloaded = False
         return self._vae
 
-    _offloaded = False
-
     def release(self) -> None:
-        if self.vae_dir is not None:
-            self._vae = None
-            self._offloaded = False
-
-    def offload(self) -> None:
-        """Move the VAE to system RAM, freeing its VRAM, without dropping it: the next encode or decode moves it back
-        instead of reading it from disk again (render sets during training). Only for a VAE loaded from `vae_dir`; one
-        passed in stays where it is."""
-        if self.vae_dir is None or self._vae is None or self._offloaded:
-            return
-        self._offloaded = True
-        self._vae.to("cpu")
-        # diffusers' Oobleck uses the old weight_norm hook: each forward leaves the computed weight as a plain tensor
-        # attribute, which .to() does not move (about half the VAE would stay in VRAM). The next forward replaces it.
-        for module in self._vae.modules():
-            for hook in module._forward_pre_hooks.values():
-                if isinstance(hook, WeightNorm):
-                    setattr(module, hook.name, getattr(module, hook.name).detach().to("cpu"))
+        self._vae = None if self.vae_dir is not None else self._vae
 
     @torch.no_grad()
     def encode(self, wave: torch.Tensor, chunk_seconds: float = CHUNK_SECONDS, overlap: int = OVERLAP_SAMPLES,
