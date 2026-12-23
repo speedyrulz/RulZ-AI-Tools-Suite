@@ -18,6 +18,7 @@ from typing import Callable
 REQUIREMENTS = Path(__file__).resolve().parent.parent / 'requirements.txt'
 _NAME = re.compile(r'^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(.*)$')
 _SPEC = re.compile(r'^(>=|<=|==|!=|>|<)\s*(\d+(?:\.\d+)*)(?:(?:a|b|c|rc|dev|post|\+)\S*)?$')  # 2.5.0rc1 -> 2.5.0: only the leading digits count
+_PLAIN_SPEC = re.compile(r'^(?:>=|<=|==|!=|>|<)\s*\d+(?:\.\d+)*$')  # a bound satisfies() can judge for certain
 _PRE = re.compile(r'[._-]?(?:alpha|beta|preview|pre|rc|dev|a|b|c)', re.IGNORECASE)  # after the numbers: pre-release
 _PLATFORM_MARKER = re.compile(r'''sys_platform\s*==\s*["']([A-Za-z0-9]+)["']''')  # the only environment marker used
 # The tray icon's package: wanted on Windows but never a reason to refuse to start (the start file installs it when it
@@ -80,8 +81,9 @@ def _module_there(name: str) -> bool:
 
 def _libraries_complete(modules: tuple[str, ...] = ('PIL', 'nicegui', 'yaml'),
                         roots: tuple[str, ...] = ('nicegui', 'pillow', 'pyyaml')) -> bool:
-    """The libraries' files are there and every package they need is installed (what pip can repair). A requirement with
-    a marker is an extra or for another platform: it is skipped, or pip would run at every start."""
+    """The libraries' files are there and every package they need is installed within its bounds (what pip can repair).
+    A requirement with a marker is an extra or for another platform, and a bound in another form (~=, ==1.*, a
+    pre-release) cannot be judged here: both are skipped, or pip would run at every start."""
     try:
         if not all(_module_there(name) for name in modules):
             return False
@@ -97,6 +99,10 @@ def _libraries_complete(modules: tuple[str, ...] = ('PIL', 'nicegui', 'yaml'),
                     continue
                 m = _NAME.match(need)
                 if m is None:
+                    return False
+                have = installed_version(m.group(1))
+                bounds = [s.strip() for s in re.sub(r'\[[^\]]*\]|[()]', '', m.group(2)).split(',')]
+                if have is None or not all(satisfies(have, s) for s in bounds if _PLAIN_SPEC.match(s)):
                     return False
                 todo.append(m.group(1))
     except Exception:  # noqa: BLE001  (no metadata for a package, or metadata that cannot be read)
@@ -125,7 +131,7 @@ def problem(lines: list[str], version_of: Callable[[str], str | None] = installe
             if not satisfies(have, spec):
                 return f'{name} {have} does not meet {spec.strip()} (requirements.txt: {line})'
     if not libraries_ok():
-        return 'nicegui, pyyaml or pillow, or a package one of them needs, is missing'
+        return 'nicegui, pyyaml or pillow, or a package one of them needs, is missing or has the wrong version'
     return None
 
 
