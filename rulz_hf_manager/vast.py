@@ -596,9 +596,12 @@ def shared_jobs(conn: Conn, fresh: bool = False, timeout: float = 45) -> dict:
         mine.set_exception(e)
         raise
     with _jobs_lock:
-        if entry['call'] is mine:
+        newest = entry['call'] is mine
+        if newest:
             entry['call'] = None
-        if started >= entry['start']:  # a slower, older call finishing after a newer one does not overwrite it
+        # A slower, older call finishing after a newer one does not overwrite it. The clock alone cannot tell: on
+        # Windows both can have started in the same 16 ms tick.
+        if newest or started > entry['start']:
             entry['start'], entry['at'], entry['result'] = started, time.monotonic(), result
     mine.set_result(result)
     return copy.deepcopy(result)
