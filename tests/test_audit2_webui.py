@@ -514,6 +514,38 @@ async def test_compare_says_when_a_render_cannot_be_read(env):
         assert await wait_until(lambda: any(t.startswith("A render cannot be read") for t in labels(user)))
 
 
+@pytest.mark.anyio
+async def test_a_choice_made_while_the_compare_page_loads_counts(env, monkeypatch):
+    run = env["run"]
+    (run / "p").mkdir()
+    for step in (0, 10):
+        shutil.copy(env["ds"] / "song.wav", run / "p" / f"a{step}.wav")
+    write_status(run, state="done", step=10, steps=10, probe_summary=[], scores=[
+        {"step": step, "probe": "in", "seed": 1, "path": f"p/a{step}.wav"} for step in (0, 10)])
+    reading, go_on = threading.Event(), threading.Event()
+    async with simulate() as user:
+        votes = live("compare_page").votes
+        tally = votes.tally
+
+        def slow_tally(root):
+            reading.set()
+            assert go_on.wait(20)
+            return tally(root)
+
+        monkeypatch.setattr(votes, "tally", slow_tally)
+        try:
+            opening = asyncio.ensure_future(user.open("/compare"))
+            assert await wait_until(reading.is_set)  # the first load waits for the votes
+            await opening
+            one(user, "a-step").set_value(0)
+            assert await wait_until(lambda: count(user, marker="compare-player") == 1)
+        finally:
+            go_on.set()
+        assert await wait_until(lambda: count(user, marker="no-votes"))
+        await asyncio.sleep(0.5)
+        assert count(user, marker="no-votes") == 1  # two reads of the votes, one table
+
+
 COMPARE_SCRIPT = """
 class Song {
   constructor(d) { this.duration = d; this.t = 0; this.paused = true; this.ended = false; }
