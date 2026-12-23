@@ -91,9 +91,26 @@ class RepairExport:
     coded_size: tuple[int, int]
 
     def __post_init__(self):
-        self._mapper = None
+        self._held: list = [None]    # the remap tables, for as long as an export using them exists (see alike)
         self._yuv = None
         self._delta = self.state.delta(self.rotation, self.flip)
+
+    @property
+    def _mapper(self):
+        return self._held[0]
+
+    def _tables(self, w: int, h: int):
+        """The remap tables: held for the whole export, whatever the preview evicts."""
+        if self._held[0] is None:
+            self._held[0] = self.state.pipeline.mapper(w, h, True, keep=False)
+        return self._held[0]
+
+    def alike(self, rotation: int, flip: bool) -> RepairExport:
+        """The same repair for a clip turned or mirrored another way. The two hold one set of tables, so the
+        next clip of a batch finds those of the one before, which is gone by then."""
+        rx = RepairExport(self.state, rotation, flip, self.source_rotation, self.coded_size)
+        rx._held = self._held
+        return rx
 
     @property
     def base_rotation(self) -> int:
@@ -115,9 +132,7 @@ class RepairExport:
     def process(self, rgb: np.ndarray) -> np.ndarray:
         """One decoded frame (in_size, base orientation) -> the corrected frame (out_size)."""
         p = self.state.pipeline
-        if self._mapper is None:  # held for the whole export, whatever the preview evicts
-            self._mapper = p.mapper(rgb.shape[1], rgb.shape[0], True)
-        out = fit_size(self._mapper.apply(rgb), p.out_size)
+        out = fit_size(self._tables(rgb.shape[1], rgb.shape[0]).apply(rgb), p.out_size)
         return np.ascontiguousarray(orient(out, *self._delta))
 
     def yuv_ok(self) -> bool:
@@ -140,12 +155,13 @@ class RepairExport:
         ow, oh = self.out_size
         src = np.frombuffer(buf, np.uint8)
         if self._yuv is None:  # (built on the export's worker thread, once)
-            m = self.state.pipeline.mapper(w, h, True)
+            m = self._tables(w, h)
             if m.plain:   # nothing moves (the sizes are equal, see yuv_ok)
                 self._yuv = ()
             else:
                 cx, cy = m.chroma_tables((ow // 2, oh // 2))
-                self._yuv = (np.ascontiguousarray(m.mx[:oh, :ow]), np.ascontiguousarray(m.my[:oh, :ow]), cx, cy)
+                # (views: trimming an odd size to the even one must not copy the tables)
+                self._yuv = (m.mx[:oh, :ow], m.my[:oh, :ow], cx, cy)
         if not self._yuv:
             return src
         mx, my, cx, cy = self._yuv
@@ -373,6 +389,7 @@ class PipedExportJob(QObject):
                 if buf == prev_in:      # a frame the rate change duplicated: no second correction
                     out = prev_out
                 else:
+                    prev_in = prev_out = out = None   # (not needed while the next one is made)
                     out = (self.repair.process_yuv(buf) if self.yuv
                            else self.repair.process(np.frombuffer(buf, np.uint8).reshape(h, w, 3)))
                     prev_in, prev_out = buf, out

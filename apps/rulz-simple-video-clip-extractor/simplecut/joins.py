@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from typing import NamedTuple
 
 from .export import command_text, unique_path
-from .probe import JOIN_AHEAD as AHEAD_JUMP, JOIN_BACK as BACK_JUMP, _run
+from .probe import JOIN_AHEAD as AHEAD_JUMP, JOIN_BACK as BACK_JUMP, _run, each_line
 
 # A step in a track's clock that starts a new part: back by more than BACK_JUMP, or ahead by more
 # than AHEAD_JUMP (seconds). probe.py notes the same jumps when it scans the keyframes, so it can say
@@ -170,12 +170,18 @@ def listing(path: str, on_start=None, cancelled=None) -> list[Packet]:
                 "packet=codec_type,stream_index,pts_time,dts_time,duration_time", "-of", "csv=p=0", path],
                on_start)
     rows: list[Packet] = []
-    for n, line in enumerate(out.splitlines()):
+    durations: dict[str, float] = {}     # (nearly all the same: one number for them, not one per packet)
+    for n, line in enumerate(each_line(out)):
         if cancelled is not None and n % CHECK_EVERY == 0 and cancelled():
             raise Cancelled
         p = line.strip().split(",")
         if len(p) >= 5 and p[0] in ("video", "audio") and p[1].isdigit():
-            rows.append(Packet(p[0], int(p[1]), _number(p[2]), _number(p[3]), _number(p[4]) or 0.0))
+            pts = _number(p[2])
+            duration = durations.setdefault(p[4], _number(p[4]) or 0.0)
+            # (one "video" and one "audio" for all rows, not a string per packet)
+            rows.append(Packet("video" if p[0] == "video" else "audio", int(p[1]), pts,
+                               pts if p[3] == p[2] else _number(p[3]), duration))
+    del out
     first_video = min((r.stream for r in rows if r.kind == "video"), default=None)
     return [r for r in rows if r.kind == "audio" or r.stream == first_video]
 
@@ -252,7 +258,6 @@ def plan(rows: list[Packet], cancelled=None) -> Plan:
             starts.append(n)
         last_at[part] = t
         part_of.append(part)
-    pic_at = {i: n for n, (i, _) in enumerate(pics)}
 
     # --- every packet's part
     number: dict[int, int] = {}      # stream -> packets seen
@@ -276,10 +281,9 @@ def plan(rows: list[Packet], cancelled=None) -> Plan:
         current = part_of[seen - 1] if seen else 0
         t = when(row)
         if s == video:
-            n = pic_at.get(index)
-            if n is not None:
-                seen, now = n + 1, t
-                current = part_of[n]
+            if seen < len(pics) and pics[seen][0] == index:     # (it has a time)
+                current = part_of[seen]
+                seen, now = seen + 1, t
             epoch = current
         else:
             epoch = sound_part.get(index, own.get(s, 0))

@@ -356,8 +356,10 @@ def test_the_packet_listing_is_read_as_before():
             dts = rng.choice([f"{t:.6f}"] * 9 + ["N/A"])
             lines.append(rng.choice([f"{rng.choice(['video', 'audio', 'subtitle', 'data'])},{rng.randrange(4)},"
                                      f"{t:.6f},{dts},K__"] * 9 + ["", "video", "audio,1", "video,x,1,1,K"]))
-        assert probe._video_packets(lines) == _old_video_packets(lines)
-        answers.add(probe._video_packets(lines)[1])
+        found = probe.KeyframeTimes()
+        packets = list(probe._video_packets("\n".join(lines), found))
+        assert (packets, found.steady_clock) == _old_video_packets(lines)
+        answers.add(found.steady_clock)
     assert answers == {True, False}
 
 
