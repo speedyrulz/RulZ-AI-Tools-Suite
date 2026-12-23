@@ -646,6 +646,15 @@ static class ImageGridTests
             Check(ExportWindow.IsSourceImage(Path.Combine(link, "photo.jpg"), items), "a source image is found through a folder junction");
             Check(!ExportWindow.IsSourceImage(Path.Combine(link, "copy.jpg"), items), "a file with the same content is not a match");
             Check(!ExportWindow.IsSourceImage(Path.Combine(link, "new.jpg"), items), "a file that isn't there yet is not a match");
+            // This PC's own disk as a network path; only an administrator can open it (the release workflow is one).
+            string share = @"\\localhost\" + real[0] + "$" + real.Substring(2);
+            if (!File.Exists(Path.Combine(share, "photo.jpg"))) Console.WriteLine("Skipped: saving over a source image through a network path (no access to " + share + ")");
+            else
+            {
+                Check(ExportWindow.IsSourceImage(Path.Combine(share, "photo.jpg"), items), "a source image is found through a network path");
+                Check(!ExportWindow.IsSourceImage(Path.Combine(share, "copy.jpg"), items), "another file on the network path is not a match");
+                Console.WriteLine("Checked a source image through " + share);
+            }
             using (new FileStream(copy, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
                 Check(!ExportWindow.IsSourceImage(copy, items), "a file that can't be opened is not a match");
         }
