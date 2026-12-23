@@ -90,6 +90,21 @@ function splitReply(m: { content: string; reasoning?: string }): { reasoning: st
   return partialReply(m as ChatMessage)
 }
 
+/**
+ * The chat without the image data of its attachments (name, kind, mime and size stay). No export writes that data, so the
+ * chats of a big export are cut down as they are read and the images can be freed. Attachments live only on messages.
+ */
+export function withoutImageData(c: Conversation): Conversation {
+  return {
+    ...c,
+    messages: c.messages.map((m) =>
+      m.attachments?.some((a) => a.dataUrl !== undefined)
+        ? { ...m, attachments: m.attachments.map(({ dataUrl: _dropped, ...rest }) => rest) }
+        : m
+    )
+  }
+}
+
 /** A chat as a readable Markdown document. Attachments are named, not embedded; tool calls and results are summarised. */
 export function chatToMarkdown(c: Conversation): string {
   const out: string[] = [`# ${(c.title || 'Chat').replace(/\s+/g, ' ')}`, '']

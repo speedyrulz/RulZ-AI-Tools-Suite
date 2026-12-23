@@ -1,6 +1,7 @@
 // Recording of Writing AI actions and their export as training data (design: docs/writing-mode-design.md, "Stage 4
 // design"). The pure parts (line validation, the join rules, the train and pair rows) have no disk access, so they
 // are unit-tested alone; the file parts take a path that the store has already guarded. No Electron here.
+import { createHash } from 'node:crypto'
 import { createReadStream, promises as fs } from 'node:fs'
 import {
   RECORD_FORMAT,
@@ -431,7 +432,10 @@ export function bump(counts: Record<string, number>, key: string, by = 1): void 
 interface GuidedKept {
   id: string
   action: NovelAction
-  messages: RecordMessage[]
+  /** The prompt, kept only for a chosen version (the pair row carries it); a rejected one is compared by `promptHash`. */
+  messages: RecordMessage[] | null
+  /** SHA-256 (hex) of JSON.stringify(messages): two prompts are the same when this is. */
+  promptHash: string
   generated: string
   finish: RecordFinish
   planId: string | null
@@ -489,7 +493,10 @@ export class GuidedPairs {
     if (!this.names.has(key)) return
     const alt = req.alts.find((a) => a.index === 0) ?? req.alts[0]
     const list = this.kept.get(key) ?? []
-    list.push({ id: req.id, action: req.action, messages: req.messages, generated: alt.generated, finish: alt.finish, planId: g.planId, beat: g.beat, hasOutcome })
+    // Only the chosen version of a scene's newest choice is written out with its prompt; the others only need the hash.
+    const chosen = this.newest.get(g.sceneId)?.line.chosenVersionId === g.versionId
+    const promptHash = createHash('sha256').update(JSON.stringify(req.messages)).digest('hex')
+    list.push({ id: req.id, action: req.action, messages: chosen ? req.messages : null, promptHash, generated: alt.generated, finish: alt.finish, planId: g.planId, beat: g.beat, hasOutcome })
     this.kept.set(key, list)
   }
 
@@ -516,7 +523,7 @@ export class GuidedPairs {
         }
         for (const r of rejected) {
           const c = chosen.find((x) => x.beat === r.beat)
-          const samePrompt = !!c && JSON.stringify(c.messages) === JSON.stringify(r.messages)
+          const samePrompt = !!c && c.promptHash === r.promptHash
           const samePlan = !!c && c.planId !== null && c.planId === r.planId
           if (!c || !(samePrompt || (mode === 'samePlan' && samePlan))) {
             bump(dropped, 'guidedNoMatch')
@@ -534,7 +541,7 @@ export class GuidedPairs {
             bump(dropped, 'guidedShort')
             continue
           }
-          out.push({ row: { prompt: c.messages, chosen: c.generated, rejected: r.generated, meta: { id: c.id, source: 'guided', rejectedId: r.id } }, action: c.action })
+          out.push({ row: { prompt: c.messages ?? [], chosen: c.generated, rejected: r.generated, meta: { id: c.id, source: 'guided', rejectedId: r.id } }, action: c.action })
         }
       }
     }

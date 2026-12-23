@@ -2,6 +2,7 @@ import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 import { cleanPrompts, cleanRun, type BenchPrompt, type BenchRunEntry, type WritingBenchRun } from '@shared/writingBench'
 import { readJson, writeJsonAtomic } from '../util/jsonFile'
+import { mapLimit } from '../util/mapLimit'
 
 export class WritingBenchStore {
   private readonly runs: string
@@ -21,7 +22,8 @@ export class WritingBenchStore {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []
       throw err
     }
-    return Promise.all(files.filter((file) => file.endsWith('.json')).sort().map(async (file): Promise<BenchRunEntry> => {
+    // At most 4 files are read at once, so their raw texts are not all in memory together.
+    return mapLimit(files.filter((file) => file.endsWith('.json')).sort(), 4, async (file): Promise<BenchRunEntry> => {
       const id = file.slice(0, -5), path = join(this.runs, file)
       try {
         const parsed: unknown = JSON.parse((await fs.readFile(path, 'utf8')).replace(/^\uFEFF/, ''))
@@ -30,7 +32,7 @@ export class WritingBenchStore {
         if (result.run.id !== id) return { ok: false, id, file: path, problem: 'Run id does not match its file name.' }
         return { ok: true, run: result.run.status === 'running' ? { ...result.run, status: 'stopped' } : result.run }
       } catch (err) { return { ok: false, id, file: path, problem: err instanceof Error ? err.message : 'Could not read run.' } }
-    }))
+    })
   }
   async save(raw: WritingBenchRun): Promise<WritingBenchRun> {
     const result = cleanRun(raw)

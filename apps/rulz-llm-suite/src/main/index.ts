@@ -16,7 +16,7 @@ import { createCloudService } from './cloud/service'
 import { ConversationStore } from './chat/conversations'
 import { discoverHandlers } from './discover/ipc'
 import { DiscoverService } from './discover/service'
-import { exportChatDocuments, exportChatTraining } from './chat/export'
+import { exportChatDocuments, exportChatTraining, withoutImageData } from './chat/export'
 import { CheckoutLock } from './engine/checkoutLock'
 import { EngineService } from './engine/engine'
 import { EngineUpdater } from './engine/updater'
@@ -821,7 +821,8 @@ async function main(): Promise<void> {
         skipped.push({ id: s.id, reason: err instanceof Error ? err.message : String(err) })
         return null
       })
-      if (c) chats.push(c)
+      // No export writes image data, so it is dropped now and the full chat can be freed before the next one is read.
+      if (c) chats.push(withoutImageData(c))
     }
     if (!chats.length) throw new Error('There are no chats to export.')
     return { chats, label: scope.type === 'chat' ? chats[0].title : scope.type === 'folder' ? scope.folder : 'All chats', skipped }

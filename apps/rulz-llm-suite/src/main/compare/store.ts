@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { cleanSession, COMPARE_ID_RE, type CompareEntry, type CompareSession } from '@shared/compare'
 import { parseSampling } from '../settings/schema'
 import { writeJsonAtomic } from '../util/jsonFile'
+import { mapLimit } from '../util/mapLimit'
 
 export class CompareStore {
   private readonly dir: string
@@ -34,11 +35,13 @@ export class CompareStore {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []
       throw err
     }
-    return Promise.all(
+    // At most 4 files are read at once, so their raw texts are not all in memory together.
+    return mapLimit(
       files
         .filter((file) => file.endsWith('.json'))
-        .sort()
-        .map(async (file): Promise<CompareEntry> => {
+        .sort(),
+      4,
+      async (file): Promise<CompareEntry> => {
           const id = file.slice(0, -5)
           const path = join(this.dir, file)
           try {
@@ -50,7 +53,7 @@ export class CompareStore {
           } catch (err) {
             return { ok: false, id, file: path, problem: err instanceof Error ? err.message : 'Could not read session.' }
           }
-        })
+        }
     )
   }
 

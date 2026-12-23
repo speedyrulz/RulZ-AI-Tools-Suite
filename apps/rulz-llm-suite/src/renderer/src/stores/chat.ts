@@ -236,6 +236,18 @@ export function toWire(
   return buildWire(messages, systemPrompt, vision, keepFull, keepReasoning)
 }
 
+/**
+ * A copy of the wire messages with every image's data blanked, for a token count: main only counts the image parts, so
+ * the full data URLs need not cross the IPC. The parts stay, and the messages given are not changed.
+ */
+export function withoutImageData(wire: WireMessage[]): WireMessage[] {
+  return wire.map((m) =>
+    typeof m.content === 'string' || !m.content.some((p) => p.type === 'image_url')
+      ? m
+      : { ...m, content: m.content.map((p) => (p.type === 'image_url' ? { ...p, image_url: { ...p.image_url, url: '' } } : p)) }
+  )
+}
+
 /** Where a clone session's write/read file tools may work; undefined for other chats. */
 export function fileScope(c: Conversation | null | undefined): FileToolScope | undefined {
   const clone = c?.re?.clone
@@ -1622,7 +1634,7 @@ export const useChat = create<ChatState>((set, get) => {
         const inst = readyInstance(modelId)
         if (!conv || !inst) return set({ tokenCount: null })
         const tools = toolRequestFor(conv.activeTools, toolOpts(conv)) ?? null
-        const wire = toWire(conv.messages, conv.systemPrompt, inst.hasVision, undefined, !!conv.re)
+        const wire = withoutImageData(toWire(conv.messages, conv.systemPrompt, inst.hasVision, undefined, !!conv.re))
         const n = await invoke('chat:countTokens', inst.modelId, wire, tools).catch(
           () => null
         )

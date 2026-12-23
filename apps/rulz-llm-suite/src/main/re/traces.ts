@@ -4,6 +4,7 @@ import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 import type { ApiReSession, ReExportOptions, ReExportResult, ReKind, ReSession, ReTraceInfo, WireMessage } from '@shared/types'
 import type { RecordedRound } from '../chat/service'
+import { LineSink } from '../novel/records'
 import { writeTextAtomic } from '../util/jsonFile'
 
 const ID_RE = /^[\w-]{1,64}$/
@@ -454,7 +455,21 @@ export async function exportDataset(
   await fs.mkdir(opts.outDir, { recursive: true })
   const trainPath = join(opts.outDir, 'train.jsonl')
   const manifestPath = join(opts.outDir, 'manifest.json')
-  await fs.writeFile(trainPath, kept.map(sampleLine).join('\n') + (kept.length ? '\n' : ''), 'utf8')
+  // Line by line through a temporary file, so the whole set is never one string; each sample is let go once written.
+  const pending: (TrainingSample | undefined)[] = kept
+  candidates.length = 0
+  const train = new LineSink(trainPath, join(opts.outDir, `.train.jsonl.${Math.random().toString(16).slice(2, 10)}.tmp`))
+  try {
+    await train.open()
+    for (let i = 0; i < pending.length; i++) {
+      await train.write(sampleLine(pending[i]!))
+      pending[i] = undefined
+    }
+    await train.commit()
+  } catch (err) {
+    await train.abort()
+    throw err
+  }
   await fs.writeFile(
     manifestPath,
     JSON.stringify(
