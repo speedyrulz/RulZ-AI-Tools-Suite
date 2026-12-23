@@ -14,7 +14,6 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QHBoxLay
 from . import terms
 
 PREVIEW_ROWS = 50
-SORT_ROLE = Qt.UserRole + 1
 
 
 class TermsModel(QAbstractTableModel):
@@ -23,6 +22,7 @@ class TermsModel(QAbstractTableModel):
     def __init__(self):
         super().__init__()
         self.rows, self.total = [], 0
+        self.order = (1, Qt.DescendingOrder)  # (column, order) the rows are kept in
         self.num_font = QFont()
         try:  # tabular figures, so the digits line up (Qt 6.7+)
             self.num_font.setFeature("tnum", 1)
@@ -31,8 +31,25 @@ class TermsModel(QAbstractTableModel):
 
     def set_rows(self, rows, total):
         self.beginResetModel()
-        self.rows, self.total = rows, max(total, 1)
+        self.rows, self.total = self._sorted(rows), max(total, 1)
         self.endResetModel()
+
+    def _sorted(self, rows):
+        column, order = self.order
+        return sorted(rows, key=lambda r: r[1 if column else 0], reverse=order == Qt.DescendingOrder)  # ties stay put
+
+    def sort(self, column, order=Qt.AscendingOrder):
+        """Sorted here and not by the proxy, which asks data() twice for every comparison: 35,000 terms took 3 s, on
+        every count, so the window froze after each caption of a running job."""
+        self.order = (column, order)
+        self.layoutAboutToBeChanged.emit()
+        old = self.persistentIndexList()
+        held = [self.rows[i.row()][0] for i in old]
+        self.rows = self._sorted(self.rows)
+        if old:
+            row_of = {term: n for n, (term, _count) in enumerate(self.rows)}
+            self.changePersistentIndexList(old, [self.index(row_of[t], i.column()) for t, i in zip(held, old)])
+        self.layoutChanged.emit()
 
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(self.rows)
@@ -51,13 +68,18 @@ class TermsModel(QAbstractTableModel):
         col = index.column()
         if role == Qt.DisplayRole:
             return (term, str(count), f"{100 * count / self.total:.1f}%")[col]
-        if role == SORT_ROLE:
-            return (term, count, count)[col]
         if role == Qt.TextAlignmentRole and col:
             return int(Qt.AlignRight | Qt.AlignVCenter)
         if role == Qt.FontRole and col:
             return self.num_font
         return None
+
+
+class TermsProxy(QSortFilterProxyModel):
+    """The search box's filter. The order is the model's own."""
+
+    def sort(self, column, order=Qt.AscendingOrder):
+        self.sourceModel().sort(column, order)
 
 
 class TermsPanel(QWidget):
@@ -68,7 +90,6 @@ class TermsPanel(QWidget):
         self.get_captions, self.apply = get_captions, apply
         self.active = ""      # the term the grid is filtered by
         self._dirty = True    # the counts are out of date (or never made)
-        self._counts = []
 
         self.mode_box = QComboBox()
         for key, label in terms.MODES:
@@ -82,9 +103,8 @@ class TermsPanel(QWidget):
         self.total_label.setObjectName("hint")
 
         self.model = TermsModel()
-        self.proxy = QSortFilterProxyModel(self)
+        self.proxy = TermsProxy(self)
         self.proxy.setSourceModel(self.model)
-        self.proxy.setSortRole(SORT_ROLE)
         self.proxy.setFilterKeyColumn(0)
         self.proxy.setFilterCaseSensitivity(Qt.CaseInsensitive)
         self.view = QTableView()
@@ -101,6 +121,7 @@ class TermsPanel(QWidget):
         head.setSectionResizeMode(0, QHeaderView.Stretch)
         head.setSectionResizeMode(1, QHeaderView.ResizeToContents)
         head.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        head.setResizeContentsPrecision(100)  # not 1,000 rows measured on every count: the headers are the widest
         self.view.setContextMenuPolicy(Qt.CustomContextMenu)
 
         self.filter_label = QLabel("")
@@ -181,10 +202,10 @@ class TermsPanel(QWidget):
         self._dirty = False
         self.total_label.setText(f"{len(rows):,} terms in {filled:,} captions")
         if selected is not None:
-            for r in range(self.proxy.rowCount()):
-                if self.proxy.index(r, 0).data(Qt.DisplayRole) == selected:
-                    self.view.selectRow(r)
-                    break
+            row = next((n for n, r in enumerate(self.model.rows) if r[0] == selected), -1)
+            index = self.proxy.mapFromSource(self.model.index(row, 0))
+            if index.isValid():  # still counted, and not hidden by the search
+                self.view.selectRow(index.row())
         self._update_buttons()
 
     def _mode_changed(self):
@@ -219,6 +240,7 @@ class TermsPanel(QWidget):
         menu.addAction("Rename…", self.rename_selected)
         menu.addAction("Delete…", self.delete_selected)
         menu.exec(self.view.viewport().mapToGlobal(pos))
+        menu.deleteLater()
 
     def _confirm(self, title, summary, preview):
         """Ask before changing captions. `preview` is [(row, before, after)]; the first 50 are listed."""
@@ -231,6 +253,7 @@ class TermsPanel(QWidget):
         go = box.addButton("Apply", QMessageBox.AcceptRole)
         box.addButton("Cancel", QMessageBox.RejectRole)
         box.exec()
+        box.deleteLater()
         return box.clickedButton() is go
 
     def rename_selected(self):

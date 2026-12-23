@@ -35,6 +35,9 @@ class FakeFolderDialog:
     def __init__(self, table, folders, main, parent=None):
         FakeFolderDialog.seen = (table, folders, main)
 
+    def deleteLater(self):
+        pass
+
     def exec(self):
         return True
 
