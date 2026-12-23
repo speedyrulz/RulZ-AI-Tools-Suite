@@ -1,5 +1,5 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
-import { existsSync, realpathSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { get as httpGet } from 'node:http'
 import { isAbsolute, join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
@@ -520,15 +520,6 @@ export async function signalTray(mutex: string, event: string): Promise<TraySign
   if (r.code === TRAY_EXIT.noEvents) return 'old'
   if (r.code === TRAY_EXIT.signalled) return 'signalled'
   return 'error'
-}
-
-/** The real path of a file or folder (links and junctions followed), or null when it can't be resolved. */
-export function realPathOf(path: string): string | null {
-  try {
-    return realpathSync.native(path)
-  } catch {
-    return null
-  }
 }
 
 /** GET on this PC only: the response's status and the start of its body, or null when nothing answered within `timeoutMs`. */
