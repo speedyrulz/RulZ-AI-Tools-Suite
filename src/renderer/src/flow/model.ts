@@ -236,9 +236,9 @@ export function stepMeta(view: RunView, s: Step): string {
   }
 }
 
-/** The step to send the user to, when the run waits for an answer. */
-export function waitingStep(view: RunView): Step | null {
-  return nextStep(view.workflow, view.state)
+/** Whether the saved prompts, configs and test sets are wanted: only the set-up page shows them (each read starts an app's Python). */
+export function listsWanted(page: string): boolean {
+  return page === 'setup'
 }
 
 // ---------- Close anyway ----------

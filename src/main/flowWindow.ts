@@ -80,6 +80,24 @@ export function sameOrigin(url: string, base: string): boolean {
   }
 }
 
+/**
+ * Nothing is looked for while the Workflows window is minimized: every change would make its page read everything again and
+ * ask nvidia-smi for the cards, for hours while a workflow runs. Electron does not tell the page that it is minimized
+ * (its visibilityState stays 'visible' on Windows), so the pause is here. Back on the screen, the page reads everything
+ * once. The notices do not depend on this: they have a timer of their own (FlowNotices).
+ */
+export function restWhileMinimized(w: Pick<BrowserWindow, 'on'>, watch: Pick<FlowWatch, 'running' | 'start' | 'stop'>, readAll: () => void): void {
+  const back = (): void => {
+    if (watch.running) return
+    watch.start()
+    readAll()
+  }
+  w.on('minimize', () => watch.stop())
+  w.on('restore', back)
+  // (also when a restore was not told)
+  w.on('focus', back)
+}
+
 const FOLDER_TITLES: Record<FolderPurpose, string> = {
   source: 'Choose the folder with the pictures to collect',
   references: 'Choose a folder of reference photos',
@@ -108,6 +126,7 @@ export function setUpWorkflows(o: WorkflowsOptions): Workflows {
     settings,
     token,
     results,
+    loaded,
     gpus: () => gpus.get(),
     freeMb,
     jobApps: o.jobApps,
@@ -178,6 +197,7 @@ export function setUpWorkflows(o: WorkflowsOptions): Workflows {
         e.preventDefault()
       }
     })
+    restWhileMinimized(w, watch, () => live()?.webContents.send(FLOW_CHANNELS.changed, { overview: true, run: null }))
     w.on('closed', () => {
       if (win === w) win = null
       watch.stop()

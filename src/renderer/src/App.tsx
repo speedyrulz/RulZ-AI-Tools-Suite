@@ -96,9 +96,14 @@ export function App() {
   const selected = apps.find((a) => a.app.id === selectedId) ?? null
   const installing = apps.find((a) => a.app.id === installId) ?? null
 
+  /** Remembers where the home page is scrolled to, when the home page is what is showing. */
+  const rememberHomeScroll = useCallback((): void => {
+    if (!useApps.getState().selectedId && !maintenanceNow.current && !rentalsNow.current) homeScroll.current = scroller.current?.scrollTop ?? 0
+  }, [])
+
   const open = useCallback(
     (id: string, fromStep = false): void => {
-      if (!useApps.getState().selectedId && !maintenanceNow.current && !rentalsNow.current) homeScroll.current = scroller.current?.scrollTop ?? 0
+      rememberHomeScroll()
       opened.current = id
       openedFromStep.current = fromStep
       arrow.current = null
@@ -106,7 +111,7 @@ export function App() {
       setRentalsOpen(false)
       select(id)
     },
-    [select]
+    [select, rememberHomeScroll]
   )
   const back = useCallback((): void => {
     setMaintenanceOpen(false)
@@ -114,21 +119,21 @@ export function App() {
     select(null)
   }, [select])
   const openMaintenance = useCallback((): void => {
-    if (!useApps.getState().selectedId && !maintenanceNow.current && !rentalsNow.current) homeScroll.current = scroller.current?.scrollTop ?? 0
+    rememberHomeScroll()
     opened.current = null
     openedFromStep.current = false
     select(null)
     setRentalsOpen(false)
     setMaintenanceOpen(true)
-  }, [select])
+  }, [select, rememberHomeScroll])
   const openRentals = useCallback((): void => {
-    if (!useApps.getState().selectedId && !maintenanceNow.current && !rentalsNow.current) homeScroll.current = scroller.current?.scrollTop ?? 0
+    rememberHomeScroll()
     opened.current = null
     openedFromStep.current = false
     select(null)
     setMaintenanceOpen(false)
     setRentalsOpen(true)
-  }, [select])
+  }, [select, rememberHomeScroll])
 
   // A start from the taskbar's jump list that the launcher refused: that app's page, with the same toast as a failed
   // Launch button. Those refused before this page loaded are pulled once (a toast each, the last one's page); later

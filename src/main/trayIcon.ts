@@ -20,6 +20,8 @@ export interface TrayIconOptions {
 export class TrayIcon {
   private tray: Tray | null = null
   private timer: ReturnType<typeof setTimeout> | null = null
+  /** The tooltip and menu lines the icon shows now (as JSON): an update that would change nothing leaves the native menu alone. */
+  private last: string | null = null
 
   constructor(private readonly o: TrayIconOptions) {}
 
@@ -38,6 +40,8 @@ export class TrayIcon {
       }
       const tray = new Tray(image)
       this.tray = tray
+      // A new icon has no menu yet.
+      this.last = null
       tray.on('click', () => this.o.onOpen())
       this.update()
       return true
@@ -63,8 +67,14 @@ export class TrayIcon {
     if (!tray || tray.isDestroyed()) return
     try {
       const { views, installedOrder, removed } = this.o.source()
-      tray.setToolTip(trayTooltip(updateCount(views)))
-      tray.setContextMenu(Menu.buildFromTemplate(trayMenu(views, installedOrder, removed).map((l) => this.item(l))))
+      const tooltip = trayTooltip(updateCount(views))
+      const lines = trayMenu(views, installedOrder, removed)
+      // Every click handler is made from its line alone, so the lines are all that can differ.
+      const key = JSON.stringify([tooltip, lines])
+      if (key === this.last) return
+      tray.setToolTip(tooltip)
+      tray.setContextMenu(Menu.buildFromTemplate(lines.map((l) => this.item(l))))
+      this.last = key
     } catch (e) {
       this.o.log(`Tray menu not updated: ${e instanceof Error ? e.message : String(e)}`)
     }
@@ -73,6 +83,7 @@ export class TrayIcon {
   destroy(): void {
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
+    this.last = null
     const tray = this.tray
     this.tray = null
     try {

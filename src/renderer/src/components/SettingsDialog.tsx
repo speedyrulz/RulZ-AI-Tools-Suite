@@ -241,10 +241,7 @@ function GitHubTokenField() {
       () => undefined
     )
   useEffect(() => {
-    void invoke('github:tokenStatus').then(
-      (s) => setStatus(s),
-      () => undefined
-    )
+    void readStatus()
   }, [])
 
   /** Asks for the figures; a Check can find that GitHub rejects the saved token, so the status is read again after. */

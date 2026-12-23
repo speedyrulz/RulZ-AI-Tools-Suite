@@ -3,7 +3,7 @@ import { open, readFile, realpath, stat } from 'node:fs/promises'
 import { extname, join, resolve, sep } from 'node:path'
 import { obj, type JobItem, type JobResult } from '@shared/flow/contract'
 import { newState, readState, readWorkflow, shownStatus, type JobStep, type RunState, type Workflow } from '@shared/flow/run'
-import { RUN_ID, type ItemView, type LogLine, type RunId, type RunRow, type Shown, type StepResult } from '@shared/flow/window'
+import { RUN_ID, type ItemView, type LogLine, type RunId, type RunRow, type StepResult } from '@shared/flow/window'
 import { readResult, realFile } from '../runner/result'
 
 // The run folders as the Workflows window sees them (src/shared/flow/window.ts): a RunId for each folder of runs.json,
@@ -72,10 +72,6 @@ export function stateOf(run: LoadedRun): RunState {
   first.state = 'failed'
   first.error = { code: 'failed', message: 'The files of this workflow are damaged, or from a newer version of the launcher.' }
   return { ...s, status: 'failed' }
-}
-
-export function shownOf(run: LoadedRun, alive: boolean): Shown {
-  return shownStatus(stateOf(run), alive)
 }
 
 const OVER = ['stopped', 'failed', 'done', 'closed']
@@ -443,9 +439,19 @@ export class ThumbCache {
   }
 }
 
-/** The runs read before, each read again only when its workflow.json or state.json changed. */
+/**
+ * The runs read before, each read again only when its workflow.json or state.json changed. A run it hands out is shared:
+ * nobody may change it. At most `most` runs are kept; the one used longest ago goes first, so that a list of more runs
+ * than that does not empty the cache at every pass.
+ */
 export class RunCache {
-  private readonly kept = new Map<string, { key: string; run: LoadedRun | null }>()
+  private readonly kept = new Map<string, { key: string; run: LoadedRun }>()
+
+  constructor(
+    private readonly most = 500,
+    /** Tests only: counts the reads. */
+    private readonly load: (folder: string) => Promise<LoadedRun | null> = loadRun
+  ) {}
 
   async get(folder: string): Promise<LoadedRun | null> {
     const parts: string[] = []
@@ -455,11 +461,23 @@ export class RunCache {
     }
     const key = parts.join(' ')
     const was = this.kept.get(folder)
-    if (was?.key === key) return was.run
-    const run = await loadRun(folder)
-    // (it may only have been held for a moment: read again the next time)
-    if (!run || run.damaged) return run
-    if (this.kept.size > 100) this.kept.clear()
+    if (was?.key === key) {
+      // (the newest last: the oldest go first)
+      this.kept.delete(folder)
+      this.kept.set(folder, was)
+      return was.run
+    }
+    const run = await this.load(folder)
+    // (it may only have been held for a moment: read again the next time; a run that is gone or damaged keeps nothing)
+    if (!run || run.damaged) {
+      this.kept.delete(folder)
+      return run
+    }
+    this.kept.delete(folder)
+    for (const k of this.kept.keys()) {
+      if (this.kept.size < this.most) break
+      this.kept.delete(k)
+    }
     this.kept.set(folder, { key, run })
     return run
   }

@@ -589,6 +589,8 @@ describe('Open in browser', () => {
     await m.pollRunning()
     expect(view(m, LIB).browserUrl).toBe('http://127.0.0.1:8800/')
     fakeTrays = [tray('RulZ Model Library', 8785)]
+    // (the same programs on the same candidate ports: a found tray is believed for a minute)
+    clock += 60_000
     await m.pollRunning()
     expect(view(m, LIB).browserUrl).toBe('http://127.0.0.1:8785/')
   })
@@ -620,6 +622,8 @@ describe('Open in browser', () => {
     await m.pollRunning()
     expect(view(m, WEB).browserUrl).not.toBeNull()
     trayFails = true
+    // (nothing changed: the tray is probed again after a minute)
+    clock += 60_000
     await m.pollRunning()
     expect(view(m, WEB).browserUrl).toBeNull()
     expect(view(m, WEB).running).toBe(true)

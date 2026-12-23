@@ -199,8 +199,6 @@ export interface IpcInvoke {
   /** Looks again at which apps run, for the same confirm id. Null when the confirm id is old. */
   'settingsBackup:check': (confirmId: string) => RestorePreview | null
 
-  /** The instances on the vast.ai account as last read; asks vast.ai nothing. */
-  'rentals:state': () => RentalsState
   /** Reads the list now (joins a read that is under way). Never throws: what went wrong is in the state. */
   'rentals:refresh': () => RentalsState
   /** The Rentals page was opened (reads now, then every 5 minutes) or left. */

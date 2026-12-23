@@ -50,7 +50,7 @@ import { TrayIcon } from './trayIcon'
 import { UsageStore } from './usage'
 import { demoRentals, VastApi, type Timers } from './vastApi'
 import { machineListPath, readMachines, setIgnored } from './vastMachines'
-import { cleanWindowState, quitAfterFlush, startBounds, trackWindowState, type StartBounds } from './windowState'
+import { cleanWindowState, quitAfterFlush, readWhileShown, startBounds, trackWindowState, type StartBounds } from './windowState'
 
 const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
 
@@ -717,7 +717,8 @@ async function main(): Promise<void> {
   handle('apps:stopInfo', (id) => apps.stopInfo(id))
   handle('apps:stop', (id, force, confirmId) => apps.stop(id, force === true, typeof confirmId === 'string' ? confirmId : null))
   handle('apps:stopCheck', (id) => apps.stopCheck(id))
-  handle('gpu:status', () => nvidiaStatus())
+  // The GPU panel asks every few seconds while it is open.
+  handle('gpu:status', readWhileShown(nvidiaStatus, mainVisible))
   // The Maintenance page: health check, disk use and Clean up (see maintenance.ts).
   const maintenance = new Maintenance({
     userData,
@@ -783,7 +784,6 @@ async function main(): Promise<void> {
   handle('apps:log', (id) => apps.getLog(id))
 
   // The Rentals page. What comes from the window is checked in rentals.ts (ids, the confirm id); none of these throws.
-  handle('rentals:state', () => rentals.state())
   handle('rentals:refresh', () => rentals.refresh())
   handle('rentals:watch', (open) => {
     rentals.setVisible(mainVisible())

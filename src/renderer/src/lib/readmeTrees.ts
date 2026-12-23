@@ -1,0 +1,148 @@
+import type { Root } from 'hast'
+import type { ReadmeDoc } from '@shared/types'
+
+// Gets a README's HTML tree without blocking the window: the parse runs in a worker, and the last few trees are
+// kept so going back to an app's page is instant.
+
+/** The part of a Worker this file uses, so tests can stand in for it. */
+export interface ReadmeWorker {
+  postMessage(message: { id: number; doc: ReadmeDoc }): void
+  terminate(): void
+  onmessage: ((e: { data: { id: number; tree?: Root; error?: string } }) => void) | null
+  onerror: ((e: unknown) => void) | null
+  onmessageerror: ((e: unknown) => void) | null
+}
+
+const KEEP = 4
+const IDLE_MS = 30_000
+
+// (the browser's own; declared here because the tests' typecheck knows no browser globals)
+declare const Worker: new (url: URL, options: { type: 'module' }) => ReadmeWorker
+
+// Written out like this so that Vite finds the worker's file and builds it.
+const defaultMaker = (): ReadmeWorker => new Worker(new URL('./readme.worker.ts', import.meta.url), { type: 'module' })
+let makeWorker: () => ReadmeWorker = defaultMaker
+
+interface Job {
+  doc: ReadmeDoc
+  resolve: (tree: Root) => void
+  reject: (e: Error) => void
+}
+
+const cache = new Map<string, { key: string; tree: Root }>() // least recently used first
+const running = new Map<string, Promise<Root>>() // the parses in progress, so two callers share one
+const jobs = new Map<number, Job>()
+let worker: ReadmeWorker | null = null
+let broken = false
+let nextId = 1
+let idleTimer: ReturnType<typeof setTimeout> | undefined
+
+/** Everything the tree depends on; two documents with the same key give the same tree. */
+function keyOf(doc: ReadmeDoc): string {
+  return JSON.stringify([doc.markdown, doc.assetBase, doc.assetVersions ?? null, doc.linkBase])
+}
+
+/** Parses on the page itself: slower for the window, but the README still shows. */
+function parseHere(doc: ReadmeDoc): Promise<Root> {
+  return import('./readmeTree').then((m) => m.buildReadmeTree(doc))
+}
+
+function stopWorker(): void {
+  clearTimeout(idleTimer)
+  idleTimer = undefined
+  worker?.terminate()
+  worker = null
+}
+
+/** The worker is gone or cannot be trusted: every waiting document, and every later one, is parsed on the page. */
+function breakWorker(): void {
+  broken = true
+  stopWorker()
+  const waiting = [...jobs.values()]
+  jobs.clear()
+  for (const job of waiting) parseHere(job.doc).then(job.resolve, job.reject)
+}
+
+function startIdleTimer(): void {
+  clearTimeout(idleTimer)
+  idleTimer = setTimeout(() => {
+    if (jobs.size === 0) stopWorker()
+  }, IDLE_MS)
+}
+
+function getWorker(): ReadmeWorker | null {
+  if (broken) return null
+  if (worker) return worker
+  try {
+    const w = makeWorker()
+    w.onmessage = (e) => {
+      const job = jobs.get(e.data.id)
+      if (!job) return
+      jobs.delete(e.data.id)
+      if (jobs.size === 0) startIdleTimer()
+      if (e.data.tree) job.resolve(e.data.tree)
+      else job.reject(new Error(e.data.error ?? 'README parse failed'))
+    }
+    w.onerror = () => breakWorker()
+    w.onmessageerror = () => breakWorker()
+    worker = w
+    return w
+  } catch {
+    broken = true
+    return null
+  }
+}
+
+function parse(doc: ReadmeDoc): Promise<Root> {
+  const w = getWorker()
+  if (!w) return parseHere(doc)
+  clearTimeout(idleTimer)
+  return new Promise<Root>((resolve, reject) => {
+    const id = nextId++
+    jobs.set(id, { doc, resolve, reject })
+    try {
+      w.postMessage({ id, doc })
+    } catch {
+      breakWorker()
+    }
+  })
+}
+
+/** The README's tree. Do not change it: it may be handed out again. */
+export function readmeTree(appId: string, doc: ReadmeDoc): Promise<Root> {
+  const key = keyOf(doc)
+  const hit = cache.get(appId)
+  if (hit && hit.key === key) {
+    cache.delete(appId)
+    cache.set(appId, hit)
+    return Promise.resolve(hit.tree)
+  }
+  const jobKey = appId + '\0' + key
+  const shared = running.get(jobKey)
+  if (shared) return shared
+  const p = parse(doc).then(
+    (tree) => {
+      running.delete(jobKey)
+      cache.delete(appId)
+      cache.set(appId, { key, tree })
+      while (cache.size > KEEP) cache.delete(cache.keys().next().value as string)
+      return tree
+    },
+    (e) => {
+      running.delete(jobKey)
+      throw e
+    }
+  )
+  running.set(jobKey, p)
+  return p
+}
+
+/** For tests: forget every tree, end the worker and use `maker` (or the real one) for the next. */
+export function resetReadmeTrees(maker?: () => ReadmeWorker): void {
+  stopWorker()
+  jobs.clear()
+  cache.clear()
+  running.clear()
+  broken = false
+  makeWorker = maker ?? defaultMaker
+}

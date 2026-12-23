@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { Facts, FolderPick } from '@shared/flow/window'
 import { useData } from '../data'
-import { fieldProblems, firstStop, LISTS, parseStrengths, problemsOf, setupSteps, appName, type Answers, type ListId, type Lists, type Load, type Problem, type Saved, type SetupId } from '../workflow'
+import { fieldProblems, firstStop, parseStrengths, problemsOf, setupSteps, appName, type Answers, type Lists, type Load, type Problem, type Saved, type SetupId } from '../workflow'
 import { stepIcon } from '../icons'
 import * as I from '../ui/icons'
 import { Field, PageHead, StatusLine, SwitchRow, Seg, TintTile, UnitInput, type Tint } from '../ui/parts'
@@ -326,6 +326,3 @@ export function SetUp({ answers: a, setAnswers, lists, facts, onStart }: SetUpPr
     </>
   )
 }
-
-export { LISTS }
-export type { ListId }

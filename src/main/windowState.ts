@@ -224,3 +224,18 @@ export function trackWindowState(
     }
   }
 }
+
+/**
+ * For what the window's page asks again and again but only somebody looking needs: while the window is minimized or hidden,
+ * the last answer is given again and nothing is read. (Electron does not tell the page that its window is minimized: its
+ * visibilityState stays 'visible' on Windows, so the page itself cannot pause.)
+ */
+export function readWhileShown<T>(read: () => Promise<T>, shown: () => boolean): () => Promise<T> {
+  let last: { value: T } | null = null
+  return async () => {
+    if (last && !shown()) return last.value
+    const value = await read()
+    last = { value }
+    return value
+  }
+}
