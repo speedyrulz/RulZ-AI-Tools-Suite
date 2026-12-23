@@ -52,10 +52,8 @@ import { useVerify } from '../../stores/quantVerify'
 import { useMix, workingDirty, type HeatMode } from '../../stores/quantMix'
 import { ModelSelect } from '../merge/controls'
 import { AddToQueueButton } from '../queue/AddToQueueButton'
-import { Badge, Button, Card, Checkbox, DebouncedInput, Dialog, Field, Input, NumberInput, Segmented } from '../ui'
+import { Badge, Button, Card, Checkbox, DebouncedInput, Dialog, Field, Input, NumberInput, Segmented, SELECT_CLASS } from '../ui'
 
-const SELECT_CLASS =
-  'h-9 w-full rounded-lg border border-border bg-panel px-3 text-[13px] focus:border-accent disabled:cursor-not-allowed disabled:opacity-45'
 const RANGE_CLASS = 'h-2 w-full cursor-pointer accent-accent disabled:cursor-not-allowed disabled:opacity-45'
 
 function Confirm({

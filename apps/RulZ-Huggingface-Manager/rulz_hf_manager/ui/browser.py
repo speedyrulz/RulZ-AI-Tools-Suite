@@ -23,8 +23,8 @@ from .. import config, hub, vast
 from ..jobs import Job
 from ..platform_utils import to_local_path
 from .common import (SIZE_FORMAT_JS, KeySelectTable, OnceGuard, await_dialog, browse_url, commit_fields, confirm,
-                     delete_when_hidden, discard_dialog, fmt_ago, fmt_date, frame, notify_error, notify_ok, prompt,
-                     run_job)
+                     delete_when_hidden, discard_dialog, fmt_ago, fmt_date, frame, name_error, notify_error, notify_ok,
+                     prompt, run_job)
 from .pickers import pick_local, pick_remote_folder
 from .repo_actions import delete_dialog, duplicate_dialog, rename_dialog, visibility_dialog
 from .vast_page import add_to_basket, send_dialog
@@ -128,7 +128,15 @@ async def _sweep_old_temp() -> None:
     await run.io_bound(hub.sweep_stale_temp)
 
 
+async def _sweep_while_running() -> None:
+    # In the tray the app runs for weeks: without this a zip nobody needs any more stayed until the next download
+    # through the browser, or until the app was closed.
+    if _temp_downloads:
+        await _sweep_downloads_off_loop(time.time())
+
+
 app.on_startup(_sweep_old_temp)
+app.timer(30 * 60, _sweep_while_running, immediate=False)
 app.on_shutdown(_cleanup_temp_downloads)
 
 
@@ -450,7 +458,9 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                                 b.move(sel_group)
                             sel_group.set_visibility(False)
                         ui.space()
-                        search = ui.input(placeholder='Filter...').props('dense outlined clearable').classes('w-48')
+                        # debounce: a filter change sends the whole table (~3 MB for 10,000 rows): not on every key
+                        search = ui.input(placeholder='Filter...').props('dense outlined clearable debounce=250') \
+                            .classes('w-48')
                         with search.add_slot('prepend'):
                             ui.icon('filter_list')
                         ui.button(icon='refresh', on_click=lambda: refresh()).props('flat round').tooltip('Refresh')
@@ -586,7 +596,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             'virtual': virtual, 'previewable': is_text_file(e.name) or _suffix(e.name) in IMAGE_EXT,
         }
 
-    async def refresh(keep_selection: bool = False) -> None:
+    async def refresh() -> None:
         folder = state['folder']
         state['listing'] = ticket = state.get('listing', 0) + 1
         table.props('loading')
@@ -629,10 +639,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                     rows.append(to_row(ve, virtual=True))
         rows.sort(key=lambda r: (not r['is_dir'], r['name'].lower()))
         show_date_columns(rows)
-        prev = {r['path'] for r in table.selected} if keep_selection else set()
         table.update_rows(rows)
-        if prev:
-            table.selected[:] = [r for r in rows if r['path'] in prev]
         table.update()
         virtual_note.set_visibility(folder in state['virtual'] and not entries)
         update_buttons()
@@ -664,16 +671,22 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
 
         def apply(dates: dict) -> None:
             got.update(dates)
+            changed = False
             with quiet():
                 for row in table.rows:
                     d = dates.get(row['path'])
                     if d:
-                        row['modified'], row['modified_ago'] = fmt_date(d), fmt_ago(d)
+                        shown = (fmt_date(d), fmt_ago(d))
+                        if (row['modified'], row['modified_ago']) != shown:
+                            row['modified'], row['modified_ago'] = shown
+                            changed = True
                         entry = state['entries'].get(row['path'])
                         if entry:
                             entry.modified = d
-                show_date_columns(table.rows)
-            push.mark()
+                if changed:
+                    show_date_columns(table.rows)
+            if changed:  # a refresh mostly gets the dates it already shows
+                push.mark()
 
         async def fetch(batch: list[str]) -> dict:
             return await run.io_bound(fs.paths_dates, batch)
@@ -875,7 +888,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         name_ = await prompt('New folder', 'Folder name', ok_label='Create',
                              hint='Tip: use "a/b/c" to create nested folders. Hub folders exist once they contain '
                                   'a file, so upload something into it next.',
-                             validation=lambda v: _validation(v))
+                             validation=name_error)
         if not name_:
             return
         target = hub.join(state['folder'], name_)
@@ -883,13 +896,6 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         for i in range(len(parts)):
             state['virtual'].add('/'.join(parts[:i + 1]))
         await navigate(target)
-
-    def _validation(v: str) -> str | None:
-        try:
-            hub.validate_name(v)
-        except ValueError as e:
-            return str(e)
-        return None
 
     # ======================================================================== upload
     async def confirm_upload(pairs: list[tuple[str | Path, str]], source_label: str,
@@ -1395,7 +1401,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         new_name = await prompt(f'Rename {"folder" if entry.is_dir else "file"}', 'New name', entry.name,
                                 ok_label='Rename', select_stem=not entry.is_dir,
                                 hint='You can also type a path like "subfolder/new-name" to move it.',
-                                validation=_validation)
+                                validation=name_error)
         if not new_name or new_name == entry.name:
             return
         new_path = hub.join(entry.parent, new_name)
@@ -1556,8 +1562,10 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         with ui.dialog() as dialog, ui.card().classes('rulz-card w-[560px] max-w-[95vw] gap-3'):
             ui.label(f'Delete {len(entries)} item(s)?').classes('text-lg font-semibold')
             with ui.scroll_area().classes('max-h-48 w-full rz-box'):
-                for it in items:
+                for it in items[:300]:
                     ui.label(it).classes('rulz-mono text-sm')
+                if len(items) > 300:
+                    ui.label(f'... and {len(items) - 300} more').classes('text-sm rulz-muted')
             if any(e.is_dir for e in entries):
                 ui.label('Folders are deleted with everything inside them.').classes('text-sm rz-warn')
             if is_bucket:
@@ -1615,7 +1623,10 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             return
         n = ui.notification(f'Loading {entry.name}...', spinner=True, timeout=None)
         try:
-            data, parent_sha = await run.io_bound(_read_for_preview, fs, entry.path)
+            if image:  # never saved from here, so nobody needs the commit it came from
+                data, parent_sha = await run.io_bound(fs.read_bytes, entry.path), None
+            else:
+                data, parent_sha = await run.io_bound(_read_for_preview, fs, entry.path)
         except Exception as e:  # noqa: BLE001
             notify_error(e)
             return

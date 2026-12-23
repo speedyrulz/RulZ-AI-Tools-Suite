@@ -70,20 +70,11 @@ def _neutral_folder() -> str | None:
     return None
 
 
-def _environment() -> dict[str, str]:
-    env = dict(os.environ)
-    env["WSL_UTF8"] = "1"
-    for name in list(env):
-        if name.upper() == "PATH":
-            env[name] = wsl.clean_windows_path(env[name])
-    return env
-
-
 def spawn(args: list[str], creationflags: int):
     """Start the detached wsl.exe (a module function, so tests can replace it)."""
     return subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, creationflags=creationflags, cwd=_neutral_folder(),
-                            env=_environment(), close_fds=True)
+                            env=wsl.environment(), close_fds=True)
 
 
 def open_windows_process(pid: int, created: int | None):

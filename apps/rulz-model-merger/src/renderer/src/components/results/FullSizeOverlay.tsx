@@ -2,8 +2,8 @@ import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { Save, X } from 'lucide-react'
 import type { ReactNode } from 'react'
 import type { GridCellRef, GridJob } from '@shared/grid'
-import { cellAt, columnValueUnavailable } from '../../lib/grid'
-import { cellWhereText, columnLabel, gridDimensions, keyDirection, neighbour, neighbourOnPage, rowLabel, sameCell, slotOf, type Direction } from '../../lib/results'
+import { cellAt, columnValueUnavailable, gridDims } from '../../lib/grid'
+import { cellWhereText, columnLabel, keyDirection, neighbour, neighbourOnPage, rowLabel, sameCell, slotOf, type Direction } from '../../lib/results'
 import { useResults } from '../../stores/results'
 import { Badge, Button } from '../ui'
 import { saveCellImage, saveMix } from './actions'
@@ -15,7 +15,7 @@ import { ScoreLine } from './ScoreLine'
 export function FullSizeOverlay({ job }: { job: GridJob }) {
   const open = useResults((s) => s.open)
   const setOpen = useResults((s) => s.setOpen)
-  const { cols, rows } = gridDimensions(job)
+  const { cols, rows } = gridDims(job)
   const done = open ? cellAt(job, open.col, open.row)?.status === 'done' : false
   const noMix = columnValueUnavailable(job)
 

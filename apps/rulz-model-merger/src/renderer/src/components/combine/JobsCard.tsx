@@ -15,7 +15,7 @@ import { formatSize } from '../../lib/loraMerge'
 import { formatElapsed, jobElapsed } from '../../lib/merge'
 import { useCombine } from '../../stores/combine'
 import { CancelButton, Card, IconButton, StatusChip } from '../ui'
-import { copyText, useNow } from '../extract/JobsCard'
+import { copyText, useNow } from '../jobs'
 
 function Result({ job }: { job: CombineJob }) {
   const out = job.output

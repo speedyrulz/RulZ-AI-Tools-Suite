@@ -196,6 +196,9 @@ def test_adding_at_the_end_needs_a_word_boundary(caption, text, new):
 class FakeVastDialog:
     saved_key = None
 
+    def deleteLater(self):
+        pass
+
     class _Token:
         def __init__(self, v):
             self.v = v

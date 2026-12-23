@@ -654,6 +654,9 @@ class _FakeCompare:
         self.paths, self.rows, self.title = list(paths), list(rows), "Compare prompts"
         _FakeCompare.made.append(self)
 
+    def deleteLater(self):
+        pass
+
     def windowTitle(self):
         return self.title
 
@@ -701,6 +704,9 @@ def test_vast_dialog_says_clips_are_left_out(win, tmp_path, monkeypatch):
 
         def __init__(self, s, n_sel, n_all, parent=None, n_clips=0):
             seen.update(sel=n_sel, all=n_all, clips=n_clips)
+
+        def deleteLater(self):
+            pass
 
         def exec(self):
             return 0

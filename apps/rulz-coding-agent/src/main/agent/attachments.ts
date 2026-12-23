@@ -105,11 +105,16 @@ export class AttachmentStore {
     try {
       if (index !== u.index || typeof base64 !== 'string' || base64.length > Math.ceil(CHUNK / 3) * 4 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(base64)) throw new Error('Invalid upload chunk.')
       const data = Buffer.from(base64, 'base64')
-      if (!data.length || data.length > CHUNK || data.toString('base64') !== base64 || u.received + data.length > u.size) throw new Error('Invalid upload chunk size.')
-      await fs.appendFile(u.temp, data)
-      if (this.uploads.get(id) !== u) { await fs.rm(u.temp, { force: true }); throw new Error('Upload cancelled.') }
-      u.received += data.length; u.index++; u.busy = false; this.arm(u)
+      if (!data.length || data.length > CHUNK || data.toString('base64') !== base64) throw new Error('Invalid upload chunk size.')
+      await this.append(u, data)
     } catch (e) { await this.discard(u); throw e }
+  }
+  /** Adds bytes to an upload's file. The caller marked it busy, and discards it when this fails. */
+  private async append(u: Upload, data: Buffer): Promise<void> {
+    if (u.received + data.length > u.size) throw new Error('Invalid upload chunk size.')
+    await fs.appendFile(u.temp, data)
+    if (this.uploads.get(u.id) !== u) { await fs.rm(u.temp, { force: true }); throw new Error('Upload cancelled.') }
+    u.received += data.length; u.index++; u.busy = false; this.arm(u)
   }
   async end(id: string, owner: unknown): Promise<PdfAttachment> {
     const u = this.get(id, owner); u.busy = true
@@ -167,7 +172,12 @@ export class AttachmentStore {
     const { uploadId } = await this.begin(projectPath, path, st.size, owner, true)
     try {
       const data = await fs.readFile(real)
-      for (let i = 0, index = 0; i < data.length; i += CHUNK, index++) await this.chunk(uploadId, index, data.subarray(i, i + CHUNK).toString('base64'), owner)
+      // The app's own bytes: written as they are, without the base64 pieces and checks a phone's upload needs.
+      // (A file emptied meanwhile adds nothing, so end() says it is incomplete.)
+      if (data.length) {
+        const u = this.get(uploadId, owner); u.busy = true
+        await this.append(u, data)
+      }
       return await this.end(uploadId, owner)
     } catch (e) { const u = this.uploads.get(uploadId); if (u) await this.discard(u); throw e }
   }

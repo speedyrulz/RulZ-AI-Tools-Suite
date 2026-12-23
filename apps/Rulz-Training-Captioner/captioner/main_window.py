@@ -7,9 +7,9 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QKeySequence
-from PySide6.QtWidgets import (QAbstractItemDelegate, QApplication, QCheckBox, QComboBox, QDockWidget, QFileDialog, QFormLayout,
+from PySide6.QtWidgets import (QAbstractItemDelegate, QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout,
                                QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
-                               QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton, QSlider, QToolBar, QVBoxLayout,
+                               QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton, QSlider, QVBoxLayout,
                                QWidget, QHBoxLayout)
 
 import rulz_events
@@ -880,7 +880,7 @@ class MainWindow(QMainWindow):
         shown = self.proxy.rowCount()
         self.a_export.setEnabled(n > 0)
         review = f" · {self.model.review} to review" if self.model.review else ""
-        clips = sum(1 for it in self.model.items if video.is_video(it["path"])) if n else 0
+        clips = self.model.clips
         what = f"{n} files ({clips} clips)" if clips else f"{n} images"
         self.stats.setText(f"{what} · {c} captioned · {n - c} missing{review}"
                            + (f" · showing {shown}" if shown != n else ""))
@@ -906,6 +906,7 @@ class MainWindow(QMainWindow):
         m.addAction("Show in Explorer", lambda: subprocess.Popen(f'explorer /select,"{os.path.normpath(path)}"'))
         m.addAction("Remove from list", self.remove_selected)
         m.exec(self.grid.viewport().mapToGlobal(pos))
+        m.deleteLater()
 
     def _clear_selected_captions(self):
         rows = self._selected_rows()
@@ -998,6 +999,7 @@ class MainWindow(QMainWindow):
         dlg = BulkEditDialog(self._captions, self._apply_changes, len(self._selected_rows()),
                              self.proxy.rowCount(), action, self)
         dlg.exec()
+        dlg.deleteLater()  # its parent, the window, would keep it until the app closes (here and below)
 
     def mark_checked(self):
         rows = [r for r in self._selected_rows() if self.model.items[r].get("issues")]
@@ -1060,8 +1062,10 @@ class MainWindow(QMainWindow):
         if self.frame.open_side("settings"):  # the new look: a side panel
             return
         dlg = SettingsDialog(self.current_settings(), self)
-        if dlg.exec():
-            self.apply_settings(dlg.result_settings())
+        s = dlg.result_settings() if dlg.exec() else None
+        dlg.deleteLater()
+        if s is not None:
+            self.apply_settings(s)
 
     def apply_settings(self, s):
         """Use and save the settings from Settings (the dialog, or the new look's side panel)."""
@@ -1081,10 +1085,9 @@ class MainWindow(QMainWindow):
         main = {"system": self.sys_edit.toPlainText(), "user": self.user_edit.toPlainText().strip(),
                 "prefix": s["prefix"], "suffix": s["suffix"], "trigger": s["trigger"]}
         dlg = FolderSettingsDialog(s.get("folder_settings") or {}, folders, main, self)
-        if not dlg.exec():
-            return
-        table = dlg.result_table()
-        if table == (self.s.get("folder_settings") or {}):
+        table = dlg.result_table() if dlg.exec() else None
+        dlg.deleteLater()
+        if table is None or table == (self.s.get("folder_settings") or {}):
             return
         self.s["folder_settings"] = table  # a new object: a job already running keeps the table it started with
         self._apply_review_options()
@@ -1367,9 +1370,11 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Settings", "Add at least one endpoint URL in Settings.")
             return
         dlg = RecaptionDialog(len(rows), self.prompts, s["max_tokens"], self)
-        if not dlg.exec() or self._busy():
+        choice = dlg.choice() if dlg.exec() else None
+        dlg.deleteLater()
+        if choice is None or self._busy():
             return
-        prompt, max_tokens = dlg.choice()
+        prompt, max_tokens = choice
         system, user = ((prompt["system"], prompt["user"].strip()) if prompt
                         else (self.sys_edit.toPlainText(), self.user_edit.toPlainText().strip()))
         # only this job gets the token limit: self.s and the settings file keep their own
@@ -1411,6 +1416,7 @@ class MainWindow(QMainWindow):
             note.setWordWrap(True)
             dlg.layout().insertWidget(1, note)
         dlg.exec()
+        dlg.deleteLater()
 
     def _compare_endpoints(self):
         """The endpoints Compare may use right now ([] when none: managed servers not loaded yet)."""
@@ -1461,6 +1467,7 @@ class MainWindow(QMainWindow):
             dlg.setWindowTitle(f"{dlg.windowTitle()} ({clips} clip(s) left out: Compare works on images only)")
             self.statusBar().showMessage(f"Compare prompts left out {clips} clip(s): it works on images only", 6000)
         dlg.exec()
+        dlg.deleteLater()
 
     def _compare_cut_off(self, path, text):
         """Compare prompts saved a caption that hit the token limit: warn and mark it, as a job does."""
@@ -1521,8 +1528,10 @@ class MainWindow(QMainWindow):
             return
         self._commit_open_editors()
         self._apply_search()
-        RemoveBannedDialog(self._captions, self._apply_changes, len(self._selected_rows()),
-                           self.proxy.rowCount(), words, self).exec()
+        dlg = RemoveBannedDialog(self._captions, self._apply_changes, len(self._selected_rows()),
+                                 self.proxy.rowCount(), words, self)
+        dlg.exec()
+        dlg.deleteLater()
 
     def _run_engine(self, eps, paths, system, user, s):
         self.progress.setVisible(True)
@@ -1697,6 +1706,7 @@ class MainWindow(QMainWindow):
         every, more = video.split_clips(self._job_rows("all", s), path_of)  # vast.ai captions images only
         dlg = VastDialog(s, len(sel), len(every), self, **({"n_clips": max(clips, more)} if clips or more else {}))
         accepted = dlg.exec()
+        dlg.deleteLater()  # once this method is done: what was chosen is still read below
         changed = False
         if dlg.saved_key:
             self.s["vast_api_key"], changed = dlg.saved_key, True
@@ -1736,6 +1746,7 @@ class MainWindow(QMainWindow):
         box.addButton("Keep going", QMessageBox.RejectRole)
         run_id = self.vast_job_run
         box.exec()
+        box.deleteLater()
         if box.clickedButton() in (destroy, stop):
             action = "destroy" if box.clickedButton() is destroy else "stop"
             # the run may have ended while the box was open (and never cancel another one started since)
@@ -1821,6 +1832,7 @@ class MainWindow(QMainWindow):
         favorite = box.addButton("Favorite", QMessageBox.ActionRole)
         ignore = box.addButton("Ignore this machine", QMessageBox.ActionRole)
         box.exec()
+        box.deleteLater()
         clicked = box.clickedButton()
         if clicked in (ignore, favorite):  # only changes the shared lists; the run and the instance are untouched
             self.ignore_run_machine(run, key, favorite=clicked is favorite)
@@ -1909,6 +1921,7 @@ class MainWindow(QMainWindow):
         if more:  # also Esc and the X
             box.setEscapeButton(box.addButton("Leave all", QMessageBox.RejectRole))
         box.exec()
+        box.deleteLater()
         clicked = box.clickedButton()
         if clicked is forget:
             if QMessageBox.question(

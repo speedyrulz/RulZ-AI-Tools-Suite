@@ -29,10 +29,11 @@ function serverChip(state: ServerState | null): { tone: StatusTone; label: strin
   }
 }
 
-/** GPU list, refreshed every 3 s while the page is visible. */
-function useGpus(): GpuInfo[] {
+/** GPU list, refreshed every 3 s while the page is visible and `enabled` (each read starts nvidia-smi). */
+function useGpus(enabled: boolean): GpuInfo[] {
   const [gpus, setGpus] = useState<GpuInfo[]>([])
   useEffect(() => {
+    if (!enabled) return
     let alive = true
     let warned = false
     let timer: number | undefined
@@ -56,7 +57,7 @@ function useGpus(): GpuInfo[] {
       alive = false
       window.clearTimeout(timer)
     }
-  }, [])
+  }, [enabled])
   return gpus
 }
 
@@ -65,7 +66,8 @@ export function ServerPage() {
   const serverState = useApp((s) => s.serverState)
   const patchSettings = useApp((s) => s.patchSettings)
   const refreshStatus = useApp((s) => s.refreshStatus)
-  const gpus = useGpus()
+  // Only the card of the own server shows the GPUs.
+  const gpus = useGpus(settings?.connection.mode === 'own')
 
   const [report, setReport] = useState<PreflightReport | null>(null)
   const [reportAt, setReportAt] = useState(0)

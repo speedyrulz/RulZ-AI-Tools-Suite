@@ -374,8 +374,8 @@ class MainWindow(QMainWindow):
         """A slider, the mirror switch or the matched input person changed: the compare view
         scores its reference again with them."""
         compare = self.compare
-        if compare is None or compare.current_entry() is None:
-            return
+        if compare is None or not compare.isVisible() or compare.current_entry() is None:
+            return  # (a closed one is filled again by open_compare)
         if self._analysis is None or self._person is None:
             return
         compare.update_scoring(list(self._analysis.people), self._person,
@@ -770,7 +770,8 @@ class MainWindow(QMainWindow):
     def _on_settings_applied(self, changed: dict) -> None:
         """``changed`` holds only the fields the user changed in the dialog. Only those are written
         to the settings (a command-line value stays out of the file unless its field was changed)
-        and only a changed engine, card or idle time restarts the engine."""
+        and only a changed engine or card restarts the engine: a new idle time goes to the one
+        that is running, so its loaded model, a running analysis and the results stay."""
         s = self.settings
         for key in ("engine", "device", "idle_minutes", "theme"):
             if key in changed:
@@ -781,7 +782,11 @@ class MainWindow(QMainWindow):
             self.set_theme(changed["theme"], save=False)
         if changed:
             self._save_settings()
-        if any(k in changed for k in ("engine", "device", "idle_minutes")):
+        if "engine" not in changed and "device" not in changed:
+            if "idle_minutes" in changed:
+                self.idle_minutes = changed["idle_minutes"]
+                self.host.set_idle_minutes(self.idle_minutes)
+        else:
             self._apply_engine(
                 changed.get("engine", self.engine), changed.get("device", self.device),
                 changed.get("idle_minutes", self.idle_minutes),

@@ -7,6 +7,7 @@ import type { Computer } from '../lib/computers'
 import { isNative, loadPref, onActiveChange, savePref } from '../lib/native'
 import { Notifier, type NotifyContext, type Observation } from '../lib/notifier'
 import type { NotificationPress, WaitingButtons } from '../lib/notificationAnswer'
+import { runningTask } from '../lib/projectState'
 import { link } from '../lib/remote'
 import { combinedStatus, routePress, selectedStatus, watchStatus, type ComputerStatus, type PressTarget } from '../lib/watchers'
 import { useLink } from './link'
@@ -195,7 +196,7 @@ export const useAlerts = create<AlertsState>((set, get) => {
     const c = computerOf(useLink.getState().currentId!)
     if (!c) return
     const ws = useWorkspace.getState()
-    const task = [...ws.tasks].reverse().find((t) => t.outcome === 'running')
+    const task = runningTask(ws.tasks)
     const o: Observation = {
       project: ws.project ? { path: ws.project.path, name: ws.project.name } : null,
       running: ws.running,
@@ -226,7 +227,7 @@ export const useAlerts = create<AlertsState>((set, get) => {
           ? {
               project: ws.project?.name,
               running: ws.running,
-              task: [...ws.tasks].reverse().find((t) => t.outcome === 'running')?.title,
+              task: runningTask(ws.tasks)?.title,
               doing: ws.status.phase === 'idle' ? undefined : ws.status.text,
               prompt: ws.prompt
             }

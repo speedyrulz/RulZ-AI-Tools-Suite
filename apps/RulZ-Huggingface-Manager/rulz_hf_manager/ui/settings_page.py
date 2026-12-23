@@ -200,7 +200,7 @@ async def settings_page() -> None:
                 except OSError as e:
                     notify_error(e)
                     return
-                if not open_folder(d):
+                if not await run.io_bound(open_folder, d):
                     ui.notify(f'Folder: {d}')
 
         # ------------------------------------------------------------------ appearance & behaviour

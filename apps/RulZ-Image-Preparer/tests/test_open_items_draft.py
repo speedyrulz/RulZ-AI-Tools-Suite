@@ -259,7 +259,8 @@ class DraftTests(_Editor):
                 app.processEvents()
                 time.sleep(0.01)
         self.assertIsNone(self.ed._draft_shown)
-        self.assertEqual(self.proc_size(), (320, 200))
+        self.assertIsNone(self.proc_size())  # nothing to change: the view draws the new picture itself
+        self.assertEqual((self.ed.view._orig.width(), self.ed.view._orig.height()), (320, 200))
         self.assertEqual(self.ed.message.text(), "")
 
     def _settle_then_hold(self, **custom):

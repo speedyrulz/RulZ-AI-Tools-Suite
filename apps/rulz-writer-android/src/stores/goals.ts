@@ -66,7 +66,6 @@ export function countSave(done: SaveWatch, now: number = Date.now()): void {
   if (words <= 0) return
   const s = useGoals.getState()
   const next = addWords(data(s), words, now)
-  if (next === data(s)) return
   useGoals.setState({ days: next.days })
   void save()
 }

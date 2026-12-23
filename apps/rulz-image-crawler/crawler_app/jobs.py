@@ -463,11 +463,14 @@ class Crawl(rj.Step):
                 skip_seen_from=SEED if seeded else None, use_signin=bool(url) and s["signIn"])
             run = RunManager(settings, svc, browser).create(opts)
             job.progress("Starting the search")
-            restarts, shown, last, near_to = 0, None, 0.0, {}
+            restarts, shown, last, near_to, have, counted = 0, None, 0.0, {}, 0, -1
             while not run.finished:
                 job.check_stop()
                 await asyncio.sleep(0.2)
-                have = _count(_merge(earlier, search, run.storage.entries_copy() if run.storage else [], near_to))
+                entries = run.storage.entries_copy() if run.storage else []
+                if len(entries) != counted:  # every save adds an entry, also one that hides another
+                    counted = len(entries)
+                    have = _count(_merge(earlier, search, entries, near_to))
                 if have >= s["most"]:
                     run.cancel()
                     break

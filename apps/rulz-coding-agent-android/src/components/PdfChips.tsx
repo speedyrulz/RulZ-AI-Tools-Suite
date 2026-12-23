@@ -21,13 +21,13 @@ export function SentPdfChip({ pdf }: { pdf: PdfAttachment }) {
 }
 
 /** The PDFs waiting to go with the next message, above the text box. */
-export function PdfChips({ className }: { className?: string }) {
+export function PdfChips() {
   const chips = usePdf((s) => s.chips)
   const remove = usePdf((s) => s.remove)
   const retry = usePdf((s) => s.retry)
   if (!chips.length) return null
   return (
-    <ul className={className ?? 'mb-2.5 space-y-2'} aria-label="PDFs to send">
+    <ul className="mb-2.5 space-y-2" aria-label="PDFs to send">
       {chips.map((c) => {
         const uploading = c.state === 'uploading' || c.state === 'queued'
         const pct = c.bytes ? Math.round((c.sent / c.bytes) * 100) : 0

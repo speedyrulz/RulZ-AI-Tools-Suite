@@ -3,11 +3,11 @@ import { useEffect, useState } from 'react'
 import { axisLabel, gridRowLabel, recipeForCell, recipeForValue, type GridCell, type GridCellRef, type GridJob } from '@shared/grid'
 import { call } from '../../lib/api'
 import { cn } from '../../lib/format'
-import { GRID_STATUS, cellAt, cellPlaceText, cellsToFetch, clampPage, columnValueUnavailable, cellFraction, cellsDone, formatDate, gridDims, gridDimsText, hasFailedImages, imageKey, missingImages, pageCells, pageForGrid, pickShownGrid, promptHeader, seedText } from '../../lib/grid'
+import { GRID_STATUS, cellAt, cellPlaceText, cellsToFetch, clampPage, columnValueUnavailable, cellFraction, cellsDone, doneImageKeys, formatDate, gridDims, gridDimsText, hasFailedImages, imageKey, missingImages, pageCells, pageForGrid, pickShownGrid, promptHeader, seedText } from '../../lib/grid'
 import { pageRows, yRowLabel } from '../../lib/results'
 import { saveGridImage } from '../results/actions'
 import { useApp } from '../../stores/app'
-import { useGrid } from '../../stores/grid'
+import { protectImages, useGrid } from '../../stores/grid'
 import { useMerge } from '../../stores/merge'
 import { Button, CancelButton, Card, StatusChip, Tooltip } from '../ui'
 import { PageSwitch } from './PageSwitch'
@@ -73,6 +73,11 @@ export function GridResultCard() {
   const job = pickShownGrid(grids, selectedId)
   const jobId = job?.id
   const page = job ? clampPage(job.request, pageForGrid(pageWanted, jobId)) : 0
+
+  // The images of the page shown stay in the cache while it is shown.
+  useEffect(() => {
+    if (job) return protectImages(doneImageKeys(job, pageCells(job.request, page)))
+  }, [job, page])
 
   // Fetch the images of the page shown as they appear (the other pages are fetched when they are opened). Images still
   // waiting for a turn when the page or the sweep changes are dropped, and asked for again when their page is shown again.

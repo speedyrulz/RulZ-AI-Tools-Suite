@@ -18,7 +18,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import threading
 import time
 import uuid
@@ -27,7 +26,7 @@ from typing import Any, Awaitable, Callable
 
 from image_detection import ModelServerDown
 
-from .storage import REPLACE_TRIES, _unlink_quietly, json_bytes
+from .storage import _unlink_quietly, json_bytes, move_aside, replace_retrying
 
 log = logging.getLogger("crawler_app.queue")
 
@@ -107,13 +106,8 @@ class QueueStore:
             if all(_item_ok(e) for e in doc["items"]):
                 self.items = [self._fresh(e) for e in doc["items"]]
                 return
-        aside = self.path.with_name(f"{self.path.name}.bad-{time.strftime('%Y%m%d-%H%M%S')}")
-        n = 2
-        while aside.exists():
-            aside = self.path.with_name(f"{self.path.name}.bad-{time.strftime('%Y%m%d-%H%M%S')}-{n}")
-            n += 1
         try:
-            os.replace(self.path, aside)
+            aside = move_aside(self.path)
         except OSError as e:
             log.warning("%s is damaged and could not be moved aside: %s", self.path, e)
             self.readonly = True  # never overwritten
@@ -141,14 +135,7 @@ class QueueStore:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             tmp.write_bytes(json_bytes({"version": VERSION, "items": self.items}, indent=2))
-            for attempt in range(REPLACE_TRIES):
-                try:
-                    os.replace(tmp, self.path)
-                    return
-                except PermissionError:
-                    if attempt == REPLACE_TRIES - 1:
-                        raise
-                    time.sleep(0.05)
+            replace_retrying(tmp, self.path)
         except OSError as e:
             _unlink_quietly(tmp)
             raise QueueError(500, f"Could not save the queue: {e}")
@@ -168,11 +155,6 @@ class QueueStore:
                 "paused": self.paused,
                 "readonly": self.readonly,
             }
-
-    def get(self, item_id: str) -> dict[str, Any] | None:
-        with self._lock:
-            i = self._find(item_id)
-            return dict(self.items[i]) if i >= 0 else None
 
     def add(self, request: dict[str, Any], scheme_guessed: bool, label: str) -> dict[str, Any]:
         with self._lock:

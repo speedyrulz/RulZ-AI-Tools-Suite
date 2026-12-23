@@ -49,9 +49,6 @@ def test_the_send_dialog_reads_the_instance_afresh(monkeypatch):
     async def main():
         vast.save_attached(DIRECT)
         await page.open('/t-send-fresh-186')
-        # What Attach / Test cached a moment ago: no transfer running, little space.
-        vast_page._info.update(conn=vast_page._info_key(DIRECT), at=time.time(),
-                               info={'gpus': ['RTX'], 'workspace': {'free': 1, 'total': 2}, 'running': 0})
         page.hook = hook
 
         async def dialog():

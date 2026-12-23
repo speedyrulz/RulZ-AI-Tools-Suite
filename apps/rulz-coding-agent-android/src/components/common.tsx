@@ -30,8 +30,12 @@ export function RentalBadge({ model }: { model: Pick<ModelInfo, 'rental'> }) {
   )
 }
 
+/** The models to choose from: ready ones first, then by name. */
+export const sortedModels = (models: ModelInfo[]): ModelInfo[] =>
+  [...models].sort((a, b) => Number(b.loaded) - Number(a.loaded) || a.id.localeCompare(b.id))
+
 export function ModelSelect({ models, value, onChange }: { models: ModelInfo[]; value: string; onChange: (id: string) => void }) {
-  const sorted = [...models].sort((a, b) => Number(b.loaded) - Number(a.loaded) || a.id.localeCompare(b.id))
+  const sorted = sortedModels(models)
   return (
     <Select value={value} onChange={(e) => onChange(e.target.value)}>
       {!models.some((m) => m.id === value) && <option value={value}>{value ? modelLabel(value) : 'Choose a model'}</option>}

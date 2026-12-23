@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { CLOUD_NOTE, chooseModel, cloudOf, modeHeaders, pickDefaultModel, practiceScope, reloadOffer, rentalOf, triesText } from '../src/shared/modes'
 import type { AppSettings, ConnectionInfo, ModelInfo, ModelModes, ModeSettings } from '../src/shared/types'
 import { DEFAULT_SETTINGS } from '../src/shared/defaults'
-import { batchGate, batchRentalGate, chosenRentalGone, createModesStore, isUnknownChannel, openingSettingsFor, type ModesDeps } from '../src/lib/modeLogic'
+import { batchGate, chosenRentalGone, createModesStore, isUnknownChannel, openingSettingsFor, type ModesDeps } from '../src/lib/modeLogic'
 
 describe('OpenRouter choice', () => {
   it('requires a remembered explicit choice', () => {
@@ -231,17 +231,6 @@ describe('"Settings for" opening choice', () => {
   })
 })
 
-describe('the rental yes for a batch run', () => {
-  const rental = { label: 'RTX 5090', reconnecting: false }
-  it('needs the switch on before Start, and sends rentalOk only then', () => {
-    expect(batchRentalGate(rental, false)).toEqual({ needsYes: true, canStart: false, rentalOk: false })
-    expect(batchRentalGate(rental, true)).toEqual({ needsYes: true, canStart: true, rentalOk: true })
-  })
-  it('asks nothing for a local model, even with the switch left on', () => {
-    expect(batchRentalGate(undefined, true)).toEqual({ needsYes: false, canStart: true, rentalOk: false })
-  })
-})
-
 describe('the yes for a batch run, knowing OpenRouter', () => {
   const rental = { label: 'RTX 5090', reconnecting: false }
   const cloud = { provider: 'openrouter', free: false }
@@ -251,13 +240,9 @@ describe('the yes for a batch run, knowing OpenRouter', () => {
     expect(batchGate({ cloud }, false)).toEqual({ needsYes: true, canStart: false, rentalOk: false, kind: 'cloud' })
     expect(batchGate({ cloud }, true)).toEqual({ needsYes: true, canStart: true, rentalOk: true, kind: 'cloud' })
   })
-  it('asks nothing for a local model, even with the switch left on, and agrees with the rental-only gate', () => {
+  it('asks nothing for a local model, even with the switch left on', () => {
     expect(batchGate({}, true)).toEqual({ needsYes: false, canStart: true, rentalOk: false, kind: null })
     expect(batchGate(undefined, true)).toEqual({ needsYes: false, canStart: true, rentalOk: false, kind: null })
-    for (const yes of [false, true]) {
-      const { kind: _kind, ...gate } = batchGate({ rental }, yes)
-      expect(gate).toEqual(batchRentalGate(rental, yes))
-    }
   })
   it('an OpenRouter model is no rental: no rental header, no rental choice, its own note', () => {
     const info: ModelInfo = { id: 'openrouter/x', loaded: true, cloud }

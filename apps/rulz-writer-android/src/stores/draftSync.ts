@@ -7,6 +7,7 @@ import { isLocked, lockFile, lockKey } from '../lib/fileLock'
 import { errorMessage } from '../lib/format'
 import { entryPath, flatScenes, scenePath } from '../lib/outlineOps'
 import { link } from '../lib/remote'
+import { GONE_ENTRY, GONE_SCENE } from '../lib/waiting'
 import { allDrafts, draftAt, editorHolds, forgetDraftAt, hasDraftNow, loadDrafts, noteOnDraft, onLetGo, resyncEditors, useDrafts } from './editor'
 import { countSave } from './goals'
 import { currentComputer, linkedComputerId, useLink } from './link'
@@ -57,8 +58,6 @@ export const useDraftSync = create<DraftSyncStore>(() => ({ sending: null }))
 const EARLIER = 'Found on this phone beside a newer text of the same file. Copy what you need from it, then throw it away.'
 const OLD_FORMAT = 'Written with an older version of the app. Open it to go on with it.'
 const CHANGED = 'It changed on your computer too. Open it to choose which text to keep.'
-const GONE_SCENE = 'This scene was removed on your computer. Restoring it there from the trash sends this text.'
-const GONE_ENTRY = 'This entry was removed on your computer. Open it to make it again, or copy the text.'
 
 // ---- the connection --------------------------------------------------------------------------------------------------
 

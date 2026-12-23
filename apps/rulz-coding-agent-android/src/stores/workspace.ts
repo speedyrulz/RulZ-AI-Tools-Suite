@@ -318,9 +318,12 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     },
 
     create: async (name, parentDir) => {
+      const seq = changeSeq
       try {
-        apply(await invoke('projects:create', name, parentDir))
-        useUi.getState().go('workspace')
+        const state = await invoke('projects:create', name, parentDir)
+        // As in open: the computer announced the new project already, and that state is as new as this one or newer.
+        if (seq === changeSeq) apply(state, isMine(state.project.path))
+        if (isMine(state.project.path)) useUi.getState().go('workspace')
         return true
       } catch (e) {
         toast.error(errorMessage(e))

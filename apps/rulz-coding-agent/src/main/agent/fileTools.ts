@@ -296,8 +296,9 @@ interface DecodedFile {
  * A file's text, with the way back to its bytes so that an edit can leave the others alone. UTF-16
  * (what `>` writes in Windows PowerShell 5.1) is read as such. In a file that isn't valid UTF-8, the
  * bytes that aren't are read as Windows-1252 (what its Set-Content writes): some files hold both.
+ * `skipBinary`: a binary file's text isn't wanted (reading, searching), so none is worked out: that is slow for pictures.
  */
-function decodeFile(buf: Buffer): DecodedFile {
+function decodeFile(buf: Buffer, opts: { skipBinary?: boolean } = {}): DecodedFile {
   const binary = looksBinary(buf)
   const bom16 = buf.length >= 2 && ((buf[0] === 0xff && buf[1] === 0xfe) || (buf[0] === 0xfe && buf[1] === 0xff))
   const wide = binary || bom16 ? textEncoding(buf) : null
@@ -307,6 +308,7 @@ function decodeFile(buf: Buffer): DecodedFile {
     const text = swap(buf.subarray(skip, buf.length - ((buf.length - skip) % 2))).toString('utf16le')
     if (!text.includes('\0')) return { text, binary: false, byteAt: (i) => skip + i * 2, encode: (t) => swap(Buffer.from(t, 'utf16le')) }
   }
+  if (binary && opts.skipBinary) return { text: '', binary, byteAt: () => 0, encode: () => null }
   const utf8 = buf.toString('utf8')
   // Broken bytes are read as U+FFFD, which the file may also really hold.
   if (!utf8.includes('\ufffd') || Buffer.from(utf8, 'utf8').equals(buf)) {
@@ -404,7 +406,7 @@ export async function searchText(
     } catch {
       return []
     }
-    const file = decodeFile(buf)
+    const file = decodeFile(buf, { skipBinary: true })
     if (file.binary) {
       skipped.binary++
       return []
@@ -470,7 +472,7 @@ export async function readFile(
     if (opts.pdfHint && /\.pdf$/i.test(target.rel)) return fail(`"${target.rel}" is a PDF, which read_file can't show. Use read_pdf with the path "${target.rel}" to read its text.`)
     if (st.size > MAX_READ_BYTES) return fail(`"${target.rel}" is too large to read (${formatSize(st.size)}).`)
     const buf = await fs.readFile(target.abs)
-    const file = decodeFile(buf)
+    const file = decodeFile(buf, { skipBinary: true })
     if (file.binary) return fail(`"${target.rel}" is not a text file (${formatSize(st.size)}), so it can't be read as text.`)
     const lines = file.text.replace(/^﻿/, '').split(/\r?\n/)
     if (lines.length > 1 && lines[lines.length - 1] === '') lines.pop()

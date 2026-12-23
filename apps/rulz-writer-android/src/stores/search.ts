@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import type { NovelOutline, NovelSaveResult, NovelTextFile } from '@shared/novel'
 import { isDirty } from '../lib/autosave'
 import { errorMessage } from '../lib/format'
-import { loadPref, savePref } from '../lib/native'
+import { loadPref, removePref, savePref } from '../lib/native'
 import { flatScenes, scenePath } from '../lib/outlineOps'
 import { link } from '../lib/remote'
 import { computerText, findMatches, planReplace, snippet, type ReplacePlan, type SearchOptions, type Snippet } from '../lib/search'
@@ -83,9 +83,24 @@ export interface SceneRef {
   sceneTitle: string
 }
 
+/**
+ * One match. The sheet shows a few of each scene, and a search for a short word finds hundreds of thousands, so its
+ * snippet is only made when it is asked for (from the text that was searched, which the places are of).
+ */
+export class Hit {
+  constructor(
+    private readonly text: string,
+    readonly from: number,
+    readonly to: number
+  ) {}
+  get snippet(): Snippet {
+    return snippet(this.text, this.from, this.to)
+  }
+}
+
 export interface SceneHits extends SceneRef {
   count: number
-  hits: { from: number; to: number; snippet: Snippet }[]
+  hits: Hit[]
 }
 
 export interface SearchResult {
@@ -401,14 +416,15 @@ async function writeHeads(): Promise<boolean> {
   const keys = stale
   stale = []
   const ok = await queueWrite(HEADS_KEY, heads)
-  if (ok) for (const key of keys) void queueWrite(key, null)
+  if (ok) for (const key of keys) void queue(() => removePref(key))
   else stale.push(...keys)
   return ok
 }
 
 /** Queues a Preferences write; resolves false when it was not kept (only an explicit false is a failure). */
-function queueWrite(key: string, value: unknown): Promise<boolean> {
-  const run = writing.then(() => savePref(key, value)).then(
+const queueWrite = (key: string, value: unknown): Promise<boolean> => queue(() => savePref(key, value))
+function queue(write: () => Promise<boolean>): Promise<boolean> {
+  const run = writing.then(write).then(
     (ok) => ok !== false,
     () => false
   )
@@ -463,6 +479,8 @@ export const useSearch = create<SearchStore>((set, get) => {
   }
   const patchEntry = (rec: ReplaceRecord, head: EntryHead, patch: Partial<EntryHead>): void => {
     Object.assign(head, patch)
+    // Undo is done with this scene, so nothing reads its texts again.
+    if (patch.state === 'undone' || patch.state === 'kept') stale.push(textsKey(rec.id, head.n))
     void commit(rec)
   }
   /** The replace changed this scene: from now on Undo is of this replace, and the one before it is forgotten. */
@@ -968,7 +986,7 @@ export const useSearch = create<SearchStore>((set, get) => {
         const ms = findMatches(text, query, options)
         if (!ms.length) continue
         total += ms.length
-        scenes.push({ ...ref, count: ms.length, hits: ms.map((m) => ({ from: m.from, to: m.to, snippet: snippet(text, m.from, m.to) })) })
+        scenes.push({ ...ref, count: ms.length, hits: ms.map((m) => new Hit(text, m.from, m.to)) })
       }
       const order = new Map(refs.map((r, i) => [r.path, i]))
       unread.sort((x, y) => (order.get(x.ref.path) ?? 0) - (order.get(y.ref.path) ?? 0))

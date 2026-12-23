@@ -35,7 +35,7 @@ class FakeSocket {
     const msg = JSON.parse(data) as { t: string; id: string; channel: string }
     this.sent.push(msg)
     // The computer answers the phone's keep-alive check.
-    if (msg.channel === 'server:status') this.reply({ t: 'result', id: msg.id, ok: true, value: {} })
+    if (msg.channel === 'app:info') this.reply({ t: 'result', id: msg.id, ok: true, value: {} })
   }
   close(): void {
     this.readyState = 3

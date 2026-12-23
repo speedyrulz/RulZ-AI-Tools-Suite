@@ -28,6 +28,12 @@ from .theme import ICON_URL, STATIC, PageLook
 
 log = logging.getLogger(__name__)
 
+# While a scan, hashing or a file action runs: a redraw that took longer than REDRAW_SLOW seconds is followed by a pause
+# of REDRAW_SPACING times its length (at most REDRAW_WAIT_MAX seconds).
+REDRAW_SLOW = 0.2
+REDRAW_SPACING = 5
+REDRAW_WAIT_MAX = 15.0
+
 
 class ModelLibraryPage:
     """Builds and coordinates the top bar, tabs, and live scan/hash progress."""
@@ -62,8 +68,6 @@ class ModelLibraryPage:
         self._last_scan_running = False
         self._shown_scan_errors: tuple[str, ...] = ()  # the scan errors already reported to this page
         self._last_hash_running = False
-        self._last_hash_done = -1
-        self._last_action_running = False
         self._seen_action_time: float | None = None
         self._busy = False
         self._notice_box: Any = None
@@ -75,6 +79,7 @@ class ModelLibraryPage:
         self._search_handle: Any = None  # the wait before a typed search is applied
         self._search_applied = ''
         self._last_view_version: Any = None
+        self._redraw_not_before = 0.0  # monotonic: a big library's redraws are spaced out while a job runs
 
         # 0.12.0: the look (the new one is a preview). The frame of the new look, its running card's Pause button
         self.frame: NewFrame | None = None
@@ -112,6 +117,7 @@ class ModelLibraryPage:
         self.library_tab.clear_search_box = self._clear_search_box
         self.duplicates_tab = DuplicatesTab(self.library, on_inspect=self._inspect_file, actions=self.actions)
         self.problems_tab = ProblemsTab(self.library, on_inspect=self._inspect_file)
+        self.duplicates_tab.lazy = self.problems_tab.lazy = True  # their cards are drawn when the tab is opened
         self.space_tab = SpaceTab(self.library, on_inspect=self._inspect_file, on_goto=self._switch_tab)
         self.holding_tab = HoldingTab(self.library, self.actions, on_count=self._set_holding_count)
         if callable(getattr(self.library, 'runs_view', None)):
@@ -283,7 +289,6 @@ class ModelLibraryPage:
         self._apply_search(text)
         if lib is not None:
             lib.refresh()
-            lib.refresh_detail()
         place = str(carry.get('place') or 'library')
         missing = (place == 'runs' and self.runs_tab is None) or (place == 'inbox' and self.inbox_tab is None)
         if place != 'library' and not missing:
@@ -314,9 +319,13 @@ class ModelLibraryPage:
             self.tabs.set_value(name)
 
     def _inspect_file(self, key: str) -> None:
-        if self.library_tab is not None:
+        if self.library_tab is None:
+            return
+        if self.tabs is not None and self.tabs.value != 'library':
+            self.library_tab.selected_key = key  # opening the tab draws the panel
+            self._switch_tab('library')
+        else:
             self.library_tab.select_file(key)
-        self._switch_tab('library')
 
     def _on_search(self, value: str | None) -> None:
         """The search box changed. Typing waits until the user stops for DEBOUNCE_SECONDS (each keystroke starts the
@@ -367,8 +376,10 @@ class ModelLibraryPage:
             self._search_input.set_value('')
 
     def _on_tab_change(self, tab_name: str | None) -> None:
+        if self.settings_tab is not None:
+            self.settings_tab.set_active(tab_name == 'settings')
         if tab_name == 'library' and self.library_tab is not None:
-            self.library_tab.refresh()
+            self.library_tab.refresh_opened()
         elif tab_name == 'duplicates' and self.duplicates_tab is not None:
             self.duplicates_tab.refresh()
         elif tab_name == 'problems' and self.problems_tab is not None:
@@ -965,13 +976,21 @@ class ModelLibraryPage:
             or version is None
             or version != self._last_view_version
         )
+        job_ended = (self._last_scan_running and not scan_running) or (self._last_hash_running and not hash_running)
         self._last_scan_running = scan_running
         self._last_hash_running = hash_running
-        self._last_hash_done = done_bytes
 
-        if should_refresh:
+        # A running job changes the version all the time (every hashed or moved file). A redraw that took long is then
+        # not repeated on each tick: the version stays "not drawn", so the change is drawn a little later, and at the
+        # latest when the job ends.
+        started = time.monotonic()
+        wait = (scan_running or hash_running or act_running) and not job_ended and started < self._redraw_not_before
+        if should_refresh and not wait:
             self._last_view_version = version
             self._refresh_all_data(force=False)
+            ended = time.monotonic()
+            took = ended - started
+            self._redraw_not_before = ended + min(REDRAW_SPACING * took, REDRAW_WAIT_MAX) if took > REDRAW_SLOW else 0.0
 
         # A file action ended (not one that was already over when the page loaded): say how it went, redraw
         last = act.get('last') if isinstance(act.get('last'), dict) else None
@@ -988,7 +1007,6 @@ class ModelLibraryPage:
             self._refresh_all_data()
             if self.holding_tab is not None:
                 self.holding_tab.refresh()
-        self._last_action_running = act_running
 
 
 CARRY: dict[str, dict[str, Any]] = {}  # switching the look: token -> what the page showed (taken once)

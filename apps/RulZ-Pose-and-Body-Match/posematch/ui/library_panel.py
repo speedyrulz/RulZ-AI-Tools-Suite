@@ -300,8 +300,7 @@ class LibraryPanel(QFrame):
             self._show_error(self._problem(exc))
             return
         self._show_error("")
-        self.refresh()
-        self.library_edited.emit()
+        self._reread_after_edit()
 
     def confirm_remove_library(self) -> None:
         name = self.current_library()
@@ -324,8 +323,14 @@ class LibraryPanel(QFrame):
             return
         self.summary.setVisible(False)
         self._show_error("")
-        self.refresh()
-        self.library_edited.emit()
+        self._reread_after_edit()
+
+    def _reread_after_edit(self) -> None:
+        """Read the libraries again after a removal, with one signal: library_selected (from
+        ``refresh``) when another library is chosen now, else library_edited. The window reads the
+        references again for either."""
+        if not self.refresh():
+            self.library_edited.emit()
 
     # -- analysing --------------------------------------------------------------------------
     def _on_analyse(self) -> None:

@@ -1,5 +1,4 @@
 import { App } from '@capacitor/app'
-import { Browser } from '@capacitor/browser'
 import { Capacitor } from '@capacitor/core'
 import { Preferences } from '@capacitor/preferences'
 
@@ -80,9 +79,15 @@ export async function savePref(key: string, value: unknown): Promise<boolean> {
   }
 }
 
-export async function openInBrowser(url: string): Promise<void> {
-  if (isNative) await Browser.open({ url })
-  else window.open(url, '_blank', 'noopener')
+/** Forgets a value. Resolves false when the phone did not do it. */
+export async function removePref(key: string): Promise<boolean> {
+  try {
+    if (isNative) await Preferences.remove({ key })
+    else localStorage.removeItem(key)
+    return true
+  } catch {
+    return false
+  }
 }
 
 // Lasts for one start of the app: a reload of the page keeps it, a new start of the app does not.

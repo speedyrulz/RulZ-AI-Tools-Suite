@@ -1,15 +1,9 @@
 import { Undo2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { TaskRecord } from '@shared/types'
-import { cn } from '../lib/format'
+import { cn, formatWhen } from '../lib/format'
 import { tasksUndoneBy, useWorkspace } from '../stores/workspace'
 import { Badge, Button, Dialog } from './ui'
-
-const when = (ts: number): string => {
-  const d = new Date(ts)
-  const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
-  return d.toDateString() === new Date().toDateString() ? `Today, ${time}` : `${d.toLocaleDateString([], { day: 'numeric', month: 'short' })}, ${time}`
-}
 
 /** Every task in the project, newest first, with "Go back to before this" on each. */
 export function HistoryDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
@@ -76,7 +70,8 @@ export function HistoryDialog({ open, onOpenChange }: { open: boolean; onOpenCha
     >
       <div className="max-h-[60vh] overflow-y-auto p-2">
         {tasks.length === 0 && <p className="px-3 py-4 text-sm text-faint">No tasks yet. Each task you give me will show up here.</p>}
-        {[...tasks].reverse().map((t) => {
+        {/* Only while open: the dialog is always mounted, and the tasks change with every piece of command output. */}
+        {open && [...tasks].reverse().map((t) => {
           const canGoBack = !running && !t.undone && !!t.snapshot && t.outcome !== 'running'
           return (
             <div key={t.id} className="flex items-center gap-3 rounded-lg px-3 py-2.5 hover:bg-hover" data-testid="history-row">
@@ -90,7 +85,7 @@ export function HistoryDialog({ open, onOpenChange }: { open: boolean; onOpenCha
               >
                 <span className={cn('block truncate text-[14px]', t.undone && 'text-muted line-through')}>{t.title}</span>
                 <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-faint">
-                  {when(t.startedAt)}
+                  {formatWhen(t.startedAt)}
                   {t.files.length > 0 && <span>· {t.files.length === 1 ? '1 file changed' : `${t.files.length} files changed`}</span>}
                   {t.undone && <Badge>Undone</Badge>}
                   {!t.undone && t.outcome === 'running' && <Badge tone="accent">Working now</Badge>}

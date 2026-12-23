@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NovelTextFile } from '../src/shared/novel'
-import { canRedo, canUndo, emptyHistory, GROUP_MS, HISTORY_MAX, recordStep, recordTyping, redoStep, undoStep, type History } from '../src/lib/undo'
+import { canRedo, canUndo, emptyHistory, GROUP_MS, HISTORY_CHARS, HISTORY_MAX, recordStep, recordTyping, redoStep, undoStep, type History } from '../src/lib/undo'
 
 const prefs: Record<string, unknown> = {}
 vi.mock('../src/lib/native', () => ({
@@ -214,5 +214,20 @@ describe('undo in the editor store', () => {
     expect(store.getState().canUndo).toBe(false)
     store.getState().undo()
     expect(store.getState().buffer?.text).toBe('B.')
+  })
+})
+
+describe('the size of the history', () => {
+  it('drops the oldest steps of a very long text, and never the last one', () => {
+    const text = (n: number): string => String(n).padEnd(HISTORY_CHARS / 4, '.')
+    let hist = emptyHistory
+    for (let i = 0; i < 10; i++) hist = recordStep(hist, text(i), text(i + 1))
+    expect(hist.past).toHaveLength(4)
+    expect(undoStep(hist, text(10))!.text).toBe(text(9))
+    const huge = 'x'.repeat(HISTORY_CHARS + 1)
+    hist = recordStep(hist, huge, 'Short.')
+    expect(hist.past).toEqual([huge])
+    hist = recordStep(hist, 'Short.', 'Other.')
+    expect(hist.past).toEqual(['Short.'])
   })
 })

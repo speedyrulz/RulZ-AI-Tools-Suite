@@ -13,6 +13,7 @@ import {
   blockKeysProblem,
   buildBlockState,
   buildGridRequest,
+  capImages,
   clampSteps,
   dropGridImages,
   estimateSweep,
@@ -167,8 +168,30 @@ const MAX_CACHED_GRIDS = 3
 /** Grid ids, most recently used (an image was added for it) first. */
 const recentGrids: string[] = []
 
-/** The cache with one more image; the grid it belongs to becomes the most recently used and the images of grids
- *  beyond the newest MAX_CACHED_GRIDS (the selected grid excepted) are dropped. Shown grids reload what they miss. */
+/** Image keys in use, one list per screen or export. The pages fetch every image they miss again, so dropping one that is
+ *  shown would load it over and over. */
+const inUse = new Set<ReadonlySet<string>>()
+
+function imageInUse(key: string): boolean {
+  for (const keys of inUse) if (keys.has(key)) return true
+  return false
+}
+
+/** Keeps these images (by cache key) in the cache until the returned function is called. */
+export function protectImages(keys: Iterable<string>): () => void {
+  const mine: ReadonlySet<string> = new Set(keys)
+  inUse.add(mine)
+  return () => {
+    if (!inUse.delete(mine)) return
+    // Not at once: a page that redraws lets go of its list just before it hands in the new one.
+    queueMicrotask(() => {
+      const images = useGrid.getState().images
+      const next = capImages(images, imageInUse)
+      if (next !== images) useGrid.setState({ images: next })
+    })
+  }
+}
+
 /** Marks a grid as just used (shown, selected or its cached images read), without dropping anything yet. */
 function touchGrid(gridId: string): void {
   const at = recentGrids.indexOf(gridId)
@@ -178,14 +201,17 @@ function touchGrid(gridId: string): void {
   recentGrids.length = Math.min(recentGrids.length, MAX_CACHED_GRIDS)
 }
 
+/** The cache with one more image; the grid it belongs to becomes the most recently used. The images of grids beyond the
+ *  newest MAX_CACHED_GRIDS (the selected grid excepted) are dropped, then the oldest ones over the size cap; never an image
+ *  in use. */
 function addImage(images: Record<string, string>, selectedId: string | null, gridId: string, key: string, url: string): Record<string, string> {
   touchGrid(gridId)
   const keep = new Set(recentGrids)
   if (selectedId) keep.add(selectedId)
   const next: Record<string, string> = {}
-  for (const [k, v] of Object.entries(images)) if (keep.has(k.slice(0, k.indexOf('/')))) next[k] = v
+  for (const [k, v] of Object.entries(images)) if (keep.has(k.slice(0, k.indexOf('/'))) || imageInUse(k)) next[k] = v
   next[key] = url
-  return next
+  return capImages(next, (k) => k === key || imageInUse(k))
 }
 
 export const useGrid = create<GridStore>((set, get) => ({

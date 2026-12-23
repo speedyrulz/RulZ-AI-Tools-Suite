@@ -261,6 +261,7 @@ class LogView(QPlainTextEdit):
         self.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
         self._stream = TextStream()
         self._pending: list[str] = []
+        self._counted: tuple[tuple[str, int], int] | None = None   # count_matches: (text, log revision), result
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(40)
@@ -305,7 +306,10 @@ class LogView(QPlainTextEdit):
         if not text:
             return 0
         self._flush()
-        return self.toPlainText().lower().count(text.lower())
+        key = (text.lower(), self.document().revision())
+        if self._counted is None or self._counted[0] != key:   # Next and Previous ask again for the same log
+            self._counted = (key, self.toPlainText().lower().count(key[0]))
+        return self._counted[1]
 
     def save_to(self, path: Path) -> None:
         """Write the visible log as plain UTF-8 text. Raises OSError for the caller to show."""
@@ -465,6 +469,7 @@ class GpuSelector(QWidget):
         self._gpus: list[GpuInfo] = []
         self._names: dict[str, str] = {}   # uuid -> name of every card seen, for one that is not detected
         self._rows: dict[str, dict] = {}
+        self._built: list[tuple[str, str]] = []   # (uuid, label) of the rows made
         self._loading = False
 
         layout = QVBoxLayout(self)
@@ -509,7 +514,10 @@ class GpuSelector(QWidget):
     # -- data in ------------------------------------------------------------
     def set_profile(self, profile: Profile | None):
         self._profile = profile
-        self._rebuild()
+        if self._built and self._row_labels() == self._built:
+            self._load()   # the same cards: only the ticks and the mode change
+        else:
+            self._rebuild()
 
     def set_gpus(self, gpus: list[GpuInfo]):
         known = [g.uuid for g in self._gpus]
@@ -530,6 +538,9 @@ class GpuSelector(QWidget):
                     entries.append((ref.uuid, f"{ref.name or ref.uuid}   (not detected)", None))
         return entries
 
+    def _row_labels(self) -> list[tuple[str, str]]:
+        return [(uuid, label) for uuid, label, _info in self._entries()]
+
     def _rebuild(self):
         self._loading = True
         while self._grid.count():
@@ -541,12 +552,9 @@ class GpuSelector(QWidget):
             self._primary_group.removeButton(button)
         self._rows.clear()
 
-        profile = self._profile
-        chosen = [g.uuid for g in profile.gpus] if profile else []
-        self._names.update((g.uuid, g.name) for g in (profile.gpus if profile else []) if g.name)
-        for row, (uuid, label, _info) in enumerate(self._entries()):
+        self._built = self._row_labels()
+        for row, (uuid, label) in enumerate(self._built):
             check = QCheckBox(label)
-            check.setChecked(uuid in chosen)
             check.toggled.connect(lambda checked, uuid=uuid: self._on_check(uuid, checked))
             primary = QRadioButton("Primary")
             primary.setToolTip("The primary card is the one ComfyUI loads models on by default (cuda:0).")
@@ -564,7 +572,16 @@ class GpuSelector(QWidget):
             self._grid.addWidget(bar, row, 2)
             self._grid.addWidget(usage, row, 3)
             self._rows[uuid] = {"check": check, "primary": primary, "usage": usage, "bar": bar}
+        self._load()
 
+    def _load(self):
+        """Fill the rows from the configuration."""
+        self._loading = True
+        profile = self._profile
+        chosen = [g.uuid for g in profile.gpus] if profile else []
+        self._names.update((g.uuid, g.name) for g in (profile.gpus if profile else []) if g.name)
+        for uuid, row in self._rows.items():
+            row["check"].setChecked(uuid in chosen)
         if profile:
             self._mode_buttons[profile.gpu_mode].setChecked(True)
         self._loading = False

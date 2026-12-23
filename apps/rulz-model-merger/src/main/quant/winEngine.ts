@@ -97,6 +97,8 @@ export interface EngineSpecOptions {
   device: EngineDevice
   /** A folder put at the END of PYTHONPATH (the app's own lpips folder for a verification), so nothing is shadowed. */
   extraPythonPath?: string | null
+  /** `build` only: the checksum of the model the app just made (shaCacheText); `verify` finds its own in the run folder. */
+  shaCache?: string | null
 }
 
 /** A variable of an environment, its name matched without regard to case (as Windows does). */
@@ -133,6 +135,8 @@ export function engineSpec(s: Pick<OwnServerSettings, 'comfyDir' | 'python'>, o:
         RULZ_EXPECT_GPU_UUID: gpu?.uuid ? gpu.uuid : undefined,
         // Two cards with this name: the name alone proves nothing, so the wrapper must be able to read the UUID.
         RULZ_GPU_NAME_SHARED: gpu?.nameShared ? '1' : undefined,
+        // Never inherited: only a build whose model was just checksummed by the app has one.
+        RULZ_SHA_CACHE: o.args[0] === 'build' && o.shaCache ? o.shaCache : undefined,
         ...(o.extraPythonPath ? { PYTHONPATH: withLpipsPath(envValue(base ?? process.env, 'PYTHONPATH'), o.extraPythonPath) } : {})
       },
       base
@@ -190,6 +194,7 @@ export function onlineSpec(s: Pick<OwnServerSettings, 'comfyDir' | 'python'>, o:
         RULZ_EXPECT_GPU: undefined,
         RULZ_EXPECT_GPU_UUID: undefined,
         RULZ_GPU_NAME_SHARED: undefined,
+        RULZ_SHA_CACHE: undefined,
         RULZ_MQO_USER_DIR: comfyUserDir(o.cwd),
         MQO_COMFY_ROOT: comfyDirOf(s),
         PATH: sshFirstPath(envValue(base, 'PATH'), opensshDir(base)),
@@ -434,6 +439,35 @@ export async function sha256File(path: string, signal?: AbortSignal): Promise<st
   }
   if (signal?.aborted) throw Object.assign(new Error('The checksum was stopped.'), { name: 'AbortError' })
   return hash.digest('hex')
+}
+
+/** The engine's own checksum file in a run folder (mqo pipeline.py build_all). */
+export const SHA_CACHE_FILE = 'model.sha256.json'
+
+/** What tells one state of a file from another; bigint, because a modification time in ns does not fit a number. */
+export interface FileIdentity {
+  dev: bigint
+  ino: bigint
+  size: bigint
+  mtimeNs: bigint
+}
+
+export async function fileIdentity(path: string): Promise<FileIdentity | null> {
+  const st = await fs.stat(path, { bigint: true }).catch(() => null)
+  return st?.isFile() ? { dev: st.dev, ino: st.ino, size: st.size, mtimeNs: st.mtimeNs } : null
+}
+
+export function sameIdentity(a: FileIdentity, b: FileIdentity): boolean {
+  return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeNs === b.mtimeNs
+}
+
+/**
+ * The text of the engine's checksum file (mqo inspect_model.file_sha256): it is used only while path, size and mtime_ns
+ * all match. Null when `sha` is no sha256. Written by hand: JSON.stringify has no bigint, and a number loses digits.
+ */
+export function shaCacheText(path: string, id: Pick<FileIdentity, 'size' | 'mtimeNs'>, sha: string): string | null {
+  if (!/^[0-9a-f]{64}$/i.test(sha)) return null
+  return `{"path": ${JSON.stringify(win32.normalize(path))}, "size": ${id.size}, "mtime_ns": ${id.mtimeNs}, "sha256": "${sha.toLowerCase()}"}\n`
 }
 
 /**

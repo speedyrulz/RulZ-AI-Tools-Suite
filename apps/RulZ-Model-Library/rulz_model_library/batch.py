@@ -154,9 +154,7 @@ def problem_flags(lib, row: dict, pickles: dict | None = None) -> list:
     hf = row.get('hf')
     if isinstance(hf, dict) and hf.get('expected_sha256') and is_done and sha != hf['expected_sha256']:
         out.append('hash mismatch')
-    if pickles is None:
-        pickles = lib._index.pickle_map()
-    pickle = lib._pickle_record(row, pickles.get(row['key']))
+    pickle = lib._pickle_record(row, lib._index.get_pickle(row['key']) if pickles is None else pickles.get(row['key']))
     if pickle and pickle.get('verdict') == 'danger':
         out.append('unsafe pickle')
     return out
@@ -646,7 +644,7 @@ def run_batch(lib, bid: str, entries: list) -> None:
                 ok, code, message = False, 'changed', '%s was not moved: %s' % (item['path'], why)
                 break
             try:
-                info = lib._plan('delete', key=item['key'])
+                info = lib._plan('delete', key=item['key'], warnings=False)
             except (ValueError, OpFailed) as err:
                 ok, code = False, getattr(err, 'code', '') or 'changed'
                 message = '%s was not moved: %s' % (item['path'], getattr(err, 'message', None) or str(err))
@@ -800,14 +798,15 @@ def keep_one_plan(lib, rule: str, root_id: str = '') -> list:
     groups = lib.duplicates()
     enabled = set(lib._enabled_ids())
     off: dict = {}
-    for r in lib._index.all_files():
+    rows = {r['key']: r for r in lib._index.all_files()}
+    for r in rows.values():
         if r['root_id'] not in enabled and r.get('sha256') and r.get('hash_state') == 'done':
             off.setdefault(r['sha256'], []).append(r)
     out = []
     for g in groups:
         left, cands = [], []
         for m in g['files']:
-            why = _member_problem(lib, m, lib._index.get(m['key']))
+            why = _member_problem(lib, m, rows.get(m['key']))
             if why:
                 left.append({'key': m['key'], 'name': m['name'], 'path': m['path'], 'reason': why})
             else:
@@ -915,10 +914,16 @@ def _samples_by_step(job_dir: str) -> dict:
     return out
 
 
-def _preview_next_to(lib, side: str, path: str) -> str:
+def _preview_next_to(lib, side: str, path: str, listed: dict) -> str:
+    """listed: folder -> its names, filled here, so one view lists each model folder once."""
     try:
         local = lib._local_path(side, path)
-        for p in previews.local_candidates(local) if local else []:
+        if not local:
+            return ''
+        folder = os.path.dirname(local)
+        if folder not in listed:
+            listed[folder] = previews.folder_names(folder)
+        for p in previews.local_candidates(local, listed[folder]):
             if previews.servable(p):
                 return p
     except Exception:
@@ -962,6 +967,7 @@ def runs_view(lib) -> list:
         if isinstance(run, dict) and run.get('run_id'):
             by_run.setdefault(run['run_id'], {'run': run, 'files': []})['files'].append(r)
     out = []
+    listed: dict = {}
     folder_runs = None  # counted once, after the first _run_dir has (re)read the records
     for rid, g in by_run.items():
         if len({f['key'] for f in g['files']}) < 2:
@@ -984,7 +990,7 @@ def runs_view(lib) -> list:
                           'how': (r.get('run') or {}).get('how') or '',
                           'found': FOUND.get((r.get('run') or {}).get('how') or '', ''),
                           'shared_folder': shared and (r.get('run') or {}).get('how') == 'folder',
-                          'preview': _preview_next_to(lib, r['side'], r['path']),
+                          'preview': _preview_next_to(lib, r['side'], r['path'], listed),
                           'samples': list(samples.get(num['step'], [])) if num['trainer'] else []})
         big = float('inf')
         files.sort(key=lambda f: (f['step'] if f['step'] is not None else (f['epoch'] if f['epoch'] is not None

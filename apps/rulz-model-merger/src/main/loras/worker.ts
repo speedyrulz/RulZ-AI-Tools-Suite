@@ -31,6 +31,7 @@ async function run(req: LoraWorkerRequest): Promise<void> {
     onProgress: (done, total) => post({ type: 'progress', done, total })
   })
   const written = await writeSafetensors(req.outPath, merged.tensors, merged.metadata)
+  merged.tensors.length = 0 // on disk now: free them before the whole file is read back
   const back = await readSafetensorsFile(req.outPath)
   const verify = verifyMergedLora({ header: back.header, data: back.data }, inputs.map((i) => ({ header: i.header, data: i.data, weight: i.weight })), req.recipe)
   post({

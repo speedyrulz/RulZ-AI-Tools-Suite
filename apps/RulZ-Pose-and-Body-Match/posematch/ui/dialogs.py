@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import os
 import sqlite3
 import threading
 from pathlib import Path
@@ -134,7 +133,6 @@ class LibraryDialog(BaseDialog):
     def __init__(self, data_dir: str | Path, name: str | None = None, parent: QWidget | None = None) -> None:
         super().__init__("Add to the library" if name else "New library", parent, 520)
         self._data_dir = Path(data_dir)
-        self._fixed_name = name
         self.picker: QFileDialog | None = None
         self.name_edit = QLineEdit(name or "")
         self.name_edit.setPlaceholderText("Library name")
@@ -210,7 +208,14 @@ class LibraryDialog(BaseDialog):
         else:
             dialog.filesSelected.connect(on_selected)
         self.picker = dialog
+        dialog.finished.connect(lambda _result, d=dialog: self._picker_finished(d))
         dialog.open()
+
+    def _picker_finished(self, dialog: QFileDialog) -> None:
+        """Free the picker (a hidden one would live as long as this dialog)."""
+        if self.picker is dialog:
+            self.picker = None
+        dialog.deleteLater()
 
     def pick_folder(self) -> None:
         self._open_picker(QFileDialog.FileMode.Directory, "Choose a folder", self.add_path)

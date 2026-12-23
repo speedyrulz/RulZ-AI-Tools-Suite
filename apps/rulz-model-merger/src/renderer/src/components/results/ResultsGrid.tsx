@@ -1,7 +1,7 @@
 import type { GridCellRef, GridJob } from '@shared/grid'
-import { cellAt } from '../../lib/grid'
+import { cellAt, gridDims } from '../../lib/grid'
 import { cn } from '../../lib/format'
-import { cellTitle, columnLabel, gridDimensions, pageRows, rowLabel, slotOf, starredCells, yRowLabel } from '../../lib/results'
+import { cellTitle, columnLabel, pageRows, rowLabel, slotOf, starredCells, yRowLabel } from '../../lib/results'
 import { useFavourites, useResults } from '../../stores/results'
 import { CellImage, StarButton } from './parts'
 import { ScoreLine } from './ScoreLine'
@@ -54,7 +54,7 @@ function Tile({ job, cell, label }: { job: GridJob; cell: GridCellRef; label?: s
  * With a second setting the table shows one page: X across, Y down.
  */
 export function ResultsGrid({ job, starredOnly, page = 0 }: { job: GridJob; starredOnly: boolean; page?: number }) {
-  const { cols } = gridDimensions(job)
+  const { cols } = gridDims(job)
   const rowNumbers = pageRows(job, page)
   const twoSettings = !!job.request.axisY
   const favs = useFavourites(job)

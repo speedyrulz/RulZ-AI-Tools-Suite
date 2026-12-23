@@ -201,12 +201,23 @@ const loadTypeScript = (): Promise<TypeScript> =>
 
 const MAX_REPORTED_ERRORS = 3
 
-/** The TypeScript version of the project (its package.json is read; nothing in it is run), from the file's folder upwards. */
-export async function projectTypeScriptVersion(root: string, abs: string): Promise<[number, number] | null> {
+/** The first answer `look` gives for the file's folder and each folder above it, up to the project folder (at most 12). */
+async function upFrom<T>(root: string, abs: string, look: (dir: string) => Promise<T | null>): Promise<T | null> {
   const top = resolve(root)
   let dir = dirname(resolve(abs))
   for (let depth = 0; depth < 12; depth++) {
     if (dir !== top && !dir.toLowerCase().startsWith(`${top.toLowerCase()}${sep}`)) break
+    const found = await look(dir)
+    if (found !== null) return found
+    if (dir === top) break
+    dir = dirname(dir)
+  }
+  return null
+}
+
+/** The TypeScript version of the project (its package.json is read; nothing in it is run), from the file's folder upwards. */
+export function projectTypeScriptVersion(root: string, abs: string): Promise<[number, number] | null> {
+  return upFrom<[number, number]>(root, abs, async (dir) => {
     const pkg = await fs.readFile(join(dir, 'node_modules', 'typescript', 'package.json'), 'utf8').catch(() => null)
     if (pkg) {
       try {
@@ -216,10 +227,8 @@ export async function projectTypeScriptVersion(root: string, abs: string): Promi
         // an unreadable package.json says nothing
       }
     }
-    if (dir === top) break
-    dir = dirname(dir)
-  }
-  return null
+    return null
+  })
 }
 
 /**
@@ -353,20 +362,15 @@ const VENV_FOLDERS = ['.venv', 'venv', 'env']
  * file; nothing in the environment is run). Looked for next to the file and in each folder above
  * it, up to the project folder.
  */
-export async function projectPythonVersion(root: string, abs: string): Promise<[number, number] | null> {
-  const top = resolve(root)
-  let dir = dirname(resolve(abs))
-  for (let depth = 0; depth < 12; depth++) {
-    if (dir !== top && !dir.toLowerCase().startsWith(`${top.toLowerCase()}${sep}`)) break
+export function projectPythonVersion(root: string, abs: string): Promise<[number, number] | null> {
+  return upFrom<[number, number]>(root, abs, async (dir) => {
     for (const name of VENV_FOLDERS) {
       const cfg = await fs.readFile(join(dir, name, 'pyvenv.cfg'), 'utf8').catch(() => null)
       const m = cfg ? /^\s*version(?:_info)?\s*=\s*(\d+)\.(\d+)/m.exec(cfg) : null
       if (m) return [Number(m[1]), Number(m[2])]
     }
-    if (dir === top) break
-    dir = dirname(dir)
-  }
-  return null
+    return null
+  })
 }
 
 async function checkPython(abs: string, source: string, root: string, find: Find, signal?: AbortSignal): Promise<string | null> {

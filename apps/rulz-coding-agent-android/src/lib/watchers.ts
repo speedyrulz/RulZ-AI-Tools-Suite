@@ -4,6 +4,7 @@ import { statusLine, type StatusInput } from './alerts'
 import type { Computer } from './computers'
 import type { Observation } from './notifier'
 import { checkPress, type NotificationPress, type PressCheck } from './notificationAnswer'
+import { runningTask, samePath } from './projectState'
 import { RemoteLink, type LinkState } from './remote'
 
 // Several computers at once. The computer on screen keeps the app's one connection (`link` in remote.ts) and
@@ -27,7 +28,7 @@ export interface WatchSummary {
   doing: string
 }
 
-export const EMPTY_SUMMARY: WatchSummary = { link: { kind: 'idle' }, ready: false, project: null, running: false, task: null, prompt: null, doing: '' }
+const EMPTY_SUMMARY: WatchSummary = { link: { kind: 'idle' }, ready: false, project: null, running: false, task: null, prompt: null, doing: '' }
 
 /** Watchers wait at most this long between tries (the computer on screen: 15 s), to save battery. */
 export const WATCHER_MAX_BACKOFF_MS = 60_000
@@ -49,7 +50,6 @@ export interface WatcherHooks {
  */
 export type AnswerResult = { status: 'sent' } | { status: 'failed'; message: string } | { status: 'unknown' }
 
-const samePath = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase()
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 
 export class Watcher {
@@ -64,7 +64,10 @@ export class Watcher {
   private readonly seen = new Set<string>()
   /** Tasks seen running in full states nobody took yet (no observer then). */
   private readonly missed = new Set<string>()
-  /** The last full state reported, for an observer that came late (replay). */
+  /**
+   * The last full state, for an observer that came late (replay). Once taken, only what a second look needs is kept:
+   * the conversation and the tasks' outputs can be megabytes.
+   */
   private lastFull: Observation | null = null
   private stopped = false
 
@@ -132,7 +135,9 @@ export class Watcher {
     // Only what nobody took: tasks reported already must not be reported again.
     const seenRunning = [...this.missed]
     this.missed.clear()
-    fn({ ...this.lastFull, ...this.current(), seenRunning })
+    const o = { ...this.lastFull, ...this.current(), seenRunning }
+    this.lastFull = this.current()
+    fn(o)
   }
 
   /** What a notification button press is checked against: only after the whole state arrived on this connection. */
@@ -177,7 +182,7 @@ export class Watcher {
 
   private apply(state: ProjectState | null): void {
     if (this.stopped) return
-    const task = state ? [...state.tasks].reverse().find((t) => t.outcome === 'running') : undefined
+    const task = state ? runningTask(state.tasks) : undefined
     const running = !!state?.running
     this.update({
       ready: this.link.connected,
@@ -198,8 +203,9 @@ export class Watcher {
     }
     this.seen.clear()
     this.missed.clear()
-    this.lastFull = o
+    this.lastFull = this.current()
     if (this.hooks.observed(this, o) === false) {
+      this.lastFull = o
       // Nobody took it: its running tasks are handed to the next report (or replay), so their end is still told.
       for (const id of o.seenRunning ?? []) this.missed.add(id)
       if (o.runningTaskId) this.missed.add(o.runningTaskId)
@@ -292,11 +298,6 @@ export class WatcherSet {
   /** Hands every watcher's last full state to an observer that started late. */
   replay(fn: (w: Watcher, o: Observation) => void): void {
     for (const w of this.watchers.values()) w.replay((o) => fn(w, o))
-  }
-
-  stopAll(): void {
-    for (const w of this.watchers.values()) w.stop()
-    this.watchers.clear()
   }
 }
 

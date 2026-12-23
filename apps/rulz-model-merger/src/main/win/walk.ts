@@ -1,7 +1,7 @@
 // Lists the files under a folder the way ComfyUI sees them: junctions and symbolic links to folders and files are
 // followed (fs.stat), and a folder reached a second time (a link that points back up, or two links to one folder) is
 // skipped, so a loop can never make the walk run forever.
-import { promises as fs } from 'node:fs'
+import { promises as fs, type Dirent } from 'node:fs'
 import { win32 } from 'node:path'
 
 export interface WalkEntry {
@@ -22,7 +22,6 @@ export interface WalkOptions {
   maxFiles?: number
   /** Deepest folder level below the root. Default 32. */
   maxDepth?: number
-  signal?: AbortSignal
 }
 
 /**
@@ -37,7 +36,6 @@ export async function walkFiles(root: string, opts: WalkOptions = {}): Promise<W
   const visited = new Set<string>()
 
   const visit = async (dir: string, rel: string, depth: number): Promise<void> => {
-    if (opts.signal?.aborted) throw opts.signal.reason ?? new Error('The listing was stopped.')
     let real: string
     try {
       real = (await fs.realpath(dir)).toLowerCase()
@@ -46,17 +44,21 @@ export async function walkFiles(root: string, opts: WalkOptions = {}): Promise<W
     }
     if (visited.has(real)) return
     visited.add(real)
-    let names: string[]
+    let entries: Dirent[]
     try {
-      names = await fs.readdir(dir)
+      entries = await fs.readdir(dir, { withFileTypes: true })
     } catch {
       return
     }
+    const relOf = (name: string): string => (rel ? `${rel}\\${name}` : name)
+    // Previews and notes beside the models are dropped before the sort and the stat, which are the slow part. A link is
+    // not isFile() here, so it still goes through fs.stat below.
+    const names = entries.filter((e) => !(opts.include && e.isFile() && !opts.include(relOf(e.name), e.name))).map((e) => e.name)
     names.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
     for (const name of names) {
       if (out.length >= maxFiles) return
       const full = win32.join(dir, name)
-      const childRel = rel ? `${rel}\\${name}` : name
+      const childRel = relOf(name)
       let st
       try {
         st = await fs.stat(full) // follows junctions and symbolic links

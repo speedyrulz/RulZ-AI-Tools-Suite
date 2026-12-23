@@ -21,11 +21,6 @@ export function subfolderOf(kind: ModelKind): ModelSubfolder {
   return kind === 'checkpoint' ? 'checkpoints' : 'diffusion_models'
 }
 
-/** On Windows a path is read as it is (the WSL version turned a Linux path into a \\wsl.localhost path). */
-export function toUncPath(p: string): string {
-  return p
-}
-
 /** `<models>\<checkpoints|diffusion_models|loras>\<name>`. Names may hold sub-folders (`/` or `\`); `..`, absolute names
  *  and names Windows cannot use are refused. */
 export function sourcePath(modelsAbs: string, kind: ModelKind, name: string): string {
@@ -322,6 +317,9 @@ function unlinkVia(mfs: MoveFs, p: string, retry: RetryOptions | undefined): Pro
   }, retry)
 }
 
+/** Node's default of 64 KB takes several times the processor time for a file of many GB. */
+const COPY_CHUNK_BYTES = 4 * 1024 * 1024
+
 /** Removes a part file this move created; a sentence naming it when that fails, else null. */
 async function removeOwnPart(mfs: MoveFs, part: string, retry: RetryOptions | undefined): Promise<string | null> {
   try {
@@ -386,7 +384,7 @@ async function copyIn(
         return await fail(withNote(new MoveUnfinishedError(src, dir), probeLeft))
       }
       try {
-        await pipeline(createReadStream(src), fh.createWriteStream(), { signal: ac.signal })
+        await pipeline(createReadStream(src, { highWaterMark: COPY_CHUNK_BYTES }), fh.createWriteStream(), { signal: ac.signal })
       } catch (e) {
         await fh.close().catch(() => undefined)
         if (ac.signal.aborted) return await fail(withNote(new MoveUnfinishedError(src, dir), probeLeft))

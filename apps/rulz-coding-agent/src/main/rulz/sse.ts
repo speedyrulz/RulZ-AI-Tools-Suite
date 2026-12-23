@@ -66,7 +66,6 @@ export interface ChunkInfo {
   reasoning?: string
   toolCalls?: ToolCallDelta[]
   finishReason?: string
-  timings?: Timings
   /** Exact token counts, from llama.cpp's timings or an OpenAI-style usage block. */
   usage?: { prompt: number; completion: number }
   /** An OpenRouter answer's cost in dollars (`usage.cost` of the last chunk). */
@@ -127,7 +126,6 @@ export function interpretChunk(json: unknown): ChunkInfo {
     }))
   }
   if (choice?.finish_reason) out.finishReason = choice.finish_reason
-  if (j.timings) out.timings = j.timings
   if (j.timings?.prompt_n !== undefined) {
     // prompt_n counts only the part that wasn't cached.
     out.usage = { prompt: (j.timings.cache_n ?? 0) + j.timings.prompt_n, completion: j.timings.predicted_n ?? 0 }

@@ -287,6 +287,12 @@ class LibraryTab:
         self.refresh_table(force)
         self.refresh_detail(force)
 
+    def refresh_opened(self) -> None:
+        """The tab was opened: as refresh(), but the table (all rows, a big message) is only sent when it differs."""
+        self._render_chips(True)
+        self.refresh_table(force=False)
+        self.refresh_detail()
+
     def refresh_changed(self) -> None:
         self.refresh(force=False)
 
@@ -845,7 +851,6 @@ class LibraryTab:
         """The sheet's Close (new look, narrow window): no file is selected any more."""
         self.selected_key = None
         self.refresh_detail()
-        self.refresh_table()
 
     @staticmethod
     def _update_lines(update: Any) -> None:
@@ -1180,7 +1185,7 @@ class LibraryTab:
         if on_ok is not None:
             on_ok()
         self._redraw_detail()
-        self.refresh_table()
+        self.refresh_table(force=False)  # a note search may gain or lose the file
         self._render_chips()
         return True
 
@@ -1260,7 +1265,7 @@ class LibraryTab:
                 new = (self.selected_key, *self._detail_state(self.selected_key), self.selected_key in self._revealed)
                 if self._same_but_note(new, self._detail_sig):
                     self._detail_sig = copy.deepcopy(new)
-            self.refresh_table()
+            self.refresh_table(force=False)
             if loud:
                 notify_ok('Note saved.')
         finally:
@@ -1284,7 +1289,7 @@ class LibraryTab:
             else:
                 notify_ok('No match found on Civitai.')
             self._redraw_detail()
-            self.refresh_table()
+            self.refresh_table(force=False)
         except Exception as exc:
             notify_error(f'Civitai lookup failed: {exc}')
         finally:

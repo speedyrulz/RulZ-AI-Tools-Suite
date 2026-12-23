@@ -40,7 +40,6 @@ vi.mock('@capacitor/app', () => ({
     getState: async () => ({ isActive: h.active })
   }
 }))
-vi.mock('@capacitor/browser', () => ({ Browser: {} }))
 vi.mock('@capacitor/local-notifications', () => ({ LocalNotifications: { checkPermissions: async () => ({ display: 'granted' }) } }))
 vi.mock('@capacitor/preferences', () => ({
   Preferences: {

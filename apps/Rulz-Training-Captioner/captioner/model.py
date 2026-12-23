@@ -238,9 +238,6 @@ def _is_media(name):
     return os.path.splitext(name)[1].lower() in MEDIA_EXTS
 
 
-_is_image = _is_media  # the old name
-
-
 def _is_junction(entry):
     """True when the folder `entry` (an os.DirEntry) is a Windows junction. Python treats a junction as a plain folder
     (it is not a symlink), so a walk follows it, and has to look out for one that leads back to a parent folder
@@ -405,6 +402,7 @@ class ImageModel(QAbstractListModel):
         self._review_timer.timeout.connect(lambda: self.recheck(full=False))
         self.captioned = 0       # items with a non-blank caption, kept up to date (counting on every
                                  # save scanned the whole list: clearing 5,000 of 20,000 took 75 s)
+        self.clips = 0           # items that are video clips, kept up to date for the same reason
         self.cache = OrderedDict()  # path -> thumbnail QPixmap, least recently drawn first
         self.cache_bytes = 0
         self.pending = set()
@@ -542,6 +540,7 @@ class ImageModel(QAbstractListModel):
             self.index_of[e["path"]] = len(self.items)
             self.items.append(e)
             self.captioned += _has_text(e["caption"])
+            self.clips += video.is_video(e["path"])
         self.endInsertRows()
         self._stale()
         self.stats_changed.emit()
@@ -564,6 +563,7 @@ class ImageModel(QAbstractListModel):
             for it in self.items[lo:hi + 1]:
                 self._uncache(it["path"])
                 self.captioned -= _has_text(it["caption"])
+                self.clips -= video.is_video(it["path"])
             del self.items[lo:hi + 1]
             self.endRemoveRows()
             k += 1
@@ -574,6 +574,7 @@ class ImageModel(QAbstractListModel):
     def clear(self):
         self.beginResetModel()
         self.items, self.index_of, self.captioned, self.review, self.failed = [], {}, 0, 0, 0
+        self.clips = 0
         self.cache.clear()
         self.cache_bytes = 0
         self.endResetModel()
