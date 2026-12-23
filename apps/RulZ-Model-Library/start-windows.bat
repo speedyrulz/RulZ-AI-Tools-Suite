@@ -25,12 +25,19 @@ echo Creating virtual environment in %VENV% ...
 %PY% -m venv "%VENV%" || (echo Failed to create the virtual environment. & pause & exit /b 1)
 
 :have_venv
-"%VENV%\Scripts\python.exe" -c "import nicegui" >nul 2>nul
+rem depcheck.py: the libraries are looked up, not imported (that takes most of a second, and the app does it again)
+"%VENV%\Scripts\python.exe" -m rulz_model_library.depcheck >nul 2>nul
 if errorlevel 1 (
     echo Installing dependencies ...
     "%VENV%\Scripts\python.exe" -m pip install --upgrade pip >nul
-    "%VENV%\Scripts\python.exe" -m pip install -r requirements.txt || (echo Dependency install failed. & pause & exit /b 1)
+    "%VENV%\Scripts\python.exe" -m pip install -r requirements.txt || goto :install_failed
 )
+goto :installed
+:install_failed
+rem offline with other versions than asked for: they may still work
+"%VENV%\Scripts\python.exe" -c "import nicegui" >nul 2>nul || (echo Dependency install failed. & pause & exit /b 1)
+echo The dependencies could not be updated; starting with the installed ones.
+:installed
 
 rem Read the arguments: --console is ours, everything else goes to the server. The port is the one the server will
 rem listen on (--port or --port=N from the arguments, else the saved setting, else the default), because the tray

@@ -144,6 +144,7 @@ class RunsTab:
         self._counts: dict[str, Any] = {}
         self._tips: dict[str, Any] = {}  # run id -> the tooltip of its button
         self._token = 0
+        self._drawn = False
         self._reading = False
         self._again: bool | None = None  # asked again during a read (True: with force)
 
@@ -199,7 +200,7 @@ class RunsTab:
             return
         runs = list(runs or [])
         RUN_PICTURES.set_from_runs(runs)
-        if not force and runs == self.runs:
+        if not force and self._drawn and runs == self.runs:
             return
         self.runs = copy.deepcopy(runs)
         self._merge_ticks()
@@ -230,6 +231,7 @@ class RunsTab:
         if self._summary is not None:
             self._summary.set_text(f'{len(self.runs):,} run{"" if len(self.runs) == 1 else "s"} · '
                                    f'{n_files:,} file{"" if n_files == 1 else "s"}')
+        self._drawn = True
         self._buttons, self._counts = {}, {}
         self._box.clear()
         with self._box:
