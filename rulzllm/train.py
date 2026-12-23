@@ -92,7 +92,7 @@ A run, in order:
    on the (primary's) fp32 factors (betas 0.9 / 0.999, eps 1e-8) and the schedule.
 3. calibrating (keep_blocks auto, CUDA only; each card on its own, one after the other: the cards differ in free
    memory; a split model measures both cards at once, each its own peak, and verifies them together):
-   `calibrate` at data.max_tokens, then choose_kept_blocks against the
+   `calibrate` at the longest sample's length (at most data.max_tokens), then choose_kept_blocks against the
    capacity (free plus what this process holds, at most the card and at most vram_limit_gb) less 1.25 GiB (room for
    AdamW's state, allocated in step 1); a count above the three measured ones is run for real (two synthetic steps)
    and stepped down until it fits. The predicted peak is recorded next to the measured ones. The CPU keeps 0. Out
@@ -1454,6 +1454,14 @@ class Trainer:
         free, total = torch.cuda.mem_get_info(dev)
         return capacity_bytes(free, torch.cuda.memory_reserved(dev), total, self.cfg.memory.vram_limit_gb)
 
+    def calibration_tokens(self) -> int:
+        """The sample length keep_blocks auto measures at: the run's longest sample (train or held out), at most
+        data.max_tokens. Samples run one at a time, so no training pass is longer; measuring at max_tokens when every
+        sample is shorter would keep fewer layers than fit."""
+        limit = int(self.cfg.data.max_tokens)
+        lengths = [len(s.input_ids) for s in (*self.build.train, *self.build.held_out)] if self.build else []
+        return min(limit, max(lengths, default=limit))
+
     def calibrate_kept(self) -> None:
         """keep_blocks auto: measure and choose the kept-layer count (module docstring, 3.) of every card, one card
         after the other (each against its own capacity; a split model: every card at once, _calibrate_split); 0 on
@@ -1485,7 +1493,7 @@ class Trainer:
                   vram_predicted_peak_gb=max(predicted) if predicted else None, cards=self.card_rows())
 
     def _calibrate_card(self, pos: int) -> None:
-        """calibrate_kept for card `pos` (CUDA): its copy measured at data.max_tokens, the count chosen against this
+        """calibrate_kept for card `pos` (CUDA): its copy measured at calibration_tokens, the count chosen against this
         card's capacity and verified on it."""
         from rulzllm.model import calibrate
 
@@ -1494,7 +1502,7 @@ class Trainer:
         card.verified = []
 
         def measure() -> tuple[int, dict]:
-            cal = calibrate(copy.model, int(cfg.data.max_tokens), state=copy.mem)
+            cal = calibrate(copy.model, self.calibration_tokens(), state=copy.mem)
             free_cuda()
             return plan_kept_blocks(cal, self.capacity(pos), verify=lambda k: self._verify_kept(k, pos))
 
@@ -1516,7 +1524,7 @@ class Trainer:
         torch.cuda.reset_peak_memory_stats(card.device)  # a calibration's peak is not a training step's
         card.calibration = figures
         log.info("keep_blocks auto: %d of %d layers keep their activations at %d tokens%s (%s)", kept,
-                 figures.get("candidates", 0), cfg.data.max_tokens,
+                 figures.get("candidates", 0), self.calibration_tokens(),
                  f" on {card.label()}" if len(self.cards) > 1 else "",
                  ", ".join(f"{k} {v}" for k, v in figures.items() if k not in ("kept", "candidates", "verified")))
 
@@ -1535,7 +1543,7 @@ class Trainer:
         plans: dict[int, tuple[int, dict]] = {}
 
         def measure() -> tuple[int, dict]:
-            cals = calibrate_cards(self.model, int(cfg.data.max_tokens), self.devices, state=self.mem)
+            cals = calibrate_cards(self.model, self.calibration_tokens(), self.devices, state=self.mem)
             free_cuda()
             notes = split_cut_notes(cals, [c.label() for c in self.cards])
             for c in self.cards:
@@ -1566,7 +1574,7 @@ class Trainer:
             self._settle_card_calibration(c.pos, kept, figures)
 
     def _verify_split_round(self, counts: dict[int, int], searching: list[int]) -> dict[int, bool | None]:
-        """One verify round of a split model: every card at its count (`counts`), two synthetic max_tokens steps back
+        """One verify round of a split model: every card at its count (`counts`), two synthetic calibration_tokens steps back
         to back, each searching card judged by its own reserved peak, allocator retries and out-of-memory count
         against its capacity less the calibration reserve (as verify_fits does for one card). An out-of-memory error
         fails only a searching card that ran out (its allocator's count, else the card the message names); one on a
@@ -1575,7 +1583,7 @@ class Trainer:
         from rulzllm.model.memory import oom_count, synthetic_step
         from rulzllm.multi import split as msplit
 
-        n = int(self.cfg.data.max_tokens)
+        n = self.calibration_tokens()
         for p, k in counts.items():
             self.set_card_kept(p, k)
         caps, before = {}, {}
@@ -1627,14 +1635,14 @@ class Trainer:
         return out
 
     def _verify_kept(self, k: int, pos: int = 0) -> bool | None:
-        """Two synthetic max_tokens steps back to back with `k` kept layers on card `pos`: passes with no
+        """Two synthetic calibration_tokens steps back to back with `k` kept layers on card `pos`: passes with no
         out-of-memory error, no allocator retries and a reserved peak that leaves the calibration reserve plus
         checkpointing.verify_margin free (verify_fits)."""
         from rulzllm.model.memory import synthetic_step
 
         card = self.cards[pos]
         copy = self.copy_on(pos)
-        dev, n = card.device, int(self.cfg.data.max_tokens)
+        dev, n = card.device, self.calibration_tokens()
         self.set_card_kept(pos, k)
         torch.cuda.synchronize(dev)
         free_cuda()
