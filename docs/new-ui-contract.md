@@ -4223,3 +4223,20 @@ they and the Train page's head took all but a quarter of a phone's screen. No ro
 
 - The "next look" line (`queuedLine`) keeps its place while the instance can be looked at (`.rm-wait`, empty and
   `visibility: hidden` between looks, one line with an ellipsis); none once the instance is gone.
+
+## 4.171.0: Google Colab
+
+`rulztrainer/app/colabroutes.py`; every route is for a browser on this PC only (403 `local_only` elsewhere), and a vast.ai
+instance has none of them. The work is `rulztrainer/colab.py`; the notebook's side is `scripts/colab/rulz_colab.py`.
+
+- `GET /colab`: `{folder, on_drive, drive_found, runs, notebook, results, task}`. `results`: the runs the notebook saved in
+  `<folder>/output`, newest first: `{job, step, total, state: done | error | unfinished, updated, here, blocked}` (`here`: this
+  run was copied back whole, as it is on Drive now; `blocked`: another run on this PC has the name).
+- `POST /colab/preview {id, rev}`: what goes into the package; nothing is written. 409 `changed`, 409 `seeds`, 400 `invalid`.
+- `POST /colab/pack {id, rev, folder, choices?: {f0: include | standard}}`: 202 with the task. 409 `folder`, `busy`.
+- `POST /colab/results {folder}`, `POST /colab/bring {folder, job}` (202; 404 `run`, 409 `taken`, `busy`).
+- `GET /colab/task`: `{state: idle | going | done | cancelled | failed, kind: pack | bring, job, done, total, path?, error?}`;
+  `POST /colab/cancel`. One task at a time, shared with the classic page.
+
+`ColabDialog.tsx` is the window, opened by the fourth button of `.sp-pair` outside `sendGate`: a run
+can be brought back whatever the draft holds, and the preview says what stops packing.
