@@ -80,9 +80,11 @@ def test_removing_a_library_or_a_source_sends_one_signal(qapp, tmp_path):
     assert seen == [("edited", None)] and panel.sources.count() == 1
     seen.clear()
     panel._remove_library("A")
+    pump(qapp, lambda: not panel.removing, what="the removal")
     assert seen == [("selected", "B")]
     seen.clear()
     panel._remove_library("B")
+    pump(qapp, lambda: not panel.removing, what="the removal")
     assert seen == [("selected", "")] and panel.current_library() is None
 
 

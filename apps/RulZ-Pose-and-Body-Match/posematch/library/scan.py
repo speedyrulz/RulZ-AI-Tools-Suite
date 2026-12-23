@@ -7,6 +7,7 @@ import os
 import sqlite3
 from dataclasses import dataclass, field
 
+from .files import map_files
 from .store import SourceInfo, file_key, is_supported, library_sources, storable_mtime, storable_text, transaction
 
 
@@ -129,12 +130,10 @@ def scan_library(conn: sqlite3.Connection, library_id: int) -> ScanResult:
             else:
                 result.incomplete.append((source.path, listing.problems[0]))
             continue
-        found = []
+        usable = []
         for path in listing.found:
-            if storable_text(path):
-                found.append((path, *_stat(path)))
-            else:
-                result.unusable_names.append(path)
+            (usable if storable_text(path) else result.unusable_names).append(path)
+        found = [(path, *stat) for path, stat in zip(usable, map_files(_stat, usable), strict=True)]
         if any(size is None for _path, size, _mtime in found) and not os.path.lexists(source.path):
             result.missing.append(source.path)
             continue

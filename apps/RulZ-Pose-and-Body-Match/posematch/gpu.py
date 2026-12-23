@@ -11,9 +11,11 @@ Only the standard library is used: this module never imports torch.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
-from dataclasses import dataclass
+import time
+from dataclasses import astuple, dataclass
 from typing import Sequence
 
 _ENV_VISIBLE = "CUDA_VISIBLE_DEVICES"
@@ -152,6 +154,32 @@ def find_card(device: str, cards: Sequence[Card] | None = None) -> Card:
         problem = "no card matches" if not found else "several cards match"
         raise GpuError(f"{problem} {device!r}; cards: {_names(cards)}")
     return found[0]
+
+
+# The app looks the card up and starts the worker for it; the worker needs the same facts a moment
+# later. They are handed over in this variable, so that nvidia-smi runs once per start, not twice.
+_ENV_CARD = "POSEMATCH_CARD"
+_HANDED_MAX_AGE_S = 15.0  # older than this the free memory may have changed: ask again
+
+
+def hand_over(card: Card) -> dict[str, str]:
+    """The environment that tells a process started now about a card that was looked up just now."""
+    return {_ENV_CARD: json.dumps([time.time(), *astuple(card)])}
+
+
+def handed_card(device: str) -> Card | None:
+    """The card this process was started with, if `device` is its UUID and it was looked up a
+    moment ago; else None. It is given once: a later load asks nvidia-smi."""
+    raw = os.environ.pop(_ENV_CARD, None)
+    if raw is None:
+        return None
+    try:
+        when, index, name, uuid, free_mib, total_mib = json.loads(raw)
+        fresh = 0 <= time.time() - when <= _HANDED_MAX_AGE_S
+        card = Card(int(index), str(name), str(uuid), int(free_mib), int(total_mib))
+    except (ValueError, TypeError):
+        return None
+    return card if fresh and card.uuid.lower() == device.strip().lower() else None
 
 
 # --------------------------------------------------------------------------------------------
