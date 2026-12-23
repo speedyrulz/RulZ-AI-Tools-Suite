@@ -19,8 +19,10 @@ fused-backward module (kohya's library.adafactor_fused) is left out (this app ha
 to the "rulztrainer" logger instead of print.
 
 How RulZ AI Trainer uses it: optimizer "prodigyplus" (trainer.build_optimizer) builds ProdigyPlusScheduleFree from this
-copy only, never an installed package. Schedule-Free trains on one set of weights (y) and keeps their average (x): the
-trainer calls eval() before every save, preview and probe (the average goes into the LoRA) and train() after
+copy only, never an installed package. Tensors of one shape step together (ProdigyPlusScheduleFree.step_batches): a
+LoRA is hundreds of small ones, and about 40 GPU launches for each made the optimizer step slow. Schedule-Free trains
+on one set of weights (y) and keeps their average (x): the trainer calls eval() before every save, preview and probe
+(the average goes into the LoRA) and train() after
 (Trainer._averaged; training resumes on y, which the training state holds).
 """
 import logging
@@ -570,6 +572,9 @@ class CoreOptimiser(torch.optim.Optimizer):
     def step_param(self, p, group):
         raise Exception("Not implemented!")            
 
+    def step_batches(self, group):
+        return group["params"]
+
     @torch.no_grad()
     def step_parameter(self, p, group, i):
         self.step_param(p, group)
@@ -592,7 +597,7 @@ class CoreOptimiser(torch.optim.Optimizer):
             if param_group['fused_back_pass']:
                 break
 
-            for p in param_group["params"]:
+            for p in self.step_batches(param_group):  # RulZ: what is left steps one at a time
                 self.step_param(p, param_group)
 
         return loss
@@ -1016,6 +1021,101 @@ class ProdigyPlusScheduleFree(CoreOptimiser):
             self.smart_copy(z_state, z, stochastic, True)
 
             del update
+
+    # RulZ: a tensor up to this many elements steps in a batch with the others of its shape (a LoRA's are far smaller),
+    # and one batch stacks at most BATCH_CHUNK_NUMEL elements: its working copies stay a few hundred MB
+    BATCH_MAX_NUMEL = 1 << 20
+    BATCH_CHUNK_NUMEL = 1 << 23
+
+    @torch.no_grad()
+    def step_batches(self, group):
+        """RulZ: step the group's fp32 tensors that share a shape and device with another one, in batches; returns the
+        tensors that are left (also a tensor's first step, which makes its state). The options step_batch does not
+        know (all off in the default arguments) keep every tensor's own step."""
+        if (not group['use_schedulefree'] or not group['train_mode'] or group['prodigy_steps'] > 0
+                or group.get('orthograd_per_row') or (group['weight_decay'] != 0 and not group['weight_decay_by_lr'])
+                or any(group[k] for k in ('use_focus', 'use_adopt', 'use_bias_correction', 'use_cautious', 'use_grams',
+                                          'use_speed'))):
+            return group['params']
+        batches, left = {}, []
+        for p in group['params']:
+            state = self.state.get(p)
+            if (p.grad is None or not state or p.numel() > self.BATCH_MAX_NUMEL
+                    or not p.dtype == p.grad.dtype == state['z'].dtype == torch.float32):
+                left.append(p)
+            else:
+                key = (p.shape, p.device, state['p0'].shape, state.get('exp_avg_sq_metadata'))
+                batches.setdefault(key, []).append(p)
+        for ps in batches.values():
+            size = max(1, self.BATCH_CHUNK_NUMEL // max(1, ps[0].numel()))
+            for i in range(0, len(ps), size):
+                chunk = ps[i:i + size]
+                if len(chunk) == 1:
+                    left += chunk
+                    continue
+                self.on_start_step()
+                self.step_batch(chunk, group)
+                for _ in chunk:
+                    self.on_end_step()
+        return left
+
+    def step_batch(self, ps, group):
+        """RulZ: step_param_schedulefree's maths for tensors of one shape, stacked along a new first dimension."""
+        n, states = len(ps), [self.state[p] for p in ps]
+        _, beta2, beta3 = self.get_betas(group)
+        d = group['d']
+
+        def stack(name):
+            return torch.stack([st[name] for st in states])
+
+        def keep(name, value):
+            torch._foreach_copy_([st[name] for st in states], list(value.unbind()))
+
+        grads, z = torch.stack([p.grad for p in ps]), stack('z')
+        one = [n] + [1] * ps[0].dim()  # a value per tensor, shaped to multiply the stack
+
+        # update_second_moment and get_denom
+        alpha = (1 - beta2) * d ** 2
+        if 'exp_avg_sq_metadata' in states[0]:
+            dr, dc = states[0]['exp_avg_sq_metadata']
+            row, col = (stack(name).mul_(beta2).add_(
+                grads.norm(dim=dim + 1, keepdim=True).square_().mul_(1 / ps[0].shape[dim]), alpha=alpha)
+                for name, dim in (('exp_avg_sq_row', dr), ('exp_avg_sq_col', dc)))
+            keep('exp_avg_sq_row', row)
+            keep('exp_avg_sq_col', col)
+            row_mean = row.mean(dim=dc if dc > dr else dc + 1, keepdim=True).add_(1e-30)
+            denom = (row.div(row_mean) * col).sqrt_()
+        else:
+            sq = stack('exp_avg_sq').mul_(beta2).addcmul_(grads, grads, value=alpha)
+            keep('exp_avg_sq', sq)
+            denom = sq.sqrt_()
+        update = self.update_(grads * d, denom, group, z)
+        del denom
+
+        if group['use_orthograd']:
+            w, g = z.view(n, -1), update.view(n, -1)
+            g_norm = g.norm(2, dim=1, keepdim=True)
+            proj = (w * g).sum(dim=1, keepdim=True) / (w * w).sum(dim=1, keepdim=True).add_(1e-30)
+            g.addcmul_(proj, w, value=-1.0)
+            g.mul_(g_norm / g.norm(2, dim=1, keepdim=True).add_(1e-30))
+        if group['use_stableadamw']:
+            rms = update.view(n, -1).norm(2, dim=1).div(ps[0].numel() ** 0.5).clamp_min(1.0)
+            update.mul_(rms.rsqrt().view(one))
+
+        # update_prodigy
+        d_update = (d ** 2) / (group['d0'] ** 0.5)
+        numerator, denominator = self.get_running_values_for_group(group)
+        sliced_grads = grads.view(n, -1)[:, ::11]
+        moved = stack('p0').view(n, -1) - z.view(n, -1)[:, ::11]
+        numerator.add_((sliced_grads * moved).sum(), alpha=d_update)
+        s = stack('s').mul_(beta3).add_(sliced_grads, alpha=d_update)
+        keep('s', s)
+        denominator.add_(s.abs().sum(dim=1).float().sum())
+
+        y = torch.stack(list(ps))
+        self.update_params(y, z, update, group, self.get_dlr(group))
+        torch._foreach_copy_(ps, list(y.unbind()))
+        keep('z', z)
 
     @torch.no_grad()
     def step_param(self, p, group):
