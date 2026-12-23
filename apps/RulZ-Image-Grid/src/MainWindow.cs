@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -32,7 +31,8 @@ namespace RulZImageGrid
         internal Slider zoomSlider;
         internal TextBlock zoomText;
         internal readonly TextBlock statusText = Ui.Dim(new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis });
-        readonly List<Image> tileImages = new List<Image>();
+        readonly List<Image> tileImages = new List<Image>(); // the canvas's first children, in the images' order
+        readonly List<TextBlock> colHeaders = new List<TextBlock>();
         Rectangle selRect, dropMarker, fileDropMarker;
         Image ghost;
         double zoom = 1; // 1 = an image pixel per screen pixel (at Windows' 100%), whatever the page size
@@ -145,10 +145,6 @@ namespace RulZImageGrid
         /// </summary>
         void BuildUi()
         {
-            UiLayout.Detach(scroller);
-            UiLayout.Detach(statusText);
-            ui?.Teardown();
-            Content = null;
             FontSize = Theme.NewLook ? 16 : 14;
             ui = Theme.NewLook ? (UiLayout)new NewLayout(this) : new OldLayout(this);
             MakeZoomControls();
@@ -168,6 +164,12 @@ namespace RulZImageGrid
             if (newLook == Theme.NewLook) return;
             settings.Set("ui", newLook ? "new" : "old");
             settings.Save();
+            // The outgoing look goes first, so the new styles and colours aren't worked out for controls that are dropped.
+            ui.Teardown();
+            UiLayout.Detach(scroller);
+            UiLayout.Detach(statusText);
+            Content = null;
+            ui = null;
             Theme.SetLook(newLook);
             BuildUi();
         }
@@ -251,7 +253,7 @@ namespace RulZImageGrid
             labelFontBox.ValueChanged += v => { S.LabelFont = v; userSized = true; RequestRebuild(); };
 
             colLabelsBox = LabelsBox(S.ColLabels);
-            colLabelsBox.TextChanged += (s, e) => { S.ColLabels = SplitLines(colLabelsBox.Text); RequestRebuild(); };
+            colLabelsBox.TextChanged += (s, e) => { S.ColLabels = SplitLines(colLabelsBox.Text); UpdateColHeaders(); };
             rowLabelsBox = LabelsBox(S.RowLabels);
             rowLabelsBox.TextChanged += (s, e) => { S.RowLabels = SplitLines(rowLabelsBox.Text); RequestRebuild(); };
         }
@@ -313,15 +315,17 @@ namespace RulZImageGrid
 
         void Rebuild()
         {
-            if (canvasHolder == null) return; // still constructing
             rebuildPending = false;
             if (selected >= items.Count) selected = -1;
             // The tiles are about to be replaced, so a tile being pressed or dragged would point at the wrong image
             // (or past the end) once images finish loading or one is removed.
             if (dragIndex >= 0) EndDrag();
-            layout = GridLayout.Compute(S, items.Select(i => new Size(i.PixelW, i.PixelH)).ToList());
-            canvas.Children.Clear();
-            tileImages.Clear();
+            layout = GridLayout.Compute(S, items);
+            // The picture elements are kept and put right below: making hundreds of new ones took most of a rebuild.
+            int kept = Math.Min(tileImages.Count, items.Count);
+            canvas.Children.RemoveRange(kept, canvas.Children.Count - kept);
+            tileImages.RemoveRange(kept, tileImages.Count - kept);
+            colHeaders.Clear();
             selRect = dropMarker = fileDropMarker = null;
             ghost = null;
             ScheduleSharpen();
@@ -346,10 +350,20 @@ namespace RulZImageGrid
             {
                 var it = items[i];
                 var r = layout.ImageRect(i, it.PixelW, it.PixelH);
-                var img = new Image { Source = SourceFor(it), Width = r.Width, Height = r.Height, Stretch = Stretch.Fill };
-                RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
-                Place(img, r.X, r.Y);
-                tileImages.Add(img);
+                Image img;
+                if (i < tileImages.Count) img = tileImages[i];
+                else
+                {
+                    img = new Image { Stretch = Stretch.Fill };
+                    RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+                    tileImages.Add(img);
+                    canvas.Children.Add(img);
+                }
+                img.Source = SourceFor(it);
+                img.Width = r.Width;
+                img.Height = r.Height;
+                Canvas.SetLeft(img, r.X);
+                Canvas.SetTop(img, r.Y);
             }
 
             // File names are drawn in one pass, the way the export draws them: one TextBlock per tile made a rebuild
@@ -361,38 +375,51 @@ namespace RulZImageGrid
                 for (int c = 0; c < layout.Cols; c++)
                 {
                     var hr = layout.ColHeaderRect(c);
-                    Place(HeaderBlock(S.ColLabel(c), $"Column {c + 1}", hr, TextAlignment.Center, textBrush, family, true, c), hr.X, hr.Y);
+                    var tb = HeaderBlock(hr, TextAlignment.Center, textBrush, family, true, c);
+                    colHeaders.Add(tb);
+                    Place(tb, hr.X, hr.Y);
                 }
 
             if (S.ShowRowLabels)
                 for (int r = 0; r < layout.Rows; r++)
                 {
                     var hr = layout.RowHeaderRect(r);
-                    var tb = HeaderBlock(S.RowLabel(r), $"Row {r + 1}", hr, TextAlignment.Right, textBrush, family, false, r);
+                    var tb = HeaderBlock(hr, TextAlignment.Right, textBrush, family, false, r);
                     double lineH = layout.LabelLineH;
                     tb.Height = lineH;
                     Place(tb, hr.X, hr.Y + (hr.Height - lineH) / 2);
                 }
 
-            if (selected >= items.Count) selected = -1;
             UpdateSelection();
             if (autoFit) FitZoom(); else UpdateStrokes();
         }
 
-        TextBlock HeaderBlock(string text, string placeholder, Rect r, TextAlignment align, Brush brush,
-            FontFamily family, bool isColumn, int index)
+        /// <summary>A column label changes nothing but its header (and the saved size), so the grid isn't rebuilt for it.</summary>
+        void UpdateColHeaders()
         {
+            if (rebuildPending || items.Count == 0) return; // a rebuild that is waiting, or the next one, shows it
+            for (int c = 0; c < colHeaders.Count; c++) SetHeaderText(colHeaders[c], true, c);
+            UpdateInfo();
+        }
+
+        void SetHeaderText(TextBlock tb, bool isColumn, int index)
+        {
+            string text = isColumn ? S.ColLabel(index) : S.RowLabel(index);
             bool isEmpty = text.Length == 0;
+            tb.Text = isEmpty ? $"{(isColumn ? "Column" : "Row")} {index + 1}" : text;
+            tb.FontStyle = isEmpty ? FontStyles.Italic : FontStyles.Normal;
+            tb.Opacity = isEmpty ? 0.3 : 1; // placeholders are on-screen only, never exported
+        }
+
+        TextBlock HeaderBlock(Rect r, TextAlignment align, Brush brush, FontFamily family, bool isColumn, int index)
+        {
             var tb = new TextBlock
             {
-                Text = isEmpty ? placeholder : text,
                 Width = r.Width,
                 Height = r.Height,
                 FontFamily = family,
                 FontSize = S.LabelFont,
                 FontWeight = FontWeights.SemiBold,
-                FontStyle = isEmpty ? FontStyles.Italic : FontStyles.Normal,
-                Opacity = isEmpty ? 0.3 : 1, // placeholders are on-screen only, never exported
                 Foreground = brush,
                 TextAlignment = align,
                 TextTrimming = TextTrimming.CharacterEllipsis,
@@ -400,6 +427,7 @@ namespace RulZImageGrid
                 Cursor = Cursors.Hand,
                 ToolTip = $"Double-click to edit {(isColumn ? "column" : "row")} {index + 1} label",
             };
+            SetHeaderText(tb, isColumn, index);
             tb.MouseLeftButtonDown += (s, e) =>
             {
                 e.Handled = true;
@@ -453,7 +481,7 @@ namespace RulZImageGrid
                 return;
             }
             // The saved image can be smaller than the editor's canvas: empty label sets take no space in it.
-            var saved = GridLayout.Compute(S.ForExport(items.Count), items.Select(i => new Size(i.PixelW, i.PixelH)).ToList());
+            var saved = GridLayout.Compute(S.ForExport(items.Count), items);
             ui.ShowInfo(new GridInfo
             {
                 Count = items.Count,
@@ -519,8 +547,6 @@ namespace RulZImageGrid
         /// <summary>100%: one image pixel per screen pixel.</summary>
         internal void ZoomActualSize() => SetZoom(1, true);
 
-        internal bool HasImages => items.Count > 0;
-
         void FitZoom()
         {
             if (layout == null || items.Count == 0 || scroller.ActualWidth <= 64 || scroller.ActualHeight <= 64) return;
@@ -555,7 +581,6 @@ namespace RulZImageGrid
 
         void ScheduleSharpen()
         {
-            if (sharpenTimer == null) return; // still constructing
             sharpenTimer.Stop();
             sharpenTimer.Start();
         }
@@ -788,7 +813,6 @@ namespace RulZImageGrid
                 Rebuild();
                 statusText.Text = $"Moved \"{it.Name}\" to position {target + 1}.";
             }
-            else if (wasDragging) Rebuild();
         }
 
         void EndDrag()
@@ -903,7 +927,7 @@ namespace RulZImageGrid
                             {
                                 if (generation == loadGeneration && !readDone) statusText.Text = $"Loading images… {done} of {files.Count}";
                             }));
-                    });
+                    }, () => generation != Volatile.Read(ref loadGeneration)); // Clear All stops the reading too
                     readDone = true;
                     ok = result.ok;
                     failed.AddRange(result.failed);
@@ -1019,7 +1043,7 @@ namespace RulZImageGrid
             bool ctrl = (Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Alt)) == ModifierKeys.Control;
             if (ctrl && e.Key == Key.O) { BrowseForImages(); e.Handled = true; return; }
             if (ctrl && e.Key == Key.E) { ShowExport(); e.Handled = true; return; }
-            if (e.Key == Key.Escape && dragIndex >= 0) { EndDrag(); Rebuild(); e.Handled = true; return; }
+            if (e.Key == Key.Escape && dragIndex >= 0) { EndDrag(); e.Handled = true; return; }
             if (ui.OnKey(e)) { e.Handled = true; return; }
             if (Keyboard.FocusedElement is TextBox) return;
             if (e.Key == Key.Delete)

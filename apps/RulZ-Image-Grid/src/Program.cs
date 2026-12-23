@@ -3,8 +3,8 @@ using System.Windows;
 
 [assembly: System.Reflection.AssemblyTitle("RulZ Image Grid")]
 [assembly: System.Reflection.AssemblyProduct("RulZ Image Grid")]
-[assembly: System.Reflection.AssemblyVersion("1.6.1.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.6.1.0")]
+[assembly: System.Reflection.AssemblyVersion("1.6.2.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.6.2.0")]
 // csc doesn't add this the way MSBuild does. Without it .NET keeps its pre-4.6.2 behaviour: WPF ignores the
 // per-monitor DPI setting in app.manifest (the window keeps its first monitor's scale on another monitor) and
 // paths longer than 260 characters can't be opened or saved even where Windows allows them.
@@ -51,7 +51,11 @@ namespace RulZImageGrid
             var settings = Settings.Load();
             // RULZ_BACKGROUND: no question and nothing saved, so the user is still asked the first time they start the app.
             bool firstRun = !settings.Has("theme") && !BackgroundMode.IsOn();
-            Theme.Init(app, settings.Get("theme", "dark") == "light" ? Palette.Light : Palette.Dark);
+            // The new look is a preview: the old one stays the default until it is switched on (ui=new). The first-run
+            // question is asked in the old look.
+            bool newLook = settings.Get("ui", "old") == "new", light = settings.Get("theme", "dark") == "light";
+            if (newLook && !firstRun) Theme.Init(app, light ? NewPalettes.Light : NewPalettes.Dark, true);
+            else Theme.Init(app, light ? Palette.Light : Palette.Dark);
             if (firstRun)
             {
                 var look = ChooseLookDialog.Ask();
@@ -60,9 +64,8 @@ namespace RulZImageGrid
                 settings.Save();
             }
 
-            // The new look is a preview: the old one stays the default until it is switched on (ui=new).
             Theme.Page = (int.TryParse(settings.Get("pageSize", ""), out int page) ? CleanPageSize(page) : PageDefault) / 100.0;
-            if (settings.Get("ui", "old") == "new") Theme.SetLook(true);
+            if (newLook) Theme.SetLook(true); // after a first run; otherwise it's in use already
 
             var win = new MainWindow(settings);
             if (args.Length > 0) win.Loaded += (s, e) => win.AddFiles(args);

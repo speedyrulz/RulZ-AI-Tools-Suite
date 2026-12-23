@@ -168,8 +168,8 @@ namespace RulZImageGrid
             UpdateClearButton();
             if (busyRing == null) return;
             busyRing.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
-            if (busy && SystemParameters.ClientAreaAnimation) busySpin.Begin(busyRing as FrameworkElement, true);
-            else busySpin.Stop(busyRing as FrameworkElement);
+            if (busy && SystemParameters.ClientAreaAnimation) busySpin.Begin(busyRing, true);
+            else busySpin.Stop(busyRing);
         }
 
         // ───────────────────────── header ─────────────────────────
@@ -231,7 +231,7 @@ namespace RulZImageGrid
             layoutPanel.Width = windowW < 1456 ? 340 : 380;
             double pad = windowW < 1456 ? 24 : 32;
             header.Padding = new Thickness(pad, 20, pad, 18);
-            if (sidePanel != null) sidePanel.Width = Math.Min(460, Math.Max(320, (root.ActualWidth - 72) * 0.9));
+            if (sidePanel != null) sidePanel.Width = SidePanelWidth();
 
             if (!compact) fullActionsWidth = Math.Max(fullActionsWidth, actions.ActualWidth);
             double room = header.ActualWidth - 2 * pad - 24;
@@ -501,7 +501,7 @@ namespace RulZImageGrid
             content.Margin = new Thickness(24, 0, 24, 28);
             dock.Children.Add(new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = content, Focusable = false });
             sidePanel.Child = dock;
-            sidePanel.Width = Math.Min(460, Math.Max(320, (root.ActualWidth - 72) * 0.9));
+            sidePanel.Width = SidePanelWidth();
             sidePanel.Visibility = Visibility.Visible;
             sidePanelOpener = opener;
             KeyboardNavigation.SetTabNavigation(sidePanel, KeyboardNavigationMode.Cycle);
@@ -511,11 +511,14 @@ namespace RulZImageGrid
                 sidePanel.Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() => close.Focus()));
         }
 
+        double SidePanelWidth() => Math.Min(460, Math.Max(320, (root.ActualWidth - 72) * 0.9));
+
         void ClosePanel(bool giveFocusBack)
         {
             if (sidePanel == null || sidePanel.Visibility != Visibility.Visible) return;
             sidePanel.Visibility = Visibility.Collapsed;
             sidePanel.Child = null;
+            settingsLight = null;
             var apply = applyPending;
             applyPending = null;
             apply?.Invoke();
@@ -654,7 +657,7 @@ namespace RulZImageGrid
         public override void Teardown()
         {
             ClosePanel(false);
-            busySpin?.Stop(busyRing as FrameworkElement);
+            busySpin?.Stop(busyRing);
         }
     }
 }

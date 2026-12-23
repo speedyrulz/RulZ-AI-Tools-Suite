@@ -89,17 +89,23 @@ namespace RulZImageGrid
             new FormattedText(text ?? "", CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
                 Face(bold), Math.Max(1, size), brush ?? Brushes.Black, pixelsPerDip);
 
+        /// <summary>One line of text that ends in "…" where it doesn't fit the width.</summary>
+        public static FormattedText Line(string text, double size, bool bold, Brush brush, double width, TextAlignment align, double pixelsPerDip = 1.0)
+        {
+            var ft = Make(text, size, bold, brush, pixelsPerDip);
+            ft.MaxTextWidth = width;
+            ft.MaxLineCount = 1;
+            ft.Trimming = TextTrimming.CharacterEllipsis;
+            ft.TextAlignment = align;
+            return ft;
+        }
+
         /// <summary>Draws a file name under its tile. The export and the editor both use this, so they match.</summary>
         public static void DrawCaption(DrawingContext dc, GridLayout layout, int index, string name, double size,
             Brush brush, double pixelsPerDip = 1.0)
         {
             var cr = layout.CaptionRect(index);
-            var ft = Make(name, size, false, brush, pixelsPerDip);
-            ft.MaxTextWidth = cr.Width;
-            ft.MaxLineCount = 1;
-            ft.Trimming = TextTrimming.CharacterEllipsis;
-            ft.TextAlignment = TextAlignment.Center;
-            dc.DrawText(ft, cr.TopLeft);
+            dc.DrawText(Line(name, size, false, brush, cr.Width, TextAlignment.Center, pixelsPerDip), cr.TopLeft);
         }
 
         public static double LineHeight(double size, bool bold) => Make("Ag", size, bold, null).Height;
@@ -166,7 +172,9 @@ namespace RulZImageGrid
         /// Reads many images on several background threads at once. Results keep the order of <paramref name="files"/>.
         /// <paramref name="progress"/> is called from the worker threads with the number of files done so far.
         /// </summary>
-        public static async Task<(List<ImageItem> ok, List<string> failed)> ReadInfoMany(IList<string> files, Action<int> progress)
+        /// <param name="stop">Asked before each file, on the worker threads: true leaves the rest of the files unread.</param>
+        public static async Task<(List<ImageItem> ok, List<string> failed)> ReadInfoMany(IList<string> files, Action<int> progress,
+            Func<bool> stop = null)
         {
             var results = new ImageItem[files.Count];
             var errors = new string[files.Count];
@@ -178,7 +186,7 @@ namespace RulZImageGrid
                 tasks[w] = Renderer.RunSta(() =>
                 {
                     int i;
-                    while ((i = Interlocked.Increment(ref next)) < files.Count)
+                    while (!(stop?.Invoke() ?? false) && (i = Interlocked.Increment(ref next)) < files.Count)
                     {
                         try { results[i] = ReadOne(files[i]); }
                         catch (Exception ex) { errors[i] = $"{System.IO.Path.GetFileName(files[i])}: {ex.Message}"; }
@@ -297,6 +305,9 @@ namespace RulZImageGrid
         public double P, CellW, CellH, CaptionGap, CaptionH, LabelGap, LabelLineH, ColHeaderH, RowHeaderW;
         public double X0, Y0, Width, Height;
         public bool Upscale;
+
+        public static GridLayout Compute(GridSettings s, IList<ImageItem> items) =>
+            Compute(s, items.Select(i => new Size(i.PixelW, i.PixelH)).ToList());
 
         public static GridLayout Compute(GridSettings s, IList<Size> sizes)
         {
