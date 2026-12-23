@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import logging
 import os
 import socket
 import sys
+import threading
 import urllib.request
 
 from . import APP_NAME, __version__, hostcheck, settings
@@ -42,12 +44,13 @@ def _local_url(host: str, port: int, name: str | None = None) -> str:
     return f"http://{target}:{port}"
 
 
-def _port_free(host: str, port: int) -> bool:
+def _bind_error(host: str, port: int) -> OSError | None:
+    """Why this app cannot listen on host:port, or None when it can."""
     family = socket.AF_INET6 if _is_ipv6(host) else socket.AF_INET
     try:
         s = socket.socket(family, socket.SOCK_STREAM)
-    except OSError:  # no IPv6 on this PC
-        return False
+    except OSError as e:  # no IPv6 on this PC
+        return e
     with s:
         if sys.platform != "win32":
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -58,9 +61,26 @@ def _port_free(host: str, port: int) -> bool:
                 pass
         try:
             s.bind((host, port))
-            return True
-        except OSError:
-            return False
+            return None
+        except OSError as e:
+            return e
+
+
+def _port_free(host: str, port: int) -> bool:
+    return _bind_error(host, port) is None
+
+
+def _in_use(error: OSError) -> bool:
+    """Is it the port that is taken (on Windows also one held exclusively or reserved), not the address?"""
+    if sys.platform == "win32" and error.errno in (errno.EACCES, 10013):
+        return True
+    return error.errno in (errno.EADDRINUSE, 10048)
+
+
+def _port_number(text: str) -> int:
+    if text.strip().isdecimal() and 1 <= int(text) <= 65535:
+        return int(text)
+    raise argparse.ArgumentTypeError(f"{text!r} is not a port number (1 to 65535)")
 
 
 def background_mode(environ=None) -> bool:
@@ -78,17 +98,36 @@ def strict_port_message(port: int, environ=None) -> str | None:
 
 def _already_running(port: int, host: str = "127.0.0.1") -> bool:
     try:
-        with urllib.request.urlopen(f"{_local_url(host, port)}{PING_PATH}", timeout=1.5) as r:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # never ask a proxy for this PC
+        with opener.open(f"{_local_url(host, port)}{PING_PATH}", timeout=1.5) as r:
             return json.loads(r.read().decode()).get("app") == APP_NAME
     except Exception:  # noqa: BLE001
         return False
+
+
+READ_AHEAD_SECONDS = 0.2  # after the server's start, which would wait for it otherwise
+
+
+def _read_ahead() -> None:
+    """Read the knowledge files (over 100 ms) and look for the AI programs while the browser opens, not when it asks for
+    the first page. Both remember their answer; a page that comes sooner reads them itself, as without this."""
+    from . import advisor
+    from .ui import common
+
+    def read() -> None:
+        common.get_knowledge()
+        advisor.available()
+
+    timer = threading.Timer(READ_AHEAD_SECONDS, read)
+    timer.daemon = True
+    timer.start()
 
 
 def main(argv: list[str] | None = None) -> None:
     cfg = settings.get()
     parser = argparse.ArgumentParser(prog="rulz-ai-trainer-optimizer", description=APP_NAME)
     parser.add_argument("--host", default=None, help=f"Interface to listen on (default: {cfg.host})")
-    parser.add_argument("--port", type=int, default=None, help=f"Port (default: {cfg.port or DEFAULT_PORT})")
+    parser.add_argument("--port", type=_port_number, default=None, help=f"Port (default: {cfg.port or DEFAULT_PORT})")
     parser.add_argument("--no-browser", action="store_true", help="Do not open a browser window on start")
     parser.add_argument("--version", action="version", version=f"{APP_NAME} {__version__}")
     args = parser.parse_args(argv)
@@ -102,9 +141,14 @@ def main(argv: list[str] | None = None) -> None:
     port = args.port or cfg.port or DEFAULT_PORT
     url = _local_url(host, port, "localhost")
 
-    if not _port_free(host, port):
+    error = _bind_error(host, port)
+    if error is not None and not _in_use(error):
+        print(f"Cannot listen on {host}, port {port}: {error.strerror or error}. Is it still an address of this PC? "
+              f"Change \"host\" in {settings.settings_path()} or start with --host 127.0.0.1.", file=sys.stderr, flush=True)
+        sys.exit(1)
+    if error is not None:
         # an earlier start may have fallen back to a later port: look for it on the whole fallback range
-        running = next((p for p in range(port, port + 30)
+        running = next((p for p in range(port, min(port + 30, 65536))
                         if not _port_free(host, p) and _already_running(p, host)), None)
         if running is not None:
             url = _local_url(host, running, "localhost")
@@ -117,7 +161,7 @@ def main(argv: list[str] | None = None) -> None:
         if message:
             print(message, file=sys.stderr, flush=True)
             sys.exit(1)
-        for candidate in range(port + 1, port + 30):
+        for candidate in range(port + 1, min(port + 30, 65536)):
             if _port_free(host, candidate):
                 print(f"Port {port} is busy, using {candidate} instead.")
                 port, url = candidate, _local_url(host, candidate, "localhost")
@@ -132,6 +176,8 @@ def main(argv: list[str] | None = None) -> None:
 
     theme.setup()
     common.register_routes()
+
+    app.on_startup(_read_ahead)
 
     @app.get(PING_PATH)
     def ping() -> dict:

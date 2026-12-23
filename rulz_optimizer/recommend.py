@@ -2,10 +2,17 @@
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+import math
+import re
 import yaml
-from .dataset_scan import DatasetScan
-from .knowledge import Knowledge, Setting
-from .trainer_keys import KEYS, DEFAULTS, MODEL_KEYS, ARCH_FULL_SAMPLE, ARCH_TURBO
+from .dataset_scan import DatasetScan, trigger_warning
+from .knowledge import Knowledge, Setting, load_yaml
+from .trainer_keys import KEYS, DEFAULTS, MODEL_KEYS, ARCH_FULL_SAMPLE, ARCH_TURBO, family_named_in
+
+# Models that read an image's .json caption before its text caption (caption_file in the trainer's archs.py).
+JSON_CAPTION_MODELS = ('ideogram4', 'ideogram46', 'fibo2')
+# Models whose recipe trains video clips; the others train with train_frames 1, where the trainer leaves clips out.
+CLIP_MODELS = ('minimax_h3',)
 
 
 @dataclass
@@ -48,13 +55,15 @@ class Recommendation:
 
 def coerce(key, value):
     kind = KEYS[key]
+    if key == 'compile_model' and isinstance(value, bool):  # the trainer's one 'bool | str' setting: auto, true, false
+        return value
     if kind in ('int', 'float') and isinstance(value, str):
         try:
             value = float(value)
         except ValueError:
             raise ValueError(f'{key}: expected {kind}') from None
     if kind == 'int' and isinstance(value, (int, float)) and not isinstance(value, bool):
-        if int(value) != value:
+        if not math.isfinite(value) or int(value) != value:
             raise ValueError(f'{key}: expected an integer')
         return int(value)
     if kind == 'float' and isinstance(value, (int, float)) and not isinstance(value, bool):
@@ -82,7 +91,7 @@ def apply_operation(old, value, op, key=None):
     return coerce(key, result) if key else result
 
 
-def _matches(conditions, scan, goals):
+def _matches(conditions, scan, goals, model_id=None):
     values = {'images': scan.image_count if scan else None, 'videos': len(scan.videos) if scan else None,
               'median_mp': scan.median_mp if scan and scan.images else None, 'vram': goals.vram_gb}
     for key, wanted in conditions.items():
@@ -91,7 +100,8 @@ def _matches(conditions, scan, goals):
             if actual not in (wanted if isinstance(wanted, list) else [wanted]):
                 return False
         elif key == 'has_captions':
-            if scan is None or scan.has_captions != wanted:
+            if scan is None or scan.captions_ok(json=model_id in JSON_CAPTION_MODELS,
+                                                videos=model_id in CLIP_MODELS) != wanted:
                 return False
         else:
             name = key.replace('_min_gb', '').replace('_max_gb', '').replace('_min', '').replace('_max', '')
@@ -102,6 +112,66 @@ def _matches(conditions, scan, goals):
             if actual is None or ('_min' in key and actual < wanted) or ('_max' in key and actual > wanted):
                 return False
     return True
+
+
+def base_family(base: dict) -> str | None:
+    """The model family of a base config, as the trainer's arch_name: model_arch, or for auto (or none) the family its
+    model path or file names. None when nothing names one."""
+    arch = str(base.get('model_arch') or 'auto')
+    if arch != 'auto':
+        return arch
+    return family_named_in(' '.join(str(base.get(k) or '') for k in ('model_path', 'transformer_file')).strip())
+
+
+def kept_settings(base: dict, model_id: str, recipe: dict) -> tuple[dict, list[str]]:
+    """(the model and hardware settings of a base config that are kept for model_id, warnings about the others). recipe:
+    the recommended values. Nothing is kept from another family's config; empty values count as not set."""
+    if base_family(base) not in (None, model_id):
+        return {}, ['Base config architecture differs from selected model; model settings were not copied.']
+    kept, bad = {}, []
+    for key in MODEL_KEYS:
+        if key == 'model_arch' or base.get(key) is None:
+            continue
+        # Previews on the training model and previews on a turbo model need other steps and CFG, which are the recipe's.
+        # (Z-Image's recipes sample on the trained model and do not name one.)
+        if (key == 'sample_model_path' and (key in recipe or model_id == 'zimage')
+                and bool(recipe.get(key)) != bool(base[key])):
+            continue
+        try:
+            kept[key] = coerce(key, base[key])
+        except ValueError as exc:
+            bad.append(f'Base config value not used: {exc}.')
+    return kept, bad
+
+
+def _other_variant(model, chosen_path: str | None, base: dict) -> dict | None:
+    """The variant the base config's model is when that is another one than the recipe is for, else None."""
+    def plain(text):
+        return re.sub(r'[^a-z0-9]', '', re.split(r'[\\/]', str(text or '').rstrip('\\/'))[-1].lower())
+    variants = {}  # one per model_path: some variants differ in the previews only
+    for v in model.variants:
+        variants.setdefault(v.get('model_path') or model.model_path, v)
+    if len(variants) < 2 or not chosen_path:
+        return None
+    # the trainer reads transformer_file only with model_source files
+    named = (base.get('model_source') == 'files' and base.get('transformer_file')) or base.get('model_path')
+    explicit = next((p for p, v in variants.items() if v.get('id') == base.get('zimage_variant')), None)
+    if model.id == 'zimage' and not explicit and named:  # the trainer's rule: turbo in the name, but not de-turbo
+        last = re.split(r'[\\/]', str(named).strip().rstrip('\\/'))[-1].lower()
+        turbo = 'turbo' in last and not re.search(r'de[-_ ]?turbo', last)
+        explicit = next((p for p, v in variants.items() if v.get('id') == ('turbo' if turbo else 'base')), None)
+    found = explicit or max((p for p in variants if plain(p) and plain(p) in plain(named)),
+                            key=lambda p: len(plain(p)), default=None)
+    if found is None or found == chosen_path:
+        return None
+    return variants[found]
+
+
+def _variant_warning(model, chosen_path: str, other: dict) -> str:
+    chosen = next((v for v in model.variants if (v.get('model_path') or model.model_path) == chosen_path), None)
+    label = chosen.get('label', chosen['id']) if chosen else chosen_path
+    return (f"The base config's model is {other.get('label', other['id'])}, but these settings are for {label}. "
+            'Pick the matching variant, or clear the base config.')
 
 
 def recommend(k: Knowledge, model_id: str, scan: DatasetScan | None, goals: Goals,
@@ -134,8 +204,8 @@ def recommend(k: Knowledge, model_id: str, scan: DatasetScan | None, goals: Goal
     if not trigger:
         trigger = 'subject'
         warnings.append('Dataset folder has no name; using subject as the trigger.')
-    if scan and scan.trigger_found and scan.trigger_found.lower() != trigger.lower():
-        warnings.append(f'Caption trigger appears to be {scan.trigger_found}, not {trigger}.')
+    if scan and (warning := trigger_warning(scan.trigger_found, trigger)):
+        warnings.append(warning)
     wizard('gradient_checkpointing', True, 'Saves most activation memory for a modest slowdown.')
     wizard('checkpoint_keep_blocks', -1, 'Measured at the start: as many blocks as fit skip recompute.')
     wizard('compile_model', 'auto', 'Auto skips compilation for short test runs.')
@@ -205,7 +275,7 @@ def recommend(k: Knowledge, model_id: str, scan: DatasetScan | None, goals: Goal
         apply(variant.get('base', {}), 'base')
     deferred = []
     for rule in model.adjust:
-        if _matches(rule.when, scan, goals):
+        if _matches(rule.when, scan, goals, model_id):
             cadence_keys = {'save_every', 'sample_every', 'probe_every'}
             apply({k: v for k, v in rule.set.items() if k not in cadence_keys}, 'rule:' + rule.id)
             deferred.append((rule, {k: v for k, v in rule.set.items() if k in cadence_keys}))
@@ -218,7 +288,13 @@ def recommend(k: Knowledge, model_id: str, scan: DatasetScan | None, goals: Goal
     spec = model.steps
     crop = choices.get('crop_augment').value if 'crop_augment' in choices else 'none'
     factor = 1 if model_id == 'ideogram4' else {'face': 1.6, 'face+bust': 2.2}.get(crop, 1)
-    count = (scan.image_count * factor + len(scan.videos)) if scan else 0
+    # The trainer trains clips with train_frames above 1 only; otherwise it leaves every video out.
+    clips = choices['train_frames'].value > 1 if 'train_frames' in choices else False
+    count = (scan.image_count * factor + (len(scan.videos) if clips else 0)) if scan else 0
+    if scan and scan.videos and not clips:
+        warnings.append(f'{len(scan.videos)} video{"s are" if len(scan.videos) != 1 else " is"} left out: '
+                        'these settings train still images only.'
+                        + ('' if scan.images else ' There are no images, so RulZ AI Trainer will refuse this dataset.'))
     repeats = choices.get('repeats').value if 'repeats' in choices else 1
     batch = choices.get('batch_size').value if 'batch_size' in choices else 1
     quantum = spec['round_to']
@@ -256,15 +332,19 @@ def recommend(k: Knowledge, model_id: str, scan: DatasetScan | None, goals: Goal
         put('model_path', path, 'Selected model path.', origin='default')
     if goals.base_config:
         try:
-            base = yaml.safe_load(goals.base_config.read_text(encoding='utf-8')) or {}
+            base = load_yaml(goals.base_config.read_text(encoding='utf-8')) or {}
             if not isinstance(base, dict):
                 raise ValueError('expected a mapping')
-            if base.get('model_arch', 'auto') not in ('auto', model_id):
-                warnings.append('Base config architecture differs from selected model; model settings were not copied.')
-            else:
-                for key in MODEL_KEYS:
-                    if key in base and key != 'model_arch':
-                        put(key, base[key], 'Preserved from base config.', origin='base_config')
+            kept, refused = kept_settings(base, model_id, {key: c.value for key, c in choices.items()})
+            warnings.extend(refused)
+            for key, value in kept.items():
+                put(key, value, 'Preserved from base config.', origin='base_config')
+            if kept and (other := _other_variant(model, path, base)):
+                warnings.append(_variant_warning(model, path, other))
+                # that model is what trains, so a preview model it cannot use (Anima 2.9B on Anima Turbo) would be refused
+                previews = {k: s for k, s in other.get('base', {}).items() if k.startswith(('sample_', 'probe_'))}
+                if 'sample_model_path' in previews and not previews['sample_model_path'].value:
+                    apply(previews, 'variant')
         except (OSError, yaml.YAMLError, ValueError) as exc:
             warnings.append(f'Could not read base config: {exc}')
     if model_id == 'ideogram4' and str(choices['network_type'].value).lower() == 'lokr':
@@ -282,6 +362,8 @@ def recommend(k: Knowledge, model_id: str, scan: DatasetScan | None, goals: Goal
     if 'resolution_shift' in choices and choices['resolution_shift'].value and 'timestep_sampling' in choices \
             and str(choices['timestep_sampling'].value) == 'reference':
         wizard('resolution_shift', False, 'The reference noise levels already carry the model shift; this setting has no effect with them.')
+    if clips and 'isolation' in choices and choices['isolation'].value:
+        wizard('isolation', False, 'LoRA Isolation builds side-by-side pictures from photos: the trainer refuses it with video clips.')
     choices.update(pinned)
     unknown = sorted(key for key in choices if key not in KEYS)
     if unknown:

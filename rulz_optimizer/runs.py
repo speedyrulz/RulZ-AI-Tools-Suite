@@ -6,6 +6,7 @@ import math
 import os
 import re
 import yaml
+from .knowledge import load_yaml
 
 
 @dataclass
@@ -33,6 +34,8 @@ class Checkpoint:
     path: Path
     step: int | None
     kind: str
+    racer: str = ''  # the race row it belongs to; '' for the run's own file names
+    expert: str | None = None  # 'high' | 'low': one file of a two-expert model's pair (Wan 2.2 A14B)
 
 
 @dataclass
@@ -44,7 +47,6 @@ class Run:
     status: dict
     probes: list[ProbePoint]
     checkpoints: list[Checkpoint]
-    probe_images: dict[int, list[Path]]
     samples: list[Path]
     lr_series: list[tuple[int, float]]
     loss_series: list[tuple[int, float]]
@@ -52,8 +54,11 @@ class Run:
     finished: bool
     race: dict | None
     # The probe images of each racer: {(racer, step): images}; racer '' is a name without a prefix (no race, or the
-    # winner training on after it). probe_images above mixes the racers' images of the same step.
+    # winner training on after it).
     probe_images_by_racer: dict[tuple[str, int], list[Path]] = field(default_factory=dict)
+    # loss_series and lr_series of each racer ('': logged without a racer's name)
+    loss_by_racer: dict[str, list[tuple[int, float]]] = field(default_factory=dict)
+    lr_by_racer: dict[str, list[tuple[int, float]]] = field(default_factory=dict)
 
 
 # A CUDA or system out-of-memory line in train.log (a traceback line carries no WARNING or ERROR word).
@@ -104,8 +109,14 @@ def _point(row):
     missing = _number(row.get('body_missing'))
     # RulZ AI Trainer (likeness_normalize) writes face_norm / body_norm (+ _ema) and a "scale" dict, never combined_norm*,
     # and puts the normalised value into combined / combined_ema; older logs carry combined_norm*
-    normalised = (any(_number(row.get(k)) is not None for k in ('combined_norm_ema', 'combined_norm', 'face_norm', 'body_norm', 'face_norm_ema', 'body_norm_ema'))
-                  or (isinstance(row.get('scale'), dict) and bool(row.get('scale'))))
+    # With likeness_normalize off the *_norm keys are written too, holding the raw scores, and "scale" is empty: so a
+    # "scale" dict decides when there is one.
+    normalised = any(_number(row.get(k)) is not None for k in ('combined_norm_ema', 'combined_norm'))
+    if isinstance(row.get('scale'), dict):
+        normalised = normalised or bool(row['scale'])
+    else:
+        normalised = normalised or any(_number(row.get(k)) is not None
+                                       for k in ('face_norm', 'body_norm', 'face_norm_ema', 'body_norm_ema'))
     scale = 'norm' if normalised else 'raw' if score('combined') is not None else 'missing'
     racer = str(row.get('racer') or '')
     if not racer:
@@ -113,7 +124,7 @@ def _point(row):
         for image in images if isinstance(images, list) else []:  # a damaged row may hold null or a string here
             if not isinstance(image, str):
                 continue
-            match = re.match(r'(.+)_step\d{6}_(?:face|body|check-)', Path(image).name)
+            match = re.match(r'(.+)_step\d{6}_(?:[A-Za-z0-9]+_)?(?:face|body|check-)', Path(image).name)
             if match:
                 racer = match.group(1)
                 break
@@ -124,14 +135,15 @@ def _point(row):
                       _number(row.get('face_over')), _number(row.get('body_over')), scale, racer)
 
 
-def _vast_home() -> Path:
+def vast_home() -> Path:
+    """The folder of the vast.ai tools: RULZ_VAST_HOME, else ~/.rulz_vast."""
     return Path(os.environ.get('RULZ_VAST_HOME') or Path.home() / '.rulz_vast')
 
 
 def pull_folders() -> list[Path]:
     """The download folders themselves: the Fleet page's choice (settings.pulls_dir in ~/.rulz_vast/fleet/state.json),
     older ones it still lists (pulls_roots) and the built-in ~/.rulz_vast/runs."""
-    home = _vast_home()
+    home = vast_home()
     try:
         settings = json.loads((home / 'fleet' / 'state.json').read_text(encoding='utf-8')).get('settings') or {}
     except (OSError, ValueError, AttributeError):
@@ -162,25 +174,113 @@ def pulled_roots() -> list[Path]:
 
 def default_roots(trainer_dir: Path | None) -> list[Path]:
     roots = [Path(trainer_dir) / 'output'] if trainer_dir else []
-    return roots + pulled_roots() + [_vast_home() / 'fleet' / 'runs']
+    return roots + pulled_roots() + [vast_home() / 'fleet' / 'runs']
+
+
+def _is_run(folder: str) -> bool:
+    return os.path.isfile(os.path.join(folder, 'config.yaml')) and (
+        os.path.isfile(os.path.join(folder, 'status.json')) or os.path.isfile(os.path.join(folder, 'likeness.jsonl')))
+
+
+def _is_folder(entry: os.DirEntry) -> bool:
+    try:
+        return entry.is_dir()
+    except OSError:  # a link that cannot be followed: the other folders still count
+        return False
 
 
 def find_runs(roots: list[Path]) -> list[Path]:
-    found = []
+    found: dict[Path, None] = {}  # a dict for the order and the quick look-up; plain strings until a run is found
     for root in map(Path, roots):
         try:
-            candidates = [root] + [p for p in root.iterdir() if p.is_dir()]
-            for path in candidates:
-                if (path / 'config.yaml').is_file() and ((path / 'status.json').is_file() or (path / 'likeness.jsonl').is_file()) and path not in found:
-                    found.append(path)
+            with os.scandir(root) as entries:
+                folders = [entry.path for entry in entries if _is_folder(entry)]
         except OSError:
             continue
-    return found
+        for folder in (root, *folders):
+            if _is_run(str(folder)):
+                found.setdefault(Path(folder))
+    return list(found)
+
+
+def _drop_replaced(rows: list, key, same_step: bool) -> list:
+    """rows without those a resume went back over: the files are only appended to, so a run resumed from an earlier
+    state holds both stretches, and the later one is what the checkpoints are from. key(row) -> (racer, step); racers
+    share step numbers, so each is looked at alone. same_step: a row also replaces an earlier one of its own step."""
+    kept: dict[str, list[int]] = {}
+    gone = set()
+    for i, row in enumerate(rows):
+        racer, step = key(row)
+        mine = kept.setdefault(racer, [])
+        while mine and (key(rows[mine[-1]])[1] > step or (same_step and key(rows[mine[-1]])[1] == step)):
+            gone.add(mine.pop())
+        mine.append(i)
+    return [row for i, row in enumerate(rows) if i not in gone]
+
+
+def _drop_abandoned(probes: list, resumed: list[int], last: int | None, margin: int) -> list:
+    """probes without those of a stretch the run did not go on from. resumed: the steps its training states were resumed
+    at (from train.log), last: the newest logged step. A resume that has not come back to a probed step yet, or that
+    probes at other steps, leaves the abandoned ones in after _drop_replaced."""
+    if not resumed:
+        return probes
+    kept: list = []
+    for p in probes:
+        previous = next((q.step for q in reversed(kept) if not q.racer), None)
+        if not p.racer and previous is not None and p.step <= previous:  # a new stretch starts here
+            at = max((n for n in resumed if n < p.step), default=None)
+            if at is not None:
+                kept = [q for q in kept if q.racer or q.step <= at]
+        kept.append(p)
+    newest = max(resumed[-1], last or 0) + margin
+    return [p for p in kept if p.racer or p.step <= newest]
+
+
+def _checkpoint(path: Path, job: str, racers: list[str]) -> Checkpoint | None:
+    """What a .safetensors file of a run is, by the trainer's names (rulztrainer/ckptnames.py), or None."""
+    if path.stem != job and not path.stem.startswith(job + '_'):
+        return None
+    rest, expert = path.stem[len(job):], None
+    match = re.search(r'_(high|low)_noise$', rest)
+    if match:
+        rest, expert = rest[:match.start()], match.group(1)
+    def made(step, kind, racer=''):
+        return Checkpoint(path, step, kind, racer, expert)
+    if not rest:
+        return made(None, 'final')
+    match = re.fullmatch(r'_(\d+)(?:_r\d+)?', rest)
+    if match:
+        return made(int(match.group(1)), 'periodic')
+    if rest in ('_best', '_best_face', '_best_body', '_holdout_best', '_soup'):
+        return made(None, rest[1:])
+    for name in racers:
+        match = re.fullmatch('_' + re.escape(name) + r'_(\d{6})', rest)
+        if match:
+            return made(int(match.group(1)), 'racer', name)
+    if rest.endswith(('_best', '_final', '_dropped')):
+        return made(None, 'racer', rest[1:].rsplit('_', 1)[0])
+    if re.fullmatch(r'_best_(?:(?:face|body)_)?[A-Za-z0-9]+', rest):  # one person of a run with several
+        return made(None, rest[1:])
+    return None
+
+
+def run_error(run) -> str:
+    """Why the run stopped when it crashed: the trainer then writes done: true too, with stage "error" and the text."""
+    status = run.status if isinstance(run.status, dict) else {}
+    if not status.get('error') and status.get('stage') != 'error':
+        return ''
+    return str(status.get('error') or 'no reason was recorded')
+
+
+def _name_order(path: Path) -> str:
+    """Sorts the files of one folder as sorting the paths does (letter case folded on Windows), without comparing whole
+    paths."""
+    return os.path.normcase(path.name)
 
 
 def load_run(path: Path) -> Run:
     path = Path(path)
-    cfg = _read(path / 'config.yaml', yaml.safe_load, {})
+    cfg = _read(path / 'config.yaml', load_yaml, {})
     status = _read(path / 'status.json', json.loads, {})
     rows = []
     try:
@@ -196,56 +296,76 @@ def load_run(path: Path) -> Run:
     if not rows and isinstance(status.get('probes'), list):
         rows = [r for r in status['probes'] if isinstance(r, dict)]
     probes = [p for r in rows if (p := _point(r)) is not None]
+    race = status.get('race') if isinstance(status.get('race'), dict) else _read(path / 'race.json', json.loads, {})
+    names = race.get('names') if isinstance(race.get('names'), list) else []
+    racers = sorted({str(n) for n in names if n} | {p.racer for p in probes if p.racer})
     job = str(cfg.get('job_name') or path.name)
-    checkpoints, images, samples, lr, loss, errors = [], {}, [], [], [], []
+    checkpoints, samples, logged, errors = [], [], [], []
     images_by_racer: dict[tuple[str, int], list[Path]] = {}
     try:
-        for p in path.glob('*.safetensors'):
-            stem = p.stem
-            match = re.fullmatch(re.escape(job) + r'_(\d+)', stem)
-            if match:
-                checkpoints.append(Checkpoint(p, int(match.group(1)), 'periodic'))
-            elif stem == job:
-                checkpoints.append(Checkpoint(p, None, 'final'))
-            elif stem in (job + '_best', job + '_best_face', job + '_best_body'):
-                checkpoints.append(Checkpoint(p, None, stem[len(job) + 1:]))
-            elif stem in (job + '_holdout_best', job + '_soup'):
-                checkpoints.append(Checkpoint(p, None, stem[len(job) + 1:]))
-            elif stem.startswith(job + '_') and stem.endswith(('_best', '_final', '_dropped')):
-                checkpoints.append(Checkpoint(p, None, 'racer'))
-        pattern = re.compile(r'^(?:(.+)_)?step(\d{6})_(?:face|body|check-[^_]+)_\d+\.(?:png|jpg|jpeg|webp)$', re.I)
-        for p in (path / 'probes').glob('*'):
+        checkpoints = [c for p in sorted(path.glob('*.safetensors'), key=_name_order) if (c := _checkpoint(p, job, racers)) is not None]
+        # <racer>_step<N>_<person>_<face, body or check-name>_<K>: racer and person only where the run has them
+        pattern = re.compile(r'^(?:(.+)_)?step(\d{6})_(?:[A-Za-z0-9]+_)?(?:face|body|check-.+)_\d+\.(?:png|jpg|jpeg|webp)$', re.I)
+        # the page shows the first few: faces and bodies before the prompt checks
+        for p in sorted((path / 'probes').glob('*'), key=lambda p: ('_check-' in p.name, p.name)):
             match = pattern.match(p.name)
             if match:
-                images.setdefault(int(match.group(2)), []).append(p)
                 images_by_racer.setdefault((match.group(1) or '', int(match.group(2))), []).append(p)
-        samples = sorted(p for p in (path / 'samples').glob('*') if p.suffix.lower() in ('.png', '.jpg', '.jpeg', '.webp', '.bmp'))
+        samples = sorted((p for p in (path / 'samples').glob('*')
+                          if p.suffix.lower() in ('.png', '.jpg', '.jpeg', '.webp', '.bmp')), key=_name_order)
     except OSError:
         pass
-    pattern = re.compile(r'step (\d+)/\d+ loss (\S+) avg \S+ lr (\S+)')
+    pattern = re.compile(r'(?:\[([^\]]+)\] )?step (\d+)/\d+ loss (\S+) avg \S+ lr (\S+)')
     seen_errors = set()
+    resumed: list[int] = []
+    def back_to(step: int) -> None:
+        """The run goes on from here: what it warned about in the steps after it is not part of it any more."""
+        for line in [e for e in errors if (m := re.search(r'\bStep (\d+)\b', e)) and int(m.group(1)) > step]:
+            errors.remove(line)
+            seen_errors.discard(line)
     try:
         with (path / 'train.log').open(encoding='utf-8', errors='replace') as log:
-            for line in log:
+            for line in log:  # a long run has 100,000 lines and more: a plain text test comes before each pattern
                 line = line.rstrip('\r\n')
-                match = pattern.search(line)
+                match = pattern.search(line) if ' loss ' in line else None
+                again = (re.search(r'Resumed training state from .* at step (\d+)', line)
+                         if match is None and 'Resumed training state from ' in line else None)
+                if again:
+                    resumed.append(int(again.group(1)))
+                    if not racers:
+                        logged = [row for row in logged if row[1] <= resumed[-1]]
+                        back_to(resumed[-1])
                 if match:
-                    step = int(match.group(1))
+                    if not racers and logged and int(match.group(2)) < logged[-1][1]:
+                        back_to(int(match.group(2)))
                     try:
-                        loss.append((step, float(match.group(2))))
+                        loss_value = float(match.group(3))  # nan and inf are kept: they are a finding
                     except ValueError:
-                        pass
-                    rval = _number(match.group(3))
-                    if rval is not None:
-                        lr.append((step, rval))
-                elif (re.search(r'\b(?:WARNING|ERROR)\b', line) or OOM_LINE.search(line)) and line not in seen_errors:
+                        loss_value = None
+                    logged.append((match.group(1) or '', int(match.group(2)), loss_value, _number(match.group(4))))
+                elif ((('WARNING' in line or 'ERROR' in line) and re.search(r'\b(?:WARNING|ERROR)\b', line))
+                      or ('memory' in line.lower() and OOM_LINE.search(line))) and line not in seen_errors:
                     errors.append(line)
                     seen_errors.add(line)
     except OSError:
         pass
-    race = status.get('race') if isinstance(status.get('race'), dict) else _read(path / 'race.json', json.loads, {})
-    return Run(path, job, cfg.get('model_arch'), cfg, status, probes, checkpoints, images, samples, lr, loss,
-               errors, bool(status.get('done')), race or None, images_by_racer)
+    logged = _drop_replaced(logged, lambda row: row[:2], False)
+    margin = cfg.get('log_every')
+    margin = margin if isinstance(margin, int) and margin > 0 else 10
+    probes = _drop_abandoned(probes, resumed, logged[-1][1] if logged else None, margin)
+    probes = _drop_replaced(probes, lambda p: (p.racer, p.step), True)
+    loss = [(step, value) for _, step, value, _ in logged if value is not None]
+    lr = [(step, value) for _, step, _, value in logged if value is not None]
+    loss_by_racer: dict[str, list] = {}
+    lr_by_racer: dict[str, list] = {}
+    for racer, step, loss_value, lr_value in logged:
+        if loss_value is not None:
+            loss_by_racer.setdefault(racer, []).append((step, loss_value))
+        if lr_value is not None:
+            lr_by_racer.setdefault(racer, []).append((step, lr_value))
+    return Run(path, job, cfg.get('model_arch'), cfg, status, probes, checkpoints, samples, lr, loss,
+               errors, bool(status.get('done')), race or None, images_by_racer, loss_by_racer, lr_by_racer)
+
 
 # The files a running trainer keeps writing.
 LIVE_FILES = ('status.json', 'likeness.jsonl', 'train.log')
@@ -281,12 +401,12 @@ def data_age_text(seconds: float) -> str:
 
 def _owner_probes(run: Run) -> tuple[str | None, list[ProbePoint]]:
     """(the racer that owns the run's result, its probes). Outside a race: (None, all probes). In a race the winner
-    the trainer recorded, else the racer of the last probe; the winner's probes after the race (the one that trained
+    the trainer recorded, else the last one racing, else the racer of the last probe; that racer's probes after the race (the one that trained
     on, racer '') count too when it is the race's 'last'."""
     race = run.race or {}
     winner = race.get('winner')
     if not winner and any(p.racer for p in run.probes):
-        winner = run.probes[-1].racer
+        winner = race.get('last') or run.probes[-1].racer
     if not any(p.racer for p in run.probes):
         winner = None
     owners = {winner, ''} if winner and race.get('last') == winner else {winner} if winner else {''}

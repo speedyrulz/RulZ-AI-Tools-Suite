@@ -312,14 +312,12 @@ def test_run_without_racers_is_unchanged(tmp_path):
     assert runs.main_probes(run) == run.probes
     best = runs.best_points(run)
     assert all(p.step == 100 for p in best.values())
-    assert sorted(run.probe_images) == [100] and runs.probe_images_of(run, '') == run.probe_images
+    assert sorted(runs.probe_images_of(run, '')) == [100]
 
 
 def test_probe_images_are_kept_apart_per_racer(tmp_path):
     files = ['a_step000050_face_0.png', 'b_step000050_face_0.png', 'b_step000050_face_1.png', 'step000150_face_0.png']
     run = _write_run(tmp_path / 'race', [_race_row('a', 50, 30)], probe_files=files)
-    assert {s: sorted(p.name for p in v) for s, v in run.probe_images.items()} == {
-        50: ['a_step000050_face_0.png', 'b_step000050_face_0.png', 'b_step000050_face_1.png'], 150: ['step000150_face_0.png']}
     assert [p.name for p in runs.probe_images_of(run, 'a')[50]] == ['a_step000050_face_0.png']
     assert len(runs.probe_images_of(run, 'b')[50]) == 2 and list(runs.probe_images_of(run, '')) == [150]
     assert runs.probe_images_of(run, 'nobody') == {}
