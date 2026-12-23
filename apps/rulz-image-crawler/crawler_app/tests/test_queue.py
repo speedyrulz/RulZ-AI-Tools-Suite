@@ -300,14 +300,23 @@ def test_pausing_while_the_queue_is_starting_an_item_stops_it(tmp_path):
     with make_client(tmp_path, svc) as c:
         c.post("/api/queue/pause")
         _add(c, _body(b))
-        svc.health_delay = 1.0
+        # As in the test above: the start's own health check, the second one, is held until the pause is in.
+        release, held, health = asyncio.Event(), threading.Event(), svc.health
+
+        async def slow_start():
+            if svc.health_calls == 1 and not held.is_set():
+                held.set()
+                await release.wait()
+            return await health()
+
+        svc.health = slow_start
         c.post("/api/queue/resume")
-        wait_until(lambda: _states(c) == ["running"] and svc.health_calls >= 1, what="the item claimed, in its health check")
-        svc.health_delay = 0.0
+        wait_until(held.is_set, what="the queue's start, in its health check")
+        assert _states(c) == ["running"]
         c.post("/api/queue/pause")  # inside the window
-        time.sleep(1.5)
-        assert svc.seen == [] and not [r for r in c.get("/api/runs").json()]
+        c.portal.call(release.set)
         wait_until(lambda: _states(c) == ["waiting"], what="the item waiting again")
+        assert svc.seen == [] and not [r for r in c.get("/api/runs").json()]
         c.post("/api/queue/resume")
         wait_until(lambda: _states(c) == ["done"], 60)
 
