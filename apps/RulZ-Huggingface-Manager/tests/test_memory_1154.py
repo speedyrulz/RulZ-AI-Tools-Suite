@@ -196,3 +196,88 @@ def test_a_closed_preview_lets_go_of_the_file(monkeypatch, name, edit):
                 await save()
             assert page.fs.writes == [] and not page.dialogs()
     asyncio.run(main())
+
+
+# ---------------------------------------------------------------- 1.15.5: closed tabs
+
+def _browse(monkeypatch, files=None):
+    from test_audit_1213_ui import Browse
+    return Browse(monkeypatch, [hub.Entry(f'f{i}.txt', False, size=3000, raw=True) for i in range(3)], files=files)
+
+
+def _state(page) -> dict:
+    """The page's own ``state``, from the function that runs when the tab is closed."""
+    fn = next(h for h in page.client.delete_handlers if h.__name__ == 'tab_closed')
+    return fn.__closure__[fn.__code__.co_freevars.index('state')].cell_contents
+
+
+def test_a_closed_tab_lets_go_of_its_listing_but_a_started_job_keeps_its_files(monkeypatch):
+    import asyncio
+
+    from nicegui import ui
+    from test_audit_1213_ui import callback_of
+
+    from rulz_hf_manager.ui import browser
+    page, jobs, got = _browse(monkeypatch), [], []
+    monkeypatch.setattr(browser, 'run_job', lambda title, work, **kw: jobs.append(work))
+    page.fs.download = lambda entries, target, job: got.extend(e.path for e in entries)
+
+    async def main():
+        await page.open_browser()
+        state = _state(page)
+        assert len(page.table.rows) == len(state['entries']) == 3 and state['dates']
+        page.table.selected[:] = page.table.rows[:2]
+        item = next(m for m in page.find(ui.menu_item)
+                    if any(getattr(d, 'text', '') == 'To my download folder' for d in (m, *m.descendants())))
+        with page.client:
+            await callback_of(item)()
+        page.client.delete()
+        assert not (page.table.rows or page.table.selected or state['entries'] or state['dates'])
+    asyncio.run(main())
+    jobs[0](None)  # it was started before the tab was closed
+    assert got == ['f0.txt', 'f1.txt']
+
+
+def test_a_listing_that_arrives_after_the_tab_closed_is_dropped(monkeypatch):
+    import asyncio
+
+    from nicegui import ui
+    from test_audit_1213_ui import callback_of
+    page, gate, asked = _browse(monkeypatch), threading.Event(), threading.Event()
+
+    async def main():
+        await page.open_browser()
+        state, entries = _state(page), page.fs.entries
+
+        def slow(folder):
+            asked.set()
+            gate.wait(5)
+            return list(entries)
+        page.fs.list_dir = slow
+        refresh = page.find(ui.button, lambda b: b.props.get('icon') == 'refresh')[0]
+        with page.client:
+            going = asyncio.ensure_future(callback_of(refresh)())
+        assert await asyncio.to_thread(asked.wait, 5)
+        page.client.delete()
+        gate.set()
+        await going
+        assert not state['entries'] and not page.table.rows
+    asyncio.run(main())
+
+
+def test_a_preview_left_open_goes_with_its_tab(monkeypatch):
+    import asyncio
+
+    from nicegui import ui
+    from test_audit_1213_ui import event
+    page = _browse(monkeypatch, files={'f0.txt': b'q' * 3000})
+
+    async def main():
+        await page.open_browser()
+        with page.client:
+            await page.handler(page.table, 'row_action')(event(page.table, {'action': 'preview', 'row': {'path': 'f0.txt'}}))
+        viewer = page.find(ui.codemirror)[0]
+        assert len(viewer.value) == 3000
+        page.client.delete()
+        assert viewer.value == ''
+    asyncio.run(main())
