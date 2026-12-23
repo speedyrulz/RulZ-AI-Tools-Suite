@@ -275,10 +275,22 @@ class _Captions:
         finally:
             self._stop_servers()
 
-    def _go(self) -> None:
-        from . import backend
+    def _place(self, rec: _Rec) -> bool:
+        """Copy the picture into --out, where it is captioned. False when it can't be read. A function of its own, so
+        that the last picture's bytes are let go here and not held for as long as the job captions."""
         from PySide6.QtCore import QBuffer, QByteArray, QIODevice
         from PySide6.QtGui import QImageReader
+        data = self.job.source.read(rec.item)
+        held = QByteArray(data)
+        buf = QBuffer(held)
+        buf.open(QIODevice.ReadOnly)
+        if not QImageReader(buf).canRead():
+            return False
+        self.job.place(rec.img, data)
+        return True
+
+    def _go(self) -> None:
+        from . import backend
         backend.allow_large_images()
         job = self.job
         asked, cut = self._load_state()
@@ -299,14 +311,9 @@ class _Captions:
             if Path(item.file).suffix.lower() not in config.IMAGE_EXTS:
                 self._left_out(item, "This kind of file cannot be captioned.")
                 continue
-            data = job.source.read(item)
-            held = QByteArray(data)
-            buf = QBuffer(held)
-            buf.open(QIODevice.ReadOnly)
-            if not QImageReader(buf).canRead():
+            if not self._place(rec):
                 self._left_out(item, "The picture could not be read.")
                 continue
-            job.place(rec.img, data)  # the picture is copied into --out first and captioned there
             self.recs.append(rec)
             if rec.corrected:  # the user's own words, as they are, without asking the model
                 self._put(rec, item.correction)

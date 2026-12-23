@@ -588,6 +588,7 @@ class PreviewWindow(QDialog):
             self.model.forget_unsaved(self.path)  # or it would be back in the card's box, and saved from there
         self._stop_clip()
         self._ahead = self._ahead_want = None
+        self.view.set_image(None)  # the main window keeps this object until the next preview, and the picture with it
         self._disconnect()
         super().done(result)
 
