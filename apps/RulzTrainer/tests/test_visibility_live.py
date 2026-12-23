@@ -110,6 +110,7 @@ WIZARD_FAMILY_SETTINGS = {
     "Training adapter": {"qwen_image21", "zimage", "minimax_h3", "p_h3_image", "minimax_h3_image"},
     "Preview with Krea 2 Turbo": {"krea2"},
     "Preview with Anima Turbo": {"anima"},
+    "Preview with the distilled Klein": {"flux2_klein"},
 }
 WIZARD_CHARACTER_ONLY = {"Trigger word on Ideogram 4"}
 
@@ -145,7 +146,7 @@ def test_the_wizard_follows_the_model(swept):
     # family the sweep loads; checked against the list above like every state
     typed = {s["state"].split(": ", 1)[0].removeprefix("wizard "): s for s in wiz["shown"]
              if "a Load of me/my-finetune with model type" in s["state"]}
-    assert {"krea2", "ideogram4", "ltx25", "anima", "zimage"} <= set(typed), sorted(typed)
+    assert {"krea2", "ideogram4", "ltx25", "anima", "zimage", "flux2_klein"} <= set(typed), sorted(typed)
     assert all(s["family"] == fam for fam, s in typed.items()), {f: s["family"] for f, s in typed.items()}
     assert typed["krea2"]["shown"] == ["Preview with Krea 2 Turbo", "Train Krea's text fusion",
                                        "Train the attention gate"], typed["krea2"]

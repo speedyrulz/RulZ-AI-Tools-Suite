@@ -174,8 +174,8 @@ A table of every model the trainer supports, its size and what to train and use 
 
 Each model has its own sample defaults and turbo LoRA (`turbo_lora: auto` downloads it), so previews take 4 to 12
 steps (Krea 2, Qwen-Image 2.1, Ideogram 4, MiniMax H3, P-H3-Image and SDXL: 8, SDXL's with the DMD2 LoRA and an LCM sampler; Anima: 10, on the Anima Turbo checkpoint; MiniMax-H3-Image: 6; P-H3-Image and MiniMax-H3-Image need no turbo LoRA). PAN 2 has no turbo LoRA either: its previews are single frames at 50 steps, CFG 2.5, about 20 to 30 seconds each on an RTX 5090, or short video clips when you set *Frames per sample* above 1. FLUX 3 Klein has no turbo LoRA: its previews take 50 steps
-unless you set the distilled Klein as the sampling model (16 steps). FLUX.2 Klein 9B has none either since 4.170.3:
-its previews take 20 steps at CFG 3.5, or 4 steps at CFG 1 with the distilled Klein as the sampling model. Sample size is an aspect ratio plus a resolution in megapixels.
+unless you set the distilled Klein as the sampling model (16 steps). FLUX.2 Klein 9B has none either:
+since 5.2.0 its previews render on the distilled Klein, set as the sampling model, in 4 steps at CFG 1. Clear it to preview on Base at 40 steps, CFG 4.5. Sample size is an aspect ratio plus a resolution in megapixels.
 
 </details>
 

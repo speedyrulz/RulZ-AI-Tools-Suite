@@ -52,8 +52,8 @@ MAX_BODY = 256 * 1024  # the largest PATCH body read
 ID_RE = re.compile(r"[0-9a-f]{16}")
 # the order a PATCH applies its keys in: the model first (the model, then a Custom path), then its source (whose
 # single-files choice the page offers only for a model that takes it, so it is checked on the model this PATCH
-# picks), then the turbo mode and the optimizer, whose rules follow the model, then the rest in the page's order
-FIRST_KEYS = ("model_preset", "model_path", "model_source", "turbo_mode", "optimizer")
+# picks), then the turbo mode, the sampling model and the optimizer, whose rules follow the model, then the rest in the page's order
+FIRST_KEYS = ("model_preset", "model_path", "model_source", "turbo_mode", "sample_model_path", "optimizer")
 # a PATCH key refused for one of these when its turn comes is tried once more after the other keys (an earlier key of
 # the same PATCH may enable or show it: automagic_lr_reset_to after automagic_lr_reset, which the order puts later)
 AGAIN = ("greyed out", "hidden")
