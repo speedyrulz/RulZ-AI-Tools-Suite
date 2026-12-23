@@ -158,6 +158,16 @@ def test_7_last_uncertainties(boxed):
     assert len(unc) == 1 and unc[0].shape == (17,) and unc[0].dtype == np.float32
 
 
+def test_the_card_memory_kept_between_images_is_the_model_and_little_more(engine):
+    import torch
+
+    big = np.random.default_rng(0).integers(0, 256, (6720, 4480, 3), dtype=np.uint8)
+    assert len(engine.analyse(big, [(400.0, 300.0, 4000.0, 6500.0)])) == 1
+    held, kept = torch.cuda.memory_allocated() / 2**20, torch.cuda.memory_reserved() / 2**20
+    print(f"\n[nlf-gpu] between images: {held:.0f} MiB in use, {kept:.0f} MiB kept")
+    assert kept - held < 150
+
+
 def test_freeing_the_unused_parts_saves_memory_and_changes_no_number(monkeypatch):
     """The model loaded as it is and with its unused parts freed (0.3.7), on the same pictures. Loads
     it twice: about a minute. Runs last: the engine of the tests above is loaded beside it."""

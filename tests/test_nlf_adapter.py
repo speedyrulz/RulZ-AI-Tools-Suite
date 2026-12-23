@@ -461,6 +461,19 @@ def test_a_failure_after_the_model_was_loaded_unloads(small_model, monkeypatch):
         e.analyse(image(), [(1, 1, 50, 50)])
 
 
+def test_the_cache_is_given_back_after_an_image_on_a_card_only(monkeypatch):
+    emptied = []
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: emptied.append(1))
+    e = engine_with(Stub(*people_arrays(1)))
+    e.analyse(image(), [(1, 1, 50, 50)])
+    assert emptied == []
+    e._frame = lambda img: torch.zeros(1)
+    e._estimate_raw = lambda img, boxes: e._model.out  # no card here
+    e._device = torch.device("cuda:0")
+    assert len(e.analyse(image(), [(1, 1, 50, 50)])) == 1
+    assert emptied == [1]
+
+
 def test_only_the_parts_the_adapter_never_uses_are_freed():
     class Model(torch.nn.Module):
         def __init__(self):
