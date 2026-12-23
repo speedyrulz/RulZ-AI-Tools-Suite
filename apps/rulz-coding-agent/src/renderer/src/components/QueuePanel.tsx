@@ -156,19 +156,19 @@ export function QueuePanel() {
                 {item.text}
               </span>
               {item.taskId && (
-                <IconButton size="sm" label="Show this task in the conversation" onClick={() => showTask(item.taskId!)}>
+                <IconButton label="Show this task in the conversation" onClick={() => showTask(item.taskId!)}>
                   <CornerDownRight size={14} />
                 </IconButton>
               )}
               {movable && (
                 <span className="flex items-center opacity-60 group-hover:opacity-100 focus-within:opacity-100">
-                  <IconButton size="sm" label="Move up" disabled={firstWaiting} onClick={() => void move(item.id, -1)}>
+                  <IconButton label="Move up" disabled={firstWaiting} onClick={() => void move(item.id, -1)}>
                     <ChevronUp size={14} />
                   </IconButton>
-                  <IconButton size="sm" label="Move down" disabled={lastWaiting} onClick={() => void move(item.id, 1)}>
+                  <IconButton label="Move down" disabled={lastWaiting} onClick={() => void move(item.id, 1)}>
                     <ChevronDown size={14} />
                   </IconButton>
-                  <IconButton size="sm" label="Remove from the queue" onClick={() => void remove(item.id)}>
+                  <IconButton label="Remove from the queue" onClick={() => void remove(item.id)}>
                     <Trash2 size={14} />
                   </IconButton>
                 </span>

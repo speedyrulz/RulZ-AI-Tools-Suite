@@ -3,12 +3,12 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import type { BatchItem, BatchItemStatus, BatchOptions, BatchRun, BatchState, ReOverview } from '@shared/types'
 import { DEFAULT_BATCH_OPTIONS, cleanBatchOptions, familyCounts, nextPracticeTask, planBatch, summarize } from '@shared/batch'
-import { CLOUD_BATCH_NOTE, cloudText, RENTAL_NOTE, practiceScope } from '@shared/modes'
+import { practiceScope } from '@shared/modes'
 import { errorMessage, invoke, on } from '../lib/api'
 import { cn, formatDuration, relativeTime } from '../lib/format'
 import { activeModelId, useApp } from '../stores/app'
 import { useWorkspace } from '../stores/workspace'
-import { modelLabel, rentalText } from './common'
+import { modelLabel, OffMachineConsent } from './common'
 import { Badge, Button, Field, IconButton, Input, NumberInput, ProgressBar, Select, Switch } from './ui'
 
 const OPTIONS_KEY = 'rulz-coding-agent.batchOptions'
@@ -323,24 +323,7 @@ function BatchBox({
         </Field>
       </div>
       <SkillsSwitch status={data.skills} checked={options.skills} onChange={(v) => patch({ skills: v })} />
-      {(rental || cloud) && (
-        <div className="space-y-1.5 rounded-lg border border-warn/40 bg-warn/10 p-3 text-[13px]">
-          <div>
-            {cloud ? (
-              <>
-                <Badge tone="warn">{cloudText({ cloud })}</Badge> {modelLabel(modelId)} runs on OpenRouter. {CLOUD_BATCH_NOTE}
-              </>
-            ) : (
-              <>
-                <Badge tone="warn">{rentalText({ rental })}</Badge> {modelLabel(modelId)} runs on a rented computer. {RENTAL_NOTE.replace('This model runs on a rented computer. ', '')}
-              </>
-            )}
-          </div>
-          <label className="flex items-center gap-2">
-            <Switch checked={rentalYes} onCheckedChange={setRentalYes} label={cloud ? 'Yes, run this batch on OpenRouter' : 'Yes, run this batch on the rented computer'} /> {cloud ? 'Yes, run this batch on OpenRouter' : 'Yes, run this batch on the rented computer'}
-          </label>
-        </div>
-      )}
+      {(rental || cloud) && <OffMachineConsent modelId={modelId} rental={rental} cloud={cloud} what="batch" checked={rentalYes} onChange={setRentalYes} />}
       <div className="flex items-center gap-3">
         <span className="text-[11.5px] text-faint">Tools that ask for approval are approved automatically in batch runs.</span>
         <div className="flex-1" />

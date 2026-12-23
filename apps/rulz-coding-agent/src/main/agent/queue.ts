@@ -9,7 +9,7 @@ import { resolve } from 'node:path'
 import { CLOUD_NEEDS_YES, CLOUD_OLD_APP, RENTAL_NEEDS_YES, RENTAL_OLD_APP, type ModelChoice } from '@shared/modes'
 import type { AgentEvent, QueueItem, QueueState } from '@shared/types'
 import { QUEUE_CLOSED_WHY } from '../project/store'
-import { BATCH_ACTIVE_MESSAGE } from './batch'
+import { BATCH_ACTIVE_MESSAGE, lastNotice } from './batch'
 import type { ProjectSession } from './session'
 
 export const QUEUE_ACTIVE_MESSAGE = 'The queue is running. Pause it first.'
@@ -497,8 +497,5 @@ export class QueueRunner {
 
 /** Why a task failed: the last error (or warning) the conversation shows for it. */
 function lastProblem(s: ProjectSession, taskId: string): string {
-  const notices = s.data.timeline.filter((i) => i.kind === 'notice' && i.taskId === taskId)
-  const pick = [...notices].reverse().find((i) => i.kind === 'notice' && i.tone === 'error') ?? [...notices].reverse().find((i) => i.kind === 'notice' && i.tone === 'warn')
-  const text = pick?.kind === 'notice' ? pick.text : ''
-  return (text || 'The task did not finish.').replace(/\s+/g, ' ').slice(0, 300)
+  return (lastNotice(s, taskId) || 'The task did not finish.').replace(/\s+/g, ' ').slice(0, 300)
 }

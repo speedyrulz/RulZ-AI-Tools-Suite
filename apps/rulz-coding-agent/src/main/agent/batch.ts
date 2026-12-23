@@ -7,11 +7,11 @@ import { resolve } from 'node:path'
 import { cleanBatchOptions, planBatch, settleRun } from '@shared/batch'
 import { CLOUD_NEEDS_YES, CLOUD_OLD_APP, RENTAL_NEEDS_YES, RENTAL_OLD_APP, type ModelChoice } from '@shared/modes'
 import type { AgentEvent, BatchItem, BatchOptions, BatchRun, BatchState, ReOverview, TaskRecord } from '@shared/types'
-import { readJson, writeJsonAtomic } from '../util/jsonFile'
 import type { ReSessionInfo } from '../rulz/client'
 import type { ReSkillList } from '../rulz/skills'
 import { decideSkills } from './reSkills'
 import { practiceTask } from './reTasks'
+import { RunStore } from './runStore'
 import type { ProjectSession } from './session'
 
 export const BATCH_ACTIVE_MESSAGE = 'A batch run is going. Stop it first.'
@@ -24,68 +24,18 @@ const isRun = (r: unknown): r is BatchRun => {
   return !!x && typeof x.id === 'string' && typeof x.createdAt === 'number' && Array.isArray(x.items) && !!x.options
 }
 
-/** Saved runs, newest first, in one JSON file. Writes are queued so two saves cannot overwrite each other. */
-export class BatchStore {
-  private runs: BatchRun[] = []
-  private loaded: Promise<void> | null = null
-  private queue: Promise<unknown> = Promise.resolve()
-
-  constructor(
-    private readonly path: string,
-    private readonly maxRuns = MAX_BATCH_RUNS
-  ) {}
-
-  /** Reads the file once. Nothing is running when it is first read: a run still marked so was cut off. */
-  load(): Promise<void> {
-    this.loaded ??= readJson<unknown>(this.path, []).then(
-      (raw) => {
-        const list = Array.isArray(raw) ? raw.filter(isRun) : []
-        this.runs = list.map(settleRun).sort((a, b) => b.createdAt - a.createdAt)
-      },
-      (err: unknown) => {
-        // A failed read isn't kept: the next call reads the file again instead of failing until restart.
-        this.loaded = null
-        throw err
-      }
-    )
-    return this.loaded
+/** The saved batch runs: a plain list in the file. */
+export class BatchStore extends RunStore<BatchRun> {
+  constructor(path: string, maxRuns = MAX_BATCH_RUNS) {
+    super(path, maxRuns)
   }
 
-  /** The runs as they are now (call load() first). */
-  list(): BatchRun[] {
+  protected parse(raw: unknown): BatchRun[] {
+    return Array.isArray(raw) ? raw.filter(isRun).map(settleRun) : []
+  }
+
+  protected content(): unknown {
     return this.runs
-  }
-
-  get(id: string): BatchRun | undefined {
-    return this.runs.find((r) => r.id === id)
-  }
-
-  /** Adds or replaces a run in memory at once and saves it; the promise ends when it is on disk. */
-  put(run: BatchRun): Promise<void> {
-    const runs = this.runs.filter((r) => r.id !== run.id)
-    runs.push(run)
-    runs.sort((a, b) => b.createdAt - a.createdAt)
-    this.runs = runs.slice(0, this.maxRuns)
-    return this.write()
-  }
-
-  remove(id: string): Promise<void> {
-    this.runs = this.runs.filter((r) => r.id !== id)
-    return this.write()
-  }
-
-  private write(): Promise<void> {
-    const next = this.queue.catch(() => undefined).then(() => writeJsonAtomic(this.path, this.runs))
-    this.queue = next
-    return next
-  }
-
-  /** Waits for queued saves (tests, quitting). */
-  flush(): Promise<void> {
-    return this.queue.then(
-      () => undefined,
-      () => undefined
-    )
   }
 }
 
@@ -444,10 +394,14 @@ export function toolRounds(session: ProjectSession): number {
   return session.taskToolRounds
 }
 
-/** Why a task ended without a grade: the last error (or warning) the conversation shows for it. */
-export function lastProblem(session: ProjectSession, task: TaskRecord): string {
-  const notices = session.data.timeline.filter((i) => i.kind === 'notice' && i.taskId === task.id)
+/** The last error (or else warning) the conversation shows for a task; '' without one. */
+export function lastNotice(session: ProjectSession, taskId: string): string {
+  const notices = session.data.timeline.filter((i) => i.kind === 'notice' && i.taskId === taskId)
   const pick = [...notices].reverse().find((i) => i.kind === 'notice' && i.tone === 'error') ?? [...notices].reverse().find((i) => i.kind === 'notice' && i.tone === 'warn')
-  const text = pick?.kind === 'notice' ? pick.text : ''
-  return (text || (task.outcome === 'error' ? 'The task failed.' : 'The answer was not graded.')).replace(/\s+/g, ' ').slice(0, 500)
+  return pick?.kind === 'notice' ? pick.text : ''
+}
+
+/** Why a task ended without a grade. */
+export function lastProblem(session: ProjectSession, task: TaskRecord): string {
+  return (lastNotice(session, task.id) || (task.outcome === 'error' ? 'The task failed.' : 'The answer was not graded.')).replace(/\s+/g, ' ').slice(0, 500)
 }
