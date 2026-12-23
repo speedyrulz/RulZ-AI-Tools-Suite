@@ -11,6 +11,7 @@ import cv2
 import numpy as np
 
 from .params import TiltShiftParams
+from .strips import each_strip
 
 BLUR_SHAPES = {
     "circular": "Circular",
@@ -95,17 +96,22 @@ def apply_tiltshift(img: np.ndarray, p: TiltShiftParams) -> np.ndarray:
 LEVELS = (0.0, 0.25, 0.5, 0.75, 1.0)   # the blur levels apply_tiltshift blends
 
 
+THREADED_PIXELS = 500_000   # smaller frames are blended whole: the threads would cost more than they save
+
+
 class TiltShiftPlan:
     """apply_tiltshift for many uint8 RGB frames of one size (video), same result to within a
     level. What depends only on the settings and the frame size (the band weights, each blur
     level's blend weight and kernel) is worked out once instead of per frame, the gamma curves
-    are lookup tables, and each frame needs two full-size buffers instead of a dozen."""
+    are lookup tables, each level is blended only over the rows where it shows, and large frames
+    are blended in strips by a few threads."""
 
     def __init__(self, shape_hw: tuple[int, int], p: TiltShiftParams):
         h, w = shape_hw
         self.shape = (int(h), int(w))
         rmax = p.intensity / 100.0 * 0.025 * math.hypot(w, h)
-        self.levels: list[tuple[np.ndarray, tuple[int, np.ndarray] | None]] = []
+        # (blend weight, (downscale, kernel) or None for the sharp level, first row, end row)
+        self.levels: list[tuple[np.ndarray, tuple[int, np.ndarray] | None, int, int]] = []
         if rmax < 0.75:
             return  # too little blur to show (apply_tiltshift returns the frame unchanged too)
         pos = band_weights((h, w), p) * (len(LEVELS) - 1)
@@ -118,7 +124,8 @@ class TiltShiftPlan:
                 r = rmax * t
                 ds = int(min(4, max(1, r // 6)))
                 blur = (ds, bokeh_kernel(p.blur_shape, r / ds))
-            self.levels.append((hat[..., None], blur))
+            rows = np.flatnonzero(hat.any(axis=1))
+            self.levels.append((hat[..., None], blur, int(rows[0]), int(rows[-1]) + 1))
         self._to_lin = ((np.arange(256) / 255.0) ** 2.2).astype(np.float32)
         # linear light (16-bit steps) back to 8-bit gamma, rounded like apply_tiltshift's caller
         self._from_lin = np.floor((np.arange(65536) / 65535.0) ** (1 / 2.2) * 255.0 + 0.5).astype(np.uint8)
@@ -132,25 +139,31 @@ class TiltShiftPlan:
             raise ValueError(f"frame size {rgb.shape[1]}x{rgb.shape[0]} does not match the plan's {w}x{h}")
         lin = cv2.LUT(np.ascontiguousarray(rgb[..., :3]), self._to_lin)   # blur in linear light
         # Buffers are per call, not kept: an export and a frame PNG can share one plan across threads.
-        acc = np.empty((h, w, 3), np.float32)
-        tmp = np.empty((h, w, 3), np.float32)
-        first = True
-        for hat, blur in self.levels:
+        # One layer at a time: all of them at once would be faster still, but take 400 MB on 4K.
+        acc = np.zeros((h, w, 3), np.float32)
+        out = np.empty((h, w, 3), np.uint8)
+        strips = each_strip if h * w >= THREADED_PIXELS else (lambda work, y0, y1: work(y0, y1))
+        for hat, blur, first, end in self.levels:
             if blur is None:
                 layer = lin
             else:
                 ds, k = blur
                 small = lin if ds == 1 else cv2.resize(lin, (max(1, w // ds), max(1, h // ds)),
                                                        interpolation=cv2.INTER_AREA)
-                small = cv2.filter2D(small, -1, k, borderType=cv2.BORDER_REFLECT)
+                small = cv2.filter2D(small, -1, k, borderType=cv2.BORDER_REFLECT)   # (whole: in strips it rounds differently)
                 layer = small if ds == 1 else cv2.resize(small, (w, h), interpolation=cv2.INTER_LINEAR)
-            if first:
-                np.multiply(layer, hat, out=acc)
-                first = False
-            else:
-                np.multiply(layer, hat, out=tmp)
-                acc += tmp
-        np.clip(acc, 0.0, 1.0, out=acc)
-        acc *= 65535.0
-        acc += 0.5
-        return self._from_lin[acc.astype(np.uint16)]
+
+            def add(y0: int, y1: int, layer=layer, hat=hat) -> None:
+                acc[y0:y1] += layer[y0:y1] * hat[y0:y1]
+
+            strips(add, first, end)
+
+        def finish(y0: int, y1: int) -> None:
+            a = acc[y0:y1]
+            np.clip(a, 0.0, 1.0, out=a)
+            a *= 65535.0
+            a += 0.5
+            np.take(self._from_lin, a.astype(np.uint16), out=out[y0:y1], mode="clip")
+
+        strips(finish, 0, h)
+        return out

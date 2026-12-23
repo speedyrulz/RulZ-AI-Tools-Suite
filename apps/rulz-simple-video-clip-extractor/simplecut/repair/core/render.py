@@ -15,6 +15,7 @@ import numpy as np
 from .autodetect import aspect_value, auto_crop_rect
 from .geometry import Frame, build_stages, chain_inverse, focal_from_35mm
 from .params import Corrections, Orientation
+from .strips import each_strip
 from .tiltshift import TiltShiftPlan, apply_tiltshift
 
 PREVIEW_MAX = 1800
@@ -155,10 +156,9 @@ class Renderer:
         interp = cv2.INTER_CUBIC if full else cv2.INTER_LINEAR
         out = np.zeros((out_h, out_w, 4), dtype=src.dtype)
         maxval = 65535 if src.dtype == np.uint16 else 255
-        strip = 512
         xs = crop[0] + (np.arange(out_w) + 0.5) / out_w * crop[2]
-        for y0 in range(0, out_h, strip):
-            y1 = min(out_h, y0 + strip)
+
+        def rows(y0: int, y1: int) -> None:
             ys = crop[1] + (np.arange(y0, y1) + 0.5) / out_h * crop[3]
             u, v = np.meshgrid(xs, ys)
             su, sv = chain_inverse(stages, u, v, geo_upto)
@@ -169,6 +169,8 @@ class Renderer:
             out[y0:y1, :, :3] = px[..., :3]
             src_alpha = px[..., 3] if src.shape[2] == 4 else maxval
             out[y0:y1, :, 3] = np.where(valid, src_alpha, 0)
+
+        each_strip(rows, 0, out_h)      # Clip Extractor change: strips on several threads
 
         if apply_effects and upto is None and c.tiltshift.enabled:
             f = out.astype(np.float32) / maxval
@@ -219,26 +221,28 @@ class FrameMapper:
         w, h = self.src_size
         ow, oh = self.out_size
         crop = self.crop
-        # Clip Extractor change: the tables are built in strips of rows, so a 4K frame needs
-        # tens of MB of temporaries instead of most of a GB.
+        # Clip Extractor change: the tables are built in strips of rows by a few threads, so a 4K
+        # frame needs tens of MB of temporaries instead of most of a GB.
         xs = crop[0] + (np.arange(n_x) * step + ox) / ow * crop[2]
         ys = crop[1] + (np.arange(n_y) * step + oy) / oh * crop[3]
         mx = np.empty((n_y, n_x), np.float32)
         my = np.empty((n_y, n_x), np.float32)
-        valid = np.empty((n_y, n_x), bool)
-        for y0 in range(0, n_y, 256):
-            u, v = np.meshgrid(xs, ys[y0:y0 + 256])
+
+        def rows(y0: int, y1: int) -> None:
+            u, v = np.meshgrid(xs, ys[y0:y1])
             su, sv = chain_inverse(self._stages, u, v)
             px, py = su * w, sv * h
-            valid[y0:y0 + 256] = (px >= 0) & (px <= w) & (py >= 0) & (py <= h)
-            mx[y0:y0 + 256] = (px - sx) / step
-            my[y0:y0 + 256] = (py - sy) / step
-        # Clip Extractor change: output pixels that sample outside the source (the empty area) point
-        # far off the frame instead, where remap's constant border gives exactly the border value,
-        # so no per-frame mask is needed (same pixels; at 4K the mask cost as much as the remap).
-        if not valid.all():
-            mx[~valid] = OFF_FRAME
-            my[~valid] = OFF_FRAME
+            mx[y0:y1] = (px - sx) / step
+            my[y0:y1] = (py - sy) / step
+            # Clip Extractor change: output pixels that sample outside the source (the empty area) point
+            # far off the frame instead, where remap's constant border gives exactly the border value,
+            # so no per-frame mask is needed (same pixels; at 4K the mask cost as much as the remap).
+            valid = (px >= 0) & (px <= w) & (py >= 0) & (py <= h)
+            if not valid.all():
+                mx[y0:y1][~valid] = OFF_FRAME
+                my[y0:y1][~valid] = OFF_FRAME
+
+        each_strip(rows, 0, n_y)
         return mx, my
 
     def chroma_tables(self, size: tuple[int, int]):
