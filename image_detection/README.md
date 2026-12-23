@@ -20,9 +20,8 @@ app/extension ──POST /classify──▶ image_detection (127.0.0.1:8090) ─
    `llama.cpp\` folder, otherwise the newest CUDA 12 `llama-server.exe` bundled with LM Studio, and loads
    `image_detection\LLM\Qwen3-VL-8B-Instruct-abliterated.Q8_0\` with `-ngl 99 -fa on --jinja -c 8192 --parallel 2 -ctk q8_0 -ctv q8_0` (4096 tokens a slot, a q8_0 KV cache:
    about 1.8 GB less VRAM than the spec's `-c 16384` with an f16 cache; a request needs ~1.6k tokens).
-   It also sets two llama-server environment variables, unless you set them yourself: `LLAMA_ARG_IMAGE_MAX_TOKENS`, so
-   it reserves VRAM only for pictures up to `MAX_EDGE` (about 190 MB less; not with a `LLAMA_ARG_IMAGE_MIN_TOKENS` of yours), and `LLAMA_ARG_CACHE_RAM=0`, so it keeps no
-   copies of answered pictures in RAM (up to 8 GB).
+   It also sets `LLAMA_ARG_IMAGE_MAX_TOKENS`, so llama-server reserves VRAM only for pictures up to `MAX_EDGE` (about
+   260 MB less on an RTX 3090), unless you set that variable or `LLAMA_ARG_IMAGE_MIN_TOKENS` yourself.
    Options: `-Gpu 1` (index as in `nvidia-smi`), `-Ctx 16384`, `-Parallel 1`, `-KvType f16`.
 
 2. **Start the service:**
