@@ -761,6 +761,9 @@ static class ImageGridTests
             "the memory shown for those has room for the whole picture");
         var mixed = Noise(folder, 4, mixed: true);
         Check(!Bands(mixed, 1) && Bands(mixed, 1, enlarge: false), "images of several sizes: whole when the smaller ones are enlarged");
+        // Enlarged to 1578 x 1080 in its tile, so 789 x 540 at 50%, but WPF loads it as 789 x 539.
+        var odd = new List<ImageItem> { new ImageItem { PixelW = 1216, PixelH = 832 }, new ImageItem { PixelW = 1920, PixelH = 1080 } };
+        Check(!Bands(odd, 0.5), "an image that is loaded one line shorter than its tile: whole");
         s.Upscale = true;
         var log = new List<string>();
         string target = Path.Combine(folder, "grid.png");

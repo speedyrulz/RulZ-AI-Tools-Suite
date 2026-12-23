@@ -271,10 +271,11 @@ namespace RulZImageGrid
                 var it = items[i];
                 var r = layout.ImageRect(i, it.PixelW, it.PixelH);
                 double w = r.Width * scale, h = r.Height * scale;
-                int loadedW = LoadWidth(w, it); // and the height that goes with it, rounded as WPF does
+                int loadedW = LoadWidth(w, it);
                 if (loadedW == 0) loadedW = it.PixelW;
-                int loadedH = Math.Max(1, (int)((double)loadedW / it.PixelW * it.PixelH + 0.5));
-                if (Math.Abs(w - loadedW) > 1e-6 || Math.Abs(h - loadedH) > 1e-6) return false;
+                long lines = (long)it.PixelH * loadedW;
+                if (lines % it.PixelW != 0) return false; // WPF cuts the height off to whole lines, the tile rounds it
+                if (Math.Abs(w - loadedW) > 1e-6 || Math.Abs(h - lines / it.PixelW) > 1e-6) return false;
             }
             return true;
         }

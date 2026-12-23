@@ -13,10 +13,10 @@ Click **Export Image…** (Ctrl+E) to save the grid as one picture.
   those sizes. The **Output resolution** box shows the exact width and height in pixels of the file you'll get.
 - Above 100% the pictures are enlarged, so they'll look softer.
 - Under the size, the box shows roughly how much memory saving will need. Your pictures are drawn in one at a time, so
-  they're never all in memory at once. If they are all the same size and the scale gives them a whole number of pixels
-  (100% or 50%, for example), the finished image is also made a few rows at a time, which needs far less memory.
-  Otherwise (pictures of different sizes that are enlarged to fill their tiles, or a scale above 100%) the whole
-  finished image has to fit in memory.
+  they're never all in memory at once. If none of them is enlarged and the scale gives each one a whole number of pixels (pictures of the same size at 100%
+  or 50%, for example), the finished image is also made a few rows at a time, which needs far less memory. Otherwise
+  (smaller pictures enlarged to fill their tiles, a scale above 100%, or one that gives a fraction of a pixel) the
+  whole finished image has to fit in memory.
 
 ## Format
 
