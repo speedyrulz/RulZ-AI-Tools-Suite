@@ -3,6 +3,7 @@ import { Ban, Check, ChevronDown, ChevronUp, CircleAlert, Clock, CornerDownRight
 import { useEffect, useState } from 'react'
 import { CLOUD_NOTE, cloudText, RENTAL_NOTE } from '@shared/modes'
 import type { QueueItem } from '@shared/types'
+import { SHOW_ALL_EVENT } from '../lib/conversation'
 import { cn } from '../lib/format'
 import { activeModelId, useApp } from '../stores/app'
 import { queueFinished, queueWaiting, useQueue } from '../stores/queue'
@@ -22,6 +23,8 @@ const STATUS: Record<QueueItem['status'], { label: string; icon: typeof Clock; t
 /** Scrolls the conversation to the request a queued item started, and shows its task in the side panel. */
 function showTask(taskId: string): void {
   useWorkspace.getState().selectTask(taskId)
+  // A long conversation shows only its newest part until it is scrolled up: the rest is added first.
+  window.dispatchEvent(new Event(SHOW_ALL_EVENT))
   document.querySelector(`[data-task-request="${CSS.escape(taskId)}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
 }
 

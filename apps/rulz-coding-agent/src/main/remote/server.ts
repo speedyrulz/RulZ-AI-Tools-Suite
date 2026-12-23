@@ -116,7 +116,15 @@ export class RemoteServer {
   private servers: Server[] = []
   /** Every open connection, also one that has not sent anything yet: Node's close() would wait for those. */
   private readonly sockets = new Set<Socket>()
-  private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 })
+  /**
+   * Big messages (the whole project's state: text and code) are compressed for a phone that offers it, about 3 times
+   * smaller on mobile data. Streamed text stays under the threshold. `maxPayload` counts the size after unpacking.
+   */
+  private readonly wss = new WebSocketServer({
+    noServer: true,
+    maxPayload: 4 * 1024 * 1024,
+    perMessageDeflate: { threshold: 16 * 1024, zlibDeflateOptions: { level: 3 }, serverNoContextTakeover: true, clientNoContextTakeover: true }
+  })
   private readonly conns = new Map<string, Conn>()
   /** Connections still waiting for their hello. */
   /** Connections waiting for their pairing code, and where each comes from. */

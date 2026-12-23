@@ -70,6 +70,12 @@ export interface Snapshotter {
   restore(snapshot: Snapshot, label: string): Promise<void>
 }
 
+/** The value of a settled promise, or its error thrown. */
+function settled<T>(r: PromiseSettledResult<T>): T {
+  if (r.status === 'rejected') throw r.reason
+  return r.value
+}
+
 let gitChecked: Promise<boolean> | null = null
 
 export function gitInstalled(): Promise<boolean> {
@@ -337,21 +343,28 @@ export class GitSnapshots implements Snapshotter {
     await this.ensure()
     // The exclude list was written when the restore point was made; refreshing it walks the project.
     if (opts.rescan ?? true) await this.writeExcludes()
+    // Three looks that don't depend on each other, at the same time: this runs after every command, and starting git is
+    // slow on Windows. All are waited for, also when one fails, so none still runs when the next restore point begins.
+    const [diffRead, othersRead, keptRead] = await Promise.allSettled([
+      this.git(['diff', '--name-status', '--no-renames', '-z', snapshot.commit]),
+      this.git(['ls-files', '--others', '--exclude-standard', '-z']),
+      this.ignoredKept()
+    ])
     const out: ChangedFile[] = []
-    const diff = String(await this.git(['diff', '--name-status', '--no-renames', '-z', snapshot.commit])).split('\0')
+    const diff = String(settled(diffRead)).split('\0')
     for (let i = 0; i + 1 < diff.length; i += 2) {
       const status = diff[i]
       const path = diff[i + 1]
       if (!path) continue
       out.push({ path, change: status.startsWith('D') ? 'deleted' : status.startsWith('A') ? 'created' : 'changed' })
     }
-    const created = splitZ(await this.git(['ls-files', '--others', '--exclude-standard', '-z']))
+    const created = splitZ(settled(othersRead))
     for (const path of created) {
       // A new folder with a repository of its own is listed as just the folder: list its files.
       if (path.endsWith('/')) for (const p of (await filesUnder(this.workTree, path.slice(0, -1))) ?? []) out.push({ path: p, change: 'created' })
       else out.push({ path, change: 'created' })
     }
-    for (const path of await this.ignoredKept()) out.push({ path, change: 'created' })
+    for (const path of settled(keptRead)) out.push({ path, change: 'created' })
     // What the restore point left out was there before, so it isn't new (it may have shrunk, or no longer be ignored).
     const coverage = await this.coverageOf(snapshot.commit)
     const wasLeftOut = coverage ? leftOutTest(coverage) : () => false
@@ -484,11 +497,13 @@ async function scanProject(root: string): Promise<{ big: string[]; nested: strin
   return { big, nested }
 }
 
+const STAT_BATCH = 256
+
 /** File sizes (0 for one that can't be read), looked at a batch at a time: a folder can hold tens of thousands. */
 async function sizesOf(paths: string[]): Promise<number[]> {
   const out: number[] = []
-  for (let i = 0; i < paths.length; i += 256) {
-    out.push(...(await Promise.all(paths.slice(i, i + 256).map((abs) => fs.stat(abs).then((s) => s.size, () => 0)))))
+  for (let i = 0; i < paths.length; i += STAT_BATCH) {
+    out.push(...(await Promise.all(paths.slice(i, i + STAT_BATCH).map((abs) => fs.stat(abs).then((s) => s.size, () => 0)))))
   }
   return out
 }
@@ -530,12 +545,17 @@ async function filesUnder(root: string, rel: string, limits: { maxFiles?: number
       } else if (e.isFile() && !EXCLUDED_FILES.some((re) => re.test(e.name))) files.push(abs)
       else if (e.name.toLowerCase() !== '.git') skip(abs)
     }
-    const sizes = await sizesOf(files)
-    files.forEach((abs, i) => {
-      if (sizes[i] > BIG_FILE_BYTES) return skip(abs)
-      out.push(toRel(root, abs))
-      bytes += sizes[i]
-    })
+    // A batch at a time: a folder of tens of thousands of files is over the limits after the first few batches.
+    for (let i = 0; i < files.length; i += STAT_BATCH) {
+      if (over()) return
+      const part = files.slice(i, i + STAT_BATCH)
+      const sizes = await sizesOf(part)
+      part.forEach((abs, k) => {
+        if (sizes[k] > BIG_FILE_BYTES) return skip(abs)
+        out.push(toRel(root, abs))
+        bytes += sizes[k]
+      })
+    }
     for (const d of dirs) {
       if (over()) return
       await walk(d)
