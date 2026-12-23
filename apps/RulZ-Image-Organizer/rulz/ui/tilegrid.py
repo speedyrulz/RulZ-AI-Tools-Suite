@@ -108,6 +108,7 @@ class TileGrid(QAbstractScrollArea):
         self.verticalScrollBar().setSingleStep(48)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         ThumbLoader.instance().loaded.connect(self._on_thumb)
+        self._forgotten = 0  # ThumbLoader.forgotten when a scroll last painted everything
 
     # ---- data ---------------------------------------------------------------
     def set_sections(self, sections: list[Section], keep_scroll: bool = True) -> None:
@@ -218,6 +219,16 @@ class TileGrid(QAbstractScrollArea):
         return None
 
     # ---- events -------------------------------------------------------------
+    def scrollContentsBy(self, dx: int, dy: int):
+        """Move what is on screen and paint only the strip that came into view, not every tile again. All of it when a
+        picture there may have to be read again, and at 125% or 175%, where moving can leave a faint line."""
+        forgotten = ThumbLoader.instance().forgotten
+        if forgotten != self._forgotten or self.devicePixelRatioF() * 2 % 1:
+            self._forgotten = forgotten
+            self.viewport().update()
+        else:
+            self.viewport().scroll(dx, dy)
+
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self._relayout()

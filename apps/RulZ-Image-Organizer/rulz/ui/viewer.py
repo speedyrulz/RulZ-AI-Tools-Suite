@@ -1405,7 +1405,7 @@ class ViewerPage(QWidget):
         with self.ctx.db.undoable(label):
             fn()
         self.changed = True
-        self.ctx.data_changed(quiet=True)
+        self.ctx.data_changed(quiet=True, photos=False)  # faces and people only: the timeline stays as it is
         self._load_faces()
 
     def _assign(self, face: Face):

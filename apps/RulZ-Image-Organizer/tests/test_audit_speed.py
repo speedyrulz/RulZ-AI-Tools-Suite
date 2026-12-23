@@ -451,10 +451,39 @@ def test_ai_answers_do_not_read_the_whole_library_again(qapp, window, tmp_path, 
     window._ai_saved()
     window.photos.refresh()
     assert not reads
+    window.db.x("UPDATE photos SET width=1 WHERE id=1")
     window.data_version += 1
     window._ai_saved()
     window.photos.refresh()
     assert len(reads) == 1
+
+
+def test_a_scan_that_found_nothing_new_does_not_read_the_photos_again(qapp, window, tmp_path, monkeypatch):  # noqa: F811
+    _library(window, tmp_path)
+    window.navigate(window.PHOTOS)
+    window.data_changed()
+    reads = _count(monkeypatch, window.db, "photos")
+
+    def after_scan():
+        reads.clear()
+        window._schedule_refresh()
+        window._scheduled_refresh()
+        assert [t.data for t in window.photos.grid.flat] == Database.photos(window.db)
+        return len(reads)
+
+    other = Database()  # the scanner's connection
+    other.cleanup_people()  # gives everyone a profile photo; the next one finds nothing to do
+    assert after_scan() == 1
+    other.cleanup_people()
+    assert after_scan() == 0
+    other.x("UPDATE photos SET favorite=1 WHERE id=1")
+    other.close()
+    assert after_scan() == 1 and after_scan() == 0
+    window.db.x("BEGIN")
+    window.db.x("UPDATE photos SET favorite=0 WHERE id=1")
+    assert after_scan() == 1
+    window.db.x("ROLLBACK")
+    assert after_scan() == 1 and after_scan() == 0
 
 
 def test_the_search_words_come_without_counting_anything(qapp, window, tmp_path, monkeypatch):  # noqa: F811
@@ -594,3 +623,165 @@ def test_the_look_for_window_counts_the_saved_answers_once(qapp, window, tmp_pat
     dlg._forget()
     assert dlg.saved_list.count() == 1
     dlg.done(0)
+
+
+# ---- audit of 2.5.4 -----------------------------------------------------------------------------------------------
+def test_naming_a_person_does_not_read_the_photos_again(qapp, window, tmp_path, monkeypatch):  # noqa: F811
+    from rulz.ui import dialogs
+
+    _library(window, tmp_path)
+    window.photos.refresh()
+    reads = _count(monkeypatch, window.db, "photos")
+    monkeypatch.setattr(dialogs, "rename_person", lambda _w, db, pid: db.x("UPDATE people SET name='Ma'") and pid)
+    window.people.open_person(1)
+    window.people.detail._rename()
+    window.photos.refresh()
+    assert not [a for a in reads if not a]  # (the person's own page does read theirs)
+    window.photos.search.setText("ma")
+    window.photos.refresh()
+    assert {t.key for t in window.photos.grid.flat} >= {1, 3, 5}  # a search knows the new name
+
+
+def test_a_search_picks_from_the_sections_that_are_there(qapp, window, tmp_path, monkeypatch):  # noqa: F811
+    from rulz.ui import common, photos_page
+
+    _library(window, tmp_path)
+    window.db.x("UPDATE photos SET taken_at=0 WHERE id IN (3, 4)")  # "Unknown date", on both sides of a negative one
+    window.db.x("UPDATE photos SET taken_at=-1e6, kind=1 WHERE id=5")
+    window.data_changed()
+    window.photos.refresh()
+    photos = window.db.photos()
+    whole = common.month_sections(photos)
+
+    def shape(sections):
+        return [(s.title, s.subtitle, [t.key for t in s.tiles]) for s in sections]
+
+    before = shape(whole)
+    for ids in ({1}, {3, 4}, {3, 4, 5}, set(range(1, 31, 2)), {p.id for p in photos}, set()):
+        assert shape(common.only_tiles(whole, ids)) == shape(common.month_sections([p for p in photos if p.id in ids]))
+    assert shape(whole) == before  # what is kept is not changed
+    monkeypatch.setattr(photos_page, "month_sections", lambda *_: pytest.fail("the months were worked out again"))
+    window.photos.search.setText("mom")
+    window.photos.refresh()
+    assert {t.key for t in window.photos.grid.flat} == set(range(1, 31, 2))
+
+
+def test_the_search_words_are_made_again_only_when_one_changed(qapp, window, tmp_path, monkeypatch):  # noqa: F811
+    from rulz.ui import photos_page
+
+    _library(window, tmp_path)
+    window.photos.update_names()
+    made = _count(monkeypatch, photos_page, "_album_term")
+    window.db.create_album("Trip")
+    window.photos.update_names()
+    assert len(made) == 1 and any("Trip" in n for n in window.photos.names.stringList())
+    window.photos.update_names()
+    assert len(made) == 1
+    window.db.x("UPDATE people SET name='Ma' WHERE id=1")
+    window.photos.update_names()
+    assert "Ma" in window.photos.names.stringList() and "Mom" not in window.photos.names.stringList()
+
+
+def test_scrolling_paints_only_what_came_into_view(qapp):
+    from rulz.ui import theme
+    from rulz.ui.thumbs import ThumbLoader
+    from rulz.ui.tilegrid import Section, Tile, TileGrid
+
+    theme.apply(qapp)
+    grid = TileGrid(tile_size=130)
+    grid.resize(900, 700)
+    grid.set_sections([Section(None, [Tile(key=i, image="") for i in range(300)])])
+    grid.show()
+    _wait(qapp, lambda: grid.flat[0].image in ThumbLoader.instance().failed)
+    qapp.processEvents()
+    heights, real = [], grid.paintEvent
+    grid.paintEvent = lambda e: (heights.append(e.region().boundingRect().height()), real(e))
+    grid.verticalScrollBar().setValue(1)  # (paints everything when pictures were forgotten before)
+    qapp.processEvents()
+    heights.clear()
+    grid.verticalScrollBar().setValue(49)
+    qapp.processEvents()
+    scrolled = grid.viewport().grab().toImage()
+    assert heights and heights[0] <= 60, heights
+    grid.viewport().update()
+    qapp.processEvents()
+    assert grid.viewport().grab().toImage() == scrolled
+    ThumbLoader.instance().retry_failed()  # a picture on screen may be there now: the next scroll asks for all of them
+    heights.clear()
+    grid.verticalScrollBar().setValue(97)
+    qapp.processEvents()
+    assert heights[0] == grid.viewport().height()
+    grid.close()
+
+
+def test_a_place_reads_only_the_photos_around_it(db):
+    from rulz import places
+
+    _rows(db, 6)
+    db.conn.executemany("UPDATE photos SET lat=?, lon=? WHERE id=?",
+                        [(48.8566, 2.3522, 1), (48.8570, 2.3530, 2), (33.6609, -95.5555, 3), (0.0, 0.0, 4)])
+    seen = []
+    db.conn.set_trace_callback(seen.append)
+    got = places.place_photos(db, places.place_at(48.8566, 2.3522))
+    db.conn.set_trace_callback(None)
+    assert {p.id for p in got} == {1, 2}
+    whole = [s for s in seen if "duration_ms" in s]
+    assert len(whole) == 1 and "BETWEEN" in whole[0]
+
+
+@pytest.mark.parametrize("text", ["Paris", "Saint-Denis", " New  York ", "-a--b-", "", " ", "Coeur d'Alene", "São Paulo",
+                                  "St. Louis", "Area 51", "a_b", "a\tb", "a\nb", "A&B"])
+def test_a_plain_name_is_the_same_the_short_way(text):
+    from rulz import places
+
+    assert places.norm(text) == " ".join(w[2] for w in places.words(text))
+
+
+def test_a_sidecar_written_takes_one_name_apart_not_the_folder(tmp_path, monkeypatch):
+    import os
+
+    from rulz import xmp
+
+    for i in range(50):
+        (tmp_path / f"p{i}.jpg").touch()
+    folders = xmp._Folders()
+    assert folders.stems(str(tmp_path))["p1"] == 1
+    taken = []
+    real = xmp._Folders._stems_of
+    monkeypatch.setattr(xmp._Folders, "_stems_of", staticmethod(lambda names: (taken.extend(names), real(names))[1]))
+
+    def step(at):
+        os.utime(tmp_path, ns=(at, at))  # (a write in the same clock tick may leave the folder's time alone)
+        return folders.stems(str(tmp_path))
+
+    (tmp_path / "p1.png").touch()
+    assert step(10**18)["p1"] == 2 and taken == ["p1.png"]
+    (tmp_path / "p1.jpg").unlink()
+    (tmp_path / "p2.jpg").unlink()
+    stems = step(2 * 10**18)
+    assert stems["p1"] == 1 and stems["p2"] == 0 and len(taken) == 3
+
+
+def test_the_recycle_bin_check_resolves_each_folder_once(tmp_path, monkeypatch):
+    import os
+
+    for i in range(4):
+        (tmp_path / f"p{i}.jpg").write_bytes(b"x")
+    monkeypatch.setattr(recycle, "available", lambda: "")
+    monkeypatch.setattr(recycle, "_volume_root", lambda real: "C:")
+    monkeypatch.setattr(recycle, "_read_volume", lambda root: recycle._Volume("full"))
+    bins = recycle.Bins()
+    calls = _count(monkeypatch, os.path, "realpath")
+    paths = [str(tmp_path / f"p{i}.jpg") for i in range(4)]
+    kept = [bins.check(p) for p in paths]
+    assert len(calls) == 1
+    assert kept == [bins.check(p, fresh=True) for p in paths] and len(calls) == 5  # right before one goes: every time
+
+
+def test_a_word_and_its_plural_find_the_same_tags(db):
+    _rows(db, 6)
+    tags = ["| dog |", "| dogs |", "| dogma |", "| hot dog |", "| boss |", "| 100% dog_s |"]
+    db.conn.executemany("INSERT INTO ai_tags(photo_id, tags, fp) SELECT id, ?, fp FROM photos WHERE id=?",
+                        [(t, i + 1) for i, t in enumerate(tags)])
+    assert db.ai_tag_matches("dog") == db.ai_tag_matches("dogs") == {1, 2, 4}
+    assert db.ai_tag_matches("boss") == {5} and db.ai_tag_matches("dog_") == {6}
