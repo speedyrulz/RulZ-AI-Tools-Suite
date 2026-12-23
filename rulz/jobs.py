@@ -105,6 +105,7 @@ class Prepare(rj.Step):
         if find is not None and any(item.id not in job.finished for item in items):
             # Before the pictures: a model that cannot be loaded was put down as every picture being unreadable.
             job.progress("Loading the crop model")
+            ai_mask.ANSWERS_MAX_BYTES = 0  # every picture is searched once: nothing to keep an answer for
             try:
                 ai_mask.load()
             except Exception as e:  # noqa: BLE001 - whatever it is, no picture is to blame
