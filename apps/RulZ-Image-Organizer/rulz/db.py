@@ -543,6 +543,14 @@ class Database(UndoMixin):
     def x(self, sql: str, params=()) -> sqlite3.Cursor:
         return self.conn.execute(sql, params)
 
+    def state(self) -> tuple[int, int] | None:
+        """The same as before: nothing in the library changed since, by this connection (total_changes) or by another
+        one (data_version). To be read before the rows it stands for. None inside a transaction, which may still be
+        rolled back."""
+        if self.conn.in_transaction:
+            return None
+        return self.one("PRAGMA data_version")[0], self.conn.total_changes
+
     def transaction(self):
         return _Tx(self.conn, self)
 
@@ -661,7 +669,9 @@ class Database(UndoMixin):
                 "id IN (SELECT photo_id FROM faces WHERE person_id=? AND ignored=0)" for _ in person_ids)
             params += list(person_ids)
         sql += " ORDER BY taken_at DESC, id DESC"
-        return [_photo(r) for r in self.q(sql, params)]
+        # The columns by their place: asking each row for them by name is slow for a whole library.
+        return [Photo(i, path, taken or 0, w or 0, h or 0, size or 0, bool(fav), kind, ms)
+                for i, path, taken, w, h, size, fav, kind, ms in self.q(sql, params)]
 
     def photo(self, photo_id: int) -> Photo | None:
         r = self.one(f"SELECT {_PHOTO_COLS} FROM photos WHERE id=?", (photo_id,))
@@ -1066,8 +1076,10 @@ class Database(UndoMixin):
         variants = {phrase, phrase[:-1] if phrase.endswith("s") and len(phrase) > 3 else phrase + "s"}
         esc = [v.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") for v in variants]
         cond = " OR ".join("t.tags LIKE ? ESCAPE '\\'" for _ in esc)
+        start = min(esc, key=len)  # both variants begin with it: most tags are ruled out by one look, not two
         return {r[0] for r in self.q(f"SELECT t.photo_id FROM ai_tags t JOIN photos p ON p.id=t.photo_id "
-                                     f"WHERE t.fp IS p.fp AND ({cond})", [f"% {e} %" for e in esc])}
+                                     f"WHERE t.fp IS p.fp AND t.tags LIKE ? ESCAPE '\\' AND ({cond})",
+                                     [f"% {start}%", *(f"% {e} %" for e in esc)])}
 
     def ai_photo(self, photo_id: int) -> dict:
         """What the AI said about one photo: tags (None = never tagged), whether the file changed since

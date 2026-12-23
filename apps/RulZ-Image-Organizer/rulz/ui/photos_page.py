@@ -9,13 +9,13 @@ from PySide6.QtCore import QSize, QStringListModel, Qt, QTimer
 from PySide6.QtGui import QFontMetrics, QGuiApplication, QIcon
 from PySide6.QtWidgets import QCompleter, QHBoxLayout, QLineEdit, QMenu, QPushButton, QVBoxLayout, QWidget
 
-from .. import attributes, places, rulz_sendto
+from .. import attributes, config, places, rulz_sendto
 from .. import search as search_module
 from ..search import search
 from . import dialogs, theme
 from .bgquery import BackgroundQuery
 from .common import (SelectionBar, button, circle_pixmap, face_image, h_scroll, label, media_count, menu_action,
-                     month_sections, open_default, photo_tile, plural, show_in_explorer, show_menu)
+                     month_sections, only_tiles, open_default, photo_tile, plural, show_in_explorer, show_menu)
 from .onthisday import OnThisDayRow
 from .tilegrid import TileGrid
 
@@ -64,9 +64,11 @@ class PhotosPage(QWidget):
         # Photos and their tiles, built once per library data version: a search edit, an AI result or a chip
         # only filters this (building 50,000 tiles took most of a second on the GUI thread, every time).
         self._cache_version = -1
+        self._cache_state = None  # Database.state() when the photos were read
         self._cache_photos: list = []
         self._cache_tiles: dict = {}
         self._cache_all = None  # the unfiltered month sections
+        self._names_from, self._names = None, []  # what the search box offers, and what that was made from
         self._waiting_places = False  # a search is waiting for the background work that works out the places
         # On this day is read on a pool thread; these say what it was last read for and what it found.
         self._otd_key = None
@@ -340,8 +342,6 @@ class PhotosPage(QWidget):
         wanted = result.photo_ids
         self.note.setText(result.note or "")
         self.note.setVisible(bool(result.note))
-        if wanted is not None:
-            photos = [p for p in photos if p.id in wanted]
         # A new search starts at the top; the same search refreshed (AI results coming in) stays where it was.
         this_search = (text, phrases, list(self._left_out), no_people)
         same = this_search == getattr(self, "_shown_search", None)
@@ -350,12 +350,15 @@ class PhotosPage(QWidget):
             if self._cache_all is None:
                 self._cache_all = month_sections(photos, tiles)
             sections = self._cache_all
-        else:
-            sections = month_sections(photos, tiles)
+        elif self._cache_all is not None:
+            sections = only_tiles(self._cache_all, wanted)
+        else:  # (only the tiles this search shows are made)
+            sections = month_sections([p for p in photos if p.id in wanted], tiles)
         self.grid.set_sections(sections, keep_scroll=wanted is None or same)
+        shown = self.grid.flat
         self._sel_changed()  # the same photos can be selected, but no longer be favourites (undo, the viewer)
-        self.count.setText(media_count(len(photos), sum(1 for p in photos if p.is_video)) if photos else "")
-        if not photos:
+        self.count.setText(media_count(len(shown), sum(t.video for t in shown)) if shown else "")
+        if not shown:
             if result.problem:
                 self.grid.set_empty("No matching photos", f"{result.problem} {result.hint}" if result.hint
                                     else result.problem)
@@ -371,7 +374,7 @@ class PhotosPage(QWidget):
                                     "organize everyone in them automatically.")
             else:
                 self.grid.set_empty("Looking for photos…", "Photos will appear here as soon as they're found.")
-        self._otd_wanted = wanted is None and not text and bool(photos)
+        self._otd_wanted = wanted is None and not text and bool(shown)
         self._update_on_this_day(self._otd_wanted)
 
     def places_ready(self) -> bool:
@@ -399,7 +402,11 @@ class PhotosPage(QWidget):
         """The words the search box offers: people, earlier Look for searches, favourites, albums and the places the
         library has photos from (the window reads those in the background and calls this when they are in)."""
         db = self.ctx.db
-        people, searches, albums = db.search_words()
+        words = people, searches, albums = db.search_words()
+        made_from = words, getattr(self.ctx, "place_names", ())
+        if made_from == self._names_from:  # as at every search: only the list itself is given again
+            self.names.setStringList(self._names)
+            return
         names = people | searches | {"favourites", "on this day"} | {_album_term(a) for a in albums}
         # A place named like a person, an album, an expression or a date word is offered as place:Name, which
         # always means the place.
@@ -409,7 +416,8 @@ class PhotosPage(QWidget):
         phrases = [places.norm(n) for n in people | set(albums) | searches]
         for name in getattr(self.ctx, "place_names", ()):
             names.add(search_module.place_suggestion(name, taken, phrases))
-        self.names.setStringList(sorted(names, key=str.lower))
+        self._names_from, self._names = made_from, sorted(names, key=str.lower)
+        self.names.setStringList(self._names)
 
     # ---- on this day ---------------------------------------------------------------
     def _update_on_this_day(self, wanted: bool):
@@ -477,16 +485,22 @@ class PhotosPage(QWidget):
         """All photos (newest first) and a tile lookup for them, rebuilt only when the library data changed."""
         version = self.ctx.data_version
         if version != self._cache_version:
-            self._cache_photos = self.ctx.db.photos()
-            self._cache_tiles = {}
-            self._cache_all = None
+            # A scan counts as a change even when it found nothing new (the one at each start mostly does): the photos
+            # are read again only when something in the library file did change.
+            state = self.ctx.db.state()
+            if state is None or state != self._cache_state:
+                self._cache_photos = self.ctx.db.photos()
+                self._cache_tiles = {}
+                self._cache_all = None
+                self._cache_state = state
             self._cache_version = version
         cache = self._cache_tiles
+        thumb = config.thumb_namer()
 
         def tile(ph):
             t = cache.get(ph.id)
             if t is None:
-                t = cache[ph.id] = photo_tile(ph)
+                t = cache[ph.id] = photo_tile(ph, thumb)
             return t
 
         return self._cache_photos, tile

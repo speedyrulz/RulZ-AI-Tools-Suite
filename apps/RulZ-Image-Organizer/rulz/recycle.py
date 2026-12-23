@@ -116,6 +116,7 @@ class Bins:
     def __init__(self):
         self._volumes: dict[str, _Volume] = {}
         self._folders: dict[str, _Volume] = {}
+        self._real: dict[str, str] = {}  # folder -> the same, resolved
 
     def _volume(self, real: str, fresh: bool = False) -> _Volume:
         """The drive that holds the file or folder at the resolved path ``real``."""
@@ -153,7 +154,13 @@ class Bins:
                 return path, 0, "it is in the cloud and not on this PC"
             if attrs & _REPARSE:
                 return path, 0, "it is a link, not a file of its own"
-            real = os.path.realpath(path, strict=True)
+            if fresh:
+                real = os.path.realpath(path, strict=True)
+            else:  # the photo itself is no link, so only its folder has to be resolved, once
+                folder, name = os.path.split(path)
+                if folder not in self._real:
+                    self._real[folder] = os.path.realpath(folder, strict=True)
+                real = os.path.join(self._real[folder], name)
         except OSError:
             return path, 0, "the file can't be read"
         vol = self._volume(real, fresh)

@@ -46,6 +46,7 @@ Everything runs on your own PC. Your photos and face data never leave your compu
 
 | Version | What changed |
 | --- | --- |
+| 2.5.4 | Faster on big libraries, from a second audit. **Starting**: the window no longer freezes for about a second when the scan at start finds nothing new, and it opens a little sooner. **Scrolling** the photo and people grids draws only what comes into view. **Naming or correcting a person** no longer makes the Photos page read the whole library again. Searches, opening a place, **Find duplicates**, **Not duplicates** and writing **XMP sidecars** in big folders are faster too. |
 | 2.5.3 | Less waiting on big libraries, from an audit. **Starting and rescanning**: faces are no longer compared all over again when nothing has changed since the last scan. **Photos page**: searching, marking a favourite, adding to an album and AI results coming in no longer read the whole library each time. **Find duplicates** compares look-alikes much faster. **Look for** with several things prepares each photo once, and the next photo gets ready while the AI server is still busy. **Memory**: menus and some windows are let go of when they close. Holding an arrow key in the viewer keeps up in group photos; the People list now appears together with the photo. |
 | 2.5.2 | A photo that has no thumbnail yet is no longer skipped when you move it to the Recycle Bin while RulZ is drawing it. |
 | 2.5.1 | **Show in folder** opens the right folder when a folder or file name has a comma in it, such as `Paris,2019`. |

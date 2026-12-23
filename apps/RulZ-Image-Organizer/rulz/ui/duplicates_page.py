@@ -65,6 +65,8 @@ class _View:
         old_wanted, old_version = self.wanted, {i: m.version for i, m in self.member.items()}
         old_ticked = set(self.ticked)
         before = {m: g.members[0].id for m, g in self.group_of.items()}
+        # A group that only stays ("Not duplicates" shows all the others again) keeps its tiles.
+        made = {tuple((id(t.data), t.version) for t in s.tiles): s for s in self.grid.sections}
         self.groups = groups
         self.group_of = {m.id: g for g in groups for m in g.members}
         self.member = {m.id: m for g in groups for m in g.members}
@@ -82,7 +84,8 @@ class _View:
             ticked |= mine
         self.grid.blockSignals(True)
         self.grid.selected = ticked
-        self.grid.set_sections([self._section(g) for g in groups])
+        self.grid.set_sections([made.get(tuple((id(m), m.version) for m in g.members)) or self._section(g)
+                                for g in groups])
         self.grid.blockSignals(False)
         self.update_badges()
 

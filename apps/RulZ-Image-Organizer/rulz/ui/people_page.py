@@ -145,7 +145,7 @@ class PeopleOverview(QWidget):
     def _merge(self):
         if dialogs.merge_people(self, self.ctx.db, self._ids()) is not None:
             self.grid.clear_selection()
-            self.ctx.data_changed()
+            self.ctx.data_changed(photos=False)
 
     def _toggle_hidden(self):
         ids = self._ids()
@@ -155,12 +155,12 @@ class PeopleOverview(QWidget):
             for i in ids:
                 self.ctx.db.set_hidden(i, hide)
         self.grid.clear_selection()
-        self.ctx.data_changed()
+        self.ctx.data_changed(photos=False)
 
     def _set_hidden_one(self, p):
         with self.ctx.db.undoable(f"{'Unhide' if p.hidden else 'Hide'} {p.display_name}"):
             self.ctx.db.set_hidden(p.id, not p.hidden)
-        self.ctx.data_changed()
+        self.ctx.data_changed(photos=False)
 
     def _ungroup(self):
         ids = self._ids()
@@ -172,7 +172,7 @@ class PeopleOverview(QWidget):
                 for i in ids:
                     self.ctx.db.ungroup_person(i)
             self.grid.clear_selection()
-            self.ctx.data_changed()
+            self.ctx.data_changed(photos=False)
 
     def _menu(self, tile, pos):
         db = self.ctx.db
@@ -188,9 +188,9 @@ class PeopleOverview(QWidget):
             return
         m.addAction(theme.icon("show"), "Open", lambda: self.owner.open_person(p.id))
         m.addAction(theme.icon("edit"), "Rename…" if p.name else "Add a name…",
-                    lambda: dialogs.rename_person(self, db, p.id) and self.ctx.data_changed())
+                    lambda: dialogs.rename_person(self, db, p.id) and self.ctx.data_changed(photos=False))
         m.addAction(theme.icon("merge"), "Merge with…",
-                    lambda: dialogs.merge_into(self, db, p.id) is not None and self.ctx.data_changed())
+                    lambda: dialogs.merge_into(self, db, p.id) is not None and self.ctx.data_changed(photos=False))
         m.addAction(theme.icon("photos"), "Show photos in timeline", lambda: self.ctx.search_photos(p.name)) \
             .setEnabled(bool(p.name))
         m.addSeparator()
@@ -628,13 +628,13 @@ class PersonPage(QWidget):
         result = dialogs.rename_person(self, self.ctx.db, self.person_id)
         if result is not None:
             self.person_id = result  # differs if it was merged into an existing person
-            self.ctx.data_changed()
+            self.ctx.data_changed(photos=False)
 
     def _merge(self):
         target = dialogs.merge_into(self, self.ctx.db, self.person_id)
         if target is not None:
             self.person_id = target
-            self.ctx.data_changed()
+            self.ctx.data_changed(photos=False)
 
     def _who(self) -> str:
         p = self._p()
@@ -645,7 +645,7 @@ class PersonPage(QWidget):
         if p:
             with self.ctx.db.undoable(f"{'Unhide' if p.hidden else 'Hide'} {p.display_name}"):
                 self.ctx.db.set_hidden(p.id, not p.hidden)
-            self.ctx.data_changed()
+            self.ctx.data_changed(photos=False)
 
     def _ungroup(self):
         if dialogs.confirm(self, "Ungroup", "Dissolve this group? Its faces become unassigned and the name is "
@@ -653,7 +653,7 @@ class PersonPage(QWidget):
             with self.ctx.db.undoable(f"Ungroup {self._who()}"):
                 self.ctx.db.ungroup_person(self.person_id)
             self.owner.back()
-            self.ctx.data_changed()
+            self.ctx.data_changed(photos=False)
 
     # ---- photos / faces -------------------------------------------------------
     def _open_photo(self, tile):
@@ -735,7 +735,7 @@ class PersonPage(QWidget):
         with self.ctx.db.undoable(f"Take {plural(len(ids), 'face')} away from {self._who()}"):
             self.ctx.db.unassign_faces(ids)
         self.faces.clear_selection()
-        self.ctx.data_changed()
+        self.ctx.data_changed(photos=False)
 
     def _move_faces(self):
         ids = self._face_ids()
@@ -749,7 +749,7 @@ class PersonPage(QWidget):
                 db.assign_faces(ids, target)
         if target is not None:
             self.faces.clear_selection()
-            self.ctx.data_changed()
+            self.ctx.data_changed(photos=False)
 
     def _set_cover(self):
         ids = self._face_ids()
@@ -757,14 +757,14 @@ class PersonPage(QWidget):
             with self.ctx.db.undoable(f"Change the profile photo of {self._who()}"):
                 self.ctx.db.set_cover(self.person_id, ids[0])
             self.faces.clear_selection()
-            self.ctx.data_changed()
+            self.ctx.data_changed(photos=False)
 
     def _not_a_face(self):
         ids = self._face_ids()
         with self.ctx.db.undoable(f"Mark {plural(len(ids), 'face')} as not a face"):
             self.ctx.db.ignore_faces(ids)
         self.faces.clear_selection()
-        self.ctx.data_changed()
+        self.ctx.data_changed(photos=False)
 
     def _face_menu(self, tile, pos):
         m = QMenu(self)
@@ -798,5 +798,5 @@ class PersonPage(QWidget):
             done = set(ids)
             self._carry_sug = (self.person_id, [t for t in cached.suggestion_tiles if t.key not in done])
         self.suggest.clear_selection()
-        self.ctx.data_changed()
+        self.ctx.data_changed(photos=False)
         self._carry_sug = None

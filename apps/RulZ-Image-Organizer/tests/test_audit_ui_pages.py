@@ -92,6 +92,7 @@ def test_u3_refresh_rebuilds_only_when_data_changed(qapp, window, tmp_path, monk
                                   [(s.title, len(s.tiles), s.subtitle) for s in expect]), text
         assert ph.count.text() == (f"{len(photos)} photos" if photos else "")
     assert len(calls) == 1 and ph.grid.flat[0] is first_tile
+    window.db.x("UPDATE photos SET width=1 WHERE id=1")
     window.data_changed(quiet=True)  # data changed: rebuilt on the next refresh
     ph.refresh()
     assert len(calls) == 2

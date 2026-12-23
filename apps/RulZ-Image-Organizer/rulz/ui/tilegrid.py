@@ -218,6 +218,10 @@ class TileGrid(QAbstractScrollArea):
         return None
 
     # ---- events -------------------------------------------------------------
+    def scrollContentsBy(self, dx: int, dy: int):
+        """Move what is on screen and paint only the strip that came into view, not every tile again."""
+        self.viewport().scroll(dx, dy)
+
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self._relayout()

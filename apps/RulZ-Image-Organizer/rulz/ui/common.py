@@ -165,11 +165,12 @@ def face_image(face_id: int | None) -> str:
     return config.face_crop_file(face_id) if face_id else ""
 
 
-def photo_tile(ph: Photo) -> Tile:
+def photo_tile(ph: Photo, thumb=config.thumb_file) -> Tile:
+    """``thumb``: config.thumb_namer(), for a whole list of photos."""
     if ph.is_video:  # no fallback to the file: it is not a picture. The scan makes the thumbnail.
-        return Tile(key=ph.id, image=config.thumb_file(ph.id), data=ph, fav=ph.favorite, video=True,
+        return Tile(key=ph.id, image=thumb(ph.id), data=ph, fav=ph.favorite, video=True,
                     length=clock(ph.duration_ms) or None)
-    return Tile(key=ph.id, image=config.thumb_file(ph.id), fallback=ph.path, data=ph, fav=ph.favorite)
+    return Tile(key=ph.id, image=thumb(ph.id), fallback=ph.path, data=ph, fav=ph.favorite)
 
 
 def month_sections(photos: list[Photo], make_tile=photo_tile) -> list[Section]:
@@ -208,6 +209,20 @@ def _dated_sections(photos: list[Photo], make_tile, fmt: str, group) -> list[Sec
     for s, n in zip(sections, videos):
         s.subtitle = media_count(len(s.tiles), n)
     return sections
+
+
+def only_tiles(sections: list[Section], keys: set) -> list[Section]:
+    """The same sections with only these tiles: what ``month_sections`` makes of just those photos."""
+    out: list[Section] = []
+    for s in sections:
+        tiles = [t for t in s.tiles if t.key in keys]
+        if tiles and out and out[-1].title == s.title:  # "Unknown date" on both sides of what was left out
+            out[-1].tiles += tiles
+        elif tiles:
+            out.append(Section(s.title, tiles))
+    for s in out:
+        s.subtitle = media_count(len(s.tiles), sum(t.video for t in s.tiles))
+    return out
 
 
 def plural(n: int, word: str) -> str:
