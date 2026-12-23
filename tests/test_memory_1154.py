@@ -265,19 +265,49 @@ def test_a_listing_that_arrives_after_the_tab_closed_is_dropped(monkeypatch):
     asyncio.run(main())
 
 
-def test_a_preview_left_open_goes_with_its_tab(monkeypatch):
+def test_previews_left_open_go_with_their_tab(monkeypatch):
     import asyncio
 
     from nicegui import ui
     from test_audit_1213_ui import event
-    page = _browse(monkeypatch, files={'f0.txt': b'q' * 3000})
+    page = _browse(monkeypatch, files={'f0.txt': b'q' * 3000, 'f1.txt': b'r' * 3000})
 
     async def main():
         await page.open_browser()
-        with page.client:
-            await page.handler(page.table, 'row_action')(event(page.table, {'action': 'preview', 'row': {'path': 'f0.txt'}}))
-        viewer = page.find(ui.codemirror)[0]
-        assert len(viewer.value) == 3000
+        for name in ('f0.txt', 'f1.txt'):  # the second one opens on top of the first
+            with page.client:
+                await page.handler(page.table, 'row_action')(event(page.table, {'action': 'preview', 'row': {'path': name}}))
+        viewers = page.find(ui.codemirror)
+        assert [len(v.value) for v in viewers] == [3000, 3000]
         page.client.delete()
-        assert viewer.value == ''
+        assert [v.value for v in viewers] == ['', '']
+    asyncio.run(main())
+
+
+def test_a_preview_still_loading_when_the_tab_closes_is_not_made(monkeypatch):
+    import asyncio
+
+    from nicegui import ui
+    from test_audit_1213_ui import event
+    page, gate, asked, made = _browse(monkeypatch), threading.Event(), threading.Event(), []
+
+    def slow(path):
+        asked.set()
+        gate.wait(5)
+        return b'q' * 3000
+    page.fs.read_bytes = slow
+
+    async def main():
+        await page.open_browser()
+
+        async def look() -> None:
+            with page.client:
+                await page.handler(page.table, 'row_action')(event(page.table, {'action': 'preview', 'row': {'path': 'f0.txt'}}))
+        going = asyncio.ensure_future(look())
+        assert await asyncio.to_thread(asked.wait, 5)
+        page.client.delete()
+        monkeypatch.setattr(ui, 'codemirror', lambda *a, **k: made.append(a))
+        gate.set()
+        await going
+        assert not made
     asyncio.run(main())
