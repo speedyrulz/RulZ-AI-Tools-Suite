@@ -626,8 +626,9 @@ export function formFromRequest(req: GridRequest): GridFormFields {
  *  made again), off for one made on one card. */
 export function twoGpuFormFromRequest(req: GridRequest): { twoGpus: boolean; twoReferences: boolean | null; twoSecond: number | null } {
   const t = req.twoGpus
-  // A one-card sweep leaves the remembered Model A alone choice as it is (null).
-  return { twoGpus: !!t, twoReferences: t ? t.references !== false : null, twoSecond: t ? (t.second?.index ?? null) : null }
+  // A one-card sweep leaves the remembered Model A alone choice as it is (null), and so does a Model file sweep: it never makes
+  // those images, whatever the choice was.
+  return { twoGpus: !!t, twoReferences: t && req.axis.kind !== 'modelFile' ? t.references !== false : null, twoSecond: t ? (t.second?.index ?? null) : null }
 }
 
 // ---- template and recipe ----

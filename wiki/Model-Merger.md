@@ -556,7 +556,10 @@ for other seeds). With a second setting each prompt or seed is a page of its own
   that is already running finishes and its image is dropped).
 - Speed on an RTX 4060 Ti, Krea 2 int8 at 1 megapixel and 8 steps: about 60 s for the first image with model loading,
   about 40 s for each of the others.
-- Sweeps on two cards (0.32.0) have not been tried on real cards yet.
+- Sweeps on two cards (0.32.0) have run on an RTX 4060 Ti and an RTX 5060 Ti in one PC: a merge of two Qwen-Image 2.1 int8
+  models, 4 images at 512x512 in about 45 s, and about 12 s before it to start the second server. A second sweep was cancelled
+  while both cards rendered. Not tried on real cards: **Model A alone** on two cards, sweeps of two settings, Model file
+  sweeps, queued sweeps, and a second server that is lost during a sweep.
 
 ![The Sweep page with seed rows (made-up files, drawn sample images)](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/rulz-model-merger/docs/screenshots/09-sweep-seeds-dark.png)
 

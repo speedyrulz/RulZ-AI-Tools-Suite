@@ -2,6 +2,8 @@ import { AlertTriangle, ChevronDown, ChevronRight, Info, Loader2, OctagonAlert }
 import { useEffect, useState } from 'react'
 import type { GridTwoGpuCheck } from '@shared/grid'
 import { twoGpuKeyOfForm } from '../../lib/grid'
+import { measureJobIsActive } from '../../lib/quantMeasure'
+import { verifyJobIsActive } from '../../lib/quantVerify'
 import {
   TWO_GPUS_HELP,
   TWO_GPUS_LIFETIME,
@@ -18,6 +20,8 @@ import {
 import { useApp } from '../../stores/app'
 import { useGrid } from '../../stores/grid'
 import { useMerge } from '../../stores/merge'
+import { useMeasure } from '../../stores/quantMeasure'
+import { useVerify } from '../../stores/quantVerify'
 import { LogWell } from '../server/LogWell'
 import { Card, CancelButton, Checkbox, Field, Switch } from '../ui'
 
@@ -25,16 +29,19 @@ const SELECT_CLASS =
   'h-9 w-full rounded-lg border border-border bg-panel px-3 text-[13px] focus:border-accent disabled:cursor-not-allowed disabled:opacity-45'
 
 /** The check is asked again when the prompts, seeds, model files, mode or second card change (after a short wait), and when the
- *  server or its card changes or the second server comes or goes. The newest answer wins. */
+ *  server or its card changes, the second server comes or goes, or a Quantize run that may hold a card starts or ends. The
+ *  newest answer wins. */
 function useTwoGpuAutoCheck(nowKey: string): void {
   const serverKey = useApp((s) => JSON.stringify([s.status?.reachable ?? null, s.status?.own ?? null, s.status?.url ?? null, s.serverState?.status ?? null, s.settings?.ownServer?.device ?? null]))
   const phase = useGrid((s) => s.twoState?.phase ?? null)
+  const measuring = useMeasure((s) => s.jobs.some((j) => measureJobIsActive(j.status)))
+  const verifying = useVerify((s) => s.jobs.some((j) => verifyJobIsActive(j.status)))
   useEffect(() => {
     useGrid.getState().scheduleTwoCheck()
   }, [nowKey])
   useEffect(() => {
     useGrid.getState().scheduleTwoCheck(true)
-  }, [serverKey, phase])
+  }, [serverKey, phase, measuring, verifying])
 }
 
 function IssueRows({ check }: { check: GridTwoGpuCheck }) {
@@ -47,13 +54,13 @@ function IssueRows({ check }: { check: GridTwoGpuCheck }) {
       {confirms.length > 0 && (
         <div className="space-y-2.5 rounded-lg border border-warn/30 bg-warn/10 p-3">
           {confirms.map((i) => (
-            <div key={i.code} className="space-y-1.5">
+            <div key={`${i.code}|${i.message}`} className="space-y-1.5">
               <p className="flex items-start gap-2 text-[13px] text-warn-text">
                 <AlertTriangle size={16} className="mt-px shrink-0" />
                 <span>{i.message}</span>
               </p>
               <div className="pl-6">
-                <Checkbox checked={isTicked(ticks, check, i)} onChange={(on) => toggle(i.code, on)}>
+                <Checkbox checked={isTicked(ticks, check, i)} onChange={(on) => toggle(i.code, on, i.message)}>
                   I understand
                 </Checkbox>
               </div>
@@ -120,19 +127,20 @@ export function TwoGpuCard() {
             <span>{check.reason ?? 'This sweep cannot use both cards.'}</span>
           </p>
         )}
+        {/* Also when the chosen card cannot be used now: another one may be free. */}
+        {known && check.second && check.choices.length > 1 && (
+          <Field label="Second card">
+            <select aria-label="Second card" className={SELECT_CLASS} value={check.second.index} onChange={(e) => setSecond(Number(e.target.value))}>
+              {check.choices.map((c) => (
+                <option key={c.index} value={c.index}>
+                  {cardText(c)}
+                </option>
+              ))}
+            </select>
+          </Field>
+        )}
         {known && check.possible && check.first && check.second && (
           <>
-            {check.choices.length > 1 && (
-              <Field label="Second card">
-                <select aria-label="Second card" className={SELECT_CLASS} value={check.second.index} onChange={(e) => setSecond(Number(e.target.value))}>
-                  {check.choices.map((c) => (
-                    <option key={c.index} value={c.index}>
-                      {cardText(c)}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-            )}
             {!on ? (
               <p className="text-[13px] text-muted">
                 Ready: {cardText(check.first)} and {cardText(check.second)}. Turn it on to share the prompts or seeds between them.
@@ -168,15 +176,17 @@ export function TwoGpuCard() {
 }
 
 /** What the second server is doing for a sweep (checking, starting, stopping), with Cancel while a start can still be stopped;
- *  its error; and its log, folded away. Nothing is drawn while the second server does not exist. */
+ *  its error; and its log, folded away. The log stays after the server stopped (while the option is on): a sweep that failed
+ *  sends the user there. Nothing is drawn before the second server has run. */
 export function TwoGpuStatus() {
   const state = useGrid((s) => s.twoState)
   const server = useGrid((s) => s.server2State)
   const cancel = useGrid((s) => s.cancelTwoGpuStart)
+  const hasLog = useGrid((s) => s.server2Seen && s.twoGpus)
   const [open, setOpen] = useState(false)
   const alive = !!server && server.status !== 'stopped'
   const error = server?.status === 'error' && server.error ? server.error : null
-  if (!state && !alive && !error) return null
+  if (!state && !alive && !error && !hasLog) return null
   const cancellable = state !== null && (state.phase === 'checking' || state.phase === 'starting')
   const Chevron = open ? ChevronDown : ChevronRight
   return (
@@ -196,7 +206,7 @@ export function TwoGpuStatus() {
           <span>The second server: {error}</span>
         </p>
       )}
-      {(alive || error) && (
+      {(alive || error || hasLog) && (
         <div>
           <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="inline-flex items-center gap-1 text-[13px] text-muted hover:text-text">
             <Chevron size={14} className="shrink-0" />

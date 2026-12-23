@@ -132,6 +132,17 @@ describe('the ticks', () => {
     expect(setTick(ticks, c, 'note', true)).toEqual(ticks)
     expect(setTick(ticks, c, 'nope', true)).toEqual(ticks)
   })
+  it('two warnings with one code (two other servers on the card) are ticked one by one', () => {
+    const other = { ...portIssue, message: 'The card is used by the ComfyUI server on port 8189.' }
+    const c = check({ issues: [portIssue, other] })
+    let ticks = setTick([], c, other.code, true, other.message)
+    expect(unticked(c, ticks)).toEqual([portIssue])
+    ticks = setTick(ticks, c, portIssue.code, true, portIssue.message)
+    expect(unticked(c, ticks)).toEqual([])
+    expect(confirmedCodes(c, ticks)).toEqual([portIssue.code])
+    ticks = setTick(ticks, c, other.code, false, other.message)
+    expect(unticked(c, ticks)).toEqual([other])
+  })
 })
 
 describe('the reasons that turn Start off', () => {
@@ -326,6 +337,9 @@ describe('Reopen', () => {
   it('keeps the option on for a two-card sweep, without its ticks', () => {
     expect(twoGpuFormFromRequest(request({ twoGpus: { first: C1, second: C3, confirmed: [MEMORY_CODE], references: false } }))).toEqual({ twoGpus: true, twoReferences: false, twoSecond: 2 })
     expect(twoGpuFormFromRequest(request())).toEqual({ twoGpus: false, twoReferences: null, twoSecond: null })
+    // A Model file sweep never makes Model A alone: reopening it leaves that choice as it is.
+    const axis = { kind: 'modelFile' as const, loraIndex: null, values: [0, 1], models: ['a.safetensors', 'b.safetensors'] }
+    expect(twoGpuFormFromRequest(request({ axis, twoGpus: { first: C1, second: C2, confirmed: [], references: false } })).twoReferences).toBeNull()
   })
 })
 
@@ -705,6 +719,21 @@ describe('the sweep store with Use both cards', () => {
     expect(useGrid.getState().twoState).toBeNull()
     handlers.get('server2:state')?.({ status: 'error', port: null, url: null, pid: null, device: null, startedAt: null, error: 'It did not stop.' })
     expect(useGrid.getState().server2State?.error).toBe('It did not stop.')
+    // Its log can still be read after it stopped.
+    handlers.get('server2:state')?.({ status: 'stopped', port: null, url: null, pid: null, device: null, startedAt: null, error: null })
+    expect(useGrid.getState().server2Seen).toBe(true)
+    off()
+  })
+
+  it('a second server that never ran this time has no log to show', async () => {
+    const { useGrid } = await fresh()
+    const stopped = { status: 'stopped', port: null, url: null, pid: null, device: null, startedAt: null, error: null }
+    invokeMock.mockImplementation(async (ch: string) => (ch === 'server2:state' ? stopped : null))
+    const off = useGrid.getState().init()
+    await new Promise((r) => setTimeout(r, 0))
+    handlers.get('server2:state')?.(stopped)
+    expect(useGrid.getState().server2State?.status).toBe('stopped')
+    expect(useGrid.getState().server2Seen).toBe(false)
     off()
   })
 
@@ -805,6 +834,12 @@ describe('the pieces on the Sweep and Results pages', () => {
     await state({ twoGpus: true, axisKey: 'ratio', twoCheck: check() })
     const single = await html(CARD, 'TwoGpuCard')
     expect(single).not.toContain('aria-label="Second card"')
+    // A card that is busy now can still be swapped for a free one.
+    await state({ twoGpus: true, axisKey: 'ratio', twoCheck: check({ choices: [C2, C3], possible: false, reason: 'That card is busy.' }) })
+    const busy = await html(CARD, 'TwoGpuCard')
+    expect(busy).toContain('That card is busy.')
+    expect(busy).toContain('aria-label="Second card"')
+    await state({ twoGpus: true, axisKey: 'ratio', twoCheck: check() })
     expect(single).toContain('Also make Model A alone')
   })
 
@@ -834,6 +869,14 @@ describe('the pieces on the Sweep and Results pages', () => {
     expect(error).toContain('aria-expanded="false"')
     expect(error).not.toContain('aria-label="Second server log"')
     seed(useGrid, { twoState: null, server2State: null })
+    expect(await html(CARD, 'TwoGpuStatus')).toBe('')
+    // After a failed sweep the server is stopped, and the error sends the user to its log: it is still there while the option is on.
+    const stopped = { status: 'stopped', port: null, url: null, pid: null, device: null, startedAt: null, error: null }
+    seed(useGrid, { twoState: null, server2State: stopped, server2Seen: true, twoGpus: true })
+    expect(await html(CARD, 'TwoGpuStatus')).toContain('Log of the second server')
+    seed(useGrid, { twoGpus: false })
+    expect(await html(CARD, 'TwoGpuStatus')).toBe('')
+    seed(useGrid, { server2Seen: false, server2State: null, twoGpus: true })
     expect(await html(CARD, 'TwoGpuStatus')).toBe('')
   })
 

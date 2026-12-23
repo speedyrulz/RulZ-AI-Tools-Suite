@@ -816,7 +816,10 @@ their tests no longer exist. A rental on this PC uses Windows' own OpenSSH, the 
 - Scores against a column have run on two real sweeps (4 and 9 images, Qwen-Image 2.1). **Model A alone** has been
   rendered once for one of them, on an RTX 4060 Ti (one image, 82 s with model loading); several pages only in
   automatic tests.
-- Sweeps on two cards (0.32.0) have not been tried on real cards yet.
+- Sweeps on two cards (0.32.0) have run on an RTX 4060 Ti and an RTX 5060 Ti in one PC, with a merge of two Qwen-Image 2.1
+  int8 models at 512x512: one sweep of 4 images (2 ratios, 2 seeds; about 45 s, and about 12 s before it to start the second
+  server), and one that was cancelled while both cards rendered. Not tried on real cards: **Model A alone** on two cards,
+  sweeps of two settings, Model file sweeps, queued sweeps, and a second server that is lost during a sweep.
 - The Sweep page has been tested with 12 real workflows (Krea 2, Qwen-Image 2.1, FLUX.2 Klein); other workflow shapes
   may not be read correctly, and the app then says what it could not find.
 - The Results page and reopening a sweep from History have been tried with one real sweep (6 images); larger sweeps

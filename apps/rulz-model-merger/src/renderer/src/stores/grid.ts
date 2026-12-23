@@ -117,6 +117,8 @@ interface GridStore {
   twoState: GridTwoGpuState | null
   /** The second server's own state, or null before it is known. */
   server2State: ServerState | null
+  /** The second server has run since the window opened: its log can still be read after it stopped. */
+  server2Seen: boolean
   chooseTemplate: () => Promise<void>
   reloadRemembered: () => Promise<void>
   setAxisKey: (key: string) => void
@@ -177,7 +179,7 @@ interface GridStore {
   setTwoReferences: (on: boolean) => void
   setTwoSecond: (index: number | null) => void
   /** Ticks or unticks the confirm issue with this code of the last check. */
-  toggleTwoTick: (code: string, on: boolean) => void
+  toggleTwoTick: (code: string, on: boolean, message?: string) => void
   /** Makes the old check old and asks again after a short wait (the form or the server changed). */
   scheduleTwoCheck: (stale?: boolean) => void
   /** Asks grid:checkTwoGpus now; resolves when the newest answer is in. Starts nothing. */
@@ -287,6 +289,7 @@ export const useGrid = create<GridStore>((set, get) => ({
   twoTicks: [],
   twoState: null,
   server2State: null,
+  server2Seen: false,
 
   chooseTemplate: async () => {
     const seq = ++templateSeq
@@ -663,7 +666,7 @@ export const useGrid = create<GridStore>((set, get) => ({
 
   setTwoSecond: (index) => set({ twoSecond: index, twoTicks: [] }),
 
-  toggleTwoTick: (code, on) => set({ twoTicks: setTick(get().twoTicks, get().twoCheck, code, on) }),
+  toggleTwoTick: (code, on, message) => set({ twoTicks: setTick(get().twoTicks, get().twoCheck, code, on, message) }),
 
   scheduleTwoCheck: (stale) => {
     // The old answer no longer counts as soon as the server or the card changed; the form's own changes are seen from the key.
@@ -732,7 +735,7 @@ export const useGrid = create<GridStore>((set, get) => ({
     })
     const offServer2 = window.rulz.on('server2:state', (st) => {
       server2Events++
-      set({ server2State: st })
+      set({ server2State: st, ...(st.status !== 'stopped' ? { server2Seen: true } : {}) })
     })
     const events = [twoEvents, server2Events]
     void (async () => {
@@ -744,7 +747,7 @@ export const useGrid = create<GridStore>((set, get) => ({
       }
       try {
         const st = await invoke('server2:state')
-        if (server2Events === events[1]) set({ server2State: st ?? null })
+        if (server2Events === events[1]) set({ server2State: st ?? null, ...(st && st.status !== 'stopped' ? { server2Seen: true } : {}) })
       } catch {
         /* the same */
       }

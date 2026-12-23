@@ -74,9 +74,10 @@ export function keepTwoTicks(ticks: string[], check: GridTwoGpuCheck | null): st
   return ticks.filter((t) => now.has(t))
 }
 
-/** Adds or removes one tick (a copy). */
-export function setTick(ticks: string[], check: GridTwoGpuCheck | null, code: string, on: boolean): string[] {
-  const issue = confirmIssues(check).find((i) => i.code === code)
+/** Adds or removes one tick (a copy). Two warnings can share a code (two other servers on the card): the message tells them
+ *  apart; without one, the first warning with the code is meant. */
+export function setTick(ticks: string[], check: GridTwoGpuCheck | null, code: string, on: boolean, message?: string): string[] {
+  const issue = confirmIssues(check).find((i) => i.code === code && (message === undefined || i.message === message))
   if (!check || !issue) return ticks
   const key = issueKey(check.second, issue, check.memory.needBytes)
   const rest = ticks.filter((t) => t !== key)
@@ -94,7 +95,7 @@ export function unticked(check: GridTwoGpuCheck | null, ticks: string[]): GridTw
 
 /** The codes of the ticked confirm issues, for twoGpus.confirmed. */
 export function confirmedCodes(check: GridTwoGpuCheck | null, ticks: string[]): string[] {
-  return check ? confirmIssues(check).filter((i) => isTicked(ticks, check, i)).map((i) => i.code) : []
+  return check ? [...new Set(confirmIssues(check).filter((i) => isTicked(ticks, check, i)).map((i) => i.code))] : []
 }
 
 /** The state of the option as the store holds it. */
