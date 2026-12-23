@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 from importlib import import_module
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
-from ..core.stage import Family
+if TYPE_CHECKING:
+    from ..core.stage import Family
 
-FAMILIES: dict[str, Callable[..., Family]] = {}
+FAMILIES: dict[str, "Callable[..., Family]"] = {}
 
 
 def _acestep15(*args: Any, **kwargs: Any) -> Family:

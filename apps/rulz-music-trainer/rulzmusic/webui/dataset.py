@@ -1,6 +1,6 @@
 """Dataset folder helpers for the WebUI: the song table, sidecar editing, the rights file, the cache size estimate.
 
-Sidecars are read by `rulzmusic.train.read_sidecars`; the files written here are the ones it reads (see the contract):
+Sidecars are read by `rulzmusic.runsettings.read_sidecars`; the files written here are the ones it reads (see the contract):
 `<name>.caption.txt` and `<name>.lyrics.txt`, UTF-8 without a byte order mark, LF line endings, next to the audio.
 Nothing is written unless a caller asks for it (the Dataset page's Save button).
 """
@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from ..prep.store import atomic_write, dataset_lock
-from ..train import AUDIO_EXTS, _read_text, read_sidecars, scan_dataset
+from ..runsettings import AUDIO_EXTS, _read_text, read_sidecars, scan_dataset
 from . import prep
 from .audio import duration_seconds
 
@@ -240,7 +240,7 @@ def health_long_seconds(form: dict | None) -> float:
     first 240 s; Stable Audio 3 crops from the whole song (0: no note)."""
     family = str((form or {}).get("family") or "acestep15")
     if family == "acestep15":
-        from ..families.acestep15.stage import AceStepSettings
+        from ..families.acestep15.settings import AceStepSettings
         return float(AceStepSettings.cache_max_seconds)
     return 0.0
 

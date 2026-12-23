@@ -188,7 +188,7 @@ def _family_defaults(family, variant_given):
     result = {}
     if family in ("acestep15", "stableaudio3"):
         try:
-            from .train import FAMILY_LOOP_DEFAULTS
+            from .runsettings import FAMILY_LOOP_DEFAULTS
             from .webui.runconfig import form_defaults, to_config
             form = {**form_defaults(), "family": family}
             if family == "stableaudio3":
@@ -648,7 +648,7 @@ def _dataset_folder(folder, config):
 def _read_songs(root):
     """[(relative name, caption, lyrics present)] using the trainer's own sidecar reader when it can be imported."""
     try:
-        from .train import read_sidecars, scan_dataset
+        from .runsettings import read_sidecars, scan_dataset
         songs = []
         for audio in scan_dataset(root):
             try:

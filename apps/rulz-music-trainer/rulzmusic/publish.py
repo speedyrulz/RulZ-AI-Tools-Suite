@@ -124,7 +124,7 @@ def custom_tag(cfg: dict) -> str:
     if not str(cfg.get("dataset") or "") or not dataset.is_dir():
         return ""
     try:
-        from .train import read_sidecars, scan_dataset
+        from .runsettings import read_sidecars, scan_dataset
 
         for audio in scan_dataset(dataset)[:50]:
             tag = str(read_sidecars(audio).get("custom_tag") or "").strip()

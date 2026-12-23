@@ -88,7 +88,7 @@ class ProbeSettings:
 
 def _rels(dataset: str | Path) -> list[str]:
     """Relative POSIX paths of the dataset's songs, sorted (hidden files and folders skipped)."""
-    from .train import scan_dataset
+    from .runsettings import scan_dataset
 
     root = Path(dataset)
     return [p.relative_to(root).as_posix() for p in scan_dataset(root)]
@@ -173,7 +173,7 @@ def probe_prompts(dataset: str | Path, stage: Any, settings: ProbeSettings, trai
     """The probes of one set, each {"name", "id", "caption", "lyrics", "own"} (`own`: the held-out song's path, else
     None). `id` is what the step-0 baseline is keyed by: the name, but for a held-out probe the song's path, so a
     renumbered `held_out_<n>` never meets another song's baseline. The same list is rendered at every seed."""
-    from .train import read_sidecars
+    from .runsettings import read_sidecars
 
     root = Path(dataset)
     caption_of = getattr(stage, "sample_caption", None)  # the stage may apply the item's custom tag
@@ -582,7 +582,7 @@ class Scorer:
                 log.warning("score memorization: no readable training song, the memorization check stays empty")
                 self.broken.add("memorization")
             if self.tracks and not self.instrumental and self.supports_lyrics:
-                from .train import read_sidecars
+                from .runsettings import read_sidecars
 
                 for rel in self.tracks:
                     try:

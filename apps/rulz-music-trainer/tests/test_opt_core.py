@@ -17,7 +17,7 @@ from rulzmusic import remoterender
 from rulzmusic import train as cli
 from rulzmusic.common import machine
 from rulzmusic.common.lora import LoRALinear
-from rulzmusic.core.loop import eval_mode
+from rulzmusic.core.loop import default_optimizer, eval_mode
 from test_acestep15_adapters import make_stage, randomize
 from test_samples import CaptureCodec, FakeGenModel, FakeTextEncoder, FakeTokenizer, fake_stage
 
@@ -73,12 +73,27 @@ def test_a_render_computes_each_dora_norm_once(tmp_path, norm_calls, adapter):
     fresh, _ = uncached()
     assert torch.equal(changed, fresh) and not torch.equal(changed, plain)
 
-    # training goes on computing the norm in every forward
+    # training computes it once for all micro-batches (and checkpointing recomputes) of a step, and again after it
     m = next(iter(stage.injected.values()))
+    params = list(m.adapter_params().values())
+    optimizer = default_optimizer(params, 0.01)  # the loop's own: one that hides its writes would fail here
     norm_calls.clear()
     x = torch.randn(1, 3, m.in_features)
-    m(x), m(x)
-    assert len(norm_calls) == 2
+    for _ in range(2):
+        norm_calls.clear()
+        (m(x).square().mean() + m(x).square().mean()).backward()
+        assert len(norm_calls) == 1
+        optimizer.step()
+        optimizer.zero_grad()
+    after = m(x)
+    m._dora_norm = None
+    assert torch.equal(after, m(x))
+    m.scale *= 2
+    norm_calls.clear()
+    m(x)
+    assert len(norm_calls) == 1
+    m.init_adapter()
+    assert m._dora_norm is None
 
 
 # ---- the CPU quota (finding 6)
@@ -324,3 +339,68 @@ def test_remote_render_expects_the_names_the_stage_writes(family, tmp_path):
     assert [r["name"] for r in out] == STEMS == remoterender.stage_names(NAMES)
     assert [Path(r["path"]).name for r in out] == [f"{n}.wav" for n in STEMS]
     assert sorted(p.name for p in (tmp_path / "step-000003").iterdir()) == sorted(f"{n}.wav" for n in STEMS)
+
+
+# ---- weights that a checkpoint overwrites are not drawn first
+
+def test_heartcodec_loads_the_checkpoint_and_draws_nothing(tmp_path):
+    from safetensors.torch import save_file
+
+    from rulzmusic.families.heartmula import stage as heart
+    from rulzmusic.families.heartmula.vendor.heartcodec.configuration_heartcodec import HeartCodecConfig
+    from rulzmusic.families.heartmula.vendor.heartcodec.models.decoder import HeartCodecDecoder
+
+    small = {"num_layers": 1, "num_layers_2": 1, "num_attention_heads": 2, "codebook_size": 64}
+    source = HeartCodecDecoder(HeartCodecConfig(**small)).float()
+    (tmp_path / "config.json").write_text(json.dumps(small), encoding="utf-8")
+    save_file({k: v.contiguous().clone() for k, v in source.state_dict().items()}, str(tmp_path / "model.safetensors"))
+    codec = heart.HeartMuLaCodec(heart.HeartMuLaFiles(tmp_path, tmp_path, tmp_path, tmp_path), torch.device("cpu"))
+    rng = torch.get_rng_state()
+    built = codec.decoder()
+    assert torch.equal(torch.get_rng_state(), rng)
+    want = {**dict(source.named_parameters()), **dict(source.named_buffers())}
+    have = {**dict(built.named_parameters()), **dict(built.named_buffers())}
+    assert set(want) == set(have)
+    for name, value in want.items():
+        assert torch.equal(value, have[name].to(value.dtype)), name
+
+
+def test_stable_audio_3_is_built_without_random_weights(tmp_path, monkeypatch):
+    st = test_stableaudio3.st
+    model, cfg = test_stableaudio3.tiny_model()
+    folder = tmp_path / "repo"
+    licence = tmp_path / "LICENSE.md"
+    licence.write_text("licence\n", encoding="utf-8")
+    test_stableaudio3.write_model_dir(folder, model, cfg, licence)
+    filled = []
+    real = torch.nn.init.kaiming_uniform_
+    monkeypatch.setattr(torch.nn.init, "kaiming_uniform_", lambda t, *a, **k: (filled.append(1), real(t, *a, **k))[1])
+    rng = torch.get_rng_state()
+    loaded = st.load_model(cfg, folder / "model.safetensors", torch.float32)
+    assert not filled and torch.equal(torch.get_rng_state(), rng)
+    want = {**dict(model.named_parameters()), **dict(model.named_buffers())}
+    have = {**dict(loaded.named_parameters()), **dict(loaded.named_buffers())}
+    assert set(want) == set(have) and all(torch.equal(want[k], have[k]) for k in want)
+
+
+# ---- the Stable Audio 3 DiT does not walk its modules for adapters that are on already
+
+def test_a_default_forward_does_not_switch_adapters(monkeypatch):
+    from rulzmusic.families.stableaudio3.vendor.models import dit
+
+    calls = []
+    for name in ("has_lora", "enable_lora", "filter_lora_layers", "disable_lora"):
+        real = getattr(dit, name)
+        monkeypatch.setattr(dit, name, lambda *a, _real=real, _name=name, **k: (calls.append(_name), _real(*a, **k))[1])
+    stage, _, _ = test_stableaudio3.make_stage()
+    nets = stage.load_trainable({})
+    from rulzmusic.core.config import LoopConfig
+    from rulzmusic.core.loop import train
+    items = [test_stableaudio3.cached_item()]
+    train(stage, items, LoopConfig(steps=1, lr=1e-3), nets=nets)
+    assert calls == []
+    real_forward = dit.DiffusionTransformer.forward  # a filter still reaches the layers
+    monkeypatch.setattr(dit.DiffusionTransformer, "forward",
+                        lambda self, *a, **k: real_forward(self, *a, **{**k, "lora_layer_filter": "to_q"}))
+    train(stage, items, LoopConfig(steps=1, lr=1e-3), nets=nets)
+    assert "enable_lora" in calls and "filter_lora_layers" in calls

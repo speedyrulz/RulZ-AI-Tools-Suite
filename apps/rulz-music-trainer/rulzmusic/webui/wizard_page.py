@@ -6,7 +6,7 @@ from pathlib import Path
 from nicegui import run, ui
 
 from ..prep import health
-from ..train import read_sidecars, scan_dataset
+from ..runsettings import read_sidecars, scan_dataset
 from . import dataset, settings, state
 from .frame import frame, notify_error
 from .jobs import suggest_free_name

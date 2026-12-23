@@ -7,7 +7,6 @@ from pathlib import Path
 
 from nicegui import run, ui
 
-from .. import extract_finetune
 from . import dataset, settings, state
 from .frame import confirm, frame, notify_error
 from .jobs import JobError, job_taken, suggest_free_name
@@ -34,6 +33,13 @@ _FALLBACK_RACE_SETTINGS: dict[str, dict[str, str]] = {
     "adapter": {"label": "Adapter (LoRA or LoKr)", "type": "adapter",
                 "note": "LoRA or LoKr; a LoKr usually needs another learning rate: give one with @, e.g. lokr@1e-3."},
 }
+
+
+def _extract(path, ranks):
+    """extract_finetune.extract, imported by the worker thread that runs it (it needs torch)."""
+    from .. import extract_finetune
+
+    return extract_finetune.extract(path, ranks)
 
 
 def _load_race():
@@ -528,7 +534,7 @@ def build() -> None:
                 try:
                     ranks = ranks_of({"ft_extract_ranks": extract_ranks.value})
                     extract_btn.disable()
-                    paths = await run.io_bound(extract_finetune.extract, path, ranks)
+                    paths = await run.io_bound(_extract, path, ranks)
                 except Exception as e:  # FineTuneError is a ValueError; a model that cannot be found or a licence not accepted too
                     extract_btn.enable()
                     notify_error(str(e) or type(e).__name__)
