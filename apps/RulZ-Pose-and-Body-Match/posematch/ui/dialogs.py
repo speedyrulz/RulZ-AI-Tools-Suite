@@ -184,12 +184,17 @@ class LibraryDialog(BaseDialog):
 
     def add_path(self, path: str | Path) -> bool:
         """Add a folder or an image file to the list. A bad path is reported in the dialog."""
+        return self._add_path(path, set(self.paths()))
+
+    def _add_path(self, path: str | Path, listed: set[str]) -> bool:
+        """``listed`` holds the paths in the list, and gets the new one."""
         try:
             _kind, absolute = classify_source(path)
         except LibraryError as exc:
             self.show_error(str(exc))
             return False
-        if absolute not in self.paths():
+        if absolute not in listed:
+            listed.add(absolute)
             self.path_list.addItem(absolute)
         self.show_error("")
         return True
@@ -226,7 +231,8 @@ class LibraryDialog(BaseDialog):
 
     def add_files(self, files: list[str]) -> None:
         """Add every file that can be used and show the reason for each that cannot."""
-        problems = [self.error_label.text() for f in files if not self.add_path(f)]
+        listed = set(self.paths())  # read once: thousands of files may be picked together
+        problems = [self.error_label.text() for f in files if not self._add_path(f, listed)]
         self.show_error("\n".join(problems))
 
     def save(self) -> None:
