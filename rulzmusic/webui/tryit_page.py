@@ -13,7 +13,7 @@ from nicegui import run, ui
 from .. import publish, tryit
 from . import audio, state
 from .frame import StatusBadge, ask, frame, notify_error, notify_ok
-from .jobs import JobError, list_runs, read_status, tryit_job_dir
+from .jobs import JobError, list_runs, read_status, safe_relative, tryit_job_dir
 from .player import audio_player
 from .theme import button
 from .widgets import card, page_title
@@ -101,7 +101,10 @@ def workflow_at(run_dir: str | Path, strength: float) -> Path:
     run_dir = Path(run_dir)
     cfg = tryit.run_config(run_dir)
     status = read_status(run_dir) or {}
-    rel = (status.get("exports") or {}).get("lora")
+    exports = status.get("exports")
+    rel = exports.get("lora") if isinstance(exports, dict) else None
+    if rel and not safe_relative(str(rel)):  # status.json may come from a rented machine
+        raise ValueError("the run's status.json names a LoRA outside the run folder")
     lora = run_dir / str(rel) if rel else run_dir / f"{cfg.name}.safetensors"
     if not lora.is_file():
         raise FileNotFoundError("the run has no exported LoRA yet (it is written when the run ends)")

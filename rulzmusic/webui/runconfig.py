@@ -318,6 +318,9 @@ def _parse_seed_item(value: Any) -> int:
     return int(number)
 
 
+MAX_PROBE_SEEDS = 64  # each one renders every probe again
+
+
 def seeds_of(form: dict) -> list[int]:
     """Turn `probes_seeds` (a seed count like 4, or a list / comma-separated string of seeds) into a seed list."""
     raw = form["probes_seeds"] if "probes_seeds" in form else 4
@@ -337,6 +340,8 @@ def seeds_of(form: dict) -> list[int]:
     count = _int({"probes_seeds": raw}, "probes_seeds")
     if count < 1:
         raise ValueError("probes seeds must be at least 1")
+    if count > MAX_PROBE_SEEDS:
+        raise ValueError(f"probes seeds is how many seeds each probe is rendered at, not a seed: at most {MAX_PROBE_SEEDS}")
     seeds = list(SEED_POOL[:count])
     candidate = 1000
     while len(seeds) < count:

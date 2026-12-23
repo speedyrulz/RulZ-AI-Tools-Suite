@@ -16,12 +16,31 @@ from typing import Any
 
 import yaml
 
-from .core.config import FINETUNE_LOOP_DEFAULTS, FinetuneConfig, LoopConfig, no_resume
+from .core.config import (FINETUNE_LOOP_DEFAULTS, FinetuneConfig, LoopConfig, _number, _whole, no_resume)
 
 log = logging.getLogger("rulzmusic")
 
 AUDIO_EXTS = (".wav", ".flac", ".mp3", ".ogg", ".m4a", ".aac", ".opus")
 META_KEYS = ("caption", "bpm", "keyscale", "timesignature", "language", "custom_tag", "duration")
+
+
+EXPORT_NAME_MAX = 120  # exports add to a run's name (`<run>-chosen`, `<run>-ft-step000100-r64`)
+_RESERVED = re.compile(r"(?i)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?")
+
+
+def check_export_name(name: object) -> str:
+    """`name` itself when it can be the stem of an export file, else ValueError. A run's name may hold spaces and the
+    like (a YAML or CLI config), so this refuses only what is not a plain file name or what Windows cannot hold: a path,
+    ':' (on NTFS `a:b` writes an alternate data stream), control characters, <>"|?*, a trailing dot or space, a reserved
+    device name (CON, NUL, COM1 ..., also with an extension), an empty name and more than 120 characters."""
+    bad = (not isinstance(name, str) or not name or name in (".", "..") or Path(name).name != name
+           or "/" in name or "\\" in name or len(name) > EXPORT_NAME_MAX
+           or any(ord(c) < 0x20 or c in ':<>"|?*' for c in name) or name[-1] in ". "
+           or _RESERVED.fullmatch(name) is not None)
+    if bad:
+        raise ValueError(f"name {name!r} must be a plain file name: no path, ':', control characters, <>\"|?*, trailing "
+                         f"dot or space, device name such as CON or NUL, up to {EXPORT_NAME_MAX} characters")
+    return name
 
 
 def scan_dataset(folder: str | Path) -> list[Path]:
@@ -102,6 +121,10 @@ class SampleSettings:
     prompts: list = dataclasses.field(default_factory=list)  # [{name, caption, lyrics}]; empty: the default pair
 
     def __post_init__(self) -> None:
+        for k in ("seconds", "guidance"):
+            setattr(self, k, _number(f"samples.{k}", getattr(self, k)))
+        for k in ("every", "steps", "seed"):
+            setattr(self, k, _whole(f"samples.{k}", getattr(self, k)))
         if self.every < 0 or self.seconds <= 0 or self.steps < 1:
             raise ValueError("samples: every must be >= 0, seconds > 0 and steps >= 1")
         if not isinstance(self.prompts, list) or not all(isinstance(p, dict) for p in self.prompts):
@@ -119,7 +142,8 @@ class SampleSettings:
         unknown = sorted(set(d) - {f.name for f in dataclasses.fields(cls)})
         if unknown:
             raise ValueError(f"unknown samples keys: {', '.join(unknown)}")
-        return cls(**d)
+        # a setting left blank (`every:`) means its default, as in the train section
+        return cls(**{k: v for k, v in d.items() if v is not None and not (isinstance(v, str) and not v.strip())})
 
 
 def check_rights(d: Any) -> dict[str, str]:
@@ -156,6 +180,8 @@ class RunConfig:
 
     @classmethod
     def from_dict(cls, d: dict) -> "RunConfig":
+        if not isinstance(d, dict):
+            raise ValueError("the config must be a mapping of settings (family:, dataset:, output_dir: ...)")
         known = {f.name for f in dataclasses.fields(cls)}
         unknown = sorted(set(d) - known)
         if unknown:
@@ -181,6 +207,11 @@ class RunConfig:
                 d[k] = {}
             if not isinstance(d[k], dict):
                 raise ValueError(f"{k} must be a mapping of settings")
+        name = d.get("name")
+        if name is None or (isinstance(name, str) and not name.strip()):
+            d["name"] = "lora"
+        elif not isinstance(name, (str, dict, list)):  # YAML reads `name: 2024` as a number
+            d["name"] = str(name)
         if no_resume(d.get("resume_from")):
             d["resume_from"] = None
         cfg = cls(**d)
@@ -189,7 +220,14 @@ class RunConfig:
 
     @classmethod
     def from_yaml(cls, path: str | Path) -> "RunConfig":
-        return cls.from_dict(yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {})
+        try:
+            data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+        except UnicodeDecodeError as e:
+            raise ValueError(f"{path} is not UTF-8 text: save it as UTF-8 ({e})") from e
+        except yaml.YAMLError as e:
+            raise ValueError(f"{path} is not valid YAML (indent with spaces, not tabs; write a Windows path without "
+                             f"quotes or in single quotes): {e}") from e
+        return cls.from_dict({} if data is None else data)
 
 
 def check_finetune_config(cfg: "RunConfig", *, race: bool = False) -> FinetuneConfig | None:
@@ -225,10 +263,14 @@ def check_finetune_config(cfg: "RunConfig", *, race: bool = False) -> FinetuneCo
 
 
 def check_resume(cfg: "RunConfig") -> None:
-    """Raises ValueError when `resume_from` names no complete checkpoint folder. Asked when a run starts (and by
+    """Raises ValueError when `resume_from` names no complete checkpoint folder, or a fine-tune's `finetune.resume` no
+    file. Asked when a run starts (and by
     --check), not when a config is read: a finished run's config is read again after its checkpoint is gone."""
     if cfg.resume_from is not None and not (Path(cfg.resume_from) / "state.json").is_file():
         raise ValueError(f"resume_from is not a complete checkpoint folder (no state.json in it): {cfg.resume_from}")
+    ft = check_finetune_config(cfg)
+    if ft is not None and ft.resume and not Path(ft.resume).is_file():
+        raise ValueError(f"finetune.resume: no such fine-tune delta file: {ft.resume}")
 
 
 def loop_settings(cfg: "RunConfig", ft: FinetuneConfig | None) -> dict[str, Any]:

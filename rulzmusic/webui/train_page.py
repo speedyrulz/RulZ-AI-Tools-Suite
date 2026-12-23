@@ -437,8 +437,8 @@ def build() -> None:
                         .props("placeholder=-14 stack-label").mark("loudness-lufs")
                 grad_ckpt_sw = switch("Gradient checkpointing", "gradient_checkpointing")
                 yue2_hint = ui.label("YuE2: one LoRA on both experts (the one that writes the song's codec tokens and "
-                                     "the one that renders them), as ai-toolkit trains it. 60 s crops; about 24 GB "
-                                     "of GPU memory. Non-commercial weights. Not yet run on real weights.") \
+                                     "the one that renders them), as ai-toolkit trains it. 60 s crops; memory use "
+                                     "is not measured yet. Non-commercial weights. Not yet run on real weights.") \
                     .classes("rz-hint rz-faint").mark("yue2-hint")
                 heart_hint = ui.label("HeartMuLa: one LoRA on the backbone and the codebook decoder, trained on "
                                       "HeartCodec tokens from the start of each song (120 s by default). Apache-2.0 "
@@ -465,7 +465,7 @@ def build() -> None:
                     number("Gradient accumulation", "grad_accum", minimum=1, integer=True)
                     number("Caption dropout", "caption_dropout", minimum=0, maximum=1)
                 with ui.row().classes("w-full no-wrap gap-3"):
-                    number("Seed", "seed", integer=True)
+                    number("Seed", "seed", minimum=0, integer=True)
                     number("Save every (steps)", "save_every", minimum=0, integer=True, hint="0 saves only at the end")
                 with ui.row().classes("w-full no-wrap gap-3"):
                     number("Weight average (EMA decay)", "ema_decay", minimum=0, maximum=0.999, fmt="%g",

@@ -716,6 +716,19 @@ class CountingWriter:
         self.stream.close()
 
 
+class LinksAsFiles(tarfile.TarFile):
+    """Sends what a link points at (a linked song, a Hugging Face cache snapshot): the link itself would point nowhere
+    on the instance. A linked folder below an item is left out, as the count of its files leaves it out (it may also
+    lead back to its own parent), and so is a hidden link that points nowhere."""
+    tops: frozenset[str] = frozenset()
+
+    def gettarinfo(self, name=None, arcname=None, fileobj=None):
+        if name is not None and os.fspath(name) not in self.tops and os.path.islink(name):
+            if os.path.isdir(name) or (os.path.basename(name).startswith(".") and not os.path.exists(name)):
+                return None
+        return super().gettarinfo(name, arcname, fileobj)
+
+
 def send(remote: Remote, items: list[tuple[Path, str]], target: str, hidden: bool = True, *, staged: bool = False,
          marks: dict[str, str] | None = None, progress=None) -> None:
     """Stream local paths, each with its name in the archive, into a folder on the instance; hidden=False leaves
@@ -751,7 +764,8 @@ def send(remote: Remote, items: list[tuple[Path, str]], target: str, hidden: boo
     keep = tar_info_for_instance if hidden else without_hidden
     counter = CountingWriter(proc.stdin, progress) if progress else None
     try:
-        with tarfile.open(fileobj=counter or proc.stdin, mode="w|") as tar:
+        with LinksAsFiles.open(fileobj=counter or proc.stdin, mode="w|", dereference=True) as tar:
+            tar.tops = frozenset(os.fspath(path) for path, _ in items)
             for path, name in items:
                 tar.add(path, arcname=name, filter=keep)
                 if progress:
@@ -868,7 +882,13 @@ def agent_args(argv: list[str]) -> tuple[list[str], bytes | None]:
     out, config, items = [], None, iter(argv)
     for item in items:
         if item == "--config":
-            config = Path(next(items)).read_bytes()
+            name = next(items, None)
+            if name is None:
+                raise SystemExit("--config needs a file")
+            try:
+                config = Path(name).read_bytes()
+            except OSError as e:
+                raise SystemExit(f"Could not read the config {name}: {e.strerror or e}") from e
         else:
             out.append(item)
     return out, config
