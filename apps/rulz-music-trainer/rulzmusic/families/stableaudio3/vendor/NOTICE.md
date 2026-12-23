@@ -38,6 +38,8 @@ Every edit is marked `RulZ edit` in the code, except the line endings and the im
   44.1 kHz audio and never takes those paths.
 - `models/inpainting.py`: `random_inpaint_mask` and `_generate_random_spans_mask` take an optional `rng` (a
   `random.Random`); without one they use the module `random` as before.
+- `models/lora/model.py`: the DoRA and BoRA forwards pass the base weight's norm to `_blend_magnitude` as a callable, so
+  it is not computed at strength 1, where it is not used.
 - `inference/sampling.py`: `truncated_logistic_normal_rescaled` takes an optional `generator`.
 
 ## Licences

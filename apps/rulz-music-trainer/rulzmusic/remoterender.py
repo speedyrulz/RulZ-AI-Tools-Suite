@@ -57,7 +57,7 @@ FAMILY_RATES = {"acestep15": 48000, "stableaudio3": 44100, "yue2": 48000, "heart
 FILE_KEYS = ("dit_dir", "vae_dir", "text_encoder_dir", "hf_cache_dir", "device")
 # package-relative sources whose bytes decide what a render sounds like and how it is scored; the family's folder
 # (every .py beside its stage and everything in its vendor folder) and rulzmusic/scores/ are added by render_sources
-RENDER_SOURCES = ["common/lora.py", "common/quant.py", "probes.py"]
+RENDER_SOURCES = ["common/lora.py", "common/quant.py", "core/names.py", "probes.py"]
 _FAMILY_RE = re.compile(r"[a-z0-9_]{1,40}")
 _NAME_RE = re.compile(r"[A-Za-z0-9._-]{1,120}")
 ROW_NUMBERS = ("style_train", "style_held_out", "prompt_match", "from_start", "melody", "lyrics", "wer")
@@ -130,18 +130,10 @@ def recipe_hash(model: dict | None, samples: dict | None, probes: dict | None) -
 
 
 def stage_names(names: list[str]) -> list[str]:
-    """The file stems a stage's render writes for one call's prompt names (both families' rule: anything outside
-    [A-Za-z0-9._-] becomes "_", leading/trailing dots and underscores go, a repeat gets _2, _3, ...)."""
-    used: set[str] = set()
-    out = []
-    for raw in names:
-        base = re.sub(r"[^A-Za-z0-9._-]+", "_", str(raw or "")).strip("._") or "prompt"
-        name, n = base, 2
-        while name in used:
-            name, n = f"{base}_{n}", n + 1
-        used.add(name)
-        out.append(name)
-    return out
+    """The file stems a stage's render writes for one call's prompt names (the stages' own rule)."""
+    from .core.names import unique_names  # here: rulzmusic.core imports torch
+
+    return unique_names(names)
 
 
 def safe_name(name: str) -> bool:

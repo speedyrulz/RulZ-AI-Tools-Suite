@@ -48,8 +48,6 @@ OUTPUT = Path("output")
 # MT: the job records of rulzmusic/webui/jobs.py (pid, job_dir, started, create_time), and its start lock
 JOB_FILE = Path(".webui_job.json")  # the trainer
 RACE_FILE = Path(".webui_race_job.json")  # a race's runner
-PREP_FILE = Path(".webui_prep_job.json")  # dataset preparation
-ENCODE_FILE = Path(".webui_encode_job.json")  # the Dataset page's encode
 LOCK_FILE = Path(".webui_job.lock")  # an O_EXCL file holding the pid of the process that is starting a job
 LOCK_GRACE = 30.0  # seconds a lock file without a readable pid is trusted (its writer is between two calls)
 ENTRY_FILE = "remote_entry.json"  # MT: {"entry", "started"}: the send's id, written into the run folder before the start
@@ -283,9 +281,10 @@ def elapsed_of(status: dict) -> float | None:
 
 
 # MT: no likeness best; entry added
-def job_line(d: Path, running: bool) -> dict:
-    """One job in a listing."""
-    status = read_json(d / "status.json", {}) or {}
+def job_line(d: Path, running: bool, status: dict | None = None) -> dict:
+    """One job in a listing. status: its status.json, when the caller has read it (one row, one version of the file)."""
+    if status is None:
+        status = read_json(d / "status.json", {}) or {}
     line = {"job": d.name, "running": running, "step": status.get("step"), "total": status.get("steps"),
             "steps": status.get("steps"), "done": status.get("state") == "done", "stage": status.get("state"),
             "error": status.get("error"), "avg_loss": status.get("avg_loss"), "elapsed": elapsed_of(status),
@@ -510,7 +509,7 @@ def cmd_jobs(args) -> int:
         for d in all_job_dirs():
             status = read_json(d / "status.json", {}) or {}
             running = job_dir_busy(d, state)
-            lines.append(dict(job_line(d, running), run_id=status.get("run_id"), state=job_state(status, running),
+            lines.append(dict(job_line(d, running, status), run_id=status.get("run_id"), state=job_state(status, running),
                               has_status=(d / "status.json").is_file()))
         show(lines)
         return 0
@@ -528,7 +527,7 @@ def cmd_snapshot(args) -> int:
     for d in job_dirs()[:args.jobs]:
         status = read_json(d / "status.json", {}) or {}
         running = job_dir_busy(d, state)
-        jobs.append(dict(job_line(d, running), run_id=status.get("run_id"), state=job_state(status, running)))
+        jobs.append(dict(job_line(d, running, status), run_id=status.get("run_id"), state=job_state(status, running)))
     data["jobs"] = jobs
     data["races"] = race_rows(state)  # MT: whole races (their runs are in jobs too)
     data["tests_running"] = 0  # MT: no LoRA tests; the key stays for the Fleet's reader

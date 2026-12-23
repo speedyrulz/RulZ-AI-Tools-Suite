@@ -9,7 +9,7 @@ from pathlib import Path
 from nicegui import background_tasks, run, ui
 
 from . import state, vastui
-from .frame import STATUS, StatusBadge, confirm, frame, notify_error, notify_ok, open_folder
+from .frame import STATUS, StatusBadge, confirm, frame, notify_error, notify_ok, open_folder, request_is_local
 from ..status import finetune_lines  # noqa: F401  (also the Monitor card's text)
 from .jobs import safe_relative  # noqa: E402  (a path from status.json is checked as text before any file access)
 from .jobs import (ACTIVE_STATES, LOG_FILE, RACE_FILE, STATUS_FILE, display_state, list_remote_races, list_runs,
@@ -59,19 +59,6 @@ def _watchers():
     except Exception:  # noqa: BLE001
         return None
     return watchers
-
-
-def request_is_local() -> bool:
-    """MT 0.11: whether the browser that sent this page's request is on this computer (checked again by every handler)."""
-    try:
-        req = ui.context.client.request
-    except (AttributeError, RuntimeError):
-        return False
-    if req is None:
-        return False
-    if getattr(getattr(req, "client", None), "host", "") == "testclient":  # same rule as app.build_kit (test pages)
-        return True
-    return bool(vastui.is_local_viewer(req))
 
 
 def after_queue_lines(view: dict | None) -> list[str]:
@@ -159,19 +146,8 @@ def _read_race(folder: Path | None) -> dict | None:
     if folder is None:
         return None
     try:
-        race_mod = _load_race()
-        if hasattr(race_mod, "read_race"):
-            data = race_mod.read_race(Path(folder))
-            if isinstance(data, dict) and isinstance(data.get("runs"), list):
-                return data
+        return _load_race().read_race(Path(folder))
     except Exception:  # noqa: BLE001
-        pass
-    try:
-        import json
-
-        data = json.loads((Path(folder) / "race.json").read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) and isinstance(data.get("runs"), list) else None
-    except (OSError, ValueError):
         return None
 
 
@@ -362,6 +338,15 @@ def is_remote_running(job_dir: Path | None, remote: dict | None = None, status: 
         except Exception:  # noqa: BLE001
             pass
     return state_str in ACTIVE_STATES
+
+
+def run_badge(r: dict, training: Path | None) -> str:
+    """The badge of a row of Earlier runs: an active state with nothing running behind it is "interrupted"."""
+    rem, state_str = r.get("remote"), r["state"]
+    if state_str not in ACTIVE_STATES:
+        return state_str or "none"
+    live = Path(r["path"]) == training if rem is None else is_remote_running(Path(r["path"]), rem, {"state": state_str})
+    return state_str if live else "interrupted"
 
 
 def stop_remote_run(remote: dict, job_dir: Path | None = None):
@@ -627,7 +612,7 @@ def build_power_card() -> None:
 def build() -> None:
     st = state.get()
     view: dict = {"dir": None, "samples_built": set(), "step_cards": {}, "chart_key": None, "cp_key": None,
-                  "runs_key": None, "log": None, "samples_busy": False, "runs": None, "runs_at": float("-inf"),
+                  "runs_key": None, "runs_seen": None, "runs_labels": [], "log": None, "samples_busy": False, "runs": None, "runs_at": float("-inf"),
                   "runs_busy": False, "scores_key": None, "scores_list": [], "probe_summary": [], "score_step": None,
                   "race_key": None, "samples_gen": 0, "samples_missing": {}, "tick_busy": False, "tick_again": False,
                   "race_scan": {"job": None, "stamp": None, "at": float("-inf"), "dir": None}}
@@ -1118,29 +1103,34 @@ def build() -> None:
             if runs is None:  # the first scan has not come back yet
                 return
             training = Path(active[0]) if active[0] is not None and active[1] else None
-            key = tuple((r["name"], r["state"], r["step"], remote_tag(r.get("remote"))) for r in runs) \
-                + (str(view["dir"]), str(training))
-            if key == view["runs_key"]:
+            seen = (view["runs_at"], str(view["dir"]), str(training))
+            if seen == view["runs_seen"]:  # only after a new scan: a remote run's badge reads the record of the sends
+                return
+            view["runs_seen"] = seen
+            badges = [run_badge(r, training) for r in runs]
+            texts = [(f"{r['step']} / {r['steps']}" if r["steps"] else "", fmt_when(r["updated"])) for r in runs]
+            key = tuple((r["path"], b, remote_tag(r.get("remote"))) for r, b in zip(runs, badges)) + seen[1:]
+            if key == view["runs_key"]:  # the same rows: a training run's new step changes two texts, not the list
+                for labels, row_texts in zip(view["runs_labels"], texts):
+                    for label, text in zip(labels, row_texts):
+                        label.set_text(text)
                 return
             view["runs_key"] = key
+            view["runs_labels"] = []
             runs_box.clear()
             with runs_box:
                 if not runs:
                     ui.label("No earlier runs in " + str(st.output_root())).classes("rz-hint")
-                for r in runs:
+                for r, r_badge, (step_text, when_text) in zip(runs, badges, texts):
                     rem = r.get("remote")
-                    rem_live = rem is not None and is_remote_running(Path(r["path"]), rem, {"state": r["state"]})
-                    r_live = rem_live or (rem is None and Path(r["path"]) == training)
-                    r_badge = r["state"] if (r_live and r["state"] in ACTIVE_STATES) else (
-                        "interrupted" if r["state"] in ACTIVE_STATES else r["state"] or "none"
-                    )
                     with ui.row().classes("w-full items-center gap-3 no-wrap"):
                         ui.label(r["name"]).classes("rulz-mono text-sm w-56 ellipsis")
                         StatusBadge(r_badge)
                         if rem is not None:
                             ui.label(remote_tag(rem)).classes("rz-hint rulz-mono text-xs")
-                        ui.label(f"{r['step']} / {r['steps']}" if r["steps"] else "").classes("rz-num rulz-muted text-sm w-24")
-                        ui.label(fmt_when(r["updated"])).classes("rz-num rulz-muted text-sm flex-1")
+                        view["runs_labels"].append((
+                            ui.label(step_text).classes("rz-num rulz-muted text-sm w-24"),
+                            ui.label(when_text).classes("rz-num rulz-muted text-sm flex-1")))
                         if str(Path(r["path"])) != str(view["dir"]):
                             button("Open", icon="visibility", on_click=lambda p=r["path"]: open_run(p)).props("dense")
 

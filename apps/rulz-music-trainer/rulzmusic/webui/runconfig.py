@@ -30,9 +30,7 @@ YUE2_DEFAULTS = {"rank": 16, "alpha": 16.0, "max_seconds": 60.0, "caption_dropou
 HEARTMULA_DEFAULTS = {"rank": 16, "alpha": 16.0, "max_seconds": 120.0, "caption_dropout": 0.1, "lr": 1e-4}
 TRAIN_VARIANT_LABELS = {v: (f"XL {v[3:]}" if v.startswith("xl-") else v) for v in TRAIN_VARIANTS}
 ADAPTER_LABELS = {"lora": "LoRA", "lokr": "LoKr"}
-BASE_PRECISION_LABELS = {p: p for p in BASE_PRECISIONS}
 SA3_VARIANTS = ("small-music-base", "small-sfx-base", "medium-base")
-SA3_TRAIN_VARIANTS = SA3_VARIANTS
 SA3_VARIANT_LABELS = {
     "small-music-base": "Small (music)",
     "small-sfx-base": "Small (sound effects)",
@@ -58,7 +56,6 @@ SCORE_LABELS = {
     "aesthetics": "Audiobox aesthetics",
 }
 PROBE_DEVICES = ("auto", "cpu")
-DEFAULT_PROBE_SEEDS = (42, 7, 1234, 99)
 SEED_POOL = (42, 7, 1234, 99, 2024, 314, 777, 101, 512, 888, 1337, 9001, 17, 63, 256, 4096)
 DEFAULT_NEUTRAL_CAPTION = "acoustic folk song with a solo singer and guitar"
 PROMPT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -674,9 +671,9 @@ def race_refusal(cfg: dict | None) -> str:
     return ""
 
 
-__all__ = ["ADAPTERS", "ADAPTER_LABELS", "AUDIO_SOURCES", "BASE_PRECISIONS", "BASE_PRECISION_LABELS",
-           "DEFAULT_NEUTRAL_CAPTION", "DEFAULT_PROBE_SEEDS", "FAMILIES", "FAMILY_LABELS", "PROBE_DEVICES",
-           "PROBE_SCORES", "SA3_ADAPTERS", "SA3_ADAPTER_LABELS", "SA3_MAX_SECONDS", "SA3_TRAIN_VARIANTS",
+__all__ = ["ADAPTERS", "ADAPTER_LABELS", "AUDIO_SOURCES", "BASE_PRECISIONS",
+           "DEFAULT_NEUTRAL_CAPTION", "FAMILIES", "FAMILY_LABELS", "PROBE_DEVICES",
+           "PROBE_SCORES", "SA3_ADAPTERS", "SA3_ADAPTER_LABELS", "SA3_MAX_SECONDS",
            "SA3_VARIANTS", "SA3_VARIANT_LABELS", "SCHEDULERS", "SCORE_LABELS", "SMALL_GPU_GB",
            "TRAIN_VARIANTS", "TRAIN_VARIANT_LABELS", "VARIANTS", "DELTA_NAME", "FINETUNE_EXPLAIN",
            "FINETUNE_OPTIMIZERS", "FINETUNE_OPTIMIZER_LABELS", "apply_finetune_switch", "finetune_of", "list_deltas",

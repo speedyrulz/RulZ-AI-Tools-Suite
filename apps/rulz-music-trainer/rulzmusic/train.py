@@ -44,6 +44,7 @@ import hashlib
 import io
 import json
 import logging
+import os
 import re
 import shutil
 import sys
@@ -56,6 +57,7 @@ import torch
 import yaml
 
 from . import remoterender
+from .common.machine import cap_cpu_threads
 from .core.cache import CacheManifest, atomic_write_bytes, is_valid, read_manifest, write_manifest
 from .core.config import FINETUNE_LOOP_DEFAULTS, FinetuneConfig, LoopConfig, no_resume
 from .core.loop import DELTA_FILE, FineTuneRun, eval_mode, train
@@ -73,13 +75,13 @@ def scan_dataset(folder: str | Path) -> list[Path]:
     if not root.is_dir():
         raise FileNotFoundError(f"dataset folder {root} does not exist")
     found = []
-    for p in sorted(root.rglob("*")):
-        rel = p.relative_to(root)
-        if any(part.startswith(".") for part in rel.parts):
-            continue
-        if p.is_file() and p.suffix.lower() in AUDIO_EXTS:
-            found.append(p)
-    return found
+    for folder_path, dirs, names in os.walk(root):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]  # never walk the cache and the stems
+        for name in names:
+            p = Path(folder_path, name)
+            if not name.startswith(".") and p.suffix.lower() in AUDIO_EXTS and p.is_file():
+                found.append(p)
+    return sorted(found)
 
 
 def _read_text(path: Path) -> str | None:
@@ -1320,6 +1322,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(answer))
         return 0 if answer["ok"] else 1
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
+    cap_cpu_threads()
     status: StatusWriter | None = None
     try:
         if args.job_dir:

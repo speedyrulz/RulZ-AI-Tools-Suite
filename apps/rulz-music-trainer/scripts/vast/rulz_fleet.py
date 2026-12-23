@@ -42,6 +42,7 @@ run folder to the Recycle Bin (send2trash) only after delete_run's checks."""
 from __future__ import annotations
 
 import argparse
+import bisect
 import copy
 import fnmatch
 import inspect
@@ -114,7 +115,6 @@ FILLS_PER_TICK = 3  # runs whose settings and probes are fetched per instance an
 PULL_RETRIES = 5
 STALE_DOWNLOAD = 60.0  # a download entry not updated for this long (seconds) has stopped answering
 DISPATCH_STALE = 900.0  # a dispatch that has not reported for this long is taken for dead
-SERIES_KEPT = 400
 # a rebooting instance may be out of reach, or not "running" on vast.ai, this long before that counts as usual
 REBOOT_GRACE = 900.0
 POLL_DEADLINE = 300.0  # seconds one poll_all waits for its looks (a snapshot call times out at 120 s, twice with a retry)
@@ -346,23 +346,6 @@ def run_key(instance, line: dict) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", f"{instance}-{line.get('run_id') or line.get('job') or 'job'}")
 
 
-def race_parts(config: dict, parts: int) -> list[list[str]]:
-    """A race's configuration names dealt into `parts` hands, one hand per instance."""
-    rows = config.get("race_configs") or []
-    if not config.get("race") or len(rows) < 2:
-        raise Refused("Only a configuration race (race: true, two or more race_configs) can be split.")
-    if config.get("race_follow"):
-        raise Refused("A relay (race_follow) continues every configuration from each round's winner: it can't be "
-                      "split over instances.")
-    names = [str(row.get("name") or f"c{i + 1}") for i, row in enumerate(rows)]
-    if len(set(names)) != len(names):
-        raise Refused(f"The race's configuration names repeat: {', '.join(names)}")
-    parts = max(1, min(int(parts), len(names)))
-    if parts < 2:
-        raise Refused("A split needs two or more instances (or --split N).")
-    return [names[i::parts] for i in range(parts)]
-
-
 def portal_url(scheme, ip, port, path, token) -> str:
     """An instance's WebUI address from what the instance and vast.ai said, refused unless it is a plain http(s)
     address of an IP and a port: the link opens in a browser on this computer, so nothing else may get in."""
@@ -464,6 +447,64 @@ class Lane:
                 self.jobs.task_done()
 
 
+RUN_RACY_NS = 200_000_000  # a run file changed in the last 0.2 s is read again next time (see _run_rows)
+EVENTS_TAIL = 64  # bytes of the last line read that are compared again before the file is read on (see _EventIndex)
+EVENTS_RACY_NS = 200_000_000  # an events.jsonl changed in the last 0.2 s is looked at again, whatever its stamp says
+
+
+class _EventIndex:
+    """events.jsonl as far as it has been read: each complete line's text with its seq and kind, and where the next read
+    starts. The file only grows; one that was replaced or cut is read again from its start. `plain` is False when a line
+    is not what events() expects (not an object, a seq that is not a whole number, a kind that is not text): such a
+    file is read whole, as it always was, so that its answers (and errors) stay the same."""
+
+    def __init__(self):
+        self.ident = None  # (st_ino, st_dev) of the file read
+        self.stamp = None  # (mtime_ns, size, ino, dev) of the last look
+        self.racy = True
+        self.offset = 0  # the end of the last complete line
+        self.tail = b""  # the bytes just before it
+        self.lines: list[str] = []
+        self.seqs: list[int] = []
+        self.kinds: list[str | None] = []
+        self.ordered = True  # seqs never go down: a bisect finds the first line after a seq
+        self.plain = True
+
+    def add(self, text: str) -> bool:
+        """Keep one line; False when it is not a line events() can answer from the index (then `plain` is off)."""
+        try:
+            entry = json.loads(text)
+        except ValueError:
+            return True  # (not an event: left out, as it always was)
+        seq = entry.get("seq", 0) if isinstance(entry, dict) else None
+        kind = entry.get("kind") if isinstance(entry, dict) else None
+        if type(seq) is not int or not (kind is None or isinstance(kind, str)):
+            self.plain = False
+            return False
+        if self.seqs and seq < self.seqs[-1]:
+            self.ordered = False
+        self.lines.append(text)
+        self.seqs.append(seq)
+        self.kinds.append(sys.intern(kind) if kind is not None else None)
+        return True
+
+    def pick(self, after, kinds, last: int, extra=()) -> list[str]:
+        """The texts of the lines with a seq above `after` and (when `kinds` is given) one of the kinds, the last `last`
+        of them when that is above 0. `extra`: (text, seq, kind) of the lines after the last newline (not kept)."""
+        seqs, kind_of = self.seqs, self.kinds
+        first = bisect.bisect_right(seqs, after) if self.ordered else 0
+        hit = []
+        for i in range(len(seqs) - 1, first - 1, -1):
+            if seqs[i] > after and (not kinds or kind_of[i] in kinds):
+                hit.append(i)
+                if 0 < last == len(hit):
+                    break
+        hit.reverse()
+        out = [self.lines[i] for i in hit]
+        out += [text for text, seq, kind in extra if seq > after and (not kinds or kind in kinds)]
+        return out[-last:] if last > 0 else out
+
+
 class Fleet:
     def __init__(self, home: Path | None = None, pulls: Path | None = None, key: str | None = None,
                  folder: str = remote.REMOTE_DIR, connect=None, list_instances=None, fetch=None, send=None,
@@ -490,6 +531,9 @@ class Fleet:
         self.events_file = self.home / "events.jsonl"
         self.snaps_file = self.home / "snapshots.json"
         self.runs_dir = self.home / "runs"
+        self._events_index: _EventIndex | None = None  # what events() has read of the file (see events)
+        self._events_lock = threading.Lock()
+        self._run_files: dict[str, tuple[tuple, str, dict]] = {}  # the run files as last read (see _run_rows)
         self.ticker = None  # the open lock file while this object does the looking
         self.remotes: dict[str, object] = {}
         self.lanes: dict[tuple[str, str], Lane] = {}
@@ -800,6 +844,83 @@ class Fleet:
         return entry
 
     def events(self, after: int = 0, kinds=None, last: int = 0) -> list[dict]:
+        """The events with a seq above `after` (of these kinds, the last `last` of them), oldest first, each one a new
+        dict. Only what was added to events.jsonl since the last call is read (_events_sync); a half-written last line
+        is skipped until it is whole, as it was when the whole file was read each time."""
+        texts = self._event_texts(after, kinds, last)
+        if texts is None:
+            return self._events_whole(after, kinds, last)
+        return [json.loads(text) for text in texts]
+
+    def count_events(self, after: int = 0, kinds=None) -> int:
+        """len(events(after, kinds)), without making the dicts."""
+        texts = self._event_texts(after, kinds, 0)
+        return len(self._events_whole(after, kinds, 0)) if texts is None else len(texts)
+
+    def _event_texts(self, after, kinds, last: int) -> list[str] | None:
+        """The lines events() answers with; None when the file has to be read whole (an odd line, see _EventIndex).
+        An unreadable file answers no lines."""
+        try:
+            with self._events_lock:
+                ix, extra = self._events_sync()
+                return ix.pick(after, kinds, last, extra) if ix.plain else None
+        except OSError:
+            return []
+
+    def _events_sync(self) -> tuple[_EventIndex, list[tuple]]:
+        """The index brought up to the end of events.jsonl, and the lines after its last newline (a half-written one,
+        parsed here for this answer only: it is read again, whole, once its newline is there). The index starts again
+        from the file's start when the file is another one (its file index), is shorter than what was read, or no longer
+        has the bytes that were its end. Raises OSError when the file cannot be read (FileNotFoundError forgets it)."""
+        at = time.time_ns()
+        try:
+            st = os.stat(self.events_file)
+        except FileNotFoundError:
+            self._events_index = None
+            raise
+        ident = (st.st_ino, st.st_dev) if st.st_ino else None
+        stamp = (st.st_mtime_ns, st.st_size, st.st_ino, st.st_dev)
+        ix = self._events_index
+        if ix is not None and ix.ident == ident and st.st_size >= ix.offset:
+            if not ix.plain or (ix.stamp == stamp and not ix.racy and st.st_size == ix.offset):
+                return ix, []
+        with open(self.events_file, "rb") as f:
+            if ix is not None and ix.ident == ident and st.st_size >= ix.offset:
+                back = len(ix.tail)
+                f.seek(ix.offset - back)
+                data = f.read()
+                if data[:back] == ix.tail:
+                    data = data[back:]
+                else:
+                    ix = None
+            else:
+                ix = None
+            if ix is None:
+                f.seek(0)
+                data = f.read()
+        cut = data.rfind(b"\n") + 1
+        done, rest = data[:cut].decode("utf-8"), data[cut:].decode("utf-8")  # (bad bytes raise, as read_text did)
+        fresh = ix is None
+        if fresh:
+            ix = _EventIndex()
+            ix.ident = ident
+        for line in done.splitlines():
+            if not ix.add(line):
+                break
+        ix.offset += cut
+        ix.tail = (ix.tail + data[:cut])[-EVENTS_TAIL:]
+        ix.stamp, ix.racy = stamp, at - stamp[0] < EVENTS_RACY_NS
+        self._events_index = ix
+        extra = []
+        for line in rest.splitlines() if ix.plain else ():
+            probe = _EventIndex()
+            if not probe.add(line):
+                ix.plain = False
+            elif probe.seqs:
+                extra.append((line, probe.seqs[0], probe.kinds[0]))
+        return ix, extra
+
+    def _events_whole(self, after: int, kinds, last: int) -> list[dict]:
         out = []
         try:
             lines = self.events_file.read_text(encoding="utf-8").splitlines()
@@ -837,30 +958,81 @@ class Fleet:
             self.save_run(rec)
             return rec
 
-    def runs(self, instance=None, state=None, job: str | None = None, group: str | None = None) -> list[dict]:
-        """Every run on record, newest first."""
-        out = []
+    def _run_rows(self) -> list[tuple[dict, str, dict | None]]:
+        """Every run file as (the fields runs() picks and sorts by, its text, the record when it was parsed just now).
+        A file is opened again only when its stamp differs (every write puts a new file in place) or when it was very
+        new at the last read, in case a coarse clock hides a second write. A damaged file is never kept."""
+        kept, now_kept, out = self._run_files, {}, []  # (swapped whole at the end: threads need no lock)
         for path in self.runs_dir.glob("*.json") if self.runs_dir.is_dir() else []:
-            rec = self._read_json(path)
+            at = time.time_ns()
+            try:
+                st = os.stat(path)  # (before the read; not a scandir entry's, which has no file index on Windows)
+                stamp = (st.st_mtime_ns, st.st_size, st.st_ino, st.st_dev)
+            except FileNotFoundError:
+                continue
+            except OSError:  # (locked for a moment: the read below has its retries, and a run is never left out for it)
+                stamp = None
+            row = kept.get(path.name)
+            if stamp is not None and row is not None and row[0] == stamp:
+                now_kept[path.name] = row
+                out.append((row[2], row[1], None))
+                continue
+            text, rec = self._read_run(path)
             if not isinstance(rec, dict) or "key" not in rec:
                 continue
-            if instance is not None and str(rec.get("instance")) != str(instance):
+            head = {k: rec.get(k) for k in ("instance", "state", "job", "group")}
+            head["when"] = rec.get("ended") or rec.get("modified") or rec.get("first_seen") or 0
+            if stamp is not None and stamp[2] and at - stamp[0] >= RUN_RACY_NS:
+                now_kept[path.name] = (stamp, text, head)
+            out.append((head, text, rec))
+        self._run_files = now_kept
+        return out
+
+    @staticmethod
+    def _read_run(path: Path) -> tuple[str, object]:
+        """(text, parsed) of a run file, tried as often as _read_json does; ("", None) when it cannot be read."""
+        for _ in range(3):
+            try:
+                text = path.read_text(encoding="utf-8")
+                return text, json.loads(text)
+            except FileNotFoundError:
+                break
+            except (OSError, ValueError):
+                time.sleep(0.05)
+        return "", None
+
+    def runs(self, instance=None, state=None, job: str | None = None, group: str | None = None) -> list[dict]:
+        """Every run on record, newest first. Each record is a new dict the caller may change."""
+        out = []
+        for head, text, rec in self._run_rows():
+            if instance is not None and str(head["instance"]) != str(instance):
                 continue
-            if state and rec.get("state") != state:
+            if state and head["state"] != state:
                 continue
-            if job and not fnmatch.fnmatch(rec.get("job") or "", job):
+            if job and not fnmatch.fnmatch(head["job"] or "", job):
                 continue
-            if group and rec.get("group") != group:
+            if group and head["group"] != group:
                 continue
-            out.append(rec)
-        return sorted(out, key=lambda r: r.get("ended") or r.get("modified") or r.get("first_seen") or 0, reverse=True)
+            out.append((head["when"], json.loads(text) if rec is None else rec))
+        return [rec for _, rec in sorted(out, key=lambda r: r[0], reverse=True)]
 
     def runs_signature(self) -> list:
-        """The record files' names and change times: differs whenever runs() would, without reading a run."""
+        """The record files' names and stamps: differs whenever runs() would, without reading a run."""
         try:
-            return sorted((e.name, e.stat().st_mtime_ns) for e in os.scandir(self.runs_dir) if e.name.endswith(".json"))
+            names = [n for n in os.listdir(self.runs_dir) if n.endswith(".json")]
         except OSError:
             return []
+        out = []
+        for name in sorted(names):
+            try:
+                st = os.stat(self.runs_dir / name)
+            except FileNotFoundError:  # (gone since the listing)
+                continue
+            except OSError:
+                out.append((name, None))
+                continue
+            out.append((name, st.st_mtime_ns, st.st_size, st.st_ino))
+        return out
 
     def find_run(self, name: str) -> dict:
         """A run by its key, or the newest one with that job name."""
@@ -965,13 +1137,12 @@ class Fleet:
         except OSError as e:
             raise Refused(f"{job}: its folder {folder} could not be checked ({type(e).__name__}), so {only_forget}") from e
         try:
-            linked = False
             real, base = path.resolve(strict=True), root.resolve(strict=True)
         except (OSError, ValueError, RuntimeError) as e:
             raise Refused(f"{job}: its folder {folder} could not be checked ({type(e).__name__}), so {only_forget}") from e
         if network_path(real):
             raise Refused(f"{job}: its folder {folder} leads to a network drive, so {only_forget}")
-        if linked or not plain_name(job) or os.path.normcase(str(real)) != os.path.normcase(str(base / job)):
+        if not plain_name(job) or os.path.normcase(str(real)) != os.path.normcase(str(base / job)):
             raise Refused(f"{job}: its folder {folder} is not {base / job} in the output folder, so {only_forget}")
         try:
             mark = json.loads((real / RUN_FILE).read_text(encoding="utf-8"))
@@ -3297,7 +3468,7 @@ class Fleet:
                 "races": [self.race_line(r) for r in sorted(st["races"].values(), key=lambda r: r.get("created") or 0,
                                                             reverse=True)],  # MT
                 "watches": [{k: v for k, v in w.items() if k != "seen" and v is not None} for w in st["watches"]],
-                "settings": st["settings"], "unread_events": len(self.events(after=cursor, kinds=WAIT_KINDS))}
+                "settings": st["settings"], "unread_events": self.count_events(after=cursor, kinds=WAIT_KINDS)}
 
     def run_line(self, rec: dict) -> dict:
         """A run in a listing."""
@@ -3331,14 +3502,15 @@ class Fleet:
         return [self.race_line(r) for r in sorted(self.read()["races"].values(),
                                                   key=lambda r: r.get("created") or 0, reverse=True)]
 
-    def group(self, name: str) -> dict:
+    def group(self, name: str, runs: list[dict] | None = None, st: dict | None = None) -> dict:
         """A race's runs side by side (MT: whole or split, in the race's own order) with each run's state and its
         latest probe summary (style drift, held-out similarity, PQ, memorization flags as the trainer wrote them).
         MT: no winner and no "best" (the owner's 0.4.0 decision: no automatic best marker). A race's run not on
-        record yet is listed with its state from the race (pending, failed, removed)."""
-        st = self.read()
+        record yet is listed with its state from the race (pending, failed, removed).
+        runs, st: runs() (all of them) and read(), when the caller has them (a page that shows many races)."""
+        st = self.read() if st is None else st
         race = st["races"].get(name)
-        recs = self.runs(group=name)
+        recs = self.runs(group=name) if runs is None else [r for r in runs if r.get("group") == name]
         if race is not None:
             recs = [r for r in recs if r.get("entry") in race.get("entries", [])] or recs
         by_job: dict[str, dict] = {}
