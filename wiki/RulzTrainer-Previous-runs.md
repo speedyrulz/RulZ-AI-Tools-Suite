@@ -7,7 +7,7 @@ Each section starts with the short version; click **More details** for the rest.
 
 ## Runs in the new UI (since 4.75.0)
 
-The new UI's **Runs** place (the **Try the new UI** button in the classic header, or http://127.0.0.1:7870/app/runs)
+The new UI's **Runs** place (http://127.0.0.1:7870/app/runs; the app opens in the new UI since 5.0.0)
 shows the same records as this tab, together with the runs on this PC and the queue, in one list grouped by state:
 running, queued, finished, stopped or failed. Filter chips, a place filter (this PC or vast.ai) and search narrow it
 down; rename and remove work on the records as they do here.

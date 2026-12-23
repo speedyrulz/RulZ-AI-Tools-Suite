@@ -22524,9 +22524,9 @@ def build_page(local: bool = True):
                 ui.element("img").props('src="/assets/logo.png" alt="Rulz"').classes("rz-logo rz-light-only")
                 ui.label("AI TRAINER").classes("rz-wordmark")
                 ui.label(f"v{__version__}").classes("rz-version")
-                # the new React UI, side by side with this page (same tab): its start page (/app/)
-                ui.button("Try the new UI", icon="open_in_new", on_click=lambda: ui.navigate.to("/app/"),
-                          color=None).props("flat dense no-caps size=sm").classes("rz-new-ui-link")                     .tooltip("Open the new interface; this page stays available")
+                # the new UI, what the app opens with since 5.0.0 (same tab): its start page (/app/)
+                ui.button("Back to the new UI", icon="open_in_new", on_click=lambda: ui.navigate.to("/app/"),
+                          color=None).props("flat dense no-caps size=sm").classes("rz-new-ui-link")                     .tooltip("Open the new interface; this page stays available from its gear menu")
             # the tabs in the order of the work: set a run up, watch it, look back. Thin rules part the three groups.
             with ui.tabs().props("inline-label no-caps align=left dense outside-arrows mobile-arrows")                     .classes("rz-tabs") as tabs:
                 tab_wizard = ui.tab("Wizard", icon="auto_awesome")
@@ -29821,7 +29821,7 @@ if __name__ in {"__main__", "__mp_main__"}:
             app.on_startup(vastui.start_loops)
         app.on_shutdown(stop_render_helpers)  # the "Render on this PC" helpers end with the WebUI
 
-    @ui.page("/", reconnect_timeout=PAGE_KEEP_SECONDS)
+    @ui.page("/classic", reconnect_timeout=PAGE_KEEP_SECONDS)  # (/ opens the new UI since 5.0.0: api.mount)
     def index(request: Request):
         # A real page function, not NiceGUI's script mode: script mode re-executes this file for every page load,
         # which reset the job globals, so a reload lost the running job.
@@ -29832,7 +29832,7 @@ if __name__ in {"__main__", "__mp_main__"}:
     # token, Host and Origin checks; the classic routes are left as they are
     from rulztrainer.app.api import mount as mount_new_ui
 
-    mount_new_ui(app, new_ui_hooks(), tailscale_url=url if a.tailscale else None)
+    mount_new_ui(app, new_ui_hooks(), tailscale_url=url if a.tailscale else None, classic="/classic")
     # the runs from before the history existed: the classic Previous Runs page starts this when it is built, so a
     # WebUI used only through the new UI would never import them; once per process, in its own thread (a no-op later)
     start_history_import()
