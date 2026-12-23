@@ -13,6 +13,9 @@ namespace RulZImageGrid
 {
     public static class Renderer
     {
+        /// <summary>Test seam: false draws tiles at 100% with the high-quality filter too, to compare.</summary>
+        internal static bool CopyAtFullSize = true;
+
         /// <summary>
         /// Renders the grid to a bitmap. Loads each source image at exactly the size it needs, a few ahead on other
         /// threads (<see cref="LoadAhead"/>), and draws it into the output in turn, so only those few decoded images are
@@ -62,12 +65,18 @@ namespace RulZImageGrid
                     var it = items[i];
                     var bmp = next < jobs.Count && jobs[next].Index == i ? ahead.Take(next++) : it.Thumb;
 
+                    var r = layout.ImageRect(i, it.PixelW, it.PixelH);
+                    // Pixel for pixel, as in most exports at 100%, the slow high-quality filter only copies: a plain copy
+                    // gives the same picture (a test compares them). The layout's positions are whole numbers.
+                    bool copy = CopyAtFullSize && scale == 1 && bmp.PixelWidth == r.Width && bmp.PixelHeight == r.Height
+                        && r.X == Math.Floor(r.X) && r.Y == Math.Floor(r.Y);
+
                     var tile = new DrawingVisual();
-                    RenderOptions.SetBitmapScalingMode(tile, BitmapScalingMode.HighQuality);
+                    RenderOptions.SetBitmapScalingMode(tile, copy ? BitmapScalingMode.NearestNeighbor : BitmapScalingMode.HighQuality);
                     using (var dc = tile.RenderOpen())
                     {
                         dc.PushTransform(zoom);
-                        dc.DrawImage(bmp, layout.ImageRect(i, it.PixelW, it.PixelH));
+                        dc.DrawImage(bmp, r);
                         if (s.ShowCaptions) TextMetrics.DrawCaption(dc, layout, i, it.Name, s.CaptionFont, textBrush);
                     }
                     rtb.Render(tile);
@@ -151,7 +160,12 @@ namespace RulZImageGrid
                 workers = new Task[threads];
                 if (threads == 0) return;
                 wake = cancel.Register(() => { lock (gate) Monitor.PulseAll(gate); });
-                for (int i = 0; i < threads; i++) workers[i] = RunSta(Work);
+                try { for (int i = 0; i < threads; i++) workers[i] = RunSta(Work); }
+                catch
+                {
+                    Dispose(); // no room for another thread: stop the ones that did start
+                    throw;
+                }
             }
 
             bool Work()
@@ -212,7 +226,7 @@ namespace RulZImageGrid
                     stop = true;
                     Monitor.PulseAll(gate);
                 }
-                foreach (var w in workers) ((IAsyncResult)w).AsyncWaitHandle.WaitOne();
+                foreach (var w in workers) if (w != null) ((IAsyncResult)w).AsyncWaitHandle.WaitOne();
             }
         }
 
