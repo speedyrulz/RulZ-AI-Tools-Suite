@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import io
 import socket
 import sys
 import threading
@@ -184,7 +185,21 @@ def test_a_small_file_replaced_by_a_big_one_is_not_read_whole(fake, monkeypatch)
     fs = hub.RepoFS('model', 'u/m')
     entry = fs.list_dir('')[0]
     f.files['u/m']['a.txt'] = b'x' * 50_000_000
-    monkeypatch.setattr(hub, 'hashlib', NS(sha1=lambda d: pytest.fail('read to the end')))
+    read = []
+
+    class Sha1:  # the content is hashed as it arrives
+        def __init__(self, header):
+            assert header == b'blob 5\0'
+
+        def update(self, part):
+            read.append(len(part))
+
+        def hexdigest(self):
+            pytest.fail('read to the end')
+    monkeypatch.setattr(hub, 'hashlib', NS(sha1=Sha1))
+    out = io.BytesIO()
+    assert hub._read_git_file(fs.api, 'model', 'u/m', entry, None, out) is False
+    assert sum(read) <= 5 and len(out.getvalue()) <= 5
     assert hub._git_file_content(fs.api, 'model', 'u/m', entry, None) is None
 
 

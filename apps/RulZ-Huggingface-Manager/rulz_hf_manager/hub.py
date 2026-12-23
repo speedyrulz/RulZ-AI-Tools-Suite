@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import glob
 import hashlib
+import io
 import itertools
 import json
 import os
@@ -24,7 +25,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path, PureWindowsPath
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, BinaryIO, Callable
 from urllib.parse import quote, unquote, urlparse
 
 import httpx2
@@ -470,7 +471,7 @@ def detect_kind(repo_id: str) -> str:
 # Namespace-level listing & management
 # --------------------------------------------------------------------------------------------------
 
-@dataclass
+@dataclass(slots=True)
 class RepoRow:
     kind: str
     id: str
@@ -685,7 +686,7 @@ def duplicate_repo(kind: str, from_id: str, to_id: str, private: bool) -> tuple[
 DATES_LIMIT = 3000  # items per folder whose last-commit date is fetched (about 9 s per 1000)
 
 
-@dataclass
+@dataclass(slots=True)  # a big dataset lists 100,000 of these
 class Entry:
     path: str
     is_dir: bool
@@ -694,7 +695,7 @@ class Entry:
     uploaded: datetime | None = None  # bucket only: when this version was uploaded
     lfs: bool = False
     xet_hash: str | None = None
-    raw: Any = None
+    raw: Any = None  # None: a "new" folder the Hub does not have yet. Never the Hub's own object (see _entry)
     sha256: str | None = None  # repo files in LFS / Xet: the content's sha256
     blob_id: str | None = None  # plain git files: the git blob id, sha1(b'blob <size>\0' + content)
 
@@ -1149,23 +1150,35 @@ def _file_request(a: HfApi, kind: str, repo_id: str, path: str, revision: str | 
 
 def _git_file_content(a: HfApi, kind: str, repo_id: str, e: Any, revision: str | None, retries: int = 0,
                       stop: threading.Event | None = None) -> bytes | None:
-    """A small git file's content, or None when it is not (or no longer) exactly the file ``e`` describes, or could not
-    be read: the caller then leaves the file to huggingface_hub, whose errors stay as they are. ``retries`` is for a
-    busy Hub (its rate limit is waited out, as huggingface_hub does for downloads) and for a lost connection. ``stop``
-    is set when the Hub still refuses after that, and skips the rest: no more requests it would refuse too."""
+    """A small git file's content in memory, or None (see ``_read_git_file``)."""
+    out = io.BytesIO()
+    return out.getvalue() if _read_git_file(a, kind, repo_id, e, revision, out, retries, stop) else None
+
+
+def _read_git_file(a: HfApi, kind: str, repo_id: str, e: Any, revision: str | None, out: BinaryIO, retries: int = 0,
+                   stop: threading.Event | None = None) -> bool:
+    """Write a small git file's content to ``out`` as it arrives. False when it is not (or no longer) exactly the file
+    ``e`` describes, or could not be read (``out`` then holds nothing of use): the caller then leaves the file to
+    huggingface_hub, whose errors stay as they are. ``retries`` is for a busy Hub (its rate limit is waited out, as
+    huggingface_hub does for downloads) and for a lost connection. ``stop`` is set when the Hub still refuses after
+    that, and skips the rest: no more requests it would refuse too."""
     request = _file_request(a, kind, repo_id, e.path, revision)
     for left in range(retries, -1, -1):
         if stop is not None and stop.is_set():
-            return None
-        data = bytearray()
+            return False
+        out.seek(0)
+        out.truncate()
+        size, sha1 = 0, hashlib.sha1(b'blob %d\0' % e.size)
         try:
             # Not for a lost connection: the helper would close the connections of every other thread and job.
             with http_stream_backoff('GET', max_retries=retries, retry_on_exceptions=(), **request) as r:
                 hf_raise_for_status(r)
                 for part in r.iter_bytes():
-                    data += part
-                    if len(data) > e.size:  # replaced since it was listed, maybe by a model of many GB
-                        return None
+                    size += len(part)
+                    if size > e.size:  # replaced since it was listed, maybe by a model of many GB
+                        return False
+                    sha1.update(part)
+                    out.write(part)
         except httpx2.TransportError:
             if left:
                 time.sleep(0.5)
@@ -1173,9 +1186,9 @@ def _git_file_content(a: HfApi, kind: str, repo_id: str, e: Any, revision: str |
         except Exception as err:  # noqa: BLE001
             if stop is not None and getattr(getattr(err, 'response', None), 'status_code', None) in (401, 403, 429):
                 stop.set()
-            return None
-        return bytes(data) if hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest() == e.blob_id else None
-    return None
+            return False
+        return size == e.size and sha1.hexdigest() == e.blob_id
+    return False
 
 
 def copy_operations(a: HfApi, src: RemoteFS, plan: list[tuple[Any, str]], dest: RemoteFS,
@@ -1556,13 +1569,14 @@ class RepoFS(RemoteFS):
     """Model / dataset / space repository (git based: every change is a commit)."""
 
     def _entry(self, item: Any) -> Entry:
+        # raw=True, not the item: keeping huggingface_hub's object tripled the memory of every listing.
         last = getattr(item, 'last_commit', None)
         modified = getattr(last, 'date', None) if last else None
         if isinstance(item, RepoFolder):
-            return Entry(item.path, True, modified=modified, raw=item)
+            return Entry(item.path, True, modified=modified, raw=True)
         sha256, blob_id = repo_file_checksums(item)
         return Entry(item.path, False, size=item.size, modified=modified, lfs=item.lfs is not None,
-                     xet_hash=item.xet_hash, raw=item, sha256=sha256, blob_id=blob_id)
+                     xet_hash=item.xet_hash, raw=True, sha256=sha256, blob_id=blob_id)
 
     def list_dir(self, folder: str) -> list[Entry]:
         # Without expand: asking for every file's last commit is about 10x slower (2.6 s against 0.3 s for 300 files),
@@ -1673,6 +1687,8 @@ class RepoFS(RemoteFS):
             doomed = [p for p in remote if p[len(prefix):] not in local and p != '.gitattributes']
             wanted = set(doomed)
             planned = {f.path: _fingerprint(f) for f in remote_files if f.path in wanted}
+            del remote_files, remote, wanted  # an upload can run for hours: keep only what the deletions need
+        del local
         info = self.api.upload_folder(repo_id=self.repo_id, folder_path=local_dir, path_in_repo=dest_folder or None,
                                       commit_message=message, repo_type=self.kind, revision=self.revision,
                                       create_pr=create_pr, ignore_patterns=list(ignore))
@@ -1816,14 +1832,15 @@ class RepoFS(RemoteFS):
             target = local_target(local_dir, f.path)
             if os.path.lexists(target):
                 return False  # the library knows whether it is up to date
-            data = _git_file_content(self.api, self.kind, self.repo_id, f, revision)
-            if data is None:
-                return False
             from huggingface_hub._local_folder import write_download_metadata
             notes = local_dir / '.cache' / 'huggingface' / 'download'
             notes.mkdir(parents=True, exist_ok=True)
             part = notes / f'{uuid.uuid4().hex}.incomplete'
-            part.write_bytes(data)
+            with open(part, 'wb') as out:  # straight to disk: 8 files at a time, up to 10 MB each
+                complete = _read_git_file(self.api, self.kind, self.repo_id, f, revision, out)
+            if not complete:
+                part.unlink(missing_ok=True)
+                return False
             target.parent.mkdir(parents=True, exist_ok=True)
             os.replace(part, target)
         except Exception:  # noqa: BLE001
@@ -1840,10 +1857,13 @@ class RepoFS(RemoteFS):
         call). A selected file that is not there is an error naming it."""
         a = self.api
         found: dict[str, Entry] = {}
-        for items in each(lambda e: list(a.list_repo_tree(self.repo_id, path_in_repo=e.path, recursive=True,
-                                                          repo_type=self.kind, revision=revision)),
-                          [e for e in entries if e.is_dir]):
-            found.update({item.path: self._entry(item) for item in items if not isinstance(item, RepoFolder)})
+
+        def listing(e: Entry) -> list[Entry]:  # converted as the pages arrive, not after the whole listing
+            items = a.list_repo_tree(self.repo_id, path_in_repo=e.path, recursive=True, repo_type=self.kind,
+                                     revision=revision)
+            return [self._entry(item) for item in items if not isinstance(item, RepoFolder)]
+        for files in each(listing, [e for e in entries if e.is_dir]):
+            found.update({f.path: f for f in files})
         wanted = [e.path for e in entries if not e.is_dir]
         listed = {item.path: self._entry(item) for item in self._paths_info(wanted, revision)
                   if not isinstance(item, RepoFolder)}
@@ -1911,8 +1931,8 @@ class BucketFS(RemoteFS):
     def _entry(self, item: Any) -> Entry:
         if item.type == 'file':
             return Entry(item.path, False, size=item.size, modified=item.mtime or item.uploaded_at,
-                         uploaded=item.uploaded_at, xet_hash=item.xet_hash, raw=item)
-        return Entry(item.path.rstrip('/'), True, modified=getattr(item, 'uploaded_at', None), raw=item)
+                         uploaded=item.uploaded_at, xet_hash=item.xet_hash, raw=True)
+        return Entry(item.path.rstrip('/'), True, modified=getattr(item, 'uploaded_at', None), raw=True)
 
     def list_dir(self, folder: str) -> list[Entry]:
         folder = folder.strip('/')

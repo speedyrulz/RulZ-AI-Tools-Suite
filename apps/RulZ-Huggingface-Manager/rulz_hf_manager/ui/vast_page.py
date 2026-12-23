@@ -7,9 +7,9 @@ from __future__ import annotations
 
 import asyncio
 import posixpath
-import queue
 import threading
 import time
+from collections import deque
 from datetime import datetime, timezone
 
 from nicegui import run, ui
@@ -312,8 +312,38 @@ def push_lines(log: ui.log, text: str) -> None:
     log.push(text)
 
 
-def _tail_shell_lines(lines: list[str], limit: int) -> list[str]:
-    return lines[-limit:]
+class ShellOutput:
+    """What a running command printed since the page last looked: the reader thread puts, the page takes. Only the last
+    ``limit`` lines are kept, which is all the log shows: a command that prints faster than the page draws (``yes``)
+    filled the memory, and the page never got to the end of it."""
+
+    def __init__(self, limit: int) -> None:
+        self._limit = limit
+        self._lock = threading.Lock()
+        self._clear()
+
+    def _clear(self) -> None:
+        self._lines: deque[str] = deque(maxlen=self._limit)
+        self._progress: str | None = None
+        self._finished = False
+
+    def put(self, kind: str, text: str) -> None:
+        with self._lock:
+            if kind == 'line':
+                self._lines.append(text)
+                self._progress = ''
+            elif kind == 'cr':
+                self._progress = text
+            elif kind == 'done':
+                self._finished = True
+
+    def take(self) -> tuple[list[str], str | None, bool]:
+        """(new lines, the progress line or None when it did not change, whether the command ended)."""
+        with self._lock:
+            out = list(self._lines), self._progress, self._finished
+            if out != ([], None, False):
+                self._clear()
+        return out
 
 
 def _stamp(ts: float | None) -> str:
@@ -1488,7 +1518,7 @@ async def vast_page() -> None:
 
     # ======================================================================== command prompt
     # shell['conn'] is the instance the prompt was last shown for: a typed command runs there or nowhere.
-    shell: dict = {'run': None, 'queue': queue.SimpleQueue(), 'hpos': None, 'draft': '', 'conn': None}
+    shell: dict = {'run': None, 'output': ShellOutput(shell_log.max_lines), 'hpos': None, 'draft': '', 'conn': None}
     # hpos: the place in the history while the arrow keys walk it, else None. The history is shared by all tabs, so a
     # place kept as "the end" would be wrong once another tab ran a command.
 
@@ -1566,35 +1596,23 @@ async def vast_page() -> None:
             shell_log.push(str(e))
             return
         shell['run'] = proc
-        q = shell['queue']
+        output = shell['output']
 
         def pump() -> None:
             try:
-                for event in proc.events():
-                    q.put(event)
+                for kind, text in proc.events():
+                    output.put(kind, text)
             except Exception as e:  # noqa: BLE001
                 proc.error = str(e)
-                q.put(('done', ''))
+                output.put('done', '')
 
         threading.Thread(target=pump, daemon=True, name='rulz-shell').start()
         render_shell(adopt=False)
 
     def drain_shell() -> None:
-        q = shell['queue']
-        lines: list[str] = []
-        progress = None
-        finished = False
-        while not q.empty():
-            kind, text = q.get()
-            if kind == 'line':
-                lines.append(text)
-                progress = ''
-            elif kind == 'cr':
-                progress = text
-            elif kind == 'done':
-                finished = True
+        lines, progress, finished = shell['output'].take()
         if lines:
-            push_lines(shell_log, '\n'.join(_tail_shell_lines(lines, shell_log.max_lines)))
+            push_lines(shell_log, '\n'.join(lines))
         if progress is not None:
             shell_progress.text = progress
             shell_progress.set_visibility(bool(progress.strip()))
