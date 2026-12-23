@@ -1433,7 +1433,7 @@
     const c = el("div", { class: "card" });
     c._match = m;
     const thumb = el("a", { class: "thumb", href: fileUrl, target: "_blank", rel: "noopener" });
-    thumb.append(el("img", { src: fileUrl, alt: m.evidence || m.file, loading: "lazy" }));
+    thumb.append(el("img", { src: `${fileUrl}?thumb=1`, alt: m.evidence || m.file, loading: "lazy" }));  // small: a card never shows the full size
     const meta = el("div", { class: "meta" });
     // A chip chosen: that description's confidence and evidence; else the match's own (best or weakest).
     const own = view.chip !== null ? (m.tags || {})[view.chip] : null;
@@ -1634,7 +1634,7 @@
   function reviewCard(kind, key, fileUrl, r, entry) {
     const c = el("div", { class: "card" });
     const thumb = el("a", { class: "thumb", href: fileUrl, target: "_blank", rel: "noopener" });
-    thumb.append(el("img", { src: fileUrl, alt: r.evidence || "picture", loading: "lazy" }));
+    thumb.append(el("img", { src: `${fileUrl}?thumb=1`, alt: r.evidence || "picture", loading: "lazy" }));
     const meta = el("div", { class: "meta" });
     const conf = Math.round(Number(r.confidence) * 100);
     meta.append(el("span", { class: "conf" }, kind === "match" ? `${conf}% confident` : `Said ${r.match ? "yes" : "no"}, ${conf}% sure`),
