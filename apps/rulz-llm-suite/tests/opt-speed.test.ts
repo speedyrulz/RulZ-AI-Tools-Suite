@@ -1,6 +1,6 @@
 // The faster ways of 0.95.5 give the same answers as the plain ones they replaced (kept here as references), and do the
 // work once where they are meant to.
-import { mkdirSync, mkdtempSync, promises as fs, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, promises as fs, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -30,7 +30,8 @@ function random(seed: number): (below: number) => number {
 
 let dir: string
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), 'rulz-speed-'))
+  // The long name: Windows can give the temporary folder as RUNNER~1, which the grep tool refuses.
+  dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'rulz-speed-')))
 })
 afterEach(() => {
   vi.restoreAllMocks()
