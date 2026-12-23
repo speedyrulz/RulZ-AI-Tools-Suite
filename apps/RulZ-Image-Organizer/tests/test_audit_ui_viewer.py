@@ -418,3 +418,44 @@ def test_checkbox_indicator_is_18px(qapp):
     from rulz.ui import theme
 
     assert "QCheckBox::indicator { width: 18px; height: 18px;" in theme.stylesheet()
+
+
+def test_a_face_drawn_on_a_big_photo_is_read_from_the_usual_decode(qapp, window, tmp_path, monkeypatch):
+    from rulz import imaging
+    from rulz.ui import dialogs
+    from rulz.ui import viewer as vmod
+
+    ids = _library(qapp, window, tmp_path)
+    monkeypatch.setattr(vmod, "VIEW_SIDE", 1000)
+    path = window.db.photo(ids[0]).path
+    noise = np.random.default_rng(1).integers(0, 255, (250, 375, 3), np.uint8)
+    Image.fromarray(noise).resize((2400, 1600)).save(path, quality=95)
+    window.db.x("UPDATE photos SET width=2400, height=1600 WHERE id=?", (ids[0],))
+    usual = np.asarray(imaging.load(path, 1000).image)
+    v = _open_viewer(qapp, window, ids, 0)
+    shown = np.asarray(v.pil)
+    assert shown.shape == usual.shape and not np.array_equal(shown, usual)  # the quick one is on screen
+    given, crops = [], []
+    eng = SlowEngine(0)
+    eng.embed_region = lambda bgr, box: given.append(bgr) or _fake_face(tuple(box))
+    monkeypatch.setattr(window, "face_engine", lambda: eng)
+    monkeypatch.setattr(dialogs, "pick_person", lambda *a, **k: None)
+    monkeypatch.setattr(imaging, "save_face_crop", lambda img, box, dest: crops.append(np.asarray(img)))
+
+    def draw():
+        v._add_face(QRectF(0.1, 0.1, 0.3, 0.3))
+        _wait(qapp, lambda: v._embeds == 0 and not v._tag_queue)
+
+    loads, real = [], imaging.load
+    monkeypatch.setattr(imaging, "load", lambda *a, **k: loads.append(a) or real(*a, **k))
+    draw()
+    draw()
+    assert len(loads) == 1  # decoded again once, also for a second box
+    assert all(np.array_equal(b[:, :, ::-1], usual) for b in given) and all(np.array_equal(c, usual) for c in crops)
+    assert len(given) == len(crops) == 2
+
+    window.navigate(window.PHOTOS)
+    v = _open_viewer(qapp, window, ids, 0)
+    monkeypatch.setattr(imaging, "load", lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError(path)))
+    draw()  # the file is away by now: read from what is on screen
+    assert np.array_equal(given[-1][:, :, ::-1], shown)

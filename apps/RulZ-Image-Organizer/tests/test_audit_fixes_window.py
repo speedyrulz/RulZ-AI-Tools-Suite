@@ -178,7 +178,7 @@ def test_rows_work_after_a_video_failed_partway(qapp, window, lib, fake, posters
 # ---- cursors -------------------------------------------------------------------------------------------------------
 def test_no_busy_cursor_over_a_video_after_a_photo_that_was_loading(qapp, window, lib, fake, monkeypatch):
     go, real = threading.Event(), imaging.load
-    monkeypatch.setattr(viewer_module.imaging, "load", lambda *a: (go.wait(10), real(*a))[1])
+    monkeypatch.setattr(viewer_module.imaging, "load", lambda *a, **k: (go.wait(10), real(*a, **k))[1])
     try:
         v = _open(qapp, window, [1, 11])
         assert v.cursor().shape() == v.canvas.cursor().shape() == Qt.BusyCursor
