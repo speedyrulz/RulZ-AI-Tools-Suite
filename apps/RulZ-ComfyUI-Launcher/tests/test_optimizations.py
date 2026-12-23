@@ -444,7 +444,7 @@ def test_the_helper_sees_its_server_end(bash, tmp_path, name):
     script = script.replace("/proc/sys/kernel/random/boot_id", _msys(tmp_path / "boot_id"))
     script = script.replace("/proc/", _msys(tmp_path / "proc") + "/")
     # Two rounds with the same process, then another one has its number.
-    script = script.replace("; do sleep 1; done", "; do echo round >&2; RCL_I=$((RCL_I + 1)); "
+    script = script.replace("; do rcl_pause 0.25; done", "; do echo round >&2; RCL_I=$((RCL_I + 1)); "
                             f"[ \"$RCL_I\" = 2 ] && echo '{_stat_line(321, '11111').strip()}' "
                             f"> '{_msys(proc / 'stat')}'; done")
     result = bash([], script)
@@ -460,7 +460,7 @@ def test_the_helper_ends_at_once_for_a_process_that_is_gone(bash, tmp_path):
     script = detachedrun.build_helper_script(_msys(folder), "0123456789", None, 321, "98765", BOOT)
     script = script.replace("/proc/sys/kernel/random/boot_id", _msys(tmp_path / "boot_id"))
     script = script.replace("/proc/", _msys(tmp_path) + "/none/")
-    script = script.replace("; do sleep 1; done", "; do echo round >&2; exit 3; done")
+    script = script.replace("; do rcl_pause 0.25; done", "; do echo round >&2; exit 3; done")
     err = bash([], script).stderr.decode()
     assert "rcl-end 0123456789" in err and "round" not in err and "No such file" not in err
 

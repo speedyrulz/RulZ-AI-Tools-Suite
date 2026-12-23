@@ -9,12 +9,13 @@ import pytest
 from PySide6.QtGui import QTextCursor, QTextOption
 from PySide6.QtWidgets import QApplication
 
-from rulz_comfy_launcher import startup, winlaunch
+from rulz_comfy_launcher import detachedrun, startup, winlaunch
 from rulz_comfy_launcher.model import OptionState
 from rulz_comfy_launcher.options import builtin_catalog
 from rulz_comfy_launcher.textstream import TextStream
 from rulz_comfy_launcher.ui.options_panel import OptionsPanel
 from rulz_comfy_launcher.ui.widgets import LogView
+from test_detached import BOOT
 
 
 @pytest.fixture(scope="module")
@@ -189,3 +190,14 @@ def test_an_unchanged_startup_shortcut_is_read_once(monkeypatch, tmp_path):
     assert state() == "off"
     lnk.write_bytes(b"1")
     assert state() == "on" and len(reads) == 4
+
+
+# -- the helper of a server that keeps running ----------------------------------------
+def test_the_helper_starts_no_process_to_wait(bash):
+    script = detachedrun.build_helper_script("/tmp/x", "0123456789", None, 321, "98765", BOOT)
+    pause = next(line for line in script.split("\n") if line.startswith("rcl_pause()"))
+    pipe = next(line for line in script.split("\n") if line.startswith("exec {RCL_W}"))
+    test = f"{pipe}\nsleep() {{ echo slept; }}\n{pause}\nrcl_pause 0.05\nrcl_pause 0.05\necho done\n"
+    assert bash([], test).stdout.split() == [b"done"]
+    test = f"sleep() {{ echo slept; }}\n{pause}\nrcl_pause 0.05\necho done\n"   # no pipe: the plain way
+    assert bash([], test).stdout.split() == [b"slept", b"done"]
