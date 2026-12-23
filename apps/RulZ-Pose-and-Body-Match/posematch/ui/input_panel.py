@@ -31,6 +31,7 @@ _EDGE_NAMES = (
 )
 EDGES = tuple((JOINT_INDEX[a], JOINT_INDEX[b]) for a, b in _EDGE_NAMES)
 PREVIEW_MAX = 2048  # the preview's longer side, at most, in pixels
+_LARGE_PIXELS = 4_000_000  # from here on, decode_preview scales the way that needs less memory
 
 
 def _same_file(a: str, b: str) -> bool:
@@ -46,13 +47,23 @@ def _same_file(a: str, b: str) -> bool:
 def decode_preview(path: str) -> tuple[QImage, int, int]:
     """Read an image file and scale it for showing: (preview, original width, original height).
     Runs in a background thread; a large photo must not freeze the window."""
-    image = to_qimage(load_image(path))
-    width, height = image.width(), image.height()
+    rgb = load_image(path)
+    height, width = rgb.shape[:2]
+    if width * height < _LARGE_PIXELS:
+        image = to_qimage(rgb)
+    else:
+        # From an RGB888 picture Qt makes more 32-bit copies of the whole to scale it. Given 32-bit
+        # pixels, with the array gone, it needs hardly anything more, and the result is the same:
+        # below 2**20 pixels it is not, there Qt scales RGB888 in another way.
+        image = QImage(rgb.data, width, height, 3 * width, QImage.Format.Format_RGB888).convertToFormat(
+            QImage.Format.Format_RGB32
+        )
+    del rgb
     if max(width, height) > PREVIEW_MAX:
         image = image.scaled(
             PREVIEW_MAX, PREVIEW_MAX, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
         )
-    return image, width, height
+    return image.convertToFormat(QImage.Format.Format_RGB888), width, height
 
 
 def pick_person(people: list[Person], x: float, y: float) -> int | None:

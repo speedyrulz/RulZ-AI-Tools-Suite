@@ -224,9 +224,12 @@ this document describes them, and the bake-off harness (and later the compare vi
 one reference.
 
 `score_batch` is two steps, which a caller that only changes the weights can use itself:
-`compare_batch(query, ref_joints, ref_conf, allow_mirror, *, has_joint_conf)` does nearly all of the
-work and does not depend on the weights, and `weigh_batch(compared, weights)` gives the
-`BatchScores`.
+`compare_batch(query, ref_joints, ref_conf, allow_mirror, *, has_joint_conf, limbs=True)` does nearly
+all of the work and does not depend on the weights, and `weigh_batch(compared, weights)` gives the
+`BatchScores`. With `limbs=False`, as the ranking calls it, the four limb arrays are left out (they
+are `None` in the `BatchScores`, and `pair_score` raises ValueError): nearly nine tenths of the
+memory. The references are worked on 8,192 at a time, because the working arrays are many
+times the size of the result; by the position independence below this changes no number.
 
 The equivalence test, `tests/test_scoring_batch.py`, gates every change to either one:
 

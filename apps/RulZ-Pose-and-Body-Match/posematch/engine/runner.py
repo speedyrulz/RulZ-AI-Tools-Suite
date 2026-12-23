@@ -96,8 +96,6 @@ class ReadAhead:
                 version = _version(path)
                 if version is not None and pixel_count(path) <= READ_AHEAD_MAX_PIXELS:
                     rgb, thumb = _read(path, thumbnail)
-                    if not rgb.flags.writeable:
-                        rgb = rgb.copy()  # NLF needs its own copy: made here, the model need not wait
                     out.append((version, rgb, thumb))
                     del rgb, thumb
             except BaseException:  # noqa: BLE001 - read again, and reported, when its turn comes
