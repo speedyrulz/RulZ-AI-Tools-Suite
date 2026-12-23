@@ -2,7 +2,8 @@
 
 Uses FBCNN - "Towards Flexible Blind JPEG Artifacts Removal", Jiang et al., ICCV 2021
 (https://github.com/jiaxi-jiang/FBCNN, Apache-2.0). The network below is a trimmed rebuild of
-their models/network_fbcnn.py with identical layer names, so their released weights load as-is.
+their models/network_fbcnn.py with identical layer names, so their released weights load as-is; the part that
+guesses the quality (qf_pred) is left out, as the strength slider sets it here.
 FBCNN takes a JPEG quality factor as a control: the lower it is, the more it cleans up; the
 strength slider maps onto it.
 
@@ -29,7 +30,8 @@ MODEL_SIZE = 287755111
 MODEL_SHA256 = "8b0e4ef23d59cf7ac934a342cb31a17619e4fa4a0b3374a9d78c5174312387e8"
 TILE, OVERLAP = 768, 32  # both multiples of 8
 MIN_TILE = 128
-# Peak GPU memory per tile pixel in half precision (measured ~900-1000: ~510 MB for a 768 tile).
+# Room to allow per tile pixel in half precision. A card measured ~900-1000 (~510 MB for a 768 tile) before the network
+# let its skips go as it uses them, which frees ~110 of that; a lower value needs a new measurement on a card.
 BYTES_PER_PIXEL = 1024
 
 READY, NO_TORCH, NO_MODEL = "ready", "no_torch", "no_model"
@@ -125,10 +127,6 @@ def _build():
             self.m_up2 = nn.ModuleList([nn.ConvTranspose2d(nc[2], nc[1], 2, 2), *[QFAttention(nc[1]) for _ in range(nb)]])
             self.m_up1 = nn.ModuleList([nn.ConvTranspose2d(nc[1], nc[0], 2, 2), *[QFAttention(nc[0]) for _ in range(nb)]])
             self.m_tail = nn.Conv2d(nc[0], 3, 3, 1, 1)
-            self.qf_pred = nn.Sequential(
-                *[ResBlock(nc[3]) for _ in range(nb)], nn.AdaptiveAvgPool2d((1, 1)), nn.Flatten(),
-                nn.Linear(512, 512), nn.ReLU(), nn.Linear(512, 512), nn.ReLU(), nn.Linear(512, 1), nn.Sigmoid(),
-            )
             self.qf_embed = nn.Sequential(
                 nn.Linear(1, 512), nn.ReLU(), nn.Linear(512, 512), nn.ReLU(), nn.Linear(512, 512), nn.ReLU(),
             )
@@ -144,14 +142,20 @@ def _build():
             x4 = self.m_down3(x3)
             x = self.m_body_decoder(self.m_body_encoder(x4))
             emb = self.qf_embed(qf)
-            for level, skip in ((3, x4), (2, x3), (1, x2)):
+            # each skip is let go once it is added in: still held at full size, they made the memory peak
+            skips = [x2, x3, x4]
+            del x2, x3, x4
+            for level in (3, 2, 1):
                 up = getattr(self, f"m_up{level}")
                 gamma = getattr(self, f"to_gamma_{level}")(emb)
                 beta = getattr(self, f"to_beta_{level}")(emb)
-                x = up[0](x + skip)
+                x = x + skips.pop()
+                x = up[0](x)
                 for blk in up[1:]:
                     x = blk(x, gamma, beta)
-            return self.m_tail(x + x1)
+            x = x + x1
+            del x1
+            return self.m_tail(x)
 
     return torch, FBCNN
 
@@ -180,10 +184,15 @@ def _load():
         # then overwrite, and no copy (measured on a busy PC: 6 s of an 11.5 s load).
         with torch.device("meta"):
             net = FBCNN()
-        state = torch.load(model_path(), map_location="cpu", weights_only=True)
-        if dev.type == "cuda":
-            # one tensor at a time, made half size on the GPU: on the CPU that took ~5.5 s, here 0.2 s
-            state = {k: v.to(dev).half() for k, v in state.items()}
+        # For a GPU the file is mapped, not read into memory of our own. On the CPU it is read: the network keeps the
+        # tensors it is given, so a mapped file would stay open as long as the model.
+        state = torch.load(model_path(), map_location="cpu", weights_only=True, mmap=dev.type == "cuda")
+        for k in list(state):
+            if k.startswith("qf_pred."):  # not built (see above): 19 M weights that were never used
+                del state[k]
+            elif dev.type == "cuda":
+                # one tensor at a time, made half size on the GPU: on the CPU that took ~5.5 s, here 0.2 s
+                state[k] = state[k].to(dev).half()
         net.load_state_dict(state, assign=True)
         del state
         net.eval().to(dev)
@@ -247,7 +256,7 @@ def _run(rgb: np.ndarray, damage: float, tile: int | None = None, cancel=None) -
     dtype = torch.float16 if dev.type == "cuda" else torch.float32
     qf = torch.tensor([[damage]], device=dev, dtype=dtype)
     h, w = rgb.shape[:2]
-    out = np.empty_like(rgb)
+    out = np.empty(rgb.shape, np.float32)
     tile = tile or _tile_size(torch, dev)
     step = tile - 2 * OVERLAP
     # Every tile starts on the 8x8 grid, so JPEG blocks line up. Neighbours share 2 * OVERLAP pixels and each gives up
@@ -258,6 +267,8 @@ def _run(rgb: np.ndarray, damage: float, tile: int | None = None, cancel=None) -
                 raise Cancelled()
             y1, x1 = min(h, y0 + tile), min(w, x0 + tile)
             t_ = rgb[y0:y1, x0:x1]
+            if t_.dtype.kind == "u":  # whole numbers are scaled here, a tile at a time, not as a whole float picture
+                t_ = t_.astype(np.float32) / np.float32(np.iinfo(t_.dtype).max)
             th, tw = t_.shape[:2]
             ph, pw = -th % 8, -tw % 8
             if ph or pw:
@@ -274,7 +285,7 @@ def _run(rgb: np.ndarray, damage: float, tile: int | None = None, cancel=None) -
 
 def remove_artifacts(rgb: np.ndarray, strength: float, _released: int | None = None, *,
                      cancel=None) -> np.ndarray | None:
-    """rgb: float32 HxWx3 in 0..1. Returns the cleaned image, same shape.
+    """rgb: HxWx3, float32 in 0..1, or uint8 / uint16. Returns a new float32 image in 0..1, cleaned, same shape.
     cancel: a callable that returns True once Cancel was pressed (Save all, Crop), or None; then Cancelled is
     raised before the next tile.
     _released is for warm_up(): the release count it was queued at; if release() was called since, nothing is run

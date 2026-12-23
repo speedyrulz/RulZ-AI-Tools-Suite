@@ -359,8 +359,10 @@ class DraftTests(_Editor):
         self.ed._on_slider("color", 70)  # C: its draft is held back
         _wait(lambda: self.ed._draft_asked == self.ed._wanted())
         first, self.gate = self.gate, threading.Event()
+        done = []
+        self.ed._emitter.done.connect(lambda *a: done.append(a))  # runs after the editor's own handling
         first.set()  # A's full result ends before C's draft
-        _wait(lambda: self.ed._basis is not None or self.ed._cache is not None)
+        _wait(lambda: done)  # (its cache goes straight on to C's job, so it can't be told by that)
         self._settle(30)
         self.assertIs(self.ed.view._proc, b_draft)  # the picture doesn't go back to A
         self.assertEqual(self.ed._draft_shown, b_key)
