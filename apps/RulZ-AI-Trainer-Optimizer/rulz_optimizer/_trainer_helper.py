@@ -347,6 +347,43 @@ def _folder_aliases(records, root=None):
     return aliases, sorted(paths)
 
 
+# What the trainer's record files hold for its own pages and nothing here reads: most of a record's size.
+UNREAD_KEYS = ('probe_images', 'sweeps', 'clock', 'clock_racers')
+# all that is read from a record's whole config (_run_entry, _dataset_names, _dataset_trigger)
+READ_CONFIG_KEYS = frozenset((*COPYABLE, *SUBJECT_KEYS, 'race', 'datasets', 'dataset_dir', 'data_dir'))
+
+
+class _SlimJson:
+    """Stands in for the json module inside the trainer's history module while it lists the runs: it keeps every parsed
+    record until the last one is read (97 MB for 500 runs), so the parts of UNREAD_KEYS and the settings nothing here
+    reads are dropped as each file is parsed. The files themselves are only read."""
+
+    def __getattr__(self, name):
+        return getattr(json, name)
+
+    @staticmethod
+    def loads(*args, **kwargs):
+        record = json.loads(*args, **kwargs)
+        if isinstance(record, dict):
+            for key in UNREAD_KEYS:
+                record.pop(key, None)
+            if isinstance(record.get("config_all"), dict):
+                record["config_all"] = {k: v for k, v in record["config_all"].items() if k in READ_CONFIG_KEYS}
+        return record
+
+
+def _list_runs(history, folder):
+    """history.list_runs(folder) without what this helper never reads (_SlimJson)."""
+    real = getattr(history, "json", None)
+    if real is not json:  # another trainer that parses its files in another way: as it is
+        return history.list_runs(folder)
+    history.json = _SlimJson()
+    try:
+        return history.list_runs(folder)
+    finally:
+        history.json = real
+
+
 def _run_entry(history, record, votes_of, aliases=None, root=None):
     full = record.get("config_all")
     subset = record.get("config") or {}
@@ -397,7 +434,7 @@ def history_runs(argv):
         if missing:
             return _emit({"ok": False, "message": f"The trainer's run history folder was not found: {missing} "
                                                   "(is its drive connected?)."})
-        records = history.list_runs(folder)
+        records = _list_runs(history, folder)
     except Exception as e:  # noqa: BLE001
         return _emit({"ok": False, "message": f"Could not read your runs: {type(e).__name__}: {e}"})
     counting = []

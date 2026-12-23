@@ -1,6 +1,7 @@
 """Inspect image and video datasets without loading training dependencies."""
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from statistics import median
@@ -101,6 +102,27 @@ def trigger_warning(found: str | None, trigger: str | None) -> str | None:
     return f'Caption trigger appears to be {found}, not {trigger}.'
 
 
+class _PixelGate:
+    """Lets threads decode pictures at the same time as long as their pixels together stay within `limit`; a picture
+    above it is decoded alone. A 16 MP picture takes 64 MB of memory while it is open, a 100 MP one 400 MB."""
+
+    def __init__(self, limit: int) -> None:
+        self.limit, self._open, self._free = limit, 0, threading.Condition()
+
+    @contextmanager
+    def room_for(self, pixels: int):
+        with self._free:
+            self._free.wait_for(lambda: not self._open or self._open + pixels <= self.limit)
+            self._open += pixels
+        try:
+            yield
+        finally:
+            with self._free:
+                self._open -= pixels
+                self._free.notify_all()
+
+
+_decoding = _PixelGate(100_000_000)  # four 24 MP photos, the most the four threads of a scan usually meet
 HASH_SIDE = 256  # a JPEG is decoded at 1/2, 1/4 or 1/8 of its size, but no side below this, for its 8x8 hash
 KEEP_MEASURED = 20_000  # images whose measurements are remembered, the oldest go first
 _measured: dict[tuple[str, int, int], tuple[int, int, bool, int]] = {}  # (path, mtime_ns, bytes) -> _measure()
@@ -113,17 +135,25 @@ def _measure(path: Path) -> tuple[int, int, bool, int]:
         full = im.size
         im.draft('L', (HASH_SIDE, HASH_SIDE))  # JPEG only: several times faster, a photo's hash moves by a bit or so
         small = im.size != full
-        turned = 1
-        try:
-            turned = im.getexif().get(0x0112, 1)
-            if turned != 1:
-                im = ImageOps.exif_transpose(im)  # as the trainer: a phone photo stored sideways is upright
-        except Exception:  # noqa: BLE001  damaged EXIF data must not lose the picture
+        with _decoding.room_for(im.width * im.height):
             turned = 1
-        width, height = im.size
-        if small:  # the size before draft(), upright
-            width, height = full[::-1] if turned in (5, 6, 7, 8) else full
-        pixels = im.convert('L').resize((8, 8)).tobytes()
+            try:
+                turned = im.getexif().get(0x0112, 1)
+                if turned != 1:
+                    im.load()
+            except Exception:  # noqa: BLE001  damaged EXIF data must not lose the picture
+                turned = 1
+            grey = im if im.mode == 'L' else im.convert('L')  # convert() copies a grey image too
+            if turned != 1:  # as the trainer: a phone photo stored sideways is upright
+                try:  # the grey copy is turned, a quarter of the memory; it has the EXIF data unless that is a TIFF's
+                    has_exif = grey.getexif().get(0x0112, 1) == turned
+                    grey = ImageOps.exif_transpose(grey) if has_exif else ImageOps.exif_transpose(im).convert('L')
+                except Exception:  # noqa: BLE001
+                    turned = 1
+            width, height = grey.size
+            if small:  # the size before draft(), upright
+                width, height = full[::-1] if turned in (5, 6, 7, 8) else full
+            pixels = grey.resize((8, 8)).tobytes()
     avg = sum(pixels) / len(pixels)
     return width, height, max(pixels) - min(pixels) > 2, sum((pixel >= avg) << i for i, pixel in enumerate(pixels))
 
