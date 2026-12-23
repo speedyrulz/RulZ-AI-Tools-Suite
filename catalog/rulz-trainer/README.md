@@ -5087,9 +5087,9 @@ has loaded. A Send to vast.ai also uploads `turbo_lora_2` now (before, only the 
 | Qwen-Image 2.1 | `qwen_image_2.1_turbo_lora_avg_rank_178_bf16` ([Comfy-Org/Qwen-Image-2.1](https://huggingface.co/Comfy-Org/Qwen-Image-2.1)), extracted from Qwen-Image-2.1-Turbo | 8 | 1 | the Turbo checkpoint's own sigmas |
 | Ideogram 4 | `ideogram_4_turbotime_v1` ([ostris/ideogram_4_turbotime_lora](https://huggingface.co/ostris/ideogram_4_turbotime_lora), community, rank 128, 847 MB): few steps, no CFG and no unconditional model. A new setup starts without it (community reports: it wrecks character LoRAs); *Turbo LoRA: the model's own* turns it on | 8 | 1 | logit-normal, mu 0, std 1.75 (ai-toolkit's sampler, its samples') |
 | MiniMax H3 | lightx2v's `minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16` ([Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3)), the FL2VA Turbo 8-step LoRA | 8 | 1 | 12 |
-| FLUX.2 Klein 9B | vafipas663's `flux-2-klein-9b_extracted_lora_rank_256-bf16` ([vafipas663/flux2-klein-base-9b-distill-lora](https://huggingface.co/vafipas663/flux2-klein-base-9b-distill-lora)), the distilled Klein extracted against Base | 4 | 1 | 2.02 |
 
-FLUX 3 Klein, P-H3-Image, MiniMax-H3-Image and PAN 2 have none: P-H3-Image and MiniMax-H3-Image are distilled
+FLUX.2 Klein, FLUX 3 Klein, P-H3-Image, MiniMax-H3-Image and PAN 2 have none: FLUX.2 Klein 9B samples at 20 steps, CFG 3.5
+(it had one before 4.170.2, which broke every preview: see [its section](#flux2-klein-9b)), P-H3-Image and MiniMax-H3-Image are distilled
 already (8 and 6 steps, no guidance), PAN 2 samples at 50 steps, CFG 2.5, and FLUX 3 Klein at 50 steps unless the
 distilled Klein is the sampling model (see each model's section).
 
@@ -5570,20 +5570,23 @@ entry refuses the other size's files by name.
   sampling does not share, so it is left out here.
 - **Blocks.** `model.layers` runs double then single: blocks 0-7 are `double_blocks`, 8-31 are `single_blocks`, for
   `lora_blocks`, block swap, the model split and attention localization.
-- **Samples.** `turbo_lora: auto` downloads vafipas663's
-  [flux2-klein-base-9b-distill-lora](https://huggingface.co/vafipas663/flux2-klein-base-9b-distill-lora) (rank 256,
-  1.2 GB), extracted from the distilled model, and samples 4 steps at CFG 1 on ComfyUI's simple schedule at shift 2.02.
-  `turbo_lora_strength` stays 1. Its author reports static noise above strength 0.5, sometimes needing as low as 0.1, so
-  lower it if previews are noisy. Not tried on real weights here yet. With `turbo_lora: ""`, Base samples 20 steps at CFG 3.5 on BFL's empirical-mu schedule. A
-  distilled model as `sample_model_path` needs no turbo LoRA: the same 4 steps, CFG 1 and schedule, as Fizgig's previews.
+- **Samples.** Base samples 20 steps at CFG 3.5 on BFL's empirical-mu schedule, without a turbo LoRA (about 12 s per 1 MP
+  picture on an RTX 5090). Before 4.170.2 `turbo_lora: auto` took vafipas663's
+  [flux2-klein-base-9b-distill-lora](https://huggingface.co/vafipas663/flux2-klein-base-9b-distill-lora) at strength 1,
+  whose author reports static noise above 0.5. On the real Base it turned every sample and probe into a field of scraps
+  from step 0, with nothing for the likeness scores to find; the same prompts and seeds without it were clean. A setup
+  saved before then keeps its 4 steps at CFG 1: raise samples and probes to 20 steps, CFG 3.5. A distilled model as
+  `sample_model_path` takes 4 steps at CFG 1 on ComfyUI's simple schedule at shift 2.02, as Fizgig's previews. A turbo
+  LoRA file of your own in `turbo_lora` is sampled on that schedule too; lower strengths of vafipas663's are untested here.
 - **LoRAs** are saved under BFL's module names (`diffusion_model.<module>.lora_A / lora_B`, alpha folded in), the layout
   ai-toolkit writes, for ComfyUI's Load LoRA node and diffusers' `Flux2KleinPipeline.load_lora_weights`.
 
 What is tested without weights (`tests/test_flux2.py`): the port against diffusers' `Flux2Transformer2DModel` with
 random weights, the key layouts both ways, the sampler against diffusers' scheduler, the LoRA export through diffusers'
 converter. A one-off check on CPU also read BFL's real `flux-2-klein-9b-fp8.safetensors`: every key matches the port, the
-file loads and a forward pass gives finite output. **Not run yet: a training run on real Klein weights, the real
-Qwen3-8B encoder, and a trained LoRA in ComfyUI.**
+file loads and a forward pass gives finite output. On 23 December 2026 the real Base rendered clean samples and probes on an
+RTX 5090, and the fp8 Qwen3-8B file's text features matched the original model's (cosine 0.998 or more on the prompt's
+tokens). **Not run yet: a full training run on real Klein weights, and a trained LoRA in ComfyUI.**
 
 ## FLUX.2 Klein 4B
 
