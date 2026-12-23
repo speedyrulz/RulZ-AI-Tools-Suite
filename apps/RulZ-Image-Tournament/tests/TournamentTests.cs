@@ -475,6 +475,23 @@ static class TournamentTests
             Check(worst <= 1, "box halving is within 1 per channel of GDI+ (worst " + worst + ")");
         }
 
+        // Big enough to be shared out over the processors, with an odd last column and row: every pixel the exact average.
+        using (var src = PArgb(1803, 1405, (x, y) => rnd.Next(int.MinValue, int.MaxValue)))
+        using (var half = LoadedImage.Half(src))
+        {
+            int[] p = Pixels(src), q = Pixels(half);
+            int wrong = 0;
+            for (int y = 0; y < 702; y++)
+                for (int x = 0; x < 901; x++)
+                    for (int s = 0; s < 32; s += 8)
+                    {
+                        int at = 2 * y * 1803 + 2 * x;
+                        int sum = ((p[at] >> s) & 255) + ((p[at + 1] >> s) & 255) + ((p[at + 1803] >> s) & 255) + ((p[at + 1804] >> s) & 255);
+                        if (((q[y * 901 + x] >> s) & 255) != (sum + 2) >> 2) wrong++;
+                    }
+            Check(half.Width == 901 && half.Height == 702 && wrong == 0, "1803x1405 halves to the exact averages (" + wrong + " wrong)");
+        }
+
         // One-pixel-thin images take the GDI+ path and keep working, all the way down.
         using (var wide = PArgb(3000, 1, (x, y) => unchecked((int)0xFF000000) | x))
         using (var wideHalf = LoadedImage.Half(wide))

@@ -58,7 +58,7 @@ static class AppTests
         foreach (Action test in new Action[] { NestedLosers, LosersSetting, LostDuringScan, LostBeforeTheQuestion, AmpersandInName, UndoAfterAddingTheLoser, AbandonWhileAdding,
             MaximizedWhileMinimized, ChampionZoom, StartupScaling, SliderThenEscape, SliderLosesTheMouse, RightClickOnChoice, LoserLine,
             NothingFoundHint, DragDialogByTitle, HugeImage, HalfAnEmoji, SettingsHeldOpen,
-            SameDecodedPixels, PicturesDrawnOnce, NoRepeatedLayout, LogoLoadedOnce, SettingsWrittenOnChange, UndoStopsAtDeleted, OldLookFonts, Recycling, FolderDialog, LaunchBat, UninstallBat, InstallBat, BuildInBrackets })
+            SameDecodedPixels, WicDecoding, PicturesDrawnOnce, DrawnAhead, DrawnAheadInTheWindow, FastDrawing, SavedWhilePlaying, ResumedPairReady, MissingInOrder, NoRepeatedLayout, LogoLoadedOnce, SettingsWrittenOnChange, UndoStopsAtDeleted, OldLookFonts, Recycling, FolderDialog, LaunchBat, UninstallBat, InstallBat, BuildInBrackets })
         {
             _errors.Clear();
             try { test(); }
@@ -291,7 +291,7 @@ static class AppTests
         {
             g.Clear(Color.Black);
             var area = new Rectangle(0, 0, bmp.Width, bmp.Height);
-            Call(view, "DrawImage", g, LoadedImage.NotLoaded(name), area, area);
+            Call(view, "DrawError", g, LoadedImage.NotLoaded(name), area);
             int min = bmp.Width, max = 0;
             for (int x = 0; x < bmp.Width; x++)
                 for (int y = 0; y < bmp.Height; y++)
@@ -534,7 +534,7 @@ static class AppTests
         Check(T(form).Remaining == 3, "added");
         string first = T(form).Left;
         Pick(form, true);
-        Check(WaitFor(() => File.Exists(DataFile("tournament.txt")) && !(bool)Get(form, "_stateDue")), "saved");
+        Check(WaitFor(() => File.Exists(DataFile("tournament.txt")) && !(bool)Get(form, "_stateDue") && Get(form, "_saving") == null), "saved");
         form.Close();
         Pump(50);
         Check(form.IsDisposed, "the window closes");
@@ -668,6 +668,15 @@ static class AppTests
         }
     }
 
+    // Which pixels of two 32-bit pictures differ: how many, and the first few.
+    static string Difference(byte[] a, byte[] b, int width)
+    {
+        if (a.Length != b.Length) return " (another size)";
+        var at = Enumerable.Range(0, a.Length / 4).Where(i => BitConverter.ToInt32(a, 4 * i) != BitConverter.ToInt32(b, 4 * i)).ToList();
+        return at.Count == 0 ? "" : " (" + at.Count + " pixels differ: " + string.Join(", ", at.Take(6).Select(i =>
+            i % width + "," + i / width + " " + BitConverter.ToInt32(a, 4 * i).ToString("X8") + " for " + BitConverter.ToInt32(b, 4 * i).ToString("X8"))) + ")";
+    }
+
     // What the view should show: everything drawn anew.
     static byte[] DrawnAnew(CompareView view)
     {
@@ -711,7 +720,8 @@ static class AppTests
             Action<string> agrees = what =>
             {
                 Set(view, "_fast", false);
-                Check(Painted(view).SequenceEqual(DrawnAnew(view)), "the pictures are up to date: " + what);
+                byte[] shown = Painted(view), want = DrawnAnew(view);
+                Check(shown.SequenceEqual(want), "the pictures are up to date: " + what + Difference(shown, want, view.Width));
             };
             view.ShowPair(images[0], images[1], true);
             agrees("a pair");
@@ -747,6 +757,239 @@ static class AppTests
         }
         Theme.Current = before;
         foreach (var i in images) i.Dispose();
+    }
+
+    // What only Windows Imaging Component opens (the test file is JPEG XR, whose codec is part of Windows).
+    static void WicDecoding()
+    {
+        string p = Folder("wic");
+        using (var solid = Dots(1301, 803, 255))
+        {
+            var encoder = new WpfImaging.WmpBitmapEncoder { Lossless = true };
+            byte[] file = Encoded(encoder, solid, System.Windows.Media.PixelFormats.Bgr24);
+            File.WriteAllBytes(Path.Combine(p, "a.wdp"), file);
+            using (var i = LoadedImage.Load(Path.Combine(p, "a.wdp")))
+                Check(i.Error == null && i.Mips.Count == 2 && Bytes(i.Bitmap).SequenceEqual(Bytes(solid)), "a JPEG XR file has its exact pixels: " + i.Error);
+        }
+    }
+
+    static List<LoadedImage> Loaded(string folder, int count)
+    {
+        var images = new List<LoadedImage>();
+        for (int i = 0; i < count; i++)
+        {
+            string path = Path.Combine(Folder(folder), i + ".png");
+            using (var b = Dots(1500 + 90 * i, 1200 - 70 * i, i % 2 == 0 ? 255 : 40)) b.Save(path, ImageFormat.Png);
+            images.Add(LoadedImage.Load(path));
+        }
+        return images;
+    }
+
+    // The next pair is drawn ahead, shown from there, and never shown as it was drawn for another view of it.
+    static void DrawnAhead()
+    {
+        var i = Loaded("ahead", 6);
+        using (var view = new CompareView { Size = new Size(640, 400), BackColor = Color.Black })
+        {
+            Action<string> agrees = what => Check(Painted(view).SequenceEqual(DrawnAnew(view)), "drawn ahead, the pictures are right: " + what);
+            Action settle = () => Set(view, "_fast", false);
+            Action<string, Action> next = (what, change) =>
+            {
+                view.ShowPair(i[0], i[1], true); settle();
+                view.Prepare(i[2], i[3], true);
+                Painted(view);
+                Check(Get(view, "_nextTask") != null, "the next pair is being drawn: " + what);
+                change();
+                view.ShowPair(i[2], i[3], true); settle();
+                agrees(what);
+                view.Prepare(i[4], i[5], true);
+                agrees(what + ", and the pair after it is prepared");
+            };
+            view.ShowPair(i[0], i[1], true);
+            Painted(view);
+            view.Prepare(i[2], i[3], true);
+            object ahead = Get(view, "_next");
+            view.ShowPair(i[2], i[3], true);
+            agrees("the next pair");
+            Check(ahead != null && ReferenceEquals(ahead, Get(view, "_still")), "it is the picture that was drawn ahead");
+
+            next("nothing changed", () => { });
+            next("resized", () => view.Size = new Size(700, 380));
+            next("split view", () => view.Mode = ViewMode.Split);
+            next("the divider moved", () => Set(view, "_split", 0.3f));
+            next("another background", () => view.BackColor = Color.White);
+            next("zoomed and painted meanwhile", () => { view.ZoomBy(3f); Painted(view); });
+            next("painted in high quality meanwhile", () => { view.ZoomBy(3f); settle(); Painted(view); });
+            next("drawn small meanwhile", () => { view.Size = new Size(300, 200); Painted(view); });
+
+            // Keep zoom: the next pair is drawn as this one is looked at, again after each change.
+            view.ShowPair(i[0], i[1], true); view.ZoomBy(2f); settle(); Painted(view);
+            view.Prepare(i[2], i[3], false);
+            view.ZoomBy(1.5f); settle(); Painted(view);
+            ahead = Get(view, "_next");
+            view.ShowPair(i[2], i[3], false);
+            agrees("Keep zoom");
+            Check(ReferenceEquals(ahead, Get(view, "_still")), "Keep zoom: from the picture drawn ahead");
+
+            // Shown at another zoom than expected, while the worker still has the images.
+            view.ShowPair(i[0], i[1], true); settle(); Painted(view);
+            view.Prepare(i[2], i[3], true);
+            view.ShowPair(i[2], i[3], true); view.ZoomBy(2f); Painted(view); settle();
+            agrees("zoomed at once");
+
+            // Freed before it was shown (Undo), or the tournament ended.
+            view.ShowPair(i[0], i[1], true); settle(); Painted(view);
+            view.Prepare(i[4], i[5], true);
+            view.Forget(i[5]);
+            i[5].Dispose();
+            Check(Get(view, "_nextTask") == null && Get(view, "_next") == null, "a freed image is no longer drawn");
+            agrees("after freeing the next pair");
+            view.Prepare(i[2], i[3], true);
+            view.ShowMessage("none");
+            Check(Get(view, "_nextTask") == null, "nor is anything without a tournament");
+        }
+        foreach (var x in i) x.Dispose();
+    }
+
+    static void DrawnAheadInTheWindow()
+    {
+        string p = Folder("ahead window");
+        var files = Enumerable.Range(0, 9).Select(n => { string f = Path.Combine(p, n + ".png"); using (var b = Dots(900 + n, 700, 40)) b.Save(f, ImageFormat.Png); return f; }).ToArray();
+        var form = Open("loserAction=3");
+        Add(form, files);
+        var view = (CompareView)Get(form, "_view");
+        int ahead = 0;
+        for (int n = 0; n < 5; n++)
+        {
+            WaitFor(() => (bool)Get(form, "_ready"));
+            WaitFor(() => Get(view, "_nextTask") != null || n >= 4);
+            object next = Get(view, "_next");
+            Pick(form, n % 2 == 0);
+            if (next != null && ReferenceEquals(next, Get(view, "_still"))) ahead++;
+            Check(Painted(view).SequenceEqual(DrawnAnew(view)), "pick " + (n + 1) + ": the pictures are right");
+            if (n == 2) { Call(form, "Undo"); Pump(100); WaitFor(() => (bool)Get(form, "_ready")); Check(Painted(view).SequenceEqual(DrawnAnew(view)), "and after Undo"); }
+        }
+        Check(ahead >= 3, "pairs shown from the picture drawn ahead: " + ahead);
+        Close(form);
+    }
+
+    // The quick drawing while something moves shows what the settled one shows, only a little softer.
+    static void FastDrawing()
+    {
+        var i = Loaded("fast", 2);
+        using (var view = new CompareView { Size = new Size(901, 603), BackColor = Color.FromArgb(200, 90, 30) })
+            foreach (var mode in new[] { ViewMode.SideBySide, ViewMode.Split })
+                foreach (float zoom in new[] { 1f, 1.7f, 5f, 60f })
+                {
+                    view.Mode = mode;
+                    view.ShowPair(i[0], i[1], true);
+                    if (zoom > 1f) { view.ZoomBy(zoom); Set(view, "_center", new PointF(0.42f, 0.55f)); }
+                    Set(view, "_fast", false);
+                    byte[] fine = Painted(view);
+                    Set(view, "_stillOf", null);
+                    Set(view, "_fast", true);
+                    byte[] fast = Painted(view);
+                    Set(view, "_fast", false);
+                    long sum = 0; int far = 0;
+                    for (int n = 0; n < fine.Length; n++) { int d = Math.Abs(fine[n] - fast[n]); sum += d; if (d > 60) far++; }
+                    double mean = sum / (double)fine.Length;
+                    Check(mean < 1.5 && far < fine.Length / 50, string.Format("quick and settled drawing agree, {0} at {1}x: {2:0.00} apart on average, {3} of {4} far off", mode, zoom, mean, far, fine.Length));
+                    Check(Painted(view).SequenceEqual(fine), "and it settles to the same picture");
+                }
+        foreach (var x in i) x.Dispose();
+    }
+
+    static Tournament SavedState()
+    {
+        using (var r = new StreamReader(DataFile("tournament.txt"))) return Tournament.Load(r);
+    }
+
+    // tournament.txt is written on a worker thread, with the picks, New Tournament and closing in any order around it.
+    static void SavedWhilePlaying()
+    {
+        string p = Folder("saving");
+        var files = Enumerable.Range(0, 12).Select(n => Picture(p, n + ".png")).ToArray();
+        var form = Open("loserAction=3");
+        Add(form, files);
+        Check(WaitFor(() => File.Exists(DataFile("tournament.txt"))), "a new tournament is saved");
+        for (int n = 0; n < 3; n++) { Pick(form, true); Call(form, "OnSaveTimer"); }
+        Check(WaitFor(() => !(bool)Get(form, "_stateDue") && Get(form, "_saving") == null) && SavedState().MatchesPlayed == 3, "picks made during a save are saved after it");
+
+        Set(form, "_stateDue", true); Call(form, "OnSaveTimer");
+        Check(Get(form, "_saving") != null, "a save is under way");
+        form.NewTournament(false);
+        Check(!File.Exists(DataFile("tournament.txt")), "New Tournament during a save deletes the file");
+        Pump(300);
+        Check(!File.Exists(DataFile("tournament.txt")), "and the save doesn't bring it back");
+
+        Add(form, files);
+        Pick(form, false);
+        Set(form, "_stateDue", true); Call(form, "OnSaveTimer");
+        Pick(form, false);
+        Close(form);
+        Check(SavedState().MatchesPlayed == 2 && !File.Exists(DataFile("tournament.txt.tmp")), "closing during a save keeps the last pick");
+
+        form = Open("loserAction=3");
+        Add(form, files);
+        WaitFor(() => !(bool)Get(form, "_stateDue") && Get(form, "_saving") == null);
+        using (new FileStream(DataFile("tournament.txt"), FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            Pick(form, true);
+            Call(form, "OnSaveTimer");
+            Check(WaitFor(() => Get(form, "_saving") == null) && (bool)Get(form, "_stateDue"), "a save that fails stays due");
+        }
+        Check(WaitFor(() => !(bool)Get(form, "_stateDue") && Get(form, "_saving") == null) && SavedState().MatchesPlayed == 1, "and is tried again");
+
+        // A save overtaken by an undo and a new pick of the same match: that pick's journal line stays.
+        string picks = DataFile("picks.txt");
+        var before = T(form).CopyToSave();
+        int undos = (int)Get(form, "_undos");
+        Call(form, "Undo");
+        WaitFor(() => !(bool)Get(form, "_busy"));
+        WaitFor(() => !(bool)Get(form, "_stateDue") && Get(form, "_saving") == null);
+        PickJournal.Append(picks, new PickEntry { Tournament = T(form).Id, Played = T(form).MatchesPlayed, KeepLeft = true, Left = T(form).Left, Right = T(form).Right });
+        Call(form, "WriteState", before, new Func<bool>(() => (int)Get(form, "_undos") == undos));
+        Check(PickJournal.Read(picks).Count == 1, "a save from before an undo leaves the new pick's journal line");
+        Call(form, "WriteState", before, null);
+        Check(PickJournal.Read(picks).Count == 0, "any other save prunes it");
+        Close(form);
+    }
+
+    // The first pair is decoded while the Resume question is open, and freed if the answer is Start over.
+    static void ResumedPairReady()
+    {
+        string p = Folder("resumed");
+        var files = Enumerable.Range(0, 4).Select(n => Picture(p, n + ".png")).ToArray();
+        foreach (bool resume in new[] { true, false })
+        {
+            var form = Open();
+            var t = new Tournament();
+            t.Start(files);
+            using (var w = new StreamWriter(DataFile("tournament.txt"))) t.Save(w);
+            var cache = (System.Collections.IDictionary)Get(form, "_cache");
+            bool decoded = false;
+            WithDialog(() => Call(form, "OfferResume"), d =>
+            {
+                decoded = cache.Contains(files[0]) && cache.Contains(files[1]);
+                d.DialogResult = resume ? DialogResult.Yes : DialogResult.No;
+            });
+            Check(decoded, "the pair is decoded during the question");
+            if (resume) Check(WaitFor(() => (bool)Get(form, "_ready")) && T(form).Left == files[0], "and shown after Resume");
+            else Check(cache.Count == 0 && T(form).IsEmpty, "Start over frees it");
+            Close(form);
+        }
+    }
+
+    static void MissingInOrder()
+    {
+        string p = Folder("missing");
+        var files = Enumerable.Range(0, 300).Select(n => Path.Combine(p, n + ".png")).ToList();
+        for (int n = 0; n < files.Count; n++) if (n % 3 != 0) File.WriteAllText(files[n], "");
+        Check(MainForm.MissingFiles(files).SequenceEqual(files.Where((f, n) => n % 3 == 0)), "missing images are found, in order");
+        foreach (var n in new[] { "2.png", "10.png", "1.png" }) File.WriteAllText(Path.Combine(Folder("order"), n), "");
+        foreach (var n in new[] { "02.png", "10.png", "01.png" }) File.WriteAllText(Path.Combine(Folder("in order"), n), "");
+        Check(string.Join(" ", Scan("", Folder("order")).Select(Path.GetFileName)) == "1.png 2.png 10.png", "a scan is in natural order");
+        Check(string.Join(" ", Scan("", Folder("in order")).Select(Path.GetFileName)) == "01.png 02.png 10.png", "also when it was in order to begin with");
     }
 
     static void NoRepeatedLayout()
@@ -942,7 +1185,7 @@ static class AppTests
     static void UninstallBat()
     {
         string data = Folder("un", "data"), empty = Folder("un", "none");
-        foreach (var f in new[] { "settings.ini", "tournament.txt", "picks.txt", "launches.txt", "tournament.txt.unreadable-20260102-030405" })
+        foreach (var f in new[] { "settings.ini", "tournament.txt", "picks.txt", "launches.txt", "startup.profile", "tournament.txt.unreadable-20260102-030405" })
             File.WriteAllText(Path.Combine(data, f), "x");
         RunCmd("/c \"\"" + Path.Combine(Source, "uninstall.bat") + "\"\"", "RULZ_INSTALL_DIR", empty, "RULZ_START_MENU", empty,
             "RULZ_DESKTOP", empty, "RULZ_SENDTO", empty, "RULZ_DATA_DIR", data);
