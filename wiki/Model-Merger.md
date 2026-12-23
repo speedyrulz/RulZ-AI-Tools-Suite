@@ -690,6 +690,10 @@ Notes on the app's own server: GPU numbers, custom node packs, memory, extra opt
 
 ## Recent versions
 
+- **0.32.3:** Uses less memory, with the same results. In tests, an exact LoRA merge needed about 15 % less memory at its
+  peak, and about 30 % less when it saves as fp32, because the check after saving no longer loads the whole file.
+  Extracting a LoRA from quantized models needs less memory for each layer. **Save grid image** frees its drawing sooner,
+  and the pictures of a verification are read a few at a time.
 - **0.32.2:** The setup no longer crashes now and then right after its start, before it installed anything. The app itself
   works as before.
 - **0.32.1:** Speed fixes from a second audit. Shrinking LoRAs and the rank table took about 60 % less time in tests on a

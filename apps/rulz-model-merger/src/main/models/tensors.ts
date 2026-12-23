@@ -1,6 +1,7 @@
 // Reading and writing tensor data of .safetensors files (the header reader lives in safetensors.ts).
 // Only small files are loaded whole (LoRAs); writes go through a file handle in chunks.
 import { createHash } from 'node:crypto'
+import { closeSync, openSync, readSync } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { readSafetensorsHeader, type SafetensorsHeader } from './safetensors'
 
@@ -65,13 +66,50 @@ export async function readSafetensorsFile(path: string, shared = false): Promise
   } finally {
     await fh.close()
   }
+  checkOffsets(header, size)
+  return { header, data }
+}
+
+function checkOffsets(header: SafetensorsHeader, size: number): void {
   for (const [key, t] of Object.entries(header.tensors)) {
     const [a, b] = t.offsets
     if (!Number.isInteger(a) || !Number.isInteger(b) || a < 0 || b < a || b > size) {
       throw new Error(`Tensor "${key}" points outside the file's data.`)
     }
   }
-  return { header, data }
+}
+
+/** A header and the bytes its tensor offsets are relative to: what tensorValues and allFinite take. */
+export interface TensorSlice {
+  header: SafetensorsHeader
+  data: Buffer
+}
+
+/**
+ * Reads a file a tensor at a time, so that checking a saved file does not take its size in RAM. `read` puts the tensor's
+ * bytes in one buffer that it reuses (as large as the largest tensor read so far) and returns a header with only that
+ * tensor, its offsets moved to 0. A result is valid only until the next read. An unknown key gives a header without it.
+ */
+export function openTensorReader(path: string, header: SafetensorsHeader): { read: (key: string) => TensorSlice; close: () => void } {
+  const start = 8 + header.headerBytes
+  checkOffsets(header, header.fileBytes - start)
+  const fd = openSync(path, 'r')
+  let scratch = Buffer.allocUnsafeSlow(0)
+  const read = (key: string): TensorSlice => {
+    const t = header.tensors[key]
+    if (!t) return { header: { ...header, tensors: {} }, data: scratch.subarray(0, 0) }
+    const [a, b] = t.offsets
+    const size = b - a
+    if (scratch.length < size) scratch = Buffer.allocUnsafeSlow(size)
+    let got = 0
+    while (got < size) {
+      const n = readSync(fd, scratch, got, Math.min(READ_CHUNK, size - got), start + a + got)
+      if (n === 0) throw new Error('The file ended before all of its tensor data was read.')
+      got += n
+    }
+    return { header: { ...header, tensors: { [key]: { ...t, offsets: [0, size] } } }, data: scratch.subarray(0, size) }
+  }
+  return { read, close: () => closeSync(fd) }
 }
 
 const f64 = new Float64Array(1)

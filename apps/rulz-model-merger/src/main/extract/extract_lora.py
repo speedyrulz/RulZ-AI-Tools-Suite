@@ -175,6 +175,14 @@ def first_line(e):
     return (lines[0] if lines else type(e).__name__)[:300]
 
 
+def all_finite(t):
+    """True without NaN or infinity. isfinite(t).all() builds a second copy of the layer and masks; aminmax does not, and passes NaN on."""
+    if not t.numel():
+        return True
+    low, high = t.aminmax()
+    return bool(low.isfinite() and high.isfinite())
+
+
 def change_of(a, b, name):
     """B - A in float32. Every smaller float type fits float32 exactly; float64 is subtracted first, then rounded."""
     import torch
@@ -185,7 +193,7 @@ def change_of(a, b, name):
     wide = torch.float64 if torch.float64 in (x.dtype, y.dtype) else torch.float32
     # copy=True: the source may be the mapped file itself.
     d = y.to(wide, copy=True).sub_(x.to(wide)).float()
-    if not torch.isfinite(d).all():
+    if not all_finite(d):
         who = [m.label for m, w in ((a, x), (b, y)) if not torch.isfinite(w.float()).all()]
         raise Stop("The layer {} of model {} holds values that are not numbers (NaN or infinity). Nothing was saved.".format(name, " and ".join(who) or "B"))
     return d
