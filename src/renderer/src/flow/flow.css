@@ -201,6 +201,9 @@ button { font: inherit; color: inherit; }
 .fl-facts dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
 .rz-tests th, .rz-tests td { vertical-align: top; }
 
+/* the guide's running dot pulses for as long as a run goes: drawn at the full screen rate the whole time, so it stands still */
+.rz-dot--pulse { animation: none; }
+
 /* boxes: dialogs, panels, search, toasts */
 .fl-scrim { position: fixed; inset: 0; z-index: 50; display: flex; align-items: flex-start; justify-content: center; padding: 14vh var(--space-6) var(--space-6); background: var(--scrim); }
 .fl-scrim--top { padding-top: 12vh; }
