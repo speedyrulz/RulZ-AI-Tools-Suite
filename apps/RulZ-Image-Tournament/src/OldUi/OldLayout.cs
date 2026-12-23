@@ -14,6 +14,7 @@ namespace RulZ.ImageTournament
         const string AppName = "RulZ Image Tournament";
 
         readonly ToolTip _tips = new ToolTip();
+        readonly Font _bigFont = Theme.Font(13f, FontStyle.Bold), _statusFont = Theme.Font(10.5f);
         FlowLayoutPanel _bar;
         TableLayoutPanel _bottom;
         LogoBox _logoBox;
@@ -163,7 +164,7 @@ namespace RulZ.ImageTournament
             {
                 Dock = DockStyle.Fill,
                 TextAlign = ContentAlignment.MiddleCenter,
-                Font = Theme.Font(10.5f),
+                Font = _statusFont,
                 UseMnemonic = false,
             };
             // Beside Show in Explorer, for the champion only (MainForm.UpdateSendButton). A secondary button: the big ones stay the main actions.
@@ -192,6 +193,8 @@ namespace RulZ.ImageTournament
             _bar.Dispose();
             _bottom.Dispose();
             _tips.Dispose();
+            _bigFont.Dispose();
+            _statusFont.Dispose();
         }
 
         RoundButton MakeButton(string text, string tip)
@@ -224,7 +227,7 @@ namespace RulZ.ImageTournament
             b.MinimumSize = Size.Empty;
             b.Radius = 10;
             b.Dock = DockStyle.Fill;
-            b.Font = Theme.Font(13f, FontStyle.Bold);
+            b.Font = _bigFont;
             return b;
         }
 
@@ -248,8 +251,6 @@ namespace RulZ.ImageTournament
                 TextAlign = ContentAlignment.MiddleCenter,
                 Anchor = AnchorStyles.Left,
             };
-            // The selected toggle is red, so its text uses the on-accent color.
-            c.CheckedChanged += delegate { c.ForeColor = c.Checked ? Theme.OnAccent : Theme.Text; };
             c.Click += delegate { Form.FocusView(); };
             _toggles.Add(c);
             _tips.SetToolTip(c, tip);
@@ -300,7 +301,7 @@ namespace RulZ.ImageTournament
             foreach (var c in _toggles)
             {
                 c.BackColor = Theme.Control;
-                c.ForeColor = c.Checked ? Theme.OnAccent : Theme.Text;
+                c.ForeColor = Theme.Text; // the selected one is drawn in OnAccent
                 c.FlatAppearance.BorderColor = Theme.Border;
                 c.FlatAppearance.CheckedBackColor = Theme.AccentFill;
                 c.FlatAppearance.MouseOverBackColor = Theme.Hover;
