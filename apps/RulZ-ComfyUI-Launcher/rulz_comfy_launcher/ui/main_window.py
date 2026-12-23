@@ -26,7 +26,7 @@ from ..command import (ENV_DUMP_SCRIPT, LOG_PREFIX, build_introspection_script, 
                        taken_gpu_uuids, validate, validate_together)
 from ..control import StartResult
 from ..detachedrun import DetachedRecords, config_scope, records_path
-from ..gpus import GpuMonitor
+from ..gpus import GpuMonitor, without_vendor
 from ..gpus import read_once as read_gpus_once
 from ..httpcontrol import HttpControlService
 from ..idle import IdleTracker
@@ -151,12 +151,7 @@ def _device_label(name: str) -> str:
             text = rest
     if " : " in text:
         text = text.split(" : ", 1)[0]
-    text = text.strip()
-    for prefix in ("NVIDIA GeForce ", "NVIDIA "):
-        if text.startswith(prefix):
-            text = text[len(prefix):]
-            break
-    return text or "GPU"
+    return without_vendor(text.strip()) or "GPU"
 
 
 def gpu_summary(profile: Profile) -> str:
@@ -401,7 +396,7 @@ class PreferencesDialog(QDialog):
         self.new_token_button.setToolTip("Replace the token now, also in the running service, even if you "
                                          "press Cancel. Programs that use the old one are refused from now "
                                          "on.")
-        self.new_token_button.clicked.connect(lambda: self._make_token(replace=True))
+        self.new_token_button.clicked.connect(lambda: self._make_token())
         row = QHBoxLayout()
         row.setSpacing(6)
         row.addWidget(self.token_field, 1)
@@ -449,10 +444,9 @@ class PreferencesDialog(QDialog):
             self._token = self.pending_token = httpcontrol.make_token()
         self._refresh_control()
 
-    def _make_token(self, replace: bool):
+    def _make_token(self):
         try:
-            token = (httpcontrol.new_token(self.token_file) if replace
-                     else httpcontrol.ensure_token(self.token_file))
+            token = httpcontrol.new_token(self.token_file)
         except httpcontrol.PrivateFileError as exc:
             self._token_error = f"The token file could not be made readable only by you: {exc}"
         except OSError as exc:
@@ -522,6 +516,7 @@ class MainWindow(QMainWindow):
         self.catalogs: dict[str, Catalog] = {}
         self._catalog_busy: set[str] = set()
         self._catalog_tried: set[str] = set()
+        self._preview_cards: dict[str, int] | None = None   # the cards at the last reading (uuid -> index)
         self._env_busy: set[str] = set()   # profile ids whose ~/.bashrc import is running
         self._catalog_path = self.store.path.with_name("catalogs.json")
         self._current: Profile | None = None
@@ -548,6 +543,7 @@ class MainWindow(QMainWindow):
         self._autostart_waiting: set[str] = set()
         self._autostart_ids: list[str] | None = None   # remembered by begin_autostart
         self._autostart_refused: list[str] = []
+        self._autostart_held: set[str] = set()   # ticked, but still "Checking" when the others started
         self._quit_keeps_detached = False   # this exit leaves the servers that keep running alone
         self._orphans_told: set[str] = set()   # re-attached servers whose configuration was deleted
 
@@ -642,6 +638,9 @@ class MainWindow(QMainWindow):
         sidebar = QWidget()
         sidebar.setObjectName("sidebar")
         sidebar.setMinimumWidth(330)
+        # Every part goes into its parent before it is filled: Qt styles a finished part all over again when it is
+        # moved into another widget.
+        splitter.addWidget(sidebar)
         side = QVBoxLayout(sidebar)
         side.setContentsMargins(0, 18, 0, 12)
         side.setSpacing(8)
@@ -723,10 +722,10 @@ class MainWindow(QMainWindow):
         row.addWidget(about)
         bottom.addLayout(row)
         side.addLayout(bottom)
-        splitter.addWidget(sidebar)
 
         # ---- main area -----------------------------------------------------
         main = QWidget()
+        splitter.addWidget(main)
         column = QVBoxLayout(main)
         column.setContentsMargins(16, 12, 6, 0)
         column.setSpacing(6)
@@ -768,6 +767,7 @@ class MainWindow(QMainWindow):
         column.addLayout(header)
 
         self.tabs = QTabWidget()
+        column.addWidget(self.tabs, 1)
         self.editor = ProfileEditor()
         self.editor.changed.connect(self._on_profile_edited)
         self.editor.refresh_catalog_requested.connect(lambda: self._request_catalog(self._current, True))
@@ -776,6 +776,7 @@ class MainWindow(QMainWindow):
 
         log_page = QWidget()
         log_page.setObjectName("page")
+        self.tabs.addTab(log_page, "Log")
         log_layout = QVBoxLayout(log_page)
         log_layout.setContentsMargins(0, 8, 10, 10)
         log_layout.setSpacing(6)
@@ -818,9 +819,6 @@ class MainWindow(QMainWindow):
         self.log_stack.addWidget(self._empty_log)
         self.log_stack.currentChanged.connect(self._on_log_shown)
         log_layout.addWidget(self.log_stack, 1)
-        self.tabs.addTab(log_page, "Log")
-        column.addWidget(self.tabs, 1)
-        splitter.addWidget(main)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
         splitter.setSizes([340, 940])
@@ -893,7 +891,7 @@ class MainWindow(QMainWindow):
             self._ensure_log(profile_id)
 
         def catalog_for(snapshot: Profile) -> Catalog:
-            return self.catalog_for(self.store.find(snapshot.id) or snapshot)
+            return self.catalog_for(snapshot)   # the settings it runs with, not later edits
 
         self.manager.reattach(catalog_for, self.store.settings.stop_timeout)
 
@@ -982,6 +980,11 @@ class MainWindow(QMainWindow):
         self._autostart_ids = None
         if ids is None:
             ids = [p.id for p in self.store.profiles if p.checked]
+        # A server the last launcher left running may still be looked for: whether it has to be started is
+        # known when that check is done (_on_state_changed).
+        self._autostart_held = {p.id for p in self.store.profiles
+                                if p.id in ids and p.checked and self._is_checking(p.id)
+                                and (answered or p.is_windows)}
         checked = [p for p in self.store.profiles
                    if p.id in ids and p.checked and not self.manager.is_busy(p.id)]
         if not answered:
@@ -993,8 +996,18 @@ class MainWindow(QMainWindow):
             self._tray_notice(message)
             if not checked:
                 return
-        if not checked:
-            return
+        if checked:
+            self._autostart(checked)
+
+    def _autostart_after_check(self, profile_id: str) -> None:
+        """The check of a ticked configuration that was held back is done: start it when its server is gone,
+        unless the user stopped or unticked it meanwhile."""
+        profile, inst = self.store.find(profile_id), self.manager.instance(profile_id)
+        if (self.control_available() and profile is not None and profile.checked
+                and not self.manager.is_busy(profile_id) and not (inst is not None and inst.stop_requested)):
+            self._autostart([profile])
+
+    def _autostart(self, checked: list[Profile]) -> None:
         result = self.start_unattended(checked, control.SOURCE_AUTOSTART)
         if result.unavailable:
             if result.message:   # a start question is open in the window; closing says nothing
@@ -1008,8 +1021,8 @@ class MainWindow(QMainWindow):
                 self._on_output(profile.id, f"\n{LOG_PREFIX}Not started at sign-in: {' '.join(reasons)}\n")
         # A batch starts one after the other and each queued one is checked again right before it starts
         # (it can still be refused then): the tray message waits until none is waiting any more.
-        self._autostart_waiting = {pid for pid in result.started if self.manager.state(pid) == State.QUEUED}
-        self._autostart_refused = names
+        self._autostart_waiting |= {pid for pid in result.started if self.manager.state(pid) == State.QUEUED}
+        self._autostart_refused += names
         self._autostart_notice_if_done()
         if result.started:
             self.statusBar().showMessage(f"Started at sign-in: {len(result.started)}.", 10000)
@@ -1253,6 +1266,7 @@ class MainWindow(QMainWindow):
             return
         index = self.store.profiles.index(profile)
         self.store.remove(profile)
+        self.manager.forget(profile.id)
         log = self._logs.pop(profile.id, None)
         if log is not None:
             self.log_stack.removeWidget(log)
@@ -1377,7 +1391,7 @@ class MainWindow(QMainWindow):
         gpus = self.gpu_monitor.gpus()
         python = None
         if profile.is_windows and not winlaunch.on_network_share(profile):   # no share lookups while typing
-            found = winlaunch.python_for(profile)
+            found = self.editor.python_choice(profile) or winlaunch.python_for(profile)
             python = found.path or None
         command = preview_command(profile, catalog, self.gpu_monitor.index_by_uuid(), python=python)
         self.editor.set_preview(command, validate(profile, catalog, gpus))
@@ -1719,38 +1733,33 @@ class MainWindow(QMainWindow):
         text, whether it answers (null until known and when it is not running) and its tick."""
         entries = []
         for profile in self.store.profiles:
-            state = self.manager.state(profile.id)
             inst = self.manager.instance(profile.id)
             active = inst is not None and inst.active and inst.profile is not None
-            running = state == State.RUNNING
-            responding = self._responding.get(profile.id) if running else None
-            status = self._statuses.get(profile.id) if running and responding is not False else None
-            entries.append({
-                "name": profile.name,
-                "id": profile.id,
-                "state": state.value.lower(),
-                "port": inst.profile.port if active else profile.port,
-                "url": inst.url if active and inst.url else instance_url(profile),
-                "status": status.text() if status is not None else None,
-                "responding": responding,
-                "checked": bool(profile.checked),
-            })
+            entries.append(self._status_entry(
+                profile.id, profile.name, inst.profile.port if active else profile.port,
+                inst.url if active and inst.url else instance_url(profile), bool(profile.checked)))
         for inst in self._orphans():
             # A re-attached server whose configuration was deleted: listed so it can be seen and stopped.
-            running = inst.state == State.RUNNING
-            responding = self._responding.get(inst.profile_id) if running else None
-            status = self._statuses.get(inst.profile_id) if running and responding is not False else None
-            entries.append({
-                "name": f"{inst.profile.name} (configuration deleted)",
-                "id": inst.profile_id,
-                "state": self.manager.state(inst.profile_id).value.lower(),
-                "port": inst.profile.port,
-                "url": inst.url or instance_url(inst.profile),
-                "status": status.text() if status is not None else None,
-                "responding": responding,
-                "checked": False,
-            })
+            entries.append(self._status_entry(
+                inst.profile_id, f"{inst.profile.name} (configuration deleted)", inst.profile.port,
+                inst.url or instance_url(inst.profile), False))
         return entries
+
+    def _status_entry(self, profile_id: str, name: str, port: int, url: str, checked: bool) -> dict:
+        state = self.manager.state(profile_id)
+        running = state == State.RUNNING
+        responding = self._responding.get(profile_id) if running else None
+        status = self._statuses.get(profile_id) if running and responding is not False else None
+        return {
+            "name": name,
+            "id": profile_id,
+            "state": state.value.lower(),
+            "port": port,
+            "url": url,
+            "status": status.text() if status is not None else None,
+            "responding": responding,
+            "checked": checked,
+        }
 
     def _settle_start(self, check, cannot_title: str, ask_title: str, ok_text: str):
         """Run ``check`` and ask about its warnings until the answer still holds. Returns its payload, or
@@ -1924,6 +1933,9 @@ class MainWindow(QMainWindow):
         if profile_id in self._autostart_waiting and self.manager.state(profile_id) != State.QUEUED:
             self._autostart_waiting.discard(profile_id)   # it left the queue: started, or stopped by the user
             self._autostart_notice_if_done()
+        if profile_id in self._autostart_held and not self._is_checking(profile_id):
+            self._autostart_held.discard(profile_id)
+            QTimer.singleShot(0, self, lambda: self._autostart_after_check(profile_id))
         self._sync_status(profile_id, inst)
         was_active = profile_id in self._was_active
         is_active = inst is not None and inst.active
@@ -2069,7 +2081,12 @@ class MainWindow(QMainWindow):
         gpus = self.gpu_monitor.gpus()
         self.gpu_strip.set_gpus(gpus)
         self.editor.set_gpus(gpus)
-        if self._current is not None and self._current.gpus:
+        # The preview and its checks use which cards there are, not how busy they are (read every 2 seconds).
+        cards = self.gpu_monitor.index_by_uuid()
+        changed, self._preview_cards = cards != self._preview_cards, cards
+        # A Windows configuration's preview also shows the Python found on disk, which can appear meanwhile.
+        profile = self._current
+        if profile is not None and profile.gpus and (changed or profile.is_windows):
             self._refresh_preview()
 
     def _sync_ram_monitor(self):
@@ -2429,53 +2446,59 @@ class MainWindow(QMainWindow):
         dialog = PreferencesDialog(self.store.settings, self, control_service=self.control_http,
                                    token_file=self._control_token_path(),
                                    startup_state=self._startup_state())
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            settings = self.store.settings
-            chosen = dialog.theme.currentData()
-            if chosen != settings.theme:
-                self.set_theme(chosen)
-            settings.stagger_seconds = dialog.stagger.value()
-            settings.stop_timeout = dialog.stop_timeout.value()
-            settings.log_max_lines = dialog.log_lines.value()
-            self.manager.set_stagger_seconds(settings.stagger_seconds)
-            settings.notify_ready = dialog.notify_ready.isChecked()
-            settings.notify_crash = dialog.notify_crash.isChecked()
-            settings.notify_stopped = dialog.notify_stopped.isChecked()
-            settings.ram_notify = dialog.ram_notify.isChecked()
-            settings.ram_warn_percent = dialog.ram_warn.value()
-            settings.log_file_max_mb = dialog.log_file_max_mb.value()
-            settings.log_files_keep = dialog.log_files_keep.value()
-            if self.ram_monitor.running and self.ram_monitor.last is not None:
-                self.ram_bar.set_info(self.ram_monitor.last, settings.ram_warn_percent)
-            for log in self._logs.values():
-                log.setMaximumBlockCount(settings.log_max_lines)
-            self.manager.set_log_lines(settings.log_max_lines)
-            if dialog.close_to_tray.isEnabled():
-                self._set_close_to_tray(dialog.close_to_tray.isChecked())
-            if dialog.control_enabled is not None:
-                settings.control_http_enabled = dialog.control_enabled.isChecked()
-                settings.control_http_port = dialog.control_port.value()
-                saved = True
-                if settings.control_http_enabled and dialog.pending_token:
-                    # The token shown (and maybe copied) when the box was ticked; saved only now, on OK.
-                    try:
-                        httpcontrol.save_token(self._control_token_path(), dialog.pending_token)
-                    except OSError as exc:
-                        # Never another token in its place: the one the user copied would not work. Off,
-                        # and why, in Preferences (state line), the status bar and the tray. The setting is
-                        # off too, so neither the next start nor the next OK makes a token nobody was shown;
-                        # ticking the box again shows a new one.
-                        saved = False
-                        settings.control_http_enabled = False
-                        reason = f"its token could not be saved ({exc})"
-                        self.control_http.fail(reason)
-                        self._control_http_failed(f"The control service is off: {reason}.")
-                if saved:
-                    self._apply_control_http()
-            if dialog.start_with_windows is not None:
-                settings.autostart_checked = dialog.autostart_checked.isChecked()
-                self._apply_startup_choice(dialog.startup_state, dialog.start_with_windows.isChecked())
-            self._schedule_save()
+        try:
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                self._apply_preferences(dialog)
+        finally:
+            dialog.deleteLater()   # a child of the window: it would stay until the launcher closes
+
+    def _apply_preferences(self, dialog: PreferencesDialog):
+        settings = self.store.settings
+        chosen = dialog.theme.currentData()
+        if chosen != settings.theme:
+            self.set_theme(chosen)
+        settings.stagger_seconds = dialog.stagger.value()
+        settings.stop_timeout = dialog.stop_timeout.value()
+        settings.log_max_lines = dialog.log_lines.value()
+        self.manager.set_stagger_seconds(settings.stagger_seconds)
+        settings.notify_ready = dialog.notify_ready.isChecked()
+        settings.notify_crash = dialog.notify_crash.isChecked()
+        settings.notify_stopped = dialog.notify_stopped.isChecked()
+        settings.ram_notify = dialog.ram_notify.isChecked()
+        settings.ram_warn_percent = dialog.ram_warn.value()
+        settings.log_file_max_mb = dialog.log_file_max_mb.value()
+        settings.log_files_keep = dialog.log_files_keep.value()
+        if self.ram_monitor.running and self.ram_monitor.last is not None:
+            self.ram_bar.set_info(self.ram_monitor.last, settings.ram_warn_percent)
+        for log in self._logs.values():
+            log.set_max_lines(settings.log_max_lines)
+        self.manager.set_log_lines(settings.log_max_lines)
+        if dialog.close_to_tray.isEnabled():
+            self._set_close_to_tray(dialog.close_to_tray.isChecked())
+        if dialog.control_enabled is not None:
+            settings.control_http_enabled = dialog.control_enabled.isChecked()
+            settings.control_http_port = dialog.control_port.value()
+            saved = True
+            if settings.control_http_enabled and dialog.pending_token:
+                # The token shown (and maybe copied) when the box was ticked; saved only now, on OK.
+                try:
+                    httpcontrol.save_token(self._control_token_path(), dialog.pending_token)
+                except OSError as exc:
+                    # Never another token in its place: the one the user copied would not work. Off,
+                    # and why, in Preferences (state line), the status bar and the tray. The setting is
+                    # off too, so neither the next start nor the next OK makes a token nobody was shown;
+                    # ticking the box again shows a new one.
+                    saved = False
+                    settings.control_http_enabled = False
+                    reason = f"its token could not be saved ({exc})"
+                    self.control_http.fail(reason)
+                    self._control_http_failed(f"The control service is off: {reason}.")
+            if saved:
+                self._apply_control_http()
+        if dialog.start_with_windows is not None:
+            settings.autostart_checked = dialog.autostart_checked.isChecked()
+            self._apply_startup_choice(dialog.startup_state, dialog.start_with_windows.isChecked())
+        self._schedule_save()
 
     def _startup_paths(self) -> tuple[Path, Path]:
         """This launcher's config file and the default one: a launcher with ``--config`` has its own
@@ -2563,7 +2586,8 @@ class MainWindow(QMainWindow):
             self._sync_polling()
             self.watcher.check_now()
         if self.isMinimized():
-            self.showNormal()
+            # Not showNormal(): that also ends "maximized".
+            self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
         self.show()
         self.raise_()
         self.activateWindow()
@@ -2672,6 +2696,7 @@ class MainWindow(QMainWindow):
         # Another program can cancel the logoff, and Qt does not report that. If the launcher is
         # still running a minute later, the session went on: back to normal closing.
         QTimer.singleShot(self.SESSION_CANCEL_MS, self, self._session_end_cancelled)
+        self.editor.env.commit_edit()
         self._save_timer.stop()
         self._page_opener.stop()
         self._save_now()
@@ -2702,6 +2727,8 @@ class MainWindow(QMainWindow):
     def _session_end_cancelled(self):
         if not self._closing_for_real:
             self._session_ending = False
+            if not self._quitting:
+                self._page_opener.resume()
 
     def _begin_quit(self, keep_detached: bool = False):
         """Stop the servers and exit once they have stopped. ``keep_detached``: leave the servers that keep
@@ -2752,6 +2779,7 @@ class MainWindow(QMainWindow):
         self._quitting = True
         self.control_http.stop()
         self._page_opener.stop()
+        self.editor.env.commit_edit()   # the title bar's X does not take the focus from an open cell
         while not self._save_now():
             self.setEnabled(True)
             answer = QMessageBox.warning(

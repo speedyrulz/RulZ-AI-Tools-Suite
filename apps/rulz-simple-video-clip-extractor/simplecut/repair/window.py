@@ -10,6 +10,7 @@ undo methods); file browsing, saving images, guides and video playback are left 
 """
 from __future__ import annotations
 
+import copy
 import traceback
 
 import numpy as np
@@ -139,6 +140,8 @@ class AdjustmentsWindow(QDialog):
     MODULE_NAMES = {"distortion": "Distortion", "volume": "Volume deformation", "perspective": "Perspective",
                     "warp": "Reshape", "horizon": "Horizon", "crop": "Crop", "tiltshift": "Miniature effect",
                     "": "Edit"}
+    # the fields Preview sets for the two tools that have it
+    PREVIEWED = {"perspective": ("mode", "lines", "enabled", "auto_angles"), "horizon": ("angle", "enabled")}
 
     def __init__(self, rgb: np.ndarray, corrections: Corrections | None = None, note: str = "", parent=None):
         super().__init__(parent)
@@ -167,6 +170,7 @@ class AdjustmentsWindow(QDialog):
         self.signals.before.connect(self._before_done)
         self._before_busy = False
         self.gen = 0
+        self._job_key = self._shown_key = None   # what the running render, and the picture on screen, are of
         self.busy = False
         self.pending = None
         self.last_result = None
@@ -393,6 +397,10 @@ class AdjustmentsWindow(QDialog):
             except (RuntimeError, TypeError):
                 pass
         super().done(r)
+        # The closed window sits in reference cycles until Python's next full collection, which can
+        # be many edits away: give up the frame and its renders now. (A running job has its own reference.)
+        self.renderer = self.last_result = self.before_cache = None
+        self.view.set_image(None)
 
     def keyPressEvent(self, e):
         if e.key() in (Qt.Key_Return, Qt.Key_Enter):
@@ -454,6 +462,12 @@ class AdjustmentsWindow(QDialog):
     def edited(self, module: str, commit: bool):
         if commit:
             self.commit(module)
+            ov = self.view.overlay
+            if module != "crop" and isinstance(ov, CropOverlay):
+                # the empty areas moved under the open crop box
+                self._crop_valid = self.renderer.validity_mask(self.c, cells=300)
+                ov.r = self._crop_constrain(ov.r)
+                ov.update()
         self.request_render(draft=not commit)
 
     def commit(self, module: str = ""):
@@ -465,6 +479,9 @@ class AdjustmentsWindow(QDialog):
         self._update_actions()
 
     def restore(self, c: Corrections):
+        # Called from inside undo() / redo(): what the open tool changed must not be committed,
+        # because a push there deletes the command that is running (a crash).
+        self.committed = self.c.copy()
         self.finish_tool(apply=False, restore=False)
         self.c = c.copy()
         self.committed = c.copy()
@@ -498,18 +515,24 @@ class AdjustmentsWindow(QDialog):
         self.render_timer.start()
         if draft:
             self.hq_timer.start()
+        else:
+            self.hq_timer.stop()     # this is the full render it was waiting to ask for
 
     def _kick_render(self):
         if self.busy or self.pending is None or self._closing:
             return
         draft = self.pending
         self.pending = None
-        self.busy = True
-        self.gen += 1
-        side = DRAFT_SIDE if draft else None
-        self.pool.start(RenderJob(self.gen, self.renderer, self.c.copy(), self.render_upto(), side, self.signals))
         if self.b_compare.isChecked():
             self._ensure_before()
+        side = DRAFT_SIDE if draft else None
+        key = (self.c.to_dict(), self.render_upto(), side)
+        if key == self._shown_key:
+            return      # exactly this picture is on screen already
+        self.busy = True
+        self.gen += 1
+        self._job_key = key
+        self.pool.start(RenderJob(self.gen, self.renderer, self.c.copy(), key[1], side, self.signals))
 
     def _ensure_before(self):
         """Start rendering the original off the UI thread (one at a time); _before_done shows it."""
@@ -535,7 +558,7 @@ class AdjustmentsWindow(QDialog):
         if err is not None:
             self.show_status(f"This frame can't be processed with these settings: {err}")
         elif res is not None and gen == self.gen:
-            self.last_result = res
+            self.last_result, self._shown_key = res, self._job_key
             self._show_result(res)
         if self.pending is not None:
             self.render_timer.start()
@@ -700,7 +723,8 @@ class AdjustmentsWindow(QDialog):
             elif tool == "crop" and isinstance(ov, CropOverlay):
                 self.c.crop.rect, self.c.crop.auto, self.c.crop.enabled = list(ov.r), False, True
         elif restore and self.tool_snapshot is not None:
-            self.c = self.tool_snapshot.copy()
+            # only the tool's own module: palette edits made while it was open stay
+            setattr(self.c, tool, getattr(self.tool_snapshot, tool))
         self.tool = None
         self.tool_snapshot = None
         self.previewing = False
@@ -720,6 +744,14 @@ class AdjustmentsWindow(QDialog):
         self.commit(tool)
         self.request_render(draft=False)
         self._update_actions()
+
+    def switch_off_tool(self):
+        """The panel's switch of the open tool's module was turned off: close the tool, or
+        applying it later (Save) would switch the module on again."""
+        if self.previewing:
+            self._preview(False)
+        getattr(self.c, self.tool[0]).enabled = False
+        self.finish_tool(apply=False, restore=False)
 
     def apply_tool(self):
         if self.tool:
@@ -779,18 +811,26 @@ class AdjustmentsWindow(QDialog):
         ov = self.view.overlay
         pane = self.panes[tool]
         if on:
-            self._pre_preview = self.c.copy()
+            before = copy.copy(getattr(self.c, tool))
             if tool == "perspective":
                 p = self.c.perspective
                 p.mode, p.lines, p.enabled, p.auto_angles = key, ov.value(), True, None
             else:
                 a = ov.angle(self.renderer.frame(self.c.orientation).aspect)
                 self.c.horizon.angle, self.c.horizon.enabled = float(np.clip(a, -90, 90)), True
+            self._pre_preview = before, copy.copy(getattr(self.c, tool))
             ov.setVisible(False)
         else:
             if self._pre_preview is not None:
-                self.c = self._pre_preview
+                # Take back only what the preview set: other values may have been edited in the
+                # palette meanwhile, and so may the previewed angle itself (then it stays).
+                before, shown = self._pre_preview
                 self._pre_preview = None
+                p, names = getattr(self.c, tool), self.PREVIEWED[tool]
+                if all(getattr(p, n) == getattr(shown, n) for n in names):
+                    for n in names:
+                        setattr(p, n, getattr(before, n))
+                self.dock.panels[tool].load()
             ov.setVisible(True)
         self.previewing = on
         pane.preview.setChecked(on)
@@ -816,6 +856,8 @@ class AdjustmentsWindow(QDialog):
                                                  "automatically. Draw lines with the tools next to Auto instead.")
             self.dock.panels["perspective"].load()
             return
+        if p.mode != "auto":        # Auto off goes back to the lines drawn by hand
+            p.drawn_mode = p.mode if p.lines else ""
         p.mode, p.auto_angles, p.enabled = "auto", angles, True
         self.dock.panels["perspective"].load()
         self.edited("perspective", commit=True)
@@ -897,12 +939,13 @@ class AdjustmentsWindow(QDialog):
         if old is not None:
             # resample the existing displacement onto the new grid
             st = WarpStage(old)
-            gu, gv = np.meshgrid(np.linspace(0, 1, cols + 1), np.linspace(0, 1, rows + 1))
-            du, dv = st.grid_sample(gu, gv)
+            du, dv = st.grid_sample(np.linspace(0, 1, cols + 1), np.linspace(0, 1, rows + 1))
             w.disp = np.dstack([du, dv]).tolist()
         ov = self.view.overlay
         if isinstance(ov, WarpOverlay):
             ov.set_grid(rows, cols, w.disp)
+            if ov.mode == "anamorph":   # the new grid already holds what the sliders did
+                self.float_opts.reset_anamorph()
         self.dock.panels["warp"].load()
         self.edited("warp", commit=True)
 

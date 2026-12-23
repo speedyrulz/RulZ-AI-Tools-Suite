@@ -17,6 +17,13 @@ from . import theme
 from .common import Segmented, button, circle_pixmap, face_image, label, plural
 
 
+def run(dlg: QDialog) -> bool:
+    try:
+        return dlg.exec() == QDialog.Accepted
+    finally:
+        dlg.deleteLater()
+
+
 class _Base(QDialog):
     def __init__(self, parent: QWidget | None, title: str, width: int = 420):
         super().__init__(parent)
@@ -60,7 +67,7 @@ def ask_text(parent, title: str, prompt: str, text: str = "", ok_text: str = "Sa
     dlg.lay.addWidget(edit)
     dlg.add_buttons(ok_text)
     edit.returnPressed.connect(dlg.accept)
-    return edit.text().strip() if dlg.exec() == QDialog.Accepted else None
+    return edit.text().strip() if run(dlg) else None
 
 
 def confirm(parent, title: str, text: str, ok_text: str = "OK", danger: bool = False) -> bool:
@@ -69,7 +76,7 @@ def confirm(parent, title: str, text: str, ok_text: str = "OK", danger: bool = F
     lb.setWordWrap(True)
     dlg.lay.addWidget(lb)
     dlg.add_buttons(ok_text, danger=danger)
-    return dlg.exec() == QDialog.Accepted
+    return run(dlg)
 
 
 def undo_hint(parent, otherwise: str = "") -> str:
@@ -84,7 +91,7 @@ def undo_hint(parent, otherwise: str = "") -> str:
 
 
 def info(parent, title: str, text: str, *, send: tuple[str, object] | None = None) -> None:
-    info_dialog(parent, title, text, send=send).exec()
+    run(info_dialog(parent, title, text, send=send))
 
 
 def info_dialog(parent, title: str, text: str, *, send: tuple[str, object] | None = None) -> QDialog:
@@ -251,7 +258,7 @@ class TransferDialog(_Base):
 def ask_transfer(parent, db: Database, count: int, has_videos: bool = False) -> tuple[str, bool] | None:
     """Ask where to copy or move ``count`` photos: (folder, keep the originals) or None."""
     dlg = TransferDialog(parent, db, count, has_videos)
-    return dlg.result_value if dlg.exec() == QDialog.Accepted else None
+    return dlg.result_value if run(dlg) else None
 
 
 def _has_videos(db: Database) -> bool:
@@ -482,7 +489,7 @@ class TrainingExportDialog(_ExportDialog):
 
 def ask_training_export(parent, db: Database, person: Person) -> tuple[str, "export.TrainingOptions"] | None:
     dlg = TrainingExportDialog(parent, db, person)
-    return dlg.result_value if dlg.exec() == QDialog.Accepted else None
+    return dlg.result_value if run(dlg) else None
 
 
 class FamilyExportDialog(_ExportDialog):
@@ -515,7 +522,7 @@ class FamilyExportDialog(_ExportDialog):
 
 def ask_family_export(parent, db: Database, person: Person) -> str | None:
     dlg = FamilyExportDialog(parent, db, person)
-    return dlg.result_value if dlg.exec() == QDialog.Accepted else None
+    return dlg.result_value if run(dlg) else None
 
 
 class PersonPicker(_Base):
@@ -557,6 +564,7 @@ class PersonPicker(_Base):
         row = QHBoxLayout()
         row.addStretch(1)
         cancel = button("Cancel")
+        cancel.setAutoDefault(False)  # Enter with nothing to choose must not press it
         cancel.clicked.connect(self.reject)
         row.addWidget(cancel)
         self.lay.addLayout(row)
@@ -632,7 +640,7 @@ class PersonPicker(_Base):
 def pick_person(parent, db: Database, **kw) -> int | None:
     """Show the picker and return a person id (creating the person if a new name was typed)."""
     dlg = PersonPicker(parent, db, **kw)
-    if dlg.exec() != QDialog.Accepted or not dlg.result_value:
+    if not run(dlg) or not dlg.result_value:
         return None
     kind, value = dlg.result_value
     return db.create_person(value) if kind == "new" else value
@@ -688,7 +696,7 @@ def merge_people(parent, db: Database, person_ids: list[int]) -> int | None:
         dlg.lay.addWidget(lst)
         dlg.add_buttons("Merge")
         lst.itemDoubleClicked.connect(lambda _: dlg.accept())
-        if dlg.exec() != QDialog.Accepted:
+        if not run(dlg):
             return None
         target = db.person(lst.currentItem().data(Qt.UserRole))
     elif not confirm(parent, "Merge people",
@@ -710,7 +718,7 @@ def merge_into(parent, db: Database, person_id: int) -> int | None:
         return None
     t = db.person(target)
     a, b = (p.display_name if p else "this person"), (t.display_name if t else "this person")
-    keep = (p.name if p and p.name else None) or (t.name if t else None)  # the name the merged person keeps
+    keep = (t.name if t else None) or (p.name if p else None)  # the name the merged person keeps, see below
     if not confirm(parent, "Merge people",
                    f"Merge “{a}” and “{b}”? The two become one person"
                    + (f" named “{keep}”." if keep else ".")
@@ -755,6 +763,7 @@ class AlbumPicker(_Base):
         row = QHBoxLayout()
         row.addStretch(1)
         cancel = button("Cancel")
+        cancel.setAutoDefault(False)  # Enter with nothing to choose must not press it
         cancel.clicked.connect(self.reject)
         row.addWidget(cancel)
         self.lay.addLayout(row)
@@ -804,7 +813,7 @@ class AlbumPicker(_Base):
 def pick_album(parent, db: Database, count: int) -> int | None:
     """Show the album picker and return an album id (making the album if a new name was typed)."""
     dlg = AlbumPicker(parent, db, count)
-    if dlg.exec() != QDialog.Accepted or not dlg.result_value:
+    if not run(dlg) or not dlg.result_value:
         return None
     kind, value = dlg.result_value
     if kind == "album":
@@ -965,7 +974,7 @@ class ThemeChoiceDialog(QDialog):
 def choose_theme_first_run() -> bool:
     """Shows the "Choose your look" dialog, saves and applies the result. Closing it = Dark."""
     dlg = ThemeChoiceDialog()
-    dark = dlg.chosen_dark() if dlg.exec() == QDialog.Accepted else True
+    dark = dlg.chosen_dark() if run(dlg) else True
     theme.save_choice(dark)
     theme.apply(QApplication.instance(), dark)
     return dark

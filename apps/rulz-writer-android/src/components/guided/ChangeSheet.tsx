@@ -3,6 +3,7 @@ import { acceptedIndexes, allDecided, changeRows, type ChangeChoice } from '../.
 import { wordDiff } from '../../lib/wordDiff'
 import { cn } from '../../lib/format'
 import { useGuidedScene } from '../../stores/guidedScene'
+import { DiffText } from '../DiffText'
 import { Button, Sheet } from '../ui'
 import { Line } from './SceneSheet'
 
@@ -24,7 +25,7 @@ export function ChangeSheet() {
     if (open && baseId && texts[baseId] === undefined) void loadText(baseId)
   }, [open, baseId, texts, loadText])
   const base = baseId ? texts[baseId] : undefined
-  const rows = useMemo(() => (change && base !== undefined ? changeRows(change, base) : []), [change, base])
+  const rows = useMemo(() => (open && change && base !== undefined ? changeRows(change, base).map((r) => ({ ...r, parts: wordDiff(r.old, r.next) })) : []), [open, change, base])
   const count = change?.edits.length ?? 0
   const sameBase = !!change && change.baseVersionId === activeVersion
 
@@ -63,24 +64,11 @@ export function ChangeSheet() {
         {base !== undefined && count === 0 && <Line>The AI found nothing to change.</Line>}
         {rows.map((r) => {
           const choice = choices[r.index]
-          const parts = wordDiff(r.old, r.next)
           return (
             <section key={r.index} className={cn('space-y-2 rounded-2xl border bg-panel-2 p-3', choice === 'new' ? 'border-ok/50' : choice === 'keep' ? 'border-border-strong' : 'border-border')}>
               <p className="text-[12.5px] text-faint">Paragraph {r.paragraph + 1}</p>
               <p className="text-[14.5px] leading-relaxed whitespace-pre-wrap">
-                {parts.map((p, i) =>
-                  p.kind === 'same' ? (
-                    <span key={i}>{p.text}</span>
-                  ) : p.kind === 'add' ? (
-                    <ins key={i} className="rounded bg-ok/15 text-ok no-underline">
-                      {p.text}
-                    </ins>
-                  ) : (
-                    <del key={i} className="rounded bg-danger/10 text-danger">
-                      {p.text}
-                    </del>
-                  )
-                )}
+                <DiffText parts={r.parts} />
               </p>
               <div className="grid grid-cols-2 gap-2">
                 <Button size="sm" variant={choice === 'keep' ? 'primary' : 'secondary'} aria-pressed={choice === 'keep'} onClick={() => set(r.index, 'keep')}>

@@ -54,8 +54,9 @@ def test_a_known_shape_set_matches_a_hand_count():
     # bytes per parameter: fp32 weight + gradient + AdamW's two fp32 moments + the average's fp32 shadow
     assert runplan.bytes_per_param("adamw", ema=True) == 20
     assert runplan.bytes_per_param("adamw8bit", ema=False) == 10
-    assert runplan.bytes_per_param("automagic4", ema=False, polarity_history=16) == 10
-    assert runplan.bytes_per_param("keel", ema=False, lookahead=True) == 13
+    assert runplan.bytes_per_param("automagic5", ema=False, polarity_history=16) == 9  # 1 byte of recent moves
+    assert runplan.bytes_per_param("automagic3", ema=False, polarity_history=16) == 10
+    assert runplan.bytes_per_param("keel5", ema=False, lookahead=True) == 13
 
 
 def test_the_count_agrees_with_the_adapter_the_trainer_builds():

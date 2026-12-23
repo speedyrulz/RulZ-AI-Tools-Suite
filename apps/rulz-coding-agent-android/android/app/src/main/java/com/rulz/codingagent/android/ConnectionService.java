@@ -14,6 +14,7 @@ import android.os.IBinder;
 import android.os.PowerManager;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
+import java.util.Objects;
 
 /**
  * Keeps the app's process (and so its connection to the computer) alive while the app is in the
@@ -65,13 +66,8 @@ public class ConnectionService extends Service {
         nm.createNotificationChannel(finished);
     }
 
-    /** The intent that opens the app; `what` tells it where to go (rulzagent://open/<what>). */
-    static Intent openIntent(Context context, String what) {
-        return openIntent(context, what, null);
-    }
-
     /**
-     * The intent that opens the app on one computer's notification: rulzagent://open/<what>?c=<computer id>, so the
+     * The intent that opens the app (`what` tells it where to go) on one computer's notification: rulzagent://open/<what>?c=<computer id>, so the
      * app chooses that computer first. Different computers give different PendingIntents (the data URI differs).
      */
     static Intent openIntent(Context context, String what, String computerId) {
@@ -88,12 +84,7 @@ public class ConnectionService extends Service {
             .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
     }
 
-    /** Opens the app; `what` tells it where to go (rulzagent://open/<what>). */
-    static PendingIntent openApp(Context context, String what, int requestCode) {
-        return openApp(context, what, null, requestCode);
-    }
-
-    /** Opens the app on a computer (see openIntent). */
+    /** Opens the app; `what` tells it where to go, on which computer (see openIntent). */
     static PendingIntent openApp(Context context, String what, String computerId, int requestCode) {
         return PendingIntent.getActivity(context, requestCode, openIntent(context, what, computerId), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
@@ -108,7 +99,7 @@ public class ConnectionService extends Service {
     }
 
     /** Tells the tile and the widget that the state changed (or that the connection stopped). */
-    private static void refreshSurfaces(Context context) {
+    static void refreshSurfaces(Context context) {
         try {
             AgentWidgetProvider.refresh(context);
             AgentTileService.refresh(context);
@@ -140,19 +131,22 @@ public class ConnectionService extends Service {
 
     /** Changes what the ongoing notification says. Works while the app is in the background. */
     static synchronized boolean update(Context context, String newTitle, String newText, String newState, String newProject, String newComputerId) {
+        String computer = newComputerId == null ? "" : newComputerId;
+        // The tile and the widget show only these: a new sentence in the notification changes nothing there.
+        boolean surfacesChanged = !Objects.equals(state, newState) || !Objects.equals(project, newProject) || !computerId.equals(computer);
         // Kept even while the service isn't running: the next start shows it.
         title = newTitle;
         text = newText;
         state = newState;
         project = newProject;
-        computerId = newComputerId == null ? "" : newComputerId;
+        computerId = computer;
         if (running == null || running.destroyed) return false;
         try {
             NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, build(running));
         } catch (SecurityException e) {
             // No permission to show notifications; the service keeps running anyway.
         }
-        refreshSurfaces(context.getApplicationContext());
+        if (surfacesChanged) refreshSurfaces(context.getApplicationContext());
         return true;
     }
 

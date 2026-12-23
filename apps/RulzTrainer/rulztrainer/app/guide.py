@@ -431,7 +431,6 @@ def block_swap_fit(cfg: TrainConfig, vram: float, quant: str,
     GB returned is still what the n blocks hold in system RAM."""
     from rulztrainer.measured import INFLIGHT_BLOCKS
 
-    fam = cfg.arch_name()
     quant = plan_quant(cfg, vram, quant)
     gb = model_gb_row(cfg).get(quant, 10.0)
     blocks = config_blocks(cfg)
@@ -457,7 +456,7 @@ def zimage_variant_of(variant: str, model_path: str) -> str:
 
 def turbo_lora_applies(cfg: TrainConfig) -> bool:
     """A turbo LoRA is attached for samples and probes: a file of the user's own, or "auto" for a family that has one
-    (ARCH_TURBO; the trainer downloads it). "auto" on a family without one (Z-Image, FLUX 3 Klein, FLUX.2 Klein 4B...)
+    (ARCH_TURBO; the trainer downloads it). "auto" on a family without one (Z-Image, FLUX 3 Klein, FLUX.2 Klein...)
     attaches nothing."""
     if not cfg.turbo_lora:
         # Wan 2.2 A14B: a Lightning file for the low-noise expert alone still attaches a turbo LoRA
@@ -568,7 +567,7 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
     klein2_4b = cfg.arch_name() == "flux2_klein4b"
     klein2 = cfg.arch_name() == "flux2_klein" or klein2_4b
     k2_note = " (measured on the 9B, reused for 4B)" if klein2_4b else ""
-    klein2_distilled = klein2 and get_arch(cfg).distilled_sample_model(cfg.sample_model_path or "")
+    klein2_distilled = klein2 and cfg.samples_on_distilled_model()  # the sampling model, or the trained one without it
     ideo = cfg.arch_name() == "ideogram4"
     ideo46 = cfg.arch_name() == "ideogram46"
     sdxl = cfg.arch_name() == "sdxl"
@@ -797,7 +796,7 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         elif subject and krea and cfg.network_type == "oft":
             r["isolation"] = (False, "with OFT on Krea 2 it added no likeness and went over the copy limit (one seed); "
                                      "turn it on if other people in your pictures pick up the subject's face")
-        else:
+        elif not cfg.finetune and "isolation" not in capabilities.rules_for(cfg.arch_name()):  # (validate refuses it)
             r["isolation"] = (bool(subject), "keeps the subject's face off other people (Fizgig: strangers reading as "
                                              "the subject 48 of 50 -> 0 of 50); about 1.5-2x the training time, and "
                                              "watch for memorised photos" if subject else
@@ -1189,6 +1188,7 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
     # these are step counts: where the user counts that interval in epochs, no suggestion is made
     if cfg.save_every_unit == "epochs":
         r.pop("save_every", None)
+        r.pop("keep_checkpoints", None)  # (its count of checkpoints reads the interval as steps)
     if cfg.sample_every_unit == "epochs":
         r.pop("sample_every", None)
     fam = cfg.arch_name()
@@ -1199,7 +1199,7 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         r["sample_steps"] = (16, "the distilled FLUX 3 Klein (your sampling model) is a 16-step flow map")
         r["sample_cfg"] = (1.0, "the distilled Klein samples without guidance")
     elif klein2_distilled:
-        r["sample_steps"] = (4, "the distilled FLUX.2 Klein (your sampling model) is a 4-step model")
+        r["sample_steps"] = (4, "the distilled FLUX.2 Klein that renders your previews is a 4-step model")
         r["sample_cfg"] = (1.0, "the distilled Klein samples without guidance")
     elif anima_turbo:
         r["sample_steps"] = (ANIMA_TURBO_SAMPLE[0], "Anima Turbo (the previews' model) is made for 8-12 steps (the card): 10")
@@ -1232,7 +1232,7 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                                  "the sampling model takes 4)")
         r["sample_cfg"] = (4.0, "the Klein pipeline's guidance 4.0 for Base; it has no guidance embedding, CFG is all "
                                 "that steers it")
-    elif klein2 and not cfg.turbo_lora:  # the turbo LoRA switched off
+    elif klein2 and cfg.turbo_lora in ("auto", ""):  # auto has no turbo LoRA for Klein 9B (config.ARCH_TURBO)
         r["sample_steps"] = (20, "BFL's default for Klein Base (the distilled Klein as the sampling model takes 4)")
         r["sample_cfg"] = (3.5, "BFL's guidance for Klein Base; it has no guidance embedding, CFG is all that steers it")
     elif klein and cfg.turbo_lora in ("auto", ""):  # no turbo LoRA for Klein
@@ -1720,7 +1720,8 @@ EXPERIMENTS = [
              "the layer's input side like OFT's that starts exactly at the base model; its file is a plain LoRA.",
      "tested": "OFT is the one confirmed gain in RulZ AI Trainer's tests: 43.4 and 42.9 combined on two seeds, 14 to 15 "
                "points over its own base rows on face and body, on all 8 probe seeds, and still rising at step 2000. "
-               "One small set of a generated character on Krea 2; the copy check crossed its limit once (0.59 at the "
+               "One small set of a generated character on Krea 2; a later race on another set did not repeat the lead "
+               "(42.8 against 42.4, one seed). The copy check crossed its limit once (0.59 at the "
                "last probe on one seed), so check the pictures. LoKr factor 8 tied plain here (29.5, one seed) with "
                "the lowest body score of the adapters, unlike Fizgig, who measured it as 'the highest likeness we've "
                "ever measured, with noticeably more natural skin than standard LoRA on the same data'. The badge and these "
@@ -1755,8 +1756,10 @@ EXPERIMENTS = [
              "Cannot be souped. Not with OFT, BOFT, the combined kinds (OFT + LoRA ...) or HRA."},
     {"key": "optimizer", "group": "Adapter and optimizer", "title": "Optimizer", "off": "adamw8bit",
      "control": "select", "options": {"adamw8bit": "adamw8bit (default)", "adamw": "adamw", "adafactor": "adafactor",
-                                      "automagic3": "automagic3", "automagic4": "automagic4", "keel": "keel",
-                                      "keel_fb": "keel_fb", "keel3": "keel3 (Keel on Automagic 3)",
+                                      "automagic3": "automagic3", "automagic5": "automagic5 (untested)",
+                                      "keel5": "keel5 (Keel on Automagic 5, untested)",
+                                      "keel5_fb": "keel5_fb (face and body, on Automagic 5, untested)",
+                                      "keel3": "keel3 (Keel on Automagic 3)",
                                       "keel3_fb": "keel3_fb (face and body, on Automagic 3)", "muon": "muon", "normuon": "normuon (untested)",
                                       "came": "came (untested)"},
      "evidence": "mixed",
@@ -1764,24 +1767,24 @@ EXPERIMENTS = [
      "what": "adamw8bit is AdamW with its state in 8 bits (adamw keeps it in full precision; adafactor is lighter). "
              "muon steps each weight matrix as a whole, evening out the update across all its directions, at AdamW's "
              "learning rates; normuon (untested) is muon with each row's step evened out, OneTrainer's default "
-             "Muon. automagic3 and automagic4 tune their own learning rate as they go; automagic4 adds "
-             "smaller steps for the most sensitive weights. keel is automagic4 with extra machinery aimed at a "
-             "character's identity, and keel_fb the same for the face and the body alike. keel3 and keel3_fb are those "
-             "two on automagic3's learning-rate controller instead of automagic4's (the one ostris advises where "
-             "automagic4 is unstable): the same machinery, no sensitive-weight step cap, no vote setting.",
-     "tested": "keel against adamw8bit, two seeds on one small set on Krea 2 at gradient accumulation 1: a repeated "
+             "Muon. automagic3 and automagic5 tune their own learning rate as they go; automagic5 is ostris's newest "
+             "(experimental in ai-toolkit). keel5 is automagic5 with extra machinery "
+             "aimed at a character's identity, and keel5_fb the same for the face and the body alike; keel3 and "
+             "keel3_fb are those two on automagic3.",
+     "tested": "The first keel (on automagic4, which RulZ AI Trainer no longer has) against adamw8bit, two seeds on "
+               "one small set on Krea 2 at gradient accumulation 1: a repeated "
                "face gain (FaceNet 52.7 and 54.3 against 44 to 49), no repeated body gain, and faces very alike "
-               "across seeds. keel_fb tied keel on one seed. On a body-only set, single learning-rate groups beat "
+               "across seeds. Its face-and-body version tied it on one seed. On a body-only set, single learning-rate groups beat "
                "by_type by 4.4 body points over 8 seeds, and Max lr at 1e-3, 5e-4 and 3e-4 tied at 1000 steps. "
                "Automagic was measured for learning rates and speed only, so adamw8bit stays the default. adafactor "
                "is Fizgig's pick for a full fine-tune, not tested for LoRAs. muon: Fizgig measured it level with "
                "AdamW on likeness (Qwen-Image 2.1, rank 8, 20 epochs) and made it every picture model's LoRA default "
                "for sharper fine detail by eye; a study of Muon on LoRA factors for language models found no gain "
-               "over Adam. On Qwen-Image 2.1 (rank 32 at 1e-4, one run each on one set of 62 photos): keel led "
+               "over Adam. On Qwen-Image 2.1 (rank 32 at 1e-4, one run each on one set of 62 photos): that keel led "
                "adamw8bit and muon by 12 to 15 combined points with the best FaceNet, but the highest copy score of "
                "the three (0.61); muon tied adamw8bit at about twice the time a step. normuon and came have never run in a real "
-               "training here (came: Adafactor's small state with a confidence-guided step; Fizgig uses 5e-5, and the Style goal picks it on his Style presets' models, though he compared it with Muon and Automagic v3, not adamw8bit). keel3 and keel3_fb have never run on a real model.",
-     "cost": "automagic4 took 1.6 s a step against automagic3's 2.2 s. The learning-rate schedule, LoRA+ and the "
+               "training here (came: Adafactor's small state with a confidence-guided step; Fizgig uses 5e-5, and the Style goal picks it on his Style presets' models, though he compared it with Muon and Automagic v3, not adamw8bit). automagic5, keel5, keel5_fb, keel3 and keel3_fb have never run on a real model.",
+     "cost": "The learning-rate schedule, LoRA+ and the "
              "per-image learning rate do not apply to the automagic family. Keel's consensus gate wants gradient "
              "accumulation of 2 or more. muon keeps one full-precision number per weight (less than adamw, a "
              "little more than adamw8bit) and takes AdamW's learning rate as it is; normuon the same plus one "
@@ -1889,7 +1892,7 @@ EXPERIMENTS = [
              "down when it falls.",
      "tested": "No gain: the rate climbed to 2x, and it read 30.4 combined on one seed of one small Krea 2 set, "
                "level with plain and below its own base.",
-     "cost": "Needs the likeness probes. With automagic4 its own controller may pull the rate back."},
+     "cost": "Needs the likeness probes. With an automagic optimizer its own controller may pull the rate back."},
     {"key": "resolution_step_up", "group": "Likeness boosters", "title": "Resolution step-up", "off": False,
      "control": "switch", "evidence": "untested",
      "short": "Starts small and moves to a higher resolution when likeness stalls.",
@@ -2238,6 +2241,7 @@ class Guide:
         self.follow_model_auto()
         # the family's values may change what the previews take (Ideogram 4: no turbo LoRA): once more
         self.apply([k for k in ("sample_steps", "sample_cfg", "probe_steps", "probe_cfg") if k in self.recs])
+        self.apply(["block_swap"])  # counted again for the rank, type and optimizer that came in after it
         self.notify("Set up for " + {"style": "a style", "object": "an object"}.get(self.goal, "a character / person")
                     + " LoRA with the recommended settings", "info")
 

@@ -151,12 +151,19 @@ def _result(source, status, detail):
     return {"source": source, "status": status, "detail": detail}
 
 
+def _token(name, use_tokens):
+    """``use_tokens``: False (no token), True (this PC's keys) or a dict of the tokens to use (what a rental gets)."""
+    if isinstance(use_tokens, dict):
+        return use_tokens.get(name) or ""
+    return load_secrets()[name] if use_tokens else ""
+
+
 def _probe_hf(source, use_tokens):
     try:
         owner, repo, revision, path = _parse_hf(source)
     except ValueError:
         return _result(source, "invalid", "not a valid hf:<owner>/<repo>[@revision]/<path> source")
-    token = load_secrets()["HF_TOKEN"] if use_tokens else ""
+    token = _token("HF_TOKEN", use_tokens)
     headers = {"Authorization": "Bearer " + token} if token else {}
     try:
         response = requests.head(_hf_url(owner, repo, revision, path), headers=headers, allow_redirects=False, timeout=10)
@@ -186,7 +193,7 @@ def _probe_hf(source, use_tokens):
 
 
 def _probe_civitai(source, version, use_tokens):
-    token = load_secrets()["CIVITAI_TOKEN"] if use_tokens else ""
+    token = _token("CIVITAI_TOKEN", use_tokens)
     headers = {"Authorization": "Bearer " + token} if token else {}
     try:
         response = requests.get("https://civitai.com/api/v1/model-versions/" + version, headers=headers,

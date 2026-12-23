@@ -13,6 +13,7 @@ import { BatchApiError, type ReBatchApi } from '../re/batchApi'
 import { LoadNeedsUnloadError, type InstanceManager } from '../engine/instances'
 import type { PdfReader } from '../pdf/reader'
 import { DOCUMENT_PATHS, DocumentCache, DocumentProblem, documentNote, expandDocuments, hasDocuments } from './documents'
+import { fitNinferRequest } from '../remote/ninferApi'
 import { ToolOrders, fixRequest } from './requestFixes'
 import {
   adapterChoiceList,
@@ -27,7 +28,9 @@ import {
   parseRemoteLoadPatch,
   pickModel,
   publicModelId,
+  publicModelIds,
   remoteLoadView,
+  requestIdOf,
   resolveModel,
   type RemoteLoadPatch,
   SAMPLING_PATHS,
@@ -198,6 +201,8 @@ export class ApiServer {
   private log: ApiRequestLog[] = []
   /** Instances the server loaded itself (and so may unload when idle) → when it last used them. */
   private jit = new Map<string, number>()
+  /** Server-loaded instances a reload is about to replace: tracked again when the reload fails and they still run. */
+  private replacing = new Set<string>()
   private idleTimer: NodeJS.Timeout | null = null
   private loading = new Map<string, Promise<LoadedInstance>>()
   /** Model id → until when a request with X-RulZ-Mode keeps its model leased. */
@@ -276,6 +281,7 @@ export class ApiServer {
 
   /** Called when the user ejects a model from the UI so it is no longer tracked as server-loaded. */
   forget(instanceId: string): void {
+    this.replacing.delete(instanceId)
     if (this.jit.delete(instanceId)) this.emit()
   }
 
@@ -808,7 +814,8 @@ export class ApiServer {
           answerRoom: settings.answerRoom !== false,
           thinkingOff: inst.config.thinking === 'off',
           serverBudget: inst.config.thinkingBudget,
-          effort: inst.effort
+          effort: inst.effort,
+          ...(inst.remoteEngine ? { engine: inst.remoteEngine } : {})
         })
         if (fixed) {
           json = fixed.json
@@ -819,6 +826,16 @@ export class ApiServer {
       if (json && inst.config.sampling.override && SAMPLING_PATHS.has(path)) {
         json = overrideSampling(json, inst.config.sampling)
         rewritten = true
+      }
+      // NInfer refuses sampling values outside its ranges and samplers it does not have; NinferApi fits the request
+      // anyway, this only puts what it changes into the request log.
+      if (json && inst.remoteEngine === 'ninfer' && method === 'POST') {
+        const fitted = fitNinferRequest(path, json)
+        if (fitted) {
+          json = fitted.json
+          rewritten = true
+          for (const line of fitted.notes) note(line)
+        }
       }
       if (json && path === '/v1/chat/completions' && !model.cloud) {
         const fixed = withThinkingOffEffort(json)
@@ -996,6 +1013,8 @@ export class ApiServer {
           // Which model answered, and whether that is a rented computer (the caller may not want its text to go there).
           if (publicId) out['x-rulz-model'] = headerSafe(publicId)
           if (inst.host) out['x-rulz-rental'] = '1'
+          const upstreamId = requestIdOf(ures.headers['x-request-id'])
+          if (upstreamId) entry.upstreamRequestId = upstreamId
           res.writeHead(ures.statusCode ?? 502, out)
           // What the model server sent decides how usage is read: an error to a streamed request is plain JSON.
           const sse = /text\/event-stream/i.test(String(ures.headers['content-type'] ?? ''))
@@ -1088,6 +1107,7 @@ export class ApiServer {
     if (!prev || prev.host || prev.cloud) return
     // Keep auto-unloading a model only if the server loaded it in the first place.
     const wasJit = this.jit.delete(prev.instanceId)
+    if (wasJit) this.replacing.add(prev.instanceId)
     // Through the model gate: a job that took it after the request was answered keeps its model (the reload is dropped).
     const load = () => this.deps.instances.load(modelId, null)
     const p = (this.deps.loadGate ? this.deps.loadGate.guard(load) : load())
@@ -1096,9 +1116,20 @@ export class ApiServer {
         this.emit()
         return inst
       })
-      .finally(() => this.loading.delete(modelId))
+      .finally(() => {
+        this.afterReload(prev.instanceId)
+        this.loading.delete(modelId)
+      })
     p.catch(() => undefined)
     this.loading.set(modelId, p)
+  }
+
+  /** After a reload, done or refused: an instance the server loaded that still runs stays one it may unload when idle. */
+  private afterReload(instanceId: string): void {
+    if (!this.replacing.delete(instanceId) || this.jit.has(instanceId)) return
+    if (!this.deps.instances.list().some((i) => i.instanceId === instanceId && i.status !== 'stopping')) return
+    this.jit.set(instanceId, this.deps.now?.() ?? Date.now())
+    this.emit()
   }
 
   /** Leaves (or extends) the lease of a model: until LEASE_MS after now. */
@@ -1140,12 +1171,14 @@ export class ApiServer {
     if (typeof gate === 'string') return { status: 'blocked', why: gate }
     // The gate stays taken until the load has ended or failed.
     const wasJit = this.jit.delete(inst.instanceId)
+    if (wasJit) this.replacing.add(inst.instanceId)
     let p: Promise<LoadedInstance>
     try {
       // Asked again when the load's turn comes: a load queued before it can leave time for a request to start.
       p = this.deps.instances.load(model.id, wanted, undefined, () => modes.reloadBlock?.(inst.instanceId, holder) ?? also?.() ?? null)
     } catch (err) {
       gate?.()
+      this.afterReload(inst.instanceId)
       return { status: 'blocked', why: err instanceof Error ? err.message : String(err) }
     }
     p = p
@@ -1156,6 +1189,7 @@ export class ApiServer {
       })
       .finally(() => {
         gate?.()
+        this.afterReload(inst.instanceId)
         this.loading.delete(model.id)
       })
     p.catch(() => undefined)
@@ -1226,8 +1260,8 @@ export class ApiServer {
   }
 
   /** The models a client can use: the library's, a rental's only while it is loaded on one, and OpenRouter's only when ticked for other apps. */
-  private visibleModels(): ModelEntry[] {
-    return this.deps.getModels().filter((m) => (m.cloud ? !!this.deps.cloudAllowed?.(m.id) : !m.remote || !!this.deps.instances.readyFor(m.id)))
+  private visibleModels(all = this.deps.getModels()): ModelEntry[] {
+    return all.filter((m) => (m.cloud ? !!this.deps.cloudAllowed?.(m.id) : !m.remote || !!this.deps.instances.readyFor(m.id)))
   }
 
   /** A model by the name a client sent; an OpenRouter one only by its exact id, and only while other apps may use it. */
@@ -1237,10 +1271,12 @@ export class ApiServer {
   }
 
   private listModels(): unknown {
-    return { object: 'list', data: this.visibleModels().map((m) => this.modelEntry(m)) }
+    const all = this.deps.getModels()
+    const ids = publicModelIds(all)
+    return { object: 'list', data: this.visibleModels(all).map((m) => this.modelEntry(m, ids.get(m))) }
   }
 
-  private modelEntry(m: ModelEntry): unknown {
+  private modelEntry(m: ModelEntry, publicId?: string): unknown {
     if (m.cloud) {
       return {
         id: m.id,
@@ -1257,7 +1293,7 @@ export class ApiServer {
     }
     const inst = this.deps.instances.readyFor(m.id)
     return {
-      id: publicModelId(m, this.deps.getModels()),
+      id: publicId ?? publicModelId(m, this.deps.getModels()),
       object: 'model',
       created: Math.floor(m.modifiedAt / 1000),
       owned_by: 'rulz',

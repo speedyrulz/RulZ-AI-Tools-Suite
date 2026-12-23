@@ -31,7 +31,8 @@ def test_fetch(monkeypatch):
     def fail(*args):
         raise OSError("offline")
     monkeypatch.setattr(lrclib, "_get", fail)
-    assert lrclib.fetch(None, "Song", 100) is None
+    with pytest.raises(OSError):  # a failed lookup is not "no match": the prepare job notes the difference
+        lrclib.fetch(None, "Song", 100)
 
 
 def test_sections():

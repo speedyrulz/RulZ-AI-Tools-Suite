@@ -376,7 +376,7 @@ OPTED_IN = {("GET", "/api/v1/runs/{run_id}"), ("GET", "/api/v1/runs/{run_id}/sta
             ("GET", "/api/v1/runs/{run_id}/pictures"), ("GET", "/api/v1/runs/{run_id}/config"),
             ("GET", "/api/v1/runs/{run_id}/saved"), ("GET", "/api/v1/runs/{run_id}/files/{path:path}"),
             ("GET", "/api/v1/runs/{run_id}/kept/{path:path}"), ("POST", "/api/v1/runs/{run_id}/comfyui"),
-            # Send to RulZ Studio is Copy to ComfyUI plus a request (a configuration's own LoRA files go the same way)
+            # Send to RulZ Render is Copy to ComfyUI plus a request (a configuration's own LoRA files go the same way)
             ("POST", "/api/v1/runs/{run_id}/send-to-studio"),
             ("GET", "/api/v1/compare/scale"), ("GET", "/api/v1/compare/settings"),
             ("GET", "/api/v1/compare/race-parts"),

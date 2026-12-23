@@ -396,8 +396,9 @@ def test_runner_signals_carry_the_run_id(fake):
     ids = []
     r.result.connect(lambda rid, *a: ids.append(rid))
     r.finished.connect(lambda rid: ids.append(rid))
+    # wait for the finished signal itself: the runner is inactive a moment before it is sent
     first = r.start(["a.png"], [("", "x")], [EP], settings())
-    assert pump(lambda: not r.active)
+    assert pump(lambda: ids.count(first) == 2)
     second = r.start(["a.png"], [("", "x")], [EP], settings())
-    assert pump(lambda: not r.active)
+    assert pump(lambda: ids.count(second) == 2)
     assert second != first and ids == [first, first, second, second]

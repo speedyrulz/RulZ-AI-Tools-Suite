@@ -12,7 +12,7 @@ from nicegui import run, ui
 
 from .. import publish, tryit
 from . import audio, state
-from .frame import StatusBadge, frame, notify_error, notify_ok
+from .frame import StatusBadge, ask, frame, notify_error, notify_ok
 from .jobs import JobError, list_runs, read_status, tryit_job_dir
 from .player import audio_player
 from .theme import button
@@ -76,7 +76,7 @@ def run_defaults(run_dir: str | Path) -> dict[str, Any]:
             out[key] = samples[key]
     prompt = _first_prompt(cfg)
     out.update(caption=prompt["caption"], lyrics=prompt["lyrics"], family=cfg.family,
-               lyrics_supported=cfg.family == "acestep15")
+               lyrics_supported=cfg.family != "stableaudio3")  # the others sing
     return out
 
 
@@ -88,7 +88,9 @@ def past_jobs(run_dir: str | Path) -> list[dict]:
         status = read_status(d) if d.is_dir() else None
         if status is not None:
             jobs.append({"path": str(d), "name": d.name, "status": status})
-    return jobs[:JOBS_SHOWN]
+            if len(jobs) == JOBS_SHOWN:
+                break
+    return jobs
 
 
 def workflow_at(run_dir: str | Path, strength: float) -> Path:
@@ -281,17 +283,23 @@ def build() -> None:
             elif not jobs:
                 results.clear()
                 view["painted"] = None
+                view["paint"] = view.get("paint", 0) + 1
 
-        async def paint(job: str | None) -> None:
-            """The renders of a job as a grid: one row per prompt, one player per strength."""
+        async def paint(job: str | None, status: dict | None = None) -> None:
+            """The renders of a job as a grid: one row per prompt, one player per strength. `status`: the job's, when
+            the caller has just read it."""
             if not job:
                 return
-            status = await run.io_bound(read_status, job) or {}
+            if status is None:
+                status = await run.io_bound(read_status, job) or {}
+            if job != jobs_sel.value:  # another job was chosen while reading
+                return
             renders = [r for r in status.get("renders") or [] if isinstance(r, dict)]
             key = (job, len(renders), status.get("state"))
             if key == view["painted"]:
                 return
             view["painted"] = key
+            view["paint"] = mine = view.get("paint", 0) + 1  # a newer call replaces this one while its players load
             results.clear()
             run_dir = str(Path(job).parent.parent)
             audio.ROOTS.add(run_dir)
@@ -318,6 +326,8 @@ def build() -> None:
                                 ui.label("Base model" if s is None else f"Strength {s:g}").classes("text-sm")
                                 if r is not None:
                                     await audio_player(run_dir, Path(job) / r["path"])
+                                    if view["paint"] != mine:
+                                        return
                 with ui.row().classes("gap-2 items-center"):
                     for label in labels:
                         s = strengths_of[label]
@@ -389,7 +399,7 @@ def build() -> None:
                         and str(Path(job).parent.parent) == str(run_sel.value):
                     await load_jobs(select=str(job))  # the job just started: show it
                 if jobs_sel.value == str(job):
-                    await paint(str(job))
+                    await paint(str(job), status)
             else:
                 badge.set("none")
                 job_state.set_text("")
@@ -449,7 +459,7 @@ def build() -> None:
                     button("Upload", icon="cloud_upload", kind="primary", on_click=lambda: dialog.submit(True)) \
                         .mark("publish-confirm")
                     button("Cancel", on_click=lambda: dialog.submit(False))
-            if not await dialog:
+            if not await ask(dialog):
                 return
             pub_btn.set_enabled(False)
             pub_state.set_text("Uploading...")

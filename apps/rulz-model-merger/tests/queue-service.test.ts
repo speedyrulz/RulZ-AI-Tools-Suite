@@ -1,8 +1,13 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { QUEUE_INTERRUPTED_TEXT, QUEUE_KINDS, QUEUE_MAX_ENTRIES, QUEUE_RESTART_REASON, type QueueAddRequest, type QueueKind, type QueueState } from '@shared/queue'
+import { QUEUE_INTERRUPTED_TEXT, QUEUE_KINDS, QUEUE_MAX_ENTRIES, QUEUE_RESTART_REASON, QUEUE_VERSION, type QueueAddRequest, type QueueKind, type QueueState } from '@shared/queue'
+import { QUANT_QUEUE_NO_RENTAL } from '@shared/quant'
 import { BusyError, TargetError } from '../src/main/queue/busy'
-import { QueueService, type JobView, type PrecheckResult, type QueueAdapter, type QueueHost, type QueueStoreLike, type TargetNow } from '../src/main/queue/service'
-import type { QueueLoad } from '../src/main/queue/store'
+import { validateMixBuildRequest, validateQuickQuantRecipe } from '../src/main/queue/validate'
+import { QUEUE_MOVED_NOTE, QueueService, type JobView, type PrecheckResult, type QueueAdapter, type QueueHost, type QueueStoreLike, type TargetNow } from '../src/main/queue/service'
+import { QueueStore, type QueueLoad } from '../src/main/queue/store'
 
 // ---------------------------------------------------------------- fakes (no real timers: gates and fake timers)
 
@@ -40,7 +45,8 @@ class FakeAdapter implements QueueAdapter {
     this.jobs.set(id, j)
     return j
   }
-  usesWsl = (): boolean => !this.needsTarget
+  // A merge uses local files only on the own server, as the real adapter does; a sweep never does.
+  usesLocalFiles = (t?: { mode: string } | null): boolean => (this.kind === 'merge' ? t?.mode === 'own' : !this.needsTarget)
   validate = (r: unknown): unknown => r
   title = (r: unknown): string => `${this.kind}: ${(r as { name: string }).name}`
   stamp = async (): Promise<string | null> => this.stampValue
@@ -99,7 +105,7 @@ interface Rig {
   q: QueueService
   adapters: Record<QueueKind, FakeAdapter>
   store: FakeStore
-  host: QueueHost & { busy: string | null; target: () => Promise<TargetNow>; targetNow: TargetNow; wslNow: { distro: string; comfyDir: string; modelsDir: string }; frees: number }
+  host: QueueHost & { busy: string | null; target: () => Promise<TargetNow>; targetNow: TargetNow; wslNow: { comfyDir: string; modelsDir: string }; frees: number }
   states: QueueState[]
 }
 
@@ -111,7 +117,7 @@ function rig(opts: { memoryWaitMs?: number } = {}): Rig {
   const host = {
     busy: null as string | null,
     targetNow: { ok: true, target: { mode: 'own' } } as TargetNow,
-    wslNow: { distro: 'Ubuntu', comfyDir: '~/ComfyUI', modelsDir: '' },
+    wslNow: { comfyDir: 'C:\\ai\\ComfyUI', modelsDir: '' },
     frees: 0,
     busyWhat() {
       return this.busy
@@ -437,15 +443,15 @@ describe('where a job goes', () => {
     expect(r.q.get().pauseReason).toContain('Accept its shared queue')
   })
 
-  it('changed WSL settings keep a WSL job waiting', async () => {
+  it('a changed ComfyUI folder keeps a job that uses local files waiting', async () => {
     const r = rig()
     await r.q.add(req('extract', 'a'))
-    r.host.wslNow = { ...r.host.wslNow, distro: 'Debian' }
+    r.host.wslNow = { ...r.host.wslNow, comfyDir: 'D:\\other\\ComfyUI' }
     r.q.start()
     await flush()
     expect(r.adapters.extract.started).toHaveLength(0)
     expect(r.q.get().entries[0].status).toBe('waiting')
-    expect(r.q.get().pauseReason).toContain('WSL settings')
+    expect(r.q.get().pauseReason).toContain('The ComfyUI folder or models folder is not the one this job was added with')
   })
 
   it('a changed workflow file or mix fails the job with the adapter\'s sentence, and nothing starts', async () => {
@@ -598,7 +604,7 @@ describe('the file', () => {
     const base = { addedAt: 1, target: null, wsl: { ...r.host.wslNow }, stamp: null, jobId: null, error: null, note: null, startedAt: null, finishedAt: null }
     r.store.loaded = {
       file: {
-        version: 1,
+        version: QUEUE_VERSION,
         stopOnFailure: false,
         entries: [
           { ...base, id: 'a', kind: 'extract', title: 'Extract: a', recipe: { name: 'a' }, status: 'running', jobId: 'j' },
@@ -630,7 +636,7 @@ describe('the file', () => {
     const base = { addedAt: 1, target: null, wsl: null, stamp: null, jobId: null, error: null, note: null, startedAt: null, finishedAt: null, status: 'waiting' }
     r.store.loaded = {
       file: {
-        version: 1,
+        version: QUEUE_VERSION,
         stopOnFailure: true,
         entries: [
           { ...base, id: 'a', kind: 'mystery', title: 'x', recipe: {} },
@@ -867,7 +873,7 @@ describe('second review fixes', () => {
     expect(r.adapters.extract.started).toHaveLength(1)
   })
 
-  it('a server or WSL setting changed during the checks holds the job instead of running it elsewhere', async () => {
+  it('a server or folder setting changed during the checks holds the job instead of running it elsewhere', async () => {
     for (const kind of ['merge', 'extract'] as const) {
       const r = rig()
       const gate = new Gate()
@@ -879,7 +885,7 @@ describe('second review fixes', () => {
       r.q.start()
       await flush()
       if (kind === 'merge') r.host.targetNow = { ok: true, target: { mode: 'url', url: 'http://other:8188' } }
-      else r.host.wslNow = { ...r.host.wslNow, modelsDir: '/elsewhere' }
+      else r.host.wslNow = { ...r.host.wslNow, modelsDir: 'D:\\elsewhere' }
       gate.open()
       await flush()
       expect(r.adapters[kind].started).toHaveLength(0)
@@ -889,12 +895,12 @@ describe('second review fixes', () => {
     }
   })
 
-  it('a waiting entry of the file without its server or WSL settings is an error and never run', async () => {
+  it('a waiting entry of the file without its server or folder settings is an error and never run', async () => {
     const r = rig()
     const base = { addedAt: 1, target: null, wsl: null, stamp: null, jobId: null, error: null, note: null, startedAt: null, finishedAt: null, status: 'waiting' }
     r.store.loaded = {
       file: {
-        version: 1,
+        version: QUEUE_VERSION,
         stopOnFailure: true,
         entries: [
           { ...base, id: 'a', kind: 'extract', title: 'a', recipe: { name: 'a' } },
@@ -944,5 +950,228 @@ describe('second review fixes', () => {
     const revs = r.states.map((s) => s.rev)
     expect(revs.length).toBeGreaterThan(2)
     expect(revs.every((v, i) => i === 0 || v > revs[i - 1])).toBe(true)
+  })
+})
+
+describe('queue file of version 1 (the WSL days)', () => {
+  const v1base = { addedAt: 1, stamp: null, jobId: null, error: null, note: null, startedAt: null, finishedAt: null }
+  const oldWsl = { distro: 'Ubuntu-24.04', comfyDir: '~/ComfyUI', modelsDir: '' }
+  const entry = (id: string, kind: string, over: Record<string, unknown> = {}): Record<string, unknown> => ({
+    ...v1base,
+    id,
+    kind,
+    title: `${kind}: ${id}`,
+    recipe: { name: id },
+    target: null,
+    wsl: oldWsl,
+    status: 'waiting',
+    ...over
+  })
+
+  it('a waiting job that uses local files gets the folders of this moment and a note; the others stay as they were', async () => {
+    const r = rig()
+    r.store.loaded = {
+      file: {
+        version: 1,
+        stopOnFailure: true,
+        entries: [
+          entry('x', 'extract'),
+          entry('l', 'loraMerge', { note: 'Memory was tight.' }),
+          entry('m-own', 'merge', { target: { mode: 'own' } }),
+          entry('m-url', 'merge', { target: { mode: 'url', url: 'http://h:8188' }, wsl: null }),
+          entry('g', 'grid', { target: { mode: 'own' }, wsl: null })
+        ]
+      },
+      notice: null,
+      locked: null
+    }
+    await r.q.load()
+    const e = r.q.get().entries
+    expect(e.map((x) => x.status)).toEqual(['waiting', 'waiting', 'waiting', 'waiting', 'waiting'])
+    const place = { comfyDir: 'C:\\ai\\ComfyUI', modelsDir: '' }
+    expect(e[0].wsl).toEqual(place)
+    expect(e[0].note).toBe(QUEUE_MOVED_NOTE)
+    expect(QUEUE_MOVED_NOTE).toBe('Moved to Windows; it will run with the Windows ComfyUI folder.')
+    expect(e[1].wsl).toEqual(place)
+    expect(e[1].note).toBe(`Memory was tight. ${QUEUE_MOVED_NOTE}`)
+    expect(e[2].wsl).toEqual(place)
+    expect(e[2].note).toBe(QUEUE_MOVED_NOTE)
+    expect(e[3].wsl).toBeNull()
+    expect(e[3].note).toBeNull()
+    expect(e[4].wsl).toBeNull()
+    expect(e[4].note).toBeNull()
+    // no trace of the distro or the Linux folder
+    expect(JSON.stringify(e)).not.toContain('Ubuntu')
+    expect(JSON.stringify(e)).not.toContain('~/ComfyUI')
+    expect(r.q.get().pauseReason).toBe(QUEUE_RESTART_REASON)
+    // saved at once, as the new version's entries
+    expect(r.store.saves.length).toBeGreaterThan(0)
+    expect(r.store.last().entries.map((x) => x.status)).toEqual(['waiting', 'waiting', 'waiting', 'waiting', 'waiting'])
+    // and the migrated job runs
+    r.q.start()
+    await flush()
+    expect(r.adapters.extract.started).toHaveLength(1)
+  })
+
+  // Old: both waiting jobs became errors ("Quantize is not available on Windows yet") and nothing was started. Now Quantize
+  // runs on this PC: they are kept like the other kinds (the Windows folders and a note) and started. Only a job that
+  // asked for a vast.ai rental fails, with that plain text.
+  it('waiting Quantize and mix-build jobs are kept, moved to the Windows folders and run', async () => {
+    const r = rig()
+    r.store.loaded = {
+      file: { version: 1, stopOnFailure: true, entries: [entry('q', 'quantize'), entry('mix', 'quantMix'), entry('qd', 'quantize', { status: 'done', jobId: 'j1' })] },
+      notice: null,
+      locked: null
+    }
+    await r.q.load()
+    const e = r.q.get().entries
+    expect(e.map((x) => x.status)).toEqual(['waiting', 'waiting', 'done'])
+    expect(e[0].kind).toBe('quantize')
+    expect(e[1].kind).toBe('quantMix')
+    expect(e[0].error).toBeNull()
+    expect(e[0].wsl).toEqual({ comfyDir: 'C:\\ai\\ComfyUI', modelsDir: '' })
+    expect(e[0].note).toBe(QUEUE_MOVED_NOTE)
+    r.q.start()
+    await advance(5000)
+    expect(r.adapters.quantize.started).toHaveLength(1)
+  })
+
+  it('a waiting Quantize job that asked for a vast.ai rental fails with the rentals text and is never started', async () => {
+    const r = rig()
+    r.adapters.quantize.validate = validateQuickQuantRecipe
+    r.adapters.quantMix.validate = validateMixBuildRequest
+    const quick = { source: 's.safetensors', format: 'nvfp4', outputName: 'o' }
+    r.store.loaded = {
+      file: {
+        version: 1,
+        stopOnFailure: false,
+        entries: [
+          entry('v', 'quantize', { recipe: { ...quick, target: 'vast' } }),
+          entry('vm', 'quantMix', { recipe: { reportId: 'r', mixId: 'm', outputName: 'o', target: 'vast' } }),
+          entry('local', 'quantize', { recipe: quick })
+        ]
+      },
+      notice: null,
+      locked: null
+    }
+    await r.q.load()
+    const e = r.q.get().entries
+    expect(e.map((x) => x.status)).toEqual(['error', 'error', 'waiting'])
+    expect(e[0].error).toBe(QUANT_QUEUE_NO_RENTAL)
+    expect(e[1].error).toBe(QUANT_QUEUE_NO_RENTAL)
+    expect(QUANT_QUEUE_NO_RENTAL).toBe('Measurements on a rented machine are not run from the queue. Start them on the Quantize page.')
+    expect(e[0].finishedAt).not.toBeNull()
+    r.q.start()
+    await advance(5000)
+    expect(r.adapters.quantize.started).toEqual([quick])
+    expect(r.adapters.quantMix.started).toHaveLength(0)
+  })
+
+  it('adding a Quantize job that asks for a vast.ai rental is refused with the rentals text', async () => {
+    const r = rig()
+    r.adapters.quantize.validate = validateQuickQuantRecipe
+    await expect(r.q.add({ kind: 'quantize', recipe: { source: 's', format: 'nvfp4', outputName: 'o', target: 'vast' } } as never)).rejects.toThrow(QUANT_QUEUE_NO_RENTAL)
+    expect(r.q.get().entries).toHaveLength(0)
+  })
+
+  it('a quantize job whose service says it is busy waits and starts later (never fails)', async () => {
+    const r = rig()
+    let first = true
+    r.adapters.quantize.startImpl = async () => {
+      if (first) {
+        first = false
+        throw new BusyError('A measurement is going.')
+      }
+      return r.adapters.quantize.running('q-1')
+    }
+    await r.q.add(req('quantize', 'a'))
+    r.q.start()
+    await flush()
+    expect(r.q.get().entries[0].status).toBe('checking')
+    expect(r.q.get().entries[0].error).toBeNull()
+    await advance(1000)
+    expect(r.adapters.quantize.started).toHaveLength(2)
+    expect(r.q.get().entries[0].status).toBe('running')
+  })
+
+  it('jobs that ended or were interrupted keep no folders, and keep their state', async () => {
+    const r = rig()
+    r.store.loaded = {
+      file: {
+        version: 1,
+        stopOnFailure: true,
+        entries: [entry('a', 'extract', { status: 'done', jobId: 'j1' }), entry('b', 'extract', { status: 'running', jobId: 'j2' }), entry('c', 'extract', { status: 'error', error: 'It failed.' })]
+      },
+      notice: null,
+      locked: null
+    }
+    await r.q.load()
+    const e = r.q.get().entries
+    expect(e.map((x) => x.status)).toEqual(['done', 'interrupted', 'error'])
+    expect(e.map((x) => x.wsl)).toEqual([null, null, null])
+    expect(e.map((x) => x.note)).toEqual([null, null, null])
+    expect(e[2].error).toBe('It failed.')
+    // Try again gives the ended job the current folders
+    await r.q.retry('a')
+    expect(r.q.get().entries.find((x) => x.id === 'a')?.wsl).toEqual({ comfyDir: 'C:\\ai\\ComfyUI', modelsDir: '' })
+  })
+
+  it('a file already of the new version is read as it is: no note, no new folders, nothing saved by the load', async () => {
+    const r = rig()
+    const mine = { comfyDir: 'D:\\old\\ComfyUI', modelsDir: 'D:\\models' }
+    r.store.loaded = { file: { version: QUEUE_VERSION, stopOnFailure: true, entries: [entry('x', 'extract', { wsl: mine })] }, notice: null, locked: null }
+    await r.q.load()
+    const e = r.q.get().entries[0]
+    expect(e.status).toBe('waiting')
+    expect(e.wsl).toEqual(mine)
+    expect(e.note).toBeNull()
+    expect(r.store.saves).toHaveLength(0)
+  })
+
+  it('on disk: a version 1 file is read, saved again as version 2, and its waiting job is kept', async () => {
+    const r = rig()
+    const d = mkdtempSync(join(tmpdir(), 'rulz-queue-mig-'))
+    try {
+      const file = join(d, 'queue.json')
+      writeFileSync(file, JSON.stringify({ version: 1, app: 'RulZ Model Merger', stopOnFailure: true, entries: [entry('x', 'extract')] }))
+      const q = new QueueService({ store: new QueueStore(file), adapters: r.adapters, host: r.host, onState: () => undefined, pollMs: 1000 })
+      await q.load()
+      await vi.waitFor(() => expect(JSON.parse(readFileSync(file, 'utf8')).version).toBe(2))
+      const saved = JSON.parse(readFileSync(file, 'utf8'))
+      expect(saved.entries).toHaveLength(1)
+      expect(saved.entries[0]).toMatchObject({ id: 'x', status: 'waiting', note: QUEUE_MOVED_NOTE, wsl: { comfyDir: 'C:\\ai\\ComfyUI', modelsDir: '' } })
+      expect(JSON.stringify(saved)).not.toContain('Ubuntu')
+      await q.dispose()
+    } finally {
+      rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+    }
+  })
+})
+
+describe('the ComfyUI and models folders of a job', () => {
+  it('the same Windows folder written another way (case, slashes, a trailing separator) is the same folder', async () => {
+    const r = rig()
+    await r.q.add(req('extract', 'a'))
+    r.host.wslNow = { comfyDir: 'c:/AI/comfyui/', modelsDir: '' }
+    r.q.start()
+    await flush()
+    expect(r.adapters.extract.started).toHaveLength(1)
+  })
+
+  it('only the two folders are stored with a job, whatever else the host answers with', async () => {
+    const r = rig()
+    r.host.wslNow = { comfyDir: 'C:\\ai\\ComfyUI', modelsDir: '', distro: 'Ubuntu' } as never
+    await r.q.add(req('extract', 'a'))
+    expect(r.q.get().entries[0].wsl).toEqual({ comfyDir: 'C:\\ai\\ComfyUI', modelsDir: '' })
+  })
+
+  it('another models folder keeps the job waiting and says which settings changed', async () => {
+    const r = rig()
+    await r.q.add(req('extract', 'a'))
+    r.host.wslNow = { ...r.host.wslNow, modelsDir: 'D:\\models' }
+    r.q.start()
+    await flush()
+    expect(r.adapters.extract.started).toHaveLength(0)
+    expect(r.q.get().pauseReason).toBe('The ComfyUI folder or models folder is not the one this job was added with. Change it back or remove the job.')
   })
 })

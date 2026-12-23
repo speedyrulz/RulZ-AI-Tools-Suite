@@ -9,6 +9,7 @@ Rules that keep the user's corrections intact:
 """
 from __future__ import annotations
 
+import hashlib
 from typing import Callable
 
 import numpy as np
@@ -16,6 +17,7 @@ import numpy as np
 from .db import Database
 
 CHUNK = 512
+SUGGEST_CHUNK = 4096  # rows per block for suggestions(): each block starts all BLAS threads, so small ones cost more
 MAX_EXEMPLARS = 400  # per-person sample used for suggestions
 BLOCK_CELLS = 1 << 24  # similarity-matrix cells per block (64 MB of float32), so big libraries don't spike RAM
 
@@ -87,6 +89,9 @@ def cluster(db: Database, threshold: float | None = None) -> dict:
     the ones in videos: they go to the people there are, or make groups of their own. They are many and often soft or
     turned away, so they are never what photos are compared with."""
     t = threshold if threshold is not None else db.match_threshold()
+    before = _state(db, t)
+    if before == db.get_setting(_SETTLED):
+        return {"assigned": 0, "new_people": 0}
     if not _in_videos(db):
         passes = [("person_id IS NULL", "person_id IS NOT NULL", _two_faces)]
     else:
@@ -98,7 +103,25 @@ def cluster(db: Database, threshold: float | None = None) -> dict:
         a, n = _cluster_pass(db, t, candidates, known, enough)
         assigned, new_people = assigned + a, new_people + n
     db.cleanup_people()
+    if not assigned and _state(db, t) == before:  # nothing left to do, until something here changes
+        db.set_setting(_SETTLED, before)
     return {"assigned": assigned, "new_people": new_people}
+
+
+_SETTLED = "grouping_settled"
+
+
+def _state(db: Database, threshold: float) -> str:
+    """A hash of everything grouping goes by. Embeddings, boxes and times aren't in it: a face row never changes
+    those. The number in front: raise it when the rules in this file change, so every library is grouped again."""
+    h = hashlib.blake2b(repr((1, threshold)).encode(), digest_size=16)
+    for sql in ("SELECT id, photo_id, person_id, assigned_by, ignored, score FROM faces ORDER BY id",
+                "SELECT face_id, person_id FROM rejections ORDER BY face_id, person_id",
+                "SELECT id, fp FROM photos WHERE kind=1 ORDER BY id"):
+        rows = db.conn.execute(sql)
+        while part := rows.fetchmany(10_000):
+            h.update(repr([tuple(r) for r in part]).encode())
+    return h.hexdigest()
 
 
 def _two_faces(_db: Database, face_ids: list[int]) -> bool:
@@ -220,11 +243,11 @@ def _cluster_pass(db: Database, t_assign: float, candidates: str, known_where: s
 def regroup(db: Database, threshold: float | None = None) -> dict:
     """Undo automatic grouping for unnamed groups and run grouping again.
 
-    Named people and every user correction are kept.
+    Named people, groups the user hid or merged (both are decisions of theirs) and every user correction are kept.
     """
     with db.transaction():
         db.x("UPDATE faces SET person_id=NULL, assigned_by=NULL WHERE assigned_by='auto' AND person_id IN "
-             "(SELECT id FROM people WHERE name IS NULL)")
+             "(SELECT id FROM people WHERE name IS NULL AND hidden=0 AND merged=0)")
         db.cleanup_people()
     return cluster(db, threshold)
 
@@ -251,7 +274,7 @@ def suggestions(db: Database, person_id: int, limit: int = 200, threshold: float
         # Comparing against thousands of faces is slow and adds little: an even spread is enough.
         mine = mine[np.linspace(0, len(mine) - 1, MAX_EXEMPLARS).astype(np.int64)]
     score = np.concatenate([np.maximum(block @ cen, (block @ mine.T).max(1) - 0.08)
-                            for block in (cand[lo:lo + CHUNK] for lo in range(0, len(cand), CHUNK))])
+                            for block in (cand[lo:lo + SUGGEST_CHUNK] for lo in range(0, len(cand), SUGGEST_CHUNK))])
     keep = (score >= t) & ~np.isin(cand_ids, rejected)
     order = np.argsort(-score[keep], kind="stable")[:limit]
     return [(int(f), float(s)) for f, s in zip(cand_ids[keep][order], score[keep][order])]

@@ -366,6 +366,7 @@ def test_o8_the_same_reference_is_not_decoded_again_but_a_changed_file_is(qapp, 
     # another file replaces the kept one, and A is decoded again
     window.show_entry(env.ctx(b))
     pump(qapp, lambda: decoded.count(b.path) == 1, what="B's decode")
+    pump(qapp, lambda: window._ref_cache[0][0] == b.path, what="B to replace A")
     window.show_entry(env.ctx(a))
     pump(qapp, lambda: decoded.count(a.path) == 2, what="A's second decode")
     # a changed file (size and mtime) is decoded again

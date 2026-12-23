@@ -23,8 +23,10 @@ const api: StudioApi = {
     addManual: call('servers.addManual'),
     removeManual: call('servers.removeManual'),
     setEnabled: call('servers.setEnabled'),
-    openPage: call('servers.openPage')
+    openPage: call('servers.openPage'),
+    setComfyFolder: call('servers.setComfyFolder')
   },
+  modelsCheck: { run: call('modelsCheck.run'), openFolder: call('modelsCheck.openFolder') },
   recipes: { list: call('recipes.list'), check: call('recipes.check') },
   models: { list: call('models.list'), loras: call('models.loras'), setTriggers: call('models.setTriggers') },
   queue: {
@@ -35,6 +37,7 @@ const api: StudioApi = {
     cancel: call('queue.cancel'),
     cancelBatch: call('queue.cancelBatch'),
     cancelAll: call('queue.cancelAll'),
+    freeMemory: call('queue.freeMemory'),
     clearFinished: call('queue.clearFinished')
   },
   library: {
@@ -54,8 +57,10 @@ const api: StudioApi = {
     add: call('inputs.add'),
     pickFile: call('inputs.pickFile'),
     info: call('inputs.info'),
-    // No IPC: the main process serves studio-media://input/<sha256> (see index.ts).
-    mediaUrl: (ref) => `studio-media://input/${ref.replace(/^input:/, '')}`
+    clipFromItem: call('inputs.clipFromItem'),
+    clipInfo: call('inputs.clipInfo'),
+    // No IPC: the main process serves studio-media://input/<sha256> and studio-media://clip/<sha256> (see index.ts).
+    mediaUrl: (ref) => (ref.startsWith('clip:') ? `studio-media://clip/${ref.slice('clip:'.length)}` : `studio-media://input/${ref.replace(/^input:/, '')}`)
   },
   handoff: {
     targets: call('handoff.targets'),

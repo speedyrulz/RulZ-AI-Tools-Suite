@@ -3,6 +3,7 @@ import { Ban, Check, ChevronDown, ChevronUp, CircleAlert, Clock, CornerDownRight
 import { useEffect, useState } from 'react'
 import { CLOUD_NOTE, cloudText, RENTAL_NOTE } from '@shared/modes'
 import type { QueueItem } from '@shared/types'
+import { SHOW_ALL_EVENT } from '../lib/conversation'
 import { cn } from '../lib/format'
 import { activeModelId, useApp } from '../stores/app'
 import { queueFinished, queueWaiting, useQueue } from '../stores/queue'
@@ -22,6 +23,8 @@ const STATUS: Record<QueueItem['status'], { label: string; icon: typeof Clock; t
 /** Scrolls the conversation to the request a queued item started, and shows its task in the side panel. */
 function showTask(taskId: string): void {
   useWorkspace.getState().selectTask(taskId)
+  // A long conversation shows only its newest part until it is scrolled up: the rest is added first.
+  window.dispatchEvent(new Event(SHOW_ALL_EVENT))
   document.querySelector(`[data-task-request="${CSS.escape(taskId)}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
 }
 
@@ -156,19 +159,19 @@ export function QueuePanel() {
                 {item.text}
               </span>
               {item.taskId && (
-                <IconButton size="sm" label="Show this task in the conversation" onClick={() => showTask(item.taskId!)}>
+                <IconButton label="Show this task in the conversation" onClick={() => showTask(item.taskId!)}>
                   <CornerDownRight size={14} />
                 </IconButton>
               )}
               {movable && (
                 <span className="flex items-center opacity-60 group-hover:opacity-100 focus-within:opacity-100">
-                  <IconButton size="sm" label="Move up" disabled={firstWaiting} onClick={() => void move(item.id, -1)}>
+                  <IconButton label="Move up" disabled={firstWaiting} onClick={() => void move(item.id, -1)}>
                     <ChevronUp size={14} />
                   </IconButton>
-                  <IconButton size="sm" label="Move down" disabled={lastWaiting} onClick={() => void move(item.id, 1)}>
+                  <IconButton label="Move down" disabled={lastWaiting} onClick={() => void move(item.id, 1)}>
                     <ChevronDown size={14} />
                   </IconButton>
-                  <IconButton size="sm" label="Remove from the queue" onClick={() => void remove(item.id)}>
+                  <IconButton label="Remove from the queue" onClick={() => void remove(item.id)}>
                     <Trash2 size={14} />
                   </IconButton>
                 </span>

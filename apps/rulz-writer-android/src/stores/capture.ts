@@ -111,7 +111,6 @@ interface Hold {
 }
 
 interface CaptureStore {
-  loaded: boolean
   queue: CaptureQueue
   /** Texts shared into the app, oldest first, not yet taken by the capture screen. */
   incoming: { id: number; text: string }[]
@@ -570,7 +569,6 @@ export const useCapture = create<CaptureStore>((set, get) => {
   }
 
   return {
-    loaded: false,
     queue: {},
     incoming: [],
     sendingId: null,
@@ -587,7 +585,7 @@ export const useCapture = create<CaptureStore>((set, get) => {
           loadPref<Record<string, string>>(LAST_OPENED_KEY, {}),
           loadPref<Partial<Cache>>(CACHE_KEY, {})
         ])
-        set({ lastCapture, lastOpened, cache: { projects: cache.projects ?? {}, entries: cache.entries ?? {} }, loaded: true })
+        set({ lastCapture, lastOpened, cache: { projects: cache.projects ?? {}, entries: cache.entries ?? {} } })
         // The last project opened, for the capture screen's first choice.
         let seen = useProject.getState().state?.folder
         useProject.subscribe((s) => {

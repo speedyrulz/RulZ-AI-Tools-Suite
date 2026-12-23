@@ -102,7 +102,7 @@ def load_probes(path, tokenizer, *, max_tokens: int, default_new: int) -> tuple[
     n}, long: n}): a bad row is refused and counted (never fatal); a probe whose prompt + answer budget exceeds
     `max_tokens` is kept with `refused` set (its row says so every time). Raises ProbeFileError for a missing file or
     one with no usable probe."""
-    from rulzllm.data.formats import fix_tool_calls
+    from rulzllm.data.formats import REFUSE_SURROGATE, content_hash, fix_tool_calls, plain_messages
     from rulzllm.data.template import TemplateError, render_ids
 
     p = Path(path)
@@ -121,12 +121,18 @@ def load_probes(path, tokenizer, *, max_tokens: int, default_new: int) -> tuple[
         if err or not isinstance(obj, dict):
             refuse(err or "not a JSON object")
             continue
+        try:
+            content_hash(obj)
+        except UnicodeEncodeError:  # (in the id or a tool too: the step files could not be written)
+            refuse(REFUSE_SURROGATE)
+            continue
         if isinstance(obj.get("messages"), list):
             messages = obj["messages"]
             if not messages or any(not isinstance(m, dict) or not isinstance(m.get("role"), str) for m in messages):
                 refuse(REFUSE_BAD_MESSAGES)
                 continue
-            fixed = fix_tool_calls(messages)
+            messages = plain_messages(messages)  # as the training rows
+            fixed = messages if isinstance(messages, str) else fix_tool_calls(messages)
             if isinstance(fixed, str):
                 refuse(fixed)
                 continue

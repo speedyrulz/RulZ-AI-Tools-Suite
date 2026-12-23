@@ -172,7 +172,7 @@ def test_capabilities_ui_reasons_for_wan22_14b():
         "finetune": Box(True),
         "region_weights": Box(True),
         "lora_ema": Box(0.98),
-        "optimizer": Box("hull", ["adamw8bit", "keel", "keel_fb", "keel3_fb", "hull"]),
+        "optimizer": Box("hull", ["adamw8bit", "keel5", "keel5_fb", "keel3_fb", "hull"]),
     }
     notes = {}
     for k in ("block_swap", "finetune", "region_weights", "lora_ema", "optimizer"):
@@ -186,7 +186,7 @@ def test_capabilities_ui_reasons_for_wan22_14b():
     assert f.w["region_weights"].value is False and not f.w["region_weights"].enabled
     assert f.w["lora_ema"].value == 0.98 and not f.w["lora_ema"].enabled  # ignored, not reset
     assert f.w["optimizer"].value == "adamw8bit"
-    assert set(f.w["optimizer"].options) == {"adamw8bit", "keel"}
+    assert set(f.w["optimizer"].options) == {"adamw8bit", "keel5"}
     for k, note in notes.items():
         assert note.visible and note.text == capabilities.reason("wan22_14b", k)
 
@@ -632,7 +632,7 @@ def test_wizard_recommends_adamw8bit_and_review_does_not_warn_about_keel_on_a14b
         assert r["optimizer"][0] == "adamw8bit" and "documented choice" in r["optimizer"][1]
         assert "blend" not in r["optimizer"][1] and "per expert" in r["optimizer"][1]
         assert not hasattr(webui, "WAN22_14B_BLEND_OPTIMIZERS")
-        for opt in ("keel", "keel_fb", "keel3", "automagic4", "adamw8bit"):
+        for opt in ("keel5", "keel5_fb", "keel3", "automagic5", "adamw8bit"):
             both = TrainConfig(model_path=repo, optimizer=opt, wan_experts="both")
             issues = [t for lvl, t in webui.review_issues(both, "character", None, 1)]
             assert not [t for t in issues if "sensitivity reference" in t or "blend" in t]
@@ -640,8 +640,8 @@ def test_wizard_recommends_adamw8bit_and_review_does_not_warn_about_keel_on_a14b
 
 def test_help_and_cards_cover_the_fix_rounds():
     section = " ".join(webui.HELP.split("## Wan 2.2 A14B", 1)[1].split("\n## ", 1)[0].split())
-    for needle in ("both expert files or neither", "57 GB", "sigma bounds are ignored", "Keel and Automagic 4",
-                   "separate sensitivity reference per expert", "first step only measures",
+    for needle in ("both expert files or neither", "57 GB", "sigma bounds are ignored", "Automagic and Keel are allowed",
+                   "groups of its own", "adapted rates are kept apart",
                    "content fingerprint", "resume_force", "LoRA Isolation"):
         assert needle in section, needle
     for preset in (T2V_PRESET, I2V_PRESET):

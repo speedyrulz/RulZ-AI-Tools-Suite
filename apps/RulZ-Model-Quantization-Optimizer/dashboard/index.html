@@ -2080,6 +2080,14 @@ intricate clockwork owl perched on brass gears</textarea>
 
   const KNOWN_FORMATS = ['bf16', 'int8_convrot', 'nvfp4'];
 
+  // Layers whose width ComfyUI reads to recognise the model (SD / SDXL and CogVideoX). nvfp4 stores the width
+  // halved, and ComfyUI then refuses the file or sets the model up wrong. The same rule as mqo/width_layers.py: change both together.
+  const WIDTH_LAYERS = /(?:^|\.)(?:label_emb\.0\.0|input_blocks\.\d+\.1\.transformer_blocks\.0\.attn2\.to_k|down_blocks\.\d+\.attentions\.\d+\.transformer_blocks\.0\.attn2\.to_k|blocks\.0\.norm1\.linear)$/;
+
+  function loadableFormats(name, allowed) {
+    return allowed.length > 1 && WIDTH_LAYERS.test(name) ? allowed.filter(function (f) { return f !== 'nvfp4'; }) : allowed;
+  }
+
   function esc(v) {
     return String(v == null ? '' : v)
       .replace(/&/g, '&amp;')
@@ -2251,6 +2259,7 @@ intricate clockwork owl perched on brass gears</textarea>
     let missingData = 0;
     let noTime = 0;
     let synthetic = 0;
+    let widthHeld = 0;
     for (let i = 0; i < obj.layers.length; i++) {
       const l = obj.layers[i];
       if (!l || typeof l !== 'object' || typeof l.name !== 'string' || !l.name) {
@@ -2263,13 +2272,16 @@ intricate clockwork owl perched on brass gears</textarea>
       if (!Array.isArray(l.allowed)) {
         return { error: 'Invalid report.json: layer "' + l.name + '" has no "allowed" array.' };
       }
-      const allowed = [];
+      let allowed = [];
       for (let a = 0; a < l.allowed.length; a++) {
         if (KNOWN_FORMATS.indexOf(l.allowed[a]) !== -1 && allowed.indexOf(l.allowed[a]) === -1) allowed.push(l.allowed[a]);
       }
       if (!allowed.length) {
         return { error: 'Invalid report.json: layer "' + l.name + '" allows no known format.' };
       }
+      const loadable = loadableFormats(l.name, allowed);
+      if (loadable.length < allowed.length) widthHeld++;
+      allowed = loadable;
       l.allowed = allowed;
       l.block = (typeof l.block === 'string' && l.block) ? l.block : 'other';
       l.kind = (typeof l.kind === 'string' && l.kind) ? l.kind : 'other';
@@ -2298,6 +2310,9 @@ intricate clockwork owl perched on brass gears</textarea>
     const warnings = [];
     if (synthetic) {
       warnings.push(synthetic + ' layer(s) were measured on made-up inputs (the workflow never ran them during sampling), so their error is a guess. The optimizer keeps them off nvfp4 unless you allow it.');
+    }
+    if (widthHeld) {
+      warnings.push(widthHeld + ' layer(s) can no longer be nvfp4, although this older report lists it: ComfyUI reads their width to recognise the model, nvfp4 stores it halved, and the file would not load properly.');
     }
     if (missingData) {
       warnings.push(missingData + ' layer(s) lack bytes or rel_mse for an allowed format; missing values count as 0, so size and error estimates are unreliable.');

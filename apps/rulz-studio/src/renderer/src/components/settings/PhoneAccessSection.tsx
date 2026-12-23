@@ -10,7 +10,7 @@ import { Button, Card, ConfirmDialog, Field, NumberInput, StatusChip, Switch, ty
 export function phoneStateLine(status: PhoneStatus): { tone: 'muted' | 'warn' | 'danger' | 'ok'; text: string } | null {
   if (!status.enabled) return null
   if (status.state === 'starting') return { tone: 'muted', text: 'Starting...' }
-  if (status.state === 'no-tailscale') return { tone: 'warn', text: "Tailscale isn't connected on this computer. Start Tailscale and sign in; Studio keeps checking." }
+  if (status.state === 'no-tailscale') return { tone: 'warn', text: "Tailscale isn't connected on this computer. Start Tailscale and sign in; RulZ Render keeps checking." }
   if (status.state === 'error') return { tone: 'danger', text: status.error ?? 'Phone access could not start.' }
   if (status.state === 'on') return { tone: 'ok', text: 'On. Your phone can connect over Tailscale.' }
   return null
@@ -92,7 +92,7 @@ export function PhoneAccessSection() {
   return (
     <Card
       title="Phone access"
-      description="Start renders, watch the queue and browse the gallery from RulZ Studio for Android. Only your own devices on Tailscale can reach Studio, and only with the pairing code."
+      description="Start renders, watch the queue and browse the gallery from RulZ Render for Android. Only your own devices on Tailscale can reach RulZ Render, and only with the pairing code."
       actions={c && <StatusChip tone={c.tone} label={c.label} />}
     >
       {!status ? (
@@ -148,7 +148,7 @@ function PhoneAccessBody({
       <div className="flex items-center justify-between gap-4">
         <div>
           <div className="text-[13px] font-medium">Let my phone connect</div>
-          <div className="text-xs text-faint">While this is on, closing the window keeps Studio running in the tray.</div>
+          <div className="text-xs text-faint">While this is on, closing the window keeps RulZ Render running in the tray.</div>
         </div>
         <Switch label="Let my phone connect" checked={status.enabled} disabled={busy} onCheckedChange={onToggle} />
       </div>
@@ -169,7 +169,7 @@ function PhoneAccessBody({
           />
           <div className="min-w-0 flex-1 space-y-1.5 text-[13px]">
             <p className="text-muted">
-              Scan this with RulZ Studio for Android, or tap <b className="text-text">Add computer</b> there and type:
+              Scan this with RulZ Render for Android, or tap <b className="text-text">Add computer</b> there and type:
             </p>
             <p className="flex items-center gap-1.5">
               Address: <span className="font-mono">{pairing.host}</span>
@@ -220,7 +220,7 @@ function PhoneAccessBody({
             </ul>
           )}
           <p className="mt-2 text-xs text-faint">
-            The first time, Windows may ask whether RulZ Studio may use your networks. Allow it, or your phone cannot connect. Studio must be running (it can stay in the
+            The first time, Windows may ask whether RulZ Render may use your networks. Allow it, or your phone cannot connect. RulZ Render must be running (it can stay in the
             tray) for the phone to reach it.
           </p>
         </div>

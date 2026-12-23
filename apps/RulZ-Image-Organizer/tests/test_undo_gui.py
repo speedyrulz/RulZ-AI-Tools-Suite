@@ -358,14 +358,14 @@ def _tagger(window, tmp_path, monkeypatch):
 
     from rulz import imaging
     from rulz.ui import dialogs
-    from rulz.ui.viewer import ViewerPage as Viewer
+    from rulz.ui.viewer import ViewerPage as Viewer, _Shot
 
     _library(window, tmp_path)
     db = window.db
     ph = db.photo(1)
     shown, loads = [], []
     v = SimpleNamespace(ctx=SimpleNamespace(db=db, data_changed=lambda quiet=False: None), _gen=1,
-                        _embed_ctx={1: (ph, Image.new("RGB", (32, 24)))}, changed=False,
+                        _embed_ctx={1: _Shot(ph, Image.new("RGB", (32, 24)))}, changed=False,
                         _load_faces=lambda: loads.append(1), window=lambda: window)
     monkeypatch.setattr(dialogs, "info", lambda parent, title, text: shown.append((title, text)))
     monkeypatch.setattr(imaging, "save_face_crop", lambda *a: None)

@@ -14,10 +14,12 @@ import {
   Send,
   Shuffle,
   Star,
+  StretchHorizontal,
   Trash2,
   Wand2,
   X
 } from 'lucide-react'
+import { extendProblem, isVideoTask } from '@shared/video'
 import { useRef, useState } from 'react'
 import { api } from '../../lib/api'
 import { splitFile, cn, formatDateTime, formatSeconds, secondsBetween } from '../../lib/format'
@@ -223,6 +225,8 @@ export function Actions({ item, onClose }: { item: LibraryItem; onClose: () => v
   const isVideo = item.kind === 'video'
   const makeVideo = useVideo((s) => s.openWithPicture)
   const canMakeVideo = useCatalog((s) => s.recipes.some((r) => r.task === 'reference-to-video'))
+  const extendClip = useVideo((s) => s.openWithClip)
+  const canExtend = useCatalog((s) => s.recipes.some((r) => r.task === 'extend-video'))
   const applyItem = useCreate((s) => s.applyItem)
   const applyPattern = useCreate((s) => s.applyPattern)
   const sameNew = useCreate((s) => s.sameWithNewSeed)
@@ -233,6 +237,9 @@ export function Actions({ item, onClose }: { item: LibraryItem; onClose: () => v
   const byWorkflow = isWorkflowItem(item)
   const openWorkflow = useWorkflows((s) => s.openFromItem)
   const reseed = !byWorkflow && canReseed(recipes.find((r) => r.id === item.settings.recipeId))
+  // Only a clip a video recipe made can be extended (not a workflow's video, whatever model it used).
+  const extendable = isVideo && !byWorkflow && canExtend && isVideoTask(recipes.find((r) => r.id === item.settings.recipeId)?.task)
+  const extendBlocked = extendable && item.video ? extendProblem(item.video.frames) : null
   const [editOpen, setEditOpen] = useState(false)
   const [confirm, setConfirm] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -241,6 +248,12 @@ export function Actions({ item, onClose }: { item: LibraryItem; onClose: () => v
   // One batch per click: both buttons are off while a request runs, so a double-click cannot queue two.
   // A clip's "same with a new seed" moves to the Video page: the picture closes, or it would open again on the next visit.
   const run = (fn: () => Promise<boolean>, closeAfter: boolean): Promise<void> => runOnce(inFlight, setBusy, fn, closeAfter ? onClose : undefined)
+  const extendButton = (
+    <Button disabled={busy || extendBlocked !== null} onClick={() => void run(() => extendClip(item), true)}>
+      <StretchHorizontal size={16} />
+      Extend
+    </Button>
+  )
 
   const gated = (ok: boolean, label: string, button: React.ReactNode): React.ReactNode =>
     isVideo ? (
@@ -315,6 +328,14 @@ export function Actions({ item, onClose }: { item: LibraryItem; onClose: () => v
             Make a video
           </Button>
         )}
+        {extendable &&
+          (extendBlocked ? (
+            <Tooltip content={extendBlocked}>
+              <span tabIndex={0}>{extendButton}</span>
+            </Tooltip>
+          ) : (
+            extendButton
+          ))}
         {!isGrid && !isVideo && (
           <Button aria-expanded={editOpen} onClick={() => setEditOpen((o) => !o)}>
             <Brush size={16} />

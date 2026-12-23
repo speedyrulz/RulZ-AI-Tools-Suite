@@ -1,6 +1,4 @@
 // Regression tests for the 2026-12-13 audit findings in the grid, inspect, server and IPC code.
-import type { ChildProcess } from 'node:child_process'
-import { EventEmitter } from 'node:events'
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -15,7 +13,7 @@ import { blockNodeOptions, normalizeKeys } from '../src/main/merge/inspect'
 import type { MergeConnection } from '../src/main/merge/runner'
 import type { SafetensorsHeader, SafetensorsTensor } from '../src/main/models/safetensors'
 import { OwnServer } from '../src/main/server/ownServer'
-import type { WslResult, WslRunner } from '../src/main/server/wsl'
+import { FakeProcessTable, FakeServerProcess, MemServerFiles } from './fixtures/fakeServer'
 
 // ------------------------------------------------------------------ P2: blockNodeOptions
 
@@ -464,19 +462,6 @@ describe('P3 list reads many grids', () => {
 
 // ------------------------------------------------------------------ B16 own server log
 
-class FakeChild extends EventEmitter {
-  stdout = new EventEmitter()
-  stderr = new EventEmitter()
-  kill(): boolean {
-    this.emit('exit', null)
-    this.emit('close', null)
-    return true
-  }
-  say(text: string): void {
-    this.stdout.emit('data', Buffer.from(text))
-  }
-}
-
 describe('B16 the own server log is capped in bytes', () => {
   beforeEach(() => {
     vi.useFakeTimers()
@@ -486,27 +471,25 @@ describe('B16 the own server log is capped in bytes', () => {
   })
 
   it('keeps only the last 8 KB of a very long carriage-return line and of the partial line', async () => {
-    const children: FakeChild[] = []
-    let alive = false
-    const wsl: WslRunner = {
-      run: async (_d, script): Promise<WslResult> => ({ code: 0, stdout: script.includes('echo RULZ_ALIVE') && alive ? 'RULZ_ALIVE\n' : '', stderr: '' }),
-      spawn: () => {
-        const c = new FakeChild()
-        children.push(c)
-        return c as unknown as ChildProcess
-      }
-    }
+    const children: FakeServerProcess[] = []
     let n = 0
-    const settings = { ...DEFAULT_SETTINGS.ownServer, stopTimeoutSec: 1 } as OwnServerSettings
+    const settings = { ...DEFAULT_SETTINGS.ownServer, baseDir: 'C:\\b\\comfy', stopTimeoutSec: 1 } as OwnServerSettings
     const server = new OwnServer({
-      wsl,
       settings: () => settings,
-      probe: async () => (++n >= 2 ? { argv: ['main.py', '--base-directory', '/b/comfy', '--port', '8288', '--listen', '127.0.0.1'] } : null)
+      probe: async () => (++n >= 2 ? { argv: ['main.py', '--base-directory', 'C:\\b\\comfy', '--port', '8288', '--listen', '127.0.0.1'], devices: ['cpu'] } : null),
+      startProcess: (launch) => {
+        const c = new FakeServerProcess(launch)
+        children.push(c)
+        return c
+      },
+      queryProcess: new FakeProcessTable().query,
+      sendCtrlC: async () => 0,
+      killTree: async () => true,
+      files: new MemServerFiles()
     })
     const p = server.start(8288)
     await vi.advanceTimersByTimeAsync(0)
-    alive = true
-    children[0].say('RULZ_BASE=/b/comfy\nRULZ_PID=42\nRULZ_START=1000\n')
+    children[0].announce(42)
     // 100,000 progress updates on one line, then a finished line of the same kind, then another unfinished one
     const bar = '\r 50%|#####     | 5/10 [00:01<00:01]'
     children[0].say(bar.repeat(100_000).slice(1) + '\n')

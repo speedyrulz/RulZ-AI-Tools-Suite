@@ -1,7 +1,7 @@
 // Pure helpers for the scores on the Results page (no React, no IPC): what can be compared with, the numbers under a cell,
 // the texts, and the geometry of the small charts.
 import { axisLabel, gridPageCount, gridRowParts, type GridCellRef, type GridJob } from '@shared/grid'
-import { isReferenceCell, referenceKey, referenceProblem, type GridScores, type LpipsAbsent, type PureARender, type ScoreEntry, type ScoreJobState, type ScoreReference } from '@shared/scores'
+import { isReferenceCell, referenceKey, referenceProblem, referenceRenderProblem, type GridScores, type LpipsAbsent, type PureARender, type ScoreEntry, type ScoreJobState, type ScoreReference } from '@shared/scores'
 import { columnLabel, pageRows } from './results'
 
 export type Measure = 'ssim' | 'lpips'
@@ -74,17 +74,26 @@ export function hasLpips(entry: ScoreEntry | null): boolean {
   return !!entry && entry.lpipsAbsent === null && entry.lpips.some((v) => v !== null)
 }
 
+/** What the Install LPIPS button does, said before it is pressed. */
+export const LPIPS_INSTALL_HELP =
+  'Install LPIPS to add it. It goes into the app’s own folder, never into ComfyUI’s. The first time it runs, it downloads its weights (about 233 MB).'
+
+/** LPIPS was installed after these scores were made. */
+export const LPIPS_INSTALLED_TEXT = 'LPIPS is installed now. Score again to add it.'
+
 /** Why LPIPS is missing, in words the user can act on. */
 export function lpipsAbsentText(a: LpipsAbsent | null): string | null {
   if (!a) return null
-  if (a.code === 'notInstalled') return 'LPIPS is not installed, so only SSIM is shown. Install lpips on the Quantize page (Engine card) to add it.'
-  if (a.code === 'noWeights') return 'The LPIPS weights are not downloaded, so only SSIM is shown. A verification on the Quantize page downloads them (233 MB).'
+  if (a.code === 'notInstalled') return 'LPIPS is not installed, so only SSIM is shown.'
+  if (a.code === 'noWeights') return 'The LPIPS weights are not downloaded, so only SSIM is shown. They are downloaded (233 MB) the first time LPIPS runs after the Install LPIPS button was used.'
   return `LPIPS could not be used, so only SSIM is shown: ${a.message}`
 }
 
 /** A note when Model A alone was rendered on another server or ComfyUI version than the sweep, or null. */
 export function serverNote(job: GridJob, render: PureARender | undefined | null, sweepVersion: string | null | undefined): string | null {
   if (!render) return null
+  // Model A alone of a two-card sweep was made on the card of each page, on two servers: its note names the cards instead.
+  if (render.cards) return null
   const url = render.serverUrl !== job.serverUrl
   const version = !!render.serverVersion && !!sweepVersion && render.serverVersion !== sweepVersion
   if (!url && !version) return null
@@ -129,11 +138,12 @@ export function scoreAction(i: ScoreActionInput): ScoreAction {
   else if (i.scores.blocked) disabled = i.scores.blocked
   else if (i.scores.setupProblem) disabled = i.scores.setupProblem
   else if (i.busy) disabled = 'Scores are being made for a grid. Wait for them to finish or cancel them first.'
+  else if (render && referenceRenderProblem(i.job.request)) disabled = referenceRenderProblem(i.job.request)
   else if (render && i.sweepRunning) disabled = 'A sweep is running. Wait for it to finish first.'
   else if (render && !i.connected) disabled = 'Model A alone needs a connected ComfyUI server (and its shared queue accepted, for a server the app did not start).'
-  const note = render ? 'This renders on the connected ComfyUI server’s GPU, one image per page. Nothing renders until you click.' : null
+  const note = render && !referenceRenderProblem(i.job.request) ? 'This renders on the connected ComfyUI server’s GPU, one image per page. Nothing renders until you click.' : null
   // Scoring against a column or a kept image uses only the CPU, so it may run beside a sweep; a render may not.
-  const rerenderDisabled = !kept ? null : disabled ?? (i.sweepRunning ? 'A sweep is running. Wait for it to finish first.' : !i.connected ? 'Model A alone needs a connected ComfyUI server (and its shared queue accepted, for a server the app did not start).' : null)
+  const rerenderDisabled = !kept ? null : disabled ?? referenceRenderProblem(i.job.request) ?? (i.sweepRunning ? 'A sweep is running. Wait for it to finish first.' : !i.connected ? 'Model A alone needs a connected ComfyUI server (and its shared queue accepted, for a server the app did not start).' : null)
   return { label, disabled, note, canRerender: kept, rerenderDisabled }
 }
 

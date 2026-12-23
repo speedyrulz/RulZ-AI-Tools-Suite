@@ -18,10 +18,11 @@ import type {
   LoraRankTableProgress,
   LoraRankTableRequest
 } from './loraMerge'
+import type { CombineCheck, CombineInspectRequest, CombineJob, CombineRecipe } from './combine'
 import type { DiffInspectRequest, DiffInspection, DiffJob, DiffRecipe } from './diffmap'
 import type { ExtractCheck, ExtractInspectRequest, ExtractJob, ExtractRecipe } from './extract'
-import type { GridCellRef, GridJob, GridRequest, GridTemplateInfo } from './grid'
-import type { GridScores, ScoreJobState, ScoreReference } from './scores'
+import type { GridCellRef, GridJob, GridRequest, GridTemplateInfo, GridTwoGpuCheck, GridTwoGpuState } from './grid'
+import type { GridScores, LpipsInstallResult, LpipsStatus, ScoreJobState, ScoreReference } from './scores'
 import type { HistoryEntry } from './history'
 import type { QueueAddRequest, QueueState } from './queue'
 import type {
@@ -43,6 +44,8 @@ import type {
   QuantKeyName,
   QuantKeysStatus,
   QuantRentalCheck,
+  QuantRentalDestroy,
+  QuantRentals,
   QuantVastOffer,
   VastMachinesList,
   QuickQuantRecipe
@@ -68,7 +71,6 @@ export interface IpcInvoke {
   /** The user agreed to share the queue of a server the app did not start, for this session. */
   'comfy:acceptSharedQueue': (url: string) => ConnectionStatus
   'comfy:capabilities': () => ServerCapabilities
-  'shell:openExternal': (url: string) => void
   /** Reads the source files' headers (own server) and checks they can be merged. Never loads weights. */
   'merge:inspect': (req: MergeInspectRequest) => MergeCheck
   /** Queues the merge on the current server. Rejects when the recipe is invalid or the queue was not accepted. */
@@ -103,6 +105,15 @@ export interface IpcInvoke {
   'extract:cancel': (jobId: string) => ExtractJob
   /** Extracts of this session, newest first. */
   'extract:jobs': () => ExtractJob[]
+  /** Reads the headers of the base model and the fine-tunes and checks that they can be combined. Never loads weights. The
+   *  model names come from 'extract:models'. */
+  'combine:inspect': (req: CombineInspectRequest) => CombineCheck
+  /** Starts a TIES or DARE merge with ComfyUI's Python on Windows (CPU only). Rejects when the recipe is invalid, the check blocks, or a combine,
+   *  extract or comparison runs. */
+  'combine:start': (recipe: CombineRecipe) => CombineJob
+  'combine:cancel': (jobId: string) => CombineJob
+  /** Combines of this session, newest first. */
+  'combine:jobs': () => CombineJob[]
   /** Reads both models' headers and checks that they can be compared, and returns the kept result when it still fits the
    *  files as they are now. Never loads weights. */
   'diff:inspect': (req: DiffInspectRequest) => DiffInspection
@@ -116,8 +127,22 @@ export interface IpcInvoke {
   /** Starts a sample grid on the current server. Rejects when the request is invalid, the queue was not accepted, or a
    *  grid is already running. */
   'grid:start': (req: GridRequest) => GridJob
-  /** Stops the running grid: deletes its pending prompts and interrupts its running one (never other prompts). */
+  /** Stops the running grid: deletes its pending prompts and interrupts its running one (never other prompts). On two cards
+   *  each card is told on its own: when only the first card's cancel fails this rejects, the first card goes on, and a second
+   *  call can finish it. */
   'grid:cancel': (gridId: string) => GridJob
+  /** Whether this sweep can run on two cards, how its pages are split, and what the user must confirm. Starts nothing. The
+   *  request may be unfinished. `secondIndex` picks the second card (default: the first other one). */
+  'grid:checkTwoGpus': (req: GridRequest, secondIndex?: number | null) => GridTwoGpuCheck
+  /** Cancels a grid:start with twoGpus that has not answered yet (it then rejects with GRID_START_CANCELLED) and stops the
+   *  second server. False when there is no such start. */
+  'grid:cancelStart': () => boolean
+  /** What the second server is doing for a sweep right now (for a page opened later); null when nothing. */
+  'grid:twoGpuState': () => GridTwoGpuState | null
+  /** The second server (the other card), which only a sweep on two cards starts. The user never starts or stops it. */
+  'server2:state': () => ServerState
+  /** The last part of the second server's log. */
+  'server2:log': () => string
   /** Grids of this session and earlier ones (read from the grid folders), newest first. */
   'grid:list': () => GridJob[]
   /** One cell image as a data: URL (image/png or the type ComfyUI returned). */
@@ -136,9 +161,10 @@ export interface IpcInvoke {
   'history:list': () => HistoryEntry[]
   /** Removes a merge or LoRA merge entry from history.json (the saved file is not touched). For a grid use
    *  grid:delete. */
-  'history:remove': (kind: 'merge' | 'loraMerge' | 'extract' | 'quantize' | 'quantMeasure' | 'quantVerify', jobId: string) => void
-  /** Checks the engine in WSL (installs the bundled copy first when it is missing or out of date). */
-  'quant:probe': () => QuantProbe
+  'history:remove': (kind: 'merge' | 'loraMerge' | 'extract' | 'combine' | 'quantize' | 'quantMeasure' | 'quantVerify', jobId: string) => void
+  /** Checks the bundled engine and ComfyUI's Python. `fresh` (the Check button): ask that Python now instead of using
+   *  its last good answer. */
+  'quant:probe': (fresh?: boolean) => QuantProbe
   /** Diffusion-model files in <models>/diffusion_models (relative, forward slashes), read from disk. */
   'quant:listModels': () => string[]
   /** Runs `mqo inspect` on one source file (CPU, reads the header only) and checks it can be quantized. */
@@ -155,7 +181,8 @@ export interface IpcInvoke {
    *  cancelled. */
   'quant:loadWorkflow': (path?: string) => QuantWorkflowInfo | null
   /** Checks a measurement before it starts: source, workflow, the files it loads, GPU and memory. Never loads weights. */
-  'quant:checkMeasure': (req: QuantMeasureRequest) => QuantMeasureCheck
+  /** `fresh` (the Check button): read the custom node packs now instead of using an answer of the last minute. */
+  'quant:checkMeasure': (req: QuantMeasureRequest, fresh?: boolean) => QuantMeasureCheck
   /** Starts a measurement. Rejects when a check blocks, a confirm code is missing, or any quantize run is going. */
   'quant:startMeasure': (req: QuantMeasureRequest) => QuantMeasureJob
   'quant:cancelMeasure': (jobId: string) => QuantMeasureJob
@@ -203,16 +230,26 @@ export interface IpcInvoke {
   'keys:status': () => QuantKeysStatus
   /** Stores one key encrypted (Electron safeStorage); refuses when encryption is not available. Empty value = clear. */
   'keys:set': (name: QuantKeyName, value: string) => QuantKeysStatus
-  /** Reads VAST_API_KEY / HF_TOKEN / CIVITAI_TOKEN from a .env file (dialog when no path) and stores the ones found. */
-  'keys:importEnv': (path?: string) => QuantKeysStatus
-  /** Makes the app SSH key pair in WSL (~/.rulz-model-merger/ssh/id_ed25519, owner-only) if it is missing. */
+  /** Reads VAST_API_KEY / HF_TOKEN / CIVITAI_TOKEN from a .env file (dialog when no path) and stores the ones found.
+   *  Null when the dialog was cancelled. */
+  'keys:importEnv': (path?: string) => QuantKeysStatus | null
+  /** Makes the app SSH key pair (<app data>\ssh\id_ed25519) with Windows' ssh-keygen if it is missing; never overwrites. */
   'keys:createSshKey': () => QuantKeysStatus
   /** Adds the app SSH public key to the vast.ai account (POST /ssh/) on the user's explicit click; no-op if it is there. */
   'keys:addSshKeyToVast': () => QuantKeysStatus
   /** target "vast": the offer and cost mqo would rent now (`mqo run job.json --dry-run`); rents nothing. */
   'quant:vastDryRun': (req: QuantMeasureRequest) => QuantVastOffer
-  /** Asks vast.ai whether a rental of this job (found by its label) is gone; also run for unfinished runs at app start. */
+  /** Asks vast.ai whether the rental of this measurement is gone (all other open rentals are checked along with it). */
   'quant:checkRental': (jobId: string) => QuantRentalCheck
+  /** The rentals that are not known to be over, and machines no record knows, as far as the app knows now. Asks nobody. */
+  'quant:rentals': () => QuantRentals
+  /** Asks vast.ai about all of them now. Also done after every rental run, at app start and when Windows wakes up. */
+  'quant:checkRentals': () => QuantRentals
+  /** Destroys one machine (`instanceId`, from QuantOpenRental.machines) of one open rental, after the user confirmed it.
+   *  Rejects while that run is still going and for a machine that is not in the rental's record. */
+  'quant:destroyRental': (rentalId: string, instanceId: number) => QuantRentalDestroy
+  /** "I checked the vast.ai console": closes a rental whose state is unknown. Rejects while its machine is still listed. */
+  'quant:dismissRental': (rentalId: string) => QuantRentals
   /** The shared lists of ignored and favorite vast.ai machines (read fresh; an unreadable file gives empty lists plus `error`). */
   'machines:list': () => VastMachinesList
   /** Ignores a machine (never stops or destroys anything); takes it off the favorites. Refuses when the file is damaged or newer. */
@@ -232,6 +269,11 @@ export interface IpcInvoke {
   'grid:scoreCancel': (gridId: string) => ScoreJobState | null
   /** The running job, or the last one that ended in this session (for a page opened later); null when none. */
   'grid:scoreState': () => ScoreJobState | null
+  /** Whether LPIPS is installed in the app's own folder (<app data>\python-libs\lpips), and whether an install runs. */
+  'lpips:status': () => LpipsStatus
+  /** Installs the lpips package into the app's own folder with ComfyUI's Python (`pip install --target`, no dependencies),
+   *  never into ComfyUI's folder. Resolves with what happened; a failed install is a result with ok false. */
+  'lpips:install': () => LpipsInstallResult
   /** The job queue: its entries, whether it runs, and what it waits for. */
   'queue:get': () => QueueState
   /** Adds a job (the same recipe the page's start button sends). Rejects when the recipe is not valid, the queue is full or
@@ -264,8 +306,13 @@ export interface IpcEvents {
   'loraMerge:job': LoraMergeJob
   'loraMerge:tableProgress': LoraRankTableProgress
   'extract:job': ExtractJob
+  'combine:job': CombineJob
   'diff:job': DiffJob
   'grid:job': GridJob
+  /** The second server is being checked, started or stopped for a sweep; null when that is over. */
+  'grid:twoGpuState': GridTwoGpuState | null
+  'server2:state': ServerState
+  'server2:log': ServerLogEvent
   /** The state of the scoring or reference render changed. */
   'grid:score': ScoreJobState
   /** A merge or LoRA merge reached a final status and was added to history.json (grids: use grid:job). */
@@ -274,6 +321,8 @@ export interface IpcEvents {
   'quant:log': QuantLogEvent
   'quant:measureJob': QuantMeasureJob
   'quant:verifyJob': QuantVerifyJob
+  /** The open rentals or machines without a record changed, or a check began or ended. */
+  'quant:rentalsChanged': QuantRentals
   /** The list of kept reports changed (a measurement finished, an import, a delete). */
   'quant:reportsChanged': null
   /** The whole queue state changed (progress of the job going stays on the job's own events). */

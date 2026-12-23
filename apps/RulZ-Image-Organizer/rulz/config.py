@@ -7,7 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 
 APP_NAME = "RulZ Image Organizer"
-APP_VERSION = "2.1.1"
+APP_VERSION = "2.5.5"
 
 
 def background_mode() -> bool:
@@ -101,6 +101,12 @@ def face_crop_path(face_id: int) -> Path:
 # String versions for building thousands of grid tiles quickly (Path objects are slow in bulk).
 def thumb_file(photo_id: int) -> str:
     return f"{_data_dir_str()}\\thumbs\\{photo_id % 256:02x}\\{photo_id}.jpg"
+
+
+def thumb_namer():
+    """thumb_file() for a whole list: the folder is looked up once, not once per photo."""
+    root = f"{_data_dir_str()}\\thumbs\\"
+    return lambda photo_id: f"{root}{photo_id % 256:02x}\\{photo_id}.jpg"
 
 
 def face_crop_file(face_id: int) -> str:

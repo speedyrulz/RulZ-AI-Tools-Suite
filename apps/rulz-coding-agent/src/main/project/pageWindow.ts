@@ -197,7 +197,8 @@ export async function checkPageInWindow(
     if (list.length < 50) list.push(p)
   }
   const addMessage = (m: PageMessage): void => {
-    if (report.messages.length >= 200) return
+    // Counted per level: a page that logs warnings all the time must not hide its errors.
+    if (report.messages.filter((x) => x.level === m.level).length >= 200) return
     if (currentStep > 0) m.step = currentStep
     report.messages.push(m)
   }
@@ -255,6 +256,8 @@ export async function checkPageInWindow(
 
   /** A real alert, confirm, prompt or "Leave site?" box (one the page replacements missed) is answered here. */
   const onDebuggerMessage = (_e: Electron.Event, method: string, params: { type?: string; message?: string; defaultPrompt?: string }): void => {
+    // A file field's dialog, which setUpWindow keeps off the screen.
+    if (method === 'Page.fileChooserOpened') return addPopup({ kind: 'file', message: '', step: stepOf() })
     if (method !== 'Page.javascriptDialogOpening') return
     const type = params?.type
     const answer = String(params?.defaultPrompt ?? '')
@@ -276,6 +279,7 @@ export async function checkPageInWindow(
     }
     const message = String(p.message ?? '')
     if (p.kind === 'alert' || p.kind === 'confirm' || p.kind === 'prompt') addPopup({ kind: p.kind, message, answer: p.answer, step: stepOf() })
+    else if (p.kind === 'print' || p.kind === 'file') addPopup({ kind: p.kind, message: '', step: stepOf() })
     else if (p.kind === 'webrtc') {
       const why = 'the page tried to open a WebRTC connection (RTCPeerConnection), which check_page refuses: it could send data to the internet past check_page\'s filter'
       addMessage({ level: 'error', message: `check_page: ${why}` })
@@ -344,7 +348,8 @@ export async function checkPageInWindow(
   }
 
   /**
-   * Answers alert, confirm, prompt and "Leave site?" through the DevTools protocol, in every frame, and
+   * Answers alert, confirm, prompt and "Leave site?" through the DevTools protocol, in every frame, keeps
+   * the dialog of a file field off the owner's screen, and
    * runs popupScript before the page's own scripts on every page this window loads. The protocol needs a
    * page loaded first: about:blank. Returns what went wrong, or null.
    */
@@ -357,6 +362,7 @@ export async function checkPageInWindow(
       dbg.on('message', onDebuggerMessage)
       await bounded(dbg.sendCommand('Page.enable'), SETUP_TIMEOUT_MS, 'the DevTools protocol did not answer', limit.signal)
       await bounded(dbg.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source: popupScript(token) }), SETUP_TIMEOUT_MS, 'the DevTools protocol did not answer', limit.signal)
+      await bounded(dbg.sendCommand('Page.setInterceptFileChooserDialog', { enabled: true }), SETUP_TIMEOUT_MS, 'the DevTools protocol did not answer', limit.signal)
       return null
     } catch (e) {
       if (e instanceof Stopped) throw e

@@ -422,11 +422,10 @@ def _score_rows(
     J: np.ndarray,
     C: np.ndarray,
     vis: np.ndarray,
-    w: ScoreWeights,
     has_joint_conf: bool,
 ) -> dict[str, np.ndarray]:
     """Score every row (J: (17, 3, M) float64, C: (M, 17) confidences, vis: (M, 17)) against
-    the query, without mirroring."""
+    the query, without mirroring. All but the total, the one value the weights change."""
     m = C.shape[0]
     n_limbs = len(LIMB_NAMES)
     sh = vis[:, _LS] & vis[:, _RS] & bool(qvis[_LS] and qvis[_RS])
@@ -518,19 +517,9 @@ def _score_rows(
     else:
         uncertain = np.zeros(m, dtype=bool)
 
-    a = w.pose / (w.pose + w.facing)  # pair._total
-    b = 1.0 - a
-    if w.combine == "average":
-        total = a * pose + b * facing
-    else:
-        p = _py_pow(np.where(ok, pose, 100.0) / 100.0, a)
-        f = _py_pow(np.where(ok, facing, 100.0) / 100.0, b)
-        total = 100.0 * p * f
-
     nan = np.nan
     return {
         "ok": ok,
-        "total": np.where(ok, total, nan),
         "pose": np.where(ok, pose, nan),
         "facing": np.where(ok, facing, nan),
         "facing_angle_deg": np.where(ok, facing_angle, nan),
@@ -541,6 +530,20 @@ def _score_rows(
         "limb_score": np.where(ok[:, None], score, nan),
         "limb_weight": np.where(ok[:, None], weight, 0.0),
     }
+
+
+def _total(r: dict[str, np.ndarray], w: ScoreWeights) -> np.ndarray:
+    """The rows' totals (pair._total); NaN where a row is not ok."""
+    ok, pose, facing = r["ok"], r["pose"], r["facing"]
+    a = w.pose / (w.pose + w.facing)
+    b = 1.0 - a
+    if w.combine == "average":
+        total = a * pose + b * facing
+    else:
+        p = _py_pow(np.where(ok, pose, 100.0) / 100.0, a)
+        f = _py_pow(np.where(ok, facing, 100.0) / 100.0, b)
+        total = 100.0 * p * f
+    return np.where(ok, total, np.nan)
 
 
 # --------------------------------------------------------------------------------------------
@@ -564,30 +567,67 @@ def score_batch(
     query, not on its place in the batch.
     """
     _check_weights(weights)
+    compared = compare_batch(
+        query, ref_joints, ref_conf, allow_mirror, has_joint_conf=has_joint_conf
+    )
+    return weigh_batch(compared, weights)
+
+
+@dataclass(frozen=True)
+class BatchComparison:
+    """Everything of `score_batch` that does not depend on the weights: what a caller that scores
+    the same query again with other weights keeps. `rows` has the N references, followed by the N
+    mirrored ones when `mirror` is True. Do not modify it."""
+
+    n: int
+    mirror: bool
+    rows: dict[str, np.ndarray]
+
+
+def compare_batch(
+    query: Person,
+    ref_joints: np.ndarray,
+    ref_conf: np.ndarray,
+    allow_mirror: bool = True,
+    *,
+    has_joint_conf: bool = True,
+) -> BatchComparison:
+    """The first step of `score_batch`: nearly all of its work."""
     rj, rc = _as_arrays(ref_joints, ref_conf)
     n = rj.shape[0]
     if n == 0:
-        return _empty_scores()
+        return BatchComparison(0, allow_mirror, {})
 
     qj = np.asarray(query.joints3d, dtype=np.float64)
     qc = np.asarray(query.conf)
-
-    if allow_mirror:  # contract.mirror_joints3d on every row, scored in the same pass
-        mj = rj[:, SWAP_INDEX]
-        mj[:, :, 0] = -mj[:, :, 0]
-        rj = np.concatenate([rj, mj])
-        rc = np.concatenate([rc, rc[:, SWAP_INDEX]])
-    m = rj.shape[0]
 
     with np.errstate(invalid="ignore", divide="ignore", over="ignore"):
         qvis = visible_mask(qj, qc)
         qmin = {key: float(qc[idx].min()) for key, idx in _LIMB_JOINTS.items()}
         qmodes = {mode: _query_mode(qj, qc, qvis, mode, has_joint_conf) for mode in (FULL, UPPER)}
-        vis = visible_mask(rj.reshape(-1, 3), rc.reshape(-1)).reshape(m, NUM_JOINTS)
+        vis = visible_mask(rj.reshape(-1, 3), rc.reshape(-1)).reshape(n, NUM_JOINTS)
         J = np.ascontiguousarray(rj.transpose(1, 2, 0))
-        r = _score_rows(qvis, qmodes, qmin, J, rc, vis, weights, has_joint_conf)
+        rows = _score_rows(qvis, qmodes, qmin, J, rc, vis, has_joint_conf)
+        if allow_mirror:  # contract.mirror_joints3d on every row
+            J = J[SWAP_INDEX]
+            J[:, 0] = -J[:, 0]
+            mirrored = _score_rows(
+                qvis, qmodes, qmin, J, rc[:, SWAP_INDEX], vis[:, SWAP_INDEX], has_joint_conf
+            )
+            rows = {key: np.concatenate([rows[key], mirrored[key]]) for key in rows}
+    return BatchComparison(n, allow_mirror, rows)
 
-    if not allow_mirror:
+
+def weigh_batch(compared: BatchComparison, weights: ScoreWeights = ScoreWeights()) -> BatchScores:
+    """The second step of `score_batch`: the totals, and for each reference the normal or the
+    mirrored row. Never changes `compared`. Bad weights raise ValueError."""
+    _check_weights(weights)
+    n = compared.n
+    if n == 0:
+        return _empty_scores()
+    with np.errstate(invalid="ignore", divide="ignore", over="ignore"):
+        r = {**compared.rows, "total": _total(compared.rows, weights)}
+    if not compared.mirror:
         return BatchScores(mirrored=np.zeros(n, dtype=bool), **r)
 
     normal = {k: v[:n] for k, v in r.items()}

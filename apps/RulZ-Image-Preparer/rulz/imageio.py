@@ -67,6 +67,9 @@ def decode(data: np.ndarray, name: str, max_side: int | None = None) -> np.ndarr
         img = None
     if img is None:
         raise ValueError(f"Can't read {name}")
+    if img.dtype.kind in "iu" and img.dtype not in (np.uint8, np.uint16):
+        # nothing here knows what is black and white in such a picture: cleaned up, it came out as 0s and 1s
+        raise ValueError(f"Can't read {name}: only 8-bit and 16-bit pictures are supported")
     return img
 
 
@@ -104,7 +107,15 @@ def _decode(data: np.ndarray, max_side: int | None) -> np.ndarray | None:
     img = cv2.imdecode(data, cv2.IMREAD_UNCHANGED)
     if img is None:
         return None
-    tiff = data[:2].tobytes() in (b"II", b"MM")
+    kind = data[:2].tobytes()
+    tiff = kind in (b"II", b"MM")
+    if tiff and img.ndim == 3 and img.dtype != np.uint8 and _ifd_value(data, 0, len(data), _PLANAR) == 2:
+        return None  # stored one color after the other: OpenCV mixes them up at more than 8 bits, and says nothing
+    if kind == b"BM" and img.ndim == 3 and img.shape[2] == 4 and len(data) >= 18 \
+            and struct.unpack_from("<I", data, 14)[0] < _BMP_ALPHA_HEADER:
+        return np.ascontiguousarray(img[:, :, :3])  # the fourth byte means nothing, but OpenCV takes it for alpha
+    if img.ndim == 2 and data[:8].tobytes() == b"\x89PNG\r\n\x1a\n":
+        img = _with_clear_gray(data, img)
     if tiff and img.dtype == np.uint8 and img.ndim == 3 and img.shape[2] == 4 \
             and _ifd_value(data, 0, len(data), _EXTRA_SAMPLES) == _UNASSOCIATED_ALPHA:
         _unpremultiply(img)
@@ -116,19 +127,68 @@ def _decode(data: np.ndarray, max_side: int | None) -> np.ndarray | None:
             img = rotated if rotated is not None else img
     elif orientation > 1:
         img = orient(img, orientation)
+    if tiff and img.ndim == 2 and img.dtype == np.uint16 and _ifd_value(data, 0, len(data), _PHOTOMETRIC) == 0:
+        img = 65535 - img  # 0 is white; OpenCV turns only 8-bit ones round
     return img
 
 
 _EXTRA_SAMPLES, _UNASSOCIATED_ALPHA = 0x0152, 2
+_PHOTOMETRIC, _PLANAR = 0x0106, 0x011C
+_BMP_ALPHA_HEADER = 56  # bytes: a shorter BMP header has no place to say which bits are alpha
+
+
+def _png_chunks(data):
+    """(kind, content start, content size) of each chunk of a PNG file (its bytes or read()'s array), up to the end."""
+    pos, n = 8, len(data)
+    while pos + 8 <= n:
+        size, kind = struct.unpack_from(">I4s", data, pos)
+        yield kind, pos + 8, size
+        if kind == b"IEND":
+            return
+        pos += 12 + size
+
+
+def _webp_chunks(data):
+    """(kind, content start, content size) of each chunk of a WebP file."""
+    pos, n = 12, len(data)
+    while pos + 8 <= n:
+        kind, size = struct.unpack_from("<4sI", data, pos)
+        yield kind, pos + 8, size
+        pos += 8 + size + (size & 1)
+
+
+def _with_clear_gray(data: np.ndarray, img: np.ndarray) -> np.ndarray:
+    """A grayscale PNG that marks one shade as see-through (a tRNS chunk) as BGRA; OpenCV drops the mark. As it is
+    when there is no such chunk or no pixel of that shade."""
+    try:
+        for kind, start, size in _png_chunks(data):
+            if kind == b"tRNS" and size == 2:
+                bits, shade = int(data[24]), struct.unpack_from(">H", data, start)[0]
+                if bits < 8:  # decoded to 0..255
+                    shade = shade * 255 // (2 ** bits - 1)
+                clear = img == shade
+                if not clear.any():
+                    return img
+                full = np.iinfo(img.dtype).max
+                return cv2.merge([img, img, img, np.where(clear, 0, full).astype(img.dtype)])
+            if kind == b"IDAT":
+                break
+    except (struct.error, IndexError, ValueError):
+        pass
+    return img
 
 
 def _unpremultiply(img: np.ndarray) -> None:
     """Undo, in place, the alpha multiplication OpenCV's TIFF reader (libtiff's RGBA interface) applies to
     8-bit pictures stored with straight alpha, as Photoshop, GIMP and Pillow write them. Without this,
     see-through pixels come in darker and Save all writes them back that way."""
-    a = img[:, :, 3:].astype(np.uint32)
-    c = img[:, :, :3].astype(np.uint32)
-    img[:, :, :3] = np.minimum(255, (c * 255 + a // 2) // np.maximum(a, 1))
+    if img[:, :, 3].min(initial=255) == 255:  # nothing see-through: nothing was multiplied
+        return
+    for y in range(0, len(img), 64):  # a few rows at a time: all at once took 1 GB for a 24 MP picture
+        band = img[y:y + 64]
+        a = band[:, :, 3:].astype(np.uint32)
+        c = band[:, :, :3].astype(np.uint32)
+        band[:, :, :3] = np.minimum(255, (c * 255 + a // 2) // np.maximum(a, 1))
 
 
 def can_copy_unchanged(src) -> bool:
@@ -145,33 +205,31 @@ def can_copy_unchanged(src) -> bool:
 def orient(img: np.ndarray, orientation: int) -> np.ndarray:
     """Apply an EXIF orientation (1-8) the way OpenCV does."""
     if orientation >= 5:
-        img = img.swapaxes(0, 1)
+        img = cv2.transpose(img)
     flip = {2: 1, 3: -1, 4: 0, 6: 1, 7: -1, 8: 0}.get(orientation)
-    if flip == 1:
-        img = img[:, ::-1]
-    elif flip == 0:
-        img = img[::-1]
-    elif flip == -1:
-        img = img[::-1, ::-1]
-    return np.ascontiguousarray(img)
+    return img if flip is None else cv2.flip(img, flip)
 
 
 def _ifd_value(buf, start: int, end: int, tag: int) -> int | None:
-    """First value of a short-number tag in the first IFD of the TIFF structure (EXIF block or TIFF file)
-    at buf[start:end], or None when it isn't there."""
+    """First value of a short-number tag in the first IFD of the TIFF structure (EXIF block, TIFF or BigTIFF
+    file) at buf[start:end], or None when it isn't there."""
     try:
         bo = {b"II": "<", b"MM": ">"}[bytes(buf[start:start + 2])]
-        ifd = start + struct.unpack_from(bo + "I", buf, start + 4)[0]
-        for i in range(struct.unpack_from(bo + "H", buf, ifd)[0]):
-            e = ifd + 2 + 12 * i
-            if e + 12 > end:
+        big = struct.unpack_from(bo + "H", buf, start + 2)[0] == 43
+        # BigTIFF has 8-byte offsets and counts where a TIFF has 4-byte ones (and a 2-byte entry count)
+        off, num, head, entry = ("Q", "Q", 8, 20) if big else ("I", "H", 2, 12)
+        ifd = start + struct.unpack_from(bo + off, buf, start + (8 if big else 4))[0]
+        for i in range(struct.unpack_from(bo + num, buf, ifd)[0]):
+            e = ifd + head + entry * i
+            if e + entry > end:
                 break
             if struct.unpack_from(bo + "H", buf, e)[0] == tag:
-                count = struct.unpack_from(bo + "I", buf, e + 4)[0]
-                # up to two shorts sit in the entry itself; more are stored at an offset
-                at = e + 8 if count <= 2 else start + struct.unpack_from(bo + "I", buf, e + 8)[0]
+                count = struct.unpack_from(bo + off, buf, e + 4)[0]
+                value = e + (12 if big else 8)
+                # a few shorts (two, or four in a BigTIFF) sit in the entry itself; more are stored at an offset
+                at = value if count <= (4 if big else 2) else start + struct.unpack_from(bo + off, buf, value)[0]
                 return struct.unpack_from(bo + "H", buf, at)[0]
-    except (KeyError, struct.error):
+    except (KeyError, struct.error, OverflowError):
         pass
     return None
 
@@ -184,27 +242,19 @@ def _exif_orientation(buf, start: int, end: int) -> int:
 
 def _orientation(data: np.ndarray) -> int:
     """EXIF orientation of a PNG, WebP or TIFF file (1 when there is none)."""
-    head, n = data[:12].tobytes(), len(data)
+    head = data[:12].tobytes()
     try:
         if head[:8] == b"\x89PNG\r\n\x1a\n":
-            pos = 8
-            while pos + 8 <= n:
-                size, kind = struct.unpack_from(">I4s", data, pos)
+            for kind, start, size in _png_chunks(data):
                 if kind == b"eXIf":
-                    return _exif_orientation(data, pos + 8, pos + 8 + size)
-                if kind == b"IEND":
-                    break
-                pos += 12 + size
+                    return _exif_orientation(data, start, start + size)
         elif head[:4] == b"RIFF" and head[8:12] == b"WEBP":
-            pos = 12
-            while pos + 8 <= n:
-                kind, size = struct.unpack_from("<4sI", data, pos)
+            for kind, start, size in _webp_chunks(data):
                 if kind == b"EXIF":
-                    s = pos + 8 + (6 if data[pos + 8:pos + 14].tobytes() == b"Exif\0\0" else 0)
-                    return _exif_orientation(data, s, pos + 8 + size)
-                pos += 8 + size + (size & 1)
+                    s = start + (6 if data[start:start + 6].tobytes() == b"Exif\0\0" else 0)
+                    return _exif_orientation(data, s, start + size)
         elif head[:2] in (b"II", b"MM"):
-            return _exif_orientation(data, 0, n)
+            return _exif_orientation(data, 0, len(data))
     except struct.error:
         pass
     return 1
@@ -274,22 +324,28 @@ def to_8bit(img: np.ndarray) -> np.ndarray:
 
 def to_qimage(img: np.ndarray) -> QImage:
     """The picture as a QImage, made safely on any thread. It's 32-bit BGRA, the layout Qt keeps pixmaps in,
-    so QPixmap.fromImage() on the GUI thread is a plain copy (half the time of a 24-bit picture's)."""
+    so QPixmap.fromImage() on the GUI thread is a plain copy (half the time of a 24-bit picture's). The pixels are
+    written straight into the QImage's own memory: made in an array first and copied over, a 24 MP picture was
+    held twice (96 MB more)."""
     img = np.ascontiguousarray(to_8bit(img))
     h, w = img.shape[:2]
     if img.ndim == 2 or img.shape[2] == 1:
-        bgra, fmt = cv2.cvtColor(img, cv2.COLOR_GRAY2BGRA), QImage.Format_RGB32
+        code, fmt = cv2.COLOR_GRAY2BGRA, QImage.Format_RGB32
     elif img.shape[2] == 4:  # multiplies the color by alpha, whatever the channel order
-        bgra, fmt = cv2.cvtColor(img, cv2.COLOR_RGBA2mRGBA), QImage.Format_ARGB32_Premultiplied
+        code, fmt = cv2.COLOR_RGBA2mRGBA, QImage.Format_ARGB32_Premultiplied
     else:
-        bgra, fmt = cv2.cvtColor(img, cv2.COLOR_BGR2BGRA), QImage.Format_RGB32
-    return QImage(bgra.data, w, h, bgra.strides[0], fmt).copy()  # detach from the numpy buffer
+        code, fmt = cv2.COLOR_BGR2BGRA, QImage.Format_RGB32
+    q = QImage(w, h, fmt)
+    if q.isNull():
+        raise MemoryError("This picture is too big for the memory of this PC.")
+    cv2.cvtColor(img, code, dst=np.frombuffer(q.bits(), np.uint8).reshape(h, w, 4))  # 4 bytes a pixel: no padding
+    return q
 
 
 def icc_profile(src) -> bytes | None:
     """The ICC color profile a JPEG, PNG, WebP or TIFF file carries, or None. src is its path or bytes (read())."""
     data = _bytes(src)
-    head, n = data[:12].tobytes(), len(data)
+    head = data[:12].tobytes()
     try:
         if head[:2] == b"\xff\xd8":  # APP2 segments numbered 1 to n, each saying n
             parts, count = {}, 0
@@ -301,22 +357,16 @@ def icc_profile(src) -> bytes | None:
                 return None
             return b"".join(parts[k] for k in sorted(parts))
         if head[:8] == b"\x89PNG\r\n\x1a\n":
-            pos = 8
-            while pos + 8 <= n:
-                size, kind = struct.unpack_from(">I4s", data, pos)
+            for kind, start, size in _png_chunks(data):
                 if kind == b"iCCP":  # name, 0, compression method, zlib data
-                    body = data[pos + 8:pos + 8 + size].tobytes()
+                    body = data[start:start + size].tobytes()
                     return zlib.decompress(body[body.index(b"\0") + 2:])
-                if kind in (b"IDAT", b"IEND"):
+                if kind == b"IDAT":
                     break
-                pos += 12 + size
         elif head[:4] == b"RIFF" and head[8:12] == b"WEBP":
-            pos = 12
-            while pos + 8 <= n:
-                kind, size = struct.unpack_from("<4sI", data, pos)
+            for kind, start, size in _webp_chunks(data):
                 if kind == b"ICCP":
-                    return data[pos + 8:pos + 8 + size].tobytes() or None
-                pos += 8 + size + (size & 1)
+                    return data[start:start + size].tobytes() or None
         elif head[:2] in (b"II", b"MM"):
             return _tiff_icc(data)
     except (struct.error, ValueError, IndexError, zlib.error):
@@ -354,7 +404,7 @@ def _icc_fits(icc: bytes, img: np.ndarray) -> bool:
 
 
 def _with_icc(ext: str, buf: bytes, icc: bytes) -> bytes:
-    """An encoded JPEG, PNG or WebP (as OpenCV writes them) with the ICC profile added."""
+    """An encoded JPEG or PNG (as OpenCV writes them) with the ICC profile added."""
     if ext == ".jpg":
         at = 4 + struct.unpack_from(">H", buf, 4)[0] if buf[2:4] == b"\xff\xe0" else 2  # after the JFIF header
         chunks = [icc[i:i + 65519] for i in range(0, len(icc), 65519)]  # a segment holds at most 64 KB
@@ -368,8 +418,6 @@ def _with_icc(ext: str, buf: bytes, icc: bytes) -> bytes:
         chunk = struct.pack(">I", len(body)) + b"iCCP" + body + struct.pack(">I", zlib.crc32(b"iCCP" + body))
         at = 8 + 12 + struct.unpack_from(">I", buf, 8)[0]
         return buf[:at] + chunk + buf[at:]
-    if ext == ".webp":
-        return _webp_extended(buf, icc, None)
     return buf
 
 
@@ -472,22 +520,14 @@ def _exif_tiff(data: np.ndarray) -> bytes | None:
             if marker == 0xE1 and data[start:start + 6].tobytes() == b"Exif\0\0":
                 return data[start + 6:end].tobytes()
     elif head[:8] == b"\x89PNG\r\n\x1a\n":
-        pos = 8
-        while pos + 8 <= len(data):
-            size, kind = struct.unpack_from(">I4s", data, pos)
+        for kind, start, size in _png_chunks(data):
             if kind == b"eXIf":
-                return data[pos + 8:pos + 8 + size].tobytes()
-            if kind == b"IEND":
-                break
-            pos += 12 + size
+                return data[start:start + size].tobytes()
     elif head[:4] == b"RIFF" and head[8:12] == b"WEBP":
-        pos = 12
-        while pos + 8 <= len(data):
-            kind, size = struct.unpack_from("<4sI", data, pos)
+        for kind, start, size in _webp_chunks(data):
             if kind == b"EXIF":
-                block = data[pos + 8:pos + 8 + size].tobytes()
+                block = data[start:start + size].tobytes()
                 return block[6:] if block[:6] == b"Exif\0\0" else block
-            pos += 8 + size + (size & 1)
     return None
 
 
@@ -589,14 +629,64 @@ def _with_exif(ext: str, buf: bytes, exif: bytes) -> bytes:
         at = 4 + struct.unpack_from(">H", buf, 4)[0] if buf[2:4] == b"\xff\xe0" else 2
         return buf[:at] + b"\xff\xe1" + struct.pack(">H", 8 + len(exif)) + b"Exif\0\0" + exif + buf[at:]
     if ext == ".png":  # an eXIf chunk before the first picture data chunk
-        pos = 8
-        while pos + 8 <= len(buf):
-            size, kind = struct.unpack_from(">I4s", buf, pos)
+        for kind, start, _size in _png_chunks(buf):
             if kind == b"IDAT":
+                at = start - 8  # where the chunk's own header starts
                 chunk = struct.pack(">I", len(exif)) + b"eXIf" + exif + struct.pack(">I", zlib.crc32(b"eXIf" + exif))
-                return buf[:pos] + chunk + buf[pos:]
-            pos += 12 + size
+                return buf[:at] + chunk + buf[at:]
     return buf
+
+
+_PNG_DENSE = [cv2.IMWRITE_PNG_COMPRESSION, 3]
+# Quickest first: OpenCV's own settings (one row filter, runs only), then the best filter for each row with runs only
+_PNG_QUICK = ([], [*_PNG_DENSE, cv2.IMWRITE_PNG_STRATEGY, cv2.IMWRITE_PNG_STRATEGY_RLE])
+_TIFF_PLAIN = [cv2.IMWRITE_TIFF_COMPRESSION, 1]
+
+
+def _sample(img: np.ndarray) -> list[np.ndarray]:
+    """Bands of whole rows from all over the picture, to try encoder settings on; none when the picture is too
+    small for that to be worth it."""
+    h, rows = img.shape[0], 16
+    n = max(12, min(24, h // 128))
+    if h < 3 * n * rows or img.size < 300_000:
+        return []
+    return [img[y:y + rows] for y in np.linspace(0, h - rows, n).astype(int)]
+
+
+def _encoded_size(ext: str, img: np.ndarray, params: list[int]) -> int:
+    ok, buf = cv2.imencode(ext, img, params)
+    return len(buf) if ok else sys.maxsize
+
+
+def _png_params(img: np.ndarray) -> list[int]:
+    """The quickest PNG settings that hardly make the file bigger. Looking for repeated patterns takes most of the
+    time and gains nothing in a photo, but a lot in a screenshot or a drawing with a pattern, so the settings are
+    tried on bands of the picture first. One band that gets clearly bigger is enough to say no: a picture that is
+    part text and part flat color came out several times bigger when only the total counted."""
+    bands = _sample(img)
+    if bands:
+        dense = [_encoded_size(".png", b, _PNG_DENSE) for b in bands]
+        total = sum(dense)
+        for params in _PNG_QUICK:
+            more = 0
+            for band, size in zip(bands, dense):
+                extra = _encoded_size(".png", band, params) - size
+                more += extra
+                if extra > max(0.1 * size, 0.005 * total):
+                    break
+            else:
+                if more <= 0.02 * total:
+                    return params
+    return _PNG_DENSE
+
+
+def _tiff_params(img: np.ndarray) -> list[int]:
+    """No compression for a TIFF that OpenCV's usual one (LZW) would make bigger, as it does with the fine noise
+    of a 16-bit photo: that is far quicker, and a smaller file. An 8-bit one is hardly ever that noisy."""
+    bands = _sample(img) if img.dtype == np.uint16 else []
+    if bands and sum(_encoded_size(".tif", b, []) for b in bands) >= sum(b.nbytes for b in bands):
+        return _TIFF_PLAIN
+    return []
 
 
 def save(path: str | Path, img: np.ndarray, icc: bytes | None = None,
@@ -620,7 +710,9 @@ def save(path: str | Path, img: np.ndarray, icc: bytes | None = None,
         img = to_8bit(img)
         params = [cv2.IMWRITE_WEBP_QUALITY, 101]  # >100 = lossless
     elif ext == ".png":
-        params = [cv2.IMWRITE_PNG_COMPRESSION, 3]
+        params = _png_params(img)
+    elif ext in (".tif", ".tiff"):
+        params = _tiff_params(img)
     elif ext == ".bmp":
         img = to_8bit(img)
     ok, buf = cv2.imencode(ext, img, params)

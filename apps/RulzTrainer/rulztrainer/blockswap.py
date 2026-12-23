@@ -36,6 +36,18 @@ holding its GPU copy. The swapped blocks are the first `block_swap` blocks of th
 their activations, rulztrainer.checkpointing, are the last ones). The prefetch follows the direction the blocks run in:
 forward up, the backward's recomputation down.
 
+How the pinned RAM is taken. PyTorch's pinned-memory allocator rounds every request up to the next power of two
+(torch 2.9 to 2.15 by default), and the weights of the large DiTs all sit just above one: MiniMax H3's int8 block is
+385 MB in four Linears (qkv, out, fc1, fc2) that each pinned on its own took 604 MB, 57% more page-locked RAM than the
+weights, which the RAM check and the log line did not count (after AkaneTendo25's musubi-tuner, 1ec9888). So the
+weights are packed into slabs whose sizes are powers of two (plan_slabs): 1 GiB each while at least that much is left
+to place, then smaller ones, the largest power of two that is still to place, block by block and first fit, each
+block's largest tensors first. The allocator rounds nothing, and what is lost is the space at the end of each slab
+that the next tensor did not fit into: 3 to 9% over H3's int8 weights with 4 to 48 blocks swapped (7 to 9% in bf16,
+1 to 4% in nvfp4), against 57% before. The RAM check counts the slabs as planned.
+Slabs are taken one at a time, each filled before the next is asked for, so a failure leaves the blocks already done
+pinned, and weights already in ordinary RAM are let go as their copies land.
+
 Costs: the swapped weights in RAM (pinned), and their transfer twice per step (forward and recomputation), mostly
 hidden behind the blocks' compute when the PCIe link keeps up. Not with model_split, data parallel or a full fine-tune;
 torch.compile only with block_swap_compile (experimental: the swapped blocks compile their forward only, so these
@@ -51,6 +63,66 @@ from torch import nn
 log = logging.getLogger("rulztrainer")
 
 PIN_HEADROOM_GB = 4.0  # RAM that must stay free after pinning (pinned memory cannot be paged out)
+SLAB_BYTES = 1 << 30  # the largest pinned slab (a power of two: the allocator rounds requests up to one)
+SLAB_ALIGN = 1024  # where in a slab a tensor may start (a multiple of every element size)
+
+
+def _pow2_ceil(n: int) -> int:
+    return 1 << max(0, (int(n) - 1).bit_length())
+
+
+def _pow2_floor(n: int) -> int:
+    return 1 << (int(n).bit_length() - 1) if n > 0 else 0
+
+
+def _align(n: int) -> int:
+    return -(-int(n) // SLAB_ALIGN) * SLAB_ALIGN
+
+
+def plan_slabs(sizes, slab_bytes: int | None = None) -> tuple[list[int], list[tuple[int, int]]]:
+    """Pinned slabs for tensors of `sizes` bytes, placed in the order given: (the slabs' sizes, (slab, byte offset) of
+    each tensor). First fit; a new slab is the largest power of two that is still to place, at most slab_bytes (a
+    power of two), or the power of two above a tensor bigger than that. Offsets are multiples of SLAB_ALIGN."""
+    cap = int(slab_bytes or SLAB_BYTES)
+    slabs: list[list[int]] = []  # [size, bytes used]
+    where: list[tuple[int, int]] = []
+    left = sum(_align(n) for n in sizes)
+    for n in sizes:
+        n = int(n)
+        for k, slab in enumerate(slabs):
+            off = _align(slab[1])
+            if off + n <= slab[0]:
+                break
+        else:
+            k, off = len(slabs), 0
+            slabs.append([max(_pow2_ceil(n), min(cap, _pow2_floor(left))), 0])
+        slabs[k][1] = off + n
+        where.append((k, off))
+        left -= _align(n)
+    return [size for size, _ in slabs], where
+
+
+def _pinned_empty(nbytes: int) -> torch.Tensor:
+    """One pinned slab (bytes). Raises RuntimeError when no page-locked memory is left."""
+    return torch.empty(int(nbytes), dtype=torch.uint8, pin_memory=True)
+
+
+def _layout(t: torch.Tensor) -> tuple[tuple, tuple, int]:
+    """(shape, strides, bytes) a pinned copy of t takes: t's own strides when they cover its storage densely (as
+    pin_memory keeps them), else contiguous ones."""
+    shape = tuple(t.shape)
+    stride = tuple(t.stride())
+    if any(s < 0 for s in stride) or 1 + sum((d - 1) * s for d, s in zip(shape, stride)) != t.numel():
+        stride, step = [], 1
+        for d in reversed(shape):
+            stride.insert(0, step)
+            step *= max(1, d)
+        stride = tuple(stride)
+    return shape, stride, t.numel() * t.element_size()
+
+
+def _get(mod: nn.Module, name: str, is_buffer: bool) -> torch.Tensor:
+    return mod._buffers[name] if is_buffer else getattr(mod, name)
 
 
 def _frozen_tensors(block: nn.Module):
@@ -101,64 +173,102 @@ class BlockSwap:
         self.inflight: collections.deque = collections.deque()  # events of swapped blocks the GPU may still be running
         self.bytes = 0
         self.pinned = False  # whether the swapped blocks' weights ended up in page-locked memory
-        self.pinned_bytes = 0
+        self.pinned_bytes = 0  # bytes of swapped weights in pinned RAM
+        self.locked_bytes = 0  # the pinned RAM they take: the slabs' sizes (module docstring)
+        self.slabs: list[torch.Tensor] = []
         self.pinned_blocks: set[int] = set()  # every weight page-locked: copies take the compute stream's memory
         self.hooks = []
-        can_pin = bool(pin and self.cuda) and self._enough_ram_to_pin()
-        pin_failed = False
+        rows_of = {i: [(mod, name, is_buf) for mod, name, is_buf, _ in _frozen_tensors(model.layers[i])]
+                   for i in self.indices}  # (no tensors held: those in ordinary RAM go once their copy is pinned)
+        placed: dict[tuple[int, int], torch.Tensor] = {}  # (block, row) -> its pinned copy
+        tried = pin_failed = False
+        if pin and self.cuda:
+            plan = self._plan_pinning(rows_of)
+            if self._enough_ram_to_pin(plan):
+                tried = True
+                pin_failed = not self._pin(plan, rows_of, placed)
         for i in self.indices:
             block = model.layers[i]
             rows = []
-            block_pinned = can_pin  # (not the block where pinning fails partway, nor any after it)
-            for mod, name, is_buf, t in list(_frozen_tensors(block)):
-                cpu = t.detach().to("cpu")
-                if can_pin and not pin_failed:
-                    try:
-                        cpu = cpu.pin_memory()
-                        self.pinned_bytes += cpu.numel() * cpu.element_size()
-                    except RuntimeError:  # no pinned memory left: pageable works, just slower to copy
-                        pin_failed = True
-                        log.warning("Block swap: pinning failed after %.1f GB (no page-locked memory left); the rest "
-                                    "of the swapped weights stay in ordinary memory (copies to the GPU are slower)",
-                                    self.pinned_bytes / 1e9)
-                if pin_failed:
-                    block_pinned = False
-                _set(mod, name, is_buf, cpu)
+            for j, (mod, name, is_buf) in enumerate(rows_of[i]):
+                cpu = placed.get((i, j))
+                if cpu is None:  # not pinned (pin=False, too little RAM, or after a failure): ordinary RAM
+                    cpu = _get(mod, name, is_buf).detach().to("cpu")
+                    _set(mod, name, is_buf, cpu)
                 rows.append((mod, name, is_buf, cpu))
                 self.bytes += cpu.numel() * cpu.element_size()
             self.entries[i] = rows
-            if block_pinned:
+            if tried and all((i, j) in placed for j in range(len(rows))):  # (not a block pinning failed partway)
                 self.pinned_blocks.add(i)
             block._rz_swap_index = i
             self.hooks.append(block.register_forward_pre_hook(self._pre))
             self.hooks.append(block.register_forward_hook(self._post))
         self.pinned = self.pinned_bytes > 0 and not pin_failed
-        if can_pin and not pin_failed:
-            log.info("Block swap: %.1f GB of swapped weights pinned (page-locked)", self.pinned_bytes / 1e9)
+        if tried and not pin_failed:
+            log.info("Block swap: %.1f GB of swapped weights pinned (page-locked) in %d slab(s) of %.1f GB",
+                     self.pinned_bytes / 1e9, len(self.slabs), self.locked_bytes / 1e9)
         self._place_rest()
         if self.cuda:
             torch.cuda.empty_cache()
 
-    def _enough_ram_to_pin(self) -> bool:
-        """Pinned memory cannot be paged out, so pin only when its size plus PIN_HEADROOM_GB stays free (on a 32 GB
-        laptop pinning took free RAM to 0.2 GB, and pinning with RAM nearly full fails). Counts the RAM pinning newly
-        takes: tensors on the GPU (or a disk map) are copied into new RAM; tensors already in CPU RAM are re-copied
-        into pinned memory, and a block's pageable originals are only let go once the whole block is done, so they add at
-        most the largest block's CPU tensors while pinning runs."""
-        new = 0
-        biggest_cpu = 0  # a block's pageable originals are held until the whole block is pinned
-        total = 0
+    def _plan_pinning(self, rows_of: dict) -> dict:
+        """Where each swapped weight goes in the pinned slabs (plan_slabs: block by block, each block's largest tensors
+        first). {"sizes": the slabs' sizes, "items": for each slab [(block, row, byte offset, shape, strides)],
+        "cpu": for each slab the bytes of weights now in ordinary RAM it lets go once filled, "data": the weights'
+        bytes}. Reads sizes and places only."""
+        order, layouts = [], []
         for i in self.indices:
-            block_cpu = 0
-            for _, _, _, t in _frozen_tensors(self.model.layers[i]):
-                n = t.numel() * t.element_size()
-                total += n
-                if t.device.type == "cpu":
-                    block_cpu += n
-                else:
-                    new += n
-            biggest_cpu = max(biggest_cpu, block_cpu)
-        need = new + biggest_cpu + int(PIN_HEADROOM_GB * 2 ** 30)
+            rows = [(j, _layout(_get(*row))) for j, row in enumerate(rows_of[i])]
+            for j, lay in sorted(rows, key=lambda r: -r[1][2]):
+                order.append((i, j))
+                layouts.append(lay)
+        sizes, where = plan_slabs([lay[2] for lay in layouts])
+        items: list[list] = [[] for _ in sizes]
+        cpu = [0] * len(sizes)
+        for (i, j), (shape, stride, n), (k, off) in zip(order, layouts, where):
+            items[k].append((i, j, off, shape, stride))
+            if _get(*rows_of[i][j]).device.type == "cpu":
+                cpu[k] += n
+        return {"sizes": sizes, "items": items, "cpu": cpu, "data": sum(lay[2] for lay in layouts)}
+
+    @torch.no_grad()
+    def _pin(self, plan: dict, rows_of: dict, placed: dict) -> bool:
+        """The swapped weights copied into pinned slabs as planned, one slab at a time, each filled before the next is
+        asked for. False when a slab could not be had (no page-locked memory left): the weights not placed by then
+        stay in ordinary RAM (pageable works, just slower to copy)."""
+        for k, size in enumerate(plan["sizes"]):
+            try:
+                slab = _pinned_empty(size)
+            except RuntimeError:
+                log.warning("Block swap: pinning failed after %.1f GB (no page-locked memory left); the rest of the "
+                            "swapped weights stay in ordinary memory (copies to the GPU are slower)",
+                            self.pinned_bytes / 1e9)
+                return False
+            self.slabs.append(slab)
+            self.locked_bytes += size
+            storage = slab.untyped_storage()
+            for i, j, off, shape, stride in plan["items"][k]:
+                mod, name, is_buf = rows_of[i][j]
+                src = _get(mod, name, is_buf).detach()
+                dst = torch.empty(0, dtype=src.dtype).set_(storage, off // src.element_size(), shape, stride)
+                dst.copy_(src)
+                _set(mod, name, is_buf, dst)  # an original in ordinary RAM goes now
+                placed[(i, j)] = dst
+                self.pinned_bytes += src.numel() * src.element_size()
+        return True
+
+    def _enough_ram_to_pin(self, plan: dict) -> bool:
+        """Pinned memory cannot be paged out, so pin only when the RAM it takes plus PIN_HEADROOM_GB stays free (on a
+        32 GB laptop pinning took free RAM to 0.2 GB, and pinning with RAM nearly full fails). Counts the slabs as
+        planned, at their full size: each is new RAM, and the weights already in CPU memory that a slab takes are let
+        go once it is filled (weights on the GPU free none), so the most pinning has newly taken at any moment is
+        reached just after a slab is allocated."""
+        peak = held = 0
+        for size, freed in zip(plan["sizes"], plan["cpu"]):
+            held += size
+            peak = max(peak, held)
+            held -= freed
+        need = peak + int(PIN_HEADROOM_GB * 2 ** 30)
         try:
             import psutil
             free = psutil.virtual_memory().available
@@ -168,7 +278,7 @@ class BlockSwap:
             return True
         log.warning("Block swap: not pinning the %.1f GB of swapped weights (%.1f GB of RAM needed incl. %.0f GB "
                     "headroom, %.1f GB free); they stay in ordinary memory (copies to the GPU are slower)",
-                    total / 1e9, need / 1e9, PIN_HEADROOM_GB, free / 1e9)
+                    plan["data"] / 1e9, need / 1e9, PIN_HEADROOM_GB, free / 1e9)
         return False
 
     @torch.no_grad()

@@ -96,9 +96,23 @@ export function App() {
   const selected = apps.find((a) => a.app.id === selectedId) ?? null
   const installing = apps.find((a) => a.app.id === installId) ?? null
 
+  // Other windows cover the launcher, or none does any more: the main process looks for running programs only while somebody
+  // can see them. (Windows tells the page; the main process has no way to ask.)
+  useEffect(() => {
+    const tell = (): void => void invoke('window:covered', document.visibilityState === 'hidden').catch(() => undefined)
+    tell()
+    document.addEventListener('visibilitychange', tell)
+    return () => document.removeEventListener('visibilitychange', tell)
+  }, [])
+
+  /** Remembers where the home page is scrolled to, when the home page is what is showing. */
+  const rememberHomeScroll = useCallback((): void => {
+    if (!useApps.getState().selectedId && !maintenanceNow.current && !rentalsNow.current) homeScroll.current = scroller.current?.scrollTop ?? 0
+  }, [])
+
   const open = useCallback(
     (id: string, fromStep = false): void => {
-      if (!useApps.getState().selectedId) homeScroll.current = scroller.current?.scrollTop ?? 0
+      rememberHomeScroll()
       opened.current = id
       openedFromStep.current = fromStep
       arrow.current = null
@@ -106,7 +120,7 @@ export function App() {
       setRentalsOpen(false)
       select(id)
     },
-    [select]
+    [select, rememberHomeScroll]
   )
   const back = useCallback((): void => {
     setMaintenanceOpen(false)
@@ -114,25 +128,25 @@ export function App() {
     select(null)
   }, [select])
   const openMaintenance = useCallback((): void => {
-    if (!useApps.getState().selectedId && !maintenanceNow.current && !rentalsNow.current) homeScroll.current = scroller.current?.scrollTop ?? 0
+    rememberHomeScroll()
     opened.current = null
     openedFromStep.current = false
     select(null)
     setRentalsOpen(false)
     setMaintenanceOpen(true)
-  }, [select])
+  }, [select, rememberHomeScroll])
   const openRentals = useCallback((): void => {
-    if (!useApps.getState().selectedId && !maintenanceNow.current && !rentalsNow.current) homeScroll.current = scroller.current?.scrollTop ?? 0
+    rememberHomeScroll()
     opened.current = null
     openedFromStep.current = false
     select(null)
     setMaintenanceOpen(false)
     setRentalsOpen(true)
-  }, [select])
+  }, [select, rememberHomeScroll])
 
   // A start from the taskbar's jump list that the launcher refused: that app's page, with the same toast as a failed
   // Launch button. Those refused before this page loaded are pulled once (a toast each, the last one's page); later
-  // ones are sent. Listening first, so none falls between the two. The Settings and Install dialogs close, so the page
+  // ones are sent. Listening first, so none falls between the two. The open dialogs and panels close, so the page
   // and the toast are seen.
   useEffect(() => {
     if (!loaded) return
@@ -142,6 +156,7 @@ export function App() {
       setSettingsOpen(false)
       setInstallId(null)
       setNewsOpen(false)
+      setGpuOpen(false)
       open(last.appId)
       // An empty message only opens the page (the quick-launch box sends one for an app that needs its page).
       for (const r of list) if (r.message) toast.error(r.message)
@@ -243,13 +258,13 @@ export function App() {
   // A pick only counts for the search text it was made for: new text starts at the top result again.
   const pickedId = picked && picked.query === query ? picked.id : null
   const highlighted =
-    searchFocused && searching && !selected && results.length ? (results.find((v) => v.app.id === pickedId) ?? results[0]) : null
+    searchFocused && searching && !selected && !maintenanceOpen && !rentalsOpen && results.length ? (results.find((v) => v.app.id === pickedId) ?? results[0]) : null
   const highlightedId = highlighted?.app.id ?? null
   const highlightedJob = useApps((s) => (highlightedId ? s.jobs[highlightedId] : undefined))
   const enterHint = highlighted ? enterAction(highlighted, highlightedJob) : null
 
   const onSearchKey = (e: ReactKeyboardEvent<HTMLInputElement>): void => {
-    if (!queryNow.current.trim() || useApps.getState().selectedId) return
+    if (!queryNow.current.trim() || useApps.getState().selectedId || maintenanceNow.current || rentalsNow.current) return
     if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || e.nativeEvent.isComposing) return
     const list = resultsNow.current
     if (!list.length) return

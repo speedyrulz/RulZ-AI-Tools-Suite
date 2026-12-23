@@ -15,6 +15,9 @@ Two rules from docs/CONTRACTS.md ("Optimizer rules") are mirrored from the dashb
   moves nothing.
 * Made-up inputs: a layer whose ``error_source`` is "synthetic" is never moved to nvfp4 unless
   ``allow_synthetic_nvfp4`` is true.
+
+A report made before 0.4.1 can list nvfp4 as allowed for a layer whose width ComfyUI reads to recognise the model.
+It is taken out when the report is read (:mod:`mqo.width_layers`), as the dashboard's normalizeReport does.
 """
 
 from __future__ import annotations
@@ -23,6 +26,8 @@ import functools
 import math
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
+
+from .width_layers import loadable_formats
 
 KNOWN_FORMATS = ("bf16", "int8_convrot", "nvfp4")
 
@@ -75,7 +80,7 @@ def _norm_layers(report: Any) -> list[dict]:
         calls = l.get("calls_per_step")
         out.append({
             "name": name,
-            "allowed": allowed,
+            "allowed": loadable_formats(name, allowed),
             "bytes": l.get("bytes") if isinstance(l.get("bytes"), dict) else {},
             "error": l.get("error") if isinstance(l.get("error"), dict) else {},
             "synthetic": l.get("error_source") == "synthetic",

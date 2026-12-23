@@ -6,7 +6,7 @@ from pathlib import Path
 from nicegui import run, ui
 
 from ..prep import health
-from ..train import read_sidecars, scan_dataset
+from ..runsettings import read_sidecars, scan_dataset
 from . import dataset, settings, state
 from .frame import frame, notify_error
 from .jobs import suggest_free_name
@@ -37,8 +37,10 @@ def settings_summary(rec: dict) -> str:
 
 
 # What an earlier choice on the Train page can leave in the form that the wizard's recommendation does not set: the
-# wizard starts a plain LoRA run on the mix, with no race, no full fine-tune and the default loudness.
-WIZARD_RESET_KEYS = ("ft_enabled", "race_values", "loudness_lufs", "audio_source")
+# wizard starts a plain LoRA run on the mix, with no race, no full fine-tune, plain crops, no weight average, the model's own
+# timesteps and the default loudness.
+WIZARD_RESET_KEYS = ("ft_enabled", "ft_resume", "race_values", "loudness_lufs", "audio_source", "section_crops",
+                     "ema_decay", "timestep_mode")
 
 
 def count_songs(path: str) -> dict:

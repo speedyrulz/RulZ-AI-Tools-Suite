@@ -116,6 +116,7 @@ class Bins:
     def __init__(self):
         self._volumes: dict[str, _Volume] = {}
         self._folders: dict[str, _Volume] = {}
+        self._real: dict[str, str] = {}  # folder -> the same, resolved
 
     def _volume(self, real: str, fresh: bool = False) -> _Volume:
         """The drive that holds the file or folder at the resolved path ``real``."""
@@ -153,7 +154,13 @@ class Bins:
                 return path, 0, "it is in the cloud and not on this PC"
             if attrs & _REPARSE:
                 return path, 0, "it is a link, not a file of its own"
-            real = os.path.realpath(path, strict=True)
+            if fresh:
+                real = os.path.realpath(path, strict=True)
+            else:  # the photo itself is no link, so only its folder has to be resolved, once
+                folder, name = os.path.split(path)
+                if folder not in self._real:
+                    self._real[folder] = os.path.realpath(folder, strict=True)
+                real = os.path.join(self._real[folder], name)
         except OSError:
             return path, 0, "the file can't be read"
         vol = self._volume(real, fresh)
@@ -349,6 +356,16 @@ def _same(a: str, b: str) -> bool | None:
 def _hold(path: str) -> BinaryIO:
     """Open a file so that nobody can write to it, under any of its names, until it is closed; it can still be renamed
     and deleted (so Windows can recycle it). Raises OSError when a program has it open for writing."""
+    return _open_sharing(path, 0x1 | 0x4)  # FILE_SHARE_READ | FILE_SHARE_DELETE
+
+
+def open_unlocked(path: str) -> BinaryIO:
+    """Open a file for reading without keeping anyone from writing to it, renaming it or deleting it meanwhile: a plain
+    open() would make Windows refuse to move the photo to the Recycle Bin."""
+    return _open_sharing(path, 0x1 | 0x2 | 0x4)  # FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+
+
+def _open_sharing(path: str, share: int) -> BinaryIO:
     if os.name != "nt":
         return open(path, "rb")
     import ctypes
@@ -359,8 +376,8 @@ def _hold(path: str) -> BinaryIO:
     create.restype = wintypes.HANDLE
     create.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
                        wintypes.DWORD, wintypes.HANDLE]
-    # GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, OPEN_EXISTING
-    handle = create(path, 0x80000000, 0x1 | 0x4, None, 3, 0, None)
+    # GENERIC_READ, OPEN_EXISTING
+    handle = create(path, 0x80000000, share, None, 3, 0, None)
     if handle is None or handle == wintypes.HANDLE(-1).value:
         raise ctypes.WinError(ctypes.get_last_error())
     try:

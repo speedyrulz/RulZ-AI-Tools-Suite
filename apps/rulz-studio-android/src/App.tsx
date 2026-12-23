@@ -215,7 +215,7 @@ export function App() {
         }
       >
         <p className="px-4 pb-4 text-[15px] text-muted">
-          This phone will be able to start renders in RulZ Studio on <b className="text-text">{pairing?.name}</b> ({pairing?.host}:{pairing?.port}), cancel its jobs, and look through its Gallery. Only continue if you just scanned the QR code on your own computer.
+          This phone will be able to start renders in RulZ Render on <b className="text-text">{pairing?.name}</b> ({pairing?.host}:{pairing?.port}), cancel its jobs, and look through its Gallery. Only continue if you just scanned the QR code on your own computer.
         </p>
       </Sheet>
       <Toaster theme={theme} position="top-center" richColors closeButton offset={{ top: 'calc(var(--safe-area-inset-top, 0px) + 12px)' }} toastOptions={{ style: { whiteSpace: 'pre-wrap' } }} />

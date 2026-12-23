@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { toast } from 'sonner'
 import { DEFAULT_MAX_OUTPUT_TOKENS, KV_CACHE_TYPES, REASONING_EFFORTS, recommendedSampling } from '@shared/defaults'
 import { CLOUD_CONTEXT_NOTE, MODE_LABEL } from '@shared/modes'
 import { clampFillLimit, fillChoices, fillSummary, MAX_FILL_GB, MIN_FILL_GB, parseTensorSplit, rebalanceSplit, splitChoice, splitChoicePatch, toPercents } from '@shared/split'
 import type { AgentMode, KvCacheType, LoadEstimate, LoadSettings, ModelLoadInfo, ModelModes, ReasoningEffort, SamplingSettings } from '@shared/types'
 import { errorMessage, invoke } from '../lib/api'
 import { formatBytes, formatTokens } from '../lib/format'
+import { samplingSaver, withSampling } from '../lib/sampling'
 import { useApp } from '../stores/app'
 import { useModelModes, useModes } from '../stores/modes'
 import { RentalNote } from './common'
@@ -30,10 +32,16 @@ const REQUEST_FIELD: Partial<Record<NumericKey, string>> = { temperature: 'tempe
 /** The settings that are a form value of this app's and not the longest answer. */
 const NOT_LENGTH = (own: SamplingSettings): SamplingSettings => (own.maxOutputTokens === undefined ? {} : { maxOutputTokens: own.maxOutputTokens })
 
+/** One for the whole window: the panel can be closed and opened again while a change is on its way. */
+const changeSampling = samplingSaver(
+  () => invoke('settings:get'),
+  (patch) => useApp.getState().updateSettings(patch),
+  (e) => toast.error(`Could not save settings: ${errorMessage(e)}`)
+)
+
 /** How the model writes: the owner's values over LLM Suite's Coding values over the recommended ones, saved per model. */
 function Sampling({ model, modes }: { model: string; modes: ModelModes | null | undefined }) {
   const all = useApp((s) => s.settings?.modelSampling ?? {})
-  const update = useApp((s) => s.updateSettings)
   const own = all[model] ?? {}
   const suite = modes?.modes.coding.sampling ?? null
   const suiteRe = modes?.modes.re.sampling ?? null
@@ -47,13 +55,7 @@ function Sampling({ model, modes }: { model: string; modes: ModelModes | null | 
   const overridden = SAMPLING_FIELDS.filter((f) => own[f.key] !== undefined && suiteValue(f.key) !== undefined)
 
   const set = <K extends keyof SamplingSettings>(key: K, v: SamplingSettings[K] | undefined): void => {
-    const next: SamplingSettings = { ...own }
-    if (v === undefined || v === '') delete next[key]
-    else next[key] = v
-    const rest = { ...all }
-    if (Object.keys(next).length) rest[model] = next
-    else delete rest[model]
-    void update({ modelSampling: rest })
+    void changeSampling((latest) => withSampling(latest, model, key, v))
   }
   const thinkingOff = own.thinking === 'off'
 
@@ -147,17 +149,19 @@ function Sampling({ model, modes }: { model: string; modes: ModelModes | null | 
             <Button
               size="sm"
               variant="ghost"
-              onClick={() => {
-                const keep = NOT_LENGTH(own)
-                const rest = Object.fromEntries(Object.entries(all).filter(([k]) => k !== model))
-                void update({ modelSampling: Object.keys(keep).length ? { ...rest, [model]: keep } : rest })
-              }}
+              onClick={() =>
+                void changeSampling((latest) => {
+                  const keep = NOT_LENGTH(latest[model] ?? {})
+                  const { [model]: _old, ...rest } = latest
+                  return Object.keys(keep).length ? { ...rest, [model]: keep } : rest
+                })
+              }
             >
               Use LLM Suite&apos;s Coding values
             </Button>
           )
         ) : (
-          <Button size="sm" variant="ghost" onClick={() => void update({ modelSampling: Object.fromEntries(Object.entries(all).filter(([k]) => k !== model)) })}>
+          <Button size="sm" variant="ghost" onClick={() => void changeSampling(({ [model]: _old, ...rest }) => rest)}>
             Back to recommended
           </Button>
         ))}
@@ -373,6 +377,15 @@ function Loading({ model, mode, readOnly }: { model: string; mode?: AgentMode; r
   const [saving, setSaving] = useState(false)
   const estimate = useEstimate(model, info, draft, mode)
   const refreshModes = useModes((s) => s.refresh)
+  /** The model and mode on screen now ('' once closed): a save takes as long as the reload, and another may be picked meanwhile. */
+  const shown = useRef('')
+  const mine = `${model}|${mode ?? 'all'}`
+  useEffect(() => {
+    shown.current = mine
+    return () => {
+      shown.current = ''
+    }
+  }, [mine])
 
   useEffect(() => {
     setInfo(null)
@@ -421,12 +434,15 @@ function Loading({ model, mode, readOnly }: { model: string; mode?: AgentMode; r
     setNotice('')
     try {
       const next = await invoke('models:setLoadSettings', model, config, mode)
-      setInfo(next)
-      setDraft(next.config)
-      if (next.reloadBlocked) setNotice(`Saved, but the model was not reloaded: ${next.reloadBlocked}`)
+      if (shown.current === mine) {
+        setInfo(next)
+        setDraft(next.config)
+        if (next.reloadBlocked) setNotice(`Saved, but the model was not reloaded: ${next.reloadBlocked}`)
+      }
       void refreshModes(model, true)
     } catch (e) {
-      setError(errorMessage(e))
+      if (shown.current === mine) setError(errorMessage(e))
+      else toast.error(`The load settings of ${model} were not saved: ${errorMessage(e)}`)
     } finally {
       setSaving(false)
     }
@@ -622,7 +638,8 @@ export function ModelSettings({ model }: { model: string }) {
       <div>
         <div className="mb-1 text-[12px] font-medium tracking-wide text-muted uppercase">How it writes</div>
         <p className="mb-2 text-[11px] text-faint">Saved for this model only. Empty boxes use the value shown in grey.</p>
-        <Sampling model={model} modes={modes} />
+        {/* A box keeps the text typed in it, so each model gets its own boxes: one's text must not be saved for another. */}
+        <Sampling key={model} model={model} modes={modes} />
       </div>
       <div>
         <div className="mb-1 flex items-center gap-3">

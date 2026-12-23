@@ -141,7 +141,7 @@ _FROZEN = {"depth": 0, "round": 0}  # frozen_adapters(): nesting depth and rende
 @contextmanager
 def frozen_adapters():
     """While samples and probes render the adapters do not change, so DoRA computes each layer's norm once per round
-    instead of on every denoising step (training forwards, with gradients on, always recompute it)."""
+    instead of on every denoising step. (MT: training forwards keep it too, until the weights change: dora_input_scale.)"""
     _FROZEN["round"] += 1
     _FROZEN["depth"] += 1
     try:
@@ -329,6 +329,7 @@ class LoRALinear(nn.Module):
         self.w_col_norm: torch.Tensor | None = None  # ||W|| per input column (CPU fp32), DoRA's starting magnitude
         self.dropout = nn.Dropout(dropout) if dropout > 0 else nn.Identity()
         self.kind = kind
+        self._dora_norm: tuple | None = None  # dora_input_scale's (key, norm)
         self.init_adapter()
         self.scale = self.alpha / self.rank if kind == "lora" else 1.0
         self.set_kind(kind)
@@ -416,6 +417,7 @@ class LoRALinear(nn.Module):
     @torch.no_grad()
     def init_adapter(self, generator=None) -> None:
         """Fresh weights for the active kind (init_parts)."""
+        self._dora_norm = None
         params = self.adapter_params()
         for part, w in self.init_parts(self.kind, generator=generator).items():
             params[part].data = w.to(params[part].device)
@@ -426,6 +428,7 @@ class LoRALinear(nn.Module):
         freed (empty). The active ones keep their data when their shape still fits, else they are fresh (init)."""
         if kind not in KINDS:
             raise ValueError(f"network_type must be one of {KINDS}, got {kind!r}")
+        self._dora_norm = None
         self.kind = kind
         if block is not None:
             self.block = int(block)
@@ -452,12 +455,17 @@ class LoRALinear(nn.Module):
 
     def dora_input_scale(self) -> torch.Tensor:
         """DoRA's per-input-column scale m / ||W + delta||_col [in]; the norm is computed without gradient (the
-        DoRA paper's memory saving), the magnitude m trains. Inside frozen_adapters() without gradients the norm is
-        kept for the round (keyed on the weights' storage and version as well)."""
+        DoRA paper's memory saving), the magnitude m trains. The norm is kept while the factors it is made of stay the
+        same (their storage and version, and the scale): MT in training too, where the micro-batches of a step and
+        their activation-checkpointing recomputes all need the same one; without gradients only inside
+        frozen_adapters(), for the round. A write that does not raise a tensor's version (a fused optimizer, a copy
+        into p.data) would go unseen: set _dora_norm to None after one."""
         key = None
-        if _FROZEN["depth"] and not torch.is_grad_enabled():
-            key = (_FROZEN["round"], *((p.data_ptr(), p._version) for p in self.adapter_params().values()))
-            cached = getattr(self, "_dora_norm", None)
+        training = torch.is_grad_enabled()
+        if training or _FROZEN["depth"]:
+            key = (None if training else _FROZEN["round"], self.scale,
+                   *((p.data_ptr(), p._version) for n, p in self.adapter_params().items() if n != "dora_scale"))
+            cached = self._dora_norm
             if cached is not None and cached[0] == key:
                 return self.dora_scale / cached[1]
         norm = self.merged_col_norm() + DORA_EPS
@@ -499,7 +507,8 @@ class LoRALinear(nn.Module):
             if self.face_sink is not None and u.requires_grad and self.lora_up.weight.requires_grad:
                 self._tap_face(h, u)
             return u * self.scale if self.scale != 1.0 else u
-        u = lokr_update(x, self.lokr_w1.to(x.dtype), self.lokr_w2.to(x.dtype))
+        h = self.dropout(x)
+        u = lokr_update(h, self.lokr_w1.to(h.dtype), self.lokr_w2.to(h.dtype))
         return u * self.scale if self.scale != 1.0 else u
 
     def _tap_face(self, h: torch.Tensor, u: torch.Tensor) -> None:
@@ -1176,7 +1185,11 @@ def load_lora_weights(injected: dict[str, LoRALinear], path) -> int:
             key = next((p + name for p in (COMFY_PREFIX, PEFT_PREFIX, "") if f"{p}{name}.lokr_w1" in state), None)
             if key is None:
                 continue
-            w1, w2 = state[f"{key}.lokr_w1"], state[f"{key}.lokr_w2"]
+            w1, w2 = state[f"{key}.lokr_w1"], state.get(f"{key}.lokr_w2")
+            if w2 is None:
+                raise ValueError(f"{Path(str(path)).name}: {name} has no full lokr_w2 (LyCORIS stores it as a low-rank "
+                                 "pair, lokr_w2_a / lokr_w2_b, unless full_matrix is set); this trainer continues only "
+                                 "LoKr files with full factors")
             if w1.shape != m.lokr_w1.shape or w2.shape != m.lokr_w2.shape:
                 raise ValueError(f"LoKr shape mismatch for {name}: file has w1 {tuple(w1.shape)} w2 {tuple(w2.shape)}, "
                                  f"factor {m.factor} gives {tuple(m.lokr_w1.shape)} {tuple(m.lokr_w2.shape)}")
@@ -1205,18 +1218,16 @@ def load_lora_weights(injected: dict[str, LoRALinear], path) -> int:
             m.lora_up.weight.copy_(up.float())
         if folded is not None:
             m.alpha = alpha
-        elif peft and key.startswith(COMFY_PREFIX):
-            alpha = state.get(f"{key}.alpha")
-            if alpha is None:  # comfy_ab: the file's delta is lora_B @ lora_A at scale 1; keep the module's alpha
-                with torch.no_grad():
-                    m.lora_up.weight.mul_(1.0 / m.scale)
-        elif peft:
+        elif peft and not key.startswith(COMFY_PREFIX):
             alpha = (peft_meta.get("alpha_pattern") or {}).get(name, peft_meta.get("lora_alpha"))
         else:
             alpha = state.get(f"{key}.alpha")
         if alpha is not None:
             m.alpha = float(alpha)
             m.scale = m.alpha / m.rank
+        else:  # comfy_ab, or a file that records none: its delta is up @ down at scale 1; keep the module's alpha
+            with torch.no_grad():
+                m.lora_up.weight.mul_(1.0 / m.scale)
         loaded += 1
     with torch.no_grad():
         for m in dora_fresh:  # m = ||W + delta|| per input column: the loaded LoRA's effect unchanged (scale 1)
@@ -1438,8 +1449,14 @@ def attach_extra_lora(model: nn.Module, path: str, strength: float = 1.0,
                     if a * c != module.out_features or b * d != module.in_features:
                         missed.append(name)
                         continue
+                elif first.shape[1] != module.in_features or second.shape[0] != module.out_features:
+                    missed.append(name)  # (the same layer names on a model of another width)
+                    continue
                 module.extras.append((ekind, first, second, scale * strength))
             else:
+                if value.numel() != module.out_features:
+                    missed.append(name)
+                    continue
                 module.extra_biases.append((value, strength))
             matched.add(target)
     if missed:

@@ -6,7 +6,7 @@
 No. Everything is analyzed on your PC and stored in a local folder. The app doesn't need an internet connection. The one exception is the optional [[AI tagging and search|Image-Organizer-AI-Tagging-and-Search]], which is off by default: once you turn it on, photos go to the AI server you chose (usually one on your own PC), and RulZ asks first before sending any to a server on another computer.
 
 **Will RulZ change my photos?**
-No, not unless you ask. It never edits your photos and never deletes them for good, not even when you remove a folder from the Library. It sends photos to the Recycle Bin only when you tick them under [[Duplicates|Image-Organizer-Duplicates]] and confirm. It copies or moves photos only when you ask with **Copy to folder...** or an export, and never overwrites a photo. If you ask for [[XMP sidecars|Image-Organizer-Exports-and-Sidecars#xmp-sidecars]], it adds small `.xmp` files next to your photos and later replaces only the ones it wrote itself.
+No, not unless you ask. It never edits your photos and never deletes them for good, not even when you remove a folder from the Library. It sends photos to the Recycle Bin only when you tick them under [[Duplicates|Image-Organizer-Duplicates]], or select them and choose **Move to Recycle Bin...**, and confirm. It copies or moves photos only when you ask with **Copy to folder...** or an export, and never overwrites a photo. If you ask for [[XMP sidecars|Image-Organizer-Exports-and-Sidecars#xmp-sidecars]], it adds small `.xmp` files next to your photos and later replaces only the ones it wrote itself.
 
 **Where is my data, and how do I reset it?**
 In `%LOCALAPPDATA%\RulZ Image Organizer` (Library page, **About** box, **Open**). Close the app and delete that folder to start fresh. Your photos are untouched.
@@ -76,7 +76,7 @@ Select the groups on the People page and click **Merge**, or move the slider tow
 Use **Tag a face** in the [[Photo Viewer|Image-Organizer-Photo-Viewer]] and drag a box around it.
 
 **Will "Apply and regroup" delete my names?**
-No. It only rebuilds unnamed groups. Names and manual corrections are kept.
+No. It only rebuilds unnamed groups that you haven't merged or hidden. Names, merged and hidden groups and manual corrections are kept.
 
 ## Search
 

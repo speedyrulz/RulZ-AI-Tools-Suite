@@ -468,7 +468,7 @@ def _train_cfg(kind, optimizer, **kw):
 
 
 @pytest.mark.parametrize("kind", ALL)
-@pytest.mark.parametrize("optimizer", ["adamw", "keel", "automagic4"])
+@pytest.mark.parametrize("optimizer", ["adamw", "keel5", "automagic5"])
 def test_optimizers_move_every_tensor(kind, optimizer, caplog):
     inj = {"blk": _layer(kind)}
     ratios = {"oftlora_oft_lr_ratio": 0.5, "combined_lokr_lr_ratio": 2.0}
@@ -503,7 +503,7 @@ def test_the_kohya_only_families_refuse_every_combined_kind(family):
 
 
 @pytest.mark.parametrize("kind", ALL)
-@pytest.mark.parametrize("optimizer", ["adamw", "keel", "automagic4"])
+@pytest.mark.parametrize("optimizer", ["adamw", "keel5", "automagic5"])
 def test_a_fresh_layer_trains_every_tensor(kind, optimizer):
     """A real run starts with lora_up at zero, the rotation at identity and lokr_w2 at zero: every tensor must still
     get gradients and move within a few steps, and stay finite."""
@@ -688,7 +688,7 @@ def _rates(groups):
 
 @pytest.mark.parametrize("pair", [False, True])
 @pytest.mark.parametrize("kind", ALL)
-@pytest.mark.parametrize("optimizer", ["automagic4", "keel"])
+@pytest.mark.parametrize("optimizer", ["automagic5", "keel5"])
 def test_self_tuning_never_applies_the_ratios_on_any_path(kind, optimizer, pair, caplog):
     """by_type (single model) and the Wan 2.2 expert pair: one warning per ratio that is not 1 on a kind with that part,
     and no group carries a ratio."""

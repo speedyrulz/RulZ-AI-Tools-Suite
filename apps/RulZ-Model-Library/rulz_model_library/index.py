@@ -87,11 +87,12 @@ SCHEMA = SCHEMA_BASE + SCHEMA_PICKLE + SCHEMA_VERIFY + SCHEMA_WORKFLOWS + SCHEMA
 
 JSON_COLUMNS = ('meta', 'hf', 'run')
 BOOL_COLUMNS = ('header_ok', 'is_link')
+LIGHT_COLUMNS = ('key', 'side', 'path', 'name', 'root_id', 'size', 'mtime', 'header_ok', 'error', 'is_link', 'real_path',
+                 'sha256', 'hash_state', 'sha_size', 'sha_mtime', 'run')
+_UNREAD = object()
 MTIME_TOLERANCE = 0.002
 HASH_MTIME_TOLERANCE = 1e-3
 USE_RETURNING = sqlite3.sqlite_version_info >= (3, 35, 0)  # UPDATE ... RETURNING
-FILE_COLUMNS = ('key', 'side', 'path', 'name', 'folder', 'root_id', 'root_label', 'rel', 'size', 'mtime', 'format',
-                'kind', 'base_model', 'meta', 'tensors', 'header_ok', 'error', 'is_link', 'real_path', 'sig', 'hf')
 
 
 def same_stat(size_a, mtime_a, size_b, mtime_b) -> bool:
@@ -118,6 +119,7 @@ class Index:
         self._lock = threading.Lock()
         self._revision = 0
         self._closed = False
+        self._parsed: dict = {}  # all_files(): JSON text -> its value, of the latest call
         self.rebuilt: dict | None = None  # set when a damaged index was moved aside and a new one made
         self.replaced: dict | None = None  # set when a rebuild the user asked for was done at this open
         self.rebuild_failed = ''  # why a rebuild the user asked for was not done ('' = it was, or none was asked)
@@ -406,14 +408,7 @@ class Index:
 
     def close(self) -> None:
         self._closed = True
-        with self._lock:
-            conns, self._conns = self._conns, []
-        for c in conns:
-            try:
-                c.close()
-            except sqlite3.Error:
-                pass
-        self._local = threading.local()
+        self._drop_conns()
 
     @staticmethod
     def _row(row: sqlite3.Row) -> dict:
@@ -448,11 +443,12 @@ class Index:
         row = self._conn().execute('SELECT MAX(finished) AS f FROM scans').fetchone()
         return row['f'] if row and row['f'] else None
 
-    def upsert_file(self, rec: dict, scan_id: int, commit: bool = True) -> None:
-        """Insert or update a scanned file. A changed size or mtime makes an existing hash 'stale'."""
+    def upsert_file(self, rec: dict, scan_id: int, commit: bool = True) -> bool:
+        """Insert or update a scanned file. A changed size or mtime makes an existing hash 'stale'. False when the row
+        already held exactly this: then only seen_scan is written and the revision stays (nothing a caller could have
+        derived from the rows changed). commit=False: the caller commits, and bumps the revision after that."""
         conn = self._conn()
-        old = conn.execute('SELECT sha256, hash_state, hash_error, sha_size, sha_mtime, run FROM files WHERE key=?',
-                           (rec['key'],)).fetchone()
+        old = conn.execute('SELECT * FROM files WHERE key=?', (rec['key'],)).fetchone()
         sha = state = herr = sha_size = sha_mtime = run = None
         state = 'none'
         if old is not None:
@@ -486,12 +482,18 @@ class Index:
             'sha256': sha, 'hash_state': state, 'hash_error': herr, 'sha_size': sha_size, 'sha_mtime': sha_mtime,
             'run': run, 'seen_scan': scan_id,
         }
-        cols = ', '.join(values)
-        marks = ', '.join('?' for _ in values)
-        conn.execute('INSERT OR REPLACE INTO files(%s) VALUES (%s)' % (cols, marks), list(values.values()))
+        changed = old is None or any(old[c] != v for c, v in values.items() if c != 'seen_scan')
+        if changed:
+            cols = ', '.join(values)
+            marks = ', '.join('?' for _ in values)
+            conn.execute('INSERT OR REPLACE INTO files(%s) VALUES (%s)' % (cols, marks), list(values.values()))
+        else:  # finish_root drops the rows the scan did not see, so this is always written
+            conn.execute('UPDATE files SET seen_scan=? WHERE key=?', (scan_id, rec['key']))
         if commit:
             conn.commit()
-        self._bump()
+            if changed:
+                self._bump()
+        return changed
 
     def upsert_files(self, recs: list[dict], scan_id: int) -> None:
         """Write a batch of scanned files in one short transaction (the write lock is taken first, so the old hash
@@ -502,14 +504,16 @@ class Index:
         if conn.in_transaction:
             conn.commit()
         conn.execute('BEGIN IMMEDIATE')
+        changed = False
         try:
             for rec in recs:
-                self.upsert_file(rec, scan_id, commit=False)
+                changed = self.upsert_file(rec, scan_id, commit=False) or changed
             conn.commit()
         except BaseException:
             conn.rollback()
             raise
-        self._bump()
+        if changed:
+            self._bump()
 
     def commit(self) -> None:
         self._conn().commit()
@@ -520,7 +524,8 @@ class Index:
         conn = self._conn()
         cur = conn.execute('DELETE FROM files WHERE root_id=? AND seen_scan IS NOT ?', (root_id, scan_id))
         conn.commit()
-        self._bump()
+        if cur.rowcount:
+            self._bump()
         return cur.rowcount
 
     def delete_side(self, side: str) -> int:
@@ -555,10 +560,12 @@ class Index:
     MOVABLE = ('key', 'side', 'path', 'name', 'folder', 'root_id', 'root_label', 'rel', 'real_path', 'is_link',
                'size', 'mtime', 'sha256', 'hash_state', 'hash_error', 'sha_size', 'sha_mtime')
 
-    def move_row(self, old_key: str, new_fields: dict, keep_old: bool = False) -> None:
+    def move_row(self, old_key: str, new_fields: dict, keep_old: bool = False, carry_verify: bool = True) -> None:
         """Store the row of old_key under new_fields['key'] with those fields changed; everything else (header
         data, hash, run) is carried over. keep_old: add the new row and keep the old one (a copy whose original
-        could not be moved to the holding folder). Raises KeyError when old_key has no row."""
+        could not be moved to the holding folder). carry_verify: the disk re-check's result goes along (the same file
+        under another name); False for a copy, whose bytes were just checked. Raises KeyError when old_key has no
+        row."""
         bad = [k for k in new_fields if k not in self.MOVABLE]
         if bad or 'key' not in new_fields:
             raise ValueError('move_row: bad fields %s' % bad)
@@ -575,11 +582,34 @@ class Index:
             cols = ', '.join(d)
             conn.execute('INSERT OR REPLACE INTO files(%s) VALUES (%s)' % (cols, ', '.join('?' for _ in d)),
                          list(d.values()))
+            old_real, new_real = (row['side'], row['real_path']), (d['side'], d['real_path'])
+            if old_real != new_real:
+                self._move_verify(conn, old_real, new_real, d, carry_verify and not keep_old)
             conn.commit()
         except BaseException:
             conn.rollback()
             raise
         self._bump()
+
+    def _move_verify(self, conn: sqlite3.Connection, old: tuple, new: tuple, d: dict, carry: bool) -> None:
+        """(Inside move_row's transaction.) The re-check result is kept per real path: without this, renaming a file
+        found changed on disk would make it look healthy, and Keep one copy could keep it over the good copy."""
+        if not self._repair:
+            return
+        try:
+            v = conn.execute('SELECT * FROM verify WHERE side=? AND real_path=?', old).fetchone()
+            conn.execute('DELETE FROM verify WHERE side=? AND real_path=?', new)  # about a file that is gone
+            if v is None:
+                return
+            if carry and v['expected'] == d['sha256'] and same_stat(v['size'], v['mtime'], d['size'], d['mtime']):
+                nv = dict(v, side=new[0], real_path=new[1], size=d['size'], mtime=d['mtime'])
+                conn.execute('INSERT OR REPLACE INTO verify(%s) VALUES (%s)' % (', '.join(nv), ', '.join(
+                    '?' for _ in nv)), list(nv.values()))
+            if not self._count_real(conn, *old):
+                conn.execute('DELETE FROM verify WHERE side=? AND real_path=?', old)
+        except sqlite3.OperationalError as e:
+            if 'no such table' not in str(e).lower():
+                raise
 
     def set_kind(self, key: str, kind: str) -> None:
         """0.10.0: the kind of a row after a Downloads inbox move (it follows the new model-type folder)."""
@@ -596,15 +626,56 @@ class Index:
         self._bump()
         return cur.rowcount
 
-    def sha_stat(self, key: str) -> tuple:
-        """(sha_size, sha_mtime): the size and mtime the stored hash was made at."""
-        row = self._conn().execute('SELECT sha_size, sha_mtime FROM files WHERE key=?', (key,)).fetchone()
-        return (row['sha_size'], row['sha_mtime']) if row else (None, None)
-
     # ---- reading
 
     def all_files(self) -> list[dict]:
-        return [self._row(r) for r in self._conn().execute('SELECT * FROM files')]
+        """Every row. The values of the JSON columns are shared between calls and rows (read only): the page reads all
+        rows again after each change of the index, and nearly all of that text is what it was the last time."""
+        before, now = self._parsed, {}
+        out = []
+        for row in self._conn().execute('SELECT * FROM files'):
+            d = dict(row)
+            for c in JSON_COLUMNS:
+                raw = d.get(c)
+                if not raw:
+                    d[c] = None
+                    continue
+                value = now.get(raw, _UNREAD)
+                if value is _UNREAD:
+                    value = before.get(raw, _UNREAD)
+                    if value is _UNREAD:
+                        try:
+                            value = json.loads(raw)
+                        except ValueError:
+                            value = None
+                    now[raw] = value
+                d[c] = value
+            if d.get('meta') is None:
+                d['meta'] = {}
+            for c in BOOL_COLUMNS:
+                d[c] = bool(d.get(c))
+            out.append(d)
+        self._parsed = now  # only what the index holds now; swapped whole, other threads may be reading the old one
+        return out
+
+    def light_rows(self) -> list[dict]:
+        """all_files() (same rows, same order) with only LIGHT_COLUMNS: without the headers' metadata, which is most of
+        the index. For the jobs that go through every file and need no metadata."""
+        out = []
+        for r in self._conn().execute('SELECT %s FROM files ORDER BY rowid' % ', '.join(LIGHT_COLUMNS)):
+            d = dict(r)
+            try:
+                d['run'] = json.loads(d['run']) if d['run'] else None
+            except ValueError:
+                d['run'] = None
+            d['is_link'], d['header_ok'] = bool(d['is_link']), bool(d['header_ok'])
+            out.append(d)
+        return out
+
+    def unhashed_files(self) -> list[dict]:
+        """The rows without a current hash, in the order of all_files()."""
+        return [self._row(r) for r in self._conn().execute(
+            "SELECT * FROM files WHERE sha256 IS NULL OR sha256='' OR hash_state IN ('stale', 'error') ORDER BY rowid")]
 
     def get(self, key: str) -> dict | None:
         row = self._conn().execute('SELECT * FROM files WHERE key=?', (key,)).fetchone()
@@ -737,13 +808,27 @@ class Index:
             return  # the settings-problem state: the index is not changed
         conn = self._conn()
         try:
+            old = conn.execute('SELECT json FROM civitai_updates WHERE model_id=?', (int(model_id),)).fetchone()
             conn.execute('INSERT OR REPLACE INTO civitai_updates(model_id, json, checked_at) VALUES (?, ?, ?)',
                          (int(model_id), json.dumps(data), checked_at or time.time()))
             conn.commit()
         except sqlite3.OperationalError:
             conn.rollback()
             return
-        self._bump()
+        if old is None or not self._same_answer(old['json'], data):
+            self._bump()  # the same answer again (the daily check) only gets a new checked_at, which nothing shows
+
+    @staticmethod
+    def _same_answer(old_json: str, data: dict) -> bool:
+        try:
+            old, new = json.loads(old_json), json.loads(json.dumps(data))
+        except (ValueError, TypeError):
+            return False
+        if not isinstance(old, dict) or not isinstance(new, dict):
+            return False
+        old.pop('checked_at', None)
+        new.pop('checked_at', None)
+        return old == new
 
     def update_map(self) -> dict[int, dict]:
         out: dict[int, dict] = {}
@@ -786,15 +871,30 @@ class Index:
         except sqlite3.OperationalError:  # no such table: an index that was not migrated
             return out
         for row in rows:
-            try:
-                result = json.loads(row['json'])
-            except (ValueError, TypeError):
-                continue
-            if isinstance(result, dict):
-                rules = result.pop('_rules', None)  # None: a row made before the rules were versioned
-                out[row['key']] = {'size': row['size'], 'mtime': row['mtime'], 'verdict': row['verdict'],
-                                   'result': result, 'rules': rules}
+            entry = self._pickle_entry(row)
+            if entry is not None:
+                out[row['key']] = entry
         return out
+
+    def get_pickle(self, key: str) -> dict | None:
+        """pickle_map()'s entry of one file, or None."""
+        try:
+            row = self._conn().execute('SELECT key, size, mtime, verdict, json FROM pickle_scans WHERE key=?',
+                                       (key,)).fetchone()
+        except sqlite3.OperationalError:  # no such table: an index that was not migrated
+            return None
+        return self._pickle_entry(row) if row else None
+
+    @staticmethod
+    def _pickle_entry(row: sqlite3.Row) -> dict | None:
+        try:
+            result = json.loads(row['json'])
+        except (ValueError, TypeError):
+            return None
+        if not isinstance(result, dict):
+            return None
+        rules = result.pop('_rules', None)  # None: a row made before the rules were versioned
+        return {'size': row['size'], 'mtime': row['mtime'], 'verdict': row['verdict'], 'result': result, 'rules': rules}
 
     def clear_unchecked_pickle(self) -> int:
         """Forget the files that could not be read last time, so the next pass reads them again."""
@@ -920,7 +1020,9 @@ class Index:
     def workflow_known(self, folder_id: str) -> dict[str, tuple]:
         """path -> (size, mtime) of the stored files of one folder (what a scan may skip when unchanged)."""
         try:
-            rows = self._conn().execute('SELECT path, size, mtime FROM workflows WHERE folder_id=?',
+            # a file that could not be opened (workflows.UNREADABLE) was not read: it is tried again
+            rows = self._conn().execute("SELECT path, size, mtime FROM workflows WHERE folder_id=? AND "
+                                        "IFNULL(error, '') NOT LIKE 'The file could not be read%'",
                                         (folder_id,)).fetchall()
         except sqlite3.OperationalError:
             return {}
@@ -946,6 +1048,21 @@ class Index:
                 return
             raise
         self._bump()
+
+    def workflow_paths(self, folder_id: str) -> set[str]:
+        try:
+            return {r['path'] for r in self._conn().execute('SELECT path FROM workflows WHERE folder_id=?', (folder_id,))}
+        except sqlite3.OperationalError:
+            return set()
+
+    def reread_workflows(self, folder_id: str) -> None:
+        """The next scan reads every file of this folder again: its rows stay, with a time no file has."""
+        conn = self._conn()
+        try:
+            conn.execute('UPDATE workflows SET mtime=-1 WHERE folder_id=?', (folder_id,))
+            conn.commit()
+        except sqlite3.OperationalError:
+            conn.rollback()
 
     def touch_workflows(self, folder_id: str, side: str, paths: list[str], scan_id: int) -> None:
         """The files a scan saw unchanged: they stay (their `seen` becomes this scan's)."""
@@ -1020,6 +1137,9 @@ class Index:
         conn = self._conn()
         try:
             if scanned:
+                row = conn.execute('SELECT side FROM workflow_scanned WHERE folder_id=?', (folder_id,)).fetchone()
+                if row is not None and row['side'] == side:
+                    return  # known already (every rescan says so again): nothing changed
                 cur = conn.execute('INSERT OR REPLACE INTO workflow_scanned(folder_id, side) VALUES (?, ?)',
                                    (folder_id, side))
             else:

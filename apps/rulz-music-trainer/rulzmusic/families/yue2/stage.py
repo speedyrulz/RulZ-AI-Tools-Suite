@@ -30,63 +30,16 @@ import numpy as np
 import torch
 from torch import nn
 
+from ...core.names import unique_names
 from ...core.stage import CacheField, Stage
 from ...core.window import Window
-from ..acestep15.stage import custom_caption, load_audio_stereo, resolve_device, torch_dtype
+from ..acestep15.stage import (AUDIO_RULE, custom_caption, load_audio_stereo, mono_entry_current, resolve_device,
+                               torch_dtype)
+from .settings import (  # noqa: F401 - also read from here
+    SAMPLE_RATE, FRAME_RATE, LATENT_CHANNELS, TARGETS, EXPERTS, AUDIO_SOURCES, TOKENIZER_BLOCK, PROMPT_FORMAT,
+    TOKENIZER_JSON_KEY, NAR_PREFIX, AR_PREFIX, COMFY_NAR, COMFY_AR, INSTRUMENTAL, _SECTION, YuE2Settings)
 
 log = logging.getLogger("rulzmusic")
-
-SAMPLE_RATE = 48000
-FRAME_RATE = 25.0
-LATENT_CHANNELS = 64
-TARGETS = ("qkv_proj", "o_proj", "gate_up_proj", "down_proj")
-EXPERTS = ("both", "nar", "ar")
-AUDIO_SOURCES = ("mix", "instrumental")
-PROMPT_FORMAT = 1  # version of the caption/lyrics -> prompt rule, part of the cache key
-TOKENIZER_JSON_KEY = "text_encoders.yue2_tokenizer_json"
-NAR_PREFIX, AR_PREFIX = "nar.", "ar."
-COMFY_NAR, COMFY_AR = "diffusion_model.", "text_encoders."
-INSTRUMENTAL = "[Instrumental]"
-_SECTION = re.compile(r"^\s*\[[^\]]+\]\s*$")
-
-
-@dataclass
-class YuE2Settings:
-    rank: int = 16
-    alpha: float = 16.0
-    dropout: float = 0.0
-    targets: tuple[str, ...] = TARGETS
-    experts: str = "both"  # both, nar (rendering only) or ar (composition only)
-    ar_loss_weight: float = 1.0  # 0: the AR side learns nothing (the flow loss never trains it)
-    ar_max_tokens: int = 0  # AR loss on at most this many tokens from the song start; 0 = the whole cached song
-    gradient_checkpointing: bool = True
-    model_dtype: str = "bfloat16"
-    device: str = "auto"
-    max_seconds: float = 60.0
-    cache_max_seconds: float = 300.0
-    tag_position: str = "prepend"
-    audio_source: str = "mix"
-    tokenizer_head: str = "tokenizer_head_joint_v4.safetensors"
-    license_accepted: bool = False
-
-    def __post_init__(self) -> None:
-        if isinstance(self.targets, list):
-            self.targets = tuple(self.targets)
-        if self.experts not in EXPERTS:
-            raise ValueError(f"experts must be one of {', '.join(EXPERTS)}, not {self.experts!r}")
-        if self.audio_source not in AUDIO_SOURCES:
-            raise ValueError(f"audio_source must be mix or instrumental, not {self.audio_source!r}")
-        if isinstance(self.rank, bool) or not isinstance(self.rank, int) or self.rank < 1:
-            raise ValueError(f"rank must be a whole number of at least 1, not {self.rank!r}")
-        if float(self.alpha) <= 0 or float(self.max_seconds) <= 0 or float(self.cache_max_seconds) <= 0:
-            raise ValueError("alpha, max_seconds and cache_max_seconds must be above 0")
-        if float(self.ar_loss_weight) < 0 or int(self.ar_max_tokens) < 0:
-            raise ValueError("ar_loss_weight and ar_max_tokens must not be negative")
-        unknown = sorted(set(self.targets) - set(TARGETS))
-        if not self.targets or unknown:
-            raise ValueError(f"targets must be some of {', '.join(TARGETS)}")
-        if not re.fullmatch(r"[\w.-]+\.(safetensors|pt)", self.tokenizer_head):
-            raise ValueError("tokenizer_head must be a file name of the community tokenizer repository")
 
 
 @dataclass
@@ -242,6 +195,14 @@ class YuE2Stage(Stage):
         return [CacheField("target_latents", True, fp["vae"]), CacheField("tokens", True, fp["tokens"]),
                 CacheField("prompt_ids", False, fp["prompt"])]
 
+    def entry_current(self, entry: dict, item: dict) -> bool:
+        """Whether build_cache would still give this cached entry: entries without "audio_rule" have shifted tokens
+        when the song's last tokenizer block is under a second long."""
+        rest = int(entry["song_length"]) % int(TOKENIZER_BLOCK * FRAME_RATE)
+        if "audio_rule" not in entry and 0 < rest < FRAME_RATE:
+            return False
+        return mono_entry_current(entry, item)
+
     def sample_caption(self, item: dict) -> str:
         return custom_caption(item.get("caption", ""), item.get("custom_tag", ""),
                               item.get("tag_position", self.settings.tag_position))
@@ -259,17 +220,22 @@ class YuE2Stage(Stage):
         if wave.shape[0] == 1:
             wave = wave.expand(2, -1)
         wave = wave[:, : int(s.cache_max_seconds * SAMPLE_RATE)]
+        # The tokenizer drops a last block under a second and stretches the other tokens over it: pad that block with
+        # silence to a second (the extra tokens are cut below).
+        rest = wave.shape[1] % (TOKENIZER_BLOCK * SAMPLE_RATE)
+        pad = SAMPLE_RATE - rest if 0 < rest < SAMPLE_RATE else 0
         with torch.no_grad():
             vae = self.get_vae()
             param = next(vae.parameters())
             latents = vae.encode(wave[None].to(param.device, param.dtype))[0].transpose(0, 1).float().cpu()
-            tokens = self.semantic().tokenize(wave, SAMPLE_RATE).long().cpu()
+            tokens = self.semantic().tokenize(nn.functional.pad(wave, (0, pad)), SAMPLE_RATE).long().cpu()
         n = min(latents.shape[0], tokens.shape[0])
         if n < 1:
             raise ValueError(f"{item.get('audio_path', 'the song')} is too short for YuE2 (under one 40 ms frame)")
         ids = prompt_ids(self.tokenizer(), self.sample_caption(item), item.get("lyrics") or "")
         return {"target_latents": latents[:n], "tokens": tokens[:n].to(torch.int32),
-                "prompt_ids": torch.tensor(ids, dtype=torch.int32), "song_length": int(n)}
+                "prompt_ids": torch.tensor(ids, dtype=torch.int32), "song_length": int(n),
+                "audio_rule": AUDIO_RULE}
 
     # ---- the model
     def _build_model(self) -> nn.Module:
@@ -321,7 +287,8 @@ class YuE2Stage(Stage):
         latents = cached["target_latents"][sl].float()
         return {"latents": latents, "tokens": cached["tokens"][sl].long(),
                 "song_tokens": cached["tokens"].long(), "prompt_ids": cached["prompt_ids"].long(),
-                "whole": window.start == 0 and window.end >= int(cached["song_length"])}
+                # False for a song cut at cache_max_seconds: its last frame is not the song's end
+                "complete": int(cached["song_length"]) < int(self.settings.cache_max_seconds * FRAME_RATE)}
 
     def collate(self, examples: list[dict]) -> dict[str, Any]:
         if len(examples) != 1:
@@ -329,7 +296,7 @@ class YuE2Stage(Stage):
         e = examples[0]
         return {"latents": e["latents"][None], "frame_mask": torch.ones(1, e["latents"].shape[0], dtype=torch.bool),
                 "tokens": e["tokens"][None], "song_tokens": e["song_tokens"][None],
-                "prompt_ids": e["prompt_ids"][None], "whole": e["whole"]}
+                "prompt_ids": e["prompt_ids"][None], "complete": e["complete"]}
 
     # ---- flow
     def _inputs(self, model: nn.Module, prompt: torch.Tensor, tokens: torch.Tensor, end: bool = True
@@ -345,11 +312,13 @@ class YuE2Stage(Stage):
         ids = torch.cat([prompt.to(device), after])
         return model.ar.embed(ids)[None].to(model.ar.dtype), after
 
-    def ar_loss(self, model: nn.Module, prompt: torch.Tensor, song: torch.Tensor) -> torch.Tensor:
-        """Next-token cross entropy of the AR expert over `song + MUSIC_END` (or its first ar_max_tokens tokens)."""
+    def ar_loss(self, model: nn.Module, prompt: torch.Tensor, song: torch.Tensor, complete: bool = True
+                ) -> torch.Tensor:
+        """Next-token cross entropy of the AR expert over `song + MUSIC_END` (or its first ar_max_tokens tokens, or
+        the song alone when it is not `complete`)."""
         limit = self.settings.ar_max_tokens or song.shape[0]
         limit = min(limit, song.shape[0])
-        embeds, targets = self._inputs(model, prompt, song[:limit], end=limit == song.shape[0])
+        embeds, targets = self._inputs(model, prompt, song[:limit], end=complete and limit == song.shape[0])
         _, hidden = model.ar.prefill(embeds, return_hidden=True)
         n = targets.shape[0]
         hidden = hidden[0, -n - 1: -1]
@@ -366,7 +335,8 @@ class YuE2Stage(Stage):
         embeds, _ = self._inputs(model, prompt, batch["tokens"][0])
         train_ar = (torch.is_grad_enabled() and self.settings.ar_loss_weight > 0
                     and self.trained_settings is not None and self.trained_settings.experts != "nar")
-        batch["ar_ce"] = self.ar_loss(model, prompt, batch["song_tokens"][0]) if train_ar else None
+        batch["ar_ce"] = (self.ar_loss(model, prompt, batch["song_tokens"][0], batch.get("complete", True))
+                          if train_ar else None)
         with torch.no_grad():  # the flow loss must not train the AR through its cache
             cache, _ = model.ar.prefill(embeds)
         cache = [(k.detach(), v.detach()) for k, v in cache]
@@ -400,29 +370,30 @@ class YuE2Stage(Stage):
         from .vendor.pipeline import YuE2Pipeline
 
         model = nets["yue2"]
-        pipe = YuE2Pipeline(model, self.get_vae())
         device = next(model.nar.parameters()).device
         folder = Path(out_dir) / f"step-{step:06d}"
         folder.mkdir(parents=True, exist_ok=True)
-        used: set[str] = set()
-        for prompt in prompts:
-            ids = prompt_ids(self.tokenizer(), str(prompt.get("caption") or ""), str(prompt.get("lyrics") or ""))
-            with torch.no_grad():
-                head = model.ar.embed(torch.tensor(ids, device=device))[None].to(model.ar.dtype)
-                budget = min(max(1, int(round(float(seconds) * FRAME_RATE))), CONTEXT - head.shape[1] - 5)
-                codec = pipe.generate_codec_tokens(head, max_tokens=budget, seed=int(seed), repetition_penalty=1.1,
-                                                   min_tokens=min(200, budget), legacy_off=True) or [0]
-                latents = pipe.synthesize(head, codec, seed=int(seed), steps=int(steps))
-                wave = pipe.decode(latents)[0].cpu()
-            base = re.sub(r"[^A-Za-z0-9._-]+", "_", str(prompt.get("name") or "")).strip("._") or "prompt"
-            name, n = base, 2
-            while name in used:
-                name, n = f"{base}_{n}", n + 1
-            used.add(name)
-            path = folder / f"{name}.wav"
-            sf.write(str(path), wave.T.numpy(), SAMPLE_RATE)
-            yield {"step": int(step), "name": name, "path": str(path),
-                   "seconds": round(wave.shape[-1] / SAMPLE_RATE, 2)}
+        try:
+            pipe = YuE2Pipeline(model, self.get_vae())
+            for prompt, name in zip(prompts, unique_names([p.get("name") for p in prompts])):
+                ids = prompt_ids(self.tokenizer(), str(prompt.get("caption") or ""), str(prompt.get("lyrics") or ""))
+                with torch.no_grad():
+                    head = model.ar.embed(torch.tensor(ids, device=device))[None].to(model.ar.dtype)
+                    budget = min(max(1, int(round(float(seconds) * FRAME_RATE))), CONTEXT - head.shape[1] - 5)
+                    codec = pipe.generate_codec_tokens(head, max_tokens=budget, seed=int(seed), repetition_penalty=1.1,
+                                                       min_tokens=min(200, budget), legacy_off=True) or [0]
+                    latents = pipe.synthesize(head, codec, seed=int(seed), steps=int(steps))
+                    wave = pipe.decode(latents)[0].cpu()
+                path = folder / f"{name}.wav"
+                sf.write(str(path), wave.T.numpy(), SAMPLE_RATE)
+                yield {"step": int(step), "name": name, "path": str(path),
+                       "seconds": round(wave.shape[-1] / SAMPLE_RATE, 2)}
+        finally:  # also when the generator is closed early: the VAE takes no part in training
+            if self.files is not None and self._vae is not None:
+                self._vae.to("cpu")  # kept in system RAM: get_vae() moves it back, no disk read
+                gc.collect()
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
 
     # ---- export
     def lora_pairs(self) -> dict[str, tuple[torch.Tensor, torch.Tensor]]:

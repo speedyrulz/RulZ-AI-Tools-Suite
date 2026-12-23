@@ -11,7 +11,7 @@ import type { GuidedIpcEvents, GuidedIpcInvoke } from './guided'
 import type { NovelIpcEvents, NovelIpcInvoke } from './novel'
 import type { PdfAttachmentResult } from './pdf'
 import type { PhoneIpcEvents, PhoneIpcInvoke, WritingIpcEvents, WritingIpcInvoke } from './phone'
-import type { BatchTarget, RemoteIpcEvents, RemoteIpcInvoke } from './remote'
+import type { BatchTarget, NinferStats, RemoteIpcEvents, RemoteIpcInvoke } from './remote'
 import type { WritingBenchIpcInvoke } from './writingBench'
 import type { CompareIpcInvoke } from './compare'
 import type { PromptsIpcInvoke } from './prompts'
@@ -110,6 +110,8 @@ export interface AppInfo {
   version: string
   userData: string
   platform: string
+  /** Where the fork's decensor keeps its refusal maps (LLAMA_DECENSOR_CACHE, else %LOCALAPPDATA%\llama-decensor). */
+  decensorDir?: string
 }
 
 /** Request/response channels (ipcRenderer.invoke ↔ ipcMain.handle). */
@@ -182,6 +184,7 @@ export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, Compar
   /** Gives the GPU cache of a loaded model back ('release') or takes it again ('restore'); rejects with the sentence when it cannot be tried. */
   'instances:moeCache': (instanceId: string, action: 'release' | 'restore', gateToken?: string) => MoeCacheResult
   'instances:log': (instanceId: string) => string[]
+  'instances:ninferStats': (instanceId: string) => NinferStats | null
 
   'hardware:snapshot': () => HardwareSnapshot
 

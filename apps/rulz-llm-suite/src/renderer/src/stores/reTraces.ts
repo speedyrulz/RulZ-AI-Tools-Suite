@@ -8,19 +8,34 @@ import { invoke, on } from '../lib/api'
 
 interface ReTracesState {
   traces: ReTraceInfo[]
+  /** Reads the list again. Calls that come together share one read; a call during a read gets one more after it. */
   refresh: () => void
   /** Reads the list and follows changes; safe to call more than once. */
   init: () => void
 }
 
 let listening = false
+let asked = false
+let reading = false
 
 export const useReTraces = create<ReTracesState>((set, get) => ({
   traces: [],
   refresh: () => {
-    void invoke('re:traces')
-      .then((traces) => set({ traces }))
-      .catch(() => undefined)
+    asked = true
+    if (reading) return
+    reading = true
+    void (async () => {
+      while (asked) {
+        await Promise.resolve()
+        asked = false
+        try {
+          set({ traces: await invoke('re:traces') })
+        } catch {
+          // The list stays as it was; the next refresh reads again.
+        }
+      }
+      reading = false
+    })()
   },
   init: () => {
     get().refresh()

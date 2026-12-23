@@ -136,6 +136,19 @@ export function lossSpecs(st: RunStatusData | null, smoothing: number, mode: XMo
   return specs
 }
 
+const RATE_TONES: Tone[] = ['c1', 'c2', 'text', 'muted']
+
+/** The learning rates a self-tuning optimizer adapts, one line per rate in a fixed order: by the configuration's own
+ *  step in a race. [] until there are two readings. */
+export function rateSpecs(st: RunStatusData | null): Spec[] {
+  const labels = st?.lr_pools?.labels ?? []
+  const rows = (st?.lr_pools?.rows ?? []).filter((r) => Array.isArray(r) && r.length === labels.length + 1 && r.every(finite))
+  if (rows.length < 2) return []
+  return labels.map((name, i) => ({
+    name, data: rows.map((r) => [r[0], r[i + 1]]), tone: RATE_TONES[i % 4], dash: RACER_DASH[Math.floor(i / 4) % 3], width: 2, label: 'learning rate'
+  }))
+}
+
 export interface GradSummary {
   now: string
   clipped: string

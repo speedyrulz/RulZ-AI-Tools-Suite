@@ -31,12 +31,11 @@ export function SpendPanel({ acct, onAcct }: { acct: AccountAnswer | null; onAcc
   const [budget, setBudget] = useState('')
   const [low, setLow] = useState('')
   const [busy, setBusy] = useState(false)
-  useEffect(() => {
-    if (d) {
-      setBudget(d.settings.daily_budget ? String(d.settings.daily_budget) : '')
-      setLow(d.settings.low_hours ? String(d.settings.low_hours) : '')
-    }
-  }, [d])
+  // drawn from the saved settings, and again only when those change: reading the spending again leaves what is typed
+  const savedBudget = d?.settings.daily_budget
+  const savedLow = d?.settings.low_hours
+  useEffect(() => setBudget(savedBudget ? String(savedBudget) : ''), [savedBudget])
+  useEffect(() => setLow(savedLow ? String(savedLow) : ''), [savedLow])
   const live = credit?.available ? credit : null
   const dollars = live?.dollars ?? acct?.credit ?? null
   const hours = live?.hours_left ?? acct?.hours_left ?? null

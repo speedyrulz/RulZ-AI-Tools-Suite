@@ -5,11 +5,12 @@ import time
 import uuid
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import (QCoreApplication, QEvent, QItemSelection, QItemSelectionModel, QObject, Qt, QTimer,
+                            Signal)
 from PySide6.QtGui import QAction, QKeySequence
-from PySide6.QtWidgets import (QAbstractItemDelegate, QApplication, QCheckBox, QComboBox, QDockWidget, QFileDialog, QFormLayout,
+from PySide6.QtWidgets import (QAbstractItemDelegate, QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout,
                                QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
-                               QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton, QSlider, QToolBar, QVBoxLayout,
+                               QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton, QSlider, QVBoxLayout,
                                QWidget, QHBoxLayout)
 
 import rulz_events
@@ -25,7 +26,8 @@ from .prompt_dialogs import PreviewDialog, RecaptionDialog
 from .rules_dialog import RemoveBannedDialog
 from .gridview import CaptionEditor, ImageGrid
 from .model import (BUSY, ERROR, IDLE, QUEUED, FilterProxy, ImageModel, PathRole, caption_clashes,
-                    caption_path, collect_images, load_entries, read_caption, tidy, unique_new, write_caption)
+                    _runs, caption_path, collect_images, load_entries, read_caption, tidy, unique_new,
+                    write_caption)
 from .settings_dialog import SettingsDialog
 from .terms_panel import TermsPanel
 from .vast_dialog import VastDialog
@@ -34,10 +36,19 @@ from .vast_engine import VastEngine
 MANAGED_KEYS = ("llama_server", "model", "mmproj", "gpus", "gpu_mode", "tensor_split", "ctx_size", "ngl",
                 "slots_per_server", "extra_args", "base_port", "disable_thinking", "thinking_budget")
 SEARCH_DELAY_MS = 200
+IN_USE = ("{} in use by another open window of this app: go on there. If you see no other window, the app is still closing "
+          "or left a process behind: try again in a moment, or end that process.")
+MORE_RUNS = "\n\n{} more open run(s): Leave it shows the next one, Leave all asks again next time."
+BIG_SELECTION = 500   # more selected images than this are put back by hand after a new filter (see _refilter)
 PROGRESS_FROM = 500   # more captions than this written at once get a progress dialog
 PROGRESS_EVERY = 25   # ...which is updated, and events let in, after this many
 FILTERS = [("all", "All"), ("missing", "Missing captions"), ("captioned", "Captioned"),
            ("review", "Needs review"), ("failed", "Failed")]
+REVISE_TIP = ("The model is shown each image's caption as well as the image, and corrects it: what is wrong for the "
+              "image is changed, what is right stays in the same words, names and style words included. Good for "
+              "captions that name things the model can't tell apart by itself. An image with no caption yet is "
+              "captioned from scratch. Every image is captioned (Skip is off), and the corrected caption replaces "
+              "the old one (Undo brings it back).")
 
 
 class ServerBridge(QObject):
@@ -142,6 +153,7 @@ class MainWindow(QMainWindow):
         self.adder.progress.connect(lambda n: self.statusBar().showMessage(f"Adding images… {n:,} read"))
         self.adder.done.connect(self._added)
         self.model.stats_changed.connect(self._update_stats)
+        self.model.disk_replaced.connect(self._disk_replaced)
         self.model.stats_changed.connect(self._terms_timer.start)  # every caption change ends in this signal
         self.model.history_changed.connect(self._update_undo)
         self.suffix.editingFinished.connect(self._apply_review_options)
@@ -300,6 +312,12 @@ class MainWindow(QMainWindow):
         self.skip = QCheckBox("Skip images that already have a caption")
         self.skip.setChecked(self.s["skip_existing"])
         v.addWidget(self.skip)
+        self.revise = QCheckBox("Revise existing captions")
+        self.revise.setChecked(self.s.get("revise_existing", False))
+        self.revise.setToolTip(REVISE_TIP)
+        self.revise.toggled.connect(lambda on: self.skip.setEnabled(not on))
+        self.skip.setEnabled(not self.revise.isChecked())
+        v.addWidget(self.revise)
         self._reload_prompt_combo(self.s["last_prompt"])
 
     def _section(self, text, new_text=None):
@@ -327,7 +345,8 @@ class MainWindow(QMainWindow):
             self.prompt_more.setIcon(QIcon())
         self.search.setMaximumWidth(16777215 if new else 220)
         self.thumb_slider.setFixedWidth(160 if new else 130)
-        for c in (self.prompt_button["Save"], self.prompt_more, self.skip, self.prompt_widget):  # names changed
+        for c in (self.prompt_button["Save"], self.prompt_more, self.skip, self.revise,
+                  self.prompt_widget):  # names changed
             c.style().unpolish(c)
             c.style().polish(c)
 
@@ -369,10 +388,24 @@ class MainWindow(QMainWindow):
         config.save_settings(self.current_settings())
         if theme.NEW:
             theme.set_look(True, percent)
-            theme.apply(QApplication.instance(), theme.current())
-            self._install_frame(True)  # every size of the frame is set when it is built
+            self._rebuild_frame()  # every size of the frame is set when it is built
             if self._preview is not None:
                 self._preview.set_look(True)
+
+    def _rebuild_frame(self):
+        """The new look's frame made again in the theme and page size set now. The old frame goes first: styling it once
+        more on its way out was more than half of the wait. Never call this from a signal of the frame's own widgets."""
+        old, root = self.frame, self.frame.root
+        old.teardown()  # an open caption box is saved here, and a failed save shows a box: the frame is still there then
+        self.frame = None
+        self.setUpdatesEnabled(False)
+        try:
+            for gone in (old, root):  # deleted now, or the stylesheet below is worked out for them too
+                QCoreApplication.sendPostedEvents(gone, QEvent.DeferredDelete)
+            theme.apply(QApplication.instance(), theme.current())
+            self._install_frame(True)
+        finally:
+            self.setUpdatesEnabled(True)
 
     def _show_log(self):
         """A run or a server start has something to say in the log."""
@@ -757,14 +790,20 @@ class MainWindow(QMainWindow):
                   recursive=True)
 
     def _selected_rows(self):
-        return sorted({self.proxy.mapToSource(i).row() for i in self.grid.selectedIndexes()})
+        # by the selection's ranges: selectedIndexes() asks the model for the flags of every image
+        px = self.proxy
+        return sorted({px.mapToSource(px.index(r, 0)).row() for g in self.grid.selectionModel().selection()
+                       for r in range(g.top(), g.bottom() + 1)})
 
     def remove_selected(self):
-        rows = self._selected_rows()
-        if rows:
-            self._commit_preview()
+        # paths, taken first: a caption saved now may not pass the filter any more, which ends its selection
+        gone = {self.model.items[r]["path"] for r in self._selected_rows()}
+        if gone:
+            if not self._save_open_editors():  # Qt drops an open box with its card, unsaved
+                self.statusBar().showMessage("Nothing was removed: a caption could not be saved", 8000)
+                return
+            rows = [self.model.index_of[p] for p in gone if p in self.model.index_of]
             # don't spend GPU time on images that are off the list
-            gone = {self.model.items[r]["path"] for r in rows}
             if self.job_engine.active:
                 self.job_engine.drop(gone)
             if self.pending_job:  # a job still waiting for the model
@@ -777,6 +816,9 @@ class MainWindow(QMainWindow):
 
     def clear_list(self):
         if (self.model.items or self.adding) and QMessageBox.question(self, "Clear list", "Remove all images from the list?\n(Files on disk are not touched.)") == QMessageBox.Yes:
+            if not self._save_open_editors():  # the text typed there would go with the list
+                self.statusBar().showMessage("The list was not cleared: a caption could not be saved", 8000)
+                return
             self.add_gen += 1  # images still being scanned are dropped too
             self._no_job_note()
             if self.engine.active:
@@ -785,7 +827,6 @@ class MainWindow(QMainWindow):
             if self.vast.active:  # the rented instance finishes; its results are ignored
                 self.vast.drop(list(self.model.index_of))
             self.pending_job = None  # nor for a job waiting for the model (which goes on loading)
-            self._commit_preview()
             self.model.clear()
             self.terms_panel.clear_filter()
             self.proxy.set_term("")  # also when the panel never knew of a term
@@ -796,8 +837,14 @@ class MainWindow(QMainWindow):
         self._log(msg)
         QMessageBox.warning(self, "Save failed", msg)
 
+    def _disk_replaced(self, path):
+        msg = (f"{os.path.basename(caption_path(path))} had been changed outside this list; your text was saved "
+               "over it. Undo brings the other caption back.")
+        self._log(msg)
+        self.statusBar().showMessage(msg, 10000)
+
     def _term_filter(self, term, mode):
-        self.proxy.set_term(term, mode)
+        self._refilter(lambda: self.proxy.set_term(term, mode))
         self._update_stats()
 
     def _open_preview(self, idx=None):
@@ -822,17 +869,44 @@ class MainWindow(QMainWindow):
         self._preview = w
         w.show()
 
+    def _preview_path(self, path):
+        """The preview of this image, or a message when it is not shown any more (never another image)."""
+        row = self.model.index_of.get(path)
+        idx = self.proxy.mapFromSource(self.model.index(row)) if row is not None else None
+        if idx is not None and idx.isValid():
+            self._open_preview(idx)
+        else:
+            self.statusBar().showMessage(f"{os.path.basename(path)} is no longer shown in the grid", 4000)
+
+    def _refilter(self, change):
+        """Run `change`, which sets a new filter. A big selection is taken off meanwhile and what is still shown is
+        selected again at once: Qt splits and joins the selection for every group of cards that goes or comes, which
+        took seconds with thousands of them. The current image is Qt's to keep, as before."""
+        sm = self.grid.selectionModel()
+        if self.proxy.held or sum(g.height() for g in sm.selection()) <= BIG_SELECTION:
+            return change()
+        rows = self._selected_rows()
+        sm.clearSelection()
+        change()
+        shown = [i.row() for i in (self.proxy.mapFromSource(self.model.index(r)) for r in rows) if i.isValid()]
+        again = QItemSelection()
+        for lo, hi in _runs(shown):
+            again.select(self.proxy.index(lo, 0), self.proxy.index(hi, 0))
+        sm.select(again, QItemSelectionModel.Select)
+        # Qt holds the newest select() as one still being made, and the next Shift+click would take its place
+        sm.select(QItemSelection(), QItemSelectionModel.Select)
+
     def _filter_changed(self, i):
         mode = FILTERS[i][0]
         if mode == "review":
             self.model.recheck()  # the check trails captions by a moment: list what is true now
-        self.proxy.set_filter(mode=mode)
+        self._refilter(lambda: self.proxy.set_filter(mode=mode))
         self._update_stats()
 
     def _apply_search(self):
         self.search_timer.stop()
         if self.search.text().lower() != self.proxy.text:
-            self.proxy.set_filter(text=self.search.text())
+            self._refilter(lambda: self.proxy.set_filter(text=self.search.text()))
             self._update_stats()
 
     def _thumb_size(self, v):
@@ -844,7 +918,7 @@ class MainWindow(QMainWindow):
         shown = self.proxy.rowCount()
         self.a_export.setEnabled(n > 0)
         review = f" · {self.model.review} to review" if self.model.review else ""
-        clips = sum(1 for it in self.model.items if video.is_video(it["path"])) if n else 0
+        clips = self.model.clips
         what = f"{n} files ({clips} clips)" if clips else f"{n} images"
         self.stats.setText(f"{what} · {c} captioned · {n - c} missing{review}"
                            + (f" · showing {shown}" if shown != n else ""))
@@ -857,18 +931,20 @@ class MainWindow(QMainWindow):
             return
         if not self.grid.selectionModel().isSelected(idx):
             self.grid.setCurrentIndex(idx)
+        path = self.proxy.data(idx, PathRole)  # not idx: captions arriving while the menu is open move the rows
         m = QMenu(self)
-        m.addAction("Preview", lambda: self._open_preview(idx))
+        m.addAction("Preview", lambda: self._preview_path(path))
         m.addAction("Caption selected", lambda: self.caption("selected"))
         m.addAction("Compare prompts…", self.compare_prompts)
         m.addAction("Export selected…", lambda: self.export_dataset(True))
         m.addAction("Clear caption(s)", self._clear_selected_captions)
         if any(self.model.items[r].get("issues") for r in self._selected_rows()):
             m.addAction("Mark as checked", self.mark_checked)
-        m.addAction("Show in Explorer", lambda: subprocess.Popen(
-            ["explorer", "/select,", os.path.normpath(self.proxy.data(idx, PathRole))]))
+        # one string, quoted here: a list leaves a path with a comma and no space unquoted, and Explorer cuts it there
+        m.addAction("Show in Explorer", lambda: subprocess.Popen(f'explorer /select,"{os.path.normpath(path)}"'))
         m.addAction("Remove from list", self.remove_selected)
         m.exec(self.grid.viewport().mapToGlobal(pos))
+        m.deleteLater()
 
     def _clear_selected_captions(self):
         rows = self._selected_rows()
@@ -961,6 +1037,7 @@ class MainWindow(QMainWindow):
         dlg = BulkEditDialog(self._captions, self._apply_changes, len(self._selected_rows()),
                              self.proxy.rowCount(), action, self)
         dlg.exec()
+        dlg.deleteLater()  # its parent, the window, would keep it until the app closes (here and below)
 
     def mark_checked(self):
         rows = [r for r in self._selected_rows() if self.model.items[r].get("issues")]
@@ -1015,7 +1092,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ settings / servers
     def current_settings(self):
         self.s.update(prefix=self.prefix.text(), suffix=self.suffix.text(), trigger=self.trigger.text().strip(),
-                      skip_existing=self.skip.isChecked(),
+                      skip_existing=self.skip.isChecked(), revise_existing=self.revise.isChecked(),
                       last_prompt=self.prompt_combo.currentText())
         return dict(self.s)
 
@@ -1023,8 +1100,10 @@ class MainWindow(QMainWindow):
         if self.frame.open_side("settings"):  # the new look: a side panel
             return
         dlg = SettingsDialog(self.current_settings(), self)
-        if dlg.exec():
-            self.apply_settings(dlg.result_settings())
+        s = dlg.result_settings() if dlg.exec() else None
+        dlg.deleteLater()
+        if s is not None:
+            self.apply_settings(s)
 
     def apply_settings(self, s):
         """Use and save the settings from Settings (the dialog, or the new look's side panel)."""
@@ -1044,10 +1123,9 @@ class MainWindow(QMainWindow):
         main = {"system": self.sys_edit.toPlainText(), "user": self.user_edit.toPlainText().strip(),
                 "prefix": s["prefix"], "suffix": s["suffix"], "trigger": s["trigger"]}
         dlg = FolderSettingsDialog(s.get("folder_settings") or {}, folders, main, self)
-        if not dlg.exec():
-            return
-        table = dlg.result_table()
-        if table == (self.s.get("folder_settings") or {}):
+        table = dlg.result_table() if dlg.exec() else None
+        dlg.deleteLater()
+        if table is None or table == (self.s.get("folder_settings") or {}):
             return
         self.s["folder_settings"] = table  # a new object: a job already running keeps the table it started with
         self._apply_review_options()
@@ -1060,12 +1138,22 @@ class MainWindow(QMainWindow):
         mode = theme.LIGHT if on else theme.DARK
         if mode == theme.current():
             return
-        theme.apply(QApplication.instance(), mode)
-        self.frame.retheme()
+        if theme.NEW:
+            theme.set_mode(mode)
+            QTimer.singleShot(0, self._retheme_new)  # the switch that was clicked is in the frame made again
+        else:
+            theme.apply(QApplication.instance(), mode)
+            self.frame.retheme()
         self.grid.empty_logo = None
         self.grid.viewport().update()
         self.s["theme"] = mode
         config.save_settings(self.current_settings())
+
+    def _retheme_new(self):
+        """The new look's half of set_light_mode, once its click is done with. The side panel that was open stays."""
+        if theme.NEW:  # else the look was switched meanwhile, which put the theme on
+            self._side_after = self.frame.side_name
+            self._rebuild_frame()
 
     def _log(self, line):
         self.log_view.appendPlainText(line)
@@ -1128,33 +1216,41 @@ class MainWindow(QMainWindow):
         if not self.servers.running():  # stopped (or one died) between its health check and now
             return self._servers_cancelled()
         self.starting = False
-        self.progress.setVisible(False)
         self.statusBar().showMessage(f"{len(eps)} server(s) ready", 4000)
         if self.pending_job:
             job, self.pending_job = self.pending_job, None
             self._run_engine(eps, *job)
-        elif not self.engine.active and not self.vast.active:  # a vast.ai job's rows are queued too
-            self.a_stop.setEnabled(False)  # its job was cleared away while the model loaded
-            self._reset_queued()  # Stop came just as the model finished: its rows still say queued
-            self._update_undo()  # undo was off while Stop was on
+        else:
+            self._start_ended()  # its job was cleared away, or Stop came just as the model finished
 
     def _servers_error(self, msg):
         self.starting = False
-        self.progress.setVisible(False)
         self.server_sig = None
-        self._reset_queued()
-        self.pending_job = None
-        self.a_stop.setEnabled(False)
+        waiting, self.pending_job = self.pending_job, None
+        self._start_ended()
+        if waiting:  # the job ends here; before the box, which stays open until you are back at the PC
+            self._post_job_note(msg)
         QMessageBox.critical(self, "Server failed to start", msg)
 
     def _servers_cancelled(self):
         self.starting = False
-        self.progress.setVisible(False)
         self.server_sig = None
-        self._reset_queued()
-        self.pending_job = None
-        self.a_stop.setEnabled(False)
+        if self.pending_job:  # stopped by the user: no note
+            self.pending_job = self.job_note = None
+        self._start_ended()
         self.statusBar().showMessage("Server start stopped", 4000)
+
+    def _start_ended(self):
+        """A server start ended without a job to run: the controls go back to idle, unless a job runs elsewhere
+        (vast.ai or an external server). The rows, the progress bar and Stop are that job's then."""
+        if not self.engine.active and not self.vast.active:
+            self._controls_idle()
+
+    def _controls_idle(self):
+        self._reset_queued()
+        self.progress.setVisible(False)
+        self.a_stop.setEnabled(False)
+        self._update_undo()  # after Stop: undo is off while Stop is on
 
     # ------------------------------------------------------------------ captioning
     def _commit_open_editors(self):
@@ -1163,8 +1259,10 @@ class MainWindow(QMainWindow):
         self._commit_preview()
         for ed in self.grid.viewport().findChildren(CaptionEditor):
             if not ed.isHidden():  # closed editors are hidden until they are deleted
+                before = self._save_errors
                 self.grid.commitData(ed)
-                self.grid.closeEditor(ed, QAbstractItemDelegate.NoHint)
+                if self._save_errors == before:  # else it stays open with its text
+                    self.grid.closeEditor(ed, QAbstractItemDelegate.NoHint)
 
     def _commit_preview(self):
         """Save what is typed in the preview window through the model, as a commit of a grid box does."""
@@ -1176,6 +1274,15 @@ class MainWindow(QMainWindow):
         except RuntimeError:  # the window is already deleted
             self._preview = None
 
+    def _commit_preview_of(self, path):
+        """Save the preview's typing when a job's caption arrives for that image (or for the other image of a pair
+        sharing its caption file). Not for other images: each save would be an undo step of its own, tidy the text
+        in the middle of typing, and show its error again."""
+        w = self._preview
+        if w is not None and w.path and (os.path.normcase(caption_path(w.path))
+                                         == os.path.normcase(caption_path(path))):
+            self._commit_preview()
+
     def _busy(self):
         return self.engine.active or self.starting or self.vast.active
 
@@ -1184,8 +1291,13 @@ class MainWindow(QMainWindow):
         if which == "selected":
             rows = self._selected_rows()
         else:  # everything currently visible in the grid
+            self.proxy.refilter()  # a box closed just now: its image may not pass the filter any more
             rows = [self.proxy.mapToSource(self.proxy.index(i, 0)).row() for i in range(self.proxy.rowCount())]
-        if s["skip_existing"] and which == "all":
+        if which == "all" and s.get("revise_existing"):
+            # revising takes captioned images too, but never a caption file that couldn't be read: its caption is
+            # unknown, so there is nothing to correct and a caption of its own may be lost
+            rows = [r for r in rows if not self.model.items[r].get("unreadable")]
+        elif s["skip_existing"] and which == "all":
             # a caption file that couldn't be read may well hold a caption: leave it alone too
             rows = [r for r in rows if not self.model.items[r]["caption"].strip()
                     and not self.model.items[r].get("unreadable")]
@@ -1256,11 +1368,20 @@ class MainWindow(QMainWindow):
         if not paths:
             self.statusBar().showMessage("Nothing to caption", 3000)
             return
+        s = self._with_revise(s, rows)
         if s["backend"] == "external" and not external_endpoints(s):
             QMessageBox.warning(self, "Settings", "Add at least one endpoint URL in Settings.")
             return
         self._start_local_job(rows, paths, self.sys_edit.toPlainText(), self.user_edit.toPlainText().strip(), s,
                               "captioning")
+
+    def _with_revise(self, s, rows):
+        """With Revise existing captions on: the settings with each row's caption as the grid shows it now
+        (backend.fill_for_image hands it to the model to correct). An image without a caption is captioned anew."""
+        if not s.get("revise_existing"):
+            return s
+        return dict(s, revise_from={self.model.items[r]["path"]: self.model.items[r]["caption"] for r in rows
+                                    if self.model.items[r]["caption"].strip()})
 
     def _start_local_job(self, rows, paths, system, user, s, label):
         """Queue `rows` and start them on the servers (loading the model first when it isn't)."""
@@ -1297,9 +1418,11 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Settings", "Add at least one endpoint URL in Settings.")
             return
         dlg = RecaptionDialog(len(rows), self.prompts, s["max_tokens"], self)
-        if not dlg.exec() or self._busy():
+        choice = dlg.choice() if dlg.exec() else None
+        dlg.deleteLater()
+        if choice is None or self._busy():
             return
-        prompt, max_tokens = dlg.choice()
+        prompt, max_tokens = choice
         system, user = ((prompt["system"], prompt["user"].strip()) if prompt
                         else (self.sys_edit.toPlainText(), self.user_edit.toPlainText().strip()))
         # only this job gets the token limit: self.s and the settings file keep their own
@@ -1341,6 +1464,7 @@ class MainWindow(QMainWindow):
             note.setWordWrap(True)
             dlg.layout().insertWidget(1, note)
         dlg.exec()
+        dlg.deleteLater()
 
     def _compare_endpoints(self):
         """The endpoints Compare may use right now ([] when none: managed servers not loaded yet)."""
@@ -1386,34 +1510,55 @@ class MainWindow(QMainWindow):
         dlg = CompareDialog([it["path"] for it in items], rows, [it["caption"] for it in items], self.prompts,
                             (self.sys_edit.toPlainText(), self.user_edit.toPlainText().strip()),
                             self._compare_endpoints, self._apply_changes, s, self)
+        dlg.cut_saved = self._compare_cut_off
         if clips:
             dlg.setWindowTitle(f"{dlg.windowTitle()} ({clips} clip(s) left out: Compare works on images only)")
             self.statusBar().showMessage(f"Compare prompts left out {clips} clip(s): it works on images only", 6000)
         dlg.exec()
+        dlg.deleteLater()
+
+    def _compare_cut_off(self, path, text):
+        """Compare prompts saved a caption that hit the token limit: warn and mark it, as a job does."""
+        row = self.model.index_of.get(path)
+        if row is not None and self.model.items[row]["caption"] == text:  # not when the save failed or was skipped
+            self._log(f"WARNING {os.path.basename(path)}: {CUT_OFF}")
+            self.model.mark_cut_off(path)
 
     def export_dataset(self, selected_only=False):
         """File > Export dataset: copy the images and captions into a new dataset folder (export.py). The
         dialog stays open beside the window while the copy runs; the captions are the ones the list has now."""
-        if self._export_dlg is not None and self._export_dlg.isVisible():
-            self._export_dlg.raise_()
-            self._export_dlg.activateWindow()
-            return
+        dlg = self._export_dlg
+        if dlg is not None and dlg.isVisible():
+            if dlg.worker is None and dlg.finished_path and self.model.items:
+                dlg.close()  # one export per dialog: a new one below
+            else:
+                if dlg.worker is None and not dlg.finished_path:  # not started yet: show the list as it is now
+                    dlg.set_items(self._export_items(), self._selected_paths(), selected_only)
+                dlg.raise_()
+                dlg.activateWindow()
+                return
         if not self.model.items:
             self.statusBar().showMessage("The list is empty: add images to export first", 4000)
             return
-        self._commit_open_editors()
-        self.model.recheck()  # the check trails captions by a moment: flag what is true now
-        items = [(it["path"], it["caption"], bool(it.get("issues"))) for it in self.model.items]
-        selected = {self.model.items[r]["path"] for r in self._selected_rows()}
-        dlg = ExportDialog(items, selected, self.s.get("trainer_dir") or "", self.s.get("export") or {},
+        dlg = ExportDialog(self._export_items(), self._selected_paths(), self.s.get("trainer_dir") or "",
+                           self.s.get("export") or {},
                            self._save_export_state, self._save_trainer_dir, selected_only, self._busy(),
                            parent=self)
         dlg.send_to = self._send_to_trainer  # Send to RulZ AI Trainer after the export (only when the launcher is there)
         dlg.live = self._export_live
+        dlg.fresh = self._export_items
         dlg.finished.connect(lambda _=0, d=dlg: (setattr(self, "_export_dlg", None) if self._export_dlg is d
                                                  else None, d.deleteLater()))
         self._export_dlg = dlg
         dlg.show()
+
+    def _export_items(self):
+        self._commit_open_editors()
+        self.model.recheck()  # the check trails captions by a moment: flag what is true now
+        return [(it["path"], it["caption"], bool(it.get("issues"))) for it in self.model.items]
+
+    def _selected_paths(self):
+        return {self.model.items[r]["path"] for r in self._selected_rows()}
 
     def _save_export_state(self, state):
         self.s["export"] = state
@@ -1431,8 +1576,10 @@ class MainWindow(QMainWindow):
             return
         self._commit_open_editors()
         self._apply_search()
-        RemoveBannedDialog(self._captions, self._apply_changes, len(self._selected_rows()),
-                           self.proxy.rowCount(), words, self).exec()
+        dlg = RemoveBannedDialog(self._captions, self._apply_changes, len(self._selected_rows()),
+                                 self.proxy.rowCount(), words, self)
+        dlg.exec()
+        dlg.deleteLater()
 
     def _run_engine(self, eps, paths, system, user, s):
         self.progress.setVisible(True)
@@ -1464,7 +1611,7 @@ class MainWindow(QMainWindow):
         row = self.model.index_of.get(path)
         if row is None or self.job_engine.is_dropped(path):  # removed during the job (maybe added again)
             return True
-        self._commit_preview()
+        self._commit_preview_of(path)
         # an inline editor open on this card holds the old text: commit it now, so it can't
         # overwrite the model's caption later and any typing in it counts as an edit below
         ed = self.grid.indexWidget(self.proxy.mapFromSource(self.model.index(row)))
@@ -1472,6 +1619,8 @@ class MainWindow(QMainWindow):
             self.grid.commitData(ed)
             self.grid.closeEditor(ed, QAbstractItemDelegate.NoHint)
         before = self.snapshots.pop(path, None)
+        if self._keep_unsaved(row, text):
+            return True
         if before is not None and self.model.items[row]["caption"] != before:
             self.model.set_status(path, IDLE)
             self._log(f"Kept your edit of {os.path.basename(path)} (model caption not saved): {text}")
@@ -1500,6 +1649,24 @@ class MainWindow(QMainWindow):
             self._log(f"FAILED {os.path.basename(path)}: {e}")
             return False
 
+    def _keep_unsaved(self, row, text):
+        """Text the user typed for this image that could not be saved earlier wins over the model's caption `text`, as
+        any edit does; it is tried again now. False when there is none."""
+        typed = self.model.items[row].get("unsaved")
+        if typed is None:
+            return False
+        path = self.model.items[row]["path"]
+        name = os.path.basename(path)
+        try:
+            self.model.setData(self.model.index(row), typed)
+            self.model.set_status(path, IDLE)
+            self._log(f"Kept your edit of {name}, saved now (model caption not saved): {text}")
+        except RuntimeError as e:  # shown in red; the text is still in its caption box
+            self.failures += 1
+            self.model.set_status(path, ERROR)
+            self._log(f"Kept your edit of {name}, which still can't be saved ({e}). Model caption not saved: {text}")
+        return True
+
     def _on_failed(self, path, err):
         if self.job_engine.is_dropped(path):
             return
@@ -1521,10 +1688,7 @@ class MainWindow(QMainWindow):
     def _on_finished(self):
         if self.job_engine.active:  # late signal of the previous job, after the next one started
             return
-        self._reset_queued()
-        self._update_undo()
-        self.progress.setVisible(False)
-        self.a_stop.setEnabled(False)
+        self._controls_idle()
         self.a_start_srv.setEnabled(True)
         notes = [f"{self.failures} failed"] if self.failures else []
         notes += [f"{self.warnings} warning(s)"] if self.warnings else []
@@ -1590,6 +1754,7 @@ class MainWindow(QMainWindow):
         every, more = video.split_clips(self._job_rows("all", s), path_of)  # vast.ai captions images only
         dlg = VastDialog(s, len(sel), len(every), self, **({"n_clips": max(clips, more)} if clips or more else {}))
         accepted = dlg.exec()
+        dlg.deleteLater()  # once this method is done: what was chosen is still read below
         changed = False
         if dlg.saved_key:
             self.s["vast_api_key"], changed = dlg.saved_key, True
@@ -1615,7 +1780,7 @@ class MainWindow(QMainWindow):
                   f"${job['offer']['dph']:.3f}/h, {job['model']['repo']}/{job['model']['file']}, after: {job['after']}")
         self.vast_job_run = uuid.uuid4().hex[:12]
         self.vast.start(dict(job, run_id=self.vast_job_run, paths=paths, system=self.sys_edit.toPlainText(),
-                             user=self.user_edit.toPlainText().strip(), s=s))
+                             user=self.user_edit.toPlainText().strip(), s=self._with_revise(s, rows)))
 
     def _stop_vast(self):
         box = QMessageBox(self)
@@ -1627,14 +1792,48 @@ class MainWindow(QMainWindow):
         destroy = box.addButton("Destroy", QMessageBox.DestructiveRole)
         stop = box.addButton("Stop", QMessageBox.AcceptRole)
         box.addButton("Keep going", QMessageBox.RejectRole)
+        run_id = self.vast_job_run
         box.exec()
+        box.deleteLater()
         if box.clickedButton() in (destroy, stop):
-            self._no_job_note()
-            self.vast.cancel("destroy" if box.clickedButton() is destroy else "stop")
-            self.statusBar().showMessage("Ending the vast.ai run…")
+            action = "destroy" if box.clickedButton() is destroy else "stop"
+            # the run may have ended while the box was open (and never cancel another one started since)
+            if self.vast_job_run == run_id:
+                self._no_job_note()
+                if self.vast.cancel(action) is not False:
+                    self.statusBar().showMessage("Ending the vast.ai run…")
+                    return
+            if action == "destroy":
+                self._destroy_ended_run(run_id)
+
+    def _destroy_ended_run(self, run_id):
+        """Destroy was chosen, but the run had just ended by itself: its instance may only be stopped, and a run
+        stopped by choice ("kept") is never offered again. Destroy it now."""
+        if self.vast.active and self.vast.run_id == run_id:  # still saving its end
+            QTimer.singleShot(200, lambda: self._destroy_ended_run(run_id))
+            return
+        run = self.vast.run
+        if run is None or run["run_id"] != run_id:
+            run = next((r for r in vast.load_runs() if r["run_id"] == run_id), None)
+        if run is None or run.get("state") in ("closed", "forgotten"):  # never rented, or destroyed already
+            return
+        if run.get("state") == "kept":  # not any more: offered again if this destroy does not work out
+            run["state"] = "stopped"
+            try:
+                vast.save_run(run)
+            except OSError as e:
+                self._log(f"vast.ai: could not save the run state ({e})")
+        key, _ = vast.api_key(self.s)
+        if self._busy() or not key:
+            QMessageBox.warning(self, "Caption on vast.ai", f"The run had already ended, so instance "
+                                f"{run.get('instance_id') or run['label']} was not destroyed; it may keep billing. Use "
+                                "Server ▸ vast.ai runs to destroy it.")
+            return
+        self._recover_vast(run, key, "destroy")
 
     def open_vast_runs(self, at_start=False):
-        """Offer what to do with a run that is still open: download its captions, destroy it, or leave it."""
+        """Offer what to do with each run that is still open, one after the other: download its captions, destroy
+        it, or leave it (which goes on to the next one)."""
         if self._busy():
             if not at_start:
                 self.statusBar().showMessage("A captioning job is running: wait for it or stop it first", 4000)
@@ -1644,39 +1843,62 @@ class MainWindow(QMainWindow):
             if not at_start:
                 QMessageBox.information(self, "vast.ai runs", "There is no open Caption on vast.ai run.")
             return
-        run = runs[0]
+        free = [r for r in runs if not vast.run_in_use(r["run_id"])]
+        if len(free) < len(runs):  # said, never hidden: it may bill
+            names = ", ".join(r["label"] for r in runs if r not in free)
+            text = IN_USE.format(f"{len(runs) - len(free)} open vast.ai run(s) ({names}) are")
+            self._log(text)
+            if at_start:
+                self.statusBar().showMessage(text, 8000)
+            else:
+                QMessageBox.information(self, "vast.ai runs", text)
+        for n, run in enumerate(free, 1):
+            if self._busy() or not self._offer_vast_run(run, len(free) - n):
+                return
+
+    def _offer_vast_run(self, run, more):
+        """The box for one open run (`more` others come after it). True when it was left: go on to the next."""
         key, _ = vast.api_key(self.s)
         if run.get("instance_id") is None:
-            return self._unresolved_run(run, key, len(runs))
+            return self._unresolved_run(run, key, more)
         o = run.get("offer") or {}
         box = QMessageBox(self)
         box.setWindowTitle("vast.ai run still open")
         box.setText(f"A Caption on vast.ai run is still open: {len(run.get('ids', {}))} image(s) on "
                     f"{o.get('n', '?')}x {o.get('gpu', '?')} (instance {run.get('instance_id') or 'not known yet'}, "
                     f"label {run['label']}).\n\nDownload remaining captions now: the instance is started if it was "
-                    "stopped, the captions are written next to the images whose caption file has not changed since "
-                    "the run started, then it is destroyed or stopped as chosen at the start.\nDestroy: the "
+                    "stopped and still has some, the captions are written next to the images whose caption file has "
+                    "not changed since the run started, then it is destroyed or stopped as chosen at the start.\nDestroy: the "
                     "instance and the captions not yet on this PC are gone.\nLeave it: ask again next time (a "
                     "stopped instance keeps billing for its disk)."
-                    + (f"\n\n{len(runs) - 1} more run(s) are open." if len(runs) > 1 else ""))
+                    + (MORE_RUNS.format(more) if more else ""))
         download = box.addButton("Download remaining captions now", QMessageBox.AcceptRole)
         destroy = box.addButton("Destroy", QMessageBox.DestructiveRole)
-        box.addButton("Leave it", QMessageBox.RejectRole)
+        leave = box.addButton("Leave it", QMessageBox.RejectRole)
+        if more:  # also Esc and the X
+            box.setEscapeButton(box.addButton("Leave all", QMessageBox.RejectRole))
         favorite = box.addButton("Favorite", QMessageBox.ActionRole)
         ignore = box.addButton("Ignore this machine", QMessageBox.ActionRole)
         box.exec()
+        box.deleteLater()
         clicked = box.clickedButton()
         if clicked in (ignore, favorite):  # only changes the shared lists; the run and the instance are untouched
             self.ignore_run_machine(run, key, favorite=clicked is favorite)
-            return self.open_vast_runs(at_start)
+            return self._offer_vast_run(run, more)
         if clicked not in (download, destroy):
-            return
+            return clicked is leave
         if not key:
             QMessageBox.warning(self, "vast.ai runs", "No vast.ai API key found (Server ▸ Caption on vast.ai lets "
                                 "you paste one).")
             return
         if clicked is destroy and QMessageBox.question(
                 self, "Destroy instance", "Destroy the instance? Captions not yet on this PC are lost.") != QMessageBox.Yes:
+            return
+        self._recover_vast(run, key, "destroy" if clicked is destroy else "download")
+
+    def _recover_vast(self, run, key, action):
+        if not self.vast.recover(run, key, action):  # its signals arrive after this method
+            QMessageBox.warning(self, "vast.ai runs", IN_USE.format(f"The run {run['label']} is"))
             return
         self.failures = self.warnings = 0
         self.job_group, self.job_saved = self.model.history.group("captions from vast.ai"), set()
@@ -1689,15 +1911,17 @@ class MainWindow(QMainWindow):
         self.progress.setRange(0, 0)
         self._show_log()
         self.vast_job_run = run["run_id"]
-        self.vast.recover(run, key, "destroy" if clicked is destroy else "download")
 
     def ignore_open_run_machine(self, favorite=False):
         """Server menu: ignore (or favorite) the machine of the open run. Stops and destroys nothing."""
         runs = vast.open_runs()
-        if not runs:
+        run = runs[-1] if runs else None  # the one saved last
+        if self.vast.active:  # the machine in use, not that of an older open run (None: not rented yet)
+            run = next((r for r in runs if r["run_id"] == self.vast_job_run), None)
+        if run is None:
             QMessageBox.information(self, "vast.ai machines", "There is no open Caption on vast.ai run.")
             return
-        self.ignore_run_machine(runs[0], vast.api_key(self.s)[0], favorite=bool(favorite))
+        self.ignore_run_machine(run, vast.api_key(self.s)[0], favorite=bool(favorite))
 
     def ignore_run_machine(self, run, key, favorite=False):
         """Add the machine of this run to the shared ignored list (or the favorites). The machine id is the one
@@ -1728,9 +1952,9 @@ class MainWindow(QMainWindow):
                       "(the instance was not touched)")
         return ok
 
-    def _unresolved_run(self, run, key, n_runs):
+    def _unresolved_run(self, run, key, more):
         """A run whose rental answer was unclear: the app never learnt whether an instance exists. It stays listed
-        until it is found or the user forgets it."""
+        until it is found or the user forgets it. True when it was left."""
         box = QMessageBox(self)
         box.setWindowTitle("vast.ai run not resolved")
         box.setText(f"vast.ai's answer to a rental was unclear, so the app does not know whether an instance with "
@@ -1738,11 +1962,14 @@ class MainWindow(QMainWindow):
                     "captions are downloaded or it is destroyed as usual.\nForget this run: only after you have "
                     f"checked the vast.ai console (console.vast.ai, Instances) for the label {run['label']} and "
                     "destroyed it if it is there.\nLeave it: ask again next time."
-                    + (f"\n\n{n_runs - 1} more run(s) are open." if n_runs > 1 else ""))
+                    + (MORE_RUNS.format(more) if more else ""))
         look = box.addButton("Look for it again", QMessageBox.AcceptRole)
         forget = box.addButton("Forget this run", QMessageBox.DestructiveRole)
-        box.addButton("Leave it", QMessageBox.RejectRole)
+        leave = box.addButton("Leave it", QMessageBox.RejectRole)
+        if more:  # also Esc and the X
+            box.setEscapeButton(box.addButton("Leave all", QMessageBox.RejectRole))
         box.exec()
+        box.deleteLater()
         clicked = box.clickedButton()
         if clicked is forget:
             if QMessageBox.question(
@@ -1753,23 +1980,12 @@ class MainWindow(QMainWindow):
                 self._log(f"vast.ai: run {run['label']} forgotten (checked in the vast.ai console by you)")
             return
         if clicked is not look:
-            return
+            return clicked is leave
         if not key:
             QMessageBox.warning(self, "vast.ai runs", "No vast.ai API key found (Server ▸ Caption on vast.ai lets "
                                 "you paste one).")
             return
-        self.failures = self.warnings = 0
-        self.job_group, self.job_saved = self.model.history.group("captions from vast.ai"), set()
-        self.snapshots = {}
-        self.job_engine = self.vast
-        self.run_managed = False
-        self.a_stop.setEnabled(True)
-        self._update_undo()
-        self.progress.setVisible(True)
-        self.progress.setRange(0, 0)
-        self._show_log()
-        self.vast_job_run = run["run_id"]
-        self.vast.recover(run, key, "download")
+        self._recover_vast(run, key, "download")
 
     def _on_vast_item(self, item):
         """One result of a vast.ai run, handled like a local engine's signal, then acknowledged (journalled), so
@@ -1796,13 +2012,15 @@ class MainWindow(QMainWindow):
         text = tidy(text)  # as set_caption saves it, so "already written" compares like with like
         if self.vast.is_dropped(path):
             return True
-        self._commit_preview()
+        self._commit_preview_of(path)
         row = self.model.index_of.get(path)
         if row is not None:  # an open caption box holds what is being typed: that counts as the caption now
             ed = self.grid.indexWidget(self.proxy.mapFromSource(self.model.index(row)))
             if ed is not None:
                 self.grid.commitData(ed)
                 self.grid.closeEditor(ed, QAbstractItemDelegate.NoHint)
+            if self._keep_unsaved(row, text):
+                return True
         try:
             stored = self.vast.hash_of(path)
             on_disk, exists = read_caption(path)

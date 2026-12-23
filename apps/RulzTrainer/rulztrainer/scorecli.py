@@ -1,4 +1,4 @@
-"""`python -m rulztrainer.scorecli`: score pictures for likeness to a person on the CPU, for another app (RulZ Studio)
+"""`python -m rulztrainer.scorecli`: score pictures for likeness to a person on the CPU, for another app (RulZ Render)
 that starts this as a child process and reads its events from stdout.
 
     python -m rulztrainer.scorecli check
@@ -613,7 +613,7 @@ def _run_score(req: dict, out_path: Path, models_dir: Path, progress: Progress) 
         try:
             row = core.score_rows(refs, [(img["id"], img["path"])])[0]
             row["index"] = i + 1
-        except Exception as e:  # noqa: BLE001
+        except Exception:  # noqa: BLE001
             if _openable(img["path"]):
                 traceback.print_exc()
                 raise

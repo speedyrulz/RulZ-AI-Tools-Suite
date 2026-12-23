@@ -235,7 +235,8 @@ def test_code_numbers_that_bf16_cannot_hold_survive_the_sweeps_cache_and_batch()
     data, _ = RS._picture_data(pr, RS.SIGMAS, READER)
     assert data[0].dtype == torch.float32 and torch.equal(data[0], codes[:1])
     batch = torch.cat([data[0], data[0]])
-    given, held = READER.corrupt(batch, torch.cat([data[3][1]] * 2), torch.tensor([0.5, 0.5]))
+    order = RS.fixed_noise(pr["key"], 1, data[0].shape, READER)
+    given, held = READER.corrupt(batch, torch.cat([order] * 2), torch.tensor([0.5, 0.5]))
     known = given != -1
     assert held is None and given.dtype == torch.float32 and torch.equal(given[known], batch[known])
     with pytest.raises(ValueError, match="bfloat16"):  # rounded codes are other codes: refused, not read

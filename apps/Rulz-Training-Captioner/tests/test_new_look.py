@@ -83,7 +83,8 @@ def test_the_old_palette_is_unchanged():
 def test_the_old_stylesheet_is_unchanged():
     for mode, want in ((theme.DARK, "ff63a75d73787debed3a9d7e69646a4567e5e44956ea1bac916719e4d045a27b"),
                        (theme.LIGHT, "c1f5200b7e46e4d7ce7a6baf564bbc39785d4537ed063a76f64815c86ef870ed")):
-        css = re.sub(r'url\("?[^)"]*/assets/', "url(ASSETS/", theme.stylesheet(theme.PALETTES[mode]))
+        # (its image paths are written in quotes since the audit of 2026-12: a path with "ü" broke the sheet)
+        css = re.sub(r'url\("?[^)"]*/assets/([^)"]*)"?\)', r"url(ASSETS/\1)", theme.stylesheet(theme.PALETTES[mode]))
         assert hashlib.sha256(css.encode()).hexdigest() == want
 
 
@@ -219,9 +220,11 @@ def test_the_selection_bar_follows_the_selection(win, tmp_path):
     f = win.frame
     assert f.sel_bar.isHidden()
     win.grid.selectAll()
+    QApplication.processEvents()  # the bar follows once the selection has settled
     assert not f.sel_bar.isHidden() and f.sel_count.text() == "3 selected"
     assert f.sel_buttons["remove"].objectName() == "danger"
     win.grid.clearSelection()
+    QApplication.processEvents()
     assert f.sel_bar.isHidden()
 
 

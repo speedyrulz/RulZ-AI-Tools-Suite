@@ -516,7 +516,13 @@ async def build() -> None:
                     ui.label("A render file is missing for this probe and seed.").classes("rz-err text-sm") \
                         .mark("missing-render")
                 return
-            lufs = await run.io_bound(lambda: (file_lufs(wavs["a"]), file_lufs(wavs["b"])))
+            try:
+                lufs = await run.io_bound(lambda: (file_lufs(wavs["a"]), file_lufs(wavs["b"])))
+            except Exception as e:  # noqa: BLE001  (a damaged or empty file)
+                if shown == view["shown"]:
+                    with area:
+                        ui.label(f"A render cannot be read: {e}").classes("rz-err text-sm").mark("unreadable-render")
+                return
             if shown != view["shown"]:
                 return
             gains = dict(zip("ab", level_gains(*lufs)))
@@ -609,9 +615,12 @@ async def build() -> None:
         async def refresh_tally() -> None:
             """The tally and its Keep buttons: outside blind mode only."""
             tally_card.clear()
+            view["tallied"] = tallied = view.get("tallied", 0) + 1  # a newer call replaces this one while it waits
             if blind_switch.value:
                 return
             table = await run.io_bound(votes.tally, root)
+            if tallied != view["tallied"]:
+                return
             rows = sorted(table.items(), key=lambda kv: (-(kv[1]["wins"] - kv[1]["losses"]), -kv[1]["wins"], kv[0]))
             with tally_card:
                 with card("Votes", "how_to_vote", "Blind votes only; the latest vote of each comparison counts."):
@@ -708,7 +717,7 @@ async def build() -> None:
             """A change handler that ignores the changes the page makes itself (see view["quiet"])."""
             return lambda _: None if view.get("quiet") else fn(*args)
 
-        await load_runs()
+        # before the first load: it waits for files, and a choice made meanwhile must not be lost
         group_select.on_value_change(when_user(group_changed))
         picks["a_run"].on_value_change(when_user(run_changed, "a"))
         picks["b_run"].on_value_change(when_user(run_changed, "b"))
@@ -716,3 +725,4 @@ async def build() -> None:
         picks["b_step"].on_value_change(when_user(choices_changed))
         pair_select.on_value_change(when_user(pair_changed))
         blind_switch.on_value_change(lambda _: blind_changed())
+        await load_runs()

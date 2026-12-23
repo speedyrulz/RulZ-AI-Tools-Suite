@@ -2,7 +2,8 @@
 // - coding-agent-android (apps/rulz-coding-agent-android): tagged coding-agent-android-v<version> with a
 //   RulZ-Agent-<version>.apk asset, falling back to its old repository (tagged v<version>) while the suite has none.
 // - writer-android (apps/rulz-writer-android): tagged writer-android-v<version> with a RulZ-Writer-<version>.apk asset.
-// - studio-android (apps/rulz-studio-android): tagged studio-android-v<version> with a RulZ-Studio-<version>.apk asset.
+// - studio-android (apps/rulz-studio-android): tagged studio-android-v<version> with a RulZ-Render-<version>.apk asset
+//   (RulZ-Studio-<version>.apk before 0.1.4).
 // - comfyui-android-remote (apps/rulz-comfyui-android-remote): tagged comfyui-android-remote-v<version> with a
 //   RulZ-ComfyUI-Remote-<version>.apk asset.
 import { SUITE_REPO } from '@shared/catalog'

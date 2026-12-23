@@ -337,7 +337,7 @@ export function AskBody({ ask, storage, now }: { ask: RentalAsk; storage: number
     <Lines>
       <p>Nothing is running on it and the jobs are done. It still costs money while it runs.</p>
       <p className="font-medium tabular-nums">{askOutcome(ask, storage, now)}</p>
-      <p className="text-xs text-faint">Studio asks for {RENTAL_ASK_MINUTES} minutes. You can close this window: the question stays on the Rental page.</p>
+      <p className="text-xs text-faint">RulZ Render asks for {RENTAL_ASK_MINUTES} minutes. You can close this window: the question stays on the Rental page.</p>
     </Lines>
   )
 }
@@ -509,7 +509,7 @@ function SimpleDialog({ d, rental }: { d: Exclude<RentalDialog, RentDialogData |
           }
         >
           <Lines>
-            <p>Dismiss it only when vast.ai&apos;s site shows no such rental. If there is one and you dismiss it here, it goes on costing money and Studio no longer watches it.</p>
+            <p>Dismiss it only when vast.ai&apos;s site shows no such rental. If there is one and you dismiss it here, it goes on costing money and RulZ Render no longer watches it.</p>
             <Button size="sm" onClick={() => void openVast()}>
               Open vast.ai
             </Button>

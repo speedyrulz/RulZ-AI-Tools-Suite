@@ -293,7 +293,7 @@ describe('BenchmarkRunner', () => {
     expect(run.results[0].kinds).toEqual({ structured: { genTps: { median: 20, min: 10, max: 30 }, draftAcceptance: null } })
     expect(run.results[0].promptTps).toBe(200)
     expect(run.results[0].ttftMs).toBe(20)
-    expect(run.results[0].estimate).toEqual({ version: 2, gpuBytes: 111, totalBytes: 222, verdict: 'fits', cpuExpertBytes: 5, perGpu: [], kvBytes: 1, contextLength: 4096 })
+    expect(run.results[0].estimate).toEqual({ version: 3, gpuBytes: 111, totalBytes: 222, verdict: 'fits', cpuExpertBytes: 5, perGpu: [], kvBytes: 1, contextLength: 4096 })
     expect(run.results[0].contextLength).toBe(8192)
     expect(run.results[0].loadMs).toBe(0)
     expect(run.results[0].draftAcceptance).toBeNull()
@@ -432,15 +432,16 @@ describe('BenchmarkRunner', () => {
     expect(h.instances.unload).toHaveBeenCalledWith('inst-1')
   })
 
-  it('divides the context between parallel slots', async () => {
-    // 1080 would do for one slot (544 needed), but each of two slots gets 540.
-    const h = harness({ contextLength: 1080 })
+  it('takes the context llama-server reports as the context of one slot', async () => {
+    // Loaded with 1080 for two slots, /props says 540 (544 needed).
+    const h = harness({ contextLength: 540 })
     await h.runner.start(request([], { base: { ...DEFAULT_LOAD_CONFIG, parallel: 2 }, prompt: { promptTokens: 512, genTokens: 16, repeats: 1, kinds: ['structured'] } }))
     await finish(h)
     expect(last(h).results[0].status).toBe('failed')
     expect(last(h).results[0].error).toMatch(/context is too small: 540 tokens per slot/)
-    const one = harness({ contextLength: 1080 })
-    await one.runner.start(request([], { prompt: { promptTokens: 512, genTokens: 16, repeats: 1, kinds: ['structured'] } }))
+    // 1088 for two slots is just enough.
+    const one = harness({ contextLength: 544 })
+    await one.runner.start(request([], { base: { ...DEFAULT_LOAD_CONFIG, parallel: 2 }, prompt: { promptTokens: 512, genTokens: 16, repeats: 1, kinds: ['structured'] } }))
     await finish(one)
     expect(last(one).results[0].status).toBe('ok')
   })

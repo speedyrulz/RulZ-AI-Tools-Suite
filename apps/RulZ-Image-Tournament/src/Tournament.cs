@@ -204,6 +204,20 @@ namespace RulZ.ImageTournament
             };
         }
 
+        // What Save writes, as it is now: saving it on another thread isn't disturbed by the picks made meanwhile.
+        public Tournament CopyToSave()
+        {
+            return new Tournament
+            {
+                _round = new List<string>(_round),
+                _winners = new List<string>(_winners),
+                _pos = _pos,
+                Round = Round,
+                MatchesPlayed = MatchesPlayed,
+                Id = Id,
+            };
+        }
+
         static Dictionary<string, int> NewAliveMap()
         {
             return new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -261,9 +275,9 @@ namespace RulZ.ImageTournament
             w.WriteLine("pos=" + _pos);
             w.WriteLine("id=" + Id);
             w.WriteLine("[round]");
-            foreach (var p in _round) w.WriteLine(p);
+            foreach (var p in _round) w.WriteLine(PathText.Escape(p));
             w.WriteLine("[winners]");
-            foreach (var p in _winners) w.WriteLine(p);
+            foreach (var p in _winners) w.WriteLine(PathText.Escape(p));
         }
 
         public static Tournament Load(TextReader r)
@@ -276,11 +290,15 @@ namespace RulZ.ImageTournament
             uint hash = 2166136261; // FNV-1a over the file's lines, for a file saved without an id (see below)
             while ((line = r.ReadLine()) != null)
             {
-                foreach (char c in line + "\n") hash = unchecked((hash ^ c) * 16777619);
+                if (!hasId) // the images come after it, so their lines aren't gone through for nothing
+                {
+                    foreach (char c in line) hash = unchecked((hash ^ c) * 16777619);
+                    hash = unchecked((hash ^ '\n') * 16777619);
+                }
                 if (line.Length == 0) continue;
                 if (line == "[round]") { section = t._round; continue; }
                 if (line == "[winners]") { section = t._winners; continue; }
-                if (section != null) { section.Add(line); continue; }
+                if (section != null) { section.Add(PathText.Unescape(line)); continue; }
                 int eq = line.IndexOf('=');
                 if (eq < 0) return null;
                 int value;

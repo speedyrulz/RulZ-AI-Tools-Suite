@@ -12,7 +12,6 @@ import {
   formatCosine,
   groupLayers,
   inputOf,
-  inputsOfBlocks,
   netChange,
   nodeInputsFor,
   overview,
@@ -252,8 +251,8 @@ describe('ticks for a sweep', () => {
   it('maps ticked blocks to node inputs, in the node order', () => {
     const seen = groupLayers([L('blocks.0.x', 1), L('blocks.1.x', 1), L('blocks.10.x', 1), L('other.x', 1)], null)
     const inputs = ['blocks.10', 'blocks.1', 'blocks.0']
-    expect(inputsOfBlocks(seen, new Set(['blocks.1.', 'blocks.10.']), inputs)).toEqual(['blocks.10', 'blocks.1'])
-    expect(inputsOfBlocks(seen, new Set(['other.']), inputs)).toEqual([])
+    expect(mapTicks(seen, new Set(['blocks.1.', 'blocks.10.']), inputs).inputs).toEqual(['blocks.10', 'blocks.1'])
+    expect(mapTicks(seen, new Set(['other.']), inputs).inputs).toEqual([])
   })
 })
 

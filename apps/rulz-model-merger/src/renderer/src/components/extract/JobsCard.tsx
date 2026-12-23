@@ -1,6 +1,4 @@
 import { Copy, XCircle } from 'lucide-react'
-import { useEffect, useState } from 'react'
-import { toast } from 'sonner'
 import { EXTRACT_SUBFOLDER, type ExtractJob } from '@shared/extract'
 import { cn } from '../../lib/format'
 import {
@@ -19,26 +17,8 @@ import {
 import { formatSize } from '../../lib/loraMerge'
 import { formatElapsed, jobElapsed } from '../../lib/merge'
 import { useExtract } from '../../stores/extract'
+import { copyText, useNow } from '../jobs'
 import { CancelButton, Card, IconButton, StatusChip } from '../ui'
-
-/** Current time, ticking every second while `active`. */
-function useNow(active: boolean): number {
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    if (!active) return
-    setNow(Date.now())
-    const t = window.setInterval(() => setNow(Date.now()), 1000)
-    return () => window.clearInterval(t)
-  }, [active])
-  return now
-}
-
-function copyText(text: string): void {
-  navigator.clipboard.writeText(text).then(
-    () => toast.success('Copied'),
-    () => toast.error('Could not copy.')
-  )
-}
 
 function Result({ job }: { job: ExtractJob }) {
   const out = job.output

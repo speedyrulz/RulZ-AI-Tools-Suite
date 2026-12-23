@@ -10,6 +10,29 @@ two people side by side with their skeletons, and a match can be dragged straigh
 
 ## Recent versions
 
+- **0.3.4**: analysing a library with NLF-L is about 25% faster, with the same saved poses: the next image is read
+  while the graphics card works on the current one (190 instead of 255 ms per 12 MP photo on an RTX 3060). RTMW3D-x
+  already uses the whole processor and is unchanged.
+- **0.3.3**: faster, with the same scores. **Adding files**: picking thousands of files for a library no longer
+  freezes the window (0.04 instead of 11 seconds for 5,000 files on the test machine). **Pasting**: a pasted 12 MP
+  photo is ready 3 to 5 times faster. **Large libraries**: matching a new image or another person against 20,000
+  images takes about 30% less time, and its saved results are read about 25% faster.
+- **0.3.2**: less work and less memory, with the same scores. **Sliders**: moving a weight slider in a large library is
+  several times faster (30 instead of 160 ms for 20,000 images on the test machine). **Memory**: images that fail in
+  the engine no longer stay in memory during a long analysis, and the window lets go of old results, previews and
+  folder pickers. **Settings**: changing only the idle minutes keeps the loaded model, a running analysis and the
+  results. **Library**: opening a large library is faster, and analysing one with no new files no longer rewrites
+  its database entries. A closed compare window is no longer scored in the background.
+- **0.3.1**: fixes from an audit. **Images**: 16-bit grey images no longer turn white, a transparent colour becomes
+  white in every kind of PNG, a photo with a damaged EXIF entry and HEIC photos named `.jpg` can be read. An image that
+  was already saved as having no person or as unreadable keeps that result until the file changes or you use **Clear
+  saved results** and analyse again. **Library**: a damaged or locked database is a message instead of a window that
+  does not open, a drive that drops during an analysis no longer loses saved poses, and the summary names folders and
+  files that were skipped. **Cards**: two cards of the same name can both be chosen, a card that was removed can be
+  replaced with **Apply**, and trying RTMW3D-x no longer forgets the card. **Window**: controls and result groups go on
+  a second line instead of overlapping in a narrow window, and dragging a reference out of the compare view no longer
+  changes the person. **Setup**: a download goes on after a broken connection, an install that was cut off repairs
+  itself, and PyTorch stays below 2.16, which the NLF engine cannot use.
 - **0.3.0**: Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets
   `RULZ_BACKGROUND=1`, and the window then opens minimized on the taskbar without taking the keyboard focus. Started the
   usual way, nothing changes.

@@ -2,9 +2,42 @@
 // messages and the probe parser. No I/O.
 import type { QuantFormat, QuantInspect, QuantLayer, QuantProbe, QuantSourceInfo, QuickQuantFormat } from '@shared/quant'
 import { QUICK_QUANT_FORMATS } from '@shared/quant'
+import { loadableFormats } from '@shared/quantOptimizer'
 import { sanitizeOutputName } from '../merge/graph'
 
 export const ALREADY_QUANTIZED_PROBLEM = 'This file is already quantized. Quantize its bf16 or fp16 original instead.'
+
+/**
+ * Layer names of a diffusers-format file that ComfyUI renames, and mostly joins (to_q, to_k and to_v become qkv), while
+ * it loads the model (comfy/model_detection.py convert_diffusers_mmdit, comfy/utils.py unet_to_diffusers). It carries
+ * only the weight and bias over, so the marks of a quantized layer are lost and the model gives noise. Each row lists
+ * names that must all be there, and names that must not. Models that use transformer_blocks as they are (Qwen-Image,
+ * LTX, PAN 2 ...) have none of these sets.
+ */
+const CONVERTED_BY_COMFY: Array<{ all: RegExp[]; none?: RegExp }> = [
+  // Flux
+  { all: [/^x_embedder$/, /^single_transformer_blocks\.0\.attn\.(?:to_q|to_qkv_mlp_proj)$/] },
+  // SD3 (its pos_embed.proj is no 2D layer, so it is not in the list)
+  { all: [/^transformer_blocks\.0\.attn\.add_q_proj$/, /^time_text_embed\.text_embedder\.linear_1$/] },
+  // AuraFlow
+  { all: [/^joint_transformer_blocks\.0\.attn\.add_k_proj$/] },
+  // PixArt; LTX shares these names and also has patchify_proj
+  { all: [/^adaln_single\.emb\.timestep_embedder\.linear_1$/, /^caption_projection\.linear_1$/, /^transformer_blocks\.0\.attn1\.to_q$/], none: /^(?:audio_)?patchify_proj$/ },
+  // Z-Image
+  { all: [/^noise_refiner\.0\.attention\.to_k$/] },
+  // SD and SDXL UNets
+  { all: [/^down_blocks\.\d+\.attentions\.\d+\.transformer_blocks\.0\.attn2\.to_k$/] }
+]
+
+export const DIFFUSERS_PROBLEM =
+  'This file names its layers the diffusers way. ComfyUI renames and joins such layers while loading and drops what marks them as quantized, so a quantized copy would only give noise. Use the ComfyUI version of this model instead.'
+
+/** True when ComfyUI converts the layer names of this file while loading it. */
+export function isConvertedDiffusers(layerNames: string[]): boolean {
+  // The prefixes ComfyUI strips first (unet_prefix_from_state_dict).
+  const names = layerNames.map((n) => n.replace(/^(?:model\.diffusion_model\.|model\.model\.|net\.|model\.)/, ''))
+  return CONVERTED_BY_COMFY.some((c) => c.all.every((r) => names.some((n) => r.test(n))) && !names.some((n) => c.none?.test(n)))
+}
 
 /** The output stem: ".safetensors" removed, then the same rule as merges. */
 export function outputStem(outputName: string): string {
@@ -63,6 +96,7 @@ export function analyzeSource(name: string, sizeBytes: number | null, insp: Quan
   const quantizable = quantizableLayers(insp).length
   const estimates = { int8_convrot: estimateBytes(insp, 'int8_convrot'), nvfp4: estimateBytes(insp, 'nvfp4') } as Record<QuickQuantFormat, number>
   if (insp.already_quantized) problems.push(ALREADY_QUANTIZED_PROBLEM)
+  else if (isConvertedDiffusers(insp.layers.map((l) => l.name))) problems.push(DIFFUSERS_PROBLEM)
   else if (quantizable === 0) problems.push('This file has no layers that can be quantized.')
   if (/fp8|float8/i.test(insp.orig_dtype)) {
     warnings.push(`The file is stored as ${insp.orig_dtype}. Quantizing a model that was already reduced to 8 bits loses more quality than quantizing its bf16 or fp16 original.`)
@@ -94,7 +128,7 @@ export function parseInspect(stdout: string): QuantInspect {
     kind: String(l.kind ?? ''),
     shape: (Array.isArray(l.shape) ? [Number(l.shape[0]), Number(l.shape[1])] : [0, 0]) as [number, number],
     params: Number(l.params ?? 0),
-    allowed: (Array.isArray(l.allowed) ? l.allowed : ['bf16']) as QuantFormat[],
+    allowed: loadableFormats(String(l.name), (Array.isArray(l.allowed) ? l.allowed : ['bf16']) as QuantFormat[]),
     bytes: (l.bytes && typeof l.bytes === 'object' ? l.bytes : {}) as Partial<Record<QuantFormat, number>>,
     dtype: String(l.dtype ?? ''),
     protected: typeof l.protected === 'string' ? l.protected : null
@@ -147,39 +181,6 @@ export function mqoErrorMessage(stderr: string): string | null {
   return found ? found[1].trim() : null
 }
 
-function lastLines(text: string, n: number): string[] {
-  return text
-    .split(/\r?\n/)
-    .map((l) => l.trimEnd())
-    .filter((l) => l.trim() !== '')
-    .slice(-n)
-}
-
-/** What a failed mqo exit means, as a plain sentence. `log` = the run's stdout+stderr lines. */
-export function exitMessage(code: number | null, log: string): string {
-  const mqo = mqoErrorMessage(log)
-  if (code === 2) return mqo ? `mqo: ${mqo}` : 'mqo stopped with a checked error.'
-  if (code === 86) {
-    const last = lastLines(log, 1)[0]
-    return `mqo stopped to protect WSL's memory.${last ? ` ${last}` : ''}`
-  }
-  if (code === 130) return 'The run was interrupted.'
-  const tail = lastLines(log, 40).join('\n')
-  const head = code === null ? 'mqo did not finish' : `mqo crashed (exit code ${code})`
-  return tail ? `${head}. Last log lines:\n${tail}` : `${head}.`
-}
-
-/** The message of a failed `mqo inspect` (or other quick call). */
-export function quickFailure(code: number | null, stderr: string, stdout = ''): string {
-  const mqo = mqoErrorMessage(stderr)
-  if (mqo) return mqo
-  if (code === null) return stderr.trim() || 'WSL did not answer in time.'
-  const err = /RULZ_ERR=([^\r\n]*)/.exec(stdout)
-  if (err) return err[1]
-  const tail = lastLines(stderr, 6).join('\n')
-  return tail ? `mqo stopped (exit code ${code}): ${tail}` : `mqo stopped (exit code ${code}).`
-}
-
 /** Splits a text stream into lines (handles \r\n and a lone \r from progress bars); keeps the unfinished tail. */
 export class LineSplitter {
   private rest = ''
@@ -202,9 +203,21 @@ export interface ProbeFacts {
   engineCommit: string | null
   installed: boolean
   installError: string | null
+  /** The ComfyUI folder holds a "comfy" folder (checked by the app). */
+  comfyDir: boolean
+  /** The NVIDIA cards nvidia-smi lists, by name; null when they could not be listed. */
+  gpus: string[] | null
+  freeDiskBytes?: number | null
+  freeRamBytes?: number | null
+  /** The lpips version in the app's own folder (what Verify uses), or null. */
+  lpips: string | null
 }
 
-/** Turns the probe script's RULZ_ lines and the engine state into a QuantProbe. */
+/** What the probe says about memory. */
+export const MEMORY_GUARD_NOTE =
+  "Runs are protected by the engine's memory guard: it stops a run before this PC runs out of memory. It checks four times a second, so it is a safety net, not a hard limit; close other large programs before a big run."
+
+/** Turns the probe's RULZ_ lines and the app's own facts into a QuantProbe. */
 export function parseProbe(stdout: string, facts: ProbeFacts): QuantProbe {
   const val = (key: string): string | null => {
     const m = new RegExp(`^RULZ_${key}=(.*)$`, 'm').exec(stdout)
@@ -214,19 +227,22 @@ export function parseProbe(stdout: string, facts: ProbeFacts): QuantProbe {
   const python = val('PYTHON')
   const torch = val('TORCH')
   const safetensors = val('SAFETENSORS')
-  const lpips = val('LPIPS')
-  const comfyDir = val('COMFYDIR') === '1'
-  const systemdRun = val('SYSTEMD') === '1'
+  const { lpips, comfyDir } = facts
+  const psutil = val('PSUTIL')
+  const psutilErr = val('PSUTIL_ERR')
   const problems: string[] = []
   const warnings: string[] = []
-  if (facts.installError) problems.push(`The engine could not be installed in WSL: ${facts.installError}`)
-  if (!comfyDir) problems.push('The ComfyUI folder was not found in WSL (it should hold a "comfy" folder). Check the folder on the Server page.')
+  if (facts.installError) problems.push(`The bundled engine cannot be used: ${facts.installError}`)
+  if (!comfyDir) problems.push('The ComfyUI folder was not found (it should hold a "comfy" folder). Check the folder on the Server page.')
   if (!python) problems.push('Python could not be started from the ComfyUI environment. Check the Python setting on the Server page.')
   else if (!torch) problems.push(`Python has no working torch: ${val('TORCH_ERR') ?? 'import failed'}.`)
   if (python && !safetensors) problems.push(`Python has no working safetensors: ${val('SAFETENSORS_ERR') ?? 'import failed'}.`)
-  if (!lpips) warnings.push('The lpips package is not installed. Quantizing and measuring do not need it; only the image check of a later version will.')
-  if (!systemdRun) warnings.push('systemd-run is not available in WSL, so a kernel memory cap cannot be set for later measuring runs.')
-  const ok = !!python && !!torch && !!safetensors && comfyDir && !facts.installError
+  // Only a probe that asked (the Windows one prints PSUTIL or PSUTIL_ERR): ComfyUI, which the engine loads, cannot start without it.
+  if (python && !psutil && psutilErr) problems.push(`Python has no working psutil, which ComfyUI needs: ${psutilErr}.`)
+  if (!lpips) warnings.push('The lpips package is not installed. Quantizing and measuring do not need it; Verify uses it for its LPIPS score. Install lpips adds it to a folder of this app.')
+  warnings.push(MEMORY_GUARD_NOTE)
+  const ok = !!python && !!torch && !!safetensors && comfyDir && !facts.installError && !(psutilErr && !psutil)
+  const cuda = facts.gpus === null ? null : facts.gpus.length > 0
   return {
     ok,
     engineVersion: facts.engineVersion,
@@ -234,11 +250,14 @@ export function parseProbe(stdout: string, facts: ProbeFacts): QuantProbe {
     installed: facts.installed,
     python,
     torch,
-    cuda: val('NVIDIA') === null ? null : val('NVIDIA') === '1',
+    cuda,
     comfyKitchen: val('KITCHEN'),
     safetensors,
     lpips,
-    systemdRun,
+    ...(psutil || psutilErr ? { psutil } : {}),
+    ...(facts.gpus ? { gpus: [...facts.gpus] } : {}),
+    ...(facts.freeDiskBytes !== undefined ? { freeDiskBytes: facts.freeDiskBytes } : {}),
+    ...(facts.freeRamBytes !== undefined ? { freeRamBytes: facts.freeRamBytes } : {}),
     problems,
     warnings
   }

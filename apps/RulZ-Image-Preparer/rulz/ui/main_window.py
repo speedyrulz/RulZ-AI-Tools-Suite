@@ -124,6 +124,8 @@ class RenderThumb(QRunnable):
             result = e
         self.thumb = None
         self.emitter.done.emit((self.it, self.key), result)
+        # PySide6 now and then never frees a job that ends quickly, and with it went the picture taken off the list
+        self.it = self.key = self.settings = self.shadow = self.emitter = None
 
 
 class CardDelegate(QStyledItemDelegate):
@@ -200,7 +202,7 @@ class MainWindow(QMainWindow):
         self.setAcceptDrops(True)
         self.items: list[ImageItem] = []
         s = config.settings()
-        self.globals = {k: int(s.value(f"global/{k}", d)) for k, (_, d) in ADJUSTMENTS.items()}
+        self.globals = {k: config.stored_int(f"global/{k}", d, 0, 100) for k, (_, d) in ADJUSTMENTS.items()}
         self.mode = BEST if s.value(JPEG_MODE_KEY, BALANCED) == BEST and ai_jpeg.status() == ai_jpeg.READY \
             else BALANCED
         if self.mode == BEST:
@@ -433,10 +435,10 @@ class MainWindow(QMainWindow):
     def _expand(paths):
         for raw in paths:
             p = Path(raw)
-            if p.is_dir():
-                yield from sorted(_images_in(p))
-            elif p.is_file() and imageio.is_image(p):
+            if imageio.is_image(p) and p.is_file():  # first, so the disk is asked once about a picture, not twice
                 yield p
+            elif p.is_dir():
+                yield from sorted(_images_in(p))
 
     # ---- Send to: pictures handed over by other RulZ apps -------------------------------------------------
     def start_receiving(self, interval_ms: int = 2000) -> bool:
@@ -535,7 +537,8 @@ class MainWindow(QMainWindow):
         out = []
         for u in e.mimeData().urls():
             p = u.toLocalFile()
-            if p and (Path(p).is_dir() or imageio.is_image(p)):
+            # the name first: asking the disk about each of thousands of dragged pictures held the window up
+            if p and (imageio.is_image(p) or Path(p).is_dir()):
                 out.append(p)
         return out
 
@@ -875,8 +878,17 @@ class MainWindow(QMainWindow):
         dlg.deleteLater()  # it's the window's child: kept, with every picture's mask, until the app closed
 
     # ---- saving ----------------------------------------------------------
+    def _still_saving(self) -> bool:
+        """True (and says so) while a cancelled save finishes its last picture. Cancel closes the progress window
+        at once; a second save then took the place of the running thread, and Qt ended the whole app."""
+        if self._saver is None or not self._saver.isRunning():
+            return False
+        self.statusBar().showMessage("The save you cancelled is still finishing its last picture. Try again in a "
+                                     "moment.", 6000)
+        return True
+
     def _save_all(self):
-        if not self.items:
+        if not self.items or self._still_saving():
             return
         uses_ai = self.mode == BEST and any(it.value("jpeg", self.globals) for it in self.items)
         if uses_ai and not ensure_ready(self):
@@ -897,6 +909,8 @@ class MainWindow(QMainWindow):
             self, "Replace files?",
             f"{len(existing)} file(s) with the same name already exist in that folder. Replace them?",
         ) != QMessageBox.Yes:
+            return
+        if self._still_saving():
             return
         jobs = [(it.path, d, it.settings(self.globals), it.shadow_edit()) for it, d in zip(self.items, dests)]
 
@@ -929,6 +943,7 @@ class MainWindow(QMainWindow):
         dlg.canceled.connect(lambda: cancelled.update(yes=True))
 
         def finished(saved, errors):
+            saver.wait()  # its last signal came from inside run(): the thread must have ended before it is let go
             relabel.stop()
             dlg.reset()
             ai_jpeg.release()  # Best quality's model, if it was used; the editor loads it again when needed
@@ -964,7 +979,9 @@ class MainWindow(QMainWindow):
                 from PySide6.QtGui import QDesktopServices
 
                 QDesktopServices.openUrl(QUrl.fromLocalFile(str(out_dir)))
-            self._saver = None
+            if self._saver is saver:
+                self._saver = None
+            saver.deleteLater()  # its signals hold this function, which holds it: never freed, one more per save
 
         saver.finished_all.connect(finished)
         self._saver = saver

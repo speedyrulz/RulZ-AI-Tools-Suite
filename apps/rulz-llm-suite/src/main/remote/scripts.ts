@@ -2,7 +2,7 @@
 // Each is sent on stdin to `bash -s` (see frameScript in ssh.ts) and reports with `@rz KEY=VALUE` marker lines, so
 // banners or noise printed by the image's shell cannot be mistaken for an answer. Scripts exit with codes under 100
 // (255 is ssh's own). Every value that comes from TypeScript goes through shq() or is checked to be a whole number.
-import type { RemoteGpu } from '@shared/remote'
+import { NINFER_QUALITY_TEXT, type RemoteGpu } from '@shared/remote'
 import { assertFileName, assertInstanceId, assertSha256, assertSlug, assertTag, marker, markers, shq } from './ssh'
 
 /**
@@ -348,6 +348,25 @@ export interface EngineInstallInput {
   cudart: { url: string; sha256: string; size: number }
 }
 
+/** fetch URL FILE SHA256 LABEL SIZE: curl, retried, resumed with -C -, until the file has the digest. Needs emit and say. */
+const FETCH_FN = bash`
+have(){ [ -f "$1" ] && printf '%s  %s\n' "$2" "$1" | sha256sum -c --status 2>/dev/null; }
+fetch(){
+local url=$1 f=$2 sha=$3 label=$4 size=$5 i rc wp
+have "$f" "$sha" && return 0
+for i in 1 2 3 4 5 6; do
+say "Downloading $label"
+( while sleep 2; do emit PROG "$label|$(stat -c%s "$f" 2>/dev/null || echo 0)|$size"; done ) & wp=$!
+curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 -C - -o "$f" "$url"; rc=$?
+kill "$wp" 2>/dev/null; wait "$wp" 2>/dev/null
+if have "$f" "$sha"; then emit PROG "$label|$size|$size"; return 0; fi
+if [ "$rc" = 0 ] || [ "$i" -ge 3 ]; then rm -f "$f"; fi
+sleep @{RZ_RETRY_SLEEP:-3}
+done
+emit ERR "Could not download $label (network or checksum)"; exit 20
+}
+`
+
 const GITHUB_URL_RE = /^https:\/\/(github\.com\/ggml-org\/llama\.cpp\/releases\/download|objects\.githubusercontent\.com)\/[A-Za-z0-9._~%/?=&+-]+$/
 
 /**
@@ -380,21 +399,7 @@ say "Installing$need"
 export DEBIAN_FRONTEND=noninteractive
 { apt-get update -qq && apt-get install -y libgomp1 curl ca-certificates; } >"$W/apt.log" 2>&1 || { emit ERR "Could not install the packages with apt-get: $(tail -n 2 "$W/apt.log" | tr '\n' ' ')"; exit 12; }
 fi
-have(){ [ -f "$1" ] && printf '%s  %s\n' "$2" "$1" | sha256sum -c --status 2>/dev/null; }
-fetch(){
-local url=$1 f=$2 sha=$3 label=$4 size=$5 i rc wp
-have "$f" "$sha" && return 0
-for i in 1 2 3 4 5 6; do
-say "Downloading $label"
-( while sleep 2; do emit PROG "$label|$(stat -c%s "$f" 2>/dev/null || echo 0)|$size"; done ) & wp=$!
-curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 -C - -o "$f" "$url"; rc=$?
-kill "$wp" 2>/dev/null; wait "$wp" 2>/dev/null
-if have "$f" "$sha"; then emit PROG "$label|$size|$size"; return 0; fi
-if [ "$rc" = 0 ] || [ "$i" -ge 3 ]; then rm -f "$f"; fi
-sleep @{RZ_RETRY_SLEEP:-3}
-done
-emit ERR "Could not download $label (network or checksum)"; exit 20
-}
+${FETCH_FN}
 fetch ${shq(input.llama.url)} "$W/llama.tgz" ${shq(input.llama.sha256)} llama.cpp ${input.llama.size}
 fetch ${shq(input.cudart.url)} "$W/cudart.tgz" ${shq(input.cudart.sha256)} "CUDA runtime" ${input.cudart.size}
 say "Unpacking"
@@ -412,6 +417,74 @@ v=$( ( . "$E/run-env"; "$RZ_SERVER" --version ) 2>&1 ) || { emit ERR "llama-serv
 emit VERSION "$(printf '%s' "$v" | tail -n 1)"
 d=$( ( . "$E/run-env"; "$RZ_SERVER" --list-devices ) 2>&1 ) || { emit ERR "llama-server cannot list devices: $(printf '%s' "$d" | tail -n 3 | tr '\n' ' ')"; exit 24; }
 emit DEVICES "$(printf '%s' "$d" | tr '\n' ';' | head -c 400)"
+touch "$E/.ok"
+rm -rf "$W"
+emit ENGINE_OK "$TAG"
+`
+}
+
+export interface NinferInstallInput {
+  /** `n` and 12 hex digits of the NInfer commit. */
+  tag: string
+  /** The packed build (.github/scripts/pack_ninfer.sh) as a release asset of this repository. */
+  url: string
+  sha256: string
+  size: number
+}
+
+const NINFER_URL_RE = /^https:\/\/github\.com\/speedyrulz\/RulZ-AI-Tools-Suite\/releases\/download\/ninfer-engine-[0-9a-f]{12}\/ninfer-[0-9a-f]{12}-linux-x64-[a-z0-9]+\.tar\.gz$/
+
+/**
+ * Installs a NInfer build (docs/ninfer-rental-plan.md, section 3.2): downloads the package, checks its sha256, unpacks
+ * it, checks that the image's glibc is at least the `glibc_min` of its manifest (the package brings every other
+ * library; the driver's libcuda comes from the instance), writes `run-env` (ninfer-serve and the package's lib folder),
+ * then runs `ninfer-serve --help`. `.ok` is written last.
+ */
+export function ninferInstallScript(input: NinferInstallInput): string {
+  const tag = assertTag(input.tag)
+  if (!tag.startsWith('n')) throw new Error('Not a NInfer engine tag.')
+  if (!NINFER_URL_RE.test(input.url)) throw new Error('The NInfer download address is not a release of this app.')
+  assertSha256(input.sha256)
+  if (!Number.isSafeInteger(input.size) || input.size < 0) throw new Error('The engine download size is not valid.')
+  return bash`
+set -u
+${PRELUDE}
+TAG=${shq(tag)}
+E="$R/engine/$TAG"
+if [ -f "$E/.ok" ]; then emit ENGINE_OK "$TAG"; exit 0; fi
+W="$R/engine/.dl-$TAG"
+mkdir -p "$W"
+say(){ emit STAGE "$*"; }
+need=
+command -v curl >/dev/null 2>&1 || need="$need curl"
+[ -e /etc/ssl/certs/ca-certificates.crt ] || need="$need ca-certificates"
+if [ -n "$need" ]; then
+say "Installing$need"
+export DEBIAN_FRONTEND=noninteractive
+{ apt-get update -qq && apt-get install -y curl ca-certificates; } >"$W/apt.log" 2>&1 || { emit ERR "Could not install the packages with apt-get: $(tail -n 2 "$W/apt.log" | tr '\n' ' ')"; exit 12; }
+fi
+${FETCH_FN}
+fetch ${shq(input.url)} "$W/ninfer.tgz" ${shq(input.sha256)} NInfer ${input.size}
+say "Unpacking"
+rm -rf "$W/x" "$E"; mkdir -p "$W/x"
+tar -xzf "$W/ninfer.tgz" -C "$W/x" || { emit ERR "Could not unpack the download."; exit 21; }
+P=$(find "$W/x" -mindepth 2 -maxdepth 2 -name manifest.json -printf '%h\n' 2>/dev/null | head -1)
+[ -n "$P" ] && [ -f "$P/bin/ninfer-serve" ] || { emit ERR "ninfer-serve is not in the downloaded package."; exit 22; }
+gn=$(grep -o '"glibc_min": *"[0-9.]*"' "$P/manifest.json" | grep -o '[0-9][0-9.]*')
+gh=$(getconf GNU_LIBC_VERSION 2>/dev/null | awk '{print $2}')
+[ -n "$gh" ] || gh=$(ldd --version 2>/dev/null | head -1 | grep -o '[0-9][0-9]*\.[0-9][0-9]*$')
+if [ -n "$gn" ] && { [ -z "$gh" ] || [ "$(printf '%s\n%s\n' "$gn" "$gh" | sort -V | head -1)" != "$gn" ]; }; then
+emit ERR "NInfer needs glibc $gn or newer and this image has @{gh:-an unknown version}. Rent with an Ubuntu 24.04 image (Settings on the vast.ai page)."; rm -rf "$W"; exit 25
+fi
+mv "$P" "$E" || { emit ERR "Could not move the engine into place."; exit 21; }
+chmod +x "$E"/bin/* 2>/dev/null
+printf 'RZ_SERVER=%q\n' "$E/bin/ninfer-serve" >"$E/run-env"
+printf 'export LD_LIBRARY_PATH=%q"@{LD_LIBRARY_PATH:-}"\n' "$E/lib:" >>"$E/run-env"
+say "Checking ninfer-serve"
+v=$( ( . "$E/run-env"; "$RZ_SERVER" --help ) 2>&1 ) || { emit ERR "ninfer-serve does not start: $(printf '%s' "$v" | tail -n 3 | tr '\n' ' ')"; exit 23; }
+printf '%s' "$v" | grep -q -- --max-context || { emit ERR "ninfer-serve does not look like the expected build."; exit 23; }
+emit VERSION "NInfer $TAG"
+d=$(nvidia-smi --query-gpu=name,driver_version --format=csv,noheader 2>&1) && emit DEVICES "$(printf '%s' "$d" | tr '\n' ';' | head -c 400)"
 touch "$E/.ok"
 rm -rf "$W"
 emit ENGINE_OK "$TAG"
@@ -829,6 +902,9 @@ export interface ServerStartInput {
   maxIdleSeconds?: number
 }
 
+/** The program an engine folder runs, for messages. */
+export const serverName = (tag: string): string => (tag.startsWith('n') ? 'ninfer-serve' : 'llama-server')
+
 /** Free port, run folder, supervisor, setsid nohup. Reports PORT and PID, or ERR with the log's tail (base64 in LOG). */
 export function serverStartScript(input: ServerStartInput): string {
   const id = assertInstanceId(input.id)
@@ -880,7 +956,7 @@ sleep 1
 p=$(cat "$D/pid" 2>/dev/null)
 if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then emit PORT "$P"; emit PID "$p"; emit STARTED 1; exit 0; fi
 emit LOG "$(tail -c 4000 "$D/log" 2>/dev/null | base64 -w0)"
-emit ERR "llama-server stopped right after starting."
+emit ERR ${shq(`${serverName(tag)} stopped right after starting.`)}
 exit 44
 `
 }
@@ -945,9 +1021,82 @@ if ours "$p" && [ "$(t "$p")" = "$st" ]; then kill -KILL "$p" 2>/dev/null; fi
 for i in $(seq 1 20); do gone && break; sleep 0.5; done
 fi
 if gone; then rm -f "$D/pid"; emit STOPPED 1; exit 0; fi
-emit ERR "llama-server (pid $p) is still running on the instance."
+emit ERR "The server (pid $p) is still running on the instance."
 exit 50
 `
+}
+
+/** The text of a quality check: where to get it, its digest, and how it is scored (NINFER_QUALITY_TEXT; tests pass their own). */
+export interface QualityText {
+  urls: readonly string[]
+  sha256: string
+  context: number
+  stride: number
+  kv: string
+}
+
+/** How long ninfer-perplexity may run on the instance (Phase 0: about 30 s to load Qwen4, 25 s to score). */
+export const QUALITY_TIMEOUT_SECONDS = 1200
+
+/**
+ * NInfer's quality check (docs/ninfer-rental-plan.md, section 3.7): ninfer-perplexity on NINFER_QUALITY_TEXT, which is
+ * downloaded once into $R/quality and checked against its digest. Refused while one of our servers runs (it needs the
+ * GPU). Reports PPL and TOKENS (the "overall" row of its summary) and SECONDS, or ERR (with LOG, base64).
+ */
+export function ninferQualityScript(input: { tag: string; slug: string; file: string; text?: QualityText }): string {
+  const tag = assertTag(input.tag)
+  const slug = assertSlug(input.slug)
+  const file = assertFileName(input.file)
+  const t = input.text ?? NINFER_QUALITY_TEXT
+  assertSha256(t.sha256)
+  for (const u of t.urls) if (!/^https:\/\/[^\s'"]+$/.test(u)) throw new Error('Not a download address.')
+  return bash`
+set -u
+${PRELUDE}
+${STATUS_FN}
+E="$R/engine/"${shq(tag)}
+[ -f "$E/.ok" ] || { emit ERR "NInfer is not installed on the instance. Set the model up there first."; exit 60; }
+unset HF_TOKEN HUGGING_FACE_HUB_TOKEN HUGGINGFACE_TOKEN
+. "$E/run-env" || { emit ERR "The engine's environment file is broken."; exit 61; }
+X="$E/bin/ninfer-perplexity"
+[ -x "$X" ] || { emit ERR "ninfer-perplexity is not in the NInfer build on the instance."; exit 62; }
+M="$R/models/"${shq(slug)}/${shq(file)}
+[ -f "$M" ] || { emit ERR "The model file is not on the instance. Set the model up there first."; exit 63; }
+for d in "$R"/run/*/; do [ -d "$d" ] || continue; o=$(rzs "$(basename "$d")"); case "$o" in *"@rz ALIVE=1"*) emit ERR "A model is loaded on this instance. Eject it first: the check needs the whole GPU."; exit 64;; esac; done
+Q="$R/quality"; mkdir -p "$Q"
+H=${shq(t.sha256)}
+TX="$Q/text-@{H:0:16}.txt"
+if [ "$(sha256sum "$TX" 2>/dev/null | cut -c1-64)" != "$H" ]; then
+rm -f "$TX.part"
+for u in ${t.urls.map((u) => shq(u)).join(' ')}; do
+rm -f "$TX.dl"
+curl -fsSL --retry 3 -m 120 -o "$TX.dl" "$u" && cat "$TX.dl" >>"$TX.part" || { rm -f "$TX.part" "$TX.dl"; emit ERR "The test text could not be downloaded from GitHub."; exit 65; }
+done
+rm -f "$TX.dl"
+[ "$(sha256sum "$TX.part" | cut -c1-64)" = "$H" ] || { rm -f "$TX.part"; emit ERR "The downloaded test text is not the expected one."; exit 66; }
+mv -f "$TX.part" "$TX"
+fi
+O="$Q/report-$$"; rm -rf "$O"
+s=$(date +%s)
+timeout ${QUALITY_TIMEOUT_SECONDS} "$X" "$M" --text "$TX" --context ${intIn(t.context, 128, 1 << 20, 'The window')} --stride ${intIn(t.stride, 1, 1 << 20, 'The stride')} --kv-dtype ${shq(t.kv)} --output "$O" >"$Q/out.txt" 2>"$Q/log.txt" </dev/null
+c=$?
+emit SECONDS $(( $(date +%s) - s ))
+rm -rf "$O"
+row=$(awk '$1=="overall" && NF>=4 {print $2" "$4}' "$Q/out.txt" | tail -1)
+if [ "$c" -eq 0 ] && [ -n "$row" ]; then emit TOKENS "@{row% *}"; emit PPL "@{row#* }"; exit 0; fi
+emit LOG "$(tail -c 3000 "$Q/log.txt" 2>/dev/null | base64 -w0)"
+if [ "$c" -eq 124 ]; then emit ERR "The check ran longer than ${QUALITY_TIMEOUT_SECONDS / 60} minutes and was stopped."; else emit ERR "ninfer-perplexity stopped with exit code $c."; fi
+exit 67
+`
+}
+
+/** Reads the answer of ninferQualityScript; null when it has no result. */
+export function parseQuality(out: string): { perplexity: number; scoredTokens: number; seconds: number } | null {
+  const perplexity = Number(marker(out, 'PPL'))
+  const scoredTokens = Number(marker(out, 'TOKENS'))
+  const seconds = Number(marker(out, 'SECONDS'))
+  if (!Number.isFinite(perplexity) || perplexity <= 0 || !Number.isSafeInteger(scoredTokens) || scoredTokens <= 0) return null
+  return { perplexity, scoredTokens, seconds: Number.isFinite(seconds) && seconds > 0 ? seconds : 1 }
 }
 
 /** Everything a load needs to know before it starts: engine, model files, GPUs, foreign processes, the run folder. */

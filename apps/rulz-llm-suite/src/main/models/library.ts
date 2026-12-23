@@ -2,9 +2,11 @@ import { promises as fs, watch, type FSWatcher } from 'node:fs'
 import { basename, dirname, join, relative, sep } from 'node:path'
 import type { AdapterEntry, GgufInfo, ModelEntry, SidecarFile } from '@shared/types'
 import { draftKind } from '@shared/draft'
-export { draftKind }
+import { PLE_TENSOR } from '@shared/ple'
+export { draftKind, PLE_TENSOR }
 import { readJson, writeJsonAtomic } from '../util/jsonFile'
-import { mergeTensorSizes, QUANT_TAGS, readGgufHeaderAsync, toGgufInfo, type TensorSizes } from './gguf'
+import { withoutTensorSizes } from './catalog'
+import { type GgufHeader, infoFromHeaders, QUANT_TAGS, readGgufHeaderAsync } from './gguf'
 
 export interface ScannedFile {
   path: string
@@ -15,9 +17,6 @@ export interface ScannedFile {
 }
 
 export type FileKind = 'model' | 'mmproj' | 'draft' | 'adapter' | 'shard' | 'ple'
-
-/** The one tensor of a per-layer embedding (PLE) file, shipped apart from models such as Qwen4 that read it (llama-server --ple). */
-export const PLE_TENSOR = 'per_layer_token_embd.weight'
 
 /** A GGUF that holds only a per-layer embedding table: a companion of a model, never a model of its own. */
 export function isPleOnly(info: GgufInfo | null): boolean {
@@ -63,10 +62,13 @@ export function modelTokens(fileName: string): string[] {
 
 const isPrefix = (a: string[], b: string[]): boolean => a.length <= b.length && a.every((t, i) => t === b[i])
 
+/** The model tokens of a file's name. */
+type TokensOf = (f: ScannedFile) => string[]
+
 /** How well a sidecar's name fits a model: 2 = same model, 0 = says nothing, -1 = another model. */
-function nameFit(sidecar: ScannedFile, model: ScannedFile): number {
-  const s = modelTokens(basename(sidecar.path))
-  const m = modelTokens(basename(model.path))
+function nameFit(sidecar: ScannedFile, model: ScannedFile, tokensOf: TokensOf): number {
+  const s = tokensOf(sidecar)
+  const m = tokensOf(model)
   // Projectors converted with their model usually carry its general.name, even when the file is just "mmproj-F16".
   const sameName = !!sidecar.info?.name && sidecar.info.name.toLowerCase() === model.info?.name?.toLowerCase()
   if ((s.length && (isPrefix(s, m) || isPrefix(m, s))) || sameName) return 2
@@ -74,8 +76,8 @@ function nameFit(sidecar: ScannedFile, model: ScannedFile): number {
 }
 
 /** True when every model base name extends another, as with several quants of one model in its own folder. */
-function oneModelFamily(models: ScannedFile[]): boolean {
-  const bases = models.map((f) => modelTokens(basename(f.path))).sort((a, b) => a.length - b.length)
+function oneModelFamily(models: ScannedFile[], tokensOf: TokensOf): boolean {
+  const bases = models.map(tokensOf).sort((a, b) => a.length - b.length)
   return bases.every((b, i) => i === 0 || isPrefix(bases[i - 1], b))
 }
 
@@ -84,7 +86,16 @@ export function groupModels(root: string, files: ScannedFile[]): ModelEntry[] {
   const byDir = new Map<string, ScannedFile[]>()
   for (const f of files) {
     const d = dirname(f.path)
-    byDir.set(d, [...(byDir.get(d) ?? []), f])
+    const list = byDir.get(d)
+    if (list) list.push(f)
+    else byDir.set(d, [f])
+  }
+  // Every model is compared with every sidecar of its folder, so each name is only taken apart once.
+  const tokens = new Map<string, string[]>()
+  const tokensOf: TokensOf = (f) => {
+    let t = tokens.get(f.path)
+    if (!t) tokens.set(f.path, (t = modelTokens(basename(f.path))))
+    return t
   }
 
   // A draft can sit in a folder of its own, or next to one that fits the model better: it is still a choice.
@@ -100,12 +111,12 @@ export function groupModels(root: string, files: ScannedFile[]): ModelEntry[] {
     const modelFiles = kinds.filter((k) => k.kind === 'model').map((k) => k.f)
     // Generic sidecars ("mmproj-BF16") only go with a folder that holds one model. In a shared
     // folder such as a flat C:\LLM they could belong to any model, and a wrong projector fails the load.
-    const anyFits = oneModelFamily(modelFiles)
+    const anyFits = oneModelFamily(modelFiles, tokensOf)
     const sidecar = (kind: FileKind, model: ScannedFile): SidecarFile | undefined => {
       let best: { f: ScannedFile; fit: number } | undefined
       for (const k of kinds) {
         if (k.kind !== kind) continue
-        const fit = nameFit(k.f, model)
+        const fit = nameFit(k.f, model, tokensOf)
         if (!best || fit > best.fit) best = { f: k.f, fit }
       }
       if (!best || (best.fit < 2 && !anyFits)) return undefined
@@ -239,47 +250,53 @@ export function otherShards<T extends { path: string }>(path: string, found: T[]
 /** Split shards only hold a short header and their tensor list, so a small first read covers them. */
 const SHARD_FIRST_READ = 1 << 20
 
-async function ggufInfo(path: string, shards: string[]): Promise<GgufInfo> {
+/** The file could not be opened or read (locked, no permission), which says nothing about what is in it. */
+const isFsError = (err: unknown): boolean => typeof (err as NodeJS.ErrnoException)?.code === 'string'
+
+/** `unread`: a shard could not be opened, so the info is incomplete for now. */
+async function ggufInfo(path: string, shards: string[]): Promise<{ info: GgufInfo; unread: boolean }> {
   const header = await readGgufHeaderAsync(path)
-  if (!shards.length) return toGgufInfo(header.kv, basename(path), header.hasNextn, header.expertBytes, header.tensorSizes)
-  // Split models keep their MTP (nextn) layers at the end, in the last shard, spread their experts over every shard,
-  // and can hold a big table alone in a shard (Qwen4's per-layer token embeddings), so every tensor list is read.
-  let hasNextn = header.hasNextn
-  const experts = [...(header.expertBytes ?? [])]
-  let sizes: TensorSizes | undefined = header.tensorSizes ? mergeTensorSizes({}, header.tensorSizes) : undefined
-  let complete = true
+  const others: (GgufHeader | null)[] = []
+  let unread = false
   for (const s of shards) {
-    const h = await readGgufHeaderAsync(s, SHARD_FIRST_READ).catch(() => null) // a shard still downloading
-    if (!h) {
-      complete = false
-      continue
-    }
-    hasNextn ||= h.hasNextn
-    h.expertBytes?.forEach((b, i) => (experts[i] = (experts[i] ?? 0) + b))
-    if (sizes && h.tensorSizes) mergeTensorSizes(sizes, h.tensorSizes)
-    else sizes = undefined
+    others.push(
+      await readGgufHeaderAsync(s, SHARD_FIRST_READ).catch((err) => {
+        unread ||= isFsError(err)
+        return null // a shard still downloading
+      })
+    )
   }
-  const expertBytes = complete && experts.length ? Array.from(experts, (b) => b ?? 0) : undefined
-  return toGgufInfo(header.kv, basename(path), hasNextn, expertBytes, complete ? sizes : undefined)
+  return { info: infoFromHeaders(header, others, basename(path)), unread }
 }
 
 /** Files that downloaders and editors write before or while saving the real one. */
 const TEMP_FILE = /(\.(part|partial|tmp|temp|crdownload|download|incomplete|aria2)|~)$/i
 
+/**
+ * What the window would see of a list, to tell whether it changed. The tensor sizes are not sent and are most of the text, so
+ * only whether they are known counts (an estimate made without them is out of date once they are).
+ */
+const signature = (root: string, list: { info: GgufInfo | null }[]): string =>
+  JSON.stringify([root, list.map((e) => !!e.info?.tensorSizes), withoutTensorSizes(list)])
+
 /** Scans the models folder, caches GGUF metadata, and watches for changes. */
 export class ModelLibrary {
   private models: ModelEntry[] = []
   private adapters: AdapterEntry[] = []
+  /** The signatures of the lists last given to the callbacks; null before the first scan, which is always published. */
+  private published: { models: string | null; adapters: string | null } = { models: null, adapters: null }
   private cache: Record<string, CacheEntry> = {}
   private cacheLoaded = false
   private watcher: FSWatcher | null = null
   private watchedDir = ''
   private debounce: NodeJS.Timeout | null = null
-  private scanning: { root: string; promise: Promise<ModelEntry[]> } | null = null
+  /** `started`: it may have listed the folder already. `again`: the scan that follows it, for those who asked since. */
+  private scanning: { root: string; promise: Promise<ModelEntry[]>; started: boolean; again: Promise<ModelEntry[]> | null } | null = null
 
   constructor(
     private readonly cachePath: string,
     private readonly getRoot: () => string,
+    /** Called after the first scan, and after a later one only when its list differs. */
     private readonly onChange: (models: ModelEntry[]) => void,
     private readonly onAdaptersChange: (adapters: AdapterEntry[]) => void = () => undefined
   ) {}
@@ -302,11 +319,25 @@ export class ModelLibrary {
 
   scan(): Promise<ModelEntry[]> {
     const root = this.getRoot()
-    if (this.scanning?.root === root) return this.scanning.promise
+    const cur = this.scanning
+    if (cur?.root === root) {
+      if (!cur.started) return cur.promise
+      // Files added since the running scan listed the folder need another one.
+      cur.again ??= cur.promise.then(() => undefined, () => undefined).then(() => this.scan())
+      return cur.again
+    }
     // A scan of the previous folder may still be running; this one starts after it, so the
     // new folder's models are the ones that end up shown.
-    const before = this.scanning?.promise.catch(() => undefined) ?? Promise.resolve()
-    const run = { root, promise: before.then(() => this.doScan(root)) }
+    const before = cur?.promise.catch(() => undefined) ?? Promise.resolve()
+    const run: NonNullable<ModelLibrary['scanning']> = {
+      root,
+      promise: before.then(() => {
+        run.started = true
+        return this.doScan(root)
+      }),
+      started: false,
+      again: null
+    }
     this.scanning = run
     const done = (): void => {
       if (this.scanning !== run) return
@@ -343,18 +374,25 @@ export class ModelLibrary {
         entry.shards !== shardSig
       ) {
         const shard = basename(f.path).match(SHARD_RE)
+        let unread = false
         if (shard && Number(shard[1]) !== 1) {
           entry = { v: CACHE_VERSION, size: f.size, mtimeMs: f.mtimeMs, info: null }
         } else {
           const base = { v: CACHE_VERSION, size: f.size, mtimeMs: f.mtimeMs, shards: shardSig }
           try {
-            entry = { ...base, info: await ggufInfo(f.path, shards.map((s) => s.path)) }
+            const got = await ggufInfo(f.path, shards.map((s) => s.path))
+            entry = { ...base, info: got.info }
+            unread = got.unread
           } catch (err) {
+            unread = isFsError(err)
             entry = { ...base, info: null, error: (err as Error).message }
           }
         }
-        this.cache[f.path] = entry
-        dirty = true
+        // A file that is only locked right now is read again by the next scan.
+        if (!unread) {
+          this.cache[f.path] = entry
+          dirty = true
+        }
         await new Promise((r) => setImmediate(r))
       }
       files.push({ path: f.path, sizeBytes: f.size, mtimeMs: f.mtimeMs, info: entry.info, error: entry.error })
@@ -367,7 +405,7 @@ export class ModelLibrary {
         dirty = true
       }
     }
-    if (dirty) await writeJsonAtomic(this.cachePath, this.cache)
+    if (dirty) await writeJsonAtomic(this.cachePath, this.cache).catch((err) => console.warn(`Could not save the model scan cache: ${(err as Error).message}`))
 
     const models = groupModels(root, files)
     const adapters = groupAdapters(root, files)
@@ -376,8 +414,17 @@ export class ModelLibrary {
     this.models = models
     this.adapters = adapters
     this.ensureWatcher(root)
-    this.onChange(this.models)
-    this.onAdaptersChange(this.adapters)
+    // Most scans find nothing new (a finished download is scanned twice, for one).
+    const modelsSig = signature(root, models)
+    if (modelsSig !== this.published.models) {
+      this.published.models = modelsSig
+      this.onChange(this.models)
+    }
+    const adaptersSig = signature(root, adapters)
+    if (adaptersSig !== this.published.adapters) {
+      this.published.adapters = adaptersSig
+      this.onAdaptersChange(this.adapters)
+    }
     return this.models
   }
 

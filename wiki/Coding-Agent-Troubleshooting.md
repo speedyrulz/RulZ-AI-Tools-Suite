@@ -2,7 +2,7 @@
 
 ## "I can't find RulZ LLM Suite"
 
-- Open RulZ LLM Suite, go to the **Developer** page and click **Start server**. Then click **Try again**.
+- Open RulZ LLM Suite, go to the **Developer** page and click **Start server**, then come back to this window. Since 0.34.2 it looks again at once; before, click **Try again**.
 - If LM Studio is running, it holds port 1234. Set RulZ to **1235** and start the server again. The Coding Agent checks both ports.
 - If RulZ runs on another port or computer, click **Use a different address** (or open **Settings → Show details**) and enter its address in **RulZ LLM Suite address**.
 

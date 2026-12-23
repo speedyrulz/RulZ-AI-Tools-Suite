@@ -139,6 +139,11 @@ def mouse(view, kind, pos: QPointF, button=Qt.MouseButton.LeftButton, buttons=Qt
 # -- 1: the same person the list scored ---------------------------------------------------------
 
 
+def click(view, pos: QPointF) -> None:
+    mouse(view, QEvent.Type.MouseButtonPress, pos)
+    mouse(view, QEvent.Type.MouseButtonRelease, pos, buttons=Qt.MouseButton.NoButton)
+
+
 def test_every_entry_shows_the_score_the_grid_has(qapp, env, make_window):
     window = make_window()
     assert any(e.mirrored for e in env.entries) and any(not e.mirrored for e in env.entries)
@@ -259,7 +264,7 @@ def test_a_person_that_cannot_be_compared_shows_words_and_no_numbers(qapp, env, 
     load_images(qapp, window)
     view = window.reference_view
     target = QPointF(point_of(view, 96 * 0.8, 72))
-    mouse(view, QEvent.Type.MouseButtonPress, target)
+    click(view, target)
     assert window.reference_pick() == 1
     score = window.current_score()
     assert score.status == "not_enough_body" and score.total is None
@@ -267,7 +272,7 @@ def test_a_person_that_cannot_be_compared_shows_words_and_no_numbers(qapp, env, 
     assert not re.search(r"\d", window.total_label.text() + window.parts_label.text())
     assert not window.facing_block.isVisible() and not window.limb_block.isVisible()
     assert not window.mirrored_badge.isVisible() and not window.flip_switch.isEnabled()
-    mouse(view, QEvent.Type.MouseButtonPress, point_of(view, 96 * 0.5, 72))  # back to the first person
+    click(view, point_of(view, 96 * 0.5, 72))  # back to the first person
     assert window.reference_pick() == 0 and window.current_score().status == "ok"
     assert window.limb_block.isVisible()
 
@@ -293,16 +298,16 @@ def test_flipped_view_default_and_click_maps_back(qapp, env, make_window, monkey
     cx, cy = centre(people[1])
     assert cx > width / 2
     mirrored_pos = point_of(view, (width - 1) - cx, cy)
-    mouse(view, QEvent.Type.MouseButtonPress, mirrored_pos)
+    click(view, mirrored_pos)
     assert window.reference_pick() == 1
     assert window.reference_facing.text().startswith("Reference (flipped): ")
 
     window.flip_switch.click()  # off: the click position is the unmirrored one again
     assert not window.is_flipped() and not view.is_flipped()
     assert window.reference_facing.text().startswith("Reference: ")
-    mouse(view, QEvent.Type.MouseButtonPress, point_of(view, *centre(people[0])))
+    click(view, point_of(view, *centre(people[0])))
     assert window.reference_pick() == 0
-    mouse(view, QEvent.Type.MouseButtonPress, point_of(view, cx, cy))
+    click(view, point_of(view, cx, cy))
     assert window.reference_pick() == 1
 
 

@@ -1,13 +1,14 @@
-// Script builder and output parser of "Compare models". The bash script is the extract's: it starts a Python file with a job
-// file and the ComfyUI folder, on the CPU, niced, under a memory limit.
+// Spec builder and output parser of "Compare models". What runs is the extract's: a Python file with a job file and the
+// ComfyUI folder, on the CPU, under a memory limit, started through the process host.
 import type { DiffLayer, DiffSummary } from '@shared/diffmap'
 import type { OwnServerSettings } from '@shared/types'
-import { buildExtractScript, type ExtractScriptOptions } from '../extract/scripts'
+import { buildExtractSpec, type ExtractScriptOptions } from '../extract/scripts'
+import type { ChildSpec } from '../proc/childRun'
 
 export type DiffScriptOptions = ExtractScriptOptions
 
-export function buildDiffScript(s: OwnServerSettings, o: DiffScriptOptions): string {
-  return buildExtractScript(s, o)
+export function buildDiffSpec(s: Pick<OwnServerSettings, 'comfyDir' | 'python'>, o: DiffScriptOptions, base?: NodeJS.ProcessEnv): ChildSpec {
+  return buildExtractSpec(s, o, base)
 }
 
 export type DiffLine =
@@ -55,8 +56,7 @@ export function parseSummary(text: string): DiffSummary | null {
   }
 }
 
-/** One line of the script's stdout (not the pid and start lines, which the shared child runner takes), or null when it
- *  is ComfyUI's own output. */
+/** One line of the script's stdout, or null when it is ComfyUI's own output. */
 export function parseDiffLine(line: string): DiffLine | null {
   let m = /^RULZ_PROGRESS=(\d+)\/(\d+)$/.exec(line)
   if (m) return { type: 'progress', done: Number(m[1]), total: Number(m[2]) }

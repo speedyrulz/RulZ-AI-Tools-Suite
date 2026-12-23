@@ -76,6 +76,15 @@ describe('the estimate of a hybrid model', () => {
     const less = { ...qwen4, sizeBytes: qwen4.sizeBytes - TABLE, info: { ...qwen4.info!, tensorSizes: { ...sizes, 'per_layer_token_embd.weight': 0 } } }
     expect(onGpus(c)[0]).toBeCloseTo(onGpus(c, less)[0], 3)
   })
+  it('plans the same without a rule for the table, which llama.cpp keeps in RAM by itself', () => {
+    for (const moeCache of [false, true])
+      for (const gpuLayers of ['auto', 'all'] as const) {
+        const c = cfg({ moeCache, gpuLayers })
+        expect(planFill(qwen4, { ...c, overrideTensors: '' }, free)).toEqual(planFill(qwen4, c, free))
+        expect(onGpus({ ...c, overrideTensors: '' })).toEqual(onGpus(c))
+      }
+    expect(planFill(qwen4, cfg({ overrideTensors: '' }), free)!.counts[0]).toBeGreaterThanOrEqual(33)
+  })
   it('counts the context of an MTP draft, not on the CPU', () => {
     const drafted = { ...qwen4, draft: { kind: 'mtp', path: 'd.gguf', sizeBytes: 1145 * M } } as ModelEntry
     const c = cfg({ splitMode: 'single' })
@@ -98,7 +107,12 @@ describe('corrections from benchmarks', () => {
   it('leaves out differences from the old estimate, which was too high', () => {
     const raw = estimateMemory(qwen4, c, free)
     expect(calibrate(raw, c, qwen4, [sample()], gpus, 'b1')).toBe(raw)
-    expect(calibrate(raw, c, qwen4, [sample(2)], gpus, 'b1').calibration?.kind).toBe('corrected')
+    expect(calibrate(raw, c, qwen4, [sample(3)], gpus, 'b1').calibration?.kind).toBe('corrected')
+    // Version 2 still counted the per-layer embedding table; without one in the file it was right.
+    expect(calibrate(raw, c, qwen4, [sample(2)], gpus, 'b1')).toBe(raw)
+    const { 'per_layer_token_embd.weight': _, ...rest } = sizes
+    const noTable = { ...qwen4, info: { ...qwen4.info!, tensorSizes: rest } }
+    expect(calibrate(raw, c, noTable, [sample(2)], gpus, 'b1').calibration?.kind).toBe('corrected')
   })
   it('still uses a measurement of the very same settings', () => {
     const raw = estimateMemory(qwen4, c, free)

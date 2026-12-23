@@ -18,7 +18,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import threading
 import time
 import uuid
@@ -27,7 +26,7 @@ from typing import Any, Awaitable, Callable
 
 from image_detection import ModelServerDown
 
-from .storage import REPLACE_TRIES, _unlink_quietly, json_bytes
+from .storage import _unlink_quietly, json_bytes, move_aside, replace_retrying
 
 log = logging.getLogger("crawler_app.queue")
 
@@ -37,6 +36,7 @@ STATES = ("waiting", "running", "done", "failed", "skipped")
 FINISHED = ("done", "failed", "skipped")
 LABEL_MAX = 300
 ERROR_MAX = 500
+MODEL_DOWN_NOTE = "The model isn't running; the queue is waiting for it."
 
 
 class QueueNotNow(Exception):
@@ -106,13 +106,8 @@ class QueueStore:
             if all(_item_ok(e) for e in doc["items"]):
                 self.items = [self._fresh(e) for e in doc["items"]]
                 return
-        aside = self.path.with_name(f"{self.path.name}.bad-{time.strftime('%Y%m%d-%H%M%S')}")
-        n = 2
-        while aside.exists():
-            aside = self.path.with_name(f"{self.path.name}.bad-{time.strftime('%Y%m%d-%H%M%S')}-{n}")
-            n += 1
         try:
-            os.replace(self.path, aside)
+            aside = move_aside(self.path)
         except OSError as e:
             log.warning("%s is damaged and could not be moved aside: %s", self.path, e)
             self.readonly = True  # never overwritten
@@ -136,18 +131,11 @@ class QueueStore:
         if self.readonly:
             raise QueueError(409, "The queue was saved by a newer version of the app, or could not be read; "
                                   "update the app to change it.")
-        self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_name(self.path.name + ".part")
         try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
             tmp.write_bytes(json_bytes({"version": VERSION, "items": self.items}, indent=2))
-            for attempt in range(REPLACE_TRIES):
-                try:
-                    os.replace(tmp, self.path)
-                    return
-                except PermissionError:
-                    if attempt == REPLACE_TRIES - 1:
-                        raise
-                    time.sleep(0.05)
+            replace_retrying(tmp, self.path)
         except OSError as e:
             _unlink_quietly(tmp)
             raise QueueError(500, f"Could not save the queue: {e}")
@@ -167,11 +155,6 @@ class QueueStore:
                 "paused": self.paused,
                 "readonly": self.readonly,
             }
-
-    def get(self, item_id: str) -> dict[str, Any] | None:
-        with self._lock:
-            i = self._find(item_id)
-            return dict(self.items[i]) if i >= 0 else None
 
     def add(self, request: dict[str, Any], scheme_guessed: bool, label: str) -> dict[str, Any]:
         with self._lock:
@@ -277,15 +260,18 @@ class QueueStore:
 class QueueRunner:
     """Starts the queue's items one at a time. `start(item)` starts a search for an item and returns its Run
     (raising ModelServerDown when the model is not up: the item then waits; any other exception fails the item
-    with its text). `runs()` gives the app's runs, to see whether anything is going."""
+    with its text). `runs()` gives the app's runs, to see whether anything is going. `ready()`, if given, says whether
+    the model is up: it is asked before an item is taken, so an item stays waiting (and can be moved or removed) while
+    the model is down."""
 
     def __init__(
         self, store: QueueStore, start: Callable[[dict[str, Any]], Awaitable[Any]], runs: Callable[[], dict[str, Any]],
-        tick_s: float = 1.0,
+        tick_s: float = 1.0, ready: Callable[[], Awaitable[bool]] | None = None,
     ):
         self.store = store
         self._start = start
         self._runs = runs
+        self._ready = ready
         self.tick_s = tick_s
         self.note = ""  # why the queue is waiting, if it is
         self._task: asyncio.Task | None = None
@@ -335,7 +321,17 @@ class QueueRunner:
             return
         if store.paused or store.readonly or self._active():
             return
-        claimed = await asyncio.to_thread(store.claim_next)
+        if not any(it["state"] == "waiting" for it in list(store.items)):
+            self.note = ""
+            return
+        if self._ready is not None and not await self._ready():
+            self.note = MODEL_DOWN_NOTE
+            return
+        try:
+            claimed = await asyncio.to_thread(store.claim_next)
+        except QueueError as e:  # queue.json cannot be written: nothing starts, and the page says why
+            self.note = e.message
+            return
         if claimed is None:
             self.note = ""
             return
@@ -343,7 +339,7 @@ class QueueRunner:
             run = await self._start(claimed)
         except ModelServerDown:
             await asyncio.to_thread(store.update, claimed["id"], "running", state="waiting")
-            self.note = "The model isn't running; the queue is waiting for it."
+            self.note = MODEL_DOWN_NOTE
             return
         except QueueNotNow:
             await asyncio.to_thread(store.update, claimed["id"], "running", state="waiting")

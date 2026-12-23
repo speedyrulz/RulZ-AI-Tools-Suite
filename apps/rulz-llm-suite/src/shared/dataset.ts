@@ -2,6 +2,8 @@
 // or reject (and edit) each output, and exports the kept ones as training data for RulZ LLM Trainer (train.jsonl,
 // pairs.jsonl, manifest.json, the shapes the chat export writes). Pure functions shared by main and the window.
 
+import { cutAt } from './tools'
+
 export const DATASET_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
 export const MAX_DATASET_INPUTS = 5000
 export const MAX_DATASET_MODELS = 4
@@ -139,21 +141,28 @@ const columnName = (raw: string, i: number): string => {
  * "input"), CSV with a header row, or plain text with one input per line. Empty rows are left out.
  */
 export function parseInputs(text: string, kind: 'jsonl' | 'csv' | 'lines'): DatasetInput[] {
+  const body = text.replace(/^\uFEFF/, '')
   const out: DatasetInput[] = []
   const push = (r: DatasetInput): void => {
     const clean: DatasetInput = {}
-    for (const [k, v] of Object.entries(r)) if (typeof v === 'string' && v.trim()) clean[k] = v.slice(0, MAX_INPUT_CHARS)
+    for (const [k, v] of Object.entries(r)) if (typeof v === 'string' && v.trim()) clean[k] = v.slice(0, cutAt(v, MAX_INPUT_CHARS))
     if (Object.keys(clean).length) out.push(clean)
   }
   if (kind === 'lines') {
-    for (const line of text.split(/\r?\n/)) if (line.trim()) push({ input: line.trim() })
+    for (const line of body.split(/\r?\n/)) if (line.trim()) push({ input: line.trim() })
   } else if (kind === 'csv') {
-    const [head, ...rows] = parseCsv(text)
+    const [head, ...rows] = parseCsv(body)
     if (!head) return []
     const names = head.map(columnName)
     for (const r of rows) push(Object.fromEntries(names.map((n, i) => [n, r[i] ?? ''])))
   } else {
-    text.split(/\r?\n/).forEach((line, i) => {
+    // A key keeps one column name in every line, whatever other keys a line has.
+    const names = new Map<string, string>()
+    const nameOf = (k: string): string => {
+      if (!names.has(k)) names.set(k, columnName(k, names.size))
+      return names.get(k)!
+    }
+    body.split(/\r?\n/).forEach((line, i) => {
       if (!line.trim()) return
       let v: unknown
       try {
@@ -163,12 +172,21 @@ export function parseInputs(text: string, kind: 'jsonl' | 'csv' | 'lines'): Data
       }
       if (typeof v === 'string') push({ input: v })
       else if (v && typeof v === 'object' && !Array.isArray(v)) {
-        push(Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [columnName(k, 0), typeof x === 'string' ? x : typeof x === 'number' || typeof x === 'boolean' ? String(x) : ''])))
+        push(Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [nameOf(k), typeof x === 'string' ? x : typeof x === 'number' || typeof x === 'boolean' ? String(x) : ''])))
       }
     })
   }
   if (out.length > MAX_DATASET_INPUTS) throw new Error(`At most ${MAX_DATASET_INPUTS.toLocaleString()} inputs per run.`)
   return out
+}
+
+/** Pasted text, one input per line; too many lines are a problem to show, not an error (the form parses while it draws). */
+export function parsePasted(text: string): { rows: DatasetInput[]; problem: string | null } {
+  try {
+    return { rows: parseInputs(text, 'lines'), problem: null }
+  } catch (e) {
+    return { rows: [], problem: (e as Error).message }
+  }
 }
 
 /** Every column name in the rows, in first-seen order. */
@@ -304,6 +322,11 @@ export function datasetRows(run: DatasetRun, opts: { undecided: boolean }): { tr
     }
     for (const bad of items.filter((x) => x.verdict === 'reject' && x.state === 'done' && itemText(x))) {
       for (const good of chosen.filter((x) => x.verdict === 'keep')) {
+        // Two samples that came out the same say nothing about which text is better.
+        if (itemText(good) === itemText(bad)) {
+          drop('samePair')
+          continue
+        }
         pairs.push({ prompt, chosen: itemText(good), rejected: itemText(bad), meta: { id: good.id, source: 'dataset', rejectedId: bad.id } })
       }
     }
@@ -378,8 +401,16 @@ export interface DatasetIpcInvoke {
   'dataset:importInputs': () => { inputs: DatasetInput[]; file: string } | null
 }
 
+/** One changed item, and its run's new numbers. */
+export interface DatasetItemEvent {
+  item: DatasetItem
+  summary: DatasetSummary
+}
+
 export interface DatasetIpcEvents {
-  /** A run changed (status, an item finished, a verdict). Streaming text arrives as dataset:delta. */
+  /** A run changed as a whole (started, waiting, finished, items written again). */
   'dataset:changed': DatasetRun
+  /** One item changed (being written, finished, a verdict or an edit). Streaming text arrives as dataset:delta. */
+  'dataset:item': DatasetItemEvent
   'dataset:delta': { id: string; itemId: string; text: string }
 }

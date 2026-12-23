@@ -15,13 +15,15 @@ Sample ids are sha256 of (source name, row or window index, content hash), 16 he
 file's name (or <folder>/<path inside it> for a text folder), not the absolute path, so the held-out pick of a dataset
 copied to a rental is the same as here. Two sources can share a file name (every LLM Suite export is `train.jsonl`):
 a second row with an id already seen is the same row at the same line of a same-named file and is refused as a
-duplicate, so ids stay unique.
+duplicate, so ids stay unique. Of a text document only the windows already seen are left out (a longer version of the
+same file keeps its new text); it is refused when that is all of them.
 """
 from __future__ import annotations
 
 import dataclasses
 import hashlib
 import json
+import logging
 import sys
 from array import array
 from dataclasses import dataclass
@@ -29,8 +31,11 @@ from dataclasses import dataclass
 from . import cutting, formats, heldout, report
 from .batching import step_plan
 from .formats import DataError
+from .template import Pieces
 
 __all__ = ["Sample", "DatasetBuild", "DataError", "build_dataset", "step_plan", "fingerprint", "sample_id"]
+
+log = logging.getLogger("rulzllm")
 
 KIND_OF_FORMAT = {"re": "re", "writing": "writing", "chat": "chat", "sharegpt": "chat", "alpaca": "chat",
                   "text": "text"}
@@ -162,7 +167,15 @@ def _build(cfg_data, tokenizer, *, max_tokens: int) -> DatasetBuild:
         owner += [rep] * len(new)
 
     held, info = heldout.split([(s.sample_id, s.task_id, doc) for s, doc in zip(samples, documents)],
-                               every=int(cfg.held_out.every), ids=list(cfg.held_out.ids or []))
+                               every=int(cfg.held_out.every), ids=list(cfg.held_out.ids or []),
+                               same=heldout.first_ids(samples, documents))
+    moved = heldout.copies(samples, held, documents)
+    if moved:  # (in the report only when there are any)
+        held |= moved
+        info["groups_held_out"] += len({samples[i].input_ids for i in moved})
+        info["copies_held_out"] = len(moved)
+        log.warning("Data: %d training sample(s) are copies of held-out ones and were held out too, so the held-out "
+                    "loss measures unseen text", len(moved))
     train, held_out = [], []
     for i, (s, rep) in enumerate(zip(samples, owner)):
         is_held = i in held
@@ -180,13 +193,14 @@ def _conversation_samples(src: formats.SourceRead, kind: str, tokenizer, rep: re
                           *, max_tokens: int, long_sessions: str) -> list[tuple[Sample, None]]:
     """(sample, None) per kept row: a conversation has no text document."""
     out = []
+    pieces = Pieces(tokenizer)
     for row in src.rows:
         sid = sample_id(src.name, row.index, row.content_hash)
         if sid in seen:
             rep.refuse(REFUSE_DUPLICATE)
             continue
         enc = cutting.encode_conversation(tokenizer, row.messages, row.tools, max_tokens=max_tokens,
-                                          long_sessions=long_sessions)
+                                          long_sessions=long_sessions, pieces=pieces)
         if isinstance(enc, cutting.Refusal):
             rep.refuse(enc.reason, enc.full_length)
             continue
@@ -214,7 +228,8 @@ def _text_samples(src: formats.SourceRead, tokenizer, rep: report.SourceReport, 
             n_trained = sum(1 for x in labels[1:] if x != cutting.IGNORE)
             made.append(Sample(sample_id=sid, source=str(doc.path), kind="text", task_id=None,
                                input_ids=tuple(chunk), labels=tuple(labels), n_trained=n_trained, cut=None))
-        if any(s.sample_id in seen for s in made):
+        made = [s for s in made if s.sample_id not in seen]
+        if not made:
             rep.refuse(REFUSE_DUPLICATE, len(ids))
             continue
         seen.update(s.sample_id for s in made)

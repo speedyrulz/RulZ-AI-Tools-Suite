@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import time
 from pathlib import Path
@@ -10,11 +11,39 @@ from . import SCHEMA, calibrate, comfy_env
 from .inspect_model import file_sha256, list_layers, quantizable, read_json, write_json
 
 
+_LOCAL_PATH_KEYS = (("local", "comfy_root"), ("output", "dir"), ("output", "model_dir"))
+
+
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def check_local_paths(job: dict, windows: bool | None = None) -> None:
+    """On Windows, refuse a Linux-style absolute path (``/home/...``) in the job's local folders.
+
+    There ``/home/me/ComfyUI`` silently means ``F:\\home\\me\\ComfyUI`` on the current drive.
+    ``//server/share`` (a UNC path) is allowed. ``windows`` defaults to the running platform.
+    Missing or non-object sections are left to the code that uses them.
+    """
+    if windows is None:
+        windows = _is_windows()
+    if not windows or not isinstance(job, dict):
+        return
+    for section, key in _LOCAL_PATH_KEYS:
+        sec = job.get(section)
+        val = sec.get(key) if isinstance(sec, dict) else None
+        if isinstance(val, str) and val.startswith("/") and not val.startswith("//"):
+            raise ValueError(
+                f"{section}.{key} is {val!r}, a Linux path that does not work on Windows. "
+                f"Use a Windows path such as C:/ai/ComfyUI.")
+
+
 def load_job(job_path) -> tuple[dict, Path]:
     job_path = Path(job_path)
     job = read_json(job_path)
     if job.get("kind") != "job":
         raise ValueError(f"{job_path} is not a job.json (kind != 'job')")
+    check_local_paths(job)
     return job, job_path.resolve().parent
 
 
@@ -115,12 +144,18 @@ def plan(job: dict, job_dir) -> dict:
             "workflow": wf_info, "compare": {k: v for k, v in info.items() if k != "steps"},
             "steps": info["steps"],
         }
+    floor = _floor(job)  # a bad floor setting fails the dry-run too
+    from . import sensitivity
+
+    sens = sensitivity.validate_config(job)  # so does a bad measure.sensitivity
+    sens_plan = _sensitivity_plan(job, job_dir, sens) if sens else None
     return {
         "name": job.get("name"), "target": job.get("target", "local"),
         "comfy_root": str(root), "device": dev, "run_dir": str(run_dir_for(job, job_dir)),
         "model_source": (job.get("model") or {}).get("source"),
         "extra_files": [ef.get("name") for ef in job.get("extra_files", [])],
         "workflow": wf_info,
+        "sensitivity": (sens_plan["count"] or {"targets": None, "evaluations": None}) if sens_plan else None,
         "steps": [
             "resolve model and extra files",
             "inspect model layers",
@@ -128,13 +163,43 @@ def plan(job: dict, job_dir) -> dict:
             f"<= {cal.get('max_tokens_per_layer', 512)} rows/layer over {cal.get('timestep_samples', 4)} timesteps",
             f"measure: formats {(job.get('measure') or {}).get('formats', ['int8_convrot', 'nvfp4'])}, "
             f"benchmark={(job.get('measure') or {}).get('benchmark', False)}",
-        ] + ([f"build {len(job['build'].get('targets') or [])} model(s) from the report"
+        ] + ([sens_plan["text"]] if sens_plan else [])
+        + ([f"build {len(job['build'].get('targets') or [])} model(s) from the report"
               + (" and upload them to " + str(job["build"].get("upload")) if job["build"].get("upload") else "")]
              if isinstance(job.get("build"), dict) else [])
         + (["build + verify with job.recipe"] if job.get("recipe") else [])
         + ([f"verify: also build and render an all-{f} reference model" for f in reference_formats(job)]
-           if job.get("recipe") and (job.get("verify") or {}).get("enabled") else []),
+           if job.get("recipe") and (job.get("verify") or {}).get("enabled") else [])
+        + ([f"verify: the original also renders every seed at seed{floor['offset']:+d} (different-seed floor)"]
+           if job.get("recipe") and (job.get("verify") or {}).get("enabled") and floor else []),
     }
+
+
+def _sensitivity_plan(job: dict, job_dir, cfg: dict) -> dict:
+    """The dry-run line of the model-output test; it counts the evaluations when the model is a local file."""
+    from . import sensitivity
+
+    text = (f"model-output test (in calibrate): {cfg['granularity']} targets, formats {cfg['formats']}, "
+            f"{cfg['steps']} sampled step(s) x {cfg['runs']} run(s), one extra model evaluation each")
+    out = {"text": text, "count": None}
+    src = (job.get("model") or {}).get("source") or ""
+    path = None if (not src or src == "local" or src.startswith(_REMOTE_PREFIXES)) else _local_input(src, job_dir)
+    if path is not None and path.is_file():
+        try:
+            count = sensitivity.plan_count(job, quantizable(list_layers(path)))
+        except Exception:  # the dry-run never fails on a header it cannot read
+            count = None
+        if count:
+            out["count"] = count
+            out["text"] = text + f": {count['targets']} targets, {count['evaluations']} evaluations"
+    return out
+
+
+def _floor(job: dict):
+    """``verify.validate_floor(job)``: ``{"offset"}`` or ``None``; ``ValueError`` for a bad setting."""
+    from . import verify
+
+    return verify.validate_floor(job)
 
 
 def prepare(job: dict, job_dir, *, init_nodes: bool, files_resolver=None) -> tuple[dict, Path]:
@@ -143,6 +208,10 @@ def prepare(job: dict, job_dir, *, init_nodes: bool, files_resolver=None) -> tup
     ``files_resolver(job, models_root, job_dir)`` replaces :func:`resolve_files` (compare jobs).
     """
     reference_formats(job)  # a bad verify.references fails before anything loads
+    _floor(job)  # so does a bad verify.seed_floor / floor_seed_offset
+    from . import sensitivity
+
+    sensitivity.validate_config(job)  # and a bad measure.sensitivity, before any download
     specs = []
     if job.get("build") is not None:
         from . import upload
@@ -265,7 +334,9 @@ def run_builds(state, files, out_dir, report_path) -> list[dict]:
 
                 recipe = optimize.make_recipe(report, target_bytes=round(target["target_gb"] * GB),
                                               speed_weight=target["speed_weight"], output_name=name,
-                                              report_sha256=report_sha)
+                                              report_sha256=report_sha,
+                                              metric=target.get("metric", "auto"),
+                                              allow_synthetic_nvfp4=target.get("allow_synthetic_nvfp4", False))
             recipe_file = out_dir / "recipes" / (Path(name).stem + ".json")
             write_json(recipe_file, recipe)
             entry["recipe"] = f"recipes/{recipe_file.name}"

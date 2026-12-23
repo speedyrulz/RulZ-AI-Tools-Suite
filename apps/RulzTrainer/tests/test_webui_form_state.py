@@ -445,8 +445,20 @@ def test_module_dropout_goes_to_the_page_and_back():
     assert f.to_config().module_dropout == 0.0
 
 
+def test_the_late_taper_goes_to_the_page_and_back():
+    loaded = TrainConfig(optimizer="keel5", automagic_taper=0.25, automagic_taper_to=1e-5, datasets=[{"path": "a"}])
+    f = _filled_form(loaded)
+    assert (f.w["automagic_taper"].value, f.w["automagic_taper_to"].value) == (0.25, 1e-5)
+    f.w["datasets"].value = loaded.datasets
+    out = f.to_config()
+    assert (out.automagic_taper, out.automagic_taper_to) == (0.25, 1e-5)
+    f.w["automagic_taper"].value = f.w["automagic_taper_to"].value = None  # an emptied box is the default
+    out = f.to_config()
+    assert (out.automagic_taper, out.automagic_taper_to) == (0.0, 0.0)
+
+
 def test_automagic_lr_reset_goes_to_the_page_and_back():
-    loaded = TrainConfig(optimizer="keel", automagic_lr_reset=True, automagic_lr_reset_to=5e-5,
+    loaded = TrainConfig(optimizer="keel5", automagic_lr_reset=True, automagic_lr_reset_to=5e-5,
                          datasets=[{"path": "a"}])
     f = _filled_form(loaded)
     assert (f.w["automagic_lr_reset"].value, f.w["automagic_lr_reset_to"].value) == (True, 5e-5)
@@ -460,7 +472,7 @@ def test_automagic_lr_reset_goes_to_the_page_and_back():
 
 
 def test_keel_lookahead_lr_to_goes_to_the_page_and_back():
-    loaded = TrainConfig(optimizer="keel", keel_lookahead=True, keel_lookahead_lr_to=5e-5,
+    loaded = TrainConfig(optimizer="keel5", keel_lookahead=True, keel_lookahead_lr_to=5e-5,
                          keel_lookahead_lock=True, datasets=[{"path": "a"}])
     f = _filled_form(loaded)
     assert (f.w["keel_lookahead"].value, f.w["keel_lookahead_lr_to"].value,

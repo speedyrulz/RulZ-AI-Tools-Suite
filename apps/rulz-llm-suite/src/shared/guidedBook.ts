@@ -227,16 +227,27 @@ function findDouble(s: string, from: number, c: string): number {
   return -1
 }
 
-/** The index of the closing single marker (not part of a double), or -1. Same caller rule as findDouble. */
+/** The index of the closing single marker, or -1. Same caller rule as findDouble. A double marker is stepped over;
+ * a run of three that closes a double opened since `from` closes both, and its last character is the closer. */
 function findSingle(s: string, from: number, c: string): number {
+  let inDouble = false
   for (let k = from; k < s.length; k++) {
     if (s[k] === '\\') {
       k++
       continue
     }
-    if (s[k] === c && s[k - 1] !== c && s[k + 1] !== c) {
-      if (k > from && !isSpace(s[k - 1]) && (c === '*' || !isAlnum(s[k + 1]))) return k
+    if (s[k] !== c) continue
+    let after = k + 1
+    while (s[after] === c) after++
+    const run = after - k
+    const closes = k > from && !isSpace(s[k - 1]) && (c === '*' || !isAlnum(s[after]))
+    if (run === 1 && closes) return k
+    if (run === 3 && inDouble && closes) return k + 2
+    if (run === 2) {
+      if (inDouble && closes) inDouble = false
+      else if (!isSpace(s[after]) && (c === '*' || !isAlnum(s[k - 1]))) inDouble = true
     }
+    k = after - 1
   }
   return -1
 }
@@ -278,6 +289,16 @@ function walkInline(s: string, b: boolean, i: boolean, out: Run[], depth = 0): v
       const openOk = c === '*' || !isAlnum(s[p - 1])
       if (s[p + 1] === c) {
         const close = openOk ? search(c + c, p + 2, () => findDouble(s, p + 2, c)) : -1
+        // "***No** he said*": the double closes first, so the single is the outer one.
+        if (close >= 0 && s[p + 2] === c && s[p + 3] !== c && s[close - 1] !== c) {
+          const outer = search(c, p + 1, () => findSingle(s, p + 1, c))
+          if (outer > close) {
+            flush()
+            walkInline(s.slice(p + 1, outer), b, true, out, depth + 1)
+            p = outer + 1
+            continue
+          }
+        }
         if (close >= 0) {
           flush()
           walkInline(s.slice(p + 2, close), true, i, out, depth + 1)

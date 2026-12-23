@@ -1,5 +1,5 @@
 import { Ban, Check, ChevronRight, Circle, CircleDot, FileMinus, FilePen, FilePlus, Hourglass, LoaderCircle, Minus, X } from 'lucide-react'
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { diffLines, withContext } from '@shared/diff'
 import type { ChangedFile, FileDiff, PlanItem, Step } from '@shared/types'
 import { errorMessage, invoke } from '../lib/api'
@@ -12,7 +12,13 @@ export function SidePanel() {
   const selected = useWorkspace((s) => s.selectedTaskId)
   const select = useWorkspace((s) => s.selectTask)
   const task = shownTask(tasks, selected)
-  const [diffFile, setDiffFile] = useState<ChangedFile | null>(null)
+  /** The open diff, with the task it was clicked in: another task may start (and be shown here) while it is being read. */
+  const [diff, setDiff] = useState<{ taskId: string; file: ChangedFile } | null>(null)
+  const closeDiff = useCallback(() => setDiff(null), [])
+  // Its task is gone (another project was opened, or History deleted it): there is nothing left to show.
+  useEffect(() => {
+    if (diff && !tasks.some((t) => t.id === diff.taskId)) setDiff(null)
+  }, [diff, tasks])
 
   return (
     <aside className="flex w-[380px] shrink-0 flex-col border-l border-border bg-panel">
@@ -50,7 +56,7 @@ export function SidePanel() {
             task.files.map((f) => (
               <button
                 key={f.path}
-                onClick={() => setDiffFile(f)}
+                onClick={() => setDiff({ taskId: task.id, file: f })}
                 className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[13px] hover:bg-hover"
                 title={f.path}
               >
@@ -68,7 +74,7 @@ export function SidePanel() {
           )}
         </div>
       </section>
-      {task && <DiffDialog taskId={task.id} file={diffFile} onClose={() => setDiffFile(null)} />}
+      <DiffDialog taskId={diff?.taskId ?? ''} file={diff?.file ?? null} onClose={closeDiff} />
     </aside>
   )
 }
@@ -197,7 +203,8 @@ const StepRow = memo(function StepRow({ step }: { step: Step }) {
 /** A big new or deleted file is shown in part first: every line is its own row on screen. */
 const MAX_SHOWN_LINES = 2000
 
-function DiffDialog({ taskId, file, onClose }: { taskId: string; file: ChangedFile | null; onClose: () => void }) {
+/** Kept as is while a command prints: a big diff has thousands of rows. */
+const DiffDialog = memo(function DiffDialog({ taskId, file, onClose }: { taskId: string; file: ChangedFile | null; onClose: () => void }) {
   const project = useWorkspace((s) => s.project)
   const [diff, setDiff] = useState<FileDiff | null>(null)
   const [error, setError] = useState('')
@@ -267,4 +274,4 @@ function DiffDialog({ taskId, file, onClose }: { taskId: string; file: ChangedFi
       </div>
     </Dialog>
   )
-}
+})

@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import bisect
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QAbstractScrollArea, QToolTip
+from PySide6.QtWidgets import QAbstractScrollArea, QApplication, QToolTip
 
 from . import theme
+from .dragout import drag_files
 from .thumbs import ThumbLoader
 
 
@@ -75,6 +76,8 @@ class TileGrid(QAbstractScrollArea):
         self.zoomable = zoomable
         self.ticks = ticks
         self.may_toggle = lambda tile: not tile.locked
+        # Tile -> the file it stands for: its photos can then be dragged into other programs. None: no dragging.
+        self.drag_path: Callable[[Tile], str] | None = None
         self._ticked_by_click = None  # the last click's tick: (key and version of its tile, is it ticked now)
         self.empty_title = ""
         self.empty_text = ""
@@ -86,7 +89,9 @@ class TileGrid(QAbstractScrollArea):
         self.current: int | None = None   # the tile the keyboard is on
         self._kb_active = False           # True once the keyboard moved it: only then is the focus mark drawn
         self.hover: int | None = None
-        self._press: tuple[int, bool] | None = None
+        # The left button is down on a tile: (its key, did the press select or deselect something, deselect it when
+        # the button is let go, where the press was)
+        self._press: tuple[Any, bool, bool, QPoint] | None = None
         # layout cache
         self._cols = 1
         self._tile = tile_size
@@ -103,6 +108,7 @@ class TileGrid(QAbstractScrollArea):
         self.verticalScrollBar().setSingleStep(48)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         ThumbLoader.instance().loaded.connect(self._on_thumb)
+        self._forgotten = 0  # ThumbLoader.forgotten when a scroll last painted everything
 
     # ---- data ---------------------------------------------------------------
     def set_sections(self, sections: list[Section], keep_scroll: bool = True) -> None:
@@ -213,12 +219,43 @@ class TileGrid(QAbstractScrollArea):
         return None
 
     # ---- events -------------------------------------------------------------
+    def scrollContentsBy(self, dx: int, dy: int):
+        """Move what is on screen and paint only the strip that came into view, not every tile again. All of it when a
+        picture there may have to be read again, and at 125% or 175%, where moving can leave a faint line."""
+        forgotten = ThumbLoader.instance().forgotten
+        if forgotten != self._forgotten or self.devicePixelRatioF() * 2 % 1:
+            self._forgotten = forgotten
+            self.viewport().update()
+        else:
+            self.viewport().scroll(dx, dy)
+
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self._relayout()
 
-    def _on_thumb(self, _key):
-        self.viewport().update()
+    def _reach(self, rect: QRect) -> QRect:
+        """Everything a tile paints: its caption, ring and focus mark stick out of its square."""
+        return rect.adjusted(-12, -6, 12, 6 + self._caption_h())
+
+    def _update_tile(self, index: int | None) -> None:
+        if index is not None and index < len(self.flat):
+            self.viewport().update(self._reach(self._tile_rect(self._rows[self._row_of(index)],
+                                                               index - self._rows[self._row_of(index)][2])))
+
+    def _on_thumb(self, key):
+        """Repaint only the tiles that show this picture (the signal goes to every grid, hidden ones too)."""
+        if not self.isVisible():
+            return
+        top = self.verticalScrollBar().value()
+        bottom = top + self.viewport().height()
+        first = max(0, bisect.bisect_right(self._row_ys, top - self._tile - self._caption_h()) - 1)
+        for r in range(first, len(self._rows)):
+            y, _, start, n = self._rows[r]
+            if y > bottom:
+                break
+            for i in range(start, start + n):
+                if self.flat[i].image == key:
+                    self._update_tile(i)
 
     def viewportEvent(self, e):
         if e.type() == QEvent.ToolTip:
@@ -253,16 +290,33 @@ class TileGrid(QAbstractScrollArea):
             return
         super().wheelEvent(e)
 
+    def _drag_out(self, key) -> None:
+        """Drag the tile's file, or those of all selected tiles when it is one of them."""
+        i = self.index_of.get(key)
+        if i is None:  # a refresh took it away meanwhile
+            return
+        tiles = self.selected_tiles() if key in self.selected else [self.flat[i]]
+        drag_files(self, [self.drag_path(t) for t in tiles], ThumbLoader.instance().cache.get(self.flat[i].image))
+        self.hover = None
+        self.viewport().update()
+
     def mouseMoveEvent(self, e):
+        if self._press is not None and self.drag_path is not None and e.buttons() & Qt.LeftButton:
+            key, _, _, start = self._press
+            if (e.position().toPoint() - start).manhattanLength() >= QApplication.startDragDistance():
+                self._press = None  # no click any more: the photo doesn't open and stays selected
+                self._drag_out(key)
+            return
         h = self._hit(e.position().toPoint())
         if h != self.hover:
-            self.hover = h
-            self.viewport().update()
+            old, self.hover = self.hover, h
+            self._update_tile(old)
+            self._update_tile(h)
             self.viewport().setCursor(Qt.PointingHandCursor if h is not None else Qt.ArrowCursor)
 
     def leaveEvent(self, e):
-        self.hover = None
-        self.viewport().update()
+        old, self.hover = self.hover, None
+        self._update_tile(old)
 
     def mousePressEvent(self, e):
         self.setFocus()
@@ -289,7 +343,7 @@ class TileGrid(QAbstractScrollArea):
             if self._toggle_tick(i):
                 self._ticked_by_click = tile.key, tile.version, tile.key in self.selected
             return
-        handled = False
+        handled = later = False
         if self.selectable:
             rect = self._rect_of(i)
             on_check = rect is not None and self._check_rect(rect).adjusted(-4, -4, 4, 4).contains(pos)
@@ -300,13 +354,16 @@ class TileGrid(QAbstractScrollArea):
                 handled = True
             elif on_check or mods & Qt.ControlModifier or self.selected:
                 key = self.flat[i].key
-                self.selected ^= {key}
-                self.anchor = i
+                # A press on a selected photo may be the start of dragging all of them: deselect when it was a click.
+                later = self.drag_path is not None and key in self.selected
+                if not later:
+                    self.selected ^= {key}
+                    self.anchor = i
                 handled = True
-            if handled:
+            if handled and not later:
                 self.viewport().update()
                 self.selectionChanged.emit()
-        self._press = (i, handled)
+        self._press = (self.flat[i].key, handled, later, pos)
 
     def mouseDoubleClickEvent(self, e):
         if not self.ticks:
@@ -327,9 +384,17 @@ class TileGrid(QAbstractScrollArea):
     def mouseReleaseEvent(self, e):
         if e.button() != Qt.LeftButton or self._press is None:
             return
-        i, handled = self._press
+        key, handled, later, _ = self._press
         self._press = None
-        if not handled and self._hit(e.position().toPoint()) == i:
+        i = self._hit(e.position().toPoint())
+        if i is None or self.flat[i].key != key:
+            return
+        if later:
+            self.selected.discard(key)
+            self.anchor = i
+            self.viewport().update()
+            self.selectionChanged.emit()
+        elif not handled:
             self.activated.emit(self.flat[i])
 
     # ---- keyboard -----------------------------------------------------------
@@ -496,6 +561,7 @@ class TileGrid(QAbstractScrollArea):
         cap_font.setPixelSize(13)
         cap_font.setWeight(QFont.DemiBold)
         any_selected = bool(self.selected) or self.ticks
+        dirty = e.region()
         first = max(0, bisect.bisect_right(self._row_ys, top - self._tile - self._caption_h()) - 1)
         for row in self._rows[first:]:
             if row[0] > bottom:
@@ -504,6 +570,8 @@ class TileGrid(QAbstractScrollArea):
                 i = row[2] + c
                 tile = self.flat[i]
                 rect = self._tile_rect(row, c)
+                if not dirty.intersects(self._reach(rect)):
+                    continue
                 sel = tile.key in self.selected
                 hov = self.hover == i
                 self._paint_tile(p, loader, tile, rect, sel, hov, any_selected)

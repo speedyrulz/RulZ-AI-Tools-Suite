@@ -197,6 +197,39 @@ class TestBuild(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unknown format"):
             build.resolve_assignments(make_recipe(self.src, {"blocks.0.attn.qkv": "fp8"}), I.list_layers(self.src))
 
+    def test_layers_comfyui_recognises_a_model_by_are_refused_in_nvfp4(self):
+        # a recipe from a report made before 0.4.1 can name nvfp4 for them
+        from safetensors.torch import save_file
+
+        from mqo import pipeline
+
+        to_k = "model.diffusion_model.input_blocks.{}.1.transformer_blocks.0.attn2.to_k"
+        width = ["model.diffusion_model.label_emb.0.0", to_k.format(4), to_k.format(7)]
+        other = to_k.format(4).replace("to_k", "to_v")
+        g = torch.Generator().manual_seed(3)
+        src = self.dir / "sdxl_like.safetensors"
+        save_file({f"{n}.weight": (torch.randn(256, 512, generator=g) * 0.05).to(torch.bfloat16)
+                   for n in (*width, other)}, str(src))
+        insp = I.list_layers(src)
+        out = self.dir / "sdxl_like_out.safetensors"
+        with self.assertRaises(ValueError) as cm:
+            build.build_model(make_recipe(src, {**{n: "nvfp4" for n in width}, other: "nvfp4"}), src, out, progress=None)
+        for text in (*width, "ComfyUI reads the width", "int8_convrot or bf16"):
+            self.assertIn(text, str(cm.exception))
+        self.assertNotIn(other, str(cm.exception))
+        self.assertFalse(out.exists())
+        with self.assertRaisesRegex(ValueError, "nvfp4 is not allowed for .*label_emb.0.0: ComfyUI reads the width"):
+            build.resolve_assignments(make_recipe(src, {width[1]: "bf16", width[2]: "int8_convrot"}, default="nvfp4"), insp)
+        # int8 and bf16 are fine, and so is nvfp4 for the layer next to them
+        layers = {width[0]: "int8_convrot", width[1]: "int8_convrot", width[2]: "bf16", other: "nvfp4"}
+        self.assertEqual(build.resolve_assignments(make_recipe(src, layers), insp)[0], layers)
+        # the all-nvfp4 reference leaves them as stored
+        ref = pipeline.reference_recipe("nvfp4", insp, src, I.file_sha256(src))
+        self.assertEqual(ref["layers"], {other: "nvfp4"})
+        build.build_model(ref, src, out, device="cpu", progress=None)
+        infos = I.tensor_infos(I.read_header(out)[0])
+        self.assertEqual([infos[n + ".weight"]["shape"][1] for n in (*width, other)], [512, 512, 512, 256])
+
     def test_recipe_needs_sha_unless_allowed(self):
         r = make_recipe(self.src, {"blocks.0.attn.qkv": "nvfp4"}, default="int8_convrot")
         r["model"].pop("sha256")

@@ -3,6 +3,7 @@
 // (done, error, cancelled); grids are not copied there, they are read from their grid folders (grid:list).
 import type { MergeJob } from './merge'
 import type { LoraMergeJob } from './loraMerge'
+import type { CombineJob } from './combine'
 import type { ExtractJob } from './extract'
 import type { GridJob } from './grid'
 import type { QuantJob, QuantMeasureJob, QuantVerifyJob } from './quant'
@@ -15,6 +16,7 @@ export type HistoryEntry =
   | { kind: 'merge'; job: MergeJob }
   | { kind: 'loraMerge'; job: LoraMergeJob }
   | { kind: 'extract'; job: ExtractJob }
+  | { kind: 'combine'; job: CombineJob }
   | { kind: 'grid'; job: GridJob }
   | { kind: 'quantize'; job: QuantJob }
   | { kind: 'quantMeasure'; job: QuantMeasureJob }
@@ -26,5 +28,5 @@ export type HistoryKind = HistoryEntry['kind']
 export interface HistoryFile {
   version: 1
   /** Merge, LoRA merge, quantize and measurement entries only, newest first. */
-  entries: Array<Extract<HistoryEntry, { kind: 'merge' | 'loraMerge' | 'extract' | 'quantize' | 'quantMeasure' | 'quantVerify' }>>
+  entries: Array<Extract<HistoryEntry, { kind: 'merge' | 'loraMerge' | 'extract' | 'combine' | 'quantize' | 'quantMeasure' | 'quantVerify' }>>
 }

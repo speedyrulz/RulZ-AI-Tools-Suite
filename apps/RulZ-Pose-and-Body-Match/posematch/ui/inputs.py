@@ -63,13 +63,10 @@ def _is_link(folder: Path) -> bool:
         return True
 
 
-def clean_inputs(data_dir: str | Path, *, own_only: bool = False) -> int:
-    """Delete this app's pasted images; return how many files were deleted. Never raises.
-
-    ``own_only`` (at close): only files of this process. Otherwise (at start): the files whose
-    process is not running. Nothing else is deleted; nothing at all when ``inputs`` is a link.
-    The folder is removed only when it is empty afterwards."""
-    folder = inputs_dir(data_dir)
+def clean_folder(folder: Path, pattern: re.Pattern[str], *, own_only: bool) -> int:
+    """Delete the files in ``folder`` whose whole name matches ``pattern`` (its first group is the
+    pid that made the file); return how many were deleted. Never raises. See ``clean_inputs`` for
+    the rules; ``handover.clean_handover`` follows the same ones."""
     if _is_link(folder):
         return 0
     try:
@@ -79,7 +76,7 @@ def clean_inputs(data_dir: str | Path, *, own_only: bool = False) -> int:
     me = os.getpid()
     removed = 0
     for entry in entries:
-        match = _PATTERN.fullmatch(entry.name)
+        match = pattern.fullmatch(entry.name)
         if not match:
             continue
         pid = int(match.group(1))
@@ -100,6 +97,15 @@ def clean_inputs(data_dir: str | Path, *, own_only: bool = False) -> int:
     except OSError:
         pass
     return removed
+
+
+def clean_inputs(data_dir: str | Path, *, own_only: bool = False) -> int:
+    """Delete this app's pasted images; return how many files were deleted. Never raises.
+
+    ``own_only`` (at close): only files of this process. Otherwise (at start): the files whose
+    process is not running. Nothing else is deleted; nothing at all when ``inputs`` is a link.
+    The folder is removed only when it is empty afterwards."""
+    return clean_folder(inputs_dir(data_dir), _PATTERN, own_only=own_only)
 
 
 def is_own_pasted(path: str | Path, data_dir: str | Path) -> bool:
@@ -130,6 +136,11 @@ def delete_own_pasted(path: str | Path, data_dir: str | Path) -> bool:
         return False
 
 
+# For PNG, Qt's "quality" is only how hard it compresses: 80 is light. The pixels are the same, and a
+# 12 MP photo is saved 3 to 5 times faster than with the default (the window waits for it).
+_PNG_QUALITY = 80
+
+
 def save_pasted_image(image, data_dir: str | Path) -> Path:
     """Save a QImage from the clipboard as PNG under the inputs folder. Raises OSError."""
     folder = inputs_dir(data_dir)
@@ -137,6 +148,6 @@ def save_pasted_image(image, data_dir: str | Path) -> Path:
         raise OSError(f"{folder} is a link; pasted images are not saved through it")
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"pasted-{os.getpid()}-{time.time_ns()}.png"
-    if not image.save(str(path), "PNG"):
+    if not image.save(str(path), "PNG", _PNG_QUALITY):
         raise OSError(f"could not save the pasted image to {path}")
     return path

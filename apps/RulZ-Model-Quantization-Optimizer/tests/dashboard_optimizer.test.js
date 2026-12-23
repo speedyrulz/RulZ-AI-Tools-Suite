@@ -90,6 +90,28 @@ test('clamps weight, uses start format, and handles mixed lists and pins', () =>
   assert.equal(state.assignments.A, 'bf16');
 });
 
+// The same lists as in tests/test_optimize.py (the rule is mqo/width_layers.py).
+const WIDTH_NAMES = ['label_emb.0.0', 'model.diffusion_model.label_emb.0.0', 'input_blocks.4.1.transformer_blocks.0.attn2.to_k',
+  'model.diffusion_model.input_blocks.7.1.transformer_blocks.0.attn2.to_k', 'down_blocks.1.attentions.0.transformer_blocks.0.attn2.to_k',
+  'blocks.0.norm1.linear'];
+const NOT_WIDTH_NAMES = ['label_emb.0.2', 'input_blocks.4.1.transformer_blocks.0.attn2.to_v', 'input_blocks.4.1.transformer_blocks.1.attn2.to_k',
+  'transformer_blocks.0.norm1.linear', 'blocks.1.norm1.linear', 'double_blocks.0.img_mlp.0'];
+
+test('layers ComfyUI recognises a model by never get nvfp4, also from an old report or a pin', () => {
+  const names = [...WIDTH_NAMES, ...NOT_WIDTH_NAMES];
+  const want = Object.fromEntries(names.map(n => [n, WIDTH_NAMES.includes(n) ? 'int8_convrot' : 'nvfp4']));
+  for (const mode of ['error_budget', 'vram_target']) {
+    const report = smallReport(names.map(n => layer(n, 1000, .01, 5)));
+    setup(report); state.mode = mode; state.budget = 1000; state.vramTargetGb = 1 / 1e9;
+    for (const l of report.layers) assert.equal(l.allowed.includes('nvfp4'), !WIDTH_NAMES.includes(l.name), l.name);
+    computeAssignments(); assert.deepEqual(plain(state.assignments), want);
+    state.overrides['label_emb.0.0'] = 'nvfp4'; computeAssignments(); assert.deepEqual(plain(state.assignments), want);
+  }
+  const old = smallReport(names.map(n => layer(n, 1000, .01, 5)));
+  assert.ok(normalizeReport(old).warnings.some(w => w.startsWith(WIDTH_NAMES.length + ' layer(s) can no longer be nvfp4')));
+  assert.ok(!normalizeReport(old).warnings.some(w => w.includes('can no longer be nvfp4')), 'nothing left to take out');
+});
+
 test('no usable speed signal clears effective weight and note on the next report', () => {
   setup(); delete state.report.layers[0].time_ms.nvfp4; computeAssignments(); updateSummaryAndRecipe();
   assert.equal(elements['speed-note'].hidden, false);

@@ -29,6 +29,7 @@ from .core.tiltshift import BLUR_SHAPES
 PRESET_KIND = "rulz-distortion-repair"
 PRESET_VERSION = 1
 MAPPER_CACHE = 4
+_CV_TURN = {1: cv2.ROTATE_90_CLOCKWISE, 2: cv2.ROTATE_180, 3: cv2.ROTATE_90_COUNTERCLOCKWISE}
 
 
 # ------------------------------------------------------------------ orientation
@@ -36,6 +37,13 @@ def orient(px: np.ndarray, rot_cw: int, flip: bool) -> np.ndarray:
     """Turn px clockwise by rot_cw degrees (a multiple of 90), then mirror it left-right.
     The same transform the main window applies to its preview (QTransform.rotate, then mirrored)."""
     k = (int(rot_cw) // 90) % 4
+    # (a picture: the same result, several times faster)
+    if px.dtype == np.uint8 and px.ndim == 3 and px.shape[2] == 3 and px.size:
+        if k == 2 and flip:
+            return px[::-1]      # (only upside down)
+        if k:
+            px = cv2.rotate(px, _CV_TURN[k])
+        return cv2.flip(px, 1) if flip else px
     if k:
         px = np.rot90(px, -k)
     if flip:
@@ -73,11 +81,6 @@ class RepairSettings:
         self.corrections.orientation = Orientation()   # orientation lives in base_* instead
 
 
-MODULE_TITLES = (("distortion", "Distortion"), ("volume", "Volume deformation"),
-                 ("perspective", "Perspective"), ("warp", "Reshape"), ("horizon", "Horizon"),
-                 ("crop", "Crop"), ("tiltshift", "Miniature effect"))
-
-
 def describe(c: Corrections) -> str:
     """One line listing the corrections that are switched on, e.g. for a tooltip."""
     parts = []
@@ -110,6 +113,16 @@ def to_json(c: Corrections) -> str:
     return json.dumps({"kind": PRESET_KIND, "version": PRESET_VERSION, "corrections": c.to_dict()}, indent=1)
 
 
+def _finite(v) -> bool:
+    """True for a finite number (an integer too large for a float is not usable either)."""
+    if not isinstance(v, (int, float)) or isinstance(v, bool):
+        return False
+    try:
+        return math.isfinite(v)
+    except OverflowError:
+        return False
+
+
 def _sanitize(obj, data: dict):
     """Copy the fields of `data` into dataclass `obj` that have a usable type; skip the rest."""
     for f in fields(obj):
@@ -123,10 +136,10 @@ def _sanitize(obj, data: dict):
             if isinstance(val, bool):
                 setattr(obj, f.name, val)
         elif isinstance(cur, int):
-            if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
+            if _finite(val):
                 setattr(obj, f.name, int(round(val)))
         elif isinstance(cur, float):
-            if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
+            if _finite(val):
                 setattr(obj, f.name, float(val))
         elif isinstance(cur, str):
             if isinstance(val, str):
@@ -146,6 +159,7 @@ _CHOICES = {
     ("volume", "mode"): ("hv", "diagonal"),
     ("perspective", "mode"): ("auto", "verticals", "horizontals", "rect", "eight"),
     ("perspective", "auto_mode"): ("both", "verticals", "horizontals"),
+    ("perspective", "drawn_mode"): ("", "verticals", "horizontals", "rect", "eight"),
     ("crop", "aspect"): CROP_ASPECTS,
 }
 # Numeric fields and the ranges of their sliders / spin boxes (ui/panels.py, params.py comments,
@@ -176,8 +190,7 @@ def _limit(c: Corrections) -> None:
         setattr(getattr(c, mod), name, type(v)(min(max(v, lo), hi)))
     ts = c.tiltshift
     if isinstance(ts.center, list):   # validated as a finite pair below; the overlay keeps it in the frame
-        ts.center = [min(max(v, 0.0), 1.0) if isinstance(v, (int, float)) and not isinstance(v, bool)
-                     and math.isfinite(v) else v for v in ts.center]
+        ts.center = [min(max(v, 0.0), 1.0) if _finite(v) else v for v in ts.center]
 
 
 def _all_finite(v) -> bool:
@@ -186,7 +199,7 @@ def _all_finite(v) -> bool:
         return True
     if isinstance(v, (list, tuple)):
         return all(_all_finite(x) for x in v)
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    return _finite(v)
 
 
 def from_json(text: str) -> Corrections:
@@ -205,6 +218,10 @@ def from_json(text: str) -> Corrections:
                        ("automatic perspective angles", c.perspective.auto_angles)):
         if lst is not None and not _all_finite(lst):
             raise ValueError(f"the settings could not be used: the {where} contain a value that is not a number")
+    # Checked here and not by the test render below, which skips a perspective that is switched off.
+    c.perspective.lines = c.perspective.lines or []
+    if not _usable_perspective(c.perspective):
+        raise ValueError("the settings could not be used: the perspective lines or angles are malformed")
     if c.warp.disp:
         _fit_warp_grid(c.warp)
     if c.crop.rect is not None and not _usable_rect(c.crop.rect):
@@ -213,8 +230,7 @@ def from_json(text: str) -> Corrections:
     # which the small test render below may not reach.
     ts = c.tiltshift
     if not (isinstance(ts.center, list) and len(ts.center) == 2
-            and all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
-                    for v in ts.center)):
+            and all(_finite(v) for v in ts.center)):
         raise ValueError("the settings could not be used: the miniature effect's centre is not a point")
     if ts.blur_shape not in BLUR_SHAPES:
         ts.blur_shape = "circular"
@@ -224,6 +240,28 @@ def from_json(text: str) -> Corrections:
     except Exception as e:  # noqa: BLE001
         raise ValueError(f"the settings could not be used: {e}") from e
     return c
+
+
+def _usable_perspective(p) -> bool:
+    """The guide points must have the shape of the mode they were drawn in (four points for a
+    rectangle, else lines of two points), the automatic angles must be three numbers."""
+    def point(v):
+        return isinstance(v, list) and len(v) == 2 and all(_finite(x) for x in v)
+
+    def points(v):
+        return len(v) >= 4 and all(point(x) for x in v)
+
+    def lines(v):
+        return all(isinstance(x, list) and len(x) == 2 and all(point(q) for q in x) for x in v)
+
+    if p.auto_angles and not (len(p.auto_angles) == 3 and all(_finite(a) for a in p.auto_angles)):
+        return False
+    mode = p.drawn_mode if p.mode == "auto" else p.mode
+    if not p.lines:
+        return True
+    if not mode:    # automatic, saved by a version that did not keep the mode of the lines
+        return points(p.lines) or lines(p.lines)
+    return points(p.lines) if mode == "rect" else lines(p.lines)
 
 
 def _fit_warp_grid(w) -> None:
@@ -248,7 +286,7 @@ def _usable_rect(rect) -> bool:
     zero, inside the frame (the window keeps it there, with 2 % as the smallest side)."""
     if not isinstance(rect, (list, tuple)) or len(rect) != 4:
         return False
-    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in rect):
+    if not all(_finite(v) for v in rect):
         return False
     x, y, w, h = rect
     tol = 1e-6

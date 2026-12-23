@@ -105,7 +105,7 @@ def test_the_trainer_loads_the_check_only_when_wanted(monkeypatch):
     class Fake(CC.CopyChecker):
         def __init__(self, models_dir, device, progress=None):
             made.append(device)
-            self.photos, self.descs, self.baseline = [], None, None
+            self.photos, self.descs, self.baseline, self.model = [], None, None, "loaded"
 
         def embed(self, path):
             return VECS[path]

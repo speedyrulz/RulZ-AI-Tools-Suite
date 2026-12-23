@@ -242,13 +242,6 @@ adjust:
       holdout_images: {value: 8, why: "Up to a fifth of the set may be held out; eight photos give a steadier held-out curve.", confidence: MEAS, sources: [meas_region_2026_11]}
       region_sweep_every: {value: 4, why: "As for the small set.", confidence: MEAS, sources: [meas_region_2026_11]}
     note: "80+ images: the step cap (3,500) already gives under 45 epochs, which is right. 320 images at 6,000 steps warped before step 3,000 and lost prompt following; culling to 30-60 varied images is more reliable than adding steps."
-  - id: goal_quick
-    when: {goal: quick}
-    set:
-      learning_rate: {value: 2.0e-4, why: "AdamW 2e-4 reached a likeness peak at about 1,000-1,200 steps; a faster rate burned by 1,000 at 3e-4. Stop at the first good probe.", confidence: REP, sources: [bano_h3_lr_2026_08]}
-      resolutions: {value: [0.5], why: "Half a megapixel keeps the first test short.", confidence: GUESS, sources: []}
-      probe_seeds: {value: 2, why: "A first test needs a rough read only.", confidence: GUESS, sources: []}
-    note: "A quick test: expect the peak at about 600-1,200 steps and a burned look soon after."
   - id: goal_likeness
     when: {goal: likeness}
     set:
@@ -266,6 +259,13 @@ adjust:
       crop_augment: {value: face+bust, why: "Close-ups for the face plus head-and-shoulders crops between them and the whole photos; the build is learned from the whole photos.", confidence: GUESS, sources: [bano_h3_closeups_2026_08]}
       resolutions: {value: [0.5, 1.0, 1.5], why: "A distant face needs enough pixels and distant examples; training above 1 MP is the one hint for higher-resolution training for distance.", confidence: REP, sources: [bano_h3_closeups_2026_08, bano_h3_res_2026_09]}
     note: "Distant faces lose likeness unless the set has distant examples: add half-body and full-body shots with the face still sharp."
+  - id: goal_quick
+    when: {goal: quick}
+    set:
+      learning_rate: {value: 2.0e-4, why: "AdamW 2e-4 reached a likeness peak at about 1,000-1,200 steps; a faster rate burned by 1,000 at 3e-4. Stop at the first good probe.", confidence: REP, sources: [bano_h3_lr_2026_08]}
+      resolutions: {value: [0.5], why: "Half a megapixel keeps the first test short.", confidence: GUESS, sources: []}
+      probe_seeds: {value: 2, why: "A first test needs a rough read only.", confidence: GUESS, sources: []}
+    note: "A quick test: expect the peak at about 600-1,200 steps and a burned look soon after."
   - id: low_median_mp
     when: {median_mp_max: 0.4}
     set:

@@ -14,13 +14,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QAbstractButton,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QSizePolicy,
     QSpinBox,
     QVBoxLayout,
@@ -166,16 +167,6 @@ class Button(_Pressable):
 
     def variant(self) -> str:
         return self._variant
-
-    def setVariant(self, variant: str) -> None:  # noqa: N802
-        if variant not in VARIANTS:
-            raise ValueError(f"unknown button variant {variant!r}")
-        self._variant = variant
-        self._enabled_changed()
-        self.update()
-
-    def buttonSize(self) -> str:  # noqa: N802
-        return self._size
 
     def setIconName(self, name: str | None) -> None:  # noqa: N802
         self._icon = name
@@ -461,10 +452,6 @@ class Chip(_Pressable):
 
     def highlight(self) -> bool:
         return self._highlight
-
-    def setHighlight(self, on: bool) -> None:  # noqa: N802
-        self._highlight = on
-        self.update()
 
     def _count_font(self):
         return theme.font("badge")
@@ -762,11 +749,6 @@ class Label(QLabel):
         self.setFont(theme.font(style, **font_options))
         self.retheme()
 
-    def setStyleName(self, style: str, **font_options) -> None:  # noqa: N802
-        """Another type style (kept across a look switch)."""
-        self._style, self._font_options = style, dict(font_options)
-        self.restyle()
-
     def restyle(self) -> None:
         self.setFont(theme.font(self._style, **self._font_options))
 
@@ -779,6 +761,101 @@ class Label(QLabel):
 
     def retheme(self) -> None:
         self.setStyleSheet(f"color: {theme.qss(theme.C[self._token])};")
+
+
+class ElidedLabel(Label):
+    """One line that takes the width it is given and cuts its text in the middle to fit.
+    ``text()`` stays the whole text."""
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return QSize(min(theme.px(60), super().sizeHint().width()), super().minimumSizeHint().height())
+
+    def shown_text(self) -> str:
+        width = self.contentsRect().width()
+        return QFontMetrics(self.font()).elidedText(self.text(), Qt.TextElideMode.ElideMiddle, width)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setFont(self.font())
+        p.setPen(theme.colour(self.token()))
+        flags = Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextSingleLine
+        p.drawText(self.contentsRect(), int(flags), self.shown_text())
+        p.end()
+
+
+class FlowLayout(QLayout):
+    """Items left to right, each at its own size; what does not fit goes on the next line."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._items: list = []
+
+    def addItem(self, item) -> None:  # noqa: N802
+        self._items.append(item)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, index: int):  # noqa: N802
+        return self._items[index] if 0 <= index < len(self._items) else None
+
+    def takeAt(self, index: int):  # noqa: N802
+        return self._items.pop(index) if 0 <= index < len(self._items) else None
+
+    def expandingDirections(self) -> Qt.Orientation:  # noqa: N802
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802
+        return True
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802
+        return self._arrange(QRect(0, 0, width, 0), move=False)
+
+    def setGeometry(self, rect: QRect) -> None:  # noqa: N802
+        super().setGeometry(rect)
+        self._arrange(rect, move=True)
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        """Everything on one line."""
+        hints = [i.sizeHint() for i in self._items if not i.isEmpty()]
+        width = sum(h.width() for h in hints) + self.spacing() * max(0, len(hints) - 1)
+        return self._with_margins(QSize(width, max((h.height() for h in hints), default=0)))
+
+    def minimumSize(self) -> QSize:  # noqa: N802
+        size = QSize()
+        for item in self._items:
+            if not item.isEmpty():
+                size = size.expandedTo(item.minimumSize())
+        return self._with_margins(size)
+
+    def _with_margins(self, size: QSize) -> QSize:
+        m = self.contentsMargins()
+        return size + QSize(m.left() + m.right(), m.top() + m.bottom())
+
+    def _arrange(self, rect: QRect, move: bool) -> int:
+        """Place the items (``move``) or only measure; returns the height they need."""
+        m, gap = self.contentsMargins(), self.spacing()
+        area = rect.marginsRemoved(m)
+        lines: list[list] = [[]]
+        x = 0
+        for item in self._items:
+            if item.isEmpty():  # hidden
+                continue
+            size = item.sizeHint()
+            if lines[-1] and x + size.width() > area.width():
+                lines.append([])
+                x = 0
+            lines[-1].append((item, x, size))
+            x += size.width() + gap
+        y = area.y()
+        for number, line in enumerate(lines):
+            height = max((size.height() for _i, _x, size in line), default=0)
+            y += gap if number else 0
+            for item, left, size in line if move else ():
+                width = min(size.width(), area.width())
+                item.setGeometry(QRect(area.x() + left, y + (height - size.height()) // 2, width, size.height()))
+            y += height
+        return y - rect.y() + m.bottom()
 
 
 class IconLabel(QLabel):

@@ -277,11 +277,12 @@ def remote_rel_of(value, job: str) -> str | None:
 
 def _cap_lists(status: dict) -> dict:
     """An instance's status.json, bounded when it is read: top-level lists keep their last LIST_MAX items, nested
-    lists and dicts their first NEST_ITEMS, strings NEST_STRING characters, depth NEST_DEPTH, and NEST_TOTAL values in
-    all (what is past a bound is left out), so a hostile status cannot make the kept copy or each clean() of it big."""
+    lists and dicts their first NEST_ITEMS (the adapted rates' rows, lr_pools: all the trainer keeps), strings
+    NEST_STRING characters, depth NEST_DEPTH, and NEST_TOTAL values in all (what is past a bound is left out), so a
+    hostile status cannot make the kept copy or each clean() of it big."""
     budget = [NEST_TOTAL]
 
-    def cap(v, depth: int):
+    def cap(v, depth: int, most: int = NEST_ITEMS):
         if budget[0] <= 0:
             return None
         budget[0] -= 1
@@ -290,7 +291,7 @@ def _cap_lists(status: dict) -> dict:
         if isinstance(v, list):
             if depth >= NEST_DEPTH:
                 return []
-            items = v[-LIST_MAX:] if depth == 1 else v[:NEST_ITEMS]
+            items = v[-LIST_MAX:] if depth == 1 else v[:most]
             out = []
             for i in items:
                 c = cap(i, depth + 1)
@@ -303,7 +304,7 @@ def _cap_lists(status: dict) -> dict:
                 return {}
             out = {}
             for k, x in list(v.items())[:NEST_ITEMS]:
-                c = cap(x, depth + 1)
+                c = cap(x, depth + 1, most)
                 if budget[0] <= 0 and c is None:
                     break
                 out[str(k)[:200]] = c
@@ -312,7 +313,7 @@ def _cap_lists(status: dict) -> dict:
 
     out = {}
     for k, v in list(status.items())[:NEST_ITEMS]:
-        out[str(k)[:200]] = cap(v, 1)
+        out[str(k)[:200]] = cap(v, 1, LIST_MAX if k == "lr_pools" else NEST_ITEMS)
         if budget[0] <= 0:
             break
     return out
@@ -1313,14 +1314,14 @@ def _summary(rec: dict) -> dict:
 _STATUS_TYPES = {"samples": list, "saved": list, "states": list, "probes": list, "face_scores": list, "losses": list,
                  "grad_norms": list, "step_times": list, "race": dict, "peak_mem": dict, "stage": str, "error": str,
                  "run_id": str, "step": (int, float), "total": (int, float), "done": bool, "clock": dict,
-                 "clock_racers": dict, "clock_of": str}
+                 "clock_racers": dict, "clock_of": str, "lr_pools": dict}
 _ITEM_TYPES = {"samples": str, "saved": str, "states": str, "probes": dict, "face_scores": dict}
 
 
 # the status.json keys the page reads (web/src/runTypes.ts RunStatusData and runview's answers); others are left out
 _STATUS_KEYS = frozenset((
     "stage", "stage_since", "stage_frac", "resolution", "res_stage", "res_stages", "step", "total", "loss",
-    "avg_loss", "lr", "lr_working", "braked_share", "eta", "elapsed", "error", "done", "resume_notice",
+    "avg_loss", "lr", "lr_pools", "lr_working", "braked_share", "eta", "elapsed", "error", "done", "resume_notice",
     "likeness_notice", "merge_notice", "slowdown", "losses", "id_losses", "grad_norm", "grad_norms", "grad_clip", "step_times", "probes", "likeness", "race",
     "race_step", "run_id", "samples", "saved", "states", "face_scores", "region_watch", "loss_watch",
     "near_duplicates", "second_gpu", "peak_mem", "peak_ram", "gpu_total_gb", "optimizer",
@@ -1333,6 +1334,17 @@ def _clock(v) -> dict | None:
 
     c = Clock.from_dict(v)
     return c.to_dict() if c is not None else None
+
+
+def _lr_pools(v: dict) -> dict | None:
+    """The adapted rates of an instance's status (trainer.RateHistory) with rows of plain numbers, one per label; None
+    when there are none to draw."""
+    labels = [str(x)[:80] for x in v.get("labels")[:16]] if isinstance(v.get("labels"), list) else []
+    shares = [_num(x) for x in v.get("shares")] if isinstance(v.get("shares"), list) else []
+    rows = [[_num(x) for x in r] for r in (v.get("rows") if isinstance(v.get("rows"), list) else [])[-LIST_MAX:]
+            if isinstance(r, list) and len(r) == len(labels) + 1]
+    rows = [r for r in rows if None not in r]
+    return {"labels": labels, "shares": shares, "rows": rows} if labels and rows else None
 
 
 def _redact_strings(v, pathy: bool = False):
@@ -1363,6 +1375,8 @@ def clean(raw: dict | None, job: str) -> dict | None:
         if k in _ITEM_TYPES:
             v = [i for i in v if isinstance(i, _ITEM_TYPES[k])]
         if k == "clock" and (v := _clock(v)) is None:
+            continue
+        if k == "lr_pools" and (v := _lr_pools(v)) is None:
             continue
         if k == "clock_racers":
             v = {str(n): c for n, c in ((n, _clock(x)) for n, x in v.items()) if c is not None}
@@ -1577,10 +1591,11 @@ def config_answer(run: Run) -> dict | None:
     cfg = rec.get("config") if isinstance(rec.get("config"), dict) else None
     if not cfg:
         return None
+    from .draft import json_safe
     from .runview import default_config
 
     defaults = default_config()
-    return {"config": dict(cfg), "missing": [], "changed": sorted(k for k, v in cfg.items() if k in defaults
+    return {"config": json_safe(cfg), "missing": [], "changed": sorted(k for k, v in cfg.items() if k in defaults
                                                                     and defaults[k] != v)}
 
 

@@ -2,11 +2,14 @@ import { create } from 'zustand'
 import { toast } from 'sonner'
 import type { HistoryEntry } from '@shared/history'
 import { call, errText, invoke } from '../lib/api'
-import { extractStartReason } from '../lib/extract'
+import { combineJobIsActive, combineStartReason } from '../lib/combine'
+import { extractJobIsActive, extractStartReason } from '../lib/extract'
 import { buildBlockState, gridBlockReason } from '../lib/grid'
 import { entryId, mergeStartReason, onlyFavouritesChanged, rerunBlockReason, snapshotChanged, snapshotOf, sortEntries, type HistoryFilter } from '../lib/history'
 import { loraMergeBlockReason } from '../lib/loraMerge'
 import { useApp, type Page } from './app'
+import { useCombine } from './combine'
+import { useDiff } from './diffmap'
 import { useExtract } from './extract'
 import { useGrid } from './grid'
 import { useLoraMerge } from './loraMerge'
@@ -32,7 +35,7 @@ interface HistoryStore {
   reopen: (e: HistoryEntry) => Promise<boolean>
   /** Reopen, then press that page's start through its store (so the store's and the main process's checks apply). */
   rerun: (e: HistoryEntry) => Promise<void>
-  /** Merge, LoRA merge, extract and quantize entries only (the saved file stays). */
+  /** Merge, LoRA merge, extract, combine and quantize entries only (the saved file stays). */
   remove: (e: HistoryEntry) => Promise<void>
   openInResults: (gridId: string) => Promise<void>
   init: () => () => void
@@ -78,8 +81,19 @@ function extractForm(x: ReturnType<typeof useExtract.getState>): unknown {
   return { recipe: x.recipe }
 }
 
+/** What the Combine form holds (compared before Re-run starts). */
+function combineForm(c: ReturnType<typeof useCombine.getState>): unknown {
+  return { recipe: c.recipe }
+}
+
+/** What the Quantize form holds (compared before Re-run starts). */
+function quantForm(): unknown {
+  const { source, format, outputName } = useQuant.getState()
+  return { source, format, outputName }
+}
+
 /** What the Sweep form and the Merge recipe hold (compared before Re-run starts a grid). */
-function gridForm(): unknown {
+function gridForm(): Record<string, unknown> {
   const g = useGrid.getState()
   return {
     recipe: useMerge.getState().recipe,
@@ -94,7 +108,10 @@ function gridForm(): unknown {
     prompts: g.prompts,
     seed: g.seed,
     seeds: g.seeds,
-    template: g.template?.path ?? null
+    template: g.template?.path ?? null,
+    twoGpus: g.twoGpus,
+    twoReferences: g.twoReferences,
+    twoSecond: g.twoSecond
   }
 }
 
@@ -134,6 +151,11 @@ export const useHistory = create<HistoryStore>((set, get) => ({
       openPage('merge')
       return true
     }
+    if (e.kind === 'combine') {
+      useCombine.getState().replaceRecipe(e.job.recipe)
+      openPage('merge')
+      return true
+    }
     if (e.kind === 'quantize') {
       if (e.job.recipe.format === 'mix') {
         // A mix build has no quick recipe to fill: open the Mixes section on its report and mix.
@@ -165,6 +187,7 @@ export const useHistory = create<HistoryStore>((set, get) => ({
       merges: useMerge.getState().jobs,
       loraMerges: useLoraMerge.getState().jobs,
       extracts: useExtract.getState().jobs,
+      combines: useCombine.getState().jobs,
       quantizes: useQuant.getState().jobs,
       measures: useMeasure.getState().jobs,
       verifies: useVerify.getState().jobs
@@ -181,9 +204,17 @@ export const useHistory = create<HistoryStore>((set, get) => ({
       await useVerify.getState().rerun(e.job.request)
       return
     }
-    const ok = await get().reopen(e)
+    const reopening = get().reopen(e)
+    // A sweep's form is filled at once, but its workflow file loads after that: an edit made meanwhile counts too.
+    const filled = e.kind === 'grid' ? snapshotOf({ ...gridForm(), template: null }) : ''
+    const ok = await reopening
     if (e.kind === 'quantize') {
+      const snap = snapshotOf(quantForm())
       await useQuant.getState().ensureReady()
+      if (snapshotChanged(snap, quantForm())) {
+        toast.error(CHANGED_TEXT)
+        return
+      }
       const reason = quantBlockReason({ ...blockState(useQuant.getState()), measureBusy: useMeasure.getState().jobs.some((j) => measureJobIsActive(j.status)), verifyBusy: useVerify.getState().jobs.some((j) => verifyJobIsActive(j.status)), lpipsBusy: useQuant.getState().lpipsInstalling })
       if (reason) {
         toast.error(`Re-run did not start: ${reason}`)
@@ -234,13 +265,40 @@ export const useHistory = create<HistoryStore>((set, get) => ({
         checkKey: x.checkKey,
         checking: x.checking,
         checkError: x.checkError,
-        starting: x.starting
+        starting: x.starting,
+        combineRunning: useCombine.getState().jobs.some((j) => combineJobIsActive(j.status))
       })
       if (reason) {
         toast.error(`Re-run did not start: ${reason}`)
         return
       }
       await x.start()
+      return
+    }
+    if (e.kind === 'combine') {
+      const snap = snapshotOf(combineForm(useCombine.getState()))
+      // The page checks the files when the recipe changes; wait for it, then apply the button's own conditions.
+      await settled(useCombine)
+      const c = useCombine.getState()
+      if (snapshotChanged(snap, combineForm(c))) {
+        toast.error(CHANGED_TEXT)
+        return
+      }
+      const reason = combineStartReason({
+        recipe: c.recipe,
+        jobs: c.jobs,
+        otherRunning: useExtract.getState().jobs.some((j) => extractJobIsActive(j.status)) ? 'extract' : useDiff.getState().job?.status === 'running' ? 'compare' : null,
+        check: c.check,
+        checkKey: c.checkKey,
+        checking: c.checking,
+        checkError: c.checkError,
+        starting: c.starting
+      })
+      if (reason) {
+        toast.error(`Re-run did not start: ${reason}`)
+        return
+      }
+      await c.start()
       return
     }
     if (e.kind === 'loraMerge') {
@@ -269,12 +327,18 @@ export const useHistory = create<HistoryStore>((set, get) => ({
       return
     }
     if (!ok) return // the workflow could not be loaded; a toast said so
+    if (snapshotChanged(filled, { ...gridForm(), template: null })) {
+      toast.error(CHANGED_TEXT)
+      return
+    }
     // What the form holds now is what the user asked to run again. Take it before waiting: an edit made while the Merge page
     // checks the files, or a block node or fixed block values the check replaces, then stops the Re-run.
     const snap = snapshotOf(gridForm())
     // The Merge page checks the files after Reopen and that tells which blocks the model has: wait for it.
     await settled(useMerge)
     await useGrid.getState().loadList()
+    // A sweep on two cards is checked again now. Its ticks were not carried over, so a warning stops the Re-run here.
+    if (useGrid.getState().twoGpus) await useGrid.getState().checkTwoNow()
     if (snapshotChanged(snap, gridForm())) {
       toast.error(CHANGED_TEXT)
       return
@@ -311,7 +375,10 @@ export const useHistory = create<HistoryStore>((set, get) => ({
   init: () => {
     const schedule = (): void => {
       window.clearTimeout(refreshTimer)
-      refreshTimer = window.setTimeout(() => void get().refresh(), REFRESH_DELAY_MS)
+      refreshTimer = window.setTimeout(() => {
+        // Only the History page shows the entries, and it reads them again each time it opens.
+        if (useApp.getState().page === 'history') void get().refresh()
+      }, REFRESH_DELAY_MS)
     }
     const offChanged = window.rulz.on('history:changed', schedule)
     // A grid reaching a final status is a new history entry. Starring cells only changes favourites: not worth a rescan.

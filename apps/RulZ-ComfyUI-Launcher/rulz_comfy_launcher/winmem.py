@@ -5,12 +5,39 @@ alike. A reading is a cheap system call: the monitor reads on a timer, and ``rea
 """
 from __future__ import annotations
 
+import ctypes
 import sys
 import time
+from ctypes import wintypes
+from functools import lru_cache
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from .wslmem import MemInfo
+
+
+class _MemoryStatusEx(ctypes.Structure):
+    # Made once: ctypes keeps every structure type that POINTER() was called with until the program ends.
+    _fields_ = [
+        ("dwLength", wintypes.DWORD),
+        ("dwMemoryLoad", wintypes.DWORD),
+        ("ullTotalPhys", ctypes.c_uint64),
+        ("ullAvailPhys", ctypes.c_uint64),
+        ("ullTotalPageFile", ctypes.c_uint64),
+        ("ullAvailPageFile", ctypes.c_uint64),
+        ("ullTotalVirtual", ctypes.c_uint64),
+        ("ullAvailVirtual", ctypes.c_uint64),
+        ("ullAvailExtendedVirtual", ctypes.c_uint64),
+    ]
+
+
+@lru_cache(maxsize=1)
+def _status_call():
+    """GlobalMemoryStatusEx, looked up at the first reading (there is no WinDLL outside Windows)."""
+    call = ctypes.WinDLL("kernel32", use_last_error=True).GlobalMemoryStatusEx
+    call.argtypes = [ctypes.POINTER(_MemoryStatusEx)]
+    call.restype = wintypes.BOOL
+    return call
 
 
 def read_once() -> MemInfo | None:
@@ -18,28 +45,9 @@ def read_once() -> MemInfo | None:
     if sys.platform != "win32":
         return None
     try:
-        import ctypes
-        from ctypes import wintypes
-
-        class _MemoryStatusEx(ctypes.Structure):
-            _fields_ = [
-                ("dwLength", wintypes.DWORD),
-                ("dwMemoryLoad", wintypes.DWORD),
-                ("ullTotalPhys", ctypes.c_uint64),
-                ("ullAvailPhys", ctypes.c_uint64),
-                ("ullTotalPageFile", ctypes.c_uint64),
-                ("ullAvailPageFile", ctypes.c_uint64),
-                ("ullTotalVirtual", ctypes.c_uint64),
-                ("ullAvailVirtual", ctypes.c_uint64),
-                ("ullAvailExtendedVirtual", ctypes.c_uint64),
-            ]
-
         status = _MemoryStatusEx()
         status.dwLength = ctypes.sizeof(_MemoryStatusEx)
-        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        k32.GlobalMemoryStatusEx.argtypes = [ctypes.POINTER(_MemoryStatusEx)]
-        k32.GlobalMemoryStatusEx.restype = wintypes.BOOL
-        if not k32.GlobalMemoryStatusEx(ctypes.byref(status)):
+        if not _status_call()(ctypes.byref(status)):
             return None
         total, available = int(status.ullTotalPhys) // 1024, int(status.ullAvailPhys) // 1024
     except (OSError, AttributeError, ValueError):
@@ -70,10 +78,6 @@ class WinMemoryMonitor(QObject):
     @property
     def last(self) -> MemInfo | None:
         return self._last if self.running else None
-
-    @property
-    def last_seen(self) -> MemInfo | None:
-        return self._last
 
     @property
     def last_age(self) -> float | None:

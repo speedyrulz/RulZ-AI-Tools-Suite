@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import * as I from './icons'
 import { ApiError, getJson, sendJson } from './api'
 import { onTopic } from './liveBus'
@@ -220,10 +220,14 @@ export function SettingsPage() {
   const [comfyEdit, setComfyEdit] = useState(false)
   // what was typed or picked and not saved yet comes back with the page; null: the server's own value
   const [actionPick, setAction] = useKept<string | null>('settings:action', null)
-  const [command, setCommand] = useKept('settings:command', '')
+  const [commandTyped, setCommand] = useKept<string | null>('settings:command', null)
   const [folder, setFolder] = useKept('settings:folder', '')
   const action = actionPick ?? data?.after?.action ?? 'nothing'
+  const command = commandTyped ?? data?.after?.command ?? ''
   const [plan, setPlan] = useState<Plan | null>(null)
+  /** The folder as it is now: a plan that comes for another one is not shown (the buttons under it act on the folder now). */
+  const folderNow = useRef(folder)
+  folderNow.current = folder
   const [busy, setBusy] = useState(false)
   useLiveTopics(['queue'])
   const loadComfy = useCallback(() => {
@@ -276,6 +280,7 @@ export function SettingsPage() {
     await sendJson('PUT', '/api/v1/settings/after', { action, command })
     toast(afterSaved(action))
     setAction(null)
+    setCommand(null)
     load()
   })
   const cancelAfter = () => guard(async () => {
@@ -285,7 +290,7 @@ export function SettingsPage() {
   })
   const showPlan = () => guard(async () => {
     const r = await sendJson<{ plan: Plan }>('PUT', '/api/v1/settings/history', { folder })
-    setPlan(r.plan)
+    if (folderNow.current === folder) setPlan(r.plan)
   })
   const applyPlan = (mode: 'move' | 'fresh') => guard(async () => {
     await sendJson('PUT', '/api/v1/settings/history', { folder, mode })
@@ -296,7 +301,10 @@ export function SettingsPage() {
   })
   const pick = () => guard(async () => {
     const r = await sendJson<{ path: string }>('POST', '/api/v1/settings/pick-folder', { initial: folder || data.history.folder })
-    if (r.path) setFolder(r.path)
+    if (r.path) {
+      setFolder(r.path)
+      setPlan(null)
+    }
   })
   const moveAction = (what: 'resume' | 'cancel') => guard(async () => {
     await sendJson('POST', `/api/v1/settings/history/${what}`)

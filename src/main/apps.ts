@@ -17,6 +17,7 @@ import type {
   ExtraComponent,
   InstalledInfo,
   InstallOptions,
+  InstallSpec,
   JobState,
   LatestInfo,
   ReadmeDoc,
@@ -109,17 +110,19 @@ import {
 import {
   actOnProcesses,
   capture,
+  keepListing,
   launchDetached,
   listProcessesIn,
+  pidAlive,
   powershell,
   probeTrays,
   programsRunningFrom,
   psString,
-  realPathOf,
   runCommand,
   signalTray,
   statusPage
 } from './process'
+import { Reach, type Look } from './reach'
 import { ensureRequirements, requirementLabel } from './requirements'
 import { createShortcut, foreignShortcutPaths, removeShortcut, shortcutPaths } from './shortcuts'
 import type { Store } from './store'
@@ -143,6 +146,12 @@ const PART_MAX_AGE_MS = 7 * 24 * 3600_000
  * crash leaves one; launcher setups from before the updater deleted them) and is deleted after this long.
  */
 const LEFTOVER_MAX_AGE_MS = 3600_000
+/** How often leftover downloads are looked for while the launcher runs (it may stay in the tray for weeks). */
+const CLEAN_DOWNLOADS_EVERY_MS = 6 * 3600_000
+/** How long the start of the launcher waits for the first look at the installed apps' files. */
+export const FIRST_LOOK_MS = 100
+/** How often a clean Stop asks whether the app's programs are gone, before the listing that decides (a PowerShell run). */
+const CLOSE_POLL_MS = 100
 /** How long quitting waits for cancelled jobs to stop their programs. */
 const CANCEL_WAIT_MS = 15_000
 /**
@@ -272,8 +281,11 @@ export interface ProcessTools {
    * round could not be made at all.
    */
   act(items: ActItem[]): Promise<ActOutcome[] | null>
-  /** The real path of a file or folder (links followed); null when it can't be resolved. */
-  realpath(path: string): string | null
+  /**
+   * The real path of a file or folder (links followed); null when it can't be resolved, or the drive did not answer in
+   * time. (The launcher's own asks the disk through Reach, so a network share that is off cannot hold it up.)
+   */
+  realpath(path: string): string | null | Promise<string | null>
   /** Looks for trays by their named mutex and quit event, in one run; null when it could not be told. */
   trays(names: TrayNames[]): Promise<TrayState[] | null>
   /** Sets one quit event of a tray whose mutex opens. */
@@ -283,12 +295,19 @@ export interface ProcessTools {
   /** The text of settings.json in a folder under %APPDATA% (null when it isn't there). */
   readSettings(dirName: string): Promise<string | null>
   sleep(ms: number): Promise<void>
+  /**
+   * Whether any process has this id, asked without starting a program. Only a hint for when to look (ids are used again).
+   * Left out, a clean Stop waits its full second before it looks.
+   */
+  alive?(pid: number): boolean
+  /** Whether listings will come often (the window can be seen): the tools may keep a program open for them. */
+  keep?(on: boolean): void
 }
 
-const realTools: ProcessTools = {
+/** The real tools, but for the real path, which depends on the manager's Reach. */
+const realTools: Omit<ProcessTools, 'realpath'> = {
   list: listProcessesIn,
   act: actOnProcesses,
-  realpath: realPathOf,
   trays: probeTrays,
   signal: signalTray,
   status: statusPage,
@@ -297,7 +316,9 @@ const realTools: ProcessTools = {
     if (!base || /[\\/]/.test(dirName)) return null
     return readFile(join(base, dirName, 'settings.json'), 'utf8').catch(() => null)
   },
-  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  alive: pidAlive,
+  keep: keepListing
 }
 
 /** What the last look at the PC found of one app. */
@@ -308,6 +329,32 @@ interface FoundApp {
   port: number | null
   /** The install folder it was found for: an app installed anew somewhere else is another install. */
   dir: string
+}
+
+/** How long a found tray is believed without probing for it again. */
+const TRAY_MEMO_MS = 60_000
+
+/** What a real probe found for a browser app, and what it was found for: when any of it changes, the app is probed again. */
+interface TrayMemo {
+  /** Its own programs by pid and start time (see programsKey). */
+  programs: string
+  dir: string
+  /** The candidate ports it was asked on, in order. */
+  ports: number[]
+  /** The port whose mutex opened. */
+  port: number
+  /** performance.now() of the probe. */
+  at: number
+}
+
+/** The programs as a set by pid and start time; null when one has no start time (a pid alone can be a later program). */
+function programsKey(list: ProcInfo[]): string | null {
+  if (list.some((p) => !p.created)) return null
+  return list.map((p) => `${p.pid}@${p.created}`).sort().join('|')
+}
+
+function sameList(a: number[], b: number[]): boolean {
+  return a.length === b.length && a.every((v, i) => v === b[i])
 }
 
 /** A window app's stop whose outcome is still to be told: what it worked on, so Check again can look for exactly that. */
@@ -341,9 +388,19 @@ export interface AppManagerOptions {
   emitLog: (lines: LogLine[]) => void
   /** The record of when each app was last started (usage.ts). Left out, nothing is recorded and no app has a time. */
   usage?: { lastUsed(id: string): number | null; record(id: string): Promise<boolean | void>; clear(): Promise<void> }
+  /** Why a running workflow keeps this app from being changed, or null (flow.ts). Left out, nothing does. */
+  workflowBlocks?: (appId: string) => Promise<string | null>
   /** How programs are looked at, closed and asked (tests only). */
   procs?: ProcessTools
+  /** How the disk is asked about an installed app's files (tests give one with fake file calls). */
+  reach?: Reach
 }
+
+/** The real path of a path that was asked for (see AppManager.realPaths); null for any other, so what was not resolved is never trusted. */
+type RealOf = (path: string) => string | null
+
+/** Nothing resolved: for the parts of a decision that do not depend on a real path. */
+const NO_REAL: RealOf = () => null
 
 function expandEnv(path: string): string {
   return path.replace(/%([^%]+)%/g, (whole, name: string) => process.env[name] ?? whole)
@@ -358,8 +415,8 @@ function progressKey(line: string): string | null {
  * Waits (checking twice a second) until `done` is true or `ms` have passed. A cancelled job stops waiting at once:
  * quitting gives jobs only a few seconds to stop.
  */
-async function waitUntil(done: () => boolean, ms: number, signal: AbortSignal): Promise<void> {
-  for (let waited = 0; waited < ms && !done(); waited += 500) {
+async function waitUntil(done: () => boolean | Promise<boolean>, ms: number, signal: AbortSignal): Promise<void> {
+  for (let waited = 0; waited < ms && !(await done()); waited += 500) {
     if (signal.aborted) throw new Error('Cancelled')
     await new Promise((r) => setTimeout(r, 500))
   }
@@ -375,6 +432,14 @@ function throwIfCancelled(signal: AbortSignal): void {
 async function dropStagedIfCancelled(signal: AbortSignal, staged: string): Promise<void> {
   if (signal.aborted) await rm(staged, { recursive: true, force: true }).catch(() => undefined)
   throwIfCancelled(signal)
+}
+
+/**
+ * Deletes a download that was used. An antivirus scan may hold it for a moment: that must not fail an install whose files
+ * are in place (a failed first install is deleted). What stays is deleted when the job ends, or by cleanDownloads.
+ */
+async function dropFile(file: string): Promise<void> {
+  await rm(file, { force: true }).catch(() => undefined)
 }
 
 /** Runs an NSIS setup or uninstaller silently, retrying the occasional startup crash. */
@@ -411,9 +476,14 @@ function errorText(e: unknown): string {
  * The first usable entry in findUninstallEntry's output: one JSON object per line, with the install location (l),
  * uninstall command (u) and version (v). Pure, for tests.
  */
-export function parseUninstallEntries(out: string | null): { location: string; version: string | null } | null {
+export function parseUninstallEntries(
+  out: string | null,
+  /** Display names in order of preference: an entry under an earlier name wins. Without it, the first usable entry does. */
+  names?: string[]
+): { location: string; version: string | null } | null {
+  const found: { name: string; location: string; version: string | null }[] = []
   for (const line of out?.split(/\r?\n/) ?? []) {
-    let e: { l?: unknown; u?: unknown; v?: unknown }
+    let e: { n?: unknown; l?: unknown; u?: unknown; v?: unknown }
     try {
       e = JSON.parse(line) as typeof e
     } catch {
@@ -423,22 +493,51 @@ export function parseUninstallEntries(out: string | null): { location: string; v
     // electron-builder leaves InstallLocation empty here; the uninstaller sits in the install folder.
     const uninstaller = /^"?([^"]+\.exe)/i.exec(text(e.u))?.[1]
     const location = text(e.l) || (uninstaller ? dirname(uninstaller) : null)
-    if (location) return { location, version: text(e.v) || null }
+    if (!location) continue
+    if (!names) return { location, version: text(e.v) || null }
+    found.push({ name: text(e.n).toLowerCase(), location, version: text(e.v) || null })
+  }
+  for (const name of names ?? []) {
+    const hit = found.find((f) => f.name === name.toLowerCase())
+    if (hit) return { location: hit.location, version: hit.version }
   }
   return null
 }
 
-/** Finds an app installed by its own setup program in the Windows "Installed apps" list. */
-async function findUninstallEntry(displayName: string): Promise<{ location: string; version: string | null } | null> {
+/** The names an installer app can be listed under in Windows' installed apps: the current one first, then the former ones. */
+export function uninstallListNames(spec: Extract<InstallSpec, { kind: 'installer' }>): string[] {
+  return [spec.uninstallName, ...(spec.formerNames ?? [])]
+}
+
+/** The names the app's setup makes shortcuts under: the current one, and the former ones an older setup uses. */
+export function setupShortcutNames(spec: Extract<InstallSpec, { kind: 'installer' }>): string[] {
+  return [spec.shortcutName, ...(spec.formerNames ?? [])]
+}
+
+/**
+ * The file name of the app's uninstaller. electron-builder names it after the program file, which is the catalog's
+ * uninstallName for every app except one that was renamed (formerNames): there the program file kept its old name.
+ */
+export function uninstallerFileName(app: CatalogApp): string {
+  const spec = app.install
+  if (spec.kind !== 'installer') throw new Error(`${app.id} isn't installed by a setup program.`)
+  const program = spec.formerNames?.length ? basename(app.launch.target.replace(/\\/g, '/'), '.exe') : spec.uninstallName
+  return `Uninstall ${program}.exe`
+}
+
+/**
+ * Searches the Windows "Installed apps" list for entries under any of these display names (those of several apps at
+ * once: one PowerShell run, not one per app). Its output is read by parseUninstallEntries, once per app.
+ */
+async function findUninstallEntries(displayNames: string[]): Promise<string | null> {
   // One PowerShell call reads both lists, the per-user one first (it wins when both have the app). Its output is
   // UTF-8: reg.exe's would garble an install path under C:\Users\José.
-  const out = await powershell(
+  return powershell(
     "Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*', " +
       "'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' -ErrorAction SilentlyContinue | " +
-      `Where-Object { $_.DisplayName -eq ${psString(displayName)} } | ` +
-      'ForEach-Object { ConvertTo-Json -Compress @{ l = [string]$_.InstallLocation; u = [string]$_.UninstallString; v = [string]$_.DisplayVersion } }'
+      `Where-Object { @(${displayNames.map(psString).join(', ')}) -contains $_.DisplayName } | ` +
+      'ForEach-Object { ConvertTo-Json -Compress @{ n = [string]$_.DisplayName; l = [string]$_.InstallLocation; u = [string]$_.UninstallString; v = [string]$_.DisplayVersion } }'
   )
-  return parseUninstallEntries(out)
 }
 
 /** Installs, updates, launches and removes the apps in the catalog. */
@@ -462,6 +561,11 @@ export class AppManager {
    * RUNNING_EVERY_MS while the launcher's window is showing (setWatching).
    */
   private found = new Map<string, FoundApp>()
+  /**
+   * What the last real tray probe found for a browser app, so a look where nothing changed does not start a second
+   * PowerShell for it (see lookForRunning). Only a probe that found the tray is kept.
+   */
+  private trayMemo = new Map<string, TrayMemo>()
   private watching = false
   private pollTimer: ReturnType<typeof setTimeout> | null = null
   /** The look in progress: calls made meanwhile share it, so two never run at once. */
@@ -512,8 +616,17 @@ export class AppManager {
   /** The folders that running installs fill, by app. */
   private installDirs = new Map<string, string>()
 
+  /** Every question about an installed app's files goes through this (a drive or share that is off must not hold the launcher up). */
+  private readonly reach: Reach
+  /** What the last look found at each installed app's program file, by its path. A path not looked at yet counts as there. */
+  private seen = new Map<string, Look>()
+  /** The look at the installs in progress, and whether another was asked for while it ran. */
+  private lookRun: Promise<void> | null = null
+  private lookDirty = false
+
   constructor(private readonly o: AppManagerOptions) {
-    this.tools = o.procs ?? realTools
+    this.reach = o.reach ?? new Reach()
+    this.tools = o.procs ?? { ...realTools, realpath: (p) => this.reach.real(p) }
     this.catalog =
       o.catalogCacheDir && o.launcherVersion
         ? new CatalogCache({
@@ -546,6 +659,71 @@ export class AppManager {
     for (const [id, entry] of readLatestCache(cache)) this.latest.set(id, entry)
     loadEtags(await this.o.store.loadCache<Record<string, EtagEntry> | null>('github-etags.json', null))
     void this.cleanDownloads()
+    this.cleanTimer ??= setInterval(() => void this.cleanDownloads(), CLEAN_DOWNLOADS_EVERY_MS)
+    this.cleanTimer.unref?.()
+    // The first window shows "Files missing" from this look. The window waits for it, so it gets only a moment (a drive
+    // that answers takes a few ms): what a slow or dead drive says later comes with the views lookOnce sends.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([
+      this.lookAtInstalls().catch(() => undefined),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, FIRST_LOOK_MS)
+        timer.unref?.()
+      })
+    ])
+    clearTimeout(timer)
+  }
+
+  /**
+   * Looks at the program file of every installed app (each drive or share answers within a limit, see reach.ts) and keeps
+   * what it found for the views' `missing`: a path that is gone or does not answer shows "Files missing", and comes back
+   * when the drive does. Looks asked for while one runs share it, and one asked for after a change gets another look.
+   * Sends the views again when a card's `missing` changed. Never throws.
+   */
+  lookAtInstalls(): Promise<void> {
+    if (this.lookRun) {
+      this.lookDirty = true
+      return this.lookRun
+    }
+    const run: Promise<void> = (async () => {
+      do {
+        this.lookDirty = false
+        await this.lookOnce().catch(() => undefined)
+      } while (this.lookDirty && !this.closing)
+    })().finally(() => {
+      if (this.lookRun === run) this.lookRun = null
+    })
+    this.lookRun = run
+    return run
+  }
+
+  private async lookOnce(): Promise<void> {
+    if (this.closing) return
+    const missingOf = (): Map<string, boolean> => new Map(CATALOG.map((a) => [a.id, this.isMissing(this.o.store.getInstalled(a.id))]))
+    const before = missingOf()
+    const paths = new Set<string>()
+    for (const app of CATALOG) {
+      const info = this.o.store.getInstalled(app.id)
+      if (info && !info.needsSetup) paths.add(info.launchPath)
+    }
+    const found = new Map<string, Look>()
+    await Promise.all([...paths].map(async (p) => found.set(p, await this.reach.look(p))))
+    // Only what is installed now is kept: a path of an app that was removed meanwhile is forgotten.
+    const now = new Set<string>()
+    for (const app of CATALOG) {
+      const info = this.o.store.getInstalled(app.id)
+      if (info) now.add(info.launchPath)
+    }
+    this.seen = new Map([...found].filter(([p]) => now.has(p)))
+    const after = missingOf()
+    if ([...after].some(([id, m]) => m !== before.get(id))) this.o.emitApps(this.views())
+  }
+
+  /** The last look found the program file gone or not answering. Not looked at yet: not missing. */
+  private isMissing(installed: InstalledInfo | null): boolean {
+    if (!installed || installed.needsSetup) return false
+    const look = this.seen.get(installed.launchPath)
+    return look === 'gone' || look === 'silent'
   }
 
   /** Looks for installs made outside the launcher; the window shows them when found. */
@@ -556,6 +734,9 @@ export class AppManager {
     return this.detected
   }
 
+  private cleanTimer: ReturnType<typeof setInterval> | null = null
+
+  /** Deletes old leftovers of downloads. Never while an app is being installed or updated: the job may use such a file. */
   private async cleanDownloads(): Promise<void> {
     const dir = this.o.downloadsDir
     for (const name of await readdir(dir).catch(() => [] as string[])) {
@@ -563,6 +744,8 @@ export class AppManager {
       const s = await stat(file).catch(() => null)
       if (!s?.isFile()) continue
       const maxAge = /\.part(\.json)?$/.test(name) ? PART_MAX_AGE_MS : LEFTOVER_MAX_AGE_MS
+      // (asked for each file: a job may have started meanwhile)
+      if (this.closing || this.hasActiveJobs()) return
       if (Date.now() - s.mtimeMs > maxAge) await rm(file, { force: true }).catch(() => undefined)
     }
   }
@@ -586,7 +769,8 @@ export class AppManager {
       screenshots: this.screenshotUrls(app.id),
       installed,
       // Kept rather than forgotten: a drive that isn't connected, or a folder moved for a moment, comes back.
-      missing: !!installed && !installed.needsSetup && !existsSync(installed.launchPath),
+      // (From the last look at the disk, which is never waited for here: see lookAtInstalls.)
+      missing: this.isMissing(installed),
       // Notes picked for another installed version (it changed since the last check) are left out until the next check.
       latest: latest?.info ? notesForInstalled(latest.info, installed?.version ?? null) : null,
       latestError: latest?.error ?? null,
@@ -692,8 +876,15 @@ export class AppManager {
     return isNewer(latest.version, installed.version)
   }
 
+  /** Sends the views at once, then looks at the disk: the views go out again only if a card's `missing` changed. */
   private changed(): void {
     this.o.emitApps(this.views())
+    void this.lookAtInstalls()
+  }
+
+  /** The sentence for an app whose drive or network share did not answer. */
+  private silentText(app: CatalogApp, path: string): string {
+    return `The drive or network share with ${app.name} doesn't answer (${path}). Connect it, then try again.`
   }
 
   // ---------- Catalog files (README, screenshots, icon) ----------
@@ -756,25 +947,35 @@ export class AppManager {
    * installed-apps list, which is slow, so only the startup check does it.
    */
   private async reconcileInstalls(registry: boolean): Promise<void> {
-    await Promise.all(
+    const checked = await Promise.all(
       CATALOG.map(async (app) => {
-        // A found install whose files are gone may have moved: look for it again.
+        // A found install whose files are gone may have moved: look for it again. One whose drive does not answer has
+        // not moved (a server that is off must not make the launcher forget where the app is).
         const known = this.o.store.getInstalled(app.id)
-        const lost = !!known && !known.managed && !existsSync(known.launchPath)
-        if ((known && !lost) || this.o.store.isDetectHidden(app.id)) return
-
+        const lost = !!known && !known.managed && (await this.reach.look(known.launchPath)) === 'gone'
+        if ((known && !lost) || this.o.store.isDetectHidden(app.id)) return null
         let launchPath: string | null = null
-        let version: string | null = null
         for (const p of app.detect ?? []) {
-          if (existsSync(expandEnv(p))) {
+          if ((await this.reach.look(expandEnv(p))) === 'there') {
             launchPath = expandEnv(p)
             break
           }
         }
+        return { app, known, launchPath }
+      })
+    )
+    const todo: { app: CatalogApp; known: InstalledInfo | null; launchPath: string | null }[] = checked.filter((t) => t !== null)
+    // The apps that need the registry get one search for all of them (none when no app needs it).
+    const names = todo.flatMap((t) => (!t.launchPath && registry && t.app.install.kind === 'installer' ? uninstallListNames(t.app.install) : []))
+    const found = names.length ? await findUninstallEntries([...new Set(names)]) : null
+    await Promise.all(
+      todo.map(async ({ app, known, launchPath: detected }) => {
+        let launchPath = detected
+        let version: string | null = null
         if (!launchPath && registry && app.install.kind === 'installer') {
-          const entry = await findUninstallEntry(app.install.uninstallName)
+          const entry = parseUninstallEntries(found, uninstallListNames(app.install))
           const exe = entry && join(entry.location, app.launch.target)
-          if (exe && existsSync(exe)) {
+          if (exe && (await this.reach.look(exe)) === 'there') {
             launchPath = exe
             version = entry.version ? `v${entry.version}` : null
           }
@@ -1094,17 +1295,40 @@ export class AppManager {
     return null
   }
 
+  /** Stops an action on files that sit on a drive or share that does not answer (a user's action may ask past the back-off). */
+  private async assertAnswers(app: CatalogApp, path: string): Promise<void> {
+    if ((await this.reach.look(path, true)) === 'silent') throw new Error(this.silentText(app, path))
+  }
+
+  /**
+   * Looks at the folder of every other installed app that lies inside `dir`, for assertNothingInside. Made first, so that
+   * the check itself can be made on the current records without waiting. Kept per record, not per folder: an app installed
+   * into the same folder while the looks ran is another record, which was not looked at.
+   */
+  private async looksInside(app: CatalogApp, dir: string): Promise<Map<InstalledInfo, Look>> {
+    const root = `${dir.toLowerCase().replace(/[\\/]+$/, '')}\\`
+    const records: InstalledInfo[] = []
+    for (const a of CATALOG) {
+      const other = a.id === app.id ? undefined : this.o.store.getInstalled(a.id)
+      if (other && other.dir.toLowerCase().startsWith(root)) records.push(other)
+    }
+    const looks = new Map<InstalledInfo, Look>()
+    await Promise.all(records.map(async (r) => looks.set(r, await this.reach.look(r.dir, true))))
+    return looks
+  }
+
   /**
    * Refuses to replace or recycle an app's folder while another installed app lives inside it (an install made
    * before overlapping folders were refused): a portable app's update deletes the old folder, and an uninstall moves
    * all of it to the Recycle Bin.
    */
-  private assertNothingInside(app: CatalogApp, dir: string, what: string): void {
+  private assertNothingInside(app: CatalogApp, dir: string, what: string, looks: Map<InstalledInfo, Look>): void {
     const root = `${dir.toLowerCase().replace(/[\\/]+$/, '')}\\`
-    // An install whose folder is already gone (deleted by hand) has nothing left to lose.
+    // An install whose folder is already gone (deleted by hand) has nothing left to lose. One whose drive did not answer,
+    // or that was not looked at (it was installed there while the looks ran), may still hold files: that counts as inside.
     const inside = CATALOG.filter((a) => {
       const other = a.id === app.id ? undefined : this.o.store.getInstalled(a.id)
-      return !!other && other.dir.toLowerCase().startsWith(root) && existsSync(other.dir)
+      return !!other && other.dir.toLowerCase().startsWith(root) && looks.get(other) !== 'gone'
     })
     if (!inside.length) return
     const names = inside.map((a) => a.name).join(' and ')
@@ -1123,6 +1347,7 @@ export class AppManager {
   async cancelAll(): Promise<void> {
     // The window stays usable while this waits; an install started now would be cut off by the quit.
     this.closing = true
+    if (this.cleanTimer) clearInterval(this.cleanTimer)
     this.stopFollowing()
     this.setWatching(false)
     const running = [...this.jobs.values()]
@@ -1249,11 +1474,15 @@ export class AppManager {
       if (info.held) {
         throw new Error(`${app.name} is held at ${info.versionLabel ?? info.version ?? 'its version'}. Release the hold first to update or reinstall it.`)
       }
+      await this.assertAnswers(app, info.dir)
+      await this.assertNoWorkflow(appId)
       await this.assertNotRunning(app, info, 'update')
+      // Looked at before the check, which then needs no waiting.
+      const looks = app.install.kind !== 'source' ? await this.looksInside(app, info.dir) : new Map<InstalledInfo, Look>()
       this.unchanged(app, info)
       // A portable app's update replaces the whole folder, and a setup program's update runs the old uninstaller,
       // which empties it (electron-builder's NSIS RMDir /r); git and the source archive only add to it.
-      if (app.install.kind !== 'source') this.assertNothingInside(app, info.dir, 'updating it replaces that folder and')
+      if (app.install.kind !== 'source') this.assertNothingInside(app, info.dir, 'updating it replaces that folder and', looks)
       this.startUpdate(app, info)
     } finally {
       release()
@@ -1364,9 +1593,12 @@ export class AppManager {
       if (app.install.kind === 'source' && (!picked.srcTag || !picked.srcSha)) {
         throw new Error(`${offer.version} can't be installed: it has no source tag.`)
       }
+      await this.assertAnswers(app, info.dir)
+      await this.assertNoWorkflow(appId)
       await this.assertNotRunning(app, info, 'install another version')
+      const looks = app.install.kind !== 'source' ? await this.looksInside(app, info.dir) : new Map<InstalledInfo, Look>()
       this.unchanged(app, info)
-      if (app.install.kind !== 'source') this.assertNothingInside(app, info.dir, 'installing another version replaces that folder and')
+      if (app.install.kind !== 'source') this.assertNothingInside(app, info.dir, 'installing another version replaces that folder and', looks)
       const opts = this.updateOptions(info)
       this.startJob(appId, 'install-version', (ctx) => this.runInstall(ctx, app, opts, info, picked))
     } finally {
@@ -1406,6 +1638,13 @@ export class AppManager {
     try {
       const info = this.o.store.getInstalled(appId)
       if (!info?.managed) throw new Error(`${app.name} wasn't installed by the launcher.`)
+      await this.assertNoWorkflow(appId)
+      // The setup steps run in the folder: without it they fail with "spawn cmd.exe ENOENT".
+      const there = await this.reach.look(info.dir, true)
+      if (there === 'silent') throw new Error(this.silentText(app, info.dir))
+      if (there === 'gone') {
+        throw new Error(`${app.name}'s folder ${info.dir} is missing. If it is on another drive, connect that drive. If it is gone, uninstall ${app.name} here and install it again.`)
+      }
       await this.assertNotRunning(app, info, 'repair')
       this.unchanged(app, info)
       this.startJob(appId, 'repair', async (ctx) => {
@@ -1436,11 +1675,22 @@ export class AppManager {
    */
   private async assertNotRunning(app: CatalogApp, info: InstalledInfo, then: string): Promise<void> {
     if (this.isRunning(app.id)) throw new Error(`Close ${app.name} first, then ${then}.`)
-    if (!existsSync(info.dir)) return
+    // A folder that is gone has nothing running from it. One that does not answer may: the list of programs comes from
+    // Windows, not from the share, so it is still asked.
+    if ((await this.reach.look(info.dir, true)) === 'gone') return
     const programs = await programsRunningFrom(info.dir)
     if (programs.length) {
       throw new Error(`${app.name} is still running (${programs.join(', ')} from its folder). Close it first, then ${then}.`)
     }
+  }
+
+  /**
+   * Refuses to change an app that a running workflow uses. Asked after reserve(): a workflow that starts meanwhile looks
+   * at isBusy, so the two can't both go ahead.
+   */
+  private async assertNoWorkflow(appId: string): Promise<void> {
+    const reason = await this.o.workflowBlocks?.(appId)
+    if (reason) throw new Error(reason)
   }
 
   /** Installs missing prerequisites with winget; stops the job if any are still missing. */
@@ -1493,7 +1743,7 @@ export class AppManager {
       ctx.set({ phase: 'installing', label: 'Installing…', progress: null })
       await mkdir(dirname(dir), { recursive: true })
       await swapInto(staged, dir)
-      await rm(zip, { force: true })
+      await dropFile(zip)
       launchPath = join(dir, rel)
       method = 'zip'
     } else if (spec.kind === 'installer') {
@@ -1509,11 +1759,18 @@ export class AppManager {
       const code = await runSetupProgram([setup, '/S', '/currentuser', `/D="${dir}"`], ctx)
       if (code !== 0) throw new Error(`The setup program exited with code ${code}.`)
       launchPath = join(dir, app.launch.target)
-      await waitUntil(() => existsSync(launchPath), 30_000, ctx.signal)
-      if (!existsSync(launchPath)) throw new Error(`Setup finished, but ${launchPath} wasn't created.`)
+      await waitUntil(async () => (await this.reach.look(launchPath, true)) === 'there', 30_000, ctx.signal)
+      const created = await this.reach.look(launchPath, true)
+      if (created === 'silent') throw new Error(this.silentText(app, launchPath))
+      if (created === 'gone') throw new Error(`Setup finished, but ${launchPath} wasn't created.`)
       // The setup program makes its own shortcuts; the launcher's options decide which ones exist.
-      for (const lnk of foreignShortcutPaths(spec.shortcutName)) await removeShortcut(lnk)
-      await rm(setup, { force: true })
+      for (const name of setupShortcutNames(spec)) {
+        for (const lnk of foreignShortcutPaths(name)) {
+          // The app is installed by now: a shortcut another program holds open isn't worth undoing that for.
+          await removeShortcut(lnk).catch((e) => ctx.log(`Warning: couldn't remove ${lnk}: ${errorText(e)}`))
+        }
+      }
+      await dropFile(setup)
       method = 'installer'
     } else {
       const fetched = picked ? await this.fetchSourceVersion(ctx, app, dir, prev, picked) : await this.fetchSource(ctx, app, dir, prev)
@@ -1599,6 +1856,15 @@ export class AppManager {
     if (opts.launchAfter) await this.launch(app.id, true).catch((e) => ctx.log(`Couldn't start it: ${errorText(e)}`))
   }
 
+  /**
+   * The install's files are the ones its .git folder says. Not after an update from the source archive (git was missing, or
+   * did not answer in time): that wrote newer files over the clone, which git takes for local changes and refuses to
+   * update. Such an install stays with archives.
+   */
+  private async followsGit(info: InstalledInfo): Promise<boolean> {
+    return info.method !== 'archive' && (await this.reach.look(join(info.dir, '.git'), true)) === 'there'
+  }
+
   /** Gets the repository: git clone/pull when git is available, otherwise the source archive. */
   private async fetchSource(
     ctx: JobContext,
@@ -1608,9 +1874,7 @@ export class AppManager {
   ): Promise<{ version: string; method: 'git' | 'archive' }> {
     if (!app.repo) throw new Error("This app isn't published on GitHub yet.")
     const hasGit = !!(await capture('git', ['--version']))
-    const gitDir = existsSync(join(dir, '.git'))
-
-    if (hasGit && (prev ? gitDir : true)) {
+    if (hasGit && (prev ? await this.followsGit(prev) : true)) {
       const url = `https://github.com/${app.repo}.git`
       if (prev) {
         ctx.set({ phase: 'downloading', label: 'Pulling the latest changes…', progress: null })
@@ -1619,6 +1883,7 @@ export class AppManager {
         ctx.set({ phase: 'downloading', label: 'Cloning the repository…', progress: null })
         await mkdir(dir, { recursive: true })
         ctx.log(`> git clone --depth 1 --branch ${app.branch} ${url}`)
+        await this.assertAnswers(app, dir)
         const code = await runCommand(['git', 'clone', '--progress', '--depth', '1', '--branch', app.branch, url, '.'], {
           cwd: dir,
           signal: ctx.signal,
@@ -1687,17 +1952,19 @@ export class AppManager {
     } finally {
       await rm(old, { recursive: true, force: true }).catch(() => undefined)
     }
-    await rm(zip, { force: true })
+    await dropFile(zip)
   }
 
   /** The commands of a git install, run in its folder with their output in the job's log. */
   private gitTools(ctx: JobContext, dir: string): GitTools {
     return {
-      run: (step) => {
+      run: async (step) => {
         ctx.log(`> ${step.join(' ')}`)
+        await this.assertAnswers(this.app(ctx.appId), dir)
         return runCommand(step, { cwd: dir, signal: ctx.signal, onLine: ctx.log })
       },
-      capture: (args) => capture('git', ['-C', dir, ...args], 30_000),
+      // Only stdout: a warning on stderr (a config file git can't read) must not pass for "local changes".
+      capture: (args) => capture('git', ['-C', dir, ...args], 30_000, undefined, true),
       log: ctx.log
     }
   }
@@ -1715,7 +1982,7 @@ export class AppManager {
     picked: PickedVersion
   ): Promise<{ version: string; method: 'git' | 'archive' }> {
     if (!app.repo || !picked.srcTag || !picked.srcSha || !prev) throw new Error(`${picked.version} can't be installed: it has no source tag.`)
-    if ((await capture('git', ['--version'])) && existsSync(join(dir, '.git'))) {
+    if ((await capture('git', ['--version'])) && (await this.followsGit(prev))) {
       ctx.set({ phase: 'downloading', label: `Installing ${picked.version}…`, progress: null })
       await gitRollback(this.gitTools(ctx, dir), dir, `https://github.com/${app.repo}.git`, picked.srcTag, app.branch)
       const sha = await capture('git', ['-C', dir, 'rev-parse', 'HEAD'])
@@ -1737,7 +2004,7 @@ export class AppManager {
     }
     const zip = await this.fetchFile(ctx, sourceArchiveUrl(app.repo, picked.srcTag), `${app.id}-${picked.srcTag}.zip`, null, `Downloading ${picked.version}`)
     await this.unpackSource(ctx, dir, zip, prev, installedZip)
-    await rm(installedZip, { force: true })
+    await dropFile(installedZip)
     return { version: picked.srcSha, method: 'archive' }
   }
 
@@ -1746,6 +2013,8 @@ export class AppManager {
     for (const step of app.install.setup) {
       ctx.set({ phase: 'setup', label: `${step.label}…`, progress: null })
       ctx.log(`> ${step.run.join(' ')}`)
+      // Starting a program in a folder that does not answer would hold the whole launcher up.
+      await this.assertAnswers(app, info.dir)
       const code = await runCommand(step.run, { cwd: info.dir, signal: ctx.signal, onLine: ctx.log })
       if (code !== 0) throw new Error(`${step.label} failed (exit code ${code}). See the log for details.`)
     }
@@ -1763,7 +2032,7 @@ export class AppManager {
       // Extracting goes straight into the app's folder, so a Cancel that came before it must stop it from starting.
       throwIfCancelled(ctx.signal)
       await extractZip(zip, join(dir, c.dest), (f) => ctx.set({ progress: f }))
-      await rm(zip, { force: true })
+      await dropFile(zip)
     }
   }
 
@@ -1779,7 +2048,7 @@ export class AppManager {
   // ---------- Shortcuts ----------
 
   private async shortcutIcon(app: CatalogApp, info: InstalledInfo): Promise<string | undefined> {
-    if (app.launch.icon && existsSync(join(info.dir, app.launch.icon))) return join(info.dir, app.launch.icon)
+    if (app.launch.icon && (await this.reach.look(join(info.dir, app.launch.icon), true)) === 'there') return join(info.dir, app.launch.icon)
     if (/\.exe$/i.test(info.launchPath) && !/pythonw?\.exe$/i.test(info.launchPath)) return info.launchPath
     // Batch files and scripts have no icon of their own; use a copy of the catalog icon.
     const src = join(this.o.catalogDir, app.id, 'icon.ico')
@@ -1856,13 +2125,23 @@ export class AppManager {
    */
   async launch(appId: string, fromJob = false, background = false): Promise<void> {
     const app = this.app(appId)
-    const info = this.o.store.getInstalled(appId)
-    if (!info) throw new Error(`${app.name} isn't installed.`)
+    const first = this.o.store.getInstalled(appId)
+    if (!first) throw new Error(`${app.name} isn't installed.`)
     // Its files may be half replaced or on their way to the Recycle Bin, and a running copy would stop the job.
     if (!fromJob && this.busy(appId)) throw new Error(`Wait for ${app.name} to finish installing, updating or uninstalling.`)
     if (this.held.has(appId)) throw new Error(`The launcher is restoring ${app.name}'s settings: start it again in a moment.`)
-    if (info.needsSetup) throw new Error(`${app.name}'s setup didn't finish. Use Repair to run it again.`)
-    if (!existsSync(info.launchPath)) throw new Error(`${info.launchPath} is missing. Reinstall ${app.name}.`)
+    if (first.needsSetup) throw new Error(`${app.name}'s setup didn't finish. Use Repair to run it again.`)
+    const there = await this.reach.look(first.launchPath, true)
+    if (there === 'silent') throw new Error(this.silentText(app, first.launchPath))
+    if (there === 'gone') throw new Error(`${first.launchPath} is missing. Reinstall ${app.name}.`)
+    // The look waited: what was checked above may have changed meanwhile (a job, a settings restore, an uninstall).
+    if (!fromJob && this.busy(appId)) throw new Error(`Wait for ${app.name} to finish installing, updating or uninstalling.`)
+    if (this.held.has(appId)) throw new Error(`The launcher is restoring ${app.name}'s settings: start it again in a moment.`)
+    // The record read again: another one for the same program file (a label change, say) is fine, a different file is not.
+    const info = this.o.store.getInstalled(appId)
+    if (!info) throw new Error(`${app.name} isn't installed.`)
+    if (info.launchPath !== first.launchPath || info.needsSetup) throw new Error(`${app.name} changed meanwhile. Try again.`)
+    // From here to the start nothing waits, so two starts sent together can't both get through (see below).
     // A clock that never goes back: a corrected system time must not hold an app back.
     const now = performance.now()
     const last = this.startedAt.get(appId)
@@ -1924,12 +2203,11 @@ export class AppManager {
     if (!info) return `${app.name} isn't installed. Install it, then send again.`
     if (this.busy(appId)) return `Wait for ${app.name} to finish installing, updating or uninstalling, then send again.`
     if (info.needsSetup) return `${app.name}'s setup didn't finish. Use Repair to run it again.`
-    // Not existsSync: a drive that does not answer would stop the whole launcher, and the caller has a time limit.
-    const there = await stat(info.launchPath).then(
-      () => true,
-      (e) => !['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '')
-    )
-    if (!there) return `${info.launchPath} is missing. Reinstall ${app.name}.`
+    // Not existsSync or a plain stat: a drive that does not answer would stop the launcher or hold a file thread, and the
+    // caller has a time limit. A look gives up after a few seconds.
+    const there = await this.reach.look(info.launchPath, true)
+    if (there === 'silent') return `The drive or network share with ${app.name} doesn't answer (${info.launchPath}). Connect it, then send again.`
+    if (there === 'gone') return `${info.launchPath} is missing. Reinstall ${app.name}.`
     // Only a version that can receive has this file (a source install's version is a commit, which does not tell).
     let data: unknown = null
     if (app.receives) {
@@ -1965,18 +2243,21 @@ export class AppManager {
   async runsNowAll(appIds: readonly string[]): Promise<Map<string, boolean | null>> {
     const out = new Map<string, boolean | null>()
     const targets: RunTarget[] = []
+    const real = await this.realPaths(this.installPaths())
     for (const id of appIds) {
-      const target = this.running.has(id) ? null : this.targetOf(id)
+      const target = this.running.has(id) ? null : this.targetOf(id, real)
       if (!target) out.set(id, this.running.has(id))
       else if (!targetUsable(target) || (!target.managed && !target.exe)) out.set(id, null)
       else targets.push(target)
     }
     if (!targets.length) return out
     const procs = await this.tools.list(targets.flatMap(targetDirs))
-    const owned = procs && this.ownPrograms(procs, targets)
+    const owned = procs && this.ownPrograms(procs, targets, real)
+    // Once: from the real paths of every installed app.
+    const installs = this.installs(real)
     for (const t of targets) {
       // Apps in one folder own no program by rule, so "owns none" says nothing there once something runs in it.
-      const unclear = !procs || (foldersAround(t, this.installs()).shared && procs.some((p) => targetDirs(t).some((d) => insideDir(p.path, d))))
+      const unclear = !procs || (foldersAround(t, installs).shared && procs.some((p) => targetDirs(t).some((d) => insideDir(p.path, d))))
       out.set(t.id, unclear ? null : (owned!.get(t.id)?.length ?? 0) > 0)
     }
     return out
@@ -2012,6 +2293,14 @@ export class AppManager {
     this.held = new Set(appIds ?? [])
   }
 
+  /**
+   * Clean up or a settings restore is at work, for this app or for all, or a Stop of this app is under way: no workflow may
+   * start meanwhile (flow.ts). (A Stop is marked before it asks whether a workflow uses the app: one of the two sees the other.)
+   */
+  holdsWorkflows(appId: string): boolean {
+    return this.locked !== null || this.held.has(appId) || this.stopRuns.has(appId)
+  }
+
   /** True while this app is being installed, updated, repaired or removed, or about to be (the Maintenance page's Clean up waits for it). */
   isBusy(appId: string): boolean {
     return this.busy(appId)
@@ -2028,10 +2317,14 @@ export class AppManager {
     try {
       const info = this.o.store.getInstalled(appId)
       if (!info) throw new Error(`${app.name} isn't installed.`)
+      await this.assertNoWorkflow(appId)
       if (info.managed) await this.assertNotRunning(app, info, 'uninstall it')
+      // The folders of the apps inside this one are looked at first, so that the check below, which has to be the last
+      // thing before the start, can be made on the current records without waiting.
+      const looks = info.managed ? await this.looksInside(app, info.dir) : new Map<InstalledInfo, Look>()
       this.unchanged(app, info)
       // Checked last, after the waiting: an app may have been located inside the folder meanwhile.
-      if (info.managed) this.assertNothingInside(app, info.dir, 'uninstalling it recycles that folder and')
+      if (info.managed) this.assertNothingInside(app, info.dir, 'uninstalling it recycles that folder and', looks)
       this.startUninstall(app, info)
     } finally {
       release()
@@ -2044,18 +2337,22 @@ export class AppManager {
       ctx.set({ phase: 'removing', label: 'Removing…' })
       if (info.managed) {
         if (app.install.kind === 'installer') {
-          const uninstaller = join(info.dir, `Uninstall ${app.install.uninstallName}.exe`)
-          if (existsSync(uninstaller)) {
+          const uninstaller = join(info.dir, uninstallerFileName(app))
+          if ((await this.reach.look(uninstaller, true)) === 'there') {
             ctx.set({ label: 'Running the uninstaller…' })
             ctx.log(`> ${basename(uninstaller)} /S /currentuser`)
             const code = await runSetupProgram([uninstaller, '/S', '/currentuser'], ctx)
             // Its leftovers are recycled below either way; the code says why Windows may still list the app.
             if (code !== 0) ctx.log(`Warning: the uninstaller exited with code ${code}.`)
             // NSIS uninstallers copy themselves to %TEMP% and return at once; wait for the files to go.
-            await waitUntil(() => !existsSync(info.launchPath), 60_000, ctx.signal)
+            await waitUntil(async () => (await this.reach.look(info.launchPath, true)) !== 'there', 60_000, ctx.signal)
           }
         }
-        if (existsSync(info.dir)) {
+        const folder = await this.reach.look(info.dir, true)
+        if (folder === 'silent') {
+          // Nothing can be moved from a drive that does not answer; the shortcuts and the record still go.
+          ctx.log(`${info.dir} didn't answer (the drive or network share may be off), so its files stay there.`)
+        } else if (folder === 'there') {
           if (ctx.signal.aborted) throw new Error('Cancelled')
           ctx.set({ label: 'Moving the files to the Recycle Bin…' })
           ctx.log(`Recycling ${info.dir}`)
@@ -2085,7 +2382,9 @@ export class AppManager {
   /** Registers a program the user picked as this app's install. */
   async locate(appId: string, file: string): Promise<void> {
     const app = this.app(appId)
-    if (!existsSync(file)) throw new Error(`${file} doesn't exist.`)
+    const there = await this.reach.look(file, true)
+    if (there === 'silent') throw new Error(this.silentText(app, file))
+    if (there === 'gone') throw new Error(`${file} doesn't exist.`)
     if (!/\.(exe|bat|cmd)$/i.test(file)) throw new Error('Pick the program file (.exe or .bat).')
     // An install that is running would replace this record when it ends.
     if (this.busy(appId)) throw new Error(`Wait for ${app.name} to finish installing.`)
@@ -2106,15 +2405,43 @@ export class AppManager {
    * or not the app can be recognised by its programs: what runs under a folder nested inside another app's belongs to
    * the nested one, and two apps in one folder cannot be told apart.
    */
-  private installs(): Install[] {
+  private installs(realOf: RealOf): Install[] {
     const list: Install[] = []
     for (const app of CATALOG) {
       const dir = this.o.store.getInstalled(app.id)?.dir
       if (!dir) continue
-      const real = this.tools.realpath(dir)
+      const real = realOf(dir)
       list.push({ id: app.id, dirs: real && real.toLowerCase() !== dir.toLowerCase() ? [dir, real] : [dir] })
     }
     return list
+  }
+
+  /** The paths whose real path the running-apps code needs: every installed app's folder and program file. */
+  private installPaths(): string[] {
+    const paths: string[] = []
+    for (const app of CATALOG) {
+      const info = this.o.store.getInstalled(app.id)
+      if (!info?.dir) continue
+      paths.push(info.dir)
+      if (/\.exe$/i.test(info.launchPath)) paths.push(info.launchPath)
+    }
+    return paths
+  }
+
+  /**
+   * The real paths of these (each asked once, together, through Reach: a path on a drive that does not answer is null after a
+   * few seconds, and never freezes the launcher). The answer is a lookup, so the decisions made from it stay synchronous
+   * and made on one set of answers. A path that was not asked for is null: what is not known is never trusted. Programs
+   * the launcher might end or close are asked about again each time, right before they are acted on.
+   */
+  private async realPaths(paths: Iterable<string>): Promise<RealOf> {
+    const got = new Map<string, string | null>()
+    await Promise.all(
+      [...new Set(paths)].map(async (p) => {
+        got.set(p, await Promise.resolve(this.tools.realpath(p)).then((r) => r ?? null, () => null))
+      })
+    )
+    return (p) => got.get(p) ?? null
   }
 
   /**
@@ -2122,21 +2449,21 @@ export class AppManager {
    * folder, which must lie at least two levels below a drive; an install made outside the launcher only by its own
    * program file (an .exe) and what that started inside its folder.
    */
-  private runTargets(): RunTarget[] {
+  private runTargets(real: RealOf): RunTarget[] {
     const list: RunTarget[] = []
     for (const app of CATALOG) {
-      const t = this.targetOf(app.id)
+      const t = this.targetOf(app.id, real)
       if (t && targetUsable(t)) list.push(t)
     }
     return list
   }
 
-  private targetOf(id: string): RunTarget | null {
+  private targetOf(id: string, realOf: RealOf): RunTarget | null {
     const info = this.o.store.getInstalled(id)
     if (!info?.dir) return null
     const exe = /\.exe$/i.test(info.launchPath) ? info.launchPath : null
-    const real = this.tools.realpath(info.dir)
-    const realExe = exe ? this.tools.realpath(exe) : null
+    const real = realOf(info.dir)
+    const realExe = exe ? realOf(exe) : null
     return {
       id,
       dir: info.dir,
@@ -2153,6 +2480,7 @@ export class AppManager {
     this.watchSet = true
     const changed = on !== this.watching
     this.watching = on
+    if (changed) this.tools.keep?.(on && !this.closing)
     if (!on) {
       if (this.pollTimer) clearTimeout(this.pollTimer)
       this.pollTimer = null
@@ -2196,6 +2524,9 @@ export class AppManager {
   pollRunning(): Promise<void> {
     if (this.pollRun) return this.pollRun
     const run: Promise<void> = (async () => {
+      // The files of the installed apps are looked at alongside, not waited for: a drive that does not answer must not
+      // hold up what the other apps are doing.
+      void this.lookAtInstalls()
       if (await this.lookForRunning()) await this.lookForRunning()
     })().finally(() => {
       if (this.pollRun === run) this.pollRun = null
@@ -2217,8 +2548,8 @@ export class AppManager {
   }
 
   /** The apps' own programs from a listing (see assignProcesses). */
-  private ownPrograms(procs: ProcInfo[], targets: RunTarget[]): Map<string, ProcInfo[]> {
-    return assignProcesses(this.withoutSelf(procs), targets, this.installs())
+  private ownPrograms(procs: ProcInfo[], targets: RunTarget[], real: RealOf): Map<string, ProcInfo[]> {
+    return assignProcesses(this.withoutSelf(procs), targets, this.installs(real))
   }
 
   /**
@@ -2266,13 +2597,15 @@ export class AppManager {
   private async lookForRunning(): Promise<boolean> {
     const startedAt = performance.now()
     const gens = new Map(this.stopGen)
-    const targets = this.runTargets()
+    const real = await this.realPaths(this.installPaths())
+    const targets = this.runTargets(real)
     const next = new Map<string, FoundApp>()
     if (targets.length) {
       const procs = await this.tools.list(targets.flatMap(targetDirs))
       if (!procs) {
         // A list that can't be read says nothing about what runs (what was known stays), but its page addresses are
-        // not to be trusted any more.
+        // not to be trusted any more. Nor is what the trays' probes found.
+        this.trayMemo.clear()
         let cleared = false
         for (const [id, f] of this.found) {
           if (!f.browserUrl) continue
@@ -2282,24 +2615,53 @@ export class AppManager {
         if (cleared) this.changed()
         return false
       }
-      const owned = this.ownPrograms(procs, targets)
+      const owned = this.ownPrograms(procs, targets, real)
+      // An app that is not running any more has nothing to remember.
+      for (const id of [...this.trayMemo.keys()]) if (!owned.has(id)) this.trayMemo.delete(id)
       const asks: { id: string; port: number; names: TrayNames }[] = []
+      // Apps whose tray was found at an earlier look and whose programs, install and ports are still the same: no probe.
+      const remembered = new Map<string, TrayMemo>()
+      const keys = new Map<string, { programs: string | null; dir: string; ports: number[] }>()
       for (const [id, list] of owned) {
-        next.set(id, { browserUrl: null, port: null, dir: this.o.store.getInstalled(id)?.dir ?? '' })
+        const dir = this.o.store.getInstalled(id)?.dir ?? ''
+        next.set(id, { browserUrl: null, port: null, dir })
         const app = findApp(id)
         if (!app?.webui) continue
-        for (const port of await this.trayPorts(app, list)) asks.push({ id, port, names: trayNames(app.webui.trayName, port) })
+        const ports = await this.trayPorts(app, list)
+        const programs = programsKey(list)
+        keys.set(id, { programs, dir, ports })
+        const memo = this.trayMemo.get(id)
+        if (memo && programs !== null && memo.programs === programs && memo.dir === dir && sameList(memo.ports, ports) && performance.now() - memo.at < TRAY_MEMO_MS) {
+          remembered.set(id, memo)
+          continue
+        }
+        for (const port of ports) asks.push({ id, port, names: trayNames(app.webui.trayName, port) })
       }
       const states = asks.length ? await this.tools.trays(asks.map((a) => a.names)) : []
+      const probedAt = performance.now()
       await Promise.all(
         [...next].map(async ([id, found]) => {
-          const i = asks.findIndex((a, k) => a.id === id && trayPresent(states?.[k]))
-          if (i < 0) return
-          const port = asks[i].port
+          const memo = remembered.get(id)
+          const i = memo ? -1 : asks.findIndex((a, k) => a.id === id && trayPresent(states?.[k]))
+          if (!memo && i < 0) {
+            // A probe that failed or found no tray is never remembered.
+            this.trayMemo.delete(id)
+            return
+          }
+          const port = memo ? memo.port : asks[i].port
           found.port = port
-          if (statusPageAnswers(await this.tools.status(port))) found.browserUrl = browserUrl(port)
+          if (statusPageAnswers(await this.tools.status(port))) {
+            found.browserUrl = browserUrl(port)
+            const key = keys.get(id)
+            if (!memo && key?.programs != null) this.trayMemo.set(id, { ...key, programs: key.programs, port, at: probedAt })
+          } else {
+            // The page does not answer: the next look probes again.
+            this.trayMemo.delete(id)
+          }
         })
       )
+    } else {
+      this.trayMemo.clear()
     }
     this.pollStartedAt = startedAt
     // An app stopped since this look began: the look saw it as it was.
@@ -2308,6 +2670,7 @@ export class AppManager {
       if (gen === (gens.get(id) ?? 0)) continue
       overtaken = true
       next.delete(id)
+      this.trayMemo.delete(id)
     }
     const same =
       next.size === this.found.size &&
@@ -2334,8 +2697,9 @@ export class AppManager {
   }
 
   /** The installed window app as a Stop sees it, or the plain reason it can't be stopped from here. */
-  private stopTarget(app: CatalogApp): RunTarget {
-    const t = this.targetOf(app.id)
+  private async stopTarget(app: CatalogApp): Promise<RunTarget> {
+    const real = await this.realPaths(this.installPaths())
+    const t = this.targetOf(app.id, real)
     if (!t) throw new Error(`${app.name} isn't installed.`)
     if (!targetUsable(t)) {
       throw new Error(`${app.name}'s folder is a whole drive or sits directly on one, so its programs can't be told from the rest. Close it yourself.`)
@@ -2344,7 +2708,7 @@ export class AppManager {
       throw new Error(`${app.name} was added by hand and starts from a batch file, so its programs can't be told from the rest. Close it yourself.`)
     }
     if (!t.canonical) throw new Error(`Can't tell where ${app.name}'s folder really is, so its programs can't be told from the rest. Close it yourself.`)
-    if (foldersAround(t, this.installs()).shared) {
+    if (foldersAround(t, this.installs(real)).shared) {
       throw new Error(`${app.name} shares its folder with another app (shared folder), so their programs can't be told apart. Close it yourself.`)
     }
     return t
@@ -2356,14 +2720,14 @@ export class AppManager {
    * other app (a .bat, pythonw.exe) only by owning a window in its folder, which allows a polite close and nothing more.
    * An install made by hand never gets a Force stop.
    */
-  private windowMode(app: CatalogApp): { match: ((p: ProcInfo) => boolean) | null; force: boolean } {
+  private windowMode(app: CatalogApp, real: RealOf): { match: ((p: ProcInfo) => boolean) | null; force: boolean } {
     const info = this.o.store.getInstalled(app.id)
     const cls = windowStopClass(app, !!info?.managed)
     const launch = info?.launchPath ?? ''
     if (!cls.exe || !/\.exe$/i.test(launch)) return { match: null, force: false }
-    const realExe = this.tools.realpath(launch)
+    const realExe = real(launch)
     const match = (p: ProcInfo): boolean => {
-      const rp = this.tools.realpath(p.path)
+      const rp = real(p.path)
       return !!realExe && !!rp && sameFile(rp, realExe)
     }
     return { match, force: cls.force }
@@ -2375,22 +2739,29 @@ export class AppManager {
    * whoever it belongs to now). Throws when the programs can't be listed.
    */
   private async programsOf(app: CatalogApp, target: RunTarget): Promise<{ own: ProcInfo[]; raw: ProcInfo[] }> {
-    const targets = this.runTargets()
+    const real = await this.realPaths(this.installPaths())
+    const targets = this.runTargets(real)
     if (!targets.some((t) => t.id === app.id)) targets.push(target)
     const procs = await this.tools.list(targets.flatMap(targetDirs), true)
     if (!procs) throw new Error("Couldn't read which programs are running. Try again in a moment.")
-    const own = assignProcesses(this.withoutSelf(procs), targets, this.installs()).get(app.id) ?? []
+    const own = assignProcesses(this.withoutSelf(procs), targets, this.installs(real)).get(app.id) ?? []
     return { own, raw: procs }
+  }
+
+  /** The real paths of the installed apps' own files and of these programs. */
+  private realFor(programs: ProcInfo[]): Promise<RealOf> {
+    return this.realPaths([...this.installPaths(), ...programs.map((p) => p.path)])
   }
 
   /** A browser app's programs, only to show them and to read its tray's --port: null when they can't be listed. */
   private async browserPrograms(app: CatalogApp): Promise<ProcInfo[] | null> {
-    const t = this.targetOf(app.id)
+    const real = await this.realPaths(this.installPaths())
+    const t = this.targetOf(app.id, real)
     if (!t || !targetUsable(t)) return []
-    const targets = this.runTargets()
+    const targets = this.runTargets(real)
     if (!targets.some((x) => x.id === app.id)) targets.push(t)
     const procs = await this.tools.list(targets.flatMap(targetDirs)).catch(() => null)
-    return procs ? (this.ownPrograms(procs, targets).get(app.id) ?? []) : null
+    return procs ? (this.ownPrograms(procs, targets, real).get(app.id) ?? []) : null
   }
 
   /**
@@ -2442,9 +2813,10 @@ export class AppManager {
 
   /** The Stop question of a window app, with its plan. */
   private async describeWindow(app: CatalogApp): Promise<{ info: StopInfo; plan: WindowPlan; target: RunTarget; own: ProcInfo[] }> {
-    const target = this.stopTarget(app)
-    const mode = this.windowMode(app)
+    const target = await this.stopTarget(app)
     const { own } = await this.programsOf(app, target)
+    // The programs' real paths are asked after the listing, for these programs.
+    const mode = this.windowMode(app, await this.realFor(own))
     const plan = windowPlan(own, mode.match)
     const info: StopInfo = {
       kind: 'window',
@@ -2490,6 +2862,8 @@ export class AppManager {
   /** What the Stop question needs: what runs, and for a browser app its tray and whether a job runs. */
   async stopInfo(appId: string): Promise<StopInfo> {
     const app = this.app(appId)
+    // (said at once: the stop itself is refused below as well)
+    await this.assertNoWorkflow(appId)
     if (stopKind(app) === 'browser') return this.askBrowser(appId, await this.describeBrowser(app))
     return this.askWindow(appId, await this.describeWindow(app))
   }
@@ -2511,9 +2885,14 @@ export class AppManager {
    */
   async stop(appId: string, force = false, confirmId: string | null = null): Promise<StopResult> {
     const app = this.app(appId)
-    if (stopKind(app) === 'window') this.stopTarget(app)
     const earlier = this.stopRuns.get(appId)
-    const run = (earlier ? earlier.catch(() => undefined) : Promise.resolve()).then(() => this.stopNow(app, force, confirmId))
+    // Registered below in this same turn (before anything waits): holdsWorkflows must see a Stop that has begun.
+    const run = (earlier ? earlier.catch(() => undefined) : Promise.resolve())
+      // A window app that can't be stopped from here says why first (this waits for the real paths of its folder).
+      .then(() => (stopKind(app) === 'window' ? this.stopTarget(app).then(() => undefined) : undefined))
+      // A workflow's step runs the app's own programs: they are never stopped from here. Asked right before the stop.
+      .then(() => this.assertNoWorkflow(appId))
+      .then(() => this.stopNow(app, force, confirmId))
     const tail = run.catch(() => undefined).finally(() => {
       if (this.stopRuns.get(appId) === tail) this.stopRuns.delete(appId)
     })
@@ -2601,8 +2980,9 @@ export class AppManager {
 
   private async stopWindow(app: CatalogApp, force: boolean, confirmId: string | null): Promise<StopResult> {
     const none: StopResult = { stopped: true, remaining: [], canForce: false, leftRunning: [] }
-    const mode = this.windowMode(app)
-    if (force && !mode.force) throw new Error(`${app.name} can't be forced to stop from here. Close it yourself.`)
+    // Whether a Force stop is possible does not depend on any real path.
+    const canForce = this.windowMode(app, NO_REAL).force
+    if (force && !canForce) throw new Error(`${app.name} can't be forced to stop from here. Close it yourself.`)
     const d = await this.describeWindow(app)
     const { plan, target } = d
     const rec = this.recordOf(app.id, confirmId)
@@ -2621,19 +3001,30 @@ export class AppManager {
       return { ...none, stopped: false, needsConfirm: this.askWindow(app.id, d) }
     }
     // No window to ask: there is no clean close; Force stop is the way where it is possible.
-    if (!force && !plan.canClose) return { ...none, stopped: false, remaining: programNames(plan.targets), canForce: mode.force }
+    if (!force && !plan.canClose) return { ...none, stopped: false, remaining: programNames(plan.targets), canForce }
 
     // Only programs whose real file lies inside the app's real folder are acted on; the others are left alone and named.
+    // A program whose real path is not known (null: it can't be resolved, or its drive did not answer) is never acted on.
+    // The real paths are asked right before each use, never kept from an earlier question: a program that was replaced by
+    // a link to another place since must not be taken for the one that was listed.
     const real = target.canonical!
-    const inRoot = (p: ProcInfo): boolean => {
-      const rp = this.tools.realpath(p.path)
-      return !!rp && insideDir(rp, real)
-    }
+    const insideOf =
+      (r: RealOf) =>
+      (p: ProcInfo): boolean => {
+        // The app's folder too: a link that points elsewhere by now, or can't be resolved, makes nothing of it certain.
+        const folder = r(target.dir)
+        const rp = r(p.path)
+        return !!folder && sameFile(folder, real) && !!rp && insideDir(rp, real)
+      }
+    const folderAnd = (programs: ProcInfo[]): Promise<RealOf> => this.realPaths([target.dir, ...programs.map((p) => p.path)])
+    let inRoot = insideOf(await folderAnd(plan.targets))
     const refused = plan.targets.filter((p) => !inRoot(p))
     const items = (list: ProcInfo[], how: ActMode): ActItem[] =>
       list.filter(inRoot).map((p) => ({ pid: p.pid, path: p.path, created: p.created, mode: how }))
     const skipped = new Set<string>(programNames(refused))
     const acted = async (list: ProcInfo[], how: ActMode): Promise<void> => {
+      // Asked again now; from here to the act call nothing waits.
+      inRoot = insideOf(await folderAnd(list))
       const sent = items(list, how)
       const outcomes = (await this.tools.act(sent)) ?? sent.map((i) => ({ pid: i.pid, status: 'error' as const }))
       for (const o of outcomes) {
@@ -2642,12 +3033,18 @@ export class AppManager {
       }
     }
     const look = async (): Promise<{ own: ProcInfo[]; raw: ProcInfo[] } | null> => this.programsOf(app, target).catch(() => null)
+    // Whether a planned program that lies inside the folder is still in a listing (its real path asked again each time).
+    const stillInside = async (raw: ProcInfo[]): Promise<boolean> => {
+      const left = remainingOf(plan.targets, raw)
+      inRoot = insideOf(await folderAnd(left))
+      return left.some(inRoot)
+    }
     const owners = plan.targets.filter((p) => p.window)
     let last: { own: ProcInfo[]; raw: ProcInfo[] } | null = null
     if (!force) {
       // Nothing to ask (every window owner resolves outside the folder).
       if (!items(owners, 'close').length) {
-        return { ...none, stopped: false, remaining: programNames(plan.targets), canForce: mode.force, skipped: [...skipped] }
+        return { ...none, stopped: false, remaining: programNames(plan.targets), canForce, skipped: [...skipped] }
       }
       // One deadline for the whole clean close: the request, the waiting and the listings.
       const deadline = performance.now() + CLOSE_WAIT_MS
@@ -2655,9 +3052,9 @@ export class AppManager {
       await acted(owners, 'close')
       for (;;) {
         const wait = Math.min(1000, deadline - performance.now())
-        if (wait > 0) await this.tools.sleep(wait)
+        if (wait > 0) await this.sleepWhileAlive(d.own, wait)
         last = await look()
-        if (!last || !remainingOf(plan.targets, last.raw).some(inRoot) || performance.now() >= deadline) break
+        if (!last || !(await stillInside(last.raw)) || performance.now() >= deadline) break
       }
     } else {
       await acted(plan.targets, 'kill')
@@ -2665,7 +3062,7 @@ export class AppManager {
       for (let n = 0; n < 3; n++) {
         await this.tools.sleep(n === 0 ? 300 : 1000)
         last = await look()
-        if (!last || !remainingOf(plan.targets, last.raw).some(inRoot)) break
+        if (!last || !(await stillInside(last.raw))) break
       }
     }
     const pending: WindowPending = {
@@ -2686,12 +3083,26 @@ export class AppManager {
   }
 
   /**
+   * Waits up to `ms`, less when none of the programs' ids is in use any more. All of the app's programs, not only the ones
+   * asked to close: a helper that ends a little later must not be in the listing that follows. That listing decides; this
+   * only says when to make it.
+   */
+  private async sleepWhileAlive(programs: ProcInfo[], ms: number): Promise<void> {
+    const alive = this.tools.alive
+    if (!alive) return this.tools.sleep(ms)
+    for (let left = ms; left > 0 && programs.some((p) => alive(p.pid)); left -= CLOSE_POLL_MS) {
+      await this.tools.sleep(Math.min(CLOSE_POLL_MS, left))
+    }
+  }
+
+  /**
    * The result of a window app's stop from a listing made after it: the same for the stop itself and for Check again.
    * Something the app now runs that the plan did not hold, of the kind the stop works on, means it started again. The
    * stop's own question record is kept up to date (for a Force stop that follows), or dropped when it is over.
    */
-  private windowOutcome(app: CatalogApp, p: WindowPending, last: { own: ProcInfo[]; raw: ProcInfo[] }): StopResult {
-    const mode = this.windowMode(app)
+  private async windowOutcome(app: CatalogApp, p: WindowPending, last: { own: ProcInfo[]; raw: ProcInfo[] }): Promise<StopResult> {
+    // The real paths come first; everything after is decided on them without waiting.
+    const mode = this.windowMode(app, await this.realFor(last.own))
     this.pending.delete(app.id)
     this.afterStop(app.id, last.own.length)
     const now = windowPlan(last.own, mode.match)
@@ -2745,7 +3156,7 @@ export class AppManager {
       }
       return this.trayOutcome(app, tray.port, tray.state)
     }
-    const target = this.stopTarget(app)
+    const target = await this.stopTarget(app)
     let last: { own: ProcInfo[]; raw: ProcInfo[] }
     try {
       last = await this.programsOf(app, target)
@@ -2756,7 +3167,7 @@ export class AppManager {
     const planned: WindowPending =
       pending?.kind === 'window'
         ? pending
-        : { kind: 'window', targets: windowPlan(last.own, this.windowMode(app).match).targets, refused: [], tried: false, skipped: [], confirmId: null }
+        : { kind: 'window', targets: windowPlan(last.own, this.windowMode(app, await this.realFor(last.own)).match).targets, refused: [], tried: false, skipped: [], confirmId: null }
     return this.windowOutcome(app, planned, last)
   }
 

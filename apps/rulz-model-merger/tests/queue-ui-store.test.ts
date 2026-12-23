@@ -261,7 +261,5 @@ describe('queue page helpers', () => {
     expect(q.canRetry(entry('a', 'error'))).toBe(true)
     expect(q.canRetry(entry('a', 'waiting'))).toBe(false)
     expect(q.canRetry({ ...entry('a', 'error'), kind: 'invalid', rawKind: null, recipe: 5 } as never)).toBe(false)
-    expect(q.progressText({ done: 1, total: 4 })).toEqual({ fraction: 0.25, text: '25%' })
-    expect(q.progressText({ value: 3, max: 0 })).toBeNull()
   })
 })

@@ -115,6 +115,6 @@ const FIXES: Record<string, string> = {
 
 /** One plain sentence (or two) for the page. */
 export function keyProblem(f: KeyFinding): string {
-  const fix = FIXES[f.classType] ?? 'Clear it in ComfyUI and save the workflow. Studio never stores or sends keys.'
+  const fix = FIXES[f.classType] ?? 'Clear it in ComfyUI and save the workflow. RulZ Render never stores or sends keys.'
   return `"${f.title}" (node ${f.node}) holds an API key or a password in its field "${f.input}". ${fix}`
 }

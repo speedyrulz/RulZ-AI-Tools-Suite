@@ -1,17 +1,19 @@
 import { MoreVertical, Square } from 'lucide-react'
+import { memo } from 'react'
 import type { Adventure, AdventureJob, AdventureNode, NodeInput } from '@shared/adventure'
 import { childForChoice } from '@shared/adventure'
 import { readingStyle } from '../../lib/readingPrefs'
 import { useApp } from '../../stores/app'
 import { Button, Field, IconButton, Textarea } from '../ui'
 
-export function PassageCard({ node, next, onMenu }: { node: AdventureNode, next?: NodeInput, onMenu: () => void }) {
+/** (Not drawn again for every key typed under it, nor while the next passage comes in.) */
+export const PassageCard = memo(function PassageCard({ node, next, onMenu }: { node: AdventureNode, next?: NodeInput, onMenu: (id: string) => void }) {
   const textSize = useApp((s) => s.textSize)
   const lineSpacing = useApp((s) => s.lineSpacing)
   return (
     <article className="rounded-xl border border-border bg-panel p-4">
       <div className="flex justify-end">
-        <IconButton label="Passage menu" onClick={onMenu}><MoreVertical size={18} /></IconButton>
+        <IconButton label="Passage menu" onClick={() => onMenu(node.id)}><MoreVertical size={18} /></IconButton>
       </div>
       <p className="whitespace-pre-wrap" style={readingStyle(textSize, lineSpacing)}>{node.text}</p>
       {next && next.kind !== 'start' && (
@@ -19,7 +21,7 @@ export function PassageCard({ node, next, onMenu }: { node: AdventureNode, next?
       )}
     </article>
   )
-}
+})
 
 export function JobStatus({ job, onStop }: { job: AdventureJob, onStop: () => void }) {
   return (

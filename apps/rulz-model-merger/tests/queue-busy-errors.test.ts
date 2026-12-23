@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_SETTINGS } from '@shared/types'
 import { DEFAULT_RECIPE } from '@shared/merge'
+import { DiffService } from '../src/main/diffmap/service'
 import { ExtractService } from '../src/main/extract/service'
 import { GridService } from '../src/main/grid/service'
 import { MergeRunner } from '../src/main/merge/runner'
@@ -9,11 +10,20 @@ import { BusyError, TargetError } from '../src/main/queue/busy'
 // The queue tells "busy" and "wrong target" from a real failure by the error's class, never by its text.
 describe('typed refusals the queue relies on', () => {
   it('an extract refused because a comparison runs is a BusyError, with the same text', async () => {
-    const svc = new ExtractService({ wsl: {} as never, settings: () => DEFAULT_SETTINGS.ownServer, appVersion: 'x', otherRunning: () => true })
+    const svc = new ExtractService({ settings: () => DEFAULT_SETTINGS.ownServer, appVersion: 'x', helpersDir: 'C:\\h', otherRunning: () => true })
     const err = await svc.start({ kind: 'checkpoint', a: 'a', b: 'b', rank: 4, outputName: 'o' }).catch((e: unknown) => e)
     expect(err).toBeInstanceOf(BusyError)
     expect((err as Error).message).toBe('A comparison is running. Wait for it or cancel it.')
     expect(svc.isBusy).toBe(false)
+  })
+
+  it('an extract and a comparison are refused while fine-tunes are merged', async () => {
+    const deps = { settings: () => DEFAULT_SETTINGS.ownServer, appVersion: 'x', helpersDir: 'C:\\h', combineRunning: () => true }
+    const text = 'A merge of fine-tunes is running. Wait for it or cancel it.'
+    const err = await new ExtractService(deps).start({ kind: 'checkpoint', a: 'a', b: 'b', rank: 4, outputName: 'o' }).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(BusyError)
+    expect((err as Error).message).toBe(text)
+    await expect(new DiffService(deps as never).start({ kind: 'checkpoint', a: 'a', b: 'b' } as never)).rejects.toThrow(text)
   })
 
   it('a sweep refused because scores are being made is a BusyError', async () => {
@@ -30,7 +40,6 @@ describe('typed refusals the queue relies on', () => {
     })
     const runner = new MergeRunner({
       client: () => ({}) as never,
-      wsl: {} as never,
       getConnection: () => conn,
       getOwnRecord: () => null,
       ownSettings: () => DEFAULT_SETTINGS.ownServer,

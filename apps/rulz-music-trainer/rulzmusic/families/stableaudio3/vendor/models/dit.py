@@ -456,7 +456,9 @@ class DiffusionTransformer(nn.Module):
             sigma = t
 
         # LoRA interval
-        if has_lora(self):
+        # RulZ edit: only when an interval, a filter or per-LoRA settings are given. With the defaults every layer is
+        # on already, and this walked all modules three times (and read sigma back from the GPU) in every forward.
+        if (lora_configs is not None or tuple(lora_interval) != (0, 1) or lora_layer_filter) and has_lora(self):
             if lora_configs is not None:
                 # Multi-LoRA: per-LoRA interval and layer filter
                 for lora_config in lora_configs:

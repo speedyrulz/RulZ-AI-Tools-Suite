@@ -136,7 +136,7 @@ class Hooks:
     # sendroutes.from_services(vastui.SERVICES, vastui.WATCH, version): Send to vast.ai from Train (sendroutes.py)
     send: Any = None
     # rulztrainer.sendto.SendTo (webui.SENDTO): Send to (docs/send-to-contract.md), the inbox of folders the launcher
-    # handed over and the send of a LoRA to RulZ Studio. None (a vast.ai instance, Linux, tests, the demo): no Send to.
+    # handed over and the send of a LoRA to RulZ Render. None (a vast.ai instance, Linux, tests, the demo): no Send to.
     sendto: Any = None
     # ---- Phase 4, release 4d (Compare extras): the classic functions the Compare page's routes call
     # (compareroutes.py). None: those routes answer 503.

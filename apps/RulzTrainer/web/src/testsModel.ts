@@ -366,9 +366,6 @@ export function whenText(s: string | null | undefined): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
 }
 
-/** The GPUs the draft can tick: a busy one cannot. */
-export const freeGpus = (o: TestOptions): GpuRow[] => o.gpus.filter((g) => !g.busy)
-
 /** What the panel says about the render: the first pick decides the model, the settings and the references. */
 export function driverLines(d: CheckDriver | null): string[] {
   if (!d) return []
@@ -565,8 +562,6 @@ export function headerNotes(v: TestView): string[] {
   if (v.contact?.note) out.push(v.contact.note)
   return out
 }
-
-export interface Slotted { slot: number }
 
 /** A colour and dash for every contestant: the run's own Compare slot when its run is on the page (addresses carry ?runs=), else the next free slot in order. A second file of one run, and a soup, take the next free slot. */
 export function assignSlots(contestants: { id: string; run_id: string | null; kind: string }[], entries: Entry[]): Record<string, number> {

@@ -45,7 +45,7 @@ export function openWorkflow(json: unknown, defs: NodeDefinitions, info: OpenInf
   if (keys.length > 0) return refuse('key', keys.map(keyProblem))
   if (savers.length === 0) {
     return refuse('no-output', [
-      'This workflow has no node whose picture or video Studio can bring to the gallery. Add a Save Image or Save Video node in ComfyUI and save the workflow.',
+      'This workflow has no node whose picture or video RulZ Render can bring to the gallery. Add a Save Image or Save Video node in ComfyUI and save the workflow.',
       ...notes
     ])
   }
@@ -75,7 +75,7 @@ export function openWorkflow(json: unknown, defs: NodeDefinitions, info: OpenInf
   }
   // the last line of defence: whatever is written to disk is looked at as a whole, titles and labels included
   if (holdsKey(snapshot)) {
-    return refuse('key', ['A name or a text in this workflow looks like an API key. Remove it in ComfyUI and save the workflow. Studio never stores or sends keys.'])
+    return refuse('key', ['A name or a text in this workflow looks like an API key. Remove it in ComfyUI and save the workflow. RulZ Render never stores or sends keys.'])
   }
   return { ok: true, snapshot }
 }

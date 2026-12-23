@@ -139,8 +139,8 @@ def register(api, ui, *, json_body, send_file, no_store: dict) -> None:
             real = path.resolve()
         except (OSError, RuntimeError):
             real = path
-        if not real.is_dir():
-            row["reason"] = "Not a folder on this PC." if not real.exists() else "Not a folder."
+        if not os.path.isdir(real):  # (os.path: False for a name too long for the disk, where Path raises)
+            row["reason"] = "Not a folder on this PC." if not os.path.exists(real) else "Not a folder."
             return row, real
         for live in live_folders():
             if real == live or live in real.parents:
@@ -209,9 +209,9 @@ def register(api, ui, *, json_body, send_file, no_store: dict) -> None:
         def unique(name: str) -> str:
             base = re.sub(r"\s+", " ", name.replace("=", "-")).strip()[:NAME_MAX] or "run"
             out, n = base, 2
-            while out in names or out == BASELINE:
+            while out.lower() in names or out.lower() == BASELINE.lower():  # (the scorer takes no two that differ in case)
                 out, n = f"{base} ({n})", n + 1
-            names.add(out)
+            names.add(out.lower())
             return out
 
         for rid in run_ids:
@@ -278,7 +278,7 @@ def register(api, ui, *, json_body, send_file, no_store: dict) -> None:
                             # that can reach the host over SMB and hand it the person's credentials).
                             network += 1
                             continue
-                        (dest if Path(v).exists() else ref_answer["missing"]).append(v)
+                        (dest if os.path.exists(v) else ref_answer["missing"]).append(v)
                 ref_answer["missing"] = [f"{len(ref_answer['missing'])} reference(s) of that run are not on this PC"] \
                     if ref_answer["missing"] else []
                 if network:
@@ -294,7 +294,7 @@ def register(api, ui, *, json_body, send_file, no_store: dict) -> None:
                 for j, v in enumerate(vals):
                     shown, p = typed_path(v, f"refs.{key}[{j}]")
                     typed[key].append(shown)
-                    if not p.exists():
+                    if not os.path.exists(p):
                         ref_answer["missing"].append(f"{shown}: not on this PC")
                     else:
                         dest.append(str(p))

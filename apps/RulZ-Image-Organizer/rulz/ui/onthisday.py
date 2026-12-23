@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QVBoxLayout, QWidget
 
 from .. import config
 from . import theme
-from .common import button, h_scroll, label, media_count, plural
+from .common import button, h_scroll, label, media_count
 from .tilegrid import paint_play_mark
 from .thumbs import ThumbLoader
 
@@ -48,7 +48,7 @@ class Thumb(QWidget):
         path = QPainterPath()
         path.addRoundedRect(r, 6, 6)
         p.setClipPath(path)
-        pm = ThumbLoader.instance().get(self.image, self.fallback, 200)
+        pm = ThumbLoader.instance().get(self.image, self.fallback)  # the size the grids use: they share the cache
         if pm is None or pm.isNull():
             p.fillRect(r, QColor(theme.C["placeholder"]))
         else:

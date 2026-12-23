@@ -382,7 +382,8 @@ selected file; scans, hashing and file actions carry on.
   **Settings**. On a window under 1240 pixels wide the rail shows icons only; under 700 pixels the places move to a
   bar at the bottom.
 - **What runs now** (a scan, hashing, a re-check, a file action) shows in the rail on every page, with **Pause** and
-  **Cancel**, and under it the free space of each drive that holds a folder you scan.
+  **Cancel**, and under it the free space of each drive that holds a folder you scan. In a narrow window it is a ring:
+  click it for the text and the buttons.
 - **Search** is in the rail; **Ctrl+K** jumps to it.
 - The Library has **Rescan** and **Hash all** at the top, and **Check a workflow** and **Export CSV** in its **...**
   menu. The selected file's panel stays beside the table; on a narrower window it slides in from the right.
@@ -451,6 +452,28 @@ The app shows a message at the top of the page in these cases.
 
 ## Recent versions
 
+- **0.13.5:** Faster, with the same results. The app opens about one and a half seconds sooner in our test (its page no longer waits for the
+  start scan, which now begins two seconds after the app is up). Scans of a big library, linking LoRAs to their training
+  runs and hashing are faster: large files are read ahead while they are hashed. **Move to Holding** for many files from
+  one big folder, the Downloads inbox and the **LoRA runs** tab open much faster.
+- **0.13.4:** **Quit really ends everything.** Quit in the tray icon menu now also ends a program that the app started
+  while it was shutting down. Before, such a program could stay running after the app was gone.
+- **0.13.3:** Less work with a big library. A rescan that finds nothing new no longer redraws the page over and over.
+  While files are hashed or moved the list is redrawn less often, so with thousands of files a new hash can show a few
+  seconds later; the last change always shows. The page opens faster when there are many duplicates or problems.
+  **Move to Holding** and **Keep one copy of each** are faster for many files. Checking an old `.pth` or `.ckpt` file
+  for unsafe code needs far less memory.
+- **0.13.2:** Fixes from an audit. **Keep one copy of each** could not be confirmed (its second window closed at once),
+  and open Rename, Move and Delete windows could close by themselves. Files you deleted stay in **Holding**, and are
+  removed after the set days, when you remove the last source on a drive and when a WSL source is a link to a Windows
+  drive. A file found changed on disk keeps that flag after a rename or a move. One damaged file no longer stops a whole
+  source from being listed. A model that a WSL link shares with Windows is no longer called a duplicate. LoRAs in
+  rgthree's Power Lora Loader count as used. In a narrow window you can search, pause and cancel. A copy
+  that is already running is found behind a proxy too. If an older version left deleted files out of the **Holding** tab, they are listed
+  again, and those older than the set days are removed at the next start.
+- **0.13.1:** **Starts behind a proxy again.** On a PC with an HTTP proxy set, the tray icon asked the proxy about
+  this PC, took a free port for a taken one and did not start the app. It now asks this PC directly. A program on the
+  port that is not a web server no longer stops the tray icon with an error.
 - **0.13.0:** Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets
   `RULZ_BACKGROUND=1`, and the app then opens no browser tab by itself. Started the usual way, nothing changes.
 - **0.12.0:** **A preview of the new look**: **Try the new UI** in the top bar opens it (see [The new look](#the-new-look-preview-since-0120)); **Back to the old UI** in Settings goes back. Nothing else changes.

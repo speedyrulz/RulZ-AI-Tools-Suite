@@ -25,13 +25,18 @@ export class PromptStore {
         const clean = cleanPrompt(p, t)
         if (clean && clean.id && !this.list.some((x) => x.id === clean.id)) this.list.push(clean)
       }
+    }).catch((e) => {
+      // Read again at the next use.
+      this.loaded = null
+      throw e
     })
     return this.loaded
   }
 
   private persist(): Promise<void> {
     const data = { version: 1, prompts: structuredClone(this.list) }
-    this.saving = this.saving.then(() => writeJsonAtomic(this.path, data))
+    // A write that failed must not stop the next one.
+    this.saving = this.saving.catch(() => undefined).then(() => writeJsonAtomic(this.path, data))
     return this.saving
   }
 
@@ -88,7 +93,7 @@ export class PromptStore {
     if (st.size > MAX_IMPORT_BYTES) throw new Error('The file is too large for a prompt list.')
     let body: unknown
     try {
-      body = JSON.parse(await fs.readFile(file, 'utf8'))
+      body = JSON.parse((await fs.readFile(file, 'utf8')).replace(/^\uFEFF/, ''))
     } catch {
       throw new Error('The file is not JSON.')
     }

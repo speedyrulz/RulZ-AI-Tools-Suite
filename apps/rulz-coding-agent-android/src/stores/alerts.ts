@@ -1,18 +1,18 @@
-import { App } from '@capacitor/app'
 import { registerPlugin, type PluginListenerHandle } from '@capacitor/core'
 import { LocalNotifications } from '@capacitor/local-notifications'
 import { create } from 'zustand'
 import type { AgentState } from '../lib/agentState'
 import { DEFAULT_ALERT_PREFS, type AlertAction, type AlertPrefs } from '../lib/alerts'
 import type { Computer } from '../lib/computers'
-import { isNative, loadPref, savePref } from '../lib/native'
+import { isNative, loadPref, onActiveChange, savePref } from '../lib/native'
 import { Notifier, type NotifyContext, type Observation } from '../lib/notifier'
 import type { NotificationPress, WaitingButtons } from '../lib/notificationAnswer'
+import { runningTask } from '../lib/projectState'
 import { link } from '../lib/remote'
 import { combinedStatus, routePress, selectedStatus, watchStatus, type ComputerStatus, type PressTarget } from '../lib/watchers'
 import { useLink } from './link'
 import { observeWatchersAgain, setKeepInBackground, setWatchObserver, useWatchers, watcherFor } from './watchers'
-import { useWorkspace } from './workspace'
+import { resyncPending, useWorkspace } from './workspace'
 
 // Phone notifications when a task finishes or the agent waits for the owner, from every saved computer, and the
 // background connection (ConnectionService in android/) that keeps them coming while the app is closed. Its
@@ -164,6 +164,8 @@ export const useAlerts = create<AlertsState>((set, get) => {
     syncCheck = setTimeout(() => {
       syncCheck = null
       if (!link.connected || selectedReady() || !useLink.getState().currentId) return
+      // Still on its way (a big project, a slow connection): a second copy would only make it slower.
+      if (resyncPending()) return ensureSelectedSynced(tries)
       void useWorkspace.getState().resync()
       if (tries > 1) ensureSelectedSynced(tries - 1)
     }, 10_000)
@@ -196,7 +198,7 @@ export const useAlerts = create<AlertsState>((set, get) => {
     const c = computerOf(useLink.getState().currentId!)
     if (!c) return
     const ws = useWorkspace.getState()
-    const task = [...ws.tasks].reverse().find((t) => t.outcome === 'running')
+    const task = runningTask(ws.tasks)
     const o: Observation = {
       project: ws.project ? { path: ws.project.path, name: ws.project.name } : null,
       running: ws.running,
@@ -227,7 +229,7 @@ export const useAlerts = create<AlertsState>((set, get) => {
           ? {
               project: ws.project?.name,
               running: ws.running,
-              task: [...ws.tasks].reverse().find((t) => t.outcome === 'running')?.title,
+              task: runningTask(ws.tasks)?.title,
               doing: ws.status.phase === 'idle' ? undefined : ws.status.text,
               prompt: ws.prompt
             }
@@ -374,24 +376,19 @@ export const useAlerts = create<AlertsState>((set, get) => {
 
       if (isNative) {
         void KeepAlive.addListener('notificationAction', (press) => void onPress(press))
-        void App.addListener('appStateChange', ({ isActive }) => {
-          active = isActive
-          // Starting the background connection is only allowed while the app is open.
-          if (isActive) {
-            void syncBackground()
-            // A channel turned off and on again while the app was away leaves no change to see: look at every
-            // watched computer once more, so a question whose post failed meanwhile is posted (never twice).
-            void get().refreshStatus().then(() => observeWatchersAgain())
-          }
-          // Going to the background: a question seen on screen and not answered gets its notification now.
-          else observeSelected()
-        })
-      } else {
-        document.addEventListener('visibilitychange', () => {
-          active = document.visibilityState === 'visible'
-          if (!active) observeSelected()
-        })
       }
+      onActiveChange((isActive) => {
+        active = isActive
+        if (isActive && isNative) {
+          // Starting the background connection is only allowed while the app is open.
+          void syncBackground()
+          // A channel turned off and on again while the app was away leaves no change to see: look at every
+          // watched computer once more, so a question whose post failed meanwhile is posted (never twice).
+          void get().refreshStatus().then(() => observeWatchersAgain())
+        }
+        // Going to the background: a question seen on screen and not answered gets its notification now.
+        if (!isActive) observeSelected()
+      })
 
       useWorkspace.subscribe((s, prev) => {
         // Also when the resync after a reconnect completes: the running task counts again once the workspace is ready.

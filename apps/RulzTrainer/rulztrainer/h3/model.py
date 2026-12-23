@@ -72,12 +72,15 @@ import math
 import numpy as np
 import torch
 import torch.nn.functional as F
+import torch.utils.checkpoint
 from torch import nn
 
 from .. import int8_attention as _int8
 from ..attention import sdpa
 from ..checkpointing import checkpointed
-from ..compiling import thread_prepare
+from ..familycommon import run_block
+from ..multigpu import module_device as _module_device
+from ..quant import linear_compute_dtype as _wdtype
 
 VIDEO_TAG, TEXT_TAG, AUDIO_TAG = 0, 1, 2  # the pipeline's modality tags (they index the AdaLN table)
 MODALITIES = 3
@@ -210,19 +213,6 @@ def timestep_embedding(t: torch.Tensor, dim: int) -> torch.Tensor:
     freqs = torch.exp(-math.log(10000.0) * torch.arange(half, dtype=torch.float32, device=t.device) / half)
     args = t.to(torch.float32)[:, None] * freqs[None]
     return torch.cat([torch.cos(args), torch.sin(args)], dim=-1)
-
-
-def _wdtype(m: nn.Module) -> torch.dtype:
-    d = getattr(m, "compute_dtype", None)
-    return d if d is not None else m.weight.dtype
-
-
-def _module_device(m: nn.Module) -> torch.device | None:
-    p = next(m.parameters(), None)
-    if p is not None:
-        return p.device
-    b = next(m.buffers(), None)
-    return b.device if b is not None else None
 
 
 class RMSNorm(nn.Module):
@@ -388,16 +378,41 @@ class Attention(nn.Module):
 
 class MLP(nn.Module):
     """fc2(silu(gate) * value), fc1 = [gate; value] by rows (the checkpoint's order; diffusers' SwiGLU reads the
-    halves swapped, see h3/loading.py)."""
+    halves swapped, see h3/loading.py).
+
+    chunk_rows (ffn_chunk_rows, set by the trainer; 0 off): with gradients on, the tokens run through the layer
+    `chunk_rows` at a time, each piece in its own non-reentrant checkpoint (after AkaneTendo25's musubi-tuner,
+    1d4399b). The layer's temporaries ([tokens, 2 x 14336] out of fc1, the gated half) are the largest of a block:
+    about 1.2 GB at 10k tokens and 4 GB on a long clip, in bf16. Chunked, a checkpointed block's forward holds one
+    piece's at a time, and its backward recomputes and frees them a piece at a time. The cost is one more pass of
+    the layer's forward in the backward. Not in a compiled graph (torch.compile traces the whole block), not while
+    Keel's face tap or Hull's region gains read this layer's tokens (they need the whole sequence), and not in
+    block-swapped blocks (the trainer leaves them at 0: their weights are back in RAM when a piece is recomputed).
+    Rows are independent, so a piece gives what the whole would, but for nvfp4 layers on the FP4 path, which scale
+    each piece by its own largest value."""
 
     def __init__(self, hidden: int, ffn: int):
         super().__init__()
         self.fc1 = nn.Linear(hidden, 2 * ffn, bias=False)
         self.fc2 = nn.Linear(ffn, hidden, bias=False)
+        self.chunk_rows = 0
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def _rows(self, x: torch.Tensor) -> torch.Tensor:
         gate, value = self.fc1(x).chunk(2, dim=-1)
         return self.fc2(F.silu(gate) * value)
+
+    def _chunked(self, x: torch.Tensor) -> bool:
+        n = int(self.chunk_rows or 0)
+        if n <= 0 or x.ndim < 2 or x.shape[-2] <= n or not torch.is_grad_enabled() or torch.compiler.is_compiling():
+            return False
+        return not any(getattr(m, "face_sink", None) is not None or getattr(m, "hull_arm", None) is not None
+                       for m in (self.fc1, self.fc2))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if self._chunked(x):
+            return torch.cat([torch.utils.checkpoint.checkpoint(self._rows, part, use_reentrant=False)
+                              for part in x.split(int(self.chunk_rows), dim=-2)], dim=-2)
+        return self._rows(x)
 
 
 class RefinerBlock(nn.Module):
@@ -641,11 +656,7 @@ class MiniMaxH3Transformer(nn.Module):
         return cls(**{k: config[k] for k in cls.CONFIG_KEYS if k in config})
 
     def _run(self, block, *args):
-        thread_prepare()  # dynamo's limits in this thread (autograd recompute, data-parallel workers)
-        if (self.gradient_checkpointing and self.training and torch.is_grad_enabled()
-                and not getattr(block, "keep_activations", False)):  # see rulztrainer.checkpointing
-            return checkpointed(self, block, *args)
-        return block(*args)
+        return run_block(self, checkpointed, block, *args)
 
     # ---- time
     def time_embedding(self, t: torch.Tensor) -> torch.Tensor:

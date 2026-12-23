@@ -15,8 +15,18 @@ import { KV_CACHE_TYPES, REASONING_EFFORTS, type AdapterEntry, type DraftKind, t
 export function publicModelId(model: ModelEntry, all: ModelEntry[]): string {
   if (model.cloud) return model.id
   const dupes = all.filter((m) => !m.cloud && m.name.toLowerCase() === model.name.toLowerCase())
-  return dupes.length > 1 ? model.id : model.name
+  return publicIdOf(model, dupes.length)
 }
+
+/** publicModelId of every model of `all`, by entry, with the names counted once. */
+export function publicModelIds(all: ModelEntry[]): Map<ModelEntry, string> {
+  const named = new Map<string, number>()
+  for (const m of all) if (!m.cloud) named.set(m.name.toLowerCase(), (named.get(m.name.toLowerCase()) ?? 0) + 1)
+  return new Map(all.map((m) => [m, publicIdOf(m, named.get(m.name.toLowerCase()) ?? 0)]))
+}
+
+/** `sameName`: how many models that are not OpenRouter's have the model's name, itself included. */
+const publicIdOf = (model: ModelEntry, sameName: number): string => (model.cloud || sameName > 1 ? model.id : model.name)
 
 /**
  * Finds the model a request asked for. Accepts the public id, the library path, the file name
@@ -69,6 +79,17 @@ export interface UsageInfo {
   promptTokens?: number
   completionTokens?: number
   tokensPerSecond?: number
+  /** Prompt tokens taken from the server's cache (timings.cache_n), part of promptTokens. */
+  cachedTokens?: number
+  /** Drafted and accepted tokens of a request that drafted (timings.draft_n / draft_n_accepted; llama-server and NInfer). */
+  draftTokens?: number
+  draftAccepted?: number
+}
+
+/** A model server's request id as the log keeps it: one printable header value, at most 200 characters. */
+export function requestIdOf(v: string | string[] | undefined): string | undefined {
+  const id = (Array.isArray(v) ? v[0] : v)?.trim()
+  return id && id.length <= 200 && /^[\x21-\x7e]+$/.test(id) ? id : undefined
 }
 
 /** Non-streamed bodies are kept up to this size to read usage and error messages from. */
@@ -76,7 +97,17 @@ const MAX_USAGE_BODY_CHARS = 8 * 1024 * 1024
 /** A single SSE line longer than this is skipped rather than kept in memory. */
 const MAX_SSE_LINE_CHARS = 8 * 1024 * 1024
 
-type UsageFields = { prompt_tokens?: number; completion_tokens?: number; input_tokens?: number; output_tokens?: number }
+type UsageFields = {
+  prompt_tokens?: number
+  completion_tokens?: number
+  input_tokens?: number
+  output_tokens?: number
+  // Anthropic: input_tokens leaves out what was read from or written to the cache.
+  cache_read_input_tokens?: number | null
+  cache_creation_input_tokens?: number | null
+}
+
+const count = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
 
 function applyUsage(out: UsageInfo, j: unknown): void {
   const o = j as {
@@ -84,18 +115,27 @@ function applyUsage(out: UsageInfo, j: unknown): void {
     // Responses API `response.completed` and Anthropic `message_start` nest it one level down.
     response?: { usage?: UsageFields }
     message?: { usage?: UsageFields }
-    timings?: { prompt_n?: number; predicted_n?: number; predicted_per_second?: number; cache_n?: number }
+    timings?: { prompt_n?: number; predicted_n?: number; predicted_per_second?: number; cache_n?: number; draft_n?: number; draft_n_accepted?: number }
   }
   if (!o || typeof o !== 'object') return
   for (const u of [o.response?.usage, o.message?.usage, o.usage]) {
     if (!u || typeof u !== 'object') continue
-    out.promptTokens = u.prompt_tokens ?? u.input_tokens ?? out.promptTokens
+    const read = count(u.cache_read_input_tokens) ? u.cache_read_input_tokens : 0
+    const written = count(u.cache_creation_input_tokens) ? u.cache_creation_input_tokens : 0
+    out.promptTokens = u.prompt_tokens ?? (u.input_tokens !== undefined ? u.input_tokens + read + written : out.promptTokens)
     out.completionTokens = u.completion_tokens ?? u.output_tokens ?? out.completionTokens
+    if (u.prompt_tokens === undefined && count(u.cache_read_input_tokens)) out.cachedTokens = u.cache_read_input_tokens
   }
   if (o.timings) {
-    if (o.timings.prompt_n !== undefined) out.promptTokens = o.timings.prompt_n + (o.timings.cache_n ?? 0)
+    if (o.timings.prompt_n !== undefined) out.promptTokens = o.timings.prompt_n + (count(o.timings.cache_n) ? o.timings.cache_n : 0)
     if (o.timings.predicted_n !== undefined) out.completionTokens = o.timings.predicted_n
     if (o.timings.predicted_per_second !== undefined) out.tokensPerSecond = o.timings.predicted_per_second
+    if (count(o.timings.cache_n)) out.cachedTokens = o.timings.cache_n
+    // Both servers leave the draft counts out when the request drafted nothing.
+    if (count(o.timings.draft_n) && o.timings.draft_n > 0 && count(o.timings.draft_n_accepted)) {
+      out.draftTokens = o.timings.draft_n
+      out.draftAccepted = Math.min(o.timings.draft_n_accepted, o.timings.draft_n)
+    }
   }
 }
 
@@ -278,6 +318,9 @@ const remoteLoadPatchSchema = z
     draftSampling: z.enum(['auto', 'greedy', 'probabilistic']),
     draftGpu: z.enum(['auto', 'gpu', 'cpu']),
     ngramSuffix: z.boolean(),
+    // 'file' uses the map path saved in the app: a client cannot set a path.
+    decensor: z.enum(['off', 'auto', 'file']),
+    decensorStrength: z.number().min(0.1).max(2),
     draftCacheTypeK: z.enum(KV_CACHE_TYPES as [string, ...string[]]),
     draftCacheTypeV: z.enum(KV_CACHE_TYPES as [string, ...string[]]),
     // null, 'builtin' or the id of one of draft_choices; checked against the library before it is used.
@@ -333,6 +376,8 @@ const REMOTE_LOAD_KEYS = [
   'draftSampling',
   'draftGpu',
   'ngramSuffix',
+  'decensor',
+  'decensorStrength',
   'draftCacheTypeK',
   'draftCacheTypeV',
   'draftFile',

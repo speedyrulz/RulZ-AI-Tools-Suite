@@ -186,8 +186,9 @@ def test_piped_commands_cut_like_the_nvenc_command():
     ref = build_command(info, 1.5, 3.0, "out.mp4", s)
     assert _vals(dec, "-ss") == _vals(ref, "-ss") and _vals(dec, "-t") == _vals(ref, "-t")
     vf = dec[dec.index("-vf") + 1].split(",")
-    assert [f.split("=")[0] for f in vf] == ["transpose", "hflip", "fps", "scale", "format"]
-    assert vf[3].startswith("scale=1080:1920:") and "in_color_matrix=bt709:in_range=limited" in vf[3]
+    assert [f.split("=")[0] for f in vf] == ["trim", "fps", "trim", "transpose", "hflip", "scale", "format"]
+    assert vf[2] == "trim=start=0.499000"      # (what comes before In is dropped before the costly steps)
+    assert vf[5].startswith("scale=1080:1920:") and "in_color_matrix=bt709:in_range=limited" in vf[5]
     assert dec[-4:] == ["rawvideo", "-pix_fmt", "rgb24", "pipe:1"]
     assert _vals(enc, "-s") == ["1000x1800"] and _vals(enc, "-framerate") == ["24"]
     assert _vals(enc, "-i")[0] == "pipe:0" and float(_vals(enc, "-itsoffset")[0]) == pytest.approx(0.5005)

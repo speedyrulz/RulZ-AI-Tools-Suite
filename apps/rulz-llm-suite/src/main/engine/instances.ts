@@ -6,22 +6,25 @@ import { adapterPathUsable } from '@shared/adapters'
 import { isLocalInstance } from '@shared/cloud'
 import { DEFAULT_LOAD_CONFIG, SAVING_CHATS_STAGE } from '@shared/defaults'
 import type { AppMode } from '@shared/modes'
-import type { RemoteHost } from '@shared/remote'
+import type { NinferStats, RemoteHost } from '@shared/remote'
 import type { AdapterEntry, InstanceAdapter, InstanceErrorEvent, LoadAdapter, LoadConfig, LoadedInstance, LoadNeedsUnload, MemoryEstimate, ModelEntry, MoeCacheInfo, MoeCacheResult, SidecarFile, UnloadPlanItem } from '@shared/types'
 import type { CloudGateway } from '../cloud/contract'
 import { addMoeCache, fitsPerGpu, pickUnloadSet, type MoeCacheSupport } from '../models/estimate'
 import type { FillPlan } from '../models/fillSplit'
 import { buildServerArgs } from './args'
 import type { EngineService } from './engine'
-import { engineOptionsFor, NO_ENGINE_OPTIONS, type EngineOptions, type EngineOptionsPlan } from './engineOptions'
+import { checkDecensorFile, engineOptionsFor, NO_ENGINE_OPTIONS, type EngineOptions, type EngineOptionsPlan } from './engineOptions'
 import { killOrphanProcesses, savePidFile, startLocalServer } from './localServer'
 import { describeExitCode, describeLoadLog, engineEnv, freePort } from './process'
-import { LogLineSplitter, nextProgress, progressFromDots } from './progress'
+import { creepProgress, creeps, LogLineSplitter, nextProgress, progressFromDots, type LoadProgress } from './progress'
 import { PROMPT_CACHE_MIN_TOKENS, type PromptCache } from './promptCache'
 import type { RemoteLaunch, RemoteLauncher, ServerHandle } from './serverHandle'
 import { effortCapsOf } from '../server/requestFixes'
+import { NinferApi, readNinferProps } from '../remote/ninferApi'
 
 const MAX_LOG_LINES = 3000
+/** How often the load bar creeps through NInfer's silent stages. */
+const CREEP_TICK_MS = 500
 const LOAD_TIMEOUT_MS = 20 * 60 * 1000
 /** A big model can take long to read from a rental's disk, and a dropped tunnel is waited out. */
 const REMOTE_LOAD_TIMEOUT_MS = 60 * 60 * 1000
@@ -141,6 +144,18 @@ const gb = (bytes: number): string => `${(bytes / GB).toFixed(1)} GB`
 /** "a", "a and b", "a, b and c". */
 const andList = (names: string[]): string => (names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`)
 
+/** What a NInfer load reported about its room for context, with the settings that decide it. */
+export interface NinferCapacityReport {
+  modelId: string
+  host: RemoteHost
+  kv: string
+  vision: boolean
+  draft: boolean
+  parallel: number
+  maxContext: number
+  tokens: number
+}
+
 export interface InstanceManagerDeps {
   engine: EngineService
   getModel: (id: string) => ModelEntry | undefined
@@ -172,6 +187,8 @@ export interface InstanceManagerDeps {
   onError: (event: InstanceErrorEvent) => void
   /** Called once an instance's process is gone, so per-instance caches elsewhere can be dropped. */
   onGone?: (instanceId: string) => void
+  /** A NInfer model on a rental is ready and said how much context its memory holds (kept with the model). */
+  onNinferCapacity?: (report: NinferCapacityReport) => void
   /** Starts llama-server; injectable for tests. */
   spawnServer?: (exe: string, args: string[]) => ChildProcess
   /** Kills a server's process tree (`force` = synchronous); injectable for tests. */
@@ -276,6 +293,8 @@ export function resolveAdapters(
  */
 export class InstanceManager {
   private running = new Map<string, Running>()
+  /** Answers what ninfer-serve has no endpoint for (/props, /tokenize, ...) for NInfer instances. */
+  private readonly ninfer = new NinferApi()
   /**
    * Loads on one host take turns from "unload the previous model" to "process registered", so two overlapping
    * loads (UI + API) can't both pass unloadAll() and leave two models in VRAM. One queue per host.
@@ -306,6 +325,13 @@ export class InstanceManager {
       if (!p.host && !model?.cloud) names.push(model?.name ?? p.modelId)
     }
     return [...new Set(names)]
+  }
+
+  /** A ready NInfer model's counters since it started (its /metrics); null for any other instance or when not read. */
+  ninferStats(instanceId: string): Promise<NinferStats | null> {
+    const info = this.running.get(instanceId)?.info
+    if (!info || info.remoteEngine !== 'ninfer' || info.status !== 'ready') return Promise.resolve(null)
+    return this.ninfer.stats(this.baseUrl(info))
   }
 
   getLog(instanceId: string): string[] {
@@ -349,6 +375,7 @@ export class InstanceManager {
    * OpenRouter gateway (in process, no port) for a cloud model. `by` tells the gateway who asks.
    */
   fetch(instance: LoadedInstance, path: string, init?: RequestInit, by: UseBy = 'window'): Promise<Response> {
+    if (instance.remoteEngine === 'ninfer') return this.ninfer.fetch(instance, this.baseUrl(instance), path, init)
     if (!instance.cloud) return fetch(`${this.baseUrl(instance)}${path}`, init)
     const gateway = this.deps.cloud
     if (!gateway) return Promise.reject(new Error('OpenRouter models are not available in this build.'))
@@ -817,9 +844,9 @@ export class InstanceManager {
     // Only the previous models of the same host go: a rental's model never makes room on this PC, nor the reverse.
     if (!guarded && this.deps.unloadPreviousOnLoad()) await this.unloadWhere(goes)
     this.checkDisposed()
-    // A model that is saving its long chats holds its memory until it is gone, which can take a minute.
-    const saving = found.remote ? [] : [...this.running.values()].filter((r) => r.diskCache?.saving && r.unloading)
-    if (saving.length) await Promise.allSettled(saving.map((r) => r.unloading))
+    // A model being unloaded holds its memory until it is gone, which can take a minute when it saves its long chats.
+    const ending = found.remote ? [] : [...this.running.values()].filter((r) => !r.cloud && !r.host && r.unloading)
+    if (ending.length) await Promise.allSettled(ending.map((r) => r.unloading))
     this.checkDisposed()
     if (madeRoom) await this.checkRoomAfterUnload(model, cfg, madeRoom)
     this.checkDisposed()
@@ -961,10 +988,10 @@ export class InstanceManager {
    */
   private async askEngineOptions(cfg: LoadConfig, model: ModelEntry, exe?: string): Promise<EngineOptionsPlan | null> {
     const eo = this.deps.engineOptions
-    if (!eo || !((cfg.moeCache && (model.info?.expertCount ?? 0) > 0) || cfg.ngramSuffix)) return null
+    if (!eo || !((cfg.moeCache && (model.info?.expertCount ?? 0) > 0) || cfg.ngramSuffix || (cfg.decensor && cfg.decensor !== 'off'))) return null
     try {
       const path = exe ?? (await (cfg.engineDir?.trim() ? this.deps.engine.resolveExeFor(cfg.engineDir) : this.deps.engine.resolveExe()))
-      return engineOptionsFor(cfg, model, await eo.support(path), engineEnv())
+      return await checkDecensorFile(engineOptionsFor(cfg, model, await eo.support(path), engineEnv()))
     } catch {
       return null
     }
@@ -1172,7 +1199,8 @@ export class InstanceManager {
       adapters,
       // The estimate would be about this PC's GPUs, not the rental's.
       estimate: null,
-      host
+      host,
+      ...(model.remoteEngine === 'ninfer' ? { remoteEngine: 'ninfer' as const } : {})
     }
     const run = this.newRun(info, null, [`[remote] Starting ${model.name} on ${host.label}`, ...adapterNotes], host)
     this.running.set(instanceId, run)
@@ -1221,6 +1249,22 @@ export class InstanceManager {
   private attachHandle(run: Running, handle: ServerHandle): void {
     const splitter = new LogLineSplitter()
     let lastEmit = 0
+    // Where the log last moved the bar, and when: NInfer's silent stages creep on from there (progress.ts).
+    let anchor: { at: number; from: LoadProgress } | null = null
+    let creepTimer: ReturnType<typeof setInterval> | null = null
+    const stopCreep = (): void => {
+      if (creepTimer) clearInterval(creepTimer)
+      creepTimer = null
+    }
+    const creep = (): void => {
+      if (run.exited || run.info.status !== 'loading' || !anchor || !creeps(anchor.from)) return stopCreep()
+      const value = creepProgress(anchor.from, Date.now() - anchor.at)
+      if (value > run.info.progress + 0.002) {
+        run.info.progress = value
+        lastEmit = Date.now()
+        this.emit()
+      }
+    }
     const onData = (chunk: string): void => {
       const { lines, dots } = splitter.push(chunk)
       let p = { progress: run.info.progress, stage: run.info.stage }
@@ -1238,6 +1282,11 @@ export class InstanceManager {
       if (run.info.status === 'loading' && p.progress !== run.info.progress) {
         run.info.progress = p.progress
         run.info.stage = p.stage
+        anchor = { at: Date.now(), from: p }
+        if (creeps(p) && !creepTimer) {
+          creepTimer = setInterval(creep, CREEP_TICK_MS)
+          creepTimer.unref?.()
+        }
         const now = Date.now()
         if (now - lastEmit > 150) {
           lastEmit = now
@@ -1247,6 +1296,7 @@ export class InstanceManager {
     }
     handle.onOutput(onData)
     handle.onExit((exit) => {
+      stopCreep()
       run.log.push(...splitter.flush())
       if (exit.reason) run.log.push(`[${exit.reason}]`)
       this.onExit(run, exit.code, exit.reason, exit.assumed)
@@ -1266,6 +1316,7 @@ export class InstanceManager {
     this.stopReconnectWatchIfIdle()
     this.emit()
     this.deps.onGone?.(run.info.instanceId)
+    this.ninfer.forget(run.info.instanceId)
     if (wasReady && !expected) {
       this.deps.onError({
         modelName: run.info.modelName,
@@ -1288,13 +1339,55 @@ export class InstanceManager {
       } catch {
         // not listening yet
       }
-      if (!healthy) await new Promise((r) => setTimeout(r, 400))
+      // A model on this PC is asked often: up to 0.4 s of waiting shows on a small one.
+      if (!healthy) await new Promise((r) => setTimeout(r, remote ? 400 : 100))
     }
     if (!healthy) {
       await this.unload(run.info.instanceId).catch(() => undefined)
       throw new Error('Timed out waiting for the model to load.')
     }
 
+    if (run.info.remoteEngine === 'ninfer') {
+      // ninfer-serve has no /props: the context size and vision are read from its own endpoints.
+      const p = await readNinferProps(base, (u, i) => fetch(u, i), REMOTE_HEALTH_TIMEOUT_MS)
+      run.info.contextLength = p.contextLength
+      run.info.hasVision = p.hasVision ?? false
+      run.info.tokenCapacity = p.tokenCapacity
+      if (p.contextLength === null) run.log.push('[ninfer] The context size could not be read (GET /v1/models)')
+      if (p.tokenCapacity !== null && p.kv && p.contextLength !== null && run.host) {
+        try {
+          this.deps.onNinferCapacity?.({
+            modelId: run.info.modelId,
+            host: run.host,
+            kv: p.kv,
+            vision: p.hasVision ?? false,
+            draft: run.info.config.useDraft,
+            parallel: Math.max(1, Math.round(run.info.config.parallel || 1)),
+            maxContext: p.contextLength,
+            tokens: p.tokenCapacity
+          })
+        } catch {
+          // Only a record for the load settings: the load itself went well.
+        }
+      }
+    } else {
+      await this.readProps(run, base, remote)
+    }
+    await this.applyAdapterScales(run, base)
+    await this.readMoeCache(run, base)
+    // An unload (or a crash) while /props was being read: report that, not a ready model, or the
+    // exit that follows would look like an unexpected stop.
+    this.checkStillLoading(run)
+    run.info.status = 'ready'
+    run.info.progress = 1
+    run.info.stage = 'Ready'
+    run.lastUsedAt = Date.now()
+    this.emit()
+    return { ...run.info }
+  }
+
+  /** Context size, vision and effort levels from llama-server's /props; they are informational only. */
+  private async readProps(run: Running, base: string, remote: boolean): Promise<void> {
     try {
       const props = (await (await fetch(`${base}/props`, { signal: AbortSignal.timeout(remote ? REMOTE_HEALTH_TIMEOUT_MS : 5000) })).json()) as {
         n_ctx?: number
@@ -1308,17 +1401,6 @@ export class InstanceManager {
     } catch {
       // props are informational only
     }
-    await this.applyAdapterScales(run, base)
-    await this.readMoeCache(run, base)
-    // An unload (or a crash) while /props was being read: report that, not a ready model, or the
-    // exit that follows would look like an unexpected stop.
-    this.checkStillLoading(run)
-    run.info.status = 'ready'
-    run.info.progress = 1
-    run.info.stage = 'Ready'
-    run.lastUsedAt = Date.now()
-    this.emit()
-    return { ...run.info }
   }
 
   /** Sets the adapters' default strengths (they load at 1); a failure is logged and the load goes on. */
@@ -1403,6 +1485,7 @@ export class InstanceManager {
           if (run.diskCache) run.diskCache.saving = false
           run.info.status = before.status
           run.info.stage = before.stage
+          this.resumeLoading(run)
           run.log.push(`[could not stop it: ${(err as Error).message}]`)
           this.emit()
           throw err
@@ -1479,6 +1562,7 @@ export class InstanceManager {
         if (!run.exited) {
           run.info.status = before.status
           run.info.stage = before.stage
+          this.resumeLoading(run)
           run.log.push(`[could not stop it: ${(err as Error).message}]`)
           this.emit()
           throw err
@@ -1490,6 +1574,17 @@ export class InstanceManager {
     })
     run.unloading = p
     return p
+  }
+
+  /** After a failed unload: the wait for a model that was still loading ended with it, so it is taken up again. */
+  private resumeLoading(run: Running): void {
+    if (run.info.status !== 'loading') return
+    // The old wait may not have noticed the unload at all; then it simply goes on.
+    run.ready = run.ready.catch((err) => {
+      if (run.exited || run.info.status !== 'loading') throw err
+      return this.waitReady(run)
+    })
+    run.ready.catch(() => undefined)
   }
 
   /** Unloads the instances `pred` selects; every one is tried, and the first failure is thrown afterwards. */

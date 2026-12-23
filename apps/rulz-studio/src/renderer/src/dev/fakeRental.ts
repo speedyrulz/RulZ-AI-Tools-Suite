@@ -306,7 +306,7 @@ export function createFakeRental(host: FakeRentalHost, initial: RentalScenario =
     },
     async setVastKey(key) {
       call('rental.setVastKey')
-      if (key === '' && state.rental && !state.rental.gone) throw new Error('Studio needs the key to stop the rental. Destroy the rental first, then remove the key.')
+      if (key === '' && state.rental && !state.rental.gone) throw new Error('RulZ Render needs the key to stop the rental. Destroy the rental first, then remove the key.')
       if (key) state.received.vastKeys.push(key)
       state.keys = { ...state.keys, vastKeySet: key !== '' }
       emit()
@@ -367,7 +367,7 @@ export function createFakeRental(host: FakeRentalHost, initial: RentalScenario =
     async rent(req) {
       call('rental.rent')
       state.rents.push(structuredClone(req))
-      if (state.rental && !state.rental.gone) throw new Error('There is a rental already. Studio keeps one at a time: destroy it before renting another. Nothing was rented.')
+      if (state.rental && !state.rental.gone) throw new Error('There is a rental already. RulZ Render keeps one at a time: destroy it before renting another. Nothing was rented.')
       const o = state.offers.find((x) => x.id === req.offerId)
       if (!o) throw new Error('That offer is not there any more, or no longer fits the filter. Nothing was rented. Search again.')
       if (o.dollarsPerHour > req.shownDollarsPerHour * 1.000001) {

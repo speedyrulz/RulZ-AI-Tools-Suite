@@ -20,6 +20,7 @@ from crawler_app.crawler import (
     ImageCandidate, RiskyAddress, Robots, RobotsBlocked, RobotsRules, guarded_get, redirect_target,
 )
 from crawler_app.runs import Run, RunOptions
+from crawler_app.seen import load_seen
 from crawler_app.urls import remove_dot_segments, resolve_url, url_origin
 
 
@@ -201,8 +202,9 @@ def test_a_redirect_to_a_disallowed_address_is_not_followed(tmp_path, redirect_s
     assert len(notes) == 2, notes  # one for the site, one for the CDN
     assert asked.count((cdn_port, "/robots.txt")) == 1  # asked once, however many downloads need it
     # not recorded as seen: "only new images" without Respect robots.txt still gets them
-    assert not any(u.endswith(("/go/secret.jpg", "/go/twice.jpg")) for u in run.seen.urls)
-    assert any(u.endswith("/go/cdn.jpg") for u in run.seen.urls)
+    seen, _ = load_seen(run.storage.folder)
+    assert not any(u.endswith(("/go/secret.jpg", "/go/twice.jpg")) for u in seen)
+    assert any(u.endswith("/go/cdn.jpg") for u in seen)
 
 
 def test_redirects_are_followed_when_the_option_is_off(tmp_path, redirect_site, fake_service):
@@ -357,10 +359,12 @@ def test_a_blocked_redirect_keeps_what_an_earlier_search_saw(tmp_path, redirect_
     old = f"{url}go/secret.jpg"
 
     async def keep_prior(self, robots, cand, blocked_origins):
+        self.seen.add_urls([old])  # as _pipeline does with the earlier list
         self._prior_urls.add(old)  # as if it got here as a promoted backup, which the seen check leaves out
         return cand
 
     monkeypatch.setattr(Run, "_robots_filter", keep_prior)
     run = asyncio.run(_run(tmp_path, fake_service, url, respect=True))
     assert run.stats["images_blocked"] == 2
-    assert old in run.seen.urls and not any(u.endswith("/go/twice.jpg") for u in run.seen.urls)
+    seen, _ = load_seen(run.storage.folder)
+    assert old in seen and not any(u.endswith("/go/twice.jpg") for u in seen)

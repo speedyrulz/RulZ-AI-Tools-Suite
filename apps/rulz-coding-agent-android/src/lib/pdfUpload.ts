@@ -10,6 +10,8 @@ export interface PdfSource {
   size: number
   type?: string
   slice: (start: number, end: number) => Promise<Uint8Array>
+  /** Lets go of the file (a shared one: the phone's hold on it) once it is uploaded or dropped. */
+  release?: () => void
 }
 
 export interface PdfDeps {
@@ -17,7 +19,11 @@ export interface PdfDeps {
   chunk: (uploadId: string, index: number, base64: string) => Promise<void>
   end: (uploadId: string) => Promise<PdfAttachment>
   remove: (projectPath: string, id: string) => Promise<void>
+  /** The computer turned out to be too old for PDFs, so what was picked or waiting to go was dropped: say so. */
+  onOlder?: () => void
 }
+
+export const TOO_OLD_FOR_PDFS = 'RulZ Coding Agent on your computer is too old to take PDFs from this phone. Update it there.'
 
 export type ChipState = 'queued' | 'uploading' | 'ready' | 'error'
 
@@ -46,6 +52,9 @@ export function planChunks(size: number, chunkBytes: number): { index: number; s
 
 /** Base64 of bytes, without spreading a big array into one call (that overflows the stack). Blocks are multiples of 3 bytes, so they join without padding. */
 export function base64Of(bytes: Uint8Array): string {
+  // Newer WebViews do it themselves, faster.
+  const own = bytes as Uint8Array & { toBase64?: () => string }
+  if (typeof own.toBase64 === 'function') return own.toBase64()
   const BLOCK = 3 * 4096
   const parts: string[] = []
   for (let i = 0; i < bytes.length; i += BLOCK) {
@@ -122,6 +131,14 @@ export function createPdfStore(deps: PdfDeps): PdfStore {
   const stopped = new Set<string>()
   const sources = new Map<string, PdfSource>()
   let pumping = false
+  /** Done with a file: uploaded or removed. Not after a failed upload, which can be tried again. */
+  const letGo = (key: string): void => {
+    sources.get(key)?.release?.()
+    sources.delete(key)
+  }
+  const letGoAll = (): void => {
+    for (const key of [...sources.keys()]) letGo(key)
+  }
 
   return create<PdfState>((set, get) => {
     const patch = (key: string, p: Partial<PdfChip>): void => set((s) => ({ chips: s.chips.map((c) => (c.key === key ? { ...c, ...p } : c)) }))
@@ -155,14 +172,16 @@ export function createPdfStore(deps: PdfDeps): PdfStore {
           }
           return
         }
-        sources.delete(chip.key)
+        letGo(chip.key)
         patch(chip.key, { state: 'ready', sent: chip.bytes, attachment })
       } catch (e) {
         if (!alive()) return
         if (isUnknownChannel(e)) {
-          // A computer older than this app: no PDFs from the phone. Hide the button for it.
-          set((s) => ({ older: true, chips: s.chips.filter((c) => c.key !== chip.key) }))
-          sources.delete(chip.key)
+          // A computer older than this app: no PDFs from the phone. Hide the button for it, drop every PDF that
+          // was still to go (each would be refused the same way) and say why, once.
+          set((s) => ({ older: true, chips: s.chips.filter((c) => c.state === 'ready') }))
+          letGoAll()
+          deps.onOlder?.()
           return
         }
         patch(chip.key, { state: 'error', error: uploadError(e).text })
@@ -195,7 +214,7 @@ export function createPdfStore(deps: PdfDeps): PdfStore {
         if ((!cur && !scope) || (cur && scope && cur.computer === scope.computer && cur.project === scope.project)) return
         epoch++
         stopped.clear()
-        sources.clear()
+        letGoAll()
         // Another computer may know PDFs; the chips never go to another project or computer.
         set({ scope, chips: [], older: cur?.computer === scope?.computer ? get().older : false })
       },
@@ -204,7 +223,12 @@ export function createPdfStore(deps: PdfDeps): PdfStore {
 
       add: (files) => {
         const scope = get().scope
-        if (!scope || get().older) return []
+        if (!scope) return []
+        if (get().older) {
+          // Found out meanwhile (e.g. while the file picker was open): not dropped without a word.
+          if (files.length) deps.onOlder?.()
+          return []
+        }
         // Failed ones count too: they may be tried again.
         const have = get().chips.length
         const { accepted, problems } = checkPicked(files, have)
@@ -235,7 +259,7 @@ export function createPdfStore(deps: PdfDeps): PdfStore {
         }
         // An upload in progress just stops sending; the computer drops it when the next one begins, or after its timeout.
         stopped.add(key)
-        sources.delete(key)
+        letGo(key)
         set((s) => ({ chips: s.chips.filter((c) => c.key !== key) }))
       },
 

@@ -3,16 +3,21 @@
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import {
+  CLIP_REF_RE,
   TEST_MAX_CELLS,
+  clipUploadName,
   inputUploadName,
   type ApiGraph,
   type BatchRequest,
+  type ClipInfo,
+  type ClipRef,
   type InputRef,
   type Job,
   type JobSettings,
   type JobListRequest,
   type LibraryItem,
   type OtherJob,
+  type ParamKey,
   type RecipeVariant,
   type ServerConfig,
   type ServerStatus
@@ -29,17 +34,17 @@ import {
   type ServerHandle,
   type SystemStats
 } from '../contracts'
-import type { StudioComfyClient } from '../comfy/client'
+import { uploadExtraMs, type StudioComfyClient } from '../comfy/client'
 import { jobInputRefs } from '../recipes/build'
 import { isRentalServerId, type RentalJobs, type RentalService } from '../rental/contract'
 import { makeId, normalizeSeed, seedFor } from './ids'
 import { loadState, saveState, type Persisted, type PersistedStop, type Speed } from './jobs'
-import { isRtx50 } from '@shared/video'
+import { EXTEND_OVERLAP, VIDEO_FPS, extendProblem, extendedFrames, isRtx50 } from '@shared/video'
 import { WORKFLOW_COUNT_MAX, WORKFLOW_FAMILY, WORKFLOW_RECIPE_ID } from '@shared/workflows'
 import { readMp4Facts } from '../workflows/mp4'
 import { WORKFLOW_NOT_RENTED, isWorkflowJob, type WorkflowRunner } from '../workflows/runner'
 import { outputsOf } from '../workflows/savers'
-import { blocker, pickServer, type PickCandidate } from './pick'
+import { blocker, pickServer, type PickCandidate, type PickRequest } from './pick'
 import { cleanGpuName, describeComfyError, errMsg, hostKey, sleep, sniffExt, toGiB, wholeFile } from './util'
 
 /** What a render queue that has run empty did: for the job note (one per queue, not one per picture). */
@@ -157,7 +162,7 @@ interface Built {
   models?: { folder: string; file: string }[]
   /** The input refs to upload before sending. Undefined for a graph restored from jobs.json (not kept there): such a
    *  job is built again before it is sent anew, so its inputs are uploaded again. */
-  inputs?: InputRef[]
+  inputs?: (InputRef | ClipRef)[]
 }
 
 /** Everything the queue takes from the recipe of a job. planOf() is the only place that looks a recipe up. */
@@ -176,9 +181,12 @@ interface Plan {
   /** The job of a workflow form: its outputs are read from the job itself (`output` means nothing), its models are
    *  never reused and never counted as held, and it may have to run alone on its machine. */
   workflow?: boolean
-  /** The stored pictures the job reads; throws when a required one is missing. */
-  refs(): InputRef[]
-  build(jobId: string): Built & { inputs: InputRef[]; sentPrompt: string }
+  /** The stored pictures (and clip) the job reads; throws when a required one is missing. */
+  refs(): (InputRef | ClipRef)[]
+  /** An extension only: the clip it goes on from and the sizes it was asked for (what the settings and the recipe's
+   *  defaults say). Throws like refs() when there is no clip. */
+  extend?(): { clip: ClipRef; width: number; height: number; length: number }
+  build(jobId: string): Built & { inputs: (InputRef | ClipRef)[]; sentPrompt: string }
 }
 
 type EventWithPrompt = Extract<ComfyEvent, { promptId: string }>
@@ -202,7 +210,13 @@ const MAX_RESENDS = 3
 const LORA_FALLBACK_GIB = 2
 /** Where the inputs go in a server's input folder (inputUploadName() names them 'rulz-studio/<sha>.png'). */
 const UPLOAD_SUBFOLDER = 'rulz-studio'
-const INPUT_GONE = "The picture to edit is gone from Studio's input folder"
+const INPUT_GONE = "The picture to edit is gone from RulZ Render's input folder"
+const CLIP_GONE = "The clip to extend is gone from RulZ Render's input folder"
+/** The hash in a stored input's reference ('input:<sha>' or 'clip:<sha>'). */
+const shaOf = (ref: string): string => ref.slice(ref.indexOf(':') + 1)
+const isClipRef = (ref: string): boolean => CLIP_REF_RE.test(ref)
+/** The name a server gave an uploaded file, as a graph names it ('rulz-studio/<file>'). */
+const uploadedAs = (r: { name: string; subfolder: string }): string => [r.subfolder, r.name].filter((x) => !!x).join('/').replace(/\\/g, '/')
 const WORKFLOW_LOST = 'This job has lost its workflow. Run it again from the Workflows page.'
 const WORKFLOW_ONLY_FORM = 'A workflow can only be run from its own form on the Workflows page.'
 const ON_OWN_CARD = 'You can run it again on your own card.'
@@ -212,6 +226,8 @@ const ROOM_SETTLES_MS = 15_000
 const ROOM_AGAIN_MS = 60_000
 const ROOM_TRIES = 3
 const EMPTIED_MARGIN_GIB = 2
+/** After the user had a server's memory freed: how long until the button is offered on that machine again. */
+const FREE_AGAIN_MS = 60_000
 /** Files looked for by name per picture output of a workflow whose history is gone. */
 const PROBE_MAX = 64
 
@@ -280,6 +296,14 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
   /** Rentals asked to let go of the models they keep, so that the next job fits: for which job, when, how often in a
    *  row, and whether the rental took the request. */
   const roomAsked = new Map<string, { job: string; at: number; times: number; done: boolean }>()
+  /** Waiting jobs that lack only RAM on an idle server of the user's own, and the servers whose models could go. Made
+   *  anew in every dispatch pass; one job per machine, since freeing it once serves them all. */
+  let freeOffers = new Map<string, string[]>()
+  let nextOffers = new Map<string, string[]>()
+  /** Servers that are being asked to unload right now: nothing is sent there meanwhile. */
+  const freeing = new Set<string>()
+  /** Per machine: when the user last had its memory freed, until the next job starts there. */
+  const freedAt = new Map<string, number>()
   let dispatchSeq = 0
   let pollsStarted = 0
   let started = false
@@ -333,14 +357,32 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     return {
       label: recipe.label,
       family: String(recipe.family ?? ''),
-      // a video is tagged 'video' and 'video: text' / 'video: reference', never as an edit
+      // a video is tagged 'video' and 'video: text' / 'video: reference' / 'video: extend' (an extension also
+      // 'extended'), never as an edit
       tags:
-        task === 'text-to-video' ? ['video', 'video: text'] : task === 'reference-to-video' ? ['video', 'video: reference'] : task && task !== 'text-to-image' ? ['edit', `edit: ${task}`] : [],
+        task === 'text-to-video'
+          ? ['video', 'video: text']
+          : task === 'reference-to-video'
+            ? ['video', 'video: reference']
+            : task === 'extend-video'
+              ? ['video', 'video: extend', 'extended']
+              : task && task !== 'text-to-image' ? ['edit', `edit: ${task}`] : [],
       takesSeed: recipe.params.some((p) => p.key === 'seed'),
       previewMethod: recipe.previewMethod,
       variant: recipe.variants.find((v) => v.id === settings.variantId),
       output: { node: recipe.output.node, kind: recipe.output.kind === 'video' ? 'video' : 'image' },
       refs: () => jobInputRefs(recipe, settings, { required: true }),
+      ...(task === 'extend-video'
+        ? {
+            extend: () => {
+              const variant = recipe.variants.find((v) => v.id === settings.variantId)
+              const value = (key: ParamKey): unknown => settings.values[key] ?? variant?.defaults[key] ?? recipe.params.find((p) => p.key === key)?.default
+              const clip = jobInputRefs(recipe, settings, { required: true }).find(isClipRef)
+              if (!clip) throw new Error('Pick a clip to extend first')
+              return { clip, width: Number(value('width')), height: Number(value('height')), length: Number(value('length')) }
+            }
+          }
+        : {}),
       build: (jobId) => {
         const b = deps.recipes.build(settings, jobId, deps.loraInfo)
         return { graph: b.graph, modelKey: b.modelKey, models: b.models, inputs: b.inputs ?? [], sentPrompt: b.sentPrompt }
@@ -391,7 +433,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       return true
     } catch (e) {
       lastSaveError = errMsg(e)
-      console.warn(`RulZ Studio: could not save jobs.json: ${lastSaveError}`)
+      console.warn(`RulZ Render: could not save jobs.json: ${lastSaveError}`)
       return false
     }
   }
@@ -402,7 +444,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     try {
       deps.rental?.jobsChanged()
     } catch (e) {
-      console.warn(`RulZ Studio: telling the rental about the jobs failed: ${errMsg(e)}`)
+      console.warn(`RulZ Render: telling the rental about the jobs failed: ${errMsg(e)}`)
     }
   }
 
@@ -444,7 +486,12 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
   }
 
   function list(): Job[] {
-    return structuredClone(jobs)
+    const out = structuredClone(jobs)
+    for (const j of out) {
+      const ids = j.state === 'waiting' ? freeOffers.get(j.id) : undefined
+      if (ids) j.canFreeMemory = ids.map((id) => rts.get(id)?.handle.config.name ?? id).join(' and ')
+    }
+    return out
   }
 
   // ------------------------------------------------------------------ servers
@@ -1022,6 +1069,16 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     return found
   }
 
+  /** Where the parts of an extended clip start. The stored clip says it; when that is gone by now, the clip's gallery item
+   *  and the sum of the join do. */
+  function extendedJoins(job: Job, from: { length: number; info: ClipInfo | null }, frames: number): { clip?: { joins: number[] } } {
+    if (from.info) return { clip: { joins: [...from.info.joins, from.info.frames] } }
+    const start = frames - (from.length - EXTEND_OVERLAP)
+    if (!(start > 0)) return {}
+    const before = (job.sourceItemId ? deps.library.get(job.sourceItemId)?.clip?.joins : undefined) ?? []
+    return { clip: { joins: [...before.filter((j) => j < start), start] } }
+  }
+
   function collect(job: Job, o: { immediate?: boolean; lost?: boolean }): Promise<void> {
     const p = collectNow(job, o)
     running.add(p)
@@ -1114,6 +1171,16 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
         }
         emitJobs()
       }
+      // An extension is filed from the joined file itself: the render length in its settings is not the clip's.
+      let extendFrom: { clip: ClipRef; length: number; info: ClipInfo | null } | undefined
+      if (plan?.extend) {
+        try {
+          const e = plan.extend()
+          extendFrom = { clip: e.clip, length: e.length, info: deps.inputs?.clipInfo(e.clip) ?? null }
+        } catch {
+          extendFrom = undefined // no clip to tell the joins from: filed as an ordinary video
+        }
+      }
       const items: LibraryItem[] = []
       // done only when every output is filed; outputs filed before (a restart while collecting) are kept as they are
       for (let i = 0; i < pics.length; i++) {
@@ -1160,23 +1227,49 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
         if (addsClosed) return // quitting: the library may be closed; the job stays collecting for the next start
         const meta = pics[i].file.meta
         // Video Combine tells nothing about its clip, so the clip itself is asked; what stays unknown stays out
-        const facts = flow && pics[i].file.kind === 'video' ? readMp4Facts(bytes) : undefined
+        const isExtend = !!plan?.extend && pics[i].file.kind === 'video'
+        const facts = (flow || isExtend) && pics[i].file.kind === 'video' ? readMp4Facts(bytes) : undefined
+        // An extended clip: the frames are those of the file, else the server's, else what the join adds up to. The
+        // joined file reads 24.003 fps, so the rate is the recipe's 24 and the length follows from the frames.
+        const extendedFacts = isExtend
+          ? (() => {
+              const frames =
+                facts?.frames ?? meta?.frames ?? (extendFrom?.info ? extendedFrames(extendFrom.info.frames, extendFrom.length) : undefined)
+              return {
+                width: facts?.width ?? meta?.width,
+                height: facts?.height ?? meta?.height,
+                fps: VIDEO_FPS,
+                frames,
+                durationS: frames !== undefined ? frames / VIDEO_FPS : undefined
+              }
+            })()
+          : undefined
+        if (extendedFacts && extendedFacts.frames === undefined) {
+          // the length setting is the render, not the joined clip: never file the clip with that
+          finishMissing(job, 'The length of the extended clip could not be read')
+          return
+        }
         const item = await deps.library.add({
           job: { ...job },
           outputIndex: i + 1,
           bytes,
           ext: sniffExt(bytes, pics[i].file.filename),
-          ...(facts || plan?.output.kind === 'video'
+          ...(extendedFacts
             ? {
-                video: {
-                  width: meta?.width ?? facts?.width,
-                  height: meta?.height ?? facts?.height,
-                  fps: meta?.fps ?? facts?.fps,
-                  frames: meta?.frames ?? facts?.frames,
-                  durationS: meta?.duration ?? facts?.durationS
-                }
+                video: extendedFacts,
+                ...(extendFrom && extendedFacts.frames !== undefined ? extendedJoins(job, extendFrom, extendedFacts.frames) : {})
               }
-            : {}),
+            : facts || plan?.output.kind === 'video'
+              ? {
+                  video: {
+                    width: meta?.width ?? facts?.width,
+                    height: meta?.height ?? facts?.height,
+                    fps: meta?.fps ?? facts?.fps,
+                    frames: meta?.frames ?? facts?.frames,
+                    durationS: meta?.duration ?? facts?.durationS
+                  }
+                }
+              : {}),
           apiPrompt: built.graph,
           server: { id: cfg.id, name: cfg.name, url: cfg.url, gpuName: cleanGpuName(rt.stats?.gpuName) },
           recipeLabel: plan?.label ?? job.settings.recipeId,
@@ -1639,13 +1732,14 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       const silent = own?.serverId !== undefined && !answers(own.serverId) ? `, on ${serverInfo(own.serverId).name}, which does not answer: cancel that job to go on` : ''
       return `${name}: a workflow that must run alone is on this machine${silent}`
     }
-    if (alone && (others.length > 0 || stopping.length > 0)) return `${name}: other Studio jobs are on this machine, and this workflow must run alone (${alone})`
+    if (alone && (others.length > 0 || stopping.length > 0)) return `${name}: other RulZ Render jobs are on this machine, and this workflow must run alone (${alone})`
     return undefined
   }
 
   /** The reasons outside the RAM and feed rules why rt cannot take the job now. */
   function blockedBy(job: Job, rt: ServerRt, fit: WorkflowFit | undefined): string | undefined {
     const { name } = rt.handle.config
+    if (freeing.has(rt.handle.config.id)) return `${name} is freeing its memory`
     if (fit?.error) return fit.error
     if (fit && fit.missing.length > 0) return `${name} lacks nodes this workflow uses (${fit.missing.join(', ')})`
     const keeper = heldFree.get(machineOf(rt.handle.config))
@@ -1694,6 +1788,91 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     return true
   }
 
+  /** Nothing runs or waits on this server, from any program, as far as its last /queue and Studio's own list say. */
+  function idle(rt: ServerRt): boolean {
+    const q = rt.queue
+    if (!rt.online || !q || q.running.length > 0 || q.pending.length > 0) return false
+    return !jobs.some((j) => j.serverId === rt.handle.config.id && (j.state === 'queued' || j.state === 'running'))
+  }
+
+  /** Lacks RAM on a server of the user's own that could otherwise take the job now. */
+  function onlyLacksRam(c: PickCandidate, req: PickRequest): boolean {
+    if (c.rental || c.holds || !c.online || c.feedBusy || c.blockedBy || c.ramFreeGiB === undefined) return false
+    if (req.requiresRtx50 && !isRtx50(c.gpuName)) return false
+    return c.ramFreeGiB - c.reservedGiB < c.ramNeedGiB + req.ramMarginGiB
+  }
+
+  /**
+   * ComfyUI keeps the last models in RAM until its next job, so a job that needs more than is left would wait for ever
+   * (seen live on 2026-12-22, H3 video after Krea 2). On the user's own PC Studio does not unload them by itself: other
+   * programs may use that ComfyUI. It offers the user a button on the job instead, while the server is idle.
+   */
+  function offerRoom(job: Job, cands: PickCandidate[], req: PickRequest): void {
+    for (const c of cands) {
+      const rt = rts.get(c.id)
+      if (!rt || !onlyLacksRam(c, req) || !idle(rt)) continue
+      const machine = machineOf(rt.handle.config)
+      const freed = freedAt.get(machine)
+      if (freed !== undefined && now() - freed < FREE_AGAIN_MS) continue
+      // servers on one PC share its RAM: what an idle neighbour keeps loaded is in the way as well
+      const ids = [...rts.values()]
+        .filter((r) => r.handle.config.enabled && !isRental(r.handle.config) && machineOf(r.handle.config) === machine && !!r.handle.client.freeMemory && idle(r))
+        .map((r) => r.handle.config.id)
+      if (ids.length === 0) continue
+      const taken = [...nextOffers.values()].flat()
+      if (!ids.some((id) => taken.includes(id))) nextOffers.set(job.id, ids)
+      return
+    }
+  }
+
+  /** What the wait reason adds once the user has had the memory freed and it is still not enough. */
+  function freedNote(cands: PickCandidate[], req: PickRequest): string {
+    for (const c of cands) {
+      const rt = rts.get(c.id)
+      const freed = rt && onlyLacksRam(c, req) ? freedAt.get(machineOf(rt.handle.config)) : undefined
+      if (freed === undefined) continue
+      if (now() - freed < ROOM_SETTLES_MS) return '. ComfyUI is unloading its models'
+      return '. ComfyUI was asked to unload its models and that was not enough: close other programs, or lower the RAM margin in Settings'
+    }
+    return ''
+  }
+
+  /** The user pressed the button of offerRoom(). */
+  async function freeMemory(jobId: string): Promise<void> {
+    const job = find(jobId)
+    const ids = job?.state === 'waiting' ? freeOffers.get(jobId) : undefined
+    if (!ids) throw new Error('This job does not wait for the memory of ComfyUI any more.')
+    const targets = ids.filter((id) => !freeing.has(id)).flatMap((id) => rts.get(id) ?? [])
+    if (targets.length === 0) return // a second click while the first is on its way
+    for (const rt of targets) freeing.add(rt.handle.config.id) // from here on no job is sent there
+    let done = 0
+    let failed: string | undefined
+    try {
+      for (const rt of targets) {
+        const { client, config } = rt.handle
+        try {
+          rt.queue = await client.queue() // the offer rests on a poll that may be seconds old
+          if (stopped || !syncServers().includes(rt)) continue // closing, or the server was switched off meanwhile
+          if (!idle(rt) || !client.freeMemory) continue
+          clearHeld(rt)
+          await client.freeMemory()
+          clearHeld(rt)
+          freedAt.set(machineOf(config), now())
+          done++
+        } catch (e) {
+          failed = `${config.name} did not free its memory: ${errMsg(e)}`
+        }
+      }
+    } finally {
+      for (const rt of targets) freeing.delete(rt.handle.config.id)
+      if (done > 0) for (const offers of [freeOffers, nextOffers]) offers.delete(jobId) // a pass may be under way
+      emitJobs()
+      kick()
+    }
+    if (failed) throw new Error(failed)
+    if (done === 0 && !stopped) throw new Error('ComfyUI is busy with another job or was switched off, so its models were left loaded.')
+  }
+
   async function tryDispatch(job: Job, servers: ServerRt[]): Promise<void> {
     const plan = planOf(job.settings)
     const variant = plan?.variant
@@ -1704,6 +1883,15 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     if (!plan || !variant) {
       finish(job, 'failed', `Unknown recipe or variant: ${job.settings.recipeId} / ${job.settings.variantId}`)
       return
+    }
+    // an extension is checked again before it goes out: its clip may be gone from the input folder meanwhile
+    if (plan.extend) {
+      try {
+        checkExtend(plan)
+      } catch (e) {
+        finish(job, 'failed', errMsg(e))
+        return
+      }
     }
     // an input upload failed a moment ago: wait out the pause (the wait reason says why) instead of spinning
     const retryAt = uploadRetryAt.get(job.id)
@@ -1808,7 +1996,8 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     if ('reason' in pick) {
       keepFree(job, pool, fits)
       if (rentalId && pool.length === 1 && (await makeRoom(job, pool[0], cands[0], req.ramMarginGiB))) return
-      setWait(job, /WSL RAM/.test(pick.reason) ? pick.reason + offlineNote(pool) : pick.reason)
+      offerRoom(job, cands, req)
+      setWait(job, /GiB free RAM, has/.test(pick.reason) ? pick.reason + offlineNote(pool) + freedNote(cands, req) : pick.reason)
       return
     }
     const chosen = cands.find((c) => c.id === pick.id) as PickCandidate
@@ -1842,7 +2031,8 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       const why = blocker(fresh, req)
       if (why) {
         keepFree(job, [rt], fits)
-        setWait(job, `Waiting: ${why}${/WSL RAM/.test(why) ? offlineNote(pool) : ''}`)
+        offerRoom(job, [fresh], req)
+        setWait(job, `Waiting: ${why}${/GiB free RAM, has/.test(why) ? offlineNote(pool) + freedNote([fresh], req) : ''}`)
         return
       }
     }
@@ -1856,6 +2046,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     if (rentalId && !rentalTakes(job, rentalId, built.models ?? [])) return
     if (fits.get(pick.id)?.alone) exclusive.add(job.id)
     roomAsked.delete(pick.id)
+    freedAt.delete(machineOf(rt.handle.config))
     await send(job, rt, built, plan, chosen)
   }
 
@@ -1875,7 +2066,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       )
     }
     return (
-      `Needs ${(c.ramNeedGiB + margin).toFixed(1)} GiB of WSL RAM (models + ${margin} GiB margin), ` +
+      `Needs ${(c.ramNeedGiB + margin).toFixed(1)} GiB of RAM (models + ${margin} GiB margin), ` +
       `more than the server's machine has in all (${(totals[0] as number).toFixed(1)} GiB)`
     )
   }
@@ -1917,13 +2108,13 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       if (cand.holds && (rt.heldEpoch !== epoch || !rt.online)) {
         // the warm pick was proven before the upload; the server may have restarted or run another prompt since,
         // and a cold load was never checked against the RAM line: decide again
-        uploadRollback(job, rt, `${rt.handle.config.name} changed while the picture was sent; choosing again`, false)
+        uploadRollback(job, rt, `${rt.handle.config.name} changed while the ${inputs.some(isClipRef) ? 'clip' : 'picture'} was sent; choosing again`, false)
         return
       }
       // a poll that began during the upload has a snapshot from before the POST: it must not count a miss
       queuedSeq.set(job.id, ++dispatchSeq)
       await post(job, rt, built, plan)
-    })().catch((e) => console.warn(`RulZ Studio: sending ${job.id} failed: ${errMsg(e)}`))
+    })().catch((e) => console.warn(`RulZ Render: sending ${job.id} failed: ${errMsg(e)}`))
     running.add(p) // stop() waits for it (bounded)
     void p.finally(() => running.delete(p))
   }
@@ -1956,7 +2147,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
         // the refusal may be about an input the server no longer has (its input folder cleaned): this job's inputs
         // are uploaded again next time. Only its own hashes go (no epoch bump), so other uploads are not disturbed.
         const mine = uploaded.get(rt.handle.config.id)
-        for (const ref of built.inputs ?? []) mine?.delete(ref.slice('input:'.length))
+        for (const ref of built.inputs ?? []) mine?.delete(shaOf(ref))
         if (!TERMINAL.has(job.state)) finish(job, 'failed', describeComfyError(e))
         writeNow()
         return
@@ -2027,83 +2218,94 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
 
   /** Uploads the job's inputs to rt (those not uploaded there in this run yet). True when all are there and the job
    *  may be sent; false when it was failed, put back to waiting, cancelled meanwhile, or Studio is quitting. */
-  async function uploadInputs(job: Job, rt: ServerRt, refs: InputRef[]): Promise<boolean> {
+  async function uploadInputs(job: Job, rt: ServerRt, refs: (InputRef | ClipRef)[]): Promise<boolean> {
     const serverId = rt.handle.config.id
     const serverName = rt.handle.config.name
     const epoch0 = uploadEpoch.get(serverId) ?? 0
     /** The server restarted, went offline or was replaced since the uploads began: what is there is unknown. */
     const changed = (): boolean => rts.get(serverId) !== rt || (uploadEpoch.get(serverId) ?? 0) !== epoch0
-    const deadline = Date.now() + uploadTimeoutMs
+    let allowedMs = uploadTimeoutMs // grows with the size of the files
+    const started = Date.now()
     const TIMED_OUT = Symbol('timeout')
     /** Resolves with TIMED_OUT once the job's whole upload time is used up (the late answer is ignored). */
     const bounded = <T>(work: Promise<T>): Promise<T | typeof TIMED_OUT> => {
       let timer: ReturnType<typeof setTimeout> | undefined
       const late = new Promise<typeof TIMED_OUT>((r) => {
-        timer = unref(setTimeout(() => r(TIMED_OUT), Math.max(0, deadline - Date.now())))
+        timer = unref(setTimeout(() => r(TIMED_OUT), Math.max(0, started + allowedMs - Date.now())))
       })
       work.catch(() => undefined) // a loser that fails later must not be an unhandled rejection
       return Promise.race([work, late]).finally(() => clearTimeout(timer))
     }
-    const timedOut = (): false => {
+    const timedOut = (what: string): false => {
       if (stillUploading(job, serverId)) {
-        uploadRollback(job, rt, `Sending the picture to ${serverName} took longer than ${Math.round(uploadTimeoutMs / 1000)} s; trying again`, true)
+        uploadRollback(job, rt, `Sending the ${what} to ${serverName} took longer than ${Math.round(allowedMs / 1000)} s; trying again`, true)
       }
       return false
     }
     for (const ref of refs) {
-      const want = inputUploadName(ref) // 'rulz-studio/<sha>.png'
-      const sha = ref.slice('input:'.length)
+      const clip = isClipRef(ref)
+      const want = clip ? clipUploadName(ref) : inputUploadName(ref) // 'rulz-studio/<sha>.png' or '.mp4'
+      const sha = shaOf(ref)
+      // what the file is called in the messages
+      const sent = clip ? 'clip' : 'picture'
+      const thing = clip ? 'clip to extend' : 'picture to edit'
       if (uploaded.get(serverId)?.has(sha)) continue
       const store = deps.inputs
       if (!store) {
-        finish(job, 'failed', "Studio's input folder is not available, so the picture to edit cannot be sent")
+        finish(job, 'failed', `RulZ Render's input folder is not available, so the ${thing} cannot be sent`)
         return false
       }
       let bytes: Uint8Array | null
       try {
         const got = await bounded(store.read(ref))
-        if (got === TIMED_OUT) return timedOut()
+        if (got === TIMED_OUT) return timedOut(sent)
         bytes = got
       } catch (e) {
         if (!stillUploading(job, serverId)) return false
-        uploadRollback(job, rt, `Could not read the picture to edit: ${errMsg(e)}; trying again`, true)
+        uploadRollback(job, rt, `Could not read the ${thing}: ${errMsg(e)}; trying again`, true)
         return false
       }
       if (!stillUploading(job, serverId)) return false
       if (!bytes) {
-        finish(job, 'failed', INPUT_GONE)
+        finish(job, 'failed', clip ? CLIP_GONE : INPUT_GONE)
         return false
       }
+      allowedMs += uploadExtraMs(bytes.length)
       let res: { name: string; subfolder: string }
       try {
-        const answer = await bounded(
-          rt.handle.client.uploadImage(want.slice(UPLOAD_SUBFOLDER.length + 1), bytes, {
-            subfolder: UPLOAD_SUBFOLDER,
-            overwrite: true
-          })
-        )
-        if (answer === TIMED_OUT) return timedOut()
+        const send = (overwrite: boolean): Promise<{ name: string; subfolder: string } | typeof TIMED_OUT> =>
+          bounded(rt.handle.client.uploadImage(want.slice(UPLOAD_SUBFOLDER.length + 1), bytes, { subfolder: UPLOAD_SUBFOLDER, overwrite }))
+        // ComfyUI overwrites in place, and an extension reads its clip again at its very end: a clip sent once more while
+        // another job runs on it must not be rewritten. Without overwrite the server keeps an identical file as it is and
+        // answers with its name; another name means the file there is damaged, and only then is it replaced.
+        let answer = await send(!clip)
+        if (clip && answer !== TIMED_OUT && uploadedAs(answer) !== want) {
+          if (!stillUploading(job, serverId)) return false
+          allowedMs += uploadExtraMs(bytes.length)
+          answer = await send(true)
+        }
+        if (answer === TIMED_OUT) return timedOut(sent)
         res = answer
       } catch (e) {
         if (!stillUploading(job, serverId)) return false
         if (e instanceof ComfyHttpError && e.status >= 400 && e.status < 500) {
-          finish(job, 'failed', `${serverName} refused the picture to edit: ${describeComfyError(e)}`)
+          finish(job, 'failed', `${serverName} refused the ${thing}: ${describeComfyError(e)}`)
           return false
         }
-        uploadRollback(job, rt, `Could not send the picture to ${serverName}: ${errMsg(e)}; trying again`, true)
+        uploadRollback(job, rt, `Could not send the ${sent} to ${serverName}: ${errMsg(e)}; trying again`, true)
         return false
       }
       if (!stillUploading(job, serverId)) return false
-      const got = [res.subfolder, res.name].filter((x) => !!x).join('/').replace(/\\/g, '/')
+      const got = uploadedAs(res)
       if (got !== want) {
         // the server renamed it: sending would render whatever picture has the expected name
-        finish(job, 'failed', `${serverName} stored the picture to edit as "${got}" instead of "${want}", so the job was not sent`)
+        finish(job, 'failed', `${serverName} stored the ${thing} as "${got}" instead of "${want}", so the job was not sent`)
         return false
       }
       if (changed()) {
         // restarted, offline or replaced meanwhile: the file may be gone and the cache was just cleared, so it is
         // not recorded; choose again (a cold load also gets its RAM check again)
-        uploadRollback(job, rt, `${serverName} changed while the picture was sent; choosing again`, false)
+        uploadRollback(job, rt, `${serverName} changed while the ${sent} was sent; choosing again`, false)
         return false
       }
       let set = uploaded.get(serverId)
@@ -2111,7 +2313,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       set.add(sha)
     }
     if (changed()) {
-      uploadRollback(job, rt, `${serverName} changed while the picture was sent; choosing again`, false)
+      uploadRollback(job, rt, `${serverName} changed while the ${refs.some(isClipRef) ? 'clip' : 'picture'} was sent; choosing again`, false)
       return false
     }
     return true
@@ -2141,14 +2343,18 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     if (servers.some((r) => !r.polled)) await poll()
     else if (jobs.some((j) => j.state === 'waiting')) await freshStats(servers)
     heldFree.clear()
+    nextOffers = new Map()
     for (const job of jobs.filter((j) => j.state === 'waiting')) {
       if (job.state !== 'waiting' || stopped) continue
       try {
         await tryDispatch(job, servers)
       } catch (e) {
-        console.warn(`RulZ Studio: dispatch of ${job.id} failed: ${errMsg(e)}`)
+        console.warn(`RulZ Render: dispatch of ${job.id} failed: ${errMsg(e)}`)
       }
     }
+    const changed = JSON.stringify([...nextOffers]) !== JSON.stringify([...freeOffers])
+    freeOffers = nextOffers
+    if (changed) emitJobs()
   }
 
   function dispatch(): Promise<void> {
@@ -2201,10 +2407,27 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
   function checkInputs(settings: JobSettings): void {
     const plan = planOf(settings)
     if (!plan) return // the dispatch fails the job with its own message
-    const refs = plan.refs() // also refuses a missing picture or mask
+    const refs = plan.refs() // also refuses a missing picture, mask or clip
     if (refs.length === 0) return
-    if (!deps.inputs) throw new Error("Studio's input folder is not available, so the picture to edit cannot be sent")
-    for (const ref of refs) if (!deps.inputs.info(ref)) throw new Error(INPUT_GONE)
+    if (!deps.inputs) throw new Error(`RulZ Render's input folder is not available, so the ${plan.extend ? 'clip to extend' : 'picture to edit'} cannot be sent`)
+    for (const ref of refs) {
+      if (isClipRef(ref) ? !deps.inputs.clipInfo(ref) : !deps.inputs.info(ref)) throw new Error(isClipRef(ref) ? CLIP_GONE : INPUT_GONE)
+    }
+    if (plan.extend) checkExtend(plan)
+  }
+
+  /** An extension: the settings' size must be the clip's own, and the clip must have room for the length asked for.
+   *  Refused in plain words, before anything is queued or sent. */
+  function checkExtend(plan: Plan): void {
+    const want = plan.extend?.()
+    if (!want) return
+    const info = deps.inputs?.clipInfo(want.clip)
+    if (!info) throw new Error(CLIP_GONE)
+    if (want.width !== info.width || want.height !== info.height) {
+      throw new Error(`The extension is set to ${want.width} x ${want.height}, but the clip is ${info.width} x ${info.height}. An extension has to be the size of its clip.`)
+    }
+    const problem = extendProblem(info.frames, want.length)
+    if (problem) throw new Error(problem)
   }
 
   /** Whether the job's recipe has a seed (a plain upscale has none: no seed may be written into its values). An
@@ -2301,7 +2524,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       saveNow()
       syncServers()
     } catch (e) {
-      console.warn(`RulZ Studio: after queueing a test: ${errMsg(e)}`)
+      console.warn(`RulZ Render: after queueing a test: ${errMsg(e)}`)
     }
     void dispatch().catch(() => undefined)
     return { batchId, jobIds }
@@ -2362,7 +2585,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       try {
         await deps.library.rebuild()
       } catch (e) {
-        console.warn(`RulZ Studio: library rebuild at start failed: ${errMsg(e)}`)
+        console.warn(`RulZ Render: library rebuild at start failed: ${errMsg(e)}`)
       }
     }
     jobs = saved.jobs
@@ -2450,6 +2673,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     async cancelAll() {
       for (const j of jobs.filter((x) => !TERMINAL.has(x.state))) await cancelJob(j)
     },
+    freeMemory,
     clearFinished() {
       // a rental's finished jobs stay counted: its manager decides by them what may be thrown away
       for (const id of new Set(jobs.map(rentalIdOf))) {

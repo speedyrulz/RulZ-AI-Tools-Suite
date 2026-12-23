@@ -1,6 +1,11 @@
 // Benchmark calibration is pure: callers supply the current hardware and build.
-import { comboConfig, ESTIMATE_VERSION, median, type BenchmarkRun } from './benchmark'
+import { comboConfig, median, type BenchmarkRun } from './benchmark'
+import { PLE_TENSOR } from './ple'
 import type { LoadConfig, MemoryEstimate, ModelEntry } from './types'
+
+/** What a load keeps in system RAM: experts, override tensors, the per-layer embedding table and the layers left on the CPU. */
+export const ramHeldBytes = (e: Pick<MemoryEstimate, 'cpuExpertBytes' | 'cpuOverrideBytes' | 'cpuLayerBytes' | 'pleFileBytes'>): number =>
+  e.cpuExpertBytes + (e.cpuOverrideBytes ?? 0) + (e.cpuLayerBytes ?? 0) + (e.pleFileBytes ?? 0)
 
 export interface GpuFree { index: number; name: string; freeBytes: number }
 export interface VramSample {
@@ -26,12 +31,14 @@ export function samplesFromRuns(runs: BenchmarkRun[]): Map<string, VramSample[]>
       build: result.engineVersion === undefined ? run.engineVersion : (result.engineVersion ?? undefined),
       config: comboConfig(run.base, result.combo), gpus: result.perGpu, raw: result.estimate,
       baselineFree: result.baselineFree, offloadedLayers: result.offloadedLayers, date: run.startedAt, promptTokens: run.prompt.promptTokens }
-    index.set(run.modelId, [...(index.get(run.modelId) ?? []), sample])
+    const list = index.get(run.modelId)
+    if (list) list.push(sample)
+    else index.set(run.modelId, [sample])
   }
   return index
 }
 
-const ignored = new Set(['sampling', 'seed', 'threads', 'moeCacheKeep', 'draftMinTokens', 'draftPMin', 'draftSampling', 'ngramSuffix', 'chatTemplateFile', 'useMlock', 'thinking', 'reasoningEffort', 'thinkingBudget'])
+const ignored = new Set(['sampling', 'seed', 'threads', 'moeCacheKeep', 'draftMinTokens', 'draftPMin', 'draftSampling', 'ngramSuffix', 'decensor', 'decensorFile', 'decensorStrength', 'chatTemplateFile', 'useMlock', 'thinking', 'reasoningEffort', 'thinkingBudget'])
 const placement = ['gpuLayers', 'cpuMoe', 'moeCache', 'overrideTensors', 'splitMode', 'mainGpu', 'tensorSplit', 'useMmproj', 'mmprojOnCpu', 'useDraft', 'draftGpu', 'draftFile', 'adapters', 'extraArgs'] as const
 function stable(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`
@@ -39,12 +46,15 @@ function stable(value: unknown): string {
   return JSON.stringify(value) ?? 'undefined'
 }
 // Runs saved before 0.69.0 have no moeCache: that is the same as off.
-const norm = (c: LoadConfig): LoadConfig => ({ ...c, moeCache: c.moeCache === true })
+const valueOf = (c: LoadConfig, key: string): unknown => (key === 'moeCache' ? c.moeCache === true : (c as unknown as Record<string, unknown>)[key])
+// An estimate compares its settings with every past measurement of the model, so only lists and objects are written out.
+const sameValue = (a: unknown, b: unknown): boolean => a === b || stable(a) === stable(b)
 function sameConfig(a: LoadConfig, b: LoadConfig): boolean {
-  const keep = (c: LoadConfig): object => Object.fromEntries(Object.entries(norm(c)).filter(([k]) => !ignored.has(k)))
-  return stable(keep(a)) === stable(keep(b))
+  const keys = (c: LoadConfig): string[] => Object.keys(c).filter((k) => k !== 'moeCache' && !ignored.has(k))
+  const of = keys(b)
+  return sameValue(valueOf(a, 'moeCache'), valueOf(b, 'moeCache')) && keys(a).length === of.length && of.every((k) => Object.hasOwn(a, k) && sameValue(valueOf(a, k), valueOf(b, k)))
 }
-function samePlacement(a: LoadConfig, b: LoadConfig): boolean { return placement.every((key) => stable(norm(a)[key]) === stable(norm(b)[key])) }
+function samePlacement(a: LoadConfig, b: LoadConfig): boolean { return placement.every((key) => sameValue(valueOf(a, key), valueOf(b, key))) }
 function compatible(s: VramSample, model: ModelEntry, gpus: GpuFree[]): boolean {
   return s.modelId === model.id && (s.modelSize === undefined || s.modelSize === model.sizeBytes) && s.gpus.length === gpus.length &&
     gpus.every((g) => s.gpus.some((p) => p.index === g.index && p.name === g.name))
@@ -89,9 +99,11 @@ export function calibrate(raw: MemoryEstimate, cfg: LoadConfig, model: ModelEntr
     selected = [best]
   } else {
     // A correction is the measurement minus the estimate of that time. Before 0.88.3 the estimate was too high for hybrid models
-    // and with tensors kept in RAM, so that difference would make today's estimate far too low.
-    const changed = !!model.info?.recurrentLayers || !!cfg.overrideTensors?.trim()
-    pool = pool.filter((s) => (!changed || (s.raw.version ?? 1) >= ESTIMATE_VERSION) && samePlacement(s.config, cfg) && s.config.contextLength !== null &&
+    // and with tensors kept in RAM, and before 0.95.1 for models with a per-layer embedding table, so that difference would make
+    // today's estimate far too low.
+    const sizes = model.info?.tensorSizes
+    const since = sizes && PLE_TENSOR in sizes ? 3 : model.info?.recurrentLayers || cfg.overrideTensors?.trim() ? 2 : 1
+    pool = pool.filter((s) => (s.raw.version ?? 1) >= since && samePlacement(s.config, cfg) && s.config.contextLength !== null &&
       (s.config.gpuLayers !== 'auto' || (s.offloadedLayers && s.offloadedLayers.offloaded === s.offloadedLayers.total)))
     const batch = pool.filter((s) => s.config.batchSize === cfg.batchSize && s.config.ubatchSize === cfg.ubatchSize)
     if (batch.length) pool = batch
@@ -123,7 +135,7 @@ export function calibrate(raw: MemoryEstimate, cfg: LoadConfig, model: ModelEntr
   const totalBytes = Math.max(0, raw.totalBytes + gpuBytes - raw.gpuBytes)
   let verdict: MemoryEstimate['verdict'] = 'unknown'
   if (raw.freeVramBytes !== null) {
-    if (raw.cpuExpertBytes + (raw.cpuOverrideBytes ?? 0) > raw.freeRamBytes * 0.8) verdict = 'tight'
+    if (ramHeldBytes(raw) > raw.freeRamBytes * 0.8) verdict = 'tight'
     else if (perGpu.every((g) => g.bytes <= g.freeBytes * 0.95)) verdict = 'fits'
     else if (cfg.gpuLayers === 'auto' && totalBytes <= raw.freeVramBytes + raw.freeRamBytes * 0.8) verdict = 'partial'
     else verdict = 'tight'

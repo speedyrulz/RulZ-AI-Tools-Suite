@@ -142,7 +142,7 @@ export interface LoraMergeInspectRequest {
 export type LoraMergeStatus = 'running' | 'saving' | 'done' | 'error' | 'cancelled'
 
 export interface LoraMergeOutput {
-  /** Final WSL path in <models>/loras/merged/. */
+  /** Final Windows path in <models>\loras\merged\ (the field keeps its old name, from the WSL days). */
   wslPath: string
   /** Name as ComfyUI lists it, e.g. "merged/my-lora.safetensors". */
   loraName: string

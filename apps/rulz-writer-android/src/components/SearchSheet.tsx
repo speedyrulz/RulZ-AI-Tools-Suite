@@ -1,5 +1,5 @@
 import { Check, Replace, Search, Square, Undo2 } from 'lucide-react'
-import { useEffect, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { cn, formatNumber } from '../lib/format'
 import type { Snippet } from '../lib/search'
@@ -61,7 +61,7 @@ function ChapterGroup({ title, children }: { title: string; children: ReactNode 
   )
 }
 
-function Hits({ scene, onOpen }: { scene: SceneHits; onOpen: (scene: SceneHits, from: number) => void }) {
+const Hits = memo(function Hits({ scene, onOpen }: { scene: SceneHits; onOpen: (scene: SceneHits, from: number) => void }) {
   const [all, setAll] = useState(false)
   const shown = all ? scene.hits : scene.hits.slice(0, SHOWN)
   return (
@@ -86,9 +86,20 @@ function Hits({ scene, onOpen }: { scene: SceneHits; onOpen: (scene: SceneHits, 
       )}
     </div>
   )
-}
+})
 
-function PreviewCard({ scene, onTick }: { scene: PreviewScene; onTick: (ticked: boolean) => void }) {
+/** The scenes with matches. (Not drawn again for every key typed in the fields above it.) */
+const HitList = memo(function HitList({ scenes, onOpen }: { scenes: SceneHits[]; onOpen: (scene: SceneHits, from: number) => void }) {
+  return byChapter(scenes).map((g) => (
+    <ChapterGroup key={g.title} title={g.title}>
+      {g.scenes.map((scene) => (
+        <Hits key={scene.path} scene={scene} onOpen={onOpen} />
+      ))}
+    </ChapterGroup>
+  ))
+})
+
+const PreviewCard = memo(function PreviewCard({ scene, onTick }: { scene: PreviewScene; onTick: (path: string, ticked: boolean) => void }) {
   const [all, setAll] = useState(false)
   const shown = all ? scene.changes : scene.changes.slice(0, SHOWN)
   return (
@@ -101,7 +112,7 @@ function PreviewCard({ scene, onTick }: { scene: PreviewScene; onTick: (ticked: 
             {scene.source === 'editor' ? ' in the text open on this phone' : ''}
           </div>
         </div>
-        <Chip on={scene.ticked} onClick={() => onTick(!scene.ticked)}>
+        <Chip on={scene.ticked} onClick={() => onTick(scene.path, !scene.ticked)}>
           Replace here
         </Chip>
       </div>
@@ -124,7 +135,7 @@ function PreviewCard({ scene, onTick }: { scene: PreviewScene; onTick: (ticked: 
       )}
     </div>
   )
-}
+})
 
 const OUTCOME_LABEL: Record<OutcomeStatus, { label: string; tone: 'ok' | 'warn' | 'neutral' | 'danger' }> = {
   written: { label: 'Replaced', tone: 'ok' },
@@ -170,10 +181,13 @@ export function SearchSheet({ open, onOpenChange }: { open: boolean; onOpenChang
   const interrupted = isInterrupted(s)
   const offer = running ? null : undoOffer(s.record)
 
-  const openHit = (scene: SceneHits, from: number): void => {
-    onOpenChange(false)
-    void s.goTo(scene, from).then((why) => why && toast.error(why))
-  }
+  const openHit = useCallback(
+    (scene: SceneHits, from: number): void => {
+      onOpenChange(false)
+      void useSearch.getState().goTo(scene, from).then((why) => why && toast.error(why))
+    },
+    [onOpenChange]
+  )
 
   let title = 'Search the project'
   let body: ReactNode
@@ -243,13 +257,14 @@ export function SearchSheet({ open, onOpenChange }: { open: boolean; onOpenChang
             ? 'There is nothing to replace.'
             : `With ${preview.replacement ? `“${preview.replacement}”` : 'nothing (the matches are deleted)'}. Check each change; nothing is written until you confirm. Each scene keeps its earlier version on the computer.`}
         </p>
+        {s.error && <p className="rounded-xl bg-danger-bg px-3 py-2 text-[13.5px] text-danger-text">{s.error}</p>}
         {offer && preview.scenes.length > 0 && (
           <p className="rounded-xl bg-warn/10 px-3 py-2 text-[13.5px] text-warn">Once this replace has changed a scene, the last one can no longer be undone here.</p>
         )}
         {byChapter(preview.scenes).map((g) => (
           <ChapterGroup key={g.title} title={g.title}>
             {g.scenes.map((scene) => (
-              <PreviewCard key={scene.path} scene={scene} onTick={(t) => s.tick(scene.path, t)} />
+              <PreviewCard key={scene.path} scene={scene} onTick={s.tick} />
             ))}
           </ChapterGroup>
         ))}
@@ -344,13 +359,7 @@ export function SearchSheet({ open, onOpenChange }: { open: boolean; onOpenChang
             <p className="text-[14px] text-muted" aria-live="polite">
               {result.total ? `${count(result.total, 'match', 'matches')} in ${count(result.scenes.length, 'scene')} for “${result.query}”.` : `Nothing found for “${result.query}”.`}
             </p>
-            {byChapter(result.scenes).map((g) => (
-              <ChapterGroup key={g.title} title={g.title}>
-                {g.scenes.map((scene) => (
-                  <Hits key={scene.path} scene={scene} onOpen={openHit} />
-                ))}
-              </ChapterGroup>
-            ))}
+            <HitList scenes={result.scenes} onOpen={openHit} />
             {result.unread.length > 0 && (
               <ChapterGroup title="Not searched">
                 <ul className="space-y-1.5">

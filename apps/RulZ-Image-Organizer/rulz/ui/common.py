@@ -4,7 +4,6 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QRectF, Qt, Signal
@@ -41,6 +40,14 @@ def menu_action(menu, icon_name: str, text: str, slot=None, token: str = "text",
         else menu.addAction(theme.icon(icon_name, theme.C[token], size), text)
     a.setProperty("_rulzThemeIcon", f"{icon_name}|{token}|{size}")  # theme.retheme_widgets() reads this
     return a
+
+
+def show_menu(menu, pos) -> None:
+    """Run a menu that was made for this one click, then delete it: its parent, a page, would keep it for good."""
+    try:
+        menu.exec(pos)
+    finally:
+        menu.deleteLater()
 
 
 def label(text: str = "", name: str | None = None, wrap=False) -> QLabel:
@@ -158,11 +165,12 @@ def face_image(face_id: int | None) -> str:
     return config.face_crop_file(face_id) if face_id else ""
 
 
-def photo_tile(ph: Photo) -> Tile:
+def photo_tile(ph: Photo, thumb=config.thumb_file) -> Tile:
+    """``thumb``: config.thumb_namer(), for a whole list of photos."""
     if ph.is_video:  # no fallback to the file: it is not a picture. The scan makes the thumbnail.
-        return Tile(key=ph.id, image=config.thumb_file(ph.id), data=ph, fav=ph.favorite, video=True,
+        return Tile(key=ph.id, image=thumb(ph.id), data=ph, fav=ph.favorite, video=True,
                     length=clock(ph.duration_ms) or None)
-    return Tile(key=ph.id, image=config.thumb_file(ph.id), fallback=ph.path, data=ph, fav=ph.favorite)
+    return Tile(key=ph.id, image=thumb(ph.id), fallback=ph.path, data=ph, fav=ph.favorite)
 
 
 def month_sections(photos: list[Photo], make_tile=photo_tile) -> list[Section]:
@@ -203,6 +211,20 @@ def _dated_sections(photos: list[Photo], make_tile, fmt: str, group) -> list[Sec
     return sections
 
 
+def only_tiles(sections: list[Section], keys: set) -> list[Section]:
+    """The same sections with only these tiles: what ``month_sections`` makes of just those photos."""
+    out: list[Section] = []
+    for s in sections:
+        tiles = [t for t in s.tiles if t.key in keys]
+        if tiles and out and out[-1].title == s.title:  # "Unknown date" on both sides of what was left out
+            out[-1].tiles += tiles
+        elif tiles:
+            out.append(Section(s.title, tiles))
+    for s in out:
+        s.subtitle = media_count(len(s.tiles), sum(t.video for t in s.tiles))
+    return out
+
+
 def plural(n: int, word: str) -> str:
     if n == 1:
         return f"1 {word}"
@@ -229,7 +251,9 @@ def ctx_items(ctx, n: int) -> str:
 
 def show_in_explorer(path: str) -> None:
     if os.path.exists(path):
-        subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
+        # One command line, the path always in quotes: a list quotes it only when it has a space, and Explorer
+        # splits an unquoted path at its commas. A Windows path can't hold a quote.
+        subprocess.Popen(f'explorer /select,"{os.path.normpath(path)}"')
     elif os.path.isdir(os.path.dirname(path)):
         os.startfile(os.path.dirname(path))
 
@@ -311,16 +335,3 @@ def h_scroll(content: QWidget, height: int) -> QScrollArea:
                           "QScrollBar::handle:horizontal { background: %(border_strong)s; border-radius: 4px; "
                           "min-width: 40px; } QScrollBar::handle:horizontal:hover { background: %(muted)s; }")
     return area
-
-
-def hline() -> QFrame:
-    f = QFrame()
-    f.setFixedHeight(1)
-    theme.set_style(f, "background: %(border)s;")
-    return f
-
-
-def spacer_widget() -> QWidget:
-    w = QWidget()
-    w.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-    return w

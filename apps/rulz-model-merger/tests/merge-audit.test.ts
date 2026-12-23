@@ -6,7 +6,6 @@ import { buildMergeGraph } from '../src/main/merge/graph'
 import { GridService, type GridClient } from '../src/main/grid/service'
 import { MergeRunner, type MergeClient, type MergeConnection } from '../src/main/merge/runner'
 import type { SafetensorsHeader, SafetensorsTensor } from '../src/main/models/safetensors'
-import type { WslRunner } from '../src/main/server/wsl'
 
 const files = new Map<string, unknown>()
 const graphSpy = vi.fn()
@@ -46,11 +45,11 @@ const hdr = (keys: string[], metadata: Record<string, string> = {}): unknown => 
   headerSha256: 'sha'
 })
 
-const BASE = '/home/jeff/.rulz/comfy'
-const MODELS = '/home/jeff/ComfyUI/models'
+const BASE = 'C:\\Users\\jeff\\AppData\\Roaming\\rulz-model-merger\\comfy'
+const MODELS = 'C:\\ai\\ComfyUI\\models'
 const recipe: MergeRecipe = { ...DEFAULT_RECIPE, a: 'a.safetensors', b: 'b.safetensors', outputName: 'merged' }
-const A_PATH = `UNC:${MODELS}/diffusion_models/a.safetensors`
-const OUT_PATH = `UNC:${BASE}/output/diffusion_models/merged_00001_.safetensors`
+const A_PATH = `${MODELS}\\diffusion_models\\a.safetensors`
+const OUT_PATH = `${BASE}\\output\\diffusion_models\\merged_00001_.safetensors`
 
 function makeClient() {
   const c = {
@@ -91,28 +90,19 @@ function makeClient() {
 function makeRunner(client: ReturnType<typeof makeClient>, ids: string[] = ['job-1']) {
   const conn: MergeConnection = { url: 'http://127.0.0.1:8288', reachable: true, own: true, sharedQueueAccepted: true, version: '0.46.0' }
   const outputs: string[] = []
-  const wsl: WslRunner = {
-    run: async (_d, script) => {
-      if (script.includes('RULZ_FILE')) {
-        return { code: 0, stdout: outputs.map((n) => `RULZ_FILE|1000|1700000000|${n}\n`).join(''), stderr: '' }
-      }
-      if (script.includes('MemAvailable')) return { code: 0, stdout: 'RULZ_MEM=1024\n', stderr: '' }
-      return { code: 0, stdout: `${MODELS}\n`, stderr: '' }
-    },
-    spawn: () => {
-      throw new Error('not used')
-    }
-  }
   const runner = new MergeRunner({
     client: () => client as unknown as MergeClient,
-    wsl,
+    files: {
+      resolveModelsDir: async () => MODELS,
+      freeMemoryBytes: async () => 1024 * 1024,
+      listOutputCandidates: async (dir, sub) => outputs.map((n) => ({ name: n, path: `${dir}\\${sub}\\${n}`, sizeBytes: 1000, mtime: 1700000000 }))
+    },
     getConnection: async () => conn,
-    getOwnRecord: () => ({ distro: 'Ubuntu-24.04', baseDir: BASE }),
+    getOwnRecord: () => ({ baseDir: BASE }),
     ownSettings: () => DEFAULT_SETTINGS.ownServer,
     appVersion: '0.2.0',
     now: () => 1700000000000,
     newId: () => ids.shift() ?? 'job-x',
-    toUnc: (_d, p) => `UNC:${p}`,
     writeText: async () => undefined,
     pollMs: 3600000,
     findRetryMs: 1
@@ -124,7 +114,7 @@ beforeEach(() => {
   files.clear()
   graphSpy.mockClear()
   files.set(A_PATH, hdr(['diffusion_model.x.weight']))
-  files.set(`UNC:${MODELS}/diffusion_models/b.safetensors`, hdr(['diffusion_model.x.weight']))
+  files.set(`${MODELS}\\diffusion_models\\b.safetensors`, hdr(['diffusion_model.x.weight']))
 })
 
 describe('B8: save node is unique per job', () => {

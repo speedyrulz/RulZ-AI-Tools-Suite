@@ -23,22 +23,31 @@ PING_PATH = '/api/rulz-ping'
 
 
 def _port_free(host: str, port: int) -> bool:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        if sys.platform != 'win32':
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        try:
+    try:
+        with socket.socket(socket.AF_INET6 if ':' in host else socket.AF_INET, socket.SOCK_STREAM) as s:
+            if sys.platform != 'win32':
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             s.bind((host, port))
             return True
-        except OSError:
-            return False
-
-
-def _already_running(port: int) -> bool:
-    try:
-        with urllib.request.urlopen(f'http://127.0.0.1:{port}{PING_PATH}', timeout=1.5) as r:
-            return json.loads(r.read().decode()).get('app') == APP_NAME
-    except Exception:
+    except OSError:  # taken, or no IPv6 on this computer
         return False
+
+
+def _already_running(port: int, host: str = '127.0.0.1') -> bool:
+    # Never through a proxy: it would answer for this computer, and a second copy would start beside the running one.
+    opener = None
+    for name in ('127.0.0.1', '[::1]') if ':' in host else ('127.0.0.1',):
+        try:
+            # A plain connect first: 30 free ports asked over HTTP took 0.2 s, and seconds each where a closed port
+            # gives no quick refusal.
+            socket.create_connection((name.strip('[]'), port), timeout=0.5).close()
+            opener = opener or urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(f'http://{name}:{port}{PING_PATH}', timeout=1.5) as r:
+                if json.loads(r.read().decode()).get('app') == APP_NAME:
+                    return True
+        except Exception:
+            continue
+    return False
 
 
 RULZ_TRAY_TOKEN_ENV = "RULZ_TRAY_TOKEN"
@@ -158,9 +167,17 @@ def main(argv: list[str] | None = None) -> None:
 
     host = args.host or settings.host or '127.0.0.1'
     port = args.port or settings.port or 8765
+    if not 1 <= port <= 65535:
+        where = '--port' if args.port else f'the port in {config.settings_path()}'
+        parser.error(f'{where} is {port}: a port must be from 1 to 65535.')
     url = f'http://localhost:{port}'
 
-    action, chosen = choose_port(port, lambda p: _port_free(host, p), _already_running)
+    def port_free(p: int) -> bool:
+        # An IPv6 address can be free beside a copy that listens on 127.0.0.1: that copy is opened, not doubled.
+        return _port_free(host, p) and not (':' in host and _already_running(p, host))
+
+    action, chosen = choose_port(port, port_free,
+                                 lambda p: _already_running(p, host))
     if action == 'open':
         url = f'http://localhost:{chosen}'
         print(f'{APP_NAME} is already running at {url} - opening it.')
@@ -178,6 +195,7 @@ def main(argv: list[str] | None = None) -> None:
 
     from nicegui import app, ui
 
+    from . import hub
     from .ui import browser, dashboard, settings_page, theme, vast_page  # noqa: F401  (registers the pages)
 
     theme.setup()
@@ -208,6 +226,9 @@ def main(argv: list[str] | None = None) -> None:
     show = not args.no_browser and not is_wsl()
     if is_wsl() and not args.no_browser:
         app.on_startup(lambda: open_url(url))
+
+    if not args.no_browser:  # a page is about to open: ask the Hub for what it shows first meanwhile
+        hub.prefetch()
 
     ui.run(
         host=host,

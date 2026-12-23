@@ -1,7 +1,5 @@
 using System;
 using System.Drawing;
-using System.Drawing.Drawing2D;
-using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace RulZ.ImageTournament
@@ -49,7 +47,7 @@ namespace RulZ.ImageTournament
                 WordWrap = true,
                 ScrollBars = ScrollBars.None,
             };
-            _close = new NButton { Kind = NKind.Ghost, Size96 = 40, Icon = "x", IconOnly = true, Tip = "Close", DialogResult = DialogResult.Cancel };
+            _close = new NButton { Kind = NKind.Ghost, Size96 = 40, Icon = "x", IconOnly = true, Tip = "Close" };
 
             bool yesNo = n.Buttons == MessageBoxButtons.YesNo;
             _yes = new NButton
@@ -65,6 +63,11 @@ namespace RulZ.ImageTournament
             CancelButton = yesNo ? (IButtonControl)_no : _yes;
             AcceptButton = yesNo && n.Default == MessageBoxDefaultButton.Button2 ? (IButtonControl)_no : _yes;
             _close.DialogResult = yesNo ? DialogResult.No : DialogResult.OK;
+
+            // The title covers most of the top area the dialog is dragged by.
+            _title.MouseDown += (s, e) => { if (e.Button == MouseButtons.Left) _dragFrom = e.Location; };
+            _title.MouseMove += (s, e) => DragTo(e);
+            _title.MouseUp += delegate { _dragFrom = Point.Empty; };
 
             Controls.Add(_title);
             Controls.Add(_body);
@@ -120,17 +123,10 @@ namespace RulZ.ImageTournament
             }
         }
 
-        [DllImport("dwmapi.dll")]
-        static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
-
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            // Rounded corners on Windows 11 (DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND); ignored elsewhere.
-            int round = 2;
-            try { DwmSetWindowAttribute(Handle, 33, ref round, sizeof(int)); }
-            catch (DllNotFoundException) { }
-            catch (EntryPointNotFoundException) { }
+            NativeMethods.RoundCorners(Handle);
         }
 
         protected override void OnShown(EventArgs e)
@@ -167,6 +163,11 @@ namespace RulZ.ImageTournament
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
+            DragTo(e);
+        }
+
+        void DragTo(MouseEventArgs e)
+        {
             if (e.Button == MouseButtons.Left && _dragFrom != Point.Empty)
                 Location = new Point(Location.X + e.X - _dragFrom.X, Location.Y + e.Y - _dragFrom.Y);
         }

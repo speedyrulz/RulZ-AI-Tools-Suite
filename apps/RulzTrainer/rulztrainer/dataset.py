@@ -20,25 +20,10 @@ from .archs import get_arch
 from .atomic import save_safetensors, writing
 from .config import AUDIO_EXTS, VIDEO_EXTS, TrainConfig
 from .caption_text import read_caption_text
-from .pictures import file_colour_tag, file_has_alpha, has_alpha, to_rgb
+from .pictures import AVIF_EXTS, SKIP_DIRS, colour_tag, file_colour_tag, file_has_alpha, has_alpha, skipped, to_rgb  # noqa: F401
 
 log = logging.getLogger("rulztrainer")
-IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
-SKIP_DIRS = {".rulz_cache", "excluded_by_look"}  # folders inside a dataset that never train (cache, look filter)
-
-
-def skipped(path: Path, root: Path | None = None) -> bool:
-    """True for a file that never trains, below `root` when given: one inside SKIP_DIRS, and any hidden file or
-    folder (a name starting with "."): a NAS's .thumbnails or .@__thumb, a tool's own cache, macOS's ._ copies.
-    (OneTrainer skips hidden folders too, #1303.) Without a root only SKIP_DIRS count, as the dataset's own parent
-    folders may be hidden."""
-    if root is None:
-        return any(p in SKIP_DIRS for p in path.parts)
-    try:
-        parts = path.relative_to(root).parts
-    except ValueError:
-        return any(p in SKIP_DIRS for p in path.parts)
-    return any(p in SKIP_DIRS or p.startswith(".") for p in parts)
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"} | AVIF_EXTS  # .avif where Pillow reads it
 
 
 @dataclass
@@ -171,6 +156,10 @@ def describe_sides(cfg: TrainConfig) -> str:
     return ", ".join(f"{side_to_mp(s):g} MP" for s in cfg.training_sides())
 
 
+# the text chunks that can carry an Orientation: ImageMagick's raw EXIF profile and XMP's tiff:Orientation
+PNG_ORIENTATION_TEXT = (b"Raw profile type exif", b"Raw profile type APP1", b"XML:com.adobe.xmp")
+
+
 def png_has_exif_chunk(path) -> bool:
     """True when a PNG file has an eXIf chunk ahead of its first IDAT (only the chunk headers are read, the pixel data
     is skipped). Pillow's open() reads eXIf only up to the first IDAT (a later one only after load()), so this is
@@ -190,13 +179,42 @@ def png_has_exif_chunk(path) -> bool:
                     return True
                 if kind in (b"IDAT", b"IEND"):
                     return False
-                if kind in (b"tEXt", b"zTXt", b"iTXt"):  # ImageMagick's raw EXIF profile and XMP's tiff:Orientation
+                if kind in (b"tEXt", b"zTXt", b"iTXt"):
                     keyword = f.read(min(n, 80)).split(b"\0", 1)[0]
-                    if keyword in (b"Raw profile type exif", b"Raw profile type APP1", b"XML:com.adobe.xmp"):
+                    if keyword in PNG_ORIENTATION_TEXT:
                         return True
                     f.seek(n - min(n, 80) + 4, 1)
                     continue
                 f.seek(n + 4, 1)  # data + crc
+    except OSError:
+        return True
+
+
+def png_late_orientation(path) -> bool:
+    """True when a PNG file has an eXIf chunk, or a text chunk that can carry an Orientation, after its pixel data:
+    Pillow finds it only by decoding the picture. Reads the chunk headers up to the end of the file. Odd or cut-off
+    files: True (Pillow decides)."""
+    try:
+        with open(path, "rb") as f:
+            if f.read(8) != b"\x89PNG\r\n\x1a\n":
+                return True
+            pixels = False
+            while True:
+                head = f.read(8)
+                if len(head) < 8:
+                    return True
+                n, kind = int.from_bytes(head[:4], "big"), head[4:]
+                if kind == b"IEND":
+                    return False
+                pixels = pixels or kind == b"IDAT"
+                if pixels and kind == b"eXIf":
+                    return True
+                read = 0
+                if pixels and kind in (b"tEXt", b"zTXt", b"iTXt"):
+                    read = min(n, 80)
+                    if f.read(read).split(b"\0", 1)[0] in PNG_ORIENTATION_TEXT:
+                        return True
+                f.seek(n - read + 4, 1)  # data + crc
     except OSError:
         return True
 
@@ -213,14 +231,29 @@ def exif_orientation(im, path=None) -> int:
         return 1
 
 
+def _upright(im: Image.Image, path: Path) -> tuple[int, int, bool]:
+    w, h = im.size
+    if exif_orientation(im, path) in (5, 6, 7, 8):  # Orientation: the rotations by 90 degrees
+        w, h = h, w
+    return w, h, has_alpha(im)
+
+
 def upright_header(path: Path) -> tuple[int, int, bool]:
     """(width, height, transparent?) as ImageOps.exif_transpose turns the picture, from the header alone: transposing
     decodes the whole image, which a scan of every training photo at every start does not need."""
     with Image.open(path) as im:
-        w, h = im.size
-        if exif_orientation(im, path) in (5, 6, 7, 8):  # Orientation: the rotations by 90 degrees
-            w, h = h, w
-        return w, h, has_alpha(im)
+        return _upright(im, path)
+
+
+def scan_header(path: Path) -> tuple[int, int, bool, str | None]:
+    """upright_header() and file_colour_tag() from one open of the file. The colour tag is None when only that could
+    not be read: file_colour_tag() then says why."""
+    with Image.open(path) as im:
+        try:
+            colour = colour_tag(im)  # first: a PNG's Orientation may take a decode, which can add to what is read here
+        except Exception:  # noqa: BLE001
+            colour = None
+        return *_upright(im, path), colour
 
 
 def upright_size(path: Path) -> tuple[int, int]:
@@ -242,9 +275,51 @@ def latent_key(path: Path, transparent: bool | None = None, colour: str | None =
     return _file_key(path) + ("|on-white" if transparent else "") + colour
 
 
-def load_image_fit(path: Path, w: int, h: int, src_box=None) -> Image.Image:
+def upright_picture(path: Path) -> Image.Image:
     img = Image.open(path)
-    img = to_rgb(ImageOps.exif_transpose(img))
+    return to_rgb(ImageOps.exif_transpose(img))
+
+
+class UprightPictures:
+    """upright_picture() for a list of files read in about this order, each decoded once for its neighbouring uses (a
+    picture at several training resolutions, its face and bust crops): one decode of a phone photo takes longer than
+    the fitting. A picture is kept only while a later use of it is left, and at most KEEP of them; get() may be called
+    from several threads. The pictures are shared: read them, do not change them."""
+
+    KEEP = 3
+
+    def __init__(self, paths):
+        import threading
+        from collections import Counter, OrderedDict
+
+        self.left = Counter(str(p) for p in paths)
+        self.held: OrderedDict = OrderedDict()  # path -> Future
+        self.lock = threading.Lock()
+
+    def get(self, path: Path) -> Image.Image:
+        from concurrent.futures import Future
+
+        key = str(path)
+        with self.lock:
+            self.left[key] -= 1
+            fut = self.held.pop(key, None)
+            mine = fut is None
+            if mine:
+                fut = Future()
+            if self.left[key] > 0:
+                self.held[key] = fut  # the latest used last
+                while len(self.held) > self.KEEP:
+                    self.held.popitem(last=False)
+        if mine:
+            try:
+                fut.set_result(upright_picture(path))
+            except BaseException as e:  # noqa: BLE001  (each use raises it, as each decode would)
+                fut.set_exception(e)
+        return fut.result()
+
+
+def load_image_fit(path: Path, w: int, h: int, src_box=None, pictures: UprightPictures | None = None) -> Image.Image:
+    img = upright_picture(path) if pictures is None else pictures.get(path)
     if src_box is not None:
         img = img.crop(tuple(int(round(v)) for v in src_box))
     return ImageOps.fit(img, (w, h), method=Image.Resampling.LANCZOS, centering=(0.5, 0.5))
@@ -405,7 +480,7 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
                 ref = matches[0]
                 used.add(ref)
             try:
-                w, h, transparent = upright_header(p)
+                w, h, transparent, colour = scan_header(p)
             except Exception as e:  # noqa: BLE001
                 log.warning("Skipping unreadable image %s: %s", p, e)
                 continue
@@ -413,7 +488,8 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
             if ref:
                 rw, rh = upright_size(ref)
                 aspect_mismatch += abs((rw / rh) / (w / h) - 1) > 0.02
-            colour = file_colour_tag(p)
+            if colour is None:
+                colour = file_colour_tag(p)
             captions = read_captions(p, cfg, spec.trigger or cfg.trigger_word, edit=ref is not None)
             caption, alts = captions[0], captions[1:]
             if folder:
@@ -661,7 +737,7 @@ def scan_reg(cfg: TrainConfig) -> list[Item]:
         if p.suffix.lower() not in IMAGE_EXTS:
             continue
         try:
-            w, h, transparent = upright_header(p)
+            w, h, transparent, colour = scan_header(p)
         except Exception as e:  # noqa: BLE001
             log.warning("Skipping unreadable regularisation image %s: %s", p, e)
             continue
@@ -682,7 +758,8 @@ def scan_reg(cfg: TrainConfig) -> list[Item]:
             caption = read_caption(p, cfg, "")
             if any(t in caption.lower() for t in triggers):
                 triggered.append(p)
-        colour = file_colour_tag(p)
+        if colour is None:
+            colour = file_colour_tag(p)
         n_images += 1
         seen: set[tuple[int, int]] = set()
         for side in sides:
@@ -1110,6 +1187,8 @@ def cache_latents(items: list[Item], cfg: TrainConfig, vae, progress=None, vaes:
     log.info("Caching latents: %d of %d images need encoding%s", len(todo), len(items),
              f" (split across {', '.join(str(d) for _, d in workers)})" if len(workers) > 1 else "")
 
+    pictures = UprightPictures(it.image for it in todo if it.frames <= 1 and not it.audio_only)
+
     def prepare(it):
         if it.audio_only or not video_missing(it, cfg, arch):  # a recording has no picture; a clip may need its sound only
             return None
@@ -1117,7 +1196,7 @@ def cache_latents(items: list[Item], cfg: TrainConfig, vae, progress=None, vaes:
             return load_clip_fit(it.image, it.frames, it.width, it.height, cfg, arch.video_fps,
                                  sound=bool(getattr(it, "has_audio", False)))
         try:
-            img = load_image_fit(it.image, it.width, it.height, it.src_box)
+            img = load_image_fit(it.image, it.width, it.height, it.src_box, pictures)
         except OSError as e:  # a truncated file passes the header scan and fails here, inside a worker thread
             raise OSError(f"The picture {it.image} cannot be read ({e}): remove or replace it, then start again") from e
         return torch.from_numpy(np.asarray(img).copy()).permute(2, 0, 1).float() / 127.5 - 1.0
@@ -1717,6 +1796,9 @@ def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random, small: b
     i2v = wants_condition(arch)
     feats = wants_features(arch, cfg)
     empty = dropout_text_path(cfg)
+    # datasets with a trigger of their own: another subject than the run's trigger word, which a dropped caption trains
+    others = {str(Path(s.path)) for s in cfg.dataset_specs() if s.trigger and s.trigger != cfg.trigger_word} \
+        if cfg.caption_dropout > 0 and cfg.caption_dropout_keep_trigger and cfg.trigger_word else set()
     # (a family whose latent cell is not the region maps' 16 px gets none: LTX-2.3, whose features on them are refused)
     want_regions = (cfg.wants_regions() and not any(it.frames > 1 for it in batch)
                     and getattr(arch, "region_maps", True))
@@ -1770,8 +1852,9 @@ def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random, small: b
                 raise ValueError(f"The cached latents of {it.image} hold no audio: recache (recache: true)")
             audio.append(stored["audio"])
         # a regularisation picture keeps its caption: a dropped one trains on the trigger word alone
-        # (caption_dropout_keep_trigger), which would teach the trigger that picture
-        drop = cfg.caption_dropout > 0 and not it.reg and rng.random() < cfg.caption_dropout
+        # (caption_dropout_keep_trigger), which would teach the trigger that picture; so does one of another subject
+        drop = cfg.caption_dropout > 0 and not it.reg and rng.random() < cfg.caption_dropout \
+            and it.dataset not in others
         tp = empty if drop else it.text_path
         alts = getattr(it, "alt_text_paths", None)
         if alts and not drop:  # caption_lines: one of the picture's lines, drawn from the run's generator

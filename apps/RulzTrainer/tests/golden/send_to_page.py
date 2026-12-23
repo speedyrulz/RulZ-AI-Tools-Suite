@@ -4,14 +4,14 @@ Builds the real classic page in NiceGUI's user simulation (record_model_rules.Re
 send folder, a launcher shortcut that is a stub and a `start` that records instead of opening anything, and checks:
 
 1. webui.SENDTO is None (a vast.ai instance, Linux, a test that does not set it): no "Folder sent from" line, no Send to
-   RulZ Studio button on the Files box, nothing polled.
+   RulZ Render button on the Files box, nothing polled.
 2. A page that is not on this PC (build_page(local=False)) sees no line and has no button, with an entry waiting.
 3. A folder that arrived shows "Folder sent from <app>: <path>" with Use as dataset and Dismiss; Use as dataset shows the
    Train tab, adds the folder to the datasets ticked (the earlier tick stays, no other setting changes) and says so; the
    line goes (and the other page's line goes at its next look); a second answer finds it gone.
 4. The app's own refusal (the datasets folder itself) keeps the line, which can then be dismissed.
 5. A hand-over that failed its check is its message with Dismiss only.
-6. The Files box's Send to RulZ Studio: hidden without a launcher; refuses an expert pair, a fine-tune delta file and a
+6. The Files box's Send to RulZ Render: hidden without a launcher; refuses an expert pair, a fine-tune delta file and a
    file that is not a LoRA before anything is copied; copies like Copy to ComfyUI and asks the launcher once with the run's
    own file and the name below the loras folder; asks again when the same file is already there; asks the replace question
    for a different file and sends the name Keep both gave.
@@ -146,7 +146,7 @@ async def main(out_path: Path) -> None:
         # ---- 1. no service: nothing shown
         await page_with(True, None)
         rep.check("no service: no line", not labels("Folder sent from"))
-        rep.check("no service: no Send to RulZ Studio button", not buttons("Send to RulZ Studio")
+        rep.check("no service: no Send to RulZ Render button", not buttons("Send to RulZ Render")
                   and all(getattr(j, "studio", None) is None for j in seen_jobfiles) and bool(seen_jobfiles))
 
         # ---- 2. a page that is not on this PC sees nothing
@@ -157,7 +157,7 @@ async def main(out_path: Path) -> None:
         await page_with(False, svc)
         await asyncio.sleep(2.4)
         rep.check("remote page: no line", not labels("Folder sent from"))
-        rep.check("remote page: no button", not buttons("Send to RulZ Studio")
+        rep.check("remote page: no button", not buttons("Send to RulZ Render")
                   and all(getattr(j, "studio", None) is None for j in seen_jobfiles) and bool(seen_jobfiles))
         rep.check("remote page: the entry still waits", len(svc.entries(True)) == 1)
 

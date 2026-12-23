@@ -1,5 +1,5 @@
 import { FolderOpen, Images, Play, RotateCcw, Trash2 } from 'lucide-react'
-import { Component, type ReactNode } from 'react'
+import { Component, memo, type ReactNode } from 'react'
 import type { HistoryEntry } from '@shared/history'
 import { call } from '../../lib/api'
 import { MIX_RERUN_TEXT, entryDate, entryKindLabel, entryOutput, entryReadable, entryStatus, entrySummary, isMixBuild } from '../../lib/history'
@@ -15,7 +15,7 @@ interface RowProps {
 function BrokenRow({ entry, onDeleteGrid }: RowProps) {
   const kind = entry?.kind
   const id = entry?.job?.id
-  const canAct = (kind === 'merge' || kind === 'loraMerge' || kind === 'extract' || kind === 'quantize' || kind === 'quantMeasure' || kind === 'quantVerify' || kind === 'grid') && typeof id === 'string' && id !== ''
+  const canAct = (kind === 'merge' || kind === 'loraMerge' || kind === 'extract' || kind === 'combine' || kind === 'quantize' || kind === 'quantMeasure' || kind === 'quantVerify' || kind === 'grid') && typeof id === 'string' && id !== ''
   return (
     <li className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-danger-border bg-danger-bg px-3 py-2.5">
       <p className="text-[13px] text-danger-text">This entry could not be read.</p>
@@ -53,8 +53,9 @@ function ReadableRow({ entry, onDeleteGrid }: RowProps) {
   const output = entryOutput(entry)
   const running = entry.kind === 'grid' && entry.job.status === 'running'
   const { reopen, rerun, remove, openInResults } = useHistory.getState()
+  // Rows out of sight are not laid out or painted. 92 px is the usual height without padding and border.
   return (
-    <li className="space-y-2 rounded-lg border border-border bg-panel-2 px-3 py-2.5">
+    <li className="space-y-2 rounded-lg border border-border bg-panel-2 px-3 py-2.5 [contain-intrinsic-size:auto_92px] [content-visibility:auto]">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
         <Badge tone={entry.kind === 'grid' ? 'accent' : 'neutral'}>{entryKindLabel(entry)}</Badge>
         <span className="text-xs text-faint tabular-nums">{entryDate(entry)}</span>
@@ -105,11 +106,12 @@ function ReadableRow({ entry, onDeleteGrid }: RowProps) {
   )
 }
 
-export function HistoryRow(props: RowProps) {
+/** Memoised: typing in the search box redraws the page on every key. */
+export const HistoryRow = memo(function HistoryRow(props: RowProps) {
   if (!entryReadable(props.entry)) return <BrokenRow {...props} />
   return (
     <RowBoundary {...props}>
       <ReadableRow {...props} />
     </RowBoundary>
   )
-}
+})

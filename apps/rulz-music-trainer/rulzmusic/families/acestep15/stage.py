@@ -11,7 +11,8 @@ import hashlib
 import inspect
 import logging
 from collections import OrderedDict
-from dataclasses import dataclass, replace
+from contextlib import contextmanager, nullcontext
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
@@ -20,102 +21,17 @@ import torch
 
 from ...common.finetune import DeltaIdentity, FineTuneError, LoraFactors
 from ...common.lora import LoRALinear, adapter_label, inject_lora
+from ...core.config import setting
+from ...core.names import unique_names
 from ...core.stage import CacheField, Stage
 from ...core.window import Window
 from . import finetune as ace_finetune
+from .settings import (  # noqa: F401 - also read from here
+    custom_caption, DEFAULT_TARGETS, AUDIO_SOURCES, VARIANTS, TRAIN_VARIANTS, ADAPTERS, BASE_PRECISIONS, SAMPLE_RATE,
+    AUDIO_RULE, LATENT_RATE, LATENT_CHANNELS, TEXT_TOKENS, LYRIC_TOKENS, WEIGHT_SUFFIXES, DEFAULT_DIT_INSTRUCTION,
+    SFT_GEN_PROMPT, AceStepFiles, AceStepSettings)
 
 log = logging.getLogger("rulzmusic")
-
-DEFAULT_TARGETS = ("q_proj", "k_proj", "v_proj", "o_proj")
-AUDIO_SOURCES = ("mix", "instrumental")
-VARIANTS = ("base", "sft", "turbo", "xl-base", "xl-sft", "xl-turbo")
-TRAIN_VARIANTS = ("base", "sft", "xl-base", "xl-sft")  # the turbo models are for fast sampling, not for training
-ADAPTERS = ("lora", "lokr")
-BASE_PRECISIONS = ("bf16", "int8")
-SAMPLE_RATE = 48000
-LATENT_RATE = 25.0  # latent frames per second: 48000 / 1920
-LATENT_CHANNELS = 64
-CONTEXT_CHANNELS = 2 * LATENT_CHANNELS
-TEXT_TOKENS = 256
-LYRIC_TOKENS = 512
-WEIGHT_SUFFIXES = (".safetensors", ".bin", ".pt", ".pth")
-
-# Prompt template and instruction of ACE-Step's preprocessing (acestep/constants.py, MIT; github.com/ace-step/ACE-Step-1.5).
-DEFAULT_DIT_INSTRUCTION = "Fill the audio semantic mask based on the given conditions:"
-SFT_GEN_PROMPT = "# Instruction\n{}\n\n# Caption\n{}\n\n# Metas\n{}<|endoftext|>\n"
-
-
-@dataclass(frozen=True)
-class AceStepFiles:
-    """Local files of one variant: the DiT folder (model weights, config.json), the VAE folder, the text encoder
-    folder and the silence latent."""
-
-    variant: str
-    dit_dir: Path
-    vae_dir: Path
-    text_encoder_dir: Path
-    silence_latent: Path
-
-
-@dataclass
-class AceStepSettings:
-    """Settings of the acoustic stage (the training loop's own settings live in LoopConfig)."""
-
-    variant: str = "base"
-    rank: int = 8
-    alpha: float = 16.0
-    dropout: float = 0.0
-    targets: tuple[str, ...] = DEFAULT_TARGETS
-    gradient_checkpointing: bool = False
-    model_dtype: str = "bfloat16"
-    vae_dtype: str = "bfloat16"
-    attn_implementation: str = "sdpa"
-    device: str = "auto"
-    max_seconds: float = 30.0  # longest crop of a song used for one training example
-    cache_max_seconds: float = 240.0  # longest audio encoded into the cache
-    tag_position: str = "prepend"  # where a custom tag goes in the caption: prepend, append or replace
-    timestep_mu: float = -0.4  # used until a model is loaded; its config then replaces both
-    timestep_sigma: float = 1.0
-    loudness_lufs: float | None = None  # integrated loudness target (LUFS) before the VAE; None leaves audio as is
-    audio_source: str = "mix"  # mix (full songs) or instrumental (.rulz_stems instrumental stem)
-    adapter: str = "lora"  # lora (rank / alpha) or lokr (LyCORIS Kronecker factors, lokr_factor)
-    dora: bool = False  # DoRA's magnitude on top of the LoRA or LoKr
-    lokr_factor: int = 8  # LoKr: w1 is [a, b] with a, b the largest divisors of out / in up to this
-    base_precision: str = "bf16"  # bf16, or int8: the decoder's frozen Linear weights stored as int8 (about half)
-    section_crops: bool = False  # with lyric timings: crops start at sections and see only the lines sung in them
-
-    def __post_init__(self) -> None:
-        if self.variant not in VARIANTS:
-            raise ValueError(f"variant must be one of {', '.join(VARIANTS)}, not {self.variant!r}")
-        if self.adapter not in ADAPTERS:
-            raise ValueError(f"adapter must be lora or lokr, not {self.adapter!r}")
-        if isinstance(self.lokr_factor, bool) or not isinstance(self.lokr_factor, int) or self.lokr_factor < 1:
-            raise ValueError(f"lokr_factor must be a whole number of at least 1, not {self.lokr_factor!r}")
-        if self.base_precision not in BASE_PRECISIONS:
-            raise ValueError(f"base_precision must be bf16 or int8, not {self.base_precision!r}")
-        self.dora = bool(self.dora)
-        self.section_crops = bool(self.section_crops)
-        if self.rank < 1 or self.max_seconds <= 0:
-            raise ValueError("rank must be >= 1 and max_seconds > 0")
-        if self.audio_source not in AUDIO_SOURCES:
-            raise ValueError(f"audio_source must be mix or instrumental, not {self.audio_source!r}")
-        if self.loudness_lufs is not None:
-            if isinstance(self.loudness_lufs, bool) or not isinstance(self.loudness_lufs, (int, float)):
-                raise ValueError(f"loudness_lufs must be a number in LUFS, not {self.loudness_lufs!r}")
-            val = float(self.loudness_lufs)
-            try:
-                from ...prep.loudness import LUFS_RANGE
-            except ImportError:
-                LUFS_RANGE = (-40.0, -5.0)
-            lo, hi = float(LUFS_RANGE[0]), float(LUFS_RANGE[1])
-            if not (lo <= val <= hi):
-                raise ValueError(f"loudness_lufs must be between {lo:g} and {hi:g} LUFS, not {self.loudness_lufs!r}")
-            self.loudness_lufs = val
-
-
-def _cfg_value(cfg: Any, name: str, default: Any = None) -> Any:
-    value = cfg.get(name) if isinstance(cfg, dict) else getattr(cfg, name, None)
-    return default if value is None else value
 
 
 def torch_dtype(name: str) -> torch.dtype:
@@ -150,19 +66,6 @@ def fingerprint(files: Iterable[str | Path], variant: str, hashed: Iterable[str 
     return digest.hexdigest()[:12]
 
 
-def custom_caption(caption: str, custom_tag: str = "", tag_position: str = "prepend") -> str:
-    """The caption with the dataset's custom tag applied (ACE-Step's AudioSample.get_full_caption, MIT)."""
-    if not custom_tag:
-        return caption
-    if tag_position == "prepend":
-        return f"{custom_tag}, {caption}" if caption else custom_tag
-    if tag_position == "append":
-        return f"{caption}, {custom_tag}" if caption else custom_tag
-    if tag_position == "replace":
-        return custom_tag
-    return caption
-
-
 def build_metas_str(bpm: Any, timesignature: Any, keyscale: Any, duration: Any) -> str:
     """The metadata block of the prompt (ACE-Step's preprocess_utils.build_metas_str, MIT)."""
     return (
@@ -194,11 +97,12 @@ def build_context_latents(silence_latent: torch.Tensor, length: int, dtype: torc
 
 def load_audio_stereo(path: str | Path, sample_rate: int = SAMPLE_RATE, max_seconds: float | None = None
                       ) -> torch.Tensor:
-    """Decode an audio file with PyAV to float32 stereo [2, samples] at `sample_rate`, stopping at `max_seconds`."""
+    """Decode an audio file with PyAV to float32 stereo [2, samples] at `sample_rate`, stopping at `max_seconds`. A
+    mono file is copied to both channels at full level (FFmpeg's own mono to stereo mix is 3 dB quieter)."""
     import av
 
     limit = None if max_seconds is None else int(max_seconds * sample_rate)
-    resampler = av.AudioResampler(format="fltp", layout="stereo", rate=sample_rate)
+    resampler = None
     chunks: list[np.ndarray] = []
     total = 0
     try:
@@ -207,13 +111,16 @@ def load_audio_stereo(path: str | Path, sample_rate: int = SAMPLE_RATE, max_seco
                 raise ValueError("it has no audio stream")
             stream = container.streams.audio[0]
             for frame in container.decode(stream):
+                if resampler is None:
+                    layout = "mono" if frame.layout.nb_channels == 1 else "stereo"
+                    resampler = av.AudioResampler(format="fltp", layout=layout, rate=sample_rate)
                 for out in resampler.resample(frame):
                     chunks.append(out.to_ndarray())
                     total += chunks[-1].shape[1]
                 if limit is not None and total >= limit:
                     break
             else:
-                for out in resampler.resample(None):
+                for out in resampler.resample(None) if resampler is not None else ():
                     chunks.append(out.to_ndarray())
                     total += chunks[-1].shape[1]
     except (OSError, ValueError, av.error.FFmpegError) as exc:
@@ -221,7 +128,23 @@ def load_audio_stereo(path: str | Path, sample_rate: int = SAMPLE_RATE, max_seco
     if not chunks:
         raise ValueError(f"no audio decoded from {path}")
     wave = torch.from_numpy(np.concatenate(chunks, axis=1)).float()
+    if wave.shape[0] == 1:
+        wave = wave.repeat(2, 1)
     return wave if limit is None else wave[:, :limit]
+
+
+def mono_entry_current(entry: dict, item: dict) -> bool:
+    """False for a cached entry of a mono file from before load_audio_stereo kept mono at full level (entries hold
+    "audio_rule" since then)."""
+    import av
+
+    if "audio_rule" in entry or not item.get("audio_path"):
+        return True
+    try:
+        with av.open(str(item["audio_path"])) as container:
+            return container.streams.audio[0].codec_context.layout.nb_channels != 1
+    except (OSError, IndexError, av.error.FFmpegError):
+        return True
 
 
 def model_class(variant: str):
@@ -238,6 +161,19 @@ def model_class(variant: str):
     return importlib.import_module(f".vendor.{module}", __package__).AceStepConditionGenerationModel
 
 
+@contextmanager
+def unfilled_weights():
+    """Modules built inside keep their weights unfilled (random starting values cost seconds per billion parameters)
+    and the CPU random number generator is left as it was. Only for a model whose every weight is then loaded: load
+    with strict=True."""
+    try:
+        from transformers.initialization import no_init_weights
+    except ImportError:  # older transformers: random init runs, then the weights overwrite it
+        no_init_weights = nullcontext
+    with torch.random.fork_rng(devices=[]), no_init_weights():
+        yield
+
+
 def load_official_model(variant: str, folder: str | Path, dtype: torch.dtype, attn_implementation: str = "sdpa"):
     """The official model class built from `folder` (config.json plus model.safetensors or its shards).
 
@@ -248,7 +184,6 @@ def load_official_model(variant: str, folder: str | Path, dtype: torch.dtype, at
     at a time (an XL checkpoint is about 20 GB: all of it in one state dict would double the memory).
     """
     import json
-    from contextlib import nullcontext
 
     from safetensors.torch import load_file
 
@@ -319,10 +254,6 @@ class AceStepAcousticStage(Stage):
     objective = "flow"
     frame_rate = LATENT_RATE
     crop_multiple = 1  # the DiT pads an odd length to its patch size of 2 itself
-    adapter_roots = {
-        "dit": {"module": "decoder", "export_prefix": "base_model.model.", "targets": DEFAULT_TARGETS,
-                "defaults": {"rank": 8, "alpha": 16.0}},
-    }
 
     def __init__(self, settings: AceStepSettings | None = None, files: AceStepFiles | None = None, *,
                  codec: Any = None, text_encoder: Any = None, tokenizer: Any = None,
@@ -379,6 +310,15 @@ class AceStepAcousticStage(Stage):
             CacheField("encoder_attention_mask", False, fp["condition"]),
         ]
 
+    def entry_current(self, entry: dict, item: dict) -> bool:
+        """Whether build_cache would still give this cached entry (with a loudness target a mono file's level was
+        set anyway; with section crops the windows must be the ones the timings give now)."""
+        if self.settings.section_crops and item.get("timing"):
+            windows = [text for _, text in self.section_windows(item, int(entry["song_length"]))]
+            if windows != list(entry.get("segment_lyrics") or []):
+                return False
+        return self.settings.loudness_lufs is not None or mono_entry_current(entry, item)
+
     def text_prompt(self, item: dict, duration: Any = None) -> str:
         """The prompt the text encoder reads for an item: caption (with the custom tag) plus metadata."""
         return build_text_prompt(
@@ -414,7 +354,11 @@ class AceStepAcousticStage(Stage):
             matched, _ = match_loudness(np.ascontiguousarray(wave.detach().cpu().numpy(), dtype=np.float32),
                                         SAMPLE_RATE, s.loudness_lufs)
             wave = torch.from_numpy(np.ascontiguousarray(matched, dtype=np.float32))
-        duration = item.get("duration") or int(wave.shape[-1] / SAMPLE_RATE)
+        try:  # whole seconds, as the renders' prompts have (Prepare stores 183.42)
+            duration = int(float(item.get("duration") or 0))
+        except (TypeError, ValueError, OverflowError):
+            duration = 0
+        duration = duration or int(wave.shape[-1] / SAMPLE_RATE)
 
         with torch.no_grad():
             latents = self.get_codec().encode(wave.unsqueeze(0))  # [1, T, 64]
@@ -443,6 +387,7 @@ class AceStepAcousticStage(Stage):
             "encoder_hidden_states": enc_states.squeeze(0).cpu(),
             "encoder_attention_mask": enc_mask.squeeze(0).cpu(),
             "song_length": int(length),
+            "audio_rule": AUDIO_RULE,
         }
         if sections:
             out.update(segment_starts=torch.tensor([start for start, _ in sections], dtype=torch.long),
@@ -627,8 +572,8 @@ class AceStepAcousticStage(Stage):
         dtype, gradient checkpointing as set), the sample renders (a fixed 4 GiB) and a margin; always > 0. See
         finetune.reserve_bytes for the arithmetic."""
         s = self._loaded_settings or self.settings
-        batch = _cfg_value(cfg, "batch_size", 1)
-        checkpointing = bool(_cfg_value(cfg, "gradient_checkpointing", s.gradient_checkpointing))
+        batch = setting(cfg, "batch_size", 1)
+        checkpointing = bool(setting(cfg, "gradient_checkpointing", s.gradient_checkpointing))
         dims = ace_finetune.model_dims(s.variant, self.model, None if self.files is None else self.files.dit_dir)
         dtype_bytes = torch.empty(0, dtype=torch_dtype(s.model_dtype)).element_size()
         return ace_finetune.reserve_bytes(frames=self.max_frames, batch_size=int(batch), dims=dims,
@@ -790,7 +735,6 @@ class AceStepAcousticStage(Stage):
         the render and back after, and the text encoder and VAE are freed after each render set. The caller puts the
         nets in eval mode (`rulzmusic.core.loop.eval_mode`). Returns [{"step", "name", "path", "seconds"}].
         """
-        import re
 
         import soundfile as sf
 
@@ -845,8 +789,8 @@ class AceStepAcousticStage(Stage):
                     guidance_name = "diffusion_guidance_scale" if "diffusion_guidance_scale" in takes                         else "diffusion_guidance_sale"
                     extra = {"infer_steps": int(steps), guidance_name: float(guidance), "shift": 1.0,
                              "use_progress_bar": False}
-                used: set[str] = set()
-                for prompt, (th, tm, lh, lm) in zip(prompts, encoded):
+                names = unique_names([p.get("name") for p in prompts])
+                for prompt, name, (th, tm, lh, lm) in zip(prompts, names, encoded):
                     out = model.generate_audio(
                         text_hidden_states=th, text_attention_mask=tm, lyric_hidden_states=lh,
                         lyric_attention_mask=lm,
@@ -859,11 +803,6 @@ class AceStepAcousticStage(Stage):
                         **extra)
                     latents = out["target_latents"].float()
                     wave = self.get_codec().decode(latents)[0]
-                    base = re.sub(r"[^A-Za-z0-9._-]+", "_", str(prompt.get("name") or "")).strip("._") or "prompt"
-                    name, n = base, 2
-                    while name in used:  # two prompts never share a file
-                        name, n = f"{base}_{n}", n + 1
-                    used.add(name)
                     path = folder / f"{name}.wav"
                     sf.write(str(path), wave.T.numpy(), SAMPLE_RATE)
                     seconds_out = round(wave.shape[-1] / SAMPLE_RATE, 2)

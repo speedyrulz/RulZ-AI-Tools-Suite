@@ -106,6 +106,7 @@ def fake_sa3(monkeypatch):
     pkg = types.ModuleType("rulzmusic.families.stableaudio3")
     fam_mod = types.ModuleType("rulzmusic.families.stableaudio3.family")
     stage_mod = types.ModuleType("rulzmusic.families.stableaudio3.stage")
+    settings_mod = types.ModuleType("rulzmusic.families.stableaudio3.settings")  # what the WebUI reads (no torch)
 
     fam_mod.LICENSE_NAME = "Stability AI Community License"
     fam_mod.LICENSE_URL = "https://stability.ai/license"
@@ -166,7 +167,13 @@ def fake_sa3(monkeypatch):
     monkeypatch.setitem(sys.modules, "rulzmusic.families.stableaudio3", pkg)
     monkeypatch.setitem(sys.modules, "rulzmusic.families.stableaudio3.family", fam_mod)
     monkeypatch.setitem(sys.modules, "rulzmusic.families.stableaudio3.stage", stage_mod)
-    return {"pkg": pkg, "family": fam_mod, "stage": stage_mod}
+    for mod in (fam_mod, stage_mod):
+        for name, value in vars(mod).items():
+            if not name.startswith("__"):
+                setattr(settings_mod, name, value)
+    pkg.settings = settings_mod
+    monkeypatch.setitem(sys.modules, "rulzmusic.families.stableaudio3.settings", settings_mod)
+    return {"pkg": pkg, "family": fam_mod, "stage": stage_mod, "settings": settings_mod}
 
 
 @pytest.fixture(autouse=True)
@@ -223,7 +230,7 @@ def test_settings_sa3_license_accepted_and_date_persistence(env):
     assert bad.sa3_license_accepted_at == ""
 
 
-def test_license_info_reads_lazily_from_stableaudio3_family(fake_sa3):
+def test_license_info_reads_lazily_from_stableaudio3_settings(fake_sa3):
     info = license_dialog.license_info()
     assert info["name"] == "Stability AI Community License"
     assert info["license_url"] == "https://stability.ai/license"
@@ -231,7 +238,7 @@ def test_license_info_reads_lazily_from_stableaudio3_family(fake_sa3):
     assert info["gemma_url"] == "https://ai.google.dev/gemma/terms"
     assert "Powered by Stability AI" in info["notice_text"]
 
-    fake_sa3["family"].LICENSE_URL = "https://example.test/sa3-license"
+    fake_sa3["settings"].LICENSE_URL = "https://example.test/sa3-license"
     assert license_dialog.license_info()["license_url"] == "https://example.test/sa3-license"
 
 

@@ -276,7 +276,7 @@ export function Create() {
 
   let body
   if (!catalogLoaded) body = <LoadingNote text="Reading the recipes and models…" error={catalogError} />
-  else if (!have) body = <p className="p-4 text-[14px] text-muted">RulZ Studio on the computer has no picture recipes installed.</p>
+  else if (!have) body = <p className="p-4 text-[14px] text-muted">RulZ Render on the computer has no picture recipes installed.</p>
   else if (!ready || !form) body = <LoadingNote text="Getting the form ready…" />
   else
     body = (

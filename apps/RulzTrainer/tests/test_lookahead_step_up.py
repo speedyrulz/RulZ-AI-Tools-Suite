@@ -20,7 +20,7 @@ from test_lookahead_stages import FakeOpt, _stepped, _trainer  # noqa: E402
 
 
 def _cfg(**kw):
-    return TrainConfig(**{**dict(optimizer="keel", keel_lookahead=True, learning_rate=1e-4, steps=100,
+    return TrainConfig(**{**dict(optimizer="keel5", keel_lookahead=True, learning_rate=1e-4, steps=100,
                                  resolutions=[0.25, 0.5, 1.0], resolution_step_up=True, probe_every=10,
                                  face_refs=["face.png"], keel_lookahead_step_up=True), **kw})
 
@@ -35,7 +35,7 @@ def test_the_default_is_off_and_it_is_no_race_key():
 
 
 def test_it_acts_with_keel_the_lookahead_and_resolution_step_up():
-    for opt in ("keel", "keel_fb", "keel3", "keel3_fb"):
+    for opt in ("keel5", "keel5_fb", "keel3", "keel3_fb"):
         cfg = _cfg(optimizer=opt)
         cfg.validate()
         assert cfg.lookahead_steps_up()

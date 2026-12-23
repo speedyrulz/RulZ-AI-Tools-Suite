@@ -5,7 +5,6 @@ import ipaddress
 import os
 import queue
 import re
-import shlex
 import socket
 import subprocess
 import threading
@@ -13,12 +12,12 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
-import requests
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QImageReader, QPainter
 
-from . import folder_settings, placeholders, video, winjob
+from . import check, folder_settings, placeholders, video, winjob
 from .config import VIDEO_SYSTEM, VIDEO_USER
+from .lazy_requests import requests
 
 CREATE_NO_WINDOW = 0x08000000
 # Qt refuses to decode images that need more memory than this. Its default, 256 MB, rejects PNG/TIFF/
@@ -48,7 +47,10 @@ class StartCancelled(RuntimeError):
 
 def is_loopback(url):
     """True for a server on this computer (localhost, 127.x.x.x, ::1)."""
-    host = (urlsplit(url).hostname or "").lower()
+    try:
+        host = (urlsplit(url).hostname or "").lower()
+    except ValueError:  # "http://[::1:8080": raised here it killed the worker, and the job never ended
+        return False
     if host == "localhost":
         return True
     try:
@@ -69,6 +71,54 @@ def local_session(url="http://127.0.0.1"):
 
 
 # --------------------------------------------------------------------------- servers
+def _closing_quote(text, start, quote):
+    """Where the argument opened by `quote` just before `start` ends, or -1. In "..." a \\" is a quote inside the
+    argument, except in "C:\\models\\" (a folder), where it ends it: a space or the end follows, and the next quote
+    opens another argument (or there is none)."""
+    n = len(text)
+
+    def ends(k):
+        return k + 1 >= n or text[k + 1].isspace()
+
+    i = text.find(quote, start)
+    while i >= 0:
+        if quote == "'" or i == start or text[i - 1] != "\\":
+            return i
+        if ends(i):
+            j = text.find('"', i + 1)
+            while j >= 0 and text[j - 1] == "\\":
+                j = text.find('"', j + 1)
+            if j < 0 or (text[j - 1].isspace() and not ends(j)):
+                return i
+        i = text.find(quote, i + 1)
+    return -1
+
+
+def split_args(text):
+    """'Extra llama-server args' as a list. An argument in "..." or '...' may hold spaces and loses those quotes;
+    other backslashes (paths) and quotes inside an unquoted argument ({"a":1}) stay as typed. shlex did
+    one or the other: it broke "{\\"enable_thinking\\": false}" at the space."""
+    out, i, n = [], 0, len(text)
+    while i < n:
+        if text[i].isspace():
+            i += 1
+        elif text[i] in "\"'":
+            quote = text[i]
+            end = _closing_quote(text, i + 1, quote)
+            if end < 0:
+                raise RuntimeError("Extra llama-server args: a quote is not closed. Correct it in Settings ▸ Backend.")
+            arg = text[i + 1:end]
+            out.append(arg.replace('\\"', '"') if quote == '"' else arg)
+            i = end + 1
+        else:
+            end = i
+            while end < n and not text[end].isspace():
+                end += 1
+            out.append(text[i:end])
+            i = end
+    return out
+
+
 class ServerManager:
     """Launches llama-server processes (one per GPU, or one spanning GPUs)."""
 
@@ -150,8 +200,7 @@ class ServerManager:
         if s["mmproj"] and not os.path.isfile(s["mmproj"]):
             raise RuntimeError("mmproj file not found.")
         slots = max(1, int(s["slots_per_server"]))
-        extra = shlex.split(s["extra_args"], posix=False) if s["extra_args"].strip() else []
-        extra = [a.strip('"') for a in extra]
+        extra = split_args(s["extra_args"])
         if not s["mmproj"]:
             log("note: no vision projector (mmproj) is set; without it most models can't see the images "
                 "and every image fails. Set it in Settings ▸ Backend.")
@@ -215,7 +264,8 @@ class ServerManager:
                         pass
                 if progress:
                     progress(len(procs) - len(pending), len(procs))
-                time.sleep(0.25)
+                if pending:
+                    time.sleep(0.25)
         return list(endpoints)
 
     @staticmethod
@@ -277,6 +327,8 @@ def external_endpoints(s):
         if u.endswith("/chat/completions"):  # the full request URL pasted from a server's docs
             u = u[:-len("/chat/completions")].rstrip("/")
         if u:
+            if "://" not in u:  # "localhost:1234": requests has no way to send to it
+                u = "http://" + u
             if not u.endswith("/v1"):
                 u += "/v1"
             out.append({"url": u, "model": s["external_model"] or "default",
@@ -374,6 +426,10 @@ def is_retryable(exc):
     # files it under RequestException, so it was asked four times for each image
     if isinstance(exc, (requests.ReadTimeout, requests.exceptions.InvalidJSONError)):
         return False
+    # an address that can't be used (a typo in Settings) never works, however often it is asked
+    if isinstance(exc, (requests.exceptions.InvalidURL, requests.exceptions.InvalidSchema,
+                        requests.exceptions.MissingSchema)):
+        return False
     return isinstance(exc, requests.RequestException)
 
 
@@ -403,6 +459,42 @@ def clean_caption(text, s):
     return f"{s['prefix']}{text}{s['suffix']}"
 
 
+# Revise existing captions (2.6.0, after Fizgig 2026-12-18): the image's caption goes to the model with the image, to be
+# corrected rather than rewritten, so names and terms the model can't tell apart by itself survive a re-caption.
+REVISE_RULE = ("This {kind} already has a caption: \"{caption}\"\n"
+               "Correct that caption against the {kind}: change only the details that are wrong for it, and keep every "
+               "correct detail, name, term and style word in the same words. Reply with the corrected caption only.")
+
+
+def _in_word(raw_space, a, b):
+    """True when a cut between `a` and `b` would split a word: the prefix or suffix was set with a space there
+    ("photo "), but the caption has none ("photograph"). Set without one it is written glued to the text."""
+    return bool(raw_space.isspace() and b and (a.isalnum() or a == "_") and (b.isalnum() or b in "_-'’"))
+
+
+def caption_to_revise(text, prefix="", suffix="", trigger=""):
+    """The part of a caption the model is asked to correct: without the caption prefix and suffix (the job adds them
+    back) and without the trigger word at its start ("ohwx, ...") or end ("..., ohwx"). "" when nothing is left."""
+    t = str(text or "").strip()
+    p, x = str(prefix or "").strip(), str(suffix or "").strip()
+    if p and t.startswith(p) and not _in_word(str(prefix)[-1], p[-1], t[len(p):len(p) + 1]):
+        t = re.sub(r"^[.:;](?=\s)", "", t[len(p):])  # "Film still. A man": the stop belonged to the prefix
+    if x and t.endswith(x) and not _in_word(str(suffix)[0], x[0], t[:-len(x)][-1:]):
+        t = t[:-len(x)]
+    t = t.strip().strip(",").strip()
+    word = str(trigger or "").strip()
+    if word:
+        low, w = t.lower(), word.lower()
+        if low == w:
+            return ""
+        if low.startswith(w) and low[len(w):].lstrip().startswith(","):
+            t = t[len(word):]
+        elif low.endswith(w) and low[:-len(w)].rstrip().endswith(","):
+            t = t[:-len(word)]
+        t = t.strip().strip(",").strip()
+    return t
+
+
 def fill_for_image(path, system, user, s, folder_prompts=True):
     """(system, user, settings) for one image: the placeholders in the prompt and in the prefix and suffix
     replaced for that image (see placeholders.py). `s` is only copied when its prefix or suffix has one.
@@ -420,7 +512,21 @@ def fill_for_image(path, system, user, s, folder_prompts=True):
     prefix, suffix = s.get("prefix", ""), s.get("suffix", "")
     if placeholders.has_placeholder(prefix) or placeholders.has_placeholder(suffix):
         s = dict(s, prefix=placeholders.fill(prefix, path, trigger), suffix=placeholders.fill(suffix, path, trigger))
-    return placeholders.fill(system, path, trigger), placeholders.fill(user, path, trigger), s
+    system, user = placeholders.fill(system, path, trigger), placeholders.fill(user, path, trigger)
+    old = (s.get("revise_from") or {}).get(path)
+    if old:  # Revise existing captions: the job's snapshot of the caption, as the grid showed it
+        # only a trigger word the prefix or suffix writes back is taken off; any other stays in the caption
+        # (REVISE_RULE keeps it), or the revised caption would lose it
+        word = str(trigger or "").strip()
+        fixed = [s.get("prefix", ""), s.get("suffix", "")]
+        old = caption_to_revise(old, *fixed, word if any(check.has_word(f, word) for f in fixed) else "")
+        if old.lower() == word.lower():  # the trigger word alone says nothing to correct
+            old = ""
+    if old:  # (added after the placeholders are filled: a caption's own braces stay as written)
+        clip = video.is_video(path)
+        base = user or ("Describe this video clip." if clip else "Describe this image.")
+        user = f"{base}\n\n" + REVISE_RULE.format(kind="clip" if clip else "picture", caption=old)
+    return system, user, s
 
 
 class MultiImageRefused(HTTPStatusError):
@@ -428,6 +534,25 @@ class MultiImageRefused(HTTPStatusError):
 
 
 _IMAGE_WORDS = re.compile(r"image|media|multimodal|mmproj|vision|picture|frame|visual", re.I)
+
+
+def _read_reply(r):
+    """(text, finish_reason) of a 200 reply. Some servers send an error, or nothing, with status 200: then the
+    server's own words are raised, instead of "'choices'"."""
+    data = r.json()
+    choices = data.get("choices") if isinstance(data, dict) else None
+    choice = choices[0] if isinstance(choices, list) and choices else None
+    message = choice.get("message") if isinstance(choice, dict) else None
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, list):  # text parts
+        parts = [p.get("text") if isinstance(p, dict) else p for p in content]
+        content = "".join(p for p in parts if isinstance(p, str))
+    if not isinstance(message, dict) or not isinstance(content, (str, type(None))):
+        err = data.get("error") if isinstance(data, dict) else None
+        if isinstance(err, dict):
+            err = err.get("message") or err
+        raise RuntimeError(f"The server sent no caption: {str(err or getattr(r, 'text', '') or data)[:300]}")
+    return content or "", choice.get("finish_reason")
 
 
 def request_caption(ep, image_b64, system, user, s, session):
@@ -457,9 +582,7 @@ def request_caption(ep, image_b64, system, user, s, session):
             raise MultiImageRefused(r.status_code, f"the server refused {len(frames)} frames in one request; try "
                                     f"Frames per clip = 1 or a model that reads several images ({r.text[:300]})")
         raise HTTPStatusError(r.status_code, r.text[:300], r.headers.get("Retry-After"))
-    choice = r.json()["choices"][0]
-    content = choice["message"].get("content") or ""
-    finish = choice.get("finish_reason")
+    content, finish = _read_reply(r)
     if not content.strip() and finish == "length":
         raise RuntimeError(OUT_OF_TOKENS)
     return content, finish
@@ -504,6 +627,7 @@ class CaptionEngine(QObject):
         self._names = set()   # every endpoint of the job
         self._down = set()    # endpoints that stopped responding
         self._dropped = set()  # paths taken off the list during the job: not worth the GPU time
+        self._held = 0        # images workers took off the queue and are not done with (current and prefetched)
         self._in_flight = 0   # requests sent and not answered yet (Stop can't call one back)
         self.active = False
         self.stop_reason = ""  # set when the engine stopped the job itself (no server responding)
@@ -520,6 +644,7 @@ class CaptionEngine(QObject):
             self._q.put(p)
         self._done, self._total = 0, len(paths)
         self._names, self._down, self._dropped = {ep["name"] for ep in endpoints}, set(), set()
+        self._held = 0
         self.active = True
         self.progress.emit(0, self._total)
         self._threads = []
@@ -562,15 +687,17 @@ class CaptionEngine(QObject):
         """Next queued path and a future encoding it (a base64 string, or for a clip a list of them), or None
         when done/cancelled."""
         while not self._cancel.is_set():
-            try:
-                path = self._q.get_nowait()
-            except queue.Empty:
-                return None
-            with self._lock:
+            with self._lock:  # taking and counting are one step: a waiting worker must not see neither
+                try:
+                    path = self._q.get_nowait()
+                except queue.Empty:
+                    return None
                 dropped = path in self._dropped
                 if dropped:
                     self._done += 1
                     done = self._done
+                else:
+                    self._held += 1
             if not dropped:
                 if s is not None and video.is_video(path):
                     return path, pool.submit(encode_clip, path, s, self._cancel)
@@ -590,10 +717,15 @@ class CaptionEngine(QObject):
                     with self._lock:
                         # a retiring worker can hand images back after this one found the queue empty;
                         # hand-backs happen under this lock, so looking again here can't miss one
-                        if self._cancel.is_set() or self._q.empty():
+                        empty = self._q.empty()
+                        # a server known to be down gets no more images while others can take them
+                        down = ep["name"] in self._down and self._running > 1
+                        if self._cancel.is_set() or down or (empty and not self._held):
                             self._running -= 1
                             last = self._running == 0
                             break
+                    if empty:  # an image another worker holds may come back (its server fails): stay for it
+                        self._cancel.wait(0.05)
         finally:
             session.close()
             if last:  # last worker out reports completion
@@ -617,6 +749,8 @@ class CaptionEngine(QObject):
                 try:
                     sys_p, user_p, s_p = fill_for_image(path, system, user, s)
                     raw, finish = request_with_retry(ep, b64, sys_p, user_p, s_p, session, wait=self._cancel.wait)
+                    with self._lock:
+                        self._down.discard(ep["name"])  # it answers again (another of its workers had given up)
                 finally:
                     with self._lock:
                         self._in_flight -= 1
@@ -631,11 +765,14 @@ class CaptionEngine(QObject):
             except Exception as e:  # noqa: BLE001
                 self.failed.emit(path, str(e))
             with self._lock:
+                self._held -= 1
                 self._done += 1
                 done = self._done
             self.progress.emit(done, self._total)
         if nxt is not None:  # cancelled with one encoded ahead: don't wait on it
             nxt[1].cancel()
+            with self._lock:
+                self._held -= 1
         return False
 
     def _endpoint_down(self, ep, err, path, nxt):
@@ -663,7 +800,8 @@ class CaptionEngine(QObject):
             # the last other server went down too and stopped the job meanwhile (it left, so the
             # hand-back above found nobody): the image stays uncaptioned, like the others
             return False
-        # every other worker already finished (the queue was empty): nobody to hand this image to
+        # no other worker is left to hand this image to (they stay while this one holds an image, so this
+        # is only for one that ended by an error of its own)
         self.failed.emit(path, str(err))
         return False
 
@@ -674,5 +812,6 @@ class CaptionEngine(QObject):
                 return False
             for p in paths:
                 self._q.put(p)
+            self._held -= len(paths)
             self._running -= 1
             return True

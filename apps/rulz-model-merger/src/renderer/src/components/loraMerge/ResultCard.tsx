@@ -1,10 +1,7 @@
 import type { LoraMergeDtype, LoraMergeMode } from '@shared/loraMerge'
 import { DTYPE_CHOICES, LORA_RANK_CHOICES, MODE_TEXT, NAME_MAX, validLoraOutputName } from '../../lib/loraMerge'
 import { useLoraMerge } from '../../stores/loraMerge'
-import { Card, DebouncedInput, Field, Segmented } from '../ui'
-
-const SELECT_CLASS =
-  'h-9 w-full rounded-lg border border-border bg-panel px-3 text-[13px] focus:border-accent disabled:cursor-not-allowed disabled:opacity-45'
+import { Card, DebouncedInput, Field, Segmented, SELECT_CLASS } from '../ui'
 
 export function ResultCard() {
   const mode = useLoraMerge((s) => s.mode)

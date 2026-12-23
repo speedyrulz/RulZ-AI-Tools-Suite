@@ -1,5 +1,4 @@
 import { App } from '@capacitor/app'
-import { Browser } from '@capacitor/browser'
 import { Capacitor } from '@capacitor/core'
 import { Preferences } from '@capacitor/preferences'
 
@@ -80,9 +79,32 @@ export async function savePref(key: string, value: unknown): Promise<boolean> {
   }
 }
 
-export async function openInBrowser(url: string): Promise<void> {
-  if (isNative) await Browser.open({ url })
-  else window.open(url, '_blank', 'noopener')
+/** Forgets a value. Resolves false when the phone did not do it. */
+export async function removePref(key: string): Promise<boolean> {
+  try {
+    if (isNative) await Preferences.remove({ key })
+    else localStorage.removeItem(key)
+    return true
+  } catch {
+    return false
+  }
+}
+
+// Lasts for one start of the app: a reload of the page keeps it, a new start of the app does not.
+const LAUNCH_URL_HANDLED = 'launchUrlHandled'
+const launchUrlHandled = (): boolean => {
+  try {
+    return sessionStorage.getItem(LAUNCH_URL_HANDLED) !== null
+  } catch {
+    return false
+  }
+}
+const setLaunchUrlHandled = (): void => {
+  try {
+    sessionStorage.setItem(LAUNCH_URL_HANDLED, '1')
+  } catch {
+    // Then a reload opens the link again.
+  }
 }
 
 /** Calls `fn` with each link the phone opens the app with: pairing links (QR code) and tapped notifications. */
@@ -92,7 +114,14 @@ export function onPairingLink(fn: (url: string) => void): void {
     if (q) fn(q)
     return
   }
-  void App.getLaunchUrl().then((r) => r?.url && fn(r.url))
+  // The phone gives the same launch link for as long as the app runs, so after a reload it was handled already.
+  if (!launchUrlHandled()) {
+    void App.getLaunchUrl().then((r) => {
+      if (!r?.url) return
+      setLaunchUrlHandled()
+      fn(r.url)
+    })
+  }
   void App.addListener('appUrlOpen', (e) => fn(e.url))
 }
 

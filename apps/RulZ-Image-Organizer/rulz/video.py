@@ -312,9 +312,21 @@ def _time(cap) -> int | None:
     return max(0, round(ms)) if math.isfinite(ms) and ms <= MAX_MS else None
 
 
+def _shown_size(cap, w: float, h: float) -> tuple[int, int]:
+    """The size a picture of ``w`` x ``h`` stored pixels is shown at. The pixels of camcorders and DVDs aren't square
+    (1440 x 1080 is shown as 1920 x 1080), and OpenCV gives them as they are stored."""
+    num, den = cap.get(cv2.CAP_PROP_SAR_NUM), cap.get(cv2.CAP_PROP_SAR_DEN)
+    if num > 0 and den > 0 and num != den and 0.25 <= num / den <= 4:  # anything else is damage
+        if cap.get(cv2.CAP_PROP_ORIENTATION_META) % 180 == 90:  # FFmpeg turned it: their width is the height now
+            h *= num / den
+        else:
+            w *= num / den
+    return round(w), round(h)
+
+
 def _picture(cap, max_side: int | None) -> np.ndarray | None:
-    """The frame that was just grabbed (BGR, turned the right way up by FFmpeg), at most ``max_side`` on its longer
-    side. None: it is damaged."""
+    """The frame that was just grabbed (BGR, turned the right way up by FFmpeg, in the shape it is shown in), at most
+    ``max_side`` on its longer side. None: it is damaged."""
     try:
         ok, img = cap.retrieve()
         if not ok or img is None or img.size == 0:
@@ -322,9 +334,14 @@ def _picture(cap, max_side: int | None) -> np.ndarray | None:
         if img.ndim == 2:
             img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
         h, w = img.shape[:2]
-        if max_side and max(h, w) > max_side:
-            k = max_side / max(h, w)
-            img = cv2.resize(img, (max(1, round(w * k)), max(1, round(h * k))), interpolation=cv2.INTER_AREA)
+        to_w, to_h = _shown_size(cap, w, h)
+        if max_side and max(to_h, to_w) > max_side:
+            k = max_side / max(to_h, to_w)
+            to_w, to_h = round(to_w * k), round(to_h * k)
+        if (to_w, to_h) != (w, h):
+            smaller = to_w <= w and to_h <= h
+            img = cv2.resize(img, (max(1, to_w), max(1, to_h)),
+                             interpolation=cv2.INTER_AREA if smaller else cv2.INTER_LINEAR)
         return img
     except cv2.error:
         return None
@@ -465,7 +482,7 @@ def _info(path: str, cap) -> VideoInfo:
         fps, n = cap.get(cv2.CAP_PROP_FPS), cap.get(cv2.CAP_PROP_FRAME_COUNT)
         if math.isfinite(fps) and math.isfinite(n) and fps > 0 and 0 < n / fps * 1000 <= MAX_MS:
             duration = max(1, round(n / fps * 1000))
-    w, h = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    w, h = _shown_size(cap, int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
     return VideoInfo(duration, max(0, w), max(0, h), said.taken_at, said.position)
 
 
@@ -575,6 +592,10 @@ class Appearance:
     to_ms: int
     looks: int = 1                     # in how many of the frames
 
+    @property
+    def worth_keeping(self) -> bool:
+        return self.looks > 1 or (self.best.px >= ONE_LOOK_PX and self.best.sharp >= ONE_LOOK_SHARP)
+
 
 _VERSION = 1
 
@@ -595,7 +616,10 @@ class Tracker:
         self.looked = True
         still = []
         for a in self.open:
-            (still if ms - a.to_ms <= GAP_MS else self.done).append(a)
+            if ms - a.to_ms <= GAP_MS:
+                still.append(a)
+            elif a.worth_keeping:  # the others would only be carried along (their pictures too) and dropped at the end
+                self.done.append(a)
         self.open = still
         free = set(range(len(faces)))
         if faces and still:
@@ -617,8 +641,7 @@ class Tracker:
 
     def finish(self) -> list[Appearance]:
         """Every appearance worth keeping, in the order they begin."""
-        kept = [a for a in self.done + self.open
-                if a.looks > 1 or (a.best.px >= ONE_LOOK_PX and a.best.sharp >= ONE_LOOK_SHARP)]
+        kept = [a for a in self.done + self.open if a.worth_keeping]
         return sorted(kept, key=lambda a: (a.from_ms, a.best.box[0], a.to_ms))
 
     # A video that isn't done yet is kept in the library as JSON (video_state.data).

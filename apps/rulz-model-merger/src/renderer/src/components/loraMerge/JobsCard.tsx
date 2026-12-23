@@ -1,31 +1,11 @@
 import { Copy } from 'lucide-react'
-import { useEffect, useState } from 'react'
-import { toast } from 'sonner'
 import type { LoraMergeJob } from '@shared/loraMerge'
 import { cn } from '../../lib/format'
 import { LORA_JOB_STATUS, energyText, formatRankRange, formatSize, jobFraction, loraJobIsActive, recipeSummary, verifyLine } from '../../lib/loraMerge'
 import { formatElapsed, jobElapsed } from '../../lib/merge'
 import { useLoraMerge } from '../../stores/loraMerge'
+import { copyText, useNow } from '../jobs'
 import { CancelButton, Card, IconButton, StatusChip } from '../ui'
-
-/** Current time, ticking every second while `active`. */
-function useNow(active: boolean): number {
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    if (!active) return
-    setNow(Date.now())
-    const t = window.setInterval(() => setNow(Date.now()), 1000)
-    return () => window.clearInterval(t)
-  }, [active])
-  return now
-}
-
-function copyText(text: string): void {
-  navigator.clipboard.writeText(text).then(
-    () => toast.success('Copied'),
-    () => toast.error('Could not copy.')
-  )
-}
 
 function JobRow({ job, now }: { job: LoraMergeJob; now: number }) {
   const cancel = useLoraMerge((s) => s.cancel)

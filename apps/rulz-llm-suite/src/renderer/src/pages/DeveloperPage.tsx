@@ -353,8 +353,19 @@ function RequestLog({ log, onClear }: { log: ApiRequestLog[]; onClear: () => voi
           )}
           {sel.promptTokens !== undefined && (
             <div>
-              <span className="text-faint">Tokens</span> {sel.promptTokens} prompt · {sel.completionTokens ?? 0} completion
+              <span className="text-faint">Tokens</span> {sel.promptTokens} prompt
+              {sel.cachedTokens ? ` (${sel.cachedTokens} from cache)` : ''} · {sel.completionTokens ?? 0} completion
               {sel.tokensPerSecond !== undefined && ` · ${sel.tokensPerSecond.toFixed(1)} tok/s`}
+            </div>
+          )}
+          {sel.draftTokens ? (
+            <div>
+              <span className="text-faint">Draft</span> {sel.draftAccepted ?? 0} of {sel.draftTokens} drafted tokens accepted ({Math.round(((sel.draftAccepted ?? 0) / sel.draftTokens) * 100)}%)
+            </div>
+          ) : null}
+          {sel.upstreamRequestId && (
+            <div>
+              <span className="text-faint">Server's id</span> <span className="select-all font-mono">{sel.upstreamRequestId}</span>
             </div>
           )}
           {sel.notes?.length ? (

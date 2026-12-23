@@ -96,7 +96,7 @@ export function Gallery() {
       {showFilters && <Filters />}
       {empty && !loading && !error ? (
         <EmptyState icon={<Images size={28} />} title={active ? 'Nothing matches' : 'No pictures yet'}>
-          {active ? 'Change or clear the filters.' : 'Pictures and clips made in RulZ Studio show here.'}
+          {active ? 'Change or clear the filters.' : 'Pictures and clips made in RulZ Render show here.'}
         </EmptyState>
       ) : (
         <>

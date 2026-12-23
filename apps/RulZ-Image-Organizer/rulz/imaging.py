@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 import numpy as np
-from PIL import Image, ImageOps
+from PIL import Image
 
 from . import config
 
@@ -29,6 +29,10 @@ _DATETIME_DIGITIZED = 36868
 _DATETIME = 306
 _ORIENTATION = 274
 _GPS_IFD = 0x8825
+_TURNS = {2: Image.Transpose.FLIP_LEFT_RIGHT, 3: Image.Transpose.ROTATE_180, 4: Image.Transpose.FLIP_TOP_BOTTOM,
+          5: Image.Transpose.TRANSPOSE, 6: Image.Transpose.ROTATE_270, 7: Image.Transpose.TRANSVERSE,
+          8: Image.Transpose.ROTATE_90}  # EXIF orientation -> how to get the picture upright
+_SIDEWAYS = {_TURNS[n] for n in (5, 6, 7, 8)}
 
 
 class LoadedImage:
@@ -76,25 +80,51 @@ def _profile_to_srgb(im: Image.Image, icc: bytes) -> Image.Image:
         return im
 
 
-def load(path: str, max_side: int, srgb: bool = False) -> LoadedImage:
+def _read_exif(im: Image.Image) -> Image.Exif:
+    """The picture's EXIF; empty when it is damaged (the picture itself can be fine)."""
+    try:
+        return im.getexif()
+    except Exception:  # noqa: BLE001 - Pillow raises all sorts for it, also SyntaxError
+        return Image.Exif()
+
+
+def _upright(im: Image.Image) -> tuple[Image.Image, bool]:
+    """The decoded picture turned as its EXIF says, and whether that swapped its sides. Not with
+    ImageOps.exif_transpose: that writes the EXIF anew, which fails for one odd value in it. The EXIF is read after
+    decoding: Pillow turns a TIFF by itself then, and drops the tag."""
+    try:
+        turn = _TURNS.get(_read_exif(im).get(_ORIENTATION))
+    except Exception:  # noqa: BLE001 - a damaged tag: shown as it is stored
+        turn = None
+    if turn is None:
+        return im, False
+    im = im.transpose(turn)
+    im.info.pop("exif", None)  # it still says to turn it
+    return im, turn in _SIDEWAYS
+
+
+def load(path: str, max_side: int, srgb: bool = False, quick: bool = False) -> LoadedImage:
     """Decode the photo (EXIF-oriented, RGB, at most ``max_side`` on the long side). ``srgb``: apply the embedded
-    colour profile first, on the photo's own mode (before any conversion to RGB)."""
+    colour profile first, on the photo's own mode (before any conversion to RGB). ``quick``: for showing only. A JPEG
+    at least twice as long as ``max_side`` is always decoded at a reduced scale; the pixels differ a little from the
+    ones that faces and look-alikes are found from."""
     with Image.open(path) as im:
         w, h = im.size
-        exif = im.getexif()
-        orientation = exif.get(_ORIENTATION, 1)
-        if orientation in (5, 6, 7, 8):
-            w, h = h, w
+        exif = _read_exif(im)
         taken = _exif_date(exif)
         position = _exif_position(exif)
-        if getattr(im, "n_frames", 1) > 1:
-            im.seek(0)
         if im.format in ("JPEG", "MPO"):  # MPO: JPEG with a second (3D / depth) frame, common from phones
             # Decode at a reduced scale – much faster for big camera files.
-            im.draft("RGB", (max_side, max_side))
+            # Pillow keeps both sides at least as long as asked: a square holds a 3:2 photo back, its own shape doesn't.
+            box = tuple(max(1, side * max_side // max(w, h)) for side in (w, h)) if quick else (max_side, max_side)
+            im.draft("RGB", box)
         im.load()
         icc = im.info.get("icc_profile") if srgb else None
-        im = ImageOps.exif_transpose(im)
+        im, sideways = _upright(im)
+        if sideways:
+            w, h = h, w
+        if (w - h) * (im.width - im.height) < 0:  # a TIFF: some Pillow versions turn it, or only its size, themselves
+            w, h = h, w
         if icc:
             im = _profile_to_srgb(im, icc)
         if im.mode != "RGB":
@@ -178,7 +208,10 @@ def _exif_date(exif) -> float | None:
         values += [sub.get(_DATETIME_ORIGINAL), sub.get(_DATETIME_DIGITIZED)]
     except Exception:
         pass
-    values.append(exif.get(_DATETIME))
+    try:
+        values.append(exif.get(_DATETIME))
+    except Exception:  # noqa: BLE001 - damaged: no date
+        pass
     for v in values:
         if not v:
             continue

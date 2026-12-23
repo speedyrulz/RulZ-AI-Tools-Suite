@@ -1,8 +1,8 @@
 import * as Collapsible from '@radix-ui/react-collapsible'
 import { ChevronRight, Download, History as HistoryIcon, ListTree, RotateCcw, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { toast } from 'sonner'
-import type { NovelBudget, RecordsInfo } from '@shared/novel'
+import type { NovelBudget, NovelProject, RecordsInfo } from '@shared/novel'
 import { MAX_ADAPTER_SCALE, MIN_ADAPTER_SCALE, adapterBaseMatch } from '@shared/adapters'
 import { modeSampling } from '@shared/modes'
 import type { LoadAdapter, SamplingParams } from '@shared/types'
@@ -10,25 +10,21 @@ import { chatAdapters, formatScale, onScale, withChatScale } from '../../lib/ada
 import { NOT_SUPPORTED, supportsOf } from '../../lib/cloud'
 import { errorMessage, invoke } from '../../lib/api'
 import { formatBytes } from '../../lib/format'
+import { PausedSave } from '../../lib/pausedSave'
 import { STYLE_PATH, useNovel } from '../../stores/novel'
 import { useApp } from '../../stores/app'
 import { modeDefaultsOf, useModels } from '../../stores/models'
-import { VarietyFields } from '../chat/InferencePanel'
+import { SliderRow, VarietyFields } from '../chat/InferencePanel'
 import { Badge, Button, Field, IconButton, NumberInput, Select, Slider, Switch } from '../ui'
 import { BufferBanners } from './Banners'
 import { CodeEditor } from './CodeEditor'
 import { ConfirmDialog, DraftInput, PanelSection } from './common'
 import { HistoryDialog } from './HistoryDialog'
 
-function SliderRow({ label, hint, value, min, max, step, onChange, off }: { label: string; hint?: string; value: number; min: number; max: number; step: number; onChange: (v: number) => void; off?: boolean }) {
-  return (
-    <Field label={label} hint={off ? NOT_SUPPORTED : hint}>
-      <div className="flex items-center gap-2.5">
-        <Slider value={value} min={min} max={max} step={step} onChange={onChange} disabled={off} />
-        <NumberInput className="w-18" value={value} min={min} max={max} step={step} disabled={off} onChange={(v) => onChange(Math.min(max, Math.max(min, v ?? min)))} />
-      </div>
-    </Field>
-  )
+/** Saves a settings patch in the project it was made in; dropped when another one is open by now. */
+const saveIn = async ({ folder, patch }: { folder: string | null; patch: Partial<Pick<NovelProject, 'sampling' | 'budget'>> }): Promise<void> => {
+  const store = useNovel.getState()
+  if (store.folder === folder) await store.patchProject(patch)
 }
 
 export function ProjectPanel() {
@@ -47,19 +43,17 @@ export function ProjectPanel() {
   // Sampling and budget are edited locally and saved after a short pause, so sliders stay smooth.
   const [sampling, setSampling] = useState<SamplingParams | null>(null)
   const [budget, setBudget] = useState<NovelBudget | null>(null)
-  const timers = useRef<{ s?: ReturnType<typeof setTimeout>; b?: ReturnType<typeof setTimeout> }>({})
-  // Counts the sampling edits, so a save that ends after a newer edit leaves the newer values on screen.
-  const edits = useRef(0)
+  const [saves] = useState(() => ({ sampling: new PausedSave(saveIn, () => setSampling(null)), budget: new PausedSave(saveIn, () => setBudget(null)) }))
 
   useEffect(() => {
     setSampling(null)
     setBudget(null)
   }, [project?.id])
+  // Leaving the tab sends what still waits for its pause.
   useEffect(() => () => {
-    const { s, b } = timers.current
-    if (s) clearTimeout(s)
-    if (b) clearTimeout(b)
-  }, [])
+    saves.sampling.flush()
+    saves.budget.flush()
+  }, [saves])
 
   // Stage 4: the size of the records, read when the panel opens and again after an export or a delete.
   const [records, setRecords] = useState<RecordsInfo | null>(null)
@@ -88,26 +82,22 @@ export function ProjectPanel() {
   const bg = budget ?? project.budget
   const setS = <K extends keyof SamplingParams>(key: K, value: SamplingParams[K]): void => {
     const next = { ...sp, [key]: value }
-    const mine = ++edits.current
     setSampling(next)
-    if (timers.current.s) clearTimeout(timers.current.s)
-    timers.current.s = setTimeout(() => void store.patchProject({ sampling: next }).then(() => edits.current === mine && setSampling(null)), 500)
+    saves.sampling.push({ folder, patch: { sampling: next } })
   }
   /** The writing model's Writing sampling (or the built-in fiction sampling) replaces the project's. */
   const resetSampling = (): void => {
     const writer = project.modelId ?? activeModelId
     const next = modeSampling('writing', modeDefaultsOf(writer), useApp.getState().settings?.defaultSampling ?? project.sampling)
-    const mine = ++edits.current
-    // A save still waiting for its pause would put the old values back.
-    if (timers.current.s) clearTimeout(timers.current.s)
     setSampling(next)
-    void store.patchProject({ sampling: next }).then(() => edits.current === mine && setSampling(null))
+    // Replaces a save still waiting for its pause, which would put the old values back.
+    saves.sampling.push({ folder, patch: { sampling: next } })
+    saves.sampling.flush()
   }
   const setB = (patch: Partial<NovelBudget>): void => {
     const next = { ...bg, ...patch }
     setBudget(next)
-    if (timers.current.b) clearTimeout(timers.current.b)
-    timers.current.b = setTimeout(() => void store.patchProject({ budget: next }).then(() => setBudget(null)), 500)
+    saves.budget.push({ folder, patch: { budget: next } })
   }
 
   const modelId = project.modelId ?? activeModelId

@@ -160,7 +160,7 @@ def test_fresh_sdxl_config_validates_and_clamps_the_text_length():
     assert cfg.training_adapter == cfg.turbo_lora == cfg.sample_lora == "auto"
     assert cfg.resolved_lora_targets() == list(arch_by_name("sdxl").default_targets)
     sdxl_cfg(timestep_sampling="reference", loss_weighting="min_snr", isolation=True).validate()
-    sdxl_cfg(optimizer="keel", compile_model=False, transformer_quant="none", checkpoint_keep_blocks=0).validate()
+    sdxl_cfg(optimizer="keel5", compile_model=False, transformer_quant="none", checkpoint_keep_blocks=0).validate()
     for quant in ("int8", "int8_convrot"):  # the UNet's transformer-block linears quantize (sdxl/loading.py)
         sdxl_cfg(transformer_quant=quant).validate()
 
@@ -180,8 +180,8 @@ REFUSALS = [
     ({"attn_localize": True, "trigger_word": "sks"}, "attn_localize"),
     ({"id_align": True}, "id_align"),
     ({"body_align": True}, "body_align"),
-    ({"optimizer": "keel", "keel_face_gain": 0.5}, "keel_face_gain"),
-    ({"optimizer": "keel_fb"}, "keel_fb"),
+    ({"optimizer": "keel5", "keel_face_gain": 0.5}, "keel_face_gain"),
+    ({"optimizer": "keel5_fb"}, "keel5_fb"),
     ({"optimizer": "keel3_fb"}, "keel3_fb"),
     ({"optimizer": "hull", "hull_rho": 0.01}, "hull"),
     ({"training_maps": True}, "training_maps"),

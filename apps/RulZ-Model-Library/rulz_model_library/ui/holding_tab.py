@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 from collections.abc import Callable
 from typing import Any
 
@@ -10,7 +11,7 @@ from nicegui import background_tasks, run, ui
 
 from ..space import not_checked
 from .actions import DEBOUNCE_SECONDS, REASON_LABELS, ActionDialogs, holding_days
-from .common import fmt_date, fmt_size, notify_error
+from .common import fmt_date, fmt_size, in_slot, notify_error
 
 HISTORY_COLUMNS: list[dict[str, Any]] = [
     {'name': 'when', 'label': 'When', 'field': 'when', 'align': 'left'},
@@ -94,7 +95,10 @@ class HoldingTab:
         self._summary: Any = None
         self._list_box: Any = None
         self._empty_all_btn: Any = None
+        self._busy_btns: list[Any] = []  # the drawn Restore and Empty buttons only `busy` turns off
+        self._drawn_sig: Any = None  # what the list shows now: it is only rebuilt when this changes
         self._token = 0
+        self._was_read = False
         self.search = ''  # the applied filter of the list (name or original path)
         self._search_input: Any = None
         self._search_handle: Any = None  # the wait before a typed search is applied
@@ -133,31 +137,43 @@ class HoldingTab:
     def set_busy(self, busy: bool) -> None:
         if busy != self.busy:
             self.busy = busy
-            self.render()
+            for btn in self._busy_btns + ([self._empty_all_btn] if self._empty_all_btn is not None else []):
+                btn.set_enabled(not busy)
 
-    def refresh(self) -> None:
-        """Read the holding folders in the background (held() can run the WSL agent), then redraw."""
+    def show(self) -> None:
+        """The tab was opened: draw what the last read found, and read again."""
+        if self._was_read:
+            self.render()
+        self.refresh()
+
+    def refresh(self, draw: bool = True) -> None:
+        """Read the holding folders in the background (held() can run the WSL agent), then redraw. draw=False (the page
+        opens on another tab): the entries are only counted, and drawn when the tab is opened."""
         if self._list_box is None and self.on_count is None:
             return
-        background_tasks.create(self.refresh_async(), name='holding-refresh')
+        background_tasks.create(self.refresh_async(draw), name='holding-refresh')
 
-    async def refresh_async(self) -> None:
+    async def refresh_async(self, draw: bool = True) -> None:
         self._token += 1
         token = self._token
         try:
             entries = await run.io_bound(self.library.held)
         except ValueError as exc:
-            notify_error(str(exc))
+            with in_slot(self._list_box):
+                notify_error(str(exc))
             return
         except Exception as exc:
-            notify_error(f'Could not read the holding folders: {exc}')
+            with in_slot(self._list_box):
+                notify_error(f'Could not read the holding folders: {exc}')
             return
         if token != self._token:
             return
         self.entries = list(entries or [])
+        self._was_read = True
         if self.on_count is not None:
             self.on_count(len(self.entries))
-        self.render()
+        if draw:
+            self.render()
 
     def render(self) -> None:
         if self._list_box is None:
@@ -185,13 +201,18 @@ class HoldingTab:
             else:
                 self._empty_all_btn.enable()
 
+        days = holding_days(self.library)
+        sig = (entries, self.search, days)
+        if sig == self._drawn_sig:
+            return
+        self._drawn_sig = copy.deepcopy(sig)
+        self._busy_btns = []
         self._list_box.clear()
         with self._list_box:
             if not entries:
                 with ui.card().classes('w-full rulz-card p-6 items-center gap-2'):
                     ui.icon('inventory', size='lg').classes('rulz-muted')
                     ui.label('Nothing in the holding folder.').classes('rz-title')
-                    days = holding_days(self.library)
                     ui.label('Files you delete or move away from their folder wait here. '
                              + ('They are removed for good after %d day%s.' % (days, '' if days == 1 else 's')
                                 if days > 0 else 'They are kept until you empty them.')) \
@@ -258,9 +279,11 @@ class HoldingTab:
                             empty.tooltip('The move into holding did not finish: use Restore.'
                                           if (e.get('state') or 'held') != 'held'
                                           else str(e.get('problem') or 'This entry cannot be emptied.'))
+                        usable = [restore, empty] if emptiable(e) else [restore]
+                        self._busy_btns += usable
                         if self.busy:
-                            restore.disable()
-                            empty.disable()
+                            for btn in usable:
+                                btn.disable()
 
     # ---- search (the same wait as the Library tab's search)
 

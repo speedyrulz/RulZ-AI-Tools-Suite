@@ -487,12 +487,10 @@ class Renderer:
 
     def _load_analysis(self, analysis: dict) -> None:
         """The training model (or the shared one with the training adapter on it) and the sweeps' and maps' pictures."""
-        from safetensors.torch import load_file
-
         from . import lora as lora_mod
         from . import lora_merge
         from . import quant as Q
-        from . import trainmaps
+        from . import regionsweep, trainmaps
         from .readings import reader_of
 
         tr, cfg = self.tr, self.tr.cfg
@@ -516,12 +514,8 @@ class Renderer:
         arch = tr.arch
 
         def sweep_probe(d: dict) -> dict:
-            def load(d=d):
-                latents = load_file(d["latent_path"])["latent"][None].float()
-                embeds, mask = arch.pad_embeds([load_file(d["text_path"])["embeds"]])
-                return latents, embeds, mask
-
-            return {"key": d["key"], "held": d["held"], "parts": d["parts"], "load": load}
+            return {"key": d["key"], "held": d["held"], "parts": d["parts"],
+                    "load": lambda: regionsweep.load_picture(arch, d["latent_path"], d["text_path"])}
 
         self.sweep_pictures = {d["key"]: sweep_probe(d) for d in (analysis.get("sweep") or [])}
         self.sweep_sigmas = tuple(float(x) for x in analysis["sweep_sigmas"]) if analysis.get("sweep_sigmas") else None

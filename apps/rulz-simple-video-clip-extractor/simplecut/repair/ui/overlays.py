@@ -465,7 +465,6 @@ class WarpOverlay(Overlay):
         self.selected: set[tuple[int, int]] = set()
         self.band = None
         self.set_grid(rows, cols, disp)
-        self._base_anamorph = None
         self.anamorph = {"tab": "hv", "h": 100, "v": 100, "d": 100, "intensity": 100}
         self.persp_kind = "eight"
         self.persp_intensity = 100
@@ -476,6 +475,7 @@ class WarpOverlay(Overlay):
         self.base = np.dstack([gu, gv])
         d = np.asarray(disp, dtype=np.float64) if disp else None
         self.disp = d if d is not None and d.shape == self.base.shape else np.zeros_like(self.base)
+        self._base_anamorph = None      # it has the old grid's size
         self.selected.clear()
         self.update()
 
@@ -731,6 +731,12 @@ class TiltShiftOverlay(Overlay):
         self.aspect = frame_aspect       # width / height of the displayed image
         self.color = QColor(color)
         self._loupe = False
+
+    def set_image_rect(self, r: QRectF):
+        """The picture on screen can change its shape while the tool is open (a crop)."""
+        if not r.isEmpty():
+            self.aspect = r.width() / r.height()
+        super().set_image_rect(r)
 
     def _dirs(self):
         a = math.radians(self.p.angle)

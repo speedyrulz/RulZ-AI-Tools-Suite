@@ -2,7 +2,7 @@ import { Pencil, Plus, SlidersHorizontal, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
-import type { RemoteModelDef, RemoteModelSource, RemoteState } from '@shared/remote'
+import { NINFER_ARTIFACTS, ninferArtifactOf, type RemoteModelDef, type RemoteModelSource, type RemoteState } from '@shared/remote'
 import type { LoadConfig } from '@shared/types'
 import { errorMessage, invoke } from '../../lib/api'
 import { formatBytes } from '../../lib/format'
@@ -102,7 +102,12 @@ function ModelDefDialog({ def, onClose }: { def: RemoteModelDef | null; onClose:
     setSrc(next)
     if (!named) setName(defaultModelName(next, library))
   }
-  const hf = src.kind === 'hf' ? src : { kind: 'hf' as const, repo: '', bucket: false, revision: 'main', file: '', mmproj: '' }
+  const hf = src.kind === 'hf' && !ninferArtifactOf(src) ? src : { kind: 'hf' as const, repo: '', bucket: false, revision: 'main', file: '', mmproj: '' }
+  const artifact = ninferArtifactOf(src)
+  const fromNinfer = (file: string): RemoteModelSource => {
+    const a = NINFER_ARTIFACTS.find((x) => x.file === file) ?? NINFER_ARTIFACTS[0]
+    return { kind: 'hf', repo: a.repo, bucket: false, revision: 'main', file: a.file, mmproj: '' }
+  }
   return (
     <Dialog
       open
@@ -134,15 +139,34 @@ function ModelDefDialog({ def, onClose }: { def: RemoteModelDef | null; onClose:
       >
         <Field label="Where the files come from">
           <Select
-            value={src.kind}
-            onChange={(e) => update(e.target.value === 'local' ? { kind: 'local', modelId: '' } : { ...hf })}
+            value={artifact ? 'ninfer' : src.kind}
+            onChange={(e) => update(e.target.value === 'local' ? { kind: 'local', modelId: '' } : e.target.value === 'ninfer' ? fromNinfer('') : { ...hf })}
             aria-label="Where the files come from"
           >
             <option value="local">A model in my library (uploaded from this PC)</option>
             <option value="hf">Hugging Face (the instance downloads it)</option>
+            <option value="ninfer">A NInfer model (a faster engine, RTX 5090 rentals only)</option>
           </Select>
         </Field>
-        {src.kind === 'local' ? (
+        {artifact ? (
+          <>
+            <Field label="NInfer model" hint={formatBytes(artifact.sizeBytes)}>
+              <Select value={artifact.file} onChange={(e) => update(fromNinfer(e.target.value))} aria-label="NInfer model">
+                {NINFER_ARTIFACTS.map((a) => (
+                  <option key={a.file} value={a.file}>
+                    {a.name}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            <p className="text-xs text-muted">
+              Downloaded from {artifact.repo}. It runs on NInfer instead of llama.cpp: on one {artifact.gpuName} it read prompts 5 to 14 times faster and
+              wrote about twice as fast in our test, with slightly lower quality (perplexity 2 to 4% higher). It needs a rental with one {artifact.gpuName} and a CUDA{' '}
+              {artifact.minCuda} driver. Of the load settings it uses context, parallel requests, KV cache (f16 or q8_0), vision and the draft; llama.cpp&apos;s GPU
+              layout settings do not apply, and LoRA adapters cannot be used.
+            </p>
+          </>
+        ) : src.kind === 'local' ? (
           <Field label="Library model" hint={local ? formatBytes(local.sizeBytes + (local.mmproj?.sizeBytes ?? 0)) : undefined}>
             <Select value={src.modelId} onChange={(e) => update({ kind: 'local', modelId: e.target.value })} aria-label="Library model">
               <option value="">Choose a model…</option>

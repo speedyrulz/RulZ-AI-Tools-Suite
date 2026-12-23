@@ -1,8 +1,8 @@
 """The new look's side panels: Settings and Help.
 
 Settings holds the same fields as the old look's Settings dialog (it is that dialog, shown in the
-panel): the engine, the card and the idle minutes still wait for **Apply**, as they restart the
-engine. The appearance choices apply at once: light mode, the page size and **Back to the old UI**.
+panel): the engine, the card and the idle minutes still wait for **Apply** (a new engine or
+card restarts the engine). The appearance choices apply at once: light mode, the page size and **Back to the old UI**.
 """
 
 from __future__ import annotations
@@ -129,6 +129,8 @@ class SettingsSection(SettingsDialog):
         """Apply what changed and stay open: what the panel shows is now the starting point."""
         self.applied.emit(self.changed())
         self._initial = self.values()
+        if self.cards:  # "was not found" is dealt with; a lookup that runs or failed still is so
+            self.card_note.setVisible(False)
 
     def closing(self) -> None:
         """The panel is closing: stop listening for the card lookup."""

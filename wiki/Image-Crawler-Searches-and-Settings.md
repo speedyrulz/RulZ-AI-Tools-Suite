@@ -100,7 +100,8 @@ are listed under **Problems** as an unsupported type. The app's own `output` fol
 Websites often show small copies of pictures. With **Get full-size originals** on, the app first tries to get the
 original: the picture a thumbnail links to, or the address without the site's "make it smaller" markers (it knows
 the ones used by Wikimedia, WordPress, Shopify, Google/Blogger and common image services). If that doesn't work, it
-saves the page's own copy.
+saves the page's own copy. The same goes when the site answers with a tiny or "not available" picture instead of the
+original.
 
 It downloads at most two pictures at a time from each site. If a site answers "too many requests" when asked for an
 original, the app uses the page's copies for that site until the site says it's fine again. If it answers that for

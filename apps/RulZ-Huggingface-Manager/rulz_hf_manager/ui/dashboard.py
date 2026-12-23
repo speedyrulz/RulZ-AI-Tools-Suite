@@ -6,7 +6,7 @@ from nicegui import run, ui
 
 from .. import config, hub, vast
 from .common import SIZE_FORMAT_JS, KeySelectTable, browse_url, fmt_ago, fmt_date, frame, notify_error, on_switch, \
-    replace_rows
+    replace_rows, start_early
 from .repo_actions import create_dialog, delete_dialog, duplicate_dialog, rename_dialog, visibility_dialog
 from .vast_page import add_to_basket, send_dialog
 
@@ -17,7 +17,8 @@ _carry: dict = {}  # the type and the filter, kept over the reload that switches
 @ui.page('/')
 async def dashboard_page() -> None:
     settings = config.get()
-    state: dict = {'rows': [], 'namespaces': [], 'ident': None}
+    state: dict = {'rows': [], 'namespaces': []}
+    state['early'] = start_early(hub.whoami)  # init() below asks for it once the page is open, and shares this answer
 
     with frame('hub') as look:
         new = look.new
@@ -230,7 +231,12 @@ async def dashboard_page() -> None:
             return
         _last_namespace = ns
         state['loading'] = ticket = state.get('loading', 0) + 1
-        table.props('loading')
+        key = hub.listing_key(ns)
+        before = hub.seen_rows(key) if state.get('rows_ns') != ns else None
+        if before is not None:  # shown a moment ago: at once, while the Hub is asked again
+            state['rows'], state['rows_ns'] = before, ns
+            apply_filter()
+        table.set_loading(True)
         failed = False
         try:
             rows = await run.io_bound(hub.list_namespace, ns)
@@ -241,7 +247,7 @@ async def dashboard_page() -> None:
             failed = True
         if state['loading'] != ticket:
             return  # a newer load was started meanwhile (another namespace, a refresh): it shows its own rows
-        table.props(remove='loading')
+        table.set_loading(False)
         if failed:
             # A failed refresh of the namespace on show keeps its rows. Another namespace's rows are not kept: the
             # picker would name one namespace and the table list (and act on) another.
@@ -251,8 +257,11 @@ async def dashboard_page() -> None:
             elif not state['rows']:
                 apply_filter()  # nothing was loaded yet: draw the empty tiles as before
             return
+        hub.remember_rows(key, rows)
+        if before is not None and rows == before:
+            return  # what is on show is right, and may have been ticked meanwhile
         state['rows'], state['rows_ns'] = rows, ns
-        apply_filter()
+        apply_filter(keep_selection=before is not None)
 
     ns_select.on_value_change(lambda: load())
 
@@ -294,7 +303,6 @@ async def dashboard_page() -> None:
         except Exception as e:  # noqa: BLE001
             ident = None
             notify_error(e, prefix='Could not verify your token: ')
-        state['ident'] = ident
         if ident:
             state['namespaces'] = ident.namespaces
             ns_select.set_options(ident.namespaces)

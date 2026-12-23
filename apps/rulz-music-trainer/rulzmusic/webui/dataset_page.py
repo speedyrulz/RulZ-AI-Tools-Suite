@@ -49,7 +49,7 @@ def fmt_bpm(value) -> str:
 
 def build() -> None:
     st = state.get()
-    data: dict = {"rows": [], "limit": ROWS_SHOWN, "summary": None, "tmp": None, "views": {}, "prep_running": False,
+    data: dict = {"rows": [], "limit": ROWS_SHOWN, "summary": None, "views": {}, "prep_running": False,
                   "held_out": set(), "held_out_auto": True, "held_boxes": {},
                   "gen": 0,  # bumped by every load: an answer for an older folder is dropped
                   "rev": 0,  # bumped whenever a song's data changes (the cached "need preparing" count is then stale)
@@ -285,9 +285,9 @@ def build() -> None:
 
             paint_heads()
 
-            def apply(new: dict, drafts: dict | None = None) -> None:
+            def apply(new: dict, drafts: dict | None = None, summary: bool = True) -> None:
                 """Replace the row's data (the dict is shared with the table) and redraw it; unsaved text typed in the
-                open row stays in its fields when `drafts` holds it."""
+                open row stays in its fields when `drafts` holds it. `summary`: also count the songs again."""
                 row.clear()
                 row.update(new)
                 data["rev"] += 1
@@ -296,9 +296,11 @@ def build() -> None:
                     render_editor(drafts)
                     if view["stems_shown"] != row.get("stems"):  # the prepare job made (or rewrote) the stems
                         background_tasks.create(render_stems())
-                update_summary()
+                if summary:
+                    update_summary()
 
-            data["views"][row["rel"]] = lambda new: apply(new, view["current"]())
+            # refresh_rows changes many rows in a row and counts once itself
+            data["views"][row["rel"]] = lambda new: apply(new, view["current"](), summary=False)
 
             async def reload_row(drafts: dict | None = None) -> None:
                 new = await run.io_bound(dataset.song_row, Path(row["path"]), Path(ds_dir))
@@ -486,13 +488,18 @@ def build() -> None:
         async def render_duplicates() -> None:
             """The pairs of the duplicate report that are not dismissed, each song with its own player."""
             path, gen = root(), data["gen"]
+            data["dup_draw"] = draw = data.get("dup_draw", 0) + 1
+
+            def replaced() -> bool:  # another folder was loaded, or the list was drawn again (a pair dismissed)
+                return gen != data["gen"] or draw != data["dup_draw"]
+
             dup_box.clear()
             if not path:
                 dup_info.set_text("")
                 return
             checked, pairs = await run.io_bound(prep.duplicate_pairs, path)
             unchecked = await run.io_bound(prep.duplicates_unchecked, path) if checked else []
-            if gen != data["gen"]:  # another folder was loaded meanwhile
+            if replaced():
                 return
             gap = (f" {len(unchecked)} song{'s' if len(unchecked) != 1 else ''} could not be compared (see the song's "
                    "notes); run Find duplicates again.") if unchecked else ""
@@ -506,8 +513,6 @@ def build() -> None:
                               + (f", {len(shown)} shown" if len(shown) < len(pairs) else "") + "." + gap)
             with dup_box:
                 for pair in shown:
-                    if gen != data["gen"]:  # another folder was loaded while the players were being made
-                        return
                     with ui.column().classes("rz-suggest gap-2 w-full").mark("duplicate-pair"):
                         with ui.row().classes("w-full items-center gap-3"):
                             ui.label(f"Similarity {float(pair.get('score') or 0.0):.3f}").classes("text-sm rz-num rz-warn")
@@ -518,6 +523,8 @@ def build() -> None:
                                 with ui.column().classes("flex-1 gap-1 min-w-0"):
                                     ui.label(pair[key]).classes("rulz-mono text-sm")
                                     await audio_player(path, Path(path) / pair[key])
+                                    if replaced():
+                                        return
                 if len(shown) < len(pairs):
                     async def more() -> None:
                         data["dup_limit"] += DUPLICATES_SHOWN
@@ -718,7 +725,7 @@ def build() -> None:
             st.dataset_dir = path
             data["rows"] = rows
             data["rev"] += 1
-            held_out, held_out_auto = await run.io_bound(dataset.read_held_out, path)
+            held_out, held_out_auto = await run.io_bound(dataset.read_held_out, path, [r["rel"] for r in rows])
             if gen != data["gen"]:
                 return
             data["held_out"] = set(held_out)
@@ -793,7 +800,10 @@ def build() -> None:
                 else:
                     old.clear()
                     old.update(new)
-            held_out, held_out_auto = await run.io_bound(dataset.read_held_out, path)
+            try:
+                held_out, held_out_auto = await run.io_bound(dataset.read_held_out, path, list(by_rel))
+            except (OSError, ValueError):  # the old marks stay; the rows' new texts are still counted below
+                held_out, held_out_auto = data["held_out"], data["held_out_auto"]
             if gen != data["gen"]:
                 return
             data["held_out"], data["held_out_auto"] = set(held_out), held_out_auto
@@ -831,7 +841,6 @@ def build() -> None:
                 else:
                     notify_error("Preparation ended: " + str((status or {}).get("error") or name))
                 await refresh_rows()
-            sync_encode()
 
         async def start_prep(*, only: list[str] | None = None, redo: bool = False) -> None:
             path = root()
@@ -864,6 +873,7 @@ def build() -> None:
                 return
             data["prep_running"] = True
             notify_ok("Preparing " + ("this song." if only else "the songs."))
+            sync_encode()
             await sync_prep()
 
         async def stop_prep() -> None:
@@ -890,19 +900,16 @@ def build() -> None:
             if running:
                 encode_state.set_text("Encoding...")
             elif enc.proc is not None:
-                data["last_log"] = enc.tail(200) or data.get("last_log", "")
+                enc.finish()
                 code = enc.returncode
                 encode_state.set_text("Encode finished." if code == 0 else f"Encode ended with exit code {code}: see the log.")
-                if data["tmp"]:
-                    shutil.rmtree(data["tmp"], ignore_errors=True)
-                    data["tmp"] = None
             elif st.jobs.is_running():
                 encode_state.set_text("A training job is running: encoding waits for it.")
             elif st.prep.is_running():
                 encode_state.set_text("A dataset preparation job is running: encoding waits for it.")
             else:
                 encode_state.set_text("")
-            text = enc.tail(200) or data.get("last_log", "")
+            text = (enc.tail(200) if running else "") or enc.last_log
             if text or running:
                 log_box.set_visibility(True)
                 if text != log_box.text:
@@ -914,6 +921,7 @@ def build() -> None:
             if reason:
                 notify_error(reason)
                 return
+            st.encoder.finish()  # an earlier encode's log and temp folder, if no page was open when it ended
             tmp = tempfile.mkdtemp(prefix="rulzmusic-encode-")
             try:
                 config = Path(tmp) / "config.yaml"
@@ -923,7 +931,7 @@ def build() -> None:
                 shutil.rmtree(tmp, ignore_errors=True)
                 notify_error(e)
                 return
-            data["tmp"] = tmp
+            st.encoder.tmp_dirs.append(tmp)
             sync_encode()
 
         encode_btn.on_click(start_encode)
@@ -933,8 +941,9 @@ def build() -> None:
         search.on_value_change(lambda _: render_rows())
         folder.on("keydown.enter", maybe_load)
         folder.on("blur", maybe_load)
-        ui.timer(1.0, sync_encode)
+        ui.timer(1.0, sync_encode)  # its own timer: sync_prep may wait seconds for refresh_rows
         ui.timer(1.0, sync_prep)
+        ui.timer(0.1, sync_encode, once=True)
         ui.timer(0.1, sync_prep, once=True)
         if (folder.value or "").strip():
             ui.timer(0.2, load, once=True)

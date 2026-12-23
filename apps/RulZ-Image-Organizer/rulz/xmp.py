@@ -20,7 +20,6 @@ import hashlib
 import os
 import sqlite3
 import stat as statmod
-import tempfile
 import time
 from collections import Counter
 from dataclasses import dataclass, field
@@ -28,8 +27,9 @@ from itertools import groupby
 from typing import Callable
 from xml.sax.saxutils import escape, quoteattr
 
-from . import checks, config
+from . import checks, config, transfer
 from .db import Database
+from .transfer import _remove_quietly, _why
 
 Progress = Callable[[int, int, str], None]
 
@@ -197,7 +197,7 @@ def _hash_of_file(path: str) -> str | None:
 def _new_temp(folder: str, data: bytes) -> str:
     """``data`` in a new temporary file in ``folder``: an exclusive create under a random name, so no existing file
     or link is ever opened. Closed before it returns (Windows can't rename an open file)."""
-    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".rulz-", suffix=".xmp-part")
+    fd, tmp = transfer._open_temp(folder, ".rulz-", ".xmp-part")
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
@@ -207,13 +207,6 @@ def _new_temp(folder: str, data: bytes) -> str:
         _remove_quietly(tmp)
         raise
     return tmp
-
-
-def _remove_quietly(path: str) -> None:
-    try:
-        os.remove(path)
-    except OSError:
-        pass
 
 
 def _claim(tmp: str, final: str) -> None:
@@ -400,10 +393,16 @@ def _read(db: Database, scope, should_stop: Callable[[], bool]):
 
 class _Folders:
     """The stems of the picture and video files in each folder (case ignored). A folder is listed again when its
-    time changed since the last look: a file may have been added while the job runs."""
+    time changed since the last look: a file may have been added while the job runs. Each sidecar written changes that
+    time too, so only the names that came or went are taken apart then."""
 
     def __init__(self):
-        self._seen: dict[str, tuple[int, Counter]] = {}  # folder -> (its time before it was listed, the stems)
+        # folder -> (its time before it was listed, the names in it, the stems)
+        self._seen: dict[str, tuple[int, set[str], Counter]] = {}
+
+    @staticmethod
+    def _stems_of(names) -> Counter:
+        return Counter(stem.casefold() for stem, ext in map(os.path.splitext, names) if ext.lower() in SHARED_NAME_EXTS)
 
     def stems(self, folder: str) -> Counter | None:
         key = os.path.normcase(folder)
@@ -411,15 +410,14 @@ class _Folders:
             mtime = os.stat(folder).st_mtime_ns  # before the listing: a file added during it is seen next time
             seen = self._seen.get(key)
             if seen is None or seen[0] != mtime:
-                seen = self._seen[key] = (mtime, Counter(os.path.splitext(n)[0].casefold() for n in os.listdir(folder)
-                                                         if os.path.splitext(n)[1].lower() in SHARED_NAME_EXTS))
+                names = set(os.listdir(folder))
+                _, before, stems = seen or (None, set(), Counter())
+                stems.update(self._stems_of(names - before))
+                stems.subtract(self._stems_of(before - names))
+                seen = self._seen[key] = (mtime, names, stems)
         except OSError:
             return None
-        return seen[1]
-
-
-def _why(e: BaseException) -> str:
-    return (getattr(e, "strerror", None) or str(e) or type(e).__name__).rstrip(".")
+        return seen[2]
 
 
 def write_sidecars(db: Database, scope=None, progress: Progress | None = None,

@@ -2,9 +2,10 @@
 
 A song's timings live in `<dataset>/.rulz_prep/<cache name>.timing.json`: which lyric line starts when, found by
 aligning the song's lyrics (the sidecar text, never changed here) to a Whisper transcript's timed chunks. The file
-records a hash of the lyrics it was made for; once the lyrics change it is ignored until timed again.
+records a hash of the lyrics and the song's size and modification time; once either changes it is ignored until timed
+again.
 
-Everything here except `transcribe_chunks` is pure and runs on the CPU.
+Everything here runs on the CPU; the transcript comes from `rulzmusic.prepare` (its Whisper adapter).
 """
 from __future__ import annotations
 
@@ -136,6 +137,8 @@ def segments(lyrics: str, timing: Sequence[dict], song_seconds: float, max_secon
     A window starts at the song start and at each section (the first timed line after a [header], or the first timed
     line when there are no headers) and is `max_seconds` long; a start too close to the end is moved back so the
     window fits. A window holds the lines that start inside it (up to a second before its end), with their headers.
+    When sung lines at the start of the song could not be timed, no window starts before the first timed line: what is
+    sung there is not known, so it must not be called instrumental.
     Returns [] when the song fits in one window or has no timings (training then pairs the whole lyrics as before)."""
     if not timing or song_seconds <= max_seconds or max_seconds <= 0:
         return []
@@ -158,8 +161,12 @@ def segments(lyrics: str, timing: Sequence[dict], song_seconds: float, max_secon
             seen_sections.add(section)
             starts.append(times[i])
     latest = song_seconds - max_seconds
+    starts = sorted(min(max(0.0, s - 0.25), latest) for s in starts)
+    first = min(times)
+    if any(i < first for i in sung_lines(lyrics)):  # before close starts are merged, so the section keeps its own
+        starts = [start for start in starts if start >= times[first] - 1.0]
     fitted = []
-    for start in sorted(min(max(0.0, s - 0.25), latest) for s in starts):
+    for start in starts:
         if not fitted or start - fitted[-1] >= 1.0:
             fitted.append(round(start, 2))
     out = []
@@ -179,28 +186,37 @@ def segments(lyrics: str, timing: Sequence[dict], song_seconds: float, max_secon
 
 # ---- the file
 def timing_path(dataset: str | Path, audio: str | Path) -> Path:
-    from ..train import _cache_name
-    from .store import STORE_DIR
+    from ..runsettings import _cache_name
+    from .store import STORE_DIR, song_in_dataset
 
-    root = Path(dataset).resolve()
-    song = Path(audio).resolve()
+    root, song = song_in_dataset(dataset, audio)
     return root / STORE_DIR / (_cache_name(song, root)[:-3] + SUFFIX)
 
 
-def write_timing(dataset: str | Path, audio: str | Path, lyrics: str, lines: list[dict], source: str) -> Path:
+def write_timing(dataset: str | Path, audio: str | Path, lyrics: str, lines: list[dict], source: str,
+                 source_stat: tuple[int, int] | None = None) -> Path:
+    """`source_stat` is the song's (size, mtime_ns) taken before it was read (default: as it is now), so timings of a
+    song that was replaced meanwhile are not taken for the new one's."""
     from .store import atomic_write
 
+    if source_stat is None:
+        stat = Path(audio).stat()
+        source_stat = (stat.st_size, stat.st_mtime_ns)
     path = timing_path(dataset, audio)
     path.parent.mkdir(parents=True, exist_ok=True)
     data = {"version": VERSION, "lyrics_sha256": lyrics_hash(lyrics), "source": source,
+            "size": source_stat[0], "mtime_ns": source_stat[1],
             "matched": sum(1 for t in lines if t.get("matched")), "sung": len(sung_lines(lyrics)), "lines": lines}
     atomic_write(path, json.dumps(data, indent=1).encode("utf-8"))
     return path
 
 
 def read_timing(dataset: str | Path, audio: str | Path, lyrics: str) -> list[dict] | None:
-    """The song's line timings when they were made for exactly these lyrics, else None. An empty list means the
-    song was timed but the transcript did not match its lyrics well enough."""
+    """The song's line timings when they were made for exactly these lyrics and this audio file, else None. An empty
+    list means the song was timed but the transcript did not match its lyrics well enough. A copied song may differ by
+    2 s in its modification time (as for stems); a file of an older version, without size and time, is taken as is."""
+    from .stems import COPY_MTIME_SLACK_NS
+
     path = timing_path(dataset, audio)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -208,6 +224,13 @@ def read_timing(dataset: str | Path, audio: str | Path, lyrics: str) -> list[dic
         return None
     if not isinstance(data, dict) or data.get("version") != VERSION or data.get("lyrics_sha256") != lyrics_hash(lyrics):
         return None
+    if "size" in data:
+        try:
+            stat = Path(audio).stat()
+            if data["size"] != stat.st_size or abs(data["mtime_ns"] - stat.st_mtime_ns) > COPY_MTIME_SLACK_NS:
+                return None
+        except (OSError, KeyError, TypeError):
+            return None
     lines = data.get("lines")
     if not isinstance(lines, list):
         return None

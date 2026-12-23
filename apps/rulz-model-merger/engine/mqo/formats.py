@@ -42,10 +42,13 @@ Numerics of the two linear implementations here:
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass, field
 
 import torch
+
+from .width_layers import loadable_formats
 
 BF16 = "bf16"
 INT8 = "int8_convrot"
@@ -115,6 +118,8 @@ def allowed_formats(name: str, shape, *, strict: bool = True) -> list[str]:
     bf16). Shape limits always apply: ``int8_convrot`` needs ``in`` divisible by 16;
     ``nvfp4`` needs both dims divisible by 16 (the layout would pad otherwise; we do not
     write padded layers because the CUDA kernel's alignment rules for them are untested here).
+    Layers whose width ComfyUI reads to recognise the model never get ``nvfp4``, which stores it
+    halved (:mod:`mqo.width_layers`).
     """
     out = [BF16]
     if len(shape) != 2:
@@ -126,7 +131,7 @@ def allowed_formats(name: str, shape, *, strict: bool = True) -> list[str]:
         out.append(INT8)
         if rows % 16 == 0:
             out.append(NVFP4)
-    return out
+    return loadable_formats(name, out)
 
 
 # --- on-disk layout ---------------------------------------------------------------------------
@@ -393,11 +398,14 @@ def real_linear(x: torch.Tensor, qw: QWeight, wq=None, act_amax=None) -> torch.T
 
 
 def error_metrics(ref: torch.Tensor, out: torch.Tensor) -> dict:
-    """``rel_mse`` (mean((out-ref)^2) / mean(ref^2)) and ``cosine`` over all elements, in float64."""
+    """``rel_mse`` (mean((out-ref)^2) / mean(ref^2)) and ``cosine`` over all elements, in float64.
+    Both are NaN when an input has a NaN or infinite value (min / max would turn that cosine into a perfect 1)."""
     r = ref.detach().double().reshape(-1)
     o = out.detach().double().reshape(-1)
     denom = (r * r).mean().clamp(min=1e-30)
     rel = float(((o - r) ** 2).mean() / denom)
     cos = float((o * r).sum() / (o.norm() * r.norm()).clamp(min=1e-30))
+    if not (math.isfinite(rel) and math.isfinite(cos)):
+        return {"rel_mse": math.nan, "cosine": math.nan}
     cos = max(-1.0, min(1.0, cos))
     return {"rel_mse": rel, "cosine": cos}

@@ -104,7 +104,7 @@ class ProcessCachedTests(unittest.TestCase):
         wanted = [process(img, settings, BALANCED, shadow=sh) for sh in steps]
         calls = []
         saved = filters._jpeg_balanced
-        filters._jpeg_balanced = lambda lab, s: (calls.append(s), saved(lab, s))
+        filters._jpeg_balanced = lambda lab, s, *gray: (calls.append(s), saved(lab, s, *gray))
         try:
             cache = None
             cleaned = []

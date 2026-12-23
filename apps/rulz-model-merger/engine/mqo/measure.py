@@ -6,17 +6,23 @@ output comes from :func:`mqo.formats.real_linear` (ComfyUI's quantized kernel) w
 CUDA device that supports it, otherwise from :func:`mqo.formats.emulated_linear`. The report's
 ``notes`` say which was used per format. A layer with no captured rows (workflow never called
 it, or no calibration was run) is measured on synthetic N(0,1) rows and flagged
-(``error_source: "synthetic"``).
+(``error_source: "synthetic"``). A format whose output is not finite (NaN or infinity) is not offered for
+that layer, and a layer whose own inputs or weights are not finite stays at bf16; a note names them.
 
 With ``measure.benchmark`` on CUDA, each format's matmul (including the activation rotation /
 quantization the real op does) is timed with CUDA events at the layer's real tokens-per-call
 from calibration (``bench_tokens``, capped at 16384), ``bench_iters`` iterations after 3 warm-up
 runs. An nvfp4 timing is only taken on a GPU whose real kernel exists (SM 10+); elsewhere it is
 ``null``.
+
+A complete ``calibration/sensitivity.json`` (the model-output test) is merged at the end: per layer
+``error[fmt].model_mse``, ``model_group`` and ``model_status``, and the report's ``sensitivity``
+block (:func:`mqo.sensitivity.merge_into_report`); a missing or incomplete one gives ``null``.
 """
 
 from __future__ import annotations
 
+import math
 import time
 from pathlib import Path
 
@@ -33,6 +39,10 @@ BENCH_MAX_TOKENS = 16384
 
 def _round(v, n=6):
     return None if v is None else round(float(v), n)
+
+
+def _names(names: list, most: int = 5) -> str:
+    return ", ".join(names[:most]) + (f" and {len(names) - most} more" if len(names) > most else "")
 
 
 def benchmark_layer(weight: torch.Tensor, qws: dict, tokens: int, iters: int, device) -> dict:
@@ -90,6 +100,44 @@ def _quantized_output(x, qw, real: bool, call, amax, n_out: int) -> torch.Tensor
     return out
 
 
+def _merge_sensitivity(job: dict, cal_dir: Path, out_layers: list, notes: list):
+    """``(layers, sensitivity block or None)`` from ``calibration/sensitivity.json``.
+
+    Merged only when the job has the test on and the file is complete; a file that cannot be read
+    or merged gives ``None`` and a note, never an error.
+    """
+    from . import sensitivity
+
+    path = Path(cal_dir) / sensitivity.FILE_NAME
+    if not path.is_file():
+        return out_layers, None
+    try:
+        cfg = sensitivity.validate_config(job)
+    except ValueError as e:
+        cfg = None
+        notes.append(f"measure.sensitivity is invalid ({e})")
+    if cfg is None:
+        notes.append("calibration/sensitivity.json was ignored: the job does not have measure.sensitivity on, "
+                     "so the report has no model scores")
+        return out_layers, None
+    try:
+        sens = read_json(path)
+        if not isinstance(sens, dict) or sens.get("kind") != "sensitivity" or sens.get("complete") is not True:
+            notes.append("the model-output test did not complete (calibration/sensitivity.json is incomplete), "
+                         "so the report has no model scores")
+            return out_layers, None
+        why = sensitivity.settings_mismatch(sens, cfg)
+        if why:
+            notes.append(f"calibration/sensitivity.json was made with other model-output test settings than the job "
+                         f"({why}), so the report has no model scores; run calibration again to measure them")
+            return out_layers, None
+        return sensitivity.merge_into_report(out_layers, sens)
+    except Exception as e:
+        notes.append(f"the model-output test file could not be read or merged ({type(e).__name__}: {str(e)[:300]}); "
+                     "the report has no model scores")
+        return out_layers, None
+
+
 def run_measure(job: dict, job_dir, files: dict, out_dir, *, progress=print) -> Path:
     """Build ``report.json`` in ``out_dir``; returns its path."""
     from safetensors import safe_open
@@ -145,6 +193,7 @@ def run_measure(job: dict, job_dir, files: dict, out_dir, *, progress=print) -> 
     max_tokens = int((job.get("calibration") or {}).get("max_tokens_per_layer", 512))
     gen = torch.Generator().manual_seed(1234)
     out_layers = []
+    broken, bad_formats = [], {}  # layers with a non-finite reference; {format: layers it breaks}
     n = len(layers)
     with safe_open(str(model_path), framework="pt", device="cpu") as sf:
         for i, layer in enumerate(layers):
@@ -166,27 +215,35 @@ def run_measure(job: dict, job_dir, files: dict, out_dir, *, progress=print) -> 
                 ref = xd.float() @ w.to(device=device, dtype=torch.float32).t()
                 if bias is not None:
                     ref = ref + bias
+            offered = list(layer["allowed"])
+            if not bool(torch.isfinite(ref).all()):
+                broken.append(name)
+                offered = [formats.BF16]
             err = {formats.BF16: {"rel_mse": 0.0, "cosine": 1.0}}
             qws = {}
             for fmt in want:
-                if fmt not in layer["allowed"]:
+                if fmt not in offered:
                     continue
                 qw = formats.quantize_weight(w, fmt, device if fmt == formats.NVFP4 else None)
-                qws[fmt] = qw
                 with torch.inference_mode():
                     out = _quantized_output(xd, qw, real_used[fmt], call, amax, ref.shape[1])
                     if bias is not None:
                         out = out + bias
                 m = formats.error_metrics(ref, out)
+                if not math.isfinite(m["rel_mse"]):  # not valid JSON, and no score at all: do not offer it
+                    offered.remove(fmt)
+                    bad_formats.setdefault(fmt, []).append(name)
+                    continue
+                qws[fmt] = qw
                 err[fmt] = {"rel_mse": _round(m["rel_mse"], 9), "cosine": _round(m["cosine"], 7)}
             tokens = int((lm or {}).get("tokens_per_call") or xd.shape[0])
             times = None
             if benchmark and on_cuda:
                 bench_tokens = max(16, min(tokens, BENCH_MAX_TOKENS))
                 times = {k: _round(v, 5) for k, v in benchmark_layer(w, qws, bench_tokens, iters, device).items()}
-                for fmt in layer["allowed"]:
+                for fmt in offered:
                     times.setdefault(fmt, None)
-            allowed = [formats.BF16] + [f for f in want if f in layer["allowed"]]
+            allowed = [formats.BF16] + [f for f in want if f in offered]
             cps = lm["calls_per_step"] if lm else (1 if cal is None else 0)
             entry = {
                 "name": name, "block": layer["block"], "kind": layer["kind"], "shape": layer["shape"],
@@ -203,12 +260,19 @@ def run_measure(job: dict, job_dir, files: dict, out_dir, *, progress=print) -> 
                 progress(f"[mqo] measured {i + 1}/{n} layers", flush=True)
             del w, xd, ref, qws
 
+    if broken:
+        notes.append(f"{len(broken)} of {n} layers have NaN or infinite values in their inputs or weights, so they were "
+                     f"not measured and stay at bf16 ({_names(broken)}). The model or the workflow is probably "
+                     "broken: check that it makes a normal image")
+    for fmt, names in bad_formats.items():
+        notes.append(f"{fmt} gave NaN or infinite values for {len(names)} layers and is not offered for them ({_names(names)})")
     if unhooked_bytes:
         notes.append(f"{len(quantizable(insp)) - len(layers)} layers were not matched to an nn.Linear module "
                      "during calibration and are kept at original precision (counted as non-quantizable)")
     synthetic = sum(1 for l in out_layers if l["error_source"] == "synthetic")
     if synthetic and cal is not None:
         notes.append(f"{synthetic} layers had no captured input and were measured on synthetic rows")
+    out_layers, sens_summary = _merge_sensitivity(job, cal_dir, out_layers, notes)
 
     gpu = None
     cap = None
@@ -247,6 +311,7 @@ def run_measure(job: dict, job_dir, files: dict, out_dir, *, progress=print) -> 
         "baseline_step_ms": baseline_ms,
         "baseline_offloaded_bytes": offloaded,
         "layers": out_layers,
+        "sensitivity": sens_summary,
         "notes": notes,
     }
     path = out_dir / "report.json"

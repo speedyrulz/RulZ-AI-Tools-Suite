@@ -128,8 +128,8 @@ def test_availability_kinds():
     assert avail["block_swap"]["sdxl"]["reason"] == capabilities.reason("sdxl", "block_swap")
     assert avail["max_token_length"]["ltx2"]["kind"] == "ignored"
     kg = avail["keel_face_gain"]["sdxl"]  # conditional: holds only while the optimizer is a Keel one
-    assert kg["kind"] == "limited" and kg["when"]["field"] == "optimizer" and "keel" in kg["when"]["values"]
-    assert avail["optimizer"]["sdxl"]["forbid"] == ["keel_fb", "keel3_fb", "hull"]
+    assert kg["kind"] == "limited" and kg["when"]["field"] == "optimizer" and "keel5" in kg["when"]["values"]
+    assert avail["optimizer"]["sdxl"]["forbid"] == ["keel5_fb", "keel3_fb", "hull"]
     assert set(avail["train_frames"]) == FAMILIES - VIDEO
     served = {s["key"]: s["restricted"] for s in schema.build()["settings"]}
     assert served["seed"] == {} and set(served["sample_shift"]) == FAMILIES - {"moss_image"}

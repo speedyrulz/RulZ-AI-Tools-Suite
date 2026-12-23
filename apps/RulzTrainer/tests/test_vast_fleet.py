@@ -98,7 +98,7 @@ class Machine:
             return 0, {"job": name, "state": "running"}, b""
         if command == "record":
             job = self.jobs[args[1]]
-            return 0, {"job": args[1], "run_id": job["run_id"], "config": {"optimizer": "keel", "steps": job["total"]},
+            return 0, {"job": args[1], "run_id": job["run_id"], "config": {"optimizer": "keel5", "steps": job["total"]},
                        "status": {"step": job["step"], "likeness": {"best": job.get("best"), "best_step": 80}},
                        "probes": [{"step": 50, "combined_ema": 40.0}], "losses": [[1, 0.5]]}, b""
         if command == "files":
@@ -419,7 +419,7 @@ def test_a_run_is_recorded_while_it_goes_and_closed_when_it_ends(world):
     world.tick()
     rec = world.fleet.runs()[0]
     assert rec["state"] == "running" and rec["job"] == "a" and rec["instance"] == 1 and rec["step"] == 10
-    assert rec["config"] == {"optimizer": "keel", "steps": 100}  # fetched once the run was seen
+    assert rec["config"] == {"optimizer": "keel5", "steps": 100}  # fetched once the run was seen
     assert rec["cost"] == pytest.approx(10 / 3600 * 0.9, abs=1e-3)
     machine.finish(best=55.5)
     world.tick()
@@ -1259,12 +1259,12 @@ def test_cli_queue_add_checks_on_an_instance_then_queues(cli, tmp_path):
     world, call = cli
     world.tick()
     path = tmp_path / "c.yaml"
-    path.write_text("steps: 100\noptimizer: keel\n", encoding="utf-8")
+    path.write_text("steps: 100\noptimizer: keel5\n", encoding="utf-8")
     code, data, _ = call("queue", "add", "--job", "t1", "--config", str(path), "--set", "steps=300",
                          "--download", "loras=end")
     assert code == 0 and data["queued"][0]["job"] == "t1" and data["checks"][0]["checked"] == 1
     entry = world.fleet.read()["queue"]["waiting"][0]
-    assert entry["config"] == {"steps": 100, "optimizer": "keel"} and entry["set"] == ["steps=300"]
+    assert entry["config"] == {"steps": 100, "optimizer": "keel5"} and entry["set"] == ["steps=300"]
     assert entry["download"] == {"loras": "end"}
     world.machines["1"].refuse = world.machines["2"].refuse = "A setting is invalid: steps must be positive"
     code, _, err = call("queue", "add", "--job", "t2", "--config", str(path))
@@ -1286,7 +1286,7 @@ def test_cli_from_takes_an_earlier_runs_settings(cli):
     world.machines["1"].run("base")
     world.tick()
     code, data, _ = call("queue", "add", "--job", "again", "--from", "base", "--no-check")
-    assert code == 0 and world.fleet.read()["queue"]["waiting"][0]["config"] == {"optimizer": "keel", "steps": 100}
+    assert code == 0 and world.fleet.read()["queue"]["waiting"][0]["config"] == {"optimizer": "keel5", "steps": 100}
     code, data, _ = call("queue", "add", "--job", "again2", "--from", "base@2", "--no-check")
     assert world.fleet.read()["queue"]["waiting"][1]["config"] == {"steps": 50, "optimizer": "adamw"}
     assert call("queue", "add", "--job", "x", "--from", "unknown", "--no-check")[0] == 1

@@ -16,11 +16,23 @@ import type {
 } from '@shared/types'
 import { errorMessage, invoke, on } from '../lib/api'
 import { notesAfterEvent } from '../lib/composerLogic'
+import { link } from '../lib/remote'
+import { keepTail } from '../lib/textBlocks'
 import { useUi } from './ui'
 
 // The same state and event handling as the computer's workspace, fed over the connection.
 
 const MAX_LIVE_OUTPUT = 40_000
+const MAX_RUN_OUTPUT = 100_000
+
+/** How often streamed text is shown: every 50 ms, less often when showing it takes long, so taps and scrolling still get their turn. */
+const FLUSH_MS = 50
+const MAX_FLUSH_MS = 250
+
+/** Resyncs whose answer is still on its way (see resyncPending). */
+let resyncs = 0
+/** A resync has not been answered yet: a big project over a slow connection takes a while, and asking again would only add to it. */
+export const resyncPending = (): boolean => resyncs > 0
 
 interface WorkspaceState {
   /** The project open on the computer right now. */
@@ -69,7 +81,8 @@ interface WorkspaceState {
   fixCheck: (taskId: string) => Promise<void>
   /** "This changed on purpose" on a saved-checks notice: retires the checks it found broken. */
   changedOnPurpose: (taskId: string) => Promise<void>
-  setMemory: (text: string) => Promise<boolean>
+  /** `projectPath`: the project the notes were typed for. With another one open now nothing is saved, and it says so. */
+  setMemory: (text: string, projectPath?: string) => Promise<boolean>
   setRunCommand: (command: string | null) => Promise<void>
   selectTask: (id: string | null) => void
 }
@@ -90,8 +103,21 @@ const CLOSED = {
   status: { phase: 'idle' }
 } satisfies Partial<WorkspaceState>
 
+const runningTaskId = (tasks: TaskRecord[]): string | undefined => tasks.find((t) => t.outcome === 'running')?.id
+
+/** The status line for a full state from the computer, which carries none. `old` is what this phone showed for the same project, if it did. */
+function statusFor(state: ProjectState, old: { status: AgentStatus; tasks: TaskRecord[] } | null): AgentStatus {
+  if (!state.running) return { phase: 'idle' }
+  // The computer's own words for a waiting task.
+  if (state.prompt) return { phase: 'waiting', text: state.prompt.kind === 'question' ? 'Waiting for your answer' : 'Waiting for you' }
+  // The last status still holds only for the same task, and only if it says the agent is busy: after a time without
+  // connection it can be from before the task started, or from a question answered elsewhere.
+  const holds = old && old.status.phase !== 'idle' && old.status.phase !== 'waiting' && runningTaskId(old.tasks) === runningTaskId(state.tasks)
+  return holds ? old.status : { phase: 'working', text: 'Working…' }
+}
+
 export const useWorkspace = create<WorkspaceState>((set, get) => {
-  // Streamed text, thoughts and command output are batched (50 ms), then applied in one update.
+  // Streamed text, thoughts and command output are batched, then applied in one update.
   const chunks = new Map<string, { text: string; reasoning: string }>()
   const outputs = new Map<string, string>()
   /** The run's output chunks, by project path (lower case). */
@@ -99,6 +125,17 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
   /** Bumped by every project:changed (a full, newer state): older snapshots still on their way are dropped. */
   let changeSeq = 0
   let chunkTimer: ReturnType<typeof setTimeout> | null = null
+  let flushDelay = FLUSH_MS
+  const scheduleFlush = (): void => {
+    if (!chunkTimer) chunkTimer = setTimeout(flushChunks, flushDelay)
+  }
+  /** The state here is the computer's: a resync was answered on this connection, and its events keep it so. */
+  let current = false
+  /** This phone's requests to open, create or close a project still on their way: the computer may be leaving the one shown here. */
+  let switching = 0
+  link.onState((s) => {
+    if (s.kind !== 'connected') current = false
+  })
   const flushChunks = (): void => {
     if (chunkTimer) clearTimeout(chunkTimer)
     chunkTimer = null
@@ -109,8 +146,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     chunks.clear()
     outputs.clear()
     runOutputs.clear()
+    const from = performance.now()
     set((s) => ({
-      run: runText && s.run ? { ...s.run, output: (s.run.output + runText).slice(-100_000) } : s.run,
+      run: runText && s.run ? { ...s.run, output: keepTail(s.run.output + runText, MAX_RUN_OUTPUT) } : s.run,
       timeline: pending.size
         ? s.timeline.map((x) => {
             const chunk = pending.get(x.id)
@@ -120,11 +158,15 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       tasks: output.size
         ? s.tasks.map((t) =>
             t.steps.some((x) => output.has(x.id))
-              ? { ...t, steps: t.steps.map((x) => (output.has(x.id) ? { ...x, output: ((x.output ?? '') + output.get(x.id)).slice(-MAX_LIVE_OUTPUT) } : x)) }
+              ? { ...t, steps: t.steps.map((x) => (output.has(x.id) ? { ...x, output: keepTail((x.output ?? '') + output.get(x.id), MAX_LIVE_OUTPUT) } : x)) }
               : t
           )
         : s.tasks
     }))
+    // React shows the update in a microtask it queued during set, so this one runs right after it.
+    queueMicrotask(() => {
+      flushDelay = Math.min(MAX_FLUSH_MS, Math.max(FLUSH_MS, 3 * (performance.now() - from)))
+    })
   }
   const apply = (state: ProjectState, same = false): void => {
     flushChunks()
@@ -138,7 +180,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       runCommand: state.runCommand,
       memory: state.memory,
       context: state.context,
-      status: same && state.running ? get().status : ({ phase: state.running ? 'working' : 'idle', text: 'Working…' } as AgentStatus),
+      status: statusFor(state, same ? get() : null),
       selectedTaskId: same ? get().selectedTaskId : null,
       // Another project: its run state is asked for below, the old one's output must not stay meanwhile.
       ...(same ? {} : { run: null })
@@ -158,7 +200,10 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
   const closed = (): void => {
     flushChunks()
     set(CLOSED)
-    if (useUi.getState().view === 'workspace') useUi.getState().go('projects')
+    const ui = useUi.getState()
+    if (ui.view === 'workspace') ui.go('projects')
+    // Settings opened from the project stays open, but no longer goes back to it.
+    else if (ui.previous === 'workspace') useUi.setState({ previous: 'projects' })
   }
 
   on('agent:event', (e: AgentEvent) => {
@@ -188,7 +233,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         if (e.type === 'delta') chunk.text += e.text
         else chunk.reasoning += e.text
         chunks.set(e.itemId, chunk)
-        if (!chunkTimer) chunkTimer = setTimeout(flushChunks, 50)
+        scheduleFlush()
         break
       }
       case 'step':
@@ -207,7 +252,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         break
       case 'output':
         outputs.set(e.stepId, (outputs.get(e.stepId) ?? '') + e.chunk)
-        if (!chunkTimer) chunkTimer = setTimeout(flushChunks, 50)
+        scheduleFlush()
         break
       case 'files':
         set((s) => ({ tasks: updateTask(s.tasks, e.taskId, (t) => ({ ...t, files: e.files })) }))
@@ -242,7 +287,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       set({ run: e.state })
     } else {
       runOutputs.set(e.projectPath.toLowerCase(), (runOutputs.get(e.projectPath.toLowerCase()) ?? '') + e.chunk)
-      if (!chunkTimer) chunkTimer = setTimeout(flushChunks, 50)
+      scheduleFlush()
     }
   })
 
@@ -271,6 +316,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
 
     resync: async () => {
       const seq = changeSeq
+      resyncs++
       try {
         const state = await invoke('projects:current')
         // A project:changed arrived while waiting: it is newer than this answer.
@@ -278,14 +324,23 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
           if (state) apply(state, isMine(state.project.path))
           else if (get().project) closed()
         }
+        current = true
         set((s) => ({ synced: s.synced + 1 }))
       } catch (e) {
         toast.error(errorMessage(e))
+      } finally {
+        resyncs--
       }
     },
 
     open: async (path) => {
+      // Open on the computer already, and up to date here: its whole state need not come again first.
+      if (current && !switching && isMine(path)) {
+        useUi.getState().go('workspace')
+        return true
+      }
       const seq = changeSeq
+      switching++
       try {
         const state = await invoke('projects:open', path)
         // The computer announces every open with project:changed before it answers: if one (or a later
@@ -297,26 +352,37 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       } catch (e) {
         toast.error(errorMessage(e))
         return false
+      } finally {
+        switching--
       }
     },
 
     create: async (name, parentDir) => {
+      const seq = changeSeq
+      switching++
       try {
-        apply(await invoke('projects:create', name, parentDir))
-        useUi.getState().go('workspace')
+        const state = await invoke('projects:create', name, parentDir)
+        // As in open: the computer announced the new project already, and that state is as new as this one or newer.
+        if (seq === changeSeq) apply(state, isMine(state.project.path))
+        if (isMine(state.project.path)) useUi.getState().go('workspace')
         return true
       } catch (e) {
         toast.error(errorMessage(e))
         return false
+      } finally {
+        switching--
       }
     },
 
     close: async () => {
+      switching++
       try {
         await invoke('projects:close')
         closed()
       } catch (e) {
         toast.error(errorMessage(e))
+      } finally {
+        switching--
       }
     },
 
@@ -415,12 +481,16 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     fixCheck: (taskId) => withProject((p) => invoke('run:fixCheck', p, taskId)),
     changedOnPurpose: (taskId) => withProject((p) => invoke('checks:changedOnPurpose', p, taskId)),
 
-    setMemory: async (text) => {
+    setMemory: async (text, projectPath) => {
       const project = get().project
       if (!project) return false
+      if (projectPath !== undefined && !isMine(projectPath)) {
+        toast.error('Another project was opened on the computer, so these notes were not saved. Copy them if you want to keep them.')
+        return false
+      }
       try {
         await invoke('project:setMemory', project.path, text)
-        set({ memory: text.trim() })
+        if (isMine(project.path)) set({ memory: text.trim() })
         return true
       } catch (e) {
         toast.error(errorMessage(e))
@@ -445,10 +515,14 @@ export function shownTask(tasks: TaskRecord[], selectedId: string | null): TaskR
 
 /** The task "Undo last task" would undo. */
 export function undoableTask(tasks: TaskRecord[]): TaskRecord | undefined {
-  return [...tasks].reverse().find((t) => !t.undone && t.snapshot && t.outcome !== 'running')
+  // Same rule as the computer: only the newest task counts. If it has no restore point there is nothing to undo.
+  const last = [...tasks].reverse().find((t) => !t.undone && t.outcome !== 'running')
+  return last?.snapshot ? last : undefined
 }
 
 /** The tasks going back to before `task` would undo: it and every later task not undone yet. */
 export function tasksUndoneBy(tasks: TaskRecord[], task: TaskRecord): TaskRecord[] {
-  return tasks.slice(tasks.indexOf(task)).filter((t) => !t.undone && t.outcome !== 'running')
+  // By id: the list is replaced with fresh copies whenever the project changes.
+  const i = tasks.findIndex((t) => t.id === task.id)
+  return i < 0 ? [] : tasks.slice(i).filter((t) => !t.undone && t.outcome !== 'running')
 }

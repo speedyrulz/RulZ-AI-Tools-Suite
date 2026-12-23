@@ -1,6 +1,7 @@
-// Pure logic of the measuring run (Q2): request checks, the model files a workflow loads, job.json for `mqo run`, the
-// run script, progress lines and the issue list of quant:checkMeasure. No I/O.
+// Pure logic of the measuring run (Q2): request checks, the model files a workflow loads, job.json for `mqo run`,
+// what the engine's source and node-pack checks print, progress lines and the issue list of quant:checkMeasure. No I/O.
 import { createHash } from 'node:crypto'
+import { win32 } from 'node:path'
 import type { GridTemplateInfo } from '@shared/grid'
 import {
   MEASURE_MAX_PROMPTS,
@@ -8,10 +9,8 @@ import {
   type QuantMeasureIssue,
   type QuantMeasureRequest
 } from '@shared/quant'
-import type { GpuInfo, OwnServerSettings } from '@shared/types'
-import { bashPath } from '../server/scripts'
-import { shellQuote } from '../server/wsl'
-import { pythonExpr, START_TIME_OF } from './scripts'
+import type { GpuInfo } from '@shared/types'
+import { namePartProblem } from '../win/paths'
 import { validateVastRequest, vastJobBlocks } from './vast'
 
 /** Free VRAM below this asks for a confirmation before a measurement. */
@@ -110,6 +109,11 @@ const LOADERS: Record<string, Array<{ input: string; folder: string }>> = {
 }
 /** Folders ComfyUI also reads under an older name. */
 const LEGACY_FOLDERS: Record<string, string[]> = { text_encoders: ['clip'] }
+/** VAELoader choices that are no file of their own: pixel_space needs none, the others are made from an encoder and a decoder file in vae_approx (ComfyUI nodes.py). */
+const NO_VAE_FILE = 'pixel_space'
+const PAIRED_VAES = ['taesd', 'taesdxl', 'taesd3', 'taef1', 'taef2', 'taeqi2_1']
+/** VAELoader files with one of these names (any extension) are read from vae_approx. */
+const APPROX_VAE_FILE = /^(?:taehv|lighttaew2_2|lighttaew2_1|lighttaehy1_5|taeltx_2|taeh3)\.[^./\\]+$/
 const MODEL_EXT = /\.(safetensors|sft|ckpt|pt|pth|bin|gguf)$/i
 
 export interface WorkflowFile {
@@ -122,10 +126,14 @@ export interface WorkflowFile {
   candidates: string[]
 }
 
-/** Every model file the (pruned) workflow loads besides the node `skipId`, and loader nodes this app does not know. */
-export function workflowFiles(nodes: Nodes, skipId: string): { files: WorkflowFile[]; unknown: string[] } {
+/**
+ * Every model file the (pruned) workflow loads besides the node `skipId`, loader nodes this app does not know, and the
+ * VAEs ComfyUI makes from a pair of files in vae_approx (taesd ...).
+ */
+export function workflowFiles(nodes: Nodes, skipId: string): { files: WorkflowFile[]; unknown: string[]; pairedVaes: string[] } {
   const files = new Map<string, WorkflowFile>()
   const unknown = new Set<string>()
+  const pairedVaes = new Set<string>()
   for (const [id, n] of Object.entries(nodes)) {
     if (id === skipId) continue
     const known = LOADERS[n.class_type]
@@ -133,15 +141,24 @@ export function workflowFiles(nodes: Nodes, skipId: string): { files: WorkflowFi
       for (const k of known) {
         const v = n.inputs[k.input]
         if (typeof v !== 'string' || v.trim() === '') continue
-        const key = `${k.folder}\u0001${v}`
+        let folder = k.folder
+        if (n.class_type === 'VAELoader') {
+          if (v === NO_VAE_FILE) continue
+          if (PAIRED_VAES.includes(v)) {
+            pairedVaes.add(v)
+            continue
+          }
+          if (APPROX_VAE_FILE.test(v)) folder = 'vae_approx'
+        }
+        const key = `${folder}\u0001${v}`
         const hit = files.get(key)
         if (hit) hit.nodes.push(id)
         else {
           files.set(key, {
             nodes: [id],
-            comfyFolder: k.folder,
+            comfyFolder: folder,
             name: v,
-            candidates: [k.folder, ...(LEGACY_FOLDERS[k.folder] ?? [])].map((f) => `${f}/${v.replace(/\\/g, '/')}`)
+            candidates: [folder, ...(LEGACY_FOLDERS[folder] ?? [])].map((f) => `${f}/${v.replace(/\\/g, '/')}`)
           })
         }
       }
@@ -153,20 +170,27 @@ export function workflowFiles(nodes: Nodes, skipId: string): { files: WorkflowFi
       }
     }
   }
-  return { files: [...files.values()], unknown: [...unknown] }
+  return { files: [...files.values()], unknown: [...unknown], pairedVaes: [...pairedVaes] }
 }
 
-/** A name a workflow may use: relative, no "..", no drive or absolute path, no control characters. */
+/**
+ * A name a workflow may use: relative, no "..", no drive or absolute path, no control characters, and every part a name
+ * Windows can hold (no device name such as NUL or COM1 with any extension, no ":" alternate stream, no trailing dot or
+ * space).
+ */
 export function safeModelName(name: string): boolean {
   const n = name.replace(/\\/g, '/')
   if (n === '' || n.startsWith('/') || /^[A-Za-z]:/.test(n) || n.includes('\0') || /[\r\n]/.test(n)) return false
-  return n.split('/').every((p) => p !== '' && p !== '.' && p !== '..')
+  return n.split('/').every((p) => p !== '' && p !== '.' && p !== '..' && namePartProblem(p) === null)
 }
 
 export function baseName(name: string): string {
   const parts = name.replace(/\\/g, '/').split('/')
   return parts[parts.length - 1]
 }
+
+/** Upper then lower case folds like Python's casefold (mqo checks names with it): "Straße" and "strasse" clash. */
+const fold = (n: string): string => n.toUpperCase().toLowerCase()
 
 export interface WorkflowInputFile {
   readers: Array<{ nodeId: string; input: string }>
@@ -198,8 +222,6 @@ export function workflowInputFiles(nodes: Nodes): WorkflowInputFile[] {
     if (hit) { hit.readers.push({ nodeId, input: loader.input }); continue }
     const base = baseName(relativePath)
     let name = base
-    // Upper then lower case folds like Python's casefold (mqo checks names with it): "Straße" and "strasse" clash.
-    const fold = (n: string): string => n.toUpperCase().toLowerCase()
     for (let i = 2; names.has(fold(name)); i++) name = `${i}_${base}`
     names.add(fold(name))
     files.set(key, { readers: [{ nodeId, input: loader.input }], folder, relativePath, name })
@@ -217,18 +239,62 @@ export function flattenInputNames(workflow: Record<string, unknown>, files: Work
 
 /**
  * Two workflow files of one folder that would get the same plain name once the folders are dropped (mqo gives ComfyUI
- * one folder per file, so the workflow names its files by their plain names). Returns the clashing names.
+ * one folder per file, so the workflow names its files by their plain names). Windows ignores the case of a name, so
+ * names that differ only in case clash too. Returns the clashing names.
  */
 export function nameClashes(files: WorkflowFile[]): string[] {
   const seen = new Map<string, string>()
   const clash = new Set<string>()
   for (const f of files) {
-    const key = `${f.comfyFolder}/${baseName(f.name)}`
+    const key = `${f.comfyFolder}/${fold(baseName(f.name))}`
+    const path = fold(f.name.replace(/\\/g, '/'))
     const prev = seen.get(key)
-    if (prev !== undefined && prev !== f.name) clash.add(baseName(f.name))
-    seen.set(key, f.name)
+    if (prev !== undefined && prev !== path) clash.add(baseName(f.name))
+    seen.set(key, path)
   }
   return [...clash]
+}
+
+/**
+ * Chosen files that no search order lets ComfyUI find. The engine orders the folders so that every chosen file is found:
+ * a folder must come before each folder that holds another file with the name of its chosen file. Only when these demands
+ * go round in a circle is there no such order; one hidden file per folder that is left is returned. The standard folders
+ * never matter: a chosen folder can always go in front of them. `isFile` looks a path up on this PC.
+ */
+export async function shadowedFiles(
+  files: Array<{ comfy_folder: string; name: string; source: string }>,
+  isFile: (path: string) => Promise<boolean>
+): Promise<Array<{ name: string; other: string }>> {
+  const dirKey = (f: { source: string }): string => fold(win32.dirname(f.source))
+  const out: Array<{ name: string; other: string }> = []
+  for (const kind of new Set(files.map((f) => f.comfy_folder))) {
+    let left = files.filter((f) => f.comfy_folder === kind)
+    while (left.length) {
+      const hidden: Array<{ name: string; other: string }> = []
+      let last: string | null = null
+      // A folder that hides no file of the others can be searched last, so it is out of the way.
+      for (const [key, dir] of new Map(left.map((f) => [dirKey(f), win32.dirname(f.source)]))) {
+        let hit: { name: string; other: string } | null = null
+        for (const f of left) {
+          const other = win32.join(dir, f.name)
+          if (dirKey(f) === key || !(await isFile(other))) continue
+          hit = { name: f.name, other }
+          break
+        }
+        if (!hit) {
+          last = key
+          break
+        }
+        hidden.push(hit)
+      }
+      if (last === null) {
+        out.push(...hidden)
+        break
+      }
+      left = left.filter((f) => dirKey(f) !== last)
+    }
+  }
+  return out
 }
 
 /** Sets every loader file input of the workflow to its plain name (the folder part is dropped), as job.json's extra files are named. */
@@ -249,22 +315,52 @@ export function flattenLoaderNames(workflow: Record<string, unknown>, files: Wor
 
 export interface MeasureJobParts {
   name: string
-  /** Absolute WSL path of the diffusion model. */
+  /** Absolute path of the diffusion model (a Windows path). */
   modelPath: string
   modelNode: string
   extraFiles: Array<{ comfy_folder: string; name: string; source: string }>
   inputFiles?: Array<{ source: string; name: string }>
   /** target "vast" only: local ComfyUI custom node packs to upload and install on the rental. */
   customNodePacks?: CustomNodePackSpec[]
+  /** target "vast" only: the exact label of the machine this run may rent (rentals.ts newRentalLabel). */
+  vastLabel?: string | null
   runDir: string
   comfyRoot: string
+  /**
+   * This PC's physical memory in bytes (a local run): the memory cap then never raises the engine guard's limit above its
+   * own default (70 % of it). Unknown: the cap is sent as it is.
+   */
+  totalRamBytes?: number | null
 }
+
+/**
+ * The engine's process limit for a local run (job `local.max_ram_gb`). The memory cap used to be a systemd-run scope in
+ * WSL; on Windows there is no such scope, so the cap goes to the engine's own memory guard instead (exit 86). mqo's
+ * `max_ram_gb` REPLACES the guard's default limit (70 % of the PC's memory), so a cap may only lower that limit, never
+ * raise it: with "Max RAM" set, the smaller of the two; without it, the smaller of the cap and the guard's default
+ * (when this PC's memory is known). null = the guard's own default.
+ */
+export function effectiveMaxRamGb(req: Pick<QuantMeasureRequest, 'maxRamGb' | 'memCapGb'>, totalRamBytes: number | null = null): number | null {
+  const ok = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0
+  const max = ok(req.maxRamGb) ? req.maxRamGb : null
+  const cap = ok(req.memCapGb) ? req.memCapGb : null
+  if (max !== null) return cap !== null ? Math.min(max, cap) : max
+  if (cap === null) return null
+  if (!ok(totalRamBytes)) return cap
+  // The guard's own default for this PC (mqo ramguard.default_limits), to 0.01 GB below.
+  const guardDefault = Math.floor(((totalRamBytes * GUARD_DEFAULT_FRACTION) / 1024 ** 3) * 100) / 100
+  return cap < guardDefault ? cap : null
+}
+
+/** mqo ramguard.DEFAULT_LIMIT_FRACTION: the guard's process limit is this share of the machine's memory. */
+const GUARD_DEFAULT_FRACTION = 0.7
 
 /** The mqo/1 job file of a measurement (CONTRACTS.md "job.json"). Never holds a secret. */
 export function buildJobJson(req: QuantMeasureRequest, p: MeasureJobParts, loadCustomNodes: boolean, ignoreMachines: number[] = [], favoriteMachines: number[] = []): Record<string, unknown> {
   const local: Record<string, unknown> = { comfy_root: p.comfyRoot, load_custom_nodes: loadCustomNodes }
   if (req.device?.kind === 'gpu') local.cuda_device = req.device.index
-  if (req.maxRamGb !== null) local.max_ram_gb = req.maxRamGb
+  const maxRam = effectiveMaxRamGb(req, p.totalRamBytes ?? null)
+  if (maxRam !== null) local.max_ram_gb = maxRam
   if (req.minFreeRamGb !== null) local.min_free_ram_gb = req.minFreeRamGb
   const remote = req.target === 'vast'
   return {
@@ -289,7 +385,7 @@ export function buildJobJson(req: QuantMeasureRequest, p: MeasureJobParts, loadC
     measure: { formats: ['int8_convrot', 'nvfp4'], benchmark: req.benchmark, bench_iters: 20 },
     verify: { enabled: false },
     output: { dir: p.runDir },
-    ...(remote ? vastJobBlocks(req, ignoreMachines, favoriteMachines) : { local })
+    ...(remote ? vastJobBlocks(req, ignoreMachines, favoriteMachines, p.vastLabel ?? null) : { local })
   }
 }
 
@@ -301,122 +397,7 @@ export function measureJobName(source: string): string {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// run script
-
-export interface MeasureScriptOptions {
-  /** Absolute WSL run folder (holds job.json). */
-  cwd: string
-  installDir: string
-  device: QuantMeasureRequest['device']
-  /** Kernel memory cap in GiB through systemd-run; null/undefined = none. */
-  memCapGb?: number | null
-  /** `systemd-run --user --scope` works in the distro. */
-  systemdRun: boolean
-  args: string[]
-}
-
-/**
- * `python -m mqo <args>` for a measurement, with identity lines first. A GPU run keeps CUDA_VISIBLE_DEVICES as it is
- * (mqo sets it from local.cuda_device; with PCI_BUS_ID order that number is the nvidia-smi index); a CPU run empties it.
- * With a cap and systemd-run, `exec systemd-run --scope` replaces bash and then the command itself, so the pid printed
- * first stays the Python process.
- */
-export function buildMeasureScript(s: OwnServerSettings, o: MeasureScriptOptions): string {
-  const python = `${pythonExpr(s)} -m mqo ${o.args.map(shellQuote).join(' ')}`
-  const cap = o.memCapGb !== null && o.memCapGb !== undefined && o.systemdRun ? Math.max(1, Math.round(o.memCapGb)) : null
-  const lines = [
-    `RULZ_COMFY="$(cd ${bashPath(s.comfyDir)} 2>/dev/null && pwd -P)" || { echo "RULZ_ERR=The ComfyUI folder was not found."; exit 3; }`,
-    `cd -- ${shellQuote(o.cwd)} || { echo "RULZ_ERR=The run folder was not found."; exit 3; }`,
-    `RULZ_START="${START_TIME_OF('$$')}"`,
-    'echo "RULZ_PID=$$"',
-    'echo "RULZ_START=$RULZ_START"',
-    ...(o.device.kind === 'cpu' ? ['export CUDA_VISIBLE_DEVICES='] : []),
-    'export CUDA_DEVICE_ORDER=PCI_BUS_ID',
-    'export PYTHONUNBUFFERED=1',
-    `export PYTHONPATH=${shellQuote(o.installDir)}`,
-    'export MQO_COMFY_ROOT="$RULZ_COMFY"',
-    cap !== null ? `exec systemd-run --user --scope -q -p MemoryMax=${cap}G -p MemorySwapMax=0 -- ${python}` : `exec ${python}`,
-    ''
-  ]
-  return lines.join('\n')
-}
-
-/** Prints RULZ_CHK_SYSTEMD=0|1 and RULZ_CHK_LPIPS=<version or empty>; starts no GPU work and imports no torch. */
-export function buildCheckEnvScript(s: OwnServerSettings): string {
-  return [
-    `RULZ_COMFY="$(cd ${bashPath(s.comfyDir)} 2>/dev/null && pwd -P)" || RULZ_COMFY=""`,
-    'if systemd-run --user --scope -q -p MemoryMax=1G -p MemorySwapMax=0 true >/dev/null 2>&1; then echo "RULZ_CHK_SYSTEMD=1"; else echo "RULZ_CHK_SYSTEMD=0"; fi',
-    'export CUDA_VISIBLE_DEVICES=',
-    `PY=${pythonExpr(s)}`,
-    'V="$("$PY" -c "from importlib import metadata; print(metadata.version(\'lpips\'))" 2>/dev/null | tail -n 1)"',
-    'echo "RULZ_CHK_LPIPS=$V"',
-    'true',
-    ''
-  ].join('\n')
-}
-
-export function parseCheckEnv(stdout: string): { systemdRun: boolean; lpips: string | null } {
-  const lp = /^RULZ_CHK_LPIPS=(.*)$/m.exec(stdout)?.[1]?.replace(/\r$/, '').trim()
-  return { systemdRun: /^RULZ_CHK_SYSTEMD=1/m.test(stdout), lpips: lp ? lp : null }
-}
-
-export interface NodePacksScriptOptions {
-  /** Absolute ComfyUI folder in WSL. */
-  comfyRoot: string
-  /** Absolute WSL path of the pruned API-format workflow JSON. */
-  workflowPath: string
-  /** Absolute WSL folder holding the bundled mqo package. */
-  installDir: string
-}
-
-const NODE_PACKS_START = 'RULZ_NODE_PACKS_START'
-const NODE_PACKS_END = 'RULZ_NODE_PACKS_END'
-
-/** Runs `mqo node-packs` on CPU (CUDA_VISIBLE_DEVICES empty for this command only) and wraps stdout in markers. */
-export function buildNodePacksScript(s: OwnServerSettings, o: NodePacksScriptOptions): string {
-  return [
-    `RULZ_COMFY=${shellQuote(o.comfyRoot)}`,
-    'export PYTHONUNBUFFERED=1',
-    `export PYTHONPATH=${shellQuote(o.installDir)}`,
-    `echo ${NODE_PACKS_START}`,
-    `CUDA_VISIBLE_DEVICES= ${pythonExpr(s)} -m mqo node-packs --comfy-root ${shellQuote(o.comfyRoot)} --workflow ${shellQuote(o.workflowPath)}`,
-    'RULZ_RC=$?',
-    'echo ""',
-    `echo ${NODE_PACKS_END}`,
-    'exit "$RULZ_RC"',
-    ''
-  ].join('\n')
-}
-
-export interface SourceCheckScriptOptions {
-  /** Absolute WSL folder holding the bundled mqo package. */
-  installDir: string
-  /** Remote sources (`hf:`, `civitai:`) to look up. */
-  sources: string[]
-  /** Pass --tokens: mqo reads HF_TOKEN / CIVITAI_TOKEN from the environment (never from the command line). */
-  tokens: boolean
-}
-
-const SOURCE_CHECK_START = 'RULZ_SOURCE_CHECK_START'
-const SOURCE_CHECK_END = 'RULZ_SOURCE_CHECK_END'
-
-/** Runs `mqo check-sources` (no torch, no ComfyUI) and wraps stdout in markers. */
-export function buildSourceCheckScript(s: OwnServerSettings, o: SourceCheckScriptOptions): string {
-  const args = ['-m mqo check-sources', ...(o.tokens ? ['--tokens'] : []), ...o.sources.map(shellQuote)].join(' ')
-  return [
-    // pythonExpr resolves a relative interpreter (the ComfyUI venv) against $RULZ_COMFY
-    `RULZ_COMFY="$(cd ${bashPath(s.comfyDir)} 2>/dev/null && pwd -P)" || RULZ_COMFY=""`,
-    'export PYTHONUNBUFFERED=1',
-    `export PYTHONPATH=${shellQuote(o.installDir)}`,
-    `echo ${SOURCE_CHECK_START}`,
-    `${pythonExpr(s)} ${args}`,
-    'RULZ_RC=$?',
-    'echo ""',
-    `echo ${SOURCE_CHECK_END}`,
-    'exit "$RULZ_RC"',
-    ''
-  ].join('\n')
-}
+// the engine's checks before a rental
 
 export type SourceStatus = 'ok' | 'not-found' | 'denied' | 'unreachable' | 'invalid' | 'skipped'
 
@@ -428,16 +409,9 @@ export interface SourceCheckEntry {
 
 const SOURCE_STATUSES = new Set<string>(['ok', 'not-found', 'denied', 'unreachable', 'invalid', 'skipped'])
 
-/** Parses `mqo check-sources` stdout (markers optional, log lines before the JSON tolerated). */
+/** Parses `mqo check-sources` stdout (log lines before the JSON tolerated). */
 export function parseSourceCheck(stdout: string): SourceCheckEntry[] {
-  let slice = stdout
-  const startMatch = new RegExp(`^${SOURCE_CHECK_START}\\r?$`, 'm').exec(stdout)
-  if (startMatch) {
-    const afterStart = stdout.slice(startMatch.index + startMatch[0].length)
-    const endMatch = new RegExp(`^${SOURCE_CHECK_END}\\r?$`, 'm').exec(afterStart)
-    slice = endMatch ? afterStart.slice(0, endMatch.index) : afterStart
-  }
-  const raw = trailingJsonObject(slice)
+  const raw = trailingJsonObject(stdout)
   if (!raw) throw new Error('mqo check-sources printed no valid JSON.')
   if (raw.schema !== 'mqo/1' || raw.kind !== 'source-check' || !Array.isArray(raw.sources)) {
     throw new Error('mqo check-sources returned an unexpected result.')
@@ -508,22 +482,12 @@ function trailingJsonObject(text: string): Record<string, unknown> | null {
 
 const PACK_METHODS = new Set(['git', 'tracking', 'file'])
 
-/** Parses `mqo node-packs` stdout (with or without wrapper markers, tolerating surrounding log lines). */
+/** Parses `mqo node-packs` stdout (log lines before the JSON tolerated). */
 export function parseNodePacks(stdout: string): NodePacksResult {
-  let slice = stdout
-  const startMatch = new RegExp(`^${NODE_PACKS_START}\\r?$`, 'm').exec(stdout)
-  if (startMatch) {
-    const afterStart = stdout.slice(startMatch.index + startMatch[0].length)
-    const endMatch = new RegExp(`^${NODE_PACKS_END}\\r?$`, 'm').exec(afterStart)
-    slice = endMatch ? afterStart.slice(0, endMatch.index) : afterStart
-  }
   // mqo prints the result last: it must run to the end of the output, so an earlier complete object (a log line) can
   // never stand in for a cut-off result.
-  const raw = trailingJsonObject(slice)
-  if (!raw) {
-    const err = /RULZ_ERR=([^\r\n]*)/.exec(stdout)?.[1]?.trim()
-    throw new Error(err || 'mqo node-packs printed no valid JSON.')
-  }
+  const raw = trailingJsonObject(stdout)
+  if (!raw) throw new Error('mqo node-packs printed no valid JSON.')
   if (raw.schema !== 'mqo/1' || raw.kind !== 'node-packs') {
     throw new Error('mqo node-packs returned an unexpected result.')
   }
@@ -627,74 +591,8 @@ export function nodePacksConfirmCode(packs: NodePackInfo[]): string {
   return `node-packs-${createHash('sha256').update(JSON.stringify(seen)).digest('hex').slice(0, 12)}`
 }
 
-/** For every wanted file the first candidate that exists: `RULZ_XFILE|<index>|<absolute path>` (nothing when none exists). */
-export function buildFindFilesScript(modelsAbs: string, wanted: string[][]): string {
-  const base = modelsAbs.replace(/\/+$/, '')
-  const lines: string[] = []
-  wanted.forEach((cands, i) => {
-    const list = cands.map((c) => shellQuote(`${base}/${c}`)).join(' ')
-    lines.push(`for P in ${list}; do if [ -f "$P" ]; then echo "RULZ_XFILE|${i}|$P"; break; fi; done`)
-  })
-  lines.push('true', '')
-  return lines.join('\n')
-}
-
-export function parseFoundFiles(stdout: string): Map<number, string> {
-  const out = new Map<number, string>()
-  for (const raw of stdout.split('\n')) {
-    const m = /^RULZ_XFILE\|(\d+)\|(\/.*)$/.exec(raw.replace(/\r$/, ''))
-    if (m) out.set(Number(m[1]), m[2])
-  }
-  return out
-}
-
-/** Check absolute input paths in one WSL call using the same protocol as model file checks. */
-export function buildFindInputFilesScript(files: Array<{ path: string; base: string }>): string {
-  // A file counts only when its real path (symlinks followed) stays inside its ComfyUI folder, so a symlink in
-  // ComfyUI/input can never send a file from elsewhere (an SSH key, say) to a rented machine. The real path is reported.
-  const lines = files.map(
-    (f, i) =>
-      `P=${shellQuote(f.path)}; B=${shellQuote(f.base)}; if [ -f "$P" ]; then R=$(realpath -e -- "$P" 2>/dev/null) && RB=$(realpath -e -- "$B" 2>/dev/null) && case "$R" in "$RB"/*) echo "RULZ_XFILE|${i}|$R";; esac; fi`
-  )
-  return [...lines, 'true', ''].join('\n')
-}
-
-export function parseFoundInputFiles(stdout: string): Map<number, string> {
-  return parseFoundFiles(stdout)
-}
-
-/** `du -sb` of the calibration folder: RULZ_DU=<bytes> (0 when the folder is missing). */
-export function buildCaptureSizeScript(runDir: string): string {
-  return [`D=${shellQuote(`${runDir.replace(/\/+$/, '')}/${CAPTURE_DIR}`)}`, 'if [ -d "$D" ]; then echo "RULZ_DU=$(du -sb -- "$D" 2>/dev/null | cut -f1)"; else echo "RULZ_DU=0"; fi', 'true', ''].join('\n')
-}
-
-export function parseCaptureSize(stdout: string): number | null {
-  const m = /RULZ_DU=(\d+)/.exec(stdout)
-  return m ? Number(m[1]) : null
-}
-
 /** Where mqo writes the layer captures of a run (engine calibrate.py: `<out_dir>/calibration`). */
 export const CAPTURE_DIR = 'calibration'
-
-/**
- * Deletes only `<runDir>/calibration`; refuses a symlink, and refuses when the run folder's physical path (every link
- * resolved) is no longer exactly the recorded one (runDir was recorded with `pwd -P` when the run started). The caller
- * has checked runDir with isRunDir.
- */
-export function buildDeleteCapturesScript(runDir: string): string {
-  const run = runDir.replace(/\/+$/, '')
-  return [
-    `RUN=${shellQuote(run)}`,
-    'REAL="$(cd -P -- "$RUN" 2>/dev/null && pwd -P)" || REAL=""',
-    'if [ "$REAL" != "$RUN" ]; then echo "RULZ_ERR=The run folder has moved or is reached through a link, so nothing was deleted."; exit 3; fi',
-    `D=${shellQuote(`${run}/${CAPTURE_DIR}`)}`,
-    'if [ -L "$D" ]; then echo "RULZ_ERR=The captures folder is a link and was left alone."; exit 3; fi',
-    'if [ -d "$D" ]; then rm -rf -- "$D" || { echo "RULZ_ERR=The captures could not be deleted."; exit 4; }; fi',
-    'echo RULZ_DELETED=1',
-    'true',
-    ''
-  ].join('\n')
-}
 
 // ---------------------------------------------------------------------------------------------------------------
 // progress
@@ -727,7 +625,8 @@ export interface DeviceFacts {
   computeCaps: Record<number, number>
   /** The own ComfyUI server is starting or running on this GPU index. */
   ownServerGpu: number | null
-  systemdRun: boolean
+  /** The second server of a sweep on two cards holds this GPU index (also while it starts or stops). */
+  secondServerGpu?: number | null
   lpips: string | null
 }
 
@@ -742,6 +641,13 @@ export function deviceIssues(req: QuantMeasureRequest, f: DeviceFacts): QuantMea
     if (!gpu) {
       out.push({ level: 'block', code: 'gpu-missing', message: `GPU ${idx} was not found. Check nvidia-smi or choose another device.` })
     } else {
+      if (f.secondServerGpu === idx) {
+        out.push({
+          level: 'block',
+          code: 'gpu-second-server',
+          message: `A sweep on two cards is using GPU ${idx} (${gpu.name}). Wait for it to finish, cancel it, or choose another device.`
+        })
+      }
       if (f.ownServerGpu === idx) {
         out.push({
           level: 'confirm',
@@ -762,14 +668,7 @@ export function deviceIssues(req: QuantMeasureRequest, f: DeviceFacts): QuantMea
       }
     }
   }
-  if (req.memCapGb !== null && req.memCapGb !== undefined && !f.systemdRun) {
-    out.push({
-      level: 'confirm',
-      code: 'no-mem-cap',
-      message: 'systemd-run is not available in WSL, so the memory cap cannot be set. The RAM guard of mqo still applies.'
-    })
-  }
-  if (!f.lpips) out.push({ level: 'info', code: 'lpips-missing', message: 'The lpips package is not installed. It is only needed for the later image check.' })
+  if (!f.lpips) out.push({ level: 'info', code: 'lpips-missing', message: 'The lpips package is not installed. Measuring does not need it; Verify uses it for its LPIPS score.' })
   return out
 }
 

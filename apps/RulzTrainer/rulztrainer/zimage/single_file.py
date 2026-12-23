@@ -104,13 +104,6 @@ def zimage_kind(keys_and_shapes: dict) -> str | None:
     return "zimage"
 
 
-def read_shapes(path: str | Path) -> dict[str, tuple]:
-    """Tensor names and shapes of a .safetensors file, without reading the weights."""
-    from safetensors import safe_open
-    with safe_open(str(path), framework="pt", device="cpu") as f:
-        return {k: tuple(f.get_slice(k).get_shape()) for k in f.keys()}
-
-
 def check_keys(state: dict, expected, strict: bool = True) -> tuple[list[str], list[str]]:
     """(missing, unexpected) facade keys of `state` against `expected` (an iterable of names). With strict, any
     difference raises a ValueError that lists them."""

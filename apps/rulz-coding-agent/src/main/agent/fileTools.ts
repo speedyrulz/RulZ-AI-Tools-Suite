@@ -1,7 +1,8 @@
 // File tools for the model. Every path goes through the project path guard.
 import { promises as fs, type Dirent } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import type { ChangedFile } from '@shared/types'
+import { textEncoding } from '../github/secrets'
 import { PathError, resolveInProject, toRel } from './pathGuard'
 
 export interface ToolOutcome {
@@ -209,6 +210,18 @@ export async function listFiles(root: string, args: { path?: unknown; depth?: un
   return ok(`${title}\n${lines.join('\n')}${note}`)
 }
 
+/** find_files' pattern: a name, or a path when it has a slash ("src/*.js", "src/app.js"). */
+function pathMatcher(pattern: string): (name: string, rel: string) => boolean {
+  const p = pattern.trim().replace(/\\/g, '/').replace(/^(\.?\/)+/, '').replace(/\/+$/, '')
+  if (!p.includes('/')) {
+    const byName = nameMatcher(p)
+    return (name) => byName(name)
+  }
+  if (!/[*?{]/.test(p)) return (_name, rel) => rel.toLowerCase().includes(p.toLowerCase())
+  const byPath = globMatcher(p)
+  return (_name, rel) => byPath(rel)
+}
+
 export async function findFiles(root: string, args: { pattern?: unknown; path?: unknown }): Promise<ToolOutcome> {
   if (typeof args.pattern !== 'string' || !args.pattern.trim()) return fail('A pattern is required, like "*.js" or "config".')
   let target
@@ -217,10 +230,17 @@ export async function findFiles(root: string, args: { pattern?: unknown; path?: 
   } catch (e) {
     return fail(explain(e, String(args.path ?? '')))
   }
-  const match = nameMatcher(args.pattern)
+  try {
+    if (!(await fs.stat(target.abs)).isDirectory()) return fail(`"${target.rel}" is a file, not a folder.`)
+  } catch (e) {
+    return fail(explain(e, target.rel))
+  }
+  const start = target.abs
+  const match = pathMatcher(args.pattern)
   const hits: string[] = []
-  for await (const { abs, entry } of walkFiles(target.abs)) {
-    if (!match(entry.name)) continue
+  for await (const { abs, entry } of walkFiles(start)) {
+    // A path is meant from the project folder, or from the folder searched in.
+    if (!match(entry.name, toRel(root, abs)) && !(start !== root && match(entry.name, toRel(start, abs)))) continue
     hits.push(toRel(root, abs) + (entry.isDirectory() ? '/' : ''))
     if (hits.length >= MAX_SEARCH_HITS) break
   }
@@ -233,6 +253,126 @@ function looksBinary(buf: Buffer): boolean {
   const n = Math.min(buf.length, 8000)
   for (let i = 0; i < n; i++) if (buf[i] === 0) return true
   return false
+}
+
+/** What Windows-1252 (the usual "ANSI") has at the bytes 80 to 9F; its other bytes are the same as in Latin-1. */
+const ANSI_80_9F = '€\x81‚ƒ„…†‡ˆ‰Š‹Œ\x8dŽ\x8f\x90‘’“”•–—˜™š›œ\x9džŸ'
+
+/** Text as Windows-1252, or null when that has no byte for one of its characters. */
+function encodeAnsi(text: string): Buffer | null {
+  const out = Buffer.alloc(text.length)
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    const at = ANSI_80_9F.indexOf(text[i])
+    if (at < 0 && (code > 0xff || (code >= 0x80 && code <= 0x9f))) return null
+    out[i] = at < 0 ? code : 0x80 + at
+  }
+  return out
+}
+
+/** The length of the valid UTF-8 character of two bytes or more at `i`, or 0. */
+function utf8Length(b: Buffer, i: number): number {
+  const c = b[i]
+  const n = c >= 0xc2 && c <= 0xdf ? 2 : c >= 0xe0 && c <= 0xef ? 3 : c >= 0xf0 && c <= 0xf4 ? 4 : 0
+  if (!n || i + n > b.length) return 0
+  for (let k = 1; k < n; k++) if ((b[i + k] & 0xc0) !== 0x80) return 0
+  const d = b[i + 1]
+  // Too long a form, half of a surrogate pair, or past the last character.
+  if ((c === 0xe0 && d < 0xa0) || (c === 0xed && d > 0x9f) || (c === 0xf0 && d < 0x90) || (c === 0xf4 && d > 0x8f)) return 0
+  return n
+}
+
+interface DecodedFile {
+  /** The file as text (a UTF-8 BOM stays in it as its first character). */
+  text: string
+  binary: boolean
+  /** Where a character of `text` starts in the file. */
+  byteAt(index: number): number
+  /** New text in the file's own encoding, or null when that can't hold it. */
+  encode(text: string): Buffer | null
+}
+
+/**
+ * A file's text, with the way back to its bytes so that an edit can leave the others alone. UTF-16
+ * (what `>` writes in Windows PowerShell 5.1) is read as such. In a file that isn't valid UTF-8, the
+ * bytes that aren't are read as Windows-1252 (what its Set-Content writes): some files hold both.
+ * `skipBinary`: a binary file's text isn't wanted (reading, searching), so none is worked out: that is slow for pictures.
+ */
+function decodeFile(buf: Buffer, opts: { skipBinary?: boolean } = {}): DecodedFile {
+  const binary = looksBinary(buf)
+  const bom16 = buf.length >= 2 && ((buf[0] === 0xff && buf[1] === 0xfe) || (buf[0] === 0xfe && buf[1] === 0xff))
+  const wide = binary || bom16 ? textEncoding(buf) : null
+  if (wide && wide.enc !== 'utf8') {
+    const { enc, skip } = wide
+    const swap = (b: Buffer): Buffer => (enc === 'utf16be' ? Buffer.from(b).swap16() : b)
+    const text = swap(buf.subarray(skip, buf.length - ((buf.length - skip) % 2))).toString('utf16le')
+    if (!text.includes('\0')) return { text, binary: false, byteAt: (i) => skip + i * 2, encode: (t) => swap(Buffer.from(t, 'utf16le')) }
+  }
+  if (binary && opts.skipBinary) return { text: '', binary, byteAt: () => 0, encode: () => null }
+  const utf8 = buf.toString('utf8')
+  // Broken bytes are read as U+FFFD, which the file may also really hold.
+  if (!utf8.includes('\ufffd') || Buffer.from(utf8, 'utf8').equals(buf)) {
+    return { text: utf8, binary, byteAt: (i) => Buffer.byteLength(utf8.slice(0, i)), encode: (t) => Buffer.from(t, 'utf8') }
+  }
+  // Runs of valid UTF-8, with a broken byte (one character) after each.
+  const runs: { byte: number; char: number; text: string }[] = []
+  let char = 0
+  let start = 0
+  let multi = 0
+  let long = false
+  const parts: string[] = []
+  const run = (end: number): void => {
+    const text = buf.toString('utf8', start, end)
+    runs.push({ byte: start, char, text })
+    parts.push(text)
+    char += text.length
+  }
+  for (let i = 0; i < buf.length; ) {
+    const n = buf[i] < 0x80 ? 1 : utf8Length(buf, i)
+    if (n) {
+      if (n > 1) multi++
+      if (n > 2) long = true
+      i += n
+      continue
+    }
+    run(i)
+    parts.push(buf[i] <= 0x9f ? ANSI_80_9F[buf[i] - 0x80] : String.fromCharCode(buf[i]))
+    char++
+    start = ++i
+  }
+  run(buf.length)
+  // Mostly ANSI: two of its characters in a row can look like one of UTF-8 (the ß and the quote of „Spaß“).
+  if (multi && !long && runs.length - 1 > multi) {
+    const text = Array.from(buf, (b) => (b >= 0x80 && b <= 0x9f ? ANSI_80_9F[b - 0x80] : String.fromCharCode(b))).join('')
+    return { text, binary, byteAt: (i) => i, encode: encodeAnsi }
+  }
+  return {
+    text: parts.join(''),
+    binary,
+    byteAt: (i) => {
+      let lo = 0
+      let hi = runs.length - 1
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1
+        if (runs[mid].char <= i) lo = mid
+        else hi = mid - 1
+      }
+      const r = runs[lo]
+      // Just past the run's text is its broken byte, and that is one byte.
+      return r.byte + Buffer.byteLength(r.text.slice(0, i - r.char))
+    },
+    // Text that already has UTF-8 in it goes on that way; one with none of it is an ANSI file.
+    encode: (t) => (multi ? Buffer.from(t, 'utf8') : encodeAnsi(t))
+  }
+}
+
+/** A line as search_text shows it: a long one is cut around the match, so the match is always in it. */
+function shownLine(line: string, at: number, length: number): string {
+  if (line.length <= 300) return line
+  if (at + length <= 300) return `${line.slice(0, 300)}…`
+  const from = Math.max(0, at - 100)
+  const to = Math.max(at + length, from + 300)
+  return `${from ? '…' : ''}${line.slice(from, to)}${to < line.length ? '…' : ''}`
 }
 
 export async function searchText(
@@ -266,17 +406,16 @@ export async function searchText(
     } catch {
       return []
     }
-    if (looksBinary(buf)) {
+    const file = decodeFile(buf, { skipBinary: true })
+    if (file.binary) {
       skipped.binary++
       return []
     }
     const found: string[] = []
-    const lines = buf.toString('utf8').split(/\r?\n/)
+    const lines = file.text.split(/\r?\n/)
     for (let i = 0; i < lines.length && found.length < MAX_SEARCH_HITS; i++) {
-      if (lines[i].toLowerCase().includes(needle)) {
-        const line = lines[i].length > 300 ? `${lines[i].slice(0, 300)}…` : lines[i]
-        found.push(`${rel}:${i + 1}: ${line.trim()}`)
-      }
+      const at = lines[i].toLowerCase().indexOf(needle)
+      if (at >= 0) found.push(`${rel}:${i + 1}: ${shownLine(lines[i], at, needle.length).trim()}`)
     }
     return found
   }
@@ -333,8 +472,9 @@ export async function readFile(
     if (opts.pdfHint && /\.pdf$/i.test(target.rel)) return fail(`"${target.rel}" is a PDF, which read_file can't show. Use read_pdf with the path "${target.rel}" to read its text.`)
     if (st.size > MAX_READ_BYTES) return fail(`"${target.rel}" is too large to read (${formatSize(st.size)}).`)
     const buf = await fs.readFile(target.abs)
-    if (looksBinary(buf)) return fail(`"${target.rel}" is not a text file (${formatSize(st.size)}), so it can't be read as text.`)
-    const lines = buf.toString('utf8').replace(/^﻿/, '').split(/\r?\n/)
+    const file = decodeFile(buf, { skipBinary: true })
+    if (file.binary) return fail(`"${target.rel}" is not a text file (${formatSize(st.size)}), so it can't be read as text.`)
+    const lines = file.text.replace(/^﻿/, '').split(/\r?\n/)
     if (lines.length > 1 && lines[lines.length - 1] === '') lines.pop()
     const total = lines.length
     const start = clampInt(args.start_line, 1, 1, Math.max(1, total))
@@ -372,8 +512,10 @@ export async function readFile(
   }
 }
 
+const UTF8_BOM = Buffer.from([0xef, 0xbb, 0xbf])
+
 /** Models sometimes pass a JSON file's content as an object instead of text. */
-function contentText(content: unknown): string | null {
+export function fileContentText(content: unknown): string | null {
   if (typeof content === 'string') return content
   if (content && typeof content === 'object') return JSON.stringify(content, null, 2) + '\n'
   return null
@@ -383,7 +525,7 @@ export async function writeFile(root: string, args: { path?: unknown; content?: 
   let target
   try {
     target = await resolveInProject(root, args.path, { write: true })
-    const content = contentText(args.content)
+    const content = fileContentText(args.content)
     if (content === null) return fail('write_file needs "content": the full text of the file.')
     const existed = await fs.stat(target.abs).then((s) => {
       if (s.isDirectory()) throw Object.assign(new Error('folder'), { code: 'EISDIR' })
@@ -391,8 +533,12 @@ export async function writeFile(root: string, args: { path?: unknown; content?: 
     }, () => false)
     await fs.mkdir(dirname(target.abs), { recursive: true })
     // Keep a CRLF file CRLF when the new text has only LF, as edit_file does.
-    const crlf = existed && !content.includes('\r\n') && (await fs.readFile(target.abs, 'utf8')).includes('\r\n')
-    await fs.writeFile(target.abs, crlf ? content.replace(/\n/g, '\r\n') : content, 'utf8')
+    const old = existed ? await fs.readFile(target.abs) : null
+    const crlf = !!old && !content.includes('\r\n') && decodeFile(old).text.includes('\r\n')
+    // Keep a UTF-8 BOM too: read_file doesn't show it, and without it Windows PowerShell 5.1 and Excel misread
+    // é and the like. Not in JSON, where it is no use and many programs stop on it.
+    const bom = !!old && old.subarray(0, 3).equals(UTF8_BOM) && !!content && !content.startsWith('\ufeff') && !/\.json$/i.test(target.rel)
+    await fs.writeFile(target.abs, (bom ? '\ufeff' : '') + (crlf ? content.replace(/\n/g, '\r\n') : content), 'utf8')
     const lines = content ? content.split('\n').length - (content.endsWith('\n') ? 1 : 0) : 0
     return ok(`${existed ? 'Updated' : 'Created'} ${target.rel} (${lines} lines).`, [{ path: target.rel, change: existed ? 'changed' : 'created' }])
   } catch (e) {
@@ -400,12 +546,17 @@ export async function writeFile(root: string, args: { path?: unknown; content?: 
   }
 }
 
-function countOccurrences(text: string, needle: string): number[] {
+/** Where `needle` is found, or both places when two of them overlap. */
+function occurrences(text: string, needle: string): number[] {
   const at: number[] = []
   let i = text.indexOf(needle)
   while (i >= 0) {
     at.push(i)
     i = text.indexOf(needle, i + needle.length)
+  }
+  if (at.length === 1) {
+    const overlapping = text.indexOf(needle, at[0] + 1)
+    if (overlapping >= 0) at.push(overlapping)
   }
   return at
 }
@@ -426,6 +577,41 @@ function linesOf(text: string, indexes: number[]): number[] {
 }
 const lineOf = (text: string, index: number): number => linesOf(text, [index])[0]
 
+/** How many characters of whole lines two texts share at their start and at their end. */
+function sameLines(a: string, b: string): { start: number; end: number } {
+  const x = a.split('\n')
+  const y = b.split('\n')
+  const most = Math.min(x.length, y.length) - 1
+  let first = 0
+  let start = 0
+  while (first < most && x[first] === y[first]) start += x[first++].length + 1
+  let last = 0
+  let end = 0
+  // The line break before a shared line at the end stays outside it, so it is counted with the part that differs.
+  while (last < most - first && x[x.length - 1 - last] === y[y.length - 1 - last]) {
+    end += x[x.length - 1 - last].length + (last ? 1 : 0)
+    last++
+  }
+  return { start, end }
+}
+
+/** The place in a text that `index` stands for in the same text with every CRLF as LF. */
+function rawIndex(raw: string, index: number): number {
+  let at = index
+  for (let i = raw.indexOf('\r\n'); i !== -1 && i < at; i = raw.indexOf('\r\n', i + 2)) at++
+  return at
+}
+
+/** The line ending used in raw[from..to), or else by the lines around it; '' in a text of one line. */
+function lineEndingAt(raw: string, from: number, to: number): string {
+  let nl = raw.indexOf('\n', from)
+  if (nl === -1 || nl >= to) {
+    const next = raw.indexOf('\n', to)
+    nl = next !== -1 ? next : from > 0 ? raw.lastIndexOf('\n', from - 1) : -1
+  }
+  return nl === -1 ? '' : raw[nl - 1] === '\r' ? '\r\n' : '\n'
+}
+
 export async function editFile(
   root: string,
   args: { path?: unknown; old_text?: unknown; new_text?: unknown }
@@ -437,15 +623,16 @@ export async function editFile(
       return fail('edit_file needs "old_text": an exact piece of the file to replace. To create or overwrite a whole file, use write_file.')
     }
     if (typeof args.new_text !== 'string') return fail('edit_file needs "new_text": the text to put in place of old_text (it can be empty).')
-    const text = await fs.readFile(target.abs, 'utf8')
-    let oldText = args.old_text
-    let newText = args.new_text
-    // Match the file's line endings.
-    if (text.includes('\r\n') && !oldText.includes('\r\n')) {
-      oldText = oldText.replace(/\n/g, '\r\n')
-      newText = newText.replace(/\r?\n/g, '\r\n')
-    }
-    const found = countOccurrences(text, oldText)
+    const buf = await fs.readFile(target.abs)
+    const file = decodeFile(buf)
+    const raw = file.text
+    // Compared without regard to line endings: read_file doesn't show them, and one file can have both kinds.
+    // The places found are then looked up in the file as it is, so nothing around them changes.
+    const text = raw.replace(/\r\n/g, '\n')
+    const oldText = args.old_text.replace(/\r\n/g, '\n')
+    const newText = args.new_text.replace(/\r\n/g, '\n')
+    // Half of an emoji is not a piece of text: cutting there would break the character in the file.
+    const found = /^[\udc00-\udfff]|[\ud800-\udbff]$/.test(oldText) ? [] : occurrences(text, oldText)
     if (found.length === 0) {
       const first = args.old_text.split('\n').find((l) => l.trim())?.trim()
       const near = first
@@ -462,8 +649,19 @@ export async function editFile(
       const lines = linesOf(text, found.slice(0, 8))
       return fail(`old_text appears ${found.length} times in ${target.rel} (lines ${lines.join(', ')}). Include more of the surrounding lines so it matches only one place.`)
     }
-    const updated = text.slice(0, found[0]) + newText + text.slice(found[0] + oldText.length)
-    await fs.writeFile(target.abs, updated, 'utf8')
+    // Only the lines that differ are written: the same lines at the start and the end of both texts keep their own line endings.
+    const same = sameLines(oldText, newText)
+    const from = rawIndex(raw, found[0] + same.start)
+    const to = rawIndex(raw, found[0] + oldText.length - same.end)
+    const eol = lineEndingAt(raw, from, to)
+    const added = newText.slice(same.start, newText.length - same.end)
+    const bytes = file.encode(eol === '\r\n' ? added.replace(/\n/g, eol) : eol ? added : args.new_text.slice(same.start, args.new_text.length - same.end))
+    if (!bytes) {
+      return fail(
+        `${target.rel} is not a UTF-8 file: it is saved in the older Windows (ANSI) encoding, which has no way to write some of the characters in new_text. Nothing was changed. Use only characters that encoding has (such as English letters and é, ö, £), or write the whole file again with write_file, which saves it as UTF-8.`
+      )
+    }
+    await fs.writeFile(target.abs, Buffer.concat([buf.subarray(0, file.byteAt(from)), bytes, buf.subarray(file.byteAt(to))]))
     return ok(`Edited ${target.rel} at line ${lineOf(text, found[0])}.`, [{ path: target.rel, change: 'changed' }])
   } catch (e) {
     return fail(explain(e, target?.rel ?? String(args.path ?? '')))
@@ -483,6 +681,13 @@ export async function deletePath(
     // A folder with a repository of its own: its history isn't in restore points, so Undo couldn't bring it back.
     if (st.isDirectory() && (await fs.lstat(join(target.abs, '.git')).then(() => true, () => false))) {
       return fail(`${target.rel}/ holds a git repository of its own (it has a .git), so it is not deleted. Ask the owner to delete it if it really should go.`)
+    }
+    // Deeper ones too, but not in installed packages (the owner is asked, and they can be installed again).
+    if (st.isDirectory() && !SKIP_DIRS.has(basename(target.abs).toLowerCase())) {
+      for await (const { abs, entry } of walkFiles(target.abs)) {
+        if (entry.name.toLowerCase() !== '.git') continue
+        return fail(`${target.rel}/ holds a git repository of its own in ${toRel(root, dirname(abs))}/ (it has a .git), so it is not deleted. Ask the owner to delete it if it really should go.`)
+      }
     }
     await trash(target.abs)
     return ok(`Moved ${target.rel}${st.isDirectory() ? '/' : ''} to the Recycle Bin.`, [{ path: target.rel, change: 'deleted' }])

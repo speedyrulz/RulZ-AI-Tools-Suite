@@ -4,6 +4,7 @@
 - [Installing and Updating Apps](Installing-and-Updating-Apps)
 - [Prerequisites](Prerequisites)
 - [Settings and Launcher Updates](Settings-and-Launcher-Updates)
+- [Workflows (preview)](Workflows)
 - [Development and Releases](Development-and-Releases)
 
 **The apps**
@@ -270,12 +271,22 @@
 </details>
 
 <details>
-<summary>RulZ Studio</summary>
+<summary>RulZ Render</summary>
 
-- [[Overview|RulZ-Studio]]
-- [Studio for Android](Studio-Android-App)
+- [[Overview|RulZ-Render]]
+- [RulZ Render for Android](Render-Android-App)
 
 [README (full reference)](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/rulz-studio/README.md#readme)
+
+</details>
+
+<details>
+<summary>RulZ File Manager</summary>
+
+- [[Overview|File-Manager]]
+- [Keys and file safety](File-Manager-Keys-and-File-Safety)
+
+[README (full reference)](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/rulz-file-manager/README.md#readme)
 
 </details>
 

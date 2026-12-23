@@ -7,7 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 
 APP_NAME = "RulZ Image Preparer"
-APP_VERSION = "0.11.1"
+APP_VERSION = "0.12.3"
 
 
 def background_mode() -> bool:
@@ -16,7 +16,6 @@ def background_mode() -> bool:
     return os.environ.get("RULZ_BACKGROUND", "").strip().lower() in ("1", "true", "yes", "on")
 
 THUMB_MAX_SIDE = 400  # the most a grid thumbnail is made (the card at 200%+ screen scaling)
-DEFAULT_STRENGTH = 50
 
 
 def resource_path(*parts: str) -> Path:
@@ -25,9 +24,14 @@ def resource_path(*parts: str) -> Path:
     return base.joinpath(*parts)
 
 
-def data_dir() -> Path:
+def data_path() -> Path:
+    """The app's data folder, without making it (what a check that writes nothing may look at)."""
     base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-    path = Path(base) / "RulZ" / "Image Preparer"
+    return Path(base) / "RulZ" / "Image Preparer"
+
+
+def data_dir() -> Path:
+    path = data_path()
     path.mkdir(parents=True, exist_ok=True)
     return path
 
@@ -43,3 +47,13 @@ def settings():
     from PySide6.QtCore import QSettings
 
     return QSettings("RulZ", APP_NAME)
+
+
+def stored_int(key: str, default: int, lo: int, hi: int) -> int:
+    """A whole number from the saved settings, kept within lo..hi; the default when it is damaged (text, a list,
+    nan...), so that a bad value never keeps the app from starting."""
+    try:
+        v = int(float(settings().value(key, default)))
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return max(lo, min(hi, v))

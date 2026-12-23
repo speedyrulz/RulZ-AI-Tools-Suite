@@ -46,11 +46,12 @@ CLEAN_PRESETS = (
      "reference"),
 )
 H3_LIKENESS_TIP = ("Fizgig's MiniMax-H3-Image Likeness optimization (9.7.0): 16.67, 75, 33.33, 75, 50, 75% of the steps "
-                   "at the model's last noise level for epochs 1 to 6, 75% after; with it Automagic 4 at 2.5e-4 with its "
+                   "at the model's last noise level for epochs 1 to 6, 75% after; with it Automagic at 2.5e-4 with its "
                    "ceiling at 2.5e-4, 0.25 MP and the reference timesteps. Fizgig reports its best likeness with it on "
-                   "three people's sets; not measured here yet")
-H3_LIKENESS_NOTE = ("Fizgig's MiniMax-H3-Image Likeness optimization: the clean-end schedule, Automagic 4 at 2.5e-4 (also "
-                    "its ceiling) and 0.25 MP. Fizgig trains 30 epochs (a run peaked around 15): set the steps to fit")
+                   "three people's sets, with Automagic 4, which RulZ AI Trainer no longer has: this sets Automagic 5, "
+                   "its successor. Not measured here yet")
+H3_LIKENESS_NOTE = ("Fizgig's MiniMax-H3-Image Likeness optimization: the clean-end schedule, Automagic 5 at 2.5e-4 (also "
+                    "its ceiling; Fizgig's recipe has Automagic 4) and 0.25 MP. Fizgig trains 30 epochs (a run peaked around 15): set the steps to fit")
 STILL_TIP = (f"Feed-forward only: {', '.join(STILL_FFN_TARGETS)}. Each must be one of the target layers ticked above.")
 
 

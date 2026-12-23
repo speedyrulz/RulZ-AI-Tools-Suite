@@ -7,6 +7,7 @@ import { isLocked, lockFile, lockKey } from '../lib/fileLock'
 import { errorMessage } from '../lib/format'
 import { entryPath, flatScenes, scenePath } from '../lib/outlineOps'
 import { link } from '../lib/remote'
+import { GONE_ENTRY, GONE_SCENE } from '../lib/waiting'
 import { allDrafts, draftAt, editorHolds, forgetDraftAt, hasDraftNow, loadDrafts, noteOnDraft, onLetGo, resyncEditors, useDrafts } from './editor'
 import { countSave } from './goals'
 import { currentComputer, linkedComputerId, useLink } from './link'
@@ -57,8 +58,6 @@ export const useDraftSync = create<DraftSyncStore>(() => ({ sending: null }))
 const EARLIER = 'Found on this phone beside a newer text of the same file. Copy what you need from it, then throw it away.'
 const OLD_FORMAT = 'Written with an older version of the app. Open it to go on with it.'
 const CHANGED = 'It changed on your computer too. Open it to choose which text to keep.'
-const GONE_SCENE = 'This scene was removed on your computer. Restoring it there from the trash sends this text.'
-const GONE_ENTRY = 'This entry was removed on your computer. Open it to make it again, or copy the text.'
 
 // ---- the connection --------------------------------------------------------------------------------------------------
 
@@ -333,13 +332,15 @@ export function initDraftSync(): void {
       })()
       return
     }
-    // A file that was gone is there again (restored from the trash): its text can go.
+    // A file that was gone is there again (restored from the trash): its text can go. (A scene that never had a file is
+    // not known as gone: the computer refused its text because the scene was not in the outline.)
     const before = prev.state && pathsOf(prev.state)
     const now = pathsOf(s.state)
     const computerId = currentComputer()?.id
     const back = allDrafts().some(([key, d]) => {
       const f = parseDraftKey(key)
-      return !!f && d.needs?.why === 'gone' && f.computerId === computerId && f.folder === s.state!.folder && now.has(f.path) && !before?.has(f.path)
+      const gone = d.needs?.why === 'gone' || (d.needs?.why === 'refused' && d.baseHash === '')
+      return !!f && gone && f.computerId === computerId && f.folder === s.state!.folder && now.has(f.path) && !before?.has(f.path)
     })
     if (back) void sendDrafts()
   })

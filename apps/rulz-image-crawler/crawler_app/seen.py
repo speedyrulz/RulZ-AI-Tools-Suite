@@ -1,10 +1,12 @@
-"""What a run has already looked at (1.12.0): <run>/seen.json.gz, gzip JSON
+"""What a run is finished with (1.12.0): <run>/seen.json.gz, gzip JSON
 
     {"version": 1, "urls": [picture addresses], "sha256": [content hashes]}
 
 Every run writes one (also when cancelled), so "Run again, new images only" can skip, before downloading,
-a picture address an earlier run considered and, before judging, a picture whose content hash an earlier run
-fetched or read. A folder scan has no addresses worth keeping (a path says little about a file), so it
+a picture address an earlier run finished with and, before judging, a picture whose content hash it finished with:
+skipped (too small, a copy), judged, saved, or impossible to download (not found, not a picture). A picture whose
+download failed for now (a timeout, a busy server), whose check or save failed, or that a Cancel cut off is in
+neither list, so the next run tries it. A folder scan has no addresses worth keeping (a path says little about a file), so it
 records and skips by content hash only. Older runs have no such file: loading one gives None.
 """
 
@@ -54,13 +56,6 @@ class SeenSet:
                     self.urls.add(u)
                     self._version += 1
 
-    def discard_urls(self, urls: Iterable[str]) -> None:
-        with self._lock:
-            for u in urls:
-                if u in self.urls:
-                    self.urls.remove(u)
-                    self._version += 1
-
     def add_sha(self, sha256: str) -> None:
         with self._lock:
             if len(sha256) <= MAX_SHA_LEN and sha256 not in self.sha256 and len(self.sha256) < MAX_ENTRIES:
@@ -91,7 +86,11 @@ class SeenSet:
 
 def _fit(urls: list[str], shas: list[str]) -> list[str]:
     """The addresses that fit in WRITE_BUDGET_BYTES after the hashes (which are kept whole)."""
-    used = 64 + sum(len(json_bytes(h)) + 2 for h in shas)
+    # A list is written as its items with two characters after each, so its length is theirs plus two each: the usual
+    # case, where everything fits, needs no look at every address.
+    used = 64 + (len(json_bytes(shas)) if shas else 0)
+    if used + len(json_bytes(urls)) <= WRITE_BUDGET_BYTES:
+        return urls
     kept: list[str] = []
     for u in urls:
         used += len(json_bytes(u)) + 2

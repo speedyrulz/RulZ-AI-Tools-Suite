@@ -31,9 +31,9 @@ from PySide6.QtCore import QObject, QProcess, QTimer, Signal
 from . import winproc, wsl
 from .command import (LOG_PREFIX, READY_PATTERN, build_detached_signal_script, instance_url, is_boot_id,
                       launch_signature)
-from .detachedrun import (DetachedRecords, build_check_script, build_helper_script, build_run_script,
-                          build_write_script, is_run_dir, parse_check_output, parse_running_distros,
-                          parse_write_output, trusted_running)
+from .detachedrun import (DetachedRecords, build_check_script, build_helper_script, build_log_rest_script,
+                          build_run_script, build_write_script, is_run_dir, parse_check_output,
+                          parse_running_distros, parse_write_output, split_log_rest, trusted_running)
 from .instance import _KILL_GRACE_MS, _TERM_GRACE_MS, ACTIVE_STATES, State
 from .model import Profile
 from .options import Catalog
@@ -70,20 +70,11 @@ def _neutral_folder() -> str | None:
     return None
 
 
-def _environment() -> dict[str, str]:
-    env = dict(os.environ)
-    env["WSL_UTF8"] = "1"
-    for name in list(env):
-        if name.upper() == "PATH":
-            env[name] = wsl.clean_windows_path(env[name])
-    return env
-
-
 def spawn(args: list[str], creationflags: int):
     """Start the detached wsl.exe (a module function, so tests can replace it)."""
     return subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, creationflags=creationflags, cwd=_neutral_folder(),
-                            env=_environment(), close_fds=True)
+                            env=wsl.environment(), close_fds=True)
 
 
 def open_windows_process(pid: int, created: int | None):
@@ -116,6 +107,7 @@ class Helper(QObject):
         self._stopped = False
         self._done = False
         self._disposed = False
+        self._received = 0
         self._stream = TextStream()
         self._errors = LineSplitter()
         proc = QProcess(self)
@@ -136,6 +128,11 @@ class Helper(QObject):
         self._stopped = True
         if self._proc.state() != QProcess.ProcessState.NotRunning:
             self._proc.kill()
+
+    @property
+    def consumed(self) -> int:
+        """How many bytes of the log were given out as text (a cut-off character at the end not counted)."""
+        return self._received - self._stream.undecoded
 
     @property
     def process_running(self) -> bool:
@@ -167,7 +164,9 @@ class Helper(QObject):
         self._proc.closeWriteChannel()
 
     def _on_stdout(self):
-        text = self._stream.decode(self._proc.readAllStandardOutput().data()).replace("\x00", "")
+        data = self._proc.readAllStandardOutput().data()
+        self._received += len(data)
+        text = self._stream.decode(data).replace("\x00", "")
         if text and not self._stopped:
             self.text.emit(text)
 
@@ -242,7 +241,9 @@ class DetachedInstance(QObject):
         self._token = ""
         self._end_seen = False
         self._ready_seen = False       # the "ready" line came before the pid (separate channels)
-        self._seen_output = False
+        self._first_tail: int | None = None   # old log lines the first reader shows (None: all, a new start)
+        self._reader_from: int | None = None  # the byte of the log the current reader began at
+        self._log_pos: int | None = None      # the byte the next reader goes on from (None: none has read yet)
         self._released = False
         self._stream = TextStream()
         self._lines = LineSplitter()
@@ -368,7 +369,8 @@ class DetachedInstance(QObject):
             if self._handle is not None:
                 self._poll_timer.start()
             name = self.profile.name if self.profile else "The server"
-            self._start_helper(self._log_lines)
+            self._first_tail = self._log_lines
+            self._start_helper(self._first_tail)
             if self._stop_requested:
                 # Stop was pressed while it was being checked: carried out now, with all identity checks.
                 self.state_changed.emit(self.profile_id)   # no longer "checking"
@@ -467,7 +469,9 @@ class DetachedInstance(QObject):
         self._win_exit = None
         self._end_seen = False
         self._ready_seen = False
-        self._seen_output = False
+        self._first_tail = None
+        self._reader_from = None
+        self._log_pos = None
         self._helper_fails = 0
         self._no_helper = False
         self._retry_ms = RETRY_FIRST_MS
@@ -579,16 +583,22 @@ class DetachedInstance(QObject):
     def _dispose_helper(self) -> None:
         helper, self._helper = self._helper, None
         if helper is not None:
+            if self._reader_from is not None:
+                self._log_pos = self._reader_from + helper.consumed
             helper.dispose()
 
     def _start_helper(self, tail_lines: int | None) -> None:
         if self._released or self.profile is None or not is_run_dir(self.run_dir):
             return
         self._dispose_helper()
+        if self._log_pos is not None:
+            self._reader_from = self._log_pos
+        else:
+            self._reader_from = 0 if tail_lines is None else None   # else reported by the reader (rcl-pos)
         self._token = secrets.token_hex(8)
         self._end_seen = False
         script = build_helper_script(self.run_dir, self._token, tail_lines, self.linux_pid, self._linux_start,
-                                     self.boot_id)
+                                     self.boot_id, self._log_pos)
         helper = Helper(script, self.wsl_distro(), self.profile.user, self._job, self)
         gen = self._gen
         helper.text.connect(lambda text, gen=gen: self._on_text(gen, text))
@@ -600,7 +610,6 @@ class DetachedInstance(QObject):
     def _on_text(self, gen: int, text: str) -> None:
         if gen != self._gen or self._released or not text:
             return
-        self._seen_output = True
         # The pid comes only from the helper's report (the pid file), never from the log: a command of the
         # configuration could print a line that looks like the launcher's own pid line.
         for line in self._lines.feed(text):
@@ -626,14 +635,15 @@ class DetachedInstance(QObject):
                 if self._ready_seen and self.state == State.STARTING:
                     self._ready_seen = False
                     self.mark_ready()
+        elif words[:1] == ["rcl-pos"] and len(words) == 2 and words[1].isdigit():
+            self._reader_from = int(words[1])
         elif words[:1] == ["rcl-end"] and len(words) == 2 and words[1] == self._token:
             self._end_seen = True
 
     def _on_helper_finished(self, gen: int, helper: Helper) -> None:
         if gen != self._gen or self._released or helper is not self._helper:
             return
-        self._helper = None
-        helper.dispose()
+        self._dispose_helper()
         if not self.active or self.checking:
             return
         if self._end_seen:
@@ -668,6 +678,9 @@ class DetachedInstance(QObject):
             return
         gen = self._gen
         script = build_check_script([(0, self.linux_pid, self._linux_start, self.boot_id, self.run_dir)])
+        if self._helper is None:
+            # Without a reader, the lines since the last one (why it ended) come with the answer.
+            script += build_log_rest_script(self.run_dir, self._log_pos, self._first_tail, self._log_lines)
         cmd = wsl.run_bash(script, self.wsl_distro(), self.profile.user, timeout_ms=CHECK_TIMEOUT_MS,
                            parent=self)
         self._identity_pending = True
@@ -679,6 +692,7 @@ class DetachedInstance(QObject):
         self._identity_pending = False
         if self._released or not self.active or self.checking:
             return
+        out, rest = split_log_rest(out)
         results = parse_check_output(out) if code == 0 else None
         result = results.get(0) if results else None
         if result is None:
@@ -692,8 +706,10 @@ class DetachedInstance(QObject):
                 if self._no_helper:
                     self._retry_timer.start(HELPER_POLL_MS)
                 elif self._helper is None:
-                    self._start_helper(0 if self._seen_output else None)
+                    self._start_helper(self._first_tail)
                 return
+            if rest and self._helper is None:
+                self.output.emit(self.profile_id, rest.replace("\x00", ""))
             self._server_ended()
             return
         self._retry_ms = RETRY_FIRST_MS
@@ -715,7 +731,7 @@ class DetachedInstance(QObject):
         if self._no_helper:
             self._retry_timer.start(HELPER_POLL_MS)
         elif self._helper is None:
-            self._start_helper(0 if self._seen_output else None)
+            self._start_helper(self._first_tail)
 
     def _retry_later(self) -> None:
         self._say(f"WSL did not answer; asking again in {self._retry_ms // 1000} s.")

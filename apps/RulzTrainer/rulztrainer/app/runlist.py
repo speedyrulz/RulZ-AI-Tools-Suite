@@ -10,17 +10,19 @@ import os
 import re
 import threading
 import time
+from collections import OrderedDict
 from datetime import datetime
 from pathlib import Path
 
 from . import jobs
-from .runs import Resolver, fleet_settled, state_of
-from .runview import history_state
+from .runs import Resolver, fleet_settled, state_of, status_run_id
+from .runview import file_stamp, history_state
 from .state import Hooks
 
 HOLD_SECONDS = 5.0  # which folders hold which records: looked at again after this long
 STATE_SECONDS = 30.0  # a vast.ai run's downloaded training state (Continue): checked again after this long at most
 VAST_ID = "vast-"  # (history.VAST_PREFIX: a downloaded vast.ai run's record id)
+LOCAL_ROWS_KEEP = 5000  # rows of job folders without a record kept at once (a few hundred bytes each)
 FLEET_ROWS_MAX = 500  # Fleet runs listed at most (the newest)
 STOP_GRACE_NOTE = "minutes after the last run ends with nothing left in the queue, the instance stops itself"
 
@@ -84,6 +86,8 @@ class RunLister:
         self._local: dict = {}
         self._errors: dict = {}  # (id, updated) -> the error line
         self._cfg: dict = {}  # (file, mtime) -> config.yaml's keys
+        self._local_rows: OrderedDict = OrderedDict()  # job folder -> (its files' stamps, its row): local_row
+        self._whole: dict = {}  # (file, mtime) -> config.yaml has settings: _has_config
         self._queue_rows: dict = {}  # entry id -> (model, adapter)
 
     # -- pieces
@@ -182,9 +186,9 @@ class RunLister:
             if key in self._cfg:
                 return self._cfg[key]
         try:
-            import yaml
+            from rulztrainer.config import quick_yaml
 
-            data = yaml.safe_load(p.read_text(encoding="utf-8"))
+            data = quick_yaml(p.read_text(encoding="utf-8"))
         except Exception:  # noqa: BLE001
             data = None
         data = data if isinstance(data, dict) else {}
@@ -193,6 +197,23 @@ class RunLister:
                 self._cfg.clear()
             self._cfg[key] = data
         return data
+
+    def _has_config(self, folder: Path) -> bool:
+        """bool(_config_yaml(folder)), kept for far more folders than whole settings are."""
+        p = Path(folder) / "config.yaml"
+        try:
+            key = (str(p), p.stat().st_mtime_ns)
+        except OSError:
+            return False
+        with self._lock:
+            if key in self._whole:
+                return self._whole[key]
+        found = bool(self._config_yaml(folder))
+        with self._lock:
+            if len(self._whole) > 5000:
+                self._whole.clear()
+            self._whole[key] = found
+        return found
 
     # -- what can be done from a run (stage 3c: Run again, Continue, Queue again)
 
@@ -339,7 +360,7 @@ class RunLister:
         if not isinstance(rec, dict):
             return {"again": False, "continue": False, "queue_again": False}
         full = rec.get("config_all")
-        whole = (isinstance(full, dict) and bool(full)) or (folder is not None and bool(self._config_yaml(folder)))
+        whole = (isinstance(full, dict) and bool(full)) or (folder is not None and self._has_config(folder))
         subset = rec.get("config")
         src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
         vast = src.get("kind") == "vast"
@@ -395,6 +416,27 @@ class RunLister:
                                         busy=busy)}
 
     def local_row(self, folder: Path, live_folder, alive: bool) -> dict | None:
+        """The row of a job folder Previous Runs does not list. One that is not running is made again only when its
+        status.json or config.yaml changed (every page asks for the list every 2 s, whatever it holds)."""
+        if alive and live_folder is not None and self.res.plain_local_id(live_folder) == self.res.plain_local_id(folder):
+            return self._local_row(folder, live_folder, alive)
+        # (taken before the files are read: a change meanwhile is seen next time)
+        stamps = (file_stamp(Path(folder) / "status.json"), file_stamp(Path(folder) / "config.yaml"))
+        key = str(folder)
+        with self._lock:
+            kept = self._local_rows.get(key)
+            if kept is not None and kept[0] == stamps:
+                self._local_rows.move_to_end(key)
+                return dict(kept[1])
+        row = self._local_row(folder, live_folder, alive)
+        if row is not None and stamps[0] is not None:
+            with self._lock:
+                self._local_rows[key] = (stamps, dict(row))
+                while len(self._local_rows) > LOCAL_ROWS_KEEP:
+                    self._local_rows.popitem(last=False)
+        return row
+
+    def _local_row(self, folder: Path, live_folder, alive: bool) -> dict | None:
         status = jobs.read_status(folder)
         if not isinstance(status, dict):
             return None
@@ -494,7 +536,7 @@ class RunLister:
         res, hooks = self.res, self.hooks
         index = res.history_index()
         live_folder, alive = jobs.current(hooks.job)
-        live_id = res.local_id(live_folder) if alive and live_folder is not None else None
+        live_id = res.local_id(live_folder, index) if alive and live_folder is not None else None
         adapters = self._adapter_map(index.records)
         costs: dict = {}
         if hooks.vast_run_costs is not None and (self.relay is not None or any(
@@ -517,7 +559,7 @@ class RunLister:
         hidden = self.hidden_folders()
         for token, folder in folders.items():
             try:
-                rec = res.holder(folder)
+                rec = res.holder(folder, index)
             except Exception:  # noqa: BLE001
                 rec = None
             if rec is not None:
@@ -526,7 +568,8 @@ class RunLister:
             if mark is not None and not (alive and token == live_token):
                 from rulztrainer import history as H
 
-                if mark == H.folder_mark(folder, jobs.read_status(folder)):
+                read, rid = status_run_id(folder)  # (read again only when the file changed)
+                if mark == H.folder_mark(folder, {"run_id": rid} if read else jobs.read_status(folder)):
                     continue  # removed from the list by the user (actions.remove); a new run in it shows again
             row = self.local_row(folder, live_folder, alive)
             if row is not None and row["id"] not in seen:

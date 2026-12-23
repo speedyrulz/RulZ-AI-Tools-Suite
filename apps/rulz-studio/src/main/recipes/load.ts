@@ -8,10 +8,10 @@ import { isLink, isRecord } from './objectInfo'
 
 const PARAM_KEYS: ParamKey[] = [
   'prompt', 'negative', 'seed', 'steps', 'guidance', 'sampler', 'scheduler', 'width', 'height', 'shift',
-  'image', 'mask', 'denoise', 'maskGrow', 'maskBlend', 'length', 'knots'
+  'image', 'mask', 'denoise', 'maskGrow', 'maskBlend', 'length', 'knots', 'clip'
 ]
-const KINDS = ['text', 'int', 'float', 'choice', 'seed', 'image', 'mask']
-const TASKS: RecipeTask[] = ['text-to-image', 'image-to-image', 'inpaint', 'upscale', 'edit', 'text-to-video', 'reference-to-video']
+const KINDS = ['text', 'int', 'float', 'choice', 'seed', 'image', 'mask', 'video']
+const TASKS: RecipeTask[] = ['text-to-image', 'image-to-image', 'inpaint', 'upscale', 'edit', 'text-to-video', 'reference-to-video', 'extend-video']
 /** A recipe of this family has no diffusion model, so no prompt or seed. */
 const NO_DIFFUSION_FAMILY = 'upscale-model'
 const FOLDERS = ['diffusion_models', 'text_encoders', 'vae', 'checkpoints', 'loras', 'upscale_models']
@@ -23,6 +23,7 @@ export function paramValueProblem(p: RecipeParam, v: unknown): string | undefine
     case 'text':
     case 'image': // an InputRef, or '' until the page fills it
     case 'mask':
+    case 'video': // a ClipRef, or ''
       return typeof v === 'string' ? undefined : 'must be text'
     case 'choice':
       if (typeof v !== 'string') return 'must be text'
@@ -108,7 +109,12 @@ export function validateRecipe(raw: unknown, fileId: string): string[] {
   // task rules: which picture params a recipe has, and the node class each one writes into
   const nImage = params.filter((p) => p?.key === 'image').length
   const nMask = params.filter((p) => p?.key === 'mask').length
-  if (r.task === 'text-to-image' || r.task === 'text-to-video') {
+  const nClip = params.filter((p) => p?.key === 'clip').length
+  if (r.task !== 'extend-video' && nClip) bad.push(`a ${r.task} recipe has no clip param`)
+  if (r.task === 'extend-video') {
+    if (nClip !== 1) bad.push('an extend-video recipe needs exactly one clip param')
+    if (nImage || nMask) bad.push('an extend-video recipe has no image or mask param')
+  } else if (r.task === 'text-to-image' || r.task === 'text-to-video') {
     if (nImage || nMask) bad.push(`a ${r.task} recipe has no image or mask param`)
   } else if (r.task === 'reference-to-video') {
     if (nImage !== 1) bad.push('a reference-to-video recipe needs exactly one image param')
@@ -127,6 +133,14 @@ export function validateRecipe(raw: unknown, fileId: string): string[] {
       if (t.input !== 'image' || graph[t.node]?.class_type !== cls) bad.push(`param ${key}: target ${t.node}.${t.input} must be the image input of a ${cls} node`)
     }
   }
+  const clipParam = byKey.get('clip')
+  if (clipParam) {
+    if (clipParam.kind !== 'video') bad.push('param clip: kind must be "video"')
+    for (const t of clipParam.targets ?? []) {
+      if (t.input !== 'file' || graph[t.node]?.class_type !== 'LoadVideo') bad.push(`param clip: target ${t.node}.${t.input} must be the file input of a LoadVideo node`)
+    }
+  }
+  for (const p of params) if (p?.kind === 'video' && p.key !== 'clip') bad.push(`param ${p.key}: kind "video" is only for the clip param`)
 
   // model slots
   const slots = Array.isArray(r.modelSlots) ? r.modelSlots : []
@@ -195,7 +209,7 @@ export function validateRecipe(raw: unknown, fileId: string): string[] {
   }
 
   // output
-  const videoTask = r.task === 'text-to-video' || r.task === 'reference-to-video'
+  const videoTask = r.task === 'text-to-video' || r.task === 'reference-to-video' || r.task === 'extend-video'
   if (r.output?.input !== 'filename_prefix' || (r.output?.kind !== 'image' && r.output?.kind !== 'video')) bad.push('output must be { input: filename_prefix, kind: image }')
   else if ((r.output.kind === 'video') !== videoTask) bad.push(videoTask ? 'a video recipe needs output kind video' : 'output kind video is only for the video tasks')
   else {

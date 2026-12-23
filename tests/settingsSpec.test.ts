@@ -69,13 +69,13 @@ const SOURCES: Record<string, string[]> = {
 const CREATE_OK = new Set([
   'rulz-trainer/settings', 'rulz-trainer/market', 'music-trainer/settings', 'music-trainer/ledger', 'llm-trainer/settings',
   'trainer-optimizer/settings', 'hf-manager/settings', 'training-captioner/settings', 'rulz-image-crawler/export', 'pose-match/settings',
-  'model-merger/settings', 'llm-suite/settings', 'llm-suite/presets', 'llm-suite/model-defaults', 'coding-agent/settings',
+  'llm-suite/settings', 'llm-suite/presets', 'llm-suite/model-defaults', 'coding-agent/settings',
   'image-organizer/look', 'image-organizer/ai', 'image-tournament/settings', 'image-grid/settings', 'comfyui-launcher/config',
   'quantization-optimizer/settings'
 ])
 
 /** Stores whose missing file means "never started", where a created file would change what the first start does. */
-const START_ONCE = new Set(['model-library/settings', 'training-captioner/prompts', 'rulz-studio/settings', 'image-preparer/settings', 'clip-extractor/settings'])
+const START_ONCE = new Set(['model-merger/settings', 'model-library/settings', 'training-captioner/prompts', 'rulz-studio/settings', 'image-preparer/settings', 'clip-extractor/settings'])
 
 /** The secret fields each app has in a store: the table must name at least these. */
 const MUST_BE_SECRET: Record<string, string[]> = {
@@ -132,9 +132,9 @@ describe('the field table: shape', () => {
     expect(SETTINGS_SPEC.length).toBe(Object.keys(APP_DIRS).length)
   })
 
-  it('has an app for every catalog app that keeps settings, and only workflow-to-bucket has none', () => {
+  it('has an app for every catalog app that keeps settings, and only workflow-to-bucket and file-manager (not yet) have none', () => {
     const left = CATALOG.map((a) => a.id).filter((id) => !SETTINGS_SPEC.some((a) => a.appId === id))
-    expect(left).toEqual(['workflow-to-bucket'])
+    expect(left).toEqual(['workflow-to-bucket', 'file-manager'])
   })
 
   it('gives each store a unique id, something to save, and a place that fits its format', () => {
@@ -367,7 +367,7 @@ const BAD_WORDS = new Set([
 /** Fields that have one of those words on purpose, with the reason. */
 const NAMED_EXCEPTIONS: Record<string, string> = {
   // "python" is not a bad word, but it is a program: a question with a warn text (checked above), named here so it stays seen.
-  'model-merger/settings: ownServer.python': 'a program in Linux, a question with a warning',
+  'model-merger/settings: ownServer.python': 'the Python that runs the server, a question with a warning',
   'quantization-optimizer/settings: python': 'the Python that runs the jobs, a question with a warning',
   // a number of minutes, not a command
   'coding-agent/settings: commandTimeoutMin': 'a time limit for commands the agent runs'
@@ -544,16 +544,18 @@ describe('the field table: every name is in the source of its app', () => {
     }
     // the Electron apps use their product name for the userData folder
     const products: [string, string, string][] = [
-      ['rulz-studio', 'rulz-studio/package.json', 'RulZ Studio'],
+      ['rulz-studio', 'rulz-studio/package.json', 'RulZ Render'],
       ['model-merger', 'rulz-model-merger/package.json', 'RulZ Model Merger'],
       ['llm-suite', 'rulz-llm-suite/package.json', 'RulZ LLM Suite'],
       ['coding-agent', 'rulz-coding-agent/package.json', 'RulZ Coding Agent']
     ]
+    // RulZ Render (called RulZ Studio up to 0.14.0) keeps its data folder under the old name, so that updates find it.
+    const dataFolder: Record<string, string> = { 'rulz-studio': 'RulZ Studio' }
     for (const [appId, rel, product] of products) {
       const pkg = JSON.parse(readFileSync(join(ROOT, 'apps', rel), 'utf8')) as { build?: { productName?: string }; productName?: string }
       expect(pkg.productName ?? pkg.build?.productName, appId).toBe(product)
       const app = SETTINGS_SPEC.find((a) => a.appId === appId)!
-      for (const s of app.stores) expect(s.place!.rel.startsWith(`${product}/`), `${appId}/${s.id}`).toBe(true)
+      for (const s of app.stores) expect(s.place!.rel.startsWith(`${dataFolder[appId] ?? product}/`), `${appId}/${s.id}`).toBe(true)
     }
   })
 })

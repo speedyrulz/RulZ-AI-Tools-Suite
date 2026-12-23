@@ -1,7 +1,7 @@
 // Dataset generator (0.74.0): a prompt template over a list of inputs with one or more models; keep, reject or edit each
 // output, then export the kept ones as training data for RulZ LLM Trainer.
 import { Check, Database, Download, FileUp, Pencil, Play, Plus, RotateCcw, Square, Trash2, X } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import {
   datasetProblems,
@@ -9,7 +9,7 @@ import {
   inputColumns,
   itemText,
   MAX_DATASET_MODELS,
-  parseInputs,
+  parsePasted,
   type DatasetConfig,
   type DatasetInput,
   type DatasetItem,
@@ -78,10 +78,11 @@ function NewRun() {
   })
   const [busy, setBusy] = useState(false)
   // Pasted text: one input per line (until a file is imported).
-  const rows = source ? inputs : parseInputs(pasted, 'lines')
+  const lines = useMemo(() => parsePasted(pasted), [pasted])
+  const rows = source ? inputs : lines.rows
   const cols = inputColumns(rows)
   const req = { title, config: { ...config, models: config.models.filter((m) => m.modelId) }, inputs: rows }
-  const problems = datasetProblems(req)
+  const problems = [...(!source && lines.problem ? [lines.problem] : []), ...datasetProblems(req)]
   const usable = models.filter((m) => !m.remote)
   const total = rows.length * req.config.models.length * config.samples
   const setModel = (i: number, patch: Partial<DatasetModel>): void => setConfig((c) => ({ ...c, models: c.models.map((m, j) => (j === i ? { ...m, ...patch } : m)) }))
@@ -333,7 +334,8 @@ function RunView({ run }: { run: DatasetRun }) {
   )
 }
 
-function OutputRow({ item, model, many }: { item: DatasetItem; model: string; many: boolean }) {
+/** Memoized: every finished output and every verdict makes a new run object, but only the changed item is new in it. */
+const OutputRow = memo(function OutputRow({ item, model, many }: { item: DatasetItem; model: string; many: boolean }) {
   const live = useDataset((s) => s.live[item.id])
   const mark = useDataset((s) => s.mark)
   const [editing, setEditing] = useState<string | null>(null)
@@ -391,7 +393,7 @@ function OutputRow({ item, model, many }: { item: DatasetItem; model: string; ma
       )}
     </div>
   )
-}
+})
 
 function ExportDialog({ run, open, onClose }: { run: DatasetRun; open: boolean; onClose: () => void }) {
   const [undecided, setUndecided] = useState(false)

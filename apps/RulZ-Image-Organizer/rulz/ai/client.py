@@ -13,6 +13,7 @@ import socket
 import time
 import urllib.error
 import urllib.request
+from functools import lru_cache
 from typing import Callable
 
 from .. import imaging
@@ -85,14 +86,17 @@ class _HTTPSHandler(urllib.request.HTTPSHandler):
         return self.do_open(_HTTPSConnection, req, context=self._context)
 
 
-_direct = urllib.request.build_opener(urllib.request.ProxyHandler({}), _HTTPHandler, _HTTPSHandler)
-_default = urllib.request.build_opener(_HTTPHandler, _HTTPSHandler)
+@lru_cache(maxsize=2)
+def _build_opener(direct: bool):
+    """Made at the first request: each one loads the system's certificates."""
+    proxies = [urllib.request.ProxyHandler({})] if direct else []
+    return urllib.request.build_opener(*proxies, _HTTPHandler, _HTTPSHandler)
 
 
 def _opener(url: str):
     # Windows' system proxy (or HTTP_PROXY) would otherwise catch requests to 127.0.0.1: the Training
     # Captioner's health checks never passed behind one.
-    return _direct if is_loopback(url) else _default
+    return _build_opener(is_loopback(url))
 
 
 def _request(url: str, api_key: str, timeout: float, body: dict | None = None) -> dict:
@@ -254,7 +258,7 @@ _THINK = re.compile(r"<think>.*?</think>", re.S | re.I)
 _THINK_OPEN = re.compile(r"<think>", re.I)
 _THINK_CLOSE = re.compile(r"</think>", re.I)
 _FENCE = re.compile(r"^```[a-z]*\s*|\s*```$", re.I)
-_LABEL = re.compile(r"^\s*(?:tags?|keywords?)\s*:\s*", re.I)
+_LABEL = re.compile(r"^\s*[*_#]*\s*(?:tags?|keywords?)\s*[*_]*\s*:\s*[*_]*\s*", re.I)  # also "**Tags:**"
 _BULLET = re.compile(r"^\s*(?:[-*•·]+|\d+[.)])\s*")
 _WORD = re.compile(r"[a-z]+")
 YES_WORDS = {"yes", "true"}
@@ -297,9 +301,11 @@ def parse_tags(text: str, max_tags: int, cut_off: bool = False) -> list[str]:
     """The model's reply as a clean tag list: lowercase, no duplicates, no sentences, at most max_tags.
     `cut_off`: the reply hit the token limit, so its last tag may be half a word and is dropped."""
     if cut_off:
-        parts = re.split(r"[,;\n]", text.rstrip())
-        text = ",".join(parts[:-1]) if len(parts) > 1 else parts[0]
+        text = re.sub(r"[,;\n][^,;\n]*\Z", "", text.rstrip())
     text = _FENCE.sub("", strip_thinking(text))
+    first, _, rest = text.partition("\n")
+    if first.rstrip(" \t\r*_").endswith(":") and (rest.strip() or cut_off):  # "Here are the tags:" is not a tag
+        text = _FENCE.sub("", rest.strip())
     text = _LABEL.sub("", text)
     tags: list[str] = []
     seen = set()
@@ -354,4 +360,6 @@ def vision_test(ep: dict, api_key: str, *, timeout: float, disable_thinking: boo
                     max_tokens=32, temperature=0.0, disable_thinking=disable_thinking, timeout=timeout)
     reply = strip_thinking(reply)
     took = time.monotonic() - start
-    return "red" in reply.lower(), f"{reply[:60]!r} in {took:.1f} s"
+    # The word itself: "I can't view the image you shared" has the letters too.
+    sees = re.search(r"(?<![a-z])red(?:dish)?(?![a-z])", reply, re.I) is not None
+    return sees, f"{reply[:60]!r} in {took:.1f} s"

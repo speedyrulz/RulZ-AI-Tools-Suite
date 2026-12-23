@@ -43,9 +43,6 @@ export function parentDir(dir: string): string {
   return i < 0 ? '' : dir.slice(0, i)
 }
 
-/** Where a file lives: "src/lib/a.ts" is in "src/lib". */
-export const dirOfFile = (path: string): string => parentDir(path)
-
 export interface Crumb {
   label: string
   /** The folder this crumb goes to. */
@@ -145,6 +142,8 @@ export interface BrowseState {
   go: (dir: string) => Promise<void>
   /** Loads the current folder again (Try again). */
   reload: () => Promise<void>
+  /** Brings what is showing up to date (the agent may have changed it): the folder, and the open file without closing it. */
+  refresh: () => Promise<void>
   openFile: (path: string) => Promise<void>
   retryFile: () => Promise<void>
   closeFile: () => void
@@ -173,21 +172,25 @@ export function createBrowseStore(deps: BrowseDeps) {
       } catch (e) {
         if (epoch !== listEpoch || keyOf(get().scope) !== key) return
         if (deps.isUnknown(e)) set((s) => ({ supported: { ...s.supported, [scope.computer]: false }, loading: false, listing: null, error: '' }))
+        // The link dropped while refreshing a folder that is showing: its list stays (it is read again once connected).
+        else if (deps.isConnection(e) && get().listing) set({ loading: false })
         else set({ loading: false, listing: null, error: deps.message(e) })
       }
     }
-    const read = async (path: string): Promise<void> => {
+    /** `quiet`: the file is showing already and stays so until the answer. */
+    const read = async (path: string, quiet = false): Promise<void> => {
       const scope = get().scope
       if (!scope) return
       const epoch = ++fileEpoch
       const key = keyOf(scope)
-      set({ file: { path, state: 'loading' } })
+      if (!quiet) set({ file: { path, state: 'loading' } })
       try {
         const content = await deps.read(scope.project, path)
         if (epoch !== fileEpoch || keyOf(get().scope) !== key) return
         set({ file: { path, state: 'ready', content } })
       } catch (e) {
         if (epoch !== fileEpoch || keyOf(get().scope) !== key) return
+        if (quiet && deps.isConnection(e)) return
         set({ file: { path, state: 'error', error: deps.message(e) } })
       }
     }
@@ -227,7 +230,11 @@ export function createBrowseStore(deps: BrowseDeps) {
         await load(dir)
       },
       reload: () => load(get().dir),
-      openFile: read,
+      refresh: async () => {
+        const { dir, file, loading } = get()
+        await Promise.all([loading ? undefined : load(dir), file?.state === 'ready' ? read(file.path, true) : undefined])
+      },
+      openFile: (path) => read(path),
       retryFile: async () => {
         const f = get().file
         if (f) await read(f.path)
@@ -251,5 +258,3 @@ export function createBrowseStore(deps: BrowseDeps) {
     }
   })
 }
-
-export type BrowseStore = ReturnType<typeof createBrowseStore>

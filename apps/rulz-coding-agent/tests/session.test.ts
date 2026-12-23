@@ -1876,6 +1876,34 @@ describe('saved checks ("Keep what works working")', () => {
     }
   }, 60_000)
 
+  it('a new check leaves the start of the next request as it was, and the model still learns its id', async () => {
+    const h = await harness([{ toolCalls: [save()] }, { content: 'Saved.' }, { content: 'Second.' }, { content: 'Third.' }, { content: 'Fourth.' }], { checkPage: fakePage([]) })
+    const told = (i: number) => h.requests[i].body.messages!.filter((m) => m.role === 'user' && String(m.content).includes('[Note: Saved checks of this project'))
+    try {
+      writeFileSync(join(h.root, 'index.html'), '<button>Add</button>')
+      await h.run('First')
+      await h.run('Second')
+      await h.run('Third')
+      const id = h.session.data.checks![0].id
+      const before = h.requests[1].body.messages!
+      // Everything the server has read stays the same: the tools, the system prompt and the history.
+      expect(h.requests[2].body.tools).toEqual(h.requests[1].body.tools)
+      expect(h.requests[2].body.messages!.slice(0, before.length)).toEqual(before)
+      expect(told(1)).toHaveLength(0)
+      expect(told(2)).toHaveLength(1)
+      expect(told(2)[0].content).toBe(`Second\n\n[Note: Saved checks of this project (id: name, page): ${id}: "Adding an item", index.html.]`)
+      // Said once, not in every task.
+      expect(told(3)).toHaveLength(1)
+      // The list is empty again: said once too, as the older note would mislead.
+      h.session.data.checks = []
+      await h.run('Fourth')
+      expect(told(4)).toHaveLength(2)
+      expect(told(4)[1].content).toBe('Fourth\n\n[Note: Saved checks of this project: none any more.]')
+    } finally {
+      await h.close()
+    }
+  }, 60_000)
+
   it('asks before the first run at the careful level, like trying out a page', async () => {
     const seen: Seen[] = []
     const h = await harness([{ toolCalls: [save()] }, { content: 'OK.' }], {

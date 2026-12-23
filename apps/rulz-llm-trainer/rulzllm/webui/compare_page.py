@@ -49,7 +49,8 @@ def read_probes(job_dir: str | Path, step: int) -> dict[str, dict[str, Any]]:
     path = Path(job_dir) / "probes" / f"step-{int(step)}.jsonl"
     out: dict[str, dict[str, Any]] = {}
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        # not splitlines(): an answer may hold a raw U+2028, U+2029 or U+0085, which that would cut in two
+        lines = path.read_text(encoding="utf-8").split("\n")
     except OSError:
         return out
     for idx, line in enumerate(lines, start=1):
@@ -150,7 +151,7 @@ def read_probe_prompts(job_dir: str | Path, cwd: str | Path | None = None) -> di
             text = _format_prompt(obj)
             if text and pid not in out:
                 out[pid] = text
-    except (OSError, UnicodeDecodeError):
+    except (OSError, ValueError):  # DataError (a file that is not UTF-8) is a ValueError
         return {}
     return out
 
@@ -222,8 +223,7 @@ def build() -> None:
     default_run = st.monitor_job if st.monitor_job in run_names else ""
     if not default_run:
         # prefer the newest run that already has probe files
-        with_probes = [r["path"] for r in runs0 if probe_steps(r["path"])]
-        default_run = with_probes[0] if with_probes else (runs0[0]["path"] if runs0 else "")
+        default_run = next((r["path"] for r in runs0 if probe_steps(r["path"])), runs0[0]["path"] if runs0 else "")
 
     view: dict[str, Any] = {
         "probes_a": {}, "probes_b": {}, "prompts": {}, "probe_ids": [], "index": 0,

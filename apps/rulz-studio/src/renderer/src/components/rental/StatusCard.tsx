@@ -33,7 +33,7 @@ export function limitLines(r: RentalView, now: number): { left: string; at: stri
   return {
     left: r.stopsAt <= now ? 'It is being stopped now' : `It stops itself in ${duration(r.stopsAt - now)}`,
     at: `at ${clockTime(r.stopsAt)}`,
-    guard: r.selfStopArmed ? 'The rental itself holds this limit, also when Studio is closed.' : 'Studio stops it at the limit, but only while Studio runs.'
+    guard: r.selfStopArmed ? 'The rental itself holds this limit, also when RulZ Render is closed.' : 'RulZ Render stops it at the limit, but only while the app runs.'
   }
 }
 
@@ -98,9 +98,9 @@ export function StatusView({ r, now, busy, actionError, handlers }: {
           </p>
         )}
         {ending && <p className="text-[13px] text-muted">Waiting for vast.ai to confirm. Until then it may still cost money.</p>}
-        {r.phase === 'settling' && <p className="text-[13px] text-muted">The answer of vast.ai was not clear, so Studio looks for the rental on your account. Nothing is rented a second time.</p>}
+        {r.phase === 'settling' && <p className="text-[13px] text-muted">The answer of vast.ai was not clear, so RulZ Render looks for the rental on your account. Nothing is rented a second time.</p>}
         {r.phase === 'unresolved' && (
-          <p className="text-[13px] text-muted">Studio found nothing named {r.label} on your account. Look on vast.ai&apos;s site: if there is such a rental, it is costing money.</p>
+          <p className="text-[13px] text-muted">RulZ Render found nothing named {r.label} on your account. Look on vast.ai&apos;s site: if there is such a rental, it is costing money.</p>
         )}
         {r.hostKeyChanged && (
           <p className="text-[13px] text-warn-text">The rental answers with a different key than before. If you just restarted it, that is expected: use Forget host key. If not, do not go on.</p>

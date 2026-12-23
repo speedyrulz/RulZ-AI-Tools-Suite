@@ -18,7 +18,7 @@ import re
 import threading
 import time
 
-from . import fsops, previews, verify
+from . import fsops, inbox, previews, verify
 from .fileops import OpFailed
 from .index import same_stat
 
@@ -84,7 +84,7 @@ def _posix_norm(p: str) -> str:
     return posixpath.normpath(re.sub(r'/+', '/', p.replace('\\', '/')))
 
 
-def physical(side: str, path: str, distros=(), windows_host: bool | None = None) -> tuple:
+def physical(side: str, path: str, distros=(), windows_host: bool | None = None, long_names: bool = True) -> tuple:
     """(kind, path) that is the same for one physical file however it is spelled, from Windows or from WSL:
     - \\\\wsl.localhost\\<distro>\\x and \\\\wsl$\\<distro>\\x (also behind \\\\?\\UNC\\) become ('wsl', '/x') for the
       distro the WSL rows belong to (distros: the active one), and ('wsl:<distro lowercased>', '/x') for any other
@@ -93,7 +93,8 @@ def physical(side: str, path: str, distros=(), windows_host: bool | None = None)
     - WSL /mnt/<d>/x becomes ('win', '<d>:\\x');
     - Windows paths: \\\\?\\ and \\\\.\\ prefixes taken off, / and repeated separators as one \\, trailing dots and
       spaces of each segment dropped, an existing 8.3 short name made long, compared without case.
-    side 'win' on a Linux host is that machine's own file system (slashes collapsed, case kept)."""
+    side 'win' on a Linux host is that machine's own file system (slashes collapsed, case kept).
+    long_names False: no look at the disk for 8.3 names (for listings of every file)."""
     if windows_host is None:
         windows_host = fsops.IS_WINDOWS
     p = path or ''
@@ -108,16 +109,17 @@ def physical(side: str, path: str, distros=(), windows_host: bool | None = None)
             distro = m.group(1)
             q = _posix_norm('/' + (m.group(2) or '').replace('\\', '/').lstrip('/'))
             if distro.lower() in {d.lower() for d in distros if d} or _MNT.match(q):
-                return physical('wsl', q, distros, windows_host)
+                return physical('wsl', q, distros, windows_host, long_names)
             return ('wsl:' + distro.lower(), q)
         p = ntpath.normpath(_strip_segments(ntpath.normpath(p)))
-        p = _long_name(p)
+        if long_names:
+            p = _long_name(p)
         return ('win', ntpath.normcase(ntpath.normpath(_strip_segments(p))))
     q = _posix_norm(p)
     m = _MNT.match(q)
     if m:
         win = m.group(1).upper() + ':\\' + (m.group(2) or '').replace('/', '\\')
-        return physical('win', win, distros, True)
+        return physical('win', win, distros, True, long_names)
     return ('wsl', q)
 
 
@@ -152,9 +154,7 @@ def problem_flags(lib, row: dict, pickles: dict | None = None) -> list:
     hf = row.get('hf')
     if isinstance(hf, dict) and hf.get('expected_sha256') and is_done and sha != hf['expected_sha256']:
         out.append('hash mismatch')
-    if pickles is None:
-        pickles = lib._index.pickle_map()
-    pickle = lib._pickle_record(row, pickles.get(row['key']))
+    pickle = lib._pickle_record(row, lib._index.get_pickle(row['key']) if pickles is None else pickles.get(row['key']))
     if pickle and pickle.get('verdict') == 'danger':
         out.append('unsafe pickle')
     return out
@@ -250,6 +250,27 @@ def _wsl_dry_runs(lib, rows: dict, keys: list, keeper_paths: list) -> tuple:
     return hold_dry, idents, ''
 
 
+def _win_dry_runs(lib, rows: dict, keys: list) -> dict:
+    """hold_dry for the Windows files of the batch, planned in one go: each folder is listed once for the plan, not
+    once per file. Every file is still looked at itself, and planned again on its own right before it moves."""
+    reqs = []
+    look = inbox.Look()
+    for k in keys:
+        row = rows.get(k)
+        if row is not None and row['side'] == 'win' and not lib._refusal(row, look):
+            reqs.append((k, lib._hold_request(row)))
+    if len(reqs) < 2:
+        return {}
+    try:
+        results = lib._op('win', {'op': 'hold-plan', 'dry_run': True, 'requests': [r for _, r in reqs]})['results']
+    except OpFailed:
+        return {}  # each file is planned on its own, with its own error
+    hold_dry = {}
+    for (k, r), a in zip(reqs, results):
+        hold_dry[k] = (r, a['plan'] if a.get('ok') else OpFailed(a['code'], a['error']))
+    return hold_dry
+
+
 def _keeper_ident(side: str, path: str, wsl_idents: dict):
     if side == 'wsl':
         return wsl_idents.get(path)
@@ -282,6 +303,7 @@ def plan(lib, keys, keep=None, include_no_space=()) -> tuple:
             keeper_rows[kk] = r
     wsl_keepers = [r['path'] for r in keeper_rows.values() if r['side'] == 'wsl' and not r.get('is_link')]
     hold_dry, wsl_idents, wsl_error = _wsl_dry_runs(lib, rows, keys, wsl_keepers)
+    hold_dry.update(_win_dry_runs(lib, rows, keys))
     pickles = lib._index.pickle_map()
     # every kept copy of the batch: no file going to Holding may be one of them seen through another path
     keeper_phys = {}
@@ -644,14 +666,16 @@ def run_batch(lib, bid: str, entries: list) -> None:
                 ok, code, message = False, 'changed', '%s was not moved: %s' % (item['path'], why)
                 break
             try:
-                info = lib._plan('delete', key=item['key'])
+                info = lib._plan('delete', key=item['key'], warnings=False)
             except (ValueError, OpFailed) as err:
                 ok, code = False, getattr(err, 'code', '') or 'changed'
                 message = '%s was not moved: %s' % (item['path'], getattr(err, 'message', None) or str(err))
                 break
             mf = _model_file(info)
+            # as in recheck_source: a file not hashed when planned may have got its first hash since
+            planned_hashed = item['keeper_key'] or (e['info']['row'].get('hash_state') == 'done' and sha)
             if mf.get('path') != item['path'] or int(mf.get('size') or 0) != item['size'] \
-                    or mf.get('ident') != item['model_ident'] or info['row'].get('sha256') != sha:
+                    or mf.get('ident') != item['model_ident'] or (planned_hashed and info['row'].get('sha256') != sha):
                 ok, code = False, 'changed'
                 message = '%s was not moved: it changed since you looked.' % item['path']
                 break
@@ -796,14 +820,15 @@ def keep_one_plan(lib, rule: str, root_id: str = '') -> list:
     groups = lib.duplicates()
     enabled = set(lib._enabled_ids())
     off: dict = {}
-    for r in lib._index.all_files():
+    rows = {r['key']: r for r in lib._index.all_files()}
+    for r in rows.values():
         if r['root_id'] not in enabled and r.get('sha256') and r.get('hash_state') == 'done':
             off.setdefault(r['sha256'], []).append(r)
     out = []
     for g in groups:
         left, cands = [], []
         for m in g['files']:
-            why = _member_problem(lib, m, lib._index.get(m['key']))
+            why = _member_problem(lib, m, rows.get(m['key']))
             if why:
                 left.append({'key': m['key'], 'name': m['name'], 'path': m['path'], 'reason': why})
             else:
@@ -880,9 +905,12 @@ def file_number(name: str, folder: str = '', job: str = '') -> dict:
     return out
 
 
-def _samples_by_step(job_dir: str) -> dict:
+def _samples_by_step(job_dir: str, wanted: set) -> dict:
     """step -> sample pictures in <job_dir>/samples named step<step:06d>_<i>.png (the Trainer's layout), in order of
-    i; the folder itself must be a plain folder, each picture a plain file the page may show."""
+    i; the folder itself must be a plain folder, each picture a plain file the page may show. Only the steps in wanted:
+    a long run has pictures of many steps no checkpoint is left of, and each picture is opened to check it."""
+    if not wanted:
+        return {}
     folder = os.path.join(job_dir, 'samples')
     try:
         if os.path.islink(folder) or not os.path.isdir(folder):
@@ -893,7 +921,7 @@ def _samples_by_step(job_dir: str) -> dict:
     found: dict = {}
     for n in names:
         m = _SAMPLE.match(n)
-        if m:
+        if m and int(m.group(1)) in wanted:
             found.setdefault(int(m.group(1)), []).append((int(m.group(2)), os.path.join(folder, n)))
     out = {}
     for step, pics in found.items():
@@ -911,10 +939,16 @@ def _samples_by_step(job_dir: str) -> dict:
     return out
 
 
-def _preview_next_to(lib, side: str, path: str) -> str:
+def _preview_next_to(lib, side: str, path: str, listed: dict) -> str:
+    """listed: folder -> its names, filled here, so one view lists each model folder once."""
     try:
         local = lib._local_path(side, path)
-        for p in previews.local_candidates(local) if local else []:
+        if not local:
+            return ''
+        folder = os.path.dirname(local)
+        if folder not in listed:
+            listed[folder] = previews.folder_names(folder)
+        for p in previews.local_candidates(local, listed[folder]):
             if previews.servable(p):
                 return p
     except Exception:
@@ -958,6 +992,7 @@ def runs_view(lib) -> list:
         if isinstance(run, dict) and run.get('run_id'):
             by_run.setdefault(run['run_id'], {'run': run, 'files': []})['files'].append(r)
     out = []
+    listed: dict = {}
     folder_runs = None  # counted once, after the first _run_dir has (re)read the records
     for rid, g in by_run.items():
         if len({f['key'] for f in g['files']}) < 2:
@@ -968,19 +1003,19 @@ def runs_view(lib) -> list:
         except Exception:
             log.exception('finding the job folder of run %s failed', rid)
             jd = ''
-        samples = _samples_by_step(jd) if jd else {}
+        numbers = [file_number(r['name'], r.get('folder') or '', run.get('job') or '') for r in g['files']]
+        samples = _samples_by_step(jd, {n['step'] for n in numbers if n['trainer']}) if jd else {}
         if folder_runs is None and jd:
             folder_runs = _folder_runs(lib)
         shared = bool(jd) and (folder_runs or {}).get(_dir_key(jd), 0) > 1  # runs.link gave files out by mtime
         files = []
-        for r in g['files']:
-            num = file_number(r['name'], r.get('folder') or '', run.get('job') or '')
+        for r, num in zip(g['files'], numbers):
             files.append({'key': r['key'], 'name': r['name'], 'path': r['path'], 'side': r['side'],
                           'size': r['size'], 'mtime': r['mtime'], 'epoch': num['epoch'], 'step': num['step'],
                           'how': (r.get('run') or {}).get('how') or '',
                           'found': FOUND.get((r.get('run') or {}).get('how') or '', ''),
                           'shared_folder': shared and (r.get('run') or {}).get('how') == 'folder',
-                          'preview': _preview_next_to(lib, r['side'], r['path']),
+                          'preview': _preview_next_to(lib, r['side'], r['path'], listed),
                           'samples': list(samples.get(num['step'], [])) if num['trainer'] else []})
         big = float('inf')
         files.sort(key=lambda f: (f['step'] if f['step'] is not None else (f['epoch'] if f['epoch'] is not None

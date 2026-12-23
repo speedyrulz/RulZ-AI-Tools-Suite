@@ -150,6 +150,56 @@ def read_json(path: Path):
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
+SLIM_SETTLE_NS = 100_000_000  # a file changed less than this ago may change again within the clock's tick, unseen
+SLIM_KEPT = 2000  # rows held (a row is a few values)
+STATUS_KEYS = ("state", "pid", "pid_created")  # what effective_state reads of a status.json
+SPEC_KEYS = ("name", "created")  # what a list of tests shows of a spec.json
+_slim_rows: dict[str, tuple[tuple, dict]] = {}  # file -> ((mtime_ns, size, keys), their values), oldest first
+_slim_lock = threading.Lock()
+
+
+def read_json_slim(path, keys, max_bytes: int | None = None) -> tuple[object, os.stat_result]:
+    """(`keys` of the JSON file `path`, its os.stat) as read_json would give them, raising what it raises (OSError,
+    ValueError; ValueError too above `max_bytes`). The file is parsed once per change: a row is kept by the file's
+    (mtime_ns, size) once that stamp is older than SLIM_SETTLE_NS (a rewrite after it shows in the stamp) and the file
+    did not change while it was read. The dict is shared: read it, never change it. A JSON value that is not an
+    object comes back as it is, unkept; so does a row holding a list or an object."""
+    key = os.fspath(path)
+    st = os.stat(key)
+    if max_bytes is not None and st.st_size > max_bytes:
+        raise ValueError(f"{key}: larger than {max_bytes} bytes")
+    stamp = (st.st_mtime_ns, st.st_size)
+    mark = (*stamp, tuple(keys))  # (a row made for other keys is not this one)
+    with _slim_lock:
+        held = _slim_rows.pop(key, None)
+        if held is not None and held[0] == mark:
+            _slim_rows[key] = held
+            return held[1], st
+    data = read_json(key)
+    if not isinstance(data, dict):
+        return data, st
+    row = {k: data[k] for k in keys if k in data}
+    if time.time_ns() - stamp[0] > SLIM_SETTLE_NS and not any(isinstance(v, (dict, list)) for v in row.values()):
+        try:
+            after = os.stat(key)
+        except OSError:
+            return row, st
+        if (after.st_mtime_ns, after.st_size) == stamp:  # (unchanged while it was read)
+            with _slim_lock:
+                _slim_rows[key] = (mark, row)
+                while len(_slim_rows) > SLIM_KEPT:
+                    del _slim_rows[next(iter(_slim_rows))]
+    return row, st
+
+
+def forget_slim_rows(root: Path, kept: set[str]) -> None:
+    """Drop the rows of test folders under `root` that are not in `kept` (a test that was deleted)."""
+    prefix = os.path.join(os.fspath(root), "")
+    with _slim_lock:
+        for key in [k for k in _slim_rows if k.startswith(prefix) and k[len(prefix):].split(os.sep, 1)[0] not in kept]:
+            del _slim_rows[key]
+
+
 def sha256_of(path: Path) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -315,6 +365,12 @@ class Plan:
 
 def strength_name(s: float) -> str:
     return f"{s:.2f}"
+
+
+def without_once(spec: dict, strengths) -> bool:
+    """The spec's `without_once` (true: strength 0, the base model without any LoRA, is the same picture for every
+    contestant, so only the first renders it) and a strength 0 in the test."""
+    return spec.get("without_once") is True and any(strength_name(float(s)) == strength_name(0.0) for s in strengths)
 
 
 def image_rel(cid: str, strength: float, pi: int, seed: int) -> str:
@@ -512,6 +568,8 @@ def validate(spec: dict, base: Path | None = None, folder_name: str | None = Non
                 raise SpecError(f"devices: {f['lora']} is a kohya file, which two or more GPUs cannot load; use one device")
 
     total = (len(files) + len(soups)) * len(strengths) * len(prompts) * len(seeds)
+    if without_once(spec, strengths):  # strength 0 is the base model alone: rendered for the first contestant only
+        total -= (len(files) + len(soups) - 1) * len(prompts) * len(seeds)
     if total > MAX_CELLS:
         raise SpecError(f"{total} pictures is more than the {MAX_CELLS} a test may render")
 
@@ -1164,9 +1222,42 @@ def tail_of(text: str, lines: int = 12) -> str:
     return "\n".join(text.strip().splitlines()[-lines:])
 
 
-def run(test_dir, base: Path | None = None, hooks: Hooks | None = None) -> int:
+DONE_CELLS = "done_cells.json"  # keep: the pictures rendered so far, written after each one
+
+
+def kept_cells(test_dir: Path, contestants: list[dict]) -> dict[tuple, dict]:
+    """keep: the pictures of an earlier run of this test that still count, by (contestant, strength, prompt, seed): in
+    its results.json or done_cells.json, the picture still there, made from the same file (its SHA-256)."""
+    sha = {c["id"]: c["sha256"] for c in contestants}
+    found: list[dict] = []
+    for name in ("results.json", DONE_CELLS):
+        try:
+            data = read_json(test_dir / name)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict) or not isinstance(data.get("cells"), list):
+            continue
+        made = {c.get("id"): c.get("sha256") for c in data.get("contestants") or [] if isinstance(c, dict)}
+        for c in data["cells"]:
+            if isinstance(c, dict):
+                found.append({**c, "sha256": c.get("sha256") or made.get(c.get("contestant"))})
+    out = {}
+    for c in found:
+        try:
+            cid, s, pi, seed = c["contestant"], float(c["strength"]), int(c["prompt"]), int(c["seed"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        rel = image_rel(cid, s, pi, seed)
+        if cid in sha and c.get("sha256") == sha[cid] and c.get("image") == rel and (test_dir / rel).is_file():
+            out[(cid, strength_name(s), pi, seed)] = {"contestant": cid, "strength": s, "prompt": pi, "seed": seed,
+                                                       "image": rel}
+    return out
+
+
+def run(test_dir, base: Path | None = None, hooks: Hooks | None = None, keep: bool = False) -> int:
     """Run one test to its end: refusals, soups, render, score, results.json. Returns the exit status (0 done or
-    stopped; 1 refused or failed). The state is in status.json throughout."""
+    stopped; 1 refused or failed). The state is in status.json throughout. keep: the pictures an earlier run of this
+    test finished (kept_cells) are not rendered again, and each new one is listed in done_cells.json as it is made."""
     test_dir = Path(test_dir)
     base = Path(base or INSTALL_DIR)
     h = (hooks or Hooks()).filled()
@@ -1185,7 +1276,7 @@ def run(test_dir, base: Path | None = None, hooks: Hooks | None = None) -> int:
     status.start()
     started = time.time()
     try:
-        return _run(test_dir, plan, h, status, started)
+        return _run(test_dir, plan, h, status, started, keep)
     except SpecError as e:  # found after the soups were cooked, still before any GPU work
         status.finish("refused", reason=str(e))
         return 1
@@ -1221,7 +1312,7 @@ def pool_layer_check(plan: Plan, paths: dict[str, Path]) -> None:
                             "(use one device)")
 
 
-def _run(test_dir: Path, plan: Plan, h: Hooks, status: StatusWriter, started: float) -> int:
+def _run(test_dir: Path, plan: Plan, h: Hooks, status: StatusWriter, started: float, keep: bool = False) -> int:
     order = [c["id"] for c in plan.contestants]
     paths: dict[str, Path] = {f["id"]: f["lora_path"] for f in plan.files}
 
@@ -1249,10 +1340,24 @@ def _run(test_dir: Path, plan: Plan, h: Hooks, status: StatusWriter, started: fl
     settings = render_settings(plan)
     if (plan.spec.get("render") or {}).get("negative") is not None:
         cfg["sample_negative"] = settings["negative"]
-    status.update(state="loading", current="caching the prompts' text")
-    h.prepare_prompts(cfg, plan.prompts, plan.devices[0])
-    status.update(state="loading", current="loading the model")
-    runner = h.make_runner(cfg, plan.devices, test_dir)
+    once = without_once(plan.spec, plan.strengths)
+    kept = kept_cells(test_dir, out_contestants) if keep else {}
+    shas = {c["id"]: c["sha256"] for c in out_contestants}
+    pairs = [(pi, seed) for pi in range(len(plan.prompts)) for seed in plan.seeds]
+
+    def wanted(cid: str, strength: float) -> bool:
+        return not (once and strength_name(strength) == strength_name(0.0) and cid != order[0])
+
+    def todo(cid: str) -> bool:
+        return any((cid, strength_name(s), pi, seed) not in kept
+                   for s in plan.strengths if wanted(cid, s) for pi, seed in pairs)
+
+    runner = None
+    if any(todo(cid) for cid in order):  # (every picture kept: no model is loaded)
+        status.update(state="loading", current="caching the prompts' text")
+        h.prepare_prompts(cfg, plan.prompts, plan.devices[0])
+        status.update(state="loading", current="loading the model")
+        runner = h.make_runner(cfg, plan.devices, test_dir)
     stopped = False
     render_seconds = 0.0
     cells: list[dict] = []
@@ -1261,17 +1366,27 @@ def _run(test_dir: Path, plan: Plan, h: Hooks, status: StatusWriter, started: fl
         for cid in order:
             if stopped:
                 break
-            runner.use(paths[cid], plan.cfg_of(cid))
+            if todo(cid):
+                runner.use(paths[cid], plan.cfg_of(cid))
             for strength in plan.strengths:
                 if stopped:
                     break
-                pairs = [(pi, seed) for pi in range(len(plan.prompts)) for seed in plan.seeds]
+                if not wanted(cid, strength):
+                    continue
                 # the pool renders a whole column per round; one GPU renders picture by picture
                 batches = [pairs] if len(plan.devices) > 1 else [[p] for p in pairs]
                 for batch in batches:
                     if (test_dir / "STOP").exists():
                         stopped = True
                         break
+                    for pi, seed in batch:
+                        k = (cid, strength_name(strength), pi, seed)
+                        if k in kept:
+                            cells.append({**kept[k], "strength": strength})
+                            status.update(done=status.data["done"] + 1)
+                    batch = [(pi, seed) for pi, seed in batch if (cid, strength_name(strength), pi, seed) not in kept]
+                    if not batch:
+                        continue
                     jobs = []
                     for pi, seed in batch:
                         rel = image_rel(cid, strength, pi, seed)
@@ -1291,12 +1406,16 @@ def _run(test_dir: Path, plan: Plan, h: Hooks, status: StatusWriter, started: fl
                                       "image": image_rel(cid, strength, pi, seed)})
                         status.picture_done(took / len(batch),
                                             f"{cid} at {strength_name(strength)}, prompt {pi}, seed {seed}")
+                    if keep:
+                        write_json(test_dir / DONE_CELLS, {"version": RESULTS_VERSION, "cells": [
+                            {**c, "sha256": shas[c["contestant"]]} for c in cells]})
                     if (test_dir / "STOP").exists():  # one that came while this batch was in hand, the last included
                         stopped = True
                         break
         gpus = list(getattr(runner, "gpus", []))
     finally:
-        runner.close()
+        if runner is not None:
+            runner.close()
         h.release_gpu()
 
     # score what exists
@@ -1371,18 +1490,20 @@ def list_tests(base: Path | None = None) -> list[dict]:
     failed). A folder without a readable spec is listed by its name with state unknown."""
     root = tests_root(base)
     out = []
-    for d in sorted((p for p in root.iterdir() if p.is_dir()), key=lambda p: p.name, reverse=True) if root.is_dir() else []:
+    dirs = sorted((p for p in root.iterdir() if p.is_dir()), key=lambda p: p.name, reverse=True) if root.is_dir() else []
+    for d in dirs:
         try:
-            spec = read_json(d / "spec.json")
+            spec, _ = read_json_slim(d / "spec.json", SPEC_KEYS)
         except (OSError, ValueError):
             spec = {}
-        try:
-            state = effective_state(read_json(d / "status.json"),
-                                    age=time.time() - (d / "status.json").stat().st_mtime)
+        try:  # (each file is parsed once per change; the state is worked out afresh: a pid dies, a queued test ages)
+            status, st = read_json_slim(d / "status.json", STATUS_KEYS)
+            state = effective_state(status, age=time.time() - st.st_mtime)
         except (OSError, ValueError):
             state = "unknown"
         out.append({"id": d.name, "test_id": d.name, "name": spec.get("name"), "state": state,
                     "created": spec.get("created")})
+    forget_slim_rows(root, {d.name for d in dirs})
     return out
 
 
@@ -1393,6 +1514,7 @@ def main(argv=None) -> int:
     p.add_argument("--spec", required=True, help="the spec JSON file ('-' reads stdin)")
     p = sub.add_parser("run", help="run a test folder")
     p.add_argument("test_dir")
+    p.add_argument("--keep-done", action="store_true", help="keep the pictures an earlier run of this test finished")
     sub.add_parser("list", help="one JSON line per test")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
@@ -1408,7 +1530,7 @@ def main(argv=None) -> int:
         for t in list_tests():
             print(json.dumps(t, ensure_ascii=False))
         return 0
-    return run(args.test_dir)
+    return run(args.test_dir, keep=args.keep_done)
 
 
 if __name__ == "__main__":

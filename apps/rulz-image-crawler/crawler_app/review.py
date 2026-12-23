@@ -18,7 +18,6 @@ import json
 import os
 import re
 import threading
-import time
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -26,7 +25,9 @@ from image_detection.prompts import REFINE_EVIDENCE_MAX, REFINE_EXAMPLES_BUDGET,
 
 from .fetcher import FetchedImage
 from .folder import LOCAL_IMAGE_EXTS
-from .storage import REPLACE_TRIES, _plain_name, contained, _unlink_quietly, _ZipStream, entry_tags, json_bytes, run_tags
+from .storage import (
+    _plain_name, _unlink_quietly, _ZipStream, contained, entry_tags, json_bytes, move_aside, replace_retrying, run_tags,
+)
 from .urls import file_stem
 
 REVIEW_DIR = "_review"
@@ -165,22 +166,13 @@ class NearMissStore:
             folder.mkdir(parents=True, exist_ok=True)
             tmp = folder / (NEAR_MISSES_FILE + ".part")
             tmp.write_bytes(json_bytes(doc, indent=2))
-            _replace(tmp, folder / NEAR_MISSES_FILE)
-            self._written = max(self._written, version)
-            return True
-
-
-def _replace(tmp: Path, target: Path) -> None:
-    """os.replace, retried while a reader holds the target (Windows)."""
-    for attempt in range(REPLACE_TRIES):
-        try:
-            os.replace(tmp, target)
-            return
-        except PermissionError:
-            if attempt == REPLACE_TRIES - 1:
+            try:
+                replace_retrying(tmp, folder / NEAR_MISSES_FILE)
+            except PermissionError:
                 _unlink_quietly(tmp)
                 raise
-            time.sleep(0.05)
+            self._written = max(self._written, version)
+            return True
 
 
 def read_near_misses(folder: Path) -> tuple[list[dict[str, Any]], bool]:
@@ -280,7 +272,7 @@ class LabelStore:
                 except (OSError, ValueError):
                     doc = None
                 if not isinstance(doc, dict) or not isinstance(doc.get("labels"), dict):
-                    self._move_aside(path)  # damaged: kept, never overwritten
+                    move_aside(path)  # damaged: kept, never overwritten
                 elif type(doc.get("version")) is int and doc["version"] != FORMAT_VERSION:
                     raise LabelError(409, "These marks were saved by a newer version of the app; update it to change them.")
             marks = labels.setdefault(tag_id, {})
@@ -293,20 +285,11 @@ class LabelStore:
             tmp = folder / (LABELS_FILE + ".part")
             try:
                 tmp.write_bytes(json_bytes({"version": FORMAT_VERSION, "labels": labels}, indent=2))
-                _replace(tmp, path)
+                replace_retrying(tmp, path)
             except OSError as e:
                 _unlink_quietly(tmp)
                 raise LabelError(500, f"Could not save the marks: {e}")
             return dict(labels.get(tag_id, {}))
-
-    @staticmethod
-    def _move_aside(path: Path) -> None:
-        aside = path.with_name(f"{path.name}.bad-{time.strftime('%Y%m%d-%H%M%S')}")
-        n = 2
-        while aside.exists():
-            aside = path.with_name(f"{path.name}.bad-{time.strftime('%Y%m%d-%H%M%S')}-{n}")
-            n += 1
-        os.replace(path, aside)
 
 
 # ---- checklist suggestion ---------------------------------------------------------------------------
@@ -387,14 +370,19 @@ def export_labels(
     files: list[tuple[str, Path]] = []
     for m in matches:
         v = marks.get(m.get("file"))
+        if v is None:  # before the paths are looked up on disk: a few marks among thousands of pictures
+            continue
         path = contained(folder / m["file"], folder) if _plain_name(m.get("file")) else None
-        if v is not None and path is not None and path.is_file():
+        if path is not None and path.is_file():
             images[m["file"]] = [tag_id] if v else []
             files.append((m["file"], path))
+    scan_root = scan_root_of(meta)
     for nm in near_misses:
         v = marks.get(nm["key"])
-        path = near_miss_path(folder, nm, scan_root_of(meta))
-        if v is not None and path is not None and path.is_file():
+        if v is None:
+            continue
+        path = near_miss_path(folder, nm, scan_root)
+        if path is not None and path.is_file():
             name = f"nm_{nm['sha256'][:10]}{path.suffix.lower()}"
             images[name] = [tag_id] if v else []
             files.append((name, path))
@@ -410,7 +398,8 @@ def iter_export_zip(spec: dict[str, Any], files: list[tuple[str, Path]]) -> Iter
     import zipfile
 
     out = _ZipStream()
-    with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_STORED) as zf:
+    # strict_timestamps: a folder scan's originals keep their own dates, and zip cannot hold one before 1980
+    with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_STORED, strict_timestamps=False) as zf:
         zf.writestr("labels.json", json_bytes(spec, indent=2))
         yield out.take()
         for name, path in files:

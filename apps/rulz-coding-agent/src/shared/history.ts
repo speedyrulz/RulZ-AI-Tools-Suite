@@ -87,7 +87,7 @@ export function forModel(messages: WireMessage[]): WireMessage[] {
     for (const id of open) out.push({ role: 'tool', tool_call_id: id, content: NOT_RUN_RESULT })
     open = []
   }
-  for (const { task: _task, item: _item, synthetic: _synthetic, ...m } of messages) {
+  for (const { task: _task, item: _item, synthetic: _synthetic, notes: _notes, folded: _folded, ...m } of messages) {
     if (m.role === 'tool') {
       open = open.filter((id) => id !== m.tool_call_id)
       out.push(m)

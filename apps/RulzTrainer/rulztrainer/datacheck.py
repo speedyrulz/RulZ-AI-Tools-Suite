@@ -35,6 +35,8 @@ from types import SimpleNamespace
 
 import numpy as np
 
+from .pictures import AVIF_EXTS, keep_last, skipped
+
 log = logging.getLogger("rulztrainer")
 
 VERSION = 1
@@ -42,7 +44,7 @@ CACHE_DIR = ".rulz_cache"
 SSCD_FILE = "sscd.npz"
 ITEMS_FILE = "datacheck_items.json"
 REPORT_FILE = "check.json"
-IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"} | AVIF_EXTS  # .avif where Pillow reads it
 
 # ---- thresholds (starting values; see the module note)
 COPY_MAX = 0.5  # the copy limit before the set's own baseline raises it (copycheck.copy_limit): the literature's
@@ -74,8 +76,6 @@ class CheckCancelled(Exception):
 
 def list_images(folder, exclude_dirs: list[Path] | None = None) -> list[Path]:
     """The dataset's training images (the same ones the trainer reads: no .rulz_cache, excluded_by_look or hidden)."""
-    from .dataset import skipped
-
     root = Path(folder)
     if not root.is_dir():
         return []
@@ -84,11 +84,16 @@ def list_images(folder, exclude_dirs: list[Path] | None = None) -> list[Path]:
                   and not any(p.resolve().is_relative_to(d) for d in excluded))
 
 
-def rel_of(folder, p) -> str:
+def rel_in(root: Path, p) -> str | None:
+    """The file's path inside the dataset folder `root` (already resolved), None for a file outside it."""
     try:
-        return Path(p).resolve().relative_to(Path(folder).resolve()).as_posix()
+        return Path(p).resolve().relative_to(root).as_posix()
     except ValueError:
-        return Path(p).name
+        return None
+
+
+def rel_of(folder, p) -> str:
+    return rel_in(Path(folder).resolve(), p) or Path(p).name
 
 
 def stamp_of(p) -> list[int] | None:
@@ -359,7 +364,9 @@ def build_warnings(report: dict) -> list[str]:
 def _make_checker(models_dir, device):
     from .copycheck import CopyChecker
 
-    return CopyChecker(models_dir, device)
+    checker = CopyChecker(models_dir, device)
+    checker._load()  # here, not at the first picture: a model that cannot load is no unreadable picture
+    return checker
 
 
 def _make_face_scorer(device):
@@ -428,7 +435,8 @@ def run_check(folder, *, resolutions=None, progress=None, device: str = "cpu", m
             raise CheckCancelled()
 
     files = list_images(folder, exclude_dirs)
-    names = [rel_of(folder, p) for p in files]
+    root = folder.resolve()
+    names = [rel_in(root, p) or p.name for p in files]
     stamps = {n: stamp_of(p) for n, p in zip(names, files)}
     n = len(files)
     unavailable: list[str] = []
@@ -510,19 +518,20 @@ def run_check(folder, *, resolutions=None, progress=None, device: str = "cpu", m
                     if nm not in unreadable:
                         unreadable.append(nm)
                     continue
-            if "faces" not in item and face_ok:
-                try:
-                    item["faces"] = [_face_record(f) for f in scorer.faces(p)]
-                except Exception as e:  # noqa: BLE001
-                    log.warning("Dataset check: could not find faces in %s: %s", p, e)
-                    if nm not in unreadable:
-                        unreadable.append(nm)
-            if not item.get("pose_done") and pose_ok:
-                try:
-                    item["pose"] = _pose_record(body.landmarks(p), item["size"])
-                    item["pose_done"] = True
-                except Exception as e:  # noqa: BLE001
-                    log.warning("Dataset check: could not find the pose in %s: %s", p, e)
+            with keep_last():  # both read the picture whole
+                if "faces" not in item and face_ok:
+                    try:
+                        item["faces"] = [_face_record(f) for f in scorer.faces(p)]
+                    except Exception as e:  # noqa: BLE001
+                        log.warning("Dataset check: could not find faces in %s: %s", p, e)
+                        if nm not in unreadable:
+                            unreadable.append(nm)
+                if not item.get("pose_done") and pose_ok:
+                    try:
+                        item["pose"] = _pose_record(body.landmarks(p), item["size"])
+                        item["pose_done"] = True
+                    except Exception as e:  # noqa: BLE001
+                        log.warning("Dataset check: could not find the pose in %s: %s", p, e)
             cur[nm] = item
     finally:
         if pending:
@@ -599,7 +608,8 @@ def is_stale(report: dict, folder, exclude_dirs: list[Path] | None = None) -> bo
     files = list_images(folder, exclude_dirs)
     if len(files) != len(saved):
         return True
-    return any(saved.get(rel_of(folder, p)) != stamp_of(p) for p in files)
+    root = Path(folder).resolve()
+    return any(saved.get(rel_in(root, p) or p.name) != stamp_of(p) for p in files)
 
 
 def load_report(folder, exclude_dirs=None) -> dict | None:

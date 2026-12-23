@@ -13,7 +13,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import APP_NAME
+from .configdir import default_config_dir
 
 CONFIG_VERSION = 1
 
@@ -32,11 +32,6 @@ WSL_DEFAULT_PYTHON = "venv/bin/python"
 THEME_DARK = "dark"
 THEME_LIGHT = "light"
 THEMES = (THEME_DARK, THEME_LIGHT)
-
-
-def default_config_dir() -> Path:
-    base = os.environ.get("APPDATA") or str(Path.home())
-    return Path(base) / APP_NAME
 
 
 def _new_id() -> str:
@@ -333,7 +328,7 @@ class ConfigStore:
             self.profiles.append(Profile())
             return
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
+            data = json.loads(self.path.read_text(encoding="utf-8-sig"))   # with or without a BOM
             if not isinstance(data, dict):
                 raise ValueError("the file does not hold a JSON object")
             if "profiles" in data and not isinstance(data["profiles"], list):

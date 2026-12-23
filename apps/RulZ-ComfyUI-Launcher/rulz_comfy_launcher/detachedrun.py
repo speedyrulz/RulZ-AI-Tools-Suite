@@ -155,33 +155,60 @@ def parse_write_output(text: str) -> tuple[str, str]:
 
 
 def build_helper_script(run_dir: str, token: str, tail_lines: int | None, pid: int = 0, start: str = "",
-                        boot_id: str = "") -> str:
+                        boot_id: str = "", offset: int | None = None) -> str:
     """The helper that runs while the launcher runs (it dies with it): it follows the log on stdout and, on
     stderr, reports ``rcl-pid <pid> <start> <boot>`` once the server's pid is known and ``rcl-end <token>``
     once that process has gone (another start time or another boot id). ``tail_lines`` None follows the log
-    from its first line (a new start); a number shows only that many old lines (a re-attach)."""
+    from its first line (a new start); a number shows only that many old lines (a re-attach) and reports
+    ``rcl-pos <bytes>``, where in the file they begin. ``offset``: follow from that byte on instead (a new
+    reader goes on where the last one stopped)."""
     if not is_run_dir(run_dir) or not _TOKEN.fullmatch(token):
         raise ValueError("bad helper request")
-    first = "+1" if tail_lines is None else str(max(0, int(tail_lines)))
+    log = f'"$RCL_D/{LOG_NAME}"'
+    where: list[str] = []
+    if offset is not None:
+        first = f"-c +{int(offset) + 1}"
+    elif tail_lines is None:
+        first = "-n +1"
+    else:
+        # The size first, then the last lines up to there: the file may grow meanwhile.
+        where = [f"RCL_N=$(stat -c %s -- {log} 2>/dev/null || echo 0)",
+                 f'RCL_F=$((RCL_N - $(head -c "$RCL_N" -- {log} 2>/dev/null | tail -n {max(0, int(tail_lines))} '
+                 '| wc -c)))',
+                 "printf 'rcl-pos %s\\n' \"$RCL_F\" >&2"]
+        first = '-c "+$((RCL_F + 1))"'
     known = bool(pid) and bool(_DIGITS.fullmatch(start or "")) and is_boot_id(boot_id)
     lines = [
         f"RCL_D={shlex.quote(run_dir)}",
         f"RCL_B=$(cat {BOOT_ID_FILE} 2>/dev/null)",
+        *where,
         # --pid: tail also ends when this script does, whatever ends it.
-        f'tail -n {first} -F --pid=$$ -- "$RCL_D/{LOG_NAME}" 2>/dev/null &',
+        f'tail {first} -F -s 0.2 --pid=$$ -- {log} 2>/dev/null &',
         "RCL_T=$!",
+        # A pause without a new process: a read that times out on a pipe nothing is written to. Where that pipe
+        # cannot be made, sleep.
+        "exec {RCL_W}<> <(:)",
+        'rcl_pause() { read -r -t "$1" -u "$RCL_W" 2>/dev/null; [ $? -gt 128 ] || sleep 1; }',
         f"RCL_P={int(pid) if known else 0}",
         f"RCL_S={start if known else ''}",
         f"RCL_BO={boot_id if known else ''}",
         'if [ "$RCL_P" = 0 ]; then',
-        '  while [ ! -s "$RCL_D/pid" ]; do sleep 0.5; done',
+        '  while [ ! -s "$RCL_D/pid" ]; do rcl_pause 0.1; done',
         '  read -r RCL_P RCL_S RCL_BO < "$RCL_D/pid"',
         "fi",
         'case "$RCL_P" in ""|*[!0-9]*) RCL_P=0 ;; esac',
         "printf 'rcl-pid %s %s %s\\n' \"$RCL_P\" \"$RCL_S\" \"$RCL_BO\" >&2",
-        'while [ "$RCL_P" != 0 ] && [ -n "$RCL_S" ] && [ "$RCL_BO" = "$RCL_B" ] '
-        '&& [ "$(' + _START_TIME.format(pid="$RCL_P") + ')" = "$RCL_S" ]; do sleep 1; done',
-        "sleep 1",   # the last lines of the log reach tail first
+        # What _START_TIME reads (the 20th word after the process name), with bash alone: this runs 4 times a second
+        # as long as the server does, and sed and cut would be about four new processes each time.
+        "rcl_same() {",
+        "  local s",
+        '  IFS= read -r s 2>/dev/null < "/proc/$RCL_P/stat" || return 1',
+        "  s=${s##*) }",
+        "  set -- $s",
+        '  [ "${20}" = "$RCL_S" ]',
+        "}",
+        'while [ "$RCL_P" != 0 ] && [ -n "$RCL_S" ] && [ "$RCL_BO" = "$RCL_B" ] && rcl_same; do rcl_pause 0.25; done',
+        "rcl_pause 0.5",   # the last lines of the log reach tail first
         'kill "$RCL_T" 2>/dev/null',
         'wait "$RCL_T" 2>/dev/null',
         f"printf 'rcl-end %s\\n' {token} >&2",
@@ -220,6 +247,26 @@ def build_check_script(entries: list[tuple[int, int, str, str, str]]) -> str:
                      f"{shlex.quote(folder)}")
     lines.append("printf 'rcl-check-done\\n'")
     return "\n".join(lines) + "\n"
+
+
+LOG_REST = "rcl-log-rest"
+
+
+def build_log_rest_script(run_dir: str, offset: int | None, tail_lines: int | None, limit: int) -> str:
+    """Goes after a check script for one server (key 0): when that server is gone, prints ``rcl-log-rest``
+    and what its log holds after ``offset`` (None: what a first reader would show, see
+    ``build_helper_script``), at most the last ``limit`` lines."""
+    log = shlex.quote(f"{run_dir}/{LOG_NAME}")
+    if offset is None and tail_lines is not None:
+        limit = min(limit, tail_lines)
+    return (f"printf '{LOG_REST}\\n'\n"
+            f"tail -c +{int(offset or 0) + 1} -- {log} 2>/dev/null | tail -n {max(0, int(limit))}\n")
+
+
+def split_log_rest(text: str) -> tuple[str, str]:
+    """(the check's own output, the rest of the log) of a check with ``build_log_rest_script`` after it."""
+    check, _marker, rest = text.partition(f"\n{LOG_REST}\n")
+    return check + "\n", rest
 
 
 def parse_check_output(text: str) -> dict[int, tuple] | None:
@@ -366,6 +413,9 @@ class DetachedRecords:
         entry = self.servers.get(profile_id)
         if entry is None:
             return
+        if (self._blocked is None and not self.save_error
+                and all(name in entry and entry[name] == value for name, value in fields.items())):
+            return   # already in the file (a re-attach reports what the record says)
         entry.update(fields)
         self.save()
 

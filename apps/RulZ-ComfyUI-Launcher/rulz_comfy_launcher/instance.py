@@ -491,6 +491,13 @@ class InstanceManager(QObject):
         self._instances[profile_id] = inst
         return inst
 
+    def forget(self, profile_id: str) -> None:
+        """Let go of what is kept for a configuration that was deleted. Nothing happens while it is busy."""
+        if self.is_busy(profile_id):
+            return
+        self._drop_instance(profile_id)
+        self._auto_times.pop(profile_id, None)
+
     def _drop_instance(self, profile_id: str) -> None:
         """Forget an instance that is not active. Its signals are disconnected at once; the object itself
         is deleted only once the short wsl.exe calls it started have ended (deleting a running QProcess

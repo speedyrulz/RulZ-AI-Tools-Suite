@@ -1062,18 +1062,18 @@ describe('review fixes: clean up', () => {
     return { w, rec }
   }
 
-  it('holds the updater busy while sizing, so a switch or update cannot start', async () => {
+  it('holds the updater busy while it deletes, so a switch or update cannot start', async () => {
     const { w, rec } = cleanWorld()
     await w.settings.update({ engineBuilds: [...w.settings.get().engineBuilds, rec(10000)] })
     w.disk.add(join(CO, 'build-cuda-b10000'))
-    const sized = deferred<number>()
-    ;(w.disk.fs as { dirSize: (p: string) => Promise<number> }).dirSize = () => sized.promise
+    const trashing = deferred<void>()
+    ;(w.updater as unknown as { deps: UpdaterDeps }).deps.trash = () => trashing.promise
     const cleaning = w.updater.cleanup([join(CO, 'build-cuda-b10000')])
     await vi.waitFor(() => expect(w.updater.isBusy()).toBe(true))
     expect(await w.updater.switchTo({ kind: 'build', dir: w.NEW_DIR }, false)).toMatchObject({ ok: false, error: expect.stringMatching(/Clean up is running/) })
     await expect(w.updater.start({ build: 13171, addUpstream: false })).rejects.toThrow(/Clean up is running/)
     await expect(w.updater.cleanupList()).rejects.toThrow(/running/)
-    sized.resolve(1)
+    trashing.resolve()
     expect((await cleaning).removed).toEqual([join(CO, 'build-cuda-b10000')])
     expect(w.updater.isBusy()).toBe(false)
   })
@@ -1143,12 +1143,12 @@ describe('second review: engine-setting writes vs clean up', () => {
     const dir = join(CO, 'build-cuda-b10000')
     await w.settings.update({ engineBuilds: [...w.settings.get().engineBuilds, { ...readyRecord(dir, join(dir, 'bin', 'Release')), build: 10000 }] })
     w.disk.add(dir)
-    const sized = deferred<number>()
-    ;(w.disk.fs as { dirSize: (p: string) => Promise<number> }).dirSize = () => sized.promise
+    const trashing = deferred<void>()
+    ;(w.updater as unknown as { deps: UpdaterDeps }).deps.trash = () => trashing.promise
     const cleaning = w.updater.cleanup([dir])
     await vi.waitFor(() => expect(w.updater.status().cleaning).toBe(true))
     await expect(w.updater.guardEnginePathWrite(() => w.settings.update({ enginePath: join(dir, 'bin', 'Release') }))).rejects.toThrow(/Clean up is removing/)
-    sized.resolve(1)
+    trashing.resolve()
     expect((await cleaning).removed).toEqual([dir])
     expect(w.updater.status().cleaning).toBe(false)
   })

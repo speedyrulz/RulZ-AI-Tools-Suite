@@ -11,7 +11,7 @@ import { DropdownMenu, IconButton, Tooltip } from '../ui'
 import { exportItems } from './ConversationList'
 import { Composer, type ComposerHandle } from './Composer'
 import { HandoffDialogs, useHandoffTrigger } from './Handoff'
-import { MessageItem } from './MessageItem'
+import { MessageList } from './MessageList'
 import { PoolBanner, ReBanner } from './ReBanner'
 
 export function ChatView() {
@@ -20,7 +20,7 @@ export function ChatView() {
   const rename = useChat((s) => s.rename)
   const setHandoffConfirm = useChat((s) => s.setHandoffConfirm)
   const exportTraining = useChat((s) => s.exportTraining)
-  const handoffBusy = useChat((s) => s.handoff)
+  const handoffBusy = useChat((s) => !!s.handoff)
   const poolOwned = useChat((s) => isPoolChat(s, s.current?.id))
   const activeModelId = useModels((s) => s.activeModelId)
   useHandoffTrigger()
@@ -106,7 +106,7 @@ export function ChatView() {
         <IconButton
           label="Hand off to a new chat"
           onClick={() => setHandoffConfirm('manual')}
-          disabled={!current.messages.length || !!generation || !!handoffBusy}
+          disabled={!current.messages.length || !!generation || handoffBusy}
         >
           <Forward size={17} />
         </IconButton>
@@ -135,17 +135,14 @@ export function ChatView() {
         {current.messages.length === 0 ? (
           <EmptyState />
         ) : (
-          <div className="mx-auto max-w-3xl space-y-6 px-6 py-6">
-            {current.messages.map((m, i) => (
-              <MessageItem
-                key={m.id}
-                message={m}
-                isLast={i === current.messages.length - 1}
-                streaming={m.id === streamingId}
-                promptProgress={m.id === streamingId ? (generation?.promptProgress ?? null) : null}
-              />
-            ))}
-          </div>
+          <MessageList
+            key={current.id}
+            messages={current.messages}
+            streamingId={streamingId}
+            promptProgress={generation?.promptProgress ?? null}
+            scroller={scroller}
+            pinned={pinned}
+          />
         )}
       </div>
 

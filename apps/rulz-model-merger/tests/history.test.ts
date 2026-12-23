@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { DEFAULT_COMBINE_RECIPE, type CombineJob } from '@shared/combine'
 import { DEFAULT_EXTRACT_RECIPE, type ExtractJob } from '@shared/extract'
 import { HISTORY_MAX_ENTRIES, type HistoryFile } from '@shared/history'
 import type { LoraMergeJob } from '@shared/loraMerge'
@@ -42,6 +43,10 @@ const extract = (id: string, status: ExtractJob['status'] = 'done'): StoredEntry
   kind: 'extract',
   job: { id, recipe: { ...DEFAULT_EXTRACT_RECIPE, a: 'a', b: 'b' }, status, createdAt: 1, finishedAt: 2, progress: { done: 1, total: 2 }, error: null, output: null }
 })
+const combine = (id: string, status: CombineJob['status'] = 'done'): StoredEntry => ({
+  kind: 'combine',
+  job: { id, recipe: DEFAULT_COMBINE_RECIPE, status, createdAt: 1, finishedAt: 2, progress: { done: 1, total: 2 }, error: null, output: null }
+})
 
 const store = (now = () => 1234): HistoryStore => new HistoryStore({ dir, now })
 const readFileJson = async (): Promise<HistoryFile> => JSON.parse(await readFile(join(dir, 'history.json'), 'utf8')) as HistoryFile
@@ -74,6 +79,17 @@ describe('history store', () => {
     await s.remove('loraMerge', 'x1')
     expect(await s.list()).toHaveLength(1)
     await s.remove('extract', 'x1')
+    expect(await store().list()).toEqual([])
+  })
+
+  it('keeps merges of fine-tunes the same way', async () => {
+    for (const s of ['running', 'checking', 'saving'] as const) expect(await store().record(combine('c1', s))).toBe(false)
+    expect(await store().record(combine('c1'))).toBe(true)
+    const s = store()
+    expect(await s.list()).toMatchObject([{ kind: 'combine', job: { id: 'c1', progress: null } }])
+    await s.remove('extract', 'c1')
+    expect(await s.list()).toHaveLength(1)
+    await s.remove('combine', 'c1')
     expect(await store().list()).toEqual([])
   })
 

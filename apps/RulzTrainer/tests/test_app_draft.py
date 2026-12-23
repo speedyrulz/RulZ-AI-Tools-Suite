@@ -725,7 +725,7 @@ def test_notes_follow_the_state_not_the_last_handler(server):
     fresh = server.get()["fields"]["lr_alpha_scale"]
     assert not fresh["enabled"] and fresh["note"]
     assert server.change({"seed": 7})["fields"]["lr_alpha_scale"]["note"] == fresh["note"]
-    keel = server.change({"optimizer": "keel"})["fields"]
+    keel = server.change({"optimizer": "keel5"})["fields"]
     assert not keel["lr_scheduler"]["enabled"] and keel["lr_scheduler"]["note"].startswith("Automagic and Keel")
     sdxl = server.change({"model_preset": "SDXL-Base-1.0"})["fields"]
     assert not sdxl["block_swap"]["enabled"] and sdxl["block_swap"]["note"].startswith("Not available for SDXL")

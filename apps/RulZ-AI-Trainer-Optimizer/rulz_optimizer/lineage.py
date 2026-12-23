@@ -3,8 +3,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 import json
+import re
 import yaml
-from .runs import ProbePoint, Run, best_points, main_probes
+from .knowledge import load_yaml
+from .runs import ProbePoint, Run, best_points, main_probes, run_error
 from . import settings
 
 # The export log, in settings.config_dir() beside settings.json: one JSON line per exported next config.
@@ -121,9 +123,15 @@ def _holds_run(folder: Path) -> bool:
         return False
 
 
-def _config_job(folder: Path):
+def _config_job(folder: Path, wanted=None):
+    """The job_name in the folder's config.yaml. A plain `wanted` name (letters, digits, _ . -: written to YAML
+    as it is, unless its line has a \\ escape) that the text does not contain is answered with None without parsing."""
     try:
-        cfg = yaml.safe_load((folder / 'config.yaml').read_text(encoding='utf-8', errors='replace'))
+        text = (folder / 'config.yaml').read_text(encoding='utf-8', errors='replace')
+        if isinstance(wanted, str) and wanted not in text and re.fullmatch(r'[A-Za-z0-9_.-]+', wanted) \
+                and not re.search(r'job_name.*\\', text):
+            return None
+        cfg = load_yaml(text)
     except (OSError, ValueError, yaml.YAMLError):
         return None
     return cfg.get('job_name') if isinstance(cfg, dict) else None
@@ -147,13 +155,12 @@ def locate_parent_run(record: ExportRecord, candidates: list[Path] = (), exclude
         return direct
     for candidate in candidates:
         folder = Path(candidate)
-        if _same_folder(folder, exclude):
-            continue
         try:
-            if folder.name == record.parent_job or _config_job(folder) == record.parent_job:
-                return folder
+            matched = folder.name == record.parent_job or _config_job(folder, record.parent_job) == record.parent_job
         except OSError:
             continue
+        if matched and not _same_folder(folder, exclude):
+            return folder
     return None
 
 
@@ -220,5 +227,7 @@ def compare(parent: Run, child: Run, record: ExportRecord | None = None) -> Comp
             verdict = f'{word}: combined likeness {delta:+.1f} (best step {p_side.best_step} -> {c_side.best_step}).'
     if not child.finished:
         verdict += ' The new run is still going.'
+    elif run_error(child):
+        verdict += ' The new run stopped with an error.'
     return Comparison(p_side, c_side, deltas, _settings_diff(parent.config, child.config),
                       list(record.fixes) if record else [], verdict, child.finished)

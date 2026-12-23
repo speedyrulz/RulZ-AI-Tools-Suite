@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState } from 'react'
+import { Fragment, useMemo, useRef, useState } from 'react'
 import * as I from './icons'
 import { ApiError, runPath, sendJson } from './api'
 import { Dialog, ScrollBox } from './ui'
@@ -12,8 +12,8 @@ import { RemoteDownload } from './RemoteFile'
 import { remoteNotes } from './remoteModel'
 import type { SavedAnswer, SavedFile, StatusAnswer, TrimPlan } from './runTypes'
 
-/** The words of a pair's Send to RulZ Studio button (the same meaning as the server's refusal, rulztrainer/sendto.py PAIR). */
-export const STUDIO_PAIR_REASON = 'This is one of an expert pair, and RulZ Studio needs both files. Send to RulZ Studio cannot send a pair in this version: use Copy to ComfyUI for both.'
+/** The words of a pair's Send to RulZ Render button (the same meaning as the server's refusal, rulztrainer/sendto.py PAIR). */
+export const STUDIO_PAIR_REASON = 'This is one of an expert pair, and RulZ Render needs both files. Send to RulZ Render cannot send a pair in this version: use Copy to ComfyUI for both.'
 
 export const NO_FILES_REASON = 'The job folder now holds a later run; only the kept copies are here.'
 
@@ -80,8 +80,8 @@ function FileRow({ f, comfyui, studio, pair, busy, remote, onCopy, onStudio, onF
           : <a className="rz-btn rz-btn--secondary rz-btn--sm" href={f.url} download><I.Download className="rz-icon" aria-hidden />Download</a>}
         {comfyui && <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" disabled={busy} onClick={() => onCopy(f)}><I.Copy className="rz-icon" aria-hidden />Copy to ComfyUI</button>}
         {comfyui && studio && (pair
-          ? <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled title={STUDIO_PAIR_REASON}><I.Send className="rz-icon" aria-hidden />Send to RulZ Studio</button>
-          : <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={busy} title="Copy it into ComfyUI as Copy to ComfyUI does, then ask the launcher to open it in RulZ Studio" onClick={() => onStudio(f)}><I.Send className="rz-icon" aria-hidden />Send to RulZ Studio</button>)}
+          ? <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled title={STUDIO_PAIR_REASON}><I.Send className="rz-icon" aria-hidden />Send to RulZ Render</button>
+          : <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={busy} title="Copy it into ComfyUI as Copy to ComfyUI does, then ask the launcher to open it in RulZ Render" onClick={() => onStudio(f)}><I.Send className="rz-icon" aria-hidden />Send to RulZ Render</button>)}
         {comfyui && <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" aria-label="ComfyUI LoRA folder settings" title="ComfyUI LoRA folder settings" onClick={onFolder}><I.Settings className="rz-icon" aria-hidden /></button>}
       </td>
     </tr>
@@ -92,6 +92,9 @@ export function FilesView({ answer, isLive }: { answer: StatusAnswer; isLive: bo
   const id = answer.canonical
   const saved = useRunRoute<SavedAnswer>(id, '/saved', answer.files)
   const [keep, setKeep] = useState(3)
+  /** The number as it is now: a plan that comes for another one is not shown (its button moves files by the number now). */
+  const keepNow = useRef(keep)
+  keepNow.current = keep
   const [plan, setPlan] = useState<TrimPlan | null>(null)
   const [busy, setBusy] = useState(false)
   const [conflict, setConflict] = useState<{ name: string; text: string; studio?: boolean } | null>(null)
@@ -139,7 +142,7 @@ export function FilesView({ answer, isLive }: { answer: StatusAnswer; isLive: bo
       setBusy(false)
     }
   }
-  // Send to RulZ Studio: the same copy (the same folder, replace question and notes), then a request to the launcher
+  // Send to RulZ Render: the same copy (the same folder, replace question and notes), then a request to the launcher
   const sendStudio = async (name: string, how?: 'replace' | 'both') => {
     setBusy(true)
     try {
@@ -147,7 +150,7 @@ export function FilesView({ answer, isLive }: { answer: StatusAnswer; isLive: bo
       const t = copyToast(r, name)
       toast(t.main)
       if (t.note) toast(t.note, 'info')
-      toast(r?.message ?? 'Asked the launcher to open this in RulZ Studio')
+      toast(r?.message ?? 'Asked the launcher to open this in RulZ Render')
       setConflict(null)
     } catch (e) {
       if (e instanceof ApiError && e.code === 'comfyui_folder') setFolderDlg({ retry: { name, how, studio: true } })
@@ -164,7 +167,8 @@ export function FilesView({ answer, isLive }: { answer: StatusAnswer; isLive: bo
   const makePlan = async () => {
     setBusy(true)
     try {
-      setPlan(await sendJson<TrimPlan>('POST', runPath(id, '/trim'), { keep, apply: false }))
+      const p = await sendJson<TrimPlan>('POST', runPath(id, '/trim'), { keep, apply: false })
+      if (keepNow.current === keep) setPlan(p)
     } catch (e) {
       toast(errText(e), 'error')
     } finally {
@@ -257,7 +261,7 @@ export function FilesView({ answer, isLive }: { answer: StatusAnswer; isLive: bo
       {conflict && (
         <Dialog
           title="A different file is already there"
-          desc={`${conflict.text} Replace it, keep both (the new copy gets a number), or cancel.${conflict.studio ? ' The copy is sent to RulZ Studio under the name it gets.' : ''}`}
+          desc={`${conflict.text} Replace it, keep both (the new copy gets a number), or cancel.${conflict.studio ? ' The copy is sent to RulZ Render under the name it gets.' : ''}`}
           onClose={() => setConflict(null)}
           foot={<>
             <button type="button" className="rz-btn rz-btn--secondary" onClick={() => setConflict(null)}>Cancel</button>

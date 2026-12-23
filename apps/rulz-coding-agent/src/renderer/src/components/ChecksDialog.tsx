@@ -3,14 +3,9 @@ import { useCallback, useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import type { SavedCheckInfo } from '@shared/types'
 import { errorMessage, invoke } from '../lib/api'
+import { formatWhen } from '../lib/format'
 import { useWorkspace } from '../stores/workspace'
 import { Badge, Button, Dialog } from './ui'
-
-const when = (ts: number): string => {
-  const d = new Date(ts)
-  const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
-  return d.toDateString() === new Date().toDateString() ? `today, ${time}` : `${d.toLocaleDateString([], { day: 'numeric', month: 'short' })}, ${time}`
-}
 
 const pageText = (c: SavedCheckInfo): string => (c.pageKind === 'server' ? `${c.page} on your app's server` : c.page)
 
@@ -22,7 +17,7 @@ function LastResult({ check }: { check: SavedCheckInfo }) {
   return (
     <span className="flex min-w-0 items-center gap-1.5" title={last.detail}>
       <Badge tone={tone}>{label}</Badge>
-      <span className="truncate">{when(last.at)}</span>
+      <span className="truncate">{formatWhen(last.at, 'today')}</span>
     </span>
   )
 }
@@ -34,7 +29,10 @@ function LastResult({ check }: { check: SavedCheckInfo }) {
 export function ChecksDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const project = useWorkspace((s) => s.project)
   const running = useWorkspace((s) => s.running)
-  const tasks = useWorkspace((s) => s.tasks)
+  // Changes when a task or one of its steps ends or is undone, not with every piece of command output (which replaces the tasks too).
+  const changes = useWorkspace((s) =>
+    open ? s.tasks.map((t) => `${t.id}:${t.outcome}:${t.undone ? 1 : 0}:${t.steps.filter((x) => x.status !== 'running' && x.status !== 'waiting').length}`).join('|') : ''
+  )
   const [checks, setChecks] = useState<SavedCheckInfo[] | null>(null)
   const [confirm, setConfirm] = useState<SavedCheckInfo | null>(null)
 
@@ -47,11 +45,11 @@ export function ChecksDialog({ open, onOpenChange }: { open: boolean; onOpenChan
     }
   }, [project])
 
-  // Read again when it opens and whenever a task ends or Undo changes the tasks (checks are saved, run and undone with them).
+  // Read again when it opens, whenever a step or a task ends and when Undo changes the tasks (checks are saved, run and undone with them).
   useEffect(() => {
     if (open) void load()
     else setConfirm(null)
-  }, [open, running, tasks, load])
+  }, [open, running, changes, load])
 
   const run = async (ids?: string[]): Promise<void> => {
     if (!project) return
@@ -121,7 +119,7 @@ export function ChecksDialog({ open, onOpenChange }: { open: boolean; onOpenChan
             No saved checks yet. When I get a feature of a web app working, I save a short check for it here.
           </p>
         )}
-        {list.map((c) => (
+        {open && list.map((c) => (
           <div key={c.id} className="flex items-center gap-3 rounded-lg px-3 py-2.5 hover:bg-hover" data-testid="check-row">
             <div className="min-w-0 flex-1">
               <span className="block truncate text-[14px]">{c.name}</span>

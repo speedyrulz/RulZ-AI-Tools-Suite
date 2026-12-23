@@ -1,17 +1,14 @@
-import { useEffect, useState } from 'react'
-import { App as CapacitorApp } from '@capacitor/app'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { Toaster } from 'sonner'
 import { ApprovalSheet } from './components/ApprovalSheet'
 import { LinkBanner } from './components/LinkStatus'
 import { ShareHost } from './components/ShareHost'
 import { Button, Sheet } from './components/ui'
 import { parsePairingLink, type Computer } from './lib/computers'
-import { link } from './lib/remote'
-import { isNative, loadPrefStrict, onBackButton, onPairingLink, onResume, savePrefStrict } from './lib/native'
+import { link, RESUME_CHECK_TIMEOUT_MS } from './lib/remote'
+import { loadPrefStrict, onActiveChange, onBackButton, onPairingLink, onResume, savePrefStrict } from './lib/native'
 import { Computers, Connecting } from './pages/Computers'
 import { Projects } from './pages/Projects'
-import { Settings } from './pages/Settings'
-import { Workspace } from './pages/Workspace'
 import { useAlerts } from './stores/alerts'
 import { browseBack } from './stores/browse'
 import { isDarkTheme, useApp } from './stores/app'
@@ -20,6 +17,10 @@ import { useModes } from './stores/modes'
 import { useUi } from './stores/ui'
 import { allLinks, setAppActive } from './stores/watchers'
 import { useWorkspace } from './stores/workspace'
+
+// Not needed for the first screen, and Workspace brings the Markdown reader and the code colours: loaded right after it (main.tsx).
+const Workspace = lazy(() => import('./pages/Workspace').then((m) => ({ default: m.Workspace })))
+const Settings = lazy(() => import('./pages/Settings').then((m) => ({ default: m.Settings })))
 
 let started = false
 
@@ -159,7 +160,11 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
 
   // After every (re)connection, load everything again: things may have changed while away.
   link.onState((s) => {
-    if (s.kind !== 'connected') return
+    if (s.kind !== 'connected') {
+      // "Loading the model" ends without a word when it ends while away, and another computer never says it.
+      useApp.setState({ activity: 'idle' })
+      return
+    }
     void useApp.getState().resync()
     void useWorkspace.getState().resync()
     refreshModes(true)
@@ -173,13 +178,14 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
     setAppActive(isActive)
   }
   useWorkspace.subscribe(updateBackoff)
-  if (isNative) void CapacitorApp.addListener('appStateChange', ({ isActive }) => setActive(isActive))
-  else document.addEventListener('visibilitychange', () => setActive(document.visibilityState === 'visible'))
+  onActiveChange(setActive)
   onResume(() => {
     setActive(true)
     // Every connection: a refused one (wrong code, locked) stays as it is, the others reconnect or check they still work.
-    for (const l of allLinks()) void l.check()
+    for (const l of allLinks()) void l.check(RESUME_CHECK_TIMEOUT_MS)
     refreshModes(false)
+    // They may have been changed on the computer meanwhile.
+    void useApp.getState().refreshSettings()
   })
   onPairingLink((url) => {
     // A tapped notification (rulzagent://open/project?c=<computer>): choose that computer and go to its project; a pending approval shows itself.
@@ -242,7 +248,7 @@ export function App() {
 
   return (
     <>
-      {page}
+      <Suspense fallback={<div className="h-full" />}>{page}</Suspense>
       {ready && currentId && <LinkBanner />}
       {ready && currentId && <ApprovalSheet />}
       {loaded && <ShareHost />}

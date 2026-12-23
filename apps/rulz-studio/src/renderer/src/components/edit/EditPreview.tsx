@@ -1,4 +1,5 @@
 import { ImageIcon } from 'lucide-react'
+import { FreeMemoryButton } from '../FreeMemoryButton'
 import { api } from '../../lib/api'
 import { STATE_LABELS, jobFraction, stateTone } from '../../lib/jobs'
 import { batchResults, useCreate } from '../../stores/create'
@@ -50,6 +51,7 @@ export function EditPreview() {
         {job && (
           <div className="space-y-1.5">
             <ProgressBar value={jobFraction(job)} />
+            <FreeMemoryButton job={job} />
             <div className="flex justify-between text-xs text-faint tabular-nums">
               <span>{job.progress ? `Step ${job.progress.value} of ${job.progress.max}` : (job.waitReason ?? '')}</span>
               {job.error && <span className="text-danger-text">{job.error}</span>}

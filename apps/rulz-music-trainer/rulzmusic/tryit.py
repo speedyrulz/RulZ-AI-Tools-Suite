@@ -104,7 +104,7 @@ def check_request(req: Any) -> dict[str, Any]:
 
 
 def run_config(run: Path):
-    from .train import RunConfig
+    from .runsettings import RunConfig
 
     path = run / "run_config.json"
     if path.is_file():
@@ -135,7 +135,8 @@ def local_model(model: dict, device: str, hf_cache_dir: str) -> dict:
         if out.get(key) and not Path(str(out[key])).is_dir():
             out.pop(key)
     out["device"] = device
-    out["gradient_checkpointing"] = False
+    if "gradient_checkpointing" in out:  # Stable Audio 3 has no such setting; without gradients it does nothing anyway
+        out["gradient_checkpointing"] = False
     if hf_cache_dir:
         out["hf_cache_dir"] = hf_cache_dir
     return out
@@ -221,7 +222,8 @@ def render_job(job: str | Path, build=None) -> dict:
                     if callable(close):
                         close()
         stage.set_strength(1.0)
-        status.write(state="done", finished=time.time())
+        cut = (job / STOP_FILE).exists() and len(status.data["renders"]) < status.data["total"]
+        status.write(state="stopped" if cut else "done", finished=time.time())
     except Exception as e:  # noqa: BLE001
         log.error("Try it failed: %s", e)
         log.debug("%s", traceback.format_exc())

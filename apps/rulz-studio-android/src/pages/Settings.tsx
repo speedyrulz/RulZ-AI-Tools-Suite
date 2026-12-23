@@ -51,7 +51,7 @@ function Notifications() {
       )}
       {prefs.finished && (permission === 'denied' || problem) && (
         <div className="space-y-2 rounded-lg border border-warn/40 bg-warn/10 p-3 text-[14px] text-warn">
-          <p>{problem || "Notifications are turned off for RulZ Studio in Android's settings."}</p>
+          <p>{problem || "Notifications are turned off for RulZ Render in Android's settings."}</p>
           {isNative && (
             <Button size="sm" onClick={openNotificationSettings}>
               Open notification settings
@@ -63,7 +63,7 @@ function Notifications() {
       {backgroundError && <p className="text-[13px] text-danger">{backgroundError}</p>}
       {prefs.finished && isNative && prefs.background && unrestricted === false && (
         <div className="space-y-2 text-[13px] text-muted">
-          <p>If notifications stop after the phone has been locked a while, let RulZ Studio run without battery limits.</p>
+          <p>If notifications stop after the phone has been locked a while, let RulZ Render run without battery limits.</p>
           <Button size="sm" onClick={openBatterySettings}>
             Battery settings
           </Button>
@@ -108,7 +108,7 @@ export function Settings() {
         <div className="mx-auto max-w-lg space-y-5 px-4 py-5">
           <Notifications />
 
-          <Section title="This phone" hint="These are kept on this phone. The app never changes RulZ Studio's settings on the computer.">
+          <Section title="This phone" hint="These are kept on this phone. The app never changes RulZ Render's settings on the computer.">
             <Field label="Look">
               <div className="flex flex-wrap gap-1.5">
                 {THEMES.map((t) => (
@@ -131,7 +131,7 @@ export function Settings() {
                 )}
               </div>
             </Field>
-            <p className="text-[12px] text-faint">RulZ Studio for Android {__APP_VERSION__}</p>
+            <p className="text-[12px] text-faint">RulZ Render for Android {__APP_VERSION__}</p>
           </Section>
         </div>
       </div>

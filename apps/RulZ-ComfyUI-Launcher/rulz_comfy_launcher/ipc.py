@@ -38,6 +38,9 @@ class _Connection(QObject):
         super().__init__(owner)
         self.owner = owner
         self.socket = socket
+        # The connection owns its socket. Left as a child of the server, PySide keeps the socket's Python object
+        # until the server itself goes: one for every command.
+        socket.setParent(self)
         self.buffer = b""
         self.confirmed = False    # the first bytes were "RCL1 "
         self.done = False         # the message was handled (or refused); later bytes are ignored
@@ -204,6 +207,7 @@ class ControlServer(QObject):
                 break
             if len(self._connections) >= self.max_connections:
                 socket.abort()
+                socket.setParent(None)   # else the server keeps its Python object (see the connection)
                 socket.deleteLater()
                 continue
             socket.setReadBufferSize(MAX_LINE + 1)   # Qt never holds more unread bytes than one line

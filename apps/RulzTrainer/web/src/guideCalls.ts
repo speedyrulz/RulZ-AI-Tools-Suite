@@ -26,11 +26,6 @@ export function answerNote(draft: Draft | undefined, fallback: string): void {
   showNote({ tone: warn ? 'warn' : 'ok', message: draft?.undo?.what || fallback, lines: notices.map(lineOf), lists: [], undo: true })
 }
 
-/** A call that did not work, as the page's note (`keys` of a `no_offer` refusal are named). */
-export function refusalNote(r: Extract<Call<unknown>, { ok: false }>): void {
-  showNote({ tone: 'error', message: r.message, lines: [], lists: [] })
-}
-
 // ---------------------------------------------------------------- recipes
 
 interface RecipesState {

@@ -65,9 +65,13 @@ def test_load_of_the_repos_example_appends_nothing(run):
     # stage2 _min / _max step limits; 394 before 4.120.0's module_dropout; 395 before 4.122.0's five mgit_ settings;
     # 400 before keel_lookahead_step_up and keel_lookahead_holdout_band; 402 before holdout_percent;
     # 403 before 4.127.0's nvfp4_stabilizer_rank, nvfp4_fused_lora and three high_noise_ settings; 408 before 4.141.0's
-    # step_up_holdout; 409 before 4.149.0's own unit for each interval (six new, the example names two, every_unit gone)
-    assert ". 413 newer options use their defaults: preset, experiment," in s["status"]
-    assert s["status"].endswith(" and 401 more")
+    # step_up_holdout; 409 before 4.149.0's own unit for each interval (six new, the example names two, every_unit gone);
+    # 416 before 4.159.0 removed Automagic 4's four settings; 413 before 4.158.0's ffn_chunk_rows,
+    # audio_preservation_weight and audio_preservation_every; 412 before 4.168.0's keel_history and
+    # automagic_depth_rates; 414 before 4.169.0's automagic_taper and automagic_taper_to;
+    # 416 before 4.170.0's automagic_momentum
+    assert ". 417 newer options use their defaults: preset, experiment," in s["status"]
+    assert s["status"].endswith(" and 405 more")
 
 
 def test_load_of_a_file_that_cannot_be_written_says_so(run):
@@ -188,6 +192,14 @@ def test_save_writes_only_a_yaml_or_yml_file(run):
     txt, upper = one(run, "save_txt"), one(run, "save_upper_ext")
     assert txt["status"] == "Save a config as a .yaml or .yml file." and txt["asked"] == [] and not txt["exists"]
     assert upper["status"] == f"Saved <tmp>{os.sep}X.YAML" and upper["written"]
+
+
+def test_a_save_that_cannot_be_written_says_so(run):
+    train, wizard, bad = one(run, "save_blocked"), one(run, "wizard_save_blocked"), one(run, "save_invalid")
+    assert train["status"].startswith(f"Could not save <tmp>{os.sep}blocker{os.sep}saved.yaml: ")
+    assert [kind for kind, _ in train["notices"]] == [kind for kind, _ in wizard["notices"]] == ["negative"]
+    assert wizard["notices"][0][1].startswith(f"Could not save <tmp>{os.sep}wiz_blocker{os.sep}saved.yaml: ")
+    assert bad["status"] == "A setting is invalid: could not convert string to float: 'abc'"
 
 
 def test_the_wizards_save_config(run):

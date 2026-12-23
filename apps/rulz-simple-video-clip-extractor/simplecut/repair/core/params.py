@@ -50,6 +50,7 @@ class PerspectiveParams:
     hv_ratio: int = 0               # -100..100
     lines: list = field(default_factory=list)   # lines/points for the current mode
     auto_angles: Optional[list] = None          # [pitch, yaw, roll] found by auto mode
+    drawn_mode: str = ""            # auto mode: the mode `lines` were drawn in ("" = none)
 
 
 @dataclass

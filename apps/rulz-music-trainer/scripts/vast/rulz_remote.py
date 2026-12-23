@@ -85,6 +85,8 @@ VASTAI_TIMEOUT = 120  # seconds for one vastai CLI call: a hung API request must
 UPLOAD_MARK = ".rulz_upload"  # in a dataset sent by rulz_fleet.py: dataset_digest() of what was sent
 # MT: a dataset's stems folder travels (its *.flac and *.stems.json only); every other hidden file or folder stays here
 STEMS_DIR = ".rulz_stems"  # rulzmusic.prep.stems.STEMS_DIR (music_plan.STEMS_DIR)
+PREP_DIR = ".rulz_prep"  # rulzmusic.prep.store.STORE_DIR: only the lyric timings in it travel (section crops read them)
+TIMING_SUFFIX = ".timing.json"  # rulzmusic.prep.timing.SUFFIX
 ENV_INSTANCE = "RULZMUSIC_VAST_INSTANCE"  # MT: RT's RULZ_VAST_INSTANCE / RULZ_VAST_DIR would aim at RT's instance
 ENV_DIR = "RULZMUSIC_VAST_DIR"
 ENV_KEY = music_identity.VAST_KEY_ENV  # MT: RULZMUSIC_VAST_KEY, the same variable rulz_market reads
@@ -98,13 +100,16 @@ def stems_file(name: str) -> bool:
 def travels(rel_parts, is_dir: bool = False) -> bool:
     """MT: whether a path below a sent dataset (its parts, the dataset's own name left out) goes with it: nothing hidden,
     except the dataset's own .rulz_stems folder (directly inside it), its subfolders, and the stems in them (*.flac,
-    *.stems.json). The same set as music_plan._inventory counts, and one rule for send(hidden=False) and
-    dataset_digest, so a digest never differs from what was sent. .rulz_cache, .rulz_prep and .rulz_dataset.json stay."""
+    *.stems.json), and the lyric timings (*.timing.json) directly in its .rulz_prep. The same set as music_plan._inventory counts, and one rule for send(hidden=False) and
+    dataset_digest, so a digest never differs from what was sent. .rulz_cache, the rest of .rulz_prep and .rulz_dataset.json
+    stay."""
     parts = [p for p in rel_parts if p not in ("", ".")]
     if not parts:
         return True
     if parts[0] == STEMS_DIR:
         return is_dir or (len(parts) >= 2 and stems_file(parts[-1]))
+    if parts[0] == PREP_DIR:
+        return len(parts) == 1 if is_dir else len(parts) == 2 and parts[1].endswith(TIMING_SUFFIX)
     return not any(p.startswith(".") for p in parts)
 
 
@@ -603,12 +608,11 @@ def fleet_move_in_progress() -> dict | None:
 def cmd_pull(args) -> int:
     """Copy a job's files here. Files already here at the same size are skipped, so this can repeat during a run."""
     if not args.dest and fleet_move_in_progress():
-        raise SystemExit("The downloads folder is being moved (from the WebUI's Fleet page). Try again when that is "
-                         "done, or pass --dest.")
+        raise SystemExit("The downloads folder is being moved. Try again when that is done, or pass --dest.")
     root = pulls_root()
     if not args.dest and root != PULLS and not root.is_dir():
-        raise SystemExit(f"The downloads folder {root} was not found (is the drive connected?). Change it on the "
-                         "WebUI's Fleet page, or pass --dest.")
+        raise SystemExit(f"The downloads folder {root} was not found (is the drive connected?). Connect "
+                         "it, or pass --dest.")
     dest = Path(args.dest) if args.dest else root / str(args.remote.conn["id"])
     # MT: removed the LoRA tests' --tests download
     extra = [a for what in args.what or [] for a in ("--what", what)]

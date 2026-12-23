@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { versionLabel } from '../../lib/guidedScene'
 import { trimContext, wordDiff } from '../../lib/wordDiff'
 import { useGuidedScene } from '../../stores/guidedScene'
+import { DiffText } from '../DiffText'
 import { Badge, Button, Sheet } from '../ui'
 import { Line, useScene } from './SceneSheet'
 
@@ -44,19 +45,7 @@ export function VersionsSheet() {
               <Line>Loading…</Line>
             ) : (
               <p className="rounded-2xl border border-border bg-panel p-3 text-[14.5px] leading-relaxed whitespace-pre-wrap">
-                {parts.map((p, i) =>
-                  p.kind === 'same' ? (
-                    <span key={i}>{p.text}</span>
-                  ) : p.kind === 'add' ? (
-                    <ins key={i} className="rounded bg-ok/15 text-ok no-underline">
-                      {p.text}
-                    </ins>
-                  ) : (
-                    <del key={i} className="rounded bg-danger/10 text-danger">
-                      {p.text}
-                    </del>
-                  )
-                )}
+                <DiffText parts={parts} />
               </p>
             )}
             <Line tone="faint">Red text is only in the version you picked; green text is only in the version being shown.</Line>

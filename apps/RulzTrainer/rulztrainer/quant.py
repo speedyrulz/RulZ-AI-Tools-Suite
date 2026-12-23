@@ -57,6 +57,8 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from . import compiling
+
 log = logging.getLogger("rulztrainer")
 FORMATS = ("none", "int8", "int8_convrot", "nvfp4")
 INT8_BACKWARDS = ("bf16", "int8")
@@ -79,6 +81,14 @@ F8_E4M3_MAX = 448.0
 E2M1_VALUES = torch.tensor([0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0])
 _E2M1_LUT = torch.cat([E2M1_VALUES, -E2M1_VALUES])
 _HADAMARD: dict[int, torch.Tensor] = {}
+
+
+def _no_compile(fn):
+    """torch.compiler.disable(fn), which loads torch.compile's code (torch._dynamo: 800 modules, 1-2 s). The WebUI
+    (compiling.LAZY) reads this module only to count an adapter's weights: there, torch's own form of it that loads
+    that code at the function's first call."""
+    lazy = getattr(torch, "_disable_dynamo", None) if compiling.LAZY else None  # (a private name: it may go)
+    return (lazy or torch.compiler.disable)(fn)
 
 
 def _ceil_div(a: int, b: int) -> int:
@@ -108,7 +118,7 @@ def hadamard(size: int) -> torch.Tensor:
 _HADAMARD_DEV: dict[tuple, torch.Tensor] = {}
 
 
-@torch.compiler.disable
+@_no_compile
 def _build_hadamard_on(key: tuple) -> torch.Tensor:
     # built eagerly even inside a torch.compile'd block: traced, the CPU construction would put CPU ops into the
     # graph, which Inductor can only compile with a C++ compiler (MSVC on Windows)
@@ -683,7 +693,7 @@ if HAS_TRITON:
     # The launch wrappers are opaque to torch.compile (graph break around them, run eagerly): Dynamo's tracing of a
     # triton launch with dynamic shapes fails (torch 2.14: "SymNodeVariable has no attribute value"), and a failure
     # there would switch USE_TRITON off for the whole process.
-    @torch.compiler.disable
+    @_no_compile
     def _quantize_act_int8_triton(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         if x.stride(1) != 1:
             x = x.contiguous()
@@ -698,7 +708,7 @@ if HAS_TRITON:
                                     SINGLE_TILE=k <= block, BLOCK_K=block, num_warps=8 if block >= 2048 else 4)
         return q, scale
 
-    @torch.compiler.disable
+    @_no_compile
     def _rescale_triton(y_i32: torch.Tensor, row_scale: torch.Tensor, col_scale: torch.Tensor | None,
                         dtype) -> torch.Tensor:
         if y_i32.stride(1) != 1:
@@ -759,7 +769,7 @@ if HAS_TRITON:
         v = v + lora * lora_scale
         tl.store(out_ptr + rm[:, None] * som + rn[None, :], v.to(out_ptr.dtype.element_ty), mask=mask)
 
-    @torch.compiler.disable
+    @_no_compile
     def _rescale_lora_triton(y_i32: torch.Tensor, row_scale: torch.Tensor, col_scale: torch.Tensor,
                              bias: torch.Tensor | None, hd: torch.Tensor, up: torch.Tensor, lora_scale: float,
                              dtype) -> torch.Tensor:
@@ -849,7 +859,7 @@ if HAS_TRITON:
         tl.store(o_ptr + rm[:, None] * som + rk[None, :], out.to(o_ptr.dtype.element_ty),
                  mask=(rm[:, None] < M) & (rk[None, :] < K))
 
-    @torch.compiler.disable
+    @_no_compile
     def _int8_grad_mm_triton(g_i8: torch.Tensor, g_scale: torch.Tensor, qdata: torch.Tensor, dtype,
                              k_major: bool | None = None,
                              lora: tuple[torch.Tensor, torch.Tensor] | None = None) -> torch.Tensor:
@@ -926,7 +936,7 @@ if HAS_TRITON:
         tl.store(dst_ptr + cc[:, None].to(tl.int64) * s_dst + rr[None, :], tl.trans(tile),
                  mask=(cc[:, None] < C) & (rr[None, :] < R))
 
-    @torch.compiler.disable
+    @_no_compile
     def _transpose_i8_triton(src: torch.Tensor, rows: int = _T8_ROWS, cols: int = _T8_COLS,
                              num_warps: int = 4) -> torch.Tensor:
         """src [R, C] (contiguous along C, any one-byte dtype) -> a new contiguous [C, R] tensor."""
@@ -987,7 +997,7 @@ if HAS_TRITON:
     # small tiles keep pass 2's re-read of x inside L2 and give the SMs ~1000 programs for a 4096-token call
     _ROT_QUANT_ROWS = 4
 
-    @torch.compiler.disable
+    @_no_compile
     def _rotate_quantize_act_int8_triton(x: torch.Tensor, group: int) -> tuple[torch.Tensor, torch.Tensor]:
         if x.dtype not in (torch.bfloat16, torch.float16):
             raise TypeError(f"fused rotate+quantize needs a bf16/fp16 input, got {x.dtype}")
@@ -1035,7 +1045,7 @@ if HAS_TRITON:
         omask = (rows[:, None] < R) & (cols[None, :] < C)
         tl.store(out_ptr + rows[:, None] * stride_o + cols[None, :], vals.to(out_ptr.dtype.element_ty), mask=omask)
 
-    @torch.compiler.disable
+    @_no_compile
     def _dequantize_nvfp4_triton(packed, block_scales, per_tensor_scale, orig_shape, dtype) -> torch.Tensor:
         rows, cols = orig_shape
         nb = packed.shape[1]
@@ -1121,7 +1131,7 @@ if HAS_TRITON:
         tl.store(s_ptr + _swizzled_offset(rows[:, None], gcols[None, :], n_col_blocks), s8,
                  mask=(rows[:, None] < M) & (gcols[None, :] < K // 16))
 
-    @torch.compiler.disable
+    @_no_compile
     def _quantize_act_nvfp4_triton(x: torch.Tensor, stochastic: bool = False, seed: int = 0):
         if x.stride(1) != 1:
             x = x.contiguous()
@@ -1198,7 +1208,7 @@ if HAS_TRITON:
 
     _WT_DTYPES = {torch.bfloat16: 0, torch.float16: 1, torch.float32: 2}
 
-    @torch.compiler.disable
+    @_no_compile
     def _nvfp4_weight_t_triton(qw: "QuantWeight", dtype, g: torch.Tensor | None = None, block_k: int = 32,
                                groups: int = 4, num_warps: int = 4):
         # block_k 32 / groups 4: the fastest tile on an RTX 5090 for every Krea 2 weight (scripts/bench_i8_grad.py,
@@ -1306,7 +1316,7 @@ if HAS_TRITON:
         tl.store(h_ptr + rows[:, None] * stride_h + rr[None, :], acc.to(h_ptr.dtype.element_ty),
                  mask=(rows[:, None] < M) & (rr[None, :] < R))
 
-    @torch.compiler.disable
+    @_no_compile
     def _quantize_act_nvfp4_proj_triton(x: torch.Tensor, p_rk: torch.Tensor, stochastic: bool = False, seed: int = 0):
         """(_quantize_act_nvfp4_triton(x, stochastic, seed), x @ p_rk^T) from one kernel; p_rk [R, K] (any strides) in
         x's dtype; the projection [M, R] in x's dtype."""
@@ -1379,7 +1389,7 @@ if HAS_TRITON:
         tl.store(out_ptr + rm[:, None] * som + rn[None, :], v.to(out_ptr.dtype.element_ty),
                  mask=(rm[:, None] < M) & (rn[None, :] < N))
 
-    @torch.compiler.disable
+    @_no_compile
     def _nvfp4_gemm_triton(a, a_scales, a_g, b, b_scales, b_g, n: int, dtype, bias=None, lr=None) -> torch.Tensor:
         """nvfp4_gemm on the triton kernel: lr = (h [M, R], l [n, R]) in `dtype` or None."""
         m, kh = a.shape
@@ -2147,7 +2157,7 @@ def _wt_store(qw: "QuantWeight", fp, dtype, out, keep: bool) -> None:
             e["wt"] = (dtype, out)
 
 
-@torch.compiler.disable
+@_no_compile
 def nvfp4_weight_t(qw: "QuantWeight", dtype, keep: bool = False):
     """W^T [K, N] of an NVFP4 weight requantized along N for the fp4 backward: (packed uint8 [K, N/2], swizzled e4m3
     block scales, fp32 per-tensor scale [1]), bit-identical to _nvfp4_weight_t_unfused. One fused kernel from the stored
@@ -2343,7 +2353,7 @@ def _nvfp4_gemm_unfused(a, a_scales, a_g, b, b_scales, b_g, n: int, dtype, bias=
     return y
 
 
-@torch.compiler.disable  # (its first-call check reads a value back and keeps per-process state: run eagerly)
+@_no_compile  # (its first-call check reads a value back and keeps per-process state: run eagerly)
 def nvfp4_gemm(a, a_scales, a_g, b, b_scales, b_g, n: int, dtype, bias=None, lr=None,
                check: str | None = None) -> torch.Tensor:
     """(a x b^T)[:, :n] * a_g * b_g (+ bias) (+ h @ l^T) in `dtype`, lr = (h [M, R], l [n, R]) in `dtype`: a and b

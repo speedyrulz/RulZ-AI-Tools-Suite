@@ -162,6 +162,14 @@ export function SettingsPage() {
             </div>
           )}
           <EngineUpdateSection />
+          {info?.decensorDir && (
+            <div className="mt-3 flex items-center gap-2 text-xs text-muted">
+              Decensor maps: <span className="font-mono">{info.decensorDir}</span>
+              <Button size="sm" variant="ghost" onClick={() => void invoke('shell:openPath', info.decensorDir!)}>
+                <FolderOpen size={12} /> Open folder
+              </Button>
+            </div>
+          )}
         </Card>
 
         <Card id="models" title="Models" description="Folder scanned (recursively) for .gguf files. Changes are picked up automatically.">

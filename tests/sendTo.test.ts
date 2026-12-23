@@ -163,7 +163,7 @@ describe('the question', () => {
     expect(ask({ paths: ['F:\\a.jpg', 'F:\\b.jpg'] }).message).toContain('2 pictures from F:\\ in')
     expect(ask({ from: 'image-organizer', kind: 'folder', paths: ['F:\\cats'] }).message).toBe('RulZ Image Organizer wants to open the folder F:\\cats in RulZ Image Preparer.')
     const lora = ask({ from: 'rulz-trainer', to: 'rulz-studio', kind: 'lora', paths: ['F:\\out\\x.safetensors'], lora: 'krea2/x.safetensors' })
-    expect(lora.message).toBe('RulZ AI Trainer wants to open the LoRA krea2/x.safetensors in RulZ Studio.')
+    expect(lora.message).toBe('RulZ AI Trainer wants to open the LoRA krea2/x.safetensors in RulZ Render.')
     expect(lora.detail).toContain('F:\\out\\x.safetensors')
     expect(lora.buttons).toEqual(['Open', 'Cancel'])
   })

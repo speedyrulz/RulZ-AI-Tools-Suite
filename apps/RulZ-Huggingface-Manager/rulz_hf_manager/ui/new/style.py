@@ -97,7 +97,6 @@ body.rz-new .rulz-mono { font-size: 14px; }
 body.rz-new .rz-title { font-size: 20px; line-height: 28px; font-weight: 600; }
 body.rz-new .rz-page-title { font-size: 28px; line-height: 1.25; font-weight: 700; }
 body.rz-new .q-dialog .text-lg.font-semibold { font-size: 22px; line-height: 30px; }
-body.rz-new .rz-meta-key, body.rz-new .rz-meta-val { font-size: 14px; }
 body.rz-new .rz-lucide { flex-shrink: 0; display: block; }
 body.rz-new .rz-skip {
   position: fixed; left: 12px; top: -80px; z-index: 7000; padding: 10px 16px; border-radius: 10px;
@@ -159,14 +158,8 @@ body.rz-new .q-menu {
 body.rz-new .q-menu .q-item { min-height: 48px; font-size: 16px; border-radius: 10px; }
 body.rz-new .q-tooltip { font-size: 14px; line-height: 20px; border-radius: 10px; padding: 8px 12px; }
 body.rz-new .q-card.rulz-card { border-radius: 16px; }
-body.rz-new .q-card.rulz-card.rz-subcard { border-radius: 12px; }
 body.rz-new .q-dialog .q-card.rulz-card { border-radius: 16px; box-shadow: var(--rz-shadow); }
 body.rz-new .q-dialog__backdrop { backdrop-filter: blur(2px); }
-body.rz-new .rz-chip {
-  height: 40px; padding: 0 14px; border-radius: 9999px; font-size: 15px; gap: 8px;
-  background: var(--rz-surface); border-color: var(--rz-border-strong);
-}
-body.rz-new .rz-chip.rz-on { background: var(--rz-red-soft); border-color: var(--rz-red); }
 body.rz-new .rz-badge { font-size: 14px; line-height: 24px; padding: 0 10px; border-radius: 9999px; font-weight: 600; }
 body.rz-new .q-badge { font-size: 14px; line-height: 20px; padding: 2px 8px; border-radius: 9999px; }
 body.rz-new .rz-sec-icon { width: 48px; height: 48px; border-radius: 12px; font-size: 24px; }
@@ -198,10 +191,6 @@ body.rz-new .rz-mark {
 }
 body.rz-new img.rz-mark { background: none; object-fit: contain; }
 body.rz-new .rz-brand-name { line-height: 1.15; min-width: 0; }
-body.rz-new .rz-brand-name .rz-eyebrow {
-  font-size: 14px; letter-spacing: .22em; font-weight: 600; color: var(--rz-muted); text-transform: uppercase;
-  white-space: nowrap;
-}
 body.rz-new .rz-brand-name .rz-app {
   font-size: 18px; font-weight: 600; color: var(--rz-text); white-space: nowrap;
   font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
@@ -225,7 +214,6 @@ body.rz-new .rz-count {
   line-height: 24px; text-align: center; background: var(--rz-surface-2); color: var(--rz-text);
   border: 1px solid var(--rz-border-strong);
 }
-body.rz-new .rz-count.rz-danger { background: var(--rz-danger-bg); color: var(--rz-danger-text); border-color: var(--rz-danger-border); }
 body.rz-new .rz-rail-fill { flex: 1; min-height: 12px; }
 body.rz-new .rz-run-card {
   background: var(--rz-surface); border: 1px solid var(--rz-border); border-radius: 16px; padding: 12px 14px;
@@ -278,9 +266,6 @@ body.rz-new .rz-view-tab {
 }
 body.rz-new .rz-view-tab:hover { background: var(--rz-hover); color: var(--rz-text); }
 body.rz-new .rz-view-tab.rz-current { background: var(--rz-surface-2); color: var(--rz-text); font-weight: 600; }
-body.rz-new .rz-notices { display: flex; flex-direction: column; gap: 10px; }
-body.rz-new .rz-notices:not(:empty) { margin-bottom: 16px; }
-body.rz-new .rz-result:not(.hidden) { margin-bottom: 16px; }
 body.rz-new .rz-panels { background: transparent; }
 body.rz-new .rz-panels > .q-panel > div > .q-tab-panel { padding: 0; }
 

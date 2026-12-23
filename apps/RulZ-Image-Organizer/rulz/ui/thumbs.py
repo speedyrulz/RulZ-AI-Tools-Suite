@@ -6,8 +6,10 @@ import os
 import threading
 from collections import OrderedDict
 
-from PySide6.QtCore import QObject, QRunnable, QSize, Qt, QThreadPool, Signal
+from PySide6.QtCore import QFile, QFileDevice, QIODevice, QObject, QRunnable, QSize, Qt, QThreadPool, Signal
 from PySide6.QtGui import QImage, QImageReader, QPixmap
+
+from ..recycle import open_unlocked
 
 # A queued load is dropped once this many newer requests came in without it being asked for again. Grids
 # ask for every visible tile on each paint, so anything still on screen keeps getting re-stamped; what
@@ -44,16 +46,38 @@ def _read(path: str, fallback: str | None, max_side: int) -> QImage:
     for p in (path, fallback):
         if not p or not os.path.exists(p):
             continue
-        reader = QImageReader(p)
-        reader.setAutoTransform(True)
-        size = reader.size()
-        if size.isValid() and min(size.width(), size.height()) > max_side:
-            size.scale(QSize(max_side, max_side), Qt.KeepAspectRatioByExpanding)
-            reader.setScaledSize(size)
-        img = reader.read()
+        img = _read_unlocked(p, max_side)
+        if img is None:
+            img = _decode(QImageReader(p), max_side)
         if not img.isNull():
             break
     return img
+
+
+def _read_unlocked(path: str, max_side: int) -> QImage | None:
+    """Read a picture while the file can still be moved or deleted. A photo without a thumbnail is read from its own
+    file, and Windows doesn't move a file to the Recycle Bin that Qt has open. None when the file
+    can't be opened this way (a null image: it was, and Qt can't read it)."""
+    try:
+        with open_unlocked(path) as f:
+            device = QFile()
+            if not device.open(f.fileno(), QIODevice.ReadOnly, QFileDevice.DontCloseHandle):
+                return None
+            try:
+                return _decode(QImageReader(device), max_side)  # the reader is gone before its device is closed
+            finally:
+                device.close()
+    except OSError:  # e.g. a path that only Qt can spell
+        return None
+
+
+def _decode(reader: QImageReader, max_side: int) -> QImage:
+    reader.setAutoTransform(True)
+    size = reader.size()
+    if size.isValid() and min(size.width(), size.height()) > max_side:
+        size.scale(QSize(max_side, max_side), Qt.KeepAspectRatioByExpanding)
+        reader.setScaledSize(size)
+    return reader.read()
 
 
 class ThumbLoader(QObject):
@@ -69,6 +93,14 @@ class ThumbLoader(QObject):
             cls._instance = ThumbLoader()
         return cls._instance
 
+    @classmethod
+    def shutdown(cls) -> None:
+        """The app ends: drop what is queued and wait for the few pictures being read. When Python ends, PySide deletes
+        the file objects they are read from, and that would crash a read that is still going on."""
+        if cls._instance is not None:
+            cls._instance.pool.clear()
+            cls._instance.pool.waitForDone()
+
     def __init__(self, budget_mb: int = 384):
         super().__init__()
         # Bounded by memory, not count: a panorama thumbnail can weigh as much as ten square ones.
@@ -76,7 +108,9 @@ class ThumbLoader(QObject):
         self.cache_bytes = 0
         self.cache: OrderedDict[str, QPixmap] = OrderedDict()
         self.failed: set[str] = set()
+        self.forgotten = 0                               # goes up when a picture on screen may have to be read again
         self.pending: set[str] = set()
+        self._outdated: set[str] = set()                 # invalidated while being read: that result is old
         # Queue shared with the pool threads (guarded by _lock): newest request first.
         self._lock = threading.Lock()
         self._seq = 0
@@ -120,16 +154,30 @@ class ThumbLoader(QObject):
                 return key, path, fallback, max_side, self._seq + neg > STALE_AFTER
             return None
 
+    def retry_failed(self) -> None:
+        """Pictures that couldn't be read may be there now: they are asked for again when they are painted."""
+        if self.failed:
+            self.failed.clear()
+            self.forgotten += 1
+
     def invalidate(self, path: str) -> None:
+        self.forgotten += 1
         pm = self.cache.pop(path, None)
         if pm is not None:
             self.cache_bytes -= _cost(pm)
         self.failed.discard(path)
+        if path in self.pending:
+            with self._lock:
+                if path not in self._stamp:  # not in the queue any more: being read, or its result is on the way
+                    self._outdated.add(path)
 
     def _on_done(self, key: str, img: QImage, dropped: bool):
         self.pending.discard(key)
-        if dropped:
-            pass  # scrolled away before its turn; the repaint below asks again if it's back on screen
+        outdated = key in self._outdated
+        self._outdated.discard(key)
+        if dropped or outdated:
+            pass  # scrolled away before its turn, or the file was rewritten since: the repaint below asks again if
+            # it's (back) on screen
         elif img.isNull():
             self.failed.add(key)
         else:

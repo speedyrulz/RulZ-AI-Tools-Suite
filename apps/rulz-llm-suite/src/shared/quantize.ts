@@ -145,7 +145,10 @@ export function sourceBpw(quantization: string | undefined): number | null {
   if (/\bBF16\b|\bF16\b|MOSTLY_F16|MOSTLY_BF16/.test(q)) return 16
   if (/Q8_0/.test(q)) return 8.5
   const t = QUANT_TYPES.find((x) => q.includes(x.id))
-  return t ? t.bpw : null
+  if (t) return t.bpw
+  // Types the picker does not offer (Q4_0, IQ3_S, TQ1_0, MXFP4): about half a bit above their number.
+  const other = /Q(\d)|MXFP(\d)/.exec(q)
+  return other ? Number(other[1] ?? other[2]) + 0.5 : null
 }
 
 /** Whether the source is already quantized below 8 bits (quantizing it again loses more). */

@@ -1,4 +1,4 @@
-// M4: the two MiniMax H3 video recipes: they load, validate, build exactly the job that rendered in the live test of
+// M4: the MiniMax H3 video recipes: they load, validate, build exactly the job that rendered in the live test of
 // 2026-12-11, and the video-only rules of the recipe checks hold.
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -13,6 +13,7 @@ const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x)) as T
 const raw = (id: string): Recipe => JSON.parse(readFileSync(join(RECIPES_DIR, `${id}.json`), 'utf8')) as Recipe
 const T2V = 'minimax-h3-video-t2v'
 const R2V = 'minimax-h3-video-r2v'
+const EXT = 'minimax-h3-video-extend'
 
 /** The probe job as it was sent and rendered (271 s and 231 s on the RTX 5060 Ti), in the order of its notes. */
 function probeJob(ref: boolean): ApiGraph {
@@ -45,7 +46,7 @@ function probeJob(ref: boolean): ApiGraph {
 const noMeta = (g: ApiGraph): ApiGraph => Object.fromEntries(Object.entries(g).map(([k, n]) => [k, { class_type: n.class_type, inputs: n.inputs }]))
 
 describe('the video recipes: files and validation', () => {
-  it('both load, validate and are listed with the family minimax-h3-video', () => {
+  it('all load, validate and are listed with the family minimax-h3-video', () => {
     for (const id of VIDEO_IDS) {
       expect(validateRecipe(raw(id), id)).toEqual([])
       expect(recipe(id).family).toBe('minimax-h3-video')
@@ -55,7 +56,8 @@ describe('the video recipes: files and validation', () => {
     expect(recipe(T2V).label).toBe('MiniMax H3 video (text to video)')
     expect(recipe(R2V).task).toBe('reference-to-video')
     expect(recipe(R2V).label).toBe('MiniMax H3 video (reference picture)')
-    expect(recipes.list().filter((r) => r.output.kind === 'video').map((r) => r.id).sort()).toEqual([R2V, T2V])
+    expect(recipe(EXT).task).toBe('extend-video')
+    expect(recipes.list().filter((r) => r.output.kind === 'video').map((r) => r.id).sort()).toEqual([EXT, R2V, T2V])
   })
 
   it('builds exactly the probe job, for both modes', () => {

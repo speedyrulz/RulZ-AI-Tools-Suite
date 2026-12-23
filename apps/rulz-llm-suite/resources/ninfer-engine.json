@@ -1,0 +1,7 @@
+{
+  "repo": "https://github.com/Neroued/ninfer.git",
+  "commit": "06013e643f84b02ed73b3b01a21ff26dfb3aa224",
+  "target": "rtx5090",
+  "image": "nvidia/cuda:13.1.2-devel-ubuntu24.04",
+  "note": "The NInfer build LLM Suite runs on vast.ai rentals (docs/ninfer-rental-plan.md). Change commit only on purpose, after running Phase 0 again. ninfer-engine.yml builds it and publishes the release ninfer-engine-<first 12 of commit>."
+}

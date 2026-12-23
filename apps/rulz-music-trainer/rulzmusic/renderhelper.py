@@ -82,7 +82,6 @@ SELFCHECK_MAX = 0.08
 SELFCHECK_STEP = -1  # a step no run has: the scorer then reports `from_start` (cosine to the baseline) and fills nothing
 DEFAULT_SAMPLE_PROMPTS = 2  # the default sample set (train.default_sample_prompts) when the run names none
 STATES = ("connecting", "preparing", "ready", "rendering", "not_ready", "idle", "stopped", "error")
-GPU_STATES = ("loading", "ready", "rendering", "dropped", "load_failed")  # the states of an entry of the status file's gpus
 KINDS = ("probe", "sample")
 STAGE_FACTORY = "rulzmusic.renderhelper:default_stage_factory"  # "module:attr" names for the pool's worker processes
 SCORER_FACTORY = "rulzmusic.renderhelper:default_scorer_factory"
@@ -584,7 +583,7 @@ def _text(value, what: str) -> str:
 def max_render_seconds(family: str, model: dict) -> float:
     """The family's longest song: Stable Audio 3's per-variant limit (variant_max_seconds), ACE-Step's ten minutes."""
     if family == "stableaudio3":
-        from .families.stableaudio3.stage import variant_max_seconds
+        from .families.stableaudio3.settings import variant_max_seconds
 
         return float(variant_max_seconds(model.get("variant") or "small-music-base"))
     return ACE_MAX_RENDER_SECONDS
@@ -594,7 +593,7 @@ def check_model_section(family: str, model, hf_cache_dir: str) -> dict:
     """The run's model section as this PC will use it, or NotReady. The instance's folders are dropped, the licence flag
     and the Hugging Face cache are this PC's, the settings go through the family's own checks (unknown keys, ranges)."""
     from .families import FAMILIES
-    from .train import RunConfig
+    from .runsettings import RunConfig
 
     if family not in FAMILIES:
         raise NotReady(f"This PC's RulZ Music Trainer does not know the model family {family!r}.", retry=False)
@@ -614,7 +613,7 @@ def check_model_section(family: str, model, hf_cache_dir: str) -> dict:
         if family == "acestep15":
             import dataclasses
 
-            from .families.acestep15.stage import AceStepSettings
+            from .families.acestep15.settings import AceStepSettings
 
             known = {f.name for f in dataclasses.fields(AceStepSettings)}
             unknown = sorted(set(clean) - known - {"hf_cache_dir"})
@@ -819,6 +818,19 @@ def default_scorer_factory(prepare: dict, device: str):
                                   hf_cache_dir=prepare.get("hf_cache_dir") or None)
 
 
+def load_score_models(scorer) -> None:
+    """Download and load the scoring models this run uses now, not inside the first scored set: that is the self-check,
+    whose seconds tell the instance how fast this PC is. One that does not load is marked broken by the scorer."""
+    from .probes import Scorer
+
+    if not isinstance(scorer, Scorer):
+        return
+    for name in ("clap", "lyrics", "aesthetics"):
+        if name != "lyrics" or (scorer.supports_lyrics and not scorer.instrumental):  # (else it is never scored)
+            scorer._model(name)
+    scorer.offload()
+
+
 # MT: amendment 11, one class for the in-process path and every pool worker (RT's Renderer lives in probeworker.py)
 class Renderer:
     """Renders and scores songs on one GPU. In this process for one GPU, and inside each worker process of the pool.
@@ -844,6 +856,7 @@ class Renderer:
     def load(self, prepare: dict | None) -> dict:
         self.stage, self.nets = self.stage_factory(prepare, self.device)
         self.scorer = self.scorer_factory(prepare, self.device) if self.scorer_factory else None
+        load_score_models(self.scorer)
         self.info = device_info(self.device)
         self.rendered_on = f"{self.host} {self.info['gpu']}"
         return dict(self.info)
@@ -953,6 +966,9 @@ def job_ok(job) -> bool:
     return windows_safe_part(job)
 
 
+OWNER_FILE = "owner.txt"  # in the work folder: which helper wrote it last
+
+
 def run_folder(work_dir: Path, token) -> Path:
     """This PC's folder for a run: named by a hash of the instance's run token, never by the token itself, so no token
     (say "../..") can point it outside work_dir."""
@@ -989,6 +1005,7 @@ class Helper:
         self.status = status or Status(opts.status_file, opts.instance, opts.device)
         self.work_dir = Path(opts.work_dir) if opts.work_dir else (
             (Path(opts.status_file).parent if opts.status_file else state_dir()) / f"{opts.instance}_work")
+        self.owner = f"{os.getpid()}-{time.time_ns()}"  # (see OWNER_FILE)
         self.stop = threading.Event()
         self.hb: Bridge | None = None  # the main loop's connection
         self.wb: Bridge | None = None  # the worker's
@@ -1011,6 +1028,8 @@ class Helper:
         self.next_prepare = 0.0
         self.not_ready_reason = ""
         self.rounds_done = 0
+        self.claims: set[tuple] = set()  # (run token, round) this helper claimed and has not put back
+        self.given_back: set[str] = set()  # rounds this helper lost in claimed/ and put back once
         self.tries = 0
         self.next_connect = 0.0
         self.wtries, self.wnext = 0, 0.0  # the worker's own backoff
@@ -1092,11 +1111,37 @@ class Helper:
                 self.status.update(state="not_ready", job=job, message=self.not_ready_reason)
             else:
                 self._start(self._prepare, entry)
+        elif self._give_back(job, entry.get("claimed")):
+            self.status.touch()  # the next look finds the round where it now is
         elif mine:
             self.status.update(job=job, behind=len(mine) - 1)
             self._start(self._render, entry, sorted(mine, key=lambda r: (self._kind(r) != "probe", r))[0])
         else:
             self.status.update(state="ready", job=job, behind=0, message=self.pool_note)
+
+    def _give_back(self, job: str, claimed) -> bool:
+        """Rounds this helper claimed that are still in claimed/ while its worker is idle: the connection dropped during
+        the round. The heartbeats go on, so the instance would wait for them. Each goes back to rounds/ once and is
+        rendered again; the second time it goes to failed/, so the instance renders it. True when one moved.
+        Any other round there may be in work at a second helper (another PC, another WebUI): left to the instance."""
+        base, moved = f"{job}/remote_render", False
+        for name in claimed or []:
+            if not isinstance(name, str) or not ROUND_NAME.fullmatch(name) or (self.token, name) not in self.claims:
+                continue
+            again = name in self.given_back
+            if again:
+                try:
+                    self.hb.write_json(f"{base}/claimed/{name}/error.json",
+                                       {"error": "the connection dropped twice during this round"})
+                except BridgeError:  # the instance took it back meanwhile
+                    continue
+            else:  # before the rename: from then on another helper may claim it, also when the reply is lost
+                self.claims.discard((self.token, name))
+            if self.hb.rename(f"{base}/claimed/{name}", f"{base}/{'failed' if again else 'rounds'}/{name}"):
+                log.warning("Round %s was left unfinished: %s", name, "failed" if again else "rendering it again")
+                self.given_back.add(name)
+                moved = True
+        return moved
 
     @staticmethod
     def _kind(round_name: str) -> str:
@@ -1138,6 +1183,7 @@ class Helper:
         self.local, self.scores, self.set_seconds = {}, [], {}
         self.last_beat = 0.0
         self.rounds_done = 0
+        self.given_back = set()
         self.pool_note, self.pool_lost = "", False
         self.status.update(rounds_done=0, last_round="", last_seconds=0.0, gpus=[])
 
@@ -1190,6 +1236,7 @@ class Helper:
         base = f"{job}/remote_render"
         self.status.update(state="preparing", job=job, message="Reading the run's settings.")
         t0 = time.time()
+        problem = None
         try:
             try:
                 ready = self._prepare_run(job, base, run)
@@ -1199,8 +1246,10 @@ class Helper:
                 raise
             except Exception as e:  # noqa: BLE001 - whatever it is, say so and wait: no retry every second
                 log.error("Preparing failed: %s", traceback.format_exc())
+                problem = f"Could not prepare: {type(e).__name__}: {e}"[:400]
+            if problem:  # (outside the except block: its traceback holds the model, so nothing would be freed)
                 self._free_renderer()
-                raise NotReady(f"Could not prepare: {type(e).__name__}: {e}"[:400], delay=60.0) from e
+                raise NotReady(problem, delay=60.0)
         except NotReady as e:
             self.prepared = False
             self.not_ready_reason = e.reason
@@ -1247,6 +1296,7 @@ class Helper:
         self.pool_note = ""
         shutil.rmtree(self.work_dir, ignore_errors=True)  # an earlier run's references and rounds
         work.mkdir(parents=True, exist_ok=True)
+        (self.work_dir / OWNER_FILE).write_text(self.owner, encoding="utf-8")
         local["refs_dir"], covered, baseline = None, set(), {}
         if refs_name and meta_name:
             self.status.update(message="Fetching the run's references.")
@@ -1284,6 +1334,8 @@ class Helper:
             failure = f"Could not load the model on {', '.join(self.devices)}: {text}"
         if failure:  # (outside the except block: its traceback holds the half-loaded model)
             self._free_renderer()
+            if not self.use_pool:  # a load that raised left no renderer to free, only what it had put on the GPU
+                release_gpu()
             raise NotReady(failure)
         loaded = info["gpus"]
         problem = check_identity(self.o.expected, loaded)
@@ -1468,11 +1520,13 @@ class Helper:
         started = time.monotonic()
         if not w.rename(f"{base}/rounds/{name}", f"{base}/claimed/{name}"):
             return  # the trainer took it back first
+        self.claims.add((self.token, name))  # (only a sure claim: a lost reply may hide that another helper won)
         claim_time = time.monotonic() - started
         claimed = f"{base}/claimed/{name}"
         pool = self.pool  # (once: the tick thread may free it when the run ends)
         self.status.update(state="rendering", job=job, message=f"Rendering {name}.")
         work = inside(run_folder(self.work_dir, self.token) / "rounds" / name, self.work_dir)
+        failed = False
         try:
             rnd = validate_round(w.get_json(f"{claimed}/round.json"), self.token, name, self.local)
             fetch_start = time.monotonic()
@@ -1524,8 +1578,7 @@ class Helper:
             raise
         except Exception as e:  # noqa: BLE001 - the instance is told, then renders the round itself
             log.error("Round %s failed: %s", name, traceback.format_exc())
-            if pool is None:
-                release_gpu()  # an OOM leaves cached blocks behind (a pool's workers are processes: they died with it)
+            failed = True
             try:
                 w.write_json(f"{claimed}/error.json", {"error": f"{type(e).__name__}: {e}",
                                                        "traceback": traceback.format_exc()})
@@ -1533,6 +1586,8 @@ class Helper:
             except (BridgeError, Disconnected) as err:
                 log.warning("Could not report the failure: %s", err)
                 if isinstance(err, Disconnected):
+                    if pool is None:
+                        release_gpu()  # (frees less than below, but this path does not get there)
                     raise
             self.status.update(state="ready", message=f"{name} failed: {type(e).__name__}: {e}")
             if pool is not None and not pool.live and not self.stop.is_set():
@@ -1544,6 +1599,10 @@ class Helper:
                 self.status.update(state="preparing", message=f"Every GPU was dropped. {note}".strip(), gpus=[])
         finally:
             shutil.rmtree(work, ignore_errors=True)
+        if failed and pool is None:
+            # an OOM leaves cached blocks behind (a pool's workers are processes: they died with it). Outside the except
+            # block: its traceback holds the round's tensors
+            release_gpu()
 
     # MT: amendment 1, uploads over several connections (RT parallelised only downloads); songs and scores.json, not pictures
     def _upload(self, w: Bridge, claimed: str, wavs: list[Path], records: list | None) -> list[str]:
@@ -1619,6 +1678,15 @@ class Helper:
                 t.join(10)
         if pool is not None:
             pool.kill_all()  # (one that was still starting when the first call ran)
+        if not self._busy() and not (loop is not None and loop.is_alive()):
+            # the references: instance ids are new for each rental, so no later helper would clear this folder. Only
+            # while it is still ours: a restarted WebUI's helper for the same instance uses the same folder.
+            try:
+                ours = (self.work_dir / OWNER_FILE).read_text(encoding="utf-8") == self.owner
+            except (OSError, ValueError):
+                ours = False
+            if ours:
+                shutil.rmtree(self.work_dir, ignore_errors=True)
         self.status.close(state="stopped", message="Stopped.")
         log.info("Stopped.")
 

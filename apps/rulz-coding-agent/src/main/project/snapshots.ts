@@ -70,6 +70,12 @@ export interface Snapshotter {
   restore(snapshot: Snapshot, label: string): Promise<void>
 }
 
+/** The value of a settled promise, or its error thrown. */
+function settled<T>(r: PromiseSettledResult<T>): T {
+  if (r.status === 'rejected') throw r.reason
+  return r.value
+}
+
 let gitChecked: Promise<boolean> | null = null
 
 export function gitInstalled(): Promise<boolean> {
@@ -77,6 +83,74 @@ export function gitInstalled(): Promise<boolean> {
     execFile('git', ['--version'], { windowsHide: true }, (err) => resolve(!err))
   })
   return gitChecked
+}
+
+/**
+ * What a restore point did not cover: `leftOut` existed when it was made but isn't in it (files and
+ * whole folders), `kept` are folders inside those that were covered after all (a repository of its
+ * own in a big ignored folder). Undo never deletes a file whose earlier existence it can't know.
+ */
+interface Coverage {
+  leftOut: string[]
+  kept: string[]
+  /** What `leftOut` was on the disk (see diskId), so it is known again when the task moved or renamed it. */
+  ids?: string[]
+  /** When the restore point was begun (ms); its commit only has whole seconds. */
+  at?: number
+}
+
+/** Paths are compared without case: Windows takes Video.mp4 and video.mp4 for the same file. */
+const pathKey = (rel: string): string => rel.replace(/\/$/, '').toLowerCase()
+
+/** Whether a path is one the restore point left out, or lies in such a folder (the nearest folder named decides). */
+function leftOutTest(c: Coverage): (rel: string) => boolean {
+  const leftOut = new Set(c.leftOut.map(pathKey))
+  const kept = new Set(c.kept.map(pathKey))
+  return (rel) => {
+    if (!leftOut.size) return false
+    for (let p = pathKey(rel); p; p = p.slice(0, Math.max(0, p.lastIndexOf('/')))) {
+      if (kept.has(p)) return false
+      if (leftOut.has(p)) return true
+    }
+    return false
+  }
+}
+
+/**
+ * What a file or folder is on its disk, wherever it is moved to: its file number, and when it was made (a
+ * number is used again once its file is deleted). Null when it can't be read or the disk doesn't keep these.
+ */
+async function diskId(abs: string): Promise<string | null> {
+  const st = await fs.lstat(abs, { bigint: true }).catch(() => null)
+  return st && st.ino > 0n && st.birthtimeNs > 0n ? `${st.ino}:${st.birthtimeNs}` : null
+}
+
+/** `fn` for every item, a batch at a time. */
+async function inBatches<T, R>(items: T[], fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = []
+  for (let i = 0; i < items.length; i += 256) out.push(...(await Promise.all(items.slice(i, i + 256).map(fn))))
+  return out
+}
+
+/** Git folders whose leftover lock files were cleared since the app started. */
+const unlocked = new Map<string, Promise<void>>()
+
+/**
+ * A git that was killed (a power cut, the app ended) leaves its lock files, and every later restore
+ * point and Undo would fail on them. Nothing but this app uses these git folders, so any lock found
+ * when one is first used is a leftover. Only then: later ones can belong to a git that is running.
+ */
+function clearStaleLocks(gitDir: string): Promise<void> {
+  const walk = async (dir: string): Promise<void> => {
+    for (const e of await fs.readdir(dir, { withFileTypes: true }).catch((): Dirent[] => [])) {
+      const abs = join(dir, e.name)
+      if (e.isFile() && e.name.endsWith('.lock')) await fs.rm(abs, { force: true }).catch(() => undefined)
+      else if (e.isDirectory() && (dir !== gitDir || e.name === 'refs')) await walk(abs)
+    }
+  }
+  let done = unlocked.get(gitDir)
+  if (!done) unlocked.set(gitDir, (done = walk(gitDir)))
+  return done
 }
 
 export class GitSnapshots implements Snapshotter {
@@ -130,6 +204,7 @@ export class GitSnapshots implements Snapshotter {
 
   private ensure(): Promise<void> {
     this.ready ??= (async () => {
+      await clearStaleLocks(this.gitDir)
       const exists = await fs.stat(join(this.gitDir, 'HEAD')).then(() => true, () => false)
       if (!exists) {
         await fs.mkdir(dirname(this.gitDir), { recursive: true })
@@ -149,21 +224,27 @@ export class GitSnapshots implements Snapshotter {
   /**
    * Walks the project and writes our own exclude list (with the very large files it found), the
    * attributes that keep files byte for byte, and the pathspecs `git add` uses (the whole project
-   * apart from folders with a repository of their own, which it returns).
+   * apart from folders with a repository of their own, which it returns with the very large files).
    */
-  private async writeExcludes(): Promise<{ nested: string[] }> {
+  private async writeExcludes(): Promise<{ big: string[]; nested: string[] }> {
     const { big, nested } = await scanProject(this.workTree)
     const lines = ['# Managed by RulZ Coding Agent', ...SNAPSHOT_EXCLUDES, ...big.map((p) => `/${p.replace(/([*?[\]!#])/g, '\\$1')}`)]
-    const spec = ['.', ...nested.map((p) => `:(exclude,literal)${p}`)]
     await fs.mkdir(join(this.gitDir, 'info'), { recursive: true })
     await fs.writeFile(join(this.gitDir, 'info', 'exclude'), lines.join('\n') + '\n', 'utf8')
     await fs.writeFile(join(this.gitDir, 'info', 'attributes'), PLAIN_ATTRIBUTES, 'utf8')
+    // `git add` fails when a pathspec names a folder that is ignored, even one to leave out. It doesn't go into
+    // those by itself, so they aren't named. (check-ignore also "fails" when nothing is ignored.)
+    const ignored = nested.length
+      ? new Set(splitZ(await this.git(['check-ignore', '--no-index', '-z', '--stdin'], { input: nested.join('\0') + '\0' }).catch(() => '')))
+      : new Set<string>()
+    const spec = ['.', ...nested.filter((p) => !ignored.has(p)).map((p) => `:(exclude,literal)${p}`)]
     await fs.writeFile(this.specPath, spec.join('\n') + '\n', 'utf8')
-    return { nested }
+    return { big, nested }
   }
 
-  private async commitAll(message: string): Promise<string> {
-    const { nested } = await this.writeExcludes()
+  private async commitAll(message: string): Promise<{ commit: string; coverage: Coverage }> {
+    const { big, nested } = await this.writeExcludes()
+    const leftOut = [...big]
     // Everything git takes by itself: changed and deleted files, and new ones neither the
     // project's .gitignore nor our list leaves out. (Folders with a repository of their own are
     // left out here: git refuses one without commits and stores one with commits as a bare link.)
@@ -171,34 +252,47 @@ export class GitSnapshots implements Snapshotter {
     await this.git([...add.slice(0, 2), '--ignore-errors', ...add.slice(2)]).catch(() => this.git(add))
     // Then the rest, file by file: new files only the project's .gitignore leaves out, and the
     // files of those folders (their own .git is never touched).
-    const inNested = (await Promise.all(nested.map((rel) => filesUnder(this.workTree, rel)))).flatMap((f) => f ?? [])
+    const inNested = (await Promise.all(nested.map((rel) => filesUnder(this.workTree, rel, { leftOut })))).flatMap((f) => f ?? [])
     const tracked = nested.length ? splitZ(await this.git(['ls-files', '-z', '--', ...nested.map((rel) => `:(literal)${rel}`)])) : []
-    const paths = [...new Set([...(await this.ignoredKept()), ...inNested, ...tracked])]
+    // What was one file (or a bare link to a repository) and is such a folder now: git can't hold both.
+    const nestedSet = new Set(nested)
+    const replaced = tracked.filter((p) => nestedSet.has(p))
+    if (replaced.length) await this.git(['update-index', '-z', '--force-remove', '--stdin'], { input: replaced.join('\0') + '\0' })
+    const paths = [...new Set([...(await this.ignoredKept(leftOut)), ...inNested, ...tracked.filter((p) => !nestedSet.has(p))])]
     if (paths.length) await this.git(['update-index', '--add', '--remove', '-z', '--stdin'], { input: paths.join('\0') + '\0' })
     await this.git(['commit', '--quiet', '--allow-empty', '--no-verify', '-m', message])
-    return String(await this.git(['rev-parse', 'HEAD'])).trim()
+    return { commit: String(await this.git(['rev-parse', 'HEAD'])).trim(), coverage: { leftOut, kept: nested } }
   }
 
   /**
    * New files the project's own .gitignore leaves out but restore points keep, because that list
    * often names files that matter (.env, a data folder). Only our own list counts for leaving
    * things out, except that a whole ignored folder that is big (build output such as bin/ or
-   * Library/) stays out, as before.
+   * Library/) stays out, as before. What stays out is added to `leftOut`.
    */
-  private async ignoredKept(): Promise<string[]> {
+  private async ignoredKept(leftOut: string[] = []): Promise<string[]> {
     const ignored = splitZ(await this.git(['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z']))
     const big = await this.bigFiles()
     const out: string[] = []
+    // Git also names a folder in which only some patterns ignore everything (*.png), next to its files.
+    const listedInside = new Set(ignored.map((e) => e.replace(/[^/]*\/?$/, '')))
     for (const entry of ignored) {
       const parts = entry.replace(/\/$/, '').split('/')
       // Left out by our own list (git doesn't say which list ignored it).
-      if (parts.slice(0, entry.endsWith('/') ? undefined : -1).some((p) => EXCLUDED_DIRS.has(p.toLowerCase()))) continue
-      if (!entry.endsWith('/')) {
-        if (!big.has(entry) && !EXCLUDED_FILES.some((re) => re.test(parts[parts.length - 1]))) out.push(entry)
+      if (parts.slice(0, entry.endsWith('/') ? undefined : -1).some((p) => EXCLUDED_DIRS.has(p.toLowerCase()))) {
+        leftOut.push(entry)
         continue
       }
-      const files = await filesUnder(this.workTree, entry.slice(0, -1), { maxFiles: KEPT_DIR_MAX_FILES, maxBytes: KEPT_DIR_MAX_BYTES })
-      if (files) out.push(...files)
+      if (!entry.endsWith('/')) {
+        if (!big.has(entry) && !EXCLUDED_FILES.some((re) => re.test(parts[parts.length - 1]))) out.push(entry)
+        else leftOut.push(entry)
+        continue
+      }
+      const inside: string[] = []
+      const files = await filesUnder(this.workTree, entry.slice(0, -1), { maxFiles: KEPT_DIR_MAX_FILES, maxBytes: KEPT_DIR_MAX_BYTES, leftOut: inside })
+      if (files) for (const f of files) out.push(f)
+      if (files) for (const f of inside) leftOut.push(f)
+      else if (!listedInside.has(entry)) leftOut.push(entry)
     }
     return out
   }
@@ -216,7 +310,30 @@ export class GitSnapshots implements Snapshotter {
 
   async begin(_taskId: string, label: string): Promise<Snapshot> {
     await this.ensure()
-    return { kind: 'git', commit: await this.commitAll(`Before: ${label}`) }
+    const at = Date.now()
+    const { commit, coverage } = await this.commitAll(`Before: ${label}`)
+    coverage.at = at
+    coverage.ids = (await inBatches(coverage.leftOut, (rel) => diskId(join(this.workTree, rel)))).filter((id) => id !== null)
+    // Without this file (it couldn't be written, or an older version made the restore point), Undo is only more careful.
+    await fs
+      .mkdir(dirname(this.coveragePath(commit)), { recursive: true })
+      .then(() => fs.writeFile(this.coveragePath(commit), JSON.stringify(coverage), 'utf8'))
+      .catch(() => undefined)
+    return { kind: 'git', commit }
+  }
+
+  private coveragePath(commit: string): string {
+    return join(this.gitDir, 'rulz-left-out', `${commit}.json`)
+  }
+
+  /** What a restore point left out, or null when that isn't known. */
+  private async coverageOf(commit: string): Promise<Coverage | null> {
+    try {
+      const c = JSON.parse(await fs.readFile(this.coveragePath(commit), 'utf8')) as Coverage
+      return Array.isArray(c.leftOut) && Array.isArray(c.kept) ? c : null
+    } catch {
+      return null
+    }
   }
 
   async beforeChange(): Promise<void> {}
@@ -226,22 +343,32 @@ export class GitSnapshots implements Snapshotter {
     await this.ensure()
     // The exclude list was written when the restore point was made; refreshing it walks the project.
     if (opts.rescan ?? true) await this.writeExcludes()
+    // Three looks that don't depend on each other, at the same time: this runs after every command, and starting git is
+    // slow on Windows. All are waited for, also when one fails, so none still runs when the next restore point begins.
+    const [diffRead, othersRead, keptRead] = await Promise.allSettled([
+      this.git(['diff', '--name-status', '--no-renames', '-z', snapshot.commit]),
+      this.git(['ls-files', '--others', '--exclude-standard', '-z']),
+      this.ignoredKept()
+    ])
     const out: ChangedFile[] = []
-    const diff = String(await this.git(['diff', '--name-status', '--no-renames', '-z', snapshot.commit])).split('\0')
+    const diff = String(settled(diffRead)).split('\0')
     for (let i = 0; i + 1 < diff.length; i += 2) {
       const status = diff[i]
       const path = diff[i + 1]
       if (!path) continue
       out.push({ path, change: status.startsWith('D') ? 'deleted' : status.startsWith('A') ? 'created' : 'changed' })
     }
-    const created = splitZ(await this.git(['ls-files', '--others', '--exclude-standard', '-z']))
+    const created = splitZ(settled(othersRead))
     for (const path of created) {
       // A new folder with a repository of its own is listed as just the folder: list its files.
       if (path.endsWith('/')) for (const p of (await filesUnder(this.workTree, path.slice(0, -1))) ?? []) out.push({ path: p, change: 'created' })
       else out.push({ path, change: 'created' })
     }
-    for (const path of await this.ignoredKept()) out.push({ path, change: 'created' })
-    return out.sort((a, b) => a.path.localeCompare(b.path))
+    for (const path of settled(keptRead)) out.push({ path, change: 'created' })
+    // What the restore point left out was there before, so it isn't new (it may have shrunk, or no longer be ignored).
+    const coverage = await this.coverageOf(snapshot.commit)
+    const wasLeftOut = coverage ? leftOutTest(coverage) : () => false
+    return out.filter((f) => f.change !== 'created' || !wasLeftOut(f.path)).sort((a, b) => a.path.localeCompare(b.path))
   }
 
   async fileBefore(snapshot: Snapshot, rel: string): Promise<Buffer | null> {
@@ -258,9 +385,76 @@ export class GitSnapshots implements Snapshotter {
     if (snapshot.kind !== 'git') throw new Error('This restore point was not made with git.')
     await this.ensure()
     // Keep the current state too, so an undo can itself be recovered by hand.
-    const current = await this.commitAll(`Before undo: ${label}`)
+    const { commit: current } = await this.commitAll(`Before undo: ${label}`)
     await this.git(['update-ref', `refs/rulz/undone/${Date.now()}`, current])
+    // The reset deletes every file git follows now that the restore point doesn't have. That is right for what
+    // the task created, but not for what was there before and was left out: git forgets those first, so the
+    // reset leaves them as they are.
+    const keep = await this.notKnownAsNew(snapshot.commit, current)
+    if (keep.length) await this.git(['update-index', '-z', '--force-remove', '--stdin'], { input: keep.join('\0') + '\0' })
     await this.git(['reset', '--quiet', '--hard', snapshot.commit])
+  }
+
+  /** Files in `current` but not in the restore point which the task can't be said to have created. */
+  private async notKnownAsNew(commit: string, current: string): Promise<string[]> {
+    // ":100644 100644 <old id> <new id> A", then the path.
+    const raw = splitZ(await this.git(['diff-tree', '-r', '-z', '--raw', '--no-abbrev', '--no-renames', '--diff-filter=A', commit, current]))
+    const added: { path: string; id: string }[] = []
+    for (let i = 0; i + 1 < raw.length; i += 2) added.push({ path: raw[i + 1], id: raw[i].split(' ')[3] })
+    if (!added.length) return []
+    const coverage = await this.coverageOf(commit)
+    const links: string[] = []
+    // "<mode> <type> <id>\t<path>"
+    for (const line of splitZ(await this.git(['ls-tree', '-r', '-z', commit]))) {
+      // A repository of its own that git stored as a bare link: its files were never looked at.
+      if (line.startsWith('160000 ')) links.push(line.slice(line.indexOf('\t') + 1))
+    }
+    const wasLeftOut = leftOutTest({ leftOut: [...(coverage?.leftOut ?? []), ...links], kept: coverage?.kept ?? [] })
+    const madeAt = coverage?.at ?? parseInt(String(await this.git(['rev-list', '-1', '--timestamp', commit])), 10) * 1000
+    const keep: string[] = []
+    const unsure: { path: string; id: string }[] = []
+    const wasMoved = this.movedTest(new Set(coverage?.ids ?? []))
+    const moved = await inBatches(added, (f) => wasMoved(f.path))
+    added.forEach((f, i) => void (wasLeftOut(f.path) || moved[i] ? keep.push(f.path) : unsure.push(f)))
+    // A file older than the restore point which that doesn't have: something left out that the task took out
+    // of its folder, or a file from elsewhere. One written since then is the task's own, unless nothing says
+    // what was left out: a left-out file may then have been changed where it was.
+    const stats = await inBatches(unsure, (f) => fs.lstat(join(this.workTree, f.path)).catch(() => null))
+    const older = new Map<string, string[]>()
+    unsure.forEach((f, i) => {
+      const st = stats[i]
+      // A birth time of 0 means the disk doesn't keep one.
+      if (!st || st.birthtimeMs <= 0 || st.birthtimeMs >= madeAt || (coverage && st.mtimeMs >= madeAt)) return
+      const same = older.get(f.id)
+      if (same) same.push(f.path)
+      else older.set(f.id, [f.path])
+    })
+    if (!older.size) return keep
+    // Or it is one the restore point does have, moved: it comes back under its old name, where it is missing
+    // now. (The same content still in its place, such as an empty file, says nothing about this one.)
+    const back = new Map<string, number>()
+    const gone = splitZ(await this.git(['diff-tree', '-r', '-z', '--raw', '--no-abbrev', '--no-renames', '--diff-filter=DMT', commit, current]))
+    for (let i = 0; i + 1 < gone.length; i += 2) {
+      const id = gone[i].split(' ')[2]
+      back.set(id, (back.get(id) ?? 0) + 1)
+    }
+    for (const [id, paths] of older) if (paths.length > (back.get(id) ?? 0)) for (const p of paths) keep.push(p)
+    return keep
+  }
+
+  /** Whether a file, or a folder it is in, is one of these (see diskId). */
+  private movedTest(ids: Set<string>): (rel: string) => Promise<boolean> {
+    const known = new Map<string, Promise<boolean>>()
+    const test = (rel: string): Promise<boolean> => {
+      if (!rel || !ids.size) return Promise.resolve(false)
+      let found = known.get(rel)
+      if (!found) {
+        found = diskId(join(this.workTree, rel)).then((id) => (id !== null && ids.has(id)) || test(rel.slice(0, Math.max(0, rel.lastIndexOf('/')))))
+        known.set(rel, found)
+      }
+      return found
+    }
+    return test
   }
 }
 
@@ -303,11 +497,13 @@ async function scanProject(root: string): Promise<{ big: string[]; nested: strin
   return { big, nested }
 }
 
+const STAT_BATCH = 256
+
 /** File sizes (0 for one that can't be read), looked at a batch at a time: a folder can hold tens of thousands. */
 async function sizesOf(paths: string[]): Promise<number[]> {
   const out: number[] = []
-  for (let i = 0; i < paths.length; i += 256) {
-    out.push(...(await Promise.all(paths.slice(i, i + 256).map((abs) => fs.stat(abs).then((s) => s.size, () => 0)))))
+  for (let i = 0; i < paths.length; i += STAT_BATCH) {
+    out.push(...(await Promise.all(paths.slice(i, i + STAT_BATCH).map((abs) => fs.stat(abs).then((s) => s.size, () => 0)))))
   }
   return out
 }
@@ -323,17 +519,20 @@ const KEPT_DIR_MAX_BYTES = 100 * 1024 * 1024
 
 /**
  * Every file under a project folder (relative to the project), leaving out .git, the excluded
- * folders and files, and very large files. Null when the folder is over the given limits.
+ * folders and files, and very large files (all but .git added to `leftOut`). Null when the folder is
+ * over the given limits.
  */
-async function filesUnder(root: string, rel: string, limits: { maxFiles?: number; maxBytes?: number } = {}): Promise<string[] | null> {
+async function filesUnder(root: string, rel: string, limits: { maxFiles?: number; maxBytes?: number; leftOut?: string[] } = {}): Promise<string[] | null> {
   const out: string[] = []
   let bytes = 0
+  const skip = (abs: string): void => void limits.leftOut?.push(toRel(root, abs))
   const over = (): boolean => out.length > (limits.maxFiles ?? Infinity) || bytes > (limits.maxBytes ?? Infinity)
   const walk = async (dir: string): Promise<void> => {
     let entries: Dirent[]
     try {
       entries = await fs.readdir(dir, { withFileTypes: true })
     } catch {
+      skip(dir)
       return
     }
     const files: string[] = []
@@ -342,14 +541,21 @@ async function filesUnder(root: string, rel: string, limits: { maxFiles?: number
       const abs = join(dir, e.name)
       if (e.isDirectory()) {
         if (!EXCLUDED_DIRS.has(e.name.toLowerCase()) && !e.isSymbolicLink()) dirs.push(abs)
+        else if (e.name.toLowerCase() !== '.git') skip(abs)
       } else if (e.isFile() && !EXCLUDED_FILES.some((re) => re.test(e.name))) files.push(abs)
+      else if (e.name.toLowerCase() !== '.git') skip(abs)
     }
-    const sizes = await sizesOf(files)
-    files.forEach((abs, i) => {
-      if (sizes[i] > BIG_FILE_BYTES) return
-      out.push(toRel(root, abs))
-      bytes += sizes[i]
-    })
+    // A batch at a time: a folder of tens of thousands of files is over the limits after the first few batches.
+    for (let i = 0; i < files.length; i += STAT_BATCH) {
+      if (over()) return
+      const part = files.slice(i, i + STAT_BATCH)
+      const sizes = await sizesOf(part)
+      part.forEach((abs, k) => {
+        if (sizes[k] > BIG_FILE_BYTES) return skip(abs)
+        out.push(toRel(root, abs))
+        bytes += sizes[k]
+      })
+    }
     for (const d of dirs) {
       if (over()) return
       await walk(d)
@@ -357,6 +563,23 @@ async function filesUnder(root: string, rel: string, limits: { maxFiles?: number
   }
   await walk(join(root, rel))
   return over() ? null : out
+}
+
+/** Whether a file or folder still holds exactly what its copy does. */
+async function sameContent(a: string, b: string): Promise<boolean> {
+  try {
+    const [sa, sb] = await Promise.all([fs.stat(a), fs.stat(b)])
+    if (sa.isDirectory() !== sb.isDirectory()) return false
+    if (!sa.isDirectory()) return sa.size === sb.size && (await fs.readFile(a)).equals(await fs.readFile(b))
+    const [na, nb] = await Promise.all([fs.readdir(a), fs.readdir(b)])
+    if (na.length !== nb.length) return false
+    const names = new Set(nb)
+    for (const n of na) if (!names.has(n) || !(await sameContent(join(a, n), join(b, n)))) return false
+    return true
+  } catch {
+    // It can't be read (too big, locked): shown as changed, as nothing says it isn't.
+    return false
+  }
 }
 
 interface CopyManifest {
@@ -411,6 +634,8 @@ export class CopySnapshots implements Snapshotter {
     for (const [path, before] of Object.entries(m.files)) {
       const now = await fs.stat(join(this.workTree, path)).then(() => true, () => false)
       if (before === 'absent' && now) out.push({ path, change: 'created' })
+      // Copied aside for a change that then failed (an edit whose text wasn't in the file).
+      else if (before === 'existed' && now && (await sameContent(join(this.workTree, path), join(snapshot.dir, 'files', path)))) continue
       else if (before === 'existed') out.push({ path, change: now ? 'changed' : 'deleted' })
     }
     return out.sort((a, b) => a.path.localeCompare(b.path))

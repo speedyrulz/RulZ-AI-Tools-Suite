@@ -24,6 +24,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import time
 import uuid
 from datetime import datetime, timezone
@@ -33,16 +34,22 @@ from typing import Any, Awaitable, Callable
 from fastapi import Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from .storage import REPLACE_TRIES, _unlink_quietly, json_bytes
+from .storage import _unlink_quietly, json_bytes, replace_retrying
 from .urls import cookie_domain_ok, origin_ok, signin_host, signin_key
 
 log = logging.getLogger("crawler_app.signin")
 
 SESSION_VERSION = 1
 SNAPSHOT_EVERY_S = 2.0  # how often the open window's cookies are read (kept in memory only)
+PAGE_READ_TIMEOUT_S = 2.0  # the longest one open page's localStorage is waited for in such a snapshot
 STEP_TIMEOUT_S = 10.0  # the longest one browser step (a snapshot, opening the page) is waited for
 # The crawl contexts' viewport (runs.Run._pipeline uses this too), so a site sees the same browser either way.
 CONTEXT_VIEWPORT = {"width": 1366, "height": 900}
+# An open page's localStorage, in the shape of a storage state's origin.
+_READ_LOCAL_STORAGE = """() => ({
+  origin: location.origin,
+  localStorage: Object.keys(localStorage).map(name => ({ name, value: localStorage.getItem(name) })),
+})"""
 LOCAL_ONLY_MESSAGE = "Saved sign-ins can only be used on this PC itself, not from another device."
 
 Launcher = Callable[[Any], Awaitable[Any]]  # (Playwright) -> Browser
@@ -113,14 +120,7 @@ def write_session(sessions_dir: Path, key: str, state: dict[str, Any]) -> Path:
             os.chmod(tmp, 0o600)  # this user only, where the file system has such modes
         except OSError:
             pass
-        for attempt in range(REPLACE_TRIES):
-            try:
-                os.replace(tmp, path)
-                return path
-            except PermissionError:
-                if attempt == REPLACE_TRIES - 1:
-                    raise
-                time.sleep(0.05)
+        replace_retrying(tmp, path)
     finally:
         _unlink_quietly(tmp)  # gone already once replaced
     return path
@@ -211,9 +211,15 @@ def has_session(sessions_dir: Path, url: str) -> bool:
         return False
 
 
+def has_scheme(url: str) -> bool:
+    """Whether an address was typed with a scheme. Only its start counts: another address can stand further on
+    (web.archive.org/web/2020/https://example.com/)."""
+    return re.match(r"[a-z][a-z0-9+.-]*://", url.strip(), re.IGNORECASE) is not None
+
+
 def _with_scheme(url: str) -> str:
     url = (url or "").strip()
-    return url if "://" in url else "https://" + url
+    return url if has_scheme(url) else "https://" + url
 
 
 # ---- the sign-in window -------------------------------------------------------------------------------------------
@@ -223,7 +229,7 @@ class SigninManager:
     """The one sign-in window there can be at a time, and its last cookie snapshot.
 
     `launcher(playwright)` returns the Browser to open the window in (tests pass a headless one); the manager
-    starts Playwright itself on the first sign-in and stops it in aclose()."""
+    starts Playwright itself for a sign-in and stops it when that one is saved or discarded, or in aclose()."""
 
     def __init__(self, sessions_dir: Path, launcher: Launcher | None = None):
         self.sessions_dir = Path(sessions_dir)
@@ -237,6 +243,7 @@ class SigninManager:
         self._url = ""
         self._open = False  # the window is still open
         self._snapshot: dict[str, Any] | None = None  # filtered: this site's cookies and origins only
+        self._origins: dict[str, dict[str, Any]] = {}  # each origin's localStorage as last read from an open page
         self._poller: asyncio.Task | None = None
         self._watchers: set[asyncio.Task] = set()
         self._gen = 0  # bumped by every start and reset: a late snapshot or close of an earlier window is ignored
@@ -292,9 +299,8 @@ class SigninManager:
             except BaseException as e:  # also a cancel (shutdown) in the middle: the browser is never left running
                 if browser is not None:
                     await _close_quietly("sign-in browser", browser.close)
-                if self._shut and self._pw is not None:
-                    pw, self._pw = self._pw, None
-                    await _close_quietly("sign-in Playwright driver", pw.stop)
+                if self._shut:
+                    await self._stop_driver()
                 if not isinstance(e, Exception):
                     raise
                 if self._shut:  # also a launch that failed because shutdown stopped Playwright under it
@@ -304,6 +310,7 @@ class SigninManager:
             self._browser, self._context = browser, context
             self._site, self._host, self._url = key, host, url
             self._open, self._snapshot, self.note = True, {"cookies": [], "origins": []}, ""
+            self._origins = {}
             browser.on("disconnected", lambda *_: self._watch(gen))
             context.on("page", lambda p: p.on("close", lambda *_: self._watch(gen)))
             page.on("close", lambda *_: self._watch(gen))
@@ -323,7 +330,7 @@ class SigninManager:
                 raise SigninError(409, "No sign-in window is open.")
             snap = self._snapshot
             if self._open:
-                live = await self._take()
+                live = await self._take(full=True)
                 if live is not None:
                     snap = live
             site = self._site
@@ -339,6 +346,7 @@ class SigninManager:
                 raise SigninError(500, f"Could not save the sign-in: {e.strerror or type(e).__name__}")
             count = len(snap["cookies"])
             await self._reset()
+            await self._stop_driver()
         log.info("sign-in saved for %s (%d cookies)", site, count)
         return {"saved": site, "cookies": count}
 
@@ -346,6 +354,7 @@ class SigninManager:
         async with self._lock:
             had = self._site
             await self._reset()
+            await self._stop_driver()
         if had:
             log.info("sign-in to %s discarded", had)
         return {"discarded": had}
@@ -366,24 +375,54 @@ class SigninManager:
         finally:
             if locked:
                 self._lock.release()
+        await self._stop_driver()
+
+    # -- internals
+
+    async def _stop_driver(self) -> None:
+        """Ends this module's own Playwright (a process of about 145 MB); the next start() makes a new one. Forgotten
+        before the wait: one whose stop hangs is never used again."""
         pw, self._pw = self._pw, None
         if pw is not None:
             await _close_quietly("sign-in Playwright driver", pw.stop)
 
-    # -- internals
+    async def _take(self, full: bool = False) -> dict[str, Any] | None:
+        """A filtered snapshot of the open window's context; None when it cannot be read (closed, hung).
 
-    async def _take(self) -> dict[str, Any] | None:
-        """A filtered snapshot of the open window's context; None when it cannot be read (closed, hung)."""
-        context = self._context
+        `full` (Save, and the last look at a window closed by hand) asks Playwright's storage_state(), which opens an
+        extra page for every origin visited before that no page shows now. While the user is typing that would flicker
+        and swallow keys, so the other snapshots read the cookies and only the pages that are open, and keep what
+        was read from the origins seen earlier. The localStorage of an origin passed through between two looks is only in
+        a full snapshot, so it is missing when the whole browser is ended at once (its cookies are not)."""
+        context, origins = self._context, self._origins
         if context is None:
             return None
         try:
             async with asyncio.timeout(STEP_TIMEOUT_S):
-                state = await context.storage_state()
+                if full:
+                    state = await context.storage_state()
+                else:
+                    cookies = await context.cookies()
+                    for entry in await asyncio.gather(*(self._read_page(p) for p in context.pages)):
+                        if entry is None:
+                            continue
+                        origins.pop(entry["origin"], None)
+                        if entry["localStorage"]:
+                            origins[entry["origin"]] = entry
+                    state = {"cookies": cookies, "origins": list(origins.values())}
         except Exception as e:  # noqa: BLE001 - never its text: it is the browser's, not the cookies', but keep it short
             log.info("sign-in snapshot failed: %s", type(e).__name__)
             return None
         return filter_state(state, self._host)
+
+    @staticmethod
+    async def _read_page(page: Any) -> dict[str, Any] | None:
+        """An open page's {origin, localStorage}; None when it cannot be read now (navigating, hung, no storage)."""
+        try:
+            async with asyncio.timeout(PAGE_READ_TIMEOUT_S):
+                return await page.evaluate(_READ_LOCAL_STORAGE)
+        except Exception:  # noqa: BLE001 - the cookies count more, and the next look tries again
+            return None
 
     def _is_closed(self) -> bool:
         try:
@@ -408,10 +447,10 @@ class SigninManager:
         if snap is not None and gen == self._gen and seq > self._snap_kept:
             self._snapshot, self._snap_kept = snap, seq
 
-    async def _take_numbered(self, gen: int) -> None:
+    async def _take_numbered(self, gen: int, full: bool = False) -> None:
         self._snap_seq += 1
         seq = self._snap_seq
-        self._keep(gen, seq, await self._take())
+        self._keep(gen, seq, await self._take(full))
 
     async def _check(self, gen: int) -> None:
         if gen != self._gen or not self._open:
@@ -429,7 +468,7 @@ class SigninManager:
             except Exception:  # noqa: BLE001
                 connected = False
             if connected:
-                await self._take_numbered(gen)
+                await self._take_numbered(gen, full=True)
             self._open = False
             browser, self._browser, self._context = self._browser, None, None
             if browser is not None:
@@ -462,6 +501,7 @@ class SigninManager:
         self._closing.clear()
         self._site, self._host, self._url = None, "", ""
         self._open, self._snapshot, self.note = False, None, ""
+        self._origins = {}
         self._snap_kept = self._snap_seq
         for browser in browsers:  # closing one twice (a hand-closed window's close was under way) does no harm
             await _close_quietly("sign-in browser", browser.close)

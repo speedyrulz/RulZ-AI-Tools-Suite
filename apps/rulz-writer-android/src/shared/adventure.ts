@@ -452,20 +452,29 @@ export function applyStateChanges(base: AdventureState, ch: StateChanges): Adven
   return { inventory, stats, flags }
 }
 
-/** The changes that turn `from` into `to` (used to store a hand-edited state as changes). */
+/**
+ * The changes that turn `from` into `to` (used to store a hand-edited state as changes). Spellings are compared
+ * exactly, so "rusty key" to "Rusty Key" is stored as a remove and an add. Removing ignores case, so everything
+ * that shares a removed name is added again.
+ */
 export function diffState(from: AdventureState, to: AdventureState): StateChanges {
-  const has = (list: string[], s: string): boolean => list.some((x) => key(x) === key(s))
-  const fromStats = new Map(Object.entries(from.stats).map(([k, v]) => [key(k), v]))
-  const toKeys = new Set(Object.keys(to.stats).map(key))
+  const diff = (a: string[], b: string[]): { add: string[]; remove: string[] } => {
+    const remove = a.filter((x) => !b.includes(x))
+    const removed = new Set(remove.map(key))
+    return { add: b.filter((x) => !a.includes(x) || removed.has(key(x))), remove }
+  }
+  const items = diff(from.inventory, to.inventory)
+  const flags = diff(from.flags, to.flags)
+  const stats = diff(Object.keys(from.stats), Object.keys(to.stats))
   return {
-    addItems: to.inventory.filter((i) => !has(from.inventory, i)),
-    removeItems: from.inventory.filter((i) => !has(to.inventory, i)),
+    addItems: items.add,
+    removeItems: items.remove,
     setStats: Object.entries(to.stats)
-      .filter(([k, v]) => fromStats.get(key(k)) !== v)
+      .filter(([k, v]) => stats.add.includes(k) || from.stats[k] !== v)
       .map(([name, value]) => ({ name, value })),
-    removeStats: Object.keys(from.stats).filter((k) => !toKeys.has(key(k))),
-    addFlags: to.flags.filter((f) => !has(from.flags, f)),
-    removeFlags: from.flags.filter((f) => !has(to.flags, f))
+    removeStats: stats.remove,
+    addFlags: flags.add,
+    removeFlags: flags.remove
   }
 }
 

@@ -15,6 +15,7 @@ import numpy as np
 from .autodetect import aspect_value, auto_crop_rect
 from .geometry import Frame, build_stages, chain_inverse, focal_from_35mm
 from .params import Corrections, Orientation
+from .strips import each_strip
 from .tiltshift import TiltShiftPlan, apply_tiltshift
 
 PREVIEW_MAX = 1800
@@ -31,14 +32,21 @@ class StillImage:
 
 
 def validity_mask_for(c: Corrections, frame: Frame, focal: float, cells: int = 220,
-                      upto: str | None = None) -> np.ndarray:
-    """Cells of the corrected frame that sample inside the source (False = empty area)."""
+                      upto: str | None = None, border: bool = False) -> np.ndarray:
+    """Cells of the corrected frame that sample inside the source (False = empty area).
+
+    border: add a ring around the cells (two more rows and columns) that is sampled on the
+    frame's very edge.
+    """
     stages = build_stages(c, frame, focal)
     if frame.width >= frame.height:
         w, h = cells, max(2, round(cells / frame.aspect))
     else:
         h, w = cells, max(2, round(cells * frame.aspect))
-    u, v = np.meshgrid((np.arange(w) + 0.5) / w, (np.arange(h) + 0.5) / h)
+    us, vs = (np.arange(w) + 0.5) / w, (np.arange(h) + 0.5) / h
+    if border:
+        us, vs = np.r_[0.0, us, 1.0], np.r_[0.0, vs, 1.0]
+    u, v = np.meshgrid(us, vs)
     su, sv = chain_inverse(stages, u, v, upto)
     eps = 0.5 / max(frame.width, frame.height)
     return (su >= -eps) & (su <= 1 + eps) & (sv >= -eps) & (sv <= 1 + eps)
@@ -51,12 +59,16 @@ def crop_rect_for(c: Corrections, frame: Frame, focal: float) -> list:
         return [0.0, 0.0, 1.0, 1.0]
     if not cp.auto and cp.rect:
         return list(cp.rect)
-    valid = validity_mask_for(c, frame, focal)
+    # The mask is sampled at cell centres; erode one cell so edges never show empty slivers. The
+    # ring on the frame's edge takes part, so a correction that moves the edge by less than half
+    # a cell (every centre still inside the picture) loses that cell too.
+    valid = validity_mask_for(c, frame, focal, border=True)
     if valid.all() and cp.aspect in ("preserve", "unconstrained"):
         return [0.0, 0.0, 1.0, 1.0]
-    # the mask is sampled at cell centres; erode one cell so edges never show empty slivers
     valid = cv2.erode(valid.astype(np.uint8), np.ones((3, 3), np.uint8), borderType=cv2.BORDER_REPLICATE) > 0
-    return auto_crop_rect(valid, aspect_value(cp.aspect, cp.custom_ratio, frame), frame)
+    # a custom ratio is meant as typed (9/16 = upright); the presets turn with the frame
+    return auto_crop_rect(valid[1:-1, 1:-1], aspect_value(cp.aspect, cp.custom_ratio, frame), frame,
+                          flip=cp.aspect != "custom")
 
 
 def orient(px: np.ndarray, o: Orientation) -> np.ndarray:
@@ -83,9 +95,6 @@ class Renderer:
     def __init__(self, image: StillImage):
         self.image = image
         self.focal = focal_from_35mm(image.focal_35mm)
-        self._orient_key = None
-        self._full = None
-        self._preview = None
         self._cached = None                     # (key, full, preview), replaced as one piece
         self._sources_lock = threading.Lock()   # the window renders from two pool threads
 
@@ -108,7 +117,6 @@ class Renderer:
                     prev = cv2.resize(prev, (max(1, round(w * s)), max(1, round(h * s))), interpolation=cv2.INTER_AREA)
                 cached = (key, full, np.ascontiguousarray(prev))
                 self._cached = cached       # one tuple: readers never see a half-updated pair
-                self._orient_key, self._full, self._preview = cached
         return cached[1], cached[2]
 
     def frame(self, o: Orientation) -> Frame:
@@ -148,10 +156,9 @@ class Renderer:
         interp = cv2.INTER_CUBIC if full else cv2.INTER_LINEAR
         out = np.zeros((out_h, out_w, 4), dtype=src.dtype)
         maxval = 65535 if src.dtype == np.uint16 else 255
-        strip = 512
         xs = crop[0] + (np.arange(out_w) + 0.5) / out_w * crop[2]
-        for y0 in range(0, out_h, strip):
-            y1 = min(out_h, y0 + strip)
+
+        def rows(y0: int, y1: int) -> None:
             ys = crop[1] + (np.arange(y0, y1) + 0.5) / out_h * crop[3]
             u, v = np.meshgrid(xs, ys)
             su, sv = chain_inverse(stages, u, v, geo_upto)
@@ -163,34 +170,13 @@ class Renderer:
             src_alpha = px[..., 3] if src.shape[2] == 4 else maxval
             out[y0:y1, :, 3] = np.where(valid, src_alpha, 0)
 
+        each_strip(rows, 0, out_h)      # Clip Extractor change: strips on several threads
+
         if apply_effects and upto is None and c.tiltshift.enabled:
             f = out.astype(np.float32) / maxval
             f = apply_tiltshift(f, c.tiltshift)
             out = np.clip(f * maxval + 0.5, 0, maxval).astype(src.dtype)
         return RenderResult(out, crop, (frame.width, frame.height), upto)
-
-    def render_full(self, c: Corrections) -> np.ndarray:
-        """Full-resolution output: RGBA when the source has transparency, RGB otherwise."""
-        res = self.render(c, full=True)
-        return np.ascontiguousarray(res.rgba if self.image.has_alpha else res.rgba[..., :3])
-
-    def render_full_rgb(self, c: Corrections) -> np.ndarray:
-        res = self.render(c, full=True)
-        return np.ascontiguousarray(res.rgba[..., :3])
-
-    def set_pixels(self, pixels: np.ndarray):
-        """Swap in a new source picture of the same kind (e.g. the current video frame)."""
-        with self._sources_lock:   # a sources() call building from the old pixels finishes first
-            self.image.pixels = pixels
-            self._orient_key = None
-            self._cached = None
-
-    def mapper(self, c: Corrections, src_size: tuple[int, int], max_side: int | None = None,
-               full: bool = False) -> "FrameMapper":
-        """Cached remap tables for applying ``c`` to many frames of ``src_size`` (oriented-before) pixels."""
-        frame = self.frame(c.orientation)
-        return FrameMapper(c, frame, self.focal, self.crop_rect(c), src_size, max_side,
-                           cv2.INTER_CUBIC if full else cv2.INTER_LINEAR)
 
 
 class FrameMapper:
@@ -235,26 +221,28 @@ class FrameMapper:
         w, h = self.src_size
         ow, oh = self.out_size
         crop = self.crop
-        # Clip Extractor change: the tables are built in strips of rows, so a 4K frame needs
-        # tens of MB of temporaries instead of most of a GB.
+        # Clip Extractor change: the tables are built in strips of rows by a few threads, so a 4K
+        # frame needs tens of MB of temporaries instead of most of a GB.
         xs = crop[0] + (np.arange(n_x) * step + ox) / ow * crop[2]
         ys = crop[1] + (np.arange(n_y) * step + oy) / oh * crop[3]
         mx = np.empty((n_y, n_x), np.float32)
         my = np.empty((n_y, n_x), np.float32)
-        valid = np.empty((n_y, n_x), bool)
-        for y0 in range(0, n_y, 256):
-            u, v = np.meshgrid(xs, ys[y0:y0 + 256])
+
+        def rows(y0: int, y1: int) -> None:
+            u, v = np.meshgrid(xs, ys[y0:y1])
             su, sv = chain_inverse(self._stages, u, v)
             px, py = su * w, sv * h
-            valid[y0:y0 + 256] = (px >= 0) & (px <= w) & (py >= 0) & (py <= h)
-            mx[y0:y0 + 256] = (px - sx) / step
-            my[y0:y0 + 256] = (py - sy) / step
-        # Clip Extractor change: output pixels that sample outside the source (the empty area) point
-        # far off the frame instead, where remap's constant border gives exactly the border value,
-        # so no per-frame mask is needed (same pixels; at 4K the mask cost as much as the remap).
-        if not valid.all():
-            mx[~valid] = OFF_FRAME
-            my[~valid] = OFF_FRAME
+            mx[y0:y1] = (px - sx) / step
+            my[y0:y1] = (py - sy) / step
+            # Clip Extractor change: output pixels that sample outside the source (the empty area) point
+            # far off the frame instead, where remap's constant border gives exactly the border value,
+            # so no per-frame mask is needed (same pixels; at 4K the mask cost as much as the remap).
+            valid = (px >= 0) & (px <= w) & (py >= 0) & (py <= h)
+            if not valid.all():
+                mx[y0:y1][~valid] = OFF_FRAME
+                my[y0:y1][~valid] = OFF_FRAME
+
+        each_strip(rows, 0, n_y)
         return mx, my
 
     def chroma_tables(self, size: tuple[int, int]):

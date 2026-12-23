@@ -1,5 +1,5 @@
 import { AlertTriangle, ArrowRight, BookOpen, FolderOpen, Info, Wand2 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { refFor, statusFor } from '@shared/requirements'
 import type { AppView, InstallOptions, RequirementStatus } from '@shared/types'
 import { missingNeeded } from '@shared/worksWith'
@@ -26,6 +26,8 @@ export function InstallDialog({
   const allApps = useApps((s) => s.apps)
   const app = view?.app
   const appId = app?.id
+  const shownId = useRef(appId)
+  shownId.current = appId
 
   // Keyed on the id: every app list update brings new objects, which mustn't reset what the user chose.
   useEffect(() => {
@@ -34,6 +36,7 @@ export function InstallDialog({
     let alive = true
     setOpts(null)
     setForce(false)
+    setBusy(false)
     void invoke('apps:defaultDir', current.id).then(
       (dir) =>
         alive &&
@@ -69,9 +72,10 @@ export function InstallDialog({
     setBusy(true)
     await act(async () => {
       await invoke('apps:install', app.id, opts)
-      onClose()
+      // (the dialog may show another app by now: a start can wait for the search for existing installs)
+      if (shownId.current === app.id) onClose()
     })
-    setBusy(false)
+    if (shownId.current === app.id) setBusy(false)
   }
 
   const kindNote =

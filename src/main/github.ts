@@ -427,23 +427,23 @@ export async function latestRelease(
 
 /** The newest usable release among the tags starting with `prefix`, asked for one tag at a time (newest first). */
 async function releaseByTags(repo: string, prefix: string, accept: (r: Release) => boolean): Promise<Release | null> {
-  const tags = await api(`/repos/${repo}/git/matching-refs/tags/${encodeURIComponent(prefix)}`, (refs: { ref: string }[]) =>
-    refs.map((r) => r.ref.replace(/^refs\/tags\//, ''))
-  )
+  const tags = await tagsWithPrefix(repo, prefix)
   const newest = tags
     .filter((t) => hasPrefix(t, prefix))
     .sort((a, b) => compareVersions(b.slice(prefix.length), a.slice(prefix.length)))
   for (const tag of newest.slice(0, TAG_TRIES)) {
     // A tag without a release, or with a draft one, isn't found.
-    const raw = await api(`/repos/${repo}/releases/tags/${encodeURIComponent(tag)}`, (r: RawRelease) => slimReleases([r])[0]).catch(
-      (e: unknown) => {
-        if (e instanceof GitHubError && e.status === 404) return null
-        throw e
-      }
-    )
-    if (raw && !raw.draft && !raw.prerelease && accept(toRelease(raw))) return { ...toRelease(raw), tags: newest }
+    const release = await releaseByTag(repo, tag)
+    if (release && accept(release)) return { ...release, tags: newest }
   }
   return null
+}
+
+/** The names of the tags that start with `prefix` (GitHub's matching-refs, with the refs/tags/ cut off). */
+function tagsWithPrefix(repo: string, prefix: string): Promise<string[]> {
+  return api(`/repos/${repo}/git/matching-refs/tags/${encodeURIComponent(prefix)}`, (refs: { ref: string }[]) =>
+    refs.map((r) => r.ref.replace(/^refs\/tags\//, ''))
+  )
 }
 
 /** One full release by its tag; null when the tag has no published (non-draft, non-pre-release) release. */
@@ -494,9 +494,7 @@ export async function appReleases(
     if (usableCount >= want) extra = true
   }
   if (usableCount >= want) return { releases: [...found.values()], truncated: false }
-  const tags = await api(`/repos/${repo}/git/matching-refs/tags/${encodeURIComponent(prefix)}`, (refs: { ref: string }[]) =>
-    refs.map((r) => r.ref.replace(/^refs\/tags\//, ''))
-  )
+  const tags = await tagsWithPrefix(repo, prefix)
   const newest = tags
     .filter((t) => hasPrefix(t, prefix) && !found.has(t) && listedTag(prefix, t))
     .sort((a, b) => compareVersions(b.slice(prefix.length), a.slice(prefix.length)))

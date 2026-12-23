@@ -24,7 +24,7 @@ export function SelfUpdateDialog() {
     void act(() => invoke('self:install', update))
   }
   const skip = (): void => {
-    void useApps.getState().updateSettings({ skippedUpdate: update.tag })
+    void act(() => useApps.getState().updateSettings({ skippedUpdate: update.tag }))
     close()
   }
 

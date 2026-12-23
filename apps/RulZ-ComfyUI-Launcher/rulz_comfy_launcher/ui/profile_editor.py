@@ -1,6 +1,8 @@
 """The settings page for one configuration."""
 from __future__ import annotations
 
+import re
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QGuiApplication, QIntValidator
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
@@ -59,6 +61,7 @@ class ProfileEditor(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._profile: Profile | None = None
+        self._python_choice: tuple[tuple[str, str, str], winlaunch.PythonChoice] | None = None
         self._loading = False
         self._distros: list[str] | None = None
         self._issues: list[Issue] = []
@@ -78,7 +81,9 @@ class ProfileEditor(QWidget):
 
         # ---- install and network -------------------------------------------
         card = Card("ComfyUI install")
+        column.addWidget(card)
         grid = QGridLayout()
+        card.body().addLayout(grid)
         grid.setHorizontalSpacing(12)
         grid.setVerticalSpacing(8)
         grid.setColumnStretch(1, 3)
@@ -215,23 +220,22 @@ class ProfileEditor(QWidget):
         self.keep_running_hint.setWordWrap(True)
         self.keep_running_hint.setContentsMargins(24, 0, 0, 0)
         grid.addWidget(self.keep_running_hint, 13, 0, 1, 4)
-        card.body().addLayout(grid)
-        column.addWidget(card)
 
         # ---- GPUs ----------------------------------------------------------
         card = Card("GPUs")
+        column.addWidget(card)
         self.gpus = GpuSelector()
         card.body().addWidget(self.gpus)
-        column.addWidget(card)
 
         # ---- options -------------------------------------------------------
         card = Card("ComfyUI options")
+        column.addWidget(card)
         self.options = OptionsPanel()
         card.body().addWidget(self.options)
-        column.addWidget(card)
 
         # ---- environment ---------------------------------------------------
         card = Card("Environment inside WSL")
+        column.addWidget(card)
         self.env_card = card
         hint = QLabel(_ENV_HINT_WSL)
         hint.setObjectName("hint")
@@ -250,10 +254,10 @@ class ProfileEditor(QWidget):
         self.pre_commands.setFixedHeight(64)
         self.pre_commands.setTabChangesFocus(True)
         card.body().addWidget(self.pre_commands)
-        column.addWidget(card)
 
         # ---- extra arguments and preview -----------------------------------
         card = Card("Command")
+        column.addWidget(card)
         card.body().addWidget(_label("Extra arguments (added at the end, as you would type them in a terminal)"))
         self.extra_args = QLineEdit()
         self.extra_args.setFont(theme.mono_font())
@@ -280,7 +284,6 @@ class ProfileEditor(QWidget):
         self.issues.setTextFormat(Qt.TextFormat.RichText)
         self.issues.setVisible(False)
         card.body().addWidget(self.issues)
-        column.addWidget(card)
         column.addStretch(1)
 
         # ---- wiring --------------------------------------------------------
@@ -416,7 +419,9 @@ class ProfileEditor(QWidget):
         for value, label in _LISTEN_CHOICES:
             if text == label:
                 return value
-        return text.split()[0] if text else "127.0.0.1"
+        # A partly edited choice: without its description. Other spaces stay, so validate() reports them.
+        text = re.sub(r"\s+\(.*$", "", text)
+        return ",".join(part.strip() for part in text.split(",") if part.strip()) or "127.0.0.1"
 
     def _on_idle_toggled(self, on: bool):
         self.idle_stop_minutes.setEnabled(on)
@@ -508,6 +513,7 @@ class ProfileEditor(QWidget):
     def _show_python_found(self):
         """Under the python field of a Windows configuration: the interpreter a start would use."""
         p = self._profile
+        self._python_choice = None
         if p is None or not p.is_windows:
             self.python_found.setVisible(False)
             return
@@ -517,6 +523,7 @@ class ProfileEditor(QWidget):
             self.python_found.setVisible(True)
             return
         choice = winlaunch.python_for(p)
+        self._python_choice = (p.id, p.comfy_dir, p.python), choice
         if choice.found:
             text = f"Found: {choice.path}" + ("  (portable build)" if choice.embedded else "")
         elif not winlaunch.windows_folder(p):
@@ -525,6 +532,14 @@ class ProfileEditor(QWidget):
             text = "Not found: " + winlaunch.python_missing_text(choice, p.python)
         self.python_found.setText(text)
         self.python_found.setVisible(True)
+
+    def python_choice(self, profile: Profile) -> winlaunch.PythonChoice | None:
+        """What was just looked up for "Found:", when it was for these very settings: the preview made right
+        after it needs the same. Given once only: a later preview looks again, the files may have changed."""
+        if self._python_choice is None:
+            return None
+        (key, choice), self._python_choice = self._python_choice, None
+        return choice if key == (profile.id, profile.comfy_dir, profile.python) else None
 
     def _browse_folder(self):
         start = self.comfy_dir.text().strip().strip('"') or "C:\\"

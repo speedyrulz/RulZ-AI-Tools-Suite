@@ -19,6 +19,7 @@ Routes (all under /api):
 from __future__ import annotations
 
 import asyncio
+import errno
 import io
 import json
 import logging
@@ -40,7 +41,9 @@ from PIL import Image, ImageOps
 from pydantic import BaseModel, Field, StrictBool, ValidationError
 
 from .config import REPO_ROOT, AppSettings
-from .storage import RUN_FOLDER_RE, RunStorage, contained, is_visible, json_bytes, run_tags
+from .storage import (
+    _RESERVED, RUN_FOLDER_RE, RunStorage, _unlink_quietly, contained, is_visible, json_bytes, replace_retrying, run_tags,
+)
 
 log = logging.getLogger("crawler_app.dataset_export")
 
@@ -52,10 +55,11 @@ EXPORT_PARALLEL = 2  # pictures in progress at once (the engine's own gate limit
 JPEG_QUALITY = 95
 KEEP_JOBS = 10  # finished exports kept for the progress route
 STEM_MAX = 150
+# types the crawler keeps but RulzTrainer's dataset loader skips: always exported as PNG
+_NOT_TRAINABLE = {".gif", ".heic", ".heif"}
 
 # 2.. = a rotation or flip EXIF asks for (1 or none = upright)
 _ORIENTATION = 0x0112
-_RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
 
 
 # ---- options -------------------------------------------------------------------------------------------
@@ -120,18 +124,11 @@ def save_settings(path: Path, value: SavedSettings) -> None:
     with _SETTINGS_LOCK:  # two saves at once would share the .part file
         tmp = path.with_name(path.name + ".part")
         tmp.write_bytes(json_bytes(value.model_dump(), indent=2))
-        for attempt in range(10):
-            try:
-                os.replace(tmp, path)
-                return
-            except PermissionError:
-                if attempt == 9:
-                    try:
-                        tmp.unlink()
-                    except OSError:
-                        pass
-                    raise
-                time.sleep(0.05)
+        try:
+            replace_retrying(tmp, path)
+        except PermissionError:
+            _unlink_quietly(tmp)
+            raise
 
 
 # ---- which pictures, and where they go -----------------------------------------------------------------
@@ -289,7 +286,7 @@ def inspect_image(data: bytes) -> tuple[int, int, bool]:
             w, h = im.size
             try:
                 orientation = int(im.getexif().get(_ORIENTATION, 1))
-            except (TypeError, ValueError):
+            except Exception:  # noqa: BLE001 - damaged EXIF (SyntaxError, struct.error, ...): shown as it is
                 orientation = 1
     except Exception as e:  # noqa: BLE001 - PIL raises many kinds (a decompression bomb among them)
         raise _Undecodable(type(e).__name__) from e
@@ -344,7 +341,11 @@ def render_image(
         # a profile is kept only when the pixels stay in its colour space: a CMYK (or YCbCr, LAB) picture becomes
         # RGB below, and RGB pixels tagged with a CMYK profile show wrong colours
         icc = src.info.get("icc_profile") if src.mode not in ("CMYK", "YCbCr", "LAB", "HSV") else None
-        img = ImageOps.exif_transpose(src)  # a copy, rotated; the format name is lost with it
+        try:
+            ImageOps.exif_transpose(src, in_place=True)
+        except Exception:  # noqa: BLE001 - damaged EXIF: when only rewriting it failed, the pixels are turned already
+            pass
+        img = src.copy()
     img = _normal_mode(img)
     if crop and img.width != img.height:
         img = img.crop(crop_rect(img.width, img.height, box))
@@ -356,7 +357,7 @@ def render_image(
         )
     buf = io.BytesIO()
     extra = {"icc_profile": icc} if icc else {}
-    if fmt == "JPEG":
+    if fmt in ("JPEG", "MPO"):  # MPO: a JPEG with a second picture in it, as many phones and cameras save
         if img.mode not in ("L", "RGB"):
             img = img.convert("RGB")
         img.save(buf, format="JPEG", quality=JPEG_QUALITY, **extra)
@@ -374,24 +375,21 @@ def write_pair(target: Path, stem: str, ext: str, image: bytes, text: str) -> No
     """Writes `<stem><ext>` and `<stem>.txt`, each created exclusively (a file already there is never touched:
     FileExistsError). When the caption file fails, the picture this call just wrote is removed again."""
     img_path = target / f"{stem}{ext}"
-    with open(img_path, "xb") as f:  # FileExistsError here: nothing of ours to clean up
-        try:
-            f.write(image)
-        except BaseException:
-            f.close()
-            _remove(img_path)
-            raise
-    txt_path = target / f"{stem}.txt"
+    _write_new(img_path, image)
     try:
-        with open(txt_path, "xb") as f:
-            try:
-                f.write(text.encode("utf-8", "replace"))
-            except BaseException:
-                f.close()
-                _remove(txt_path)
-                raise
+        _write_new(target / f"{stem}.txt", text.encode("utf-8", "replace"))
     except BaseException:
         _remove(img_path)  # a picture without its caption is not left behind
+        raise
+
+
+def _write_new(path: Path, data: bytes) -> None:
+    f = open(path, "xb")  # FileExistsError here: nothing of ours to clean up
+    try:
+        with f:  # a full disk may only show when the file is closed
+            f.write(data)
+    except BaseException:
+        _remove(path)
         raise
 
 
@@ -467,8 +465,18 @@ def _read_still_inside(path: Path, ident: tuple[int, int] | None = None) -> byte
         return f.read()
 
 
+class _DiskFull(Exception):
+    pass
+
+
+def _is_disk_full(e: OSError) -> bool:
+    full = {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
+    return e.errno in full or getattr(e, "winerror", None) in (39, 112)
+
+
 async def _export_one(job: Job, item: Item, svc: Any) -> None:
-    """One picture. Counts into the job; raises only ModelServerDown (the whole export stops) and CancelledError."""
+    """One picture. Counts into the job; raises only ModelServerDown and _DiskFull (the whole export stops)
+    and CancelledError."""
     opts = job.options
     if item.path is None:
         job.skipped["failed"] += 1
@@ -479,7 +487,7 @@ async def _export_one(job: Job, item: Item, svc: Any) -> None:
         if min(w, h) < opts.min_side:
             job.skipped["small"] += 1
             return
-        image = ImageInput(id=item.stem, data=data)
+        image = ImageInput(id=item.stem, data=data, shared={})  # prepared once for the caption and the box
         caption = await svc.caption(image, job.prompt)
         if not caption:
             job.skipped["refused"] += 1  # the model refused, or said nothing: no caption, so no picture either
@@ -492,7 +500,10 @@ async def _export_one(job: Job, item: Item, svc: Any) -> None:
                 raise
             except Exception:  # noqa: BLE001 - no box is not fatal: the crop falls back to the centre
                 box = None
-        if needs_rewrite(w, h, rotated, opts.crop_square, opts.resize_long_edge):
+        if (
+            needs_rewrite(w, h, rotated, opts.crop_square, opts.resize_long_edge)
+            or item.path.suffix.lower() in _NOT_TRAINABLE
+        ):
             out, ext = await asyncio.to_thread(render_image, data, opts.crop_square, box, opts.resize_long_edge)
         else:
             out, ext = data, item.path.suffix  # the original's bytes, as they are
@@ -503,9 +514,14 @@ async def _export_one(job: Job, item: Item, svc: Any) -> None:
         )
         job.writes.add(write)
         write.add_done_callback(job.writes.discard)
-        await asyncio.shield(write)
+        try:
+            await asyncio.shield(write)
+        except OSError as e:
+            if _is_disk_full(e):
+                raise _DiskFull() from e
+            raise
         job.written += 1
-    except (ModelServerDown, asyncio.CancelledError):
+    except (ModelServerDown, _DiskFull, asyncio.CancelledError):
         raise
     except Exception as e:  # noqa: BLE001 - one bad picture is counted, never fatal
         log.warning("export: a picture failed: %s", type(e).__name__)  # no file names, no captions in the log
@@ -524,6 +540,10 @@ async def _run_job(job: Job, svc: Any) -> None:
             except ModelServerDown:
                 fatal.append("The model server is down. Start it and export again into a new empty folder.")
                 return
+            except _DiskFull:  # every further picture would cost a caption and fail too
+                fatal.append("The disk of the dataset folder is full. Free some space and export again into a new "
+                             "empty folder.")
+                job.skipped["failed"] += 1
             job.done += 1
 
     try:
@@ -579,19 +599,19 @@ def register_export_routes(app: Any, settings: AppSettings) -> None:
 
     app.router.lifespan_context = lifespan
 
-    async def _select(name: str, min_confidence: float, tag: str | None) -> list[Item]:
-        def work() -> list[Item]:
-            st = load_run(settings.output_dir, name)
-            if tag is not None and (not TAG_ID_RE.fullmatch(tag) or tag not in st.tag_ids()):
-                raise HTTPException(422, "that search has no description with this tag name")
-            return select_items(st, min_confidence, tag)
-
-        return await asyncio.to_thread(work)
+    def _load(name: str, tag: str | None) -> RunStorage:
+        st = load_run(settings.output_dir, name)
+        if tag is not None and (not TAG_ID_RE.fullmatch(tag) or tag not in st.tag_ids()):
+            raise HTTPException(422, "that search has no description with this tag name")
+        return st
 
     @app.post("/api/export/estimate")
     async def export_estimate(body: ExportEstimateIn):
-        items = await _select(body.run, body.min_confidence, body.tag)
-        return {"total": len(items), "estimate_s": estimate_seconds(len(items), body.crop_square)}
+        # As many as export_start's select_items gives, without looking up every file on disk.
+        total = await asyncio.to_thread(
+            lambda: len(shown_matches(_load(body.run, body.tag), body.min_confidence, body.tag))
+        )
+        return {"total": total, "estimate_s": estimate_seconds(total, body.crop_square)}
 
     @app.post("/api/history/{name}/export-dataset")
     async def export_start(name: str, body: ExportStartIn, request: Request):
@@ -601,7 +621,9 @@ def register_export_routes(app: Any, settings: AppSettings) -> None:
             raise HTTPException(409, "An export is already running.")
         state["starting"] = True
         try:
-            items = await _select(name, body.min_confidence, body.tag)
+            items = await asyncio.to_thread(
+                lambda: select_items(_load(name, body.tag), body.min_confidence, body.tag)
+            )
             if not items:
                 raise HTTPException(422, "No pictures match that confidence and description.")
             target = await asyncio.to_thread(prepare_target, body.target, forbidden)

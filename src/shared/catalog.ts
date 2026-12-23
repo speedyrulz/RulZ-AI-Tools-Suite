@@ -14,7 +14,8 @@ export const CATEGORIES: { name: string; blurb: string }[] = [
   { name: 'Images', blurb: 'Collect, sort, compare and lay out pictures' },
   { name: 'Video', blurb: 'Cut and repair clips' },
   { name: 'LLM', blurb: 'Run local language models and build apps with them' },
-  { name: 'ComfyUI', blurb: 'Start and manage your ComfyUI servers' }
+  { name: 'ComfyUI', blurb: 'Start and manage your ComfyUI servers' },
+  { name: 'Files', blurb: 'Browse and tidy the files on your PC' }
 ]
 
 export const CATALOG: CatalogApp[] = [
@@ -68,6 +69,7 @@ export const CATALOG: CatalogApp[] = [
     ],
     folderName: 'RulzTrainer',
     receives: { file: 'rulz-receive.json', kinds: ['folder'] },
+    jobs: { file: 'rulz-jobs.json', module: 'rulztrainer.jobs', python: 'venv\\Scripts\\python.exe', kinds: ['dataset-check', 'train', 'lora-test'] },
     webui: { port: 7870, trayName: 'RulZ AI Trainer' },
     gpuHeavy: true,
     needsTorch: true,
@@ -229,7 +231,7 @@ export const CATALOG: CatalogApp[] = [
       ]
     },
     requirements: [
-      { id: 'python', note: 'Python 3.10 or newer. RulZ AI Trainer is optional, and only for Validate and Queue.' },
+      { id: 'python', minVersion: '3.11', note: 'Python 3.11 or newer. RulZ AI Trainer is optional, and only for Validate and Queue.' },
       { id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }
     ],
     folderName: 'RulZ AI Trainer Optimizer',
@@ -484,6 +486,7 @@ export const CATALOG: CatalogApp[] = [
     ],
     folderName: 'Rulz Training Captioner',
     receives: { file: 'rulz-receive.json', kinds: ['folder'] },
+    jobs: { file: 'rulz-jobs.json', module: 'captioner.jobs', python: '.venv\\Scripts\\python.exe', kinds: ['caption'] },
     gpuHeavy: true,
     longJob: true,
     notes: [
@@ -587,6 +590,7 @@ export const CATALOG: CatalogApp[] = [
       }
     ],
     folderName: 'RulZ Image Crawler',
+    jobs: { file: 'rulz-jobs.json', module: 'crawler_app.jobs', python: '.venv\\Scripts\\python.exe', kinds: ['crawl'] },
     webui: { port: 8000, trayName: 'RulZ Image Crawler' },
     gpuHeavy: true,
     longJob: true,
@@ -635,6 +639,7 @@ export const CATALOG: CatalogApp[] = [
     ],
     folderName: 'RulZ Image Preparer',
     receives: { file: 'rulz-receive.json', kinds: ['folder', 'pictures'] },
+    jobs: { file: 'rulz-jobs.json', module: 'rulz.jobs', python: '.venv\\Scripts\\python.exe', kinds: ['prepare'] },
     notes: [
       'Setup installs the app’s Python packages (about 250 MB).',
       'Best quality JPEG mode is optional: the first time you pick it, the app offers to install CUDA PyTorch ' +
@@ -822,9 +827,9 @@ export const CATALOG: CatalogApp[] = [
   {
     id: 'comfyui-launcher',
     name: 'RulZ ComfyUI Launcher',
-    tagline: 'Starts and manages ComfyUI servers that run inside WSL',
+    tagline: 'Starts and manages ComfyUI servers in WSL or on Windows',
     description:
-      'Save a configuration for each way you run ComfyUI: the WSL distro, the ComfyUI folder, the GPU, the port ' +
+      'Save a configuration for each way you run ComfyUI: in WSL or on Windows, the ComfyUI folder, the GPU, the port ' +
       'and the launch arguments. Start and stop several servers from one window, watch each one’s log and GPU ' +
       'memory, and open ComfyUI in your browser when it is ready. A configuration can open the RulZFlow page ' +
       'instead of ComfyUI’s own, if the server has the RulZFlow extension.',
@@ -840,7 +845,7 @@ export const CATALOG: CatalogApp[] = [
     gpuHeavy: true,
     longJob: true,
     notes: [
-      'Needs Windows 10 or 11 with WSL 2 and a distro that already has ComfyUI installed. The launcher does not install either.',
+      'Needs Windows 10 or 11 and a ComfyUI that is already installed, in a WSL 2 distro or on Windows itself. The launcher does not install either.',
       'Configurations and settings are kept in %APPDATA%\\RulZ ComfyUI Launcher, separate from the program.',
       'Closing the launcher stops the servers it started, unless you turned on close to tray.'
     ],
@@ -863,7 +868,7 @@ export const CATALOG: CatalogApp[] = [
       'A Windows app for merging image models through ComfyUI: checkpoint with checkpoint, LoRAs baked into a ' +
       'model, LoRA with LoRA, and quantizing to int8, nvfp4 or a measured mix of both. Sweeps render a merge at ' +
       'several settings as a grid of sample images, a Results page compares them and History keeps everything. It ' +
-      'starts its own ComfyUI inside WSL on a GPU you pick (or the CPU), so your other ComfyUI servers and their ' +
+      'starts its own ComfyUI on a GPU you pick (or the CPU), so your other ComfyUI servers and their ' +
       'queues are not touched, or sends jobs to a ComfyUI that is already running.',
     category: 'ComfyUI',
     repo: SUITE_REPO,
@@ -882,8 +887,8 @@ export const CATALOG: CatalogApp[] = [
     gpuHeavy: true,
     longJob: true,
     notes: [
-      'Needs Windows 10 or 11 with WSL 2 and a distro that already has ComfyUI installed (by default ~/ComfyUI in Ubuntu-24.04). The app does not install either.',
-      'The own server keeps its output, input and user folders in ~/.rulz-model-merger/comfy inside WSL and reads the models of your ComfyUI folder.',
+      'Needs Windows 10 or 11 and a ComfyUI installed on Windows with its venv (by default C:\\ai\\ComfyUI). The app does not install it. No WSL is needed.',
+      'The own server keeps its output, input and user folders in the app’s own data folder and reads the models of your ComfyUI folder.',
       'Closing the app stops the server it started. Servers you started yourself are never stopped, cleared or unloaded.',
       'Installs with its own setup program (silently), and can be removed from Windows Settings too.'
     ],
@@ -891,15 +896,15 @@ export const CATALOG: CatalogApp[] = [
       { id: 'comfyui-launcher', why: 'Starts ComfyUI servers that this app can send its jobs to.' },
       { id: 'quantization-optimizer', why: 'Runs the same measurement as a tracked job, here or on a rented vast.ai GPU.' }
     ],
-    highlights: ['Checkpoint and LoRA merges', 'int8 and nvfp4 quantizing', 'Sample-grid sweeps', 'Own ComfyUI in WSL'],
+    highlights: ['Checkpoint and LoRA merges', 'int8 and nvfp4 quantizing', 'Sample-grid sweeps', 'Its own ComfyUI server'],
     keywords: ['merge', 'quantize', 'quantization', 'int8', 'nvfp4', 'checkpoints']
   },
   {
     id: 'rulz-studio',
-    name: 'RulZ Studio',
+    name: 'RulZ Render',
     tagline: 'Renders pictures and clips on your ComfyUI servers without workflows',
     description:
-      'Pick a recipe, write a prompt, stack LoRAs and choose how many pictures and on which card, and Studio queues ' +
+      'Pick a recipe, write a prompt, stack LoRAs and choose how many pictures and on which card, and RulZ Render queues ' +
       'the work over your ComfyUI servers, shows live previews and files every result in a gallery that remembers ' +
       'exactly how it was made. It also edits pictures (image to image, inpaint, upscale), makes video clips, tests ' +
       'LoRAs in labelled grids, and can expand, rewrite or vary a prompt with a model in RulZ LLM Suite. It reads the ' +
@@ -911,30 +916,35 @@ export const CATALOG: CatalogApp[] = [
     branch: 'main',
     install: {
       kind: 'installer',
-      asset: '^RulZ-Studio-Setup-[\\d.]+\\.exe$',
-      uninstallName: 'RulZ Studio',
-      shortcutName: 'RulZ Studio'
+      // Version 0.15.0 renamed the app: its setup file, installed-apps entry and shortcuts say RulZ Render now, while the
+      // program file (launch.target below) and the data folder kept the old name so that updates keep working. The
+      // older setup files stay installable from "Other versions".
+      asset: '^RulZ-(?:Render|Studio)-Setup-[\\d.]+\\.exe$',
+      uninstallName: 'RulZ Render',
+      shortcutName: 'RulZ Render',
+      formerNames: ['RulZ Studio']
     },
     launch: { target: 'RulZ Studio.exe' },
     requirements: [
       { id: 'nvidia', optional: true, note: 'The ComfyUI servers it sends work to need a graphics card; the video recipes need an RTX 50 card' }
     ],
-    folderName: 'RulZ Studio',
+    // Only new installs use this folder; an install made before 0.15.0 stays where it is.
+    folderName: 'RulZ Render',
     receives: { file: 'resources\\rulz-receive.json', kinds: ['lora'] },
     notes: [
-      'Needs one or more running ComfyUI servers (version 0.48.0 or newer) with the models of the recipe you pick. Studio never starts or stops a server; use RulZ ComfyUI Launcher for that.',
-      'Settings, the job list and the tests are kept in %APPDATA%\\RulZ Studio. Pictures are kept in the library folder you choose (by default RulZ Studio in your Pictures folder), each with a settings file.',
+      'Needs one or more running ComfyUI servers (version 0.48.0 or newer) with the models of the recipe you pick. RulZ Render never starts or stops a server; use RulZ ComfyUI Launcher for that.',
+      'Settings, the job list and the tests are kept in %APPDATA%\\RulZ Studio (the app was called RulZ Studio up to version 0.14.0). Pictures are kept in the library folder you choose (new libraries are called RulZ Render in your Pictures folder by default; an existing one keeps its name), each with a settings file.',
       'The prompt helper talks to RulZ LLM Suite on this PC (http://127.0.0.1:1234 by default). Start its server and share a model in its Developer tab.',
       'Installs with its own setup program (silently), and can be removed from Windows Settings too.',
-      'The phone app (RulZ Studio for Android) needs Tailscale on this computer and the phone (same account), and phone access turned on under Settings ▸ Phone access.'
+      'The phone app (RulZ Render for Android) needs Tailscale on this computer and the phone (same account), and phone access turned on under Settings ▸ Phone access.'
     ],
     phoneApp: 'studio-android',
     worksWith: [
-      { id: 'comfyui-launcher', why: 'Starts the ComfyUI servers that Studio sends its pictures to.' },
+      { id: 'comfyui-launcher', why: 'Starts the ComfyUI servers that RulZ Render sends its pictures to.' },
       { id: 'llm-suite', why: 'Its local server writes the prompts for Expand, Rewrite and Variations.' }
     ],
     highlights: ['Recipes instead of workflows', 'Batches over several servers', 'Edits, video and LoRA test grids', 'Prompt helper'],
-    keywords: ['studio', 'comfy', 'recipes', 'images', 'video', 'lora test', 'gallery', 'prompt', 'ideogram', 'qwen', 'krea']
+    keywords: ['studio', 'render', 'comfy', 'recipes', 'images', 'video', 'lora test', 'gallery', 'prompt', 'ideogram', 'qwen', 'krea']
   },
   {
     id: 'workflow-to-bucket',
@@ -953,17 +963,19 @@ export const CATALOG: CatalogApp[] = [
     branch: 'app/workflow-to-bucket',
     install: {
       kind: 'source',
-      setup: [{ label: 'Installing the Python environment inside WSL', run: ['setup.bat'] }]
+      setup: [{ label: 'Installing the Python environment', run: ['setup.bat'] }]
     },
     launch: { target: 'start-windows.bat', icon: 'assets\\icon.ico' },
-    requirements: [{ id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }],
+    requirements: [
+      { id: 'python', note: 'Python 3.10 or newer' },
+      { id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }
+    ],
     folderName: 'RulZ Workflow to Bucket Helper',
     notes: [
-      'Needs Windows 10 or 11 with WSL 2. The app runs inside your default WSL distro, next to ComfyUI, with its own python3 (on Ubuntu: sudo apt install python3-venv). The launcher does not install WSL.',
-      'Setup creates a Python environment in ~/.venvs/comfy-wf2bucket inside WSL and installs FastAPI and huggingface_hub.',
+      'Runs on Windows. Setup creates a Python environment in the app folder (.venv) and installs FastAPI and huggingface_hub (about 60 MB).',
       'Launch opens a console window that runs the app and opens http://localhost:7865 in your browser. Close the window to stop it.',
-      'It uses the Hugging Face login of hf auth login inside WSL, or a token you paste into the page, which stays in your browser.',
-      'Your ComfyUI folder (~/ComfyUI in WSL by default) is only read, never changed. Buckets it builds are public.'
+      'It uses the Hugging Face login of hf auth login on Windows, or a token you paste into the page, which stays in your browser.',
+      'Your ComfyUI folder (C:\\ai\\ComfyUI by default) is only read, never changed. Find on the page also lists the ComfyUI folders of the RulZ ComfyUI Launcher, inside WSL. Buckets it builds are public.'
     ],
     worksWith: [
       { id: 'comfyui-launcher', why: 'Starts the ComfyUI servers whose workflows you pack into a bucket here.' },
@@ -971,6 +983,42 @@ export const CATALOG: CatalogApp[] = [
     ],
     highlights: ['Models and custom nodes found', 'Hugging Face sources per model', 'Dry-run plan first', 'Pod install script'],
     keywords: ['bucket', 'hugging face', 'huggingface', 'workflow', 'runpod', 'pod', 'cloud', 'custom nodes', 'comfy']
+  },
+  {
+    id: 'file-manager',
+    name: 'RulZ File Manager',
+    tagline: 'Browse, search, copy, move and tidy the files on your PC',
+    description:
+      'A file manager for Windows 11 with the layout of File Explorer in the RulZ look: a sidebar with your folders ' +
+      'and drives, back, forward and up, an address bar you can type into, and Details and Icons views with sorting. ' +
+      'It opens, copies, cuts, pastes, renames, makes new folders and deletes to the Recycle Bin, shows picture ' +
+      'thumbnails and searches a folder with its subfolders. Copy and paste work with File Explorer through the Windows ' +
+      'clipboard. It never replaces or deletes a file without asking, and a replaced file goes to the Recycle Bin. ' +
+      'This first version is a base to grow from: it does not replace File Explorer as the default on your PC, and ' +
+      'it has no drag and drop, tabs or permanent delete yet.',
+    category: 'Files',
+    repo: SUITE_REPO,
+    path: 'apps/rulz-file-manager',
+    tagPrefix: 'file-manager-v',
+    branch: 'main',
+    install: {
+      kind: 'installer',
+      asset: '^RulZ-File-Manager-Setup-[\\d.]+\\.exe$',
+      uninstallName: 'RulZ File Manager',
+      shortcutName: 'RulZ File Manager'
+    },
+    launch: { target: 'RulZ File Manager.exe' },
+    requirements: [],
+    folderName: 'RulZ File Manager',
+    notes: [
+      'Runs on Windows 11. It does not change or replace File Explorer: Windows still opens folders with it unless you change that yourself.',
+      'Delete moves files to the Recycle Bin. Where Windows cannot recycle (a network drive, a USB stick, a file larger than the Recycle Bin), the file stays and you are told.',
+      'Replacing a file sends the old one to the Recycle Bin first. Folders are never merged or replaced: both are kept.',
+      'Not in this version: drag and drop, tabs, a preview pane, permanent delete, undo and zip files.',
+      'Installs with its own setup program (silently), and can be removed from Windows Settings too.'
+    ],
+    highlights: ['Explorer layout, RulZ look', 'Details and Icons views', 'Picture thumbnails', 'Search in a folder'],
+    keywords: ['files', 'file manager', 'explorer', 'folders', 'browse', 'copy', 'move', 'rename', 'search', 'thumbnails']
   }
 ]
 

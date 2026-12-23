@@ -12,7 +12,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, join, parse, resolve, sep } from 'node:path'
 import type { GithubPlan, GithubProblem, GithubRepoInfo, GithubSaved, GithubStatus, TaskRecord } from '@shared/types'
 import { projectKey } from '../project/store'
-import { excludeLine, FIXED_EXCLUDES, fixedExcludeOf, leftOutBy, MAX_HITS_PER_FILE, scanBlob, scanText } from './secrets'
+import { excludeLine, FIXED_EXCLUDES, fixedExcludeOf, leftOutMatcher, MAX_HITS_PER_FILE, scanBlob, scanText } from './secrets'
 import { credentialHelper, findPrograms, ghEnv, gitEnv, gitVersionOk, OLD_GIT, type Programs, type RunResult, type Runner } from './tools'
 
 /** The project as the save sees it: its folder, its saved data (read and written), and how to save that data. */
@@ -618,7 +618,7 @@ export class GithubSaver {
   private async stage(
     p: Programs,
     t: SaveTarget
-  ): Promise<{ blobs: { path: string; sha: string; size: number }[]; nested: string[]; ownerLeftOut: string[]; problems: GithubProblem[] }> {
+  ): Promise<{ blobs: { path: string; sha: string; size: number }[]; nested: string[]; problems: GithubProblem[] }> {
     const root = t.root
     await this.gitOk(p, root, ['read-tree', '--empty'])
     const problems: GithubProblem[] = []
@@ -636,7 +636,8 @@ export class GithubSaver {
     const fileSizes = await sizesOf(listed.map((f) => join(root, f)))
     const big = listed.filter((_f, i) => fileSizes[i] > this.maxFileBytes)
     // One the owner left out (a .gitignore `!` can let it back in) is simply not taken.
-    for (const f of big) if (!leftOutBy(f, t.data.githubLeftOut ?? [])) problems.push({ file: f, what: `over ${Math.round(this.maxFileBytes / 1024 / 1024)} MB` })
+    const leftOut = leftOutMatcher(t.data.githubLeftOut ?? [])
+    for (const f of big) if (!leftOut(f)) problems.push({ file: f, what: `over ${Math.round(this.maxFileBytes / 1024 / 1024)} MB` })
     const nested: string[] = []
     const spec = join(this.gitDirOf(root), 'info', 'rulz-add-pathspec')
     for (let tries = 0; ; tries++) {
@@ -644,9 +645,11 @@ export class GithubSaver {
       const r = await this.git(p, root, ['add', '--all', `--pathspec-from-file=${spec}`, '--pathspec-file-nul'], { workTree: true, timeoutMs: LONG_MS })
       if (r.code === 0) break
       // A folder with a .git of its own but no commit can't be staged at all: it is left out and named.
-      const empty = /'([^']+)' does not have a commit checked out/.exec(String(r.stderr))
-      if (!empty || tries > 200) throw new Error(`git couldn't read the project's files: ${firstLine(r)}`)
-      nested.push(empty[1].replace(/\/+$/, ''))
+      // (The whole line: the folder's name can have an apostrophe itself.)
+      const empty = /^error: '(.+)' does not have a commit checked out\r?$/m.exec(String(r.stderr))?.[1].replace(/\/+$/, '')
+      // Named again although it was left out: another try would only fail the same way.
+      if (!empty || nested.includes(empty) || tries > 200) throw new Error(`git couldn't read the project's files: ${firstLine(r)}`)
+      nested.push(empty)
     }
     const entries = splitZ((await this.gitOk(p, root, ['ls-files', '-s', '-z'])).stdout).map((line) => {
       const tab = line.indexOf('\t')
@@ -654,19 +657,16 @@ export class GithubSaver {
       return { mode, sha, path: line.slice(tab + 1) }
     })
     const remove: string[] = []
-    const ownerLeftOut: string[] = []
     const kept: { path: string; sha: string }[] = []
     const realRoot = await fs.realpath(root)
     const inside = `${realRoot.toLowerCase()}${sep}`
-    const leftOut = t.data.githubLeftOut ?? []
     for (const e of entries) {
       if (e.mode === '160000') {
         nested.push(e.path)
         remove.push(e.path)
         continue
       }
-      if (leftOutBy(e.path, leftOut)) {
-        ownerLeftOut.push(e.path)
+      if (leftOut(e.path)) {
         remove.push(e.path)
         continue
       }
@@ -700,7 +700,7 @@ export class GithubSaver {
       if (size > this.maxFileBytes) problems.push({ file: k.path, what: `over ${Math.round(this.maxFileBytes / 1024 / 1024)} MB` })
       else blobs.push({ ...k, size })
     }
-    return { blobs, nested: [...new Set(nested)].sort(), ownerLeftOut: ownerLeftOut.sort(), problems }
+    return { blobs, nested: [...new Set(nested)].sort(), problems }
   }
 
   /**
@@ -708,14 +708,32 @@ export class GithubSaver {
    * lists) and those the owner left out.
    */
   private async linksToCheck(p: Programs, t: SaveTarget): Promise<string[]> {
-    const found = (await findLinks(t.root, this.deps.maxFolders ?? MAX_FOLDERS)).filter((l) => !leftOutBy(l, t.data.githubLeftOut ?? []))
+    const leftOut = leftOutMatcher(t.data.githubLeftOut ?? [])
+    const found = (await findLinks(t.root, this.deps.maxFolders ?? MAX_FOLDERS)).filter((l) => !leftOut(l))
     if (!found.length) return []
     // Asked both as a file and as a folder (a link to a folder is a folder to the .gitignore rules that end in /).
-    const asked = found.flatMap((l) => [l, `${l}/`])
-    const r = await this.git(p, t.root, ['check-ignore', '--no-index', '-z', '--stdin'], { workTree: true, input: asked.join('\0') + '\0' })
-    if (r.code !== 0 && r.code !== 1) throw new Error(`git couldn't check the project's links: ${firstLine(r)}`)
-    const ignored = new Set(splitZ(r.stdout).map((x) => x.replace(/\/+$/, '').toLowerCase()))
-    return found.filter((l) => !ignored.has(l.toLowerCase())).sort()
+    const ignored = new Set<string>()
+    const ask = async (paths: string[]): Promise<RunResult> => {
+      const r = await this.git(p, t.root, ['check-ignore', '--no-index', '-z', '--stdin'], { workTree: true, input: paths.join('\0') + '\0' })
+      if (r.code === 0) for (const x of splitZ(r.stdout)) ignored.add(x.replace(/\/+$/, '').toLowerCase())
+      return r
+    }
+    const failed = (r: RunResult): Error => new Error(`git couldn't check the project's links: ${firstLine(r)}`)
+    // git refuses to look at `link/` when it sees the link as a symbolic link (a junction it takes as a folder), and
+    // the refusal ends the whole question. To git such a link is a file, so only its plain name counts.
+    const beyond = (r: RunResult): boolean => /beyond a symbolic link/.test(String(r.stderr))
+    const plain = await ask(found)
+    if (plain.code !== 0 && plain.code !== 1) throw failed(plain)
+    const left = found.filter((l) => !ignored.has(l.toLowerCase()))
+    const asFolders = left.length ? await ask(left.map((l) => `${l}/`)) : null
+    if (asFolders && asFolders.code !== 0 && asFolders.code !== 1) {
+      if (!beyond(asFolders)) throw failed(asFolders)
+      for (const l of left) {
+        const r = await ask([`${l}/`])
+        if (r.code !== 0 && r.code !== 1 && !beyond(r)) throw failed(r)
+      }
+    }
+    return left.filter((l) => !ignored.has(l.toLowerCase())).sort()
   }
 
   /**

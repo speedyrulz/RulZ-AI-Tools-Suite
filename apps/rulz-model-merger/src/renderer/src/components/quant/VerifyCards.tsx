@@ -20,13 +20,11 @@ import { useQuant } from '../../stores/quant'
 import { useResults } from '../../stores/results'
 import { useVerify } from '../../stores/quantVerify'
 import { useApp } from '../../stores/app'
-import { Button, CancelButton, Card, DebouncedInput, Dialog, Field, NumberInput, StatusChip, Switch } from '../ui'
+import { Button, CancelButton, Card, DebouncedInput, Dialog, Field, NumberInput, SELECT_CLASS, StatusChip, Switch } from '../ui'
 import { CheckIssues, DeviceCardView, ExtraFiles, PROMPT_AREA, WorkflowCardView } from './MeasureCards'
-import { QuantLog, useNow } from './RunCard'
+import { useNow } from '../jobs'
+import { QuantLog } from './RunCard'
 import { VerifySummaryTable } from './VerifySummary'
-
-const SELECT_CLASS =
-  'h-9 w-full rounded-lg border border-border bg-panel px-3 text-[13px] focus:border-accent disabled:cursor-not-allowed disabled:opacity-45'
 
 /** The quantized file to check, with what the app knows about it (its original and its format). */
 export function VerifyTargetCard() {

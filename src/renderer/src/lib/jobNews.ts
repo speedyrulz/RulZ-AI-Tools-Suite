@@ -68,9 +68,6 @@ export function itemTitle(i: Pick<JobNewsItem, 'title'>, appName: string): strin
   return i.title || `${appName} job`
 }
 
-/** The ids the Settings list shows, in catalog order. */
-export const JOB_APP_IDS: readonly string[] = JOB_APPS
-
 /** The muted list after one app's switch is set: on = announced. Only known apps, in catalog order; [] when none is muted. */
 export function mutedAfter(off: readonly string[] | undefined, app: string, on: boolean): string[] {
   const set = new Set(off ?? [])

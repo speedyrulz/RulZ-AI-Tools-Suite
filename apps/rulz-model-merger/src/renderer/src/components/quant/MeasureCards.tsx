@@ -17,6 +17,7 @@ import {
   measureJobIsActive,
   measureRequestSummary,
   measureStageText,
+  MEMORY_CAP_HINT,
   OPTIONAL_NUMBER_HINT,
   numbersError,
   optionalNumberError,
@@ -31,7 +32,8 @@ import { useMix } from '../../stores/quantMix'
 import { VAST_CANCEL_TEXT } from '../../lib/quantVast'
 import { Badge, Button, CancelButton, Card, Checkbox, DebouncedInput, Dialog, Field, NumberInput, StatusChip, Switch } from '../ui'
 import { DevicePicker } from '../server/DevicePicker'
-import { QuantLog, useNow } from './RunCard'
+import { useNow } from '../jobs'
+import { QuantLog } from './RunCard'
 import { VastRunDetails } from './VastCards'
 
 export const PROMPT_AREA =
@@ -266,7 +268,6 @@ export function DeviceCardView({
   description: string
   pickHint: string
 }) {
-  const systemd = useQuant((s) => s.probe?.systemdRun ?? null)
   // No card is marked until the user clicks one (index -1 matches nothing).
   const picked: ServerDevice = form.device ? (form.device.kind === 'cpu' ? { kind: 'cpu' } : { kind: 'gpu', index: form.device.index, name: '' }) : { kind: 'gpu', index: -1, name: '' }
   return (
@@ -298,10 +299,7 @@ export function DeviceCardView({
           <Field label="Keep this much RAM free (GB)" hint="Optional. The RAM guard of the engine.">
             <OptionalNumber label="Minimum free RAM in GB" value={form.minFreeRamGb} onCommit={(v) => patchForm({ minFreeRamGb: v })} />
           </Field>
-          <Field
-            label="Memory cap (GiB)"
-            hint={systemd === false ? 'Not available: systemd-run does not work in your WSL, so no cap is set.' : 'Kernel limit for the run. Empty means no cap.'}
-          >
+          <Field label="Memory cap (GiB)" hint={MEMORY_CAP_HINT}>
             <OptionalNumber label="Memory cap in GiB" value={form.memCapGb} onCommit={(v) => patchForm({ memCapGb: v })} />
           </Field>
         </div>
@@ -384,7 +382,7 @@ export function MeasureCheckCard() {
       title="Check"
       description="Looks at the workflow, the model files it loads, the device and memory before anything is loaded. It runs again when you change something."
       actions={
-        <Button size="sm" disabled={checking || inputsReason !== null} onClick={() => void runCheck()}>
+        <Button size="sm" disabled={checking || inputsReason !== null} onClick={() => void runCheck(true)}>
           <RefreshCw size={14} className={checking ? 'animate-spin' : undefined} />
           Check
         </Button>
@@ -448,7 +446,7 @@ function MeasureCurrent({ now }: { now: number }) {
           </div>
           {active && (
             <div className="flex flex-wrap items-center gap-2">
-              <CancelButton onCancel={() => cancel(job.id)} />
+              <CancelButton onCancel={() => cancel(job.id)} failures={job.rental?.stopFailed} />
               {vast && <span className="text-xs text-muted">{VAST_CANCEL_TEXT}</span>}
             </div>
           )}
@@ -532,7 +530,7 @@ function MeasureCurrent({ now }: { now: number }) {
         }
       >
         <p className="text-[13px] text-muted">
-          The recorded layer inputs ({formatBytes(job.captureBytes)}) are removed from the WSL run folder. The report stays; you can still build mixes from it. To measure again you
+          The recorded layer inputs ({formatBytes(job.captureBytes)}) are removed from the run folder. The report stays; you can still build mixes from it. To measure again you
           need a new calibration.
         </p>
       </Dialog>

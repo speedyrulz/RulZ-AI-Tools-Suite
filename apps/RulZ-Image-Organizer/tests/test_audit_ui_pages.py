@@ -52,11 +52,11 @@ def _library(window, tmp_path, n=30):
     db.x("INSERT INTO people(id,name,created_at) VALUES(1,'Mom',0),(2,'Dad',0)")
     for i in range(n):
         if i % 2 == 0:
-            db.x("INSERT INTO faces(photo_id,person_id,expression,expr_conf,attrs_done,body_done,score) "
-                 "VALUES(?,1,?,0.9,1,1,0.9)", (i + 1, "happy" if i % 4 == 0 else "neutral"))
+            db.x("INSERT INTO faces(photo_id,person_id,expression,expr_conf,attrs_done,body_done,score,x,y,w,h) "
+                 "VALUES(?,1,?,0.9,1,1,0.9,.1,.1,.2,.2)", (i + 1, "happy" if i % 4 == 0 else "neutral"))
         if i % 3 == 0:
-            db.x("INSERT INTO faces(photo_id,person_id,expression,expr_conf,attrs_done,body_done,score) "
-                 "VALUES(?,2,'neutral',0.9,1,1,0.9)", (i + 1,))
+            db.x("INSERT INTO faces(photo_id,person_id,expression,expr_conf,attrs_done,body_done,score,x,y,w,h) "
+                 "VALUES(?,2,'neutral',0.9,1,1,0.9,.6,.1,.2,.2)", (i + 1,))
     db.conn.commit()
     window.data_changed()
 
@@ -92,6 +92,7 @@ def test_u3_refresh_rebuilds_only_when_data_changed(qapp, window, tmp_path, monk
                                   [(s.title, len(s.tiles), s.subtitle) for s in expect]), text
         assert ph.count.text() == (f"{len(photos)} photos" if photos else "")
     assert len(calls) == 1 and ph.grid.flat[0] is first_tile
+    window.db.x("UPDATE photos SET width=1 WHERE id=1")
     window.data_changed(quiet=True)  # data changed: rebuilt on the next refresh
     ph.refresh()
     assert len(calls) == 2

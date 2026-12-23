@@ -45,7 +45,10 @@ Format names used everywhere: `"bf16"`, `"int8_convrot"`, `"nvfp4"`.
     "max_inet_per_gb": 0.01,                                         // traffic price limit; traffic is NOT in max_total_usd
     "disk_gb": 150, "image": null,                                   // null = engine default image
     "comfy_repo": "https://github.com/speedyrulz/ComfyUI", "comfy_ref": "master",
-    "max_hours": 4
+    "max_hours": 4,
+    "label": "mqo-my-run-3f9c21d0"                                   // optional: the instance's exact label (mqo- and 1 to 80
+                                                                     // letters, digits, . _ -); use each one once. Default:
+                                                                     // mqo-<job name>-<random>
   }
 }
 ```
@@ -348,7 +351,9 @@ The engine entry is `mqo/compare.py` (`validate_compare(job)` -> plan, `clip_cou
   non-finite value is dropped or written as null. `noise_floor.rel_l2` uses the same root mean square; a group
   score near it is within the model's own run-to-run variation.
 - A group is `failed` when its evaluation raised (one failing target never stops the others; a note says why) or
-  when no format is allowed by all its layers. `report.json` always has the `sensitivity` key (null when the test
+  when no format is allowed by all its layers. A layer ComfyUI recognises the model by (see the optimizer rules) does
+  not count here: its group is tested in nvfp4 with that layer left as it is, and the nvfp4 score is shared by the
+  other layers. `report.json` always has the `sensitivity` key (null when the test
   did not run or did not complete).
 
 Optimizer rules (the dashboard and `mqo/optimize.py` follow the same ones):
@@ -359,9 +364,20 @@ Optimizer rules (the dashboard and `mqo/optimize.py` follow the same ones):
 - **Made-up inputs**: a layer with `error_source: "synthetic"` is never moved to nvfp4 by the optimizer unless
   `allow_synthetic_nvfp4` is true; a pin still can.
 
+- **Layers ComfyUI recognises the model by** are never nvfp4, not even with a pin. ComfyUI reads the width of a few
+  layers to tell which model a file is, and nvfp4 stores the width halved: SD / SDXL `label_emb.0.0` and
+  `input_blocks.N.1.transformer_blocks.0.attn2.to_k` (diffusers names:
+  `down_blocks.N.attentions.N.transformer_blocks.0.attn2.to_k`), where ComfyUI refuses the whole file, and CogVideoX
+  `blocks.0.norm1.linear`, where it sets the model up wrong. Names may have a prefix such as
+  `model.diffusion_model.`. Since 0.4.1 `allowed` leaves nvfp4 out for them (int8 keeps the width and stays), and it is
+  taken out of older reports when they are read. The names are in `mqo/width_layers.py`; the dashboard's
+  `WIDTH_LAYERS` and RulZ Model Merger's `quantOptimizer.ts` hold the same list.
+
 Rules the dashboard relies on:
 - `layers` holds every Linear the engine can quantize, in model order.
 - `bytes`, `error` and `time_ms` have an entry for every format in `allowed` (bf16 error = 0).
+- No number is NaN or infinite. A format that gave such values for a layer is left out of that layer's `allowed`; a layer
+  whose captured inputs or weights hold them has `allowed: ["bf16"]`. `notes` names these layers.
 - `baseline_offloaded_bytes` above zero means part of the model was not resident on the GPU when it was read
   after each timed model call, so `baseline_step_ms` probably includes moving weights between RAM and VRAM. A
   mix that fits in VRAM then probably runs faster than the step-time formula below says (the estimate is
@@ -399,7 +415,8 @@ Rules the dashboard relies on:
 
 The engine refuses a recipe whose `model.sha256` differs from the model it is building from
 (or is missing, unless `build --allow-unverified`), and refuses a format not in that layer's
-`allowed` list. The dashboard always writes `default_format: "bf16"` and lists every layer it
+`allowed` list. A recipe that names nvfp4 for layers ComfyUI recognises the model by (one made before 0.4.1) is refused
+with a message that lists them: make it again from its report. The dashboard always writes `default_format: "bf16"` and lists every layer it
 quantizes, so layers that are not in `report.layers` stay at original precision, as its size
 estimate assumes.
 

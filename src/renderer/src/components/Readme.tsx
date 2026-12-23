@@ -1,57 +1,12 @@
 import { Github, Loader2 } from 'lucide-react'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import ReactMarkdown, { defaultUrlTransform } from 'react-markdown'
-import rehypeRaw from 'rehype-raw'
-import rehypeSanitize, { defaultSchema } from 'rehype-sanitize'
-import remarkGfm from 'remark-gfm'
-import { createSlugger, prepareReadme, readmeUrlTransform, resolveReadmeUrl, withAssetVersion } from '@shared/readme'
+import { toJsxRuntime } from 'hast-util-to-jsx-runtime'
+import type { Root } from 'hast'
+import { Fragment, jsx, jsxs } from 'react/jsx-runtime'
+import { resolveReadmeUrl } from '@shared/readme'
 import type { ReadmeDoc } from '@shared/types'
 import { invoke } from '../lib/api'
-
-// GitHub-like HTML in READMEs (<p align>, <picture>), without scripts or styles.
-const schema = {
-  ...defaultSchema,
-  clobberPrefix: '',
-  clobber: [],
-  tagNames: [...(defaultSchema.tagNames ?? []), 'picture', 'source'],
-  attributes: {
-    ...defaultSchema.attributes,
-    '*': [...(defaultSchema.attributes?.['*'] ?? []), 'align'],
-    img: [...(defaultSchema.attributes?.img ?? []), 'width', 'height', 'align'],
-    source: ['srcSet', 'media', 'type']
-  }
-}
-
-interface HastNode {
-  type: string
-  tagName?: string
-  value?: string
-  properties?: Record<string, unknown>
-  children?: HastNode[]
-}
-
-function textOf(node: HastNode): string {
-  return node.type === 'text' ? (node.value ?? '') : (node.children ?? []).map(textOf).join('')
-}
-
-/** Points relative image paths at the app's files and gives headings GitHub's anchor ids. */
-function rehypeReadme(doc: ReadmeDoc) {
-  return () => (tree: HastNode) => {
-    const slug = createSlugger()
-    const asset = (url: string): string => withAssetVersion(resolveReadmeUrl(url, doc.assetBase), doc.assetBase, doc.assetVersions)
-    const walk = (node: HastNode): void => {
-      const p = node.properties
-      if (p && node.type === 'element') {
-        if (typeof p.src === 'string') p.src = asset(p.src)
-        if (typeof p.srcSet === 'string') p.srcSet = asset(p.srcSet.split(/\s+/)[0])
-        if (Array.isArray(p.srcSet)) p.srcSet = asset(String(p.srcSet[0]).split(/\s+/)[0])
-        if (/^h[1-6]$/.test(node.tagName ?? '')) p.id = slug(textOf(node))
-      }
-      node.children?.forEach(walk)
-    }
-    walk(tree)
-  }
-}
+import { readmeTree } from '../lib/readmeTrees'
 
 /** A section heading of the README, for the page's "On this page" list. */
 export interface ReadmeHeading {
@@ -70,25 +25,63 @@ export const Readme = memo(function Readme({
   appId: string
   onHeadings?: (headings: ReadmeHeading[]) => void
 }) {
-  const [doc, setDoc] = useState<ReadmeDoc | null>(null)
+  // The document and its parsed tree arrive together; the parse runs in a worker so the window keeps moving.
+  const [loaded, setLoaded] = useState<{ doc: ReadmeDoc; tree: Root } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const root = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     let alive = true
-    setDoc(null)
+    setLoaded(null)
     setError(null)
-    invoke('apps:readme', appId).then(
-      (d) => alive && setDoc(d),
-      (e: Error) => alive && setError(e.message)
-    )
+    invoke('apps:readme', appId)
+      .then((d) => readmeTree(appId, d).then((tree) => ({ doc: d, tree })))
+      .then(
+        (l) => alive && setLoaded(l),
+        (e: Error) => alive && setError(e.message)
+      )
     return () => {
       alive = false
     }
   }, [appId])
 
-  const markdown = useMemo(() => (doc ? prepareReadme(doc.markdown) : ''), [doc])
-  const rehypePlugins = useMemo(() => (doc ? [rehypeRaw, [rehypeSanitize, schema], rehypeReadme(doc)] : []), [doc])
+  const doc = loaded?.doc ?? null
+  const content = useMemo(() => {
+    if (!loaded) return null
+    const onLink = (href: string | undefined): void => {
+      if (!href) return
+      if (href.startsWith('#')) {
+        root.current?.querySelector(`[id="${CSS.escape(decodeURIComponent(href.slice(1)))}"]`)?.scrollIntoView({ behavior: 'smooth' })
+        return
+      }
+      const url = /^https?:\/\//i.test(href) ? href : loaded.doc.linkBase ? resolveReadmeUrl(href, loaded.doc.linkBase) : null
+      if (url && /^https?:\/\//i.test(url)) void invoke('shell:openExternal', url)
+    }
+    return toJsxRuntime(loaded.tree, {
+      Fragment,
+      jsx,
+      jsxs,
+      ignoreInvalidStyle: true,
+      passKeys: true,
+      passNode: true,
+      components: {
+        a: ({ href, children }) => (
+          <a
+            href={href}
+            onClick={(e) => {
+              e.preventDefault()
+              onLink(href)
+            }}
+          >
+            {children}
+          </a>
+        ),
+        img: ({ src, alt, width, height }) => (
+          <img src={typeof src === 'string' ? src : undefined} alt={alt ?? ''} width={width} height={height} loading="lazy" />
+        )
+      }
+    })
+  }, [loaded])
 
   // After the README is in the page: the ids are the ones rehypeReadme gave the headings.
   useEffect(() => {
@@ -105,43 +98,9 @@ export const Readme = memo(function Readme({
       </div>
     )
 
-  const onLink = (href: string | undefined): void => {
-    if (!href) return
-    if (href.startsWith('#')) {
-      root.current?.querySelector(`[id="${CSS.escape(decodeURIComponent(href.slice(1)))}"]`)?.scrollIntoView({ behavior: 'smooth' })
-      return
-    }
-    const url = /^https?:\/\//i.test(href) ? href : doc.linkBase ? resolveReadmeUrl(href, doc.linkBase) : null
-    if (url && /^https?:\/\//i.test(url)) void invoke('shell:openExternal', url)
-  }
-
   return (
     <div ref={root}>
-      <div className="md">
-        <ReactMarkdown
-          remarkPlugins={[remarkGfm]}
-          rehypePlugins={rehypePlugins as never}
-          urlTransform={(url, key) => readmeUrlTransform(url, key, defaultUrlTransform)}
-          components={{
-            a: ({ href, children }) => (
-              <a
-                href={href}
-                onClick={(e) => {
-                  e.preventDefault()
-                  onLink(href)
-                }}
-              >
-                {children}
-              </a>
-            ),
-            img: ({ src, alt, width, height }) => (
-              <img src={typeof src === 'string' ? src : undefined} alt={alt ?? ''} width={width} height={height} loading="lazy" />
-            )
-          }}
-        >
-          {markdown}
-        </ReactMarkdown>
-      </div>
+      <div className="md">{content}</div>
       {doc.source === 'github' && (
         <p className="mt-8 flex items-center gap-1.5 border-t border-border pt-3 text-xs text-faint">
           <Github className="size-3.5" /> README from GitHub

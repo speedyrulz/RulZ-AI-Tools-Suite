@@ -377,6 +377,7 @@ export function baseSummary(c: LoadConfig, buildLabels?: Record<string, string>)
     gpus,
     c.moeCache ? 'automatic MoE GPU cache' : c.cpuMoe !== 'off' ? `MoE offload ${c.cpuMoe}` : null,
     c.ngramSuffix ? 'faster repeated text' : null,
+    c.decensor && c.decensor !== 'off' ? `decensor${c.decensorStrength !== 1 ? ` ${c.decensorStrength}` : ''}` : null,
     `context ${c.contextLength ? c.contextLength : 'auto'}`,
     c.cacheTypeK === c.cacheTypeV ? `KV cache ${c.cacheTypeK}` : `KV cache ${c.cacheTypeK}/${c.cacheTypeV}`,
     `flash attention ${c.flashAttention}`,
@@ -397,9 +398,9 @@ export function fmtMs(ms: number | null | undefined): string {
   if (!ok(ms)) return dash
   if (ms < 1000) return `${Math.round(ms)} ms`
   const s = ms / 1000
-  if (s < 60) return `${s.toFixed(s < 10 ? 2 : 1)} s`
-  const m = Math.floor(s / 60)
-  return `${m}m ${Math.round(s % 60)}s`
+  if (s < 59.95) return `${s.toFixed(s < 10 ? 2 : 1)} s`
+  const t = Math.round(s)
+  return `${Math.floor(t / 60)}m ${t % 60}s`
 }
 
 /** Tokens per second with one decimal. */

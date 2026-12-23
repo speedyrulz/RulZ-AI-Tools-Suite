@@ -18,6 +18,7 @@ const BOOL: FieldKind = { t: 'bool' }
 const FOLDER: FieldKind = { t: 'path', of: 'folder' }
 const FILE: FieldKind = { t: 'path', of: 'file' }
 const WSL: FieldKind = { t: 'wslPath' }
+const WINDOWS_PATH: FieldKind = { t: 'text', max: 300, notLinux: true }
 const URL1: FieldKind = { t: 'url' }
 const URLS: FieldKind = { t: 'url', lines: true }
 const int = (min: number, max: number): FieldKind => ({ t: 'int', min, max })
@@ -524,6 +525,7 @@ const rulzStudio: AppSpec = {
       id: 'settings',
       label: 'Settings',
       format: 'json',
+      // The data folder keeps the name the app had before it became RulZ Render (0.15.0), so that updates find it.
       place: { base: 'appData', rel: 'RulZ Studio/settings.json' },
       // A missing file means the first start: Studio then adds its default servers, which a created file would skip.
       missing: 'startOnce',
@@ -534,7 +536,7 @@ const rulzStudio: AppSpec = {
         auto('promptHelper.url', { t: 'url', max: 300 }, 'Prompt helper address'),
         auto('promptHelper.model', text(300), 'Prompt helper model', { emptyOk: true }),
         ask('phoneEnabled', BOOL, 'Phone access',
-          'Opens Studio to your phone, and to any device that has the pairing code, on your private network.'),
+          'Opens RulZ Render to your phone, and to any device that has the pairing code, on your private network.'),
         ask('phonePort', int(1024, 65535), 'Port for phone access', WARN_PORT)
       ],
       collections: [studioServers],
@@ -554,20 +556,22 @@ const modelMerger: AppSpec = {
       label: 'Settings',
       format: 'json',
       place: { base: 'appData', rel: 'RulZ Model Merger/settings.json' },
-      // load() gives the defaults for a missing file.
-      missing: 'create',
+      // load() takes a file without `settingsVersion: 2` (not a setting, so not in this table) for one from the WSL days
+      // and puts its folders back to the defaults: the app has to make the file.
+      missing: 'startOnce',
       fields: [
         auto('theme', THEME_LD, 'Look'),
         auto('connection.mode', pick('own', 'url'), 'Use its own server or an address'),
         auto('connection.url', URL1, 'ComfyUI address', { emptyOk: true }),
         auto('ownServer.minFreeRamGiB', num(0, 1024), 'Memory to keep free, in gigabytes'),
         auto('ownServer.stopTimeoutSec', int(1, 600), 'Seconds to wait when stopping the server'),
-        ask('ownServer.distro', text(100), 'Linux (WSL) distribution'),
-        ask('ownServer.comfyDir', text(300), 'ComfyUI folder in Linux (WSL)', WARN_PROGRAM_FOLDER),
-        ask('ownServer.python', text(300), 'Python program in Linux (WSL)',
-          'This program is started in Linux (WSL) every time you start the server.'),
-        ask('ownServer.baseDir', text(300), 'Working folder in Linux (WSL)'),
-        ask('ownServer.modelsDir', text(300), 'Models folder in Linux (WSL)', undefined, { emptyOk: true }),
+        // Since 0.27.0 the app runs on Windows: these are Windows folders, and the old WSL distro field is gone.
+        // One Linux path among them (from an older backup) makes load() put all four back to the defaults.
+        ask('ownServer.comfyDir', WINDOWS_PATH, 'ComfyUI folder', WARN_PROGRAM_FOLDER),
+        ask('ownServer.python', WINDOWS_PATH, 'Python program',
+          'This program is started every time you start the server.'),
+        ask('ownServer.baseDir', WINDOWS_PATH, 'Working folder'),
+        ask('ownServer.modelsDir', WINDOWS_PATH, 'Models folder', undefined, { emptyOk: true }),
         ask('ownServer.portStart', int(1024, 65535), 'First port for the server', WARN_PORT),
         // The graphics card is one object in the file, so its three parts are one row.
         ask('ownServer.device.kind', pick('cpu', 'gpu'), 'Run on the graphics card or the processor', undefined, { group: 'Graphics card or processor' }),
@@ -646,7 +650,8 @@ function loadFields(prefix: string, ofThisPc: boolean): FieldSpec[] {
   ]
   if (ofThisPc) {
     out.push(
-      ask(p('splitMode'), pick('auto', 'single', 'custom'), 'How the model is split over graphics cards'),
+      ask(p('splitMode'), pick('auto', 'single', 'custom', 'fill'), 'How the model is split over graphics cards'),
+      ask(p('fillLimitGb'), num(0.5, 1024), 'Most memory to use on the card filled first, in gigabytes', undefined, { nullOk: true }),
       ask(p('mainGpu'), int(0, 64), 'Main graphics card number'),
       ask(p('tensorSplit'), text(100), 'How the model is split over the cards', undefined, { emptyOk: true }),
       ask(p('threads'), int(1, 1024), 'Processor threads', undefined, { nullOk: true }),
@@ -978,7 +983,9 @@ const comfyProfiles: CollectionSpec = {
   match: [at('name'), at('comfy_dir')],
   fields: [
     auto('name', text(100), 'Profile name'),
-    auto('comfy_dir', text(300), 'ComfyUI folder in Linux (WSL)'),
+    auto('comfy_dir', text(300), 'ComfyUI folder'),
+    // Without it the app takes a new profile for one in WSL.
+    ask('backend', pick('wsl', 'windows'), 'Where ComfyUI runs (Linux in WSL, or Windows)'),
     auto('restart_max_tries', int(1, 20), 'Automatic restarts allowed'),
     auto('restart_window_minutes', int(1, 1440), 'Minutes the restarts are counted over'),
     auto('log_to_file', BOOL, 'Also write the server output to a log file'),

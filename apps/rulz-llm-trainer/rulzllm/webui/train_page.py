@@ -36,8 +36,10 @@ PLAN_CAPTION = "An estimate; Check fit on the GPU measures it."
 
 def parse_inline_probes(text: str) -> list[dict[str, Any]]:
     """Parse lines from the inline probe editor: each non-empty line is either a JSON object with `prompt` or
-    `messages`, or a plain prompt string turned into `{"id": "p<N>", "prompt": <line>}`."""
+    `messages`, or a plain prompt string turned into `{"id": "p<N>", "prompt": <line>}` (N = its place, or the next
+    number no other row uses). Two rows with the same id are an error: the trainer would drop the second."""
     rows: list[dict[str, Any]] = []
+    ids: set[str] = set()  # as text, as rulzllm.evals.probes compares them
     for line_no, raw in enumerate((text or "").splitlines(), start=1):
         line = raw.strip()
         if not line:
@@ -49,11 +51,19 @@ def parse_inline_probes(text: str) -> list[dict[str, Any]]:
                 raise ValueError(f"Line {line_no} is not valid JSON: {e}") from None
             if not isinstance(obj, dict) or (not obj.get("prompt") and not obj.get("messages")):
                 raise ValueError(f"Line {line_no} must be a JSON object with 'prompt' or 'messages'.")
-            if not obj.get("id"):
-                obj["id"] = f"p{len(rows) + 1}"
+            if obj.get("id"):
+                if str(obj["id"]) in ids:
+                    raise ValueError(f"Line {line_no} uses the id {str(obj['id'])!r} of an earlier line.")
+                ids.add(str(obj["id"]))
             rows.append(obj)
         else:
-            rows.append({"id": f"p{len(rows) + 1}", "prompt": line})
+            rows.append({"id": "", "prompt": line})
+    for place, row in enumerate(rows, start=1):  # after the ids given in the text, so none of them is used twice
+        if not row.get("id"):
+            while f"p{place}" in ids:
+                place += 1
+            row["id"] = f"p{place}"
+            ids.add(row["id"])
     return rows
 
 
@@ -421,9 +431,10 @@ def plan_summary(plan: dict | None, base_format: str | None = None) -> dict[str,
         fmt = base_format or plan.get("base_format")
         fits = _format_fits(per[fmt]) if isinstance(per.get(fmt), dict) else None
         rows = _plan_rows(plan)
-        per_card = [c.get("fits") for c in plan.get("per_card") or [] if isinstance(c, dict)]
+        per_card = [c.get("fits") for c in plan.get("per_card") or []
+                    if isinstance(c, dict) and c.get("role") != "helper"]
         if per_card and None not in per_card:
-            fits = all(per_card)  # two cards: every card has to fit
+            fits = all(per_card)  # two cards: every card has to fit (a too small helper card is only a warning)
     else:  # a plan of another shape: show what it holds
         fits = plan.get("fits")
         rows = flatten_pairs({k: v for k, v in plan.items() if k not in {"advice", "suggestion", "fits", "label"}})
@@ -851,9 +862,10 @@ def build() -> None:
             job_dir = st.output_root() / name
             if job_taken(st.output_root(), name):
                 free = suggest_free_name(st.output_root(), name)
+                form["name"] = free
+                registry["name"].set_value(free)  # the field and the folder line show what the next click starts
                 show_problem(runconfig.ConfigProblem(f"The run folder {job_dir} already holds a run. "
                                                      f"Use another name, for example {free}.", "name"), registry)
-                form["name"] = free
                 return
             problem = two_card_problem(form.get("gpu_mode"), len(st.gpus), st.gpus_loaded)
             if problem is not None:

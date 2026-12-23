@@ -48,6 +48,6 @@ export function replaceAddress(href: string): void {
 }
 
 export function navigate(href: string): void {
-  if (location.pathname !== href) history.pushState(null, '', href)
+  if (location.pathname + location.search !== href) history.pushState(null, '', href)
   window.dispatchEvent(new Event(EVENT))
 }

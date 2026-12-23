@@ -96,7 +96,7 @@ describe('the edit recipes: every graph conforms to the object info', () => {
         expect(v[1], `${where}: output index`).toBeLessThan(outputs.length)
         const spec = specs[input]
         // an input of the autogrow list ('images.image_1') takes a picture; others are looked up by name
-        const want = spec && !isDynamicType(spec.type) ? spec.type : (input.startsWith('images.') || input.startsWith('ref_images.')) ? 'IMAGE' : undefined
+        const want = spec && !isDynamicType(spec.type) ? spec.type : (input.startsWith('images.') || input.startsWith('ref_images.')) ? 'IMAGE' : input.startsWith('videos.') ? 'VIDEO' : undefined
         expect(want, `${where}: no input type`).toBeDefined()
         expect(outputs[v[1]], `${where}: type`).toBe(want)
       }

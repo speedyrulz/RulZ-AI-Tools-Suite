@@ -26,10 +26,13 @@ import {
 } from '@shared/grid'
 import type { MergeCheck, MergeRecipe } from '@shared/merge'
 import { PER_BLOCK_UNAVAILABLE_TEXT, groupBlockInputs, loraSummary, perBlockState, splitName } from './merge'
+import { twoGpuBusyReason, twoGpuKey, twoGpuReason, type TwoGpuSlice } from './twoGpu'
 
 export const TEMPLATE_STORAGE_KEY = 'rulz-merger.grid.template'
 /** Widest composed grid image (pixels). */
 export const GRID_IMAGE_MAX_WIDTH = 4096
+/** Most pixels of a composed grid image: at up to 2.8 bytes per pixel its PNG stays under the 64 MB the app saves. */
+export const GRID_IMAGE_MAX_PIXELS = 24_000_000
 
 // ---- axes and values ----
 
@@ -414,6 +417,8 @@ export interface SweepEstimate {
   total: number
   /** The sweep it comes from (its date). */
   from: string
+  /** Set (to 2) when the total counts two cards working at the same time. */
+  cards?: 2
 }
 
 /** Median seconds of the finished images (done, with a time) of a grid; null when there are none. */
@@ -428,18 +433,19 @@ export function medianCellSeconds(job: GridJob): number | null {
 }
 
 /** How long `cells` images take, from the newest sweep that is no longer running and has finished images. null when there is none. */
-export function estimateSweep(grids: GridJob[], cells: number): SweepEstimate | null {
+export function estimateSweep(grids: GridJob[], cells: number, busiestCard?: number | null): SweepEstimate | null {
   const finished = grids.filter((g) => g.status !== 'running').sort((a, b) => b.createdAt - a.createdAt)
   for (const g of finished) {
     const perCell = medianCellSeconds(g)
-    if (perCell !== null) return { perCell, total: perCell * cells, from: formatDate(g.createdAt) }
+    // On two cards the cards work at the same time: the time is that of the card with the most images, not of all of them.
+    if (perCell !== null) return { perCell, total: perCell * (busiestCard ?? cells), from: formatDate(g.createdAt), ...(busiestCard != null ? { cards: 2 as const } : {}) }
   }
   return null
 }
 
-/** "About 9 min (6 s per image, from the sweep of 2026-12-14 10:31)". */
+/** "About 9 min (6 s per image, from the sweep of 2026-12-14 10:31)"; on two cards "About 5 min on two cards (...)". */
 export function estimateText(e: SweepEstimate): string {
-  return `About ${durationText(e.total)} (${durationText(e.perCell)} per image, from the sweep of ${e.from})`
+  return `About ${durationText(e.total)}${e.cards === 2 ? ' on two cards' : ''} (${durationText(e.perCell)} per image, from the sweep of ${e.from})`
 }
 
 /** Row header: the first `max` characters of the prompt. */
@@ -616,6 +622,15 @@ export function formFromRequest(req: GridRequest): GridFormFields {
   }
 }
 
+/** What Reopen puts in the "Use both cards" choice: on for a two-card sweep (its ticks are never carried over, the check is
+ *  made again), off for one made on one card. */
+export function twoGpuFormFromRequest(req: GridRequest): { twoGpus: boolean; twoReferences: boolean | null; twoSecond: number | null } {
+  const t = req.twoGpus
+  // A one-card sweep leaves the remembered Model A alone choice as it is (null), and so does a Model file sweep: it never makes
+  // those images, whatever the choice was.
+  return { twoGpus: !!t, twoReferences: t && req.axis.kind !== 'modelFile' ? t.references !== false : null, twoSecond: t ? (t.second?.index ?? null) : null }
+}
+
 // ---- template and recipe ----
 
 /** Why the template cannot render this recipe, or null. */
@@ -705,10 +720,16 @@ export interface GridBlockState {
   activeInputs?: string[] | null
   /** The Merge page says Per block is not available for this model (no block node fits it). */
   perBlockUnavailable?: boolean
+  /** Why a sweep on two cards cannot go (the option is on and something is missing), or null/absent. */
+  twoGpuReason?: string | null
+  /** Why no sweep can start now: the second server is being checked, started or stopped. */
+  twoGpuBusy?: string | null
 }
 
 /** The fields of the Sweep form that gridBlockReason looks at (the grid store holds all of them). */
-export interface GridFormSlice {
+export interface GridFormSlice extends TwoGpuSlice {
+  /** The second card the user picked (null: the first other one). */
+  twoSecond?: number | null
   template: GridTemplateInfo | null
   axisKey: string
   valuesText: string
@@ -747,8 +768,39 @@ export function buildBlockState(connected: boolean, f: GridFormSlice, recipe: Me
     seed: f.seed,
     seeds: f.seeds,
     grids: f.grids,
-    starting: f.starting
+    starting: f.starting,
+    // Only when the page has the option (every older caller leaves these out).
+    ...(f.twoGpus !== undefined || f.twoState !== undefined
+      ? { twoGpuReason: twoGpuReason(f, twoGpuKeyOfForm(f, recipe)), twoGpuBusy: twoGpuBusyReason(f.twoState) }
+      : {})
   }
+}
+
+/** A request for the two-card check from a form that may be unfinished (no workflow, empty prompts, bad values): the check only
+ *  reads how many prompts or seeds there are and which model files the merge loads. */
+export function checkRequestOf(f: GridFormSlice, recipe: MergeRecipe): GridRequest {
+  const axis = resolveAxisOption(recipe, f.axisKey) ?? { key: 'ratio', axis: { kind: 'ratio' as const, loraIndex: null }, label: '' }
+  const opt = resolveAxisOptionY(recipe, f.axisYKey, axis.key)
+  return buildGridRequest({
+    recipe,
+    axis,
+    valuesText: f.valuesText,
+    models: f.models,
+    blockKeys: f.blockKeys,
+    axisY: opt,
+    valuesTextY: f.valuesTextY,
+    blockKeysY: f.blockKeysY,
+    rowKind: f.rowKind,
+    prompts: f.prompts,
+    seeds: f.seeds,
+    seed: f.seed,
+    templatePath: f.template?.path ?? ''
+  })
+}
+
+/** The key of the two-card check for a form as it is now. */
+export function twoGpuKeyOfForm(f: GridFormSlice, recipe: MergeRecipe): string {
+  return twoGpuKey(checkRequestOf(f, recipe), f.twoSecond ?? null)
 }
 
 export function gridIsActive(status: GridStatus): boolean {
@@ -770,6 +822,8 @@ function settingProblem(opt: AxisOption, valuesText: string, blockKeys: string[]
 /** Why Start sweep is off, most useful reason first; null when it can start. */
 export function gridBlockReason(s: GridBlockState): string | null {
   if (s.grids.some((g) => gridIsActive(g.status))) return 'A grid is still running. Wait for it or cancel it.'
+  // The second server of an earlier or starting sweep holds a card: no sweep starts until it is gone.
+  if (s.twoGpuBusy) return s.twoGpuBusy
   if (!s.connected) return 'Connect to ComfyUI on the Server page first.'
   if (!s.template) return 'Choose a workflow first.'
   if (s.template.error) return 'Fix the workflow first.'
@@ -801,6 +855,8 @@ export function gridBlockReason(s: GridBlockState): string | null {
   const pe = rowsError(kind, s.prompts, s.seeds ?? [])
   if (pe) return pe
   if (kind === 'prompts' && !validSeed(s.seed)) return 'The seed must be a whole number from 0 up.'
+  // Never quietly on one card: with Use both cards on, a reason here turns Start off.
+  if (s.twoGpuReason) return s.twoGpuReason
   if (s.starting) return 'Starting.'
   return null
 }
@@ -876,12 +932,6 @@ export function clampPage(req: GridRequest, page: number): number {
   return Math.min(Math.max(0, Math.floor(Number.isFinite(page) ? page : 0)), Math.max(0, gridPageCount(req) - 1))
 }
 
-/** True when row `row` belongs to the page shown. Without a second setting every row is shown. */
-export function rowOnPage(req: GridRequest, page: number, row: number): boolean {
-  if (!req.axisY) return true
-  return gridRowParts(req, row).page === page
-}
-
 /** "page 2, column 3, row 1" for a cell; the page is left out when the grid has one. Without a second setting: "column 3, row 1". */
 export function cellPlaceText(req: GridRequest, c: GridCellRef): string {
   if (!req.axisY) return `column ${c.col + 1}, row ${c.row + 1}`
@@ -938,6 +988,32 @@ export function dropGridImages(images: Record<string, string>, gridId: string): 
   const next: Record<string, string> = {}
   for (const [k, v] of Object.entries(images)) if (!k.startsWith(`${gridId}/`)) next[k] = v
   return next
+}
+
+/** The image cache holds at most this many characters (about 400 MB) besides the images in use. */
+export const IMAGE_CACHE_MAX_CHARS = 400_000_000
+
+/** The cache cut down to `max` characters: the oldest images go first, one that `keep` says is in use never does, even when
+ *  that leaves the cache over the cap. Returns the same object when nothing goes. */
+export function capImages(images: Record<string, string>, keep: (key: string) => boolean, max = IMAGE_CACHE_MAX_CHARS): Record<string, string> {
+  let total = 0
+  for (const v of Object.values(images)) total += v.length
+  if (total <= max) return images
+  const next: Record<string, string> = {}
+  let dropped = false
+  for (const [k, v] of Object.entries(images)) {
+    if (total > max && !keep(k)) {
+      total -= v.length
+      dropped = true
+    } else next[k] = v
+  }
+  return dropped ? next : images
+}
+
+/** Cache keys of the finished images of `cells` (what a screen shows). */
+export function doneImageKeys(job: GridJob, cells: GridCellRef[]): string[] {
+  const keep = wanted(cells)
+  return job.cells.filter((c) => keep(c) && c.status === 'done' && c.file).map((c) => imageKey(job.id, c.file as string))
 }
 
 /** At most this many cell images are fetched at once. */
@@ -1059,7 +1135,8 @@ export interface GridLayout {
   height: number
 }
 
-/** Sizes of the composed picture: cells scaled down (never up) so the whole picture is at most `maxWidth` wide.
+/** Sizes of the composed picture: cells scaled down (never up) so the whole picture is at most `maxWidth` wide and
+ *  has at most GRID_IMAGE_MAX_PIXELS pixels.
  *  `titleH`: room for a title above the headers (a sweep page names its prompt or seed there). */
 export function layoutGrid(cols: number, rows: number, naturalW: number, naturalH: number, maxWidth = GRID_IMAGE_MAX_WIDTH, titleH = 0): GridLayout {
   const pad = 24
@@ -1067,8 +1144,12 @@ export function layoutGrid(cols: number, rows: number, naturalW: number, natural
   const labelW = 240
   const headerH = 56
   const avail = maxWidth - pad * 2 - labelW - gap * (cols - 1) - gap
-  const cellW = Math.max(16, Math.min(naturalW, Math.floor(avail / cols)))
-  const cellH = Math.max(16, Math.round((naturalH * cellW) / naturalW))
+  const heightOf = (w: number): number => Math.max(16, Math.round((naturalH * w) / naturalW))
+  const fullW = (w: number): number => pad * 2 + labelW + gap + cols * w + gap * (cols - 1)
+  const fullH = (h: number): number => pad * 2 + titleH + headerH + rows * h + gap * (rows - 1)
+  let cellW = Math.max(16, Math.min(naturalW, Math.floor(avail / cols)))
+  while (cellW > 16 && fullW(cellW) * fullH(heightOf(cellW)) > GRID_IMAGE_MAX_PIXELS) cellW--
+  const cellH = heightOf(cellW)
   return {
     pad,
     gap,
@@ -1077,8 +1158,8 @@ export function layoutGrid(cols: number, rows: number, naturalW: number, natural
     titleH,
     cellW,
     cellH,
-    width: pad * 2 + labelW + gap + cols * cellW + gap * (cols - 1),
-    height: pad * 2 + titleH + headerH + rows * cellH + gap * (rows - 1)
+    width: fullW(cellW),
+    height: fullH(cellH)
   }
 }
 
@@ -1144,5 +1225,6 @@ export function recalledTemplatePath(): string | null {
 
 /** Why "Add to queue" is off on the Sweep page: the form's reasons only (a grid running or starting does not matter). */
 export function gridQueueReason(s: GridBlockState): string | null {
-  return gridBlockReason({ ...s, grids: [], starting: false })
+  // The queue waits for a card that is busy, so only the form's own reasons count (the two-card check does).
+  return gridBlockReason({ ...s, grids: [], starting: false, twoGpuBusy: null })
 }

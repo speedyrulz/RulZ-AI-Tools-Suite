@@ -1,6 +1,5 @@
 import { ArrowRightLeft, Copy, NotebookPen, RefreshCw, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import { toast } from 'sonner'
 import {
   defaultEntry,
   deleteQuestion,
@@ -15,24 +14,13 @@ import {
   type ProjectChoice,
   type QueuedNote
 } from '../lib/capture'
+import { copyText } from '../lib/clipboard'
 import { useCapture } from '../stores/capture'
 import { useLink } from '../stores/link'
 import { useProject } from '../stores/project'
 import { Button, Select, Sheet, Spinner } from './ui'
 
 const NONE: QueuedNote[] = []
-
-function copyText(text: string): void {
-  const done = navigator.clipboard?.writeText(text)
-  if (!done) {
-    toast.error('Could not copy.')
-    return
-  }
-  void done.then(
-    () => toast.success('Copied.'),
-    () => toast.error('Could not copy.')
-  )
-}
 
 /** Choosing the project and entry again for a note the computer refused. */
 function MoveNote({ note, onDone }: { note: QueuedNote; onDone: () => void }) {

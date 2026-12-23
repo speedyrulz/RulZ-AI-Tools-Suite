@@ -54,8 +54,9 @@ CHECK_EVERY = 4096
 
 # Where a recording was cut off, the sound packets around the join may be fragments. ffmpeg can't write those of
 # an AAC track into Matroska and gives up: then these are left out (from this many packets before the new
-# part's first one, to this many after; also the last ones of the track).
-FRAGMENTS = (4, 2)
+# part's first one, to this many after: the parser may need several packets to find its feet again, up to 7 were
+# seen; also the last ones of the track).
+FRAGMENTS = (4, 8)
 
 # How far ffmpeg and ffprobe look for tracks: sound may start late in the first recording, or only in the
 # second, and a track found too late has no format (or is missed). And no guessing that a clock which
@@ -242,7 +243,7 @@ def plan(rows: list[Packet], cancelled=None) -> Plan:
             if step < -BACK_JUMP:
                 new = True
                 rollovers += -1.0 < step + ROLLOVER < AHEAD_JUMP
-            elif step > AHEAD_JUMP and not _sound_goes_on(rows, pics[n - 1], (i, t), video, when, sounds):
+            elif step > AHEAD_JUMP and not _sound_goes_on(rows, pics[n - 1], (i, t), when, sounds):
                 new = pauses = True
         if new:
             part += 1
@@ -326,7 +327,7 @@ def plan(rows: list[Packet], cancelled=None) -> Plan:
                 rollovers=rollovers, times=times)
 
 
-def _sound_goes_on(rows, before, after, video, when, cache: dict) -> bool:
+def _sound_goes_on(rows, before, after, when, cache: dict) -> bool:
     """Whether sound runs through a step ahead of the picture's clock: a hole in the picture (the camera
     was covered, the signal lost), not a new recording. One sound track has packets at least every
     SOUND_HOLE seconds from 1 s after the picture stopped to 1 s before it goes on. (Where the packets sit

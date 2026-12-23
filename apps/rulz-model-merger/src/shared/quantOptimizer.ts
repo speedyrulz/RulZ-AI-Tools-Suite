@@ -1,7 +1,7 @@
 // The mix optimizer: a TypeScript port of the mqo dashboard's (dashboard/index.html, about lines 2000-2340 and 2440-2480:
 // normalizeReport, scoreCandidates, getInitialUnpinnedFormat, computeAssignments, computeEstimates and the recipe
 // writer), with the same results, checked against the dashboard's own script (golden files made by running it) and
-// mqo's optimize.py (vram_target). JS number semantics are kept on purpose (toFixed, sort comparators, `|| 0`).
+// mqo's optimize.py (vram_target), including its two rules about scores (see nvfp4HeldBack). JS number semantics are kept on purpose (toFixed, sort comparators, `|| 0`).
 // Pure: no Node, no DOM. Used by the renderer (live sliders) and the main process (building a mix).
 import type { QuantFormat, QuantOptimizerSettings, QuantReport, QuantReportLayer } from './quant'
 
@@ -23,7 +23,7 @@ export interface MixAssignment {
   /** Format per layer name, for every layer of the report. */
   assignments: Record<string, QuantFormat>
   /** Plain sentences as the dashboard shows them: budget below the minimum (error_budget) or target not reached
-   *  (vram_target), then "speed ignored" when timing is missing. Empty when there is nothing to say. */
+   *  (vram_target), then "speed ignored" when timing is missing, then the layers kept out of nvfp4. Empty when there is nothing to say. */
   notes: string[]
   /** The speed weight that was really used (0 when timing is missing). */
   effectiveSpeedWeight: number
@@ -61,6 +61,42 @@ function getLayerError(layer: QuantReportLayer, fmt: QuantFormat): number {
   return e && isNum(e.rel_mse) ? e.rel_mse : 0
 }
 
+type Metric = 'rel_mse' | 'model_mse'
+
+function hasScore(layer: QuantReportLayer, fmt: QuantFormat, metric: Metric): boolean {
+  return fmt === 'bf16' || isNum(layer.error?.[fmt]?.[metric])
+}
+
+function getLayerScore(layer: QuantReportLayer, fmt: QuantFormat, metric: Metric): number {
+  return fmt === 'bf16' ? 0 : hasScore(layer, fmt, metric) ? (layer.error[fmt]![metric] as number) : 0
+}
+
+/** The score a vram_target mix ranks by, as optimize.py's metric "auto": model_mse when any layer has one, else rel_mse. */
+function rankingMetric(layers: QuantReportLayer[]): Metric {
+  const found = layers.some((l) => Object.values(l.error ?? {}).some((e) => isNum((e as { model_mse?: unknown } | null)?.model_mse)))
+  return found ? 'model_mse' : 'rel_mse'
+}
+
+/**
+ * Why the optimizer itself never moves this layer to nvfp4 (a pin still can), as optimize.py: its error was measured on
+ * made-up inputs, or the mix ranks by model_mse and the layer has none. null = it may move.
+ */
+function nvfp4HeldBack(layer: QuantReportLayer, startFmt: QuantFormat, metric: Metric): 'synthetic' | 'no-score' | null {
+  if (layer.error_source === 'synthetic') return 'synthetic'
+  if (metric === 'model_mse' && !(hasScore(layer, 'nvfp4', metric) && hasScore(layer, startFmt, metric))) return 'no-score'
+  return null
+}
+
+function heldBackNote(held: Record<'synthetic' | 'no-score', number>): string {
+  const n = (count: number): string => count + (count === 1 ? ' layer was' : ' layers were')
+  return [
+    held.synthetic ? n(held.synthetic) + ' not considered for nvfp4: the workflow never ran them, so their error was measured on made-up inputs. Pin a layer to nvfp4 to use it anyway.' : '',
+    held['no-score'] ? n(held['no-score']) + ' not considered for nvfp4: the report has no model_mse for them.' : ''
+  ]
+    .filter(Boolean)
+    .join(' ')
+}
+
 function getLayerBytes(layer: QuantReportLayer, fmt: QuantFormat): number {
   const b = layer.bytes && layer.bytes[fmt]
   return isNum(b) ? b : 0
@@ -69,6 +105,23 @@ function getLayerBytes(layer: QuantReportLayer, fmt: QuantFormat): number {
 /** JS `x || 0` for the report's byte total. */
 function nonQuantBytes(report: QuantReport): number {
   return (report.non_quantizable_bytes as number) || 0
+}
+
+/**
+ * Layers whose width ComfyUI reads to recognise the model (comfy/model_detection.py). nvfp4 stores two numbers in a byte,
+ * so the stored width is half, and ComfyUI then answers "Could not detect model type" for the whole file:
+ * - label_emb.0.0 and the first block's attn2.to_k of SD / SDXL models (tried with every 2D layer of an SDXL model against
+ *   ComfyUI's own code: these two, alone, break it; the same layer of the later input blocks is left out with them, and
+ *   so is its name in a diffusers-format UNet, down_blocks.N.attentions.N...),
+ * - blocks.0.norm1.linear of CogVideoX.
+ * int8 keeps the width. The same test found no such layer in MOSS-Image, Krea2 and Kandinsky ImageSR models; the other
+ * model types are recognised by layers the engine never quantizes (embedders, in and out layers), as far as read.
+ */
+const WIDTH_LAYERS = /(?:^|\.)(?:label_emb\.0\.0|input_blocks\.\d+\.1\.transformer_blocks\.0\.attn2\.to_k|down_blocks\.\d+\.attentions\.\d+\.transformer_blocks\.0\.attn2\.to_k|blocks\.0\.norm1\.linear)$/
+
+/** The formats a layer may really get: `allowed` without nvfp4 where that would stop ComfyUI from loading the file. */
+export function loadableFormats(name: string, allowed: QuantFormat[]): QuantFormat[] {
+  return allowed.length > 1 && WIDTH_LAYERS.test(name) ? allowed.filter((f) => f !== 'nvfp4') : allowed
 }
 
 /**
@@ -97,7 +150,7 @@ export function normalizeReport(raw: unknown): QuantReport {
     }
     if (!allowed.length) throw new Error('Invalid report.json: layer "' + src.name + '" allows no known format.')
     const l = { ...src } as Record<string, unknown>
-    l.allowed = allowed
+    l.allowed = loadableFormats(src.name, allowed)
     l.block = typeof l.block === 'string' && l.block ? l.block : 'other'
     l.kind = typeof l.kind === 'string' && l.kind ? l.kind : 'other'
     if (!isNum(l.params)) l.params = 0
@@ -252,8 +305,10 @@ export function computeAssignments(report: QuantReport, settings: QuantOptimizer
   const assign: Record<string, QuantFormat> = {}
   let mainNote = ''
   let speed: { weight: number; speedNote: string }
+  const held = { synthetic: 0, 'no-score': 0 }
 
   if (settings.mode === 'error_budget') {
+    // The budget and the threshold are sums of rel_mse, so this mode never uses model_mse.
     const budget = settings.budget
     let currentError = 0
     const candidates: Candidate[] = []
@@ -274,7 +329,9 @@ export function computeAssignments(report: QuantReport, settings: QuantOptimizer
       if (movable && l.allowed.includes('nvfp4')) {
         const bytesSaved = getLayerBytes(l, startFmt) - getLayerBytes(l, 'nvfp4')
         const errAdded = Math.max(0, getLayerError(l, 'nvfp4') - startErr)
-        if (bytesSaved > 0) candidates.push(newCandidate(l, bytesSaved, errAdded, startFmt))
+        const why = nvfp4HeldBack(l, startFmt, 'rel_mse')
+        if (bytesSaved > 0 && why) held[why]++
+        else if (bytesSaved > 0) candidates.push(newCandidate(l, bytesSaved, errAdded, startFmt))
       }
     }
     const startTotal = currentError
@@ -300,6 +357,7 @@ export function computeAssignments(report: QuantReport, settings: QuantOptimizer
     }
   } else {
     // vram_target mode
+    const metric = rankingMetric(layers)
     let currentBytes = nonQuantBytes(report)
     const candidates: Candidate[] = []
     for (const l of layers) {
@@ -315,8 +373,10 @@ export function computeAssignments(report: QuantReport, settings: QuantOptimizer
       currentBytes += startBytes
       if (startFmt !== 'nvfp4' && l.allowed.includes('nvfp4')) {
         const bytesSaved = startBytes - getLayerBytes(l, 'nvfp4')
-        const errAdded = getLayerError(l, 'nvfp4') - getLayerError(l, startFmt)
-        if (bytesSaved > 0) candidates.push(newCandidate(l, bytesSaved, Math.max(0, errAdded), startFmt))
+        const errAdded = getLayerScore(l, 'nvfp4', metric) - getLayerScore(l, startFmt, metric)
+        const why = nvfp4HeldBack(l, startFmt, metric)
+        if (bytesSaved > 0 && why) held[why]++
+        else if (bytesSaved > 0) candidates.push(newCandidate(l, bytesSaved, Math.max(0, errAdded), startFmt))
       }
     }
     // Move the best-scoring layers to nvfp4 until size <= target
@@ -344,7 +404,7 @@ export function computeAssignments(report: QuantReport, settings: QuantOptimizer
       let pinExcess = 0
       for (const l of layers) {
         const p = pins[l.name]
-        if (p && l.allowed.includes(p) && p !== 'nvfp4' && l.allowed.includes('nvfp4')) {
+        if (p && l.allowed.includes(p) && p !== 'nvfp4' && l.allowed.includes('nvfp4') && !nvfp4HeldBack(l, getInitialUnpinnedFormat(l, false, 0), metric)) {
           pinExcess += Math.max(0, getLayerBytes(l, p) - getLayerBytes(l, 'nvfp4'))
         }
       }
@@ -371,7 +431,7 @@ export function computeAssignments(report: QuantReport, settings: QuantOptimizer
       }
     }
   }
-  const notes = [mainNote, speed.speedNote].filter(Boolean)
+  const notes = [mainNote, speed.speedNote, heldBackNote(held)].filter(Boolean)
   return { assignments: assign, notes, effectiveSpeedWeight: speed.weight }
 }
 

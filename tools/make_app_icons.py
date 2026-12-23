@@ -110,7 +110,7 @@ APPS = {
         rect(5, 2, 14, 20, 2, W),
         # a small pen-line centred in the phone: red pen body, white writing line
         p("M13.5 7.5a1.5 1.5 0 0 1 2.12 2.12L10.5 14.75l-2.5.5.5-2.5Z", R), p("M12 16.5h3.5", W)], (0, 0)),
-    "studio-android": ("RulZ Studio for Android", "smartphone", [
+    "studio-android": ("RulZ Render for Android", "smartphone", [
         rect(5, 2, 14, 20, 2, W)] + tf([
         # RulZ Studio's palette, small and centred in the phone: white board, red paint spots
         p("M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4"
@@ -167,11 +167,15 @@ APPS = {
     "model-library": ("RulZ Model Library", "library", [
         p("M4 4v16", W), p("M8 8v12", W), p("M12 6v14", W), p("m16 6 4 14", R)], (0, 0)),
     # Lucide palette: white board, red paint spots (drawn a little larger than Lucide's so they read).
-    "rulz-studio": ("RulZ Studio", "palette", [
+    "rulz-studio": ("RulZ Render", "palette", [
         p("M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4"
           "a1.75 1.75 0 0 1-1.4 2.8z", W),
         circ(13.5, 6.5, 1, R, True), circ(17.5, 10.5, 1, R, True), circ(6.5, 12.5, 1, R, True),
         circ(8.5, 7.5, 1, R, True)], (0, 0)),
+    # Lucide folder-open: white folder, red front flap (drawn as two parts that join at the lower left).
+    "file-manager": ("RulZ File Manager", "folder-open", [
+        p("M4 20a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2", W),
+        p("m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4", R)], (0, 0)),
     # Two Lucide person-standing figures in the same pose: white one, red one that matches it.
     "pose-match": ("RulZ Pose and Body Match", "person-standing", [
         circ(7, 5, 1.5, W, True), p("m4.5 19 2.5-5 2.5 5", W), p("m3 8.5 4 1.5 4-1.5", W), p("M7 10v4", W),
@@ -333,6 +337,8 @@ INSTALL = [
     ("model-library", "RulZ-Model-Library/rulz_model_library/static/icon.png", "favicon", 64),
     ("rulz-studio", "rulz-studio/build/icon.png", "png", 1024),
     ("rulz-studio", "rulz-studio/build/icon.ico", "ico", ICO_SIZES),
+    ("file-manager", "rulz-file-manager/build/icon.png", "png", 1024),
+    ("file-manager", "rulz-file-manager/build/icon.ico", "ico", ICO_SIZES),
     ("pose-match", "RulZ-Pose-and-Body-Match/assets/icon.png", "png", 256),
     ("pose-match", "RulZ-Pose-and-Body-Match/assets/icon.ico", "ico", ICO_SIZES),
     ("pose-match", "RulZ-Pose-and-Body-Match/posematch/ui/assets/app-icon.ico", "ico", ICO_SIZES),

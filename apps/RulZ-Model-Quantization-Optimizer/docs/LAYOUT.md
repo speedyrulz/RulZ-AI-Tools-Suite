@@ -10,6 +10,7 @@ imports ComfyUI in-process. Run it as `python -m mqo <command> ...` from the pro
 | `mqo/__main__.py`, `mqo/cli.py` | core | argparse CLI: `inspect`, `calibrate`, `measure`, `build`, `verify`, `run` |
 | `mqo/comfy_env.py` | core | Put ComfyUI on `sys.path`, set args (`--cpu` / `--cuda-device N`) before any comfy import, init nodes |
 | `mqo/formats.py` | core | Quantize/dequantize a weight to `int8_convrot` / `nvfp4` with ComfyUI's own code; byte sizes; allowed-format rules |
+| `mqo/width_layers.py` | core | The layers whose width ComfyUI reads to recognise a model, which never get nvfp4 (no torch; used by `formats`, `optimize`, `build` and `sensitivity`) |
 | `mqo/inspect_model.py` | core | List quantizable Linear layers (name, block, kind, shape, params) |
 | `mqo/calibrate.py` | core | Run the job's ComfyUI workflow in-process with forward hooks; save sampled layer inputs to disk |
 | `mqo/measure.py` | core | Per-layer error + timing per format; writes `report.json` |

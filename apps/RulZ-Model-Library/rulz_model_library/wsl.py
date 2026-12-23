@@ -124,6 +124,14 @@ def to_wsl_path(win_path: str) -> str:
     return p.replace('\\', '/') if p.startswith('\\') else p
 
 
+def mnt_to_win(path: str) -> str:
+    """/mnt/c/x/y -> C:\\x\\y ('' when the path is not under /mnt/<x>)."""
+    m = re.match(r'/mnt/([A-Za-z])(/.*)?\Z', path or '')
+    if not m:
+        return ''
+    return m.group(1).upper() + ':' + (m.group(2) or '/').replace('/', '\\')
+
+
 def unc_path(distro: str, posix: str) -> str:
     """\\\\wsl.localhost\\<distro>\\home\\u\\x for a path inside the distro."""
     rest = posix.replace('/', '\\')

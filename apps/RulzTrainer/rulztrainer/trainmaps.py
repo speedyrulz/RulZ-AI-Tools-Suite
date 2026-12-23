@@ -47,6 +47,7 @@ SIGMAS = (0.25, 0.5, 0.75)  # low noise (detail) to high noise (layout); never t
 # at sigma near 0 the target is almost pure noise minus the picture and says little)
 MAX_SIDE = 48
 SEED = 1234
+OFF_BYTES = 512 * 1024 ** 2  # LoRA-off predictions kept in RAM between captures (TrainingMaps._lora_off)
 _MISSING = object()
 
 
@@ -283,6 +284,9 @@ class TrainingMaps:
         self.last_step: int | None = None
         self.last_bleed: float | None = None
         self.next_step = 0
+        self._off_model = None  # (weakly) the model the kept LoRA-off predictions are of
+        self._off: dict[tuple, tuple] = {}  # (device, picture, level, prompt) -> (prediction on the CPU, its device)
+        self._off_bytes = 0
 
     def start(self, step: int, resume: bool, pictures: dict[str, object] | None = None,
               words: list[str] | None = None) -> None:
@@ -376,10 +380,35 @@ class TrainingMaps:
         g = torch.Generator("cpu").manual_seed(self.seed * 1000003 + j * 1009 + i)
         return self.reader.draw(shape, g)
 
+    def _lora_off(self, model, injected: dict, seed: int | None, key: tuple, noisy, sigma, embeds, mask):
+        """The prediction with the LoRA switched off: the frozen model on a fixed input, so it is kept (on the CPU, up to
+        OFF_BYTES) for the captures to come. key: the device, the picture, the noise level and the prompt. Never kept
+        for a model that draws noise of its own in a forward (seed, MiniMax H3's silent audio: another one each time)."""
+        import weakref
+
+        from . import lora as lora_mod
+        from .h3.model import same_placeholder_noise
+
+        if self._off_model is None or self._off_model() is not model:
+            self._off_model, self._off, self._off_bytes = weakref.ref(model), {}, 0
+        kept = self._off.get(key) if seed is None else None
+        if kept is not None:
+            return kept[0].to(kept[1], copy=True)
+        lora_mod.set_multiplier(injected, 0.0)
+        try:
+            with same_placeholder_noise(model, seed):
+                out = self.reader.read_out(model(noisy, sigma, embeds, mask))
+        finally:
+            lora_mod.set_multiplier(injected, 1.0)
+        size = out.numel() * out.element_size()
+        if seed is None and self._off_bytes + size <= OFF_BYTES:
+            self._off[key] = (out.detach().to("cpu", copy=True), out.device)
+            self._off_bytes += size
+        return out
+
     def _run(self, model, injected: dict, device, averaged, effect: bool) -> dict:
         import torch
 
-        from . import lora as lora_mod
         from .h3.model import placeholder_seed, same_placeholder_noise
 
         reader = self.reader
@@ -415,12 +444,8 @@ class TrainingMaps:
                             pred = reader.read_out(model(noisy, sigma, embeds, mask))
                         maps["loss"] = grid(reader.loss_map(model, pred, noisy, target, latents))
                         if effect and injected:
-                            lora_mod.set_multiplier(injected, 0.0)
-                            try:
-                                with same_placeholder_noise(model, seed):
-                                    base = reader.read_out(model(noisy, sigma, embeds, mask))
-                            finally:
-                                lora_mod.set_multiplier(injected, 1.0)
+                            base = self._lora_off(model, injected, seed, (str(device), j, i, "caption"), noisy, sigma,
+                                                  embeds, mask)
                             maps["effect"] = grid(reader.effect_map(model, pred, base, noisy, latents))
                             del base
                             off = pr.get("off")
@@ -428,12 +453,8 @@ class TrainingMaps:
                                 e_off, m_off = off["embeds"].to(device), off["mask"].to(device)  # its trigger word
                                 with same_placeholder_noise(model, seed):
                                     asked = reader.read_out(model(noisy, sigma, e_off, m_off))
-                                lora_mod.set_multiplier(injected, 0.0)
-                                try:
-                                    with same_placeholder_noise(model, seed):
-                                        plain = reader.read_out(model(noisy, sigma, e_off, m_off))
-                                finally:
-                                    lora_mod.set_multiplier(injected, 1.0)
+                                plain = self._lora_off(model, injected, seed, (str(device), j, i, "no trigger"), noisy,
+                                                       sigma, e_off, m_off)
                                 maps["effect_off"] = grid(reader.effect_map(model, asked, plain, noisy, latents))
                                 del asked, plain, e_off, m_off
                         per[f"{s:g}"] = maps

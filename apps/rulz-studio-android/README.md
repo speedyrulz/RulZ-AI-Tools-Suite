@@ -1,6 +1,8 @@
-# RulZ Studio for Android
+# RulZ Render for Android
 
-Start pictures and clips in [RulZ Studio](../rulz-studio) from your Android phone, watch the queue, look through the
+Called RulZ Studio for Android up to version 0.1.3.
+
+Start pictures and clips in [RulZ Render](../rulz-studio) from your Android phone, watch the queue, look through the
 Gallery, and get a notification when a batch is done. The models, the cards and your files stay on the computer; the
 phone is the remote control.
 
@@ -12,17 +14,17 @@ The message contract is `apps/rulz-studio/src/shared/phone.ts`.
 ## Getting started
 
 1. Install Tailscale on the computer and on the phone, and sign in to the same account on both.
-2. On the computer, update RulZ Studio to **0.7.0** or later, open **Settings**, and under **Phone access** turn on
-   **Let my phone connect**. The first time, Windows may ask whether RulZ Studio may use your networks: allow it.
-3. Install this app on the phone: scan the **Phone app** QR code on RulZ Studio's page in the RulZ AI Tools Suite
-   launcher, or download the APK (`RulZ-Studio-<version>.apk`) from the suite's
+2. On the computer, update RulZ Render to **0.7.0** or later, open **Settings**, and under **Phone access** turn on
+   **Let my phone connect**. The first time, Windows may ask whether RulZ Render may use your networks: allow it.
+3. Install this app on the phone: scan the **Phone app** QR code on RulZ Render's page in the RulZ AI Tools Suite
+   launcher, or download the APK (`RulZ-Render-<version>.apk`; `RulZ-Studio-<version>.apk` up to 0.1.3) from the suite's
    [Releases](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases) page and open it (allow installing from that
    source). Or build it yourself, see *Building* below.
-4. Scan the QR code from Studio's Settings with the phone's camera and tap the link, or tap **Add computer**, then
+4. Scan the QR code from RulZ Render's Settings with the phone's camera and tap the link, or tap **Add computer**, then
    **No camera? Type it in instead**, and paste the pairing link or type the address, port (7422) and pairing code shown
    next to the QR code.
 
-**RulZ Studio has to be running on the computer.** With phone access on, closing its window leaves it in the tray, still
+**RulZ Render has to be running on the computer.** With phone access on, closing its window leaves it in the tray, still
 answering the phone; quit it from the tray to stop it. The ComfyUI servers you start from RulZ ComfyUI Launcher have to
 be up for pictures to be made.
 
@@ -69,7 +71,7 @@ The phone keeps its own last Create and Video forms, one pair per computer. It n
   encrypts the connection (WireGuard), and only devices in your tailnet can reach it.
 - Every connection must start with the pairing code. After several wrong codes from one device, the computer stops
   listening to it for a while. **Make a new code** on the computer disconnects every phone using the old one.
-- The computer answers only the requests listed in the contract; the rest of Studio is not reachable from the phone.
+- The computer answers only the requests listed in the contract; the rest of RulZ Render is not reachable from the phone.
 - The pairing code is kept in the app's private storage on the phone.
 
 ## How it works
@@ -87,7 +89,7 @@ computer → phone   { t: 'welcome', protocol, version, name }  |  { t: 'denied'
 
 `src/shared/` holds byte-for-byte copies of `phone.ts`, `types.ts` and `video.ts` from `apps/rulz-studio/src/shared`
 (`npm run sync-shared` copies them; a test fails when they differ). The logic that matters is in `src/lib/` as plain
-functions with tests: building the batch request from a form (`forms.ts`, checked against Studio's own
+functions with tests: building the batch request from a form (`forms.ts`, checked against RulZ Render's own
 `parseBatchRequest`), downloads and uploads in pieces (`transfer.ts`), and the batch-finished notifications
 (`batchAlerts.ts`).
 
@@ -112,7 +114,7 @@ Set `ANDROID_HOME` to the SDK folder, or create `android/local.properties` with
 
 Bump `version` in `package.json` and `package-lock.json` (both places) and `versionName` (and `versionCode`, by one)
 in `android/app/build.gradle`; they must agree. Pushing the tag `studio-android-v<version>` makes the suite's Apps
-workflow build the APK and publish it as `RulZ-Studio-<version>.apk` on a release.
+workflow build the APK and publish it as `RulZ-Render-<version>.apk` on a release (`RulZ-Studio-<version>.apk` up to 0.1.3).
 
 ## Development
 
@@ -124,4 +126,4 @@ npm run typecheck
 
 In a browser, saved computers go to `localStorage`, and a pairing link can be given as `?pair=<link>`.
 
-Not tested on a real phone or against a running RulZ Studio yet.
+Not tested on a real phone or against a running RulZ Render yet.

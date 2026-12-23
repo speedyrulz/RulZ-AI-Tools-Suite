@@ -54,6 +54,7 @@ Public API:
 from __future__ import annotations
 
 import contextlib
+import http.client
 import logging
 import os
 import re
@@ -168,17 +169,28 @@ def cache_dir_ok(folder) -> bool:
     return _plain_in(d, folder)
 
 
-def local_candidates(model_path) -> list[str]:
+def folder_names(folder) -> dict[str, str]:
+    """The names in a folder, by the form local_candidates looks them up in ({} when it cannot be listed)."""
+    by_name: dict[str, str] = {}
+    try:
+        names = os.listdir(folder)
+    except (OSError, ValueError):
+        return by_name
+    for n in sorted(names):
+        by_name.setdefault(n.casefold() if FOLD_CASE else n, n)
+    return by_name
+
+
+def local_candidates(model_path, by_name: dict[str, str] | None = None) -> list[str]:
+    """by_name: folder_names() of the model's folder, when the caller asks for several files of one folder."""
     try:
         p = Path(str(model_path))
         stem = p.stem
-        names = os.listdir(p.parent)
     except (OSError, ValueError):
         return []
     fold = FOLD_CASE
-    by_name: dict[str, str] = {}
-    for n in sorted(names):
-        by_name.setdefault(n.casefold() if fold else n, n)
+    if by_name is None:
+        by_name = folder_names(p.parent)
     out: list[str] = []
     for tail in _CANDIDATE_TAILS:
         want = stem + tail
@@ -340,7 +352,7 @@ def _fetch(url: str, opener) -> bytes:
             if e.code not in _REDIRECTS:
                 raise PreviewError('Civitai answered %s for the picture.' % e.code)
             resp = e
-        except (urllib.error.URLError, OSError, ValueError) as e:
+        except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as e:
             raise PreviewError('Could not reach Civitai for the picture: %s' % getattr(e, 'reason', e))
         try:
             code = getattr(resp, 'status', None) or resp.getcode()
@@ -379,6 +391,8 @@ def _read_limited(resp) -> bytes:
             if total > MAX_DOWNLOAD:
                 raise PreviewError('The picture is larger than %d MiB.' % (MAX_DOWNLOAD // (1024 * 1024)))
             chunks.append(chunk)
-    except OSError as e:
+    except (OSError, http.client.HTTPException) as e:
         raise PreviewError('The picture download stopped: %s' % (getattr(e, 'reason', None) or e))
+    if 0 < total < size:  # http.client's read(n) gives no error when the connection closes early
+        raise PreviewError('The picture download stopped: %d of %d bytes arrived.' % (total, size))
     return b''.join(chunks)

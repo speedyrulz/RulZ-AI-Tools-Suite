@@ -515,6 +515,21 @@ export function SettingsBackup() {
     })
   }
 
+  // Read again first: the view of the page may be old, and its confirm id only lives a few minutes.
+  const openUndo = (): void => {
+    if (busyNow.current) return
+    busyNow.current = true
+    void act(async () => {
+      try {
+        const v = await invoke('settingsBackup:undoView')
+        setUndo(v)
+        setUndoOpen(!!v)
+      } finally {
+        busyNow.current = false
+      }
+    })
+  }
+
   const working = saving || opening
   return (
     <Section
@@ -538,7 +553,7 @@ export function SettingsBackup() {
       {undo && (
         <div className="flex flex-wrap items-center gap-3 border-t border-border px-6 py-3 text-[13px]">
           <p className="min-w-[240px] flex-1 break-words text-muted">{undoLine(undo)}</p>
-          <Button size="sm" disabled={working} onClick={() => setUndoOpen(true)}>
+          <Button size="sm" disabled={working} onClick={openUndo}>
             <Undo2 className="size-3.5" /> Undo
           </Button>
         </div>

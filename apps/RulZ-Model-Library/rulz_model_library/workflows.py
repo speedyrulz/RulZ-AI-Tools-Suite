@@ -26,6 +26,8 @@ except ImportError:  # pragma: no cover - the agent
     import headers as _headers  # type: ignore
 
 MAX_BYTES = 32 * 1024 * 1024  # a larger file is not read
+PARSER_VERSION = 2  # raise it when parse() finds more: stored files are then read once more
+UNREADABLE = 'The file could not be read'  # the error of a file that could not be opened starts so: it is tried again
 MAX_REFS = 2000  # at most this many refs of one file
 MAX_FILES = 10000  # at most this many *.json files of one folder
 MODEL_EXTENSIONS = ('.safetensors', '.sft', '.gguf', '.ckpt', '.pt', '.pth', '.bin', '.onnx')
@@ -94,6 +96,21 @@ class _Refs:
         self.items.append(r)
 
 
+def _model_names(value):
+    """Every model name in a node's widget values (a list or a dict), in document order: its strings, and the string
+    values of the dicts in it at any depth (rgthree's Power Lora Loader stores {'on': true, 'lora': 'x.safetensors',
+    ...}). A plain list of strings inside it is a widget's list of choices, not a choice. No recursion."""
+    stack = [(value, True)]
+    while stack:
+        v, strings = stack.pop()
+        if isinstance(v, dict):
+            stack.extend((x, True) for x in reversed(list(v.values())))
+        elif isinstance(v, list):
+            stack.extend((x, v is value) for x in reversed(v))
+        elif strings and _is_model_name(v):
+            yield v
+
+
 def _ui_refs(obj: dict, refs: _Refs) -> None:
     groups = [obj.get('nodes')]
     defs = obj.get('definitions')
@@ -114,14 +131,11 @@ def _ui_refs(obj: dict, refs: _Refs) -> None:
             ntype = ntype if isinstance(ntype, str) else ''
             hint = NODE_DIRS.get(ntype, '')
             values = node.get('widgets_values')
-            if isinstance(values, dict):
-                values = list(values.values())
-            if isinstance(values, list):
-                for v in values:
+            if isinstance(values, (dict, list)):
+                for v in _model_names(values):
                     if refs.full:
                         return
-                    if _is_model_name(v):
-                        refs.add(v, ntype, hint, '')
+                    refs.add(v, ntype, hint, '')
             props = node.get('properties')
             models = props.get('models') if isinstance(props, dict) else None
             if isinstance(models, list):
@@ -147,11 +161,10 @@ def _api_refs(obj: dict, refs: _Refs) -> None:
         inputs = node.get('inputs')
         if not isinstance(inputs, dict):
             continue
-        for v in inputs.values():
+        for v in _model_names(inputs):
             if refs.full:
                 return
-            if _is_model_name(v):
-                refs.add(v, ctype, NODE_DIRS.get(ctype, ''), '')
+            refs.add(v, ctype, NODE_DIRS.get(ctype, ''), '')
 
 
 def _decode_text(raw: bytes) -> str:
@@ -341,14 +354,15 @@ def read_workflow(path: str, size: int) -> dict:
         with open(path, 'rb') as f:
             data = f.read(MAX_BYTES + 1)
     except OSError as e:
-        return {'kind': 'unknown', 'refs': [], 'error': 'The file could not be read (%s).' % str(e)[:120]}
+        return {'kind': 'unknown', 'refs': [], 'error': UNREADABLE + ' (%s).' % str(e)[:120]}
     return parse(data, os.path.basename(path))
 
 
 def scan_folder(folder: str, known, on_row, on_same, on_error, cancel=None) -> tuple:
     """Walk one folder. `known`: {path: (size, mtime)} of the files already stored. For each file: on_same(path, size,
     mtime) when its size and mtime are the stored ones, else on_row({'path', 'size', 'mtime', 'kind', 'refs',
-    'error'}) after parsing it. Returns (files seen, complete)."""
+    'error'}) after parsing it (the error starts with UNREADABLE when the file could not be opened). Returns (files seen,
+    complete)."""
     files, complete = _list_json(folder, on_error, cancel)
     count = 0
     for path, size, mtime in files:
@@ -440,21 +454,30 @@ def used_by_map(rows, records) -> dict:
     (dicts with 'name', 'side', 'path', 'folder_id', 'refs'), sorted by workflow name. Each workflow is listed once
     per file; 'yes' wins over 'possible'."""
     index = RecordIndex(records)
-    found = {}  # type: dict
+    answers = {}  # type: dict  # (name, directory) -> (exact, possible): many workflows name the same model
+    flows = {}  # type: dict  # (side, path) -> (row, {record key: 'yes' | 'possible'})
     for row in rows:
+        matches = flows.setdefault((row['side'], row['path']), (row, {}))[1]
         for ref in row.get('refs') or []:
-            exact, loose = index.find(ref)
-            for rec, how in [(r, 'yes') for r in exact] + [(r, 'possible') for r in loose]:
-                per = found.setdefault(rec['key'], {})
-                k = (row['side'], row['path'])
-                cur = per.get(k)
-                if cur is None:
-                    per[k] = {'workflow': workflow_title(row.get('name') or ''), 'side': row['side'],
-                              'path': row['path'], 'folder_id': row.get('folder_id') or '', 'match': how}
-                elif how == 'yes':
-                    cur['match'] = 'yes'
-    return {key: sorted(per.values(), key=lambda w: (w['workflow'].lower(), w['workflow'], w['path']))
-            for key, per in found.items()}
+            asked = (ref.get('name') or '', ref.get('directory') or '')
+            if asked not in answers:
+                answers[asked] = index.find(ref)
+            exact, loose = answers[asked]
+            for rec in exact:
+                matches[rec['key']] = 'yes'
+            for rec in loose:
+                matches.setdefault(rec['key'], 'possible')
+    # The workflows are sorted once, not again for each file. The entries of one workflow are shared between its files
+    # (read only): a name like lora.safetensors can match thousands of them.
+    listed = [(workflow_title(row.get('name') or ''), row, matches) for row, matches in flows.values()]
+    listed.sort(key=lambda w: (w[0].lower(), w[0], w[1]['path']))
+    out = {}  # type: dict
+    for title, row, matches in listed:
+        entries = {how: {'workflow': title, 'side': row['side'], 'path': row['path'],
+                         'folder_id': row.get('folder_id') or '', 'match': how} for how in ('yes', 'possible')}
+        for key, how in matches.items():
+            out.setdefault(key, []).append(entries[how])
+    return out
 
 
 # ------------------------------------------------------------------ "Check a workflow"

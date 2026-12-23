@@ -54,6 +54,7 @@ DEFAULT_SETTINGS = {
     "video_system": VIDEO_SYSTEM,  # a clip uses these two instead of the main prompt and any folder's own
     "video_user": VIDEO_USER,
     "skip_existing": True,
+    "revise_existing": False,  # the model corrects each image's caption instead of writing a new one (2.6.0)
     "prefix": "",
     "suffix": "",
     "trigger": "",  # fills {trigger} in prompts, prefix, suffix and required words
@@ -190,10 +191,15 @@ def _save(path, data):
             pass
 
 
+MAX_INT = 2**31 - 1  # what a number box in Settings can hold: a larger one kept Settings from opening
+
+
 def _fits(value, default):
     """True when a stored setting has the type its default has (bool is not taken for a number)."""
     if isinstance(default, bool) or isinstance(value, bool):
         return isinstance(value, bool) and isinstance(default, bool)
+    if isinstance(value, int) and isinstance(default, (int, float)) and abs(value) > MAX_INT:
+        return False
     if isinstance(default, float):
         return isinstance(value, (int, float))
     if isinstance(default, list):
@@ -286,6 +292,17 @@ def load_prompts():
 
 def save_prompts(p):
     return _save(PROMPTS_FILE, p)
+
+
+def find_llama_server(base=None):
+    """llama-server.exe in a llama.cpp folder next to the app or beside its folder, else on PATH; "" when it is
+    nowhere. `base` is the app's folder (where main.py is). No widgets: Settings and the job command both use it."""
+    base = os.path.abspath(base or os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    for d in (os.path.join(os.path.dirname(base), "llama.cpp"), os.path.join(base, "llama.cpp")):
+        p = os.path.join(d, "llama-server.exe")
+        if os.path.isfile(p):
+            return p
+    return shutil.which("llama-server") or ""
 
 
 _gpus = None

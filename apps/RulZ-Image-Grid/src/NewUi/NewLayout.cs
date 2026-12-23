@@ -43,6 +43,8 @@ namespace RulZImageGrid
         Border sidePanel;
         Button sidePanelOpener;
         CheckBox settingsLight;
+        Action applyPending; // a page size chosen just now, for when the Settings panel closes before it is applied
+        bool anyImages, loading;
 
         public NewLayout(MainWindow w) : base(w) { }
 
@@ -162,10 +164,12 @@ namespace RulZImageGrid
 
         public override void OnLoadingChanged(bool busy)
         {
+            loading = busy;
+            UpdateClearButton();
             if (busyRing == null) return;
             busyRing.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
-            if (busy && SystemParameters.ClientAreaAnimation) busySpin.Begin(busyRing as FrameworkElement, true);
-            else busySpin.Stop(busyRing as FrameworkElement);
+            if (busy && SystemParameters.ClientAreaAnimation) busySpin.Begin(busyRing, true);
+            else busySpin.Stop(busyRing);
         }
 
         // ───────────────────────── header ─────────────────────────
@@ -227,7 +231,7 @@ namespace RulZImageGrid
             layoutPanel.Width = windowW < 1456 ? 340 : 380;
             double pad = windowW < 1456 ? 24 : 32;
             header.Padding = new Thickness(pad, 20, pad, 18);
-            if (sidePanel != null) sidePanel.Width = Math.Min(460, Math.Max(320, (root.ActualWidth - 72) * 0.9));
+            if (sidePanel != null) sidePanel.Width = SidePanelWidth();
 
             if (!compact) fullActionsWidth = Math.Max(fullActionsWidth, actions.ActualWidth);
             double room = header.ActualWidth - 2 * pad - 24;
@@ -257,8 +261,15 @@ namespace RulZImageGrid
             bool any = info != null;
             exportButton.IsEnabled = any;
             exportButton.ToolTip = any ? "Save the grid as one image (Ctrl+E)" : "Add images first";
-            clearButton.IsEnabled = any;
+            anyImages = any;
+            UpdateClearButton();
             sortButton.IsEnabled = any && info.Count > 1;
+        }
+
+        /// <summary>On while images load too: with the grid still empty, Clear all stops the load.</summary>
+        void UpdateClearButton()
+        {
+            if (clearButton != null) clearButton.IsEnabled = anyImages || loading;
         }
 
         public override void OnSelectionChanged(bool any)
@@ -490,7 +501,7 @@ namespace RulZImageGrid
             content.Margin = new Thickness(24, 0, 24, 28);
             dock.Children.Add(new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = content, Focusable = false });
             sidePanel.Child = dock;
-            sidePanel.Width = Math.Min(460, Math.Max(320, (root.ActualWidth - 72) * 0.9));
+            sidePanel.Width = SidePanelWidth();
             sidePanel.Visibility = Visibility.Visible;
             sidePanelOpener = opener;
             KeyboardNavigation.SetTabNavigation(sidePanel, KeyboardNavigationMode.Cycle);
@@ -500,11 +511,17 @@ namespace RulZImageGrid
                 sidePanel.Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() => close.Focus()));
         }
 
+        double SidePanelWidth() => Math.Min(460, Math.Max(320, (root.ActualWidth - 72) * 0.9));
+
         void ClosePanel(bool giveFocusBack)
         {
-            if (sidePanel.Visibility != Visibility.Visible) return;
+            if (sidePanel == null || sidePanel.Visibility != Visibility.Visible) return;
             sidePanel.Visibility = Visibility.Collapsed;
             sidePanel.Child = null;
+            settingsLight = null;
+            var apply = applyPending;
+            applyPending = null;
+            apply?.Invoke();
             if (giveFocusBack) sidePanelOpener?.Focus();
         }
 
@@ -564,7 +581,12 @@ namespace RulZImageGrid
                 settle.Stop();
                 settle.Start();
             };
-            slider.Unloaded += (s, e) => settle.Stop();
+            applyPending = () =>
+            {
+                if (!settle.IsEnabled) return;
+                settle.Stop();
+                W.SetPageSize((int)Math.Round(slider.Value));
+            };
 
             p.Children.Add(Ui.Section("The new look"));
             p.Children.Add(Ui.Dim(new TextBlock
@@ -635,7 +657,7 @@ namespace RulZImageGrid
         public override void Teardown()
         {
             ClosePanel(false);
-            busySpin?.Stop(busyRing as FrameworkElement);
+            busySpin?.Stop(busyRing);
         }
     }
 }

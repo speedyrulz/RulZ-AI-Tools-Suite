@@ -31,7 +31,7 @@ from rulztrainer import capabilities
 from rulztrainer import combined as _combined
 from rulztrainer import modellink
 from rulztrainer.config import (ARCH_DEFAULT_TARGETS, ARCH_FULL_SAMPLE, ARCH_SAMPLE_DEFAULTS, ARCH_TURBO_DEFAULT_OFF,
-                                AUTOMAGIC, KEEL, KEEL_FB, MEGAPIXEL_CHOICES, MODEL_PRESETS, PRESETS, SCHEDULE_FREE, VIDEO_ARCHS,
+                                AUTOMAGIC, KEEL, KEEL_FB, KEEL_ON_A3, KEEL_ON_A5, MEGAPIXEL_CHOICES, ON_A5, MODEL_PRESETS, PRESETS, SCHEDULE_FREE, VIDEO_ARCHS,
                                 VIDEO_DATA_PRESETS, WAN22_14B_FAMILIES, TrainConfig, alpha_scale_reason, apply_preset,
                                 detect_video_data_preset, effective_optimizer, sample_size_defaults, video_data_preset,
                                 module_dropout_reason, weight_noise_reason)
@@ -770,6 +770,7 @@ VISIBLE: dict[str, dict] = {
     "nvfp4_backward_cache": _IN("nvfp4_backward", "fp4"),
     "nvfp4_stabilizer_rank": _T("nvfp4_matmul"),
     "nvfp4_fused_lora": _T("nvfp4_matmul"),
+    "ffn_chunk_rows": {"family": list(capabilities.FFN_CHUNK_FAMILIES)},  # the MiniMax H3 models
     # ---- Data
     "step_up_patience": _T("resolution_step_up"),
     "step_up_stop_patience": _T("resolution_step_up"),
@@ -780,6 +781,7 @@ VISIBLE: dict[str, dict] = {
     "train_video_mode": _VIDEO,
     "video_resolution": _VIDEO,
     "audio_loss_weight": _ALL(_VIDEO, {"family": list(capabilities.SOUND_FAMILIES)}),  # LTX-2.3 / 2.5 and MiniMax H3
+    **{k: _ALL(_VIDEO, {"family": ["minimax_h3"]}) for k in ("audio_preservation_weight", "audio_preservation_every")},
     **{k: _NOT_IN("crop_augment", "none") for k in (
         "crop_augment_min_px", "crop_face_scale", "crop_bust_scale", "crop_augment_weight", "crop_face_caption",
         "crop_bust_caption", "crop_skip_face_frac", "crop_skip_cover")},
@@ -817,10 +819,16 @@ VISIBLE: dict[str, dict] = {
     "hull_gain_body": _ALL(_IN("optimizer", "hull"), _IN("hull_regions", "parts")),
     "prodigyplus_args": _IN("optimizer", *SCHEDULE_FREE),
     **{k: _AUTOMAGIC_ON for k in ("automagic_min_lr", "automagic_max_lr", "automagic_lr_reset", "automagic_groups",
-                                  "automagic_polarity_history", "automagic_clip_threshold")},
+                                  "automagic_taper")},
+    # Automagic 5's rates by depth, and its recent moves behind Keel 5's history gate (Automagic 3 has neither)
+    "automagic_depth_rates": _ALL(_AUTOMAGIC_ON, _IN("optimizer", *ON_A5)),
+    "automagic_momentum": _ALL(_AUTOMAGIC_ON, _IN("optimizer", "automagic5")),
+    "keel_history": _ALL(_AUTOMAGIC_ON, _IN("optimizer", *KEEL_ON_A5)),
+    # Automagic 3's sign history and trust region (Automagic 5 and Keel 5 have neither)
+    **{k: _ALL(_AUTOMAGIC_ON, _IN("optimizer", "automagic3", *KEEL_ON_A3)) for k in (
+        "automagic_polarity_history", "automagic_clip_threshold")},
     "automagic_lr_reset_to": _ALL(_AUTOMAGIC_ON, _T("automagic_lr_reset")),
-    **{k: _ALL(_AUTOMAGIC_ON, _IN("optimizer", "automagic4", "keel", "keel_fb")) for k in (
-        "automagic_sensitivity_quantile", "automagic_vote", "automagic_max_lr_change", "automagic_compile_slabs")},
+    "automagic_taper_to": _ALL(_AUTOMAGIC_ON, _T("automagic_taper")),
     **{k: _ALL(_AUTOMAGIC_ON, _IN("optimizer", *KEEL)) for k in (
         "keel_gauge", "keel_gauge_eps", "keel_cautious", "keel_pair_sigma", "keel_bands", "keel_band_weights",
         "keel_consensus", "keel_consensus_power", "keel_consensus_mode", "keel_lookahead", "keel_lookahead_pullback",

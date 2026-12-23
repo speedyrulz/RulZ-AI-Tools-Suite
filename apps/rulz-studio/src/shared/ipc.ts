@@ -3,6 +3,7 @@
 // `studio:event.<name>`. The orchestrator owns this file.
 import type { LikenessApi, LikenessRecord } from './likeness'
 import type { Look, LookInput } from './looks'
+import type { ComfyFolderResult, ModelsCheckApi } from './modelsCheck'
 import type { PhonePairing, PhoneStatus } from './phone'
 import type { RentalApi, RentalState } from './rental'
 import type { SendArrival } from './sendTo'
@@ -11,6 +12,7 @@ import type { WorkflowsApi } from './workflows'
 import type {
   BatchRequest,
   CheckpointGroup,
+  ClipInfo,
   GpuChoice,
   HandoffTargets,
   InputInfo,
@@ -46,7 +48,12 @@ export interface StudioApi {
     setEnabled(id: string, enabled: boolean): Promise<ServerConfig[]>
     /** Opens the server's own ComfyUI page in the default browser. */
     openPage(id: string): Promise<void>
+    /** Sets the ComfyUI folder on this PC of a server on this PC (null or empty clears it). A folder that does not hold
+     *  a `models` folder is not saved: the answer says why. */
+    setComfyFolder(id: string, folder: string | null): Promise<ComfyFolderResult>
   }
+  /** The Models check (Settings page). Window only. */
+  modelsCheck: ModelsCheckApi
   recipes: {
     list(): Promise<RecipeSummary[]>
     /** Checks a recipe against every online server (nodes and model files present). */
@@ -73,6 +80,8 @@ export interface StudioApi {
     cancel(jobId: string): Promise<void>
     cancelBatch(batchId: string): Promise<void>
     cancelAll(): Promise<void>
+    /** The user's own click: ComfyUI unloads the models it keeps, so a job that waits for RAM can start. */
+    freeMemory(jobId: string): Promise<void>
     /** Removes finished, failed and cancelled jobs from the list. */
     clearFinished(): Promise<void>
   }
@@ -127,7 +136,12 @@ export interface StudioApi {
     pickFile(): Promise<InputInfo | null>
     /** Size and kind of a stored input; null when the file is gone. */
     info(ref: string): Promise<InputInfo | null>
-    /** URL for <img src> / fetch: 'studio-media://input/<sha256>'. */
+    /** Copies one of Studio's own MiniMax H3 clips into the input store, for extending it. Refused in plain words for
+     *  a workflow's video, another model's, and a clip extendProblem() turns down. */
+    clipFromItem(itemId: string): Promise<ClipInfo>
+    /** Facts of a stored clip; null when the file is gone. */
+    clipInfo(ref: string): Promise<ClipInfo | null>
+    /** URL for <img src> / <video src> / fetch: 'studio-media://input/<sha256>', for a clip 'studio-media://clip/<sha256>'. */
     mediaUrl(ref: string): string
   }
   promptSets: {

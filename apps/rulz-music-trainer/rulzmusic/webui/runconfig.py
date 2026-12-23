@@ -9,6 +9,8 @@ separately), so it is checked here and left out of the `RunConfig` that is built
 from __future__ import annotations
 
 import dataclasses
+import math
+import os
 import re
 import stat
 from pathlib import Path
@@ -17,8 +19,8 @@ from typing import Any
 import yaml
 
 from ..core.config import FINETUNE_DEFAULT_LR, FINETUNE_OPTIMIZERS, SCHEDULERS, LoopConfig
-from ..families.acestep15.stage import ADAPTERS, BASE_PRECISIONS, TRAIN_VARIANTS, VARIANTS, AceStepSettings
-from ..train import FILE_KEYS, RunConfig, check_finetune_config, check_loop_for_family
+from ..families.acestep15.settings import ADAPTERS, BASE_PRECISIONS, TRAIN_VARIANTS, VARIANTS, AceStepSettings
+from ..runsettings import FILE_KEYS, RunConfig, check_finetune_config, check_loop_for_family
 from .jobs import job_name_error
 
 FAMILIES = ("acestep15", "stableaudio3", "yue2", "heartmula")
@@ -28,9 +30,7 @@ YUE2_DEFAULTS = {"rank": 16, "alpha": 16.0, "max_seconds": 60.0, "caption_dropou
 HEARTMULA_DEFAULTS = {"rank": 16, "alpha": 16.0, "max_seconds": 120.0, "caption_dropout": 0.1, "lr": 1e-4}
 TRAIN_VARIANT_LABELS = {v: (f"XL {v[3:]}" if v.startswith("xl-") else v) for v in TRAIN_VARIANTS}
 ADAPTER_LABELS = {"lora": "LoRA", "lokr": "LoKr"}
-BASE_PRECISION_LABELS = {p: p for p in BASE_PRECISIONS}
 SA3_VARIANTS = ("small-music-base", "small-sfx-base", "medium-base")
-SA3_TRAIN_VARIANTS = SA3_VARIANTS
 SA3_VARIANT_LABELS = {
     "small-music-base": "Small (music)",
     "small-sfx-base": "Small (sound effects)",
@@ -56,7 +56,6 @@ SCORE_LABELS = {
     "aesthetics": "Audiobox aesthetics",
 }
 PROBE_DEVICES = ("auto", "cpu")
-DEFAULT_PROBE_SEEDS = (42, 7, 1234, 99)
 SEED_POOL = (42, 7, 1234, 99, 2024, 314, 777, 101, 512, 888, 1337, 9001, 17, 63, 256, 4096)
 DEFAULT_NEUTRAL_CAPTION = "acoustic folk song with a solo singer and guitar"
 PROMPT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -75,7 +74,7 @@ def _load_sa3_stage() -> Any | None:
     try:
         import importlib
 
-        return importlib.import_module("rulzmusic.families.stableaudio3.stage")
+        return importlib.import_module("rulzmusic.families.stableaudio3.settings")
     except Exception:  # noqa: BLE001
         return None
 
@@ -182,7 +181,7 @@ def ranks_of(form: dict) -> list[int]:
             number = float(item)
         except (TypeError, ValueError):
             raise ValueError("extract ranks must be whole numbers, like 64 or 32, 64") from None
-        if isinstance(item, bool) or number != int(number):
+        if isinstance(item, bool) or not math.isfinite(number) or number != int(number):
             raise ValueError("extract ranks must be whole numbers, like 64 or 32, 64")
         ranks.append(int(number))
     return ranks
@@ -201,7 +200,7 @@ def finetune_of(form: dict) -> dict[str, Any] | None:
 
 def list_deltas(output_root: str | Path) -> dict[str, str]:
     """{path: label} of the fine-tune delta files in the run folders of `output_root`, newest first."""
-    root = Path(str(output_root or ""))
+    root = Path(os.path.expanduser(str(output_root or "")))
     found: list[tuple[float, Path, int]] = []
     try:
         entries = list(root.iterdir()) if root.is_dir() else []
@@ -266,7 +265,7 @@ def _int(form: dict, key: str) -> int:
         number = float(value)
     except (TypeError, ValueError):
         raise ValueError(f"{key.replace('_', ' ')} must be a whole number") from None
-    if number != int(number):
+    if not math.isfinite(number) or number != int(number):
         raise ValueError(f"{key.replace('_', ' ')} must be a whole number")
     return int(number)
 
@@ -293,8 +292,13 @@ def _optional_float(form: dict, key: str) -> float | None:
         raise ValueError(f"{key.replace('_', ' ')} must be a number") from None
 
 
+def output_root_of(form: dict) -> Path:
+    """The form's output folder, with a leading ~ as the home folder (like the Settings page's)."""
+    return Path(os.path.expanduser(str(form.get("output_root") or "")))
+
+
 def job_dir_of(form: dict) -> Path:
-    return Path(str(form.get("output_root") or "")) / str(form.get("name") or "")
+    return output_root_of(form) / str(form.get("name") or "")
 
 
 def prompts_of(form: dict) -> list[dict[str, str]]:
@@ -309,7 +313,7 @@ def _parse_seed_item(value: Any) -> int:
         number = float(value)
     except (TypeError, ValueError):
         raise ValueError("probes.seeds must be a non-empty list of different whole numbers") from None
-    if number != int(number):
+    if not math.isfinite(number) or number != int(number):
         raise ValueError("probes.seeds must be a non-empty list of different whole numbers")
     return int(number)
 
@@ -667,9 +671,9 @@ def race_refusal(cfg: dict | None) -> str:
     return ""
 
 
-__all__ = ["ADAPTERS", "ADAPTER_LABELS", "AUDIO_SOURCES", "BASE_PRECISIONS", "BASE_PRECISION_LABELS",
-           "DEFAULT_NEUTRAL_CAPTION", "DEFAULT_PROBE_SEEDS", "FAMILIES", "FAMILY_LABELS", "PROBE_DEVICES",
-           "PROBE_SCORES", "SA3_ADAPTERS", "SA3_ADAPTER_LABELS", "SA3_MAX_SECONDS", "SA3_TRAIN_VARIANTS",
+__all__ = ["ADAPTERS", "ADAPTER_LABELS", "AUDIO_SOURCES", "BASE_PRECISIONS",
+           "DEFAULT_NEUTRAL_CAPTION", "FAMILIES", "FAMILY_LABELS", "PROBE_DEVICES",
+           "PROBE_SCORES", "SA3_ADAPTERS", "SA3_ADAPTER_LABELS", "SA3_MAX_SECONDS",
            "SA3_VARIANTS", "SA3_VARIANT_LABELS", "SCHEDULERS", "SCORE_LABELS", "SMALL_GPU_GB",
            "TRAIN_VARIANTS", "TRAIN_VARIANT_LABELS", "VARIANTS", "DELTA_NAME", "FINETUNE_EXPLAIN",
            "FINETUNE_OPTIMIZERS", "FINETUNE_OPTIMIZER_LABELS", "apply_finetune_switch", "finetune_of", "list_deltas",

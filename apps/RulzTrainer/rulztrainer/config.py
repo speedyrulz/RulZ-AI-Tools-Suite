@@ -13,6 +13,26 @@ from . import capabilities as _capabilities
 from . import combined as _combined
 from . import promptcheck as _promptcheck
 from .capabilities import FRAME_KEYS, VIDEO_FAMILIES
+from .caption_text import decode_caption, encode_like, read_caption_text
+
+
+def quick_yaml(text: str):
+    """yaml.safe_load for lists that open many config files: read by libyaml (about ten times as fast) where PyYAML has
+    it. What libyaml refuses, and a text with a tab (it is laxer on those), is left to the usual reader."""
+    loader = getattr(yaml, "CSafeLoader", None)
+    if loader is not None and "\t" not in text:
+        try:
+            return yaml.load(text, Loader=loader)
+        except yaml.YAMLError:
+            pass
+    return yaml.safe_load(text)
+
+
+def read_config_text(path: str | Path) -> str:
+    """A config file's text whatever an editor saved it as (since 4.156.0): UTF-8 with or without a byte-order mark,
+    UTF-16 (Notepad's "Unicode", PowerShell's > and Set-Content) or the Windows ANSI code page, read as caption files
+    are (caption_text.decode_caption). Plain UTF-8 stopped on the last two with a UnicodeDecodeError."""
+    return read_caption_text(path)
 
 MODEL_PRESETS = {
     "MOSS-Image-Base": "OpenMOSS-Team/MOSS-Image-Base",
@@ -38,8 +58,14 @@ MODEL_PRESETS = {
 }
 ARCH_NAMES = ("moss_image", "fibo2", "krea2", "qwen_image21", "flux3_klein", "flux2_klein", "flux2_klein4b",
               "minimax_h3")
-OPTIMIZERS = ("adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel_fb", "keel3",
+OPTIMIZERS = ("adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel5_fb", "keel3",
               "keel3_fb", "hull", "muon", "normuon", "came", "prodigyplus")
+# Optimizers removed from RulZ AI Trainer, and what a saved config naming one loads as (TrainConfig.upgrade): Automagic
+# 4 and the first Keel on it went in 4.159.0 (ostris took Automagic 4 out of ai-toolkit's UI as "not working right"
+# when he published Automagic 5); Automagic 5 and Keel 5 on it replace them.
+REMOVED_OPTIMIZERS = {"automagic4": "automagic5", "keel": "keel5", "keel_fb": "keel5_fb"}
+# Settings that only Automagic 4 read: a saved config that has them loads without them (TrainConfig.upgrade).
+REMOVED_KEYS = ("automagic_sensitivity_quantile", "automagic_vote", "automagic_max_lr_change", "automagic_compile_slabs")
 SCHEDULE_FREE = ("prodigyplus",)  # Prodigy + Schedule-Free (optimizers/prodigy_plus.py): finds its own rate (the learning
 #                                   rate field is a multiplier, 1.0) and trains on weights that are not the ones to
 #                                   save: saves, samples and probes use its average (trainer._averaged, schedulefree.py)
@@ -57,7 +83,8 @@ PRODIGYPLUS_DEFAULT_ARGS = "d0=1e-5 use_orthograd=True eps=None"
 PRODIGYPLUS_KEYS = ("betas", "beta3", "weight_decay_by_lr", "d0", "d_coef", "d_limiter", "prodigy_steps",
                     "schedulefree_c", "eps", "split_groups", "split_groups_mean", "factored", "factored_fp32",
                     "use_bias_correction", "use_stableadamw", "use_schedulefree", "use_speed",
-                    "stochastic_rounding", "use_cautious", "use_grams", "use_adopt", "use_orthograd", "use_focus")
+                    "stochastic_rounding", "use_cautious", "use_grams", "use_adopt", "use_orthograd", "orthograd_per_row",
+                    "use_focus")
 _PRODIGYPLUS_OWNED = {"lr": "the learning rate field (locked to 1.0)", "weight_decay": "the Weight decay field",
                       "fused_back_pass": "nothing the trainer sets (it steps once per step)"}
 
@@ -85,13 +112,16 @@ def parse_prodigyplus_args(text: str) -> dict:
 # Layer groups Muon's authors, Moonshot and OneTrainer keep on AdamW (embedders, modulation, text projection, final
 # layer): RulZ AI Trainer's muon / normuon orthogonalize them too and warn when they are trained.
 MUON_EDGE_TARGETS = ("embed", "modulation", "text_in")
-AUTOMAGIC = ("automagic3", "automagic4", "keel", "keel_fb", "keel3", "keel3_fb")  # self-tuning lr: no schedule, no LoRA+,
-#                                                                                   no per-image lr
-KEEL = ("keel", "keel_fb", "keel3", "keel3_fb")  # Keel and its face-and-body version, on Automagic 4 (keel, keel_fb) or
-#                             Automagic 3 (keel3, keel3_fb): one mixin (optimizers/keel.py), the _fb names with the
+AUTOMAGIC = ("automagic3", "automagic5", "keel5", "keel5_fb", "keel3", "keel3_fb")  # self-tuning lr: no schedule, no
+#                                                                                   LoRA+, no per-image lr
+KEEL = ("keel5", "keel5_fb", "keel3", "keel3_fb")  # Keel and its face-and-body version, on Automagic 5 (keel5, keel5_fb)
+#                             or Automagic 3 (keel3, keel3_fb): one mixin (optimizers/keel.py), the _fb names with the
 #                             body share in the token gain and the magnitude vote in the consensus gate
-KEEL_FB = ("keel_fb", "keel3_fb")  # the face-and-body versions
-KEEL_ON_A3 = ("keel3", "keel3_fb")  # Keel on Automagic 3: no sensitivity balance, no vote setting, no max lr change
+KEEL_FB = ("keel5_fb", "keel3_fb")  # the face-and-body versions
+KEEL_ON_A3 = ("keel3", "keel3_fb")  # Keel on Automagic 3
+KEEL_ON_A5 = ("keel5", "keel5_fb")  # Keel on Automagic 5: the history gate (keel_history) reads its recent moves
+ON_A5 = ("automagic5", "keel5", "keel5_fb")  # Automagic 5's step: no sign history (automagic_polarity_history) and no
+#                                              trust-region clip (automagic_clip_threshold)
 KEEL_CONSENSUS_MODES = ("auto", "sign", "magnitude")
 DELORA_REFUSED_OPTIMIZERS = {}  # optimizer -> why it is refused with network_type delora (see config.validate_delora)
 
@@ -335,7 +365,7 @@ def keel_band_weights(spec: str, bands: int) -> list[float] | None:
 
 
 def keel_consensus_mode(spec: str, optimizer: str) -> str:
-    """keel_consensus_mode resolved for an optimizer: auto = sign for keel / keel3, magnitude for keel_fb / keel3_fb. Raises ValueError
+    """keel_consensus_mode resolved for an optimizer: auto = sign for keel5 / keel3, magnitude for keel5_fb / keel3_fb. Raises ValueError
     on a bad spec."""
     s = (spec or "auto").strip().lower()
     if s not in KEEL_CONSENSUS_MODES:
@@ -483,13 +513,11 @@ ARCH_TURBO = {
     "minimax_h3": {"repo": "Comfy-Org/MiniMax-H3",
                    "file": "loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors", "strength": 1.0,
                    "steps": 8, "cfg": 1.0, "shift": 12.0},
-    # FLUX.2 Klein 9B: vafipas663's rank 256 LoRA, Klein 9B extracted against Base (kohya names). 4 steps at CFG 1 on
-    # the distilled model's schedule. Its card reports static noise above strength 0.5, sometimes needing as low as
-    # 0.1; strength 1 is the project owner's choice. Not yet tried on real weights here
-    "flux2_klein": {"repo": "vafipas663/flux2-klein-base-9b-distill-lora",
-                    "file": "flux-2-klein-9b_extracted_lora_rank_256-bf16.safetensors", "strength": 1.0,
-                    "steps": 4, "cfg": 1.0, "shift": 2.02},
 }
+# FLUX.2 Klein 9B has none since 4.170.3. Before, auto took vafipas663/flux2-klein-base-9b-distill-lora (rank 256) at
+# strength 1, whose card reports static noise above strength 0.5: on the real Base (23 Dec 2026, RTX 5090, int8 and
+# nvfp4, 4 and 8 steps at CFG 1) every sample and probe was a field of scraps from step 0, with no face or body to score.
+# The same prompts and seeds without it, 20 steps at CFG 3.5 (ARCH_FULL_SAMPLE), were clean
 # Each family's training adapter (training_adapter: auto downloads it): a LoRA that is on while the LoRA trains and off
 # while it samples, and never saved into it, so the trained LoRA works on the plain model. Fizgig measured on
 # Qwen-Image 2.1: a LoRA trained without one collapses into texture or wobbles part-way, with no warning in the loss;
@@ -762,8 +790,6 @@ MODEL_PRESETS["Wan 2.2 T2V-A14B"] = "Wan-AI/Wan2.2-T2V-A14B-Diffusers"
 MODEL_PRESETS["Wan 2.2 I2V-A14B"] = "Wan-AI/Wan2.2-I2V-A14B-Diffusers"
 ARCH_NAMES += WAN22_14B_FAMILIES
 WAN_EXPERTS = ("both", "high", "low")
-WAN22_14B_BOUNDARY = {"wan22_14b": 0.875, "wan22_14b_i2v": 0.9}  # model_index.json boundary_ratio
-WAN22_14B_FULL_SHIFT = {"wan22_14b": 12.0, "wan22_14b_i2v": 5.0}
 WAN22_14B_FULL_CFG = {"wan22_14b": (4.0, 3.0), "wan22_14b_i2v": (3.5, 3.5)}  # (high, low)
 for _fam in WAN22_14B_FAMILIES:
     ARCH_DEFAULT_TARGETS[_fam] = _CORE_TARGETS
@@ -983,15 +1009,17 @@ ARCH_TRAINING_ADAPTER["zimage"] = {"repo": "ShootTheSound/Fizgig-Z-Image-Turbo-T
                                    "file": "fizgig_z_image_turbo_training_adapter.safetensors", "finetune": True}
 ZIMAGE_OSTRIS_ADAPTER = {"repo": "ostris/zimage_turbo_training_adapter",
                          "file": "zimage_turbo_training_adapter_v2.safetensors"}
-# Ideogram 4.6 (since 4.83.0): Fizgig's training adapter by default (Fizgig 9.9.5, 2026-12-10: rank 16 on attention +
-# feed-forward of the 34 layers, kohya names, 85 MB, used at 1.0 on every Fizgig preset; its card states no licence).
-# Fizgig's A/B (Fast preset, 24 photos of one person): close-up likeness at epoch 20 81.8 with it, 71.4 without, skin
-# detail kept (~0.95 of the base render against ~0.7), the two meeting by epoch 70. Not compared in RulZ AI Trainer.
+# Ideogram 4.6 (since 4.83.0): Fizgig's training adapter by default. Since 4.154.0 its v2, as Fizgig since 2026-12-10:
+# rank 4 (alpha 4) on attention + feed-forward of the 34 layers, kohya names, the same 170 modules as v1, 21 MB, used at
+# 1.0 (v1, Fizgig 9.9.5: rank 16, alpha 16, 85 MB, still in the repo and settable by path). Fizgig's v1 A/B (Fast
+# preset, 24 photos of one person): close-up likeness at epoch 20 81.8 with it, 71.4 without, skin detail kept (~0.95
+# of the base render against ~0.7), the two meeting by epoch 70. His v1 against v2: v1 a little ahead on likeness, v2
+# keeping more skin texture and following the prompt's lighting better. Not compared in RulZ AI Trainer.
 # As in Fizgig it stays on in a full fine-tune too ("finetune": True, as on Z-Image Turbo): frozen over the
 # layers the fine-tune trains, off for samples and probes, never in the saved deltas or the LoRA extracted from them.
 # ostris' adapter (IDEOGRAM46_OSTRIS_ADAPTER) can still be set by path. Ideogram 4 (the older model) has none.
 ARCH_TRAINING_ADAPTER["ideogram46"] = {"repo": "ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter",
-                                       "file": "fizgig_ideogram_4.6_training_adapter.safetensors", "finetune": True}
+                                       "file": "fizgig_ideogram_4.6_training_adapter_v2.safetensors", "finetune": True}
 
 
 def training_adapter_in_finetune(family: str, cfg=None) -> bool:
@@ -1337,6 +1365,11 @@ class TrainConfig:
     # checkpointed blocks keep their attention kernel's outputs (selective activation checkpointing), so the backward's
     # recompute skips attention; same gradients, more memory per checkpointed block (experimental, untested)
     checkpoint_save_attention: bool = False
+    # MiniMax H3 (and P-H3-Image, MiniMax-H3-Image): the feed-forward layers run over this many tokens at a time in
+    # training, each piece recomputed on its own in the backward, so the layer's temporaries (about 1.2 GB at 10k
+    # tokens, 4 GB on a long clip) are one piece's; costs one more pass of the layer's forward per step. 0 = off;
+    # 2048 is musubi-tuner's (h3/model.py MLP; experimental, not measured here)
+    ffn_chunk_rows: int = 0
     split_plan: str = ""  # model_split: manual block plan e.g. "cuda:0=0-25;cuda:1=26-41"; empty = auto-balance
     parallel_jobs: bool = True  # multi_gpu: split samples, probes, latent/text caching and SAM 3 masks across the GPUs
     dp_balance: str = "auto"  # data_parallel batches per GPU and step by measured speed: off (lockstep) | auto (same
@@ -1433,6 +1466,12 @@ class TrainConfig:
     # silent one (no audio stream, the audio LoRA layers left alone). H3 also trains sound recordings (audio files in
     # the dataset: only this loss, no picture); at 0 they are left out
     audio_loss_weight: float = 1.0
+    # MiniMax H3: on steps whose batch trains no sound (stills, silent clips), a second pass on the batch's captions
+    # with made-up sound (random audio latents, noised at a random level) holds the LoRA's audio prediction to the
+    # model's own (LoRA off), weighted by this, so stills cannot quietly change how the model makes sound (after
+    # AkaneTendo25's musubi-tuner, 28f905a; experimental: no one has measured a best weight). 0 = off
+    audio_preservation_weight: float = 0.0
+    audio_preservation_every: int = 1  # that pass on every Nth step (1 = every step)
     # a clip's bucket side in px (area = side^2, the video's aspect kept); 0 = the run's first training resolution. A
     # clip holds a latent frame per 4 frames (PAN 2, Wan) or 5 per 17 (H3), so it costs many stills: 512 keeps a 2 s clip
     # near the token count of a 4 MP picture
@@ -1534,11 +1573,12 @@ class TrainConfig:
     batch_size: int = 1
     gradient_accumulation: int = 1
     learning_rate: float = 1e-4
-    optimizer: str = "adamw"  # adamw | adamw8bit | adafactor | came | automagic3 | automagic4 | keel (Automagic 4 for
-    #                           character LoRAs: docs/keel-optimizer.md) | keel_fb (Keel for the face and the body
-    #                           alike: the body share in the token gain, the magnitude vote in the consensus gate)
-    #                           | keel3 / keel3_fb (the same two on Automagic 3's lr controller, the stabler one: its
-    #                           extremes-only vote, no sensitivity balance; 3.27.0, never run on a real model)
+    optimizer: str = "adamw"  # adamw | adamw8bit | adafactor | came | automagic3 | automagic5 (ostris's v5: a
+    #                           Householder-rotated Adafactor and a pooled cosine lr controller; experimental upstream)
+    #                           | keel5 (Keel on Automagic 5, for character LoRAs: docs/keel-optimizer.md) | keel5_fb
+    #                           (Keel for the face and the body alike: the body share in the token gain, the magnitude
+    #                           vote in the consensus gate) | keel3 / keel3_fb (the same two on Automagic 3's lr
+    #                           controller; 3.27.0, not raced yet)
     #                           | hull | muon (orthogonalized momentum, step matched to AdamW's: AdamW's rates apply)
     #                           | normuon (muon with each row's step evened out; experimental, untested)
     weight_decay: float = 0.01
@@ -1557,30 +1597,30 @@ class TrainConfig:
     weight_noise_mode: str = "relative"  # relative: sigma x each tensor's own RMS (a zero LoRA-up gets none until it
     #                                      learns) | absolute: sigma as it is
     weight_noise_bound_norm: bool = False  # scale each tensor back to its pre-noise norm, so the noise cannot grow it
-    automagic_min_lr: float = 2e-5  # automagic3/4 and keel: hard floor for the adapted lr. Was 1e-8 before 3.24.0:
+    automagic_min_lr: float = 2e-5  # automagic3/5 and keel: hard floor for the adapted lr. Was 1e-8 before 3.24.0:
     #                                 the community saw Automagic's lr sink to 1e-5 and below and learning stop
     #                                 (ostris; Qwen-Image 2.1, FLUX.3, MOSS, FIBO 2, Ideogram), fixed with a floor of
-    #                                 2e-5 to 3e-5. A floor at or above learning_rate drops to a fifth of it
-    automagic_max_lr: float = 1e-3  # automagic3/4: hard ceiling for the adapted lr (about 10x the start lr)
-    automagic_lr_reset: bool = False  # automagic3/4 and keel: drop the adapted lr back to automagic_lr_reset_to (or
+    #                                 2e-5 to 3e-5. The default floor at or above learning_rate drops to a fifth
+    #                                 of it; a floor set to anything else holds (4.164.0)
+    automagic_max_lr: float = 1e-3  # automagic3/5 and keel: hard ceiling for the adapted lr (about 10x the start lr)
+    automagic_lr_reset: bool = False  # automagic3/5 and keel: drop the adapted lr back to automagic_lr_reset_to (or
     #                                   learning_rate) each time a group reaches automagic_max_lr (a saw-tooth)
-    automagic_lr_reset_to: float = 0.0  # automagic3/4 and keel: rate to reset to when automagic_lr_reset is on;
+    automagic_lr_reset_to: float = 0.0  # automagic3/5 and keel: rate to reset to when automagic_lr_reset is on;
     #                                     0 = learning_rate (any non-negative value below automagic_max_lr is allowed)
-    automagic_polarity_history: int = 8  # automagic3/4: sign-history window (2-64)
-    automagic_clip_threshold: float = 1.0  # automagic3/4: update trust region
-    automagic_groups: str = "single"  # automagic3/4: single (one adaptive lr) | by_type (text / attention / feed-forward
+    automagic_taper: float = 0.0  # automagic3/5 and keel: the last share of the steps (0 = off .. 1) over which the
+    #                               adapted lr falls along a cosine to automagic_taper_to (lrtaper.py)
+    automagic_taper_to: float = 0.0  # where it ends; 0 = automagic_min_lr. Below automagic_min_lr the floor comes down
+    #                                  with it for the taper
+    automagic_polarity_history: int = 8  # automagic3 and keel3: sign-history window (2-64)
+    automagic_clip_threshold: float = 1.0  # automagic3 and keel3: update trust region
+    automagic_groups: str = "single"  # automagic3/5 and keel: single (one adaptive lr) | by_type (text / attention / feed-forward
     #                                   / other layers each adapt their own; Fizgig's setup for Krea 2's text fusion)
-    automagic_sensitivity_quantile: float = 0.9  # automagic4: weights more sensitive (gradient power) than this share
-    #                                              of the LoRA's elements take a smaller step, (0, 1]
-    automagic_vote: str = "graded"  # automagic4: graded (mean update sign squared minus the flip rate, zero on noise;
-    #                                 raises the lr on a trend, lowers it on overshoot) | extremes (Automagic 3's rule,
-    #                                 a third of the gain)
-    automagic_max_lr_change: float = 0.05  # automagic4: the lr moves at most this fraction per step (0.05 = 5%): bounds
-    #                                        the climb over the sign window's lag
-    automagic_compile_slabs: bool = False  # fine-tunes with automagic4 / keel / keel_fb: the large-weight update
-    #                                        through torch.compile, the same results; about twice as fast on that part
-    #                                        (-49 to -53% on an RTX 5090), a few seconds of compiling at the start,
-    #                                        about 90 MB more GPU memory. Needs Triton; without it (or a GPU) eager
+    automagic_depth_rates: bool = False  # automagic5 and keel5: an lr each for the first ~7/8 of a group's layers and
+    #                                      for the last ~1/8 (more parts on a fine-tune); False = one, as upstream
+    #                                      since 20 Dec 2026 (True before 4.170.0)
+    automagic_momentum: float = 0.0  # automagic5 only: beta1, the step follows an average of the recent updates (0.9 =
+    #                                  upstream since 21 Dec 2026, about the last 10 steps); 0 = off. Not Keel 5: its
+    #                                  gates read a longer history from the same buffer
     keel_gauge: bool = True  # keel: the r x r gauge preconditioner on each LoRA pair's gradient (lora_up by the down's
     #                          Gram, lora_down by the up's), so neither factor takes the whole update
     keel_gauge_eps: float = 0.01  # keel: the preconditioner's floor as a fraction of the larger Gram's mean diagonal
@@ -1599,7 +1639,10 @@ class TrainConfig:
     keel_consensus_mode: str = "auto"  # keel: how the step's gradients vote on an element: sign (one vote each; 1
     #                                   byte per weight for the step) | magnitude (each weighted by its size, |sum g|
     #                                   / sum |g|, so a photo that says little about a weight barely votes; 4 bytes
-    #                                   per weight) | auto (sign for keel, magnitude for keel_fb)
+    #                                   per weight) | auto (sign for keel5 / keel3, magnitude for the _fb ones)
+    keel_history: float = 0.0  # keel5: the history gate, 0 = off .. 1: each element's step scaled by how consistent its
+    #                            own last ~64 updates were, down to about 1 - 0.9 x this on pure noise. The consensus
+    #                            gate's question at gradient accumulation 1; off for 64 steps, full from 128
     keel_lookahead: bool = False  # keel: probe-gated lookahead: the weights that beat the anchor's smoothed likeness
     #                               score by the noise band become the anchor, and after keel_lookahead_grace probes
     #                               without a gain the weights are pulled back toward it (needs likeness probes)
@@ -1650,7 +1693,7 @@ class TrainConfig:
     #                            has its excess multiplied by this; it never rises
     hull_ns_iters: int = 30  # hull: Newton-Schulz iterations per matrix root
     hull_damping: float = 1e-6  # hull: the Grams' damping, as a fraction of their mean eigenvalue
-    keel_body_weight: float = 1.0  # keel_fb: the body tokens' weight against the face's in the token gain (the
+    keel_body_weight: float = 1.0  # keel5_fb / keel3_fb: the body tokens' weight against the face's in the token gain (the
     #                                 person's cells outside the face box: needs person masks); 1 = equal, 0 = face only
     lr_scheduler: str = "constant"  # constant | cosine | linear | rex | cosine_restarts
     warmup_steps: int = 50
@@ -1743,7 +1786,7 @@ class TrainConfig:
     body_weight: float = 0.3
     # --- per-image loss watch ---
     loss_watch: bool = False  # track every image's timestep-normalised loss and give epoch verdicts
-    per_image_lr: bool = False  # act on verdicts: stuck x0.5 then x0.25, exhausted x0.6 (not with automagic3/4)
+    per_image_lr: bool = False  # act on verdicts: stuck x0.5 then x0.25, exhausted x0.6 (not with automagic3/5 or keel)
     loss_watch_buckets: int = 40  # sigma buckets for loss normalisation
     loss_watch_beta: float = 0.9  # per-image residual EMA
     loss_watch_high: float = 1.3  # residual above median x this = hard
@@ -1825,7 +1868,7 @@ class TrainConfig:
     sigma_min: float = 0.0  # training sigma range (rescaled after timestep_shift; 0..1)
     sigma_max: float = 1.0
     # --- identity training: LoRA+ ---
-    lora_plus_ratio: float = 0.0  # lr of lora_up = lr x ratio (0/1 = off, 16 = LoRA+ paper); not with automagic3/4
+    lora_plus_ratio: float = 0.0  # lr of lora_up = lr x ratio (0/1 = off, 16 = LoRA+ paper); not with automagic3/5 or keel
     network_type: str = "lora"  # lora | lokr (LyCORIS Kronecker factors: w1 up to lokr_factor square, w2 the rest) |
     #                             oft (orthogonal fine-tuning: each layer's output channels rotated in blocks) |
     #                             boft (butterfly OFT: oft in boft_stages stages) |
@@ -2177,7 +2220,8 @@ class TrainConfig:
     def __post_init__(self) -> None:
         # YAML 1.1 and race rows read a bare on / off as true / false: the switches with an "off" mode take it back
         # (dp_balance: off read as false failed validate; multi_gpu: on is refused there instead of read as true)
-        for name in ("face_gold", "copy_check", "dp_balance", "hull_regions", "multi_gpu", "likeness_per_person"):
+        for name in ("face_gold", "copy_check", "dp_balance", "hull_regions", "multi_gpu", "likeness_per_person",
+                     "ema_on_cpu", "remote_render"):
             if isinstance(getattr(self, name), bool):
                 setattr(self, name, "on" if getattr(self, name) else "off")
         if self.transformer_link:  # a pasted Civitai token= never stays in a config (nor in the run's saved copy)
@@ -2309,9 +2353,8 @@ class TrainConfig:
             raise ValueError("optimizer hull keeps FaceNet as a held-out judge: id_loss_backend facenet trains on it")
         if self.reward_steps > 0 or self.selftrain:
             raise ValueError("optimizer hull refuses reward_steps and selftrain: a judge's score must not train")
-        if self.race and (self.face_gold not in ("adaface", "facenet") or self.copy_check != "on"):
-            raise ValueError("optimizer hull in a race needs face_gold: adaface (or facenet) and copy_check: on (the "
-                             "guards that decide whether a row stays)")
+        if self.race:
+            self.validate_hull_race()
         if self.hull_regions not in ("off", "parts"):
             raise ValueError(f"hull_regions must be off or parts, got {self.hull_regions!r}")
         if not 0.5 <= self.hull_gain_body <= self.hull_gain_max or not 0.5 <= self.hull_gain_background <= 1.0:
@@ -2326,6 +2369,13 @@ class TrainConfig:
             if self.multi_gpu == "data_parallel" or self.race_parallel:
                 raise ValueError("hull_regions parts runs on the primary model copy only: multi_gpu data_parallel and "
                                  "race_parallel would dilute or skip its gains")
+
+    def validate_hull_race(self) -> None:
+        """The guards Hull needs in a race. race.validate calls it for each hull row too: a row's own validate() has the
+        race switch off."""
+        if self.face_gold not in ("adaface", "facenet") or self.copy_check != "on":
+            raise ValueError("optimizer hull in a race needs face_gold: adaface (or facenet) and copy_check: on (the "
+                             "guards that decide whether a row stays)")
 
     def validate_prodigyplus(self) -> None:
         """What optimizer prodigyplus (Prodigy + Schedule-Free) cannot run with: it finds its own rate and keeps two sets
@@ -2655,6 +2705,10 @@ class TrainConfig:
         self.sample_downscale = int(float(self.sample_downscale))
         if not 1 <= self.sample_downscale <= 4:
             raise ValueError(f"sample_downscale must be 1 to 4 (1 = save as rendered), got {self.sample_downscale!r}")
+        if not float(self.timestep_shift) > 0.0:
+            raise ValueError(f"timestep_shift must be above 0 (1 = no shift), got {self.timestep_shift!r}")
+        if not 0.0 <= float(self.lora_dropout) < 1.0:
+            raise ValueError(f"lora_dropout must be 0 (off) or more and below 1, got {self.lora_dropout!r}")
         if self.sample_sampler not in SAMPLE_SAMPLERS:
             raise ValueError(f"sample_sampler must be one of {', '.join(SAMPLE_SAMPLERS)}, got {self.sample_sampler!r}")
         self.sample_lcm_noise, self.sample_lcm_noise_end = float(self.sample_lcm_noise), float(self.sample_lcm_noise_end)
@@ -2753,6 +2807,14 @@ class TrainConfig:
         if int(self.batch_size) < 1 or int(self.gradient_accumulation) < 1:
             raise ValueError("batch_size and gradient_accumulation must be 1 or more (gradient_accumulation 0 would "
                              "train no image and save the LoRA untrained)")
+        if not self.finetune:
+            kind = self.network_type
+            if int(self.lora_rank) < 1 and (kind in ALPHA_SCALED_KINDS + ("delora", "psoft", "hra")
+                                            or _combined.has_part(kind, "lora")):
+                raise ValueError(f"lora_rank must be 1 or more, got {self.lora_rank!r}")
+            if (alpha_scaled_lora(self) or _combined.has_part(kind, "lora")) and not float(self.lora_alpha) > 0:
+                raise ValueError(f"lora_alpha must be above 0, got {self.lora_alpha!r}: it scales every update by alpha / "
+                                 "rank, so at 0 the LoRA would train nothing and be saved empty")
         if not 0.0 <= float(self.caption_dropout) <= 1.0:
             raise ValueError(f"caption_dropout is a share of the steps, 0 to 1, got {self.caption_dropout!r}")
         if self.int8_backward not in ("bf16", "int8"):
@@ -2910,8 +2972,14 @@ class TrainConfig:
         if self.checkpoint_save_attention and not self.gradient_checkpointing:
             raise ValueError("checkpoint_save_attention keeps checkpointed blocks' attention outputs: it needs "
                              "gradient_checkpointing")
+        if isinstance(self.ffn_chunk_rows, bool) or not isinstance(self.ffn_chunk_rows, int) or not (
+                self.ffn_chunk_rows == 0 or 256 <= self.ffn_chunk_rows <= 65536):
+            raise ValueError(f"ffn_chunk_rows must be 0 (off) or 256 to 65536 tokens, got {self.ffn_chunk_rows!r}")
+        self.validate_audio_preservation()
         if self.timestep_sampling == "logsnr" and self.logsnr_std <= 0:
             raise ValueError("logsnr_std must be above 0")
+        if self.timestep_sampling in ("content", "style") and self.content_power <= 0:
+            raise ValueError("content_power must be above 0; 0 trains every step at one noise level")
         if self.timestep_buckets < 0 or self.timestep_buckets == 1:
             raise ValueError("timestep_buckets must be 0 (off) or 2 and more")
         if self.high_noise_downscale and not 0.5 <= self.high_noise_downscale <= 0.95:
@@ -2986,16 +3054,19 @@ class TrainConfig:
             reset_lr = self.automagic_lr_reset_to if self.automagic_lr_reset_to > 0 else self.learning_rate
             if reset_lr >= self.automagic_max_lr:
                 raise ValueError("automagic_lr_reset_to must be below automagic_max_lr")
+        if not 0 <= self.automagic_taper <= 1:
+            raise ValueError("automagic_taper is a share of the steps, 0 (off) to 1")
+        if self.automagic_taper > 0 and effective_optimizer(self)[0] in AUTOMAGIC:
+            if self.automagic_taper_to < 0:
+                raise ValueError("automagic_taper_to must be 0 (Min lr) or above")
+            if self.automagic_taper_to >= self.automagic_max_lr:
+                raise ValueError("automagic_taper_to must be below automagic_max_lr")
+        if not 0 <= self.automagic_momentum < 1:
+            raise ValueError("automagic_momentum must be 0 (off) or above, and below 1 (ai-toolkit uses 0.9)")
         if not 2 <= self.automagic_polarity_history <= 64:
             raise ValueError("automagic_polarity_history must be between 2 and 64")
         if self.automagic_clip_threshold <= 0:
             raise ValueError("automagic_clip_threshold must be above 0")
-        if not 0.0 < self.automagic_sensitivity_quantile <= 1.0:
-            raise ValueError("automagic_sensitivity_quantile must be above 0 and at most 1")
-        if self.automagic_vote not in ("graded", "extremes"):
-            raise ValueError(f"automagic_vote must be graded or extremes, got {self.automagic_vote!r}")
-        if self.automagic_max_lr_change <= 0:
-            raise ValueError("automagic_max_lr_change must be above 0")
         if self.keel_gauge_eps <= 0:
             raise ValueError("keel_gauge_eps must be above 0")
         if not 1 <= self.keel_bands <= 64:
@@ -3006,6 +3077,8 @@ class TrainConfig:
         if self.keel_consensus_power <= 0:
             raise ValueError("keel_consensus_power must be above 0")
         keel_consensus_mode(self.keel_consensus_mode, self.optimizer)  # raises on a bad spec
+        if not 0 <= self.keel_history <= 1:
+            raise ValueError("keel_history must be between 0 and 1")
         if not 0 < self.keel_lookahead_pullback <= 1:
             raise ValueError("keel_lookahead_pullback must be above 0 and at most 1")
         if not 0 < self.keel_lookahead_lr <= 1:
@@ -3183,7 +3256,8 @@ class TrainConfig:
         """lora_init: eva (eva.py). The eva_* settings are ignored while lora_init is default."""
         if self.lora_init not in ("default", "eva"):
             raise ValueError(f"lora_init must be default or eva, got {self.lora_init!r}")
-        rows = [r for r in (self.race_configs or []) if isinstance(r, dict)]
+        # (rows kept in the config while race is off take no part in the run)
+        rows = [r for r in (self.race_configs or []) if isinstance(r, dict)] if self.race else []
         uses = self.lora_init == "eva" or any(r.get("lora_init") == "eva" for r in rows)
         if not uses:
             return
@@ -3344,6 +3418,23 @@ class TrainConfig:
         """MiniMax H3 sample clips start (and maybe end) on the given pictures."""
         return (self.family() == "minimax_h3" and bool(self.sample_start_images)
                 and not self.h3_keyframes_ignored())
+
+    def validate_audio_preservation(self) -> None:
+        """audio_preservation_weight is 0 or more, audio_preservation_every 1 or more (MiniMax H3's made-up-sound pass;
+        other families ignore both)."""
+        w = self.audio_preservation_weight
+        if isinstance(w, bool) or not (isinstance(w, (int, float)) and math.isfinite(float(w)) and float(w) >= 0.0):
+            raise ValueError(f"audio_preservation_weight must be 0 or more, got {w!r}")
+        n = self.audio_preservation_every
+        if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+            raise ValueError(f"audio_preservation_every must be 1 or more, got {n!r}")
+        if float(w) <= 0.0 or self.arch_name() != "minimax_h3":
+            return
+        for bad, why in ((self.finetune, "a full fine-tune has no LoRA to switch off for the pass's target"),
+                         (self.race and self.race_parallel, "a race_parallel race runs its own batches: turn "
+                                                            "race_parallel off")):
+            if bad:
+                raise ValueError(f"audio_preservation_weight is not available here: {why}")
 
     def validate_audio_loss_weight(self) -> None:
         """audio_loss_weight is 0 or more (LTX-2.3 / 2.5 and MiniMax H3, the families that train sound)."""
@@ -3750,10 +3841,38 @@ class TrainConfig:
         """`data` with the number options that arrived as text turned back into numbers. YAML reads `1e-4` and
         `1e-08` (an exponent without a decimal point) as text, in a hand-written file and in a config that was sent
         as JSON alike, and a text learning rate then fails in a comparison with a message that names no setting.
-        Text that is no number is left for validate to refuse."""
+        Text that is no number is left for validate to refuse. The other way round too: a whole number written as
+        2.0e+3 or 16.0 is an int option's int, and a bare number in a text option (lora_blocks: 5) is its text. The
+        numbers in a list and the settings of a race row are read the same way. A setting with nothing after its colon
+        (null) is not given: a number, a list or a quantization takes its default, a text is empty, and in a race row
+        the shared setting stays (a switch left blank stays off, as null always was)."""
         kinds = {f.name: str(f.type) for f in dataclasses.fields(cls)}
+        plain = cls() if any(v is None for v in data.values()) else None
         out = dict(data)
         for key, value in data.items():
+            kind = kinds.get(key, "")
+            if value is None and key == "device":  # (no GPU named: the pages write it so, and a run picks one)
+                continue
+            if value is None and kind.startswith(("int", "float", "list", "str")):
+                out[key] = "" if kind == "str" and key not in QUANT_FIELDS else getattr(plain, key)
+                continue
+            if key == "race_configs" and isinstance(value, list):
+                out[key] = [cls.numbers({k: v for k, v in r.items() if v is not None}) if isinstance(r, dict) else r
+                            for r in value]
+                continue
+            if kind in ("list[str]", "list[float]", "list[int]") and isinstance(value, (str, int, float)):
+                if not isinstance(value, bool):  # (face_refs: a.png, resolutions: 1)
+                    out[key] = value = [value] if str(value).strip() else []
+            if kind in ("list[float]", "list[int]") and isinstance(value, list):
+                item = kind[5:-1]
+                out[key] = [cls._number(v, item) if isinstance(v, (str, float)) else v for v in value]
+                continue
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                if kind == "str":
+                    out[key] = str(value)
+                elif kind == "int":
+                    out[key] = cls._number(value, kind)
+                continue
             if isinstance(value, str) and kinds.get(key) == "bool":  # a quoted 'false' is a true value otherwise
                 word = value.strip().lower()
                 if word in ("true", "yes", "on", "1"):
@@ -3763,27 +3882,46 @@ class TrainConfig:
                 continue
             if not isinstance(value, str) or kinds.get(key) not in ("float", "int"):
                 continue
-            try:
-                number = float(value.strip())
-            except ValueError:
-                continue
-            if kinds[key] == "int":
-                if number != int(number):
-                    continue
-                number = int(number)
-            out[key] = number
+            out[key] = cls._number(value, kinds[key])
         return out
+
+    @staticmethod
+    def _number(value, kind: str):
+        """`value` (text or a number) as a "float" or "int" option holds it; unchanged when it is no such number."""
+        try:
+            number = float(value)
+            if kind == "int":
+                return int(number) if number == int(number) else value
+        except (ValueError, OverflowError):  # (int() of nan and inf)
+            return value
+        return number
 
     @staticmethod
     def upgrade(data: dict) -> dict:
         """`data` with the keys of an older version put into this one's: every_unit (until 4.145.0 one unit for the four
-        intervals) becomes each interval's own unit, where the data does not give that one already. A copy."""
-        if not isinstance(data, dict) or "every_unit" not in data:
+        intervals) becomes each interval's own unit, where the data does not give that one already; a removed optimizer
+        (REMOVED_OPTIMIZERS: automagic4, keel, keel_fb until 4.159.0) becomes its replacement, and the settings only it
+        read (REMOVED_KEYS) go. A copy when anything changes."""
+        if not isinstance(data, dict):
+            return data
+        rows = data.get("race_configs")
+        if isinstance(rows, list):  # a race row's settings are a config's own
+            new = [TrainConfig.upgrade(r) for r in rows]
+            if new != rows:
+                data = {**data, "race_configs": new}
+        opt = data.get("optimizer")
+        renamed = isinstance(opt, str) and opt.strip().lower() in REMOVED_OPTIMIZERS
+        if "every_unit" not in data and not renamed and not any(k in data for k in REMOVED_KEYS):
             return data
         out = dict(data)
-        old = out.pop("every_unit")
-        for unit in EVERY_KEYS.values():
-            out.setdefault(unit, old if old is not None else "steps")
+        if "every_unit" in out:
+            old = out.pop("every_unit")
+            for unit in EVERY_KEYS.values():
+                out.setdefault(unit, old if old is not None else "steps")
+        if renamed:
+            out["optimizer"] = REMOVED_OPTIMIZERS[opt.strip().lower()]
+        for k in REMOVED_KEYS:
+            out.pop(k, None)
         return out
 
     @classmethod
@@ -3797,8 +3935,8 @@ class TrainConfig:
 
     @classmethod
     def load(cls, path: str | Path) -> "TrainConfig":
-        with open(path, "r", encoding="utf-8") as f:
-            return cls.from_dict(yaml.safe_load(f) or {})
+        """A config file, in whatever an editor saved it as (read_config_text)."""
+        return cls.from_dict(yaml.safe_load(read_config_text(path)) or {})
 
     @classmethod
     def load_report(cls, path: str | Path) -> tuple["TrainConfig", list[str], list[str]]:
@@ -3806,8 +3944,7 @@ class TrainConfig:
 
         Returns (config, missing, unknown): `missing` are options added since the file was saved (they take their
         defaults), `unknown` are keys this version no longer has (ignored instead of refusing the file)."""
-        with open(path, "r", encoding="utf-8") as f:
-            return cls.parse_report(f.read(), str(path))
+        return cls.parse_report(read_config_text(path), str(path))
 
     @classmethod
     def parse_report(cls, text: str, source: str = "This file") -> tuple["TrainConfig", list[str], list[str]]:
@@ -3830,11 +3967,19 @@ class TrainConfig:
             return
         values = cfg.to_dict()
         block = yaml.safe_dump({k: values[k] for k in missing}, sort_keys=False, allow_unicode=True)
-        with open(path, "r", encoding="utf-8") as f:
-            text = f.read()
+        raw = Path(path).read_bytes()
+        text = decode_caption(raw)
         sep = "" if not text or text.endswith("\n") else "\n"
-        with open(path, "a", encoding="utf-8", newline="\n") as f:
-            f.write(f"{sep}# Options added in a newer RulZ AI Trainer version (defaults; edit as needed):\n{block}")
+        added = f"{sep}# Options added in a newer RulZ AI Trainer version (defaults; edit as needed):\n{block}"
+        try:
+            raw.decode("utf-8")
+        except UnicodeDecodeError:
+            # UTF-16 or the ANSI code page (a hand-edited file): the whole text again in the file's own encoding
+            # (appending UTF-8 would mix two encodings), or as UTF-8 when that encoding cannot write the new lines
+            Path(path).write_bytes(encode_like(text + added, raw) or (text + added).encode("utf-8"))
+            return
+        with open(path, "ab") as f:  # UTF-8 (the usual case): appended, the file's own bytes untouched
+            f.write(added.encode("utf-8"))
 
     def to_yaml(self) -> str:
         return yaml.safe_dump(self.to_dict(), sort_keys=False, allow_unicode=True)

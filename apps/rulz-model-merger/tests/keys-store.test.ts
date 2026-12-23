@@ -19,7 +19,7 @@ function withDir(fn: (dir: string) => void): void {
   try {
     fn(dir)
   } finally {
-    rmSync(dir, { recursive: true, force: true })
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }
 }
 
@@ -129,7 +129,7 @@ describe('keys from the environment or the files on this PC', () => {
         }
       })
     } finally {
-      rmSync(root, { recursive: true, force: true })
+      rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     }
   }
   const hfFile = (c: Ctx, text = FILE_TOKEN): string => c.write('.cache/huggingface/token', text)

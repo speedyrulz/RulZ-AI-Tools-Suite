@@ -126,6 +126,58 @@ describe('RemoteModelStore', () => {
   })
 })
 
+describe('what NInfer loads and checks measured', () => {
+  const qwen4 = hf({ repo: 'neroued/Qwen4-35B-A3B-NInfer', file: 'qwen4_35b_a3b.ninfer' })
+  const cap = (over: Record<string, unknown> = {}) => ({ gpu: 'RTX 5090', kv: 'fp8', vision: true, draft: true, parallel: 1, maxContext: 131072, tokens: 507904, at: 10, ...over })
+
+  it('keeps capacity records newest first, one per GPU and memory settings, and quality checks one per GPU', async () => {
+    const path = tmp()
+    const s = new RemoteModelStore(path, () => 1)
+    const def = await s.save({ name: 'Qwen4 NInfer', source: qwen4 })
+    expect(await s.addCapacity(def.id, cap())).toBe(true)
+    expect(await s.addCapacity(def.id, cap({ kv: 'bf16', tokens: 250000, at: 11 }))).toBe(true)
+    expect(await s.addCapacity(def.id, cap({ tokens: 500000, at: 12 }))).toBe(true)
+    expect(s.get(def.id)?.ninferCapacity?.map((c) => [c.kv, c.tokens])).toEqual([['fp8', 500000], ['bf16', 250000]])
+    expect(await s.addQuality(def.id, { gpu: 'RTX 5090', perplexity: 9.2, scoredTokens: 120000, seconds: 70, at: 20 })).toBe(true)
+    expect(await s.addQuality(def.id, { gpu: 'RTX 5090', perplexity: 9.12, scoredTokens: 120000, seconds: 60, at: 21 })).toBe(true)
+    expect(s.get(def.id)?.ninferQuality).toEqual([{ gpu: 'RTX 5090', perplexity: 9.12, scoredTokens: 120000, seconds: 60, at: 21 }])
+
+    // Read back from the file, and kept by a save of the same file (a rename) but never taken from the window.
+    const again = new RemoteModelStore(path)
+    await again.load()
+    expect(again.get(def.id)?.ninferCapacity).toHaveLength(2)
+    const renamed = await again.save({ id: def.id, name: 'Qwen4 (fast)', source: qwen4, ninferCapacity: [cap({ tokens: 1, at: 99 })], ninferQuality: [] })
+    expect(renamed.ninferCapacity?.map((c) => c.tokens)).toEqual([500000, 250000])
+    expect(renamed.ninferQuality).toHaveLength(1)
+    // A new model from the window starts without any.
+    const fresh = await again.save({ name: 'Another', source: qwen4, ninferCapacity: [cap()] })
+    expect(fresh.ninferCapacity).toBeUndefined()
+    // toModelEntry passes the capacity on to the load settings form.
+    expect(toModelEntry(again.get(def.id) as RemoteModelDef, () => undefined).ninferCapacity?.[0].tokens).toBe(500000)
+  })
+
+  it('never records for a llama-server model or a model that is gone, and drops damaged records', async () => {
+    const path = tmp()
+    const s = new RemoteModelStore(path, () => 1)
+    const gguf = await s.save({ name: 'GGUF', source: hf() })
+    expect(await s.addCapacity(gguf.id, cap())).toBe(false)
+    expect(await s.addQuality('vast/none', { gpu: 'RTX 5090', perplexity: 9, scoredTokens: 1, seconds: 1, at: 1 })).toBe(false)
+    writeFileSync(path, JSON.stringify({
+      version: 1,
+      models: [{
+        id: 'vast/q', name: 'Q', createdAt: 1, source: qwen4,
+        ninferCapacity: [cap({ at: 5 }), cap({ tokens: -1 }), cap({ gpu: '' }), cap({ vision: 'yes' }), cap({ at: 9, tokens: 400000 }), 'junk'],
+        ninferQuality: [{ gpu: 'RTX 5090', perplexity: 'low', scoredTokens: 1, seconds: 1, at: 1 }, { gpu: 'RTX 4090', perplexity: 9.5, scoredTokens: 5, seconds: 3, at: 2 }]
+      }]
+    }))
+    const r = new RemoteModelStore(path)
+    await r.load()
+    // The two good records share a key: the newer one is kept, whatever the order in the file.
+    expect(r.get('vast/q')?.ninferCapacity).toEqual([cap({ at: 9, tokens: 400000 })])
+    expect(r.get('vast/q')?.ninferQuality?.map((q) => q.gpu)).toEqual(['RTX 4090'])
+  })
+})
+
 const localModel: ModelEntry = {
   id: 'fam/m-00001-of-00002.gguf',
   name: 'M',

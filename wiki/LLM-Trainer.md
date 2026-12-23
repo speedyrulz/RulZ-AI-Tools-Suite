@@ -307,6 +307,39 @@ The **Settings** page holds:
 
 ## Recent versions
 
+- **0.9.4:** **Faster data checks, loading and Monitor.** The results are the same; only the time changes.
+  - **Data:** building the data from long tool sessions is about 10 times faster (16 test sessions: 20 s before, 1.9 s
+    now), also with **middle** for long sessions. The data cache of an older run is built once more after the update;
+    a resume still continues exactly.
+  - **Check data** starts about 2 seconds sooner.
+  - **Loading:** the checksums of a prepared base's files are checked several files at a time, and preparing a base for
+    the first time takes about half the time for int8 and a third for 4 bit.
+  - **WebUI:** with dozens of runs in the output folder, Monitor, Compare and Export open several times faster, and the
+    list of earlier runs no longer rebuilds itself every 5 seconds.
+  - **Evaluation and export:** the logits check starts about 7 seconds sooner, preference pairs are prepared about 5
+    times faster, and the base model's own answers (step 0) skip the unused LoRA math.
+- **0.9.3:** **Quit really ends everything.** Quit in the tray icon menu now also ends a program that the app started
+  while it was shutting down. Before, such a program could stay running after the app was gone.
+- **0.9.2:** Fixes from an audit of the whole app.
+  - **Data:** plain chats, Alpaca and ShareGPT rows and preference pairs work with Gemma 4 and Qwen3.6 (every row was
+    refused before), and Gemma 4 tool sessions train every turn. Messages given as a list of text parts are read (Qwen3
+    trained them as empty); rows with pictures or sound are refused. Repeated rows are never both trained and held out.
+    One broken row no longer ends the run.
+  - **Runs:** a damaged newest checkpoint is moved aside (`checkpoints/damaged-step-N`) and the resume uses the one
+    before it. A checkpoint folder another program keeps open is waited for and never thrown away. A second trainer in
+    the same run folder is refused, and the Monitor shows a run started from the command line as running.
+  - **Prepared base:** `model.prepared_dir` never replaces a folder that holds other files. A full disk no longer ends
+    the run, and probe answers stop at the end of the turn in every run.
+  - **Two cards:** in Two copies a card that was slow for a moment gets samples again. The Fit planner says why a split
+    plan is refused, and suggests one card when that fits.
+  - **Export and Task scores:** the newest adapter is chosen first, an old logits check is not shown for a new adapter,
+    an old adapter of the same name is not scored by mistake, and Stop works during the last try of the base run.
+  - **Resuming older runs:** a run is refused when these fixes change its data: repeated rows that were on both sides,
+    text parts, a `developer` message, same-named text files that share their beginning, mixed row formats in one
+    `chat` file, and Gemma 4 or Qwen3.6 data with turns that were left out. Start a new run for those.
+- **0.9.1:** **Starts behind a proxy again.** On a PC with an HTTP proxy set, the tray icon asked the proxy about this
+  PC, took a free port for a taken one and did not start the app. It now asks this PC directly. A program on the port
+  that is not a web server no longer stops the tray icon with an error.
 - **0.9.0:** Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets
   `RULZ_BACKGROUND=1`, and the app then opens no browser tab by itself. Started the usual way, nothing changes.
 - **0.8.1:** **Stop and Quit always close the tray icon.** If the icon's right-click menu was open while the app was stopping, the app ended but its tray icon stayed, the launcher kept saying it was still running, and every later Stop was ignored. The tray now closes its menu and then itself.

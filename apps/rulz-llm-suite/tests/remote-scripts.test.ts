@@ -14,9 +14,12 @@ import {
   launchCheckScript,
   markCompleteScript,
   modelStateScript,
+  ninferInstallScript,
+  ninferQualityScript,
   onstartScript,
   parseComplete,
   parseProbe,
+  parseQuality,
   PORT_PLACEHOLDER,
   probeScript,
   removeModelScript,
@@ -170,6 +173,10 @@ const builders: Array<[string, string]> = [
       { url: 'https://huggingface.co/o/r/resolve/main/mmproj.gguf', name: 'mmproj.gguf', size: null, sha256: null }
     ])
   ],
+  [
+    'ninfer engine',
+    ninferInstallScript({ tag: 'n06013e643f84', url: 'https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases/download/ninfer-engine-06013e643f84/ninfer-06013e643f84-linux-x64-rtx5090.tar.gz', sha256: SHA, size: 1000 })
+  ],
   ['hf stop', hfStopScript('my-model')],
   ['mark complete', markCompleteScript('my-model', [{ name: 'a.gguf', size: 5, sha256: SHA, source: '-' }, { name: 'b.gguf', size: 6, sha256: '-', source: '-' }])],
   ['model state', modelStateScript('my-model')],
@@ -185,6 +192,7 @@ const builders: Array<[string, string]> = [
   ['server log tail', serverLogScript('abc-123', -4000)],
   ['server stop', serverStopScript('abc-123')],
   ['launch check', launchCheckScript({ id: 'abc-123', tag: 'b12407', slug: 'my-model' })],
+  ['ninfer quality', ninferQualityScript({ tag: 'n06013e643f84', slug: 'my-model', file: 'qwen4_35b_a3b.ninfer' })],
   ['watchdog', WATCHDOG_PROGRAM]
 ]
 
@@ -897,6 +905,179 @@ describe.skipIf(!hasBash)('bash: engine install', () => {
       expect(r.code).toBe(20)
       expect(marker(r.stdout, 'ERR')).toContain('checksum')
       expect(box.sh('ls "$RZ_ROOT/engine/b12345" 2>&1 | grep -c "No such"')).toBe('1')
+    } finally {
+      box.cleanup()
+    }
+  })
+})
+
+describe('ninfer install text', () => {
+  const URL_OK = 'https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases/download/ninfer-engine-06013e643f84/ninfer-06013e643f84-linux-x64-rtx5090.tar.gz'
+  it('takes only a NInfer tag and a release of this repository', () => {
+    expect(() => ninferInstallScript({ tag: 'b12407', url: URL_OK, sha256: SHA, size: 1 })).toThrow(/NInfer engine tag/)
+    expect(() => ninferInstallScript({ tag: 'n06013e643f84', url: 'https://github.com/someone/else/releases/download/ninfer-engine-06013e643f84/ninfer-06013e643f84-linux-x64-rtx5090.tar.gz', sha256: SHA, size: 1 })).toThrow()
+    expect(() => ninferInstallScript({ tag: 'n06013e643f84', url: URL_OK, sha256: 'zz', size: 1 })).toThrow()
+    expect(() => ninferInstallScript({ tag: "n06013e643f84'", url: URL_OK, sha256: SHA, size: 1 })).toThrow()
+    const s = ninferInstallScript({ tag: 'n06013e643f84', url: URL_OK, sha256: SHA, size: 1 })
+    expect(s).toContain('sha256sum -c')
+    expect(s).toContain('glibc_min')
+    expect(s.indexOf('touch "$E/.ok"')).toBeGreaterThan(s.indexOf('--help'))
+  })
+})
+
+describe.skipIf(!hasBash)('bash: NInfer engine install', () => {
+  const TAG = 'n06013e643f84'
+  const NAME = 'ninfer-06013e643f84-linux-x64-rtx5090'
+  const URL = `https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases/download/ninfer-engine-06013e643f84/${NAME}.tar.gz`
+  /** A package shaped like pack_ninfer.sh's, with a ninfer-serve that prints its usage; returns its sha256. */
+  const pack = (box: Sandbox, o: { glibc?: string; serve?: boolean } = {}): string => {
+    box.sh(
+      `P="$T/pk/${NAME}"; mkdir -p "$P/bin" "$P/lib"; touch "$P/lib/libninfer_core.so"; ` +
+        (o.serve === false ? '' : `printf '#!/bin/bash\\ncase "$1" in --help) echo "Usage: ninfer-serve MODEL [--max-context N]"; echo "lib=$LD_LIBRARY_PATH";; esac\\n' > "$P/bin/ninfer-serve"; chmod +x "$P/bin/ninfer-serve"; `) +
+        `printf '{"commit": "06013e643f84b02ed73b3b01a21ff26dfb3aa224", "target": "rtx5090", "glibc_min": "%s", "files": {}}' ${shq(o.glibc ?? '2.17')} > "$P/manifest.json"; ` +
+        `tar czf "$T/srv/${NAME}.tar.gz" -C "$T/pk" ${NAME}`
+    )
+    return box.sh(`sha256sum "$T/srv/${NAME}.tar.gz" | cut -d" " -f1`)
+  }
+
+  bashIt('downloads, checks, unpacks into engine/<tag>, writes run-env with its libraries and the ok marker', () => {
+    const box = new Sandbox()
+    try {
+      box.put('bin/curl', FAKE_CURL, true)
+      box.put('bin/apt-get', '#!/bin/bash\necho apt-get "$@" >>"$T/apt.log"\nexit 0', true)
+      const sha = pack(box)
+      const script = ninferInstallScript({ tag: TAG, url: URL, sha256: sha, size: 500 })
+      const r = box.run(script)
+      expect(r.code, r.stdout + r.stderr).toBe(0)
+      expect(marker(r.stdout, 'ENGINE_OK')).toBe(TAG)
+      expect(marker(r.stdout, 'VERSION')).toBe(`NInfer ${TAG}`)
+      expect(box.sh(`ls -a "$RZ_ROOT/engine/${TAG}" | tr "\\n" " "`)).toMatch(/\.ok.*bin.*lib.*manifest\.json/)
+      const help = box.sh(`. "$RZ_ROOT/engine/${TAG}/run-env"; "$RZ_SERVER" --help`)
+      expect(help).toContain('--max-context')
+      expect(help).toMatch(new RegExp(`lib=.*/engine/${TAG}/lib:`))
+      // The binary is under engine/, so the watchdog and the stop script count it as ours.
+      expect(box.sh(`. "$RZ_ROOT/engine/${TAG}/run-env"; echo "$RZ_SERVER"`)).toMatch(new RegExp(`/engine/${TAG}/bin/ninfer-serve$`))
+      expect(box.sh('ls -a "$RZ_ROOT/engine" | tr "\\n" " "')).not.toContain('.dl-')
+      box.sh('rm -f "$T/curl.log"')
+      const again = box.run(script)
+      expect(marker(again.stdout, 'ENGINE_OK')).toBe(TAG)
+      expect(box.sh('cat "$T/curl.log" 2>/dev/null')).toBe('')
+    } finally {
+      box.cleanup()
+    }
+  })
+
+  bashIt('refuses an image whose glibc is older than the package needs, and installs nothing', () => {
+    const box = new Sandbox()
+    try {
+      box.put('bin/curl', FAKE_CURL, true)
+      const sha = pack(box, { glibc: '99.1' })
+      const r = box.run(ninferInstallScript({ tag: TAG, url: URL, sha256: sha, size: 500 }))
+      expect(r.code).toBe(25)
+      expect(marker(r.stdout, 'ERR')).toMatch(/needs glibc 99\.1 or newer and this image has [0-9]+\.[0-9]+\. Rent with an Ubuntu 24\.04 image/)
+      expect(box.sh(`ls "$RZ_ROOT/engine/${TAG}" 2>&1 | grep -c "No such"`)).toBe('1')
+    } finally {
+      box.cleanup()
+    }
+  })
+
+  bashIt('refuses a package without ninfer-serve, and a download whose digest is wrong', () => {
+    const box = new Sandbox()
+    try {
+      box.put('bin/curl', FAKE_CURL, true)
+      const sha = pack(box, { serve: false })
+      const r = box.run(ninferInstallScript({ tag: TAG, url: URL, sha256: sha, size: 500 }))
+      expect(r.code).toBe(22)
+      expect(marker(r.stdout, 'ERR')).toContain('ninfer-serve is not in the downloaded package')
+      const bad = box.run(ninferInstallScript({ tag: TAG, url: URL, sha256: SHA, size: 500 }))
+      expect(bad.code).toBe(20)
+      expect(marker(bad.stdout, 'ERR')).toContain('checksum')
+      expect(box.sh(`ls "$RZ_ROOT/engine/${TAG}/.ok" 2>&1 | grep -c "No such"`)).toBe('1')
+    } finally {
+      box.cleanup()
+    }
+  })
+})
+
+describe.skipIf(!hasBash)('bash: NInfer quality check', () => {
+  const TAG = 'n06013e643f84'
+  const FILE = 'qwen4_35b_a3b.ninfer'
+  /** An installed engine whose ninfer-perplexity prints the summary of the pinned build (apps/perplexity/report.cpp). */
+  const setup = (box: Sandbox, o: { exit?: number } = {}): void => {
+    box.put('bin/curl', FAKE_CURL, true)
+    box.sh(
+      `E="$RZ_ROOT/engine/${TAG}"; mkdir -p "$E/bin" "$RZ_ROOT/models/my-model" "$RZ_ROOT/run"; touch "$E/.ok" "$RZ_ROOT/models/my-model/${FILE}"; ` +
+        `printf 'RZ_SERVER=%q\n' "$E/bin/ninfer-serve" >"$E/run-env"; printf 'one ' >"$T/srv/00.txt"; printf 'two' >"$T/srv/01.txt"`
+    )
+    box.put(
+      `root/engine/${TAG}/bin/ninfer-perplexity`,
+      bash`#!/bin/bash
+printf '%s\n' "$@" >"$T/ppl.argv"
+cat "@{3}" >"$T/ppl.text"
+o=; while [ $# -gt 0 ]; do [ "$1" = --output ] && o=$2; shift; done
+[ -e "$o" ] && { echo "output exists" >&2; exit 2; }
+mkdir -p "$o"; echo '{}' >"$o/report.json"
+echo "loading weights | 20.2 GiB" >&2
+${o.exit ? `echo "scoring failed: out of memory" >&2; exit ${o.exit}` : ''}
+printf 'Perplexity result\nartifact: Qwen4-35B-A3B\n\n'
+printf '%-24s%16s%16s%16s\n' domain tokens mean_nll ppl
+printf '%-24s%16s%16s%16s\n' text 120534 2.210935 9.123390
+printf '%-24s%16s%16s%16s\n' overall 120534 2.210935 9.123390`,
+      true
+    )
+  }
+  const text = (sha: string) => ({ urls: ['https://raw.githubusercontent.com/Neroued/ninfer/abc/00.txt', 'https://raw.githubusercontent.com/Neroued/ninfer/abc/01.txt'], sha256: sha, context: 4096, stride: 2048, kv: 'fp8' })
+
+  bashIt('downloads the text once, checks it, runs ninfer-perplexity on the model and reads the overall row', () => {
+    const box = new Sandbox()
+    try {
+      setup(box)
+      const sha = box.sh('printf "one two" | sha256sum | cut -c1-64')
+      const script = ninferQualityScript({ tag: TAG, slug: 'my-model', file: FILE, text: text(sha) })
+      const r = box.run(script)
+      expect(r.code, r.stdout + r.stderr).toBe(0)
+      expect(parseQuality(r.stdout)).toMatchObject({ perplexity: 9.12339, scoredTokens: 120534 })
+      expect(box.sh('cat "$T/ppl.text"')).toBe('one two')
+      const argv = box.sh('cat "$T/ppl.argv"').split('\n')
+      expect(argv[0]).toMatch(new RegExp(`/models/my-model/${FILE}$`))
+      expect(argv.slice(1, 3)).toEqual(['--text', argv[2]])
+      expect(argv.slice(3)).toEqual(['--context', '4096', '--stride', '2048', '--kv-dtype', 'fp8', '--output', expect.stringMatching(/\/quality\/report-\d+$/)])
+      // The report folder is removed; the text stays for the next check, which does not download it again.
+      expect(box.sh('ls "$RZ_ROOT/quality" | tr "\\n" " "')).not.toContain('report-')
+      box.sh('rm -f "$T/curl.log"')
+      expect(box.run(script).code).toBe(0)
+      expect(box.sh('cat "$T/curl.log" 2>/dev/null')).toBe('')
+    } finally {
+      box.cleanup()
+    }
+  })
+
+  bashIt('refuses a wrong text, a loaded server and a missing model, and says why ninfer-perplexity failed', () => {
+    const box = new Sandbox()
+    try {
+      setup(box, { exit: 3 })
+      const wrong = box.run(ninferQualityScript({ tag: TAG, slug: 'my-model', file: FILE, text: text('0'.repeat(64)) }))
+      expect(wrong.code).toBe(66)
+      expect(marker(wrong.stdout, 'ERR')).toContain('not the expected one')
+      expect(box.sh('ls "$RZ_ROOT/quality"')).toBe('')
+
+      const sha = box.sh('printf "one two" | sha256sum | cut -c1-64')
+      // One of our servers is alive: the check needs the GPU.
+      const busy = box.run(
+        `mkdir -p "$RZ_ROOT/run/s1"; cp /bin/bash "$RZ_ROOT/engine/${TAG}/bin/ninfer-serve"; "$RZ_ROOT/engine/${TAG}/bin/ninfer-serve" -c "sleep 300; :" >/dev/null 2>&1 </dev/null & echo $! >"$RZ_ROOT/run/s1/pid"; sleep 0.3\n` +
+          ninferQualityScript({ tag: TAG, slug: 'my-model', file: FILE, text: text(sha) })
+      )
+      expect(marker(busy.stdout, 'ERR')).toContain('Eject it first')
+      box.sh(`pkill -f "engine/${TAG}/bin/ninfer-serve"; rm -rf "$RZ_ROOT/run/s1"`)
+
+      const failed = box.run(ninferQualityScript({ tag: TAG, slug: 'my-model', file: FILE, text: text(sha) }))
+      expect(failed.code).toBe(67)
+      expect(marker(failed.stdout, 'ERR')).toBe('ninfer-perplexity stopped with exit code 3.')
+      expect(Buffer.from(marker(failed.stdout, 'LOG') ?? '', 'base64').toString()).toContain('out of memory')
+      expect(parseQuality(failed.stdout)).toBeNull()
+
+      box.sh(`rm "$RZ_ROOT/models/my-model/${FILE}"`)
+      expect(marker(box.run(ninferQualityScript({ tag: TAG, slug: 'my-model', file: FILE, text: text(sha) })).stdout, 'ERR')).toContain('not on the instance')
     } finally {
       box.cleanup()
     }

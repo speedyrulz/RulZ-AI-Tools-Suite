@@ -59,6 +59,8 @@ interface DiscoverStore {
 
 /** Replies that arrive after the user searched or selected something else are dropped. */
 let searchSeq = 0
+/** The search the list on screen came from; its page marker belongs to it, not to text typed since. */
+let listed: { query: string; sort: DiscoverSort } = { query: '', sort: 'downloads' }
 let selectSeq = 0
 
 export const useDiscover = create<DiscoverStore>((set, get) => ({
@@ -92,12 +94,13 @@ export const useDiscover = create<DiscoverStore>((set, get) => ({
   setSort: (sort) => set({ sort }),
 
   search: async (more = false) => {
-    const { query, sort, nextCursor } = get()
+    const { nextCursor } = get()
     if (more && !nextCursor) return
+    if (!more) listed = { query: get().query, sort: get().sort }
     const seq = ++searchSeq
     set({ searching: true, searchError: null, ...(more ? {} : { repos: [], nextCursor: null }) })
     try {
-      const res = await invoke('discover:search', { query, sort, cursor: more ? nextCursor : null })
+      const res = await invoke('discover:search', { ...listed, cursor: more ? nextCursor : null })
       if (seq !== searchSeq) return
       set((s) => ({ repos: more ? [...s.repos, ...res.repos.filter((r) => !s.repos.some((o) => o.id === r.id))] : res.repos, nextCursor: res.nextCursor, searching: false, searched: true }))
     } catch (e) {

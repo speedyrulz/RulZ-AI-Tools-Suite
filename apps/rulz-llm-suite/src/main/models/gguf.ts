@@ -16,6 +16,9 @@ type Loader = (pos: number, want: number, need: number) => Buffer
 /** Thrown by a prefetched loader when the header runs past the bytes read so far. */
 export class NeedMoreBytes extends Error {}
 
+/** No string in a real header is this long; a longer one means the file is damaged. */
+const MAX_STRING = 64 * 1024 * 1024
+
 /** Sequential reader with a sliding window over the file. */
 class Reader {
   private buf: Buffer = Buffer.alloc(0)
@@ -57,7 +60,7 @@ class Reader {
 
   str(): string {
     const len = this.u64()
-    if (len > 64 * 1024 * 1024) throw new Error('GGUF string too long')
+    if (len > MAX_STRING) throw new Error('GGUF string too long')
     const off = this.view(len)
     return this.buf.toString('utf8', off, off + len)
   }
@@ -65,8 +68,31 @@ class Reader {
   /** Skips a string without decoding it (tokenizer vocabularies hold 100k+ of them). */
   skipStr(): void {
     const len = this.u64()
-    if (len > 64 * 1024 * 1024) throw new Error('GGUF string too long')
+    if (len > MAX_STRING) throw new Error('GGUF string too long')
     this.skip(len)
+  }
+
+  /** skipStr `count` times (a tokenizer has hundreds of thousands), without a BigInt per string. */
+  skipStrs(count: number): void {
+    let left = count
+    while (left > 0) {
+      const { buf } = this
+      const end = buf.length - 8
+      let off = this.pos - this.start
+      while (left > 0 && off >= 0 && off <= end) {
+        // Negative with the top bit set, so any length skipStr would refuse is left to it, as is a string at the end.
+        const len = buf[off] | (buf[off + 1] << 8) | (buf[off + 2] << 16) | (buf[off + 3] << 24)
+        if (len < 0 || len > MAX_STRING || buf[off + 4] || buf[off + 5] || buf[off + 6] || buf[off + 7]) break
+        if (this.start + off + 8 + len > this.size) break
+        off += 8 + len
+        left--
+      }
+      this.pos = this.start + off
+      if (left > 0) {
+        this.skipStr()
+        left--
+      }
+    }
   }
 
   skip(n: number): void {
@@ -108,7 +134,7 @@ function readValue(r: Reader, type: number): unknown {
     for (let i = 0; i < count; i++) out.push(readScalar(r, elemType))
     return out
   }
-  if (elemType === STR) for (let i = 0; i < count; i++) r.skipStr()
+  if (elemType === STR) r.skipStrs(count)
   else for (let i = 0; i < count; i++) readValue(r, elemType)
   return undefined
 }
@@ -252,9 +278,17 @@ export async function readGgufHeaderAsync(path: string, firstRead = ASYNC_FIRST_
   const fh = await fs.open(path, 'r')
   try {
     const size = (await fh.stat()).size
-    for (let length = Math.min(size, firstRead); ; length = Math.min(size, length * 4)) {
-      const pre = Buffer.allocUnsafe(length)
-      const { bytesRead } = await fh.read(pre, 0, length, 0)
+    let pre = Buffer.alloc(0)
+    let bytesRead = 0
+    for (let length = Math.min(size, firstRead); ; length = Math.min(size, length * 2)) {
+      // What was read already is kept; only the rest is read.
+      const grown = Buffer.allocUnsafe(length)
+      pre.copy(grown, 0, 0, bytesRead)
+      pre = grown
+      const more = (await fh.read(pre, bytesRead, length - bytesRead, bytesRead)).bytesRead
+      // Cut short since its size was asked for: reading on would never end.
+      if (!more && bytesRead < length) throw new Error('Unexpected end of GGUF header')
+      bytesRead += more
       const load: Loader = (pos, want, need) => {
         if (pos + need > bytesRead) throw new NeedMoreBytes()
         return pre.subarray(pos, Math.min(pos + want, bytesRead))
@@ -285,8 +319,10 @@ export function parseGgufBuffer(bytes: Buffer, fileSize: number): GgufHeader {
 
 /**
  * The GGUF info of a model from the headers of its files: `first` is the header of the first (or only) file, `others`
- * those of the other shards (null = a shard whose header could not be read). The same merge the model library makes
- * for split models on disk: expert and tensor sizes are only given when every shard was read.
+ * those of the other shards (null = a shard whose header could not be read). Used for the files on disk and for remote ones.
+ * Split models keep their MTP (nextn) layers at the end, in the last shard, spread their experts over every shard, and can
+ * hold a big table alone in a shard (Qwen4's per-layer token embeddings), so every tensor list counts: expert and tensor
+ * sizes are only given when every shard was read.
  */
 export function infoFromHeaders(first: GgufHeader, others: (GgufHeader | null)[], fileName: string): GgufInfo {
   if (!others.length) return toGgufInfo(first.kv, fileName, first.hasNextn, first.expertBytes, first.tensorSizes)

@@ -20,7 +20,7 @@ from nicegui import background_tasks, run, ui
 from .actions import BUSY_TEXT, ActionDialogs
 from .batch_dialog import (CHANGED_TEXT, POLL_SECONDS, BatchDialog, ref_name, ref_path, result_lists,
                            stopped_by_user)
-from .common import fmt_size, hash_state_label, hash_state_tone, kind_label, notify_error
+from .common import fmt_size, hash_state_label, hash_state_tone, in_slot, kind_label, notify_error
 
 REFRESH_SECONDS = 5.0  # the tab asks the Library no more often than this
 TABULAR = 'font-variant-numeric: tabular-nums'
@@ -275,14 +275,16 @@ class InboxTab:
         self._ticked_touched: set[str] = set()  # keys whose tick the user set
         self._edits: dict[str, dict[str, str]] = {}  # key -> the root and folder the user edited (kept per key)
         self._edits_path = ''  # the inbox folder those edits belong to
-        self._known: set[str] = set()
         self.busy = False
-        self.loaded = False
         self._box: Any = None
         self._status_label: Any = None
         self._error_box: Any = None
+        self._shown_error = ''
         self._move_btn: Any = None
+        self._move_tip: Any = None
         self._summary: Any = None
+        self._waiting_box: Any = None
+        self._typing = ''  # key of the file whose Subfolder box the user is in
         self._boxes: dict[str, Any] = {}  # key -> its checkbox
         self._hints: dict[str, Any] = {}  # key -> the "enter a folder" hint
         self._sig: Any = None
@@ -350,7 +352,8 @@ class InboxTab:
         try:
             data = await run.io_bound(self._read)
         except Exception as exc:
-            notify_error(f'Could not read the Downloads inbox: {exc}')
+            with in_slot(self._box):
+                notify_error(f'Could not read the Downloads inbox: {exc}')
             return
         if token != self._token:
             return
@@ -361,16 +364,23 @@ class InboxTab:
         self.status = dict(data.get('status') or {})
         rows = copy.deepcopy(list(data.get('rows') or []))
         waiting = copy.deepcopy(list(data.get('waiting') or []))
-        self.loaded = True
         self._show_status()
         if self.on_count is not None:
             self.on_count(int(self.status.get('ready') or 0) if self.status.get('on') else 0)
-        sig = (bool(self.info.get('on')), self.info.get('path'), rows, waiting, self.info.get('target_choices'),
+        sig = (bool(self.info.get('on')), self.info.get('path'), rows, self.info.get('target_choices'),
                self.info.get('target_root_effective'))
-        if not force and sig == self._sig:
+        same = not force and sig == self._sig
+        if not same and not force and self._typing and self.info.get('on') \
+                and self._typing in {r['key'] for r in rows}:
+            same, rows = True, self.rows  # a redraw would cut the typing off: a later read (every few seconds) draws it
+        if same and waiting == self.waiting:
+            return
+        self.waiting = waiting
+        if same:  # a download that grows changes only the list of the waiting ones
+            self._draw_waiting()
             return
         self._sig = sig
-        self.rows, self.waiting = rows, waiting
+        self.rows = rows
         self._merge(rows)
         self.render()
 
@@ -405,7 +415,6 @@ class InboxTab:
         self.ticks = {k: v for k, v in self.ticks.items() if k in keys}
         self.dest = {k: v for k, v in self.dest.items() if k in keys}
         self._ticked_touched &= keys
-        self._known = keys
 
     @staticmethod
     def _blocked(r: dict[str, Any]) -> bool:
@@ -427,8 +436,11 @@ class InboxTab:
                 self._status_label.set_text(f'{last_check_text(self.status.get("last_poll"))} · {ready:,} ready · '
                                             f'{waiting:,} waiting')
         if self._error_box is not None:
-            self._error_box.clear()
             err = str(self.status.get('error') or self.info.get('error') or '')
+            if err == self._shown_error:
+                return
+            self._shown_error = err
+            self._error_box.clear()
             if err:
                 with self._error_box:
                     with ui.row().classes('w-full items-start gap-2 rz-banner err no-wrap inbox-error'):
@@ -439,6 +451,8 @@ class InboxTab:
         if self._box is None:
             return
         self._boxes, self._hints, self._move_btn, self._summary = {}, {}, None, None
+        self._move_tip = self._waiting_box = None
+        self._typing = ''
         self._box.clear()
         with self._box:
             if not self.info.get('on'):
@@ -456,6 +470,8 @@ class InboxTab:
                 self._summary = ui.label('').classes('text-xs rulz-muted').style(TABULAR)
                 self._move_btn = ui.button('Move ticked', icon='drive_file_move', on_click=self._move_ticked,
                                            color=None).props('unelevated dense no-caps color=primary')
+                with self._move_btn:
+                    self._move_tip = ui.tooltip(BUSY_TEXT)
             if not self.rows:
                 with ui.card().classes('w-full rulz-card p-6 items-center gap-2 inbox-empty'):
                     ui.icon('inbox', size='lg').classes('rulz-muted')
@@ -466,8 +482,8 @@ class InboxTab:
                 with ui.card().classes('w-full rulz-card p-3 gap-0'):
                     for r in self.rows:
                         self._render_row(r)
-            if self.waiting:
-                self._render_waiting()
+            self._waiting_box = ui.column().classes('w-full gap-0')
+            self._draw_waiting()
         self._update_summary()
 
     def _root_options(self) -> dict[str, str]:
@@ -475,7 +491,6 @@ class InboxTab:
 
     def _render_row(self, r: dict[str, Any]) -> None:
         key = r['key']
-        blocked = self._blocked(r)
         dest = self.dest.get(key) or {'root_id': '', 'folder': ''}
         options = self._root_options()
         with ui.row().classes('w-full items-start gap-3 py-2 rz-file-row no-wrap inbox-row'):
@@ -545,6 +560,8 @@ class InboxTab:
             folder = ui.input(label='Subfolder', value=dest.get('folder') or '', placeholder='loras') \
                 .props('dense outlined stack-label').classes('flex-1 min-w-[160px] rulz-mono inbox-folder')
             folder.on_value_change(lambda e, k=key: self._on_dest(k, folder=str(e.value or '')))
+            folder.on('focus', lambda _=None, k=key: setattr(self, '_typing', k))
+            folder.on('blur', lambda _=None, k=key: self._left_folder(k))
         if not self._can_tick(r) and not self._blocked(r):
             self._hints[key] = ui.label(NO_FOLDER_TEXT).classes('text-xs rz-warn inbox-need-folder')
 
@@ -557,6 +574,10 @@ class InboxTab:
         self.ticks[key] = value
         self._ticked_touched.add(key)
         self._update_summary()
+
+    def _left_folder(self, key: str) -> None:
+        if self._typing == key:
+            self._typing = ''
 
     def _on_dest(self, key: str, root_id: str | None = None, folder: str | None = None) -> None:
         d = self.dest.setdefault(key, {'root_id': '', 'folder': ''})
@@ -600,7 +621,15 @@ class InboxTab:
                 self._move_btn.enable()
             else:
                 self._move_btn.disable()
-            self._move_btn.tooltip(BUSY_TEXT if self.busy else '')
+            self._move_tip.set_visibility(self.busy)
+
+    def _draw_waiting(self) -> None:
+        if self._waiting_box is None:
+            return
+        self._waiting_box.clear()
+        if self.waiting:
+            with self._waiting_box:
+                self._render_waiting()
 
     def _render_waiting(self) -> None:
         with ui.expansion(f'Waiting for downloads to finish ({len(self.waiting):,})', icon='hourglass_empty',

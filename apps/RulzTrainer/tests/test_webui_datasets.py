@@ -172,7 +172,7 @@ def test_start_warnings(tmp_path):
                for w in webui.start_warnings(TrainConfig(dataset_dir=str(ds), learning_rate=2e-3)))
     assert any("very slowly" in w for w in webui.start_warnings(TrainConfig(dataset_dir=str(ds), learning_rate=1e-6)))
     assert not any("Learning rate" in w for w in webui.start_warnings(
-        TrainConfig(dataset_dir=str(ds), learning_rate=2e-3, optimizer="automagic4")))
+        TrainConfig(dataset_dir=str(ds), learning_rate=2e-3, optimizer="automagic5")))
     assert any("a full fine-tune" in w for w in webui.start_warnings(
         TrainConfig(dataset_dir=str(ds), finetune=True, learning_rate=1e-4)))
     # the wizard's review lists them as warnings

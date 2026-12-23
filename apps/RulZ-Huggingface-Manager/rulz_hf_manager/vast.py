@@ -26,7 +26,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Iterator
+import zlib
+from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -103,6 +104,16 @@ def _key_files() -> list[Path]:
     return files
 
 
+def _read_key(path: Path) -> str:
+    """The key in a file ('' when it cannot be read). PowerShell's ``echo KEY > file`` writes UTF-16."""
+    try:
+        raw = path.read_bytes()
+        encoding = 'utf-16' if raw[:2] in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE) else 'utf-8-sig'
+        return raw.decode(encoding).strip()
+    except (OSError, UnicodeError):
+        return ''
+
+
 def api_key() -> str | None:
     """The key from Settings, else VAST_API_KEY, else the one ``vastai set api-key`` saved."""
     if k := config.get().vast_api_key.strip():
@@ -110,11 +121,7 @@ def api_key() -> str | None:
     if k := os.environ.get('VAST_API_KEY', '').strip():
         return k
     for f in _key_files():
-        try:
-            k = f.read_text(encoding='utf-8').strip()
-        except OSError:
-            continue
-        if k:
+        if k := _read_key(f):
             return k
     return None
 
@@ -125,7 +132,7 @@ def key_source() -> str:
     if os.environ.get('VAST_API_KEY', '').strip():
         return 'VAST_API_KEY environment variable'
     for f in _key_files():
-        if f.is_file() and f.read_text(encoding='utf-8', errors='replace').strip():
+        if _read_key(f):
             return f'vastai CLI ({f})'
     return ''
 
@@ -299,7 +306,7 @@ def same_instance(a: Conn | None, b: Conn | None) -> bool:
         return False
     if a.instance_id and b.instance_id:
         return str(a.instance_id) == str(b.instance_id)
-    return (a.host.lower(), int(a.port), a.user) == (b.host.lower(), int(b.port), b.user)
+    return same_address(a, b)
 
 
 def same_address(a: Conn | None, b: Conn | None) -> bool:
@@ -355,9 +362,12 @@ def ssh_command(conn: Conn, batch: bool = True) -> list[str]:
     rentals with new host keys, and that must not read as an attack on the next one."""
     known = known_hosts_file(conn)
     known.parent.mkdir(parents=True, exist_ok=True)
+    known_text = known.as_posix()
+    if any(c.isspace() for c in known_text):  # the option is a list of files: ssh splits it at spaces
+        known_text = f'"{known_text}"'
     cmd = [ssh_exe(), '-p', str(conn.port), '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=20',
            '-o', 'ServerAliveCountMax=4', '-o', 'LogLevel=ERROR', '-o', 'StrictHostKeyChecking=accept-new',
-           '-o', f'UserKnownHostsFile={known.as_posix()}', '-T']
+           '-o', f'UserKnownHostsFile={known_text}', '-T']
     if batch:
         cmd += ['-o', 'BatchMode=yes']
     key = config.get().ssh_key.strip()
@@ -416,9 +426,10 @@ def _ssh_error(stderr: bytes | str, conn: Conn) -> str:
 
 
 def agent_program(payload: dict) -> bytes:
-    """remote_agent.py as it goes down the pipe, the call's arguments written into it."""
+    """remote_agent.py as it goes down the pipe, the call's arguments written into it (compressed: the list of a
+    2,000 file transfer is 0.8 MB, which took half a second to send at 10 Mbit/s)."""
     source = AGENT.read_text(encoding='utf-8')
-    encoded = base64.b64encode(json.dumps(payload).encode('utf-8')).decode('ascii')
+    encoded = base64.b64encode(zlib.compress(json.dumps(payload).encode('utf-8'), 6)).decode('ascii')
     if PAYLOAD_SLOT not in source:
         raise RuntimeError('remote_agent.py has no payload slot')
     return source.replace(PAYLOAD_SLOT, f"PAYLOAD = '{encoded}'", 1).encode('utf-8')
@@ -585,12 +596,26 @@ def shared_jobs(conn: Conn, fresh: bool = False, timeout: float = 45) -> dict:
         mine.set_exception(e)
         raise
     with _jobs_lock:
-        if entry['call'] is mine:
+        newest = entry['call'] is mine
+        if newest:
             entry['call'] = None
-        if started >= entry['start']:  # a slower, older call finishing after a newer one does not overwrite it
+        # A slower, older call finishing after a newer one does not overwrite it. The clock alone cannot tell: on
+        # Windows both can have started in the same 16 ms tick.
+        if newest or started > entry['start']:
             entry['start'], entry['at'], entry['result'] = started, time.monotonic(), result
     mine.set_result(result)
     return copy.deepcopy(result)
+
+
+def keep_jobs(conn: Conn, started: float, jobs: list) -> None:
+    """Share a transfer list that came with another answer, asked for at ``started`` (monotonic), as ``shared_jobs``
+    shares its own: else the next timer could reuse an older one and the list would go backwards."""
+    with _jobs_lock:
+        entry = _jobs_shared.setdefault((conn.host.lower(), int(conn.port), conn.user),
+                                        {'at': 0.0, 'start': 0.0, 'result': None, 'call': None})
+        if started >= entry['start']:
+            entry['start'], entry['at'], entry['result'] = started, time.monotonic(), {'jobs': copy.deepcopy(jobs)}
+            entry['call'] = None  # one still running asked earlier: no timer waits for its older list
 
 
 def reconnect(conn: Conn, key_changed: bool = False) -> Conn | None:
@@ -805,13 +830,14 @@ def split_output(buffer: str) -> tuple[list[tuple[str, str]], str]:
     """Cut terminal output into ('line', text) for finished lines and ('cr', text) for a line that a carriage return
     redraws (progress bars); returns the pieces and the unfinished rest."""
     out: list[tuple[str, str]] = []
-    buffer = buffer.replace('\r\n', '\n')
+    # \r+: a command that prints \r\n itself arrives as \r\r\n, because the terminal adds a \r to every \n
+    buffer = re.sub(r'\r+\n', '\n', buffer)
     while True:
         nl, cr = buffer.find('\n'), buffer.find('\r')
         if nl < 0 and cr < 0:
             return out, buffer
         if cr >= 0 and (nl < 0 or cr < nl):
-            if cr == len(buffer) - 1:  # might be the start of \r\n: wait for more
+            if not buffer[cr:].strip('\r'):  # might be the start of \r\n: wait for more
                 return out, buffer
             piece, buffer = buffer[:cr], buffer[cr + 1:]
             if piece:
@@ -860,7 +886,7 @@ class ShellRun:
         for _ in range(blank):
             yield 'line', ''
         if rest.strip() and not _MARK_RE.match(rest.strip()):
-            yield 'line', rest
+            yield 'line', rest.rstrip('\r')
         try:
             self.proc.wait(timeout=15)
         except subprocess.TimeoutExpired:
@@ -898,13 +924,6 @@ class ShellRun:
                 self.proc.kill()
 
 
-def run_shell(command: str, cwd: str = '/workspace') -> ShellRun:
-    conn = attached()
-    if not conn:
-        raise VastError('No vast.ai instance attached. Attach one on the vast.ai page first.')
-    return ShellRun(conn, command, cwd)
-
-
 def ssh_login_command(conn: Conn) -> list[str]:
     """ssh for a person at a keyboard: a terminal, and ssh may ask questions (key passphrase)."""
     cmd = ssh_command(conn, batch=False)
@@ -928,7 +947,8 @@ def open_terminal(conn: Conn | None = None) -> str:
         return 'a console window'
     if is_wsl() and shutil.which('cmd.exe') and shutil.which('wsl.exe'):
         # A Windows terminal running this same ssh inside WSL (the WSL side has the keys and known hosts).
-        subprocess.Popen(['cmd.exe', '/c', 'start', 'vast.ai', 'wsl.exe', '-d',
+        # The title needs its space: only then is it passed in quotes, and without them `start` takes it for a program.
+        subprocess.Popen(['cmd.exe', '/c', 'start', 'vast.ai ssh', 'wsl.exe', '-d',
                           os.environ.get('WSL_DISTRO_NAME', ''), '--', *cmd], cwd='/mnt/c')
         return 'a Windows console running WSL'
     for term, args in (('x-terminal-emulator', ['-e']), ('gnome-terminal', ['--']), ('konsole', ['-e']),
@@ -938,6 +958,7 @@ def open_terminal(conn: Conn | None = None) -> str:
             return term
     if sys.platform == 'darwin':
         script = ' '.join("'" + c.replace("'", "'\\''") + "'" for c in cmd)
+        script = script.replace('\\', '\\\\').replace('"', '\\"')  # it goes into an AppleScript string
         subprocess.Popen(['osascript', '-e', f'tell app "Terminal" to do script "{script}"'])
         return 'Terminal'
     raise VastError('No terminal program found here. Copy the ssh command and run it in a terminal.')
@@ -984,26 +1005,14 @@ def source_from_text(text: str) -> Source:
     revision = hub.parse_revision(text, kind)
     if not path:
         return Source(kind, repo_id, revision)
-    is_dir = '/tree/' in text or text.rstrip().endswith('/')
-    if kind == 'bucket' and not is_dir:
-        found = _bucket_path_is_folder(repo_id, path.strip('/'))
-        # The Hub could not be asked: guess from the name (a dot means a file), as before 1.8.3.
-        is_dir = found if found is not None else not posixpath.splitext(path)[1]
+    tree = hub.link_route(text) == 'tree'
+    is_dir = text.rstrip().endswith('/') or (tree and kind != 'bucket')
+    if kind == 'bucket' and not is_dir:  # /tree/ links name bucket files too
+        found = hub.bucket_path_is_folder(repo_id, path.strip('/'))
+        # The Hub could not be asked: a /tree/ link is most likely a folder, else guess from the name (a dot means a
+        # file), as before 1.8.3.
+        is_dir = found if found is not None else tree or not posixpath.splitext(path)[1]
     return Source(kind, repo_id, revision, [path.strip('/')], [path.strip('/')] if is_dir else [])
-
-
-def _bucket_path_is_folder(bucket_id: str, path: str) -> bool | None:
-    """Ask the Hub once whether a bucket path is a file: False for a file, True otherwise (a folder; a path that is not
-    there lists no files), None when the Hub could not be asked. A name says nothing: "v1.5" can be a folder and
-    "README" a file."""
-    try:
-        infos = list(hub.api().get_bucket_paths_info(bucket_id, [path]))
-    except Exception:  # noqa: BLE001
-        return None
-    for x in infos:
-        if str(getattr(x, 'path', '')).rstrip('/') == path:
-            return getattr(x, 'type', 'file') != 'file'
-    return True
 
 
 @dataclass
@@ -1033,12 +1042,15 @@ def _identity(i: PlanItem) -> tuple:
 class Plan:
     items: list[PlanItem]
     skipped_by_filter: int = 0
+    layout: str = 'keep'
 
     @property
     def total(self) -> int:
         return sum(i.size for i in self.items)
 
     def collisions(self) -> list[str]:
+        if self.layout == 'cache':  # the cache keeps a folder per repo and ignores ``dest``: nothing can clash
+            return []
         seen: dict[str, PlanItem] = {}
         clashes = []
         for i in self.items:
@@ -1048,14 +1060,36 @@ class Plan:
         return sorted(set(clashes))
 
 
+def _relative_to(source: Source) -> Callable[[str], str]:
+    """A function that gives a file's path relative to the folder holding the selected item it belongs to (selecting
+    ``transformer/`` keeps ``transformer/...``; selecting ``a/b/model.safetensors`` gives ``model.safetensors``): the
+    first item of ``source.paths`` that is the file or a folder above it. Looked up by path, not compared with every
+    item (0.4 s for 5,000 ticked files, four times as long for twice as many)."""
+    exact: dict[str, int] = {}
+    folders: dict[str, int] = {}
+    dirs = set(source.dirs)
+    for i, p in enumerate(source.paths):
+        exact.setdefault(p, i)
+        if p in dirs:
+            folders.setdefault(p.rstrip('/'), i)
+
+    def relative(path: str) -> str:
+        hits = [exact[path]] if path in exact else []
+        if folders:
+            cut = path.rfind('/')
+            while cut >= 0:
+                if path[:cut] in folders:
+                    hits.append(folders[path[:cut]])
+                cut = path.rfind('/', 0, cut)
+        if not hits:
+            return posixpath.basename(path)
+        parent = posixpath.dirname(source.paths[min(hits)].rstrip('/'))
+        return path[len(parent) + 1:] if parent else path
+    return relative
+
+
 def _relative(path: str, source: Source) -> str:
-    """A file's path relative to the folder holding the selected item it belongs to (selecting
-    ``transformer/`` keeps ``transformer/...``; selecting ``a/b/model.safetensors`` gives ``model.safetensors``)."""
-    for p in source.paths:
-        if path == p or (p in source.dirs and path.startswith(p.rstrip('/') + '/')):
-            parent = posixpath.dirname(p.rstrip('/'))
-            return path[len(parent) + 1:] if parent else path
-    return posixpath.basename(path)
+    return _relative_to(source)(path)
 
 
 def matches(path: str, patterns: list[str]) -> bool:
@@ -1109,25 +1143,29 @@ def list_source_files(source: Source) -> list[tuple[str, int, str, Checksum]]:
     if dirs != set(source.dirs):
         source = Source(source.kind, source.repo_id, source.revision, source.paths, sorted(dirs))
     out: list[tuple[str, int, str, Checksum]] = []
+    relative = _relative_to(source)
+    folders = [p for p in source.paths if p in dirs]
+    listed = iter(hub.each(fs.list_files, folders))  # several folders at a time, in the order of source.paths
     for p in source.paths:
         if p in dirs:
-            out += [(f.path, int(f.size or 0), _relative(f.path, source), _checksum(f.sha256, f.blob_id, commit))
-                    for f in fs.list_files(p)]
+            out += [(f.path, int(f.size or 0), relative(f.path), _checksum(f.sha256, f.blob_id, commit))
+                    for f in next(listed)]
         else:
             size, checksum = info[p]
-            out.append((p, int(size or 0), _relative(p, source), {**checksum, 'commit': commit} if commit else checksum))
+            out.append((p, int(size or 0), relative(p), {**checksum, 'commit': commit} if commit else checksum))
     return out
 
 
 def _paths_info(fs: hub.RemoteFS, paths: list[str]) -> dict[str, tuple[int | None, Checksum]]:
     """Size (None for a folder) and checksum of each path that exists."""
     found: dict[str, tuple[int | None, Checksum]] = {}
-    for i in range(0, len(paths), 500):
-        chunk = paths[i:i + 500]
+    a = fs.api
+
+    def ask(chunk: list[str]) -> list:
         if fs.is_bucket:
-            infos = fs.api.get_bucket_paths_info(fs.repo_id, chunk)
-        else:
-            infos = fs.api.get_paths_info(fs.repo_id, chunk, repo_type=fs.kind, revision=fs.revision)
+            return list(a.get_bucket_paths_info(fs.repo_id, chunk))
+        return list(a.get_paths_info(fs.repo_id, chunk, repo_type=fs.kind, revision=fs.revision))
+    for infos in hub.each(ask, hub.chunks(paths, 500), workers=4):
         for x in infos:
             is_dir = getattr(x, 'type', None) in {'directory', 'folder'} or type(x).__name__ in {'RepoFolder',
                                                                                               'BucketFolder'}
@@ -1178,7 +1216,7 @@ def build_plan(sources: list[Source], layout: str, include: list[str] | None = N
     unique: dict[tuple, PlanItem] = {}  # a repo and one of its folders in the basket list a file twice
     for i in items:
         unique.setdefault((*_identity(i), i.dest), i)
-    return Plan(list(unique.values()), filtered)
+    return Plan(list(unique.values()), filtered, layout)
 
 
 # --------------------------------------------------------------------------------------------------
@@ -1213,8 +1251,15 @@ def _job_item(i: PlanItem) -> dict:
     return item
 
 
+def transfer_workers(items: list[PlanItem]) -> int:
+    """How many files the instance downloads at a time. Small files spend their time waiting for answers (two requests
+    each), so many of them go 8 at a time; a plan with a big file, or one so long that it could run into the Hub's
+    request limits, keeps 4."""
+    return 8 if 16 <= len(items) <= 1000 and max(i.size for i in items) < 16 * 1024 * 1024 else 4
+
+
 def start_transfer(plan: Plan, dest: str, layout: str, title: str, conn: Conn, send_token: bool,
-                   workers: int = 4) -> dict:
+                   workers: int | None = None) -> dict:
     """Hand the plan to the instance ``conn`` reaches (the one the Send dialog showed). The Hugging Face token goes
     along only when ``send_token`` is True (``token_needed``). Returns the job's first status (with its id)."""
     if not plan.items:
@@ -1226,7 +1271,7 @@ def start_transfer(plan: Plan, dest: str, layout: str, title: str, conn: Conn, s
         raise VastError(f'{len(clashes)} file(s) would land on the same name ({", ".join(clashes[:3])}...). '
                         'Pick "Keep the repo\'s folders" or "In a new folder named after the repo".')
     _refuse_if_switched(conn, 'nothing was sent', 'Open Send again.')
-    job = {'title': title, 'dest': dest, 'mode': layout, 'workers': workers,
+    job = {'title': title, 'dest': dest, 'mode': layout, 'workers': workers or transfer_workers(plan.items),
            'items': [_job_item(i) for i in plan.items]}
     token = hf_token() if send_token is True else ''
     return Remote(conn).call('start', timeout=120, job=job, token=token, source=runner_source())

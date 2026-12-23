@@ -7,6 +7,7 @@ Call ask() from a worker thread (nicegui run.io_bound): it blocks until the CLI 
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import shutil
@@ -18,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from . import _proc
+from .recommend import CLIP_MODELS, JSON_CAPTION_MODELS
 
 PROVIDERS = ("claude", "codex", "grok", "agy")
 PROVIDER_LABELS = {"claude": "Claude Code", "codex": "Codex", "grok": "Grok Build", "agy": "Antigravity (agy)"}
@@ -144,6 +146,32 @@ def _flaw_lines(k: Any, model_id: str, flaws: list[Any]) -> list[str]:
     return lines
 
 
+PROBE_LINES = 50  # about the most probe lines an AI gets
+
+
+def _captions_line(scan, model_id: str) -> str:
+    """How many files have a caption, counted as the model reads them (clips, .json captions)."""
+    ok = scan.captions_ok(json=model_id in JSON_CAPTION_MODELS, videos=model_id in CLIP_MODELS)
+    parts = [f"{_g(scan, 'captioned', 0)} images"]
+    if json_only := _g(scan, "json_only", 0):
+        parts.append(f"{json_only} images with a .json caption only")
+    if videos := len(_g(scan, "videos", []) or []):
+        parts.append(f"{_g(scan, 'videos_captioned', 0)} of {videos} videos")
+        if json_only := _g(scan, "videos_json_only", 0):
+            parts.append(f"{json_only} videos with a .json caption only")
+    return f"- captioned: {', '.join(parts)} (has captions: {ok})"
+
+
+def _sampled(probes: list, most: int) -> list:
+    """At most about `most` probes spread over the run, always with the best and the last one."""
+    step = max(1, math.ceil(len(probes) / max(1, most)))
+    keep = set(range(0, len(probes), step)) | {len(probes) - 1}
+    scored = [i for i, p in enumerate(probes) if p.combined is not None]
+    if scored:
+        keep.add(max(scored, key=lambda i: probes[i].combined))
+    return [probes[i] for i in sorted(keep)]
+
+
 def build_context(k: Any, model_id: str, *, scan: Any = None, rec: Any = None, run: Any = None,
                   findings: list[Any] | None = None, proposals: list[Any] | None = None, question: str = "") -> str:
     """Markdown for the AI: the model's knowledge, the dataset summary, the recommendation, the run analysis.
@@ -183,7 +211,7 @@ def build_context(k: Any, model_id: str, *, scan: Any = None, rec: Any = None, r
         out += ["## Dataset", "",
                 f"- images: {_g(scan, 'image_count', len(_g(scan, 'images', []) or []))}, "
                 f"videos: {len(_g(scan, 'videos', []) or [])}",
-                f"- captioned: {_g(scan, 'captioned', 0)} (has captions: {_g(scan, 'has_captions', False)})",
+                _captions_line(scan, model_id),
                 f"- median megapixels: {round(float(_g(scan, 'median_mp', 0) or 0), 2)}, "
                 f"shortest side: {_g(scan, 'min_side', 0)} px",
                 f"- aspect buckets: {_g(scan, 'aspect_buckets', {})}",
@@ -194,7 +222,7 @@ def build_context(k: Any, model_id: str, *, scan: Any = None, rec: Any = None, r
 
     if rec is not None:
         goals = _g(rec, "goals")
-        out += ["## Recommendation", "",
+        out += ["## Recommendation", "", f"- for the model: {_g(rec, 'model_id')}",
                 f"- goal: {_g(goals, 'goal')}, focus: {_g(goals, 'focus')}, target: {_g(goals, 'target')}, "
                 f"vram_gb: {_g(goals, 'vram_gb')}, steps: {_g(rec, 'steps')}", "",
                 "| key | value | confidence | why |", "| --- | --- | --- | --- |"]
@@ -216,10 +244,14 @@ def build_context(k: Any, model_id: str, *, scan: Any = None, rec: Any = None, r
             out.append(f"- settings: {shown}")
         probes = list(_g(run, "probes", []) or [])
         if probes:
-            out += ["", "| step | face | body | combined |", "| --- | --- | --- | --- |"]
-            step = max(1, len(probes) // 25)
-            for p in probes[::step]:
-                out.append(f"| {p.step} | {_num(p.face)} | {_num(p.body)} | {_num(p.combined)} |")
+            racers = list(dict.fromkeys(_g(p, "racer", "") or "" for p in probes))
+            named = any(racers)  # a race: its rows share step numbers, so each line says whose it is
+            out += ["", ("| racer " if named else "") + "| step | face | body | combined |",
+                    ("| --- " if named else "") + "| --- | --- | --- | --- |"]
+            for racer in racers:
+                for p in _sampled([p for p in probes if (_g(p, "racer", "") or "") == racer], PROBE_LINES // len(racers)):
+                    out.append((f"| {racer or '(after the race)'} " if named else "")
+                               + f"| {p.step} | {_num(p.face)} | {_num(p.body)} | {_num(p.combined)} |")
         if findings:
             out += ["", "### Findings (detected from the numbers)", ""]
             out += [f"- [{f.severity}] {f.symptom}: {f.detail}" for f in findings]

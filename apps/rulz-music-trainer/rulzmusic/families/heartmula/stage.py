@@ -21,7 +21,6 @@ import gc
 import hashlib
 import json
 import logging
-import re
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -30,62 +29,15 @@ import numpy as np
 import torch
 from torch import nn
 
+from ...core.names import unique_names
 from ...core.stage import CacheField, Stage
 from ...core.window import Window
-from ..acestep15.stage import custom_caption, load_audio_stereo, resolve_device, torch_dtype
+from ..acestep15.stage import (AUDIO_RULE, custom_caption, load_audio_stereo, mono_entry_current, resolve_device,
+                               torch_dtype, unfilled_weights)
+from .settings import (  # noqa: F401 - also read from here
+    SAMPLE_RATE, CODEC_RATE, FRAME_RATE, TARGETS, PARTS, AUDIO_SOURCES, PROMPT_FORMAT, MUQ_SLOT, HeartMuLaSettings)
 
 log = logging.getLogger("rulzmusic")
-
-SAMPLE_RATE = 48000
-CODEC_RATE = 24000  # HeartCodec's encoder reads 24 kHz stereo
-FRAME_RATE = 12.5
-TARGETS = ("q_proj", "k_proj", "v_proj", "output_proj", "w1", "w2", "w3")
-PARTS = ("both", "backbone", "decoder")
-AUDIO_SOURCES = ("mix", "instrumental")
-PROMPT_FORMAT = 1  # version of the caption/lyrics -> prompt rule, part of the cache key
-MUQ_SLOT = -1  # the MuQ row in the cached prompt ids
-
-
-@dataclass
-class HeartMuLaSettings:
-    rank: int = 16
-    alpha: float = 16.0
-    dropout: float = 0.0
-    targets: tuple[str, ...] = TARGETS
-    parts: str = "both"  # both, backbone (codebook 0 and the song's structure) or decoder (codebooks 1-7)
-    decoder_frames: float = 1.0  # share of frames that train the decoder (Sesame CSM trains 1/16 to save memory)
-    gradient_checkpointing: bool = True
-    model_dtype: str = "bfloat16"
-    device: str = "auto"
-    max_seconds: float = 120.0
-    cache_max_seconds: float = 360.0
-    tag_position: str = "prepend"
-    audio_source: str = "mix"
-    cfg_scale: float = 1.5  # sample renders: heartlib's default guidance
-    topk: int = 50
-    temperature: float = 1.0
-    codec_steps: int = 10
-
-    def __post_init__(self) -> None:
-        if isinstance(self.targets, list):
-            self.targets = tuple(self.targets)
-        if self.parts not in PARTS:
-            raise ValueError(f"parts must be one of {', '.join(PARTS)}, not {self.parts!r}")
-        if self.audio_source not in AUDIO_SOURCES:
-            raise ValueError(f"audio_source must be mix or instrumental, not {self.audio_source!r}")
-        if isinstance(self.rank, bool) or not isinstance(self.rank, int) or self.rank < 1:
-            raise ValueError(f"rank must be a whole number of at least 1, not {self.rank!r}")
-        if float(self.alpha) <= 0 or float(self.max_seconds) <= 0 or float(self.cache_max_seconds) <= 0:
-            raise ValueError("alpha, max_seconds and cache_max_seconds must be above 0")
-        if float(self.max_seconds) > 600:
-            raise ValueError("max_seconds must be at most 600 (the backbone holds 8192 positions)")
-        if not 0 < float(self.decoder_frames) <= 1:
-            raise ValueError("decoder_frames must be above 0 and at most 1")
-        unknown = sorted(set(self.targets) - set(TARGETS))
-        if not self.targets or unknown:
-            raise ValueError(f"targets must be some of {', '.join(TARGETS)}")
-        if float(self.cfg_scale) < 1 or int(self.topk) < 1 or float(self.temperature) <= 0 or int(self.codec_steps) < 1:
-            raise ValueError("cfg_scale must be at least 1, topk and codec_steps at least 1, temperature above 0")
 
 
 @dataclass
@@ -174,8 +126,9 @@ def fingerprint_folder(path: str | Path) -> str:
     return hashlib.sha256("|".join(parts).encode()).hexdigest()[:16]
 
 
-def load_folder_state(folder: Path, dtype: torch.dtype, strip: str = "") -> dict[str, torch.Tensor]:
-    """All tensors of a folder's safetensors files, converted to `dtype` one at a time (the release is float32)."""
+def load_folder_state(folder: Path, dtype: torch.dtype, strip: str = "", only: str = "") -> dict[str, torch.Tensor]:
+    """All tensors of a folder's safetensors files (with `only`, those whose name, after `strip`, starts with it),
+    converted to `dtype` one at a time (the release is float32)."""
     from safetensors import safe_open
 
     out: dict[str, torch.Tensor] = {}
@@ -185,8 +138,10 @@ def load_folder_state(folder: Path, dtype: torch.dtype, strip: str = "") -> dict
     for f in files:
         with safe_open(str(f), framework="pt", device="cpu") as handle:
             for key in handle.keys():
-                t = handle.get_tensor(key)
                 name = key[len(strip):] if strip and key.startswith(strip) else key
+                if not name.startswith(only):
+                    continue
+                t = handle.get_tensor(key)
                 out[name] = t.to(dtype) if t.is_floating_point() else t
     return out
 
@@ -199,21 +154,40 @@ class HeartMuLaCodec:
         self.device = device
         self._decoder = None
         self._encoder = None
+        self._quantizer = None
+
+    def _config(self):
+        from .vendor.heartcodec.configuration_heartcodec import HeartCodecConfig
+
+        data = json.loads((self.files.codec / "config.json").read_text(encoding="utf-8"))
+        data.pop("encoder_config", None)
+        return HeartCodecConfig(**data)
 
     def decoder(self):
         if self._decoder is None:
-            from .vendor.heartcodec.configuration_heartcodec import HeartCodecConfig
             from .vendor.heartcodec.models.decoder import HeartCodecDecoder
 
-            data = json.loads((self.files.codec / "config.json").read_text(encoding="utf-8"))
-            data.pop("encoder_config", None)
-            config = HeartCodecConfig(**data)
-            sd = load_folder_state(self.files.codec, torch.float32)
-            sd = {(k[len("decoder."):] if k.startswith("decoder.") else k): v for k, v in sd.items()}
-            dec = HeartCodecDecoder(config)
+            config = self._config()
+            sd = load_folder_state(self.files.codec, torch.float32, strip="decoder.")
+            with unfilled_weights():
+                dec = HeartCodecDecoder(config)
             dec.load_state_dict(sd, strict=True)
             self._decoder = dec.eval().requires_grad_(False)
         return self._decoder.to(self.device)
+
+    def quantizer(self):
+        """The decoder's RVQ, all the encoder needs of it: read alone (about 16 MB) unless the decoder is loaded."""
+        if self._decoder is not None:
+            return self._decoder.quantizer.to(self.device)
+        if self._quantizer is None:
+            from .vendor.heartcodec.models.flow_matching import build_quantizer
+
+            prefix = "flow_matching.vq_embed."
+            sd = load_folder_state(self.files.codec, torch.float32, strip="decoder.", only=prefix)
+            quantizer = build_quantizer(self._config())
+            quantizer.load_state_dict({k[len(prefix):]: v for k, v in sd.items()}, strict=True)
+            self._quantizer = quantizer.eval().requires_grad_(False)
+        return self._quantizer.to(self.device)
 
     def tokenize(self, wave: torch.Tensor, sample_rate: int) -> torch.Tensor:
         if self._encoder is None:
@@ -221,12 +195,13 @@ class HeartMuLaCodec:
 
             folder = self.files.encoder
             cfg_path = folder / "config.json" if (folder / "config.json").is_file() else folder / "encoder_config.json"
-            enc = HeartCodecEncoder(json.loads(cfg_path.read_text(encoding="utf-8")))
+            with unfilled_weights():
+                enc = HeartCodecEncoder(json.loads(cfg_path.read_text(encoding="utf-8")))
             sd = load_folder_state(folder, torch.float32, strip="encoder.")
             enc.load_state_dict(sd, strict=True)
             self._encoder = enc.eval()
         self._encoder.to(self.device)
-        return self._encoder.tokenize(wave, sample_rate, self.decoder().quantizer)
+        return self._encoder.tokenize(wave, sample_rate, self.quantizer())
 
     def detokenize(self, codes: torch.Tensor, steps: int) -> torch.Tensor:
         return self.decoder().detokenize(codes, num_steps=steps, disable_progress=True)
@@ -234,6 +209,15 @@ class HeartMuLaCodec:
     def release(self) -> None:
         self._decoder = None
         self._encoder = None
+        self._quantizer = None
+
+    def offload(self) -> None:
+        """Move the decoder to system RAM, freeing its VRAM (about 6 GB in float32), without dropping it: the next
+        detokenize moves it back instead of reading it again (render sets during training). The encoder is dropped."""
+        if self._decoder is not None:
+            self._decoder.to("cpu")
+        self._encoder = None
+        self._quantizer = None
 
 
 class HeartMuLaStage(Stage):
@@ -297,6 +281,10 @@ class HeartMuLaStage(Stage):
         fp = self.fingerprints()
         return [CacheField("codes", True, fp["codes"]), CacheField("prompt_ids", False, fp["prompt"])]
 
+    def entry_current(self, entry: dict, item: dict) -> bool:
+        """Whether build_cache would still give this cached entry."""
+        return mono_entry_current(entry, item)
+
     def sample_caption(self, item: dict) -> str:
         return custom_caption(item.get("caption", ""), item.get("custom_tag", ""),
                               item.get("tag_position", self.settings.tag_position))
@@ -318,7 +306,7 @@ class HeartMuLaStage(Stage):
             raise ValueError(f"{item.get('audio_path', 'the song')} gave no HeartCodec frames")
         ids = prompt_ids(self.tokenizer(), self.sample_caption(item), item.get("lyrics") or "")
         return {"codes": codes.to(torch.int32), "prompt_ids": torch.tensor(ids, dtype=torch.int32),
-                "song_length": int(codes.shape[1])}
+                "song_length": int(codes.shape[1]), "audio_rule": AUDIO_RULE}
 
     # ---- the model
     def _build_model(self) -> nn.Module:
@@ -439,31 +427,32 @@ class HeartMuLaStage(Stage):
         device = model.device
         folder = Path(out_dir) / f"step-{step:06d}"
         folder.mkdir(parents=True, exist_ok=True)
-        used: set[str] = set()
-        for prompt in prompts:
-            ids = prompt_ids(self.tokenizer(), str(prompt.get("caption") or ""), str(prompt.get("lyrics") or ""))
-            toks, mask, muq = prompt_rows(torch.tensor(ids))
-            gen = torch.Generator(device=device).manual_seed(int(seed))
-            torch.manual_seed(int(seed))  # HeartCodec's flow noise
-            with torch.no_grad():
-                codes = model.generate(toks[None].to(device), mask[None].to(device), muq,
-                                       max(1, int(round(float(seconds) * FRAME_RATE))), temperature=s.temperature,
-                                       topk=s.topk, cfg_scale=s.cfg_scale, generator=gen)
-                if codes.shape[1] == 0:
-                    codes = torch.zeros(8, 1, dtype=torch.long)
-                wave = self.codec().detokenize(codes, int(s.codec_steps)).float().cpu()
-            wave = wave[..., : int(codes.shape[1] / FRAME_RATE * SAMPLE_RATE)]
-            if wave.ndim == 1:
-                wave = wave[None]
-            base = re.sub(r"[^A-Za-z0-9._-]+", "_", str(prompt.get("name") or "")).strip("._") or "prompt"
-            name, n = base, 2
-            while name in used:
-                name, n = f"{base}_{n}", n + 1
-            used.add(name)
-            path = folder / f"{name}.wav"
-            sf.write(str(path), wave.T.numpy(), SAMPLE_RATE)
-            yield {"step": int(step), "name": name, "path": str(path),
-                   "seconds": round(wave.shape[-1] / SAMPLE_RATE, 2)}
+        try:
+            for prompt, name in zip(prompts, unique_names([p.get("name") for p in prompts])):
+                ids = prompt_ids(self.tokenizer(), str(prompt.get("caption") or ""), str(prompt.get("lyrics") or ""))
+                toks, mask, muq = prompt_rows(torch.tensor(ids))
+                gen = torch.Generator(device=device).manual_seed(int(seed))
+                torch.manual_seed(int(seed))  # HeartCodec's flow noise
+                with torch.no_grad():
+                    codes = model.generate(toks[None].to(device), mask[None].to(device), muq,
+                                           max(1, int(round(float(seconds) * FRAME_RATE))), temperature=s.temperature,
+                                           topk=s.topk, cfg_scale=s.cfg_scale, generator=gen)
+                    if codes.shape[1] == 0:
+                        codes = torch.zeros(8, 1, dtype=torch.long)
+                    wave = self.codec().detokenize(codes, int(s.codec_steps)).float().cpu()
+                wave = wave[..., : int(codes.shape[1] / FRAME_RATE * SAMPLE_RATE)]
+                if wave.ndim == 1:
+                    wave = wave[None]
+                path = folder / f"{name}.wav"
+                sf.write(str(path), wave.T.numpy(), SAMPLE_RATE)
+                yield {"step": int(step), "name": name, "path": str(path),
+                       "seconds": round(wave.shape[-1] / SAMPLE_RATE, 2)}
+        finally:  # also when the generator is closed early: the codec (about 6 GB) takes no part in training
+            if self.files is not None and self._codec is not None and hasattr(self._codec, "offload"):
+                self._codec.offload()
+                gc.collect()
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
 
     # ---- export
     def lora_pairs(self) -> dict[str, tuple[torch.Tensor, torch.Tensor]]:

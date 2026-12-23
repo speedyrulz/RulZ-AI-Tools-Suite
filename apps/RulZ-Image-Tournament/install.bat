@@ -51,9 +51,11 @@ exit /b 0
 :shortcut
 set "RULZ_LNK=%~1"
 powershell -NoProfile -Command "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:RULZ_LNK); $s.TargetPath = Join-Path $env:RULZ_INSTALL_DIR ($env:APP + '.exe'); $s.WorkingDirectory = $env:RULZ_INSTALL_DIR; $s.Description = 'Pick your favorite image, two at a time'; $s.Save()"
-if errorlevel 1 (
-    echo Couldn't create shortcut %RULZ_LNK%
-    exit /b 1
-)
-echo Added shortcut %RULZ_LNK%
+rem The path stays out of a ( ) block: one with a bracket in it, such as "OneDrive - Contoso (UK)", would end the block.
+if errorlevel 1 goto :shortcut_failed
+echo Added shortcut "%RULZ_LNK%"
 exit /b 0
+
+:shortcut_failed
+echo Couldn't create shortcut "%RULZ_LNK%"
+exit /b 1

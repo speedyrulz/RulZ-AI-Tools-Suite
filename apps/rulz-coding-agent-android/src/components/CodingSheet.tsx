@@ -4,11 +4,9 @@ import { summarizeCodingRun, scoreText } from '@shared/coding'
 import type { CodingKit, CodingRun, CodingState } from '@shared/types'
 import { errorMessage, invoke, on } from '../lib/api'
 import { activeRunLine, CODING_STATUS, isOldCodingError, OLD_CODING_MSG, phoneScoreLines, taskTitle } from '../lib/codingLogic'
-import { cn, formatDuration, relativeTime } from '../lib/format'
+import { baseName, cn, formatDuration, relativeTime } from '../lib/format'
 import { useLink } from '../stores/link'
 import { Badge, Sheet, Spinner } from './ui'
-
-const baseName = (p: string): string => p.split(/[\\/]/).filter(Boolean).at(-1) ?? p
 
 /**
  * Coding practice from the phone, read only: the scoreboard (model, settings, kit version, solved / tried per family)

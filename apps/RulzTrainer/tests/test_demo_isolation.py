@@ -26,6 +26,7 @@ sys.path.insert(0, str(APP / "scripts"))
 
 import demo_runs  # noqa: E402
 import webui  # noqa: E402
+import rulztrainer.quant  # noqa: E402,F401  (PyTorch loads Triton with it, whose first import starts a process of its own)
 
 from rulztrainer.app import api, jobs, security  # noqa: E402
 from rulztrainer.config import TrainConfig  # noqa: E402

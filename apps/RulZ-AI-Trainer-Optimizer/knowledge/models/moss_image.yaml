@@ -44,7 +44,7 @@ facts:
   - text: "Likeness varies more between seeds than on Krea 2 (use several seeds; one regular evaluates at LoRA strength 1.5). The last 10% of likeness against Krea 2 is unsolved as of late October; whose LoRAs win is disputed."
     confidence: DISP
     sources: [moss_eval_2026_11, moss_vs_krea_2026_11]
-  - text: "Automagic's effective LR on MOSS sank to about 5e-6 (and 'often 2e-6 after only 100 steps' on MOSS and FIBO for others); floors of 3e-5 up to 2.5e-4 and 1e-3 were reported to work. Automagic v4 climbs and 'fries' MOSS for one user and was closer to AdamW for another."
+  - text: "Automagic's effective LR on MOSS sank to about 5e-6 (and 'often 2e-6 after only 100 steps' on MOSS and FIBO for others); floors of 3e-5 up to 2.5e-4 and 1e-3 were reported to work. Automagic v4 climbed and 'fried' MOSS for one user and was closer to AdamW for another; the Trainer removed v4 in 4.159.0 and its replacement, Automagic 5, has never run on MOSS."
     confidence: CONF
     sources: [atk_automagic_floor_2026_10, moss_stackA_2026_10, atk_automagic4_2026_11]
   - text: "LoKr factor 4 (full-rank second factor) is the most common network among users with finished faces (at least five, 'my standard with other models, and seems to work well with moss too'); LoRA rank 32 and LoRA rank 8 also locked faces. Since mid-November two more users say LoKr works better than LoRA on MOSS for some things. One heavy user trains character LoKrs on blocks 24-41 only and style LoRAs on 0-33, found by training all blocks and reading where the change sat; that excludes block 22, which others found helps when trained."
@@ -267,10 +267,6 @@ adjust:
     set:
       crop_augment: {value: face+bust, why: "Close-ups for the face and head-and-shoulders crops between them and the whole photos.", confidence: DOC, sources: [doc_trainer_3_28]}
     note: "Base renders weak faces for small or distant people and blends faces in multi-character close-ups: include distant shots with the face still sharp."
-  - id: low_median_mp
-    when: {median_mp_max: 0.4}
-    set:
-      resolutions: {value: [0.25], why: "The photos are under 0.4 MP: training above their size only upscales them.", confidence: DOC, sources: [doc_trainer_3_28]}
   - id: no_captions
     when: {has_captions: false}
     set:
@@ -287,6 +283,10 @@ adjust:
       transformer_quant: {value: int8_convrot, why: "int8 halves the 10 GB model at under 1% error (the trainer's wizard picks it from 11 GB).", confidence: DOC, sources: [doc_trainer_3_28]}
       resolutions: {value: [0.25, 0.5], why: "The wizard drops to 0.5 MP under 12 GB; smaller buckets keep the step small (512-only is poor, so 768 is kept).", confidence: DOC, sources: [doc_trainer_3_28, moss_buckets_2026_10]}
     note: "Not run on a 16 GB card here. Under 11 GB the trainer uses NVFP4 for the transformer."
+  - id: low_median_mp
+    when: {median_mp_max: 0.4}
+    set:
+      resolutions: {value: [0.25], why: "The photos are under 0.4 MP: training above their size only upscales them.", confidence: DOC, sources: [doc_trainer_3_28]}
 evaluate:
   strength: "1.0; some users judge at 1.5 because seed variance is high. Small deltas can vanish on int8 ComfyUI weights."
   sampler: "Base (not SFT), no turbo LoRA; er_sde or bong_tangent. If a LoRA looks like horror at about 60% likeness try skipping layer 26 (sometimes 22 or 24) on the uncond pass, but not layer 22 if you trained it."

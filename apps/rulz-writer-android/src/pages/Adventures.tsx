@@ -1,7 +1,7 @@
 import { ArrowLeft, MoreVertical, Plus } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
-import type { AdventureSetup, AdventureStarter } from '@shared/adventure'
+import type { Adventure, AdventureSetup, AdventureStarter } from '@shared/adventure'
 import type { PhoneModel } from '@shared/phone'
 import { ModelPicker } from '../components/ModelPicker'
 import type { NovelProjectSummary } from '@shared/novel'
@@ -82,12 +82,28 @@ export function SetupFields({ setup, setSetup, models, full = false }: {
   )
 }
 
+/** Opens an adventure from the list. It may answer late: the app goes to it only when the list is still on screen. */
+export async function openFromList(id: string): Promise<void> {
+  if (!(await useAdventure.getState().open(id))) return
+  const ui = useUi.getState()
+  if (ui.view === 'adventures') ui.go('adventure-play')
+  else useAdventure.getState().close()
+}
+
+/** Shows an adventure that was just created. close() drops one still being opened, which would replace it. */
+export function showCreated(adventure: Adventure): void {
+  useAdventure.getState().close()
+  useAdventure.setState({ adventure, position: adventure.currentId })
+}
+
 export function Adventures() {
-  const { list, error, load, open, update } = useAdventure()
+  const { list, error, load, update } = useAdventure()
   const go = useUi((s) => s.go)
   const [rename, setRename] = useState<string | null>(null)
   const [title, setTitle] = useState('')
   useEffect(() => { void load() }, [load])
+  // An adventure still being opened is given up when the list is left for anything but playing it.
+  useEffect(() => () => { if (useUi.getState().view !== 'adventure-play') useAdventure.getState().close() }, [])
   return (
     <div className="flex h-full flex-col">
       <TopBar>
@@ -105,7 +121,7 @@ export function Adventures() {
             <div key={item.id} className="flex items-center rounded-2xl border border-border bg-panel">
               <button
                 className="min-h-16 min-w-0 flex-1 p-4 text-left"
-                onClick={() => void open(item.id).then((ok) => ok && go('adventure-play'))}
+                onClick={() => void openFromList(item.id)}
               >
                 <span className="block font-medium">{item.title} {item.ended && <Badge>Ended</Badge>}</span>
                 <span className="block text-sm text-faint">
@@ -169,9 +185,7 @@ export function AdventureNew() {
     setBusy(true)
     try {
       const adventure = await link.invoke('adventure:create', setup, fromProject ? folder : null)
-      useAdventure.setState({
-        adventure, position: adventure.currentId, jobs: {}, ownJobs: [], followedJobs: [], otherNode: null
-      })
+      showCreated(adventure)
       go('adventure-play')
       await useAdventure.getState().play({ adventureId: adventure.id, parentId: null, input: { kind: 'start' } })
     } catch (e) {

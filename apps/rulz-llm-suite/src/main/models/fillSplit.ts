@@ -133,7 +133,7 @@ export function fillBudgets(freeBytes: number[], main: number, capBytes: number 
  * from an over-full GPU to the one with the most room until each fits (or nothing more can move). Layers can differ a lot in
  * size, so when that does not settle (seen with four GPUs), the other GPUs are packed one after the other instead (packOthers).
  */
-function allocate(costs: FillCosts, free: number[], budgets: number[], main: number, n: number, k: number): Allocation {
+function allocate(costs: FillCosts, free: number[], budgets: number[], main: number, n: number, k: number, chosenOnly = false): Allocation {
   const g = budgets.length
   const others = [...Array(g).keys()].filter((i) => i !== main)
   const counts = Array.from({ length: g }, () => 0)
@@ -155,7 +155,7 @@ function allocate(costs: FillCosts, free: number[], budgets: number[], main: num
     othersOk: others.every((i) => c[i] === 0 || b[i] <= budgets[i])
   })
   const shared = rate(counts, bytes)
-  if (feasibleAt(shared) || others.length < 2) return shared
+  if (feasibleAt(shared) || others.length < 2 || (chosenOnly && shared.chosenOk)) return shared
   const packed = packOthers(costs, budgets, main, n, k)
   return packed ? rate(packed, costs.bytes(packed)) : shared
 }
@@ -220,7 +220,7 @@ function bestFor(costs: FillCosts, free: number[], budgets: number[], main: numb
   let hi = n
   while (lo < hi) {
     const mid = Math.ceil((lo + hi) / 2)
-    if (allocate(costs, free, budgets, main, n, mid).chosenOk) lo = mid
+    if (allocate(costs, free, budgets, main, n, mid, true).chosenOk) lo = mid
     else hi = mid - 1
   }
   return allocate(costs, free, budgets, main, n, lo)

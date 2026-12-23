@@ -45,6 +45,12 @@ export function sciText(v: number | null | undefined): string {
   return `${m}e${sign}${e.replace(/^[+-]/, '').padStart(2, '0')}`
 }
 
+/** sciText with one digit after the point: "2.3e-04". */
+export function sciShort(v: number): string {
+  const [m, e] = v.toExponential(1).split('e')
+  return `${m}e${e.startsWith('-') ? '-' : '+'}${e.replace(/^[+-]/, '').padStart(2, '0')}`
+}
+
 /** One decimal, "n/a" when there is no number (the classic's likeness text, without a percent sign unless asked). */
 export function oneDecimal(v: number | null | undefined, suffix = ''): string {
   return v == null || !Number.isFinite(v) ? 'n/a' : `${v.toFixed(1)}${suffix}`

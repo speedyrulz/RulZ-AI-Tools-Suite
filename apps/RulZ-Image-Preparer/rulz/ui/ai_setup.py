@@ -6,12 +6,9 @@ from __future__ import annotations
 
 import importlib
 import importlib.metadata
-import http.client
 import re
 import sys
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 from PySide6.QtCore import QProcess, QThread, Signal
@@ -79,6 +76,11 @@ class _Download(QThread):
 
     def _fetch(self, url: str, part: Path, size: int, base: int, total: int):
         """Gets url into part (resuming a part already there) until it holds `size` bytes."""
+        # Here, not at the top: only this one-time download needs them, and they took ~55 ms of every start.
+        import http.client
+        import urllib.error
+        import urllib.request
+
         last_new_byte = time.monotonic()
         fails = 0
         restarts = 0
@@ -275,7 +277,16 @@ class _SetupDialog(QDialog):
             lambda: self.log.appendPlainText(bytes(self._proc.readAllStandardOutput()).decode(errors="replace").rstrip())
         )
         self._proc.finished.connect(self._install_done)
+        self._proc.errorOccurred.connect(self._install_error)
         self._proc.start(_python_exe(), ["-m", "pip", "install", "--progress-bar", "off", *self._pip.pop(0)])
+
+    def _install_error(self, error):
+        """Python itself could not be started (blocked, or gone): `finished` never comes then, and the window said
+        "Installing…" for good. After any other error it does come."""
+        if error != QProcess.FailedToStart or self._stopped or self._proc is None:
+            return
+        reason, self._proc = self._proc.errorString(), None
+        self._fail(f"Installing {self.packages_label} failed: Python could not be started ({reason}).")
 
     def _install_done(self, code, _status):
         self._proc = None
@@ -335,6 +346,23 @@ class _SetupDialog(QDialog):
                 if dl.isFinished() and dl in _orphans:  # it ended before the line above: nothing will remove it
                     _orphans.remove(dl)
         super().reject()
+
+    def done(self, r):
+        # The download's last signal came from inside its run(): it must have ended before this window, which holds
+        # it, is deleted (see _set_up). One that Cancel left running is held by _orphans instead.
+        if self._dl is not None and self._dl not in _orphans:
+            self._dl.wait()
+        super().done(r)
+
+
+def _set_up(dialog: type[_SetupDialog], parent) -> bool:
+    """Run a setup window; True when it finished. Deleted afterwards: it is the main window's child, and each one
+    opened (also a cancelled one) stayed in memory until the app closed."""
+    dlg = dialog(parent)
+    try:
+        return dlg.exec() == QDialog.Accepted
+    finally:
+        dlg.deleteLater()
 
 
 class AISetupDialog(_SetupDialog):
@@ -403,7 +431,7 @@ def ensure_ready(parent) -> bool:
     """True when Best quality can run; otherwise offers the setup and returns its outcome."""
     if ai_jpeg.status() == ai_jpeg.READY:
         return True
-    return AISetupDialog(parent).exec() == QDialog.Accepted and ai_jpeg.status() == ai_jpeg.READY
+    return _set_up(AISetupDialog, parent) and ai_jpeg.status() == ai_jpeg.READY
 
 
 def cpu_warning() -> str:
@@ -419,4 +447,4 @@ def ensure_crop_ready(parent) -> bool:
     """True when Auto crop can run; otherwise offers the setup and returns its outcome."""
     if ai_mask.status() == ai_mask.READY:
         return True
-    return CropSetupDialog(parent).exec() == QDialog.Accepted and ai_mask.status() == ai_mask.READY
+    return _set_up(CropSetupDialog, parent) and ai_mask.status() == ai_mask.READY

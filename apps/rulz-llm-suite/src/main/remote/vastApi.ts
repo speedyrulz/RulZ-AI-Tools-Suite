@@ -92,6 +92,12 @@ export function cleanOfferFilter(raw: unknown): OfferFilter {
   const n = (v: unknown, d: number, lo: number, hi: number): number => clamp(num(v) ?? d, lo, hi)
   const maxDph = r.maxDollarsPerHour === null ? null : num(r.maxDollarsPerHour)
   const gpuName = str(r.gpuName, 60)
+  const nr = isObject(r.ninfer) ? r.ninfer : null
+  const ninferGpu = nr ? str(nr.gpuName, 60) : ''
+  const ninfer =
+    nr && ninferGpu && /^[A-Za-z0-9 _.+-]+$/.test(ninferGpu)
+      ? { gpuName: ninferGpu, minCuda: n(nr.minCuda, 13.1, 12, 99), minRamGb: n(nr.minRamGb, 0, 0, 4000) }
+      : undefined
   return {
     minVramGb: n(r.minVramGb, 24, 1, 2000),
     gpuName: /^[A-Za-z0-9 _.+-]*$/.test(gpuName) ? gpuName : '',
@@ -100,7 +106,8 @@ export function cleanOfferFilter(raw: unknown): OfferFilter {
     diskGb: Math.round(n(r.diskGb, 60, 10, 4000)),
     minReliability: n(r.minReliability, 0.98, 0, 1),
     minInetDownMbps: n(r.minInetDownMbps, 200, 0, 100_000),
-    sort: OFFER_SORTS.find((s) => s === r.sort) ?? 'price'
+    sort: OFFER_SORTS.find((s) => s === r.sort) ?? 'price',
+    ...(ninfer ? { ninfer } : {})
   }
 }
 
@@ -133,6 +140,14 @@ export function offerSearchBody(filter: OfferFilter): Record<string, unknown> {
   }
   if (f.maxDollarsPerHour !== null) body.dph_total = { lte: f.maxDollarsPerHour }
   if (f.gpuName) body.gpu_name = { eq: f.gpuName }
+  if (f.ninfer) {
+    // NInfer is built for one GPU and needs a CUDA 13 driver (docs/ninfer-rental-plan.md, section 3.2); it overrides the
+    // GPU typed in the dialog. One GPU: NInfer runs one engine on one device.
+    body.gpu_name = { eq: f.ninfer.gpuName }
+    body.cuda_max_good = { gte: f.ninfer.minCuda }
+    body.num_gpus = { eq: 1 }
+    if (f.ninfer.minRamGb > 0) body.cpu_ram = { gte: Math.round(f.ninfer.minRamGb * 1000) }
+  }
   return body
 }
 

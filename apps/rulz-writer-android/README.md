@@ -56,6 +56,7 @@ choose a path or type an action, and use the map to return to earlier passages. 
   phone's own voice. The bar above the buttons has the speed and **Stop**; reading stops when you leave the scene or
   the app. The phone needs a text-to-speech voice (Android's settings, Text-to-speech).
 - **Quick notes** (0.17.0): share text from any app to RulZ Writer, or long-press the app icon and tap **Quick note**.
+  A shared plain text file (UTF-8, up to 1 MB) becomes a note too (0.20.0).
   Pick the project and the Bible entry (an entry called Inbox by default, made when needed); the note is added at
   the end with the date and time. When the computer can't be reached, the note waits on the phone and is added when
   it is back; the Projects page shows the notes still waiting. The note screen opens on top of what you were doing,
@@ -202,11 +203,15 @@ that source), or with the phone plugged in and USB debugging on: `adb install -r
 Set `ANDROID_HOME` to the SDK folder, or create `android/local.properties` with
 `sdk.dir=C:\\Users\\you\\AppData\\Local\\Android\\Sdk`. To work on it in Android Studio: `npx cap open android`.
 
+The APK isn't debuggable, so Android can compile it ahead of time. To attach a debugger, or `chrome://inspect` to the
+page, make a debuggable one: `node scripts/gradle.mjs assembleDebug -PdevBuild` after `npm run android:sync` (in Android
+Studio, add `devBuild=true` to your own `~/.gradle/gradle.properties`).
+
 ## Releasing
 
 Bump `version` in `package.json` and `package-lock.json` (both places) and `versionName` (and `versionCode`, by one)
 in `android/app/build.gradle`; they must agree. (`npm run android:release` makes an unsigned release build; the
-published APK is the signed debug build.) Pushing the tag `writer-android-v<version>` makes the suite's Apps workflow build the APK and publish it
+published APK is the signed debug build, not debuggable.) Pushing the tag `writer-android-v<version>` makes the suite's Apps workflow build the APK and publish it
 as `RulZ-Writer-<version>.apk` on a release; the launcher's QR code then points to it.
 
 ## Development

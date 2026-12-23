@@ -86,17 +86,19 @@
    "attn_localize_layers": "",
    "attn_localize_weight": 0.05,
    "audio_loss_weight": 1.0,
+   "audio_preservation_every": 1,
+   "audio_preservation_weight": 0.0,
    "automagic_clip_threshold": 1.0,
-   "automagic_compile_slabs": false,
+   "automagic_depth_rates": false,
+   "automagic_momentum": 0.0,
    "automagic_groups": "single",
    "automagic_lr_reset": false,
    "automagic_lr_reset_to": 0.0,
    "automagic_max_lr": 0.001,
-   "automagic_max_lr_change": 0.05,
    "automagic_min_lr": 2e-05,
    "automagic_polarity_history": 8,
-   "automagic_sensitivity_quantile": 0.9,
-   "automagic_vote": "graded",
+   "automagic_taper": 0.0,
+   "automagic_taper_to": 0.0,
    "background_kept": "all",
    "background_loss_weight": 0.3,
    "batch_size": 1,
@@ -171,6 +173,7 @@
    "face_scale_curve": 1.5,
    "face_scale_span": 1.35,
    "face_weight": 0.7,
+   "ffn_chunk_rows": 0,
    "finetune": false,
    "finetune_anchor": 0.01,
    "finetune_extract_ranks": "64",
@@ -227,6 +230,7 @@
    "keel_face_gain_max": 2.0,
    "keel_gauge": true,
    "keel_gauge_eps": 0.01,
+   "keel_history": 0.0,
    "keel_lookahead": false,
    "keel_lookahead_grace": 2,
    "keel_lookahead_holdout": false,
@@ -10903,6 +10907,7 @@
     "notices": [["info", "Region-weighted loss reset: not available for Wan 2.2 T2V-A14B"]],
     "recs": {
      "block_swap": [0, "Wan 2.2 A14B swaps its two 14B experts whole; block swap is not available"],
+     "isolation": "<gone>",
      "optimizer": ["adamw8bit", "AdamW8bit is ai-toolkit's documented choice for Wan 2.2 A14B. Keel is allowed and keeps a sensitivity reference per expert, but is untested on A14B"],
      "probe_steps": [4, "fast probes with the turbo LoRA"],
      "region_weights": "<gone>",
@@ -10921,6 +10926,7 @@
     },
     "rows": {
      "block_swap": "Wan 2.2 A14B swaps its two 14B experts whole; block swap is not available.",
+     "isolation": "<gone>",
      "probe_steps": "Recommended: 4. Fast probes with the turbo LoRA.",
      "resolutions": "Recommended: 1 MP. 1 MP (1024x1024) is the size the model was trained at.",
      "sample_steps": "What high_noise_model.safetensors, the model's turbo LoRA, is made for.",
@@ -10988,6 +10994,7 @@
    {
     "recs": {
      "block_swap": [0, "the model fits 24 GB as it is; swapping only slows the steps"],
+     "isolation": [false, "needs a trigger word to isolate"],
      "optimizer": ["adamw8bit", "AdamW with 8-bit state: the same results as adamw with less memory"],
      "probe_steps": [8, "fast probes with the turbo LoRA"],
      "sample_steps": [8, "what ltx-2.5-22b-distilled-lora-450-bf16.safetensors, the model's turbo LoRA, is made for"],
@@ -11002,6 +11009,7 @@
     },
     "rows": {
      "block_swap": "The model fits 24 GB as it is; swapping only slows the steps.",
+     "isolation": "Needs a trigger word to isolate.",
      "probe_steps": "Recommended: 8. Fast probes with the turbo LoRA.",
      "sample_steps": "What ltx-2.5-22b-distilled-lora-450-bf16.safetensors, the model's turbo LoRA, is made for.",
      "text_encoder_quant": "Gemma 4 Unified (~24 GB; needs transformers 5.14.1+; runs only during caption caching) runs in bf16 from 32 GB, else int8 ConvRot.",
@@ -12210,7 +12218,7 @@
      "timestep_shift": [1.0, "leave it at 1: the reference timesteps already shift by the picture's size, and this setting would be applied on top of it"]
     },
     "review": {
-     "issues": [["info", "Downloads on start (cached after the first run): ideogram_4.6_int8_convrot.safetensors, qwen3vl_8b_int8_convrot.safetensors, flux2-vae.safetensors, fizgig_ideogram_4.6_training_adapter.safetensors"], ["warning", "Probes render in 8 steps without a turbo LoRA, so they come out unfinished and their likeness scores mean little. Set a turbo LoRA or raise the probe steps (Samples & probes page, Advanced)."]],
+     "issues": [["info", "Downloads on start (cached after the first run): ideogram_4.6_int8_convrot.safetensors, qwen3vl_8b_int8_convrot.safetensors, flux2-vae.safetensors, fizgig_ideogram_4.6_training_adapter_v2.safetensors"], ["warning", "Probes render in 8 steps without a turbo LoRA, so they come out unfinished and their likeness scores mean little. Set a turbo LoRA or raise the probe steps (Samples & probes page, Advanced)."]],
      "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "1 MP"], ["Training", "4000 steps, batch 1, lr 1e-05, adamw, LoRA rank 128 / alpha 128"], ["Model", "Ideogram-4.6 (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoRA, rank 128, alpha 128"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "12 steps, CFG 1, plain model"], ["Options", "reference timesteps, weight average 0.98"], ["Experimental", "none"], ["Saving", "every 500 steps; samples every 500 steps (3 prompts)"], ["Likeness", "face focus: references from your photos (face and body), likeness check every 25 steps"]]
     },
     "rows": {
@@ -12591,7 +12599,7 @@
      "timestep_shift": [1.0, "leave it at 1: the reference timesteps already shift by the picture's size, and this setting would be applied on top of it"]
     },
     "review": {
-     "issues": [["info", "Downloads on start (cached after the first run): ideogram_4.6_int8_convrot.safetensors, qwen3vl_8b_int8_convrot.safetensors, flux2-vae.safetensors, fizgig_ideogram_4.6_training_adapter.safetensors"], ["warning", "Probes render in 8 steps without a turbo LoRA, so they come out unfinished and their likeness scores mean little. Set a turbo LoRA or raise the probe steps (Samples & probes page, Advanced)."]],
+     "issues": [["info", "Downloads on start (cached after the first run): ideogram_4.6_int8_convrot.safetensors, qwen3vl_8b_int8_convrot.safetensors, flux2-vae.safetensors, fizgig_ideogram_4.6_training_adapter_v2.safetensors"], ["warning", "Probes render in 8 steps without a turbo LoRA, so they come out unfinished and their likeness scores mean little. Set a turbo LoRA or raise the probe steps (Samples & probes page, Advanced)."]],
      "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "1 MP"], ["Training", "4000 steps, batch 1, lr 1e-05, adamw, LoRA rank 128 / alpha 128"], ["Model", "Ideogram-4.6 (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoRA, rank 128, alpha 128"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "12 steps, CFG 1, plain model"], ["Options", "reference timesteps, weight average 0.98"], ["Experimental", "none"], ["Saving", "every 500 steps; samples every 500 steps (3 prompts)"], ["Likeness", "face focus: references from your photos (face and body), likeness check every 25 steps"]]
     },
     "rows": {
@@ -12661,7 +12669,7 @@
      "block_swap": [0, "the model fits 24 GB as it is (counting 0.4 GB more for the rank-24 LoRA, its gradients and adamw state and weight average than a default rank-16 LoRA's); swapping only slows the steps"]
     },
     "review": {
-     "issues": [["info", "Downloads on start (cached after the first run): ideogram_4.6_int8_convrot.safetensors, qwen3vl_8b_int8_convrot.safetensors, flux2-vae.safetensors, fizgig_ideogram_4.6_training_adapter.safetensors"], ["warning", "Probes render in 8 steps without a turbo LoRA, so they come out unfinished and their likeness scores mean little. Set a turbo LoRA or raise the probe steps (Samples & probes page, Advanced)."]],
+     "issues": [["info", "Downloads on start (cached after the first run): ideogram_4.6_int8_convrot.safetensors, qwen3vl_8b_int8_convrot.safetensors, flux2-vae.safetensors, fizgig_ideogram_4.6_training_adapter_v2.safetensors"], ["warning", "Probes render in 8 steps without a turbo LoRA, so they come out unfinished and their likeness scores mean little. Set a turbo LoRA or raise the probe steps (Samples & probes page, Advanced)."]],
      "rows": [["Job", "my_lora  ->  output/my_lora/"], ["Dataset", "alice: 40 images, 40 captioned"], ["Trigger word", "(none)"], ["Resolution", "1 MP"], ["Training", "4000 steps, batch 1, lr 1e-05, adamw, LoRA rank 24 / alpha 24"], ["Model", "Ideogram-4.6 (single files, downloaded on start)"], ["GPUs", "single GPU (cuda:0); model quant auto, text encoder quant auto"], ["Adapter", "LoRA, rank 24, alpha 24"], ["Memory", "gradient checkpointing on; no block swap"], ["Previews", "12 steps, CFG 1, plain model"], ["Options", "reference timesteps, weight average 0.98"], ["Experimental", "none"], ["Saving", "every 500 steps; samples every 500 steps (3 prompts)"], ["Likeness", "face focus: references from your photos (face and body), likeness check every 25 steps"]]
     },
     "rows": {

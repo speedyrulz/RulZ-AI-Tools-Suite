@@ -8,8 +8,8 @@ const CATALOG_DIR = join(__dirname, '..', 'catalog')
 describe('categories', () => {
   const idsIn = (name: string): string[] => CATALOG.filter((a) => a.category === name).map((a) => a.id)
 
-  it('lists the seven categories in this order', () => {
-    expect(CATEGORIES.map((c) => c.name)).toEqual(['Training', 'Datasets', 'Models', 'Images', 'Video', 'LLM', 'ComfyUI'])
+  it('lists the eight categories in this order', () => {
+    expect(CATEGORIES.map((c) => c.name)).toEqual(['Training', 'Datasets', 'Models', 'Images', 'Video', 'LLM', 'ComfyUI', 'Files'])
   })
 
   it.each([
@@ -19,7 +19,8 @@ describe('categories', () => {
     ['Images', ['image-organizer', 'image-tournament', 'rulz-image-crawler', 'image-grid', 'pose-match']],
     ['Video', ['clip-extractor']],
     ['LLM', ['llm-suite', 'coding-agent']],
-    ['ComfyUI', ['comfyui-launcher', 'model-merger', 'rulz-studio', 'workflow-to-bucket']]
+    ['ComfyUI', ['comfyui-launcher', 'model-merger', 'rulz-studio', 'workflow-to-bucket']],
+    ['Files', ['file-manager']]
   ])('%s holds exactly these apps', (name, ids) => {
     expect(idsIn(name).sort()).toEqual([...ids].sort())
     expect(idsIn(name)).toHaveLength(ids.length)
@@ -52,11 +53,19 @@ describe('catalog', () => {
     expect(read(join(CATALOG_DIR, id, 'README.md')) === own, `run: npm run sync-catalog ${id}`).toBe(true)
   })
 
+  it('asks for the Python that Trainer Optimizer needs', () => {
+    // It said 3.10 while the app's NiceGUI needs 3.11, so the app did not start with the Python the launcher accepted.
+    const app = CATALOG.find((a) => a.id === 'trainer-optimizer')!
+    const project = readFileSync(join(CATALOG_DIR, '..', app.path, 'pyproject.toml'), 'utf8')
+    const needed = /^requires-python\s*=\s*">=([\d.]+)/m.exec(project)?.[1]
+    expect(app.requirements.find((r) => r.id === 'python')?.minVersion).toBe(needed)
+  })
+
   it.each(CATALOG.map((a) => [a.id, a] as const))('%s has valid install patterns', (_id, app) => {
     const spec = app.install
     if (spec.kind !== 'source') {
       // A file name built from the pattern ("[\\d.]+" -> "1.2.3") must match it; a lost backslash breaks this.
-      const sample = spec.asset.replace('[\\d.]+', '1.2.3').replace(/\\./g, '.').replace(/^\^|\$$/g, '')
+      const sample = spec.asset.replace('[\\d.]+', '1.2.3').replace(/\(\?:([^|)]+)[^)]*\)/g, '$1').replace(/\\./g, '.').replace(/^\^|\$$/g, '')
       expect(new RegExp(spec.asset, 'i').test(sample), sample).toBe(true)
     }
     for (const c of app.components ?? []) for (const p of c.assets) expect(() => new RegExp(p)).not.toThrow()

@@ -2,7 +2,8 @@
 
 State badge (word and icon), progress, train-loss and held-out charts, tokens per second, memory as numbers against the
 limit, time left, the log tail, **Stop** (writes STOP: the trainer finishes the step, saves, exports and ends),
-**Resume** for a stopped, failed or interrupted run (`--resume`), checkpoints and exports, and the earlier runs.
+**Resume** for a stopped, failed or interrupted run (`--resume`), checkpoints and exports, and the earlier runs. A run
+started outside this WebUI (the command line) shows as running, by its folder's lock (rulzllm/runlock.py).
 
 The helpers at the top are pure (no NiceGUI elements), so the tests call them with a status dict.
 """
@@ -16,11 +17,13 @@ from typing import Any
 
 from nicegui import ui
 
+from ..runlock import is_held
 from . import state
-from .export_page import check_lines, checkpoint_rows
+from .export_page import EFFECT_TOO_SMALL, check_lines, checkpoint_rows
 from .frame import STATUS, StatusBadge, frame, notify_error, notify_ok, open_folder
-from .jobs import (ACTIVE_STATES, CONSOLE_FILE, LOG_FILE, JobError, display_state, list_checkpoints, list_exports,
-                   list_runs, read_json, read_status, run_folder_target, safe_relative, tail_lines)
+from .jobs import (ACTIVE_STATES, CONSOLE_FILE, LOG_FILE, JobError, display_state, has_resume_point, list_checkpoints,
+                   list_exports,
+                   list_runs, read_json, read_status, request_stop, run_folder_target, safe_relative, tail_lines)
 from .theme import button
 from .train_page import card_label, memory_text, mode_name
 from .widgets import card, page_title
@@ -501,8 +504,11 @@ def error_messages(status: dict | None, last_exit: dict | None, log_text: str = 
                    "page to try again.")
     lc = st.get("logits_check")
     if isinstance(lc, dict) and lc.get("passed") is False:
-        out.append("The logits check failed: the GGUF adapter does not match the PEFT adapter. The PEFT folder is "
-                   "still valid.")
+        if check_lines(lc)[0] == EFFECT_TOO_SMALL:
+            out.append(EFFECT_TOO_SMALL + " The PEFT folder is still valid.")
+        else:
+            out.append("The logits check failed: the GGUF adapter does not match the PEFT adapter. The PEFT folder is "
+                       "still valid.")
     if last_exit and last_exit.get("exit_code") not in (0, None) and not last_exit.get("forced"):
         lines = (log_text or "").splitlines()
         marks = [i for i, ln in enumerate(lines) if ln.startswith("--- ")]  # a resume starts a new section
@@ -538,7 +544,10 @@ def checkpoint_text(status: dict | None, job_dir: str | Path) -> str:
 
 
 def can_resume(display: str, running: bool, job_dir: Path | None) -> bool:
-    return bool(job_dir) and not running and display in RESUMABLE and bool(list_checkpoints(job_dir))
+    """Whether Resume is offered: not while a job of this WebUI runs, nor while a trainer started elsewhere (the command
+    line, another WebUI) holds this run's folder."""
+    return bool(job_dir) and not running and display in RESUMABLE and has_resume_point(job_dir) \
+        and not is_held(job_dir)
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -662,7 +671,12 @@ def build() -> None:
             ui.navigate.to("/compare")
 
         def do_stop() -> None:
-            if st.jobs.request_stop():
+            job_dir = view["dir"]
+            ours = st.jobs.is_running() and st.jobs.current_job_dir() == job_dir
+            if job_dir is not None and not ours and is_held(job_dir):  # started outside this WebUI: STOP works the same
+                request_stop(job_dir)
+                notify_ok("Stop requested. The trainer finishes the step, saves and ends.")
+            elif st.jobs.request_stop():
                 notify_ok("Stop requested. The trainer finishes the step, saves and ends.")
             else:
                 notify_error("No training job is running.")
@@ -724,27 +738,47 @@ def build() -> None:
                 for k, rel in status["exports"].items():
                     path_row(files_box, str(k).replace("_", " ").capitalize(), job_dir, rel)
 
+        run_rows: dict[str, dict[str, Any]] = {}  # path -> the row's elements
+
         def fill_runs(active_dir: Path | None) -> None:
             runs = list_runs(st.output_root())
-            runs_box.clear()
-            with runs_box:
-                if not runs:
-                    ui.label("No runs in the output folder yet.").classes("rz-hint")
-                for r in runs:
-                    path = Path(r["path"])
-                    is_active = st.jobs.is_running() and st.jobs.current_job_dir() == path
-                    value = display_state(read_status(path), is_active, (st.jobs.record() or {}).get("started")
-                                          if is_active else None)
-                    with ui.row().classes("w-full items-center gap-3 no-wrap"):
-                        ui.label(r["name"]).classes("rulz-mono w-64 ellipsis")
-                        word, icon, tone = STATUS.get(value, STATUS["none"])
-                        with ui.row().classes(f"rz-status items-center gap-1 no-wrap {tone} w-40"):
-                            ui.icon(icon).classes("text-base")
-                            ui.label(word)
-                        ui.label(f"step {r['step']} of {r['steps']}").classes("text-sm rz-num w-32")
-                        ui.label(fmt_when(r["updated"])).classes("text-sm rulz-muted w-40")
-                        ui.space()
-                        button("Open", icon="open_in_new", on_click=lambda _e=None, p=r["path"]: open_run(p))
+            running_dir = st.jobs.current_job_dir() if st.jobs.is_running() else None
+            started = (st.jobs.record() or {}).get("started") if running_dir is not None else None
+            paths = [r["path"] for r in runs]
+            if view.get("run_paths") != paths:  # rows are made again only when a run came, went or moved up
+                view["run_paths"] = paths
+                run_rows.clear()
+                runs_box.clear()
+                with runs_box:
+                    if not runs:
+                        ui.label("No runs in the output folder yet.").classes("rz-hint")
+                    for r in runs:
+                        with ui.row().classes("w-full items-center gap-3 no-wrap"):
+                            ui.label(r["name"]).classes("rulz-mono w-64 ellipsis")
+                            cells = run_rows[r["path"]] = {"state": None, "tone": ""}
+                            with ui.row().classes("rz-status items-center gap-1 no-wrap w-40") as cells["box"]:
+                                pass
+                            cells["step"] = ui.label("").classes("text-sm rz-num w-32")
+                            cells["when"] = ui.label("").classes("text-sm rulz-muted w-40")
+                            ui.space()
+                            button("Open", icon="open_in_new", on_click=lambda _e=None, p=r["path"]: open_run(p))
+            for r in runs:
+                path = Path(r["path"])
+                is_active = running_dir == path
+                # a run started outside this WebUI holds its folder's lock: looked at only when it matters
+                outside = not is_active and r["state"] in ACTIVE_STATES and is_held(path)
+                value = display_state(r["status"], is_active or outside, started if is_active else None)
+                cells = run_rows[r["path"]]
+                if cells["state"] != value:
+                    word, icon, tone = STATUS.get(value, STATUS["none"])
+                    cells["box"].classes(remove=cells["tone"], add=tone)
+                    cells["box"].clear()
+                    with cells["box"]:
+                        ui.icon(icon).classes("text-base")
+                        ui.label(word)
+                    cells.update(state=value, tone=tone)
+                cells["step"].set_text(f"step {r['step']} of {r['steps']}")
+                cells["when"].set_text(fmt_when(r["updated"]))
 
         def tick() -> None:
             job_dir = current_target(st)
@@ -765,11 +799,12 @@ def build() -> None:
                 return
             status = read_status(job_dir)
             rec = (st.jobs.record() or {}) if is_active else {}
-            shown = display_state(status, running, rec.get("started") if running else None)
+            outside = not running and is_held(job_dir)  # it trains, but this WebUI did not start it
+            shown = display_state(status, running or outside, rec.get("started") if running else None)
             run_label.set_text(Path(job_dir).name)
             badge.set(shown)
-            stop_btn.set_visibility(running)
-            stop_hint.set_visibility(running)
+            stop_btn.set_visibility(running or outside)
+            stop_hint.set_visibility(running or outside)
             resume_btn.set_visibility(can_resume(shown, running_job, job_dir))
             resume_btn.set_enabled(not running_job)
             folder_btn.set_visibility(Path(job_dir).is_dir())
@@ -913,7 +948,7 @@ def build() -> None:
             # problems and notes
             console_text = tail_lines(Path(job_dir) / CONSOLE_FILE, LOG_LINES)
             log_text = tail_lines(Path(job_dir) / LOG_FILE, LOG_LINES) or console_text  # train.log is the trainer's own
-            last_exit = st.jobs.last_exit() if is_active else None
+            last_exit = st.jobs.last_exit() if is_active and not outside else None
             banner_msgs = tuple(error_messages(status, last_exit, console_text or log_text))
             if view.get("banner_key") != banner_msgs:  # rebuilt only when a message changed, not every second
                 view["banner_key"] = banner_msgs

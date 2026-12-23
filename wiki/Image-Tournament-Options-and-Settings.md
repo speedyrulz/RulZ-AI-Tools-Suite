@@ -47,6 +47,7 @@ Settings and your tournament progress are saved in `%APPDATA%\RulZ Image Tournam
 
 - `settings.ini` holds your options (including the Loser choice, the Losers folder and Side by Side or Split), the window position and the look.
 - `tournament.txt` holds the tournament in progress, so it can be resumed.
+- `startup.profile` is a note .NET keeps to start the app faster. It is made again if you delete it.
 
 To remove them, run `uninstall.bat` and answer **y** when it asks, or just delete that folder.
 

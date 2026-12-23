@@ -1,5 +1,5 @@
 import { Crosshair, EyeOff, ListChecks, Play, ScanSearch, Square } from 'lucide-react'
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import { toast } from 'sonner'
 import type { CheckFinding } from '@shared/novel'
 import type { WritingJob } from '@shared/phone'
@@ -218,8 +218,8 @@ function showInOpenScene(sceneId: string, f: CheckFinding): void {
   useUi.getState().setTab('write')
 }
 
-/** The kept findings of one scene of the chapter check. */
-function SceneFindings({ sceneId, title, check }: { sceneId: string; title: string; check: StoredCheck }) {
+/** The kept findings of one scene of the chapter check. (Memo: a running check redraws the tab several times a second.) */
+const SceneFindings = memo(function SceneFindings({ sceneId, title, check }: { sceneId: string; title: string; check: StoredCheck }) {
   const dismissedKeys = useProject((s) => s.state?.dismissed[sceneId] ?? NO_KEYS)
   const dismissFinding = useProject((s) => s.dismissFinding)
   const [showHidden, setShowHidden] = useState(false)
@@ -249,9 +249,9 @@ function SceneFindings({ sceneId, title, check }: { sceneId: string; title: stri
       )}
     </div>
   )
-}
+})
 
-function Findings({ job }: { job: WritingJob }) {
+const Findings = memo(function Findings({ job }: { job: WritingJob }) {
   const result = job.result?.kind === 'check' ? job.result : null
   const dismissedKeys = useProject((s) => (result ? (s.state?.dismissed[result.sceneId] ?? NO_KEYS) : NO_KEYS))
   const dismissFinding = useProject((s) => s.dismissFinding)
@@ -287,4 +287,4 @@ function Findings({ job }: { job: WritingJob }) {
       </div>
     </JobShell>
   )
-}
+})

@@ -3,6 +3,7 @@ import type { GridRequest } from '@shared/grid'
 import { QUEUE_MAX_ENTRIES, queueEntryEnded, type QueueEntry, type QueueKind, type QueueState, type QueueStatus } from '@shared/queue'
 import { entrySummary, mergeRecipeSummary } from './history'
 import { recipeSummary as loraRecipeSummary } from './loraMerge'
+import { combineRecipeSummary } from './combine'
 import { extractRecipeSummary } from './extract'
 import { quantRecipeSummary } from './quant'
 import type { StatusTone } from '../components/ui'
@@ -21,6 +22,7 @@ export const QUEUE_KIND_LABEL: Record<QueueKind | 'invalid', string> = {
   merge: 'Merge',
   loraMerge: 'LoRA merge',
   extract: 'Extract',
+  combine: 'Combine',
   quantize: 'Quantize',
   quantMix: 'Mix build',
   grid: 'Sweep',
@@ -70,6 +72,8 @@ export function queueEntrySummary(e: QueueEntry): string {
         return loraRecipeSummary(e.recipe)
       case 'extract':
         return extractRecipeSummary(e.recipe)
+      case 'combine':
+        return combineRecipeSummary(e.recipe)
       case 'quantize':
         return quantRecipeSummary(e.recipe)
       case 'quantMix':
@@ -101,14 +105,4 @@ export function queuePosition(entries: QueueEntry[], id: string): number | null 
 /** Whether Try again applies. */
 export function canRetry(e: QueueEntry): boolean {
   return queueEntryEnded(e.status) && (e.kind !== 'invalid' || e.rawKind !== null)
-}
-
-/** The progress of a job as a share 0..1 and a short text, from what the job stores hold; null when there is none to show. */
-export function progressText(p: { done: number; total: number } | { value: number; max: number } | null | undefined): { fraction: number; text: string } | null {
-  if (!p) return null
-  const done = 'done' in p ? p.done : p.value
-  const total = 'total' in p ? p.total : p.max
-  if (!Number.isFinite(done) || !Number.isFinite(total) || total <= 0) return null
-  const fraction = Math.min(1, Math.max(0, done / total))
-  return { fraction, text: `${Math.round(fraction * 100)}%` }
 }

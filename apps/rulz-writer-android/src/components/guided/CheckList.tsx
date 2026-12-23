@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { GUIDED_CHECK_OTHER_VERSION_MESSAGE, GUIDED_QUOTE_NOT_FOUND } from '@shared/guidedScene'
 import { GUIDED_PHONE_UPDATE_MESSAGE } from '@shared/guided'
 import { checkFindings, checkIsCurrent, checkOf, dismissedCount, draftKey, findingParagraphs, fixNote } from '../../lib/guidedScene'
@@ -35,6 +35,8 @@ export function CheckList() {
   const result = checkOf(view)
   const current = checkIsCurrent(view)
   const text = ix?.activeVersion ? texts[ix.activeVersion] : undefined
+  // Finding a quote goes through the whole scene, and every key typed in a box of this step draws the list again.
+  const places = useMemo(() => new Map(result && current && text !== undefined ? result.findings.map((f) => [f.key, findingParagraphs(text, f.quote)]) : []), [result, current, text])
   const shown = checkFindings(view, showDismissed)
   const hidden = dismissedCount(view)
   const checking = job?.kind === 'check' && live
@@ -79,7 +81,7 @@ export function CheckList() {
       {result && current &&
         shown.map(({ finding: f, dismissed }, n) => {
           const index = result.findings.findIndex((x) => x.key === f.key)
-          const found = text !== undefined ? findingParagraphs(text, f.quote) : null
+          const found = places.get(f.key) ?? null
           const open = fixing === f.key
           const note = drafts[draftKey(folder, sceneId, 'fixNote', index)]
           return (
@@ -102,7 +104,8 @@ export function CheckList() {
                     // The paragraph that holds the quote is marked in the text; a quote that is not found says so.
                     setPicking(true)
                     setSelection(found)
-                    if (found) document.getElementById(`para-${found.first}`)?.scrollIntoView({ block: 'center' })
+                    // After the render: the paragraphs can only be found (and have their final height) once picking is on.
+                    if (found) requestAnimationFrame(() => document.getElementById(`para-${found.first}`)?.scrollIntoView({ block: 'center' }))
                   }}
                   disabled={text === undefined}
                 >
@@ -121,7 +124,7 @@ export function CheckList() {
                       // The quote's paragraphs are selected; a quote not found leaves the author to pick them.
                       setPicking(true)
                       setSelection(found)
-                      if (!drafts[draftKey(folder, sceneId, 'fixNote', index)]) setDraft('fixNote', index, fixNote(f), { label: 'Your note for a fix' })
+                      if (!drafts[draftKey(folder, sceneId, 'fixNote', index)]) setDraft('fixNote', index, fixNote(f), { label: 'Your note for a fix', suggested: true })
                     }}
                   >
                     Fix

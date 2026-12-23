@@ -24,7 +24,7 @@ def load_tokenizer(cfg_model):
     files are fetched, never the weights)."""
     from transformers import AutoTokenizer
 
-    from rulzllm.model.load import resolve_source
+    from rulzllm.source import resolve_source
 
     src = resolve_source(cfg_model.path, weights=False, revision=getattr(cfg_model, "revision", None))
     return AutoTokenizer.from_pretrained(src.path)
@@ -81,7 +81,8 @@ def summary(build, cfg=None) -> dict:
         "over_limit": (tot.get("histogram") or {}).get("over_limit"),
         "sources": [{"file": s.get("file"), "kind": s.get("kind"), **{k: s.get(k) for k in keys},
                      "refused": s.get("refused", {})} for s in rep.get("sources", [])],
-        "held_out_split": {k: held.get(k) for k in ("every", "groups", "groups_held_out", "ids_unmatched")},
+        "held_out_split": {k: held.get(k) for k in ("every", "groups", "groups_held_out", "ids_unmatched",
+                                                       *(["copies_held_out"] if "copies_held_out" in held else []))},
         "settings": rep.get("settings", {}),
         "fingerprint": build.fingerprint,
         **({"step_shape": shape} if shape is not None else {}),
@@ -95,7 +96,7 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     from rulzllm import config as rcfg
     from rulzllm.data import DataError
-    from rulzllm.model.load import LoadError
+    from rulzllm.source import LoadError
 
     try:
         cfg = rcfg.load(a.config)

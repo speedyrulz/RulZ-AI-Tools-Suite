@@ -6,16 +6,15 @@ import { create } from 'zustand'
 import type { PhoneApp, PhoneAppId } from '@shared/types'
 import { invoke } from '../lib/api'
 import { cn, formatBytes, formatDate } from '../lib/format'
+import { startPhoneChecks } from '../lib/phoneChecks'
 import { useApps } from '../stores/apps'
 import { Button, Dialog } from './ui'
 
 // QR codes with the direct download links of the newest RulZ Android companion APKs (RulZ Coding Agent for Android,
 // RulZ Writer for Android and RulZ ComfyUI Android Remote). Each link comes from the newest release on GitHub, so a new release changes the code: it is
-// looked up when the launcher starts, every 30 minutes, and whenever the app list is checked again (Check for updates).
+// looked up when the launcher starts, every 30 minutes while the window can be seen, when it shows again after that long,
+// and after a finished Check for updates (see lib/phoneChecks.ts).
 
-const RECHECK_MS = 30 * 60_000
-/** The main process keeps GitHub's answer for a minute, so asking again sooner changes nothing. */
-const MIN_GAP_MS = 60_000
 const SAVED = 'rulz.phoneApp'
 
 const PHONE_META: Record<PhoneAppId, { name: string; buttonLabel: string; description: string }> = {
@@ -30,9 +29,9 @@ const PHONE_META: Record<PhoneAppId, { name: string; buttonLabel: string; descri
     description: "Write in RulZ LLM Suite's Writing mode from your phone."
   },
   'studio-android': {
-    name: 'RulZ Studio for Android',
-    buttonLabel: 'Studio for Android',
-    description: 'Start renders and browse your gallery in RulZ Studio from your phone.'
+    name: 'RulZ Render for Android',
+    buttonLabel: 'Render for Android',
+    description: 'Start renders and browse your gallery in RulZ Render from your phone.'
   },
   'comfyui-android-remote': {
     name: 'RulZ ComfyUI Android Remote',
@@ -101,29 +100,22 @@ const usePhone = create<PhoneStore>((set, get) => ({
 }))
 
 let started = false
-let lastCheck = 0
-
-function checkNow(): void {
-  if (Date.now() - lastCheck < MIN_GAP_MS) return
-  lastCheck = Date.now()
-  void usePhone.getState().check()
-}
 
 /**
- * Starts the checks, once for the whole window however many places show the app: on first use, every 30 minutes,
- * and after the app list changes (a refresh sends a new list; so does install progress, which the one-minute gap
- * keeps from turning into a stream of lookups).
+ * Starts the checks, once for the whole window however many places show the app. The timing rules are in
+ * lib/phoneChecks.ts: this only connects them to the page's clock, visibility and the app list's refresh.
  */
 function startChecks(): void {
   if (started) return
   started = true
-  checkNow()
-  setInterval(checkNow, RECHECK_MS)
-  let apps = useApps.getState().apps
-  useApps.subscribe((s) => {
-    if (s.apps === apps) return
-    apps = s.apps
-    checkNow()
+  startPhoneChecks({
+    lookup: () => void usePhone.getState().check(),
+    now: Date.now,
+    every: (fn, ms) => void setInterval(fn, ms),
+    hidden: () => document.visibilityState === 'hidden',
+    onVisible: (fn) => document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && fn()),
+    // A finished refresh: the flag goes from true to false.
+    onRefreshed: (fn) => void useApps.subscribe((s, prev) => prev.refreshing && !s.refreshing && fn())
   })
 }
 

@@ -40,10 +40,10 @@ export const CARD_BLOCKS: Record<string, BlockDef[]> = {
     main(['optimizer', 'weight_decay', 'max_grad_norm', 'prodigyplus_args', 'hull_rho']),
     b('adam', 'Adam', ['adam_beta1', 'adam_beta2', 'adam_eps']),
     b('weight-noise', 'Weight noise', ['weight_noise', 'weight_noise_mode', 'weight_noise_bound_norm']),
-    b('learning-rate-range', 'Learning rate range', ['automagic_min_lr', 'automagic_max_lr', 'automagic_lr_reset', 'automagic_lr_reset_to', 'automagic_max_lr_change', 'automagic_groups']),
-    b('automagic-update', 'Automagic update', ['automagic_polarity_history', 'automagic_clip_threshold', 'automagic_sensitivity_quantile', 'automagic_vote', 'automagic_compile_slabs']),
+    b('learning-rate-range', 'Learning rate range', ['automagic_min_lr', 'automagic_max_lr', 'automagic_lr_reset', 'automagic_lr_reset_to', 'automagic_taper', 'automagic_taper_to', 'automagic_groups', 'automagic_depth_rates', 'automagic_momentum']),
+    b('automagic-update', 'Automagic update', ['automagic_polarity_history', 'automagic_clip_threshold']),
     b('keel-gradient', 'Keel gradient', ['keel_gauge', 'keel_gauge_eps', 'keel_cautious', 'keel_pair_sigma', 'keel_bands', 'keel_band_weights']),
-    b('keel-consensus', 'Keel consensus', ['keel_consensus', 'keel_consensus_power', 'keel_consensus_mode']),
+    b('keel-consensus', 'Keel consensus', ['keel_consensus', 'keel_consensus_power', 'keel_consensus_mode', 'keel_history']),
     b('lookahead', 'Lookahead', ['keel_lookahead_pullback', 'keel_lookahead_lr', 'keel_lookahead_lr_to', 'keel_lookahead_lock', 'keel_lookahead_grace', 'keel_lookahead_holdout', 'keel_lookahead_holdout_band', 'keel_lookahead_step_up'], 'keel_lookahead'),
     b('face-and-body-gain', 'Face and body gain', ['keel_face_gain', 'keel_face_gain_max', 'keel_face_gain_beta', 'keel_body_weight']),
     b('hull-regions', 'Hull regions', ['hull_regions', 'hull_gain_body'])
@@ -93,7 +93,7 @@ export const CARD_BLOCKS: Record<string, BlockDef[]> = {
   ],
   'memory-and-speed': [
     main(['gradient_checkpointing', 'block_swap', 'transformer_quant', 'text_encoder_quant', 'attention_backend', 'compile_model']),
-    b('checkpointing-and-swap', 'Checkpointing and swap', ['checkpoint_keep_blocks', 'block_swap_compile', 'activation_offload', 'checkpoint_save_attention']),
+    b('checkpointing-and-swap', 'Checkpointing and swap', ['checkpoint_keep_blocks', 'block_swap_compile', 'activation_offload', 'checkpoint_save_attention', 'ffn_chunk_rows']),
     b('int8-layers', 'int8 layers', ['int8_matmul', 'int8_backward', 'fused_lora']),
     b('nvfp4-layers', 'nvfp4 layers', ['nvfp4_matmul', 'nvfp4_backward', 'nvfp4_backward_cache', 'nvfp4_stabilizer_rank', 'nvfp4_fused_lora']),
     b('compile-and-retries', 'Compile cache and retries', ['compile_cache', 'oom_retries'])

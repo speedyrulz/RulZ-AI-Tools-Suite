@@ -82,7 +82,6 @@ class AIController(QObject):
     progress = Signal(int, int, str)      # done, total (0 = unknown), message
     saved = Signal()                      # results were written to the library
     finished = Signal(object, str, bool)  # Job, message for the user, ok (False: failed or stopped)
-    log = Signal(str)                     # llama-server output and similar details (also written to ai.log)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -198,7 +197,6 @@ class AIController(QObject):
 
     def _log(self, line: str) -> None:
         write_log(line)
-        self._emit(self.log, line)
 
     def _managed_endpoints(self, conn, s) -> list[dict]:
         self._emit(self.progress, 0, 0, "Starting the AI model (llama-server)…")
@@ -258,6 +256,11 @@ class AIController(QObject):
             items += [_Item(*row, query=q, search_id=sid) for row in db.ai_todo_search(sid, job.photo_ids, job.force)]
         if not items and _only_videos(db, job):
             return ONLY_VIDEOS
+        if len(searches) > 1:  # all questions about a photo together: it is prepared once (the sort keeps the order)
+            first: dict[int, int] = {}
+            for it in items:
+                first.setdefault(it.photo_id, len(first))
+            items.sort(key=lambda it: first[it.photo_id])
         system = ai_settings.prompt(s, "look_system")
 
         def save(batch):
@@ -292,7 +295,7 @@ class AIController(QObject):
         for ep in endpoints:
             for _ in range(max(1, int(ep.get("slots", 1)))):
                 slots.put(ep)
-        workers = slots.qsize()
+        workers = slots.qsize() + 1  # one prepares the next photo meanwhile
         todo: queue.Queue = queue.Queue()
         for it in items:
             todo.put(it)
@@ -302,11 +305,35 @@ class AIController(QObject):
         lock = threading.Lock()
         all_down = threading.Event()
         last_down = [""]
+        abandoned = threading.Event()  # this job is over (saving failed): the workers send nothing more
 
         def give_up() -> bool:
-            return self._stop.is_set() or all_down.is_set()
+            return self._stop.is_set() or all_down.is_set() or abandoned.is_set()
+
+        def wait(seconds: float) -> bool:
+            return self._stop.wait(seconds) or abandoned.is_set()
+
+        # Each photo is prepared before it waits for a slot, by one worker more than there are slots, so a server
+        # never waits for a photo to be decoded. Asked about several things, a photo is prepared once: the last few
+        # pictures are shared by the workers.
+        pictures: dict[int, list] = {}  # photo id -> [its lock, the picture]
+
+        def picture(it: _Item) -> str:
+            with lock:
+                entry = pictures.pop(it.photo_id, None) or [threading.Lock(), None]
+                pictures[it.photo_id] = entry
+                while len(pictures) > workers:
+                    del pictures[next(iter(pictures))]
+            with entry[0]:
+                if entry[1] is None:
+                    entry[1] = client.encode_photo(it.path, s["max_image_side"])
+                return entry[1]
 
         def work(it: _Item):
+            try:
+                b64 = picture(it)
+            except Exception as e:  # noqa: BLE001 - unreadable or vanished file
+                return it, None, AIError(f"Couldn't read the photo: {e}")
             ep = None
             while ep is None:  # wait for a free slot on a server that still answers
                 if give_up():
@@ -317,18 +344,13 @@ class AIController(QObject):
                     continue
                 if ep["name"] in down:
                     ep = None  # that server stopped answering; its slots are not handed back
-            try:
-                b64 = client.encode_photo(it.path, s["max_image_side"])
-            except Exception as e:  # noqa: BLE001 - unreadable or vanished file
-                slots.put(ep)
-                return it, None, AIError(f"Couldn't read the photo: {e}")
-            if give_up():  # Stop was pressed while the photo was being prepared
+            if give_up():  # Stop was pressed while the photo waited for its slot
                 slots.put(ep)
                 return None
             try:
                 system, user = prompts(it)
                 reply, finish = client.chat_with_retry(
-                    ep, conn.api_key, system, user, b64, wait=self._stop.wait, max_tokens=max_tokens,
+                    ep, conn.api_key, system, user, b64, wait=wait, max_tokens=max_tokens,
                     temperature=s["temperature"], disable_thinking=s["disable_thinking"], timeout=s["timeout"])
                 value = parse(reply, finish)
             except EndpointDown as e:
@@ -394,6 +416,7 @@ class AIController(QObject):
                     self._emit(self.progress, done + failed, total, f"{title} · {done + failed:,} of {total:,}")
             # requests already on their way finished above; their results are kept
         finally:
+            abandoned.set()  # first: the save below can fail too
             if batch:
                 save(batch)
                 self._emit(self.saved)

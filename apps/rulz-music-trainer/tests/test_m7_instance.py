@@ -231,7 +231,9 @@ def test_a_second_encode_record_is_not_removed_by_the_first_ones_end(tmp_path):
     enc.start(tmp_path / "c.yaml", tmp_path / "e.log")
     pid = enc.proc.pid
     assert wait_for(lambda: enc.proc.poll() is not None)
-    (tmp_path / jobs.ENCODE_RECORD_FILE).write_text(json.dumps({"pid": pid + 1, "job_dir": "x"}), encoding="utf-8")
+    # a start time no process has: pid + 1 may be a live process on a busy machine
+    (tmp_path / jobs.ENCODE_RECORD_FILE).write_text(
+        json.dumps({"pid": pid + 1, "create_time": 1.0, "job_dir": "x"}), encoding="utf-8")
     assert not enc.is_running()
     assert json.loads((tmp_path / jobs.ENCODE_RECORD_FILE).read_text(encoding="utf-8"))["pid"] == pid + 1
 

@@ -19,8 +19,8 @@ from torch import nn
 from .common.lora import LoRALinear, factorization
 from .core.ema import checkpoint_weights_file
 from .families.acestep15.export import is_plain_lora, save_ace_peft, save_peft_folder
-from .families.acestep15.stage import AceStepSettings
-from .train import RunConfig, resolve_rights
+from .families.acestep15.settings import AceStepSettings
+from .runsettings import RunConfig, resolve_rights
 
 EXPORT_NAME_MAX = 120  # exports add to a run's name (`<run>-chosen`, `<run>-ft-step000100-r64`)
 _RESERVED = re.compile(r"(?i)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?")
@@ -68,13 +68,7 @@ def _run_config(run: Path) -> RunConfig:
 
 def _export_checkpoint(run: str | Path, step: int, name: str | None = None) -> dict:
     run = Path(run)
-    config = run / "run_config.json"
-    if config.is_file():
-        cfg = RunConfig.from_dict(json.loads(config.read_text(encoding="utf-8")))
-    elif (run / "config.yaml").is_file():
-        cfg = RunConfig.from_yaml(run / "config.yaml")
-    else:
-        raise FileNotFoundError(f"no run_config.json or config.yaml in {run}")
+    cfg = _run_config(run)
     if cfg.family != "acestep15":
         from importlib import import_module
         from .families import family_module

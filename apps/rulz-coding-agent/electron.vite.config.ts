@@ -34,6 +34,10 @@ export default defineConfig({
   main: {
     resolve: { alias: shared },
     build: {
+      // Bundled: read from node_modules inside app.asar, their many small files slow down every start. They stay in
+      // package.json's dependencies (the MCP library needs zod). Never add ws: Vite replaces its optional bufferutil with
+      // an empty object, and the first message from a phone would then crash the app.
+      externalizeDeps: { exclude: ['zod', 'qrcode'] },
       rollupOptions: {
         // The PDF worker thread is a main-process file of its own (out/main/pdfWorker.js), so it also works from inside app.asar.
         input: { index: resolve(__dirname, 'src/main/index.ts'), pdfWorker: resolve(__dirname, 'src/main/pdf/worker.ts') }

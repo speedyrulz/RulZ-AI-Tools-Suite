@@ -196,7 +196,8 @@ the lines sung in it:
 
 1. Tick **Time lyric lines** on the Prepare card. Whisper transcribes each song with timestamps and the song's own
    lyrics are matched to it line by line (the lyrics are not changed). A song whose transcript matches fewer than half
-   of its lines gets no timings.
+   of its lines gets no timings. They are made again when the lyrics or the song change, and a run on vast.ai takes
+   them along.
 2. Turn on **Section crops** on the Train page. Each crop then starts at a section (`[Verse]`, `[Chorus]` and so on)
    with that section's lyrics. Songs without timings, and songs no longer than one crop, train as before.
 
@@ -423,6 +424,18 @@ it).
   Pick **vast.ai** in the **This PC** / **vast.ai** switch first: that turns **Start training** into **Send to vast.ai**. A Stable Audio 3 send carries
   your licence acceptance, and the instance downloads the weights with the `HF_TOKEN` from your vast.ai account's
   environment variables.
+- **A machine this PC never reaches stops itself** (0.23.0). A machine rented with stop or destroy carries a timer in
+  its own start-up: when this PC does not connect within the idle minutes of the dialog (never less than 30), because
+  it went off or lost its connection right after the rent, the machine stops itself and the send says so. Once the Music
+  Trainer is installed there, the safety stop above takes over. The timer runs again each time such a machine is started
+  later, for as long as this PC does not connect; **Keep running** switches it off for good. While the app is open and
+  sees the machine, that counts as connected: one you start by hand and then leave idle keeps billing until you stop
+  it. The timer never stops a machine on which a RulZ trainer is working (a run, a race, dataset preparation, Try it), and it
+  never destroys one: the disk of a stopped machine still bills until you destroy it. Other work of yours there (a
+  terminal, Jupyter) it cannot see: leave the app open while you do that. *Leave it running* and a rent from the Rent
+  GPUs page without a run have no timer, and the dialogs say so. They also say when the timer cannot be added to your own
+  vast.ai template, and when a stopped machine you start has none. On a machine RulZ AI Trainer rented, this app
+  switches nothing on or off: that app's own timer stays, and knows that this PC is there while this app works on it.
 - **Install:** an instance without the Music Trainer gets it after a confirm (into `/workspace/RulzMusicTrainer`, with
   its own Python environment, about 10 minutes).
 - **Results:** the run shows on the Monitor and Compare pages while it trains; logs, samples and the exported LoRA
@@ -561,7 +574,7 @@ channel**, **Send a test**, **Remove** and **Update channels**. A new channel st
 logged. Messages carry run names, steps and instance numbers, never folder paths.
 
 **When all work is done** (Monitor, only from a browser on this computer) puts this PC to sleep, hibernates it, shuts
-it down or runs your command once nothing is left: no run, race, encode or preparation here, no vast.ai run training
+it down or runs your command once nothing is left: no run, race, encode, preparation, Try it render or Compare export here, no vast.ai run training
 or waiting in the Fleet queue, no send or instance stop or destroy in progress, no download running or due, and Render
 on this PC idle. Anything it cannot read counts as not done. Arm it while work runs; when all is done it checks that it
 stays done for 90 seconds, then counts down 60 seconds with **Cancel**. New work pauses it (it stays armed); a sleep of
@@ -599,6 +612,63 @@ files are the same runs as full fine-tunes.
 
 ## Recent versions
 
+- **0.24.9:** **HeartMuLa: preparing songs works again with newer transformers.** With transformers 5.16 to 5.19 (what a
+  new install gets) turning songs into tokens stopped with "'NoneType' object is not subscriptable".
+- **0.24.8:** **Faster start, less repeated work.**
+  - The WebUI answers about 1 second after it is started instead of 3.5 to 4.5, and uses about 110 MB of RAM instead of
+    370 to 400: it no longer loads PyTorch, which only the jobs it starts need.
+  - Monitor: opening a run with 320 samples a second time takes 0.4 s instead of 7 s, the first time about half.
+  - Fleet: while a run trains, only its own row under Past runs is drawn again (100 runs: 75 ms instead of 307 ms).
+  - Training with DoRA works out each layer's weight norm once per step instead of up to 8 times. **Keep this one** for
+    ACE-Step takes 2.2 s instead of 3.5 s.
+  - Stable Audio 3 and HeartMuLa's audio codec load 2 to 9 s sooner: their weights are no longer filled with random
+    numbers first. (All measured on a 4-core PC without a GPU.)
+- **0.24.7:** **Compare page: early choices count.** A run, step or probe picked while the Compare page is still loading is
+  no longer ignored.
+- **0.24.5:** **Less GPU memory held, faster Stable Audio 3 renders.** After a sample set, HeartMuLa's audio codec (6.2 GB)
+  and YuE2's (0.5 GB) move to system RAM instead of staying on the GPU for the rest of the training. Preparing songs for
+  HeartMuLa needs under 0.3 GB for the codec's token table instead of 6.2 GB. Stable Audio 3 sampling takes 26 to 59 %
+  less time with an adapter when enough GPU memory is free (measured on an RTX 3090). Lyric scoring takes half the system
+  RAM between sample sets, and a render helper whose model failed to load gives its GPU memory back.
+
+- **0.24.4:** **Quit really ends everything.** Quit in the tray icon menu now also ends a program that the app started
+  while it was shutting down. Before, such a program could stay running after the app was gone.
+- **0.24.2:** **Faster, and fewer leftovers.** From an audit for repeated work:
+  - Probe scores: the reference songs are analysed once and kept with the dataset, not at every run and resume.
+  - Prepare: with Whisper lyrics and timings together, each song is transcribed once. A stopped song check keeps what it
+    read, and another model family no longer means reading every song again.
+  - The Monitor, Dataset, Try it and Fleet pages read and redraw only what changed, also with many runs.
+  - A run going to vast.ai no longer rewrites its record every 3 seconds.
+  - DoRA renders work out each layer's norm once. YuE2 loads without first filling the model with random numbers, so it
+    needs much less system RAM; with the same seed, a new YuE2 run starts from other LoRA weights than before.
+  - HeartMuLa's audio codec also loads on PyTorch 2.16. Two prompts named *Song* and *song* no longer share one file name
+    when a PC renders for a rented GPU.
+  - Render helpers and encodes clean up their temporary folders. A PC that renders for a rented GPU needs the same
+    version as the instance.
+
+- **0.24.1:** **Two fixes for runs sent to vast.ai.** When an upload of a changed dataset failed and the folder was put
+  back as it was before **Retry**, the run was told to read a dataset that is not on the instance, or an older copy. It
+  now reads the right one. A download from your Hugging Face bucket no longer stops after 10 dropped connections in
+  total, only after 10 in a row.
+- **0.24.0:** Fixes from an audit of the whole app (about 120 bugs). Among them:
+  - **Training:** Try it works for Stable Audio 3 again, and shows the lyrics for YuE2 and HeartMuLa. Samples render
+    during a Stable Audio 3 full fine-tune. **Keep this one** never uses the weight average of an earlier run in the
+    same folder. A resumed run also leaves out songs held out since. An interrupted race started again trains the cut
+    run again. Mono songs are encoded at full level (only those are encoded again).
+  - **Preparing:** one song that cannot be read or written no longer ends the whole job, lrclib lyrics work for
+    languages in other scripts, and timings are made again when the song itself changes.
+  - **vast.ai:** Retry takes back a stop that was still waiting and starts a failed install again, runs and races are no
+    longer marked lost while they train, the settings and name you choose in the Fleet tab are the ones that run, and
+    section crops work on rented GPUs. An instance cannot be removed from the fleet while a run goes there.
+  - **When all work is done** also waits for Try it renders and Compare exports.
+  - **Publish to Hugging Face** accepts LoRAs whose rights were set on the Dataset page.
+- **0.23.1:** **Starts behind a proxy again.** On a PC with an HTTP proxy set, the tray icon asked the proxy about
+  this PC, took a free port for a taken one and did not start the app. It now asks this PC directly. A program on the
+  port that is not a web server no longer stops the tray icon with an error.
+- **0.23.0:** **A rented machine this PC never reaches stops itself.** Until now the safety stop on a vast.ai machine
+  started only after this PC had connected and the app was installed there, so a PC that went off right after a rent left
+  the machine billing. Machines rented with stop or destroy after the run now carry a timer from their own start-up (see
+  [Training on vast.ai](#training-on-vastai)).
 - **0.22.0:** Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets
   `RULZ_BACKGROUND=1`, and the app then opens no browser tab by itself. Started the usual way, nothing changes.
 - **0.21.2:** The module copied from RulZ AI Trainer for out-of-memory recovery follows its current version again (save intervals with their own steps or epochs unit). Training, saved settings and existing runs work as before.

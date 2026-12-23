@@ -1,5 +1,17 @@
 // Every model the app can use: the ones in the library on this PC, the ones defined for vast.ai rentals, and OpenRouter's.
-import type { ModelEntry } from '@shared/types'
+import type { GgufInfo, ModelEntry } from '@shared/types'
+
+/**
+ * A list of models or adapters as the window gets it: copies without the tensor sizes, which only the main process reads
+ * (memory estimate, calibration) and which are most of the list's bytes.
+ */
+export function withoutTensorSizes<T extends { info: GgufInfo | null }>(list: T[]): T[] {
+  return list.map((e) => {
+    if (!e.info?.tensorSizes) return e
+    const { tensorSizes: _tensorSizes, ...info } = e.info
+    return { ...e, info }
+  })
+}
 
 export interface ModelCatalog {
   /** A model by id: the library's, else a rental's, else an OpenRouter one. */

@@ -20,16 +20,14 @@ import {
   templateFit,
   validSeed
 } from '../../lib/grid'
+import { parallelImages } from '../../lib/twoGpu'
 import { useApp } from '../../stores/app'
 import { useExtract } from '../../stores/extract'
 import { useGrid } from '../../stores/grid'
 import { useMerge } from '../../stores/merge'
 import { AxisValuesEditor } from './AxisEditor'
 import { ModelFilesEditor } from './ModelFilesEditor'
-import { Badge, Button, Card, Field, IconButton, NumberInput, Segmented } from '../ui'
-
-const SELECT_CLASS =
-  'h-9 w-full rounded-lg border border-border bg-panel px-3 text-[13px] focus:border-accent disabled:cursor-not-allowed disabled:opacity-45'
+import { Badge, Button, Card, Field, IconButton, NumberInput, Segmented, SELECT_CLASS } from '../ui'
 
 export function TemplateCard() {
   const template = useGrid((s) => s.template)
@@ -280,7 +278,11 @@ export function PromptsCard() {
   const optY = resolveAxisOptionY(recipe, axisYKey, optX?.key ?? axisKey)
   const down = optY ? parseValues(valuesTextY).values.length : null
   const cells = columns * (down ?? 1) * rows
-  const estimate = estimateSweep(grids, cells)
+  // On two cards the cards work at the same time: the time is that of the card with the most images.
+  const twoCheck = useGrid((s) => (s.twoGpus && s.twoCheck?.possible ? s.twoCheck : null))
+  const twoRefs = useGrid((s) => s.twoReferences)
+  const busiest = twoCheck ? parallelImages(columns, down ?? 1, twoCheck.pages, twoRefs && axisKey !== 'modelFile') : 0
+  const estimate = estimateSweep(grids, cells, busiest > 0 ? busiest : null)
   const summary = (
     <p className="text-xs text-faint tabular-nums">
       {sweepSummaryText(columns, down, rows, rowKind)}.{estimate ? ` ${estimateText(estimate)}.` : ''} Each image renders like one image of your

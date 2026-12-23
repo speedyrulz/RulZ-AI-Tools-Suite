@@ -24,7 +24,6 @@ import numpy as np
 from posematch.contract import (
     CONF_THRESHOLD,
     JOINT_INDEX,
-    NUM_JOINTS,
     SWAP_INDEX,
     Box,
     Person,
@@ -240,6 +239,7 @@ class Rtmw3dEngine:
     """RTMW3D-x through rtmlib's ONNX runner, with a YOLOX-m (HumanArt) person detector."""
 
     has_joint_conf = True
+    read_ahead = False  # it works on every processor core, so reading at the same time gains nothing
 
     def __init__(
         self,
@@ -328,9 +328,13 @@ class Rtmw3dEngine:
 
     def _detect(self, img_rgb: np.ndarray) -> list[tuple[Box, float]]:
         height, width = img_rgb.shape[:2]
-        bgr = np.ascontiguousarray(img_rgb[:, :, ::-1])  # the detector takes BGR
-        padded, ratio = self._det.preprocess(bgr)
-        outputs = self._det.inference(padded)
+        fit = min(DET_INPUT[0] / height, DET_INPUT[1] / width)
+        if int(width * fit) == 0 or int(height * fit) == 0:
+            return []  # so thin that nothing is left of it at the detector's size
+        # The detector takes BGR. The channels are turned round after the resize (which treats each
+        # one alike), so no full-size copy of a large photo is made.
+        padded, ratio = self._det.preprocess(img_rgb)
+        outputs = self._det.inference(np.ascontiguousarray(padded[:, :, ::-1]))
         dets = np.asarray(outputs[0])[0]  # (N, 5): x0, y0, x1, y1, score in the 640 frame
         labels = np.asarray(outputs[1])[0]
         out: list[tuple[Box, float]] = []

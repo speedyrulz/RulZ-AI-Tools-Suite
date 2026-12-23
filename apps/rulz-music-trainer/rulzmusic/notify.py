@@ -52,13 +52,14 @@ EVENT_LABELS = {**LOCAL_KINDS, **FLEET_KINDS, **SPEND_KINDS}
 DEFAULT_EVENTS = ["run_finished", "run_failed", "all_done", "after_queue", "run_done", "run_lost", "watch", "budget",
                   "credit_low"]  # MT
 
-DEFAULTS = {"channels": []}  # MT: no fleet_cursor_owner
 RETRIES = 2  # after the first try
 DISCORD_LIMIT = 1900  # Discord refuses a message over 2000 characters
 # MT: the event fields a JSON webhook gets (plain values only): never folders, paths or nested data
 WEBHOOK_FIELDS = ("kind", "source", "run", "job", "instance", "step", "metric", "op", "value", "actual", "action",
                   "seconds", "state", "scope", "time")
+USER_AGENT = "RulZ-Music-Trainer"  # MT: Discord refuses urllib's own ("Python-urllib/3.x") with a 403
 URL_NOTE = "The URL must start with http:// or https://."  # MT
+URL_SPACE_NOTE = "The URL must not contain spaces."  # MT
 URL_PORT_NOTE = "The URL's port is not a valid number."  # MT
 
 
@@ -87,6 +88,10 @@ def _redact(text: str, url: str) -> str:
     out = str(text)
     if url:
         out = out.replace(url, mask(url))
+        parts = urlsplit(url)  # MT: http.client's errors quote only the path and query
+        for secret in (f"{parts.path}?{parts.query}" if parts.query else "", parts.path):
+            if len(secret) > 1:
+                out = out.replace(secret, "/…")
     return out
 
 
@@ -95,6 +100,8 @@ def url_problem(url: str) -> str:
     url = str(url or "").strip()
     if not url:
         return ""
+    if any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in url):
+        return URL_SPACE_NOTE
     try:
         parts = urlsplit(url)
     except ValueError:
@@ -126,7 +133,7 @@ def _clean_channel(raw) -> dict | None:
 
 
 def normalize(data) -> dict:
-    out = {"channels": []}
+    out = {"channels": []}  # MT: no fleet_cursor_owner
     if not isinstance(data, dict):
         return out
     seen = set()
@@ -168,7 +175,11 @@ def save(path, data: dict) -> None:
 
 # ---- the words
 
-_PATH = re.compile(r"(?:[A-Za-z]:[\\/]|\\\\|/)(?:[^\s\"'\\/]+[\\/])+([^\s\"'\\/]*)")
+# MT: a folder name may hold spaces (C:\Users\John Smith\...) and an error's text may double the backslashes. The second
+# form is a slash inside a word or an address ("a/b/c"), where a space ends the name.
+_PATH = re.compile(r"(?:[A-Za-z]:(?:\\+|/(?!/))|\\\\+|(?<![\w/\\.:])/)"
+                   r"(?:(?:[^\s\"'\\/]+|[^\s\"'\\/:*?<>|][^\"'\\/\r\n:*?<>|]*)[\\/]+)+([^\s\"'\\/]*)"
+                   r"|/(?:[^\s\"'\\/]+[\\/])+([^\s\"'\\/]*)")
 
 # MT: metrics a Fleet watch can name (rulz_fleet.py METRICS), in plain words
 METRIC_WORDS = {
@@ -185,7 +196,7 @@ ACTION_WORDS = {"sleep": "go to sleep", "hibernate": "hibernate", "shutdown": "s
 
 def _plain(text) -> str:
     """A line with every folder path cut down to its last name (no local paths leave this PC)."""
-    return _PATH.sub(lambda m: m.group(1), str(text or "")).strip()
+    return _PATH.sub(lambda m: m.group(1) or m.group(2) or "", str(text or "")).strip()
 
 
 def _step(value) -> str:
@@ -317,7 +328,8 @@ def _request(channel: dict, title: str, text: str, event: dict | None) -> urllib
     url, kind = channel["url"], channel["kind"]
     if kind == "ntfy":
         return urllib.request.Request(url, data=text.encode("utf-8"), method="POST",
-                                      headers={"Title": _ascii(title), "Content-Type": "text/plain; charset=utf-8"})
+                                      headers={"Title": _ascii(title), "Content-Type": "text/plain; charset=utf-8",
+                                               "User-Agent": USER_AGENT})
     if kind == "discord":
         body = {"content": f"**{title}**\n{text}"[:DISCORD_LIMIT]}
     else:
@@ -326,7 +338,7 @@ def _request(channel: dict, title: str, text: str, event: dict | None) -> urllib
                  if k in WEBHOOK_FIELDS and (v is None or isinstance(v, (str, int, float, bool)))}
         body = {"title": title, "text": text, "event": shown}
     return urllib.request.Request(url, data=json.dumps(body, default=str).encode("utf-8"), method="POST",
-                                  headers={"Content-Type": "application/json"})
+                                  headers={"Content-Type": "application/json", "User-Agent": USER_AGENT})
 
 
 def send(channel: dict, title: str, text: str, opener: Callable = urllib.request.urlopen,
@@ -390,9 +402,6 @@ class Notifier:
     def channels_for(self, event: dict) -> list[dict]:
         key = event_key(event)
         return [c for c in self.get_settings().get("channels", []) if c.get("enabled") and key in c.get("events", [])]
-
-    def wants(self, key: str) -> bool:
-        return any(c.get("enabled") and key in c.get("events", []) for c in self.get_settings().get("channels", []))
 
     def _deliver(self, channel: dict, title: str, text: str, event: dict, quiet: bool = False) -> tuple[bool, str]:
         ok, err = send(channel, title, text, opener=self.opener, event=event, sleep=self.sleep)

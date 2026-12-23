@@ -19,7 +19,7 @@ facts:
   - text: "The AI Toolkit author was adding direct P-H3 training with a training adapter because the model is step-distilled (2026-11-03/04). RulZ AI Trainer's training_adapter auto uses ostris' P-H3-Image adapter. This establishes the mechanism, not a success rate."
     confidence: REP
     sources: [atk_ph3_adapter_2026_11, doc_trainer_3_28]
-  - text: "Automagic v4 completely fried a P-H3-Image run on about 100 images where automagic v3 did not (a direct comparison by one user; the concept is not stated); the AI Toolkit author later said v4 was unstable and to stay on v3. A positive v4 report from another user used a different model and batch sizes and does not contradict it. RulZ AI Trainer warns when automagic4 is used."
+  - text: "Automagic v4 completely fried a P-H3-Image run on about 100 images where automagic v3 did not (a direct comparison by one user; the concept is not stated); the AI Toolkit author later said v4 was unstable and to stay on v3. A positive v4 report from another user used a different model and batch sizes and does not contradict it. RulZ AI Trainer removed Automagic 4 in 4.159.0; a config naming automagic4 now loads as Automagic 5, which has never run on a real model."
     confidence: CONF
     sources: [atk_ph3_v4_2026_11, atk_automagic4_2026_11]
   - text: "Existing H3 LoRAs appear to work in P-H3 editing at low strength, and one user loads P-H3's own LoRA first and his after it. These show compatibility at inference, not that a character trained on H3 or H3-Image transfers well."
@@ -65,7 +65,7 @@ base:
     sources: [doc_trainer_3_28]
   optimizer:
     value: adamw
-    why: "AdamW is what the H3-family runs in RulZ AI Trainer used. If you choose an Automagic, take v3: it is the only one that did not fry a P-H3 run, and v4 did."
+    why: "AdamW is what the H3-family runs in RulZ AI Trainer used. If you choose an Automagic, take v3: it is the only one that did not fry a P-H3 run, and v4 did (the Trainer removed v4 in 4.159.0; its replacement, Automagic 5, is unmeasured)."
     confidence: GUESS
     sources: [atk_ph3_v4_2026_11]
   learning_rate:
@@ -218,7 +218,7 @@ evaluate:
 flaws:
   - symptom: nan_or_diverged
     causes:
-      - "automagic v4 fried the run (the only direct comparison)"
+      - "automagic v4 fried the run (the only direct comparison; removed in 4.159.0, its Automagic 5 replacement is unmeasured)"
     fixes:
       - set: {optimizer: {value: adamw}}
         why: "v4 fried a P-H3 run where v3 did not; AdamW is the H3-family choice. Automagic v3 is the other option."
@@ -226,7 +226,7 @@ flaws:
         sources: [atk_ph3_v4_2026_11, atk_automagic4_2026_11]
   - symptom: burned
     causes:
-      - "automagic v4"
+      - "automagic v4 (removed in 4.159.0; its Automagic 5 replacement is unmeasured)"
       - "overtraining (the sibling image model burns within about 1,000-1,250 steps)"
     fixes:
       - set: {optimizer: {value: adamw}}

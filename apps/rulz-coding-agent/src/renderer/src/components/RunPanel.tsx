@@ -9,6 +9,7 @@ import { Button, IconButton, Input } from './ui'
 /** Output of "Run my app", or help when the app doesn't know how to run the project. */
 export function RunPanel() {
   const run = useWorkspace((s) => s.run)
+  const runStarts = useWorkspace((s) => s.runStarts)
   const running = useWorkspace((s) => s.running)
   const stopRun = useWorkspace((s) => s.stopRun)
   const askHowToRun = useWorkspace((s) => s.askHowToRun)
@@ -23,7 +24,7 @@ export function RunPanel() {
 
   useEffect(() => {
     if (run?.running || run?.opened || run?.unknown) setHidden(false)
-  }, [run?.running, run?.opened, run?.unknown])
+  }, [run?.running, run?.opened, run?.unknown, runStarts])
   useLayoutEffect(() => {
     if (outRef.current) outRef.current.scrollTop = outRef.current.scrollHeight
   }, [run?.output])
@@ -38,7 +39,7 @@ export function RunPanel() {
         <div className="rounded-xl border border-border bg-panel p-4">
           <div className="flex items-start justify-between gap-3">
             <p className="text-sm">I don't know how to start this app yet.</p>
-            <IconButton size="sm" label="Close" onClick={() => setHidden(true)}>
+            <IconButton label="Close" onClick={() => setHidden(true)}>
               <X size={14} />
             </IconButton>
           </div>
@@ -112,7 +113,7 @@ export function RunPanel() {
               <Square size={11} fill="currentColor" /> Stop app
             </Button>
           )}
-          <IconButton size="sm" label="Hide" onClick={() => setHidden(true)}>
+          <IconButton label="Hide" onClick={() => setHidden(true)}>
             <X size={14} />
           </IconButton>
         </div>

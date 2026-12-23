@@ -8,6 +8,8 @@ using System.Reflection;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -35,7 +37,203 @@ static class WindowTests
         ClearAllDuringLoad(dir, files);
         SharpenWorkers(files);
         SharpenKeepsFinishedDecode(files);
+        SharpenInViewFirst(files);
         SwitchLooks(files);
+        TypedNumbers(files);
+        FitsAHugeGrid(files);
+        SmallScreens(files);
+        ButtonsAndStatus(dir, files);
+        AltGrIsNotCtrl();
+        LongMessages();
+        PageSizeOnClose();
+        ClearStopsReading(dir);
+        LessRebuilding(files);
+        KeptHeaders(files);
+        ThemeSwaps();
+        StartingLook();
+    }
+
+    // Starting in a look loads that look only: its styles and its colours, one change of the app's resources each.
+    static void StartingLook()
+    {
+        var app = Application.Current;
+        int changes = 0;
+        System.Collections.Specialized.NotifyCollectionChangedEventHandler count = (s, e) => changes++;
+        var merged = (System.Collections.Specialized.INotifyCollectionChanged)app.Resources.MergedDictionaries;
+        Settings With(string ui, string theme)
+        {
+            var s = new Settings();
+            if (ui != null) s.Set("ui", ui);
+            if (theme != null) s.Set("theme", theme);
+            return s;
+        }
+        merged.CollectionChanged += count;
+        try
+        {
+            foreach (bool light in new[] { false, true })
+            {
+                string name = light ? "light" : "dark";
+                Theme.Init(app, Palette.Dark); // the old look, as the app's own defaults are
+                changes = 0;
+                Program.StartLook(app, With("new", name), null);
+                Check(changes == 2, $"starting in the new look ({name}) doesn't load the old one first ({changes} resource changes, 2 needed)");
+                Check(Theme.NewLook && Theme.Current == (light ? NewPalettes.Light : NewPalettes.Dark) && app.TryFindResource("RailButton") != null,
+                    $"and starts in the new look's {name} colours and styles");
+
+                changes = 0;
+                Program.StartLook(app, With(light ? "old" : null, name), null);
+                Check(changes == 2 && !Theme.NewLook && Theme.Current == (light ? Palette.Light : Palette.Dark) && app.TryFindResource("RailButton") == null,
+                    $"starting in the old look ({name}) loads just that ({changes} resource changes)");
+            }
+
+            // A first run asks in the old look, whatever the settings say, then starts in the look they name.
+            var first = With("new", null);
+            bool askedInOld = false;
+            Program.StartLook(app, first, () => { askedInOld = !Theme.NewLook && app.TryFindResource("RailButton") == null; return Palette.Light; });
+            Check(askedInOld, "the first-run question is asked in the old look");
+            Check(Theme.NewLook && Theme.Current == NewPalettes.Light && first.Get("theme", "") == "light", "and its answer is used and remembered in the new look");
+        }
+        finally
+        {
+            merged.CollectionChanged -= count;
+            Theme.Init(app, Palette.Dark);
+        }
+    }
+
+    // Clear All stops the reading itself: the files not read yet stay unread instead of being decoded and dropped.
+    static void ClearStopsReading(string dir)
+    {
+        int read = 0;
+        ImageLoader.ReadOne = path => { Interlocked.Increment(ref read); Thread.Sleep(50); return ImageLoader.ReadInfo(path); };
+        var w = ShowWindow();
+        try
+        {
+            w.AddFiles(new[] { Path.Combine(dir, "forty") }); // 80 images
+            Check(PumpUntil(() => Volatile.Read(ref read) > 0, 20000), "the slow load starts reading");
+            w.ClearAllNow();
+            Check(PumpUntil(() => Get<int>(w, "loading") == 0, 20000), "the cleared load ends");
+            Check(read < 40, $"Clear All leaves the rest of the images unread ({read} of 80 read)");
+            Check(Get<List<ImageItem>>(w, "items").Count == 0 && w.statusText.Text == "Cleared.", "and adds none of those it had read");
+        }
+        finally { ImageLoader.ReadOne = ImageLoader.ReadInfo; w.Close(); }
+    }
+
+    // A change redraws only what it affects, and what is kept shows the same as a grid built from nothing.
+    static void LessRebuilding(List<string> files)
+    {
+        var w = ShowWindow();
+        var items = Get<List<ImageItem>>(w, "items");
+        var tiles = Get<List<Image>>(w, "tileImages");
+        var canvas = Get<Canvas>(w, "canvas");
+        CaptionLayer Captions() => canvas.Children.OfType<CaptionLayer>().Single();
+        TextBlock Header(int c) => canvas.Children.OfType<TextBlock>().ElementAt(c); // the column headers come first
+        string Info() => Get<TextBlock>(w.CurrentLayout, "infoText").Text;
+        void SameAsFresh(string what)
+        {
+            var layout = Get<GridLayout>(w, "layout");
+            bool ok = tiles.Count == items.Count && canvas.Children.OfType<Image>().SequenceEqual(tiles);
+            for (int i = 0; ok && i < items.Count; i++)
+            {
+                var r = layout.ImageRect(i, items[i].PixelW, items[i].PixelH);
+                ok = tiles[i].Source == items[i].Thumb && tiles[i].Opacity == 1 && tiles[i].Width == r.Width && tiles[i].Height == r.Height
+                    && Canvas.GetLeft(tiles[i]) == r.X && Canvas.GetTop(tiles[i]) == r.Y;
+            }
+            Check(ok, "every tile shows its own image in its own place after " + what);
+        }
+        w.AddFiles(files);
+        PumpUntil(() => Get<int>(w, "loading") == 0, 20000);
+        Pump(50);
+
+        // Typing a column label changes that header only.
+        var names = Captions();
+        string before = Info();
+        w.colLabelsBox.Text = "Left";
+        Pump(50);
+        Check(Captions() == names, "typing a column label doesn't rebuild the tiles and file names");
+        Check(Header(0).Text == "Left" && Header(0).Opacity == 1 && Header(0).FontStyle == FontStyles.Normal, "the header shows the label");
+        Check(Header(1).Text == "Column 2" && Header(1).Opacity < 1 && Header(1).FontStyle == FontStyles.Italic, "the others keep their placeholders");
+        string typed = Info();
+        Check(typed != before, "the saved size now has room for the labels");
+        Call(w, "Rebuild");
+        Check(Info() == typed && Header(0).Text == "Left", "a full rebuild shows the same");
+        w.colLabelsBox.Text = "";
+        Pump(50);
+        Check(Header(0).Text == "Column 1" && Header(0).Opacity < 1 && Header(0).FontStyle == FontStyles.Italic && Info() == before, "deleting the label brings the placeholder back");
+        w.columnsBox.Value = 2;
+        w.colLabelsBox.Text = "A" + Environment.NewLine + "B"; // while a rebuild is waiting
+        Pump(50);
+        Check(Header(0).Text == "A" && Header(1).Text == "B", "a label typed while a rebuild waits is shown too");
+        w.colLabelsCheck.IsChecked = false;
+        w.colLabelsBox.Text = "C";
+        Pump(50);
+        w.colLabelsCheck.IsChecked = true;
+        Pump(50);
+        Check(Header(0).Text == "C", "a label typed while the labels are off is there when they come back");
+
+        // Other changes keep the picture elements.
+        var first = tiles[0];
+        w.paddingBox.Value += 10;
+        Pump(50);
+        Check(tiles[0] == first, "a new padding moves the tiles instead of making them again");
+        SameAsFresh("a new padding");
+        items.Reverse();
+        Call(w, "Rebuild");
+        SameAsFresh("a new order");
+        Call(w, "Select", 2);
+        w.RemoveSelected();
+        SameAsFresh("removing an image");
+        w.AddFiles(files.Take(2), 1);
+        PumpUntil(() => Get<int>(w, "loading") == 0, 20000);
+        SameAsFresh("adding images");
+
+        // Esc during a drag puts everything back without a rebuild.
+        Call(w, "Select", 1);
+        names = Captions();
+        typeof(MainWindow).GetField("dragIndex", Private).SetValue(w, 1);
+        Call(w, "BeginDrag");
+        int during = canvas.Children.Count;
+        Check(tiles[1].Opacity < 1, "a dragged tile is dimmed");
+        w.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(w), 0, Key.Escape) { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+        Check(Captions() == names, "Esc during a drag doesn't rebuild the grid");
+        Check(canvas.Children.Count == during - 2 && !Get<bool>(w, "dragging") && Get<int>(w, "dragIndex") == -1, "the drag's picture and marker are gone");
+        Check(Get<System.Windows.Shapes.Rectangle>(w, "selRect").Visibility == Visibility.Visible, "the selection outline is back");
+        SameAsFresh("a cancelled drag");
+
+        w.ClearAllNow();
+        Check(canvas.Children.Count == 0 && tiles.Count == 0, "Clear All leaves no picture elements behind");
+        w.Close();
+    }
+
+    // Each change of the app's resources makes WPF restyle every open window, so a switch makes as few as it can.
+    static void ThemeSwaps()
+    {
+        var w = ShowWindow();
+        int changes = 0;
+        System.Collections.Specialized.NotifyCollectionChangedEventHandler count = (s, e) => changes++;
+        var merged = (System.Collections.Specialized.INotifyCollectionChanged)Application.Current.Resources.MergedDictionaries;
+        merged.CollectionChanged += count;
+        try
+        {
+            w.SetLightMode(true);
+            Check(changes == 1, $"switching to light restyles the windows once (was {changes})");
+            Check(((SolidColorBrush)w.Background).Color == Palette.Light.Back, "and shows the light colours");
+            changes = 0;
+            var old = Get<Image>(w.CurrentLayout, "logoImage");
+            var logo = old.Source;
+            w.SwitchLook(true);
+            Check(changes == 2, $"switching the look changes the styles and the colours once each (was {changes})");
+            Check(old.Source == logo, "the outgoing look doesn't load a logo for the new one");
+            Check(((SolidColorBrush)w.Background).Color == NewPalettes.Light.Back && w.TryFindResource("RailButton") != null, "and shows the new look's styles and colours");
+            Check(Application.Current.Resources.MergedDictionaries.Count == 2, "no old dictionary is left behind");
+            Pump(50);
+            Get<Button>(w.CurrentLayout, "settingsButton").RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Check(Get<CheckBox>(w.CurrentLayout, "settingsLight") != null, "the Settings panel has its switch");
+            Call(w.CurrentLayout, "ClosePanel", false);
+            Check(Get<CheckBox>(w.CurrentLayout, "settingsLight") == null, "a closed Settings panel is let go");
+            w.SetLightMode(false);
+            w.SwitchLook(false);
+        }
+        finally { merged.CollectionChanged -= count; w.Close(); }
     }
 
     // The new look's preview: switching both ways keeps the images, every layout setting, the selection and the
@@ -241,6 +439,298 @@ static class WindowTests
         {
             MainWindow.SharpenLoad = ImageLoader.Load;
             win?.Close();
+        }
+    }
+
+    // The tiles in view are sharpened before the ones just outside it.
+    static void SharpenInViewFirst(List<string> files)
+    {
+        var order = new List<string>();
+        var win = ShowWindow();
+        try
+        {
+            var S = Get<GridSettings>(win, "S");
+            S.Columns = 1;
+            win.AddFiles(files);
+            PumpUntil(() => Get<int>(win, "loading") == 0, 20000);
+            var scroller = Get<ScrollViewer>(win, "scroller");
+            var timer = Get<DispatcherTimer>(win, "sharpenTimer");
+            Call(win, "SetZoom", 2.0, true);
+            win.UpdateLayout();
+            var layout = Get<GridLayout>(win, "layout");
+            scroller.ScrollToVerticalOffset((layout.RowY(4) - 10) * 2); // the fourth image ends just above the view
+            win.UpdateLayout();
+            Call(win, "RefreshSharpness");
+            PumpUntil(() => !Get<bool>(win, "sharpenBusy") && !timer.IsEnabled, 10000);
+            Get<Dictionary<ImageItem, BitmapSource>>(win, "sharp").Clear();
+            MainWindow.SharpenLoad = (path, orientation, width) =>
+            {
+                lock (order) order.Add(path);
+                return ImageLoader.Load(path, orientation, width);
+            };
+            Call(win, "RefreshSharpness");
+            PumpUntil(() => !Get<bool>(win, "sharpenBusy"), 10000);
+            var view = scroller.TransformToDescendant(Get<Canvas>(win, "canvas")).TransformBounds(new Rect(0, 0, scroller.ViewportWidth, scroller.ViewportHeight));
+            var items = Get<List<ImageItem>>(win, "items");
+            var seen = order.Select(p => layout.ImageRect(items.FindIndex(i => i.Path == p), 600, 400).IntersectsWith(view)).ToList();
+            Check(seen.Contains(true) && seen.Contains(false), "the view has tiles in it and tiles just outside it: " + string.Join(", ", seen));
+            Check(seen.SequenceEqual(seen.OrderByDescending(x => x)), "the tiles in view are sharpened first: " + string.Join(", ", seen));
+        }
+        finally
+        {
+            MainWindow.SharpenLoad = ImageLoader.Load;
+            win.Close();
+        }
+    }
+
+    // Row and column headers are kept by a rebuild, and end up as new ones would; so does the size shown for the saved image.
+    static void KeptHeaders(List<string> files)
+    {
+        var w = ShowWindow();
+        var S = Get<GridSettings>(w, "S");
+        var items = Get<List<ImageItem>>(w, "items");
+        var canvas = Get<Canvas>(w, "canvas");
+        items.AddRange(files.Select(ImageLoader.ReadInfo));
+        string State(MainWindow m) => string.Join("\n", Get<Canvas>(m, "canvas").Children.OfType<TextBlock>().Select(t => string.Join("|",
+            t.Text, t.ToolTip, t.Width, t.Height, Canvas.GetLeft(t), Canvas.GetTop(t), t.FontSize, t.FontStyle, t.Opacity, t.Foreground, t.TextAlignment)));
+        void Same(string what)
+        {
+            Call(w, "Rebuild");
+            // the same grid in a window that never had another one
+            var fresh = ShowWindow();
+            var F = Get<GridSettings>(fresh, "S");
+            foreach (var f in typeof(GridSettings).GetFields()) f.SetValue(F, f.GetValue(S));
+            Get<List<ImageItem>>(fresh, "items").AddRange(items);
+            Call(fresh, "Rebuild");
+            Check(State(w) == State(fresh), "the headers are right after " + what);
+            fresh.Close();
+            var saved = GridLayout.Compute(S.ForExport(items.Count), items);
+            string size = $"{Math.Round(saved.Width):N0} × {Math.Round(saved.Height):N0} px";
+            string info = Get<TextBlock>(w.CurrentLayout, "infoText").Text;
+            Check(info.EndsWith(size), $"and so is the saved size after {what} ({size}): {info}");
+            var kids = canvas.Children.Cast<UIElement>().Take(items.Count).ToList();
+            Check(kids.All(k => k is Image) && kids.SequenceEqual(Get<List<Image>>(w, "tileImages")), "and the pictures come first");
+        }
+        Same("the first rebuild");
+        var first = canvas.Children.OfType<TextBlock>().ToList();
+        Same("another rebuild");
+        Check(canvas.Children.OfType<TextBlock>().SequenceEqual(first), "a rebuild keeps the headers it has");
+        S.RowLabels = new List<string> { "one", "", "a much longer row label" };
+        Same("typing row labels");
+        S.Columns = 2;
+        Same("fewer columns, more rows");
+        S.ColLabels = new List<string> { "", "B" };
+        S.LabelFont = 41;
+        S.Background = Colors.Black;
+        Same("a column label, another size and colour");
+        S.Columns = 5;
+        S.Padding = 33;
+        Same("more columns, fewer rows");
+        S.RowLabels = new List<string> { "", "", "", "past the end" };
+        Same("a row label past the grid's end");
+        S.ShowColLabels = false;
+        Same("column labels off");
+        S.ShowRowLabels = false;
+        S.ShowColLabels = true;
+        items.RemoveRange(2, 3);
+        Same("row labels off and images removed");
+        S.ShowRowLabels = true;
+        S.ShowCaptions = false;
+        items.AddRange(files.Select(ImageLoader.ReadInfo));
+        Same("row labels back and images added");
+        w.Close();
+    }
+
+    // A number past the limit means the limit, not the digits typed before it went past ("250" used to leave 25).
+    static void TypedNumbers(List<string> files)
+    {
+        var w = ShowWindow();
+        var S = Get<GridSettings>(w, "S");
+        foreach (var t in new[] { "2", "25", "250" }) w.columnsBox.Box.Text = t;
+        Check(w.columnsBox.Value == 100 && S.Columns == 100, $"250 columns becomes the most there can be, 100 (got {S.Columns})");
+        w.paddingBox.Box.Text = "99999999999999";
+        Check(S.Padding == 5000, $"a number too long for an integer becomes the limit too (got {S.Padding})");
+        w.columnsBox.Box.Text = "";
+        w.columnsBox.Box.Text = "0";
+        Check(S.Columns == 100, "an empty box or a number under the limit changes nothing");
+        w.columnsBox.Box.Text = "4";
+        Check(S.Columns == 4, "a number inside the limits is used as typed");
+
+        w.SwitchLook(true); // its message boxes are windows of the app, which a test can close
+        var items = files.Take(2).Select(ImageLoader.ReadInfo).ToList();
+        var ex = new ExportWindow(w, S.ForExport(2), items) { ShowActivated = false };
+        ex.Show();
+        Pump(100);
+        var box = Get<TextBox>(ex, "scaleBox");
+        foreach (var t in new[] { "2", "25", "250" }) box.Text = t;
+        Check(Get<double>(ex, "percent") == 200, $"a 250% export scale becomes 200% (got {Get<double>(ex, "percent")})");
+        box.Text = "NaN";
+        box.Text = "";
+        Check(Get<double>(ex, "percent") == 200, "text that is not a number leaves the scale alone");
+        // Enter presses Save without the box losing the focus: it must show the scale that is saved.
+        items[0].Path += ".gone"; // stops the save at its message, before the Windows save dialog
+        string shown = null;
+        WithDialog(d => shown = box.Text, () => { Call(ex, "Save"); PumpUntil(() => shown != null, 5000); });
+        Check(shown == "200", "saving puts the scale that is used back in the box: " + (shown ?? "no message"));
+        ex.Close();
+        w.SwitchLook(false);
+        w.Close();
+    }
+
+    // Fit shows the whole grid even when that takes a zoom under 1%.
+    static void FitsAHugeGrid(List<string> files)
+    {
+        var w = ShowWindow();
+        var items = Get<List<ImageItem>>(w, "items");
+        w.AddFiles(files);
+        PumpUntil(() => Get<int>(w, "loading") == 0, 20000);
+        foreach (var it in items) it.PixelH = 60000;
+        w.columnsBox.Value = 1;
+        Call(w, "Rebuild");
+        w.FitNow();
+        Pump(100);
+        var layout = Get<GridLayout>(w, "layout");
+        double shown = layout.Height * Get<ScaleTransform>(w, "zoomT").ScaleY;
+        Check(shown <= w.scroller.ActualHeight, $"Fit shows all of a {layout.Height:0} px high grid ({shown:0} px in a view of {w.scroller.ActualHeight:0})");
+        Check(Math.Abs(Math.Exp(w.zoomSlider.Value) - Get<double>(w, "zoom")) < 1e-6, "and the slider agrees with the zoom");
+        double fit = Get<double>(w, "zoom");
+        Call(w, "SetZoom", fit / 2, true);
+        Check(Math.Abs(Get<double>(w, "zoom") - fit) < 1e-9, "zooming out stops at the whole grid");
+        Call(w, "SetZoom", 0.5, true);
+        Check(Math.Abs(Get<double>(w, "zoom") - 0.5) < 1e-9, "and zooming in still works");
+        w.Close();
+    }
+
+    // Windows open no bigger than the screen has room for, or their bottom buttons are under the taskbar.
+    static void SmallScreens(List<string> files)
+    {
+        var room = SystemParameters.WorkArea;
+        var w = ShowWindow();
+        Check(w.Width <= room.Width && w.Height <= room.Height, $"the main window fits the screen ({w.Width} x {w.Height} in {room.Width} x {room.Height})");
+        w.SwitchLook(true);
+        var ex = new ExportWindow(w, new GridSettings(), files.Take(1).Select(ImageLoader.ReadInfo).ToList());
+        Check(ex.Width <= room.Width && ex.Height <= room.Height, $"the Export window fits the screen ({ex.Width} x {ex.Height} in {room.Width} x {room.Height})");
+        ex.Close();
+        w.SwitchLook(false);
+        w.Close();
+    }
+
+    // The new look's header buttons follow the grid, and the status line follows the selection.
+    static void ButtonsAndStatus(string dir, List<string> files)
+    {
+        var w = ShowWindow();
+        w.SwitchLook(true);
+        Pump(100);
+        var items = Get<List<ImageItem>>(w, "items");
+        var remove = Get<Button>(w.CurrentLayout, "removeButton");
+        var clear = Get<Button>(w.CurrentLayout, "clearButton");
+
+        Check(!clear.IsEnabled, "Clear all is off while there is nothing to clear");
+        w.AddFiles(new[] { Path.Combine(dir, "forty") });
+        Check(Get<int>(w, "loading") == 1 && clear.IsEnabled, "Clear all can stop the first load");
+        if (clear.IsEnabled) clear.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        PumpUntil(() => Get<int>(w, "loading") == 0, 20000);
+        Check(items.Count == 0 && !clear.IsEnabled, $"and it did ({items.Count} images)");
+        w.ClearAllNow();
+
+        w.AddFiles(files);
+        PumpUntil(() => Get<int>(w, "loading") == 0, 20000);
+        Call(w, "Select", 0);
+        Check(remove.IsEnabled && w.statusText.Text.StartsWith("Selected: "), "selecting a tile turns Remove on and names it");
+        Call(w, "Select", -1);
+        Check(!remove.IsEnabled && !w.statusText.Text.StartsWith("Selected: "), "deselecting it takes both back: " + w.statusText.Text);
+        Call(w, "Select", 0);
+        w.ClearAllNow();
+        Check(!remove.IsEnabled, "Remove is off once the grid is empty");
+        Check(w.statusText.Text == "Cleared.", "and the status still says so: " + w.statusText.Text);
+        w.SwitchLook(false);
+        w.Close();
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool SetKeyboardState(byte[] keys);
+
+    // AltGr reaches the app as Ctrl+Alt: typing AltGr+E (the euro sign, or a Polish letter) is not Ctrl+E.
+    static void AltGrIsNotCtrl()
+    {
+        var w = ShowWindow();
+        w.SwitchLook(true);
+        bool Press(Key key, params int[] held)
+        {
+            var state = new byte[256];
+            foreach (int vk in held) state[vk] = 0x80;
+            var e = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(w), 0, key) { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+            // The grid is empty, so Export only says there is nothing to export; WithDialog closes that.
+            WithDialog(d => { }, () => { SetKeyboardState(state); w.RaiseEvent(e); });
+            SetKeyboardState(new byte[256]);
+            return e.Handled;
+        }
+        const int Ctrl = 0x11, LeftCtrl = 0xA2, Alt = 0x12, RightAlt = 0xA5;
+        Check(Press(Key.E, Ctrl, LeftCtrl), "Ctrl+E opens the export");
+        Check(!Press(Key.E, Ctrl, LeftCtrl, Alt, RightAlt), "AltGr+E is left to the box being typed in");
+        w.SwitchLook(false);
+        w.Close();
+    }
+
+    // The new look's messages can list fifteen long paths: all of the text can be reached.
+    static void LongMessages()
+    {
+        var w = ShowWindow();
+        w.SwitchLook(true);
+        string text = string.Join("\n", Enumerable.Range(1, 40).Select(n => "line " + n));
+        bool? cut = null;
+        WithDialog(d =>
+        {
+            var body = Descendants(d).OfType<TextBlock>().First(t => t.Text == text);
+            cut = LayoutInformation.GetLayoutClip(body) != null; // ActualHeight counts the part that is cut off too
+        }, () => Dialogs.Show(w, "Long", text, MessageBoxButton.OK, MessageBoxImage.Warning));
+        Check(cut == false, "a long message is not cut off");
+        w.SwitchLook(false);
+        w.Close();
+    }
+
+    // Closing the Settings panel straight after moving the page-size slider still applies it.
+    static void PageSizeOnClose()
+    {
+        var w = ShowWindow();
+        w.SwitchLook(true);
+        Pump(100);
+        Get<Button>(w.CurrentLayout, "settingsButton").RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        Pump(50);
+        var panel = Get<Border>(w.CurrentLayout, "sidePanel");
+        Descendants(panel).OfType<Slider>().Single().Value = 100;
+        Call(w.CurrentLayout, "ClosePanel", false);
+        Pump(700);
+        Check(Get<Settings>(w, "settings").Get("pageSize", "") == "100" && Math.Abs(Theme.Page - 1) < 1e-9, $"the page size chosen just before closing is kept ({Theme.Page})");
+        w.SetPageSize(90);
+        w.SwitchLook(false);
+        w.Close();
+    }
+
+    /// <summary>Runs something that may open one of the new look's dialogs: looks at the dialog, then closes it.</summary>
+    static void WithDialog(Action<Window> look, Action act)
+    {
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+        timer.Tick += (s, e) =>
+        {
+            foreach (var d in Application.Current.Windows.OfType<NewDialog>().Where(d => d.IsLoaded).ToList())
+            {
+                try { look(d); }
+                finally { d.Close(); }
+            }
+        };
+        timer.Start();
+        try { act(); }
+        finally { timer.Stop(); }
+    }
+
+    static IEnumerable<DependencyObject> Descendants(DependencyObject o)
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(o); i++)
+        {
+            var c = VisualTreeHelper.GetChild(o, i);
+            yield return c;
+            foreach (var d in Descendants(c)) yield return d;
         }
     }
 

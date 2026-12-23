@@ -9,7 +9,6 @@ server starts, where waking WSL is fine anyway.
 """
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 import time
@@ -147,14 +146,9 @@ class WslMemoryMonitor(QObject):
         """The newest reading of the CURRENT run, or None when stopped or nothing has arrived yet.
 
         After ``stop()`` the old reading is no longer a valid current one (the machine may have
-        changed since), so decisions use this; ``last_seen`` is only for showing in the bar.
+        changed since).
         """
         return self._last if self._proc is not None else None
-
-    @property
-    def last_seen(self) -> MemInfo | None:
-        """The newest reading ever received, kept after ``stop()`` for display only."""
-        return self._last
 
     @property
     def last_age(self) -> float | None:
@@ -245,19 +239,14 @@ def read_once(distro: str = "", user: str = "", timeout_seconds: float = 5.0) ->
     Blocks the caller for up to ``timeout_seconds`` (accepted for the check right
     before a server starts). It starts WSL if it is not running.
     """
-    env = dict(os.environ)
-    env["WSL_UTF8"] = "1"
-    for name in ("PATH", "Path"):
-        if name in env:
-            env[name] = wsl.clean_windows_path(env[name])
-            break
     kwargs: dict = {}
     if sys.platform == "win32":
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
         done = subprocess.run(
             [wsl.WSL_EXE, *wsl.base_args(distro, user), "--exec", "cat", "/proc/meminfo"],
-            capture_output=True, stdin=subprocess.DEVNULL, timeout=timeout_seconds, env=env, **kwargs)
+            capture_output=True, stdin=subprocess.DEVNULL, timeout=timeout_seconds, env=wsl.environment(),
+            **kwargs)
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
     if done.returncode != 0:

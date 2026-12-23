@@ -47,8 +47,10 @@ pre { background:#0f1115; border:1px solid var(--line); border-radius:6px; paddi
     </div>
     <div class="row">
       <label>ComfyUI folder</label>
-      <input type="text" id="comfy" class="w">
-      <span class="dim">models and custom nodes are read from here (read only)</span>
+      <input type="text" id="comfy" class="w" style="width:460px" spellcheck="false">
+      <button class="sec" id="btnFind" title="Looks in C:\ai\ComfyUI, your home folder and the ComfyUI folders of the RulZ ComfyUI Launcher, which are inside WSL (this can start WSL)">Find</button>
+      <select id="comfyFound" class="hidden"></select>
+      <span id="comfyMsg" class="dim">models and custom nodes are read from here (read only)</span>
     </div>
   </section>
 
@@ -158,6 +160,25 @@ async function who() {
 $('btnWho').onclick = who;
 api('/api/config').then(c => { $('comfy').value = c.comfy_dir; }).catch(() => {});
 who();
+
+$('btnFind').onclick = async () => {
+  const sel = $('comfyFound');
+  $('btnFind').disabled = true; $('comfyMsg').className = 'dim'; $('comfyMsg').textContent = 'looking (WSL can take a few seconds to start)...';
+  try {
+    const r = await api('/api/comfy-folders', {});
+    sel.innerHTML = ''; sel.classList.toggle('hidden', !r.folders.length);
+    for (const f of r.folders) sel.append(el('option', { value: f.path, textContent: `${f.path}  (${f.source})` }));
+    const cur = $('comfy').value.trim().toLowerCase();
+    const match = r.folders.find(f => f.path.toLowerCase() === cur);
+    if (match) sel.value = match.path;
+    else if (r.folders.length) { $('comfy').value = r.folders[0].path; resetAll(); }
+    $('comfyMsg').className = r.folders.length ? 'dim' : 'warn';
+    $('comfyMsg').textContent = r.folders.length ? `found ${r.folders.length}; pick one in the list or type a folder` : 'no ComfyUI folder found; type its folder';
+  } catch (e) { $('comfyMsg').className = 'err'; $('comfyMsg').textContent = e.message; }
+  $('btnFind').disabled = false;
+};
+$('comfyFound').onchange = () => { $('comfy').value = $('comfyFound').value; resetAll(); };
+$('comfy').onchange = resetAll;
 
 $('file').onchange = async () => {
   resetAll();

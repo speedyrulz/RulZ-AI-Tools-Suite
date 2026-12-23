@@ -94,7 +94,6 @@ body.rz-new .text-base { font-size: 16px; line-height: 24px; }
 body.rz-new .text-lg { font-size: 22px; line-height: 30px; }
 body.rz-new .rulz-mono { font-size: 14px; }
 body.rz-new .rz-title { font-size: 20px; line-height: 28px; font-weight: 600; }
-body.rz-new .rz-page-title { font-size: 28px; line-height: 1.25; font-weight: 700; }
 body.rz-new .q-dialog .text-lg.font-semibold { font-size: 22px; line-height: 30px; }
 body.rz-new .rz-meta-key, body.rz-new .rz-meta-val { font-size: 14px; }
 body.rz-new .rz-lucide { flex-shrink: 0; display: block; }
@@ -191,10 +190,6 @@ body.rz-new .rz-mark {
 }
 body.rz-new img.rz-mark { background: none; object-fit: contain; }
 body.rz-new .rz-brand-name { line-height: 1.15; min-width: 0; }
-body.rz-new .rz-brand-name .rz-eyebrow {
-  font-size: 14px; letter-spacing: .22em; font-weight: 600; color: var(--rz-muted); text-transform: uppercase;
-  white-space: nowrap;
-}
 body.rz-new .rz-brand-name .rz-app {
   font-size: 18px; font-weight: 600; color: var(--rz-text); white-space: nowrap;
   font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
@@ -231,6 +226,11 @@ body.rz-new .rz-run-card .rz-run-title {
 body.rz-new .rz-run-card .rz-run-sub { font-size: 14px; color: var(--rz-muted); line-height: 20px; }
 body.rz-new .rz-run-card .q-btn { min-height: 40px; padding: 0 12px; font-size: 15px; border-radius: 10px; }
 body.rz-new .rz-run-ring { display: none; }
+body.rz-new .rz-run-ring, body.rz-new .rz-top-ring {
+  background: none; border: 0; padding: 2px; color: inherit; cursor: pointer; border-radius: 50%;
+}
+body.rz-new .rz-run-menu { padding: 14px 16px; min-width: 240px; max-width: min(340px, 90vw); }
+body.rz-new .rz-run-menu .q-btn { min-height: 40px; padding: 0 12px; }
 body.rz-new .rz-meters { display: flex; flex-direction: column; gap: 10px; padding: 6px 6px 4px; }
 body.rz-new .rz-meter-row { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; line-height: 20px; }
 body.rz-new .rz-meter-row .rz-meter-name { color: var(--rz-text); font-weight: 600; }
@@ -326,6 +326,8 @@ body.rz-new .nicegui-row:has(> .rz-sec-icon) { flex-wrap: nowrap; }
 body.rz-new .rz-zoom-row .q-slider { flex: 1; }
 body.rz-new .rz-zoom-value { min-width: 56px; font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
 
+body.rz-new .rz-search-btn { display: none !important; }
+
 /* ---- 700 to 1239px: the rail shows icons only ---- */
 @media (max-width: 1239px) {
   body.rz-new .rz-rail { width: 72px; padding: 14px 10px; align-items: center; }
@@ -351,7 +353,14 @@ body.rz-new .rz-zoom-value { min-width: 56px; font-weight: 600; text-align: righ
   body.rz-new .rz-detail.rz-open { transform: none; }
   body.rz-new .rz-detail-close { display: inline-flex; }
 }
-body.rz-new .rz-search-btn { display: none !important; }
+/* the search box opens next to the rail (the Search button or Ctrl+K) */
+@media (min-width: 700px) and (max-width: 1239px) {
+  body.rz-new.rz-search-open .rz-rail-search {
+    display: block !important; position: fixed; left: 72px; bottom: 14px; width: 340px; z-index: 1002;
+    padding: 10px 12px; background: var(--rz-rail); border: 1px solid var(--rz-border); border-radius: 0 12px 12px 0;
+    box-shadow: var(--rz-shadow);
+  }
+}
 
 /* ---- under 700px: a top bar and the places in a bottom bar ---- */
 @media (max-width: 699px) {

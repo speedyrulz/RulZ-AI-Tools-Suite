@@ -321,7 +321,7 @@ def test_build_cache_assembles_prompt_and_tensors():
     assert cached["encoder_hidden_states"].shape[1] == HIDDEN
     assert stage.null_condition is not None and stage.null_condition.shape == (1, 1, HIDDEN)
     # the cached fields are exactly what the stage lists
-    assert {f.name for f in stage.cache_fields()} == {k for k in cached if k != "song_length"}
+    assert {f.name for f in stage.cache_fields()} == {k for k in cached if k not in ("song_length", "audio_rule")}
     assert [f.time_aligned for f in stage.cache_fields()] == [True, True, False, False]
     # and the cache trains: a window of it goes through make_example, collate and predict
     nets = {"dit": stage._condition_model}

@@ -165,6 +165,8 @@ Since **0.34.0** the results are those of the **Model** chosen under **New sessi
 
 **Start next task** picks an unsolved task (the one tried the fewest times first) and copies its program into a fresh work folder under `%APPDATA%\RulZ LLM Suite\re-practice\`. When the model finishes, its last `ANSWER:` line is checked against the task automatically and the session is graded **Solved** or **Failed**. The strip then shows the answer, and the expected answer if it was wrong. The model never sees the expected answers. Once graded, only a reply with a new `ANSWER:` line changes the grade, so you can ask follow-up questions without losing it (0.15.1+); a grade you set by hand is never changed. Work folders older than 30 days are removed when the app starts; grading an older session copies the program again (0.38.0+).
 
+If the kit has lost a task's program (a kit folder copied or moved without its `.exe` files, for example), **Start next task** and batch runs refuse that task with a message that names the missing file, instead of sending the model to an empty folder. A session whose program is gone and cannot be copied again is left ungraded rather than graded **Failed**; tasks checked by the answer's words are still graded (0.90.1+). See [Troubleshooting](LLM-Suite-Troubleshooting#practice-task--cannot-start-the-kits-copy-of-its-binary-is-missing) to get the programs back.
+
 </details>
 
 ### Batch runs

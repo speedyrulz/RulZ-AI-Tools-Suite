@@ -32,7 +32,7 @@ export function TopBar() {
     <header className="app-drag flex h-12 shrink-0 items-center gap-3 border-b border-border bg-panel px-4">
       <div className="flex items-center gap-3 select-none">
         <LogoMark className="h-6 w-auto" />
-        <span className="text-[13px] font-semibold tracking-[0.2em] text-muted uppercase">RulZ Studio</span>
+        <span className="text-[13px] font-semibold tracking-[0.2em] text-muted uppercase">RulZ Render</span>
       </div>
       <div className="flex-1" />
       <RentalChip />

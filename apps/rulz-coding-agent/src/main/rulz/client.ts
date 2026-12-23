@@ -1,10 +1,12 @@
 // Talks to RulZ LLM Suite's local API server (OpenAI-compatible endpoints).
-import { cloudOf, isCloudCode, parseModelModes, pickDefaultModel as pickDefault, rentalOf } from '@shared/modes'
+import { cloudOf, isCloudCode, parseModelModes, rentalOf } from '@shared/modes'
 import type { AgentMode, ConnectionInfo, LoadSettings, ModelInfo, ModelLoadInfo, ModelModes, ReKind, ReOutcome, ReOverview, WireMessage, WireToolCall } from '@shared/types'
 import { noDraftMsPerToken } from './draft'
 import { errorCodeFromBody, errorFromBody, type GenTimings, interpretChunk, SseParser, ToolCallAccumulator } from './sse'
 import { parseReSkill, parseReSkills, type ReSkillList, type ReSkillText, SKILL_NAME } from './skills'
 import { type ImageLoader, toSentMessages } from '../agent/imageMessages'
+import { patientFetch } from './patientFetch'
+import { wellFormedValue } from './wellFormed'
 import { jsonifyToolCallArgs, templateStringifiesArgs, validToolCallArgs } from './toolArgs'
 
 /** The sentence for a 404 on the skills list: an LLM Suite older than 0.44.0. */
@@ -123,18 +125,21 @@ export async function probe(url: string, apiKey: string, timeoutMs = 2500, trust
 export async function findServer(candidates: string[], apiKey: string, own: string[] = []): Promise<ConnectionInfo> {
   const urls = [...new Set(candidates.map(normalizeUrl).filter(Boolean))]
   const trusted = new Set(own.map(normalizeUrl).filter(Boolean))
-  const results = await Promise.all(urls.map((u) => probe(u, apiKey, 2500, trusted.has(u))))
-  const hit = results.findIndex((r) => r.kind === 'rulz')
-  if (hit >= 0) return { status: 'connected', url: urls[hit], models: (results[hit] as { models: ModelInfo[] }).models }
+  // All are asked at once, and read in order: when one is RulZ, every address before it has answered (or timed out) and
+  // is not. The ones after it can't win, so a program that never answers there is not waited for. (probe never rejects.)
+  const probes = urls.map((u) => probe(u, apiKey, 2500, trusted.has(u)))
+  const results: Awaited<(typeof probes)[number]>[] = []
+  for (const [i, p] of probes.entries()) {
+    const r = await p
+    if (r.kind === 'rulz') return { status: 'connected', url: urls[i], models: r.models }
+    results.push(r)
+  }
   const key = results.findIndex((r) => r.kind === 'needs-key')
   if (key >= 0) return { status: 'needs-key', url: urls[key], models: [] }
   const other = results.findIndex((r) => r.kind === 'other')
   if (other >= 0) return { status: 'other-server', url: '', models: [], otherUrl: urls[other] }
   return { status: 'not-found', url: '', models: [] }
 }
-
-/** The model to use when none is chosen: a loaded coder model, then any loaded one, then a coder model. Never a rental's. */
-export const pickDefaultModel = pickDefault
 
 export interface ModelProps {
   chatTemplate?: string
@@ -223,7 +228,15 @@ export class RulzClient {
     const cached = this.props.get(model)
     if (cached && !refresh) return cached
     const { url, apiKey } = this.config()
-    const res = await fetch(`${url}/props?model=${encodeURIComponent(model)}`, { headers: { ...headers(apiKey), ...extra }, signal })
+    // The answer may wait for the model to load, like the start of a turn.
+    const limit = AbortSignal.timeout(timeouts.startMs)
+    const res = await patientFetch(`${url}/props?model=${encodeURIComponent(model)}`, {
+      headers: { ...headers(apiKey), ...extra },
+      signal: signal ? AbortSignal.any([signal, limit]) : limit
+    }).catch((e: unknown) => {
+      if (limit.aborted && !signal?.aborted) throw new Error('The server did not answer for a long time. Check that RulZ LLM Suite (or the rented GPU) is still running, then try again.')
+      throw e
+    })
     if (!res.ok) {
       const text = await res.text()
       throw new ServerError(errorFromBody(res.status, text), res.status, errorCodeFromBody(text))
@@ -279,12 +292,12 @@ export class RulzClient {
       noAnswer = true
       link.abort()
     }, timeouts.startMs)
-    const res = await fetch(`${url}/v1/chat/completions`, {
+    const res = await patientFetch(`${url}/v1/chat/completions`, {
       method: 'POST',
       headers: { ...headers(apiKey, true), ...extra },
       // return_progress: llama-server then streams prompt_progress chunks while it reads the prompt
       // (RulZ LLM Suite passes the body through unchanged), which onProgress turns into a percentage.
-      body: JSON.stringify({ ...body, messages: sent, stream: true, return_progress: true }),
+      body: JSON.stringify({ ...body, messages: sent, stream: true, return_progress: true }, wellFormedValue),
       signal: link.signal
     })
       .catch((e: unknown) => {
@@ -532,10 +545,10 @@ export class RulzClient {
     // A total limit, so a connection that goes quiet cannot hang a summary forever. The caller's own
     // signal still aborts first and still reads as Stop (it is the caller's signal that is checked).
     const limit = AbortSignal.timeout(timeouts.completeMs)
-    const res = await fetch(`${url}/v1/chat/completions`, {
+    const res = await patientFetch(`${url}/v1/chat/completions`, {
       method: 'POST',
       headers: { ...headers(apiKey, true), ...extra },
-      body: JSON.stringify({ model, messages, max_tokens: maxTokens, stream: false, temperature: 0.3 }),
+      body: JSON.stringify({ model, messages, max_tokens: maxTokens, stream: false, temperature: 0.3 }, wellFormedValue),
       signal: signal ? AbortSignal.any([signal, limit]) : limit
     }).catch((e: unknown) => {
       if (limit.aborted && !signal?.aborted) throw new Error('The server stopped answering while writing a summary. Check that RulZ LLM Suite (or the rented GPU) is still running, then try again.')

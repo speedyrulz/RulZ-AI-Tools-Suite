@@ -2,6 +2,7 @@ import { effectiveKvTypes } from '@shared/kv'
 import { layerPhys, loopShape, offloadsAll, placeLoop, placePositions, planLoopSplit } from '@shared/loopSplit'
 import { parseTensorSplit } from '@shared/split'
 import { overrideTensorRules } from '../engine/args'
+import { PLE_TENSOR } from '@shared/ple'
 import { EXPERT_TENSOR, forEachTensor } from './gguf'
 import { apportion, capBytesOf, contextFloor, explicitConfig, fillBudgets, FIT_MARGIN, largestContext, solveFill, type FillCosts, type FillPlan } from './fillSplit'
 import type { FillEstimate, GgufInfo, KvCacheType, LoadConfig, MemoryEstimate, ModelEntry, ScratchEstimate } from '@shared/types'
@@ -103,14 +104,15 @@ const RAM_BUFFER = /^cpu|_host$/i
 /**
  * Weights that the --override-tensor rules keep in system RAM, beyond the experts that the MoE offload already
  * moves there. As llama.cpp does, the first rule whose pattern is found in a tensor's name decides its buffer, and
- * the --cpu-moe rules come before the custom ones. `byLayer` holds layer tensors, `other` the rest.
+ * the --cpu-moe rules come before the custom ones. `byLayer` holds layer tensors, `other` the rest. A per-layer embedding
+ * table is an input tensor, which llama.cpp keeps in RAM without a rule: it is in `total` and `other` too, and in `table`.
  */
-export function overrideCpuBytes(model: ModelEntry, cfg: LoadConfig): { total: number; byLayer: number[]; other: number } {
-  const out = { total: 0, byLayer: [] as number[], other: 0 }
+export function overrideCpuBytes(model: ModelEntry, cfg: LoadConfig): { total: number; byLayer: number[]; other: number; table: number } {
+  const out = { total: 0, byLayer: [] as number[], other: 0, table: 0 }
   const sizes = model.info?.tensorSizes
-  if (!sizes || !cfg.overrideTensors?.trim()) return out
+  if (!sizes) return out
   const rules: { re: RegExp; ram: boolean }[] = []
-  for (const rule of overrideTensorRules(cfg.overrideTensors)) {
+  for (const rule of overrideTensorRules(cfg.overrideTensors ?? '')) {
     const at = rule.indexOf('=')
     try {
       rules.push({ re: new RegExp(rule.slice(0, at)), ram: RAM_BUFFER.test(rule.slice(at + 1).trim()) })
@@ -118,12 +120,14 @@ export function overrideCpuBytes(model: ModelEntry, cfg: LoadConfig): { total: n
       // llama.cpp would refuse the pattern; it moves nothing here.
     }
   }
-  if (!rules.some((r) => r.ram)) return out
+  if (!rules.some((r) => r.ram) && !(PLE_TENSOR in sizes)) return out
   const moeUpTo = cpuMoeLayers(cfg)
   forEachTensor(sizes, (name, bytes, layer) => {
     const expert = EXPERT_TENSOR.exec(name)
     if (expert && Number(expert[1]) < moeUpTo) return
-    if (!rules.find((r) => r.re.test(name))?.ram) return
+    const rule = rules.find((r) => r.re.test(name))
+    if (!(rule ? rule.ram : name === PLE_TENSOR)) return
+    if (!rule) out.table += bytes
     out.total += bytes
     if (layer === null) out.other += bytes
     else {
@@ -180,6 +184,8 @@ export function estimateMemory(model: ModelEntry, cfg: LoadConfig, free: FreeMem
     // A model that fits whole gets no cache; otherwise its experts stay in RAM and the free VRAM becomes the cache.
     const whole = estimateMemory(model, { ...plain, cpuMoe: 'off' }, free, adapterBytes)
     if (whole.verdict !== 'partial' && whole.verdict !== 'tight') return whole
+    // Tight only because of the layers a set number leaves in RAM: the GPUs hold their part, as without the cache.
+    if (whole.cpuLayerBytes && (fitsPerGpu(whole) ?? (whole.freeVramBytes !== null && whole.gpuBytes <= whole.freeVramBytes * 0.95))) return whole
     return { ...estimateMemory(model, { ...plain, cpuMoe: 'all' }, free, adapterBytes), moeCache: true }
   }
   const mmprojBytes = cfg.useMmproj && model.mmproj ? model.mmproj.sizeBytes : 0
@@ -198,7 +204,7 @@ export function estimateMemory(model: ModelEntry, cfg: LoadConfig, free: FreeMem
   const override = overrideCpuBytes(model, cfg)
   const overrideCpu = Math.min(override.total, model.sizeBytes - expertCpuBytes)
   const ramHeldBytes = expertCpuBytes + overrideCpu
-  // Tensors an override keeps in RAM can be most of the file (Qwen4's n-gram table): they need no room on a GPU.
+  // Tensors kept in RAM can be most of the file (Qwen4's n-gram table): they need no room on a GPU.
   const scaledOverhead = (model.sizeBytes - overrideCpu) * 0.03
 
   const draftContext = draftContextBytes(model, cfg, ctx)
@@ -297,13 +303,14 @@ export function estimateMemory(model: ModelEntry, cfg: LoadConfig, free: FreeMem
   const gpuBytes = perGpu.length ? perGpu.reduce((sum, g) => sum + g.bytes, 0) : splitBytes + PER_GPU_BYTES + mmprojGpuBytes + scratchWhole
   const scratchTotal = perGpu.length ? used.reduce((sum, u) => sum + scratchOn(gpus.indexOf(u.g), ubatch), 0) : scratchWhole
   const totalBytes = weightsBytes + adapterBytes + (kvBytes ?? 0) + overheadBytes + scratchTotal
+  const cpuLayerBytes = (model.sizeBytes - ramHeldBytes + adapterBytes + (kvBytes ?? 0)) * (1 - fraction)
   const freeVramBytes = perGpu.length ? perGpu.reduce((sum, g) => sum + g.freeBytes, 0) : free.vramBytes
 
   let verdict: MemoryEstimate['verdict'] = 'unknown'
   if (freeVramBytes !== null) {
     const fits = perGpu.length ? perGpu.every((g) => g.bytes <= g.freeBytes * 0.95) : gpuBytes <= freeVramBytes * 0.95
-    // CPU-held experts, override tensors and a PLE table must fit in RAM too (mmap can page them from disk, but slowly).
-    const ramOk = ramHeldBytes + pleBytes <= free.ramBytes * 0.8
+    // CPU-held experts, override tensors, a PLE table and the layers left on the CPU must fit in RAM too (mmap can page them from disk, but slowly).
+    const ramOk = ramHeldBytes + pleBytes + cpuLayerBytes <= free.ramBytes * 0.8
     if (!ramOk) verdict = 'tight'
     else if (fits) verdict = 'fits'
     else if (cfg.gpuLayers === 'auto' && totalBytes <= freeVramBytes + free.ramBytes * 0.8) verdict = 'partial'
@@ -339,6 +346,9 @@ export function estimateMemory(model: ModelEntry, cfg: LoadConfig, free: FreeMem
     perGpu,
     cpuExpertBytes: expertCpuBytes,
     cpuOverrideBytes: overrideCpu,
+    ...(override.table ? { cpuTableBytes: Math.min(override.table, overrideCpu) } : {}),
+    ...(cpuLayerBytes > 0 ? { cpuLayerBytes } : {}),
+    ...(pleBytes ? { pleFileBytes: pleBytes } : {}),
     adapterBytes,
     ...(scratch ? { scratch } : {}),
     ...(plan ? { loopSplit: { passed: plan.split, percents: plan.percents } } : {})
@@ -426,30 +436,40 @@ function fillCosts(model: ModelEntry, cfg: LoadConfig, ctx: number | null, adapt
   const ubatch = cfg.ubatchSize ?? 512
   const fullAttention = (l: number): boolean => !(info.slidingWindow && info.slidingWindowPattern?.[l])
 
+  // Running sums, so that a run of layers costs one subtraction: a plan tries thousands of splits.
+  const heldTo = [0]
+  const allTo = [0]
+  const fullTo = [0]
+  for (let l = 0; l < total; l++) {
+    heldTo.push(heldTo[l] + weight[l])
+    allTo.push(allTo[l] + weight[l] + kv[l])
+    fullTo.push(fullTo[l] + (l < n && canScratch && fullAttention(l) ? 1 : 0))
+  }
   return {
     positions: total,
     bytes: (counts) => {
-      const used = counts.reduce((a, b) => a + b, 0)
-      const out = counts.map(() => 0)
-      const held = counts.map(() => 0)
-      const full = counts.map(() => false)
-      let outputOn = -1
-      let at = total - used
-      counts.forEach((c, g) => {
-        for (let i = 0; i < c; i++, at++) {
-          out[g] += weight[at] + kv[at]
-          held[g] += weight[at]
-          if (at === n) outputOn = g
-          else if (canScratch && fullAttention(at)) full[g] = true
+      let used = 0
+      let first = -1
+      for (let g = 0; g < counts.length; g++) {
+        used += counts[g]
+        if (first < 0 && counts[g] > 0) first = g
+      }
+      const start = total - used
+      const heldTotal = heldTo[total] - heldTo[start]
+      const out: number[] = []
+      let at = start
+      for (let g = 0; g < counts.length; g++) {
+        const c = counts[g]
+        if (c === 0) {
+          out.push(0)
+          continue
         }
-      })
-      const heldTotal = held.reduce((a, b) => a + b, 0)
-      const first = counts.findIndex((c) => c > 0)
-      return out.map((b, g) => {
-        if (counts[g] === 0) return 0
-        const share = heldTotal > 0 ? (spread * held[g]) / heldTotal : g === first ? spread : 0
-        return b + share + PER_GPU_BYTES + (g === first ? mmproj : 0) + (canScratch ? scratchBytes(nHead, ctx, info.vocabSize ?? 0, ubatch, full[g], outputOn === g) : 0)
-      })
+        const end = at + c
+        const share = heldTotal > 0 ? (spread * (heldTo[end] - heldTo[at])) / heldTotal : g === first ? spread : 0
+        out.push(allTo[end] - allTo[at] + share + PER_GPU_BYTES + (g === first ? mmproj : 0) + (canScratch ? scratchBytes(nHead, ctx, info.vocabSize ?? 0, ubatch, fullTo[end] > fullTo[at], end === total) : 0))
+        at = end
+      }
+      return out
     },
     cpuBytes: (cpu) => {
       let sum = 0
@@ -617,15 +637,16 @@ function estimateFill(model: ModelEntry, cfg: LoadConfig, free: FreeMemory, adap
   const gpuBytes = weighed.reduce((a, b) => a + b, 0)
   const perGpu = est.perGpu.map((g, i) => ({ ...g, bytes: weighed[i], share: gpuBytes > 0 ? weighed[i] / gpuBytes : g.share }))
   const totalBytes = est.totalBytes + gpuBytes - est.gpuBytes
+  const cpuLayerBytes = costs.cpuBytes(plan.cpuLayers)
   let verdict: MemoryEstimate['verdict'] = 'unknown'
   if (est.freeVramBytes !== null) {
     const fits = perGpu.every((g) => g.bytes <= g.freeBytes * FIT_MARGIN)
-    // What stays in RAM: the experts and override tensors, and the layers the CPU runs.
-    const ramOk = est.cpuExpertBytes + (est.cpuOverrideBytes ?? 0) + costs.cpuBytes(plan.cpuLayers) <= est.freeRamBytes * 0.8
+    // What stays in RAM: the experts and override tensors, a PLE table, and the layers the CPU runs.
+    const ramOk = est.cpuExpertBytes + (est.cpuOverrideBytes ?? 0) + (est.pleFileBytes ?? 0) + cpuLayerBytes <= est.freeRamBytes * 0.8
     if (!ramOk || !fits) verdict = 'tight'
     else verdict = plan.spill === 'none' ? 'fits' : 'partial'
   }
-  return { ...est, perGpu, gpuBytes, totalBytes, verdict, fill, ...marked }
+  return { ...est, perGpu, gpuBytes, totalBytes, cpuLayerBytes, verdict, fill, ...marked }
 }
 
 // ---------- VRAM-aware auto-unload (pure helpers) ----------

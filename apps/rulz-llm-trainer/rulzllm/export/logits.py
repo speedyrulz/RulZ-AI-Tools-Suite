@@ -161,13 +161,70 @@ def run_llama(binary: Path, model_gguf: Path, lora_gguf: Path | None, text: str,
         return read_logits_file(out)
 
 
+_GGUF_SIZES = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}  # bytes of a scalar, by type id
+_GGUF_STRING, _GGUF_ARRAY, _GGUF_BOOL, _GGUF_U32 = 8, 9, 7, 4
+
+
+def _gguf_scalars(gguf_path, wanted) -> dict:
+    """The u32 and bool values of the `wanted` keys that a little-endian GGUF (version 2 or 3) has, read from its
+    header alone. gguf.GGUFReader builds Python objects for every token of the vocabulary first (8 s for Qwen3's).
+    Raises ValueError (or struct.error, UnicodeDecodeError) for anything this reader does not know."""
+    import mmap
+    import struct
+
+    out = {}
+    with open(gguf_path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+        magic, version, _tensors, count = struct.unpack_from("<4sIQQ", m, 0)
+        if magic != b"GGUF" or version not in (2, 3):
+            raise ValueError(f"not a little-endian GGUF 2 or 3 ({magic!r}, version {version})")
+        pos = 24
+
+        def number(fmt: str) -> int:
+            nonlocal pos
+            (v,) = struct.unpack_from(fmt, m, pos)
+            pos += struct.calcsize(fmt)
+            return v
+
+        for _ in range(count):
+            n = number("<Q")
+            key = m[pos:pos + n].decode("utf-8")
+            pos += n
+            kind = number("<I")
+            if key in wanted:
+                if kind not in (_GGUF_BOOL, _GGUF_U32):
+                    raise ValueError(f"{key} has type {kind}")
+                out[key] = bool(number("<B")) if kind == _GGUF_BOOL else number("<I")
+                if len(out) == len(wanted):
+                    break
+                continue
+            items = 1
+            if kind == _GGUF_ARRAY:
+                kind, items = number("<I"), number("<Q")
+            if kind == _GGUF_STRING:
+                for _i in range(items):
+                    pos += 8 + struct.unpack_from("<Q", m, pos)[0]
+            elif kind in _GGUF_SIZES:
+                pos += items * _GGUF_SIZES[kind]
+            else:
+                raise ValueError(f"{key} has type {kind}")
+    return out
+
+
 def _gguf_bos_id(gguf_path: Path) -> int | None:
     """The BOS id llama.cpp puts at every chunk's first position, or None when the vocab does not add one."""
+    import struct
+
+    add_key, bos_key = "tokenizer.ggml.add_bos_token", "tokenizer.ggml.bos_token_id"
+    try:
+        found = _gguf_scalars(gguf_path, (add_key, bos_key))
+        return int(found[bos_key]) if found.get(add_key) and bos_key in found else None
+    except (ValueError, struct.error):  # (gguf's own reader knows more kinds of file)
+        pass
     from gguf import GGUFReader
 
     r = GGUFReader(str(gguf_path))
-    add = r.fields.get("tokenizer.ggml.add_bos_token")
-    bos = r.fields.get("tokenizer.ggml.bos_token_id")
+    add = r.fields.get(add_key)
+    bos = r.fields.get(bos_key)
     if add is None or bos is None or not bool(add.contents()):
         return None
     return int(bos.contents())

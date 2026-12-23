@@ -19,9 +19,10 @@ import numpy as np
 import torch
 from safetensors.torch import load_file, save_file
 
+from ..common.lora import frozen_adapters
 from .cache import atomic_write_bytes
 from .config import FinetuneConfig, LoopConfig, no_resume
-from .ema import ParamEMA
+from .ema import EMA_FILE, EMA_META, ParamEMA
 from .losses import masked_ce, masked_mse
 from .stage import Stage
 from .timesteps import sample_timesteps
@@ -127,7 +128,7 @@ def eval_mode(nets: dict[str, torch.nn.Module]):
     for net in nets.values():
         net.eval()
     try:
-        with torch.no_grad():
+        with torch.no_grad(), frozen_adapters():  # DoRA's norms once per render, not once per denoising step
             yield
     finally:
         for k, net in nets.items():
@@ -217,6 +218,10 @@ def save_checkpoint(path: Path, step: int, params: dict[str, torch.nn.Parameter]
     weight average goes in too (ema.safetensors)."""
     path = Path(path)
     path.mkdir(parents=True, exist_ok=True)
+    # a folder an earlier run wrote: incomplete until state.json is written again, and without the files that this run
+    # may not write (its weight average and probe state would be taken for this run's)
+    for name in ("state.json", EMA_FILE, EMA_META, "probes_state.json"):
+        (path / name).unlink(missing_ok=True)
     opt_tensors: dict[str, torch.Tensor] = {}
     opt_state = _pack(optimizer.state_dict(), opt_tensors)
     meta = {"format": CHECKPOINT_FORMAT, "step": step, "optimizer": opt_state,
@@ -364,6 +369,10 @@ def train(stage: Stage, items: Sequence[Any], cfg: LoopConfig, *, nets: dict[str
         start = load_checkpoint(Path(resume_from), params, optimizer, gen, data_rng)
         if on_resume is not None:
             on_resume(start)
+        if start >= cfg.steps:
+            log.warning("The checkpoint is already at step %d and train.steps is %d: nothing is left to train, and "
+                        "its weights are exported again. To train on, set steps to the total you want, above %d",
+                        start, cfg.steps, start)
 
     ema = None
     if cfg.ema_decay > 0:

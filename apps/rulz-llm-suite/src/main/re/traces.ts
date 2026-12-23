@@ -45,6 +45,8 @@ const toolName = (t: unknown): string => (t as ToolDef)?.function?.name ?? ''
 const TRACE_FILES = ['request.json', 'responses.jsonl', 'tools.json', 'session.json'] as const
 /** Conversations whose recording state is kept in memory; each holds its tool definitions. */
 const STATE_LIMIT = 64
+/** Conversations looked at together for the list. */
+const LIST_AT_ONCE = 8
 
 /** What record() needs from the rounds before, kept so it doesn't re-read request.json every round. */
 interface RecordState {
@@ -226,11 +228,11 @@ export class TraceStore {
 
   async list(): Promise<ReTraceInfo[]> {
     const names = await fs.readdir(this.dir).catch(() => [] as string[])
+    const ids = names.filter((n) => ID_RE.test(n))
     const out: ReTraceInfo[] = []
-    for (const n of names) {
-      if (!ID_RE.test(n)) continue
-      const i = await this.info(n).catch(() => null)
-      if (i) out.push(i)
+    for (let i = 0; i < ids.length; i += LIST_AT_ONCE) {
+      const found = await Promise.all(ids.slice(i, i + LIST_AT_ONCE).map((n) => this.info(n).catch(() => null)))
+      out.push(...found.filter((x) => x !== null))
     }
     return out
   }

@@ -11,13 +11,15 @@ import os
 import re
 import threading
 import time
+from collections import Counter, OrderedDict
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from rulztrainer import clarity
 
 from . import jobs
-from .runs import Run, contained, safe_parts, state_of, tail_lines
+from .runs import HISTORY_STATES, FolderRun, Run, contained, safe_parts, state_of, tail_lines
 from .state import Hooks
 
 ROOT = jobs.ROOT
@@ -31,29 +33,40 @@ SLIDE_SEARCH = 512  # a capped list moves on by at most this many items between 
 _ABS = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\|/)")
 _PROBE_IMAGE = re.compile(r"step(?P<step>\d{6})_(?:(?P<person>[A-Za-z0-9]+)_)?(?P<kind>face|body)_(?P<seed>\d+)\.png$")
 _SAMPLE_IMAGE = re.compile(r"step(\d{6})_(\d+)\.png$")
-HISTORY_STATES = {"running": "running", "finished": "finished", "done": "finished", "error": "failed",
-                  "failed": "failed", "stopped": "stopped", "ended": "stopped"}
 
 
 # ---------------------------------------------------------------- cleaning status.json
 
 
-def _relative(value: str, folder: Path, real: Path) -> str | None:
+@lru_cache(maxsize=16384)
+def _lexical(text: str, root: str, folder: str, real: str) -> str | None:
+    """_relative's part that asks no disk: the path below folder (or real), None when its text is in neither. Kept: a
+    long run's status.json lists thousands of pictures, the same ones at every poll."""
+    joined = text if _ABS.match(text) else os.path.join(root, text)
+    norm = os.path.normcase(os.path.normpath(joined))
+    for base in (folder, real):
+        b = os.path.normcase(os.path.normpath(base))
+        if norm.startswith(b.rstrip("\\/") + os.sep):
+            rel = os.path.normpath(joined)[len(os.path.normpath(base)) + 1:].replace("\\", "/")
+            if safe_parts(rel) is not None:
+                return rel
+    return None
+
+
+def _relative(value: str, folder: Path, real: Path, touched: list | None = None) -> str | None:
     """A path the trainer wrote, relative to the run's folder with forward slashes; None when it is outside it. A
     relative path is the trainer's own (relative to the app folder, where it ran). Lexical first (no disk access); then,
-    for a run brought back from another computer, the last one or two parts when that file is in the folder."""
+    for a run brought back from another computer, the last one or two parts when that file is in the folder (`touched`
+    gets an item when the disk was asked)."""
     text = str(value)
     if not text or "\x00" in text:
         return None
-    joined = text if _ABS.match(text) else os.path.join(ROOT, text)
-    norm = os.path.normcase(os.path.normpath(joined))
-    for base in (folder, real):
-        b = os.path.normcase(os.path.normpath(str(base)))
-        if norm.startswith(b.rstrip("\\/") + os.sep):
-            rel = os.path.normpath(joined)[len(os.path.normpath(str(base))) + 1:].replace("\\", "/")
-            if safe_parts(rel) is not None:
-                return rel
+    rel = _lexical(text, str(ROOT), str(folder), str(real))
+    if rel is not None:
+        return rel
     parts = [p for p in re.split(r"[\\/]+", text) if p]
+    if touched is not None:
+        touched.append(text)
     for n in (2, 1):
         if len(parts) >= n:
             rel = "/".join(parts[-n:])
@@ -63,11 +76,13 @@ def _relative(value: str, folder: Path, real: Path) -> str | None:
     return None
 
 
-def clean_status(status: dict, folder: Path | None, rel_of=None) -> dict:
+def clean_status(status: dict, folder: Path | None, rel_of=None, touched: list | None = None) -> dict:
     """status.json for the page: a number that is not finite becomes null; every path the trainer wrote (the known
     keys `samples`, `saved`, `states`, `images`, `image`, and any other absolute path) becomes relative to the run's
     folder, and one outside it is dropped (null; out of a list). rel_of(path) -> relative path | None: the mapping
-    for a run whose folder is not on this computer (remoterun.remote_rel_of; folder is None then)."""
+    for a run whose folder is not on this computer (remoterun.remote_rel_of; folder is None then). touched: a list that
+    gets an item for each path that was looked for on disk (not told by its text alone), for a caller that keeps the
+    result."""
     try:
         real = Path(folder).resolve() if folder is not None else None
     except (OSError, RuntimeError):
@@ -76,7 +91,7 @@ def clean_status(status: dict, folder: Path | None, rel_of=None) -> dict:
     def path_of(v: str):
         if rel_of is not None:
             return rel_of(v)
-        return _relative(v, Path(folder), real or Path(folder)) if folder is not None else None
+        return _relative(v, Path(folder), real or Path(folder), touched) if folder is not None else None
 
     def walk(v, pathy: bool = False):
         if isinstance(v, bool) or v is None:
@@ -197,7 +212,12 @@ def _record_view(rec: dict | None) -> dict | None:
         return None
     keep = ("id", "job", "label", "arch", "started", "updated", "state", "step", "total", "identity", "probes",
             "probe_raw", "sweeps", "clock", "clock_racers", "clock_of", "config", "maps", "source")
-    return {k: rec[k] for k in keep if k in rec}
+    out = {k: rec[k] for k in keep if k in rec}
+    if "config" in out:
+        from .draft import json_safe
+
+        out["config"] = json_safe(out["config"])  # (a config file may hold .inf, which JSON has not)
+    return out
 
 
 def _record_with_clarity(record: dict | None, merged: list) -> dict | None:
@@ -281,15 +301,74 @@ def notes_of(hooks: Hooks, status: dict | None, live: bool) -> dict:
             "second_gpu": sg}
 
 
-def status_answer(run: Run, hooks: Hooks, cpu: bool = True) -> dict:
-    """GET /api/v1/runs/{id}/status (a fleet run's: remoterun.status_answer)."""
-    if run.kind == "fleet":
-        from . import remoterun
+ANSWERS_KEEP = 8  # runs whose answer is kept, for each kind of answer
+ANSWERS_HOLD = 30.0  # seconds: a kept answer is made again after this long whatever the files say (a backstop)
 
-        return remoterun.status_answer(run, hooks)
-    folder = run.disk_folder()
-    live = run.live()
+
+def file_stamp(path) -> tuple | None:
+    """(change time, size, file id) of a file, None when it is not there. The trainer and the history write a file whole
+    and move it into place, which gives it a new file id: a rewrite within one clock tick and to the same size shows."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_mtime_ns, st.st_size, st.st_ino
+
+
+class _Kept:
+    """A few answers about runs that are not running, each with the stamps of the files it was made from and the record
+    it was made from. Bounded, and safe for several threads; get() gives an answer only while all of those are the
+    same."""
+
+    def __init__(self, keep: int = ANSWERS_KEEP):
+        self._keep = keep
+        self._items: OrderedDict = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, key, stamps, record=None):
+        with self._lock:
+            kept = self._items.get(key)
+            if kept is None or kept[0] != stamps or kept[1] is not record \
+                    or time.monotonic() - kept[2] >= ANSWERS_HOLD:
+                return None
+            self._items.move_to_end(key)
+            return kept[3]
+
+    def put(self, key, stamps, record, value) -> None:
+        with self._lock:
+            self._items[key] = (stamps, record, time.monotonic(), value)
+            self._items.move_to_end(key)
+            while len(self._items) > self._keep:
+                self._items.popitem(last=False)
+
+
+_kept_status, _kept_logs, _kept_counts = _Kept(), _Kept(), _Kept()
+
+
+def _folder_run(run: Run, folder, live: bool) -> bool:
+    """Is this a run whose answers are made of its folder's files alone, and not running (so kept ones stay true until
+    a file changes)? A running run's files change at every step."""
+    return (folder is not None and not live and isinstance(run, FolderRun) and not getattr(run, "subrun", False)
+            and type(run).status is FolderRun.status)
+
+
+def _status_parts(run: Run, folder, live: bool) -> tuple:
+    """(raw status of this run or None, its cleaned status, its record's view): made again only when status.json,
+    clarity.jsonl or the record changed for a run that is not running. What clean_status found out from the disk, not
+    from the paths' text (a run brought back from another computer), is not kept."""
+    keep = _folder_run(run, folder, live)
+    if keep:
+        try:
+            real = str(Path(folder).resolve())
+        except (OSError, RuntimeError):
+            real = None
+        where = Path(folder)
+        stamps = (file_stamp(where / "status.json"), file_stamp(where / "clarity.jsonl"), real)
+        hit = _kept_status.get(str(folder), stamps, run.record)
+        if hit is not None:
+            return hit
     raw = run.status() if folder is not None else None
+    read = raw is not None
     if run.record is not None and folder is not None and raw is not None and not _holds(run, raw):
         raw = None  # the folder holds a later run: its status is not this run's
     record = _record_view(run.record)
@@ -301,9 +380,27 @@ def status_answer(run: Run, hooks: Hooks, cpu: bool = True) -> dict:
         merged = clarity.merged_records(folder, raw["probes"])
         if any(a is not b for a, b in zip(merged, raw["probes"])):
             shown = {**raw, "probes": merged}
-    status = clean_status(shown, folder) if shown is not None else None
+    touched: list = []
+    status = clean_status(shown, folder, touched=touched) if shown is not None else None
     if shown is not raw:
         record = _record_with_clarity(record, status["probes"])
+    parts = (raw, status, record)
+    if keep and read and stamps[0] is not None and not touched:
+        _kept_status.put(str(folder), stamps, run.record, parts)
+    return parts
+
+
+def status_answer(run: Run, hooks: Hooks, cpu: bool = True) -> dict:
+    """GET /api/v1/runs/{id}/status (a fleet run's: remoterun.status_answer). What is made of the run's files only (the
+    cleaned status and the record's view) is kept for a run that is not running, and handed to every caller as it is:
+    read it, never change it."""
+    if run.kind == "fleet":
+        from . import remoterun
+
+        return remoterun.status_answer(run, hooks)
+    folder = run.disk_folder()
+    live = run.live()
+    raw, status, record = _status_parts(run, folder, live)
     state, interrupted = run_state(run, raw, live)
     activity = None
     sub = getattr(run, "subrun", False)  # a race configuration: the race's activity line is not its own
@@ -327,9 +424,9 @@ def status_answer(run: Run, hooks: Hooks, cpu: bool = True) -> dict:
 
 
 def _holds(run: Run, raw: dict) -> bool:
-    """Does the folder's status.json belong to the run's record (its run_id, when it has one)?"""
-    rid = raw.get("run_id")
-    return not rid or rid == (run.record or {}).get("id")
+    """Does the folder's status.json belong to the run's record (its run_id, when it has one; a run downloaded from
+    vast.ai holds its own folder: clarity.record_holds)?"""
+    return clarity.record_holds(run.record, raw)
 
 
 # ---------------------------------------------------------------- pictures
@@ -443,11 +540,12 @@ def pictures_answer(run: Run, hooks: Hooks) -> dict:
     scores = status.get("face_scores") or []
     by_name = {Path(sc["image"]).name: sc for sc in scores if isinstance(sc, dict) and sc.get("image")}
     out_samples = []
+    beside = _suffixes(folder)
     if hooks.sample_steps is not None:
         for step, (summary, items) in sorted(hooks.sample_steps(samples, scores, names).items()):
             images = []
             for group, path, title, _scores in items:
-                media = _media(run, folder, path, hooks)
+                media = _media(run, folder, path, hooks, beside)
                 m = _SAMPLE_IMAGE.search(Path(path).name)
                 img = {**media}
                 if m:
@@ -459,7 +557,7 @@ def pictures_answer(run: Run, hooks: Hooks) -> dict:
                     img["score"] = score
                 images.append(img)
             out_samples.append({"step": int(step), "summary": summary, "images": images})
-    newest = _newest(run, folder, by_name, hooks)
+    newest = _newest(run, folder, by_name, hooks, beside)
     own = getattr(run, "own_file", None)
     if getattr(run, "subrun", False) and own is not None:  # a race configuration: its own sample pictures only
         newest = [n for n in newest if own(f"samples/{n['name']}")]
@@ -468,10 +566,23 @@ def pictures_answer(run: Run, hooks: Hooks) -> dict:
     return out
 
 
-def _media(run: Run, folder: Path, rel: str, hooks: Hooks) -> dict:
+def _suffixes(folder: Path) -> dict[str, int]:
+    """{file name without its ending: how many files of samples/ have it}: a picture alone in it has no clip beside it.
+    One listing instead of a few looks at the disk for each of a long run's pictures."""
+    try:
+        with os.scandir(Path(folder) / "samples") as it:
+            return Counter(os.path.normcase(os.path.splitext(e.name)[0]) for e in it)
+    except OSError:
+        return {}
+
+
+def _media(run: Run, folder: Path, rel: str, hooks: Hooks, beside: dict[str, int]) -> dict:
     """{"url", "media": image|video|clip, "poster"?} of a sample picture: its mp4 or animated webp beside it, else the
-    still."""
+    still. beside: _suffixes of the folder."""
     still = {"url": _file_url(run, rel), "media": "image"}
+    sub, _, name = rel.rpartition("/")
+    if sub == "samples" and beside.get(os.path.normcase(os.path.splitext(name)[0]), 0) == 1:
+        return still
     if hooks.sample_media is None or contained(folder, rel) is None:
         return still
     try:
@@ -485,7 +596,7 @@ def _media(run: Run, folder: Path, rel: str, hooks: Hooks) -> dict:
             "poster": _file_url(run, rel)}
 
 
-def _newest(run: Run, folder: Path, by_name: dict, hooks: Hooks) -> list[dict]:
+def _newest(run: Run, folder: Path, by_name: dict, hooks: Hooks, beside: dict[str, int]) -> list[dict]:
     d = contained(folder, "samples", want_dir=True)
     if d is None:
         return []
@@ -499,7 +610,7 @@ def _newest(run: Run, folder: Path, by_name: dict, hooks: Hooks) -> list[dict]:
     rows.sort(reverse=True)
     out = []
     for mtime, name in rows[:NEWEST_LIMIT]:
-        item = {**_media(run, folder, f"samples/{name}", hooks), "name": name, "modified": mtime}
+        item = {**_media(run, folder, f"samples/{name}", hooks, beside), "name": name, "modified": mtime}
         score = _sample_score(by_name.get(name))
         if score is not None:
             item["score"] = score
@@ -509,6 +620,24 @@ def _newest(run: Run, folder: Path, by_name: dict, hooks: Hooks) -> list[dict]:
 
 def _hash(obj) -> str:
     return hashlib.sha1(json.dumps(obj, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:12]
+
+
+def _picture_counts(run: Run, folder) -> tuple[int, int] | None:
+    """(probe rows, sample rows) of the run's status.json, None without one. Kept by the file's stamp for a run that is
+    not running: its status.json is read again only when it changed."""
+    keep = isinstance(run, FolderRun) and _folder_run(run, folder, run.live())
+    stamp = file_stamp(Path(folder) / "status.json") if keep else None
+    if stamp is not None:
+        hit = _kept_counts.get(str(folder), stamp)
+        if hit is not None:
+            return hit
+    raw = run.status()
+    if not isinstance(raw, dict):
+        return None
+    counts = (len(raw.get("probes") or []), len(raw.get("samples") or []))
+    if stamp is not None:
+        _kept_counts.put(str(folder), stamp, None, counts)
+    return counts
 
 
 def images_rev(run: Run, hooks: Hooks) -> str:
@@ -537,9 +666,9 @@ def images_rev(run: Run, hooks: Hooks) -> str:
             stamps.append(sorted((p.name, p.stat().st_size) for p in Path(folder).glob("*.safetensors")))
         except OSError:
             pass
-        raw = run.status()
-        if isinstance(raw, dict):
-            stamps.append([len(raw.get("probes") or []), len(raw.get("samples") or [])])
+        counts = _picture_counts(run, folder)
+        if counts is not None:
+            stamps.append(list(counts))
     kept = run.kept_folder()
     if kept is not None:
         stamps.append(stamp(kept))
@@ -634,6 +763,15 @@ def log_answer(run: Run, hooks: Hooks, lines: int = LOG_DEFAULT) -> dict:
 
         return remoterun.log_answer(run, n)
     folder = run.disk_folder()
+    live = run.live() if folder is not None else False
+    stamps = None
+    if _folder_run(run, folder, live):  # (a run that is not running: the answer is kept until a file it reads changes)
+        where = Path(folder)
+        stamps = (run.canonical, n, file_stamp(where / "train.log"), file_stamp(where / "console.log"),
+                  file_stamp(where / "status.json"))
+        hit = _kept_logs.get(str(folder), stamps)
+        if hit is not None:
+            return {**hit, "lines": list(hit["lines"]), "console": list(hit["console"]) if hit["console"] else None}
     log = contained(folder, "train.log") if folder is not None else None
     out: dict[str, Any] = {"lines": tail_lines(log, n) if log is not None else [], "size": 0, "url": None,
                            "console": None}
@@ -643,13 +781,23 @@ def log_answer(run: Run, hooks: Hooks, lines: int = LOG_DEFAULT) -> dict:
         except OSError:
             pass
         out["url"] = _file_url(run, "train.log")
+    unread = asked = False
     if folder is not None:
-        raw = run.status() or {}
-        if not run.live() and (raw.get("error") or not raw.get("done")):  # the Monitor adds console.log then
+        got = run.status()
+        unread = got is None
+        raw = got or {}
+        if not live and (raw.get("error") or not raw.get("done")):  # the Monitor adds console.log then
             cons = contained(folder, "console.log")
+            asked = True
             if cons is not None:
                 tail = tail_lines(cons, CONSOLE_LINES)
                 out["console"] = tail if tail else None
+    # (a file that is there but gave nothing may have been locked for a moment: not kept)
+    if stamps is not None and not (stamps[2] and stamps[2][1] and not out["lines"]) \
+            and not (stamps[3] and stamps[3][1] and asked and not out["console"]) \
+            and not (unread and stamps[4] is not None):
+        _kept_logs.put(str(folder), stamps, None, {**out, "lines": list(out["lines"]),
+                                                    "console": list(out["console"]) if out["console"] else None})
     return out
 
 
@@ -791,8 +939,10 @@ def config_answer(run: Run) -> dict | None:
     """{"config", "missing", "changed"}; None when the run has no settings here."""
     from rulztrainer import history as H
 
+    from .draft import json_safe
+
     if getattr(run, "subrun", False):  # a race configuration: its own settings, never the parent's (subruns.py)
-        return run.settings_view()
+        return json_safe(run.settings_view())
     if run.kind == "fleet":
         from . import remoterun
 
@@ -811,7 +961,7 @@ def config_answer(run: Run) -> dict | None:
         cfg, missing = H.full_config(rec, keep_folder, keys)
     defaults = default_config()
     changed = sorted(k for k, v in cfg.items() if k in defaults and defaults[k] != v)
-    return {"config": cfg, "missing": missing, "changed": changed}
+    return {"config": json_safe(cfg), "missing": missing, "changed": changed}
 
 
 _defaults_cache: dict = {}

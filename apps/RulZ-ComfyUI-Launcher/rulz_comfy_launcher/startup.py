@@ -185,6 +185,26 @@ def _norm(path: str) -> str:
     return os.path.normcase(os.path.normpath(path.strip()))
 
 
+# The last shortcut read: (path, bytes of the file), what PowerShell said is in it.
+_last_read: tuple[tuple[str, bytes], str] | None = None
+
+
+def _read_shortcut(lnk: Path) -> str:
+    """What the shortcut starts, one item per line. PowerShell takes a while to start, so it only runs again
+    when the file is not the one it read last. Raises StartupError."""
+    global _last_read
+    try:
+        key = (str(lnk), lnk.read_bytes())
+    except OSError:
+        key = None
+    if key is not None and _last_read is not None and _last_read[0] == key:
+        return _last_read[1]
+    text = _run_powershell(_READ_SCRIPT, {"RCL_LNK": str(lnk)})
+    if key is not None:
+        _last_read = (key, text)
+    return text
+
+
 def shortcut_state(config_path: Path, default_config: Path) -> str:
     """"off" (no shortcut), "on" (it is exactly the shortcut ``create_shortcut`` writes: same program,
     arguments and working folder) or "other" (anything else: ticking rewrites it, unticking never deletes it)."""
@@ -192,7 +212,7 @@ def shortcut_state(config_path: Path, default_config: Path) -> str:
     if not lnk.exists():
         return "off"
     try:
-        text = _run_powershell(_READ_SCRIPT, {"RCL_LNK": str(lnk)})
+        text = _read_shortcut(lnk)
     except StartupError:
         return "other"
     parts = text.replace("\r\n", "\n").split("\n")

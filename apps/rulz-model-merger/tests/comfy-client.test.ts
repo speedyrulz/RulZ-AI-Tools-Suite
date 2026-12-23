@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { WebSocketServer, type WebSocket as ServerSocket } from 'ws'
 import type { GpuInfo } from '@shared/types'
 import { ComfyClient, ComfyError, probeServer, type HistoryImage } from '../src/main/comfy/client'
+import { parseCapabilities } from '../src/main/comfy/parse'
 
 interface Seen {
   method: string
@@ -71,7 +72,7 @@ describe('ComfyClient HTTP', () => {
     const s = await startServer((_req, res) =>
       json(res, { UNETLoader: { input: { required: { unet_name: ['COMBO', { options: ['m.safetensors'] }] } } }, ModelMergeSimple: {} })
     )
-    const caps = await new ComfyClient(s.url).capabilities()
+    const caps = parseCapabilities(await new ComfyClient(s.url).objectInfo())
     expect(caps.diffusionModels).toEqual(['m.safetensors'])
     expect(caps.nodes.ModelMergeSimple).toBe(true)
     expect(s.seen[0].url).toBe('/object_info')

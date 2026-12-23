@@ -67,7 +67,8 @@ export class ToolOrders {
 
   /**
    * The order to use for tools with these names: the closest remembered order that shares at least half of them
-   * decides (its names keep its order, new names follow as sent). Names with a duplicate, or fewer than two, are left alone.
+   * decides (its names keep its order, new names follow as sent); of those that share as many, the one with the fewest
+   * other names, so a list seen before keeps its own order. Names with a duplicate, or fewer than two, are left alone.
    */
   order(names: string[]): string[] {
     if (names.length < 2) return names
@@ -79,7 +80,7 @@ export class ToolOrders {
     for (const order of [...this.orders.values()].reverse()) {
       let n = 0
       for (const name of order) if (have.has(name)) n++
-      if (n > shared) {
+      if (n > shared || (best && n === shared && order.length < best.length)) {
         best = order
         shared = n
       }
@@ -282,7 +283,15 @@ export interface RequestFixOptions {
   /** The thinking budget the model was loaded with; null = none. */
   serverBudget: number | null
   effort?: EffortCaps
+  /**
+   * The model runs on NInfer: it reads a thinking budget only from an Anthropic request's `thinking` block, and only one of
+   * at least 1024 tokens (it answers a smaller one with 400), so room for the answer is made there alone.
+   */
+  engine?: 'ninfer'
 }
+
+/** The smallest thinking.budget_tokens NInfer takes (as Anthropic's API). */
+export const NINFER_MIN_THINKING_BUDGET = 1024
 
 const count = (n: number): string => n.toLocaleString('en-US')
 
@@ -311,8 +320,9 @@ export function fixRequest(path: string, json: Record<string, unknown>, opts: Re
     notes.push(effort.used === null ? `effort "${effort.asked}" left out (the model has no such level)` : `effort "${effort.asked}" sent as "${effort.used}" (the model has no "${effort.asked}")`)
   }
   if (opts.answerRoom && !opts.thinkingOff && opts.serverBudget !== 0) {
-    const room = withAnswerRoom(path, out, opts.serverBudget)
-    if (room) {
+    const ninfer = opts.engine === 'ninfer'
+    const room = ninfer && path !== '/v1/messages' ? null : withAnswerRoom(path, out, opts.serverBudget)
+    if (room && !(ninfer && room.budget < NINFER_MIN_THINKING_BUDGET)) {
       out = room.json
       notes.push(`thinking limited to ${count(room.budget)} of ${count(room.limit)} tokens${room.asked !== undefined ? ` (${count(room.asked)} asked)` : ''}`)
     }

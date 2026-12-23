@@ -1,6 +1,6 @@
 // Pure helpers for a vast.ai measurement (no React, no IPC). Mirrors the source grammar in
 // engine/mqo/sources.py and the bucket grammar in engine/mqo/upload.py.
-import type { QuantKeysStatus, QuantRemoteBuild, QuantRemoteBuildTarget, QuantRentalState, QuantVastOptions } from '@shared/quant'
+import type { QuantKeysStatus, QuantOpenRental, QuantRemoteBuild, QuantRemoteBuildTarget, QuantRentals, QuantRentalState, QuantVastOptions } from '@shared/quant'
 
 export const UPLOAD_WARN_BYTES = 2 * 1024 ** 3
 export const VAST_CANCEL_TEXT = 'Stops the run and destroys the rented machine.'
@@ -135,29 +135,6 @@ export function parseCountries(text: string): string[] | null {
   return parts.map((p) => p.toUpperCase())
 }
 
-function sourceFamily(raw: string): 'hf' | 'civitai' | null {
-  const source = raw.trim()
-  if (source.startsWith('hf:') || source.startsWith('hf-bucket:')) return 'hf'
-  if (source.startsWith('civitai:')) return 'civitai'
-  if (/^https:\/\/(www\.)?civitai\.com\//i.test(source)) return 'civitai'
-  return null
-}
-
-/** Hugging Face or Civitai tokens this form would need on the rented machine. */
-export function tokenNeeds(form: Pick<VastFormFields, 'sourceMode' | 'remoteSource' | 'extraMode' | 'extraRemote' | 'buildOn'>): { hf: boolean; civitai: boolean } {
-  const sources: string[] = []
-  if (form.sourceMode === 'remote') sources.push(form.remoteSource)
-  for (const [key, mode] of Object.entries(form.extraMode)) if (mode === 'remote') sources.push(form.extraRemote[key] ?? '')
-  let hf = form.buildOn
-  let civitai = false
-  for (const source of sources) {
-    const family = sourceFamily(source)
-    if (family === 'hf') hf = true
-    if (family === 'civitai') civitai = true
-  }
-  return { hf, civitai }
-}
-
 /** The first thing wrong with the rental form, or null when a vast request can be built. Pass `{ sources: false }` for
  *  the check so it can list the workflow's extra files before the user enters remote sources. */
 export function vastInputsReason(form: VastFormFields, opts?: { sources?: boolean }): string | null {
@@ -243,40 +220,10 @@ export function extraSourcesFromForm(form: VastFormFields, opts?: { validOnly?: 
   return out
 }
 
-/**
- * Everything that clears the spend-cap tick: the cap and the rental options, the source, the extra files and the
- * build. Calibration and the workflow are not in here (they only make the price check stale).
- * A local measurement is one key, so editing hidden rental fields does not matter.
- */
-export function rentalDecisionKey(form: VastFormFields): string {
-  if (form.target !== 'vast') return 'local'
-  return JSON.stringify({
-    sourceMode: form.sourceMode,
-    remoteSource: form.sourceMode === 'remote' ? form.remoteSource.trim() : '',
-    extraMode: form.extraMode,
-    extraRemote: form.extraRemote,
-    vast: form.vast,
-    countries: form.countriesText.trim(),
-    buildOn: form.buildOn,
-    targets: form.buildOn ? form.buildTargets : [],
-    upload: form.buildOn ? form.buildUpload.trim() : ''
-  })
-}
-
 /** The cap stored when the user ticks the box, or null when they clear it. */
 export function confirmedCapAfterTick(on: boolean, capUsd: number): number | null {
   if (!on || !(typeof capUsd === 'number' && Number.isFinite(capUsd) && capUsd > 0)) return null
   return capUsd
-}
-
-/**
- * The tick after an edit. A different rental decision clears it. A tick that is not the cap now shown is cleared too,
- * so a changed cap never stays confirmed.
- */
-export function capTickAfterOptionChange(confirmedCapUsd: number | null, prevKey: string, nextKey: string, capUsd: number): number | null {
-  if (prevKey !== nextKey) return null
-  if (confirmedCapUsd !== capUsd) return null
-  return confirmedCapUsd
 }
 
 export type PriceFreshness = 'checking' | 'failed' | 'ready' | 'missing'
@@ -300,10 +247,8 @@ export interface VastGate {
   encryptionAvailable: boolean | null
   vastKey: boolean
   hfToken: boolean
-  civitaiToken: boolean
   sshKey: boolean
   needsHf: boolean
-  needsCivitai: boolean
   price: PriceFreshness
   priceError: string | null
   capConfirmed: boolean
@@ -323,16 +268,17 @@ export function vastGateReason(g: VastGate): string | null {
   return null
 }
 
-/** The form error first, then the keys, price and cap. */
-export function vastStartReason(inputError: string | null, gate: VastGate): string | null {
-  return inputError ?? vastGateReason(gate)
-}
-
 /** The confirm box. The second sentence is only there when tokens go to the machine. */
 export function capConfirmLabel(capUsd: number, sendTokens: boolean): string {
   const first = `Rent and spend up to $${formatUsd(capUsd)}, plus traffic.`
   return sendTokens ? `${first} My Hugging Face and Civitai tokens go to the rented machine.` : first
 }
+
+/** Said with the confirmation of a rental: when the app destroys the machine, and what can still go wrong. */
+export const RENTAL_END_NOTE =
+  'The app destroys the machine when the run ends, when you cancel and when you close the app. If vast.ai or this PC’s connection fails at that moment, a machine can keep running until its time limit, so look at the vast.ai console after a run that ended badly.'
+
+export const VAST_CONSOLE_URL = 'https://cloud.vast.ai/instances/'
 
 /** Spent so far. Traffic is never inside this number. */
 export function spendSoFarText(spentUsd: number | null | undefined): string {
@@ -340,10 +286,12 @@ export function spendSoFarText(spentUsd: number | null | undefined): string {
   return `$${formatUsd(spentUsd)} so far, plus traffic.`
 }
 
-/** After the run ends: destroyed, or not confirmed. Null when no machine was rented. */
+/** After the run ends: destroyed, or not confirmed. Null when no machine was rented, or when the owner closed the rental
+ *  after a look at the vast.ai console (the job's error says so). */
 export function rentalEndNotice(rental: QuantRentalState | null | undefined, ended: boolean, error?: string | null): { tone: 'ok' | 'danger'; text: string; recheck: boolean } | null {
   if (!ended || !rental) return null
   if (rental.destroyed === true) return { tone: 'ok', text: 'Rented machine destroyed', recheck: false }
+  if (rental.destroyed === null && /rental closed by you:/i.test(error ?? '')) return null
   // destroyed false is always a warning (e.g. app start could not list earlier rentals: no instance, no label).
   if (rental.destroyed === false || rental.instanceId != null || rental.label != null || /rental not confirmed destroyed:/i.test(error ?? '')) {
     const label = typeof rental.label === 'string' && rental.label.trim() ? rental.label.trim() : 'this run'
@@ -367,4 +315,65 @@ export function keysInputDisabled(status: QuantKeysStatus | null, loading: boole
 export function keysStorageReason(status: QuantKeysStatus | null): string | null {
   if (status && !status.encryptionAvailable) return 'This PC cannot encrypt keys, so a key cannot be saved in this app. Keys from the environment or the PC key files still work.'
   return null
+}
+
+/** "Add to my vast.ai account" needs the vast.ai key and the app SSH key, and nothing else going on. */
+export function canAddSshKey(status: QuantKeysStatus | null, busy: boolean): boolean {
+  return !!status?.set.VAST_API_KEY && !!status.sshKey?.exists && !busy
+}
+
+/** The state of an open rental in words. */
+export function rentalStateLabel(state: QuantOpenRental['state']): string {
+  switch (state) {
+    case 'running':
+      return 'Running'
+    case 'alive':
+      return 'Still running after its run ended'
+    case 'unknown':
+      return 'Not known if it is gone'
+    default:
+      return 'Not checked yet'
+  }
+}
+
+/** The tone of a rental's state: danger only for a machine vast.ai still lists after its run is over. */
+export function rentalStateTone(state: QuantOpenRental['state']): 'ok' | 'warn' | 'danger' {
+  return state === 'alive' ? 'danger' : state === 'running' ? 'ok' : 'warn'
+}
+
+/** Whether the card of rented machines has anything to show. */
+export function rentalsHaveNews(r: QuantRentals | null | undefined): boolean {
+  return !!r && (r.open.length > 0 || r.strangers.length > 0 || r.problems.length > 0)
+}
+
+/** How many open rentals are not known to be gone and not known to be there (unknown, or not checked yet). */
+export function rentalsUnsettledCount(r: QuantRentals | null | undefined): number {
+  return r ? r.open.filter((o) => o.state === 'unknown' || o.state === 'unchecked').length : 0
+}
+/** How many rentals have a machine that vast.ai still lists after its run ended: the badge on the Quantize entry of the side bar. */
+export function rentalsAliveCount(r: QuantRentals | null | undefined): number {
+  return r ? r.open.filter((o) => o.state === 'alive').length : 0
+}
+
+/** The label of the Quantize entry of the side bar: it says so when a machine is still running after its run. */
+export function quantizeNavLabel(alive: number, unsettled = 0, problems = 0): string {
+  if (alive > 0) return `Quantize, ${alive} rented ${alive === 1 ? 'machine is' : 'machines are'} still running`
+  if (unsettled > 0) return `Quantize, ${unsettled} rented ${unsettled === 1 ? 'machine is' : 'machines are'} not known to be gone`
+  return problems > 0 ? 'Quantize, a problem with the records of rented machines' : 'Quantize'
+}
+
+/** The sentence of the confirmation of "Destroy it now". */
+export function destroyConfirmText(machineId: number, label: string): string {
+  return `This destroys machine ${machineId} (${label}) on vast.ai now. It cannot be undone, and results still on the machine are lost.`
+}
+
+/** The sentence of the confirmation of "I checked the vast.ai console". */
+export function dismissConfirmText(label: string): string {
+  return `The app stops watching this rental (${label}). Do it only when you looked at the vast.ai console and no machine of it is there.`
+}
+
+/** One machine of a rental in a line: its number, the state vast.ai gave and the rate. */
+export function machineText(m: { id: number; status: string | null; dph: number | null }): string {
+  const rate = typeof m.dph === 'number' && Number.isFinite(m.dph) ? `, $${formatUsd(m.dph)} per hour` : ''
+  return `Machine ${m.id}${m.status ? `, ${m.status}` : ''}${rate}`
 }

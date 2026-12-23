@@ -2,7 +2,7 @@
 // Model Library keeps no schema version number; this checks that the tables and columns it reads are there, and gives
 // nothing for anything else (missing file, other layout, locked database): never an error.
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, win32 } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
 export function modelLibraryIndexPath(appData: string): string {
@@ -37,6 +37,10 @@ function jsonObject(text: unknown): Record<string, unknown> {
 export interface ModelLibraryQuery {
   /** Absolute Linux path of the file in WSL (`<wslComfyRoot>/models/loras/<file>`). */
   linuxPath?: string
+  /** Windows path of the file in a Windows ComfyUI folder (`<comfyRoot>\models\loras\<file>`). Model Library stores
+   *  these as side 'win' with the path as its scan wrote it: backslashes, the case the folder was added with, so the
+   *  match here ignores case. */
+  winPath?: string
   /** SHA-256 of the whole file, when known. */
   sha256?: string
 }
@@ -53,6 +57,11 @@ export function readModelLibraryTriggers(indexPath: string, q: ModelLibraryQuery
     let row: { sha256?: unknown; run?: unknown } | undefined
     if (q.linuxPath) {
       row = db.prepare("SELECT sha256, run FROM files WHERE side = 'wsl' AND path = ?").get(q.linuxPath) as typeof row
+    }
+    if (!row && q.winPath) {
+      // normpath-like (backslashes, no doubled or closing separators), then compared without case (ASCII, as SQLite does)
+      const path = win32.normalize(q.winPath).replace(/[\\/]+$/, '')
+      row = db.prepare("SELECT sha256, run FROM files WHERE side = 'win' AND path = ? COLLATE NOCASE").get(path) as typeof row
     }
     if (!row && q.sha256) {
       row = db.prepare('SELECT sha256, run FROM files WHERE sha256 = ?').get(q.sha256.toLowerCase()) as typeof row

@@ -1,11 +1,11 @@
 """The instance's side of "Send to vast.ai". Standard library only, Python 3.8+.
 
 RulZ Huggingface Manager pipes this file into ``python -`` over ssh on every call, with the call's arguments written
-into ``PAYLOAD`` below (base64 JSON), so nothing has to be installed on the instance beforehand and the instance always
+into ``PAYLOAD`` below (compressed JSON as base64), so nothing has to be installed on the instance beforehand and the instance always
 runs the same version as the app. Arguments never go on the command line: the Hugging Face token travels in this
 program's text on stdin, and the background download gets it through its environment only.
 
-Calls (``cmd`` in the payload): info, ls, mkdir, df, start, jobs, status, watch, cancel, retry, forget.
+Calls (``cmd`` in the payload): info, ls, df, start, jobs, status, watch, cancel, retry, forget.
 
 A transfer runs as a detached background process (``--run <job dir>``) that survives the ssh connection: closing the
 app, or losing the network, does not stop it. Its state lives in ``~/.rulz-hf/jobs/<id>/status.json``.
@@ -23,6 +23,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -31,6 +32,7 @@ import tempfile
 import threading
 import time
 import traceback
+import zlib
 
 PAYLOAD = ''
 
@@ -215,18 +217,34 @@ def gpu_names() -> list:
 
 
 def cmd_info(p: dict) -> dict:
+    gpus = gpu_names()  # up to 10 s: before the transfer list, which the page shows as it is now
     jobs = list_jobs()
     return {
         'hostname': os.uname().nodename if hasattr(os, 'uname') else '',
         'home': os.path.expanduser('~'),
         'python': sys.executable, 'python_version': '%d.%d.%d' % sys.version_info[:3],
-        'gpus': gpu_names(),
+        'gpus': gpus,
         'workspace': disk('/workspace') if os.path.isdir('/workspace') else None,
         'home_disk': disk('~'),
         'hf_home': hf_home_candidates(),
         'suggestions': suggestions(),
         'running': sum(1 for j in jobs if j.get('state') not in FINAL),
+        'jobs': jobs,  # saves the page a second login just for this list
     }
+
+
+def shown(text: str) -> str:
+    """Text the app can show: a name that is not UTF-8 (an old zip) comes from Linux with broken characters in it, and
+    one of those would stop the app's whole page update."""
+    return text.encode('utf-8', 'surrogateescape').decode('utf-8', 'replace')
+
+
+def is_utf8(name: str) -> bool:
+    try:
+        name.encode('utf-8')
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def cmd_ls(p: dict) -> dict:
@@ -235,30 +253,29 @@ def cmd_ls(p: dict) -> dict:
         return {'error': 'No folder %s on the instance.' % path, 'path': path, 'parent': os.path.dirname(path),
                 'exists': False, **disk(path)}
     dirs, files = [], []
+    unreadable = 0  # folders left out: the app could not send such a name back to open it
     try:
         with os.scandir(path) as it:
             for e in it:
                 try:
                     if e.is_dir():
+                        if not is_utf8(e.name):
+                            unreadable += 1
+                            continue
                         dirs.append({'name': e.name, 'mtime': e.stat().st_mtime})
                     elif e.is_file():
                         st = e.stat()
-                        files.append({'name': e.name, 'size': st.st_size, 'mtime': st.st_mtime})
+                        files.append({'name': shown(e.name), 'size': st.st_size, 'mtime': st.st_mtime})
                 except OSError:
                     continue
     except OSError as e:
-        return {'error': str(e), 'path': path, 'parent': os.path.dirname(path), 'exists': True}
+        return {'error': shown(str(e)), 'path': path, 'parent': os.path.dirname(path), 'exists': True}
     hidden = bool(p.get('hidden'))
     dirs = sorted((d for d in dirs if hidden or not d['name'].startswith('.')), key=lambda d: d['name'].lower())
     files = sorted((f for f in files if hidden or not f['name'].startswith('.')), key=lambda f: f['name'].lower())
     return {'path': path, 'parent': os.path.dirname(path) if path != '/' else None, 'exists': True,
-            'dirs': dirs[:3000], 'files': files[:3000], 'more': len(dirs) > 3000 or len(files) > 3000, **disk(path)}
-
-
-def cmd_mkdir(p: dict) -> dict:
-    path = expand(p['path'])
-    os.makedirs(path, exist_ok=True)
-    return {'path': path}
+            'dirs': dirs[:3000], 'files': files[:3000], 'more': len(dirs) > 3000 or len(files) > 3000,
+            'unreadable': unreadable, **disk(path)}
 
 
 def cmd_df(p: dict) -> dict:
@@ -291,7 +308,8 @@ def job_status(job_id: str) -> dict:
         started = st.get('spawned') or 0
         if time.time() - started > 20:  # give a fresh process time to write its first status
             st['state'] = 'stopped'
-            st.setdefault('error', 'The transfer process ended unexpectedly (instance restarted?). Retry resumes it.')
+            if not st.get('error'):  # the runner writes '' from its first status on
+                st['error'] = 'The transfer process ended unexpectedly (instance restarted?). Retry resumes it.'
     return st
 
 
@@ -485,6 +503,11 @@ def _pip(cmd):
 
 # ------------------------------------------------------------------------------------------------ the runner
 
+# huggingface_hub 2.x downloads to "<etag>.<8 random hex>.incomplete" and never goes on with one of those later: after a
+# Cancel or a killed runner it is only lost space. A plain "<etag>.incomplete" (an older one's) is resumed: not matched.
+DEAD_PART = re.compile(r'\.[0-9a-f]{8}\.incomplete$')
+
+
 class Runner:
     def __init__(self, folder: str) -> None:
         self.folder = folder
@@ -511,10 +534,10 @@ class Runner:
             self.replaced = int(replaced) if math.isfinite(replaced) and replaced > 0 else 0
         except (TypeError, ValueError, OverflowError):
             self.replaced = 0
+        self.stale: set = set()  # leftovers of an earlier run in the shared cache: not this run's progress
         self.disk_full = False
         self.finished = False
         self.failed: list = []
-        self.current: list = []
         self.stop = threading.Event()
         self.st = {'id': self.job['id'], 'title': self.job.get('title'), 'dest': self.dest, 'mode': self.mode,
                    'created': self.job.get('created'), 'pid': os.getpid(), 'spawned': old.get('spawned'),
@@ -540,12 +563,40 @@ class Runner:
         total = 0
         for root, _dirs, files in (w for d in self.partial_dirs() if os.path.isdir(d) for w in os.walk(d)):
             for name in files:
+                if os.path.join(root, name) in self.stale:
+                    continue
                 if name.endswith('.incomplete') or (self.mode != 'cache' and '.cache' not in root):
                     try:
                         total += os.path.getsize(os.path.join(root, name))
                     except OSError:
                         pass
         return total
+
+    def set_leftovers_aside(self) -> None:
+        """Before the downloads start: temporary files an earlier run left. In this transfer's own staging folder they
+        are deleted (no other process uses it); in the shared cache one may belong to another program, so they are only
+        not counted."""
+        for root, _dirs, files in (w for d in self.partial_dirs() if os.path.isdir(d) for w in os.walk(d)):
+            for name in files:
+                path = os.path.join(root, name)
+                if self.mode == 'cache' and name.endswith('.incomplete'):
+                    self.stale.add(path)
+                elif self.mode != 'cache' and DEAD_PART.search(name):
+                    try:
+                        os.remove(path)
+                    except OSError:
+                        self.stale.add(path)
+
+    @staticmethod
+    def drop_open_parts() -> None:
+        """On Cancel: delete the temporary files this process is writing (it has them open, so they are its own)."""
+        for fd in os.listdir('/proc/self/fd'):
+            try:
+                path = os.readlink('/proc/self/fd/' + fd)
+                if DEAD_PART.search(path):
+                    os.remove(path)
+            except OSError:
+                pass
 
     def write(self, **kw) -> None:
         self._write(False, kw)
@@ -561,7 +612,6 @@ class Runner:
             self.st['skipped_by_size'] = self.skipped_by_size
             self.st['replaced'] = self.replaced
             self.st['failed'] = self.failed[:50]
-            self.st['current'] = self.current[:4]
             write_json(self.status_path, self.st)
 
     def reporter(self) -> None:
@@ -704,52 +754,50 @@ class Runner:
 
     def one(self, hf, api, item: dict) -> None:
         label = item['repo'] + '/' + item['path']
-        with self.lock:
-            self.current.append(label)
-        try:
-            for attempt in range(4):
-                if self.stop.is_set():
+        for attempt in range(4):
+            if self.stop.is_set():
+                return
+            try:
+                self.fetch(hf, api, item)
+                break
+            except Exception as e:  # noqa: BLE001
+                if is_disk_full(e):  # nothing else can be written either: stop the whole job, no more tries
+                    with self.lock:
+                        self.disk_full = True
+                        self.failed.append({'file': label, 'error': '%s: %s' % (type(e).__name__, str(e)[:400])})
+                    self.stop.set()
+                    traceback.print_exc()
                     return
-                try:
-                    self.fetch(hf, api, item)
-                    break
-                except Exception as e:  # noqa: BLE001
-                    if is_disk_full(e):  # nothing else can be written either: stop the whole job, no more tries
-                        with self.lock:
-                            self.disk_full = True
-                            self.failed.append({'file': label, 'error': '%s: %s' % (type(e).__name__, str(e)[:400])})
-                        self.stop.set()
-                        traceback.print_exc()
-                        return
-                    # 401/403 (bad or missing token, no access) will not start working on a retry.
-                    status = getattr(getattr(e, 'response', None), 'status_code', None)
-                    fatal = status in (401, 403) or type(e).__name__ in (
-                        'RepositoryNotFoundError', 'GatedRepoError', 'EntryNotFoundError',
-                        'RevisionNotFoundError', 'RemoteEntryNotFoundError', 'ValueError')
-                    if fatal or attempt == 3:
-                        with self.lock:
-                            self.failed.append({'file': label, 'error': '%s: %s' % (type(e).__name__, str(e)[:400])})
-                        traceback.print_exc()
-                        return
-                    self.stop.wait(3 * (attempt + 1))  # wakes at once when the job is stopped
-            with self.lock:
-                self.files_done += 1
-                self.done_bytes += int(item.get('size') or 0)
-        finally:
-            with self.lock:
-                if label in self.current:
-                    self.current.remove(label)
+                # 401/403 (bad or missing token, no access) will not start working on a retry.
+                status = getattr(getattr(e, 'response', None), 'status_code', None)
+                fatal = status in (401, 403) or type(e).__name__ in (
+                    'RepositoryNotFoundError', 'GatedRepoError', 'EntryNotFoundError',
+                    'RevisionNotFoundError', 'RemoteEntryNotFoundError', 'ValueError')
+                if fatal or attempt == 3:
+                    with self.lock:
+                        self.failed.append({'file': label, 'error': '%s: %s' % (type(e).__name__, str(e)[:400])})
+                    traceback.print_exc()
+                    return
+                self.stop.wait(3 * (attempt + 1))  # wakes at once when the job is stopped
+        with self.lock:
+            self.files_done += 1
+            self.done_bytes += int(item.get('size') or 0)
 
     def run(self) -> None:
         def terminated(*_):
             self.stop.set()
-            self.write(state='cancelled', message='Cancelled', finished=time.time())
+            try:
+                self.write(state='cancelled', message='Cancelled', finished=time.time())
+                self.drop_open_parts()
+            except Exception:  # noqa: BLE001  (no /proc, no space for the status: it ends all the same)
+                traceback.print_exc()
             os._exit(0)
         signal.signal(signal.SIGTERM, terminated)
         try:
             hf = self.hub()
             api = hf.HfApi()
             os.makedirs(self.dest, exist_ok=True)
+            self.set_leftovers_aside()
             self.write(state='running', message='Downloading')
             self.reporter_thread = threading.Thread(target=self.reporter, daemon=True)
             self.reporter_thread.start()
@@ -807,7 +855,7 @@ class Runner:
             traceback.print_exc()
 
 
-COMMANDS = {'info': cmd_info, 'ls': cmd_ls, 'mkdir': cmd_mkdir, 'df': cmd_df, 'start': cmd_start,
+COMMANDS = {'info': cmd_info, 'ls': cmd_ls, 'df': cmd_df, 'start': cmd_start,
             'jobs': lambda p: {'jobs': list_jobs()}, 'status': lambda p: job_status(p['id']), 'cancel': cmd_cancel,
             'retry': cmd_retry, 'forget': cmd_forget}
 
@@ -816,7 +864,7 @@ def main() -> None:
     if len(sys.argv) >= 3 and sys.argv[1] == '--run':
         Runner(sys.argv[2]).run()
         return
-    payload = json.loads(base64.b64decode(PAYLOAD).decode('utf-8')) if PAYLOAD else {'cmd': 'info'}
+    payload = json.loads(zlib.decompress(base64.b64decode(PAYLOAD)).decode('utf-8')) if PAYLOAD else {'cmd': 'info'}
     cmd = payload.get('cmd')
     try:
         if cmd == 'watch':

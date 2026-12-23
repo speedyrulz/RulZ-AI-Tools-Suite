@@ -7,7 +7,7 @@ rem        run.bat dev    start with hot reload (development)
 rem        run.bat build  rebuild, then start
 
 if not exist "node_modules\electron\dist\electron.exe" (
-  echo RulZ Studio is not installed yet. Run install.bat first.
+  echo RulZ Render is not installed yet. Run install.bat first.
   pause
   exit /b 1
 )
@@ -22,7 +22,7 @@ if not exist "out\main\index.js" goto :build
 goto :start
 
 :build
-echo Building RulZ Studio...
+echo Building RulZ Render...
 call npm run build
 if errorlevel 1 (
   echo [ERROR] Build failed.

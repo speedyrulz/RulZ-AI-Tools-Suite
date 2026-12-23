@@ -34,6 +34,7 @@ on:
       - 'comfyui-launcher-v*'
       - 'model-merger-v*'
       - 'rulz-studio-v*'
+      - 'file-manager-v*'
       - 'coding-agent-android-v*'
       - 'writer-android-v*'
       - 'studio-android-v*'
@@ -120,6 +121,7 @@ jobs:
             [comfyui-launcher]=RulZ-ComfyUI-Launcher
             [model-merger]=rulz-model-merger
             [rulz-studio]=rulz-studio
+            [file-manager]=rulz-file-manager
             [coding-agent-android]=rulz-coding-agent-android
             [writer-android]=rulz-writer-android
             [studio-android]=rulz-studio-android
@@ -198,22 +200,27 @@ jobs:
           python -m pip install --quiet -r requirements.txt pytest
           python -m pytest -q -p no:cacheprovider tests
 
-  # RulZ Workflow to Bucket Helper runs inside WSL, so its tests run on Linux. They use fakes and fixtures: no
-  # network, Hugging Face token or ComfyUI. Nothing needs this job, so a release does not wait for it, but a pull
-  # request shows it as a check.
-  workflow-to-bucket-linux:
+  # RulZ Workflow to Bucket Helper runs on Windows (start-windows.bat), and on Linux with run.sh, so its tests run on
+  # both. They use fakes and fixtures: no network, Hugging Face token or ComfyUI. Nothing needs this job, so a release
+  # does not wait for it, but a pull request shows it as a check.
+  workflow-to-bucket-tests:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.apps), 'workflow-to-bucket')
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     defaults:
       run:
+        shell: bash
         working-directory: apps/RulZ-Workflow-to-Bucket-Helper
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Run the Workflow to Bucket Helper tests on Linux
+      - name: Run the Workflow to Bucket Helper tests
         run: |
           python -m pip install --quiet -r requirements.txt -r requirements-dev.txt
           python -m pytest -q -p no:cacheprovider
@@ -580,10 +587,11 @@ jobs:
             'trainer-optimizer'  = @{ dir = 'RulZ-AI-Trainer-Optimizer'; name = 'RulZ AI Trainer Optimizer'; kind = 'source' }
             'comfyui-launcher'   = @{ dir = 'RulZ-ComfyUI-Launcher'; name = 'RulZ ComfyUI Launcher'; kind = 'python' }
             'model-merger'       = @{ dir = 'rulz-model-merger'; name = 'RulZ Model Merger'; kind = 'electron' }
-            'rulz-studio'        = @{ dir = 'rulz-studio'; name = 'RulZ Studio'; kind = 'electron' }
+            'rulz-studio'        = @{ dir = 'rulz-studio'; name = 'RulZ Render'; kind = 'electron' }
+            'file-manager'       = @{ dir = 'rulz-file-manager'; name = 'RulZ File Manager'; kind = 'electron' }
             'coding-agent-android' = @{ dir = 'rulz-coding-agent-android'; name = 'RulZ Coding Agent for Android'; kind = 'android' }
             'writer-android'     = @{ dir = 'rulz-writer-android'; name = 'RulZ Writer for Android'; kind = 'android' }
-            'studio-android'     = @{ dir = 'rulz-studio-android'; name = 'RulZ Studio for Android'; kind = 'android' }
+            'studio-android'     = @{ dir = 'rulz-studio-android'; name = 'RulZ Render for Android'; kind = 'android' }
             'workflow-to-bucket' = @{ dir = 'RulZ-Workflow-to-Bucket-Helper'; name = 'RulZ Workflow to Bucket Helper'; kind = 'source' }
             'quantization-optimizer' = @{ dir = 'RulZ-Model-Quantization-Optimizer'; name = 'RulZ Model Quantization Optimizer'; kind = 'source' }
             'comfyui-android-remote' = @{ dir = 'rulz-comfyui-android-remote'; name = 'RulZ ComfyUI Android Remote'; kind = 'gradle-android' }
@@ -603,6 +611,7 @@ jobs:
             'image-organizer'  { (Select-String -Path "$env:DIR/rulz/config.py" -Pattern 'APP_VERSION\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
             { $_ -in 'image-tournament', 'image-grid' } { (Select-String -Path "$env:DIR/src/Program.cs" -Pattern 'AssemblyVersion\("(\d+\.\d+\.\d+)').Matches[0].Groups[1].Value }
             'clip-extractor'   { (Select-String -Path "$env:DIR/simplecut/__init__.py" -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
+            'training-captioner' { (Select-String -Path "$env:DIR/captioner/__init__.py" -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
             'image-preparer'   { (Select-String -Path "$env:DIR/rulz/config.py" -Pattern 'APP_VERSION\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
             'rulz-image-crawler' { (Select-String -Path "$env:DIR/crawler_app/__init__.py" -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
             'hf-manager'       { (Select-String -Path "$env:DIR/rulz_hf_manager/__init__.py" -Pattern "__version__\s*=\s*'([^']+)'").Matches[0].Groups[1].Value }
@@ -613,7 +622,7 @@ jobs:
             'quantization-optimizer' { (Select-String -Path "$env:DIR/mqo/__init__.py" -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
             'comfyui-android-remote' { (Select-String -Path "$env:DIR/app/build.gradle.kts" -Pattern 'versionName\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
             'comfyui-launcher' { (Select-String -Path "$env:DIR/rulz_comfy_launcher/__init__.py" -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
-            { $_ -in 'llm-suite', 'coding-agent', 'coding-agent-android', 'writer-android', 'studio-android', 'model-merger', 'rulz-studio' } { (Get-Content "$env:DIR/package.json" -Raw | ConvertFrom-Json).version }
+            { $_ -in 'llm-suite', 'coding-agent', 'coding-agent-android', 'writer-android', 'studio-android', 'model-merger', 'rulz-studio', 'file-manager' } { (Get-Content "$env:DIR/package.json" -Raw | ConvertFrom-Json).version }
             default { '' }   # source apps are released from the branch; the tag is the version
           }
           # The phone shows versionName; package.json and build.gradle must agree.
@@ -696,7 +705,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm run android:apk
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $apk = switch ($env:APP) { 'writer-android' { 'RulZ-Writer' } 'studio-android' { 'RulZ-Studio' } default { 'RulZ-Agent' } }
+          $apk = switch ($env:APP) { 'writer-android' { 'RulZ-Writer' } 'studio-android' { 'RulZ-Render' } default { 'RulZ-Agent' } }
           New-Item -ItemType Directory -Force ../../out | Out-Null
           Copy-Item android/app/build/outputs/apk/debug/app-debug.apk "../../out/$apk-$env:VERSION.apk"
 
@@ -802,6 +811,15 @@ jobs:
           python -m pip install --quiet -r requirements.txt pillow
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover tests
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      # Training Captioner's tests run offscreen with a pretend model server.
+      - if: env.APP == 'training-captioner'
+        name: Run the Training Captioner tests
+        working-directory: ${{ env.DIR }}
+        run: |
+          python -m pip install --quiet -r requirements.txt pytest
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pytest -q tests
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       # Image Crawler installs from source too (its app/ branch); its tests need Chromium but no GPU or model.
       - if: env.APP == 'rulz-image-crawler'

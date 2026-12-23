@@ -359,7 +359,7 @@ def save_look(light: bool) -> None:
     settings = config.get()
     settings.dark_mode = 'light' if light else 'dark'
     settings.look_chosen = True
-    config.save()
+    config.save_quietly()
     app.config.dark = not light  # pages opened from now on start in this look (no flash of the other one)
 
 
@@ -439,5 +439,5 @@ def choose_look(look: PageLook) -> None:
     cards[False].classes(add='selected')
     look.set(False, save=False)
     config.get().look_chosen = True  # asked once: it does not come back on the next page load, Dark stays saved
-    config.save()
+    config.save_quietly()
     dialog.open()

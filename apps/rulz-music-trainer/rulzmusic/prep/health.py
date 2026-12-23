@@ -4,7 +4,7 @@ Runs on the CPU and never changes a song. Each song is decoded once (PyAV, at it
 
 | Code | Severity | What it means |
 | --- | --- | --- |
-| unreadable | error | The file does not decode |
+| unreadable | error | The file does not decode, or holds samples that are not numbers (NaN, infinite) |
 | too_short | error | Under 5 s of audio |
 | clipping | warn | More than 0.1% of samples at full scale, in runs of 3 or more |
 | silence | warn | A silent stretch (below -60 dBFS) of 5 s or more, or 3 s or more at the start or end |
@@ -24,6 +24,7 @@ second check only decodes songs that changed. `python -m rulzmusic.prep.health <
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import sys
 from collections import Counter
@@ -33,7 +34,7 @@ from typing import Any, Callable, Iterable
 import numpy as np
 
 HEALTH_FILE = ".rulz_health.json"
-VERSION = 1  # bump when a check changes: stored results of an older version are not reused
+VERSION = 2  # bump when a check changes: stored results of an older version are not reused
 
 MIN_SECONDS = 5.0
 CLIP_LEVEL = 0.999
@@ -69,7 +70,10 @@ def decode(path: str | Path) -> tuple[np.ndarray, int]:
         chunks = []
         for frame in container.decode(stream):
             arr = frame.to_ndarray()
-            if arr.dtype.kind in "iu":
+            if arr.dtype.kind == "u":  # 8-bit samples: silence is 128
+                half = (float(np.iinfo(arr.dtype).max) + 1.0) / 2.0
+                arr = (arr.astype(np.float32) - half) / half
+            elif arr.dtype.kind == "i":
                 arr = arr.astype(np.float32) / float(np.iinfo(arr.dtype).max)
             arr = arr.astype(np.float32, copy=False)
             if frame.format.is_planar:
@@ -96,17 +100,24 @@ def _clip_fraction(wave: np.ndarray) -> float:
     return total / float(hits.size)
 
 
-def _silences(mono: np.ndarray, rate: int) -> list[tuple[float, float]]:
+def _silences(level: np.ndarray, rate: int) -> list[tuple[float, float]]:
     """Silent stretches as (start, end) seconds, from 100 ms windows whose RMS is below SILENCE_DB."""
     win = max(1, rate // 10)
-    n = mono.size // win
+    n = level.size // win
     if n == 0:
         return []
-    rms = np.sqrt(np.mean(mono[: n * win].reshape(n, win) ** 2, axis=1) + 1e-20)
+    rms = np.sqrt(np.mean(level[: n * win].reshape(n, win) ** 2, axis=1) + 1e-20)
     quiet = 20.0 * np.log10(rms) < SILENCE_DB
     padded = np.concatenate(([False], quiet, [False])).astype(np.int8)
     edges = np.flatnonzero(np.diff(padded))
     return [(s * 0.1, e * 0.1) for s, e in zip(edges[0::2], edges[1::2])]
+
+
+def _long_issues(seconds: float, long_seconds: float) -> list[dict]:
+    if not long_seconds or seconds <= long_seconds + 1.0:
+        return []
+    return [_issue("long", "info", f"{seconds / 60:.1f} minutes long: only the first {long_seconds:.0f} s "
+                                   "are encoded for training.")]
 
 
 def check_wave(wave: np.ndarray, rate: int, long_seconds: float = DEFAULT_LONG_S) -> tuple[list[dict], dict]:
@@ -122,6 +133,10 @@ def check_wave(wave: np.ndarray, rate: int, long_seconds: float = DEFAULT_LONG_S
     if rate and rate < LOW_RATE:
         issues.append(_issue("low_rate", "warn", f"Recorded at {rate / 1000:g} kHz: the model learns its missing top "
                                                  "octave as part of the style. Use a 44.1 or 48 kHz copy if you have one."))
+    if not np.isfinite(wave).all():
+        issues.append(_issue("unreadable", "error", "Holds samples that are not numbers (NaN or infinite): export the "
+                                                    "song again."))
+        return issues, facts
     peak = float(np.max(np.abs(wave)))
     facts["peak_db"] = round(_db(peak), 1)
     clip = _clip_fraction(wave)
@@ -132,8 +147,8 @@ def check_wave(wave: np.ndarray, rate: int, long_seconds: float = DEFAULT_LONG_S
     elif peak < 10 ** (QUIET_PEAK_DB / 20.0):
         issues.append(_issue("quiet", "warn", f"Very quiet: the loudest sample is {_db(peak):.0f} dBFS. "
                                               "Set a loudness target on the Train page, or use a louder copy."))
-    mono = wave.mean(axis=0)
-    gaps = _silences(mono, rate) if rate else []
+    level = np.sqrt(np.mean(wave ** 2, axis=0))  # not the mean: an inverted channel would cancel the other
+    gaps = _silences(level, rate) if rate else []
     head = next((e - s for s, e in gaps if s <= 0.0), 0.0)
     tail = next((e - s for s, e in gaps if e >= seconds - 0.1), 0.0)
     inner = max((e - s for s, e in gaps if s > 0.0 and e < seconds - 0.1), default=0.0)
@@ -155,10 +170,7 @@ def check_wave(wave: np.ndarray, rate: int, long_seconds: float = DEFAULT_LONG_S
         diff = float(np.max(np.abs(wave[0] - wave[1]))) if samples else 0.0
         if diff < 1e-4:
             issues.append(_issue("fake_stereo", "info", "Both channels are the same (mono in a stereo file)."))
-    if long_seconds and seconds > long_seconds + 1.0:
-        issues.append(_issue("long", "info", f"{seconds / 60:.1f} minutes long: only the first {long_seconds:.0f} s "
-                                             "are encoded for training."))
-    return issues, facts
+    return issues + _long_issues(seconds, long_seconds), facts
 
 
 def _stamp(path: Path) -> list:
@@ -176,13 +188,34 @@ def _load_store(root: Path) -> dict:
     return data
 
 
+def _stored_songs(store: dict, long_seconds: float) -> dict[str, dict]:
+    """The store's results as a check with `long_seconds` gives them: only the "long" note depends on it, and the stored
+    length is enough to make that note again."""
+    songs = {rel: old for rel, old in store.get("songs", {}).items() if isinstance(old, dict)}
+    if store.get("long_seconds") == long_seconds:
+        return songs
+    for rel, old in songs.items():
+        facts = old.get("facts") or {}
+        if "silence" in facts:  # else check_wave stopped before the length check (NaN samples, no audio)
+            kept = [x for x in old.get("issues") or [] if x.get("code") != "long"]
+            songs[rel] = {**old, "issues": kept + _long_issues(facts["seconds"], long_seconds)}
+    return songs
+
+
 def _save_store(root: Path, data: dict) -> None:
-    from .store import atomic_write
+    from .store import atomic_write, json_bytes
 
     try:
-        atomic_write(root / HEALTH_FILE, json.dumps(data, indent=1, ensure_ascii=False).encode("utf-8"))
+        atomic_write(root / HEALTH_FILE, json_bytes(data, indent=1))
     except OSError:
         pass  # a read-only folder: the check still reports, it just decodes again next time
+
+
+def _may_pass(error: Exception) -> bool:
+    """True for an error that says nothing about the song itself (locked by another program, no permission, out of
+    memory, a network folder that went away): the song is read again next time."""
+    return (isinstance(error, (PermissionError, FileNotFoundError, MemoryError, ImportError))
+            or getattr(error, "errno", None) in (errno.EACCES, errno.EIO, errno.EMFILE, errno.ENFILE, errno.ENOMEM))
 
 
 def _norm_text(text: str) -> str:
@@ -228,12 +261,11 @@ def check_folder(folder: str | Path, long_seconds: float = DEFAULT_LONG_S,
                  stop: Callable[[], bool] | None = None, songs: Iterable[Path] | None = None) -> dict[str, Any]:
     """Check every song of a dataset folder. Returns {"songs": {rel: {"issues", "facts"}}, "dataset": [issues],
     "counts": {severity: n}, "checked": n, "decoded": n, "stopped": bool}. Stored results of unchanged songs are reused."""
-    from ..train import read_sidecars, scan_dataset
+    from ..runsettings import read_sidecars, scan_dataset
 
     root = Path(folder)
     paths = list(songs) if songs is not None else scan_dataset(root)
-    store = _load_store(root)
-    stored = store.get("songs", {}) if store.get("long_seconds") == long_seconds else {}
+    stored = _stored_songs(_load_store(root), long_seconds)
     results: dict[str, dict] = {}
     sidecars: dict[str, dict] = {}
     decoded = 0
@@ -255,7 +287,7 @@ def check_folder(folder: str | Path, long_seconds: float = DEFAULT_LONG_S,
             results[rel] = {"issues": [_issue("unreadable", "error", f"Cannot read the file: {e}")], "facts": {}}
             continue
         old = stored.get(rel)
-        if isinstance(old, dict) and old.get("stamp") == stamp:
+        if old is not None and old.get("stamp") == stamp:
             results[rel] = {"issues": list(old.get("issues") or []), "facts": dict(old.get("facts") or {}), "stamp": stamp}
             continue
         try:
@@ -263,12 +295,15 @@ def check_folder(folder: str | Path, long_seconds: float = DEFAULT_LONG_S,
             issues, facts = check_wave(wave, rate, long_seconds)
         except Exception as e:  # noqa: BLE001 (any decode failure is the finding)
             issues, facts = [_issue("unreadable", "error", f"Does not decode: {type(e).__name__}: {e}")], {}
+            if _may_pass(e):
+                stamp = None  # never equal to a file's: not kept as this file's result
         decoded += 1
         results[rel] = {"issues": issues, "facts": facts, "stamp": stamp}
     if progress is not None:
         progress(len(results), len(paths), "")
-    if not stopped:
-        _save_store(root, {"version": VERSION, "long_seconds": long_seconds, "songs": results})
+    if not stopped or decoded:  # stopped: what was decoded is kept, with the older results of the songs not reached
+        songs_kept = {**stored, **results} if stopped else results
+        _save_store(root, {"version": VERSION, "long_seconds": long_seconds, "songs": songs_kept})
     per_text, dataset_issues = text_issues(list(results), sidecars)
     report: dict[str, dict] = {}
     for rel, res in results.items():
@@ -284,7 +319,7 @@ def check_folder(folder: str | Path, long_seconds: float = DEFAULT_LONG_S,
 def last_report_counts(folder: str | Path) -> dict[str, int] | None:
     """{severity: n} of the stored audio results that are still current (no decoding, no text checks), or None when the
     folder was never checked or a song changed since. For the wizard's quick look."""
-    from ..train import scan_dataset
+    from ..runsettings import scan_dataset
 
     root = Path(folder)
     store = _load_store(root)
@@ -327,7 +362,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json", action="store_true", help="print the report as JSON")
     args = ap.parse_args(argv)
     report = check_folder(args.folder, args.long_seconds)
-    print(json.dumps(report, indent=1) if args.json else format_report(report))
+    text = json.dumps(report, indent=1) if args.json else format_report(report)
+    print(text.encode("utf-8", "replace").decode("utf-8"))  # a file name may hold what UTF-8 cannot
     return 1 if report["counts"]["error"] else 0
 
 

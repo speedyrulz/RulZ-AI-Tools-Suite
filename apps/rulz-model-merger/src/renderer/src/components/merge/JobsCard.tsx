@@ -1,6 +1,5 @@
 import { Copy, Diff, FolderInput, Shrink } from 'lucide-react'
-import { useEffect, useState } from 'react'
-import { toast } from 'sonner'
+import { useState } from 'react'
 import type { MergeJob } from '@shared/merge'
 import { cn } from '../../lib/format'
 import {
@@ -13,7 +12,7 @@ import {
   loraSummary,
   loraVerifyText,
   progressFraction,
-  splitName,
+  sourcesText,
   verifyText
 } from '../../lib/merge'
 import { extractFromMergeState } from '../../lib/extract'
@@ -21,30 +20,12 @@ import { quantizeThisState } from '../../lib/quant'
 import { useExtract } from '../../stores/extract'
 import { useMerge } from '../../stores/merge'
 import { useQuant } from '../../stores/quant'
+import { copyText, useNow } from '../jobs'
 import { Button, CancelButton, Card, IconButton, StatusChip } from '../ui'
-
-/** Current time, ticking every second while `active`. */
-function useNow(active: boolean): number {
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    if (!active) return
-    setNow(Date.now())
-    const t = window.setInterval(() => setNow(Date.now()), 1000)
-    return () => window.clearInterval(t)
-  }, [active])
-  return now
-}
-
-function copyText(text: string): void {
-  navigator.clipboard.writeText(text).then(
-    () => toast.success('Copied'),
-    () => toast.error('Could not copy.')
-  )
-}
 
 function summary(job: MergeJob): string {
   const r = job.recipe
-  const sources = r.mode === 'bake' ? splitName(r.a).file : `${splitName(r.a).file} and ${splitName(r.b).file}${r.c ? ` and ${splitName(r.c).file}` : ''}`
+  const sources = sourcesText(r)
   const loras = loraSummary(r.loras ?? [], r.kind)
   return loras ? `${sources} + LoRAs: ${loras}` : sources
 }

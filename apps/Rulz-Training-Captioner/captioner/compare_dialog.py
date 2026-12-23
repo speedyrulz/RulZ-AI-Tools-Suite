@@ -76,6 +76,7 @@ class CompareDialog(QDialog):
         self.get_endpoints, self.apply, self.s = get_endpoints, apply, s
         self.runner = CompareRunner(self)
         self.runner.started.connect(self._on_started)
+        self.runner.cut.connect(self._on_cut)
         self.runner.result.connect(self._on_result)
         self.runner.failed.connect(self._on_failed)
         self.runner.finished.connect(self._on_finished)
@@ -83,9 +84,11 @@ class CompareDialog(QDialog):
         self.run_id = 0  # the run whose signals count; those of an earlier run are ignored
         self.n_variants = 0
         self.texts = {}      # (image, variant) -> caption
+        self.cut = set()     # (image, variant) whose caption was cut off at Max new tokens
+        self.cut_saved = None  # called with (path, caption) for each one Save handed over
         self.cells = {}      # (image, variant) -> (status label, text label, radio)
         self.groups = []     # per image: QButtonGroup, ids KEEP_CURRENT or the variant index
-        self.run_temperature = None
+        self._thumbs = {}    # path -> thumbnail: every change of mode, count or prompt builds the grid again
 
         lay = QVBoxLayout(self)
         top = QHBoxLayout()
@@ -223,10 +226,9 @@ class CompareDialog(QDialog):
         s = dict(self.s)
         if self.mode_value() == MODE_TRIES and float(s["temperature"]) == 0:
             s["temperature"] = TRIES_TEMPERATURE  # this run only: self.s is left as it is
-        self.run_temperature = float(s["temperature"])
         variants = self.variants()
         self.n_variants = len(variants)
-        self.texts = {}
+        self.texts, self.cut = {}, set()
         self._build_grid("Waiting")
         self.running = True
         self._set_buttons()
@@ -241,13 +243,18 @@ class CompareDialog(QDialog):
         if run == self.run_id and self.running and (i, v) in self.cells:
             self.cells[(i, v)][0].setText("Running")
 
+    def _on_cut(self, run, i, v):
+        if run == self.run_id and self.running:
+            self.cut.add((i, v))
+
     def _on_result(self, run, i, v, text):
         if run != self.run_id or not self.running or (i, v) not in self.cells:
             return
         status, label, radio = self.cells[(i, v)]
         self.texts[(i, v)] = text
-        status.setText("")
-        status.hide()
+        cut = (i, v) in self.cut
+        status.setText("Cut off at Max new tokens" if cut else "")
+        status.setVisible(cut)
         label.setText(text)
         label.show()
         radio.setEnabled(True)
@@ -276,6 +283,8 @@ class CompareDialog(QDialog):
             if w is not None:
                 w.setParent(None)
                 w.deleteLater()
+        for g in self.groups:
+            g.deleteLater()
         self.cells, self.groups = {}, []
 
     def _build_grid(self, status_text):
@@ -296,7 +305,9 @@ class CompareDialog(QDialog):
             self.grid.addWidget(head, 0, 2 + v)
         for i, path in enumerate(self.paths):
             pic = QLabel()
-            pic.setPixmap(_thumb(path))
+            if path not in self._thumbs:
+                self._thumbs[path] = _thumb(path)
+            pic.setPixmap(self._thumbs[path])
             name = QLabel(os.path.basename(path))
             name.setWordWrap(True)
             left = QWidget()
@@ -375,7 +386,11 @@ class CompareDialog(QDialog):
         changes = self.changes()
         if not changes:
             return
+        cut = [(self.paths[i], self.texts[k]) for i in range(len(self.groups))
+               for k in [(i, self.choice(i))] if k in self.cut and k in self.texts]
         changed, errors, skipped = self.apply(changes, "compare prompts")
+        for path, text in cut if self.cut_saved else ():
+            self.cut_saved(path, text)
         if errors or skipped:
             lines = list(errors) + [f"{n} was changed by another program or got a new caption, so it was left as it is"
                                     for n in skipped]

@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 import webui  # noqa: E402
 from rulztrainer.app import draft, rules  # noqa: E402
-from rulztrainer.config import TrainConfig  # noqa: E402
+from rulztrainer.config import REMOVED_KEYS, TrainConfig  # noqa: E402
 from test_app_draft import Server  # noqa: E402
 
 
@@ -301,7 +301,10 @@ def test_a_real_version_1_file_from_the_old_draft(tmp_path):
     assert saved["version"] == 2 and saved["engine"]["prodigyplus_held"] == old["prodigyplus_held"]
     # (the snapshot is a TrainConfig's to_dict: every value the file held comes back as it was, and a setting added
     # since the fixture was written, such as 4.79.0's transformer_link, comes with its default)
+    # (4.159.0 removed Automagic 4's four settings: they are dropped, every other value comes back as it was)
     snap, old_snap = saved["engine"]["preset_snapshot"], old["preset_snapshot"]
+    assert set(REMOVED_KEYS) & set(old_snap) and not set(REMOVED_KEYS) & set(snap)
+    old_snap = {k: v for k, v in old_snap.items() if k not in REMOVED_KEYS}
     assert {k: snap[k] for k in old_snap} == old_snap
     assert {k: snap[k] for k in set(snap) - set(old_snap)} == {
         k: v for k, v in TrainConfig().to_dict().items() if k not in old_snap}

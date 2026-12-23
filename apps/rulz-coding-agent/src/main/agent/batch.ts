@@ -7,11 +7,11 @@ import { resolve } from 'node:path'
 import { cleanBatchOptions, planBatch, settleRun } from '@shared/batch'
 import { CLOUD_NEEDS_YES, CLOUD_OLD_APP, RENTAL_NEEDS_YES, RENTAL_OLD_APP, type ModelChoice } from '@shared/modes'
 import type { AgentEvent, BatchItem, BatchOptions, BatchRun, BatchState, ReOverview, TaskRecord } from '@shared/types'
-import { readJson, writeJsonAtomic } from '../util/jsonFile'
 import type { ReSessionInfo } from '../rulz/client'
 import type { ReSkillList } from '../rulz/skills'
 import { decideSkills } from './reSkills'
 import { practiceTask } from './reTasks'
+import { RunStore } from './runStore'
 import type { ProjectSession } from './session'
 
 export const BATCH_ACTIVE_MESSAGE = 'A batch run is going. Stop it first.'
@@ -24,68 +24,18 @@ const isRun = (r: unknown): r is BatchRun => {
   return !!x && typeof x.id === 'string' && typeof x.createdAt === 'number' && Array.isArray(x.items) && !!x.options
 }
 
-/** Saved runs, newest first, in one JSON file. Writes are queued so two saves cannot overwrite each other. */
-export class BatchStore {
-  private runs: BatchRun[] = []
-  private loaded: Promise<void> | null = null
-  private queue: Promise<unknown> = Promise.resolve()
-
-  constructor(
-    private readonly path: string,
-    private readonly maxRuns = MAX_BATCH_RUNS
-  ) {}
-
-  /** Reads the file once. Nothing is running when it is first read: a run still marked so was cut off. */
-  load(): Promise<void> {
-    this.loaded ??= readJson<unknown>(this.path, []).then(
-      (raw) => {
-        const list = Array.isArray(raw) ? raw.filter(isRun) : []
-        this.runs = list.map(settleRun).sort((a, b) => b.createdAt - a.createdAt)
-      },
-      (err: unknown) => {
-        // A failed read isn't kept: the next call reads the file again instead of failing until restart.
-        this.loaded = null
-        throw err
-      }
-    )
-    return this.loaded
+/** The saved batch runs: a plain list in the file. */
+export class BatchStore extends RunStore<BatchRun> {
+  constructor(path: string, maxRuns = MAX_BATCH_RUNS) {
+    super(path, maxRuns)
   }
 
-  /** The runs as they are now (call load() first). */
-  list(): BatchRun[] {
+  protected parse(raw: unknown): BatchRun[] {
+    return Array.isArray(raw) ? raw.filter(isRun).map(settleRun) : []
+  }
+
+  protected content(): unknown {
     return this.runs
-  }
-
-  get(id: string): BatchRun | undefined {
-    return this.runs.find((r) => r.id === id)
-  }
-
-  /** Adds or replaces a run in memory at once and saves it; the promise ends when it is on disk. */
-  put(run: BatchRun): Promise<void> {
-    const runs = this.runs.filter((r) => r.id !== run.id)
-    runs.push(run)
-    runs.sort((a, b) => b.createdAt - a.createdAt)
-    this.runs = runs.slice(0, this.maxRuns)
-    return this.write()
-  }
-
-  remove(id: string): Promise<void> {
-    this.runs = this.runs.filter((r) => r.id !== id)
-    return this.write()
-  }
-
-  private write(): Promise<void> {
-    const next = this.queue.catch(() => undefined).then(() => writeJsonAtomic(this.path, this.runs))
-    this.queue = next
-    return next
-  }
-
-  /** Waits for queued saves (tests, quitting). */
-  flush(): Promise<void> {
-    return this.queue.then(
-      () => undefined,
-      () => undefined
-    )
   }
 }
 
@@ -191,6 +141,8 @@ export class BatchRunner {
     const session = this.deps.session()
     if (!session || resolve(session.root).toLowerCase() !== resolve(projectPath).toLowerCase()) throw new Error('That project is not open.')
     if (session.isRunning) throw new Error('A task is already running. Wait for it to finish or press Stop.')
+    // Undo, Redo or Delete is still working: every task would fail at once until it ends.
+    if (session.busyWith) throw new Error(`Wait for ${session.busyWith} to finish first.`)
     const opts = cleanBatchOptions(options)
     const chosen = this.choice()
     if (!chosen.ok) throw new Error(chosen.reason)
@@ -211,6 +163,7 @@ export class BatchRunner {
     if (this.activeId) throw new Error('A batch run is already going.')
     this.deps.othersIdle?.()
     if (session.isRunning || this.deps.session() !== session) throw new Error('A task is already running. Wait for it to finish or press Stop.')
+    if (session.busyWith) throw new Error(`Wait for ${session.busyWith} to finish first.`)
     const run: BatchRun = {
       id: randomUUID(),
       label: label.trim().slice(0, 80),
@@ -266,9 +219,8 @@ export class BatchRunner {
     return this.patchRun((r) => ({ ...r, items: r.items.map((it, i) => (i === index ? { ...it, ...patch } : it)) }))
   }
 
-  /** Why the next task must not start: the model is gone, or became a rental's in a run that was not given the yes. */
-  private modelProblem(run: BatchRun): string | null {
-    const c = this.choice()
+  /** Why the next task must not start: the model is gone, is another one, or became a rental's in a run that was not given the yes. */
+  private modelProblem(run: BatchRun, c: ModelChoice = this.choice()): string | null {
     if (!c.ok) return c.reason
     // OpenRouter costs money and sends the code away: a run that is on one, or about to be, never moves to another model by itself.
     if ((c.cloud || run.modelCloud) && (c.model !== run.modelName || !!c.cloud !== !!run.modelCloud)) {
@@ -277,6 +229,8 @@ export class BatchRunner {
     if (c.rental && !run.rentalOk) {
       return `The model in use, ${c.model}, is now on a rented computer, and this run was not started with the yes for that. The run was stopped. Choose a model on this computer, or start a new run and say yes.`
     }
+    // The scoreboard credits the whole run to one model.
+    if (c.model !== run.modelName) return `The model changed during the run (to ${c.model}), so the run was stopped: a run measures one model. Start a new run for the other model.`
     return null
   }
 
@@ -345,8 +299,16 @@ export class BatchRunner {
     this.timedOut = false
     const ended = new Promise<TaskRecord>((resolveEnd) => (this.waiter = resolveEnd))
     let timer: NodeJS.Timeout | undefined
+    // Asked again with the model the task itself resolves: it may have changed since the check before the task.
+    let moved = null as string | null
     try {
-      session.start(started.text, { shown: started.shown, re: started.info, batch: true, rentalOk: run.rentalOk === true })
+      session.start(started.text, {
+        shown: started.shown,
+        re: started.info,
+        batch: true,
+        rentalOk: run.rentalOk === true,
+        modelCheck: (c) => (moved = this.modelProblem(run, { ok: true, ...c }))
+      })
     } catch (e) {
       this.waiter = null
       return fail(errorText(e))
@@ -371,9 +333,15 @@ export class BatchRunner {
     const timedOut = this.timedOut
     const stopNow = this.stopNowAsked()
 
+    if (moved) {
+      // Refused before anything was sent: the task has not had its try.
+      this.halt = moved
+      this.patchItem(index, { status: 'pending', startedAt: undefined, taskRecordId: undefined })
+      return
+    }
     const p = task.re?.practice
     const graded = task.outcome === 'done' && p?.passed !== undefined
-    const rounds = toolRounds(session, task)
+    const rounds = toolRounds(session)
     const common = { ms, toolRounds: rounds, ...(p?.answer ? { answer: p.answer } : {}), ...(p?.expected ? { expected: p.expected } : {}) }
 
     if (!graded && stopNow) {
@@ -418,24 +386,22 @@ export class BatchRunner {
   }
 }
 
-/** Model replies that called tools, in the task's part of the conversation. */
-export function toolRounds(session: ProjectSession, task: TaskRecord): number {
-  const msgs = session.data.messages
-  let start = -1
-  for (let i = msgs.length - 1; i >= 0; i--) {
-    if (msgs[i].role === 'user' && msgs[i].task === task.id) {
-      start = i
-      break
-    }
-  }
-  if (start < 0) return 0
-  return msgs.slice(start + 1).filter((m) => m.role === 'assistant' && m.tool_calls?.length).length
+/**
+ * Model replies that called tools in the session's last task. Counted by the session as they happen, not from the
+ * conversation: a long task's older steps are folded into the summary.
+ */
+export function toolRounds(session: ProjectSession): number {
+  return session.taskToolRounds
 }
 
-/** Why a task ended without a grade: the last error (or warning) the conversation shows for it. */
-export function lastProblem(session: ProjectSession, task: TaskRecord): string {
-  const notices = session.data.timeline.filter((i) => i.kind === 'notice' && i.taskId === task.id)
+/** The last error (or else warning) the conversation shows for a task; '' without one. */
+export function lastNotice(session: ProjectSession, taskId: string): string {
+  const notices = session.data.timeline.filter((i) => i.kind === 'notice' && i.taskId === taskId)
   const pick = [...notices].reverse().find((i) => i.kind === 'notice' && i.tone === 'error') ?? [...notices].reverse().find((i) => i.kind === 'notice' && i.tone === 'warn')
-  const text = pick?.kind === 'notice' ? pick.text : ''
-  return (text || (task.outcome === 'error' ? 'The task failed.' : 'The answer was not graded.')).replace(/\s+/g, ' ').slice(0, 500)
+  return pick?.kind === 'notice' ? pick.text : ''
+}
+
+/** Why a task ended without a grade. */
+export function lastProblem(session: ProjectSession, task: TaskRecord): string {
+  return (lastNotice(session, task.id) || (task.outcome === 'error' ? 'The task failed.' : 'The answer was not graded.')).replace(/\s+/g, ' ').slice(0, 500)
 }

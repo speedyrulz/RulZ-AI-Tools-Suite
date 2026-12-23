@@ -122,16 +122,80 @@ def scan_local_packs(comfy: str) -> dict[str, str]:
     return out
 
 
+def same_dir(a: str, b: str) -> bool:
+    """True when both name the same folder (on Windows: any case, either slash, C:/ or C:\\, \\\\wsl.localhost)."""
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
+
+_SHA_RE = re.compile(r"[0-9a-f]{40}")
+
+
+def _loose_ref(git: Path, ref: str) -> Path | None:
+    """The file of a loose ref (refs/heads/main) inside .git, or None for anything that could lead out of it: a
+    backslash or drive (Windows reads refs\\..\\x as a path), an empty, . or .. part, a symlink on the way."""
+    parts = ref.split("/")
+    if "\\" in ref or ":" in ref or parts[0] != "refs" or any(p in ("", ".", "..") for p in parts):
+        return None
+    p = git.joinpath(*parts)
+    try:
+        if p.is_symlink() or not p.resolve().is_relative_to(git.resolve()):
+            return None
+    except (OSError, ValueError):
+        return None
+    return p if p.is_file() else None
+
+
+def read_git_files(pack_dir: str) -> dict:
+    """{'remote', 'head'} read as text from pack_dir/.git (config and HEAD, refs and packed-refs), running nothing.
+
+    For a pack Git refuses to open: Git for Windows calls a repository inside WSL (\\\\wsl.localhost\\...) or one made
+    by another user "dubious ownership". Turning that check off would let such a repository's config run programs."""
+    git = Path(pack_dir) / ".git"
+    try:
+        if git.is_file():  # a worktree or submodule: "gitdir: <path>"
+            line = git.read_text(encoding="utf-8", errors="replace").strip()
+            if not line.startswith("gitdir:"):
+                return {"remote": None, "head": None}
+            git = (Path(pack_dir) / line[len("gitdir:"):].strip()).resolve()
+        if not git.is_dir():
+            return {"remote": None, "head": None}
+        remote, section = None, None
+        for raw in (git / "config").read_text(encoding="utf-8", errors="replace").splitlines():
+            s = raw.strip()
+            if s.startswith("["):
+                section = re.sub(r"\s+", " ", s.strip("[]").strip())
+            elif section == 'remote "origin"' and re.match(r"url\s*=", s):
+                remote = s.split("=", 1)[1].strip().strip('"')
+                break
+        head = (git / "HEAD").read_text(encoding="utf-8", errors="replace").strip()
+        if head.startswith("ref:"):
+            ref = head[4:].strip()
+            loose = _loose_ref(git, ref)
+            if loose is not None:
+                head = loose.read_text(encoding="utf-8", errors="replace").strip()
+            else:  # packed-refs is only compared by name, nothing is opened through the ref
+                packed = git / "packed-refs"
+                text = packed.read_text(encoding="utf-8", errors="replace") if packed.is_file() else ""
+                head = next((ln.split(" ", 1)[0] for ln in text.splitlines() if ln.endswith(" " + ref)), None)
+    except OSError:
+        return {"remote": None, "head": None}
+    return {"remote": norm_repo(remote), "head": head if head and _SHA_RE.fullmatch(head) else None}
+
+
 def git_info(pack_dir: str) -> dict:
     """{'remote': normalised url|None, 'head': sha|None} - only if pack_dir is itself a git repo root."""
     def run(*args):
         try:
-            r = subprocess.run(["git", "-C", pack_dir, *args], capture_output=True, text=True, timeout=15)
+            r = subprocess.run(["git", "-C", pack_dir, *args], capture_output=True, encoding="utf-8",
+                               errors="replace", timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             return r.stdout.strip() if r.returncode == 0 else None
         except (OSError, subprocess.SubprocessError):
             return None
     top = run("rev-parse", "--show-toplevel")
-    if not top or os.path.realpath(top) != os.path.realpath(pack_dir):
+    if not top:
+        # No Git, or Git refuses the folder (see read_git_files): read the pack's own .git as text instead.
+        return read_git_files(pack_dir)
+    if not same_dir(top, pack_dir):
         return {"remote": None, "head": None}  # inside someone else's repo (e.g. ComfyUI itself)
     return {"remote": norm_repo(run("remote", "get-url", "origin")), "head": run("rev-parse", "HEAD")}
 

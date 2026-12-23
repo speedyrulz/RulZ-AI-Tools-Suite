@@ -138,7 +138,8 @@ export async function findPrograms(root: string, find: (name: string, root: stri
 
 /**
  * Variables the programs get from the app's environment; everything else (GIT_DIR, GIT_INDEX_FILE, GIT_CONFIG_COUNT,
- * GIT_SSH_COMMAND, *_ASKPASS, GH_TOKEN, GITHUB_TOKEN, GH_HOST, GH_REPO…) is left behind.
+ * GIT_SSH_COMMAND, *_ASKPASS, GH_TOKEN, GITHUB_TOKEN, GH_ENTERPRISE_TOKEN, GH_HOST, GH_REPO…) is left behind: the save
+ * uses the owner's `gh auth login` for github.com only.
  */
 const KEPT = new Set(
   [
@@ -183,9 +184,6 @@ const KEPT = new Set(
     'XDG_CONFIG_HOME'
   ].map((k) => k.toUpperCase())
 )
-
-/** gh's token and host variables: never passed on (the save uses the owner's `gh auth login` for github.com only). */
-export const DROPPED_GH_VARS = ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_HOST', 'GH_REPO', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN']
 
 function kept(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {}

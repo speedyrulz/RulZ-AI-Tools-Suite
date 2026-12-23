@@ -12,6 +12,7 @@ import atexit
 import concurrent.futures
 import copy
 import dataclasses
+import gc
 import json
 import math
 import os
@@ -34,11 +35,10 @@ from nicegui import app, background_tasks, run, ui
 from nicegui.binding import BindableProperty
 
 from rulztrainer.archs import get_arch
-from rulztrainer.config import (AUTOMAGIC, EVERY_KEYS, KEEL, KEEL_SWITCH_SAMPLINGS, SCHEDULE_FREE, alpha_differs, alpha_lr_note, alpha_scale_reason, weight_noise_reason, effective_optimizer, lr_at_alpha_rank, trained_optimizer, LR_SCHEDULERS, KEEL_FB, OPTIMIZERS, ARCH_DEFAULT_TARGETS, ARCH_SAMPLE_DEFAULTS, ARCH_TURBO, MEGAPIXEL_CHOICES, SAMPLE_MP_CHOICES,
+from rulztrainer.config import (AUTOMAGIC, EVERY_KEYS, KEEL, ON_A5, KEEL_SWITCH_SAMPLINGS, SCHEDULE_FREE, alpha_differs, alpha_lr_note, effective_optimizer, lr_at_alpha_rank, trained_optimizer, LR_SCHEDULERS, KEEL_FB, KEEL_ON_A5, OPTIMIZERS, ARCH_DEFAULT_TARGETS, ARCH_TURBO, MEGAPIXEL_CHOICES, SAMPLE_MP_CHOICES,
                                 MODEL_PRESETS, ARCH_SAMPLE_LORA, VIDEO_ARCHS, VIDEO_EXTS, AUDIO_EXTS, VIDEO_DATA_PRESETS,
-                                ARCH_TURBO_DEFAULT_OFF, STILL_FFN_TARGETS, detect_video_data_preset, video_data_preset,
-                                WAN_EXPERTS,
-                                PRESET_PROBE_PROMPTS, TrainConfig, mp_to_side, side_to_mp)
+                                STILL_FFN_TARGETS,
+                                PRESET_PROBE_PROMPTS, TrainConfig, mp_to_side, quick_yaml, read_config_text, side_to_mp)
 from rulztrainer import (__version__, blockaudit, bodysim, capabilities, ckptnames, datacheck, facesim, history, lookfilter, loratest, machine,
                          oom_recovery, promptcheck, safenames, storage, trainclock, votes)
 from rulztrainer.train_queue import StartDeferred, TrainQueue
@@ -51,15 +51,17 @@ from rulztrainer import modellink
 from rulztrainer import modelstore  # deleting downloaded models on a rental: every start holds its lock briefly
 from rulztrainer import scoreruns  # Score sample folders runs: the GPU they hold (4d)
 from rulztrainer import clarity as rz_clarity  # the Clarity score (4.106.0): logged only, no decision reads it
-from rulztrainer.dataset import skipped as dataset_skipped
+from rulztrainer.dataset import SKIP_DIRS, skipped as dataset_skipped
 from rulztrainer.caption_text import read_caption_text
-from rulztrainer.pictures import to_rgb
+from rulztrainer.pictures import AVIF_EXTS, to_rgb
 from rulztrainer.losswatch import read_verdicts
 from rulztrainer.regionwatch import describe as region_watch_line
 from rulztrainer.elementboost import TOO_SMALL as ELEMENT_BOOST_TOO_SMALL, too_small_mp as element_boost_too_small_mp
 # the new UI's server side (rulztrainer/app): the job state both UIs share, the Fleet, the is-this-PC check
 from rulztrainer.app import configfiles, fleet as app_fleet, jobs as job_state, seeds as run_seeds
 from rulztrainer.app.jobs import JOB
+from rulztrainer.procs import process_created
+from rulztrainer.app.runs import tail_lines  # the last n lines of a text file (the Monitor's log; the new UI reads it too)
 from rulztrainer.app.seeds import parse_again_seeds  # (moved to the NiceGUI-free module: the new UI's run sets use it)
 from rulztrainer.app.security import PROXY_HEADERS, is_local_viewer
 # Compare on one scale and a run's name in the tables, shared with the new UI's GET /api/v1/compare/scale
@@ -71,13 +73,12 @@ from rulztrainer.app.blindpairs import (blind_pairs_from_history, blind_scores a
 from rulztrainer.app.blind import vote_item_text  # the Your votes row text, shared with the new UI
 # the classic form's Model rules and the tables they read, shared with the headless form (the new UI's settings draft)
 from rulztrainer.app import rules as form_rules
-from rulztrainer.app.rules import (CUSTOM, EXTRA_TARGETS, FAMILY_FORM_KEYS, FAMILY_MODE_VALUES, FILE_QUANT_LABELS,
-                                   FILE_SOURCE, FORM_FAMILY_KEYS, HF_ONLY_ARCHS, HF_SOURCE, MERGE_EXPERTS,
+from rulztrainer.app.rules import (CUSTOM, EXTRA_TARGETS, FILE_SOURCE, HF_SOURCE, MERGE_EXPERTS,
                                    N_BLOCKS, N_BLOCKS_MAX, PRODIGYPLUS_LOCKS, SUBJECT_ISOLATION_KEYS, SUBJECT_REG_KEYS,
-                                   TARGETS, _LORA_MODE_VALUES, default_save_path,
+                                   TARGETS, default_save_path,
                                    family_blocks, file_quant_options, is_wan22_14b_arch, merge_loras_clean,
                                    model_state, new_training_note, preset_arch, reset_subject_settings, schedule_reason,
-                                   single_file_source_allowed, sync_alpha_scale, sync_schedule, sync_weight_noise)
+                                   single_file_source_allowed, sync_alpha_scale, sync_schedule)
 # read by the moved Wizard logic (guide.py) and still reached as webui.X
 from rulztrainer.app.rules import LTX_ARCHS, anima_29b  # noqa: F401
 from rulztrainer.config import (ANIMA_TURBO_SAMPLE, ARCH_FULL_SAMPLE, MGIT_FIELDS, PRESETS,  # noqa: F401
@@ -116,10 +117,6 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
     measured_swap (looked up at each call, so a test that replaces webui.measured_swap reaches it, as before the move)."""
     return wizard_guide.wizard_recommendations(cfg, goal, gpus, data, focus,
                                                swap_lookup=lambda *a, **k: measured_swap(*a, **k))
-
-
-def is_fibo_preset(preset: str, model_path: str = "") -> bool:
-    return preset_arch(preset, model_path) == "fibo2"
 
 
 WAN22_14B_TOOLS_REASON = "Not available for Wan 2.2 A14B yet (two-expert LoRA pairs)."
@@ -556,7 +553,11 @@ def load_form_state() -> dict | None:
         state = json.loads(FORM_FILE.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    return state if isinstance(state, dict) else None
+    if not isinstance(state, dict):
+        return None
+    if isinstance(state.get("form"), dict):  # (saved by an older version: its keys in this one's, as the new UI's draft)
+        state["form"] = TrainConfig.upgrade(state["form"])
+    return state
 
 
 def save_form_state(text: str) -> bool:
@@ -1685,6 +1686,16 @@ def recover_after_oom(job_dir: Path, returncode: int | None = None, killed: bool
     kind = oom_recovery.classify(status.get("error"), oom_recovery.console_tail(job_dir), returncode, killed)
     if kind is None:
         return None
+    if (job_dir / "rulz-flow.key").is_file():  # a workflow's run (rulztrainer/jobs_train.py, KEY_FILE): its card is
+        # in the environment of the workflow's own start only, so a start here could land on another card
+        what = f"{'GPU memory' if kind == 'gpu' else 'system memory'} at step {status.get('step')}"
+        try:
+            with open(job_dir / "train.log", "a", encoding="utf-8") as f:
+                f.write(f"\n[oom recovery] The run ran out of {what}. A workflow runs it, so it is not retried here: "
+                        f"the workflow's step fails and says so.\n")
+        except OSError:
+            pass
+        return f"{job_dir.name}: out of {what}; left alone because a workflow runs it (the workflow's step fails)"
     try:
         cfg = TrainConfig.load(job_dir / "config.yaml")
     except Exception as e:  # noqa: BLE001
@@ -1759,6 +1770,17 @@ def _queue_tick_locked() -> None:
         running = _running()
         pid = _job_pid()
         if running and pid is not None and JOB.job_dir is not None:
+            seen, last_dir = JOB.watched.get("pid"), JOB.watched.get("job_dir")
+            if (seen not in (None, pid) and last_dir is not None and Path(last_dir) != Path(JOB.job_dir)
+                    and _process_created(seen) is None):
+                # the watched run ended and another job was started since the last tick: its end is told too
+                try:
+                    ended_status = json.loads((Path(last_dir) / "status.json").read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    ended_status = None
+                ended = rulz_notify.run_end_event(Path(last_dir).name, ended_status, seen in JOB.killed_pids)
+                ended_run = (last_dir, JOB.watched.get("created") if JOB.watched.get("created_pid") == seen else None,
+                             seen, ended_status)
             JOB.watched.update(pid=pid, job_dir=JOB.job_dir)
             if JOB.watched.get("created_pid") != pid:  # the process's start time: what makes this run this run
                 JOB.watched.update(created_pid=pid, created=_process_created(pid))
@@ -1782,10 +1804,17 @@ def _queue_tick_locked() -> None:
             running = _running()
         # a LoRA test owns its GPUs until it ends: the next queued run waits for it (Test LoRAs tab); so does a Score
         # sample folders run on a GPU (4d)
-        done = QUEUE.advance(running or lt_live_test() is not None or sf_holder_text() is not None, _start_queued)
+        held: list[bool] = []  # whether a LoRA test or a Score run holds a GPU: looked at once per tick, when first needed
+        # (a start of either takes the start lock this tick holds, and starting the queued run touches neither)
+
+        def other_holds() -> bool:
+            if not held:
+                held.append(lt_live_test() is not None or sf_holder_text() is not None)
+            return held[0]
+
+        done = QUEUE.advance(running or other_holds(), _start_queued)
         try:  # the queue-empty message and the after-queue countdown must never stop the queue itself
-            empty = not _running() and not QUEUE.snapshot()["waiting"] and lt_live_test() is None \
-                and sf_holder_text() is None
+            empty = not _running() and not QUEUE.snapshot()["waiting"] and not other_holds()
             became_empty = empty and _queue_empty["was"] is False
             if not empty and AFTER_QUEUE.counting():
                 AFTER_QUEUE.cancel("Cancelled: a run or test started")
@@ -1808,14 +1837,7 @@ def _queue_tick_locked() -> None:
         notify_post({"kind": "queue_empty", "source": "local", **({"countdown": countdown} if countdown else {})})
 
 
-def _process_created(pid: int):
-    """When a process started (seconds since 1970), or None when it cannot be read."""
-    try:
-        import psutil
-
-        return psutil.Process(pid).create_time()
-    except Exception:  # noqa: BLE001  (gone, access denied, psutil missing)
-        return None
+_process_created = process_created  # (when the run's process started: what tells it from a later one with its pid)
 
 
 def slow_notify() -> None:
@@ -1864,29 +1886,63 @@ def queue_loop() -> None:
         time.sleep(1.0 if AFTER_QUEUE.counting() else 3.0)
 
 
-def read_status() -> dict | None:
-    """The job's status.json (rulztrainer/app/jobs.py); None when there is none or it is torn mid-write."""
-    return job_state.read_status(JOB.job_dir)
+STAMP_SETTLE_NS = 100_000_000  # a file changed less than this ago may change again in the clock's tick, unseen
 
 
-def tail_lines(path: Path, n: int, chunk: int = 65536) -> list[str]:
-    """The last n lines of a text file, read from its end: a long run's train.log is not read whole on every poll."""
+def file_stamp(path) -> tuple | None:
+    """(mtime_ns, size) of a file, None when it is not there. Two changes that leave both the same need a rewrite within
+    one tick of the file system's clock, which stamp_settled rules out."""
     try:
-        with open(path, "rb") as f:
-            f.seek(0, os.SEEK_END)
-            pos = f.tell()
-            data = b""
-            while pos > 0 and data.count(b"\n") <= n:
-                size = min(chunk, pos)
-                pos -= size
-                f.seek(pos)
-                data = f.read(size) + data
+        st = os.stat(path)
     except OSError:
-        return []
-    lines = data.decode("utf-8", errors="replace").splitlines()
-    if pos > 0:  # the first line read may start mid-line
-        lines = lines[1:]
-    return lines[-n:] if n > 0 else []
+        return None
+    return st.st_mtime_ns, st.st_size
+
+
+def stamp_settled(stamp: tuple | None, now_ns: int | None = None) -> bool:
+    """Whether a file_stamp is old enough to trust: a later change then shows in it (a file in the future, which a
+    clock that is off puts there, is never settled)."""
+    return stamp is not None and (time.time_ns() if now_ns is None else now_ns) - stamp[0] > STAMP_SETTLE_NS
+
+
+class StatusCache:
+    """status.json parsed once per change: the parsed dict is kept by (path, mtime_ns, size) while that stamp is settled
+    (stamp_settled), at most `keep` of them, safe for the threads that read the status. The dict is shared: nobody may
+    change it. A torn or missing file is never kept."""
+
+    def __init__(self, load, keep: int = 4):
+        self.load, self.keep = load, keep
+        self._items: dict[str, tuple[tuple, dict]] = {}  # path -> (stamp, status), oldest first
+        self._lock = threading.Lock()
+
+    def read(self, job_dir) -> dict | None:
+        if job_dir is None:
+            return None
+        path = str(Path(job_dir) / "status.json")
+        stamp = file_stamp(path)
+        if stamp is None:
+            return self.load(job_dir)
+        with self._lock:
+            hit = self._items.pop(path, None)
+            if hit is not None and hit[0] == stamp:
+                self._items[path] = hit
+                return hit[1]
+        data = self.load(job_dir)
+        if data is not None and file_stamp(path) == stamp and stamp_settled(stamp):  # (unchanged while it was read)
+            with self._lock:
+                self._items[path] = (stamp, data)
+                while len(self._items) > self.keep:
+                    del self._items[next(iter(self._items))]
+        return data
+
+
+_status_cache = StatusCache(lambda job_dir: job_state.read_status(job_dir))
+
+
+def read_status() -> dict | None:
+    """The job's status.json (rulztrainer/app/jobs.py); None when there is none or it is torn mid-write. The same dict
+    comes back while the file is unchanged (StatusCache): read it, never change it."""
+    return _status_cache.read(JOB.job_dir)
 
 
 LOG_FIRST_BYTES = 256 * 1024  # the Monitor's log opens on this much of a long train.log (it keeps 600 lines)
@@ -1930,22 +1986,6 @@ def log_news(path: Path, state: dict, reset=lambda: None) -> list[str]:
     lines = (state["rest"] + state["decoder"].decode(data)).split("\n")
     state["rest"] = lines.pop()
     return [line.rstrip("\r") for line in lines]
-
-
-def read_log_tail(n: int = 80) -> str:
-    if JOB.job_dir is None:
-        return ""
-    text = ""
-    lp = JOB.job_dir / "train.log"
-    if lp.exists():
-        text = "\n".join(tail_lines(lp, n))
-    st = read_status() or {}
-    if not _running() and (st.get("error") or not st.get("done")):
-        cp = JOB.job_dir / "console.log"
-        if cp.exists():
-            tail = tail_lines(cp, 30)
-            text += "\n--- console.log ---\n" + "\n".join(tail)
-    return text
 
 
 def keep_both_pair_targets(pairs: list[tuple[Path, Path]]) -> list[tuple[Path, Path]]:
@@ -2274,9 +2314,43 @@ def second_gpu_text(sg: dict | None, running: bool, now: float) -> dict | None:
             "sub": " · ".join(p for p in parts if p)}
 
 
+def pool_rates_text(st: dict) -> str:
+    """The separate rates behind the Monitor's average one (status lr_pools, trainer.RateHistory): "layers 0-88%
+    2.3e-04 · 88-100% 1.1e-04", the range of more than two, "" with one rate or none."""
+    try:
+        pools = st.get("lr_pools") or {}
+        labels, now = [str(x) for x in pools["labels"]], [float(x) for x in pools["rows"][-1][1:]]
+        if len(labels) < 2 or len(labels) != len(now):
+            return ""
+        if len(labels) > 2:
+            return f"{len(now)} rates, {min(now):.1e} to {max(now):.1e}"
+        if all(x.startswith("layers ") for x in labels):
+            labels[1] = labels[1][len("layers "):]
+        return " · ".join(f"{name} {lr:.1e}" for name, lr in zip(labels, now))
+    except (TypeError, ValueError, KeyError, IndexError, AttributeError):
+        return ""
+
+
+def lr_pool_series(st: dict) -> list[dict]:
+    """The Learning rate chart's lines, [{"name", "data": [[step, lr], ...]}], one per separate rate, from the status's
+    lr_pools; [] until there are two points."""
+    pools = st.get("lr_pools")
+    if not isinstance(pools, dict):
+        return []
+    labels, rows = pools.get("labels") or [], pools.get("rows") or []
+    rows = [r for r in rows if isinstance(r, (list, tuple)) and len(r) == len(labels) + 1]
+    if not labels or len(rows) < 2:
+        return []
+    return [{"name": str(name), "data": [[r[0], r[i + 1]] for r in rows]} for i, name in enumerate(labels)]
+
+
 def working_rate_text(st: dict) -> str:
-    """Automagic 4's working rate (the raw rate x its mean brake) for the Monitor's lr tile, e.g. "working 1.2e-04
-    (18% braked)"; "" when the status has none."""
+    """The line under the Monitor's learning rate: the separate rates it averages (pool_rates_text), or on a status
+    from a run of before 4.159.0 Automagic 4's working rate (the raw rate x its mean brake), e.g. "working 1.2e-04
+    (18% braked)"; "" when the status has neither."""
+    text = pool_rates_text(st)
+    if text:
+        return text
     try:
         w = st.get("lr_working")
         if w is None:
@@ -2377,7 +2451,7 @@ def job_cpu_percent(now: float | None = None) -> float | None:
 VAST_INSTANCE = machine.vast_instance()  # None unless this is a vast.ai instance
 # Send to (docs/send-to-contract.md): the rulztrainer.sendto.SendTo of this WebUI process, made by the __main__ block on a
 # Windows PC (never on a vast.ai instance or Linux, where nothing of it is imported), else None. Folders other RulZ apps
-# hand over wait in its inbox; a LoRA goes to RulZ Studio through it. Tests set it to a service of their own.
+# hand over wait in its inbox; a LoRA goes to RulZ Render through it. Tests set it to a service of their own.
 SENDTO = None
 _page_local = False  # the page being built is open on this PC (set by build_page: Send to is offered to such a page only)
 
@@ -3479,6 +3553,24 @@ def gpu_stats_cached(max_age: float = 2.0) -> list[dict]:
     return stats
 
 
+GPU_HOOK_KEEP_SECONDS = 30.0  # after a hook asked, a page whose Monitor is hidden keeps the sample young this long
+_gpu_hook_asked = {"at": 0.0}
+
+
+def gpu_list_missing() -> bool:
+    """No GPU is known (nothing asked yet since the WebUI started, or nvidia-smi gave none more than 30 s ago): the lists
+    that name this PC's GPUs (Test LoRAs, Score) take the sample there is, so a page's poll asks for one."""
+    return not _gpu_cache["stats"] and time.time() - _gpu_cache["at"] > GPU_HOOK_KEEP_SECONDS
+
+
+def gpu_stats_for_hooks() -> list[dict]:
+    """gpu_stats_cached() for the new page's hooks (draft, estimates, the `gpus` topic). They run under locks and in
+    request threads, so they take the sample there is; noting that they asked lets the classic page's poll keep it
+    young for them while its Monitor is hidden (that poll asks for GPU data only while the Monitor is shown)."""
+    _gpu_hook_asked["at"] = time.time()
+    return gpu_stats_cached()
+
+
 def gpu_stats() -> list[dict]:
     """Per-GPU utilization and memory via nvidia-smi (no CUDA context in the UI process)."""
     try:
@@ -3492,7 +3584,8 @@ def gpu_stats() -> list[dict]:
         if len(parts) < 5:
             continue
         try:
-            stats.append({"index": int(parts[0]), "name": parts[1], "util": int(float(parts[2])),
+            util = parts[2] if parts[2][:1].isdigit() else 0  # ("[N/A]" on a card in MIG mode, for one)
+            stats.append({"index": int(parts[0]), "name": parts[1], "util": int(float(util)),
                           "used": float(parts[3]), "total": float(parts[4])})
         except ValueError:
             continue
@@ -4219,6 +4312,9 @@ class Form:
             sample_frames=int(v("sample_frames") or 1), probe_frames=int(v("probe_frames") or 1),
             train_frames=int(v("train_frames") or 1), train_video_mode=v("train_video_mode") or "fps",
             video_resolution=num("video_resolution", int), audio_loss_weight=num("audio_loss_weight", float),
+            **({"audio_preservation_weight": num("audio_preservation_weight", float),
+                "audio_preservation_every": max(1, int(v("audio_preservation_every") or 1))}
+               if "audio_preservation_weight" in self.w else {}),
             steps=0 if soup_on or noise_on else int(v("steps")), batch_size=int(v("batch_size")),
             gradient_accumulation=int(v("gradient_accumulation")), learning_rate=float(v("learning_rate")),
             optimizer=v("optimizer"), lr_scheduler=v("lr_scheduler"), warmup_steps=int(v("warmup_steps")),
@@ -4231,17 +4327,17 @@ class Form:
             automagic_min_lr=float(v("automagic_min_lr")), automagic_max_lr=float(v("automagic_max_lr")),
             automagic_lr_reset=bool(v("automagic_lr_reset")),
             automagic_lr_reset_to=num("automagic_lr_reset_to", float),
+            automagic_taper=num("automagic_taper", float), automagic_taper_to=num("automagic_taper_to", float),
             automagic_polarity_history=int(v("automagic_polarity_history")), automagic_groups=v("automagic_groups"),
             automagic_clip_threshold=float(v("automagic_clip_threshold")),
-            automagic_sensitivity_quantile=float(v("automagic_sensitivity_quantile")), automagic_vote=v("automagic_vote"),
-            automagic_max_lr_change=float(v("automagic_max_lr_change")),
-            automagic_compile_slabs=bool(v("automagic_compile_slabs")),
+            automagic_depth_rates=bool(v("automagic_depth_rates")),
+            automagic_momentum=num("automagic_momentum", float),
             hull_rho=float(v("hull_rho")), hull_regions=v("hull_regions"), hull_gain_body=float(v("hull_gain_body")),
             keel_gauge=bool(v("keel_gauge")), keel_gauge_eps=float(v("keel_gauge_eps")),
             keel_cautious=bool(v("keel_cautious")), keel_pair_sigma=bool(v("keel_pair_sigma")),
             keel_bands=int(v("keel_bands")), keel_band_weights=str(v("keel_band_weights") or "").strip(),
             keel_consensus=float(v("keel_consensus")), keel_consensus_power=float(v("keel_consensus_power")),
-            keel_consensus_mode=str(v("keel_consensus_mode") or "auto"),
+            keel_consensus_mode=str(v("keel_consensus_mode") or "auto"), keel_history=num("keel_history", float),
             keel_lookahead=bool(v("keel_lookahead")), keel_lookahead_pullback=float(v("keel_lookahead_pullback")),
             keel_lookahead_lr=float(v("keel_lookahead_lr")), keel_lookahead_lr_to=num("keel_lookahead_lr_to", float),
             keel_lookahead_lock=bool(v("keel_lookahead_lock")), keel_lookahead_grace=int(v("keel_lookahead_grace")),
@@ -4268,6 +4364,7 @@ class Form:
             block_swap=int(v("block_swap") or 0), block_swap_compile=bool(v("block_swap_compile")),
             activation_offload=bool(v("activation_offload")),
             checkpoint_save_attention=bool(v("checkpoint_save_attention")),
+            ffn_chunk_rows=int(v("ffn_chunk_rows") or 0) if "ffn_chunk_rows" in self.w else 0,
             clean_share=str(v("clean_share") or "").strip(),
             logit_mean=float(v("logit_mean")), logit_std=float(v("logit_std")), loss_weighting=v("loss_weighting"),
             loss_type=v("loss_type") or "mse",
@@ -5611,7 +5708,8 @@ CLEAN_SLIDE_FT = "11:4:30:8:2"  # its full fine-tune default, in rotations (rulz
 CLEAN_H3_IMAGE = "40"  # Fizgig's MiniMax-H3-Image presets: 40% of the steps at the last of its 6 levels (0.232)
 CLEAN_H3_LIKENESS = "16.67,75,33.33,75,50,75"  # its Likeness optimization since 9.7.0 (rulztrainer.clean_share.H3_LIKENESS)
 # the rest of Fizgig's MiniMax-H3-Image Standard preset with it (9.7.0): Automagic v4 at 2.5e-4, its ceiling, 0.25 MP
-H3_LIKENESS_RECIPE = {"clean_share": CLEAN_H3_LIKENESS, "optimizer": "automagic4", "learning_rate": 2.5e-4,
+# (Automagic 5 here, its successor: RulZ AI Trainer no longer has Automagic 4)
+H3_LIKENESS_RECIPE = {"clean_share": CLEAN_H3_LIKENESS, "optimizer": "automagic5", "learning_rate": 2.5e-4,
                       "automagic_max_lr": 2.5e-4, "resolutions": [0.25], "timestep_sampling": "reference"}
 
 
@@ -6007,6 +6105,8 @@ _TIME_TEXT_JS = ("const tt = (v) => { const s = Math.round(v); if (s < 60) retur
                  "if (s < 3600) { const m = Math.floor(s / 60), r = s % 60; return m + 'm' + (r ? ' ' + r + 's' : ''); } "
                  "const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60); "
                  "return h + 'h ' + String(m).padStart(2, '0') + 'm'; }; ")
+# a small number on an axis: 0.00015 -> "1.5e-4"
+SCI_AXIS_LABEL = "(v) => v === 0 ? '0' : v.toExponential(2).replace(/\\.?0+e/, 'e')"
 TIME_AXIS_LABEL = "(v) => { " + _TIME_TEXT_JS + "return tt(v); }"
 # the tooltip of a Time chart: "1h 05m · step 12,400" over one row per line (a line whose point is at another step says
 # which); points are [seconds, value, step]
@@ -6266,6 +6366,12 @@ class RzChart(ui.echart):
         super().update()
 
 
+def chart_points(points: list) -> tuple:
+    """A long line's points for a chart's options. NiceGUI wraps every list in the options to watch it for changes,
+    each [x, y] pair too (thousands of wrappers a redraw); it leaves a tuple alone, and the browser gets the same."""
+    return tuple(points)
+
+
 def _line(name: str, color: str, **kw) -> dict:
     return {"name": name, "type": "line", "showSymbol": False, "data": [], "itemStyle": {"color": color},
             "lineStyle": {"color": color, **kw.pop("lineStyle", {})}, **kw}
@@ -6306,7 +6412,7 @@ def path_input(f: Form, key: str, label: str, kind: str, value: str = "", width:
     return f.w[key]
 
 
-IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"} | AVIF_EXTS  # .avif where Pillow reads it
 PAGE_SIZE = 24
 THUMB_SIZE = 512
 LOOK_SHOWN = 48  # look filter results shown before Show all
@@ -6511,15 +6617,6 @@ def sf_launch(folder: Path, cmd: list[str], base: Path | None = None) -> int:
     return proc.pid
 
 
-def _pid_created(pid) -> float | None:
-    try:
-        import psutil
-
-        return psutil.Process(pid).create_time()
-    except Exception:  # noqa: BLE001
-        return None
-
-
 SF_COMMAND_MAX = 24_000  # characters of the scoring command line (Windows allows 32,767)
 
 
@@ -6567,7 +6664,7 @@ def sf_start(spec: dict, root: Path | None = None, launch=None, base: Path | Non
                 return rid, (f"The scoring may have started ({type(e).__name__}: {e}). Look at its run ({rid}) "
                              "before you start it again."), "unknown"
             try:
-                scoreruns.write_json(folder / "run.json", {**meta, "pid": pid, "pid_created": _pid_created(pid)})
+                scoreruns.write_json(folder / "run.json", {**meta, "pid": pid, "pid_created": process_created(pid)})
             except OSError as e:  # (it runs: its own status.json carries its pid)
                 return rid, f"Started scoring ({rid}); its pid could not be saved ({e}).", "started"
             return rid, f"Started scoring ({rid}).", "started"
@@ -6791,6 +6888,19 @@ def job_images(job_dir, kind: str) -> list[Path]:
     return sorted(p for p in d.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES)
 
 
+def has_job_images(job_dir, kind: str) -> bool:
+    """Whether a job folder's probes/ or samples/ folder holds an image (job_images' test, stopping at the first one:
+    the page asks every poll and only needs to know whether a download has anything to pack)."""
+    d = Path(job_dir) / kind if job_dir and kind in JOB_IMAGE_KINDS else None
+    if d is None:
+        return False
+    try:
+        with os.scandir(d) as entries:
+            return any(e.is_file() and Path(e.name).suffix.lower() in IMAGE_SUFFIXES for e in entries)
+    except OSError:
+        return False
+
+
 def size_text(n: int) -> str:
     return f"{n / 2**30:.1f} GB" if n >= 2**30 else f"{n / 2**20:.0f} MB"
 
@@ -6867,11 +6977,11 @@ class JobFiles:
                 self.comfy_gear = ui.button(icon="settings", on_click=self.open_comfy_settings, color=None) \
                     .props("flat dense round").tooltip("ComfyUI LoRA folder")
             self.studio = None
-            if SENDTO is not None and _page_local:  # Send to RulZ Studio: a page on this PC only, and a launcher to ask
-                self.studio = ui.button("Send to RulZ Studio", icon="send", on_click=self.send_to_studio, color=None) \
+            if SENDTO is not None and _page_local:  # Send to RulZ Render: a page on this PC only, and a launcher to ask
+                self.studio = ui.button("Send to RulZ Render", icon="send", on_click=self.send_to_studio, color=None) \
                     .props("flat no-caps").classes("rz-file-btn") \
                     .tooltip("Copy the picked LoRA into ComfyUI as Copy to ComfyUI does, then ask the launcher to open "
-                             "it in RulZ Studio")
+                             "it in RulZ Render")
                 self.studio.visible = SENDTO.can_send()
             self.all = ui.button("All LoRAs (.zip)", icon="folder_zip", on_click=lambda: self.download_zip("loras"),
                                  color=None).props("flat no-caps").classes("rz-file-btn") \
@@ -6903,7 +7013,7 @@ class JobFiles:
             self.studio.visible = SENDTO is not None and SENDTO.can_send()
         loras = job_loras(self.job_dir)
         has_logs = bool(self.job_dir and (self.job_dir / "status.json").is_file())
-        images = {kind: len(job_images(self.job_dir, kind)) if has_logs else 0 for kind in JOB_IMAGE_KINDS}
+        images = {kind: has_logs and has_job_images(self.job_dir, kind) for kind in JOB_IMAGE_KINDS}
         sig = (str(self.job_dir), [(p.name, size) for p, size in loras], has_logs, images)
         if sig == self.shown:
             return
@@ -6918,7 +7028,7 @@ class JobFiles:
                 btn.enabled = bool(loras)
         self.logs.enabled = has_logs
         for kind, btn in self.images.items():
-            btn.enabled = images[kind] > 0
+            btn.enabled = images[kind]
         self.note.text = (f"{len(loras)} LoRA file{'s' if len(loras) != 1 else ''}, "
                           f"{size_text(sum(s for _, s in loras))} in {self.job_dir}" if loras else
                           "No LoRA saved yet." if has_logs else "")
@@ -6955,9 +7065,9 @@ class JobFiles:
             return ""
 
     async def copy_to_comfy(self, after=None, files=None, arch=None):
-        """Copy the picked LoRA into ComfyUI. `after(target, folder)`, when given (Send to RulZ Studio), is awaited once
+        """Copy the picked LoRA into ComfyUI. `after(target, folder)`, when given (Send to RulZ Render), is awaited once
         the copy is there (copied, or already there as the same file) with the ComfyUI folder this copy used. Send to
-        RulZ Studio also gives the `files` and the model family it checked at the click, so a pick that changed since
+        RulZ Render also gives the `files` and the model family it checked at the click, so a pick that changed since
         cannot make the copy a different file than the one the request names; Copy to ComfyUI reads the pick itself."""
         from rulztrainer import comfycopy
 
@@ -7127,17 +7237,17 @@ class JobFiles:
         if after is not None:
             await after(target, folder)
 
-    # ---- Send to RulZ Studio (docs/send-to-contract.md): the copy above, then a request for the launcher
+    # ---- Send to RulZ Render (docs/send-to-contract.md): the copy above, then a request for the launcher
 
     def studio_problem(self, files: list[Path], arch: str) -> str | None:
-        """Why the picked LoRA cannot go to RulZ Studio (what ComfyUI cannot load as saved, an expert pair, a folder the
+        """Why the picked LoRA cannot go to RulZ Render (what ComfyUI cannot load as saved, an expert pair, a folder the
         contract cannot name), with what to do instead; None when it can. `arch`: the run's model family, read at the
         click. Reads the file's header: off the event loop."""
         why = SENDTO.studio_refusal(files, arch)
         return why if why is not None or len(files) != 1 else SENDTO.path_problem(files[0])
 
     async def send_to_studio(self):
-        """Send to RulZ Studio: refuse what cannot go, run Copy to ComfyUI (the same settings, replace question and
+        """Send to RulZ Render: refuse what cannot go, run Copy to ComfyUI (the same settings, replace question and
         notices), and when the copy is there ask the launcher to open it in Studio."""
         files, job_dir = self.picked_files(), self.job_dir  # (what the click names: the check, the copy and the request use these)
         if SENDTO is None or job_dir is None or not files:
@@ -7159,7 +7269,7 @@ class JobFiles:
         await self.copy_to_comfy(after=send, files=files, arch=arch)
 
     async def send_copied(self, src: Path, target: Path, folder: str) -> None:
-        """The copy at `target` is in ComfyUI: ask the launcher to open it in RulZ Studio, by the name ComfyUI lists.
+        """The copy at `target` is in ComfyUI: ask the launcher to open it in RulZ Render, by the name ComfyUI lists.
         `folder` is the ComfyUI folder the copy really went into (the settings may have changed since)."""
         from rulztrainer.sendto import SendToError
 
@@ -7167,7 +7277,7 @@ class JobFiles:
             lora = SENDTO.lora_name(folder, target)
             await run.io_bound(SENDTO.send_lora, src, lora)
         except SendToError as e:
-            ui.notify(f"{target.name} was copied to ComfyUI, but it was not sent to RulZ Studio. {e.text}",
+            ui.notify(f"{target.name} was copied to ComfyUI, but it was not sent to RulZ Render. {e.text}",
                       type="negative", multi_line=True)
             return
         ui.notify(SENDTO.asked_text(), type="positive")
@@ -7237,19 +7347,18 @@ def history_job_dir(rec: dict, runs: list[dict], root: Path | None = None) -> Pa
     vast = (rec.get("source") or {}).get("kind") == "vast"
     if vast and not rec.get("job_dir"):
         return None  # a vast.ai run that was not downloaded has no folder here
-    from rulztrainer.app.runs import record_folder_unsafe
+    from rulztrainer.app.runs import record_folder_unsafe, status_run_id
 
     if record_folder_unsafe(rec):
         return None  # a network job_dir (or a job name that is a path) is never looked up (UNC, \\?\, rooted ...)
     d = Path(rec.get("job_dir") or Path(root if root is not None else ROOT) / "output" / (rec.get("job") or ""))
-    try:
-        status = json.loads((d / "status.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    readable, run_id = status_run_id(d)  # (read again only when the file changed)
+    if not readable:
         return None
     if vast:
         return d  # its own download folder, named by the Fleet
-    if status.get("run_id"):
-        return d if status["run_id"] == rec["id"] else None
+    if run_id:
+        return d if run_id == rec["id"] else None
     later = any(r.get("job") == rec.get("job") and (r.get("started") or 0) > (rec.get("started") or 0) for r in runs)
     return None if later else d
 
@@ -7297,7 +7406,9 @@ def record_config(rec: dict, runs: list[dict]) -> tuple[dict, list[str]]:
 
 def config_from_dict(data: dict) -> tuple[TrainConfig, list[str]]:
     """A TrainConfig from a recorded config the way Load builds one (TrainConfig.parse_report): options this version
-    no longer has are dropped (and named in the second value), options it added take their defaults."""
+    no longer has are dropped (and named in the second value), options it added take their defaults, and the keys of an
+    older version are put into this one's (TrainConfig.upgrade: every_unit, a removed optimizer)."""
+    data = TrainConfig.upgrade(data)
     known = set(train_config_keys())
     unknown = sorted(k for k in data if k not in known)
     return TrainConfig(**TrainConfig.numbers({k: v for k, v in data.items() if k in known})), unknown
@@ -7878,7 +7989,7 @@ def unique_arm(arm: str, config: dict, used: dict) -> str:
     name, n = arm, 1
     while name in used and used[name] != key:
         n += 1
-        name = f"{arm} ({n})"
+        name = f"{arm[:80 - len(f' ({n})')]} ({n})"  # (TrainConfig.validate takes 80 characters)
     used[name] = key
     return name
 
@@ -8394,12 +8505,7 @@ def dataset_exclude_dirs(folder, control_dir: str = "") -> list[Path]:
 
 def load_dataset_check(folder, control_dir: str = "") -> dict | None:
     """Saved Check dataset report, with `stale` recomputed excluding the dataset's control folder."""
-    rep = datacheck.load_report(folder)
-    if rep is not None:
-        ex = dataset_exclude_dirs(folder, control_dir)
-        if ex:
-            rep["stale"] = datacheck.is_stale(rep, folder, exclude_dirs=ex)
-    return rep
+    return datacheck.load_report(folder, exclude_dirs=dataset_exclude_dirs(folder, control_dir) or None)
 
 
 def run_dataset_check(folder, control_dir: str = "", **kw) -> dict:
@@ -8452,14 +8558,34 @@ def list_dataset_images(folder: str, control_dir: str = "", exts=None) -> list[P
         return []
     exts = IMAGE_EXTS if exts is None else exts
     control, _ = resolve_control_dir(root, control_dir)
-    out = []
-    for p in sorted(root.rglob("*")):
-        if not p.is_file() or p.suffix.lower() not in exts or dataset_skipped(p, root):
+    found = []
+    todo = [str(root)]
+    while todo:  # (as rglob walks: no link to a folder followed; the listing itself says what is a file)
+        try:
+            with os.scandir(todo.pop()) as it:
+                for e in it:
+                    if e.name in SKIP_DIRS or e.name.startswith("."):  # (dataset_skipped, nothing below it either)
+                        continue
+                    if e.is_dir(follow_symlinks=False):
+                        todo.append(e.path)
+                    elif os.path.splitext(e.name)[1].lower() in exts and (
+                            os.path.isfile(e.path) if e.is_symlink() else e.is_file(follow_symlinks=False)):
+                        found.append(e.path)
+        except OSError:
             continue
-        if control is not None and p.resolve().is_relative_to(control):
-            continue
-        out.append(p)
+    # (the order sorted() gives paths: part by part, whatever the case on Windows)
+    found.sort(key=lambda s: (s.lower() if os.name == "nt" else s).split(os.sep))
+    out = [Path(s) for s in found]
+    if control is not None:
+        out = [p for p in out if not p.resolve().is_relative_to(control)]
     return out
+
+
+def list_dataset_images_audio(folder: str, control_dir: str = "") -> tuple[list[Path], list[Path]]:
+    """(list_dataset_images(folder, control_dir), the same with AUDIO_EXTS) from one walk of the folder."""
+    both = list_dataset_images(folder, control_dir, exts=set(IMAGE_EXTS) | set(AUDIO_EXTS))
+    sounds = set(AUDIO_EXTS)
+    return [p for p in both if p.suffix.lower() not in sounds], [p for p in both if p.suffix.lower() in sounds]
 
 
 def dataset_edit_pairs(folder, control_dir: str = "", images=None) -> dict | None:
@@ -8519,7 +8645,7 @@ def dataset_summary(folder: str, control_dir: str = "") -> dict | None:
 
     if not folder or not Path(folder).is_dir():
         return None
-    images = list_dataset_images(folder, control_dir)
+    images, sounds = list_dataset_images_audio(folder, control_dir)
     captioned = sum(1 for p in images if p.with_suffix(".txt").is_file() or p.with_suffix(".json").is_file())
     sizes = []
     for p in images[:300]:  # the header is enough for the size
@@ -8530,7 +8656,7 @@ def dataset_summary(folder: str, control_dir: str = "") -> dict | None:
             continue
     sizes.sort()
     return {"folder": folder, "images": len(images), "captioned": captioned,
-            "recordings": len(list_dataset_images(folder, control_dir, exts=set(AUDIO_EXTS))),
+            "recordings": len(sounds),
             "median_mp": sizes[len(sizes) // 2] if sizes else None, "sample": images[:8]}
 
 
@@ -8541,7 +8667,10 @@ def make_thumbs(images: list[Path], root: Path) -> list[Path]:
     from PIL import Image, ImageOps
 
     tdir = root / ".rulz_cache" / "thumbs"
-    tdir.mkdir(parents=True, exist_ok=True)
+    try:
+        tdir.mkdir(parents=True, exist_ok=True)
+    except OSError:  # a folder that cannot be written to (read-only): the pictures themselves
+        return list(images)
     out = []
     for img in images:
         try:
@@ -9596,21 +9725,35 @@ def dataset_counts(paths, control_dirs: dict[str, str] | None = None) -> dict[st
     return out
 
 
+def dataset_cards_counts(paths, n_thumbs: int = 4, control_dirs: dict[str, str] | None = None,
+                         count_dirs: dict[str, str] | None = None) -> tuple[list[dict], dict[str, tuple[int, int]]]:
+    """(dataset_cards(paths, n_thumbs, control_dirs), dataset_counts(paths, count_dirs)) from one walk of each folder;
+    a folder whose control folder differs between the two (control_dirs and count_dirs) is walked again for its counts."""
+    cdirs = {DatasetPicker.key(k): v for k, v in (control_dirs or {}).items()}
+    kdirs = {DatasetPicker.key(k): v for k, v in (count_dirs or {}).items()}
+    sources = {DatasetPicker.key(hf_source_path(src)): src for src in hf_sources()}
+    cards, counts = [], {}
+    for p in paths:
+        key = DatasetPicker.key(p)
+        imgs, sounds = list_dataset_images_audio(p, cdirs.get(key, ""))
+        pick = imgs[::max(1, len(imgs) // n_thumbs)][:n_thumbs]
+        captioned = sum(1 for i in imgs if _captioned(i))
+        cards.append({"path": p, "name": Path(p).name or p, "images": len(imgs), "recordings": len(sounds),
+                      "captioned": captioned,
+                      "thumbs": [str(t) for t in make_thumbs(pick, Path(p))] if pick else [],
+                      "source": sources.get(key), "here": Path(p).is_dir()})
+        if Path(p).is_dir():
+            if kdirs.get(key, "") == cdirs.get(key, ""):
+                counts[p] = (len(imgs), captioned)
+            else:
+                others = list_dataset_images(p, kdirs.get(key, ""))
+                counts[p] = (len(others), sum(1 for i in others if _captioned(i)))
+    return cards, counts
+
+
 def dataset_cards(paths, n_thumbs: int = 4, control_dirs: dict[str, str] | None = None) -> list[dict]:
     """The Dataset tab's cards: name, path, image and caption counts and a few thumbnails spread over the dataset."""
-    cdirs = {DatasetPicker.key(k): v for k, v in (control_dirs or {}).items()}
-    sources = {DatasetPicker.key(hf_source_path(src)): src for src in hf_sources()}
-    out = []
-    for p in paths:
-        imgs = list_dataset_images(p, cdirs.get(DatasetPicker.key(p), ""))
-        pick = imgs[::max(1, len(imgs) // n_thumbs)][:n_thumbs]
-        out.append({"path": p, "name": Path(p).name or p, "images": len(imgs),
-                    "recordings": len(list_dataset_images(p, cdirs.get(DatasetPicker.key(p), ""),
-                                                          exts=set(AUDIO_EXTS))),
-                    "captioned": sum(1 for i in imgs if _captioned(i)),
-                    "thumbs": [str(t) for t in make_thumbs(pick, Path(p))] if pick else [],
-                    "source": sources.get(DatasetPicker.key(p)), "here": Path(p).is_dir()})
-    return out
+    return dataset_cards_counts(paths, n_thumbs, control_dirs, control_dirs)[0]
 
 
 def datasets_summary(paths, control_dirs: dict[str, str] | None = None) -> dict | None:
@@ -9736,6 +9879,7 @@ class StepGallery:
         self.empty = empty
         self.steps: dict[int, tuple[str, list]] = {}  # step -> (summary, [(group, path, title, scores)])
         self.step: int | None = None  # the step shown; None = the newest
+        self.source: tuple | None = None  # what follow() made the steps from
         self._quiet = False
         with ui.row().classes("w-full items-center gap-1 no-wrap") as self.bar:
             self.older = ui.button(icon="chevron_left", on_click=lambda: self.move(1)) \
@@ -9756,7 +9900,15 @@ class StepGallery:
     def order(self) -> list[int]:
         return sorted(self.steps, reverse=True)
 
+    def follow(self, source: tuple, make) -> None:
+        """set(make(*source)), made again only when the source changed: the Monitor's poll asks every 2 s, and a long
+        run has hundreds of pictures. The source is kept, so nothing may change it afterwards (a read status)."""
+        if source != self.source:
+            self.set(make(*source))
+            self.source = source
+
     def set(self, steps: dict[int, tuple[str, list]]) -> None:
+        self.source = None
         if steps == self.steps:
             return
         self.steps = steps
@@ -10346,7 +10498,8 @@ def build_dataset_tab(f: Form):
     add images and captions (upload from this computer, or copy a folder on the machine running RulZ AI Trainer), edit
     its captions and pick references."""
     picker: DatasetPicker = f.w["datasets"]
-    state = {"page": 0, "images": [], "busy": False, "open": None, "sync": False, "deleting": False, "copying": False}
+    state = {"page": 0, "images": [], "busy": False, "open": None, "sync": False, "deleting": False, "copying": False,
+             "opened": 0}  # opened: how many times a dataset was opened (refresh)
     class LookState:
         """The look filter's state per kind (face, body); item access reads and writes the kind being shown."""
 
@@ -11058,34 +11211,41 @@ def build_dataset_tab(f: Form):
             return
         state["busy"] = True
         try:
-            cdir = ""
-            state["images"] = await run.io_bound(list_dataset_images, state["open"], cdir)
-            missing = sum(1 for p in state["images"] if not _captioned(p))
-            sounds = len(await run.io_bound(list_dataset_images, state["open"], cdir, set(AUDIO_EXTS)))
-            heard = f", {recordings_text(sounds)}" if sounds else ""
-            if state["images"]:
-                info.text = f"{images_text(len(state['images']))}, {missing} without caption{heard}"
-            else:
-                info.text = f"No images yet, {recordings_text(sounds)}." if sounds \
-                    else "No images yet: upload some, or copy a folder."
-            pairs = await run.io_bound(dataset_edit_pairs, state["open"], cdir)
-            pline, ptip = edit_pairs_text(pairs)
-            pline = pline or unset_control_hint(state["open"])
-            edit_pairs_label.text = pline
-            edit_pairs_label.visible = bool(pline)
-            edit_pairs_tip.text = ptip
-            edit_pairs_tip.visible = bool(ptip)
-            if pairs and (pairs["missing"] or pairs["duplicates"]):
-                edit_pairs_label.classes(add="rz-warn")
-            else:
-                edit_pairs_label.classes(remove="rz-warn")
-            await render()
-            await look_render()
-            if chk["report"]:  # uploads and moves change the folder: the report may be out of date now
-                chk["report"]["stale"] = await run.io_bound(dataset_check_is_stale, chk["report"], state["open"], cdir)
-            await chk_render()
+            opened = None
+            while state["open"] is not None and opened != state["opened"]:
+                opened = state["opened"]  # (a dataset opened while this one loaded skipped its own refresh: again)
+                await draw_open()
         finally:
             state["busy"] = False
+
+    async def draw_open():
+        """The open dataset's pictures, counts, look scores and check (refresh runs it, one at a time)."""
+        cdir = ""
+        state["images"] = await run.io_bound(list_dataset_images, state["open"], cdir)
+        missing = sum(1 for p in state["images"] if not _captioned(p))
+        sounds = len(await run.io_bound(list_dataset_images, state["open"], cdir, set(AUDIO_EXTS)))
+        heard = f", {recordings_text(sounds)}" if sounds else ""
+        if state["images"]:
+            info.text = f"{images_text(len(state['images']))}, {missing} without caption{heard}"
+        else:
+            info.text = f"No images yet, {recordings_text(sounds)}." if sounds \
+                else "No images yet: upload some, or copy a folder."
+        pairs = await run.io_bound(dataset_edit_pairs, state["open"], cdir)
+        pline, ptip = edit_pairs_text(pairs)
+        pline = pline or unset_control_hint(state["open"])
+        edit_pairs_label.text = pline
+        edit_pairs_label.visible = bool(pline)
+        edit_pairs_tip.text = ptip
+        edit_pairs_tip.visible = bool(ptip)
+        if pairs and (pairs["missing"] or pairs["duplicates"]):
+            edit_pairs_label.classes(add="rz-warn")
+        else:
+            edit_pairs_label.classes(remove="rz-warn")
+        await render()
+        await look_render()
+        if chk["report"]:  # uploads and moves change the folder: the report may be out of date now
+            chk["report"]["stale"] = await run.io_bound(dataset_check_is_stale, chk["report"], state["open"], cdir)
+        await chk_render()
 
     async def page(delta: int):
         state["page"] = max(0, state["page"] + delta)
@@ -11094,8 +11254,7 @@ def build_dataset_tab(f: Form):
     async def refresh_cards():
         paths = await run.io_bound(known_datasets, picker.selected)
         picker.refresh(paths)
-        data = await run.io_bound(dataset_cards, paths)
-        counts = await run.io_bound(dataset_counts, paths, picker.control_dirs())
+        data, counts = await run.io_bound(dataset_cards_counts, paths, 4, None, picker.control_dirs())
         picker.set_counts(counts)
         picker.set_marks(await run.io_bound(hf_source_marks))
         chosen = {DatasetPicker.key(p) for p in picker.selected}
@@ -11155,7 +11314,7 @@ def build_dataset_tab(f: Form):
                     c.on("click", lambda _, p=d["path"]: open_dataset(p))
 
     async def open_dataset(path: str):
-        state.update(open=path, page=0, images=[])
+        state.update(open=path, page=0, images=[], opened=state["opened"] + 1)
         ed_title.text = Path(path).name or path
         ed_path.text = path
         state["sync"] = True
@@ -11370,9 +11529,94 @@ def samples_info(count: int, folder, race: bool = False) -> str:
     return text + (". Race: one row per generation; Columns is not used." if race else "")
 
 
+def samples_signature(sd: Path | None) -> list:
+    """What the Samples grid is drawn from, from one pass over the folder (DirEntry.stat is the directory listing's own
+    data on Windows): each still picture's name, change time and size, with those of the clip (.webp) and the video
+    (.mp4) beside it, and the face scores file's. Equal while nothing the grid shows has changed."""
+    sig: list = []
+    if sd is None:
+        return sig
+    stills: list = []
+    beside: dict = {}  # normalized name -> entry, of the clips and videos
+    try:
+        with os.scandir(sd) as entries:
+            for e in entries:
+                key = os.path.normcase(e.name)  # (as the glob that lists the pictures matches: not by case on Windows)
+                if key.endswith(".png"):
+                    stills.append((key, e))
+                elif key.endswith((".webp", ".mp4")):
+                    beside[key] = e
+    except OSError:
+        stills = []
+
+    def stamp(entry) -> tuple | None:
+        try:
+            st = entry.stat()
+        except OSError:
+            return None
+        return st.st_mtime_ns, st.st_size
+
+    for key, e in stills:
+        sig.append((e.name, stamp(e)) + tuple(stamp(beside[key[:-4] + ext]) if key[:-4] + ext in beside else None
+                                              for ext in (".webp", ".mp4")))
+    sig.sort()
+    scores = file_stamp(sd.parent / "face_scores.jsonl")
+    if scores is not None:
+        sig.append(("face_scores", scores))
+    return sig
+
+
+def sample_thumb(png: Path, tdir: Path) -> Path | None:
+    """A copy of a sample picture that fits THUMB_SIZE on its long side (the same proportions: the Samples card shows
+    the whole picture), kept in `tdir` by the picture's path, change time and size; None when the picture has no
+    use for one (not larger, not plain RGB or grey, transparent) or cannot be read or the copy written. Runs in a
+    worker thread."""
+    import hashlib
+    import uuid
+
+    from PIL import Image, ImageOps
+    from rulztrainer.pictures import has_alpha
+
+    try:
+        st = png.stat()
+        key = hashlib.sha1(f"{png.resolve()}|{st.st_mtime_ns}|{st.st_size}|fit".encode()).hexdigest()[:16]
+        thumb = tdir / f"{key}.jpg"
+        if thumb.exists():
+            return thumb
+        with Image.open(png) as im:
+            if max(im.size) <= THUMB_SIZE or im.mode not in ("RGB", "L") or has_alpha(im):
+                return None
+            im = to_rgb(ImageOps.exif_transpose(im))
+            im.thumbnail((THUMB_SIZE, THUMB_SIZE), Image.Resampling.LANCZOS)
+            tdir.mkdir(parents=True, exist_ok=True)
+            tmp = tdir / f"{key}.{os.getpid()}-{uuid.uuid4().hex[:8]}.tmp"  # (whole or not at all: two pages share it)
+            try:
+                im.save(tmp, "JPEG", quality=85)
+                os.replace(tmp, thumb)
+            finally:
+                tmp.unlink(missing_ok=True)
+        return thumb
+    except Exception:  # noqa: BLE001  (the picture itself is shown then)
+        return None
+
+
+def sample_grid_thumbs(pics: list[Path], root: Path) -> dict[Path, Path]:
+    """{still sample picture: its thumbnail} for the pictures the Samples grid draws, thumbnails under
+    <job folder>/.rulz_cache/thumbs (make_thumbs' place, outside samples/); a picture with a clip (.webp) or a video
+    (.mp4) beside it, or none made, is not in it. Runs in a worker thread."""
+    tdir = root / ".rulz_cache" / "thumbs"
+    out = {}
+    for p in pics:
+        if sample_media(p) == ("image", p):
+            thumb = sample_thumb(p, tdir)
+            if thumb is not None:
+                out[p] = thumb
+    return out
+
+
 def build_samples_tab(f: Form):
     """Live grid of generated sample images for the current (or any) job folder."""
-    state = {"files": [], "columns": None}
+    state = {"files": [], "columns": None, "gen": 0}
     with card():
         with fields():
             folder = ui.input("Job folder (output/<job>)", value="").classes("w-96 max-w-full")
@@ -11404,29 +11648,32 @@ def build_samples_tab(f: Form):
         p = Path(folder.value)
         return p if p.name == "samples" else p / "samples"
 
-    def render_sample(p: Path):
+    def render_sample(p: Path, thumbs: dict):
         kind, shown = sample_media(p)  # MP4 with sound beside its WebP, else WebP clip or still PNG
         if kind == "video":
             ui.video(video_url(shown), controls=True).props('playsinline preload="metadata"') \
                 .classes("w-full h-64 rz-imgbg object-contain")
-        else:
-            ui.image(image_url(shown)).props("fit=contain").classes("w-full h-64 rz-imgbg cursor-pointer") \
+        else:  # (a still picture's card shows its thumbnail; a click opens the picture itself)
+            ui.image(image_url(thumbs.get(shown, shown))).props("fit=contain") \
+                .classes("w-full h-64 rz-imgbg cursor-pointer") \
                 .on("click", lambda _, q=shown: show_full(q)).tooltip("Click to view full size")
 
-    def refresh():
+    async def refresh():
         sd = samples_dir()
-        files = sorted(sd.glob("*.png"), key=lambda p: p.stat().st_mtime, reverse=True) if sd and sd.is_dir() else []
-        sig = []
-        for p in files:
-            kind, shown = sample_media(p)
-            sig.append((str(p), p.stat().st_mtime, kind, shown.stat().st_mtime if shown != p else 0))
-        fs_file = (sd.parent / "face_scores.jsonl") if sd else None
-        if fs_file is not None and fs_file.exists():
-            sig.append(("face_scores", fs_file.stat().st_mtime))
+        sig = samples_signature(sd)  # (the pictures are listed, sorted and looked up only when this changed)
         if sig == state["files"] and state["columns"] == columns.value:
             return
+        files = sorted(sd.glob("*.png"), key=lambda p: p.stat().st_mtime, reverse=True) if sd and sd.is_dir() else []
         state["files"] = sig
         state["columns"] = columns.value
+        state["gen"] += 1
+        gen = state["gen"]
+        try:
+            thumbs = await run.io_bound(sample_grid_thumbs, files[:SAMPLES_SHOWN], sd.parent) if files else {}
+        except Exception:  # noqa: BLE001  (the pictures themselves are shown then)
+            thumbs = {}
+        if gen != state["gen"]:  # a newer look took over while the thumbnails were made
+            return
         grid.style(f"grid-template-columns: repeat({columns.value}, minmax(0, 1fr))")
         scores = face_scores_by_image(sd.parent if sd else None)
         names = race_names(sd.parent if sd else None)
@@ -11441,7 +11688,7 @@ def build_samples_tab(f: Form):
                     with ui.row().classes("w-full gap-3 no-wrap"):
                         for who, path in members:
                             with ui.card().tight().classes("rz-thumb").style("flex: 1 1 0; min-width: 0"):
-                                render_sample(Path(path))
+                                render_sample(Path(path), thumbs)
                                 sc = scores.get(Path(path).name)
                                 ui.label((who or "winner") + (score_caption(sc) if sc is not None else "")) \
                                     .classes("text-xs px-2 py-1")
@@ -11449,14 +11696,18 @@ def build_samples_tab(f: Form):
         with grid:
             for p in files[:SAMPLES_SHOWN]:
                 with ui.card().tight().classes("w-full rz-thumb"):
-                    render_sample(p)
+                    render_sample(p, thumbs)
                     sc = scores.get(p.name)
                     label = p.name + (score_caption(sc) if sc is not None else "")
                     ui.label(label).classes("text-xs px-2 py-1")
 
-    columns.on_value_change(lambda e: (state.__setitem__("files", []), refresh()))
+    async def columns_changed(e):
+        state["files"] = []
+        await refresh()
+
+    columns.on_value_change(columns_changed)
     ui.timer(3.0, while_connected(refresh))
-    refresh()
+    ui.timer(0.1, refresh, once=True)
 
 
 MAP_HINTS = {
@@ -11688,10 +11939,10 @@ RACE_LABELS = {
     "adam_beta1": "Adam beta 1", "adam_beta2": "Adam beta 2", "adam_eps": "Adam epsilon",
     "automagic_min_lr": "Automagic min lr", "automagic_max_lr": "Automagic max lr",
     "automagic_lr_reset": "Automagic reset lr at max", "automagic_lr_reset_to": "Automagic reset to",
+    "automagic_taper": "Automagic late taper", "automagic_taper_to": "Automagic taper to",
     "automagic_polarity_history": "Automagic polarity history", "automagic_clip_threshold": "Automagic clip threshold",
-    "automagic_groups": "Automagic lr groups", "automagic_sensitivity_quantile": "Automagic sensitivity quantile",
-    "automagic_vote": "Automagic vote", "automagic_max_lr_change": "Automagic max lr change",
-    "automagic_compile_slabs": "Automagic compiled fine-tune update",
+    "automagic_groups": "Automagic lr groups", "automagic_depth_rates": "Automagic separate rates by depth",
+    "automagic_momentum": "Automagic momentum",
     "hull_rho": "Hull step", "hull_betas": "Hull betas", "hull_state_dtype": "Hull momentum dtype",
     "hull_clip": "Hull channel clip", "hull_factor_cap": "Hull factor cap", "hull_safety_cap": "Hull safety cap",
     "hull_gain_max": "Hull largest gain", "hull_ns_iters": "Hull matrix-root iterations",
@@ -11702,7 +11953,7 @@ RACE_LABELS = {
     "keel_gauge": "Keel gauge preconditioner", "keel_gauge_eps": "Keel gauge eps", "keel_cautious": "Keel cautious mask",
     "keel_pair_sigma": "Keel paired sigma", "keel_bands": "Keel noise bands", "keel_band_weights": "Keel band weights",
     "keel_consensus": "Keel consensus gate", "keel_consensus_power": "Keel consensus power",
-    "keel_consensus_mode": "Keel consensus vote",
+    "keel_consensus_mode": "Keel consensus vote", "keel_history": "Keel history gate",
     "keel_lookahead": "Keel lookahead", "keel_lookahead_pullback": "Keel pull-back",
     "keel_lookahead_lr": "Keel pull lr factor", "keel_lookahead_lr_to": "Keel pull to lr",
     "keel_lookahead_lock": "Keel pull lowers max lr", "keel_lookahead_grace": "Keel grace probes",
@@ -13058,6 +13309,8 @@ class Wizard(Guide):
         self.race_keys: list[str] = ["learning_rate"]
         self.racer_vals: list[dict] = []
         self.racers_loaded = False  # the Train tab's race rows were read in once
+        self.racers_written = None  # the race rows as last read or written here: others came from a load or the Train tab
+        self.max_racers = 8  # the Racers box's limit (more when the rows read in are more)
         self.review_task = None  # the pending (debounced) re-render of the review on the last page
         # what the form's rules call after a change the review follows (an extra's control: wire("review", key))
         f.rules.review = lambda: background_tasks.create(self.render_review(), name="wizard review")
@@ -14134,8 +14387,8 @@ class Wizard(Guide):
         with self.setting("turbo_mode", "Turbo LoRA",
                           "A step-distilled LoRA used only while rendering samples and probes, never in training: "
                           "previews take seconds. The model's own is downloaded, all at CFG 1: MOSS-Image 12 steps; "
-                          "Krea 2, Qwen-Image 2.1, Ideogram 4, MiniMax H3 and SDXL (DMD2) 8; FIBO 2.0 and FLUX.2 "
-                          "Klein 9B 4. Ideogram 4.6, FLUX 3 Klein, FLUX.2 Klein 4B, Z-Image, Anima and Ostris MGIT have none (Ideogram 4.6 renders in 12 steps at CFG 1 by itself) (Anima previews on Turbo, set as the sampling model). The steps and guidance "
+                          "Krea 2, Qwen-Image 2.1, Ideogram 4, MiniMax H3 and SDXL (DMD2) 8; FIBO 2.0 4. "
+                          "Ideogram 4.6, FLUX 3 Klein, FLUX.2 Klein, Z-Image, Anima and Ostris MGIT have none (Ideogram 4.6 renders in 12 steps at CFG 1 by itself) (Anima previews on Turbo, set as the sampling model). The steps and guidance "
                           "below follow it. A new Ideogram 4 setup starts with none: community reports say its turbo "
                           "LoRA at CFG 1 wrecks character LoRAs.",
                           adv=True):
@@ -14402,11 +14655,16 @@ class Wizard(Guide):
             self.w[key].on_value_change(lambda _: self.estimate_race())
 
     def load_racers(self):
-        """Read the Train tab's race rows in once (a loaded config, or rows typed there)."""
-        if self.racers_loaded:
+        """Read the Train tab's race rows in (a loaded config, or rows typed there): once, and again when they are no
+        longer the ones written here."""
+        try:
+            rows = self.w["race_configs"].value or []
+        except ValueError:  # (a row that cannot be read: the review says so, and the next visit reads them)
+            return
+        if self.racers_loaded and rows == self.racers_written:
             return
         self.racers_loaded = True
-        rows = self.w["race_configs"].value or []
+        self.racers_written = rows
         if len(rows) < 2:
             return
         from rulztrainer import race
@@ -14419,12 +14677,13 @@ class Wizard(Guide):
         self.racer_vals = [{"name": str(r.get("name") or f"r{i + 1}"),
                             **{k: v for k, v in race.row_overrides(r).items() if k in race.ALLOWED}}
                            for i, r in enumerate(rows)]
+        self.max_racers = self.racer_count.max = max(8, self.n_racers)  # (a loaded race keeps all its racers)
         self.racer_count.value = self.n_racers
         self.race_picker.value = list(self.race_keys)
 
     def set_racer_count(self, n):
         try:
-            self.n_racers = max(2, min(8, int(n or 2)))
+            self.n_racers = max(2, min(self.max_racers, int(n or 2)))
         except (TypeError, ValueError):
             return
         self.rebuild_racers()
@@ -14490,6 +14749,7 @@ class Wizard(Guide):
             over = {k: vals[k] for k in self.race_keys if k in vals and not _same(vals[k], getattr(base, k))}
             rows.append({"name": vals.get("name") or f"r{i + 1}", **over})
         self.w["race_configs"].value = rows
+        self.racers_written = self.w["race_configs"].value or []
         self.check_race()
 
     def check_race(self):
@@ -14560,8 +14820,11 @@ class Wizard(Guide):
         if not ok:
             ui.notify(why, type="warning")
             return
-        if await save_config_file(cfg, path):  # a file already there is replaced only after a yes
-            ui.notify(f"Saved {path}", type="positive")
+        try:
+            if await save_config_file(cfg, path):  # a file already there is replaced only after a yes
+                ui.notify(f"Saved {path}", type="positive")
+        except OSError as e:  # (a read-only folder, a file where the folder should be)
+            ui.notify(f"Could not save {path}: {e}", type="negative")
 
     async def render_review(self):
         if not hasattr(self, "review_box"):
@@ -14714,14 +14977,13 @@ def history_series(runs: list[dict], part: str, metrics: list[str], mode: str = 
         # a race: each configuration's own lines in its own colour ("<run> lora16"), else the run's
         groups = [(f"{history_label(r)} {name}", d, name) for name, d in racers.items()] if racers else \
             [(history_label(r), data, None)]
+        first, n_color = n_color, n_color + len((r.get("probes") or {}).get("racers") or [None])  # (on every chart)
         if time and part == "identity" and r.get("clock_racers"):
             if any(data.get(m) for m in metrics):
                 _leave(left, "race_identity", history_label(r))
-            n_color += len(groups)
             continue
-        for label, d, group in groups:
-            color = HISTORY_COLORS[n_color % len(HISTORY_COLORS)]
-            n_color += 1
+        for i, (label, d, group) in enumerate(groups):
+            color = HISTORY_COLORS[(first + i) % len(HISTORY_COLORS)]
             clock = pick_clock(r, group) if time else None
             if time and group is None and r.get("clock_racers") and part == "probes":
                 # a race whose probes were never split by configuration (a Fleet run): which clock draws which probe?
@@ -15087,6 +15349,35 @@ def maps_signature(d: Path) -> tuple:
         except OSError:
             out.append((name, 0, 0))
     return tuple(out)
+
+
+class MapsCache:
+    """The maps folders read for Previous Runs (read_maps_dir), kept by folder until maps_signature changes. trim()
+    keeps the folders being drawn and the MORE last used besides, so a page left open holds a few folders, not every
+    run it was shown. A folder whose files changed a moment ago (stamp_settled) is read again next time."""
+
+    MORE = 3
+
+    def __init__(self):
+        self._items: dict[str, tuple[tuple, dict | None]] = {}  # folder -> (signature, data), least recent first
+
+    def get(self, d: Path) -> dict | None:
+        key, sig = str(d), maps_signature(d)
+        hit = self._items.pop(key, None)
+        if hit is None or hit[0] != sig:
+            hit = (sig, read_maps_dir(d))
+        if all(stamp_settled((m, s)) for _, m, s in sig if m):
+            self._items[key] = hit
+        return hit[1]
+
+    def trim(self, drawn) -> None:
+        drawn = {str(d) for d in drawn}
+        spare = [k for k in self._items if k not in drawn]
+        for k in spare[:max(0, len(spare) - self.MORE)]:
+            del self._items[k]
+
+    def clear(self) -> None:
+        self._items.clear()
 
 
 def read_maps_dir(d: Path) -> dict | None:
@@ -15484,6 +15775,17 @@ def lt_read_json(path, max_bytes: int = LT_JSON_MAX):
     return data if isinstance(data, dict) else None
 
 
+def lt_peek_json(path, keys) -> tuple[dict | None, float | None]:
+    """(`keys` of a test file as lt_read_json would give it (None when it is not an object or cannot be read), seconds
+    since the file was written, as lt_status_age gives them), parsed once per change of the file. The dict is shared:
+    read it, never change it."""
+    try:
+        data, stat = loratest.read_json_slim(path, keys, LT_JSON_MAX)
+    except (OSError, ValueError):
+        return None, None
+    return (data if isinstance(data, dict) else None), max(0.0, time.time() - stat.st_mtime)
+
+
 def lt_confined_file(test_id, rel, exts, root: Path | None = None, prefix: str | None = None) -> Path | None:
     """A file of one test folder for a download or an <img>: `rel` inside root/<test_id>/ (root: output/_tests/), with
     an extension in `exts`, under `prefix` ("images/") when given. None for anything else: a bad id, an absolute path,
@@ -15589,13 +15891,13 @@ def lt_live_test(root: Path | None = None, now: float | None = None) -> str | No
     except OSError:
         return None
     for d in dirs:
-        st = lt_read_json(d / "status.json")
-        if st is None:
+        try:  # (parsed once per change of the file; the state is worked out afresh each time)
+            st, stat = loratest.read_json_slim(d / "status.json", loratest.STATUS_KEYS, LT_JSON_MAX)
+        except (OSError, ValueError):
             continue
-        try:
-            age = now - (d / "status.json").stat().st_mtime
-        except OSError:
+        if not isinstance(st, dict):
             continue
+        age = now - stat.st_mtime
         state = loratest.effective_state(st, age)  # a dead (or reused) pid reads failed; queued stays 120 s
         if state in loratest.FINAL_STATES:
             continue
@@ -15694,11 +15996,29 @@ def lt_job_dir_of(rec: dict, runs: list[dict], pulls: Path | None = None, base: 
     return next((c for c in existing if lt_lora_files(c)), existing[0] if existing else None)
 
 
+_lt_archs: dict = {}  # config.yaml path -> (its stamp, the family it names): the run lists ask for every run's
+
+
 def _lt_config_arch(config_path: Path) -> str:
+    """The family a job folder's config.yaml names ("" when it cannot be read), read again only when the file changed
+    (the name comes from the settings' text alone)."""
     try:
-        return TrainConfig.load(config_path).arch_name()
+        st = os.stat(config_path)
+        stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
+        kept = _lt_archs.get(str(config_path))
+        if kept is not None and kept[0] == stamp:
+            return kept[1]
+        text = read_config_text(config_path)
     except Exception:
         return ""
+    try:
+        arch = TrainConfig.from_dict(quick_yaml(text) or {}).arch_name()
+    except Exception:  # not a config, or one with a key this version no longer has: the same until the file changes
+        arch = ""
+    if len(_lt_archs) > 5000:
+        _lt_archs.clear()
+    _lt_archs[str(config_path)] = (stamp, arch)
+    return arch
 
 
 def lt_run_options(runs: list[dict], output_root: Path, job_dir_of) -> list[dict]:
@@ -16143,7 +16463,6 @@ def lt_agent(remote, *args: str, config: bytes | None = None, retry: bool = True
 
 LT_START_TIMEOUT = 600  # seconds test-start may take on the instance (it validates the spec) before ssh is given up
 LT_NO_ANSWER = (255, 124)  # ssh could not connect or dropped (rulz_remote.SSH_FAILED), or gave no answer in time
-LT_NO_SUCH_TEST = "No test named"  # rulz_agent.test_dir's refusal for a test id it does not have
 
 
 def lt_remote_start(remote, instance, spec: dict, pulls: Path | None = None) -> tuple[str | None, str]:
@@ -16389,9 +16708,10 @@ def lt_list_tests(pulls: Path | None = None, limit: int = 300, base: Path | None
         for d in dirs:
             if len(out) >= limit + 50:
                 break
-            spec = lt_read_json(d / "spec.json") or {}
+            spec = lt_peek_json(d / "spec.json", loratest.SPEC_KEYS)[0] or {}
+            status, age = lt_peek_json(d / "status.json", ("state",))
             out.append({"id": d.name, "test_id": d.name, "name": spec.get("name"),
-                        "state": lt_state(d, lt_read_json(d / "status.json"), lt_status_age(d), remote=True),
+                        "state": lt_state(d, status, age, remote=True),
                         "created": spec.get("created"),
                         "instance": ip.name})
     out.sort(key=lambda t: (t["id"], t["instance"] or ""), reverse=True)
@@ -16948,13 +17268,7 @@ def it_log_tail(folder, n: int = 8) -> str:
     return "\n".join(x.rstrip()[:300] for x in [x for x in lines if x.strip()][-n:])
 
 
-def it_pid_created(pid):
-    try:
-        import psutil
-
-        return psutil.Process(pid).create_time()
-    except Exception:  # noqa: BLE001  (no psutil, or the process is already gone)
-        return None
+it_pid_created = process_created
 
 
 def it_launch(folder: Path, cmd: list[str], base: Path | None = None) -> int:
@@ -18096,11 +18410,12 @@ def build_loratest_tab(is_visible=lambda: True) -> None:
     ui.timer(0.2, lambda: (refresh_gpus(), refresh_saved(), refresh_view()), once=True)
 
 
-def build_history_tab(charts: list, f: Form | None = None, goto=None):
+def build_history_tab(charts: list, f: Form | None = None, goto=None, is_visible=lambda: True):
     """Previous Runs: the saved likeness history of every run (output/_history), any number of them ticked to overlay
-    their charts."""
+    their charts. Its timers look only while is_visible() says the tab is shown; the function it returns looks at
+    once (the page calls it when the tab is opened)."""
     state = {"runs": [], "view": [], "own": [], "sig": None, "picks": [], "captions": [], "shown": None,
-             "fleet_sig": None, "maps_cache": {}, "maps_pics": {}, "maps_shown": None, "left": {}}
+             "fleet_sig": None, "maps_cache": MapsCache(), "maps_pics": {}, "maps_shown": None, "left": {}}
     again_btns: dict = {}  # Open in Train tab, Queue again, Compare settings: (button, how many ticked runs it takes)
 
     def refresh_again_buttons(count: int) -> None:
@@ -18241,12 +18556,8 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
         refresh_time_note(picked)
 
     def maps_data(d: Path) -> dict | None:
-        """A maps folder read, kept until its files change."""
-        sig = maps_signature(d)
-        hit = state["maps_cache"].get(str(d))
-        if hit is None or hit[0] != sig:
-            hit = state["maps_cache"][str(d)] = (sig, read_maps_dir(d))
-        return hit[1]
+        """A maps folder read, kept until its files change (MapsCache)."""
+        return state["maps_cache"].get(d)
 
     def maps_picture(data: dict, probe: dict):
         key = (data["dir"], probe["image"])
@@ -18262,12 +18573,15 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
         from rulztrainer import trainmaps as TM
 
         picked = selected_runs()
-        entries = []
+        entries, drawn = [], []
         for r in picked:
             d = history_maps_dir(r, state["runs"])
             data = maps_data(d) if d is not None else None
+            if d is not None:
+                drawn.append(d)
             if data and data["probes"]:
                 entries.append((history_label(r), data))
+        state["maps_cache"].trim(drawn)
         pics = {i: f"Picture {i + 1}" for i in range(max((len(dt["probes"]) for _, dt in entries), default=0))}
         if maps_pick.options != pics:
             maps_pick.set_options(pics, value=maps_pick.value if maps_pick.value in pics else (0 if pics else None))
@@ -19169,7 +19483,7 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
                            "of the same job name, so its files cannot be downloaded here.")
         run_files.show(job_dir)
 
-    ui.timer(5.0, while_connected(refresh_files))  # a running run's new checkpoints
+    ui.timer(5.0, while_connected(lambda: refresh_files() if is_visible() else None))  # a running run's new checkpoints
     with ui.column().classes("w-full gap-1"):  # Steps / Time: every chart below, by step or by training time
         x_mode = XModeSwitch(lambda: draw())
         time_note = hint("", warn=True).classes("whitespace-pre-line")
@@ -19356,7 +19670,7 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
                 .classes("flex-1 min-w-[16rem]")
         cmp_base = ui.input("Baseline folder (the base model, no LoRA)").classes("w-full")
         cmp_runs = ui.textarea("Runs: name = folder, one per line",
-                               placeholder="keel_fb = F:/results/rulz keel_fb\nai-toolkit = F:/results/ai toolkit") \
+                               placeholder="keel5_fb = F:/results/rulz keel5_fb\nai-toolkit = F:/results/ai toolkit") \
             .props("rows=4").classes("w-full")
         with ui.row().classes("items-center gap-3"):
             cmp_fw = ui.number("Face weight %", value=70, min=0, max=100, step=5).props("dense").classes("w-28")
@@ -19388,8 +19702,17 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
     start_history_import()  # the runs from before the history existed: once per WebUI, off the page (4 s timer below)
     sync_fleet(True)  # the Fleet's vast.ai runs, once; reload() then follows the Fleet's changes
     reload(True)
-    ui.timer(4.0, while_connected(reload))
-    ui.timer(4.0, while_connected(refresh_votes))  # votes saved from the Test LoRAs tab; skips when nothing changed
+    # (hidden: only the Fleet's runs still come into the history, as the other tabs that list it expect)
+    ui.timer(4.0, while_connected(lambda: reload() if is_visible() else sync_fleet()))
+    # votes saved from the Test LoRAs tab; skips when nothing changed
+    ui.timer(4.0, while_connected(lambda: refresh_votes() if is_visible() else None))
+
+    def refresh_now() -> None:
+        reload()
+        refresh_files()
+        refresh_votes()
+
+    return refresh_now
 
 
 # ---------------------------------------------------------------- page
@@ -20230,52 +20553,14 @@ def fleet_remove_summary(done: list[dict], failed: list[str]) -> str:
     return text + (" Not removed: " + "; ".join(failed) if failed else "")
 
 
-_REPORT_IMAGES = {".png", ".jpg", ".jpeg", ".webp"}
-
-
-def _fleet_report_maps_expected(folder, rec: dict | None) -> bool:
-    """Whether the run was set to make training maps: its record's config, else the downloaded config.yaml or
-    status.json says so."""
-    cfg = (rec or {}).get("config")
-    if isinstance(cfg, dict) and cfg.get("training_maps"):
-        return True
-    if folder:
-        try:
-            import yaml
-
-            data = yaml.safe_load((Path(folder) / "config.yaml").read_text(encoding="utf-8"))
-            if isinstance(data, dict) and data.get("training_maps"):
-                return True
-        except Exception:  # noqa: BLE001  (no config.yaml, no PyYAML, or an unreadable file: it says nothing)
-            pass
-        try:
-            data = json.loads((Path(folder) / "status.json").read_text(encoding="utf-8"))
-            if isinstance(data, dict) and data.get("training_maps"):
-                return True
-        except (OSError, ValueError):
-            pass
-    return False
-
-
 def fleet_report_missing(folder, rec: dict | None = None) -> list[str]:
     """What a run's report needs that its downloaded folder does not hold yet, as download kinds: "logs" (settings,
     status, likeness, sweeps, train.log) when config.yaml or status.json is absent, "probes" when probes/ has no
-    image, "maps" when the run had training maps and training_maps/ has no maps.jsonl. Everything for no folder."""
-    path = Path(folder) if folder else None
-    if path is None or not path.is_dir():
-        return ["logs", "probes"] + (["maps"] if _fleet_report_maps_expected(None, rec) else [])
-    out = []
-    if not (path / "config.yaml").is_file() or not (path / "status.json").is_file():
-        out.append("logs")
-    try:
-        has_probes = any(p.suffix.lower() in _REPORT_IMAGES for p in (path / "probes").iterdir())
-    except OSError:
-        has_probes = False
-    if not has_probes:
-        out.append("probes")
-    if _fleet_report_maps_expected(path, rec) and not (path / "training_maps" / "maps.jsonl").is_file():
-        out.append("maps")
-    return out
+    image, "maps" when the run had training maps and training_maps/ has no maps.jsonl. Everything for no folder. The
+    new UI's rule (rulztrainer/app/fleetroutes.py), loaded when first asked."""
+    from rulztrainer.app.fleetroutes import report_missing
+
+    return report_missing(folder, rec)
 
 
 def fleet_report_kinds(folder, rec: dict | None = None) -> list[str]:
@@ -20359,7 +20644,36 @@ async def fleet_make_report(rec: dict, root, pull, make, notify, send, reload=No
 _REPORT_BUSY: set = set()  # keys of the runs whose report is being made, for every browser page of this WebUI
 
 
-_STATUS_PROBES: dict = {}  # status.json path -> ((mtime, size), its probe records)
+_FLEET_STATUS: dict[str, tuple[tuple, dict]] = {}  # status.json path -> ((mtime_ns, size), entry), least recent first
+_FLEET_STATUS_KEEP = 20  # downloaded runs held (what the Previous Runs comparison draws, and a few more)
+_fleet_status_lock = threading.Lock()
+
+
+def _fleet_status_entry(folder) -> dict | None:
+    """A Fleet run's downloaded status.json, parsed once per change: {"data": the parsed JSON, ...} where the views
+    made from it (fleet_full_probes' "probes", _fleet_status_fields' "fields") are added as they are first asked for.
+    Kept by (mtime_ns, size) while that stamp is settled (stamp_settled: a rewrite within the clock's tick is read
+    again) and unchanged while it was read, at most _FLEET_STATUS_KEEP folders, safe for the threads that ask. The
+    data is shared: read it, never change it. None without a readable file."""
+    path = str(Path(folder) / "status.json")
+    stamp = file_stamp(path)
+    if stamp is None:
+        return None
+    with _fleet_status_lock:
+        hit = _FLEET_STATUS.pop(path, None)
+        if hit is not None and hit[0] == stamp:
+            _FLEET_STATUS[path] = hit
+            return hit[1]
+    try:
+        entry = {"data": json.loads(Path(path).read_text(encoding="utf-8"))}
+    except (OSError, ValueError):
+        return None
+    if file_stamp(path) == stamp and stamp_settled(stamp):
+        with _fleet_status_lock:
+            _FLEET_STATUS[path] = (stamp, entry)
+            while len(_FLEET_STATUS) > _FLEET_STATUS_KEEP:
+                del _FLEET_STATUS[next(iter(_FLEET_STATUS))]
+    return entry
 
 
 def fleet_full_probes(folder) -> list[dict]:
@@ -20367,21 +20681,16 @@ def fleet_full_probes(folder) -> list[dict]:
     record keeps only the agent's probe columns (no normalised scores, no image names). [] without one."""
     if not folder:
         return []
-    path = Path(folder) / "status.json"
-    try:
-        st = path.stat()
-        sig = (st.st_mtime_ns, st.st_size)
-        if _STATUS_PROBES.get(str(path), (None,))[0] != sig:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            probes = [p for p in (data.get("probes") if isinstance(data, dict) else None) or []
-                      if isinstance(p, dict) and p.get("step") is not None]
-            _STATUS_PROBES[str(path)] = (sig, probes)
-        return _STATUS_PROBES[str(path)][1]
-    except (OSError, ValueError):
+    entry = _fleet_status_entry(folder)
+    if entry is None:
         return []
+    if "probes" not in entry:
+        data = entry["data"]
+        entry["probes"] = [p for p in (data.get("probes") if isinstance(data, dict) else None) or []
+                           if isinstance(p, dict) and p.get("step") is not None]
+    return entry["probes"]
 
 
-_STATUS_CLOCKS: dict[str, tuple] = {}  # status.json path -> (signature, its clock fields)
 CLOCK_FIELDS = ("clock", "clock_racers", "clock_of")
 
 
@@ -20398,18 +20707,17 @@ def _fleet_status_fields(folder) -> dict:
     file changes; {} without a readable one."""
     if not folder:
         return {}
-    path = Path(folder) / "status.json"
-    try:
-        st = path.stat()
-        sig = (st.st_mtime_ns, st.st_size)
-        if _STATUS_CLOCKS.get(str(path), (None,))[0] != sig:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            fields = ({**{k: data.get(k) for k in CLOCK_FIELDS}, "race_names": history.race_names(data)}
-                      if isinstance(data, dict) else {})
-            _STATUS_CLOCKS[str(path)] = (sig, fields)
-        return _STATUS_CLOCKS[str(path)][1]
-    except (OSError, ValueError, AttributeError, TypeError):
+    entry = _fleet_status_entry(folder)
+    if entry is None:
         return {}
+    if "fields" not in entry:
+        data = entry["data"]
+        try:
+            entry["fields"] = ({**{k: data.get(k) for k in CLOCK_FIELDS}, "race_names": history.race_names(data)}
+                               if isinstance(data, dict) else {})
+        except (AttributeError, TypeError):
+            return {}
+    return entry["fields"]
 
 
 def fleet_probe_entries(folder, probes: list[dict] | None = None, full: bool = False) -> list[dict]:
@@ -20438,13 +20746,14 @@ def fleet_probe_entries(folder, probes: list[dict] | None = None, full: bool = F
     return out
 
 
-_FLEET_SWEEPS: dict[str, tuple] = {}  # folder -> ((status.json, region_sweep.jsonl signatures), sweeps)
+_FLEET_SWEEPS: dict[str, tuple] = {}  # folder -> ((status.json, region_sweep.jsonl signatures), sweeps), least recent first
 
 
 def fleet_sweeps(folder) -> list[dict]:
     """A downloaded run's region sweeps as history.sweep_series gives them ([{"step", "train", "held"}], oldest
     first): the downloaded status.json's sweep history, else its region_sweep.jsonl (the "logs" kind brings both).
-    Cached until either file changes. [] without a folder or without sweeps."""
+    Cached until either file changes (the status.json is the one parse of _fleet_status_entry). [] without a folder or
+    without sweeps."""
     if not folder:
         return []
     folder = Path(folder)
@@ -20459,14 +20768,19 @@ def fleet_sweeps(folder) -> list[dict]:
     key = (sig("status.json"), sig("region_sweep.jsonl"))
     if key == (None, None):
         return []
-    hit = _FLEET_SWEEPS.get(str(folder))
-    if hit is None or hit[0] != key:
-        try:
-            status = json.loads((folder / "status.json").read_text(encoding="utf-8")) if key[0] else {}
-        except (OSError, ValueError):
-            status = {}
-        hit = (key, history.sweep_series(status if isinstance(status, dict) else {}, folder))
-        _FLEET_SWEEPS[str(folder)] = hit
+    with _fleet_status_lock:
+        hit = _FLEET_SWEEPS.pop(str(folder), None)
+        if hit is not None and hit[0] == key:
+            _FLEET_SWEEPS[str(folder)] = hit
+            return hit[1]
+    entry = _fleet_status_entry(folder) if key[0] else None
+    status = entry["data"] if entry is not None else {}
+    hit = (key, history.sweep_series(status if isinstance(status, dict) else {}, folder))
+    if all(k is None or stamp_settled(k) for k in key):
+        with _fleet_status_lock:
+            _FLEET_SWEEPS[str(folder)] = hit
+            while len(_FLEET_SWEEPS) > _FLEET_STATUS_KEEP:
+                del _FLEET_SWEEPS[next(iter(_FLEET_SWEEPS))]
     return hit[1]
 
 
@@ -21857,9 +22171,10 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
             chart.options["legend"]["data"] = list(dict.fromkeys(sr["name"] for sr in series))
             charts.restyle(chart)
         loss_series = []
-        for i, r in enumerate(runs):
+        colors = history_run_colors(runs)  # (a run's colour on the charts above)
+        for r in runs:
             if len(r["loss"]) > 1:
-                color = HISTORY_COLORS[i % len(HISTORY_COLORS)]
+                color = colors[r["id"]]
                 points = trainclock.remap(r["loss"], pick_clock(r)) if mode == "time" else r["loss"]
                 if not points:
                     leave_no_clock(left, r, None, r["label"])
@@ -22153,10 +22468,23 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
     ui.timer(3.0, while_connected(refresh))
 
 
+@contextmanager
+def collector_paused():
+    """Python's garbage collector rests while a page is built: a page is over 100,000 new objects, all of them kept,
+    and each full collection they set off walks every page and module there is (0.2 to 1 s, for nothing)."""
+    was_on = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if was_on:
+            gc.enable()
+
+
 def build_page(local: bool = True):
     global _native_dialogs, _page_local
     _native_dialogs = HAS_DISPLAY and local  # read while the widgets are built below
-    _page_local = local  # (the same: JobFiles offers Send to RulZ Studio to a page on this PC only)
+    _page_local = local  # (the same: JobFiles offers Send to RulZ Render to a page on this PC only)
     d = TrainConfig()
     gpus = _gpus()
     f = Form()
@@ -22395,7 +22723,12 @@ def build_page(local: bool = True):
                                 status_msg.text = done["message"]
 
                             async def on_save():
-                                cfg = f.to_config()
+                                try:
+                                    cfg = f.to_config()
+                                except (TypeError, ValueError) as e:
+                                    status_msg.text = f"A setting is invalid: {e}"
+                                    ui.notify(status_msg.text, type="negative")
+                                    return
                                 path = cfg_path.value.strip() or f"configs/{cfg.job_name}.yaml"
                                 if _is_repo_example(path):
                                     status_msg.text = "configs/example.yaml ships with RulZ AI Trainer; save under another name."
@@ -22404,8 +22737,12 @@ def build_page(local: bool = True):
                                 if not ok:
                                     status_msg.text = why
                                     return
-                                if await save_config_file(cfg, path):  # a file already there: only after a yes
-                                    status_msg.text = f"Saved {path}"
+                                try:
+                                    if await save_config_file(cfg, path):  # a file already there: only after a yes
+                                        status_msg.text = f"Saved {path}"
+                                except OSError as e:  # (a read-only folder, a file where the folder should be)
+                                    status_msg.text = f"Could not save {path}: {e}"
+                                    ui.notify(status_msg.text, type="negative")
 
                             async def browse_cfg():
                                 start = cfg_path.value.strip()
@@ -22920,6 +23257,17 @@ def build_page(local: bool = True):
                                          "plain checkpointing. Needs gradient checkpointing. Measured 6% faster "
                                          "per step at 2 MP with every block checkpointed (Krea 2, RTX 5090); no gain "
                                          "when most blocks are kept. Experimental.")
+                            w["ffn_chunk_rows"] = ui.number("Feed-forward chunk tokens (experimental)",
+                                                            value=d.ffn_chunk_rows, min=0, max=65536, step=1024,
+                                                            precision=0).classes("w-64") \
+                                .bind_visibility_from(model_view, "state",
+                                                      lambda m: m.family in capabilities.FFN_CHUNK_FAMILIES) \
+                                .tooltip("MiniMax H3 only. 0 (default) off. Each block's feed-forward runs this many "
+                                         "tokens at a time (256 to 65536; 2048 is a start) and recomputes each piece "
+                                         "in the backward, so its large temporaries (about 1.2 GB at 10k tokens, 4 GB "
+                                         "on a long clip) are never all alive at once: less VRAM on long clips and "
+                                         "large pictures, for one more pass of the feed-forward per step. Not in "
+                                         "compiled or block-swapped blocks. Experimental: not measured on a GPU.")
                         with advanced():
                             with fields():
                                 w["text_encoder_device"] = ui.select(dev["text_encoder_device"]["options"],
@@ -23279,6 +23627,22 @@ def build_page(local: bool = True):
                                          "mode, and pictures train video only and leave the audio layers untouched. "
                                          "MiniMax H3 sound is experimental and not tested on the real weights.") \
                                 .bind_visibility_from(model_view, "state", lambda m: capabilities.trains_sound(m.family))
+                            w["audio_preservation_weight"] = ui.number(
+                                "Audio preservation weight (experimental)", value=d.audio_preservation_weight,
+                                min=0.0, step=0.1).classes("w-64") \
+                                .bind_visibility_from(model_view, "state", lambda m: m.family == "minimax_h3") \
+                                .tooltip("MiniMax H3 only. 0 (default) off. A LoRA trained on pictures or silent "
+                                         "clips never sees sound, and can wear down the sound the model makes with "
+                                         "its videos. On those batches, a second pass gives the model random sound "
+                                         "at a random noise level with the batch's captions and holds its audio "
+                                         "prediction to the one it makes with the LoRA off, weighted by this (0.1 is "
+                                         "a start). One more forward with the LoRA off and one with it on, on a tiny "
+                                         "video. Experimental: not tested on the real weights.")
+                            w["audio_preservation_every"] = ui.number(
+                                "Audio preservation every N steps", value=d.audio_preservation_every, min=1, step=1,
+                                precision=0).classes("w-56") \
+                                .bind_visibility_from(model_view, "state", lambda m: m.family == "minimax_h3") \
+                                .tooltip("Run that audio pass every N steps (1: every step).")
                         video_row.bind_visibility_from(model_view, "state", lambda m: m.family in VIDEO_ARCHS)
                         hint("LTX-2.5: trained on long single-paragraph audio-visual captions (describing the scene, "
                              "motion, camera and sound together) and does worse on short ones. Write full "
@@ -23749,7 +24113,7 @@ def build_page(local: bool = True):
                             w["optimizer"] = ui.select(list(OPTIMIZERS), value="adamw8bit", label="Optimizer") \
                                 .classes("w-40") \
                                 .tooltip("adamw and adamw8bit (8-bit state, less memory) are the standard; adafactor is "
-                                         "what a fine-tune uses; came is Adafactor-like for LoRAs (untested). automagic3, automagic4 and the keel family tune "
+                                         "what a fine-tune uses; came is Adafactor-like for LoRAs (untested). automagic3, automagic5 and the keel family tune "
                                          "their own learning rate; hull moves each layer by a share of its own weight; "
                                          "prodigyplus (Prodigy + Schedule-Free, untested here) finds its own rate and "
                                          "averages its weights instead of following a schedule.")
@@ -23890,18 +24254,22 @@ def build_page(local: bool = True):
                         with ui.column().classes("w-full gap-2").bind_visibility_from(
                                 w["optimizer"], "value", lambda x: x in AUTOMAGIC):
                             hint("Automagic tunes its own learning rate: the learning rate above is its start, and the "
-                                 "schedule and warm-up are ignored. Automagic 4 also caps the step of the most "
-                                 "sensitive weights. Keel is Automagic 4 plus a LoRA preconditioner, a cautious "
-                                 "mask, noise bands and a consensus gate. keel3 and keel3_fb use Automagic 3's "
-                                 "controller instead (no sensitivity cap, no Vote or Max lr change; never run on a "
-                                 "real model). From real tests: use one lr for every layer; Max lr made no "
-                                 "difference from 3e-4 to 1e-3; 1000 steps was not yet enough. The other Keel "
-                                 "settings below are not measured yet: race them (docs/keel-test-results.md).")
+                                 "schedule and warm-up are ignored (Late taper lowers the rate at the end instead). "
+                                 "automagic5 is ostris's newest (experimental "
+                                 "upstream): a rotated Adafactor step and one rate for every layer, steered by how "
+                                 "well each gradient agrees with the recent moves; Polarity history and Clip "
+                                 "threshold are automagic3's. Keel is Automagic plus a LoRA preconditioner, a "
+                                 "cautious mask, noise bands and a consensus gate: keel5 on Automagic 5, keel3 on "
+                                 "Automagic 3 (neither raced yet). From real tests of the first "
+                                 "Keel (on Automagic 4, now removed): use one lr for every layer; Max lr made no "
+                                 "difference from 3e-4 to 1e-3; 1000 steps was not yet enough. Race the Keel "
+                                 "settings below (docs/keel-test-results.md).")
                             with fields():
                                 w["automagic_min_lr"] = ui.number("Min lr", value=d.automagic_min_lr, format="%.1e") \
                                     .classes("w-32") \
-                                    .tooltip("The floor of the self-tuned rate. When it is not below the learning "
-                                             "rate, a fifth of the learning rate is the floor.")
+                                    .tooltip("The floor of the self-tuned rate. A floor you set always holds; the "
+                                             "default 2e-5 drops to a fifth of the learning rate when it is not "
+                                             "below it. Only Late taper can end lower, when Taper to says so.")
                                 automagic_start_lr = ui.number("Start lr", value=d.learning_rate, format="%.2e",
                                                                step=1e-5).classes("w-32") \
                                     .tooltip("Step 1 starts here; same value as Learning rate above.")
@@ -23922,6 +24290,18 @@ def build_page(local: bool = True):
                                     .tooltip("Each time the self-tuned rate reaches Max lr it drops back to Reset to "
                                              "(or the start lr) and the run goes on; not measured yet.")
                                 w["automagic_lr_reset_to"].bind_visibility_from(w["automagic_lr_reset"], "value")
+                                w["automagic_taper"] = ui.number("Late taper", value=d.automagic_taper, min=0, max=1,
+                                                                 step=0.05, format="%.2f").classes("w-32") \
+                                    .tooltip("The last share of the run over which the rate falls smoothly to Taper "
+                                             "to, so the weights settle: 0.25 = the last quarter of the steps. 0 = "
+                                             "off (the default). It takes learning away from the last steps, so give "
+                                             "the run enough of them. Not measured on a real model yet: race it.")
+                                w["automagic_taper_to"] = ui.number("Taper to", value=d.automagic_taper_to,
+                                                                    format="%.1e", min=0).classes("w-32") \
+                                    .tooltip("The rate the late taper ends on; 0 = Min lr. A rate below Min lr is "
+                                             "allowed: Min lr then comes down with the taper. Must be below Max lr.")
+                                w["automagic_taper_to"].bind_visibility_from(w["automagic_taper"], "value",
+                                                                             lambda x: bool(x))
                             with fields():
                                 w["automagic_polarity_history"] = ui.number("Polarity history",
                                                                             value=d.automagic_polarity_history,
@@ -23929,6 +24309,8 @@ def build_page(local: bool = True):
                                 w["automagic_clip_threshold"] = ui.number("Clip threshold",
                                                                           value=d.automagic_clip_threshold,
                                                                           step=0.1).classes("w-32")
+                                for key in ("automagic_polarity_history", "automagic_clip_threshold"):  # Automagic 3's
+                                    w[key].bind_visibility_from(w["optimizer"], "value", lambda x: x not in ON_A5)
                                 w["automagic_groups"] = ui.select({"single": "one lr for every layer",
                                                                    "by_type": "an lr per layer type"},
                                                                   value=d.automagic_groups,
@@ -23938,35 +24320,21 @@ def build_page(local: bool = True):
                                              "group is not outvoted by the large ones. Fizgig trains Krea 2 this way, "
                                              "with a polarity history of 16. With Keel, use one lr: it beat by_type by "
                                              "4.4 body points over 8 seeds on one body-only set (p = 0.03).")
-                            with fields().bind_visibility_from(w["optimizer"], "value",
-                                                               lambda x: x in ("automagic4", "keel", "keel_fb")):
-                                w["automagic_sensitivity_quantile"] = ui.number("Sensitivity quantile",
-                                                                                value=d.automagic_sensitivity_quantile,
-                                                                                min=0.05, max=1, step=0.05) \
-                                    .classes("w-40") \
-                                    .tooltip("Weights whose gradient power is above this share of the LoRA's elements "
-                                             "take a smaller, Newton-like step (0.9: the top 10%, on Krea 2 the "
-                                             "attention values and keys of the early blocks and the timestep path).")
-                                w["automagic_vote"] = ui.select({"graded": "graded (trend minus flips)",
-                                                                 "extremes": "extremes (Automagic 3's rule)"},
-                                                                value=d.automagic_vote, label="Vote").classes("w-56") \
-                                    .tooltip("How the weights vote on the learning rate. graded: the mean update sign "
-                                             "squared minus the sign-flip rate, zero on noise, up on a trend, down on "
-                                             "overshoot (holds the rate on a noisy diffusion loss, climbs while there "
-                                             "is signal, anneals after). extremes: only unanimous windows vote up and "
-                                             "perfectly alternating ones down, as in Automagic 3.")
-                                w["automagic_max_lr_change"] = ui.number("Max lr change / step",
-                                                                         value=d.automagic_max_lr_change, min=0.001,
-                                                                         max=1, step=0.01).classes("w-40") \
-                                    .tooltip("The most the learning rate may move in one step (0.05 = about 5%); the "
-                                             "signs that judge a step only arrive over the next polarity-history "
-                                             "steps, so this bounds how far the rate can overshoot meanwhile.")
-                                w["automagic_compile_slabs"] = ui.switch("Compiled fine-tune update",
-                                                                         value=d.automagic_compile_slabs)                                     .tooltip("Fine-tunes with Automagic 4 or Keel: run the large-weight update "
-                                             "through torch.compile, about twice as fast on that part (measured -49 "
-                                             "to -53% on an RTX 5090), a few seconds of compiling at the start, "
-                                             "about 90 MB more GPU memory. Needs Triton (Linux). The same results; "
-                                             "without Triton or a GPU it runs as before. No effect on a LoRA.")
+                                w["automagic_depth_rates"] = ui.switch("Separate rates by depth",
+                                                                       value=d.automagic_depth_rates) \
+                                    .tooltip("On: one self-tuned rate for about the first 7/8 of the layers and one "
+                                             "for the last 1/8. Off (the default, as in ai-toolkit): a single rate. "
+                                             "The Learning rate chart shows each one. Which is better is not measured.")
+                                w["automagic_depth_rates"].bind_visibility_from(w["optimizer"], "value",
+                                                                                lambda x: x in ON_A5)
+                                w["automagic_momentum"] = ui.number("Momentum", value=d.automagic_momentum, min=0,
+                                                                    max=0.99, step=0.05, format="%.2f") \
+                                    .classes("w-32") \
+                                    .tooltip("How much each step follows the updates before it: 0 = off (the "
+                                             "default), 0.9 = ai-toolkit's value. Experimental: better in one small "
+                                             "synthetic test and worse in another, so race it, at full length.")
+                                w["automagic_momentum"].bind_visibility_from(w["optimizer"], "value",
+                                                                             lambda x: x == "automagic5")
                             with fields().bind_visibility_from(w["optimizer"], "value", lambda x: x in KEEL):
                                 w["keel_gauge"] = ui.switch("Gauge preconditioner", value=d.keel_gauge) \
                                     .tooltip("Each LoRA pair's gradient is scaled by the other factor's r x r Gram "
@@ -24000,7 +24368,7 @@ def build_page(local: bool = True):
                                     .tooltip("A multiplier on the step's update per band: empty = 1 everywhere, "
                                              "identity = a hump over the face bands (sigma 0.12 to 0.5), subject = "
                                              "a plateau over the face's and the body's bands alike (sigma 0.18 to "
-                                             "0.82, for keel_fb / keel3_fb), or one number per band, comma-separated.")
+                                             "0.82, for keel5_fb / keel3_fb), or one number per band, comma-separated.")
                                 w["keel_consensus"] = ui.number("Consensus gate", value=d.keel_consensus, min=0, max=1,
                                                                 step=0.1, format="%.2f").classes("w-32") \
                                     .tooltip("Scales each weight's update by how many of the step's gradients agree on "
@@ -24023,6 +24391,14 @@ def build_page(local: bool = True):
                                              "micro-batch. magnitude: votes weighted by gradient size, so a photo "
                                              "that says little about a weight barely votes (it stores 4 bytes per "
                                              "weight for the step against sign's 1).")
+                                w["keel_history"] = ui.number("History gate", value=d.keel_history, min=0, max=1,
+                                                              step=0.1, format="%.2f").classes("w-32") \
+                                    .tooltip("The consensus gate's question over the last 64 steps, so it works at "
+                                             "gradient accumulation 1: a weight whose updates kept one direction takes "
+                                             "its full step, one that keeps flipping from photo to photo a smaller "
+                                             "one. 0 = off (the default). Not measured on a real model yet: race it.")
+                                w["keel_history"].bind_visibility_from(w["optimizer"], "value",
+                                                                       lambda x: x in KEEL_ON_A5)
                                 w["keel_lookahead"] = ui.switch("Lookahead", value=d.keel_lookahead) \
                                     .tooltip("The weights that scored a new best likeness become an anchor; after the "
                                              "grace probes without a gain the weights are pulled part of the way "
@@ -24154,7 +24530,7 @@ def build_page(local: bool = True):
                                     .tooltip("Scales each LoRA pair's step by how much of its gradient comes from the "
                                              "face's tokens, so the weights serving the face move more and the "
                                              "background's less. Needs region maps with faces. 0 = off; try 0.5. "
-                                             "keel_fb and keel3_fb measure the body's tokens too (Body weight).")
+                                             "keel5_fb and keel3_fb measure the body's tokens too (Body weight).")
                                 w["keel_face_gain_max"] = ui.number("Face gain limit", value=d.keel_face_gain_max,
                                                                     min=1, max=10, step=0.5, format="%.1f") \
                                     .classes("w-32").tooltip("The gain stays within [1 / limit, limit].")
@@ -24166,7 +24542,7 @@ def build_page(local: bool = True):
                             with fields().bind_visibility_from(w["optimizer"], "value", lambda x: x in KEEL_FB):
                                 w["keel_body_weight"] = ui.number("Body weight", value=d.keel_body_weight, min=0, max=4,
                                                                   step=0.25, format="%.2f").classes("w-32") \
-                                    .tooltip("keel_fb and keel3_fb: the body tokens' weight against the face's in the token "
+                                    .tooltip("keel5_fb and keel3_fb: the body tokens' weight against the face's in the token "
                                              "gain. 1 = equal (the default); 0 = face only. Needs Face gain above 0; "
                                              "without it the _fb names differ from their plain versions by the "
                                              "consensus vote alone. Set the probes' face and body weights equal too.")
@@ -24314,7 +24690,8 @@ def build_page(local: bool = True):
                                     for key, value in H3_LIKENESS_RECIPE.items():
                                         w[key].set_value(list(value) if isinstance(value, list) else value)
                                     ui.notify("Fizgig's MiniMax-H3-Image Likeness optimization: the clean-end "
-                                              "schedule, Automagic 4 at 2.5e-4 (also its ceiling) and 0.25 MP. Fizgig "
+                                              "schedule, Automagic 5 at 2.5e-4 (also its ceiling; Fizgig's recipe "
+                                              "has Automagic 4, which RulZ AI Trainer no longer has) and 0.25 MP. Fizgig "
                                               "trains 30 epochs (a run peaked around 15): set the steps to fit",
                                               type="info")
 
@@ -24322,9 +24699,10 @@ def build_page(local: bool = True):
                                     .props("flat dense").tooltip(
                                         "Fizgig's MiniMax-H3-Image Likeness optimization (9.7.0): 16.67, 75, 33.33, "
                                         "75, 50, 75% of the steps at the model's last noise level for epochs 1 to 6, "
-                                        "75% after; with it Automagic 4 at 2.5e-4 with its ceiling at 2.5e-4, 0.25 MP "
+                                        "75% after; with it Automagic at 2.5e-4 with its ceiling at 2.5e-4, 0.25 MP "
                                         "and the reference timesteps. Fizgig reports its best likeness with it on "
-                                        "three people's sets; not measured here yet") \
+                                        "three people's sets, with Automagic 4, which RulZ AI Trainer no longer has: "
+                                        "this sets Automagic 5, its successor. Not measured here yet") \
                                     .bind_visibility_from(model_view, "state", lambda m: m.family == "minimax_h3_image")
                                 clean_hint = hint("")
 
@@ -24410,7 +24788,8 @@ def build_page(local: bool = True):
                         f.rules.sync_prodigyplus()
                         w["sample_prompts"] = ui.textarea("Sample prompts (one per line; empty = no samples)") \
                             .classes("w-full")
-                        hint("End a line with --seed 77 to render that prompt on seed 77 every time")
+                        hint("End a line with --seed 77 to render that prompt on seed 77 every time; {trigger} is filled in with "
+                             "the run's trigger word")
                         w["sample_start_images"] = ui.textarea(
                             "Sample start pictures (one path per line, matching sample prompts)").classes("w-full") \
                             .tooltip("Wan 2.2 I2V-A14B: the start picture for each sample prompt, by line; empty uses "
@@ -24493,7 +24872,7 @@ def build_page(local: bool = True):
                                 .tooltip("A step-distilled LoRA used only to render samples and probes, never in "
                                          "training. auto downloads the model's own, at CFG 1: MOSS-Image 12 steps; "
                                          "Krea 2, Qwen-Image 2.1, MiniMax H3, SDXL and Ideogram 4 (a new setup starts "
-                                         "with none) 8 steps; FIBO 2.0 and FLUX.2 Klein 9B 4 steps. The other models "
+                                         "with none) 8 steps; FIBO 2.0 4 steps. The other models "
                                          "have none (Ideogram 4.6 renders in 12 steps at CFG 1 by itself).")
                             path_input(f, "turbo_lora", "Turbo / step-distill LoRA file", "file", "", "w-[30rem]")
                             f.w["turbo_lora"].parent_slot.parent.bind_visibility_from(w["turbo_mode"], "value",
@@ -24617,12 +24996,11 @@ def build_page(local: bool = True):
                              "black-forest-labs/flux-3-image-klein (or its -comfy flux3-image-klein-*.safetensors) as "
                              "the sampling model below and sample 16 steps at CFG 1.").bind_visibility_from(
                             model_view, "state", lambda m: m.family == "flux3_klein")
-                        hint("FLUX.2 Klein 9B: Base samples with vafipas663's turbo LoRA (1.2 GB) at 4 steps, CFG 1. "
-                             "Its author reports static noise above strength 0.5, sometimes needing as low as 0.1: "
-                             "lower the strength if previews come out noisy. Without it, Base samples 20 steps at "
-                             "CFG 3.5; the distilled "
-                             "black-forest-labs/FLUX.2-klein-9B as the sampling model takes 4 steps at CFG 1 and "
-                             "needs no turbo LoRA.").bind_visibility_from(
+                        hint("FLUX.2 Klein 9B: no turbo LoRA. Base samples 20 steps at CFG 3.5 (about 12 s per 1 MP "
+                             "preview on an RTX 5090); the distilled "
+                             "black-forest-labs/FLUX.2-klein-9B as the sampling model below takes 4 steps at CFG 1. "
+                             "A setup saved before 4.170.3 still has 4 steps at CFG 1: raise samples and probes to "
+                             "20 steps, CFG 3.5.").bind_visibility_from(
                             model_view, "state", lambda m: m.family == "flux2_klein")
                         hint("Z-Image: Turbo samples 8 steps at CFG 1, Base 30 steps at CFG 4 with a negative prompt "
                              "(the sampler's shift of 3 is built in). No turbo LoRA applies. Which one it is comes "
@@ -26183,6 +26561,7 @@ def build_page(local: bool = True):
                     tiles = {key: stat_tile(label) for key, label in (
                         ("state", "Status"), ("stage", "Stage"), ("step", "Step"), ("loss", "Loss"),
                         ("lr", "Learning rate"), ("eta", "Time left"))}
+                    tiles["lr"][1].style("white-space: pre-line")
                 job_bar = ui.linear_progress(value=0, show_value=False, size="6px").classes("w-full") \
                     .props("rounded")
                 error_box = ui.label("").classes("rz-banner error")
@@ -26515,6 +26894,16 @@ def build_page(local: bool = True):
                         ["raw", "smoothed"])).classes("w-full h-48")
                     charts.append(grad_chart)
                 grad_card.visible = False
+                with section("Learning rate", "The rate the optimizer adapts, read every 20 steps", "insights") \
+                        as lr_card:
+                    lr_hint = hint("")
+                    lr_chart = RzChart(chart_options(
+                        _axis("step", min="dataMin"),
+                        [_axis("learning rate", scale=True, axisLabel={
+                            "color": "#A1A1AA", "hideOverlap": True, ":formatter": SCI_AXIS_LABEL})],
+                        [], [])).classes("w-full h-48")
+                    charts.append(lr_chart)
+                lr_card.visible = False
                 with section("Per-image loss watch", "Verdict per training image", "rule") as lw_exp:
                     lw_label = hint("")
                     lw_table = ui.table(columns=[
@@ -26745,7 +27134,7 @@ def build_page(local: bool = True):
                 for name, members, empty in (
                         ("overview", (queue_exp, near_dup_label, race_exp, probe_exp, loss_exp), ""),
                         ("images", (probe_img_exp, sample_exp), ""),
-                        ("details", (race_held_exp, face_exp, grad_card, lw_exp, rw_exp),
+                        ("details", (race_held_exp, face_exp, lr_card, grad_card, lw_exp, rw_exp),
                          "Nothing here for this run yet. This view fills in with what the run has switched on: the "
                          "samples' identity similarity, the gradient norm, the per-image loss watch and the region "
                          "watch."),
@@ -27029,8 +27418,8 @@ def build_page(local: bool = True):
                         clock = None  # (the losses' numbering is the loss chart's: see poll)
                     raw, sm = trainclock.remap(raw, clock), trainclock.remap(sm, clock)
                     limit = remap_flat(limit, clock, [raw]) if limit and raw else []
-                grad_chart.options["series"][0]["data"] = raw
-                grad_chart.options["series"][1]["data"] = sm
+                grad_chart.options["series"][0]["data"] = chart_points(raw)
+                grad_chart.options["series"][1]["data"] = chart_points(sm)
                 grad_chart.options["series"][2]["data"] = limit
                 grad_chart.options["legend"]["data"] = ["raw", "smoothed"] + (["clip limit"] if clip > 0 else [])
                 grad_chart.update()
@@ -27042,15 +27431,63 @@ def build_page(local: bool = True):
                     parts.append(f"{bad} not finite")
                 grad_label.text = " · ".join(parts)
 
+            def update_lr_chart(st: dict) -> None:
+                """The adapted learning rate over the run, one line per separate rate (a race: the configuration that
+                trains now, by its own steps)."""
+                lines = lr_pool_series(st)
+                lr_card.visible = bool(lines)
+                if not lines:
+                    return
+                clock = pick_clock(st) if x_mode.value == "time" else None
+                colors = ("#FF3B30", "#F4F4F5", "#F59E0B", "#A1A1AA")
+                lr_chart.options["series"] = [
+                    _line(sr["name"], colors[i % 4], lineStyle={"width": 2, "type": "dashed" if i >= 4 else "solid"})
+                    | {"data": trainclock.remap(sr["data"], clock) if x_mode.value == "time" else sr["data"]}
+                    for i, sr in enumerate(lines)]
+                lr_chart.options["legend"]["data"] = [sr["name"] for sr in lines] if len(lines) > 1 else []
+                lr_chart.update()
+                lr_hint.text = (
+                    "Each line is one of the rates the optimizer adapts on its own; the Learning rate tile shows their "
+                    "average, weighted by size." if len(lines) > 1 else "The rate the optimizer adapts on its own.")
+
             def view_notes():
                 """A view whose sections are all hidden says so instead of showing an empty page."""
                 for _, members, note in view_boxes.values():
                     if note is not None:
                         note.visible = not any(m.visible for m in members)
 
+            shown_run = {"dir": JOB.job_dir}
+
+            def forget_run() -> None:
+                """Another run is on the Monitor: what the one before it had (its error, charts, tables) goes, as the
+                sections below only appear or redraw with numbers of their own."""
+                for part in (error_box, race_exp, probe_exp, probe_img_exp, face_exp, grad_card, lr_card, lw_exp,
+                             rw_exp, race_held_exp, near_dup_label):
+                    part.visible = False
+                show("loss", "-")
+                for line in loss_chart.options["series"]:
+                    line["data"] = []
+                loss_chart.options["yAxis"][1]["show"] = False
+                loss_chart.options["legend"]["data"] = ["raw", "smoothed"]
+                loss_chart.update()
+                lw_state["sig"] = rw_state["sig"] = None
+                chart_seen.update(st=None, key=None)
+                sample_gallery.set({})
+
+            # what the charts were last drawn from (the status dict, and the settings, run and sidecar it is drawn
+            # with): while it is the same the charts are not built again
+            chart_seen: dict = {"st": None, "key": None}
+
             def poll():
-                update_gpus()
+                on_monitor = current_tab() == "Monitor"  # (the charts and the GPU tiles are drawn for a shown tab only)
+                if on_monitor:
+                    update_gpus()
+                elif time.time() - _gpu_hook_asked["at"] < GPU_HOOK_KEEP_SECONDS or gpu_list_missing():
+                    gpu_stats_cached()  # (keeps the sample the new page's hooks read young, or takes the first one)
                 update_machine()
+                if JOB.job_dir != shown_run["dir"]:
+                    shown_run["dir"] = JOB.job_dir
+                    forget_run()
                 view_notes()
                 st = read_status()
                 running = _running()
@@ -27077,11 +27514,20 @@ def build_page(local: bool = True):
                 # Steps / Time: the charts' axes, and the points of a Time chart by the run's clock (a race's
                 # losses by the configuration training now, numbered from its own step)
                 mode = x_mode.value
+                # the charts are built again when what they draw changed: the status (the same dict while its file is
+                # unchanged), a setting, the run, the clarity sidecar, the page's look; and only on the shown tab
+                # (they are drawn when it is shown). A status or sidecar written a moment ago may change again
+                # unseen: it is drawn.
+                side = file_stamp(Path(JOB.job_dir) / rz_clarity.SIDECAR) if JOB.job_dir is not None else None
+                chart_key = (mode, float(smoothing.value), str(JOB.job_dir), side, bool(look["light"]))
+                redraw = on_monitor and (chart_seen["st"] is not st or chart_seen["key"] != chart_key
+                                         or (side is not None and not stamp_settled(side)))
                 clk = pick_clock(st) if mode == "time" else None
-                time_left.clear()
-                for chart in (probe_chart, loss_chart, grad_chart, face_chart, rs_gap_chart, race_held_chart,
-                              *(c for _, c in rs_region.values())):
-                    apply_x_mode(chart, mode)
+                if redraw:
+                    time_left.clear()
+                    for chart in (probe_chart, loss_chart, grad_chart, lr_chart, face_chart, rs_gap_chart,
+                                  race_held_chart, *(c for _, c in rs_region.values())):
+                        apply_x_mode(chart, mode)
 
                 def tm(pts: list) -> list:
                     return trainclock.remap(pts, clk) if mode == "time" else pts
@@ -27106,7 +27552,8 @@ def build_page(local: bool = True):
                 show("step", f"{step:,}", f"of {total:,} · {step / total * 100:.0f}% done" if total else "")
                 if loss is not None:
                     show("loss", f"{loss:.4f}", f"average {st.get('avg_loss') or 0:.4f}")
-                show("lr", f"{st['lr']:.2e}" if st.get("lr") is not None else "-", working_rate_text(st))
+                show("lr", f"{st['lr']:.2e}" if st.get("lr") is not None else "-",
+                     working_rate_text(st).replace(" \u00b7 ", "\n"))  # (two rates: a line each)
                 show("eta", eta_text(eta) if running else "-")
                 error_box.text = f"Error: {st['error']}" if st.get("error") else ""
                 error_box.visible = bool(st.get("error"))
@@ -27133,8 +27580,10 @@ def build_page(local: bool = True):
                     job_bar.props(remove="indeterminate")
                     job_bar.value = (step / total) if total else 0
                 job_bar.props(f"color={'primary' if running else 'warning' if st.get('error') else 'positive' if st.get('done') else 'grey-6'}")
+                if redraw:
+                    update_lr_chart(st)
                 losses = st.get("losses") or []
-                if losses:
+                if losses and redraw:
                     race_own = mode == "time" and st.get("clock_racers") and isinstance(st.get("race_step"), int)
                     lstep = st["race_step"] if race_own else step
                     # a race's status step counts every configuration's steps: without race_step the losses cannot be
@@ -27158,14 +27607,14 @@ def build_page(local: bool = True):
                     if mode == "time" and (st.get("clock_racers") or unnumbered):
                         id_pts = []
                     time_left["loss"] = loss_left
-                    loss_chart.options["series"][0]["data"] = tm(raw)
-                    loss_chart.options["series"][1]["data"] = tm(sm)
+                    loss_chart.options["series"][0]["data"] = chart_points(tm(raw))
+                    loss_chart.options["series"][1]["data"] = chart_points(tm(sm))
                     if id_pts:  # [step, id loss] (identity loss, steps with a face only)
                         ism, ema = [], None
                         for x, v in id_pts:
                             ema = v if ema is None else a * ema + (1 - a) * v
                             ism.append([x, ema])
-                        loss_chart.options["series"][2]["data"] = tm(ism)
+                        loss_chart.options["series"][2]["data"] = chart_points(tm(ism))
                         loss_chart.options["yAxis"][1]["show"] = True
                         loss_chart.options["legend"]["data"] = ["raw", "smoothed", "id loss (smoothed)"]
                     elif mode == "time" and (st.get("clock_racers") or unnumbered):
@@ -27175,54 +27624,56 @@ def build_page(local: bool = True):
                 fscores = st.get("face_scores") or []
                 if fscores:
                     face_exp.visible = True
-                    by_prompt: dict[int, list] = {}
-                    per_step: dict[int, dict[str, list]] = {}
                     normalized = any(sc.get("combined_norm") is not None for sc in fscores)  # else raw (older runs)
                     nz = lambda sc, nk, rk: sc.get(nk) if normalized else sc.get(rk)  # noqa: E731
-
-                    for sc in fscores:
-                        comb = nz(sc, "combined_norm", "combined_percent")
-                        if comb is not None:
-                            by_prompt.setdefault(sc["prompt_index"], []).append([sc["step"], round(comb, 1)])
-                        d_ = per_step.setdefault(sc["step"], {"face": [], "body": [], "combined": []})
-                        if nz(sc, "face_norm", "percent") is not None:
-                            d_["face"].append(nz(sc, "face_norm", "percent"))
-                        if nz(sc, "body_norm", "body_percent") is not None:
-                            d_["body"].append(nz(sc, "body_norm", "body_percent"))
-                        if comb is not None:
-                            d_["combined"].append(comb)
-                    series = []
-                    for key, color, style in (("combined", "#F59E0B", {"width": 3}), ("face", "#FF3B30", {"width": 2}),
-                                              ("body", "#F4F4F5", {"width": 2, "type": "dashed"})):
-                        pts = [[stp, round(sum(v[key]) / len(v[key]), 1)] for stp, v in sorted(per_step.items()) if v[key]]
-                        if pts:
-                            series.append(_line(f"mean {key}", color, lineStyle=style, showSymbol=True, symbolSize=4,
-                                                data=pts))
-                    series += [_line(f"prompt {k + 1}", CHART_COLORS[(k + 3) % len(CHART_COLORS)],
-                                     lineStyle={"width": 1, "opacity": 0.45}, data=v)
-                               for k, v in sorted(by_prompt.items())]
                     ref_sim = st.get("face_ref_similarity")
-                    if series and (normalized or ref_sim is not None):
-                        xs = [pt[0] for v in by_prompt.values() for pt in v] or [0, 1]
-                        level = 100.0 if normalized else ref_sim * 100  # normalized: the references are 100 as such
-                        series.append(_line("your references" if normalized else "face reference self-similarity",
-                                            "#34D399", lineStyle={"type": "dashed", "width": 1},
-                                            data=[[min(xs), level], [max(xs), level]]))
-                    face_left: dict = {}
-                    time_left["face"] = face_left
-                    if mode == "time":
-                        if st.get("clock_racers"):  # the scores do not say which configuration's samples they are
-                            if series:
-                                _leave(face_left, "race_identity", "this run")
-                            series = []
-                        else:
-                            moved = remap_series(series, clk, flat=("your references",
-                                                                    "face reference self-similarity"))
-                            no_clock_left(bool(series) and not any(sr["data"] for sr in moved), face_left)
-                            series = [sr for sr in moved if sr["data"]]
-                    face_chart.options["legend"]["data"] = [sr["name"] for sr in series]
-                    face_chart.options["series"] = series
-                    face_chart.update()
+                    if redraw:
+                        by_prompt: dict[int, list] = {}
+                        per_step: dict[int, dict[str, list]] = {}
+                        for sc in fscores:
+                            comb = nz(sc, "combined_norm", "combined_percent")
+                            if comb is not None:
+                                by_prompt.setdefault(sc["prompt_index"], []).append([sc["step"], round(comb, 1)])
+                            d_ = per_step.setdefault(sc["step"], {"face": [], "body": [], "combined": []})
+                            if nz(sc, "face_norm", "percent") is not None:
+                                d_["face"].append(nz(sc, "face_norm", "percent"))
+                            if nz(sc, "body_norm", "body_percent") is not None:
+                                d_["body"].append(nz(sc, "body_norm", "body_percent"))
+                            if comb is not None:
+                                d_["combined"].append(comb)
+                        series = []
+                        for key, color, style in (("combined", "#F59E0B", {"width": 3}),
+                                                  ("face", "#FF3B30", {"width": 2}),
+                                                  ("body", "#F4F4F5", {"width": 2, "type": "dashed"})):
+                            pts = [[stp, round(sum(v[key]) / len(v[key]), 1)]
+                                   for stp, v in sorted(per_step.items()) if v[key]]
+                            if pts:
+                                series.append(_line(f"mean {key}", color, lineStyle=style, showSymbol=True,
+                                                    symbolSize=4, data=pts))
+                        series += [_line(f"prompt {k + 1}", CHART_COLORS[(k + 3) % len(CHART_COLORS)],
+                                         lineStyle={"width": 1, "opacity": 0.45}, data=v)
+                                   for k, v in sorted(by_prompt.items())]
+                        if series and (normalized or ref_sim is not None):
+                            xs = [pt[0] for v in by_prompt.values() for pt in v] or [0, 1]
+                            level = 100.0 if normalized else ref_sim * 100  # normalized: the references are 100 as such
+                            series.append(_line("your references" if normalized else "face reference self-similarity",
+                                                "#34D399", lineStyle={"type": "dashed", "width": 1},
+                                                data=[[min(xs), level], [max(xs), level]]))
+                        face_left: dict = {}
+                        time_left["face"] = face_left
+                        if mode == "time":
+                            if st.get("clock_racers"):  # the scores do not say which configuration's samples they are
+                                if series:
+                                    _leave(face_left, "race_identity", "this run")
+                                series = []
+                            else:
+                                moved = remap_series(series, clk, flat=("your references",
+                                                                        "face reference self-similarity"))
+                                no_clock_left(bool(series) and not any(sr["data"] for sr in moved), face_left)
+                                series = [sr for sr in moved if sr["data"]]
+                        face_chart.options["legend"]["data"] = [sr["name"] for sr in series]
+                        face_chart.options["series"] = series
+                        face_chart.update()
                     latest_step = max(sc["step"] for sc in fscores)
                     latest = [sc for sc in fscores if sc["step"] == latest_step]
                     fv = [nz(sc, "face_norm", "percent") for sc in latest if nz(sc, "face_norm", "percent") is not None]
@@ -27275,7 +27726,8 @@ def build_page(local: bool = True):
                 if ba:  # the block audit's latest line (report only), by the region sweep's
                     rw_exp.visible = True
                     ba_label.text = f"Block audit at step {ba.get('step')}: {ba.get('line') or ''}"
-                paint_region_sweep(st)
+                if on_monitor:  # (its charts and held-out photos; it repaints only when its own signature changed)
+                    paint_region_sweep(st)
                 dup_note = near_duplicate_note(st.get("near_duplicates"))
                 near_dup_label.visible = bool(dup_note)
                 near_dup_label.text = dup_note
@@ -27352,7 +27804,8 @@ def build_page(local: bool = True):
                     probe_view["probes"], probe_view["names"] = probes, (rc or {}).get("names") or []
                     probe_view["st"] = st
                     race_chips_row.visible = bool(probe_view["names"])
-                    draw_probe_chart()
+                    if redraw:
+                        draw_probe_chart()
                     has_clarity = clarity_has(probes)
                     # the Clarity chart shows once there are numbers; the measure button for a finished run without
                     clarity_box.visible = has_clarity or not running
@@ -27402,10 +27855,9 @@ def build_page(local: bool = True):
                     chips += reward_change_chips(st.get("reward_change"))
                     stat_chips(probe_chips, chips, probe_sig)
                     rnames = (rc or {}).get("names") or []
-                    by_step = probe_steps(probes, rnames)
-                    probe_img_exp.visible = bool(by_step)
-                    probe_gallery.set(by_step)
-                sample_gallery.set(sample_steps(st.get("samples") or [], fscores, (rc or {}).get("names") or []))
+                    probe_gallery.follow((probes, rnames), probe_steps)
+                    probe_img_exp.visible = bool(probe_gallery.steps)
+                sample_gallery.follow((st.get("samples") or [], fscores, (rc or {}).get("names") or []), sample_steps)
                 race_src = {"label": "this run", "clock_racers": st.get("clock_racers"),
                             "config": {"race": bool(rc), "race_follow": (rc or {}).get("follow"),
                                        "race_parallel": (rc or {}).get("parallel")}}
@@ -27417,6 +27869,8 @@ def build_page(local: bool = True):
                 states = list(st.get("states") or [])
                 saved_label.text = "Training states:\n" + "\n".join(states) if states else ""
                 update_log()
+                if redraw:
+                    chart_seen.update(st=st, key=chart_key)
 
             ui.timer(2.0, while_connected(poll))
 
@@ -27433,7 +27887,8 @@ def build_page(local: bool = True):
         # ------------------------------------------------------------ Previous Runs
         with ui.tab_panel(tab_history):
             with ui.column().classes("rz-page gap-4 rz-history"):
-                build_history_tab(charts, f, goto=goto)
+                history_refresh = build_history_tab(charts, f, goto=goto,
+                                                    is_visible=lambda: current_tab() == "Previous Runs")
 
         # ------------------------------------------------------------ Test LoRAs
         with ui.tab_panel(tab_loratest):
@@ -27624,7 +28079,18 @@ def build_page(local: bool = True):
         if name in tab_names:
             tabs.value = name
 
+    async def monitor_shown(_) -> None:
+        """The Monitor was opened: its charts and tiles are drawn at once (a poll leaves them while it is hidden)."""
+        if current_tab() != "Monitor":
+            return
+        poll()
+        await asyncio.sleep(0.4)  # (the GPU sample the poll asked for is taken in the background)
+        if current_tab() == "Monitor":
+            update_gpus()
+
     tabs.on_value_change(remember_tab)
+    tabs.on_value_change(monitor_shown)
+    tabs.on_value_change(lambda _: history_refresh() if current_tab() == "Previous Runs" else None)
     ui.timer(0.05, restore_tab, once=True)
     if vast_ui is not None:
         # the Rent GPUs tab is drawn when first opened; the chip and the tab follow the shared account snapshot
@@ -28070,16 +28536,16 @@ never during the training step. Set *Sample steps* to match it.
 `adamw8bit` is the Train tab and Wizard starting choice (AdamW with 8-bit state; the Wizard's Style goal picks `came` on
 the models listed under Style and object goals); a config with no optimizer uses
 `adamw`, which keeps full-precision state, and `adafactor` uses a smaller
-one (the fine-tune choice). `automagic3` and `automagic4` tune the learning rate themselves from the weights' update
-directions (the rate you set is the start; schedule, warm-up, LoRA+ and the per-image rate do not apply; *Automagic
-lr groups* `by_type` gives the text-side, attention, feed-forward and other layers their own rate). Automagic 4 also
-takes a smaller step for the most sensitive weights (*Sensitivity quantile*) and its rate holds on a noisy loss
-instead of drifting up: ai-toolkit's v4 raised the rate 1.6% a step on gradient noise (doubling every 44 to 100
-steps) until the LoRA turned to noise, which this port fixes (*Vote* graded, *Max lr change* 5% a step). On a real
-Krea 2 LoRA upstream's rate ran from 1e-4 into the 1e-3 ceiling by step 100 and stayed there; this port's peaked at
-6e-4 and eased back to 3e-4 by step 160. On a rank-16 LoRA its step is as fast as adamw8bit's (about 3x slower at
-rank 64, 6x on a full fine-tune; Automagic 3's is about 10x slower than Automagic 4's) and its state is 1 byte per weight at the default *Polarity history* 8; which optimizer reaches likeness first is not
-measured yet, so race them.
+one (the fine-tune choice). `automagic3` and `automagic5` tune the learning rate themselves (the rate you set is the
+start; schedule, warm-up, LoRA+ and the per-image rate do not apply; *Automagic lr groups* `by_type` gives the
+text-side, attention, feed-forward and other layers their own rate). Automagic 3 votes on its weights' recent update
+signs (*Polarity history*, *Clip threshold*). `automagic5` is ostris's version 5 (ai-toolkit, December 2026, marked
+experimental there): Adafactor's step with each matrix's dominant gradient direction rotated out of the way first, so
+one strong direction cannot swamp the per-element scaling, and every tensor's step normalised to the same size. Its
+rate is one for every layer (or one by depth, with *Separate rates by depth*), nudged
+every step by how well the raw gradient agrees with each weight's recent moves; it keeps 1 byte per weight. It
+replaces Automagic 4, which ostris took out of ai-toolkit as not working right: a config naming `automagic4` loads as
+`automagic5`. Neither has run on a real model in RulZ AI Trainer yet; race them.
 
 `muon` steps each weight matrix as a whole: its momentum is replaced by the nearest orthogonal matrix, so every
 direction of the update gets about the same step and fine detail does not wait behind the broad shapes. Its step size
@@ -28090,11 +28556,11 @@ state per weight. With *lora_targets* `embed`, `modulation` or `text_in` it warn
 those layers on AdamW. `normuon` (experimental, never run in a real training here) is Muon with each row's step
 evened out by a running mean of its size (NorMuon, OneTrainer's default Muon): race it before relying on it.
 
-`keel` is Automagic 4 for character LoRAs (`docs/keel-optimizer.md`), with every Automagic 4 setting and two of
-its own: the *Gauge preconditioner* scales each LoRA pair's gradient by the other factor's r x r Gram (Riemannian
+`keel5` is Keel on Automagic 5, for character LoRAs (`docs/keel-optimizer.md`), with Automagic 5's step and rate and
+these settings of its own: the *Gauge preconditioner* scales each LoRA pair's gradient by the other factor's r x r Gram (Riemannian
 preconditioned LoRA), so the update does not depend on how the delta is split between `lora_down` and `lora_up`
 and neither factor takes it all (*Gauge eps* is its floor); the *Cautious mask* drops a preconditioned gradient
-element that points against the raw gradient. LoKr, OFT and BOFT have no pairs, so there Keel is Automagic 4. *Paired
+element that points against the raw gradient. LoKr, OFT and BOFT have no pairs, so there the step is the base's. *Paired
 sigma* gives all of a step's micro-batches one noise level, and the *Noise bands* keep, per weight tensor, the
 gradient power seen in each band of the noise level, so a step's gradient enters at the tensor's overall scale
 whatever its band and the quiet bands (where the face forms) take steps as large as the loud ones; *Band weights*
@@ -28107,26 +28573,32 @@ each LoRA pair's step by how much of its gradient comes from the face's tokens, 
 weights that serve the face move more and the background's less; it needs region maps with faces. *Consensus vote*
 picks how the step's gradients vote: by sign (one vote each) or by magnitude (each weighted by its size, so a photo
 that says little about a weight barely votes). Whether Keel beats adamw8bit on the likeness probes is not measured
-yet: race them. Tested so far (`docs/keel-test-results.md`, one small body-only set, 8 seeds): one rate for every layer
+yet: race them. Tested so far on the first Keel (on Automagic 4, removed in 4.159.0: a config naming `keel` loads as
+`keel5`; `docs/keel-test-results.md`, one small body-only set, 8 seeds): one rate for every layer
 beat *by_type* by 4.4 body points, *Max lr* at 1e-3, 5e-4 and 3e-4 tied at 1000 steps, and every run was still rising
 at the end. Use one rate and plan on more than 1000 steps.
 
-`keel_fb` (and `keel3_fb`) is Keel for the face and the body alike, for a LoRA that should hold the build as firmly as the face: the
+`keel5_fb` (and `keel3_fb`) is Keel for the face and the body alike, for a LoRA that should hold the build as firmly as the face: the
 token gain measures the body's tokens too (the person outside the face box, from the person masks; *Body weight*
 sets their weight against the face's, each region against its own median pair) and the consensus gate votes by
 magnitude, since under the sign vote a face crop's tiny, random-signed gradient for a body-serving weight counts as
 a full vote against it; `subject` *Band weights* are its plateau over the face's and the body's noise levels. The gain
-is off by default in both, so with the defaults `keel_fb` differs from `keel` by the vote alone: set *Face gain* (0.5
+is off by default in both, so with the defaults `keel5_fb` differs from `keel5` by the vote alone: set *Face gain* (0.5
 or 1) to bring the body share in. Set the probes' face and body weights (`face_weight`, `body_weight`, 0.7 / 0.3 by
 default) equal with it, since the lookahead and the best / stop decisions follow their combined score. Race it against
-`keel`, with gradient accumulation of 2 or more: not measured yet.
+`keel5`, with gradient accumulation of 2 or more: not measured yet.
 
-`keel3` and `keel3_fb` are `keel` and `keel_fb` on Automagic 3's learning-rate controller instead of Automagic 4's: the
-gauge preconditioner, cautious mask, noise bands, consensus gate, lookahead and token gain are the same, but the rate
-follows Automagic 3's extremes-only vote (only unanimous sign windows vote up and perfectly alternating ones down), with
-no cap on the most sensitive weights and no *Vote*, *Sensitivity quantile* or *Max lr change* setting. Automagic 3 is
-the version ostris advises where Automagic 4 is unstable; its step is slower. Never run on a real model: race them
-against `keel` before relying on them.
+`keel3` and `keel3_fb` are the same two on Automagic 3's learning-rate controller instead of Automagic 5's: the
+gauge preconditioner, cautious mask, noise bands, consensus gate, lookahead and token gain are the same, but the step
+and the rate are Automagic 3's (only unanimous sign windows vote the rate up and perfectly alternating ones down).
+Neither family has been raced yet: race `keel5` against `keel3` and `adamw8bit` before relying on them.
+
+*History gate* (`keel5` and `keel5_fb` only, 0 = off, the default) asks the consensus gate's question over the last 64
+steps, so it works at gradient accumulation 1: a weight that keeps moving one way takes its full step, one that flips
+from photo to photo a smaller one. It has not been measured on a real model, and in two small synthetic tests it did not
+help, so race it first. *Separate rates by depth* (Automagic 5, `keel5`, `keel5_fb`, off by default) keeps a rate for
+the early and middle layers and one for the late ones; off, every layer shares one. The Monitor's *Learning rate* tile
+and chart show each rate.
 
 ## Adapters: LoRA, LoKr, OFT, BOFT, LoHa, GLoRA, PSOFT, HRA and DoRA
 The *Adapter* field (Train tab, LoRA section) picks what each layer learns. **LoRA**: a rank-r pair. **LoKr**: a
@@ -28553,10 +29025,10 @@ The wizard suggests Fizgig's full-model recipe: rank 16, alpha 16, learning rate
 blocks. Fizgig finds style and composition mostly in blocks 0-9 and identity in 9-24. q, k and v are one fused layer, and
 a single block fuses its attention and feed-forward projections, so those target groups overlap there.
 
-Previews on Base use vafipas663's turbo LoRA (extracted from the distilled model, 1.2 GB) at 4 steps, CFG 1, strength 1.
-Its author reports static noise above strength 0.5, sometimes needing as low as 0.1: lower it if previews are noisy. Turn it off
-for Base's own 20 steps at CFG 3.5, or set the distilled black-forest-labs/FLUX.2-klein-9B as the sampling model, which
-needs no turbo LoRA (4 steps, CFG 1). LoRAs are saved under BFL's module
+Previews on Base take 20 steps at CFG 3.5, without a turbo LoRA (about 12 seconds per 1 MP picture on an RTX 5090). For
+quicker ones, set the distilled black-forest-labs/FLUX.2-klein-9B as the sampling model (4 steps, CFG 1). Before 4.170.3
+Auto used a turbo LoRA that turned every preview into scraps: a setup saved then still has its 4 steps at CFG 1, so set
+samples and probes to 20 steps, CFG 3.5. LoRAs are saved under BFL's module
 names (`diffusion_model.<module>.lora_A / lora_B`, the alpha folded in), the layout ai-toolkit writes, which ComfyUI's
 Load LoRA node reads for Base and the distilled model and diffusers' Flux2KleinPipeline converts. The FLUX
 Non-Commercial License covers non-commercial use: read it before you share or sell a LoRA.
@@ -28620,10 +29092,12 @@ exists).
 unconditional model, and the negative prompt is not used at CFG 1.
 
 **Training adapter**: on by default since 4.83.0. *auto* downloads Fizgig's
-`fizgig_ideogram_4.6_training_adapter.safetensors` (85 MB) from ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter and
-keeps it on at strength 1 while your LoRA trains, off for samples and probes, never in your saved file. Fizgig's test
-(24 photos of one person): close-up likeness at epoch 20 was 81.8 with it and 71.4 without, and skin kept its texture
-instead of going smooth; the two met by epoch 70. Not compared in RulZ AI Trainer yet. A full fine-tune keeps it on too,
+`fizgig_ideogram_4.6_training_adapter_v2.safetensors` (rank 4, 21 MB; since 4.154.0, as Fizgig) from
+ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter and keeps it on at strength 1 while your LoRA trains, off for samples
+and probes, never in your saved file. Fizgig's test of the first version (24 photos of one person): close-up likeness at
+epoch 20 was 81.8 with it and 71.4 without, and skin kept its texture instead of going smooth; the two met by epoch 70.
+Against v1 (rank 16, 85 MB, in the same repo: download it and set it by path), v2 kept more skin texture and followed
+the lighting better, v1 was a little ahead on likeness. Not compared in RulZ AI Trainer yet. A full fine-tune keeps it on too,
 as Fizgig trains it: never in the fine-tune's saved changes or the LoRA extracted from them. To train without one, set *Training adapter* to *none*. ostris' adapter (ai-toolkit trains with it) can be tried
 instead: download `ideogram46_training_adapter_v1.safetensors` from ostris/ideogram_4_training_adapter, set *Training
 adapter* to *file* and pick it.
@@ -28833,8 +29307,8 @@ from 20 GB, else nvfp4). A pair at int8 needs about 15 GB of free system RAM bes
 **Switch experts every** / `expert_switch_every` optimizer steps, default 10, so each expert gets about half the run's
 steps); `high` or `low` trains one expert alone. Noise levels are drawn evenly inside each expert's range (ai-toolkit's
 method): **timestep sampling, shift and the sigma bounds are ignored** (the run logs it). The recommended optimizer
-is `adamw8bit` (ai-toolkit's documented choice). Keel and Automagic 4 are allowed: they keep a separate sensitivity
-reference per expert, and each expert's first step only measures. Their effect on likeness is still unmeasured. Clips are 4k + 1 frames at 16 fps, sizes multiples of 16. For I2V, each clip's first frame is its start picture
+is `adamw8bit` (ai-toolkit's documented choice). Automagic and Keel are allowed: each expert's adapter is in groups of
+its own, so their adapted rates are kept apart. Their effect on likeness is still unmeasured. Clips are 4k + 1 frames at 16 fps, sizes multiples of 16. For I2V, each clip's first frame is its start picture
 and stills train with themselves as the start picture; **Sample start pictures** (`sample_start_images`) sets a start
 picture per sample prompt (empty uses the first frames of the first 3 training clips or pictures). Suggested starting
 points (not set automatically): rank 32, alpha 32, lr 1e-4, 512 px, samples 832x480 with 33 frames.
@@ -28848,7 +29322,7 @@ one-expert run saves only its file); load each into its own expert model in Comf
 
 Not available for Wan 2.2 A14B: block swap, compile, kept blocks, model split, data parallel, races, remote render,
 async probes, EMA, fine-tune, region weights / watch / steer / sweeps, held-out photos, identity loss and alignment,
-attention localization, training maps, Keel face gain, `keel_fb` / `keel3_fb` / Hull, LoRA Isolation, block audit,
+attention localization, training maps, Keel face gain, `keel5_fb` / `keel3_fb` / Hull, LoRA Isolation, block audit,
 activation offload, self-training, region and identity features, reward steps, text-embedder training, and (not yet
 for A14B LoRAs) Test LoRAs, Seed soup, Post-hoc EMA and Probe noise check.
 
@@ -28884,7 +29358,7 @@ animated `.webp`, and the **Samples** tab plays the MP4 with sound where present
 
 Not available for LTX-2.5 (32 px latent cells, no attention token layout): region weights / region watch / steer /
 sweeps, held-out images, identity loss and alignment, attention localization, training maps, Keel face gain and
-`keel_fb` / `keel3_fb` / Hull, reward steps, and text-embedder training. Image-to-video is not supported.
+`keel5_fb` / `keel3_fb` / Hull, reward steps, and text-embedder training. Image-to-video is not supported.
 
 Licence: **LTX-2.x Community License Agreement** (https://github.com/Lightricks/LTX-2/blob/main/LICENSE-2_x) — a
 different licence from 2.3's. Free under $10M yearly revenue. When you give a 2.5 LoRA to anyone, you must tell them in
@@ -28920,7 +29394,7 @@ LTX-2 workflows (not yet tested in ComfyUI).
 
 Not available for LTX-2.3 (32 px latent cells, no attention token layout): region weights / region watch / steer /
 sweeps, held-out images, identity loss and alignment, attention localization, training maps, Keel face gain and
-`keel_fb` / `keel3_fb` / Hull, reward steps, and text-embedder training.
+`keel5_fb` / `keel3_fb` / Hull, reward steps, and text-embedder training.
 
 Licence: **LTX-2 Community License Agreement** — free under $10M yearly revenue (companies with $10M or more need a
 paid licence). LoRAs are derivatives and must be shared under the same licence with a full copy and its use
@@ -29203,7 +29677,7 @@ def new_ui_hooks():
                  tk_dialog=lambda kind, initial="": tk_dialog(kind, initial), native_dialogs=HAS_DISPLAY,
                  comfy_settings_path=ROOT / ".rulz_settings.json",
                  pair_conflicts=lambda p: pair_conflicts(p), keep_both_pair_targets=lambda p: keep_both_pair_targets(p),
-                 replace_pair=lambda p: replace_pair(p), gpu_stats=lambda: gpu_stats_cached(),
+                 replace_pair=lambda p: replace_pair(p), gpu_stats=lambda: gpu_stats_for_hooks(),
                  comfy_detect=comfy_detect,
                  # ---- phase 3 release 2, stage 3 (Train)
                  classic_file=lambda: FORM_FILE, classic_write=lambda text: save_form_state(text), app_root=ROOT,
@@ -29310,6 +29784,9 @@ if __name__ in {"__main__", "__mp_main__"}:
         app.on_shutdown(SENDTO.stop)
     # the memory plan's first count builds a model on the meta device, which spends seconds setting torch's meta
     # kernels up once: done here, off the page, so the wizard's first refresh does not stall
+    from rulztrainer import compiling
+
+    compiling.LAZY = True  # (the count needs no torch.compile, whose import held up the first page by 1-2 s)
     app.on_startup(lambda: threading.Thread(target=adapter_extra_gb, args=(TrainConfig(),), name="rulz-memplan",
                                             daemon=True).start())
     if VAST_INSTANCE is None:  # this computer looks after the vast.ai instances; an instance looks after itself
@@ -29322,7 +29799,8 @@ if __name__ in {"__main__", "__mp_main__"}:
     def index(request: Request):
         # A real page function, not NiceGUI's script mode: script mode re-executes this file for every page load,
         # which reset the job globals, so a reload lost the running job.
-        build_page(local=is_local_viewer(request))
+        with collector_paused():
+            build_page(local=is_local_viewer(request))
 
     # the new UI beside the classic page: /app/ (web/dist) and /api/v1/ (rulztrainer/app/api.py), with their own
     # token, Host and Origin checks; the classic routes are left as they are

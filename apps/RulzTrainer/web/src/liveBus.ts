@@ -23,7 +23,7 @@ export interface Want {
   run?: string
 }
 
-const BASE_TOPICS = ['current', 'machine']
+export const BASE_TOPICS = ['current', 'machine']
 
 /** The subscription for what the open pages want: the frame's two topics plus theirs, sorted; the run id of the last page that gave one. */
 export function unionWants(wants: Iterable<Want>): { topics: string[]; run?: string } {

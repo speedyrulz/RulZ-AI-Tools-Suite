@@ -105,6 +105,8 @@ export interface SettingsBackupDeps {
   setLock: (on: boolean) => void
   /** Refuses to start these apps meanwhile; null ends that. */
   holdLaunch: (appIds: string[] | null) => void
+  /** Why a running workflow keeps this app as it is (flow.ts `blocks`), or null. Its settings are then left alone. */
+  workflowBlocks?: (appId: string) => Promise<string | null>
   saveDialog: (defaultName: string) => Promise<string | null>
   openDialog: () => Promise<string | null>
   /** Never gets a value, a key or a path of the owner's. */
@@ -1270,6 +1272,16 @@ export class SettingsBackup {
     )
   }
 
+  /** Why a running workflow keeps the app as it is; a look that does not answer in time counts as one that does. */
+  private async workflowBlocks(appId: string): Promise<string | null> {
+    if (!this.d.workflowBlocks) return null
+    try {
+      return await within(this.d.workflowBlocks(appId), this.ms() * 3)
+    } catch {
+      return 'The launcher cannot tell whether a workflow uses it. Try again in a moment.'
+    }
+  }
+
   /** Holds the launcher-wide lock and the apps' Launch for the work; both are let go whatever happens. */
   private async locked<T>(appIds: string[], work: () => Promise<T>): Promise<T> {
     try {
@@ -1297,6 +1309,9 @@ export class SettingsBackup {
       if (!view.installed || view.missing) return no(T.notInstalled)
       const order = compareShownVersions(backup.version, versionOf(view.installed))
       if (order !== null && order > 0 && !choice.newerOk) return no(T.newer)
+      // (asked while the apps are held: a workflow that starts after this sees the hold, flow.ts isHeld)
+      const blocked = await this.workflowBlocks(choice.appId)
+      if (blocked) return no(blocked)
       const run = await this.mayWrite(view, choice.closedByOwner, seen)
       if (run !== null) return no(run === T.startedMeanwhile ? T.running : run)
 
@@ -1558,6 +1573,9 @@ export class SettingsBackup {
       }
       result.name = view.app.name
       if (!view.installed || view.missing) return { ...result, message: T.notInstalled }
+      // (whatever the owner said about closing the app: a workflow's step uses it)
+      const blocked = await this.workflowBlocks(a.id)
+      if (blocked) return { ...result, message: blocked }
       const run = await this.mayWrite(view, closedByOwner, seen)
       if (run !== null) return { ...result, message: run === T.startedMeanwhile ? T.running : run }
       const notes: string[] = []

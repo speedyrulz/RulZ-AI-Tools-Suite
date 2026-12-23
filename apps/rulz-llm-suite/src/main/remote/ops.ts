@@ -1,7 +1,7 @@
 // The ssh side of a rental as the rental manager uses it (RentalOps, contract.ts): probe, watchdog, engine,
 // model files, keepalive. Everything it talks to is injected, so tests need neither ssh nor the network.
 import type { AutoStop, RemoteModelDef } from '@shared/remote'
-import { REMOTE_MODEL_PREFIX } from '@shared/remote'
+import { NINFER_ENGINE, NINFER_RELEASE_REPO, NINFER_TAG, ninferAssetName, ninferReleaseTag, REMOTE_MODEL_PREFIX } from '@shared/remote'
 import type { AdapterEntry, LoadConfig, ModelEntry } from '@shared/types'
 import type { ProbeResult, RentalDirectory, RentalOps, Secrets, TransferProgress } from './contract'
 import { fileList, recordedComplete, slugOf, type FileListDeps, type RemoteFile } from './models'
@@ -15,13 +15,15 @@ import {
   keepaliveLoopScript,
   markCompleteScript,
   modelStateScript,
+  ninferInstallScript,
   onstartScript,
   parseComplete,
   parseProbe,
   probeScript,
   removeModelScript,
   touchScript,
-  type EngineInstallInput
+  type EngineInstallInput,
+  type NinferInstallInput
 } from './scripts'
 import { marker, markers, type RunResult, type ScriptRunner, type SshProcess } from './ssh'
 import { cachedHash, localSource, sharedHashCache, uploadFile, type HashCache } from './transfer'
@@ -49,7 +51,8 @@ export interface OpsDeps {
 }
 
 const KEEPALIVE_MS = 60_000
-const MAX_LOG = 400
+/** A keepalive loop open for this long is connected: longer than ssh's ConnectTimeout (ssh.ts), after which it would have ended. */
+const KEEP_CONNECTED_MS = 20_000
 /** How often a gated download asks for a fresh signed address. */
 const GATED_TRIES = 12
 
@@ -87,9 +90,17 @@ export const llamaAssetNames = (tag: string): { llama: string; cudart: string } 
   cudart: `cudart-llama-${tag}-bin-ubuntu-cuda-12.8-x64.tar.gz`
 })
 
+interface HeadResult {
+  size: number | null
+  sha256: string | null
+  signedUrl?: string
+}
+
 interface KeepAlive {
   active: boolean
   proc: SshProcess | null
+  /** When `proc` was opened. */
+  openedAt: number
   ticker: NodeJS.Timeout | null
   retry: NodeJS.Timeout | null
   failures: number
@@ -98,10 +109,10 @@ interface KeepAlive {
 export class SshRentalOps implements RentalOps {
   private readonly fetchFn: typeof fetch
   private readonly cache: HashCache
-  private readonly logs = new Map<number, string[]>()
   private readonly keeps = new Map<number, KeepAlive>()
   private readonly running = new Map<number, Set<AbortController>>()
   private readonly digests = new Map<string, EngineInstallInput>()
+  private ninferInput: NinferInstallInput | null = null
 
   constructor(private readonly deps: OpsDeps) {
     this.fetchFn = deps.fetch ?? ((...a) => fetch(...a))
@@ -110,17 +121,9 @@ export class SshRentalOps implements RentalOps {
 
   // ---------- Log and bookkeeping ----------
 
+  /** Into the rental's log, which the directory keeps. */
   private note(rentalId: number, line: string): void {
-    const clean = this.deps.secrets.scrub(line)
-    const buf = this.logs.get(rentalId) ?? []
-    buf.push(clean)
-    if (buf.length > MAX_LOG) buf.splice(0, buf.length - MAX_LOG)
-    this.logs.set(rentalId, buf)
-    this.deps.directory.note(rentalId, clean)
-  }
-
-  log(rentalId: number): string[] {
-    return [...(this.logs.get(rentalId) ?? [])]
+    this.deps.directory.note(rentalId, this.deps.secrets.scrub(line))
   }
 
   /** A controller that ends when `signal` does or when the rental is disconnected. */
@@ -219,18 +222,59 @@ export class SshRentalOps implements RentalOps {
     return input
   }
 
+  /** The NInfer build this app version pins (NINFER_ENGINE), with the sha256 digest the release API reports. */
+  async ninferRelease(): Promise<NinferInstallInput> {
+    if (this.ninferInput) return this.ninferInput
+    const rel = ninferReleaseTag()
+    let res: Response
+    try {
+      res = await this.fetchFn(`https://api.github.com/repos/${NINFER_RELEASE_REPO}/releases/tags/${rel}`, {
+        headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'rulz-llm-suite', 'X-GitHub-Api-Version': '2022-11-28' }
+      })
+    } catch (err) {
+      throw new Error(`Could not reach GitHub to look up the NInfer build: ${(err as Error).message}`)
+    }
+    if (res.status === 404) throw new Error(`The NInfer build ${NINFER_ENGINE.commit.slice(0, 12)} is not published yet, so it cannot be installed. Update LLM Suite or try again later.`)
+    if (res.status === 403 || res.status === 429) throw new Error('GitHub refused the lookup of the NInfer build (rate limit). Try again in a few minutes.')
+    if (!res.ok) throw new Error(`GitHub answered ${res.status} for the NInfer build.`)
+    const body = (await res.json()) as { assets?: Array<{ name?: string; digest?: string | null; size?: number }> }
+    const name = ninferAssetName()
+    const a = body.assets?.find((x) => x.name === name)
+    if (!a) throw new Error(`The NInfer release has no package ${name}.`)
+    const m = /^sha256:([0-9a-f]{64})$/.exec(a.digest ?? '')
+    if (!m) throw new Error(`GitHub gives no sha256 digest for ${name}, so the download could not be checked.`)
+    this.ninferInput = {
+      tag: NINFER_TAG,
+      url: `https://github.com/${NINFER_RELEASE_REPO}/releases/download/${rel}/${name}`,
+      sha256: m[1],
+      size: Number.isSafeInteger(a.size) ? (a.size as number) : 0
+    }
+    return this.ninferInput
+  }
+
   async installEngine(rentalId: number, tag: string, onProgress: (p: TransferProgress) => void, signal: AbortSignal): Promise<void> {
     const end = this.deps.directory.use(rentalId, 'setup', 'window')
     const t = this.track(rentalId, signal)
     try {
-      onProgress({ stage: 'Looking up the llama.cpp release', bytesDone: 0, bytesTotal: 0 })
-      const input = await this.releaseDigests(tag)
-      const total = input.llama.size + input.cudart.size
+      const ninfer = tag.startsWith('n')
+      if (ninfer && tag !== NINFER_TAG) throw new Error(`This version of LLM Suite installs NInfer ${NINFER_TAG}, not ${tag}.`)
+      onProgress({ stage: ninfer ? 'Looking up the NInfer build' : 'Looking up the llama.cpp release', bytesDone: 0, bytesTotal: 0 })
+      let script: string
+      let total: number
+      if (ninfer) {
+        const input = await this.ninferRelease()
+        script = ninferInstallScript(input)
+        total = input.size
+      } else {
+        const input = await this.releaseDigests(tag)
+        script = engineInstallScript(input)
+        total = input.llama.size + input.cudart.size
+      }
       const done = new Map<string, number>()
       let stage = 'Installing the engine'
       const report = (): void => onProgress({ stage, bytesDone: [...done.values()].reduce((a, b) => a + b, 0), bytesTotal: total })
       report()
-      const res = await this.deps.ssh.run(rentalId, engineInstallScript(input), {
+      const res = await this.deps.ssh.run(rentalId, script, {
         timeoutMs: 45 * 60_000,
         signal: t.ctl.signal,
         onLine: (line) => {
@@ -265,7 +309,7 @@ export class SshRentalOps implements RentalOps {
    * Hugging Face redirects to: the instance downloads from that, so the token never leaves this PC ('' = there is no
    * such address). Redirects within huggingface.co (a renamed repository) are followed; no other host sees the token.
    */
-  async headFile(url: string, token: string | null): Promise<{ size: number | null; sha256: string | null; signedUrl?: string }> {
+  async headFile(url: string, token: string | null): Promise<HeadResult> {
     let res: Response
     let gated = false
     try {
@@ -317,13 +361,22 @@ export class SshRentalOps implements RentalOps {
   private async resolveHf(files: RemoteFile[]): Promise<void> {
     const token = (await this.deps.secrets.hfToken())?.value ?? null
     const todo = files.filter((f) => f.url && (f.size === null || f.sha256 === null))
+    await this.headFiles(todo, token, (f, h) => {
+      f.size ??= h.size
+      f.sha256 ??= h.sha256
+    })
+  }
+
+  /** headFile for each file, four at a time. Also notes whether the file is gated, unless there was no usable answer. */
+  private async headFiles(files: RemoteFile[], token: string | null, each?: (f: RemoteFile, h: HeadResult) => void): Promise<void> {
     let next = 0
     const worker = async (): Promise<void> => {
-      while (next < todo.length) {
-        const f = todo[next++]
+      while (next < files.length) {
+        const f = files[next++]
         const h = await this.headFile(f.url as string, token)
-        f.size ??= h.size
-        f.sha256 ??= h.sha256
+        if (h.signedUrl !== undefined) f.gated = true
+        else if (h.size !== null || h.sha256 !== null) f.gated = false
+        each?.(f, h)
       }
     }
     await Promise.all([worker(), worker(), worker(), worker()])
@@ -436,12 +489,10 @@ export class SshRentalOps implements RentalOps {
             }
           )
         const token = (await this.deps.secrets.hfToken())?.value ?? null
-        const open: RemoteFile[] = []
-        const gated: RemoteFile[] = []
-        for (const f of downloads) {
-          const h = token ? await this.headFile(f.url as string, token) : null
-          ;(h?.signedUrl === undefined ? open : gated).push(f)
-        }
+        // Not asked before (size and sha256 were known), or the request failed: a gated file must not go with the open ones.
+        if (token) await this.headFiles(downloads.filter((f) => f.gated === undefined), token)
+        const open = downloads.filter((f) => !f.gated)
+        const gated = downloads.filter((f) => f.gated)
         if (open.length) {
           const res = await fetchOnto(open, null)
           if (res.code !== 0) throw this.failure(res, 'The download failed.')
@@ -504,6 +555,9 @@ export class SshRentalOps implements RentalOps {
   // ---------- Keepalive ----------
 
   async touch(rentalId: number): Promise<void> {
+    // A held loop refreshes keepalive itself. A fresh one may still fail to connect, and tries only one route.
+    const k = this.keeps.get(rentalId)
+    if (k?.active && k.proc && Date.now() - k.openedAt > KEEP_CONNECTED_MS) return
     await this.deps.ssh.run(rentalId, touchScript(), { timeoutMs: 20_000 })
   }
 
@@ -514,7 +568,7 @@ export class SshRentalOps implements RentalOps {
       return
     }
     if (cur?.active) return
-    const k: KeepAlive = { active: true, proc: null, ticker: null, retry: null, failures: 0 }
+    const k: KeepAlive = { active: true, proc: null, openedAt: 0, ticker: null, retry: null, failures: 0 }
     this.keeps.set(rentalId, k)
     this.connectKeep(rentalId, k)
   }
@@ -531,6 +585,7 @@ export class SshRentalOps implements RentalOps {
     }
     k.proc = proc
     const startedAt = Date.now()
+    k.openedAt = startedAt
     // The remote loop touches keepalive for every line; ending stdin (EOF) ends the loop, so nothing is left behind.
     k.ticker = setInterval(() => proc.write('\n'), KEEPALIVE_MS)
     void proc.done.then((res) => {

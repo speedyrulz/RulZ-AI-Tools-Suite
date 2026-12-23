@@ -8,7 +8,7 @@ accepted or dismissed entry leaves the inbox, and accepting is atomic (claim, ad
 add did not work), so two tabs clicking at once add the folder once. Nothing here changes a draft or a dataset list by
 itself.
 
-Sending: a LoRA that was copied into ComfyUI's loras folder goes to RulZ Studio, which chooses LoRAs by the name ComfyUI
+Sending: a LoRA that was copied into ComfyUI's loras folder goes to RulZ Render, which chooses LoRAs by the name ComfyUI
 lists them by. lora_name() works that name out from the configured folder and the copy's path as text (the folder may be
 a \\\\wsl.localhost path), and studio_refusal() says what cannot be sent and what to do instead.
 
@@ -29,7 +29,7 @@ from typing import Callable, NamedTuple
 APP_ID = "rulz-trainer"
 APP_NAME = "RulZ AI Trainer"
 STUDIO_ID = "rulz-studio"
-STUDIO_NAME = "RulZ Studio"
+STUDIO_NAME = "RulZ Render"
 STOP_WAIT = 1.0  # seconds stop() waits for the looks in progress (all together), no longer
 MAX_LOOKS = 8  # looks running at once: more than this are only stuck ones, and each one holds a file it took
 POLL_SECONDS = 2.0
@@ -79,13 +79,13 @@ def lora_name(configured: str, target) -> str:
     name = "/".join(parts[root:])
     why = rulz_sendto.lora_name_problem(name)
     if why:
-        raise SendToError(f"RulZ Studio cannot be asked for this file: {why}.")
+        raise SendToError(f"RulZ Render cannot be asked for this file: {why}.")
     return name
 
 
 # ---- what cannot be sent ----------------------------------------------------------------------------------------------
 
-PAIR = ("This LoRA is a pair of expert files (high noise and low noise), and RulZ Studio needs both of them. Sending a "
+PAIR = ("This LoRA is a pair of expert files (high noise and low noise), and RulZ Render needs both of them. Sending a "
         "pair is not possible in this version: use Copy to ComfyUI and pick the pair in ComfyUI.")
 DELTA = ("{name} is a fine-tune's delta file, not a LoRA, and ComfyUI cannot load it. Send one of the run's LoRA files "
          "instead, or extract a LoRA from the delta first (python -m rulztrainer.extract_finetune).")
@@ -120,7 +120,7 @@ def read_header(path) -> dict:
 
 
 def studio_refusal(files, arch: str = "", read: Callable = read_header) -> str | None:
-    """None when this run's file can go to RulZ Studio, else why not and what to do instead. `files` are the files of
+    """None when this run's file can go to RulZ Render, else why not and what to do instead. `files` are the files of
     the picked row (two or more are an expert pair); `arch` the run's model family ("" when unknown). Refused: an
     expert pair or one expert's file (Studio needs both), a family ComfyUI's LoRA loader cannot load as saved (the
     families comfycopy.family_note names), a fine-tune's delta file, and a file that is not a LoRA. An extracted
@@ -374,7 +374,7 @@ class SendTo:
 
     # ---- sending
     def send_lora(self, run_file, lora: str) -> str:
-        """Ask the launcher to open this LoRA in RulZ Studio: `run_file` is the run's own file (an absolute path on this
+        """Ask the launcher to open this LoRA in RulZ Render: `run_file` is the run's own file (an absolute path on this
         PC, as the contract wants it) and `lora` its name in ComfyUI (lora_name). SendToError when it cannot be done."""
         mod = self.module()
         if mod is None:

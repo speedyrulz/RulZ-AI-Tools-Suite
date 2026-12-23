@@ -210,19 +210,57 @@ export async function fitStory(opts: {
 
   let estimated = false
   let last = build(true, 1)
-  for (const c of candidates) {
+  /** Counts a candidate: the prompt when it fits, else null. */
+  let tokens = 0
+  const fits = async (c: { keepOpening: boolean; from: number }): Promise<typeof last | null> => {
     last = build(c.keepOpening, c.from)
-    let tokens: number | null = null
+    let counted: number | null = null
     try {
-      tokens = await opts.countMessages(last.messages)
+      counted = await opts.countMessages(last.messages)
     } catch {
-      tokens = null
+      counted = null
     }
-    if (tokens === null) {
+    if (counted === null) {
       estimated = true
-      tokens = estimateMessages(last.messages)
+      counted = estimateMessages(last.messages)
     }
-    if (tokens <= limit) return { messages: last.messages, dropped: last.dropped, tooBig: false, estimated }
+    tokens = counted
+    return counted <= limit ? last : null
+  }
+  const found = (f: typeof last): StoryFit => ({ messages: f.messages, dropped: f.dropped, tooBig: false, estimated })
+  const whole = await fits(candidates[0])
+  if (whole) return found(whole)
+
+  // Each count sends the whole prompt to the model server before the reply starts, so the first candidate that fits is not
+  // looked for one by one. The count of the whole story says how far the estimate is off, and so which candidate should be
+  // the one; from there it is a step or two. Each part is searched on its own (with the opening, then without it): within
+  // a part every candidate is smaller than the one before it.
+  const perEstimate = tokens / estimateMessages(last.messages)
+  const shouldFit = (c: { keepOpening: boolean; from: number }): boolean => estimateMessages(build(c.keepOpening, c.from).messages) * perEstimate <= limit
+  const cut = candidates.findIndex((c) => !c.keepOpening)
+  for (const [first, end] of [[1, cut], [cut, candidates.length]]) {
+    let guess = first
+    for (let high = end - 1; guess < high; ) {
+      const mid = (guess + high) >> 1
+      if (shouldFit(candidates[mid])) high = mid
+      else guess = mid + 1
+    }
+    // The answer is in lo..hi; hi === end means that none of the part may fit.
+    let lo = first
+    let hi = end
+    let best: typeof last | null = null
+    for (let at = guess, step = 1; lo < hi; step *= 2) {
+      const fit = await fits(candidates[at])
+      if (fit) {
+        best = fit
+        hi = at
+      } else lo = at + 1
+      // Away from the guess in growing steps while only one side is known, then by halves.
+      if (lo === first) at = Math.max(lo, hi - step)
+      else if (hi === end) at = Math.min(hi - 1, lo + step - 1)
+      else at = (lo + hi) >> 1
+    }
+    if (best) return found(best)
   }
   return { messages: last.messages, dropped: last.dropped, tooBig: true, estimated }
 }
@@ -289,9 +327,23 @@ function findJson(raw: string): unknown {
 
 const LIST_MARKER = /^\s*(?:[-*•]+|\d+[.):]|[A-Da-d][.)])\s+/
 
+/** Removes quotes and * or _ marks around the whole choice; a choice with more of them inside ('Shout "Stop!"') keeps them. */
+function unwrapChoice(s: string): string {
+  let t = s
+  for (let last = ''; t !== last; ) {
+    last = t
+    t = t
+      .replace(/^[*_]*([^*_]*)[*_]*$/, '$1')
+      .replace(/^["“]?([^"“”]*)["”]?$/, '$1')
+      // An apostrophe between letters does not end the quote.
+      .replace(/^['‘]((?:[^'‘’]|(?<=\p{L})['’](?=\p{L}))*)['’]$/u, '$1')
+      .trim()
+  }
+  return t
+}
+
 function cleanChoice(s: string): string {
-  let t = s.replace(LIST_MARKER, '').replace(/\s+/g, ' ').trim()
-  t = t.replace(/^[*_"'“‘]+/, '').replace(/[*_"'”’]+$/, '').trim()
+  const t = unwrapChoice(s.replace(LIST_MARKER, '').replace(/\s+/g, ' ').trim())
   return t.length > 300 ? `${t.slice(0, 299).trimEnd()}…` : t
 }
 

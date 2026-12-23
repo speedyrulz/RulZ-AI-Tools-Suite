@@ -220,7 +220,7 @@ def test_filters_crop_and_drop_frames_before_the_lut_and_scale():
     s = ExportSettings(mode="nvenc", rotation=90, hflip=True, crop=(10, 20, 300, 400), out_size=(150, 200),
                        lut_path="C:/x/match_0.cube", fps="24")
     names = [f.split("=")[0] for f in video_filters(_info(fps=60.0), s)]
-    assert names == ["transpose", "hflip", "crop", "fps", "lut1d", "scale"]
+    assert names == ["fps", "transpose", "hflip", "crop", "lut1d", "scale"]
     names = [f.split("=")[0] for f in video_filters(_info(fps=23.976), s)]  # raising the rate: fps last
     assert names == ["transpose", "hflip", "crop", "lut1d", "scale", "fps"]
 

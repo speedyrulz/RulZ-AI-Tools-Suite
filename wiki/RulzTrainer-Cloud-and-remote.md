@@ -284,7 +284,9 @@ and on the Fleet tab; it goes on when the dialog is closed, and after a restart 
 A send that fails before its run starts stops the instance it rented or started (it never destroys it), unless *Leave it
 running* was chosen. With stop or destroy a small watchdog on the instance stops it after 60 idle minutes (the dialog's **Stop it after this
 many idle minutes**, 10 to 1440), so a closed computer does not keep the GPU billing; it needs the instance's own API
-key, and the send says when there is none. **Destroy** is offered only for an instance this app rented. When the
+key, and the send says when there is none. The watchdog does not stop a machine while RulZ Music Trainer trains, races,
+prepares, encodes or renders a Try it there (4.157.0), even with this app closed: such a job counts as in use, like a run of its own.
+**Destroy** is offered only for an instance this app rented. When the
 instance runs an older RulZ AI Trainer than this computer, the dialog offers **Update RulZ AI Trainer on the instance
 first**. A send that is refused shows its reason (for example an instance that is not on your account) instead of a
 general message (4.25.1). **A job name that is taken does not fail a send** (4.140.0; until then it did, at the
@@ -295,6 +297,18 @@ second send of a name whose first send is still on its way (renting, booting, up
 made twice never rents a second instance. The Fleet
 tab's *Add* and *Queue again* do the same when the run can go to one instance only. With several instances that
 could take the run, a name taken on one of them is tried on the others as before. Renting, starting and destroying work only in a browser on the computer that runs the WebUI.
+
+**A machine this computer never reaches stops itself** (4.153.0). A machine rented with stop or destroy carries a timer in
+its own start-up: when this computer does not connect within the idle minutes chosen in the dialog (never less than 30),
+because it went off or lost its connection right after the rent, the machine stops itself and the send says so. Once
+the trainer is installed there the watchdog above takes over. The same timer runs again each time such a machine is
+started later, for as long as this computer does not connect; **Keep running** switches it off for good. While the
+Trainer is open and sees the machine, that counts as connected: one you start by hand and then leave idle keeps billing
+until you stop it. The timer never stops a machine on which a RulZ trainer is training or testing, and it never destroys
+one: the disk of a stopped machine still bills until you destroy it. Other work of yours there (a terminal, Jupyter,
+ComfyUI) it cannot see: leave the Trainer open while you do that. *Leave it running* and a rent from the Rent GPUs tab without a run have no timer, and the dialogs say so.
+They also say when the timer cannot be added to your own vast.ai template (its start command is too long, or is not a
+shell script), and when a stopped machine you start has none.
 
 ### Save a dataset's cache for the next instance (4.125.0)
 

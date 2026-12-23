@@ -23,6 +23,9 @@ import tarfile
 import tempfile
 import threading
 import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 
 from PySide6.QtCore import QObject, Signal
 
@@ -37,6 +40,7 @@ NO_CONTACT_CHECK_S = 300  # without ssh this long, ask vast.ai whether the insta
 REAPER_START_S = 30     # the detached reaper must say "watching" within this
 REAPER_DISARM_S = 30    # and answer "armed" with "disarmed" within this (it looks every 5 s)
 HANDSHAKE_STEP_S = 0.1
+ENCODE_WORKERS = min(4, max(1, (os.cpu_count() or 2) - 1))  # images encoded at once: the instance bills meanwhile
 TOUCH_S = 60             # heartbeat during long steps on this PC
 FIND_TRIES = 5           # an unresolved create: look for its label this often before giving up for now
 
@@ -67,6 +71,10 @@ class VastEngine(QObject):
         self.run_id = None
         self._action = None     # "destroy" / "stop": the user ended the run and chose this
         self._abandon = False   # the app is closing: leave the instance to its watchdog
+        self._ended = False     # the run's end is decided: a cancel comes too late (set under _lock)
+        self._api = None
+        self._destroy_tried = False  # a destroy of this run was asked of vast.ai already
+        self._run_lock = None   # vast.lock_run: held while this window works on the run
         self._lock = threading.Lock()
         self._acks = threading.Condition(self._lock)
         self._dropped = set()
@@ -80,7 +88,7 @@ class VastEngine(QObject):
     def start(self, job):
         """job: run_id, key, offer (a vast.offer_row), model, slots, ctx, after ("destroy"/"stop"), cap_hours,
         paths, system, user, s (settings), hf_token. False when a run is already going."""
-        if self.active:
+        if self.active or not self._take_run(job["run_id"]):
             return False
         self._begin(job["run_id"], False)
         self._thread = threading.Thread(target=self._guard, args=(self.run_new, job), daemon=True)
@@ -89,26 +97,39 @@ class VastEngine(QObject):
 
     def recover(self, run, key, action="download"):
         """action: "download" (start the instance if stopped, pull what is left, then finish as chosen at the
-        start) or "destroy". False when a run is already going."""
-        if self.active:
+        start) or "destroy". False when a run is already going, or another window works on this one."""
+        if self.active or not self._take_run(run["run_id"]):
             return False
         self._begin(run["run_id"], True)
         self._thread = threading.Thread(target=self._guard, args=(self.run_recover, run, key, action), daemon=True)
         self._thread.start()
         return True
 
+    def _take_run(self, run_id):
+        try:
+            self._run_lock = vast.lock_run(run_id)
+        except vast.RunInUse:
+            return False
+        return True
+
     def _begin(self, run_id, recovering):
         self.active, self.recovering, self.stop_reason, self.run_id = True, recovering, "", run_id
         self._action, self._abandon, self._marker, self._reaper = None, False, None, None
+        self.run, self._api, self._destroy_tried = None, None, False
         with self._lock:
+            self._ended = False
             self._dropped, self._emitted, self._acked, self._unwritten = set(), set(), set(), set()
         self._hashes = {}
 
     def cancel(self, action):
-        """Stop pulling and destroy or stop the instance now (action "destroy" or "stop")."""
-        self._action = action
+        """Stop pulling and destroy or stop the instance now (action "destroy" or "stop"). False when the run has
+        ended already, so nothing will act on it."""
         with self._acks:
+            if self._ended:
+                return False
+            self._action = action
             self._acks.notify_all()
+        return True
 
     def abandon(self):
         """The app closes: stop pulling and leave the instance; it stops itself 30 minutes later."""
@@ -165,8 +186,27 @@ class VastEngine(QObject):
         except Exception as e:  # noqa: BLE001
             self.stop_reason = self.stop_reason or f"Caption on vast.ai stopped: {e}"
         finally:
+            try:
+                self._late_destroy()
+            except Exception as e:  # noqa: BLE001
+                self.stop_reason = f"Destroying the instance failed: {e}. Destroy it on vast.ai now."
+            with self._lock:
+                self._ended = True
+            vast.unlock_run(self._run_lock)
+            self._run_lock = None
             self.active = False
             self.finished.emit()
+
+    def _late_destroy(self):
+        """Destroy picked while the run was ending by itself (a failed start, an error, lost contact) still counts."""
+        run = self.run
+        with self._lock:  # decided together with _ended: a later pick is refused by cancel()
+            late = (self._action == "destroy" and not self._destroy_tried and not self._abandon and self._api
+                    and run and run.get("instance_id") and run.get("state") != "closed")
+            self._ended = not late
+        if late:
+            self.stop_reason = ""  # it told how to destroy the instance by hand
+            self._end(self._api, run, "destroy", forced=True)
 
     def _say(self, text):
         self.status.emit(text)
@@ -200,7 +240,7 @@ class VastEngine(QObject):
         offer = job["offer"]
         cap_s = int(float(job["cap_hours"]) * 3600)
         deadline = int(self.clock() + cap_s)  # this PC's last pull; the instance counts its own cap from its boot
-        api = self.api_factory(job["key"])
+        api = self._api = self.api_factory(job["key"])
         disk = vast.disk_gb(model, len(ids), s["max_image_side"])
         try:  # every check before the run is recorded: a bad value rents nothing and leaves no record
             payload = vast.create_payload(model, cap_s, label, disk, job.get("hf_token") or "")
@@ -256,7 +296,7 @@ class VastEngine(QObject):
         self.run = run
         self._hashes = {v["path"]: v["hash"] for v in run.get("ids", {}).values()}
         self._load_applied(run)
-        api = self.api_factory(key)
+        api = self._api = self.api_factory(key)
         iid = run.get("instance_id")
         if iid is None:  # the app went away during the create call, or its answer was unclear
             found = None
@@ -280,6 +320,7 @@ class VastEngine(QObject):
             self._save(run)
         if action == "destroy":
             self._say(f"Destroying instance {iid}")
+            self._destroy_tried = True
             if api.destroy(iid):
                 run["state"] = "closed"
                 self._save(run)
@@ -310,14 +351,28 @@ class VastEngine(QObject):
             self.stop_reason = (f"Instance {iid} no longer exists on vast.ai, so captions that were not downloaded "
                                 "before are lost. Nothing is billing.")
             return
+        good, bad = self._success_and_failed(run)
+        if run.get("manifest") and set(run["manifest"]) <= good | bad:
+            # every image has its result here (the instance never retries a failed one): nothing left to download, so
+            # don't start (and pay for) the instance
+            return self._end(api, run, run["after"])
         deadline = run["deadline"]
         if str(info.get("actual_status") or "") != "running":
             self._say(f"Starting instance {iid} to download its captions")
             if not api.start(iid):
                 self.stop_reason = (f"Instance {iid} could not be started; its GPU may be rented by someone else. "
                                     "Try again later, or destroy it (its disk keeps billing while it is stopped).")
+                try:  # vast.ai may have queued the start: take it back, or the GPU bills later with nobody using it
+                    stopped = api.stop(iid)
+                except Exception:  # noqa: BLE001
+                    stopped = False
+                if not stopped:
+                    self.stop_reason += (" Taking the start back could not be confirmed, so vast.ai may still start "
+                                         "it later: check it on vast.ai.")
                 return
             deadline = int(self.clock() + vast.RECOVERY_HOURS * 3600)  # the watchdog's window after a restart
+            run.update(deadline=deadline, state="active")  # for the next recovery, should this one be cut off
+            self._save_quietly(run)
         self._session(api, run, job=None, deadline=deadline)
 
     # ------------------------------------------------------------------ one instance
@@ -517,6 +572,25 @@ class VastEngine(QObject):
             raise RuntimeError("starting setup on the instance failed: " + err.decode("utf-8", "replace")[-200:])
         self._say("Setup started on the instance (llama.cpp and the model download)")
 
+    def _encoded(self, items, max_side):
+        """(n, id, item, future of the base64 JPEG) for each image, in order. A few are encoded ahead on other threads
+        (the decoding and scaling run outside Python's lock); at most 2 per thread wait in memory."""
+        pool = ThreadPoolExecutor(max_workers=ENCODE_WORKERS)
+        todo, ahead = iter(enumerate(items, 1)), deque()
+        try:
+            while True:
+                while len(ahead) < 2 * ENCODE_WORKERS:
+                    n, (ident, item) = next(todo, (0, (None, None)))
+                    if item is None:
+                        break
+                    if not self.is_dropped(item["path"]):
+                        ahead.append((n, ident, item, pool.submit(backend.encode_image, item["path"], max_side)))
+                if not ahead:
+                    return
+                yield ahead.popleft()
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)
+
     def _upload(self, remote, run, job):
         s = job["s"]
         max_side = int(s["max_image_side"])
@@ -527,30 +601,32 @@ class VastEngine(QObject):
             img_dir = os.path.join(tmp, "images")
             os.mkdir(img_dir)
             items = list(run["ids"].items())
-            for n, (ident, item) in enumerate(items, 1):
-                self._check_stop()
-                if self.is_dropped(item["path"]):
-                    continue
-                try:
-                    data = base64.b64decode(backend.encode_image(item["path"], max_side))
-                except Exception as e:  # noqa: BLE001
-                    self._emit(run["run_id"], ident, item["path"], "failed", str(e))
-                    continue
-                with open(os.path.join(img_dir, ident + ".jpg"), "wb") as f:
-                    f.write(data)
-                manifest_ids.append(ident)
-                if self.clock() - last_touch >= TOUCH_S:  # contact for the watchdog during a long encode
-                    self._touch(remote)
-                    last_touch = self.clock()
-                if n % 25 == 0 or n == len(items):
-                    self.status.emit(f"Preparing images {n}/{len(items)}…")
+            with closing(self._encoded(items, max_side)) as encoded:
+                for n, ident, item, future in encoded:
+                    self._check_stop()
+                    if self.is_dropped(item["path"]):
+                        continue
+                    try:
+                        data = base64.b64decode(future.result())
+                    except Exception as e:  # noqa: BLE001
+                        self._emit(run["run_id"], ident, item["path"], "failed", str(e))
+                        continue
+                    with open(os.path.join(img_dir, ident + ".jpg"), "wb") as f:
+                        f.write(data)
+                    manifest_ids.append(ident)
+                    if self.clock() - last_touch >= TOUCH_S:  # contact for the watchdog during a long encode
+                        self._touch(remote)
+                        last_touch = self.clock()
+                    if n % 25 == 0 or n == len(items):
+                        self.status.emit(f"Preparing images {n}/{len(items)}…")
             if not manifest_ids:
                 raise RuntimeError("no image could be prepared")
             manifest = {"ids": manifest_ids, "system": job["system"], "user": job["user"], "slots": int(job["slots"]),
                         "settings": {k: s[k] for k in ("temperature", "max_tokens", "disable_thinking",
                                                        "thinking_budget")}}
             table, seen = s.get("folder_settings"), {}
-            if (placeholders.has_placeholder(job["system"]) or placeholders.has_placeholder(job["user"])
+            if (s.get("revise_from") or placeholders.has_placeholder(job["system"])
+                    or placeholders.has_placeholder(job["user"])
                     or any(folder_settings.for_image(run["ids"][i]["path"], table, seen) for i in manifest_ids)):
                 # each image's own text, by id (the folder's prompts and trigger word included, exactly as
                 # the local engine builds them): the runner falls back to the global system and user
@@ -829,6 +905,7 @@ class VastEngine(QObject):
         ok = self.count_ok(run)
         if action == "destroy" and ((ok and handled) or forced or empty or not run.get("started")):
             self._say(f"Destroying instance {iid}")
+            self._destroy_tried = True
             if api.destroy(iid):
                 run["state"] = "closed"
                 self._save_quietly(run)
@@ -841,6 +918,11 @@ class VastEngine(QObject):
                                     "vast.ai now, or it keeps billing.").strip()
             return
         stopped = api.stop(iid)
+        with self._lock:  # stopping takes a while: a Destroy picked meanwhile still counts, a later one is refused
+            late = self._action == "destroy"
+            self._ended = not late
+        if late:
+            return self._end(api, run, "destroy", reason=reason, forced=True)
         good, bad = self._success_and_failed(run)
         manifest = set(run.get("manifest") or [])
         failed = sorted(bad & manifest)
@@ -862,8 +944,9 @@ class VastEngine(QObject):
                    "vast.ai, and may not start again if its GPU gets rented.")
             run["state"] = "kept"
         elif action == "destroy":
+            rest = "download the rest or destroy it" if missing or self._unwritten or not handled else "destroy it"
             msg = (f"{detail}So instance {iid} was stopped instead of destroyed. A stopped instance keeps billing "
-                   "for its disk. Use Server > vast.ai runs to download the rest or destroy it.")
+                   f"for its disk. Use Server > vast.ai runs to {rest}.")
             run["state"] = "stopped"
         else:
             msg = (f"{detail}Instance {iid} was stopped. Use Server > vast.ai runs to download the rest or destroy "

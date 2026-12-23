@@ -9,7 +9,7 @@ Click **Export Image…** (Ctrl+E) to save the grid as one picture.
 - **Full resolution (100%)** is the size where no picture is shrunk (each tile is as wide as the widest picture and
   as tall as the tallest), so the largest pictures keep their original resolution.
 - **Scale (% of original)** goes from 1% to 200%. The slider covers 1% to 100%; to go higher, type the number
-  (up to 200) in the box next to it. The **100%**, **75%**, **50%**, **25%** and **10%** buttons jump straight to
+  (up to 200; anything higher counts as 200, and the box changes to say so) in the box next to it. The **100%**, **75%**, **50%**, **25%** and **10%** buttons jump straight to
   those sizes. The **Output resolution** box shows the exact width and height in pixels of the file you'll get.
 - Above 100% the pictures are enlarged, so they'll look softer.
 - Under the size, the box shows roughly how much memory saving will need: the finished image plus a few of your

@@ -165,6 +165,19 @@ The app shows the numbers and gives no verdict. They are saved in `quality-measu
 - **The source is what the files are compared with**: the library model you chose, or the GGUF converted from the Hugging Face folder. When the source is itself a small quant (below Q8_0), the numbers compare with that file and not with the original model, and the dialog says so.
 - **A measurement that fails or is stopped** changes nothing about the files: they were complete before it began. The dialog reports it as a failed or stopped measurement, not as a failed job, and when one file cannot be measured the others still are.
 
+## NInfer models (0.91.0)
+
+A model that runs on [NInfer](LLM-Suite-vast-ai#ninfer-models-0910) on a rented RTX 5090 is listed here like other vast.ai models, with the **vast.ai** badge. You add it on the [vast.ai](LLM-Suite-vast-ai) page (**Remote models**, **Add**, **A NInfer model**); for now the only one is **Qwen4-35B-A3B (NInfer)**.
+
+<details><summary>More details</summary>
+
+- Its row shows its size (34 GB, one `.ninfer` file), but no architecture, parameter count, quantization or context length, and no eye icon: those come from a GGUF file's header, and a `.ninfer` file has none.
+- The context size and whether it takes images are read from NInfer after it loads. Qwen4-35B-A3B (NInfer) takes images.
+- **Load** opens the load settings, as for other vast.ai models. NInfer uses only some of them (context length, parallel requests, KV cache, vision, its own draft, thinking and seed); llama.cpp's GPU settings are ignored and LoRA adapters are refused. The full list, and how sampling and token counts work on NInfer, are on the [vast.ai page](LLM-Suite-vast-ai#ninfer-models-0910).
+- It is not a file on this PC, so it has no **Benchmark**, **Quantize** or **Move to Recycle Bin**, and is not counted in the folder size.
+
+</details>
+
 ## Other actions
 
 - **Load** opens the load panel with that model selected.

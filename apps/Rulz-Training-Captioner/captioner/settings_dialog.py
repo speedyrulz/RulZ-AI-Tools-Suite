@@ -1,5 +1,4 @@
 import os
-import shutil
 import sys
 
 from PySide6.QtCore import Qt
@@ -8,18 +7,13 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QDoubleSpin
                                QRadioButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 
 from .check import CHECKS
-from . import placeholders, video
+from . import config, placeholders, video
 from .config import VIDEO_SYSTEM, VIDEO_USER, detect_gpus
 from .ignore_ui import IgnoredList
 
 
 def find_llama_server():
-    here = os.path.dirname(os.path.dirname(os.path.abspath(sys.argv[0])))
-    for d in (os.path.join(here, "llama.cpp"), os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "llama.cpp")):
-        p = os.path.join(d, "llama-server.exe")
-        if os.path.isfile(p):
-            return p
-    return shutil.which("llama-server") or ""
+    return config.find_llama_server(os.path.dirname(os.path.abspath(sys.argv[0])))
 
 
 class PathRow(QWidget):
@@ -282,10 +276,13 @@ class SettingsForm(QWidget):
 
     def result_settings(self):
         s = dict(self.s)
+
+        def path(row):  # Explorer's "Copy as path" puts the path in quotes
+            return row.edit.text().strip().strip('"').strip()
         s.update(
             backend="managed" if self.r_managed.isChecked() else "external",
-            llama_server=self.server.edit.text().strip(), model=self.model.edit.text().strip(),
-            mmproj=self.mmproj.edit.text().strip(), ctx_size=self.ctx.value(), ngl=self.ngl.value(),
+            llama_server=path(self.server), model=path(self.model),
+            mmproj=path(self.mmproj), ctx_size=self.ctx.value(), ngl=self.ngl.value(),
             base_port=self.port.value(), extra_args=self.extra.text(),
             external_urls=self.urls.toPlainText(), external_model=self.ext_model.text().strip(),
             api_key=self.key.text().strip(),

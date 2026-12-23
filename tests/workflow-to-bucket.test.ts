@@ -24,7 +24,7 @@ describe('RulZ Workflow to Bucket Helper', () => {
     expect(app.tagline.length).toBeLessThanOrEqual(72)
   })
 
-  it('is built by the release workflow, tested on Linux and split into its own branch', () => {
+  it('is built by the release workflow, tested on Windows and Linux and split into its own branch', () => {
     const workflow = read('.github/workflows/apps.yml')
     expect(workflow).toContain("'workflow-to-bucket-v*'")
     expect(workflow).toContain('[workflow-to-bucket]=RulZ-Workflow-to-Bucket-Helper')
@@ -32,6 +32,7 @@ describe('RulZ Workflow to Bucket Helper', () => {
       /'workflow-to-bucket' = @\{ dir = 'RulZ-Workflow-to-Bucket-Helper'; name = 'RulZ Workflow to Bucket Helper'; kind = 'source' \}/
     )
     expect(workflow).toContain("contains(fromJSON(needs.plan.outputs.apps), 'workflow-to-bucket')")
+    expect(workflow).toMatch(/workflow-to-bucket-tests:[\s\S]*?os: \[windows-latest, ubuntu-latest\]/)
     const branches = read('.github/workflows/app-branches.yml')
     expect(branches).toContain("'apps/RulZ-Workflow-to-Bucket-Helper/**'")
     expect(branches).toContain("'workflow-to-bucket-v*'")
@@ -45,12 +46,25 @@ describe('RulZ Workflow to Bucket Helper', () => {
     expect(ship.components.some((c) => c.id === 'workflow-to-bucket')).toBe(true)
   })
 
-  it('starts inside WSL from Windows, with paths that survive a trailing backslash', () => {
-    for (const bat of ['start-windows.bat', 'setup.bat']) {
-      const text = read(`apps/RulZ-Workflow-to-Bucket-Helper/${bat}`)
-      expect(text, bat).toContain('wsl.exe %DISTRO% --cd "%~dp0." -e bash ./run.sh')
+  it('runs on Windows with its own .venv, made by setup.bat, and no longer needs WSL', () => {
+    const setup = read('apps/RulZ-Workflow-to-Bucket-Helper/setup.bat')
+    const start = read('apps/RulZ-Workflow-to-Bucket-Helper/start-windows.bat')
+    for (const [bat, text] of [['setup.bat', setup], ['start-windows.bat', start]]) {
+      expect(text, bat).not.toMatch(/wsl/i)
+      expect(text, bat).toContain('cd /d "%~dp0"')
     }
-    expect(read('apps/RulZ-Workflow-to-Bucket-Helper/setup.bat')).toContain('run.sh --setup')
+    expect(setup).toContain('-m venv "%VENV%"')
+    expect(setup).toContain('-m pip install --disable-pip-version-check --upgrade -r requirements.txt')
+    // setup.bat runs without a console to answer: it must never wait for a key
+    expect(setup).not.toMatch(/\bpause\b/i)
+    // the first start, or a changed requirements.txt, runs setup.bat before the server starts
+    expect(start).toContain('call setup.bat')
+    expect(start).toContain('".venv\\Scripts\\python.exe" -m wf2bucket serve --port %PORT%')
+    // a coding agent that starts the app to test it sets RULZ_BACKGROUND: no browser tab then
+    expect(start).toContain('for %%v in (1 true yes on) do if /i "%RULZ_BACKGROUND%"=="%%v" set "BG=1"')
+    expect(start).toMatch(/^if "%BG%"=="0" start "" \/b powershell /m)
+    expect(app.requirements.map((r) => r.id)).toContain('python')
+    expect(app.notes?.join(' ')).not.toMatch(/inside your default WSL distro|~\/\.venvs/)
     expect(read('apps/RulZ-Workflow-to-Bucket-Helper/.gitattributes')).toMatch(/^\*\.bat text eol=crlf$/m)
   })
 

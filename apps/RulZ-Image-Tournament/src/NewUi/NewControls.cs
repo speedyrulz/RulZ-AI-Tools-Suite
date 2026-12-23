@@ -109,10 +109,13 @@ namespace RulZ.ImageTournament
         int Radius96 { get { return Size96 <= 44 ? 10 : 12; } }
         int IconPx { get { return NM.Px(Size96 <= 40 ? 16 : 20); } }
 
-        public override Size GetPreferredSize(Size proposedSize)
+        public override Size GetPreferredSize(Size proposedSize) { return SizeFor(_iconOnly); }
+
+        // The size it takes with or without its label, whichever it shows now.
+        public Size SizeFor(bool iconOnly)
         {
             int h = NM.Px(Size96);
-            if (_iconOnly || string.IsNullOrEmpty(Text)) return new Size(h, h);
+            if (iconOnly || string.IsNullOrEmpty(Text)) return new Size(h, h);
             int pad = NM.Px(Size96 <= 40 ? 14 : Size96 >= 58 ? 24 : 18);
             Size t = TextRenderer.MeasureText(Text, Font, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
             int icon = Icon != null ? IconPx + NM.Px(8) : 0;
@@ -278,7 +281,7 @@ namespace RulZ.ImageTournament
         public bool IconOnly
         {
             get { return _iconOnly; }
-            set { _iconOnly = value; PerformLayout(); Invalidate(true); }
+            set { if (_iconOnly != value) { _iconOnly = value; PerformLayout(); Invalidate(true); } }
         }
 
         public void SetTip(int index, string tip, ToolTip tips) { _parts[index].Tip = tip; tips.SetToolTip(_parts[index], tip); }
@@ -291,18 +294,21 @@ namespace RulZ.ImageTournament
             if (h != null) h(this, EventArgs.Empty);
         }
 
-        int PartWidth(Part p)
+        static int PartWidth(Part p, bool iconOnly)
         {
             int h = NM.Px(40);
-            if (_iconOnly && p.Icon != null) return h + NM.Px(8);
+            if (iconOnly && p.Icon != null) return h + NM.Px(8);
             Size t = TextRenderer.MeasureText(p.Text, NM.Semi(15), new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
             return t.Width + NM.Px(32) + (p.Icon != null ? NM.Px(20 + 8) : 0);
         }
 
-        public override Size GetPreferredSize(Size proposedSize)
+        public override Size GetPreferredSize(Size proposedSize) { return SizeFor(_iconOnly); }
+
+        // As NButton.SizeFor.
+        public Size SizeFor(bool iconOnly)
         {
             int w = NM.Px(8);
-            foreach (var p in _parts) w += PartWidth(p);
+            foreach (var p in _parts) w += PartWidth(p, iconOnly);
             return new Size(w, NM.Px(48));
         }
 
@@ -312,7 +318,7 @@ namespace RulZ.ImageTournament
             int x = NM.Px(4), y = (Height - NM.Px(40)) / 2;
             foreach (var p in _parts)
             {
-                int w = PartWidth(p);
+                int w = PartWidth(p, _iconOnly);
                 p.Bounds = new Rectangle(x, y, w, NM.Px(40));
                 x += w;
             }
@@ -596,7 +602,15 @@ namespace RulZ.ImageTournament
             }
         }
 
-        protected override void OnClick(EventArgs e) { base.OnClick(e); Focus(); Fire(); }
+        // A plain control's Click also comes for the right and middle buttons.
+        protected override void OnClick(EventArgs e)
+        {
+            var mouse = e as MouseEventArgs;
+            if (mouse != null && mouse.Button != MouseButtons.Left) return;
+            base.OnClick(e);
+            Focus();
+            Fire();
+        }
 
         void Fire()
         {
@@ -839,16 +853,16 @@ namespace RulZ.ImageTournament
 
     // A slider in steps, like the browser's range input the Trainer uses: a red track up to a round red thumb, the
     // rest of the track in border, and the value at the right. Arrows move one step, Page Up and Down two, Home and
-    // End to the ends. ValueChanged fires as it moves; Committed once the user lets go (mouse up, or half a second
-    // after the last key), for a change that is costly to apply.
+    // End to the ends. Committed fires once the user lets go (mouse up, or half a second after the last key), because the
+    // change is costly to apply.
     sealed class NSlider : Control
     {
         int _min, _max = 100, _step = 1, _value;
         bool _dragging;
         readonly Timer _keyTimer = new Timer { Interval = 500 };
 
-        public event EventHandler ValueChanged, Committed;
-        public string Unit = "%";
+        public event EventHandler Committed;
+        const string Unit = "%";
 
         public NSlider()
         {
@@ -871,7 +885,6 @@ namespace RulZ.ImageTournament
                 _value = v;
                 AccessibilityNotifyClients(AccessibleEvents.ValueChange, -1);
                 Invalidate();
-                var h = ValueChanged; if (h != null) h(this, EventArgs.Empty);
             }
         }
 
@@ -924,6 +937,15 @@ namespace RulZ.ImageTournament
             if (!_dragging) return;
             _dragging = false;
             Capture = false;
+            Commit();
+        }
+
+        // Losing the mouse mid-drag (Alt+Tab, a window popping up) sends no MouseUp: the drag ends where it is.
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            base.OnMouseCaptureChanged(e);
+            if (!_dragging || Capture) return;
+            _dragging = false;
             Commit();
         }
 

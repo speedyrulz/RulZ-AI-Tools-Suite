@@ -28,7 +28,7 @@ export function WorkflowList() {
 
   return (
     <div className="mx-auto max-w-3xl space-y-6 p-8">
-      <PageTitle title="Workflows">Run a workflow you saved in ComfyUI as a simple form. Studio shows its prompt, size, models and seeds, and keeps every picture&apos;s settings.</PageTitle>
+      <PageTitle title="Workflows">Run a workflow you saved in ComfyUI as a simple form. RulZ Render shows its prompt, size, models and seeds, and keeps every picture&apos;s settings.</PageTitle>
       <WorkflowRentalNote />
       {noServer ? (
         <EmptyState icon={<ServerOff size={28} />} title="No server is running">

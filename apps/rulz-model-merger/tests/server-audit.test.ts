@@ -1,54 +1,43 @@
-import type { ChildProcess } from 'node:child_process'
-import { EventEmitter } from 'node:events'
 import { promises as fsp } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS, type OwnServerSettings } from '@shared/types'
+import { buildServerArgs } from '../src/main/server/launch'
 import { OwnServer } from '../src/main/server/ownServer'
-import { buildStartScript } from '../src/main/server/scripts'
-import type { WslResult, WslRunner } from '../src/main/server/wsl'
 import { SettingsStore } from '../src/main/settings'
+import { comfyCommandLine, FakeProcessTable, FakeServerProcess, MemServerFiles } from './fixtures/fakeServer'
 
 const PORT = 8288
-const MARK = 'RULZ_BASE=/b/comfy\nRULZ_PID=42\nRULZ_START=1000\n'
-const OUR_ARGV = ['main.py', '--base-directory', '/b/comfy', '--port', String(PORT)]
+const BASE = 'C:\\b\\comfy'
+const OUR_ARGV = ['main.py', '--base-directory', BASE, '--port', String(PORT)]
 
-class FakeChild extends EventEmitter {
-  stdout = new EventEmitter()
-  stderr = new EventEmitter()
-  kill(): boolean {
-    this.emit('exit', null)
-    this.emit('close', null)
-    return true
-  }
-  say(text: string): void {
-    this.stdout.emit('data', Buffer.from(text))
-  }
-}
-
-function harness(opts: { aliveCode?: () => number } = {}) {
-  const runs: string[] = []
-  const children: FakeChild[] = []
-  const live = { settings: { ...DEFAULT_SETTINGS.ownServer, stopTimeoutSec: 1 } as OwnServerSettings, alive: false }
-  const wsl: WslRunner = {
-    run: async (_d, script): Promise<WslResult> => {
-      runs.push(script)
-      if (script.includes('echo RULZ_ALIVE')) {
-        const code = opts.aliveCode?.() ?? 0
-        return { code, stdout: code === 0 && live.alive ? 'RULZ_ALIVE\n' : '', stderr: '' }
-      }
-      if (script.includes('kill -s')) live.alive = false
-      return { code: 0, stdout: '', stderr: '' }
+function harness() {
+  const procs: FakeServerProcess[] = []
+  const table = new FakeProcessTable()
+  const files = new MemServerFiles()
+  const live = { settings: { ...DEFAULT_SETTINGS.ownServer, baseDir: BASE, stopTimeoutSec: 1 } as OwnServerSettings }
+  const signalled: number[] = []
+  const server = new OwnServer({
+    settings: () => live.settings,
+    probe: async () => ({ argv: OUR_ARGV, devices: ['cpu'] }),
+    startProcess: (launch) => {
+      const p = new FakeServerProcess(launch)
+      procs.push(p)
+      return p
     },
-    spawn: () => {
-      const c = new FakeChild()
-      children.push(c)
-      return c as unknown as ChildProcess
-    }
-  }
-  const server = new OwnServer({ wsl, settings: () => live.settings, probe: async () => ({ argv: OUR_ARGV }) })
-  return { server, runs, children, live }
+    queryProcess: table.query,
+    sendCtrlC: async (pid) => {
+      signalled.push(pid)
+      return 0
+    },
+    killTree: async (pid) => {
+      signalled.push(pid)
+      return true
+    },
+    files
+  })
+  return { server, procs, table, files, live, signalled }
 }
 
 beforeEach(() => {
@@ -67,7 +56,7 @@ describe('B1 stop during preflight', () => {
     const sp = h.server.stop() // Stop or quit while it runs
     const st = await h.server.start(PORT, ticket) // preflight ends, start is called
     await sp
-    expect(h.children).toHaveLength(0)
+    expect(h.procs).toHaveLength(0)
     expect(st.status).toBe('stopped')
     expect(h.server.state().status).toBe('stopped')
   })
@@ -86,35 +75,51 @@ describe('B2 settings changed during preflight', () => {
     await vi.advanceTimersByTimeAsync(100)
     // doStart throws inside the queue; start() reports it as an error state or rejection, but never spawns.
     const r = await done
-    expect(h.children).toHaveLength(0)
+    expect(h.procs).toHaveLength(0)
     expect(r === 'ok' ? h.server.state().error : r).toContain('settings changed while they were checked')
   })
 })
 
 describe('B3 own yaml name', () => {
   it('does not write ComfyUI\'s extra_model_paths.yaml', () => {
-    const s = buildStartScript({ ...DEFAULT_SETTINGS.ownServer, loadCustomNodes: true }, PORT)
-    expect(s).toContain('"$RULZ_BASE/rulz_extra_model_paths.yaml"')
-    expect(s).not.toMatch(/\$RULZ_BASE\/extra_model_paths\.yaml/)
+    const l = buildServerArgs({ ...DEFAULT_SETTINGS.ownServer, baseDir: BASE, loadCustomNodes: true }, PORT)
+    const cfg = l.args[l.args.indexOf('--extra-model-paths-config') + 1]
+    expect(cfg).toBe(`${BASE}\\rulz_extra_model_paths.yaml`)
+    expect(l.args.some((a) => /(^|\\)extra_model_paths\.yaml$/.test(a))).toBe(false)
   })
 })
 
-describe('B5 WSL failure is not "gone"', () => {
-  it('a failing alive check keeps the pid file and reports an error on stop', async () => {
-    let fail = false
-    const h = harness({ aliveCode: () => (fail ? 1 : 0) })
+describe('B5 a failed Windows query is not "gone"', () => {
+  it('a leftover that cannot be checked keeps its record and is never signalled', async () => {
+    const h = harness()
+    const rec = { pid: 777, creationDate: '2026-12-19T08:00:00.0000000Z', port: PORT, baseDir: BASE }
+    h.files.records.set(BASE, rec)
+    h.table.add(777, rec.creationDate, comfyCommandLine(BASE, PORT))
+    h.table.broken = 'powershell.exe failed'
     const p = h.server.start(PORT)
     await vi.advanceTimersByTimeAsync(0)
-    h.live.alive = true
-    h.children[0].say(MARK)
+    h.procs[0].announce(42)
     await vi.advanceTimersByTimeAsync(600)
     expect((await p).status).toBe('running')
-    fail = true
+    expect(h.signalled).toEqual([])
+    // server.json could not be rewritten for the new server either (its creation date is unknown), so the old one stays.
+    expect(h.files.records.get(BASE)).toEqual(rec)
+  })
+
+  it('a stop the host cannot confirm keeps the record and reports an error', async () => {
+    const h = harness()
+    const p = h.server.start(PORT)
+    await vi.advanceTimersByTimeAsync(0)
+    h.table.add(42, '2026-12-20T10:00:00.0000000Z', comfyCommandLine(BASE, PORT))
+    h.procs[0].announce(42)
+    await vi.advanceTimersByTimeAsync(600)
+    expect((await p).status).toBe('running')
+    h.procs[0].stopEnds = 'never'
     const sp = h.server.stop()
     await vi.advanceTimersByTimeAsync(10000)
     const st = await sp
     expect(st.status).toBe('error')
-    expect(h.runs.filter((s) => s.includes('rm -f'))).toHaveLength(0)
+    expect(h.files.records.has(BASE)).toBe(true)
   })
 })
 

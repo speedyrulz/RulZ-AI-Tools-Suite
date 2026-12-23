@@ -48,14 +48,14 @@ namespace RulZ.ImageTournament
 
         public bool IsFirst { get; private set; }
 
-        public SingleInstance(string dataFolder) : this(@"Local\" + PipeNameFor(dataFolder), PipeNameFor(dataFolder))
+        public SingleInstance(string dataFolder) : this(null, PipeNameFor(dataFolder))
         {
         }
 
-        // The tests pass their own names.
+        // The tests pass their own names. No mutex name: the pipe's, in this Windows session.
         internal SingleInstance(string mutexName, string pipeName)
         {
-            _mutexName = mutexName;
+            _mutexName = mutexName ?? @"Local\" + pipeName;
             _pipeName = pipeName;
             LockState state = GetLock();
             // Not there and not creatable: the copy holding it may have just ended. Once more; if it is still
@@ -154,7 +154,7 @@ namespace RulZ.ImageTournament
                     if (!quiet) AllowSetForegroundWindow(ASFW_ANY); // let the running copy bring its window forward
                     // A launch without paths sends one newline (read as no paths by every copy): the paths are then
                     // never empty, and their write below tells an old copy's hang-up apart.
-                    byte[] data = Encoding.UTF8.GetBytes(paths.Length == 0 ? "\n" : string.Join("\n", paths));
+                    byte[] data = Encoding.UTF8.GetBytes(paths.Length == 0 ? "\n" : string.Join("\n", paths.Select(PathText.Escape)));
                     byte[] length = BitConverter.GetBytes(flagged ? data.Length | BackgroundBit : data.Length);
                     // The pipe has no buffer: a write waits until the running copy reads it, which a frozen copy
                     // never does. Without a time limit this launch hung, invisibly, for good.
@@ -223,7 +223,8 @@ namespace RulZ.ImageTournament
                         if (length < 0 || length > MaxMessage) continue;
                         byte[] data = ReadExactly(pipe, length);
                         if (data == null) continue;
-                        string[] paths = Encoding.UTF8.GetString(data).Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                        string[] paths = Encoding.UTF8.GetString(data).Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                            .Select(PathText.Unescape).ToArray();
                         if (!received(paths, background))
                         {
                             // Said, so a background launch does not take the silence for an old copy and send again.

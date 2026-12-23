@@ -225,12 +225,6 @@ export function bestText(it: Item): { score: string; at: string; note: string } 
   return { score: '', at: '', note: 'Not measured' }
 }
 
-/** Move a queue entry in a list of waiting ids: the position it should have afterwards. */
-export function moveTarget(position: number, delta: number, count: number): number | null {
-  const to = position + delta
-  return to < 0 || to >= count ? null : to
-}
-
 /** Ids of the shown items that can be ticked (records and job folders; queued runs are not records). */
 export function tickable(items: Item[]): Item[] {
   // (a run on a vast.ai instance too since 4.149.0: Remove forgets its record; a queued one is not a run yet)

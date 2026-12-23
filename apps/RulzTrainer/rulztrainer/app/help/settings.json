@@ -58,29 +58,49 @@
    "ltx-2-3"
   ]
  },
+ "audio_preservation_weight": {
+  "long": "Experimental, MiniMax H3 only. Default `0` (off). H3 has no audio-only layers: a LoRA trained on pictures or silent clips changes layers that also make the sound of its videos, and can wear that sound down. With a weight above 0, each batch without sound (pictures, silent clips, and clips whose sound is left out at an audio loss weight of 0; never sound recordings) gets a second pass: the model is given made-up sound at a random noise level on a short silent clip (56 frames, 2.3 s) with the batch's captions, and its audio prediction is held to the one it makes there with the LoRA off, weighted by this (0.1 is a start). The step line reports it as `audio keep`. It costs one forward with the LoRA off and one forward and backward with it on, on a small input. Not with a full fine-tune or a parallel race. Not tested on the real weights. Ported from AkaneTendo25's musubi-tuner.",
+  "topics": [
+   "minimax-h3",
+   "datasets"
+  ]
+ },
+ "audio_preservation_every": {
+  "long": "How often the audio preservation pass runs: every this many steps (default 1, every step; minimum 1). Only with an [audio preservation weight](setting:audio_preservation_weight) above 0, MiniMax H3 only.",
+  "topics": [
+   "minimax-h3"
+  ]
+ },
  "automagic_clip_threshold": {
-  "long": "How large an Automagic update may be before it is trimmed: the update's trust region. Default 1.0. Applies to Automagic 3, Automagic 4 and the Keel family.",
+  "long": "How large an Automagic update may be before it is trimmed: the update's trust region. Default 1.0. Applies to Automagic 3 and `keel3` / `keel3_fb`; Automagic 5 normalises every step to the same size instead.",
   "topics": [
    "optimizers-automagic",
    "optimizers"
   ]
  },
- "automagic_compile_slabs": {
-  "long": "For fine-tunes with Automagic 4, `keel` or `keel_fb` (not the `keel3` names): runs the large-weight update through torch.compile. About twice as fast on that part (measured -49 to -53% on an RTX 5090), for a few seconds of compiling at the start and about 90 MB more GPU memory. The results are the same. It needs Triton (Linux); without Triton or a GPU it runs as before. It has no effect on a LoRA. Off by default.",
+ "automagic_depth_rates": {
+  "long": "Automagic 5 and Keel 5 only. On, the optimizer adapts one learning rate for about the first 7/8 of the layers and another for the last 1/8 (more parts on a fine-tune). Off (default since 4.170.0, as in ai-toolkit, whose author found that separate rates could sink), it adapts a single rate for every layer (or one per layer type, with [Automagic lr groups](setting:automagic_groups) at `by_type`). The Monitor's Learning rate tile and chart show each rate. Which of the two trains a better LoRA has not been measured. You can change it when you resume a run: each part then starts at the middle of its layers' saved rates.",
+  "topics": [
+   "optimizers-automagic",
+   "optimizers"
+  ]
+ },
+ "automagic_momentum": {
+  "long": "Automagic 5 only (Keel ignores it). How much each step follows the updates before it. `0` (default) is off: each step follows its own gradient alone. `0.9` is ai-toolkit's value since 21 December 2026: the step is an average of about the last 10 updates, and the learning rate is judged against those 10 steps, not 64. Experimental: in two small synthetic tests it was better in one and worse in the other, and it has not been tried on a real model here, so race it against `0`. Race at full length: where it won, it was behind early on. The steps get smaller where the gradient is noisy, so the learning rates it settles on do not compare with those at `0`.",
   "topics": [
    "optimizers-automagic",
    "optimizers"
   ]
  },
  "automagic_groups": {
-  "long": "Whether Automagic and Keel use one learning rate for every layer (`single`, default) or one each for text-side layers (Krea's text fusion), attention, feed-forward and the rest (`by_type`). `by_type` keeps a small, slower group from being outvoted by the large ones; Fizgig trains Krea 2 that way, with a polarity history of 16. With Keel, use `single`: it beat `by_type` by 4.4 body points over 8 seeds on one body-only set (p = 0.03).",
+  "long": "Whether Automagic and Keel use one learning rate for every layer (`single`, default) or one each for text-side layers (Krea's text fusion), attention, feed-forward and the rest (`by_type`). `by_type` keeps a small, slower group from being outvoted by the large ones; Fizgig trains Krea 2 that way, with a polarity history of 16. With Keel, use `single`: it beat `by_type` by 4.4 body points over 8 seeds on one body-only set (p = 0.03). With [Separate rates by depth](setting:automagic_depth_rates) on, Automagic 5 and `keel5` split each group further.",
   "topics": [
    "optimizers-automagic",
    "optimizers"
   ]
  },
  "automagic_lr_reset": {
-  "long": "Each time the self-tuned rate reaches Max lr, it drops back to **Reset to** (or the start rate) and the run goes on: a saw-tooth. Off by default. Not measured yet. Applies to Automagic 3, Automagic 4 and Keel.",
+  "long": "Each time the self-tuned rate reaches Max lr, it drops back to **Reset to** (or the start rate) and the run goes on: a saw-tooth. Off by default. Not measured yet. Applies to Automagic 3, Automagic 5 and Keel (with Automagic 5, each pool of layers on its own).",
   "topics": [
    "optimizers-automagic",
    "optimizers"
@@ -93,43 +113,36 @@
    "optimizers"
   ]
  },
- "automagic_max_lr": {
-  "long": "The ceiling of the self-tuned learning rate. Default 1e-3. Keel climbs to it by about step 200. In a race over 8 seeds on one body-only set, 1e-3, 5e-4 and 3e-4 tied at 1000 steps, so keep the default or use 3e-4 for the gentlest setting at the same score. Upstream's rate ran into a 1e-3 ceiling by step 100 on a real Krea 2 LoRA and stayed there.",
+ "automagic_taper": {
+  "long": "For Automagic 3, Automagic 5 and Keel, which ignore the learning-rate schedule. The last share of the run over which the learning rate falls smoothly to [Taper to](setting:automagic_taper_to), so the weights settle: `0.25` is the last quarter of the steps. Default `0` (off). The fall starts from the rate the optimizer had when the taper begins. The optimizer goes on adapting, but it can only go lower than the taper, not above it. Useful mostly with a high Min lr, which the rate cannot go under by itself. It takes learning away from the last steps, so give the run enough of them: in a small synthetic test the taper ended level once learning had levelled off, and clearly behind while the model was still improving. A run that stops early never reaches it. Not measured on a real model: race it against 0, with [Drop the lowest after each round](setting:race_drop_lowest) off so every configuration reaches its taper.",
   "topics": [
    "optimizers-automagic",
    "optimizers"
   ]
  },
- "automagic_max_lr_change": {
-  "long": "The most the learning rate may move in one step, as a fraction: 0.05 is about 5%. Default 0.05, range 0.001 to 1. The signs that judge a step only arrive over the next polarity-history steps, so this bounds how far the rate can overshoot meanwhile. Automagic 4, `keel` and `keel_fb` only (not Automagic 3 or the `keel3` names); ai-toolkit's v4 had no such bound and raised the rate 1.6% a step on gradient noise.",
+ "automagic_taper_to": {
+  "long": "The learning rate the [late taper](setting:automagic_taper) ends on. `0` (default) means Min lr. A value below Min lr is allowed: Min lr then comes down with the taper, and only there. It must be below Max lr. A rate that is already lower when the taper begins is left where it is.",
+  "topics": [
+   "optimizers-automagic",
+   "optimizers"
+  ]
+ },
+ "automagic_max_lr": {
+  "long": "The ceiling of the self-tuned learning rate. Default 1e-3. The first Keel (on Automagic 4) climbed to it by about step 200. In a race over 8 seeds on one body-only set, 1e-3, 5e-4 and 3e-4 tied at 1000 steps, so keep the default or use 3e-4 for the gentlest setting at the same score. Upstream's rate ran into a 1e-3 ceiling by step 100 on a real Krea 2 LoRA and stayed there.",
   "topics": [
    "optimizers-automagic",
    "optimizers"
   ]
  },
  "automagic_min_lr": {
-  "long": "The floor of the self-tuned learning rate. Default 2e-5. A floor not below the learning rate drops to a fifth of the learning rate. Before 3.24.0 the floor was 1e-8, and the community saw the rate sink to 1e-5 and below and learning stop. Raise it if the rate keeps sinking; lowering it risks the same stall.",
+  "long": "The floor of the self-tuned learning rate. Default 2e-5. The default floor, when it is not below the learning rate, drops to a fifth of the learning rate; a floor you set yourself always holds (the rate then starts on it). Before 3.24.0 the floor was 1e-8, and the community saw the rate sink to 1e-5 and below and learning stop. Raise it if the rate keeps sinking; lowering it risks the same stall.",
   "topics": [
    "optimizers-automagic",
    "optimizers"
   ]
  },
  "automagic_polarity_history": {
-  "long": "How many steps of update signs the self-tuning optimizer remembers when it decides whether to raise or lower the rate. Default 8, range 2 to 64. At 8 the state is 1 byte per weight. A longer history reacts more slowly and averages more noise; Fizgig uses 16 for Krea 2 with `by_type` groups. Applies to Automagic 3, Automagic 4 and the Keel family.",
-  "topics": [
-   "optimizers-automagic",
-   "optimizers"
-  ]
- },
- "automagic_sensitivity_quantile": {
-  "long": "Automagic 4 (and `keel` and `keel_fb`) takes a smaller, Newton-like step for the most sensitive weights. Weights whose gradient power is above this share of the LoRA's elements count as sensitive. Default 0.9 (the top 10%; on Krea 2 the attention values and keys of the early blocks and the timestep path), range 0.05 to 1. Automagic 3 and the `keel3` names have no such cap and ignore it.",
-  "topics": [
-   "optimizers-automagic",
-   "optimizers"
-  ]
- },
- "automagic_vote": {
-  "long": "How the weights vote on raising or lowering the learning rate, for Automagic 4 (and `keel` and `keel_fb`; the `keel3` names do not use it). `graded` (default) uses the mean update sign squared minus the sign-flip rate: zero on noise, up on a trend, down on overshoot. It holds the rate on a noisy diffusion loss, climbs while there is signal and anneals after. `extremes` is Automagic 3's rule: only unanimous windows vote up and perfectly alternating ones down. Ostris' v4 rule raised the rate on noise; graded fixes that.",
+  "long": "How many steps of update signs the self-tuning optimizer remembers when it decides whether to raise or lower the rate. Default 8, range 2 to 64. At 8 the state is 1 byte per weight. A longer history reacts more slowly and averages more noise; Fizgig uses 16 for Krea 2 with `by_type` groups. Applies to Automagic 3 and `keel3` / `keel3_fb`; Automagic 5 and `keel5` keep no sign history.",
   "topics": [
    "optimizers-automagic",
    "optimizers"
@@ -245,7 +258,7 @@
   ]
  },
  "body_weight": {
-  "long": "How much the body counts in the combined likeness score. Default: 0.3. Minimum 0, step 0.1. The combined score is a weighted mix of the face score and the body score, with [Face weight (combined score)](setting:face_weight) at 0.7 by default. The best-checkpoint, stop and lookahead decisions follow this combined score. With the `keel_fb` or `keel3_fb` optimizer, set the face and body weights equal.",
+  "long": "How much the body counts in the combined likeness score. Default: 0.3. Minimum 0, step 0.1. The combined score is a weighted mix of the face score and the body score, with [Face weight (combined score)](setting:face_weight) at 0.7 by default. The best-checkpoint, stop and lookahead decisions follow this combined score. With the `keel5_fb` or `keel3_fb` optimizer, set the face and body weights equal.",
   "topics": [
    "likeness-probes",
    "optimizers"
@@ -625,10 +638,17 @@
   ]
  },
  "face_weight": {
-  "long": "How much the face counts in the combined likeness score. Default: 0.7. Minimum 0, step 0.1. The combined score mixes it with [Body weight (combined score)](setting:body_weight) (default 0.3). The best-checkpoint, stop and lookahead decisions follow this combined score. With the `keel_fb` or `keel3_fb` optimizer, set the face and body weights equal.",
+  "long": "How much the face counts in the combined likeness score. Default: 0.7. Minimum 0, step 0.1. The combined score mixes it with [Body weight (combined score)](setting:body_weight) (default 0.3). The best-checkpoint, stop and lookahead decisions follow this combined score. With the `keel5_fb` or `keel3_fb` optimizer, set the face and body weights equal.",
   "topics": [
    "likeness-probes",
    "optimizers"
+  ]
+ },
+ "ffn_chunk_rows": {
+  "long": "Experimental, MiniMax H3 models only (MiniMax H3, P-H3-Image and MiniMax-H3-Image). Default `0` (off); otherwise 256 to 65536 tokens, and 2048 is a start. Each main block's feed-forward then runs that many tokens at a time, and each piece is recomputed in the backward. The feed-forward's temporaries are the largest of a block (about 1.2 GB at 10k tokens and 4 GB on a long clip, in bf16), and chunked they are never all alive at once: less VRAM on long clips and large pictures, for one more pass of the feed-forward per step. The result is the same as without it (nvfp4 layers on the FP4 path differ slightly: each piece is scaled by its own largest value). It does nothing inside compiled blocks, in block-swapped blocks, or while Keel's face gain or Hull's region gains are on. Not measured on a GPU: compare the step time and peak VRAM with a run without it. Ported from AkaneTendo25's musubi-tuner.",
+  "topics": [
+   "memory-and-speed",
+   "minimax-h3"
   ]
  },
  "finetune": {
@@ -986,7 +1006,7 @@
   ]
  },
  "keel_band_weights": {
-  "long": "A multiplier on the step's update per noise band. Empty (default) is 1 everywhere. `identity` is a hump over the face bands, sigma 0.12 to 0.5. `subject` is a plateau over the face's and the body's bands alike, sigma 0.18 to 0.82, meant for `keel_fb` and `keel3_fb`. Or give one number per band, comma-separated (as many as Noise bands, all above 0).",
+  "long": "A multiplier on the step's update per noise band. Empty (default) is 1 everywhere. `identity` is a hump over the face bands, sigma 0.12 to 0.5. `subject` is a plateau over the face's and the body's bands alike, sigma 0.18 to 0.82, meant for `keel5_fb` and `keel3_fb`. Or give one number per band, comma-separated (as many as Noise bands, all above 0).",
   "topics": [
    "optimizers-keel",
    "optimizers"
@@ -1000,7 +1020,7 @@
   ]
  },
  "keel_body_weight": {
-  "long": "For `keel_fb` and `keel3_fb`: the weight of the body's tokens against the face's in the token gain. 1 (default) is equal; 0 is face only; range 0 to 4. It needs Face gain above 0: without it the `_fb` names differ from the plain versions by the consensus vote alone. Set the probes' face and body weights equal too.",
+  "long": "For `keel5_fb` and `keel3_fb`: the weight of the body's tokens against the face's in the token gain. 1 (default) is equal; 0 is face only; range 0 to 4. It needs Face gain above 0: without it the `_fb` names differ from the plain versions by the consensus vote alone. Set the probes' face and body weights equal too.",
   "topics": [
    "optimizers-keel",
    "optimizers"
@@ -1021,7 +1041,7 @@
   ]
  },
  "keel_consensus_mode": {
-  "long": "How the step's gradients vote on an element. `sign`: one vote per micro-batch, 1 byte per weight for the step. `magnitude`: votes weighted by gradient size, so a photo that says little about a weight barely votes, at 4 bytes per weight. `auto` (default): sign for `keel` and `keel3`, magnitude for `keel_fb` and `keel3_fb`. It only matters while the Consensus gate is above 0.",
+  "long": "How the step's gradients vote on an element. `sign`: one vote per micro-batch, 1 byte per weight for the step. `magnitude`: votes weighted by gradient size, so a photo that says little about a weight barely votes, at 4 bytes per weight. `auto` (default): sign for `keel5` and `keel3`, magnitude for `keel5_fb` and `keel3_fb`. It only matters while the Consensus gate is above 0.",
   "topics": [
    "optimizers-keel",
    "optimizers"
@@ -1035,7 +1055,7 @@
   ]
  },
  "keel_face_gain": {
-  "long": "Scales each LoRA pair's step by how much of its gradient comes from the face's tokens, against the median pair, so the weights that serve the face move more and the background's less. 0 (default) is off; try 0.5. It needs region maps with faces. `keel_fb` and `keel3_fb` measure the body's tokens too (Body weight). Not available on SDXL, LTX-2.3, LTX-2.5 or Wan 2.2 A14B (must stay 0).",
+  "long": "Scales each LoRA pair's step by how much of its gradient comes from the face's tokens, against the median pair, so the weights that serve the face move more and the background's less. 0 (default) is off; try 0.5. It needs region maps with faces. `keel5_fb` and `keel3_fb` measure the body's tokens too (Body weight). Not available on SDXL, LTX-2.3, LTX-2.5 or Wan 2.2 A14B (must stay 0).",
   "topics": [
    "optimizers-keel",
    "optimizers"
@@ -1064,6 +1084,13 @@
  },
  "keel_gauge_eps": {
   "long": "The gauge preconditioner's floor, as a fraction of the larger Gram's mean diagonal. Default 0.01, range 0.0001 to 1. The factor that is still small (`lora_up` starts at zero) is scaled by about the identity until it has grown. Raise it if the cautious mask's kept share in the log falls well under 1.",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_history": {
+  "long": "Keel 5 only (`keel5`, `keel5_fb`). Default `0` (off). It asks the [consensus gate](setting:keel_consensus)'s question over the last steps instead of inside one, so it also works at gradient accumulation 1: a weight whose updates kept pointing one way over about the last 64 steps takes its full step, and one that keeps flipping from photo to photo takes a smaller one, down to about 1 minus 0.9 times this value. It uses no extra memory. It is off for the first 64 steps, reaches full strength at step 128, and starts over after a lookahead pull. The log shows the mean gate every 250 steps. Not measured on a real model: in two small synthetic tests it learned a little slower at first and ended level, so race it against 0 before you rely on it. 0.5 is a start.",
   "topics": [
    "optimizers-keel",
    "optimizers"
@@ -1253,7 +1280,7 @@
   ]
  },
  "likeness_lr_control": {
-  "long": "Experimental. Lets the probe trend move the learning rate within limits: the rate is scaled by a multiplier (0.5x to 2x by default) that goes up while the likeness score rises and down when it falls, each time by more than the noise band. Default: off. Needs the likeness probes. Refused with the Hull and ProdigyPlus optimizers. With the automagic4 optimizer its own controller may pull the rate back. It follows ArcFace, not the gold scorer. No gain in the one test: the rate climbed to 2x and it read 30.4 combined on one seed of one small Krea 2 set, level with plain and below its own base. Limits: [Min factor](setting:likeness_lr_min), [Max factor](setting:likeness_lr_max); change per decision: [Step](setting:likeness_lr_step).",
+  "long": "Experimental. Lets the probe trend move the learning rate within limits: the rate is scaled by a multiplier (0.5x to 2x by default) that goes up while the likeness score rises and down when it falls, each time by more than the noise band. Default: off. Needs the likeness probes. Refused with the Hull and ProdigyPlus optimizers. With an Automagic or Keel optimizer its own controller may pull the rate back. It follows ArcFace, not the gold scorer. No gain in the one test: the rate climbed to 2x and it read 30.4 combined on one seed of one small Krea 2 set, level with plain and below its own base. Limits: [Min factor](setting:likeness_lr_min), [Max factor](setting:likeness_lr_max); change per decision: [Step](setting:likeness_lr_step).",
   "topics": [
    "likeness-probes",
    "optimizers"
@@ -1687,7 +1714,7 @@
   ]
  },
  "optimizer": {
-  "long": "Picks the optimizer: the rule that decides how far each weight moves on every step. The starting choice is `adamw8bit` (AdamW with 8-bit state). A config that names no optimizer uses `adamw`, which keeps full-precision state. Others: `adafactor` (smaller state, the fine-tune choice), `came`, `muon`, `normuon`, `automagic3`, `automagic4`, `keel`, `keel_fb`, `keel3`, `keel3_fb`, `hull` and `prodigyplus`. The self-tuning ones find their own learning rate. Which one reaches likeness first is not measured for most of them, so race them (not `prodigyplus`, which cannot be raced). `normuon` is experimental and untested, `came` has not run in real training, and `keel3` and `keel3_fb` have never run on a real model. `keel_fb`, `keel3_fb` and `hull` are refused on SDXL, LTX-2.3, LTX-2.5 and Wan 2.2 A14B.",
+  "long": "Picks the optimizer: the rule that decides how far each weight moves on every step. The starting choice is `adamw8bit` (AdamW with 8-bit state). A config that names no optimizer uses `adamw`, which keeps full-precision state. Others: `adafactor` (smaller state, the fine-tune choice), `came`, `muon`, `normuon`, `automagic3`, `automagic5`, `keel5`, `keel5_fb`, `keel3`, `keel3_fb`, `hull` and `prodigyplus`. The self-tuning ones find their own learning rate. Which one reaches likeness first is not measured for most of them, so race them (not `prodigyplus`, which cannot be raced). `normuon` is experimental and untested, `came` has not run in real training, and `automagic5` (experimental in ai-toolkit too), `keel5`, `keel5_fb`, `keel3` and `keel3_fb` have not been raced yet. `automagic4`, `keel` and `keel_fb` were removed in 4.159.0: a config naming one loads as `automagic5`, `keel5` or `keel5_fb`. `keel5_fb`, `keel3_fb` and `hull` are refused on SDXL, LTX-2.3, LTX-2.5 and Wan 2.2 A14B.",
   "topics": [
    "optimizers"
   ]
@@ -1706,7 +1733,7 @@
   ]
  },
  "per_image_lr": {
-  "long": "Acts on the loss watch's verdicts: lowers the learning rate of pictures that are stuck or learned. Default: off. A stuck picture's rate is multiplied by 0.5, then 0.25; an exhausted one by 0.6. Not with the automagic3 or automagic4 optimizers (it is turned off with a warning). The healthy pictures' multiplier is [Healthy multiplier](setting:loss_watch_healthy_mult). Turning it on starts the loss watch by itself. With a batch size above 1, gradient accumulation, several GPUs or a fine-tune that steps in the backward pass, it weights the loss instead of changing the learning rate. The ProdigyPlus optimizer refuses it.",
+  "long": "Acts on the loss watch's verdicts: lowers the learning rate of pictures that are stuck or learned. Default: off. A stuck picture's rate is multiplied by 0.5, then 0.25; an exhausted one by 0.6. Not with the Automagic or Keel optimizers (it is turned off with a warning). The healthy pictures' multiplier is [Healthy multiplier](setting:loss_watch_healthy_mult). Turning it on starts the loss watch by itself. With a batch size above 1, gradient accumulation, several GPUs or a fine-tune that steps in the backward pass, it weights the loss instead of changing the learning rate. The ProdigyPlus optimizer refuses it.",
   "topics": [
    "likeness-probes",
    "optimizers"
@@ -2809,7 +2836,7 @@
   ]
  },
  "turbo_lora": {
-  "long": "A step-distilled LoRA used only to render samples and probes, never in training. Auto (default) downloads the model's own, at CFG 1: MOSS-Image 12 steps; Krea 2, Qwen-Image 2.1, MiniMax H3, SDXL and Ideogram 4 (a new setup starts with none) 8 steps; FIBO 2.0, FLUX.2 Klein 9B and Wan 2.2 A14B (the Lightning pair) 4 steps; LTX-2.3 and LTX-2.5 8 steps. The other models have none; Ideogram 4.6 renders in 12 steps at CFG 1 by itself. Or give a `.safetensors` path, or pick none.",
+  "long": "A step-distilled LoRA used only to render samples and probes, never in training. Auto (default) downloads the model's own, at CFG 1: MOSS-Image 12 steps; Krea 2, Qwen-Image 2.1, MiniMax H3, SDXL and Ideogram 4 (a new setup starts with none) 8 steps; FIBO 2.0 and Wan 2.2 A14B (the Lightning pair) 4 steps; LTX-2.3 and LTX-2.5 8 steps. The other models have none; Ideogram 4.6 renders in 12 steps at CFG 1 by itself. Or give a `.safetensors` path, or pick none.",
   "topics": [
    "turbo-lora"
   ]

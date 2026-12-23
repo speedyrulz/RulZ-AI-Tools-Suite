@@ -5,7 +5,7 @@ import { existsSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { cleanAccelerator } from '@shared/accelerator'
-import { findApp } from '@shared/catalog'
+import { CATALOG, findApp } from '@shared/catalog'
 import {
   cleanLaunchData,
   isSendData,
@@ -22,9 +22,11 @@ import {
 import type { SendQuestion } from '@shared/sendTo'
 import { SETTINGS_SPEC } from '@shared/settingsSpec'
 import type { Settings, ThemeName } from '@shared/types'
-import { AppManager } from './apps'
+import { AppManager, FIRST_LOOK_MS } from './apps'
 import { backgroundLockData, isBackgroundMode, sentInBackground, showAtStart } from './backgroundMode'
 import { checkToken, rateLimitStatus, setFetch, setToken, tokenState } from './github'
+import { Flow } from './flow'
+import { setUpWorkflows, type Workflows } from './flowWindow'
 import { GitHubTokenSettings, GitHubTokenStore } from './githubToken'
 import { createKeyStores } from './keys'
 import { broadcast, handle } from './ipc'
@@ -48,7 +50,7 @@ import { TrayIcon } from './trayIcon'
 import { UsageStore } from './usage'
 import { demoRentals, VastApi, type Timers } from './vastApi'
 import { machineListPath, readMachines, setIgnored } from './vastMachines'
-import { cleanWindowState, quitAfterFlush, startBounds, trackWindowState, type StartBounds } from './windowState'
+import { cleanWindowState, createCoverState, quitAfterFlush, startBounds, trackWindowState, type StartBounds } from './windowState'
 
 const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
 
@@ -189,9 +191,21 @@ async function main(): Promise<void> {
     jumpList?.schedule()
     trayIcon?.schedule()
   }
+  // The workflow runner (docs/workflow-runner.md) is started with this program. Its window comes later.
+  const flow: Flow = new Flow({
+    userData,
+    program: process.execPath,
+    runner: join(__dirname, 'runner.js'),
+    installed: (id) => store.getInstalled(id),
+    isBusy: (id) => apps.isBusy(id),
+    isHeld: (id) => apps.holdsWorkflows(id)
+  })
+  /** The Workflows window and its pictures, IPC and notices (flowWindow.ts); made once the notifications are set up. */
+  let workflows: Workflows | null = null
   const apps = new AppManager({
     store,
     usage,
+    workflowBlocks: (id) => flow.blocks(id),
     catalogDir,
     // Not in a dev run (unless RULZ_CATALOG_CACHE=1): a fetched copy would hide edits made to catalog/ here.
     catalogCacheDir: app.isPackaged || process.env.RULZ_CATALOG_CACHE === '1' ? join(userData, 'catalog-cache') : undefined,
@@ -245,6 +259,8 @@ async function main(): Promise<void> {
   // screenshot URLs carry only keeps Chromium from showing an old picture; it isn't part of the file name.
   protocol.handle('rulz', (req) => {
     const url = new URL(req.url)
+    // rulz://flow/...: the pictures of a workflow's steps, for the Workflows window (flowFiles.ts findPicture).
+    if (url.host === 'flow') return workflows ? workflows.picture(req.url) : new Response('Not found', { status: 404 })
     let rel: string
     try {
       rel = decodeURIComponent(url.pathname).replace(/^\/+/, '')
@@ -407,6 +423,26 @@ async function main(): Promise<void> {
     warnIdle: () => store.getSettings().warnIdleRentals !== false
   })
 
+  // ---- The Workflows window (flowWindow.ts): opened from the launcher's Workflows button or a notice of a run ----
+  workflows = setUpWorkflows({
+    isDev,
+    userData,
+    documents: app.getPath('documents'),
+    flow,
+    jobApps: () => CATALOG.flatMap((a) => (a.jobs ? [{ id: a.id, name: a.name, kinds: a.jobs.kinds }] : [])),
+    installed: (id) => store.getInstalled(id),
+    isBusy: (id) => apps.isBusy(id),
+    launch: async (id) => {
+      await apps.launch(id)
+    },
+    notify: showNotification,
+    log
+  })
+  // A run that waits for the user, is done or failed is told while the launcher runs (a test run that writes nothing
+  // tells nothing).
+  if (sysMode !== 'off') workflows.startNotices()
+  handle('workflows:open', () => workflows?.open())
+
   // ---- Job notes: the apps leave a note when a long job ends; a notification and the news list follow (jobNews.ts) ----
   // The installed launcher on its normal profile reads the contract's folder. Any other run has a folder of its own
   // (a dev run's userData can be the real profile), and a run that must write nothing ('off') has none.
@@ -514,6 +550,10 @@ async function main(): Promise<void> {
 
   const mainVisible = (): boolean =>
     !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()
+  /** Other windows cover the launcher completely, as its page last said ('window:covered'). */
+  const cover = createCoverState()
+  /** The running apps are looked for, one PowerShell every 10 seconds, only while the window can be seen. */
+  const syncWatching = (): void => apps.setWatching(mainVisible() && !cover.get())
 
   /** Once, for a window start and a tray start alike (not for a headless start from the jump list until it opens the window). */
   const interactive = (): void => {
@@ -621,9 +661,22 @@ async function main(): Promise<void> {
     }
   })
 
-  handle('apps:list', () => apps.views())
+  /**
+   * Looks at the installed apps' files first (bounded: a drive or share that does not answer gives up after a few seconds),
+   * for the handlers that read a card's `missing`. The views themselves never wait for the disk.
+   */
+  const looked = (): Promise<void> => apps.lookAtInstalls().catch(() => undefined)
+  handle('apps:list', async () => {
+    // The page shows nothing until this answers, so it does not wait for a drive that is slow or off: when the look then
+    // finds something else, the views are sent again (apps:changed, which the page listens to before it asks).
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([looked(), new Promise<void>((resolve) => (timer = setTimeout(resolve, FIRST_LOOK_MS)))])
+    clearTimeout(timer)
+    return apps.views()
+  })
   handle('apps:refresh', async () => {
     await apps.refreshLatest(true)
+    await looked()
     return apps.views()
   })
   handle('apps:markSeen', (id) => apps.markSeen(id))
@@ -690,12 +743,16 @@ async function main(): Promise<void> {
     trash: (path) => shell.trashItem(path),
     open: (path) => shell.openPath(path),
     setLock: (on) => apps.setLock('cleanup', on),
+    workflowBlocks: (id) => flow.blocks(id),
     env: process.env,
     home: homedir(),
     emitRow: (row) => broadcast('maintenance:row', row),
     emitProgress: (p) => broadcast('maintenance:diskProgress', p)
   })
-  handle('maintenance:check', () => maintenance.check())
+  handle('maintenance:check', async () => {
+    await looked()
+    return maintenance.check()
+  })
   handle('maintenance:report', (rows) => maintenance.report(rows))
   handle('maintenance:diskCached', () => maintenance.cachedDisk())
   handle('maintenance:diskMeasure', () => maintenance.measureDisk())
@@ -717,6 +774,7 @@ async function main(): Promise<void> {
     anyBusy: () => apps.busyFor('settings'),
     setLock: (on) => apps.setLock('settings', on),
     holdLaunch: (ids) => apps.holdLaunch(ids),
+    workflowBlocks: (id) => flow.blocks(id),
     saveDialog: async (name) => {
       const r = await dialog.showSaveDialog(mainWindow!, {
         title: 'Save your settings',
@@ -736,16 +794,38 @@ async function main(): Promise<void> {
     },
     log
   })
-  handle('settingsBackup:save', () => settingsBackup.backup())
-  handle('settingsBackup:open', () => settingsBackup.preview())
-  handle('settingsBackup:check', (confirmId) => settingsBackup.check(confirmId))
-  handle('settingsBackup:restore', (confirmId, choices) => settingsBackup.restore(confirmId, choices))
-  handle('settingsBackup:undoView', () => settingsBackup.undoView())
-  handle('settingsBackup:undo', (confirmId, closedByOwner) => settingsBackup.undo(confirmId, closedByOwner))
+  handle('settingsBackup:save', async () => {
+    await looked()
+    return settingsBackup.backup()
+  })
+  handle('settingsBackup:open', async () => {
+    await looked()
+    return settingsBackup.preview()
+  })
+  handle('settingsBackup:check', async (confirmId) => {
+    await looked()
+    return settingsBackup.check(confirmId)
+  })
+  handle('settingsBackup:restore', async (confirmId, choices) => {
+    await looked()
+    return settingsBackup.restore(confirmId, choices)
+  })
+  handle('settingsBackup:undoView', async () => {
+    await looked()
+    return settingsBackup.undoView()
+  })
+  handle('settingsBackup:undo', async (confirmId, closedByOwner) => {
+    await looked()
+    return settingsBackup.undo(confirmId, closedByOwner)
+  })
   handle('apps:log', (id) => apps.getLog(id))
 
+  handle('window:covered', (covered) => {
+    cover.set(covered)
+    syncWatching()
+  })
+
   // The Rentals page. What comes from the window is checked in rentals.ts (ids, the confirm id); none of these throws.
-  handle('rentals:state', () => rentals.state())
   handle('rentals:refresh', () => rentals.refresh())
   handle('rentals:watch', (open) => {
     rentals.setVisible(mainVisible())
@@ -778,12 +858,15 @@ async function main(): Promise<void> {
       // Installs the update this process found on GitHub; the window only says which one.
       const known = offeredUpdate(u.tag)
       if (!known) throw new Error('Check for updates again, then update.')
+      // No workflow is started from here on: the setup would end it.
+      flow.hold(true)
       await installSelfUpdate(known, (f) => broadcast('self:progress', f), () => {
         // (asked before the download and again before the updater starts: it ends in a quit)
         if (rentals.destroyRunning()) throw new Error('A vast.ai instance is still being destroyed. Update the launcher when that is done.')
         return apps.activeJobNames()
-      })
+      }, () => flow.running())
     } catch (e) {
+      flow.hold(false)
       broadcast('self:progress', -1)
       throw e
     }
@@ -883,28 +966,38 @@ async function main(): Promise<void> {
     )
     const win = createWindow(theme, start)
     mainWindow = win
+    cover.reset()
     win.once('ready-to-show', () => {
       windowShown = true
     })
-    // The running apps are looked for only while the window can be seen (not hidden to the tray, minimized or closed).
-    // The Rentals page's reads likewise.
+    // The running apps are looked for only while the window can be seen (not hidden to the tray, minimized, covered or
+    // closed). The Rentals page's reads likewise, except that a covered window goes on.
     const watch = (): void => {
-      apps.setWatching(!win.isDestroyed() && win.isVisible() && !win.isMinimized())
+      syncWatching()
       rentals.setVisible(mainVisible())
     }
-    win.on('show', watch)
+    const uncovered = (): void => {
+      cover.reset()
+      watch()
+    }
+    win.on('show', uncovered)
     win.on('hide', watch)
     win.on('minimize', watch)
-    win.on('restore', watch)
+    win.on('restore', uncovered)
+    win.on('focus', uncovered)
     win.on('closed', () => {
       apps.setWatching(false)
       rentals.setVisible(false)
       rentals.watch(false)
     })
     // A page that was reloaded or crashed never says that it was left. (did-navigate, not did-start-navigation: that
-    // one also comes for a link that is then opened in the browser instead.)
-    win.webContents.on('did-navigate', () => rentals.watch(false))
-    win.webContents.on('render-process-gone', () => rentals.watch(false))
+    // one also comes for a link that is then opened in the browser instead.) Nor that it is not covered any more.
+    const pageGone = (): void => {
+      rentals.watch(false)
+      uncovered()
+    }
+    win.webContents.on('did-navigate', pageGone)
+    win.webContents.on('render-process-gone', pageGone)
     // (The start-up work, finding installs and the update check, runs in `interactive`, once.)
     win.on('close', (e) => {
       // With the tray: hidden, and nothing is asked (nothing is quitting). Without it, or on the real quit: as before.
@@ -918,6 +1011,8 @@ async function main(): Promise<void> {
     // Closed for real (the tray off, or a real quit): the quick-launch box goes too, so no window keeps a launcher
     // without its main window running. In 'closed', not 'close': the question above may still keep the window.
     win.on('closed', () => quickBox.destroy())
+    // The Workflows window likewise (its runs go on: the runner is a program of its own).
+    win.on('closed', () => workflows?.close())
     // An open Send to question likewise. Its owner still counts as a window, so the quit does not come by itself.
     win.on('closed', () => {
       sendTo.close()
@@ -942,6 +1037,7 @@ async function main(): Promise<void> {
   app.on('will-quit', () => {
     rentals.dispose()
     jobNews.dispose()
+    workflows?.dispose()
     sendTo.close()
     quickKey.stop()
     try {

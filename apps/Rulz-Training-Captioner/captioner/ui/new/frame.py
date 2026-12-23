@@ -7,7 +7,7 @@ arranges the window's controls and gives them back in ``teardown``, so a look sw
 """
 from PySide6.QtCore import QEvent, QObject, QPoint, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QKeySequence, QPainter, QPen, QShortcut
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel,
                                QMenu, QMenuBar, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QStackedWidget,
                                QStatusBar, QToolButton, QVBoxLayout, QWidget)
 
@@ -22,6 +22,9 @@ LEFT_W, LEFT_W_NARROW, NARROW_BELOW, FOLDED_W = 380, 340, 1456, 56
 SIDE_W = 440
 SIDE_W_SETTINGS = 560  # its forms need more room than the other panels
 POLL_MS = 250
+CHECK_MS = 150   # during a run, a big selection is looked through for flagged captions at most this often
+CHECK_AT_ONCE = 500  # ...and one of this size or less right away
+VAST_POLLS = 12  # Activity reads the vast.ai runs again every so many polls (3 seconds)
 SIDES = ("activity", "tags", "log", "settings", "help")
 SIDE_TITLES = {"activity": "Activity", "tags": "Tags and words", "log": "Log", "settings": "Settings", "help": "Help"}
 CHIPS = (("all", "All"), ("missing", "Missing"), ("captioned", "Captioned"), ("review", "Review"), ("failed", "Failed"))
@@ -182,6 +185,8 @@ class _Keys(QObject):
         t = ev.type()
         if t in (QEvent.ShortcutOverride, QEvent.KeyPress) and ev.key() == Qt.Key_Escape and not ev.modifiers():
             f = self.frame
+            if QApplication.activePopupWidget() is not None:
+                return False  # Esc closes the open menu or list first
             if f.side_name and not f.side.isHidden():
                 focus = QApplication.focusWidget() or obj
                 if isinstance(focus, QWidget) and (focus is f.side or f.side.isAncestorOf(focus)):
@@ -195,6 +200,16 @@ class _Keys(QObject):
         return False
 
 
+class _NoWheel(QObject):
+    """The wheel over a number or list without the focus scrolls the page instead of changing the value."""
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.Wheel and not obj.hasFocus():
+            ev.ignore()  # goes on to the scroll area
+            return True
+        return False
+
+
 class NewFrame(QObject):
     new = True
     side_changed = Signal(str)
@@ -205,6 +220,7 @@ class NewFrame(QObject):
         self.page = style.PAGE
         self.side_name = ""
         self.folded = bool(window.s.get("prompt_folded", False))
+        self.polls = 0
         self.icons = []  # [button, lucide name, colour name]
         self._taken = []  # the window's controls this frame holds
 
@@ -262,9 +278,15 @@ class NewFrame(QObject):
         self.poll = QTimer(self, interval=POLL_MS)
         self.poll.timeout.connect(self._poll)
         self.poll.start()
+        # Qt tells of every group of cards that leaves the selection by itself, thousands for one Remove or one filter:
+        # the bar is brought up to date once they are done
+        self.sel_timer = QTimer(self, singleShot=True, interval=0)
+        self.sel_timer.timeout.connect(self._selection_changed)
+        self.check_timer = QTimer(self, singleShot=True, interval=CHECK_MS)
+        self.check_timer.timeout.connect(self._show_checked)
         self.sel_model = w.grid.selectionModel()
-        self.sel_model.selectionChanged.connect(self._selection_changed)
-        w.proxy.modelReset.connect(self._selection_changed)
+        self.sel_model.selectionChanged.connect(self._selection_moved)
+        w.proxy.modelReset.connect(self._selection_moved)
         self._paint_icons()
         self._fit()
         self.stats_changed()
@@ -273,6 +295,7 @@ class NewFrame(QObject):
         after, w._side_after = getattr(w, "_side_after", ""), ""
         if after:
             self.open_side(after)
+            w._settings_draft = None  # only for this rebuild: opened later, Settings shows the settings in use
         else:
             w.grid.setFocus(Qt.OtherFocusReason)  # start on the content, as the old look does
 
@@ -421,6 +444,8 @@ class NewFrame(QObject):
         w.skip.setObjectName("switch")
         w.skip.setText("Skip captioned images")
         w.skip.setToolTip("Images that already have a caption are left as they are")
+        w.revise.setObjectName("switch")
+        w.revise.setText("Revise captions")
         scroll.setWidget(inner)
         inner.show()
         self._taken.append(inner)
@@ -605,15 +630,17 @@ class NewFrame(QObject):
         v.addStretch(1)
 
     def _build_settings(self):
-        """Made again each time Settings opens, from the settings in use: today's tabs as sections, Apply, then the
-        Look section (applied at once)."""
+        """Made again each time Settings opens, from the settings in use (or, when Light mode or Page size made the
+        frame again, from the fields as they were): today's tabs as sections, Apply, then the Look section (applied
+        at once)."""
         lay = self.side_pages["settings"].layout()
         while lay.count():
             item = lay.takeAt(0)
             if item.widget() is not None:
                 item.widget().deleteLater()
         v = self._scroll_page("settings")
-        self.settings_form = SettingsForm(self.w.current_settings(), sections=True)
+        self.settings_form = SettingsForm(getattr(self.w, "_settings_draft", None) or self.w.current_settings(),
+                                          sections=True)
         v.addWidget(self.settings_form)
         row = QHBoxLayout()
         self.settings_apply = _button("Apply", self._apply_settings, "primary")
@@ -639,6 +666,10 @@ class NewFrame(QObject):
         row.addWidget(box)
         row.addStretch(1)
         v.addLayout(row)
+        no_wheel = _NoWheel(self.settings_form)
+        for c in (*self.settings_form.findChildren(QAbstractSpinBox), *self.settings_form.findChildren(QComboBox), box):
+            c.setFocusPolicy(Qt.StrongFocus)  # the wheel does not give it the focus either
+            c.installEventFilter(no_wheel)
         self.old_btn = old = _button("Back to the old UI", self._back_to_old)
         old.setToolTip("The menus, toolbar and docks of 2.3.0. Its toolbar has Try the new UI to come back.")
         row = QHBoxLayout()
@@ -648,6 +679,7 @@ class NewFrame(QObject):
         v.addStretch(1)
 
     def _apply_settings(self):
+        self.settings_form.s = self.w.current_settings()  # what is not in the form may have changed since it opened
         self.w.apply_settings(self.settings_form.result_settings())
         self.show_note("Settings applied")
 
@@ -743,20 +775,33 @@ class NewFrame(QObject):
         self.sub.setText(w.stats.text() if n else "No images yet")
         self.grid_stack.setCurrentWidget(self.empty if n == 0 else w.grid)
 
+        if not w.a_stop.isEnabled():  # a run's end looks at it too (_poll), not each of its captions
+            self._show_checked()
+
+    def _show_checked(self):
+        w = self.w
+        self.sel_buttons["checked"].setVisible(w.model.review > 0 and any(w.model.items[r].get("issues")
+                                                                          for r in w._selected_rows()))
+
     def _chip_from_filter(self, i):
         b = self.chips.button(i)
         if b is not None and not b.isChecked():
             b.setChecked(True)
 
-    def _selection_changed(self, *_):
+    def _selection_moved(self, *_):
+        if not self.sel_timer.isActive():
+            self.sel_timer.start()
+
+    def _selection_changed(self):
         w = self.w
-        n = len(w.grid.selectionModel().selectedIndexes())
+        n = sum(g.height() for g in w.grid.selectionModel().selection())
         self.sel_bar.setVisible(n > 0)
         self.sel_count.setText(f"{n:,} selected")
-        if n:
-            rows = w._selected_rows()
-            self.sel_buttons["checked"].setVisible(any(w.model.items[r].get("issues") for r in rows))
         busy = w.a_stop.isEnabled()
+        if n and (n <= CHECK_AT_ONCE or not busy):
+            self._show_checked()
+        elif n and not self.check_timer.isActive():  # each caption of a run may take its card out of the selection
+            self.check_timer.start()
         for key in ("caption", "clear", "remove"):
             self.sel_buttons[key].setEnabled(not busy)
 
@@ -771,13 +816,18 @@ class NewFrame(QObject):
 
     def show_note(self, text, ms=2500):
         self.note.setText(text)
-        QTimer.singleShot(ms, lambda: self.note.text() == text and self.note.setText(""))
+        QTimer.singleShot(ms, lambda: self.w.frame is self and self.note.text() == text and self.note.setText(""))
+
+    def _servers_alive(self):
+        """How many local servers run. ServerManager.running() is about all of them: one that died leaves the others
+        and their graphics memory."""
+        return sum(p.poll() is None for p, _ in list(self.w.servers.procs))
 
     def _poll(self):
         """The run, the servers and undo change in many places: the frame looks at them a few times a second."""
         w = self.w
         running = w.a_stop.isEnabled()
-        servers = w.servers.running()
+        servers = self._servers_alive() > 0
         self.ring.set_state(running, w.progress.value(), w.progress.maximum() if running else 0, servers)
         if self.stop_btn.isHidden() == running:
             self.caption_split.setVisible(not running)
@@ -788,7 +838,8 @@ class NewFrame(QObject):
         self.undo.setToolTip(f"{w.a_undo.text()} (Ctrl+Z)")
         self.redo.setToolTip(f"{w.a_redo.text()} (Ctrl+Y)")
         if self.side_name == "activity" and not self.side.isHidden():
-            self._refresh_activity()
+            self.polls += 1  # the vast.ai runs are read from their files: every few seconds is enough
+            self._refresh_activity(full=self.polls % VAST_POLLS == 0)
 
     def _refresh_activity(self, full=False):
         w = self.w
@@ -813,11 +864,11 @@ class NewFrame(QObject):
         self.act_fail.setText(", ".join(fails) + ". The log has the details." if fails else "")
         self.act_fail.setVisible(bool(fails))
         self.act_stop.setEnabled(running)
-        on = w.servers.running()
-        self.act_servers.setText(f"{len(w.servers.endpoints)} local server(s) loaded." if on else
+        on = self._servers_alive()
+        self.act_servers.setText(f"{on} local server(s) loaded." if on else
                                  "No local server is loaded. They start with the first run, or here.")
-        self.act_start_srv.setEnabled(w.a_start_srv.isEnabled() and not on)
-        self.act_stop_srv.setEnabled(on)
+        self.act_start_srv.setEnabled(w.a_start_srv.isEnabled() and not w.servers.running())
+        self.act_stop_srv.setEnabled(on > 0)
         if full:
             try:
                 runs = vast.open_runs()  # the app's own run files: no call to vast.ai
@@ -826,12 +877,6 @@ class NewFrame(QObject):
             self.act_vast.setText(f"{len(runs)} open run(s): download their captions or destroy them."
                                   if runs else "No open Caption on vast.ai run.")
             self.act_vast_btn.setEnabled(bool(runs))
-
-    def retheme(self):
-        """Light or dark: the frame is made again (its icons are drawn in the theme's colours), keeping the side
-        panel that was open."""
-        self.w._side_after = self.side_name
-        QTimer.singleShot(0, lambda: self.w.frame is self and self.w._install_frame(True))
 
     def _paint_icons(self):
         c = dict(theme.colors())
@@ -873,14 +918,18 @@ class NewFrame(QObject):
     # ------------------------------------------------------------------ taking it down
     def teardown(self):
         w = self.w
-        self.poll.stop()
+        if self.side_name == "settings" and not self.side.isHidden():  # edits not applied yet: see build()
+            w._settings_draft = self.settings_form.result_settings()
+            w._side_after = "settings"  # two rebuilds in a row: the panel, and with it the draft, is taken up again
+        for t in (self.poll, self.sel_timer, self.check_timer):
+            t.stop()
         for a in w.all_actions():
             w.removeAction(a)
         QApplication.instance().removeEventFilter(self.keys)
         self.root.removeEventFilter(self)
         for sig, slot in ((w.filter_box.currentIndexChanged, self._chip_from_filter),
-                          (self.sel_model.selectionChanged, self._selection_changed),
-                          (w.proxy.modelReset, self._selection_changed),
+                          (self.sel_model.selectionChanged, self._selection_moved),
+                          (w.proxy.modelReset, self._selection_moved),
                           (w.statusBar().messageChanged, self._status)):
             try:
                 sig.disconnect(slot)
@@ -890,10 +939,13 @@ class NewFrame(QObject):
         w.skip.setObjectName("")
         w.skip.setText("Skip images that already have a caption")
         w.skip.setToolTip("")
+        w.revise.setObjectName("")
+        w.revise.setText("Revise existing captions")
         w.search.setPlaceholderText("Search captions / names")
         w.search.setMinimumWidth(0)
         w.prompt_widget.setObjectName("")
         w.prompt_widget.layout().setContentsMargins(self._prompt_margins)
+        self.left_scroll.takeWidget()  # else it goes on resizing the prompt panel, against the next frame's
         for c in self._taken:
             c.setParent(None)
         w.takeCentralWidget()

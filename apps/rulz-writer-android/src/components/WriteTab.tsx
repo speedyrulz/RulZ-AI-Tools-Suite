@@ -1,8 +1,9 @@
 import { ChevronLeft, ChevronRight, History, ListTree, Redo2, Smartphone, Sparkles, Undo2, Volume2 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { findScene } from '@shared/novelOutline'
 import { wordCount } from '@shared/novelText'
+import { copyText } from '../lib/clipboard'
 import { cn, formatNumber } from '../lib/format'
 import { neighbourScene, scenePath } from '../lib/outlineOps'
 import { NO_VOICE_MESSAGE, startReading, textToRead } from '../lib/speech'
@@ -18,10 +19,27 @@ import { HistorySheet } from './HistorySheet'
 import { JobsPill } from './JobCards'
 import { ReadAloud } from './ReadAloud'
 import { WhyOff } from './NeedsComputer'
-import { copyText } from './WaitingTexts'
 import { Button, Field, IconButton, Sheet, Textarea } from './ui'
 
 let lastAlternatives = 1
+
+/** The scene as it was when Write with AI was opened: the selection only fits this very text. */
+type SceneSnapshot = EditorSnapshot & { folder: string; path: string }
+
+/**
+ * What to send when Start is tapped, or null when the text on screen is not the one the selection was made in (it was
+ * changed on the computer meanwhile). The base hash is read again: a save may have finished while the sheet was open.
+ */
+export function snapshotNow(snap: SceneSnapshot, b: { folder: string; path: string; text: string; baseHash: string } | null): EditorSnapshot | null {
+  if (!b || b.folder !== snap.folder || b.path !== snap.path || b.text !== snap.text) return null
+  return { ...snap, baseHash: b.baseHash }
+}
+
+/** The words of a text. Counted a moment after the key is on screen, and only when the text is another one. */
+function WordCount({ text }: { text: string }) {
+  const counted = useDeferredValue(text)
+  return useMemo(() => formatNumber(wordCount(counted)), [counted])
+}
 
 /** The scene editor with the AI actions under it. */
 export function WriteTab() {
@@ -40,7 +58,7 @@ export function WriteTab() {
   const ta = useRef<HTMLTextAreaElement>(null)
   /** The last selection seen in the text (kept because tapping a button can collapse the live one). */
   const sel = useRef<{ path: string; start: number; end: number } | null>(null)
-  const [snap, setSnap] = useState<EditorSnapshot | null>(null)
+  const [snap, setSnap] = useState<SceneSnapshot | null>(null)
   const [historyOpen, setHistoryOpen] = useState(false)
 
   const found = state && sceneId ? findScene(state.outline, sceneId) : null
@@ -79,7 +97,7 @@ export function WriteTab() {
     const clamp = (n: number): number => Math.max(0, Math.min(n, b.text.length))
     const live = el && el.selectionEnd > el.selectionStart ? { start: el.selectionStart, end: el.selectionEnd } : null
     const pick = live ?? (seen && seen.end > seen.start ? seen : null) ?? { start: el?.selectionStart ?? b.text.length, end: el?.selectionEnd ?? b.text.length }
-    setSnap({ text: b.text, baseHash: b.baseHash, selectionStart: clamp(pick.start), selectionEnd: clamp(pick.end) })
+    setSnap({ folder: b.folder, path: b.path, text: b.text, baseHash: b.baseHash, selectionStart: clamp(pick.start), selectionEnd: clamp(pick.end) })
   }
 
   /** Reads the selection if there is one, else the whole scene, as the text is now. */
@@ -100,7 +118,7 @@ export function WriteTab() {
         <div className="min-w-0 flex-1">
           <div className="truncate text-[16px] font-medium">{scene.title}</div>
           <div className="truncate text-[12.5px] text-faint">
-            {chapter.title} · {formatNumber(wordCount(buffer?.text ?? ''))} words
+            {chapter.title} · <WordCount text={buffer?.text ?? ''} /> words
             {scene.targetWords ? ` of about ${formatNumber(scene.targetWords)}` : ''}
           </div>
         </div>
@@ -181,7 +199,7 @@ export function WriteTab() {
   )
 }
 
-function ActionSheet({ snap, onClose }: { snap: EditorSnapshot | null; onClose: () => void }) {
+function ActionSheet({ snap, onClose }: { snap: SceneSnapshot | null; onClose: () => void }) {
   const [actionId, setActionId] = useState('continue')
   const [note, setNote] = useState('')
   const [alts, setAlts] = useState(lastAlternatives)
@@ -196,12 +214,14 @@ function ActionSheet({ snap, onClose }: { snap: EditorSnapshot | null; onClose: 
 
   const run = async (): Promise<void> => {
     if (!snap || problem) return
+    const fresh = snapshotNow(snap, useScene.getState().buffer)
+    if (!fresh) {
+      toast.error('The scene changed while this was open. Select the passage again.')
+      return onClose()
+    }
     setBusy(true)
     lastAlternatives = alts
     try {
-      // The base hash is read again now: a save may have finished while the sheet was open.
-      const b = useScene.getState().buffer
-      const fresh = b ? { ...snap, text: b.text, baseHash: b.baseHash } : snap
       if (await startProse(def, fresh, note, alts)) onClose()
     } finally {
       setBusy(false)

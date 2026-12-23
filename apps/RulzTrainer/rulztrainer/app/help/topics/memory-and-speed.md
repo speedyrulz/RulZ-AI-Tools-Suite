@@ -8,6 +8,7 @@ settings:
 - gradient_checkpointing
 - checkpoint_keep_blocks
 - checkpoint_save_attention
+- ffn_chunk_rows
 - attention_backend
 - int8_matmul
 - int8_backward
@@ -44,6 +45,8 @@ These settings trade GPU memory, speed and accuracy. Start with the defaults. Ch
 - On 16 GB cards the gain is small (0 to 4% per step). Cards with more free memory keep more blocks.
 
 **Keep attention outputs** (`checkpoint_save_attention`, off, experimental): checkpointed blocks keep their attention outputs so recomputing skips attention, using extra GPU memory. The automatic kept-block measurement includes that memory. Compiling takes longer; compiled block-swapped blocks use plain checkpointing. Measured 6% faster per step at 2 MP with every block checkpointed (Krea 2, RTX 5090); no gain when most blocks are kept.
+
+**Feed-forward chunk tokens** (`ffn_chunk_rows`, 0 = off, experimental; the MiniMax H3 models only): each block's feed-forward runs that many tokens at a time (256 to 65536; 2048 is a start) and each piece is recomputed in the backward. Its temporaries are the largest of a block (about 1.2 GB at 10k tokens, 4 GB on a long clip), and chunked they are never all alive at once. It costs one more pass of the feed-forward per step and gives the same result. Not in compiled or block-swapped blocks, and not while Keel's face gain or Hull's region gains are on. Not measured on a GPU.
 
 **Activation offloading** (`activation_offload`, off, experimental) and **Block swap** (`block_swap`) are on their own page: [Block swap](topic:block-swap). Compile is on [Compile](topic:compile) (`compile_model`, `compile_cache`, `block_swap_compile`).
 

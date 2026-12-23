@@ -430,8 +430,8 @@ def test_split_is_never_suggested_with_block_swap():
     assert plan["fits"] is False and plan["per_format"]["int8"]["fits_mode"] is False
     assert plan["suggestion"]["mode"] != "split" and "split" not in plan["suggestion"]["reason"]
     assert "split" not in (plan["advice"] or "")
-    assert fitplan._modes_allowed(_cfg(memory={"block_swap": 2}, **_gpus("two_copies", [0, 1]))) == ["two_copies"]
-    assert fitplan._modes_allowed(_cfg(**_gpus("two_copies", [0, 1]))) == ["two_copies", "split"]
+    assert fitplan._modes_allowed(_cfg(memory={"block_swap": 2}, **_gpus("two_copies", [0, 1]))) == ["two_copies", "one"]
+    assert fitplan._modes_allowed(_cfg(**_gpus("two_copies", [0, 1]))) == ["two_copies", "split", "one"]
     assert fitplan._modes_allowed(_cfg(memory={"block_swap": 2})) == ["one"]
 
 

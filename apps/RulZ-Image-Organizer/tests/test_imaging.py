@@ -52,3 +52,29 @@ def test_mpo_uses_jpeg_draft(tmp_path, monkeypatch):
     assert max(li.image.size) == 800
     assert li.full_size == (3200, 2400)
     assert li.image.getpixel((10, 10))[0] > 150  # first frame
+
+
+@pytest.mark.parametrize("size, decoded", [
+    ((3000, 2000), (1500, 1000)), ((2400, 1600), (1200, 800)), ((2000, 3000), (1000, 1500)), ((2000, 1333), (1000, 667)), ((1999, 1333), (1999, 1333)),
+    ((4000, 500), (1000, 125)), ((900, 600), (900, 600))])
+def test_a_quick_decode_is_reduced_but_never_too_small(tmp_path, monkeypatch, size, decoded):
+    path = tmp_path / "big.jpg"
+    x = np.linspace(0, 255, size[0], dtype=np.uint8)
+    Image.fromarray(np.dstack([np.broadcast_to(x, size[::-1])] * 3)).save(path, quality=92)
+    seen, real = [], imaging._upright
+    monkeypatch.setattr(imaging, "_upright", lambda im: (seen.append(im.size), real(im))[1])
+    quick, usual = imaging.load(str(path), 1000, quick=True), imaging.load(str(path), 1000)
+    assert seen[0] == decoded
+    assert quick.image.size == usual.image.size and quick.full_size == usual.full_size == size
+    assert max(quick.image.size) == min(1000, max(size))
+    assert np.abs(np.asarray(quick.image, int) - np.asarray(usual.image, int)).mean() < 2
+
+
+def test_only_a_picture_to_show_is_decoded_the_quick_way(tmp_path, monkeypatch):
+    path = tmp_path / "big.jpg"
+    Image.new("RGB", (2400, 1600)).save(path)
+    asked, real = [], JpegImagePlugin.JpegImageFile.draft
+    monkeypatch.setattr(JpegImagePlugin.JpegImageFile, "draft",
+                        lambda self, mode, size: (asked.append(size), real(self, mode, size))[1])
+    imaging.load(str(path), 1000)
+    assert asked[0] == (1000, 1000)  # (Pillow asks again when it makes the picture smaller)

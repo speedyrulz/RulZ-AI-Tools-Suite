@@ -59,7 +59,6 @@ MODELS: dict[str, dict] = {
 }
 COPY_MTIME_SLACK_NS = 2_000_000_000  # stems_current: how far a copied audio file's mtime may differ from the recorded one
 SEPARATOR_DOWNLOAD_MB = 337  # four checkpoints of about 84 MB (htdemucs_ft); for the WebUI's downloads note
-_SIZE_HINT_MB = {"htdemucs_ft": 337, "htdemucs": 84}
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -387,6 +386,8 @@ class Separator:
         mix = torch.from_numpy(audio)
         ref = mix.mean(0)
         mean, std = ref.mean(), ref.std()
+        if float(std) < 1e-8:  # one channel is the other inverted: their mean is silent, the song is not
+            mean, std = mix.mean(), mix.std()
         if not torch.isfinite(std) or float(std) < 1e-8:  # silence
             return zeros
         mix = ((mix - mean) / std)[None]  # [1, 2, S], normalised the way Demucs' own separate does

@@ -1,78 +1,39 @@
-// Pure builders for the bash scripts of "Extract a LoRA" and the parser of what extract_lora.py prints. Every path is
-// quoted with shellQuote/bashPath; scripts are LF only.
+// Pure builders for "Extract a LoRA" on Windows: what the process host runs (the ComfyUI Python, extract_lora.py, its
+// job file) and the parser of what extract_lora.py prints.
 import type { ExtractKept } from '@shared/extract'
-import type { MergeSourceKind } from '@shared/merge'
 import type { OwnServerSettings } from '@shared/types'
-import { subfolderOf } from '../merge/wslFiles'
-import { pythonExpr, START_TIME_OF } from '../quant/scripts'
-import { bashPath } from '../server/scripts'
-import { shellQuote } from '../server/wsl'
+import type { ChildSpec } from '../proc/childRun'
+import { comfyDirOf, pythonOf } from '../server/launch'
+import { pythonEnv } from '../win/env'
 
-/** Lists `<models>/<checkpoints|diffusion_models>/**.safetensors` (symlinks followed) as `RULZ_MODEL|<relative path>`
- *  lines, which parseListModels reads. */
-export function buildListSourcesScript(modelsAbs: string, kind: MergeSourceKind): string {
-  return [
-    `cd ${shellQuote(`${modelsAbs.replace(/\/+$/, '')}/${subfolderOf(kind)}`)} 2>/dev/null || exit 0`,
-    'find -L . -type f -name "*.safetensors" -print0 2>/dev/null | while IFS= read -r -d "" f; do',
-    '  case "$f" in *[[:cntrl:]]*) continue;; esac',
-    '  echo "RULZ_MODEL|${f#./}"',
-    'done',
-    'true',
-    ''
-  ].join('\n')
-}
-
-/** Free bytes of the models folder and of the folder the job writes to first (its nearest folder that exists):
- *  one RULZ_AVAIL=<bytes> line each. */
-export function buildFreeSpaceScript(modelsAbs: string, baseDir: string): string {
-  return [
-    'RULZ_DF() {',
-    '  local d="$1"',
-    '  while [ ! -d "$d" ] && [ "$d" != / ] && [ "$d" != . ]; do d="$(dirname -- "$d")"; done',
-    `  df -B1 --output=avail -- "$d" 2>/dev/null | tail -n 1 | tr -d ' ' | sed -n 's/^\\([0-9][0-9]*\\)$/RULZ_AVAIL=\\1/p'`,
-    '}',
-    `RULZ_DF ${shellQuote(modelsAbs)}`,
-    `RULZ_DF ${bashPath(baseDir)}`,
-    'true',
-    ''
-  ].join('\n')
-}
-
-/** The smaller of the two: the file is written in one folder and then moved to the other. */
-export function parseFreeSpace(stdout: string): number | null {
-  const found = [...stdout.matchAll(/^RULZ_AVAIL=(\d+)\r?$/gm)].map((m) => Number(m[1]))
-  return found.length ? Math.min(...found) : null
+/** The smaller of the known sizes (the file is written in one folder and then moved to the other); null when none is known. */
+export function minKnown(values: Array<number | null | undefined>): number | null {
+  const known = values.filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0)
+  return known.length ? Math.min(...known) : null
 }
 
 export interface ExtractScriptOptions {
-  /** Absolute WSL folder of the job (holds the Python script and the job file). */
+  /** Folder of the job (holds the Python script and the job file); the script's working folder. */
   jobDir: string
   scriptPath: string
   jobPath: string
-  /** Memory limit of the process, when systemd-run works in the distro. */
+  /** Memory limit of the process (a job-object limit on committed memory). */
   memCapBytes: number
 }
 
-/** Starts extract_lora.py on the CPU, niced. Every step is an `exec`, so RULZ_PID stays the Python process. */
-export function buildExtractScript(s: OwnServerSettings, o: ExtractScriptOptions): string {
-  const cmd = `nice -n 10 ${pythonExpr(s)} ${shellQuote(o.scriptPath)} ${shellQuote(o.jobPath)} "$RULZ_COMFY"`
-  return [
-    `RULZ_COMFY="$(cd ${bashPath(s.comfyDir)} 2>/dev/null && pwd -P)" || { echo "RULZ_ERR=The ComfyUI folder was not found."; exit 3; }`,
-    `cd -- ${shellQuote(o.jobDir)} || { echo "RULZ_ERR=The job folder was not found."; exit 3; }`,
-    `RULZ_START="${START_TIME_OF('$$')}"`,
-    'echo "RULZ_PID=$$"',
-    'echo "RULZ_START=$RULZ_START"',
-    // -1, not empty: an empty value still shows the GPUs to torch on some systems.
-    'export CUDA_VISIBLE_DEVICES=-1',
-    'export PYTHONUNBUFFERED=1',
-    // Nothing is written into the ComfyUI folder, not even __pycache__.
-    'export PYTHONDONTWRITEBYTECODE=1',
-    'if systemd-run --user --scope -q -p MemoryMax=1G -p MemorySwapMax=0 true >/dev/null 2>&1; then',
-    `  exec systemd-run --user --scope -q -p MemoryMax=${Math.ceil(o.memCapBytes / 1024 ** 2)}M -p MemorySwapMax=0 -- ${cmd}`,
-    'fi',
-    `exec ${cmd}`,
-    ''
-  ].join('\n')
+/**
+ * Runs extract_lora.py with ComfyUI's Python on the CPU: `python <script> <job file> <ComfyUI folder>`. No window, no
+ * GPU (-1, not empty: an empty value still shows the GPUs to torch on some systems), nothing written into the ComfyUI
+ * folder (no .pyc files either). The memory limit is applied by the process host.
+ */
+export function buildExtractSpec(s: Pick<OwnServerSettings, 'comfyDir' | 'python'>, o: ExtractScriptOptions, base?: NodeJS.ProcessEnv): ChildSpec {
+  return {
+    python: pythonOf(s),
+    args: [o.scriptPath, o.jobPath, comfyDirOf(s)],
+    cwd: o.jobDir,
+    env: pythonEnv({ CUDA_VISIBLE_DEVICES: '-1' }, base),
+    memLimitBytes: o.memCapBytes
+  }
 }
 
 /** What extract_lora.py reports at the end (RULZ_RESULT). */
@@ -90,8 +51,6 @@ export interface ExtractSummary {
 }
 
 export type ExtractLine =
-  | { type: 'pid'; pid: number }
-  | { type: 'start'; start: string }
   | { type: 'progress'; done: number; total: number }
   | { type: 'error'; message: string }
   | { type: 'result'; summary: ExtractSummary | null }
@@ -130,11 +89,7 @@ export function parseSummary(text: string): ExtractSummary | null {
 
 /** One line of the script's stdout, or null when it is ComfyUI's own output. */
 export function parseExtractLine(line: string): ExtractLine | null {
-  let m = /^RULZ_PID=(\d+)$/.exec(line)
-  if (m) return { type: 'pid', pid: Number(m[1]) }
-  m = /^RULZ_START=(\d+)$/.exec(line)
-  if (m) return { type: 'start', start: m[1] }
-  m = /^RULZ_PROGRESS=(\d+)\/(\d+)$/.exec(line)
+  let m = /^RULZ_PROGRESS=(\d+)\/(\d+)$/.exec(line)
   if (m) return { type: 'progress', done: Number(m[1]), total: Number(m[2]) }
   m = /^RULZ_ERR=(.+)$/.exec(line)
   if (m) return { type: 'error', message: m[1] }
