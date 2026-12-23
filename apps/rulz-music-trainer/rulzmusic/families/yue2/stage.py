@@ -370,23 +370,30 @@ class YuE2Stage(Stage):
         from .vendor.pipeline import YuE2Pipeline
 
         model = nets["yue2"]
-        pipe = YuE2Pipeline(model, self.get_vae())
         device = next(model.nar.parameters()).device
         folder = Path(out_dir) / f"step-{step:06d}"
         folder.mkdir(parents=True, exist_ok=True)
-        for prompt, name in zip(prompts, unique_names([p.get("name") for p in prompts])):
-            ids = prompt_ids(self.tokenizer(), str(prompt.get("caption") or ""), str(prompt.get("lyrics") or ""))
-            with torch.no_grad():
-                head = model.ar.embed(torch.tensor(ids, device=device))[None].to(model.ar.dtype)
-                budget = min(max(1, int(round(float(seconds) * FRAME_RATE))), CONTEXT - head.shape[1] - 5)
-                codec = pipe.generate_codec_tokens(head, max_tokens=budget, seed=int(seed), repetition_penalty=1.1,
-                                                   min_tokens=min(200, budget), legacy_off=True) or [0]
-                latents = pipe.synthesize(head, codec, seed=int(seed), steps=int(steps))
-                wave = pipe.decode(latents)[0].cpu()
-            path = folder / f"{name}.wav"
-            sf.write(str(path), wave.T.numpy(), SAMPLE_RATE)
-            yield {"step": int(step), "name": name, "path": str(path),
-                   "seconds": round(wave.shape[-1] / SAMPLE_RATE, 2)}
+        try:
+            pipe = YuE2Pipeline(model, self.get_vae())
+            for prompt, name in zip(prompts, unique_names([p.get("name") for p in prompts])):
+                ids = prompt_ids(self.tokenizer(), str(prompt.get("caption") or ""), str(prompt.get("lyrics") or ""))
+                with torch.no_grad():
+                    head = model.ar.embed(torch.tensor(ids, device=device))[None].to(model.ar.dtype)
+                    budget = min(max(1, int(round(float(seconds) * FRAME_RATE))), CONTEXT - head.shape[1] - 5)
+                    codec = pipe.generate_codec_tokens(head, max_tokens=budget, seed=int(seed), repetition_penalty=1.1,
+                                                       min_tokens=min(200, budget), legacy_off=True) or [0]
+                    latents = pipe.synthesize(head, codec, seed=int(seed), steps=int(steps))
+                    wave = pipe.decode(latents)[0].cpu()
+                path = folder / f"{name}.wav"
+                sf.write(str(path), wave.T.numpy(), SAMPLE_RATE)
+                yield {"step": int(step), "name": name, "path": str(path),
+                       "seconds": round(wave.shape[-1] / SAMPLE_RATE, 2)}
+        finally:  # also when the generator is closed early: the VAE takes no part in training
+            if self.files is not None and self._vae is not None:
+                self._vae.to("cpu")  # kept in system RAM: get_vae() moves it back, no disk read
+                gc.collect()
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
 
     # ---- export
     def lora_pairs(self) -> dict[str, tuple[torch.Tensor, torch.Tensor]]:

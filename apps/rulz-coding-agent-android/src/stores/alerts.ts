@@ -12,7 +12,7 @@ import { link } from '../lib/remote'
 import { combinedStatus, routePress, selectedStatus, watchStatus, type ComputerStatus, type PressTarget } from '../lib/watchers'
 import { useLink } from './link'
 import { observeWatchersAgain, setKeepInBackground, setWatchObserver, useWatchers, watcherFor } from './watchers'
-import { useWorkspace } from './workspace'
+import { resyncPending, useWorkspace } from './workspace'
 
 // Phone notifications when a task finishes or the agent waits for the owner, from every saved computer, and the
 // background connection (ConnectionService in android/) that keeps them coming while the app is closed. Its
@@ -164,6 +164,8 @@ export const useAlerts = create<AlertsState>((set, get) => {
     syncCheck = setTimeout(() => {
       syncCheck = null
       if (!link.connected || selectedReady() || !useLink.getState().currentId) return
+      // Still on its way (a big project, a slow connection): a second copy would only make it slower.
+      if (resyncPending()) return ensureSelectedSynced(tries)
       void useWorkspace.getState().resync()
       if (tries > 1) ensureSelectedSynced(tries - 1)
     }, 10_000)

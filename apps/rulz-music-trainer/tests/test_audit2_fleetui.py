@@ -202,6 +202,19 @@ async def test_a_look_at_a_run_draws_only_that_runs_row(env):
 
 
 @pytest.mark.anyio
+async def test_two_records_with_one_key_are_both_shown_and_follow_changes(env):  # a copied file in the runs folder
+    fl = Holder.fleet = FakeFleet([inst(5)], [rec(env, key=k, job=j) for k, j in
+                                              (("r1", "run-a"), ("r1", "run-b"), ("r2", "run-c"))], root=env.tmp)
+    async with simulate() as user:
+        await open_fleet(user)
+        await user.should_see("run-c", retries=30)
+        assert len(user.find(marker="fleet-run-r1").elements) == 2
+        fl._runs = [fl._runs[2], fl._runs[0], dict(fl._runs[1], step=150, total=900)]
+        await user.should_see("step 150 / 900", retries=60)
+        assert len(user.find(marker="fleet-run-r1").elements) == 2
+
+
+@pytest.mark.anyio
 async def test_seconds_between_downloads_is_saved_when_typing_is_done(env):
     fl = Holder.fleet = FakeFleet([], [], root=env.tmp)
     async with simulate() as user:

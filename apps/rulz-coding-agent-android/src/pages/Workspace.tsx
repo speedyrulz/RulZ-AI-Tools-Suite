@@ -1,10 +1,12 @@
 import type { PromptAnswer, TimelineItem } from '@shared/types'
 import { ArrowLeft, ArrowUp, Binary, Brain, Check, ChevronDown, ChevronRight, Clock, Cloud, CornerDownRight, EllipsisVertical, MessageSquarePlus, Paperclip, Server, SlidersHorizontal, History, ListPlus, LoaderCircle, NotebookPen, Package, Play, ScanSearch, Settings, Sparkles, Square, Trophy, Undo2, Wrench, X } from 'lucide-react'
 import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { flushSync } from 'react-dom'
 import { splitThink, thinkingOpen } from '@shared/think'
 import { CloudBadge, modelLabel, RentalBadge, RentalGoneNote, sortedModels } from '../components/common'
 import { PdfChips, SentPdfChip } from '../components/PdfChips'
 import { FileBrowser } from '../components/FileBrowser'
+import { TextBlocks } from '../components/TextBlocks'
 import { useBrowseSupported } from '../stores/browse'
 import { ReloadBar } from '../components/ReloadBar'
 import { sourceOf, usePdf } from '../stores/pdf'
@@ -22,6 +24,7 @@ import { CostReadout, DraftReadout, FileCount, FileList, PlanList, StepList, Tas
 import { Badge, Button, IconButton, Sheet, Textarea, TopBar } from '../components/ui'
 import { cn, formatTokens } from '../lib/format'
 import { composerMode, visibleNotes } from '../lib/composerLogic'
+import { firstShown, olderStart, PAGE } from '../lib/chatWindow'
 import { helperAnswer, helperChoices, helperMarker, helperWarning } from '../lib/stuckHelp'
 import { withQuickPrompt } from '../lib/quickPrompts'
 import { useNotesSupported, useQueueSupported } from '../stores/computerVersion'
@@ -358,17 +361,43 @@ function MoreSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open:
   )
 }
 
+/**
+ * The chat. Only the newest messages are on the page; older ones are added while scrolling up to them. A long
+ * conversation would otherwise take seconds to open, and slow down every tap and every piece of a reply.
+ */
 function Conversation() {
   const timeline = useWorkspace((s) => s.timeline)
   const running = useWorkspace((s) => s.running)
   const status = useWorkspace((s) => s.status)
   const ref = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
+  // The oldest message on the page, by id: new ones coming in never push it off.
+  const [first, setFirst] = useState<string | undefined>(() => timeline[olderStart(timeline.length)]?.id)
+  const before = useRef(timeline)
+  const start = firstShown(timeline, first, before.current)
 
   useLayoutEffect(() => {
+    before.current = timeline
     const el = ref.current
-    if (el && stick.current) el.scrollTop = el.scrollHeight
-  }, [timeline, status, running])
+    if (!el) return
+    if (stick.current) el.scrollTop = el.scrollHeight
+    // Too little to scroll: nothing would ever ask for the older ones.
+    if (start > 0 && el.scrollHeight < el.clientHeight * 2) setFirst(timeline[olderStart(start)].id)
+    // Following a long run at the end: the oldest go again.
+    else if (stick.current && timeline.length - start > PAGE * 5) setFirst(timeline[olderStart(timeline.length)].id)
+    else if (timeline[start]?.id !== first) setFirst(timeline[start]?.id)
+  }, [timeline, status, running, start, first])
+
+  /** Adds older messages above, with what is being read staying where it is. */
+  const showOlder = (el: HTMLDivElement): void => {
+    const height = el.scrollHeight
+    const top = el.scrollTop
+    // Moved by hand here (the browser's own anchoring does nothing at the very top).
+    el.style.overflowAnchor = 'none'
+    flushSync(() => setFirst(timeline[olderStart(start)].id))
+    el.scrollTop = top + el.scrollHeight - height
+    requestAnimationFrame(() => (el.style.overflowAnchor = ''))
+  }
 
   if (!timeline.length && !running) return <EmptyState />
 
@@ -384,10 +413,11 @@ function Conversation() {
       onScroll={(e) => {
         const el = e.currentTarget
         stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+        if (start > 0 && !stick.current && el.scrollTop < el.clientHeight * 1.5) showOlder(el)
       }}
     >
       <div className="space-y-4 px-4 py-4">
-        {timeline.map((item) => <ChatItem key={item.id} item={item} streaming={running && item.id === last.id} thinking={running && status.phase === 'thinking' && item.id === last.id} />)}
+        {(start ? timeline.slice(start) : timeline).map((item) => <ChatItem key={item.id} item={item} streaming={running && item.id === last.id} thinking={running && status.phase === 'thinking' && item.id === last.id} />)}
         {running && status.phase !== 'idle' && !thoughtsShown && (
           <div className="flex items-center gap-2.5 pl-7 text-[14px] text-muted">
             {status.phase === 'waiting' ? <span className="size-2 rounded-full bg-warn" /> : <LoaderCircle size={16} className="animate-spin text-accent" />}
@@ -503,7 +533,7 @@ function ThinkingBox({ text, live }: { text: string; live: boolean }) {
       </button>
       {open && (
         <div ref={body} className="max-h-72 overflow-y-auto overscroll-contain border-t border-border px-3 py-2 whitespace-pre-wrap text-muted">
-          {text}
+          <TextBlocks text={text} />
         </div>
       )}
     </div>

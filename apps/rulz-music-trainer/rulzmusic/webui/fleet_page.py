@@ -2172,13 +2172,17 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
         ]
         roots = cached_roots()
         race_lines: dict[Any, str] = {}  # one look per race in this draw, not one per row
-        # A look at a training run changes that run's record only: the other rows stay as they are. run_rows: key ->
-        # (what the row shows and its buttons use, its holder). It lives in "seen", so whatever empties that (a
+        # A look at a training run changes that run's record only: the other rows stay as they are. run_rows:
+        # (key, n) -> (what the row shows and its buttons use, its holder); n counts records with one key (a copied file). It lives in "seen", so whatever empties that (a
         # click, a save that failed) draws every row anew.
         rows = page_state["seen"].setdefault("run_rows", {})
-        keys = [str(r["key"]) for r in filtered]
-        whole = not filtered or set(rows) != set(keys)  # other runs than before
-        moved = not whole and list(rows) != keys  # the same runs in another order
+        copies: dict[str, int] = {}
+        row_ids = []
+        for r in filtered:
+            copies[str(r["key"])] = n = copies.get(str(r["key"]), -1) + 1
+            row_ids.append((str(r["key"]), n))
+        whole = not filtered or set(rows) != set(row_ids)  # other runs than before
+        moved = not whole and list(rows) != row_ids  # the same runs in another order
         if whole:
             rows.clear()
             runs_box.clear()
@@ -2186,8 +2190,8 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
             if not filtered:
                 ui.label("No past runs on record yet.").classes("rz-hint").mark("fleet-no-runs")
                 return
-            for rec in filtered:
-                key = str(rec["key"])
+            for row_id, rec in zip(row_ids, filtered):
+                key = row_id[0]
                 job_name = str(rec.get("job") or key)
                 st_str = str(rec.get("state") or "ended")
                 badge_state = (
@@ -2220,13 +2224,13 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
                 shown = json.dumps([{k: v for k, v in rec.items() if k not in ("losses", "probes", "config")},
                                     str(folder), net_path, probe_summary, race_lines.get(rec.get("group")),
                                     page_state["dl"]], sort_keys=True, default=str)
-                before, holder = rows.get(key, (None, None))
+                before, holder = rows.get(row_id, (None, None))
                 if before == shown:
                     continue
                 if holder is None:
                     holder = ui.column().classes("w-full gap-0")
                 holder.clear()
-                rows[key] = (None, holder)  # an error below leaves a row that the next draw makes again
+                rows[row_id] = (None, holder)  # an error below leaves a row that the next draw makes again
                 with holder, ui.column().classes("rz-step-card gap-2").mark(f"fleet-run-{key}"):
                     with ui.row().classes("w-full items-center gap-3 flex-wrap"):
                         ui.label(job_name).classes("text-sm font-semibold rulz-mono")
@@ -2296,12 +2300,12 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
                                             fl.set_download, {dk: e.value}, run=rk
                                         ),
                                     ).props("outlined dense").classes("w-48").mark(f"fleet-run-dl-{key}-{d_kind}")
-                rows[key] = (shown, holder)
+                rows[row_id] = (shown, holder)
         if moved:
-            for i, key in enumerate(keys):
-                if runs_box.default_slot.children[i] is not rows[key][1]:
-                    rows[key][1].move(runs_box, i)
-            page_state["seen"]["run_rows"] = {k: rows[k] for k in keys}
+            for i, row_id in enumerate(row_ids):
+                if runs_box.default_slot.children[i] is not rows[row_id][1]:
+                    rows[row_id][1].move(runs_box, i)
+            page_state["seen"]["run_rows"] = {k: rows[k] for k in row_ids}
 
     run_filter.on_value_change(lambda _: draw_runs())
 

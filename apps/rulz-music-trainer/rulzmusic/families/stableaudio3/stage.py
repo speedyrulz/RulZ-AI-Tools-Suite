@@ -40,6 +40,7 @@ from typing import Any, Callable
 import numpy as np
 import torch
 from torch import nn
+from torch.nn.utils import parametrize
 
 from ...core.names import unique_names
 from ...core.stage import CacheField, Stage
@@ -87,7 +88,7 @@ def build_model(model_config: dict) -> nn.Module:
 def load_model(model_config: dict, ckpt_path: str | Path, dtype: torch.dtype) -> nn.Module:
     """The wrapper with the weights of model.safetensors (the pretransform tensors are not read), in `dtype`, frozen.
     Built in float32 and cast, as the official load_model does. A weight the checkpoint lacks is an error.
-    The random starting values are skipped: on the CPU a seed's first LoRA weights differ from versions before 0.25."""
+    The random starting values are skipped: on the CPU a seed's first LoRA weights differ from versions before 0.24.6."""
     from safetensors import safe_open
 
     from .vendor.loading_utils import remap_state_dict_keys
@@ -106,6 +107,26 @@ def load_model(model_config: dict, ckpt_path: str | Path, dtype: torch.dtype) ->
         log.warning("%s: %d weights not used by the model, for example %s", ckpt_path, len(unexpected), unexpected[:3])
     model.load_state_dict({k: v for k, v in state.items() if k in target}, strict=True)
     return model.to(dtype).eval().requires_grad_(False)
+
+
+MERGE_CACHE_MARGIN = 2 * 1024 ** 3  # bytes of VRAM that must stay free for the sampler beside the merged weights
+
+
+def merged_weights_cache(net: nn.Module, device: torch.device):
+    """A context in which every adapted weight of `net` is merged (W + B x A, DoRA's norms) once instead of at every
+    sampler step; the adapters must not change inside it. It holds one merged copy of those weights (about 2.7 GB for
+    Medium in bf16), so on CUDA it is used only when that fits with room to spare: a render on a tight card, beside the
+    optimizer, must not run out of memory for it. torch's cache is global to the process."""
+    lists = [plist for m in net.modules() if parametrize.is_parametrized(m) for plist in m.parametrizations.values()]
+    if not lists:
+        return contextlib.nullcontext()
+    if device.type == "cuda":
+        need = sum(p.numel() * p.element_size() for plist in lists for p in plist.parameters(recurse=False))
+        free = (torch.cuda.mem_get_info(device)[0] + torch.cuda.memory_reserved(device)
+                - torch.cuda.memory_allocated(device))
+        if free < need + MERGE_CACHE_MARGIN:
+            return contextlib.nullcontext()
+    return parametrize.cached()
 
 
 def inject_adapters(model: nn.Module, settings: SA3Settings) -> list[tuple[str, nn.Module]]:
@@ -560,7 +581,8 @@ class StableAudio3Stage(Stage):
         tensors["inpaint_mask"] = [torch.zeros(1, 1, length, device=device)]
         tensors["inpaint_masked_input"] = [torch.zeros(1, model.io_channels, length, device=device)]
         inputs = {k: v.type(dtype) if v is not None else v for k, v in model.get_conditioning_inputs(tensors).items()}
-        with self._finetune_amp(device):
+        # (only the sampling: the merged weights are gone before SAME decodes)
+        with self._finetune_amp(device), merged_weights_cache(model.model, device):
             latents = sample_diffusion(
                 model=model.model, noise=noise.type(dtype), cond_inputs=inputs, diffusion_objective="rectified_flow",
                 steps=int(steps), cfg_scale=float(guidance), conditioning=conditioning, sample_rate=SAMPLE_RATE,

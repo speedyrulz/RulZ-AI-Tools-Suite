@@ -452,6 +452,10 @@ The app shows a message at the top of the page in these cases.
 
 ## Recent versions
 
+- **0.13.5:** Faster, with the same results. The app opens about one and a half seconds sooner in our test (its page no longer waits for the
+  start scan, which now begins two seconds after the app is up). Scans of a big library, linking LoRAs to their training
+  runs and hashing are faster: large files are read ahead while they are hashed. **Move to Holding** for many files from
+  one big folder, the Downloads inbox and the **LoRA runs** tab open much faster.
 - **0.13.4:** **Quit really ends everything.** Quit in the tray icon menu now also ends a program that the app started
   while it was shutting down. Before, such a program could stay running after the app was gone.
 - **0.13.3:** Less work with a big library. A rescan that finds nothing new no longer redraws the page over and over.

@@ -1,7 +1,7 @@
 // The window's data: what `window.flow` says, kept up to date by `flow.onChanged` (no polling), and handed to the screens.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { Facts, FlowApi, FlowSettings, ItemView, Overview, Result, RunId, RunView } from '@shared/flow/window'
-import { windowShown } from './model'
+import { itemsKey, windowShown } from './model'
 import { Toasts } from './ui/parts'
 import type { Load } from './workflow'
 
@@ -149,8 +149,25 @@ export function useRun(id: RunId): { load: Load<RunView>; reload: () => void } {
   return useResult(() => flow.run(id), [flow, id], (c) => c.run === id || c.run === null)
 }
 
-/** The items of one step of a run. */
-export function useItems(id: RunId, step: string | null): { load: Load<ItemView[]>; reload: () => void } {
+/** The items of one step of a run. `view` is the run as the page has it: the items of a done step are read again only when it says something new about them. */
+export function useItems(id: RunId, step: string | null, view: RunView | null): { load: Load<ItemView[]>; reload: () => void } {
   const { flow } = useData()
-  return useResult(() => (step === null ? Promise.resolve({ error: 'There is nothing to show for that step.' }) : flow.items(id, step)), [flow, id, step], (c) => c.run === id || c.run === null)
+  const key = itemsKey(view, step)
+  const settled = useRef(false)
+  const r = useResult(
+    () => (step === null ? Promise.resolve({ error: 'There is nothing to show for that step.' }) : flow.items(id, step)),
+    [flow, id, step],
+    (c) => c.run === null || (c.run === id && !settled.current)
+  )
+  // (items that could not be read are asked for again at every change)
+  settled.current = key !== null && r.load.state === 'ready'
+  const { reload } = r
+  const last = useRef({ id, step, key })
+  useEffect(() => {
+    const was = last.current
+    last.current = { id, step, key }
+    // Another run or step is loaded by useResult itself. A key that comes for the first time may be newer than the items.
+    if (was.id === id && was.step === step && was.key !== key) reload()
+  }, [id, step, key, reload])
+  return r
 }

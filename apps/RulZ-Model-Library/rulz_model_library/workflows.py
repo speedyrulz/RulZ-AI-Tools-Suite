@@ -454,21 +454,30 @@ def used_by_map(rows, records) -> dict:
     (dicts with 'name', 'side', 'path', 'folder_id', 'refs'), sorted by workflow name. Each workflow is listed once
     per file; 'yes' wins over 'possible'."""
     index = RecordIndex(records)
-    found = {}  # type: dict
+    answers = {}  # type: dict  # (name, directory) -> (exact, possible): many workflows name the same model
+    flows = {}  # type: dict  # (side, path) -> (row, {record key: 'yes' | 'possible'})
     for row in rows:
+        matches = flows.setdefault((row['side'], row['path']), (row, {}))[1]
         for ref in row.get('refs') or []:
-            exact, loose = index.find(ref)
-            for rec, how in [(r, 'yes') for r in exact] + [(r, 'possible') for r in loose]:
-                per = found.setdefault(rec['key'], {})
-                k = (row['side'], row['path'])
-                cur = per.get(k)
-                if cur is None:
-                    per[k] = {'workflow': workflow_title(row.get('name') or ''), 'side': row['side'],
-                              'path': row['path'], 'folder_id': row.get('folder_id') or '', 'match': how}
-                elif how == 'yes':
-                    cur['match'] = 'yes'
-    return {key: sorted(per.values(), key=lambda w: (w['workflow'].lower(), w['workflow'], w['path']))
-            for key, per in found.items()}
+            asked = (ref.get('name') or '', ref.get('directory') or '')
+            if asked not in answers:
+                answers[asked] = index.find(ref)
+            exact, loose = answers[asked]
+            for rec in exact:
+                matches[rec['key']] = 'yes'
+            for rec in loose:
+                matches.setdefault(rec['key'], 'possible')
+    # The workflows are sorted once, not again for each file. The entries of one workflow are shared between its files
+    # (read only): a name like lora.safetensors can match thousands of them.
+    listed = [(workflow_title(row.get('name') or ''), row, matches) for row, matches in flows.values()]
+    listed.sort(key=lambda w: (w[0].lower(), w[0], w[1]['path']))
+    out = {}  # type: dict
+    for title, row, matches in listed:
+        entries = {how: {'workflow': title, 'side': row['side'], 'path': row['path'],
+                         'folder_id': row.get('folder_id') or '', 'match': how} for how in ('yes', 'possible')}
+        for key, how in matches.items():
+            out.setdefault(key, []).append(entries[how])
+    return out
 
 
 # ------------------------------------------------------------------ "Check a workflow"

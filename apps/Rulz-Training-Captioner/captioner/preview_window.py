@@ -21,6 +21,22 @@ class _FrameSignals(QObject):
     done = Signal(str, object, str, int)  # clip path, [QImage] (or None), error text, request number
 
 
+AHEAD_PIXELS = 50_000_000  # a bigger picture is not read ahead: 200 MB for one that may never be shown
+
+
+class _AheadSignals(QObject):
+    done = Signal(str, object, object)  # path, its _stamp before it was read, QImage (null when it was not read)
+
+
+def _stamp(path):
+    """The file's (time written, size), or None: a picture read ahead is shown only when its file is still the same."""
+    try:
+        st = os.stat(path)
+        return st.st_mtime_ns, st.st_size
+    except OSError:
+        return None
+
+
 def frame_grid(n, area):
     """(columns, rows) for `n` pictures in `area` (a QSize): the arrangement that makes them largest."""
     best, best_cols = -1.0, 1
@@ -117,6 +133,14 @@ class PreviewWindow(QDialog):
         self._clip_cancel = threading.Event()  # stops the frames of the clip being cut when another is shown
         self._frame_sig = _FrameSignals()
         self._frame_sig.done.connect(self._frames_ready)
+        # the next image in the direction last stepped, decoded on a thread while this one is looked at (a 24-megapixel
+        # file takes 0.2 to 0.7 s). One is kept, no more: it can be 100 MB and over.
+        self._ahead = None        # (path, stamp, QImage)
+        self._ahead_want = None   # the path to have ready
+        self._ahead_busy = False  # a thread is reading one
+        self._direction = 1
+        self._ahead_sig = _AheadSignals()
+        self._ahead_sig.done.connect(self._ahead_ready)
         self.path = None       # the image shown; rows are always looked up from it, never kept
         self.last_row = 0      # where it was in the proxy, to find its neighbour when it leaves the list
         self.failed_text = None  # typed text that could not be saved (a second close then asks first)
@@ -305,6 +329,51 @@ class PreviewWindow(QDialog):
         self._load_image(path)
         self._load_text()
         self._title()
+        self._read_ahead()
+
+    # -- reading the next image ahead
+    def _read_ahead(self):
+        row = self._proxy_row()
+        there = row + self._direction
+        path = self._path_at(there) if row >= 0 and 0 <= there < self.proxy.rowCount() else None
+        self._ahead_want = None if path is None or video.is_video(path) else path
+        if self._ahead is not None and self._ahead[0] != self._ahead_want:
+            self._ahead = None
+        if self._ahead_want is not None and self._ahead is None and not self._ahead_busy:
+            self._start_ahead(self._ahead_want)
+
+    def _start_ahead(self, path):
+        self._ahead_busy = True
+        sig = self._ahead_sig
+
+        def work():
+            stamp, img = _stamp(path), QImage()
+            try:
+                reader = QImageReader(path)
+                reader.setAutoTransform(True)
+                size = reader.size()
+                if size.isValid() and size.width() * size.height() <= AHEAD_PIXELS:
+                    img = reader.read()
+            finally:
+                try:
+                    sig.done.emit(path, stamp, img)
+                except RuntimeError:  # the window is gone
+                    pass
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _ahead_ready(self, path, stamp, img):
+        self._ahead_busy = False
+        if path != self._ahead_want:  # stepped on (or closed) meanwhile
+            if self._ahead_want is not None:
+                self._start_ahead(self._ahead_want)
+        elif stamp is not None and not img.isNull():
+            self._ahead = (path, stamp, img)
+
+    def _take_ahead(self, path):
+        """The image of `path` when it was read ahead and its file has not changed since, else None."""
+        ahead, self._ahead = self._ahead, None
+        return ahead[2] if ahead is not None and ahead[0] == path and ahead[1] == _stamp(path) else None
 
     def _stop_clip(self):
         """Stop cutting the frames of the clip shown before."""
@@ -359,6 +428,10 @@ class PreviewWindow(QDialog):
         self.view.set_image(None)
         if video.is_video(path):
             self._load_clip(path)
+            return
+        img = self._take_ahead(path)
+        if img is not None:
+            self.view.set_image(img)
             return
         reader = QImageReader(path)
         reader.setAutoTransform(True)
@@ -451,6 +524,7 @@ class PreviewWindow(QDialog):
             r = self.proxy.mapFromSource(self.model.index(self.model.index_of[target_path]))
             if r.isValid():
                 self.last_row = r.row()
+                self._direction = delta
                 self._show(target_path)
                 return
         self._sync()
@@ -513,6 +587,7 @@ class PreviewWindow(QDialog):
             self.edit.document().setModified(False)
             self.model.forget_unsaved(self.path)  # or it would be back in the card's box, and saved from there
         self._stop_clip()
+        self._ahead = self._ahead_want = None
         self._disconnect()
         super().done(result)
 

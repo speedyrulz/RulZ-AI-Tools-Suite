@@ -12,12 +12,12 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
-import requests
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QImageReader, QPainter
 
 from . import check, folder_settings, placeholders, video, winjob
 from .config import VIDEO_SYSTEM, VIDEO_USER
+from .lazy_requests import requests
 
 CREATE_NO_WINDOW = 0x08000000
 # Qt refuses to decode images that need more memory than this. Its default, 256 MB, rejects PNG/TIFF/
@@ -264,7 +264,8 @@ class ServerManager:
                         pass
                 if progress:
                     progress(len(procs) - len(pending), len(procs))
-                time.sleep(0.25)
+                if pending:
+                    time.sleep(0.25)
         return list(endpoints)
 
     @staticmethod

@@ -12,7 +12,7 @@ const lower = (t: string): string => t.charAt(0).toLowerCase() + t.slice(1)
 
 export function Result({ id, onDraft }: { id: RunId; onDraft: SetDraft }): React.JSX.Element {
   const run = useRun(id)
-  const items = useItems(id, 'test')
+  const items = useItems(id, 'test', run.load.state === 'ready' ? run.load.data : null)
   if (run.load.state !== 'ready') return <Loading load={run.load} what="this run" back />
   const view = run.load.data
   if (view.shown !== 'done' && items.load.state !== 'ready') {

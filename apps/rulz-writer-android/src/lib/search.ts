@@ -102,7 +102,28 @@ export interface ReplacePlan {
   text: string
   /** How many matches change (a match that already reads as the replacement is no change). */
   count: number
-  changes: { before: Snippet; after: Snippet }[]
+  changes: Change[]
+}
+
+/** One change of a plan. Its snippets are made when they are asked for: a plan can hold thousands, and few are shown. */
+export class Change {
+  constructor(
+    private readonly text: string,
+    private readonly match: Match,
+    private readonly next: string,
+    private readonly placed: Match,
+    private readonly radius: number
+  ) {}
+
+  /** The match in the text as it is. */
+  get before(): Snippet {
+    return snippet(this.text, this.match.from, this.match.to, this.radius)
+  }
+
+  /** The replacement in the new text. */
+  get after(): Snippet {
+    return snippet(this.next, this.placed.from, this.placed.to, this.radius)
+  }
 }
 
 /**
@@ -118,7 +139,7 @@ export function planReplace(text: string, query: string, opts: SearchOptions, re
   const changes = changing.map((m) => {
     const at = m.from + shift
     shift += rep.length - (m.to - m.from)
-    return { before: snippet(text, m.from, m.to, radius), after: snippet(next, at, at + rep.length, radius) }
+    return new Change(text, m, next, { from: at, to: at + rep.length }, radius)
   })
   return { text: computerText(next), count: changing.length, changes }
 }

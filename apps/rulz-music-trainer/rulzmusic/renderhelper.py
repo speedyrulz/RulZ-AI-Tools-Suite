@@ -1236,6 +1236,7 @@ class Helper:
         base = f"{job}/remote_render"
         self.status.update(state="preparing", job=job, message="Reading the run's settings.")
         t0 = time.time()
+        problem = None
         try:
             try:
                 ready = self._prepare_run(job, base, run)
@@ -1245,8 +1246,10 @@ class Helper:
                 raise
             except Exception as e:  # noqa: BLE001 - whatever it is, say so and wait: no retry every second
                 log.error("Preparing failed: %s", traceback.format_exc())
+                problem = f"Could not prepare: {type(e).__name__}: {e}"[:400]
+            if problem:  # (outside the except block: its traceback holds the model, so nothing would be freed)
                 self._free_renderer()
-                raise NotReady(f"Could not prepare: {type(e).__name__}: {e}"[:400], delay=60.0) from e
+                raise NotReady(problem, delay=60.0)
         except NotReady as e:
             self.prepared = False
             self.not_ready_reason = e.reason
@@ -1331,6 +1334,8 @@ class Helper:
             failure = f"Could not load the model on {', '.join(self.devices)}: {text}"
         if failure:  # (outside the except block: its traceback holds the half-loaded model)
             self._free_renderer()
+            if not self.use_pool:  # a load that raised left no renderer to free, only what it had put on the GPU
+                release_gpu()
             raise NotReady(failure)
         loaded = info["gpus"]
         problem = check_identity(self.o.expected, loaded)
@@ -1521,6 +1526,7 @@ class Helper:
         pool = self.pool  # (once: the tick thread may free it when the run ends)
         self.status.update(state="rendering", job=job, message=f"Rendering {name}.")
         work = inside(run_folder(self.work_dir, self.token) / "rounds" / name, self.work_dir)
+        failed = False
         try:
             rnd = validate_round(w.get_json(f"{claimed}/round.json"), self.token, name, self.local)
             fetch_start = time.monotonic()
@@ -1572,8 +1578,7 @@ class Helper:
             raise
         except Exception as e:  # noqa: BLE001 - the instance is told, then renders the round itself
             log.error("Round %s failed: %s", name, traceback.format_exc())
-            if pool is None:
-                release_gpu()  # an OOM leaves cached blocks behind (a pool's workers are processes: they died with it)
+            failed = True
             try:
                 w.write_json(f"{claimed}/error.json", {"error": f"{type(e).__name__}: {e}",
                                                        "traceback": traceback.format_exc()})
@@ -1581,6 +1586,8 @@ class Helper:
             except (BridgeError, Disconnected) as err:
                 log.warning("Could not report the failure: %s", err)
                 if isinstance(err, Disconnected):
+                    if pool is None:
+                        release_gpu()  # (frees less than below, but this path does not get there)
                     raise
             self.status.update(state="ready", message=f"{name} failed: {type(e).__name__}: {e}")
             if pool is not None and not pool.live and not self.stop.is_set():
@@ -1592,6 +1599,10 @@ class Helper:
                 self.status.update(state="preparing", message=f"Every GPU was dropped. {note}".strip(), gpus=[])
         finally:
             shutil.rmtree(work, ignore_errors=True)
+        if failed and pool is None:
+            # an OOM leaves cached blocks behind (a pool's workers are processes: they died with it). Outside the except
+            # block: its traceback holds the round's tensors
+            release_gpu()
 
     # MT: amendment 1, uploads over several connections (RT parallelised only downloads); songs and scores.json, not pictures
     def _upload(self, w: Bridge, claimed: str, wavs: list[Path], records: list | None) -> list[str]:

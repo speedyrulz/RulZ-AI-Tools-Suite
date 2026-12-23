@@ -130,7 +130,7 @@ class History:
 
 
 def caption_path(img_path):
-    return str(Path(img_path).with_suffix(".txt"))
+    return os.path.splitext(img_path)[0] + ".txt"  # (pathlib took ten times as long, for every image of an add)
 
 
 def caption_clashes(paths):

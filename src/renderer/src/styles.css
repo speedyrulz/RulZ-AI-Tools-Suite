@@ -193,6 +193,10 @@ body {
 }
 
 .progress-stripes {
+  /* Moved with transform, not background-position, which draws again on the page's thread every frame. One stripe wider
+     on the left for that; the bar around it cuts it off. */
+  width: calc(100% + 22.6px);
+  margin-left: -22.6px;
   background-image: repeating-linear-gradient(
     -45deg,
     rgb(255 255 255 / 0.18) 0 8px,
@@ -203,7 +207,7 @@ body {
 }
 @keyframes stripes {
   to {
-    background-position: 22.6px 0;
+    transform: translateX(22.6px);
   }
 }
 

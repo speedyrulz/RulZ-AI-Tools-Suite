@@ -52,8 +52,11 @@ export function extraPathsYaml(comfyDir: string): string {
   return ['rulz_custom_nodes:', `  base_path: ${yamlQuote(comfyDir)}`, '  custom_nodes: custom_nodes', ''].join('\n')
 }
 
-/** Everything needed to start the own server on `port`. */
-export function buildServerArgs(s: OwnServerSettings, port: number): ServerLaunch {
+/**
+ * Everything needed to start the own server on `port`. `inputDirectory` (absolute) is set by the app for the second server
+ * only: it reads the input images of the first one.
+ */
+export function buildServerArgs(s: OwnServerSettings, port: number, inputDirectory: string | null = null): ServerLaunch {
   const cwd = comfyDirOf(s)
   const baseDir = baseDirOf(s)
   const args = [
@@ -69,6 +72,7 @@ export function buildServerArgs(s: OwnServerSettings, port: number): ServerLaunc
   if (s.device.kind === 'gpu') args.push('--cuda-device', String(Math.trunc(s.device.index)))
   else args.push('--cpu')
   args.push('--models-directory', modelsPath(s))
+  if (inputDirectory) args.push('--input-directory', inputDirectory)
   const yaml = s.loadCustomNodes ? extraPathsYaml(cwd) : null
   if (yaml) args.push('--extra-model-paths-config', win32.join(baseDir, EXTRA_PATHS_FILE))
   for (const a of s.extraArgs.split(/\s+/).filter(Boolean)) args.push(a)
