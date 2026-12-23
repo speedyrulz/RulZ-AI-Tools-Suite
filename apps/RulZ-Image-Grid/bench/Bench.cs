@@ -90,6 +90,9 @@ static class Bench
         Say("add 36 samples 1.5 MP png", Ms(5, () => Read(png)));
         Say("add 300 small jpg", Ms(5, () => Read(small)));
         Say("find 300 loose files", Ms(9, () => ImageLoader.FindImages(small)));
+        string plain = Path.Combine(Path.GetPathRoot(dir), "gridplain"); Directory.CreateDirectory(plain);
+        var l = small.Select(f => { var q = Path.Combine(plain, Path.GetFileName(f)); if (!File.Exists(q)) File.Copy(f, q); return q; }).ToList();
+        Say("find 300 loose files, plain path", Ms(15, () => ImageLoader.FindImages(l)));
         Say("one photo ReadInfo", Ms(7, () => ImageLoader.ReadInfo(jpg[0])), Hash(ImageLoader.ReadInfo(jpg[0]).Thumb));
         Say("one sample ReadInfo", Ms(7, () => ImageLoader.ReadInfo(png[0])), Hash(ImageLoader.ReadInfo(png[0]).Thumb));
     }
@@ -168,59 +171,43 @@ static class Bench
         w.Close();
     }
 
-    // How the parts behave, to decide what is worth changing.
     static void Probe(string dir, List<string> jpg, List<string> png, List<string> small)
     {
-        Say("processors", Environment.ProcessorCount, "render tier " + (RenderCapability.Tier >> 16));
-        BitmapSource Dec(Stream s, int w) { var bi = new BitmapImage(); bi.BeginInit(); bi.CacheOption = BitmapCacheOption.OnLoad; bi.StreamSource = s; if (w > 0) bi.DecodePixelWidth = w; bi.EndInit(); bi.Freeze(); return bi; }
-        foreach (var (n, f) in new[] { ("photo", jpg[0]), ("sample", png[0]), ("small", small[0]) })
+        BitmapSource As(BitmapSource s, PixelFormat f) { if (s.Format == f) return s; var c = new CachedBitmap(new FormatConvertedBitmap(s, f, null, 0), BitmapCreateOptions.None, BitmapCacheOption.OnLoad); c.Freeze(); return c; }
+        var rtb = new RenderTargetBitmap(6284, 9590, 96, 96, PixelFormats.Pbgra32);
+        foreach (var (n, file, w) in new[] { ("png", png[0], 0), ("jpg", jpg[0], 1200) })
         {
-            Say(n + " decode 341, FileStream 4K", Ms(9, () => { using (var fs = File.OpenRead(f)) Dec(fs, 341); }));
-            Say(n + " decode 341, FileStream 256K", Ms(9, () => { using (var fs = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 18, FileOptions.SequentialScan)) Dec(fs, 341); }));
-            Say(n + " decode 341, bytes", Ms(9, () => { using (var ms = new MemoryStream(File.ReadAllBytes(f))) Dec(ms, 341); }));
-            Say(n + " decode full", Ms(5, () => { using (var fs = File.OpenRead(f)) Dec(fs, 0); }));
-            Say(n + " header only", Ms(9, () => { using (var fs = File.OpenRead(f)) { var d = BitmapDecoder.Create(fs, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None); var x = d.Frames[0].PixelWidth; var m = d.Frames[0].Metadata; } }));
-        }
-        var tile = ImageLoader.Load(png[0], 1, 0);
-        foreach (int side in new[] { 1000, 4000, 8000 })
-        {
-            var rtb = new RenderTargetBitmap(side, side, 96, 96, PixelFormats.Pbgra32);
-            DrawingVisual V(double w, double h, bool hq) { var v = new DrawingVisual(); if (hq) RenderOptions.SetBitmapScalingMode(v, BitmapScalingMode.HighQuality); using (var dc = v.RenderOpen()) dc.DrawImage(tile, new Rect(0, 0, w, h)); return v; }
-            var s1 = V(100, 150, true); var full = V(1024, 1536, true); var up = V(1000, 1500, true);
-            Say($"RTB {side}: tiny tile", Ms(9, () => rtb.Render(s1)));
-            Say($"RTB {side}: 1024x1536 tile at 1:1", Ms(9, () => rtb.Render(full)));
-            Say($"RTB {side}: 1024x1536 tile slightly scaled", Ms(9, () => rtb.Render(up)));
-        }
-        foreach (int th in new[] { 1, 2, 3, 4 })
-            foreach (var (n, set) in new[] { ("photos to 1000", jpg), ("samples full", png) })
-                Say($"decode {set.Count} {n}, {th} thread(s)", Ms(3, () =>
+            var src = ImageLoader.Load(file, 1, w);
+            Say(n + " loads as " + src.Format + " type " + src.GetType().Name, 0);
+            foreach (var f in new[] { src.Format, PixelFormats.Bgr32, PixelFormats.Pbgra32 })
+            {
+                Say($"{n}: convert to {f}", Ms(7, () => As(ImageLoader.Load(file, 1, w), f)) - Ms(7, () => ImageLoader.Load(file, 1, w)));
+                foreach (var m in new[] { BitmapScalingMode.HighQuality, BitmapScalingMode.LowQuality, BitmapScalingMode.NearestNeighbor })
                 {
-                    int next = -1;
-                    System.Threading.Tasks.Task.WaitAll(Enumerable.Range(0, th).Select(_ => (System.Threading.Tasks.Task)Renderer.RunSta(() => { int i; while ((i = Interlocked.Increment(ref next)) < set.Count) ImageLoader.Load(set[i], 1, set == jpg ? 1000 : 0); return true; })).ToArray());
-                }));
-        var big = new RenderTargetBitmap(6000, 6000, 96, 96, PixelFormats.Pbgra32);
-        for (int i = 0; i < 20; i++) { var v = new DrawingVisual(); using (var dc = v.RenderOpen()) dc.DrawImage(tile, new Rect(i % 5 * 1100, i / 5 * 1500, 1024, 1500)); big.Render(v); }
-        big.Freeze();
-        void Enc(string n, Func<BitmapEncoder> mk, Func<BitmapSource> src, Func<Stream> to) =>
-            Say("36 MP " + n, Ms(3, () => { var e = mk(); e.Frames.Add(BitmapFrame.Create(src())); using (var s = to()) e.Save(s); }));
-        string o = Path.Combine(dir, "probe.bin");
-        BitmapSource Conv(PixelFormat f) => new FormatConvertedBitmap(big, f, null, 0);
-        Enc("png Bgr24 to file", () => new PngBitmapEncoder(), () => Conv(PixelFormats.Bgr24), () => File.Create(o));
-        Enc("png Bgr24 to file 1M buffer", () => new PngBitmapEncoder(), () => Conv(PixelFormats.Bgr24), () => new FileStream(o, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20));
-        Enc("png Bgr24 to null", () => new PngBitmapEncoder(), () => Conv(PixelFormats.Bgr24), () => Stream.Null is Stream ? new MemoryStream(200 << 20) : null);
-        Enc("jpg Bgr24 to file", () => new JpegBitmapEncoder { QualityLevel = 92 }, () => Conv(PixelFormats.Bgr24), () => File.Create(o));
-        Enc("jpg Bgr24 to file 1M buffer", () => new JpegBitmapEncoder { QualityLevel = 92 }, () => Conv(PixelFormats.Bgr24), () => new FileStream(o, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20));
-        Say("36 MP Bgr24 convert only", Ms(3, () => { var c = Conv(PixelFormats.Bgr24); var buf = new byte[18000 * 100]; for (int y = 0; y < 6000; y += 100) c.CopyPixels(new Int32Rect(0, y, 6000, 100), buf, 18000, 0); }));
-        // start-up parts
-        var app = new Application();
-        var asm = typeof(Theme).Assembly;
-        foreach (var x in new[] { "RulZ.ImageGrid.Theme.xaml", "RulZ.ImageGrid.NewTheme.xaml" })
-        {
-            var w1 = Stopwatch.StartNew(); using (var s = asm.GetManifestResourceStream(x)) System.Windows.Markup.XamlReader.Load(s);
-            Say(x + " first load", w1.Elapsed.TotalMilliseconds);
-            Say(x + " later loads", Ms(5, () => { using (var s = asm.GetManifestResourceStream(x)) System.Windows.Markup.XamlReader.Load(s); }));
+                    var t = new List<double>();
+                    for (int i = 0; i < 9; i++)
+                    {
+                        var s = As(ImageLoader.Load(file, 1, w), f); // a fresh one each time, as in a save
+                        var v = new DrawingVisual(); RenderOptions.SetBitmapScalingMode(v, m);
+                        using (var dc = v.RenderOpen()) dc.DrawImage(s, new Rect(20, 60 + i, s.PixelWidth, s.PixelHeight));
+                        GC.Collect(); GC.WaitForPendingFinalizers();
+                        var sw = Stopwatch.StartNew(); rtb.Render(v); t.Add(sw.Elapsed.TotalMilliseconds);
+                    }
+                    t.Sort(); Say($"{n}: draw 1:1 from {f}, {m}", t[4]);
+                }
+            }
         }
-        Say("LoadLogo", Ms(9, () => Theme.LoadLogo(Palette.Dark)));
-        Say("AppIcon", Ms(9, () => Theme.AppIcon()));
+        var P = Read(png); var g = new GridSettings { Columns = 6 }.ForExport(36); BitmapSource b = null;
+        var seam = typeof(Renderer).GetField("CopyAtFullSize", BindingFlags.NonPublic | BindingFlags.Static);
+        foreach (bool on in new[] { false, true, false, true }) { seam.SetValue(null, on); Say("36 samples 100% draw, copy " + on, Ms(5, () => { b = null; b = Renderer.Render(g, P, 1, false, null); })); }
+        // where finding files spends its time
+        Say("300 File.Exists", Ms(9, () => { foreach (var f in small) File.Exists(f); }));
+        Say("300 Directory.Exists", Ms(9, () => { foreach (var f in small) Directory.Exists(f); }));
+        Say("300 GetFullPath", Ms(9, () => { foreach (var f in small) Path.GetFullPath(f); }));
+        string plain = Path.Combine(Path.GetPathRoot(dir), "gridplain"); Directory.CreateDirectory(plain);
+        var l = small.Select(f => { var q = Path.Combine(plain, Path.GetFileName(f)); File.Copy(f, q, true); return q; }).ToList();
+        Say("300 GetFullPath, no short names in the path", Ms(9, () => { foreach (var f in l) Path.GetFullPath(f); }));
+        Say("find 300, no short names in the path", Ms(9, () => ImageLoader.FindImages(l)));
+        Say("find folder of 300", Ms(9, () => ImageLoader.FindImages(new[] { plain })));
     }
 }

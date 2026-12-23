@@ -149,13 +149,13 @@ namespace RulZImageGrid
                 {
                     // Full paths: one given on the command line can be relative, and a file dialog changes the folder
                     // it is relative to.
-                    if (Directory.Exists(p))
-                        files.AddRange(Directory.EnumerateFiles(System.IO.Path.GetFullPath(p)).Where(IsImage)
-                            .OrderBy(f => System.IO.Path.GetFileName(f), natural));
-                    else if (File.Exists(p))
+                    if (File.Exists(p)) // asked first: hundreds of loose files then take one look at the disk each, not two
                     {
                         if (IsImage(p)) files.Add(System.IO.Path.GetFullPath(p)); // other files are skipped quietly
                     }
+                    else if (Directory.Exists(p))
+                        files.AddRange(Directory.EnumerateFiles(System.IO.Path.GetFullPath(p)).Where(IsImage)
+                            .OrderBy(f => System.IO.Path.GetFileName(f), natural));
                     else // both say "no" when it's gone, offline or not ours to read
                         failed.Add($"{p}: not found, or no permission to open it");
                 }
