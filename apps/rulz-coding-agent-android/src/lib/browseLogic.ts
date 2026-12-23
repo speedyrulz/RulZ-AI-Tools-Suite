@@ -43,9 +43,6 @@ export function parentDir(dir: string): string {
   return i < 0 ? '' : dir.slice(0, i)
 }
 
-/** Where a file lives: "src/lib/a.ts" is in "src/lib". */
-export const dirOfFile = (path: string): string => parentDir(path)
-
 export interface Crumb {
   label: string
   /** The folder this crumb goes to. */
@@ -261,5 +258,3 @@ export function createBrowseStore(deps: BrowseDeps) {
     }
   })
 }
-
-export type BrowseStore = ReturnType<typeof createBrowseStore>

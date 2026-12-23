@@ -82,7 +82,7 @@ const known = new Set<string>()
 /**
  * Keeps the chips tied to the computer and project they were added in, and finds out before the first
  * try whether the computer knows PDFs: `pdf:remove` with an id that is nothing is harmless, and an older
- * computer answers it with "Unknown request".
+ * computer answers it with "Unknown request". Only ShareHost uses it: that is always mounted, whatever page shows.
  */
 export function usePdfScope(): void {
   const computer = useLink((s) => s.currentId)

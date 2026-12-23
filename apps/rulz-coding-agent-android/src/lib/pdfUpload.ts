@@ -10,7 +10,7 @@ export interface PdfSource {
   size: number
   type?: string
   slice: (start: number, end: number) => Promise<Uint8Array>
-  /** Lets go of the file (a shared one: the phone's hold on it) when it is dropped without an upload. */
+  /** Lets go of the file (a shared one: the phone's hold on it) once it is uploaded or dropped. */
   release?: () => void
 }
 
@@ -128,6 +128,14 @@ export function createPdfStore(deps: PdfDeps): PdfStore {
   const stopped = new Set<string>()
   const sources = new Map<string, PdfSource>()
   let pumping = false
+  /** Done with a file: uploaded or removed. Not after a failed upload, which can be tried again. */
+  const letGo = (key: string): void => {
+    sources.get(key)?.release?.()
+    sources.delete(key)
+  }
+  const letGoAll = (): void => {
+    for (const key of [...sources.keys()]) letGo(key)
+  }
 
   return create<PdfState>((set, get) => {
     const patch = (key: string, p: Partial<PdfChip>): void => set((s) => ({ chips: s.chips.map((c) => (c.key === key ? { ...c, ...p } : c)) }))
@@ -161,7 +169,7 @@ export function createPdfStore(deps: PdfDeps): PdfStore {
           }
           return
         }
-        sources.delete(chip.key)
+        letGo(chip.key)
         patch(chip.key, { state: 'ready', sent: chip.bytes, attachment })
       } catch (e) {
         if (!alive()) return
@@ -169,8 +177,7 @@ export function createPdfStore(deps: PdfDeps): PdfStore {
           // A computer older than this app: no PDFs from the phone. Hide the button for it, drop every PDF that
           // was still to go (each would be refused the same way) and say why, once.
           set((s) => ({ older: true, chips: s.chips.filter((c) => c.state === 'ready') }))
-          for (const src of sources.values()) src.release?.()
-          sources.clear()
+          letGoAll()
           deps.onOlder?.()
           return
         }
@@ -204,7 +211,7 @@ export function createPdfStore(deps: PdfDeps): PdfStore {
         if ((!cur && !scope) || (cur && scope && cur.computer === scope.computer && cur.project === scope.project)) return
         epoch++
         stopped.clear()
-        sources.clear()
+        letGoAll()
         // Another computer may know PDFs; the chips never go to another project or computer.
         set({ scope, chips: [], older: cur?.computer === scope?.computer ? get().older : false })
       },
@@ -249,7 +256,7 @@ export function createPdfStore(deps: PdfDeps): PdfStore {
         }
         // An upload in progress just stops sending; the computer drops it when the next one begins, or after its timeout.
         stopped.add(key)
-        sources.delete(key)
+        letGo(key)
         set((s) => ({ chips: s.chips.filter((c) => c.key !== key) }))
       },
 

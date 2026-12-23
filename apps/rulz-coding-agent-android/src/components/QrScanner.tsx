@@ -1,4 +1,3 @@
-import jsQR from 'jsqr'
 import { useEffect, useRef, useState } from 'react'
 import { Button, Sheet, Spinner } from './ui'
 import { type Computer } from '../lib/computers'
@@ -33,6 +32,8 @@ function Camera({ onPair, onClose }: { onPair: (c: Omit<Computer, 'id'>) => void
     let stopped = false
     let last: number | null = null
     const canvas = document.createElement('canvas')
+    // Loaded only here: it is big, and used only to pair.
+    let decode: typeof import('jsqr').default | null = null
 
     const stop = (): void => {
       stopped = true
@@ -48,7 +49,7 @@ function Camera({ onPair, onClose }: { onPair: (c: Omit<Computer, 'id'>) => void
       if (stopped) return
       timer = setTimeout(tick, 100)
       const video = videoRef.current
-      if (!video || video.readyState < 2 || !shouldDecode(Date.now(), last)) return
+      if (!decode || !video || video.readyState < 2 || !shouldDecode(Date.now(), last)) return
       last = Date.now()
       const { width, height } = frameSize(video.videoWidth, video.videoHeight)
       if (!width) return
@@ -57,7 +58,7 @@ function Camera({ onPair, onClose }: { onPair: (c: Omit<Computer, 'id'>) => void
       const ctx = canvas.getContext('2d', { willReadFrequently: true })
       if (!ctx) return
       ctx.drawImage(video, 0, 0, width, height)
-      const code = jsQR(ctx.getImageData(0, 0, width, height).data, width, height, { inversionAttempts: 'dontInvert' })
+      const code = decode(ctx.getImageData(0, 0, width, height).data, width, height, { inversionAttempts: 'dontInvert' })
       if (!code?.data) return
       const result = interpretScan(code.data)
       if (result.kind === 'other') return setNotice(NOT_A_PAIRING_LINK)
@@ -74,6 +75,15 @@ function Camera({ onPair, onClose }: { onPair: (c: Omit<Computer, 'id'>) => void
     }
     document.addEventListener('visibilitychange', onHidden)
     window.addEventListener('pagehide', stop)
+
+    import('jsqr').then(
+      (m) => (decode = m.default),
+      () => {
+        if (stopped) return
+        stop()
+        setProblem((p) => p || 'The scanner could not load. Paste the link below instead.')
+      }
+    )
 
     if (!navigator.mediaDevices?.getUserMedia) {
       setProblem('The camera is not available here. Paste the link below instead.')

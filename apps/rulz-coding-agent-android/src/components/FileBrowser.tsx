@@ -1,9 +1,9 @@
-import hljs from 'highlight.js/lib/common'
 import { ArrowLeft, ChevronRight, CornerLeftUp, File as FileIcon, Folder, Lock } from 'lucide-react'
 import { useEffect, useMemo } from 'react'
 import { toast } from 'sonner'
 import { contentMessage, crumbs, languageOf, limitLines, LINES_CUT_MESSAGE, parentDir, tapEntry, TRUNCATED_MESSAGE } from '../lib/browseLogic'
 import { cn, formatBytes } from '../lib/format'
+import { escapeHtml, highlightKnown } from '../lib/highlight'
 import { useBrowse } from '../stores/browse'
 import { useLink } from '../stores/link'
 import { useWorkspace } from '../stores/workspace'
@@ -11,29 +11,22 @@ import { Button } from './ui'
 
 const HIGHLIGHT_LIMIT = 200_000
 
-const escapeHtml = (s: string): string => s.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]!)
-
-function highlight(code: string, lang: string | undefined): string {
-  try {
-    if (lang && code.length <= HIGHLIGHT_LIMIT && hljs.getLanguage(lang)) return hljs.highlight(code, { language: lang, ignoreIllegals: true }).value
-  } catch {
-    // plain text
-  }
-  return escapeHtml(code)
-}
-
 /** Read-only code view: line numbers (not selectable) and highlighted text (selectable). */
 function CodeView({ text, path }: { text: string; path: string }) {
   // At most MAX_SHOWN_LINES lines are rendered (and numbered); the rest of the file is never split.
   const shown = useMemo(() => limitLines(text), [text])
-  const html = useMemo(() => highlight(shown.text, languageOf(path)), [shown, path])
+  // The object is kept, not only the text: React writes the HTML again for every new object.
+  const html = useMemo(() => {
+    const colours = shown.text.length <= HIGHLIGHT_LIMIT ? highlightKnown(shown.text, languageOf(path)) : null
+    return { __html: colours ?? escapeHtml(shown.text) }
+  }, [shown, path])
   const numbers = useMemo(() => Array.from({ length: shown.lines }, (_, i) => i + 1).join('\n'), [shown])
   if (!text) return <p className="p-3 text-[12px] text-faint">(empty file)</p>
   return (
     <div className="w-max min-w-full">
       <div className="flex font-mono text-[11.5px] leading-relaxed">
         <pre aria-hidden className="m-0 w-10 shrink-0 pr-1.5 text-right text-faint select-none">{numbers}</pre>
-        <pre className="m-0 pr-3"><code className="hljs !bg-transparent !p-0" dangerouslySetInnerHTML={{ __html: html }} /></pre>
+        <pre className="m-0 pr-3"><code className="hljs !bg-transparent !p-0" dangerouslySetInnerHTML={html} /></pre>
       </div>
       {shown.cut && <p className="px-3 py-2 text-[12px] text-faint">{LINES_CUT_MESSAGE}</p>}
     </div>
