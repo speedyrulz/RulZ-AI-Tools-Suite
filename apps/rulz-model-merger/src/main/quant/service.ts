@@ -81,7 +81,7 @@ import { Leftovers, withNote } from '../win/leftovers'
 import { namePartProblem } from '../win/paths'
 import { rmdirWithRetry, unlinkWithRetry, writeFileAtomic } from '../win/retry'
 import { freeMemoryBytes, freeSpaceBytes } from '../win/system'
-import { walkFiles } from '../win/walk'
+import { compareNames, walkFileNames, walkFiles, type WalkName } from '../win/walk'
 import { ignoredFilePath, readMachines } from './ignoredMachines'
 import {
   addSshKeyToVast,
@@ -115,6 +115,7 @@ import {
   type RentalEntry,
   type RentalVerdict
 } from './rentals'
+import { probeAnswerIsGood, probeKey } from './probeCache'
 import { opensshDir, type AppSshKeys } from './sshKey'
 import {
   baseName,
@@ -484,6 +485,10 @@ const SOURCE_OK_MS = 10 * 60000
 const SOURCE_BAD_MS = 45000
 /** Model files whose `mqo inspect` answer is kept. */
 const INSPECTS_KEPT = 8
+/** Source files whose checksum is kept. */
+const HASHES_KEPT = 8
+/** A file changed less than this ago gets no kept checksum: a coarse clock could give the next write the same time. */
+const HASH_SETTLED_MS = 2000
 /** How long a check of the form may use a node pack list again; a price check and a start always read the packs. */
 const NODE_PACKS_MS = 60000
 const NODE_PACKS_KEPT = 8
@@ -910,8 +915,39 @@ export class QuantService extends EventEmitter {
     return typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : null
   }
 
-  /** Checks the engine, ComfyUI's Python (no GPU), the ComfyUI folder, the GPUs, free disk and free memory. Read-only. */
-  async probe(): Promise<QuantProbe> {
+  /** The last good answer of the probe's Python, and what it depends on. In memory only. */
+  private probed: { key: string; out: string } | null = null
+  private probeRuns = 0
+
+  /** After a failed engine run: the next probe asks Python again (also when one is running now). */
+  private forgetProbe(): void {
+    this.probed = null
+    this.probeRuns++
+  }
+
+  /** What WIN_PROBE_PY prints; the last good answer while nothing it depends on changed (see probeKey), unless `fresh`. */
+  private async probePython(s: OwnServerSettings, comfyDir: string | null, fresh: boolean): Promise<string> {
+    const python = pythonOf(s)
+    const key = await probeKey(python, comfyDir)
+    if (!fresh && key && this.probed?.key === key) return this.probed.out
+    this.forgetProbe()
+    const mine = this.probeRuns
+    const run = this.d.runPython ?? ((py: string, args: string[], o: PythonRunOptions) => this.hostedPython(py, args, o))
+    const r = await run(python, ['-c', WIN_PROBE_PY], {
+      cwd: comfyDir ?? undefined,
+      env: pythonEnv({ CUDA_VISIBLE_DEVICES: '-1' }),
+      timeoutMs: 100000
+    }).catch((e: unknown): PythonResult => ({ code: null, stdout: '', stderr: (e as Error).message }))
+    const same = key !== null && probeAnswerIsGood(r) && (await probeKey(python, comfyDir)) === key
+    if (same && mine === this.probeRuns) this.probed = { key, out: r.stdout }
+    return r.stdout
+  }
+
+  /**
+   * Checks the engine, ComfyUI's Python (no GPU), the ComfyUI folder, the GPUs, free disk and free memory. Read-only.
+   * `fresh` (the Check button): ask Python now, never use its last answer.
+   */
+  async probe(fresh = false): Promise<QuantProbe> {
     const s = structuredClone(this.d.settings())
     let manifest: EngineManifest | null = null
     let installed = false
@@ -930,25 +966,21 @@ export class QuantService extends EventEmitter {
     }
     const comfy = comfyDirOf(s)
     const comfyDir = await isComfyFolder(comfy)
-    const run = this.d.runPython ?? ((py: string, args: string[], o: PythonRunOptions) => this.hostedPython(py, args, o))
-    const py = await run(pythonOf(s), ['-c', WIN_PROBE_PY], {
-      cwd: comfyDir ? comfy : undefined,
-      env: pythonEnv({ CUDA_VISIBLE_DEVICES: '-1' }),
-      timeoutMs: 100000
-    }).catch((e: unknown): PythonResult => ({ code: null, stdout: '', stderr: (e as Error).message }))
-    let gpus: string[] | null = null
-    try {
-      gpus = (await (this.d.listGpus ?? (async () => []))()).map((g) => g.name)
-    } catch {
-      gpus = null
+    const gpuNames = async (): Promise<string[] | null> => {
+      try {
+        return (await (this.d.listGpus ?? (async () => []))()).map((g) => g.name)
+      } catch {
+        return null
+      }
     }
+    const [out, gpus] = await Promise.all([this.probePython(s, comfyDir ? comfy : null, fresh), gpuNames()])
     let modelsAbs: string | null = null
     try {
       modelsAbs = await resolveModelsWin(s)
     } catch {
       modelsAbs = null
     }
-    return parseProbe(py.stdout, {
+    return parseProbe(out, {
       engineVersion: manifest?.version ?? null,
       engineCommit: manifest?.commit ?? null,
       installed,
@@ -971,14 +1003,14 @@ export class QuantService extends EventEmitter {
   async list(): Promise<string[]> {
     const s = this.d.settings()
     const modelsAbs = await resolveModelsWin(s)
-    const files = await walkFiles(win32.join(modelsAbs, 'diffusion_models'), { include: (_rel, name) => /\.safetensors$/i.test(name) })
+    const files = await walkFileNames(win32.join(modelsAbs, 'diffusion_models'), { include: (_rel, name) => /\.safetensors$/i.test(name) })
     const out = new Set<string>()
     for (const f of files) {
       // eslint-disable-next-line no-control-regex
       if (/[\x00-\x1f]/.test(f.rel)) continue
       out.add(f.rel.split('\\').join('/'))
     }
-    return [...out].sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base', numeric: true }) || (a < b ? -1 : a > b ? 1 : 0))
+    return [...out].sort(compareNames)
   }
 
   async inspect(name: string): Promise<QuantSourceInfo> {
@@ -1022,7 +1054,8 @@ export class QuantService extends EventEmitter {
 
   /**
    * One `mqo inspect` per unchanged file: calls that overlap share the run, later ones its answer (treat it as read-only).
-   * Only a good answer is kept, and only when the file did not change meanwhile; a build still checksums the whole file.
+   * Only a good answer is kept, and only when the file did not change meanwhile. A build also needs the checksum of the
+   * whole file, which is read once per unchanged file and session (see hashSource).
    */
   private async inspectFile(s: OwnServerSettings, file: string, st: Stats, root: string, manifest: EngineManifest): Promise<{ insp: QuantInspect | null; error: string | null }> {
     if (this.disposed) return { insp: null, error: 'The app is closing.' }
@@ -1066,6 +1099,7 @@ export class QuantService extends EventEmitter {
     } catch (e) {
       error = (e as Error).message
     }
+    if (error) this.forgetProbe()
     return { insp, error }
   }
 
@@ -1083,6 +1117,11 @@ export class QuantService extends EventEmitter {
     }
     this.emitJob(a)
     a.finished = exec(a).finally(() => {
+      // Something is wrong with the engine, its Python or the model: look at them again instead of trusting what is kept.
+      if (a.job.status === 'error') {
+        this.forgetProbe()
+        this.hashes.clear()
+      }
       this.active = null
       this.busy = false
     })
@@ -1319,21 +1358,26 @@ export class QuantService extends EventEmitter {
     return stats?.gpuIndexes.includes(device.index) ? { level: 'block', code: 'gpu-comfy-server', message: COMFY_SERVER_SAME_CARD } : null
   }
 
+  /** The NVIDIA cards; [] when they cannot be read. Its callers ask nvidia-smi their second question at the same time. */
+  private async gpusOrNone(): Promise<GpuInfo[]> {
+    try {
+      return await (this.d.listGpus ?? (async () => []))()
+    } catch {
+      return []
+    }
+  }
+
   /** The device a local run uses: the CPU, or the chosen card with the exact name the engine must report (fails closed). */
   private async runDevice(device: { kind?: string; index?: number } | null | undefined): Promise<EngineDevice> {
     if (device?.kind !== 'gpu') return { kind: 'cpu' }
-    let gpus: GpuInfo[] = []
-    try {
-      gpus = await (this.d.listGpus ?? (async () => []))()
-    } catch {
-      gpus = []
+    const uuidsOrNone = async (): Promise<Record<number, string>> => {
+      try {
+        return await (this.d.gpuUuids ?? defaultGpuUuids)()
+      } catch {
+        return {}
+      }
     }
-    let uuids: Record<number, string> = {}
-    try {
-      uuids = await (this.d.gpuUuids ?? defaultGpuUuids)()
-    } catch {
-      uuids = {}
-    }
+    const [gpus, uuids] = await Promise.all([this.gpusOrNone(), uuidsOrNone()])
     return gpuDevice(device.index as number, gpus, uuids)
   }
 
@@ -1481,20 +1525,15 @@ export class QuantService extends EventEmitter {
 
   /** The NVIDIA cards and their compute capabilities when a GPU is chosen. */
   private async deviceFacts(device: { kind?: string } | null | undefined): Promise<{ gpus: GpuInfo[]; caps: Record<number, number> }> {
-    let gpus: GpuInfo[] = []
-    let caps: Record<number, number> = {}
-    if (device?.kind === 'gpu') {
+    if (device?.kind !== 'gpu') return { gpus: [], caps: {} }
+    const capsOrNone = async (): Promise<Record<number, number>> => {
       try {
-        gpus = await (this.d.listGpus ?? (async () => []))()
+        return (await this.d.computeCaps?.()) ?? {}
       } catch {
-        gpus = []
-      }
-      try {
-        caps = (await this.d.computeCaps?.()) ?? {}
-      } catch {
-        caps = {}
+        return {}
       }
     }
+    const [gpus, caps] = await Promise.all([this.gpusOrNone(), capsOrNone()])
     return { gpus, caps }
   }
 
@@ -2847,9 +2886,9 @@ export class QuantService extends EventEmitter {
     const s = this.d.settings()
     const modelsAbs = await resolveModelsWin(s)
     const diffusion = win32.join(modelsAbs, 'diffusion_models')
-    let files: Awaited<ReturnType<typeof walkFiles>>
+    let files: WalkName[]
     try {
-      files = await walkFiles(diffusion, { include: (_rel, name) => /\.safetensors$/i.test(name) })
+      files = await walkFileNames(diffusion, { include: (_rel, name) => /\.safetensors$/i.test(name) })
     } catch (e) {
       throw new Error(`Could not list the diffusion models folder: ${(e as Error).message}`)
     }
@@ -3406,11 +3445,12 @@ export class QuantService extends EventEmitter {
     if (!st?.isFile()) throw new Error('The file was not found in the diffusion models folder.')
     let sha: string
     try {
-      sha = await (this.d.hashFile ?? sha256File)(file)
+      ;({ sha } = await this.hashSource(file))
     } catch (e) {
       throw new Error(`The file could not be read for its checksum: ${(e as Error).message}`)
     }
     if (sha.toLowerCase() !== meta.modelSha256.toLowerCase()) {
+      this.hashes.delete(win32.resolve(file)) // a second try reads the file again
       throw new Error('That file is not the one this report was measured on: its checksum differs.')
     }
     const next = await store.setSource(reportId, rel)
@@ -3629,12 +3669,47 @@ export class QuantService extends EventEmitter {
     }
   }
 
-  /** sha256 of a whole file, and which file that was: null when it changed (or could not be looked at) meanwhile. */
-  private async hashSource(path: string, signal: AbortSignal): Promise<{ sha: string; id: FileIdentity | null }> {
+  /** Checksums of source files by path; the one not used for longest goes first. In memory only, never on disk. */
+  private readonly hashes = new Map<string, { id: FileIdentity; sha: string }>()
+
+  /**
+   * sha256 of a whole file, and which file that was: null when it changed (or could not be looked at) meanwhile. A file
+   * read before in this session is not read again while its number, size and both times are the same. So damage on the
+   * disk between two runs, which changes no time, is not seen; every write is.
+   */
+  private async hashSource(path: string, signal?: AbortSignal): Promise<{ sha: string; id: FileIdentity | null }> {
+    const key = win32.resolve(path)
+    const startedAt = Date.now()
     const before = await fileIdentity(path)
+    const kept = this.hashes.get(key)
+    this.hashes.delete(key)
+    if (kept && before && sameIdentity(before, kept.id)) {
+      this.hashes.set(key, kept)
+      return { sha: kept.sha, id: before }
+    }
     const sha = await (this.d.hashFile ?? sha256File)(path, signal)
     const after = await fileIdentity(path)
-    return { sha, id: before && after && sameIdentity(before, after) ? after : null }
+    const id = before && after && sameIdentity(before, after) ? after : null
+    if (id && (await this.mayKeepHash(path, id, startedAt))) {
+      this.hashes.set(key, { id, sha })
+      for (const k of this.hashes.keys()) {
+        if (this.hashes.size <= HASHES_KEPT) break
+        this.hashes.delete(k)
+      }
+    }
+    return { sha, id }
+  }
+
+  /** Whether a later write to this file is sure to show in its identity. Not on a network drive (its clock may be coarse). */
+  private async mayKeepHash(path: string, id: FileIdentity, readAt: number): Promise<boolean> {
+    if (id.ino === 0n || id.ctimeNs === 0n) return false
+    const changedAt = Number((id.ctimeNs > id.mtimeNs ? id.ctimeNs : id.mtimeNs) / 1_000_000n)
+    if (readAt - changedAt < HASH_SETTLED_MS) return false
+    // A mapped drive, or a link to a share, shows it in its real path.
+    const isNetwork = (p: string): boolean => /^[\\/]{2}/.test(p)
+    if (isNetwork(path)) return false
+    const real = await realpath(path).catch(() => null)
+    return real !== null && !isNetwork(real)
   }
 
   /**

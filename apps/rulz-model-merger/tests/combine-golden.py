@@ -17,6 +17,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 
 here = pathlib.Path(__file__).resolve().parent
 script = here.parent / "src/main/combine/combine_models.py"
@@ -379,6 +380,37 @@ def test_stops(folder):
     print("stops: ok")
 
 
+def test_two_bad_layers(folder):
+    """Several layers are worked on at a time, but the run always stops on the first bad one in the file, also when a later
+    one is found bad much sooner, and leaves no thread behind."""
+    out = os.path.join(folder, "two.safetensors")
+    nan = 0x7FC0
+    good = [0x3C00 + 3 * i for i in range(40)]
+    moved = [c + 1 for c in good]
+
+    def job(layers):
+        """layers: [(name, base codes, codes of both fine-tunes)], all bf16."""
+        paths = [os.path.join(folder, "t{}.safetensors".format(i)) for i in range(3)]
+        shas = [write(p, {name: ("BF16", [len(a)], pack(m if i else a, "BF16")) for name, a, m in layers}) for i, p in enumerate(paths)]
+        plan = [{"key": name, "name": name, "dtype": "BF16", "shape": [len(a)], "from": [name] * 2} for name, a, _ in layers]
+        return job_of(paths, shas, plan, out, [1, 1], method="dare", drop=0, slice=50, threads=4)
+
+    fine = [("fine.{}".format(i), good, moved) for i in range(6)]
+    # Many slices with the bad value in the last one, so the small bad layers after it are done long before.
+    long = ("long", good * 100, moved * 100)
+    long[2][-1] = nan
+    # Both changes together are more than bf16 holds: found only while the layer is written.
+    high = ("high", [0x7F00] * 40, [0x7F70] * 40)
+    small = ("small", good, moved[:-1] + [nan])
+    before = threading.active_count()
+    for _ in range(10):
+        stops(job(fine[:2] + [long, small] + fine[2:]), "The layer long of fine-tune 1 holds")
+        stops(job(fine[:2] + [small, long] + fine[2:]), "The layer small of fine-tune 1 holds")
+        stops(job(fine[:1] + [high, small] + fine[1:]), "The layer high gets values too large for bf16")
+        assert threading.active_count() == before
+    print("two bad layers: ok")
+
+
 def test_program(folder):
     """As the app starts it: its own process, a job file, lines on stdout."""
     paths, shas, plan = make_files(folder, ["BF16"], 2)
@@ -540,6 +572,7 @@ with tempfile.TemporaryDirectory() as folder:
     test_threshold()
     test_maths(folder)
     test_stops(folder)
+    test_two_bad_layers(folder)
     test_program(folder)
     if "--fixture" in sys.argv:
         fixture(folder)

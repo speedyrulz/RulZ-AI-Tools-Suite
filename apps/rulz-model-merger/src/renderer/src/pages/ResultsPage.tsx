@@ -55,7 +55,6 @@ export function ResultsPage() {
 function GridResults() {
   const grids = useGrid((s) => s.grids)
   const selectedId = useGrid((s) => s.selectedId)
-  const images = useGrid((s) => s.images)
   const failedImages = useGrid((s) => s.failedImages)
   const retryImages = useGrid((s) => s.retryImages)
   const select = useGrid((s) => s.select)
@@ -93,22 +92,22 @@ function GridResults() {
     return cellsToFetch(job.request, { page, starredOnly, stars, picks: selection, open })
   }, [job, page, starredOnly, selection, open, pendingStars])
 
-  // They stay in the cache while they are shown.
+  // They stay in the cache while they are shown. Keep this above the fetch: what arrives must already be protected.
   useEffect(() => {
     if (job) return protectImages(doneImageKeys(job, want))
   }, [job, want])
 
-  // Fetch the ones that are missing.
+  // Fetch the ones that are missing. The images are read here, not subscribed to: each arrival would redraw the whole page.
   useEffect(() => {
     if (!job) return
     // Images still waiting for a turn when this screen changes (another page or grid) are dropped, and asked for again when
     // their page is shown again.
     let live = true
-    for (const f of missingImages(job, images, want)) void useGrid.getState().ensureImage(job.id, f, () => live)
+    for (const f of missingImages(job, useGrid.getState().images, want)) void useGrid.getState().ensureImage(job.id, f, () => live)
     return () => {
       live = false
     }
-  }, [job, images, want])
+  }, [job, want])
 
   if (!job) {
     return (
@@ -152,7 +151,7 @@ function GridResults() {
             {hasFailedImages(failedImages, job.id) && (
               <Button
                 size="sm"
-                onClick={() => retryImages(job.id, missingImages(job, images, want))}
+                onClick={() => retryImages(job.id, missingImages(job, useGrid.getState().images, want))}
               >
                 <RefreshCw size={14} />
                 Retry images

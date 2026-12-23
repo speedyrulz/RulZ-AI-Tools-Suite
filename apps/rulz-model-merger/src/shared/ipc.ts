@@ -162,8 +162,9 @@ export interface IpcInvoke {
   /** Removes a merge or LoRA merge entry from history.json (the saved file is not touched). For a grid use
    *  grid:delete. */
   'history:remove': (kind: 'merge' | 'loraMerge' | 'extract' | 'combine' | 'quantize' | 'quantMeasure' | 'quantVerify', jobId: string) => void
-  /** Checks the engine in WSL (installs the bundled copy first when it is missing or out of date). */
-  'quant:probe': () => QuantProbe
+  /** Checks the bundled engine and ComfyUI's Python. `fresh` (the Check button): ask that Python now instead of using
+   *  its last good answer. */
+  'quant:probe': (fresh?: boolean) => QuantProbe
   /** Diffusion-model files in <models>/diffusion_models (relative, forward slashes), read from disk. */
   'quant:listModels': () => string[]
   /** Runs `mqo inspect` on one source file (CPU, reads the header only) and checks it can be quantized. */

@@ -115,8 +115,11 @@ export async function composeGridPng(job: GridJob, images: Record<string, string
     for (let c = 0; c < cols; c++) {
       const x = x0 + c * (L.cellW + L.gap)
       const img = loaded.get(`${c}/${r}`)
-      if (img) ctx.drawImage(img, x, y, L.cellW, L.cellH)
-      else {
+      if (img) {
+        // Decoded off the main thread: drawing up to 64 images undecoded froze the window for over a second.
+        await img.decode().catch(() => undefined)
+        ctx.drawImage(img, x, y, L.cellW, L.cellH)
+      } else {
         ctx.fillStyle = '#18181C'
         ctx.fillRect(x, y, L.cellW, L.cellH)
         ctx.fillStyle = '#8A8A94'
@@ -126,5 +129,13 @@ export async function composeGridPng(job: GridJob, images: Record<string, string
       }
     }
   }
-  return canvas.toDataURL('image/png')
+  // toBlob compresses the PNG in the background; toDataURL blocks the window meanwhile.
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
+  if (!blob) throw new Error('The image could not be drawn.')
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(reader.result as string)
+    reader.onerror = () => reject(new Error('The image could not be drawn.'))
+    reader.readAsDataURL(blob)
+  })
 }

@@ -449,7 +449,7 @@ export class CombineService extends EventEmitter {
 
   /** The app's own check, in a worker thread. Resolves with what was checked, or null when it was cancelled. */
   private async verify(a: Active, req: CombineVerifyRequest): Promise<string | null> {
-    const run = this.d.runWorker ?? ((r, onMessage) => spawnWorker<CombineVerifyRequest, CombineWorkerMessage>(this.d.workerPath ?? '', r, onMessage))
+    const run = this.d.runWorker ?? ((r, onMessage) => spawnWorker<CombineVerifyRequest, CombineWorkerMessage>(this.d.workerPath ?? '', { ...r, workerPath: this.d.workerPath }, onMessage))
     const worker = run(req, (m) => {
       if (m.type === 'progress') this.showProgress(a, m.done, m.total)
     })
