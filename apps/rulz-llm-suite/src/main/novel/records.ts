@@ -1,6 +1,7 @@
 // Recording of Writing AI actions and their export as training data (design: docs/writing-mode-design.md, "Stage 4
 // design"). The pure parts (line validation, the join rules, the train and pair rows) have no disk access, so they
 // are unit-tested alone; the file parts take a path that the store has already guarded. No Electron here.
+import { createHash } from 'node:crypto'
 import { createReadStream, promises as fs } from 'node:fs'
 import {
   RECORD_FORMAT,
@@ -431,7 +432,10 @@ export function bump(counts: Record<string, number>, key: string, by = 1): void 
 interface GuidedKept {
   id: string
   action: NovelAction
-  messages: RecordMessage[]
+  /** The prompt, kept only for a chosen version (the pair row carries it); for a rejected one only `promptHash` is. */
+  messages: RecordMessage[] | null
+  /** hashPrompt of the prompt; null for a chosen version until a rejected one is compared with it. */
+  promptHash: string | null
   generated: string
   finish: RecordFinish
   planId: string | null
@@ -439,6 +443,9 @@ interface GuidedKept {
   /** The request has an outcome line (an orphan has none: 12.13 C). */
   hasOutcome: boolean
 }
+
+/** SHA-256 (hex) of a prompt as JSON: two prompts are the same when this is. */
+const hashPrompt = (messages: RecordMessage[]): string => createHash('sha256').update(JSON.stringify(messages)).digest('hex')
 
 const choiceKey = (sceneId: string, versionId: string): string => `${sceneId}\u0000${versionId}`
 
@@ -454,6 +461,7 @@ export class GuidedPairs {
   private older = 0
   private kept = new Map<string, GuidedKept[]>()
   private names = new Set<string>()
+  private chosenNames = new Set<string>()
 
   addChoice(line: RecordChoiceLine): void {
     if (this.seen.has(line.id)) return
@@ -470,7 +478,9 @@ export class GuidedPairs {
   /** After pass 1: the versions the newest choices name. */
   seal(): void {
     for (const { line } of this.newest.values()) {
-      this.names.add(choiceKey(line.sceneId, line.chosenVersionId))
+      const chosen = choiceKey(line.sceneId, line.chosenVersionId)
+      this.names.add(chosen)
+      this.chosenNames.add(chosen)
       for (const v of line.rejectedVersionIds) this.names.add(choiceKey(line.sceneId, v))
     }
   }
@@ -489,8 +499,15 @@ export class GuidedPairs {
     if (!this.names.has(key)) return
     const alt = req.alts.find((a) => a.index === 0) ?? req.alts[0]
     const list = this.kept.get(key) ?? []
-    list.push({ id: req.id, action: req.action, messages: req.messages, generated: alt.generated, finish: alt.finish, planId: g.planId, beat: g.beat, hasOutcome })
+    // Only the chosen version of a scene's newest choice is written out with its prompt; the others only need the hash.
+    const prompt = this.chosenNames.has(key) ? { messages: req.messages, promptHash: null } : { messages: null, promptHash: hashPrompt(req.messages) }
+    list.push({ id: req.id, action: req.action, ...prompt, generated: alt.generated, finish: alt.finish, planId: g.planId, beat: g.beat, hasOutcome })
     this.kept.set(key, list)
+  }
+
+  private promptHash(k: GuidedKept): string | null {
+    if (k.promptHash === null && k.messages) k.promptHash = hashPrompt(k.messages)
+    return k.promptHash
   }
 
   /**
@@ -516,7 +533,7 @@ export class GuidedPairs {
         }
         for (const r of rejected) {
           const c = chosen.find((x) => x.beat === r.beat)
-          const samePrompt = !!c && JSON.stringify(c.messages) === JSON.stringify(r.messages)
+          const samePrompt = !!c && this.promptHash(c) === this.promptHash(r)
           const samePlan = !!c && c.planId !== null && c.planId === r.planId
           if (!c || !(samePrompt || (mode === 'samePlan' && samePlan))) {
             bump(dropped, 'guidedNoMatch')
@@ -534,6 +551,8 @@ export class GuidedPairs {
             bump(dropped, 'guidedShort')
             continue
           }
+          // Never write a pair with a missing prompt: a failed export is better than wrong training data.
+          if (!c.messages) throw new Error(`The prompt of the chosen version of scene ${line.sceneId} was not kept, so its training pair cannot be written.`)
           out.push({ row: { prompt: c.messages, chosen: c.generated, rejected: r.generated, meta: { id: c.id, source: 'guided', rejectedId: r.id } }, action: c.action })
         }
       }

@@ -3,7 +3,7 @@
 // manifest.json), so RulZ LLM Trainer reads them as they are. No Electron here: the caller picks the folders.
 import { promises as fs } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
-import type { ChatMessage, Conversation, ReplacedReply, WireMessage } from '@shared/types'
+import type { Attachment, ChatMessage, Conversation, ReplacedReply, WireMessage } from '@shared/types'
 import { buildWire, partialReply } from '@shared/wire'
 import { LineSink, bump } from '../novel/records'
 import { scrub, scrubbedLine } from '../re/traces'
@@ -88,6 +88,27 @@ function sizeText(bytes: number): string {
 /** The thinking and the visible answer of a reply (an inline <think> block is split out). */
 function splitReply(m: { content: string; reasoning?: string }): { reasoning: string; answer: string } {
   return partialReply(m as ChatMessage)
+}
+
+/**
+ * The chat without the image data of its attachments (name, kind, mime and size stay). No export writes that data, so the
+ * chats of a big export are cut down as they are read and the images can be freed. Attachments live only on messages.
+ * It never throws: anything that is not shaped as expected (a damaged file) is passed on as it is, for the export to judge.
+ */
+export function withoutImageData(c: Conversation): Conversation {
+  if (!Array.isArray(c.messages)) return c
+  const hasData = (a: Attachment): boolean => a?.dataUrl !== undefined
+  const strip = (a: Attachment): Attachment => {
+    if (!hasData(a)) return a
+    const { dataUrl: _dropped, ...rest } = a
+    return rest
+  }
+  return {
+    ...c,
+    messages: c.messages.map((m) =>
+      Array.isArray(m?.attachments) && m.attachments.some(hasData) ? { ...m, attachments: m.attachments.map(strip) } : m
+    )
+  }
 }
 
 /** A text without the blank lines around it; those inside stay (they can be part of code). */
