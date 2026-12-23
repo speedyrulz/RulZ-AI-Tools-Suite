@@ -13,7 +13,7 @@ from test_core import APP  # noqa: F401  (sets up Qt, the settings file and sys.
 
 from PySide6.QtGui import QColorSpace, QImage  # noqa: E402
 
-from simplecut import colormatch, joins, probe, scenes, waveform  # noqa: E402
+from simplecut import colormatch, export, joins, probe, scenes, waveform  # noqa: E402
 
 cv2 = pytest.importorskip("cv2")
 
@@ -224,3 +224,27 @@ def test_an_odd_crop_does_not_copy_the_tables():
     assert np.shares_memory(mx, m.mx) and np.shares_memory(my, m.my)
     rx._yuv = (np.ascontiguousarray(mx), np.ascontiguousarray(my), cx, cy)
     assert np.array_equal(rx.process_yuv(buf), got)
+
+
+# ------------------------------------------------------------------ graphics memory
+def _gpu_commands(codec, pix_fmt, cores, monkeypatch):
+    """(GPU command, CPU command) of a plain export and of a repaired one's decoder."""
+    monkeypatch.setattr(export.os, "cpu_count", lambda: cores)
+    info = probe.VideoInfo(path="in.mp4", width=3840, height=2160, fps=30.0, duration=10.0, rate="30/1",
+                           keyframes=[0.0, 1.0, 2.0], codec=codec, pix_fmt=pix_fmt)
+    s = export.ExportSettings(mode="nvenc")
+    piped = export.build_piped_commands(info, 1.0, 3.0, "out.mp4", s, 0, False, (3840, 2160), (3840, 2160))
+    return [export.build_commands(info, 1.0, 3.0, "out.mp4", s), [dec for dec, _ in piped]]
+
+
+@pytest.mark.parametrize("codec, pix_fmt, cores, limited", [
+    ("h264", "yuv420p", 32, True), ("hevc", "yuv420p10le", 8, True), ("hevc", "yuv420p", 16, True),
+    ("h264", "yuv420p", 4, False), ("h264", "yuv420p", None, False),    # ffmpeg takes fewer by itself
+    ("h264", "yuv422p10le", 32, False), ("prores", "yuv422p10le", 32, False),   # may end up on the processor
+    ("av1", "yuv420p", 32, False)])                                     # needs no frames per thread
+def test_gpu_decoding_gets_no_more_threads_than_help(codec, pix_fmt, cores, limited, monkeypatch):
+    for hw, sw in _gpu_commands(codec, pix_fmt, cores, monkeypatch):
+        extra = ["-hwaccel", "cuda"] + (["-threads", "8"] if limited else [])
+        i = hw.index("-hwaccel")
+        assert hw[i:i + len(extra)] == extra and i < hw.index("-i")
+        assert hw[:i] + hw[i + len(extra):] == sw and "-threads" not in sw
