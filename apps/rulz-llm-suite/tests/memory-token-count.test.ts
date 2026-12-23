@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
-// Memory audit F2: the token count of a chat with photos does not send the photos over IPC (main counts only the image
-// parts), while the request that generates the reply still carries the real data URLs and the chat is not changed.
+// The token count of a chat with photos does not send the photos over IPC (main counts only the image parts), while the
+// request that generates the reply still carries the real data URLs and the chat is not changed.
 declare global {
   interface Window {
     rulz: import('@shared/ipc').RulzApi
@@ -75,12 +75,15 @@ const imageParts = (messages: WireMessage[]): number =>
 
 let useChat: typeof import('../src/renderer/src/stores/chat').useChat
 let withoutImageData: typeof import('../src/renderer/src/stores/chat').withoutImageData
+let toWire: typeof import('../src/renderer/src/stores/chat').toWire
+let chatRoomFor: typeof import('../src/renderer/src/stores/mcp').chatRoomFor
 let useModels: typeof import('../src/renderer/src/stores/models').useModels
 let useApp: typeof import('../src/renderer/src/stores/app').useApp
 
 beforeAll(async () => {
   vi.resetModules()
-  ;({ useChat, withoutImageData } = await import('../src/renderer/src/stores/chat'))
+  ;({ useChat, withoutImageData, toWire } = await import('../src/renderer/src/stores/chat'))
+  ;({ chatRoomFor } = await import('../src/renderer/src/stores/mcp'))
   ;({ useModels } = await import('../src/renderer/src/stores/models'))
   ;({ useApp } = await import('../src/renderer/src/stores/app'))
   await useChat.getState().init()
@@ -132,6 +135,36 @@ describe('the token count of a chat with photos', () => {
     // The chat still holds its photos.
     expect(useChat.getState().current?.messages[0].attachments?.map((a) => a.dataUrl)).toEqual([DATA_A, DATA_B])
     expect(useChat.getState().tokenCount).toBe(42)
+  })
+
+  it('counts exactly what toWire gives, older tool results shortened as for the request, but for the image data', async () => {
+    useApp.setState({ settings: { ...settings, compactToolResults: true, keepFullToolResults: 1 } })
+    // A small context, so the room it leaves decides how much of the results stays.
+    useModels.setState({ instances: [{ ...ready('A'), contextLength: 8192 }] })
+    const call = (id: string, times: number) => ({ id, name: 'rea__a', arguments: '{}', status: 'done', result: `${id} `.repeat(times) })
+    const conv = {
+      id: 'c2', title: 't', folder: null, pinned: false, createdAt: 1, updatedAt: 1, modelId: 'A', systemPrompt: 'sys', sampling: DEFAULT_SAMPLING, presetId: null,
+      messages: [
+        { id: 'm1', role: 'user', content: 'what is this', createdAt: 1, attachments: [photo('p1', DATA_A)] },
+        { id: 'm2', role: 'assistant', content: '', createdAt: 2, toolCalls: [call('one', 4000), call('two', 4000)] },
+        { id: 'm3', role: 'user', content: 'and this', createdAt: 3, attachments: [photo('p2', DATA_B)] },
+        { id: 'm4', role: 'assistant', content: '', createdAt: 4, toolCalls: ['three', 'four', 'five', 'six'].map((id) => call(id, 1000)) }
+      ]
+    } as unknown as Conversation
+    useChat.setState({ current: conv })
+    const room = chatRoomFor(8192, DEFAULT_SAMPLING.maxTokens, { re: false })
+    const full = toWire(conv.messages, 'sys', true, 1, false, room)
+    // The case means something: at least one result is shortened, and the room makes a difference.
+    expect(full.filter((m) => m.role === 'tool' && (m.content as string).length < 4000).length).toBeGreaterThan(0)
+    expect(full).not.toEqual(toWire(conv.messages, 'sys', true, 1, false))
+    vi.useFakeTimers()
+    try {
+      useChat.getState().refreshTokenCount()
+      await vi.advanceTimersByTimeAsync(700)
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(countCalls()[0].messages).toEqual(JSON.parse(JSON.stringify(full).split(DATA_A).join('').split(DATA_B).join('')))
   })
 
   it('still sends the real data urls with the reply request', async () => {

@@ -1,6 +1,7 @@
 /**
  * Like Promise.all(items.map(fn)), but at most `limit` calls run at once. The results are in the order of `items`.
- * A call that throws rejects the whole thing, as Promise.all does; the calls already started finish on their own.
+ * A call that throws rejects the whole thing, as Promise.all does; the other calls go on by themselves, and the items
+ * still waiting are started as they would have been.
  */
 export async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T, index: number) => Promise<R>): Promise<R[]> {
   const out = new Array<R>(items.length)

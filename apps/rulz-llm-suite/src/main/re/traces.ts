@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import type { ApiReSession, ReExportOptions, ReExportResult, ReKind, ReSession, ReTraceInfo, WireMessage } from '@shared/types'
 import { describedTools } from '@shared/tools'
 import type { RecordedRound } from '../chat/service'
-import { LineSink } from '../novel/records'
+import { LineSink, readRawLines } from '../novel/records'
 import { writeTextAtomic } from '../util/jsonFile'
 
 const ID_RE = /^[\w-]{1,64}$/
@@ -48,6 +48,8 @@ const TRACE_FILES = ['request.json', 'responses.jsonl', 'tools.json', 'session.j
 const STATE_LIMIT = 64
 /** Conversations looked at together for the list. */
 const LIST_AT_ONCE = 8
+/** A reply file up to this size is read in one go to count it: quicker, and no more memory than the pieces a bigger one is read in. */
+const COUNT_WHOLE_BYTES = 1 << 20
 
 /** What record() needs from the rounds before, kept so it doesn't re-read request.json every round. */
 interface RecordState {
@@ -197,6 +199,40 @@ export class TraceStore {
     })
   }
 
+  /**
+   * What info() needs from responses.jsonl (`size` bytes long). A big file is read a line at a time, so it is never held
+   * whole; null when it can't be read. The lines and the damaged ones skipped are those of responses().
+   */
+  private async countResponses(conversationId: string, size: number): Promise<{ responses: number; toolRounds: number; lastAt?: number } | null> {
+    const path = join(this.folder(conversationId), 'responses.jsonl')
+    const count: { responses: number; toolRounds: number; lastAt?: number } = { responses: 0, toolRounds: 0 }
+    const add = (line: string): void => {
+      if (!line.trim()) return
+      let reply: ResponseLine | null
+      try {
+        reply = JSON.parse(line) as ResponseLine | null
+      } catch {
+        return
+      }
+      count.responses++
+      if (reply?.toolCalls?.length) count.toolRounds++
+      // A damaged file may hold a bare string or list, whose `at` is a method rather than a time.
+      const at = reply?.at
+      count.lastAt = typeof at === 'function' ? undefined : at
+    }
+    try {
+      if (size <= COUNT_WHOLE_BYTES) {
+        for (const line of (await fs.readFile(path, 'utf8')).split('\n')) add(line)
+      } else {
+        // No length limit: a reply can be longer than the records' limit.
+        for await (const bytes of readRawLines(path, Infinity)) add(bytes!.toString('utf8'))
+      }
+    } catch {
+      return null
+    }
+    return count
+  }
+
   async info(conversationId: string): Promise<ReTraceInfo | null> {
     const dir = this.folder(conversationId)
     // Taken before the stat: a write finishing after it bumps the count, so its entry misses next time.
@@ -205,8 +241,8 @@ export class TraceStore {
     const sig = `${writes}|` + stats.map((s) => (s ? `${s.size}:${s.mtimeMs}` : '-')).join('|')
     const hit = this.infoCache.get(conversationId)
     if (hit?.sig === sig) return { ...hit.info }
-    const lines = await this.responses(conversationId)
-    if (!lines) {
+    const count = await this.countResponses(conversationId, stats[TRACE_FILES.indexOf('responses.jsonl')]?.size ?? 0)
+    if (!count) {
       this.infoCache.delete(conversationId)
       return null
     }
@@ -215,12 +251,12 @@ export class TraceStore {
     const info: ReTraceInfo = {
       ...(api ? { api } : {}),
       conversationId,
-      responses: lines.length,
-      toolRounds: lines.filter((l) => l.toolCalls?.length).length,
+      responses: count.responses,
+      toolRounds: count.toolRounds,
       trimmed: !!req?.trimmedEver,
       models: modelsOf(req),
       bytes: stats.slice(0, 3).reduce((sum, s) => sum + (s?.size ?? 0), 0),
-      updatedAt: req?.at ?? lines.at(-1)?.at ?? 0
+      updatedAt: req?.at ?? count.lastAt ?? 0
     }
     // Files read after the stat can only be newer than it, so a stale entry is just read again.
     this.infoCache.set(conversationId, { sig, info })
@@ -463,14 +499,20 @@ export async function exportDataset(
   // Line by line through a temporary file, so the whole set is never one string; each sample is let go once written.
   const pending: (TrainingSample | undefined)[] = kept
   candidates.length = 0
-  const train = new LineSink(trainPath, join(opts.outDir, `.train.jsonl.${Math.random().toString(16).slice(2, 10)}.tmp`))
+  const tmpPath = join(opts.outDir, `.train.jsonl.${Math.random().toString(16).slice(2, 10)}.tmp`)
+  const train = new LineSink(trainPath, tmpPath)
   try {
     await train.open()
     for (let i = 0; i < pending.length; i++) {
       await train.write(sampleLine(pending[i]!))
       pending[i] = undefined
     }
-    await train.commit()
+    await train.commit().catch(async (err: NodeJS.ErrnoException) => {
+      // Windows won't rename over a file another program has open, though it may still let it be written.
+      if (err.syscall !== 'rename') throw err
+      await fs.copyFile(tmpPath, trainPath)
+      await train.abort()
+    })
   } catch (err) {
     await train.abort()
     throw err

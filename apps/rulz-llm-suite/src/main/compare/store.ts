@@ -36,25 +36,19 @@ export class CompareStore {
       throw err
     }
     // At most 4 files are read at once, so their raw texts are not all in memory together.
-    return mapLimit(
-      files
-        .filter((file) => file.endsWith('.json'))
-        .sort(),
-      4,
-      async (file): Promise<CompareEntry> => {
-          const id = file.slice(0, -5)
-          const path = join(this.dir, file)
-          try {
-            const parsed: unknown = JSON.parse((await fs.readFile(path, 'utf8')).replace(/^﻿/, ''))
-            const result = cleanSession(parsed)
-            if (!result.ok) return { ok: false, id, file: path, problem: result.problem }
-            if (result.session.id !== id) return { ok: false, id, file: path, problem: 'Session id does not match its file name.' }
-            return { ok: true, session: this.normalized(result.session) }
-          } catch (err) {
-            return { ok: false, id, file: path, problem: err instanceof Error ? err.message : 'Could not read session.' }
-          }
-        }
-    )
+    return mapLimit(files.filter((file) => file.endsWith('.json')).sort(), 4, async (file): Promise<CompareEntry> => {
+      const id = file.slice(0, -5)
+      const path = join(this.dir, file)
+      try {
+        const parsed: unknown = JSON.parse((await fs.readFile(path, 'utf8')).replace(/^﻿/, ''))
+        const result = cleanSession(parsed)
+        if (!result.ok) return { ok: false, id, file: path, problem: result.problem }
+        if (result.session.id !== id) return { ok: false, id, file: path, problem: 'Session id does not match its file name.' }
+        return { ok: true, session: this.normalized(result.session) }
+      } catch (err) {
+        return { ok: false, id, file: path, problem: err instanceof Error ? err.message : 'Could not read session.' }
+      }
+    })
   }
 
   private enqueue<T>(id: string, job: () => Promise<T>): Promise<T> {
