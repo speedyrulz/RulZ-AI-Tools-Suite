@@ -28,11 +28,11 @@ jobs:
           mkdir -p /c/s /c/r /c/n
           gh release download "${{ matrix.app }}-v${{ matrix.old }}" -R ${{ github.repository }} -D /c/r -p '*.exe'
           for i in $(seq 100); do
-            id=$(gh api "repos/${{ github.repository }}/actions/artifacts?name=${{ matrix.app }}-${{ matrix.new }}&per_page=20" -q '[.artifacts[]|select(.workflow_run.head_sha=="${{ github.sha }}")][0].id // empty')
+            id=$(gh api "repos/${{ github.repository }}/actions/artifacts?name=${{ matrix.app }}-${{ matrix.new }}&per_page=20" -q '[.artifacts[]|select(.workflow_run.head_sha=="f6ed853cc5663705e91bdea692de78a67b7717cb")][0].id // empty')
             [ -n "$id" ] && break; sleep 20
           done
           gh api "repos/${{ github.repository }}/actions/artifacts/$id/zip" > /c/n/a.zip
-          unzip -q /c/n/a.zip -d /c/n
+          /c/Windows/System32/tar.exe -xf "C:\\n\\a.zip" -C "C:\\n"
           cp /c/r/*.exe /c/s/released.exe; cp /c/n/*.exe /c/s/safe.exe; ls -l /c/s /c/n
       - name: Hunt
         shell: pwsh
