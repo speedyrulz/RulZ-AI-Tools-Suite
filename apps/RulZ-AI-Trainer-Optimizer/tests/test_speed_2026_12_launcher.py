@@ -223,3 +223,11 @@ def test_a_needed_package_must_be_within_its_bounds(site, need, complete):
     _dist(site, 'rootlib', requires=[need])
     importlib.invalidate_caches()
     assert depcheck._libraries_complete(('rootlib',), ('rootlib',)) is complete
+
+
+def test_a_post_release_of_a_needed_package_does_not_start_pip(site):
+    _dist(site, 'postlib', version='1.0.post1')
+    _module(site, 'rootlib')
+    _dist(site, 'rootlib', requires=['postlib!=1.0'])
+    importlib.invalidate_caches()
+    assert depcheck._libraries_complete(('rootlib',), ('rootlib',)) is True

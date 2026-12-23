@@ -82,8 +82,8 @@ def _module_there(name: str) -> bool:
 def _libraries_complete(modules: tuple[str, ...] = ('PIL', 'nicegui', 'yaml'),
                         roots: tuple[str, ...] = ('nicegui', 'pillow', 'pyyaml')) -> bool:
     """The libraries' files are there and every package they need is installed within its bounds (what pip can repair).
-    A requirement with a marker is an extra or for another platform, and a bound in another form (~=, ==1.*, a
-    pre-release) cannot be judged here: both are skipped, or pip would run at every start."""
+    A requirement with a marker is an extra or for another platform, and a bound or version in another form (~=,
+    ==1.*, 1.0rc1, 1.0.post1) cannot be judged here: both are skipped, or pip would run at every start."""
     try:
         if not all(_module_there(name) for name in modules):
             return False
@@ -102,7 +102,9 @@ def _libraries_complete(modules: tuple[str, ...] = ('PIL', 'nicegui', 'yaml'),
                     return False
                 have = installed_version(m.group(1))
                 bounds = [s.strip() for s in re.sub(r'\[[^\]]*\]|[()]', '', m.group(2)).split(',')]
-                if have is None or not all(satisfies(have, s) for s in bounds if _PLAIN_SPEC.match(s)):
+                if have is None:
+                    return False
+                if re.fullmatch(r'\d+(\.\d+)*', have) and not all(satisfies(have, s) for s in bounds if _PLAIN_SPEC.match(s)):
                     return False
                 todo.append(m.group(1))
     except Exception:  # noqa: BLE001  (no metadata for a package, or metadata that cannot be read)
