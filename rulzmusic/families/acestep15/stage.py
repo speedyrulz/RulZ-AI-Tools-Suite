@@ -817,7 +817,7 @@ class AceStepAcousticStage(Stage):
         the render and back after, and the text encoder and VAE are freed after each render set. The caller puts the
         nets in eval mode (`rulzmusic.core.loop.eval_mode`). Returns [{"step", "name", "path", "seconds"}].
         """
-        
+
         import soundfile as sf
 
         model = nets["dit"]
