@@ -108,6 +108,9 @@ describe('an app whose starter hands over and exits', () => {
     await m.launch(ID)
     child.emit('exit', 0, null)
     await settle()
+    // The look at the program file (it goes to the real disk) is over before the fake clock moves: a look cut off by the
+    // clock's jump would count the file as not answering, and send the views once more.
+    await m.lookAtInstalls()
     expect(badge()).toBe(true)
     const before = sent.length
     await vi.advanceTimersByTimeAsync(FOLLOW_EVERY_MS)

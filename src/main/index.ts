@@ -661,9 +661,18 @@ async function main(): Promise<void> {
     }
   })
 
-  handle('apps:list', () => apps.views())
+  /**
+   * Looks at the installed apps' files first (bounded: a drive or share that does not answer gives up after a few seconds),
+   * for the handlers that read a card's `missing`. The views themselves never wait for the disk.
+   */
+  const looked = (): Promise<void> => apps.lookAtInstalls().catch(() => undefined)
+  handle('apps:list', async () => {
+    await looked()
+    return apps.views()
+  })
   handle('apps:refresh', async () => {
     await apps.refreshLatest(true)
+    await looked()
     return apps.views()
   })
   handle('apps:markSeen', (id) => apps.markSeen(id))
@@ -736,7 +745,10 @@ async function main(): Promise<void> {
     emitRow: (row) => broadcast('maintenance:row', row),
     emitProgress: (p) => broadcast('maintenance:diskProgress', p)
   })
-  handle('maintenance:check', () => maintenance.check())
+  handle('maintenance:check', async () => {
+    await looked()
+    return maintenance.check()
+  })
   handle('maintenance:report', (rows) => maintenance.report(rows))
   handle('maintenance:diskCached', () => maintenance.cachedDisk())
   handle('maintenance:diskMeasure', () => maintenance.measureDisk())
@@ -778,12 +790,30 @@ async function main(): Promise<void> {
     },
     log
   })
-  handle('settingsBackup:save', () => settingsBackup.backup())
-  handle('settingsBackup:open', () => settingsBackup.preview())
-  handle('settingsBackup:check', (confirmId) => settingsBackup.check(confirmId))
-  handle('settingsBackup:restore', (confirmId, choices) => settingsBackup.restore(confirmId, choices))
-  handle('settingsBackup:undoView', () => settingsBackup.undoView())
-  handle('settingsBackup:undo', (confirmId, closedByOwner) => settingsBackup.undo(confirmId, closedByOwner))
+  handle('settingsBackup:save', async () => {
+    await looked()
+    return settingsBackup.backup()
+  })
+  handle('settingsBackup:open', async () => {
+    await looked()
+    return settingsBackup.preview()
+  })
+  handle('settingsBackup:check', async (confirmId) => {
+    await looked()
+    return settingsBackup.check(confirmId)
+  })
+  handle('settingsBackup:restore', async (confirmId, choices) => {
+    await looked()
+    return settingsBackup.restore(confirmId, choices)
+  })
+  handle('settingsBackup:undoView', async () => {
+    await looked()
+    return settingsBackup.undoView()
+  })
+  handle('settingsBackup:undo', async (confirmId, closedByOwner) => {
+    await looked()
+    return settingsBackup.undo(confirmId, closedByOwner)
+  })
   handle('apps:log', (id) => apps.getLog(id))
 
   handle('window:covered', (covered) => {

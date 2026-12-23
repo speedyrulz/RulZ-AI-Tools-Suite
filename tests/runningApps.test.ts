@@ -1395,7 +1395,8 @@ describe('a look that a Stop overtook', () => {
     listGate = new Promise<void>((r) => (release = r))
     gateCall = 1
     const poll = m.pollRunning()
-    await Promise.resolve()
+    // The look first asks for the real paths of the installs (a few turns), then lists.
+    for (let i = 0; i < 20; i++) await Promise.resolve()
     expect(listCalls).toBe(1)
     // The Stop runs meanwhile and ends.
     expect((await m.stop(WEB)).stopped).toBe(true)
