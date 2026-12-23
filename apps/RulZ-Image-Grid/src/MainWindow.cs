@@ -32,9 +32,11 @@ namespace RulZImageGrid
         internal TextBlock zoomText;
         internal readonly TextBlock statusText = Ui.Dim(new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis });
         readonly List<Image> tileImages = new List<Image>(); // the canvas's first children, in the images' order
-        readonly List<TextBlock> colHeaders = new List<TextBlock>();
+        readonly List<TextBlock> colHeaders = new List<TextBlock>(), rowHeaders = new List<TextBlock>(); // after them, in this order
+        SolidColorBrush textBrush; // the grid's text colour; kept while it stays the same, so kept headers aren't redrawn
         Rectangle selRect, dropMarker, fileDropMarker;
         Image ghost;
+        TranslateTransform ghostAt; // moves the ghost without arranging every tile again
         double zoom = 1; // 1 = an image pixel per screen pixel (at Windows' 100%), whatever the page size
 
         // The toolbar, panels and status bar: the old look or the new one (src/OldUi, src/NewUi).
@@ -321,13 +323,17 @@ namespace RulZImageGrid
             // (or past the end) once images finish loading or one is removed.
             if (dragIndex >= 0) EndDrag();
             layout = GridLayout.Compute(S, items);
-            // The picture elements are kept and put right below: making hundreds of new ones took most of a rebuild.
-            int kept = Math.Min(tileImages.Count, items.Count);
-            canvas.Children.RemoveRange(kept, canvas.Children.Count - kept);
-            tileImages.RemoveRange(kept, tileImages.Count - kept);
-            colHeaders.Clear();
+            // The picture elements and the headers are kept and put right below: making hundreds of new ones took most of
+            // a rebuild. Everything after them (file names, outlines) is made again.
+            bool any = items.Count > 0;
+            int keptEnd = tileImages.Count + colHeaders.Count + rowHeaders.Count;
+            canvas.Children.RemoveRange(keptEnd, canvas.Children.Count - keptEnd);
+            Trim(rowHeaders, tileImages.Count + colHeaders.Count, any && S.ShowRowLabels ? layout.Rows : 0);
+            Trim(colHeaders, tileImages.Count, any && S.ShowColLabels ? layout.Cols : 0);
+            Trim(tileImages, 0, items.Count);
             selRect = dropMarker = fileDropMarker = null;
             ghost = null;
+            ghostAt = null;
             ScheduleSharpen();
 
             bool empty = items.Count == 0;
@@ -343,8 +349,8 @@ namespace RulZImageGrid
             canvas.Width = layout.Width;
             canvas.Height = layout.Height;
             canvas.Background = S.Transparent ? CheckerBrush() : Ui.Frozen(S.Background);
-            var textBrush = Ui.Frozen(S.ResolveTextColor());
-            var family = new FontFamily("Segoe UI");
+            var textColor = S.ResolveTextColor();
+            if (textBrush == null || textBrush.Color != textColor) textBrush = Ui.Frozen(textColor);
 
             for (int i = 0; i < items.Count; i++)
             {
@@ -357,7 +363,7 @@ namespace RulZImageGrid
                     img = new Image { Stretch = Stretch.Fill };
                     RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
                     tileImages.Add(img);
-                    canvas.Children.Add(img);
+                    canvas.Children.Insert(i, img);
                 }
                 img.Source = SourceFor(it);
                 img.Width = r.Width;
@@ -366,32 +372,34 @@ namespace RulZImageGrid
                 Canvas.SetTop(img, r.Y);
             }
 
-            // File names are drawn in one pass, the way the export draws them: one TextBlock per tile made a rebuild
-            // of a few hundred images take several times longer.
-            if (S.ShowCaptions)
-                Place(new CaptionLayer(layout, items.Select(i => i.Name).ToArray(), S.CaptionFont, textBrush), 0, 0);
-
             if (S.ShowColLabels)
-                for (int c = 0; c < layout.Cols; c++)
-                {
-                    var hr = layout.ColHeaderRect(c);
-                    var tb = HeaderBlock(hr, TextAlignment.Center, textBrush, family, true, c);
-                    colHeaders.Add(tb);
-                    Place(tb, hr.X, hr.Y);
-                }
+                for (int c = 0; c < layout.Cols; c++) PlaceHeader(colHeaders, tileImages.Count, true, c, layout.ColHeaderRect(c));
 
             if (S.ShowRowLabels)
                 for (int r = 0; r < layout.Rows; r++)
                 {
                     var hr = layout.RowHeaderRect(r);
-                    var tb = HeaderBlock(hr, TextAlignment.Right, textBrush, family, false, r);
                     double lineH = layout.LabelLineH;
-                    tb.Height = lineH;
-                    Place(tb, hr.X, hr.Y + (hr.Height - lineH) / 2);
+                    PlaceHeader(rowHeaders, tileImages.Count + colHeaders.Count, false, r,
+                        new Rect(hr.X, hr.Y + (hr.Height - lineH) / 2, hr.Width, lineH));
                 }
+
+            // File names are drawn in one pass, the way the export draws them: one TextBlock per tile made a rebuild
+            // of a few hundred images take several times longer.
+            if (S.ShowCaptions)
+                canvas.Children.Add(new CaptionLayer(layout, items.Select(i => i.Name).ToArray(), S.CaptionFont, textBrush));
 
             UpdateSelection();
             if (autoFit) FitZoom(); else UpdateStrokes();
+        }
+
+        /// <summary>Drops the elements past the first <paramref name="keep"/> of a list whose first one is the canvas's child number <paramref name="at"/>.</summary>
+        void Trim<T>(List<T> list, int at, int keep) where T : UIElement
+        {
+            int extra = list.Count - keep;
+            if (extra <= 0) return;
+            canvas.Children.RemoveRange(at + keep, extra);
+            list.RemoveRange(keep, extra);
         }
 
         /// <summary>A column label changes nothing but its header (and the saved size), so the grid isn't rebuilt for it.</summary>
@@ -411,23 +419,37 @@ namespace RulZImageGrid
             tb.Opacity = isEmpty ? 0.3 : 1; // placeholders are on-screen only, never exported
         }
 
-        TextBlock HeaderBlock(Rect r, TextAlignment align, Brush brush, FontFamily family, bool isColumn, int index)
+        /// <summary>Puts a row's or column's header right, making it first if the list (from canvas child <paramref name="at"/>) has none yet.</summary>
+        void PlaceHeader(List<TextBlock> list, int at, bool isColumn, int index, Rect r)
+        {
+            bool isNew = index == list.Count;
+            var tb = isNew ? NewHeader(isColumn, index) : list[index];
+            tb.Width = r.Width;
+            tb.Height = r.Height;
+            tb.FontSize = S.LabelFont;
+            tb.Foreground = textBrush;
+            SetHeaderText(tb, isColumn, index);
+            Canvas.SetLeft(tb, r.X);
+            Canvas.SetTop(tb, r.Y);
+            if (!isNew) return;
+            list.Add(tb);
+            canvas.Children.Insert(at + index, tb);
+        }
+
+        static readonly FontFamily HeaderFont = new FontFamily("Segoe UI");
+
+        TextBlock NewHeader(bool isColumn, int index)
         {
             var tb = new TextBlock
             {
-                Width = r.Width,
-                Height = r.Height,
-                FontFamily = family,
-                FontSize = S.LabelFont,
+                FontFamily = HeaderFont,
                 FontWeight = FontWeights.SemiBold,
-                Foreground = brush,
-                TextAlignment = align,
+                TextAlignment = isColumn ? TextAlignment.Center : TextAlignment.Right,
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 Background = Brushes.Transparent,
                 Cursor = Cursors.Hand,
                 ToolTip = $"Double-click to edit {(isColumn ? "column" : "row")} {index + 1} label",
             };
-            SetHeaderText(tb, isColumn, index);
             tb.MouseLeftButtonDown += (s, e) =>
             {
                 e.Handled = true;
@@ -448,13 +470,6 @@ namespace RulZImageGrid
             list[index] = result.Replace("\r", "").Replace("\n", " ");
             while (list.Count > 0 && list[list.Count - 1].Trim().Length == 0) list.RemoveAt(list.Count - 1);
             (isColumn ? colLabelsBox : rowLabelsBox).Text = string.Join(Environment.NewLine, list);
-        }
-
-        void Place(UIElement el, double x, double y)
-        {
-            Canvas.SetLeft(el, x);
-            Canvas.SetTop(el, y);
-            canvas.Children.Add(el);
         }
 
         Brush CheckerBrush()
@@ -481,7 +496,7 @@ namespace RulZImageGrid
                 return;
             }
             // The saved image can be smaller than the editor's canvas: empty label sets take no space in it.
-            var saved = GridLayout.Compute(S.ForExport(items.Count), items);
+            var saved = S.ForExport(items.Count);
             ui.ShowInfo(new GridInfo
             {
                 Count = items.Count,
@@ -489,8 +504,8 @@ namespace RulZImageGrid
                 Rows = layout.Rows,
                 CellW = layout.CellW,
                 CellH = layout.CellH,
-                SavedW = saved.Width,
-                SavedH = saved.Height,
+                SavedW = layout.Width - (saved.ShowRowLabels ? 0 : layout.RowHeaderW),
+                SavedH = layout.Height - (saved.ShowColLabels ? 0 : layout.ColHeaderH),
             });
         }
 
@@ -595,6 +610,7 @@ namespace RulZImageGrid
         {
             sharpenTimer.Stop();
             var want = new Dictionary<ImageItem, int>(); // tile → on-screen width in device pixels
+            var distance = new Dictionary<ImageItem, double>(); // tile → how far from the middle of the view; the ones out of view last
             if (layout != null && items.Count > 0 && canvasHolder.IsVisible && scroller.ViewportWidth > 0)
             {
                 Rect view;
@@ -604,6 +620,7 @@ namespace RulZImageGrid
                         .TransformBounds(new Rect(0, 0, scroller.ViewportWidth, scroller.ViewportHeight));
                 }
                 catch (InvalidOperationException) { return; }
+                var inView = view;
                 view.Inflate(view.Width * 0.25, view.Height * 0.25); // load a little ahead of scrolling
                 double dpi = VisualTreeHelper.GetDpi(this).DpiScaleX;
                 for (int i = 0; i < items.Count; i++)
@@ -614,7 +631,10 @@ namespace RulZImageGrid
                     int need = (int)Math.Ceiling(r.Width * Zoom * dpi);
                     // A full-size copy is as sharp as the tile gets, even shown bigger than that; asking for more made
                     // every scroll or zoom reload it.
-                    if (need > it.Thumb.PixelWidth) want[it] = Math.Min(need, it.PixelW);
+                    if (need <= it.Thumb.PixelWidth) continue;
+                    want[it] = Math.Min(need, it.PixelW);
+                    double dx = r.X + r.Width / 2 - inView.X - inView.Width / 2, dy = r.Y + r.Height / 2 - inView.Y - inView.Height / 2;
+                    distance[it] = dx * dx + dy * dy + (r.IntersectsWith(inView) ? 0 : 1e18);
                 }
             }
 
@@ -626,9 +646,10 @@ namespace RulZImageGrid
             }
 
             // Load with headroom so the next few zoom steps don't each need a reload; swap a copy that's far bigger
-            // than needed (after zooming out a lot) for a smaller one.
+            // than needed (after zooming out a lot) for a smaller one. The tiles in view come first, from the middle out.
             var jobs = want
                 .Where(kv => !sharp.TryGetValue(kv.Key, out var b) || b.PixelWidth < kv.Value || b.PixelWidth > kv.Value * 4)
+                .OrderBy(kv => distance[kv.Key])
                 .Select(kv => (item: kv.Key, width: Math.Min(kv.Key.PixelW, (int)Math.Ceiling(kv.Value * 1.5))))
                 .ToList();
             sharpenCancel?.Cancel(); // a running batch stops before its next image
@@ -742,8 +763,8 @@ namespace RulZImageGrid
             }
 
             var p = e.GetPosition(canvas);
-            Canvas.SetLeft(ghost, p.X - ghost.Width / 2);
-            Canvas.SetTop(ghost, p.Y - ghost.Height / 2);
+            ghostAt.X = p.X - ghost.Width / 2;
+            ghostAt.Y = p.Y - ghost.Height / 2;
             int target = layout.DropIndex(p, items.Count - 1);
             PositionOutline(dropMarker, target, dropMarker.StrokeThickness);
             AutoScroll(e.GetPosition(scroller));
@@ -762,6 +783,7 @@ namespace RulZImageGrid
                 Stretch = Stretch.Fill,
                 Opacity = 0.75,
                 IsHitTestVisible = false,
+                RenderTransform = ghostAt = new TranslateTransform(),
             };
             Panel.SetZIndex(ghost, 100);
             canvas.Children.Add(ghost);
@@ -820,7 +842,7 @@ namespace RulZImageGrid
             dragIndex = -1;
             dragging = false;
             Cursor = loading > 0 ? Cursors.Wait : null;
-            if (ghost != null) { canvas.Children.Remove(ghost); ghost = null; }
+            if (ghost != null) { canvas.Children.Remove(ghost); ghost = null; ghostAt = null; }
             if (dropMarker != null) { canvas.Children.Remove(dropMarker); dropMarker = null; }
             foreach (var img in tileImages) img.Opacity = 1;
             if (canvas.IsMouseCaptured) canvas.ReleaseMouseCapture();

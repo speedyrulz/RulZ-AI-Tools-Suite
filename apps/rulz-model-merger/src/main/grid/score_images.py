@@ -41,6 +41,37 @@ def short(text: str, n: int = 160) -> str:
     return text if len(text) <= n else text[: n - 1] + "..."
 
 
+def ssim(a, b) -> float:
+    """The SSIM of mqo.verify.ssim (same window, same constants) for two ``[C, H, W]`` images in [0, 1], several times faster.
+
+    The Gaussian window is a column times a row, so two passes of 11 values give what one pass of 121 gives, up to the last
+    bits of a float64. The engine folder is a pinned copy that must stay as it is, so this lives here; a test compares the two.
+    """
+    import torch
+
+    a = a.detach().double()[:, None]
+    b = b.detach().double()[:, None]
+    size = min(11, a.shape[-1], a.shape[-2])
+    if size % 2 == 0:
+        size -= 1
+    ax = torch.arange(size, dtype=torch.float64, device=a.device) - (size - 1) / 2.0
+    g = torch.exp(-(ax ** 2) / (2 * 1.5 ** 2))
+    g = g / g.sum()
+    column, row = g.view(1, 1, size, 1), g.view(1, 1, 1, size)
+    conv2d = torch.nn.functional.conv2d
+
+    def blur(t):
+        return conv2d(conv2d(t, column), row)
+
+    mu_a, mu_b = blur(a), blur(b)
+    saa = blur(a * a) - mu_a * mu_a
+    sbb = blur(b * b) - mu_b * mu_b
+    sab = blur(a * b) - mu_a * mu_b
+    c1, c2 = 0.01 ** 2, 0.03 ** 2
+    m = ((2 * mu_a * mu_b + c1) * (2 * sab + c2)) / ((mu_a * mu_a + mu_b * mu_b + c1) * (saa + sbb + c2))
+    return float(m.mean())
+
+
 def main() -> None:
     if len(sys.argv) < 2:
         fail("No job file was given.")
@@ -53,7 +84,7 @@ def main() -> None:
     try:
         import torch
         import torch.hub
-        from mqo.verify import load_png, make_lpips, ssim
+        from mqo.verify import load_png, make_lpips
     except Exception as e:  # noqa: BLE001
         fail(f"The scoring tools could not be loaded: {type(e).__name__}: {e}")
 
@@ -90,7 +121,7 @@ def main() -> None:
         elif len(notes) == 20:
             notes.append("More images could not be scored.")
 
-    # SSIM in strips with the engine's own function: the SSIM map has H-10 valid rows, and rows y..y+n of it need only image
+    # SSIM in strips: the SSIM map has H-10 valid rows, and rows y..y+n of it need only image
     # rows y..y+n+10. The weighted mean of the strips is the whole-image number (to 9 decimals) at a fraction of the memory.
     PAD = 10
     STRIP = 32

@@ -2,7 +2,7 @@
 import { promises as fs } from 'node:fs'
 import { win32 } from 'node:path'
 import { expandHome } from '../win/paths'
-import { walkFiles } from '../win/walk'
+import { compareNames, walkFileNames } from '../win/walk'
 
 // eslint-disable-next-line no-control-regex
 const CONTROL = /[\u0000-\u001f\u007f]/
@@ -17,7 +17,7 @@ const LORA_EXT = '.safetensors'
  */
 export async function listLoras(modelsAbs: string): Promise<string[]> {
   const dir = win32.join(modelsAbs, 'loras')
-  const files = await walkFiles(dir, { include: (_rel, name) => name.toLowerCase().endsWith(LORA_EXT) && name.length > LORA_EXT.length })
+  const files = await walkFileNames(dir, { include: (_rel, name) => name.toLowerCase().endsWith(LORA_EXT) && name.length > LORA_EXT.length })
   const out = new Set<string>()
   for (const f of files) {
     const name = f.rel.split('\\').join('/')
@@ -25,7 +25,7 @@ export async function listLoras(modelsAbs: string): Promise<string[]> {
     if (name.split('/').some((p) => p === '' || p === '.' || p === '..')) continue
     out.add(name)
   }
-  return [...out].sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base', numeric: true }) || (a < b ? -1 : a > b ? 1 : 0))
+  return [...out].sort(compareNames)
 }
 
 /** Makes `<baseDir>\lora-merge` (a leading `~` is the home folder) and returns its real path. */

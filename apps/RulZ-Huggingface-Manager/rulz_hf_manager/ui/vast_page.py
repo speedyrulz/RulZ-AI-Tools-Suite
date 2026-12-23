@@ -214,7 +214,7 @@ class TransferCards:
 def add_to_basket(sources: list[vast.Source]) -> None:
     added = 0
     for s in sources:
-        if not any(b.to_dict() == s.to_dict() for b in BASKET):
+        if s not in BASKET:
             BASKET.append(s)
             added += 1
     ui.notify(f'Added {added} to the vast.ai transfer list ({len(BASKET)} in it)' if added
@@ -299,6 +299,18 @@ async def instance_info(conn: vast.Conn | None = None) -> dict | None:
 # --------------------------------------------------------------------------------------------------
 # Remote folder picker
 # --------------------------------------------------------------------------------------------------
+
+def push_lines(log: ui.log, text: str) -> None:
+    """``log.push``, but the lines it drops at the top go in one step: one by one, 3,000 of them held every tab up for a
+    quarter of a second (a search through all children for each)."""
+    lines = log.default_slot.children
+    drop = min(len(lines), len(lines) + len(text.splitlines()) - (log.max_lines or 0)) if log.max_lines else 0
+    if drop > 1:
+        log.client.remove_elements(lines[:drop])
+        del lines[:drop]
+        log.update()
+    log.push(text)
+
 
 def _tail_shell_lines(lines: list[str], limit: int) -> list[str]:
     return lines[-limit:]
@@ -1092,7 +1104,7 @@ async def vast_page() -> None:
 
     async def test_attached() -> None:
         # Test shows what is attached now, also when another tab changed it since this page was drawn.
-        conn = vast.attached()
+        conn, info, asked = vast.attached(), None, (state['jobs_ticket'], time.monotonic())
         if conn:
             try:
                 info, error = await instance_info(conn), None
@@ -1116,7 +1128,21 @@ async def vast_page() -> None:
                 notify_ok('The instance answers')
         else:
             render_attached(None)
-        await load_jobs()
+        await jobs_from(conn, info, asked)
+
+    async def jobs_from(conn: vast.Conn | None, info: dict | None, asked: tuple[int, float]) -> None:
+        """Show the transfer list that came along with the instance's info (a second ssh login only for it takes over a
+        second), or load it when anything about the list or the instance changed since ``asked`` (the list's ticket, the time)."""
+        ticket, started = asked
+        now = vast.attached()
+        if not info or 'jobs' not in info or ticket != state['jobs_ticket'] or not vast.same_instance(conn, now) \
+                or attached_elsewhere_shown():
+            await load_jobs()
+            return
+        state['jobs_ticket'] += 1
+        vast.keep_jobs(now, started, info['jobs'])
+        state['jobs_conn'], state['jobs'], state['jobs_at'] = now, info['jobs'], time.monotonic()
+        render_jobs()
 
     def detach() -> None:
         now = vast.attached()
@@ -1191,6 +1217,7 @@ async def vast_page() -> None:
         render_instances()
 
     async def attach(inst: vast.Instance) -> None:
+        asked = state['jobs_ticket'], time.monotonic()
         n = ui.notification(f'Connecting to {inst.title}...', type='ongoing', spinner=True, timeout=None)
         try:
             conn, info = await run.io_bound(vast.attach_instance, inst)
@@ -1203,7 +1230,7 @@ async def vast_page() -> None:
         notify_ok(f'Attached {inst.title} ({conn.route} route)')
         render_attached(conn, info)
         render_instances()
-        await load_jobs()
+        await jobs_from(conn, info, asked)
 
     async def offer_forget_key(e: BaseException) -> bool:
         """A Connect or Attach failed. On a changed host key there is no card with "Forget this host's key" yet: ask
@@ -1220,6 +1247,7 @@ async def vast_page() -> None:
             except ValueError as e:
                 notify_error(str(e))
                 return
+        asked = state['jobs_ticket'], time.monotonic()
         n = ui.notification(f'Connecting to {conn.title}...', type='ongoing', spinner=True, timeout=None)
         try:
             conn, info = await run.io_bound(vast.attach_manual, conn)
@@ -1232,7 +1260,7 @@ async def vast_page() -> None:
         notify_ok(f'Attached {conn.title}')
         render_attached(conn, info)
         render_instances()
-        await load_jobs()
+        await jobs_from(conn, info, asked)
 
     def render_key_box() -> None:
         key_input.props['placeholder'] = masked_hint(settings.vast_api_key, 'empty: use the vastai CLI\'s key')
@@ -1566,7 +1594,7 @@ async def vast_page() -> None:
             elif kind == 'done':
                 finished = True
         if lines:
-            shell_log.push('\n'.join(_tail_shell_lines(lines, shell_log.max_lines)))
+            push_lines(shell_log, '\n'.join(_tail_shell_lines(lines, shell_log.max_lines)))
         if progress is not None:
             shell_progress.text = progress
             shell_progress.set_visibility(bool(progress.strip()))

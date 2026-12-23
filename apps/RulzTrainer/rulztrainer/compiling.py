@@ -28,6 +28,7 @@ import torch
 
 log = logging.getLogger("rulztrainer")
 
+LAZY = False  # True in the WebUI's process: quant.py then leaves torch.compile's code unloaded (webui.py's main block)
 LIMITS = {"recompile_limit": 64, "cache_size_limit": 64, "accumulated_recompile_limit": 4096,
           "accumulated_cache_size_limit": 4096}
 # compile_model: auto compiles runs with at least this many steps left. Measured on an RTX 5060 Ti at 1 MP: MOSS-Image

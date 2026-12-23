@@ -1,5 +1,5 @@
 import { BookMarked, Check, Copy, CornerDownRight, FastForward, FileText, GitBranch, Pencil, Percent, RotateCcw, ThumbsDown, ThumbsUp, Trash2, TriangleAlert, Volume2, VolumeX, LoaderCircle } from 'lucide-react'
-import { memo, useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState, type ComponentProps } from 'react'
 import type { ChatMessage, GenerationStats } from '@shared/types'
 import { costText } from '../../lib/cloud'
 import { cn, formatBytes, formatDuration, formatNumber } from '../../lib/format'
@@ -64,6 +64,15 @@ function StatsLine({ stats }: { stats: GenerationStats }) {
   )
 }
 
+/**
+ * A button that is off while a reply is written, also while a model auto-loads for a send: a second reply would start
+ * alongside it. It asks for itself, so that a start or an end draws a few buttons again and not every message.
+ */
+function IdleButton({ disabled, ...props }: ComponentProps<typeof IconButton>) {
+  const busy = useChat(isChatBusy)
+  return <IconButton {...props} disabled={busy || disabled} />
+}
+
 export const MessageItem = memo(function MessageItem({
   message,
   isLast,
@@ -80,8 +89,6 @@ export const MessageItem = memo(function MessageItem({
   const [showProbs, setShowProbs] = useState(false)
   const expandThinking = useApp((s) => s.settings?.expandThinking ?? false)
   const keepThinkingOpen = useApp((s) => s.settings?.keepThinkingOpen ?? false)
-  // Also while a model auto-loads for a send: a second reply would start alongside it.
-  const busy = useChat(isChatBusy)
   // A batch run writes this chat in the main process: nothing here may change it.
   const poolOwned = useChat((s) => isPoolChat(s, s.current?.id))
   // An error of a reply from an OpenRouter model (limit, key, credits) is fixed on the OpenRouter page.
@@ -123,13 +130,13 @@ export const MessageItem = memo(function MessageItem({
       <IconButton size="sm" label="Edit" onClick={() => setEditing(true)} disabled={streaming || poolOwned}>
         <Pencil size={13} />
       </IconButton>
-      <IconButton size="sm" label={isUser ? 'Resend' : 'Regenerate'} onClick={() => void regenerate(message.id)} disabled={busy || poolOwned}>
+      <IdleButton size="sm" label={isUser ? 'Resend' : 'Regenerate'} onClick={() => void regenerate(message.id)} disabled={poolOwned}>
         <RotateCcw size={13} />
-      </IconButton>
+      </IdleButton>
       {!isUser && isLast && (
-        <IconButton size="sm" label="Continue" onClick={() => void continueMessage(message.id)} disabled={busy || poolOwned}>
+        <IdleButton size="sm" label="Continue" onClick={() => void continueMessage(message.id)} disabled={poolOwned}>
           <FastForward size={13} />
-        </IconButton>
+        </IdleButton>
       )}
       {!isUser && content.trim() && <ReadAloudButton id={message.id} text={content} disabled={streaming} />}
       {!isUser && !!message.tokenProbs?.length && (
@@ -140,9 +147,9 @@ export const MessageItem = memo(function MessageItem({
       <IconButton size="sm" label="Branch into a new chat" onClick={() => void branchFrom(message.id)} disabled={streaming}>
         <GitBranch size={13} />
       </IconButton>
-      <IconButton size="sm" label={isUser ? 'Delete with its reply' : 'Delete'} onClick={() => deleteMessage(message.id)} disabled={busy || poolOwned}>
+      <IdleButton size="sm" label={isUser ? 'Delete with its reply' : 'Delete'} onClick={() => deleteMessage(message.id)} disabled={poolOwned}>
         <Trash2 size={13} />
-      </IconButton>
+      </IdleButton>
     </div>
     {rateable && (
       <div className={cn('flex items-center gap-0.5 transition-opacity', !message.rating && 'opacity-0 group-hover:opacity-100')}>

@@ -1,6 +1,6 @@
 // The Compare page (phase 4, release 4a): runs ticked on the Runs list side by side. Run chips (each with its colour and
 // dash), a step slider, charts above the pictures, and Pick this file on every run's column.
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { Chart } from './Chart'
 import { useKept } from './kept'
 import { compareOption, tableData } from './compareChart'
@@ -54,6 +54,8 @@ function ChartCard({ kind, lines, step, maxStep, clarity }: { kind: KindInfo; li
   const missing = lines.filter((l) => !l.data.length && l.missing)
   const td = useMemo(() => (table ? tableData(lines, step, kind.y.decimals ?? 3) : null), [table, lines, step, kind])
   const unit = kind.y.suffix ?? ''
+  // drawing a chart takes longer than the slider's next step: the slider and the pictures go first, the charts' marker follows
+  const markStep = useDeferredValue(step)
   return (
     <section className="rp-card cp-chart" aria-label={kind.title}>
       <div className="rp-card__h">
@@ -63,7 +65,7 @@ function ChartCard({ kind, lines, step, maxStep, clarity }: { kind: KindInfo; li
       </div>
       <p className="cp-hint">{kind.hint}</p>
       {drawn.length > 0 && !table && (
-        <Chart label={`${kind.title} of the compared runs by step`} className="cp-plot" make={(c) => compareOption({ kind, lines, step, maxStep }, c)} deps={[lines, step, maxStep, kind]} />
+        <Chart label={`${kind.title} of the compared runs by step`} className="cp-plot" make={(c) => compareOption({ kind, lines, step: markStep, maxStep }, c)} deps={[lines, markStep, maxStep, kind]} />
       )}
       {drawn.length > 0 && table && td && (
         <div className="cp-tablewrap">

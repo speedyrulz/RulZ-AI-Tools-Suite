@@ -436,30 +436,40 @@ function fillCosts(model: ModelEntry, cfg: LoadConfig, ctx: number | null, adapt
   const ubatch = cfg.ubatchSize ?? 512
   const fullAttention = (l: number): boolean => !(info.slidingWindow && info.slidingWindowPattern?.[l])
 
+  // Running sums, so that a run of layers costs one subtraction: a plan tries thousands of splits.
+  const heldTo = [0]
+  const allTo = [0]
+  const fullTo = [0]
+  for (let l = 0; l < total; l++) {
+    heldTo.push(heldTo[l] + weight[l])
+    allTo.push(allTo[l] + weight[l] + kv[l])
+    fullTo.push(fullTo[l] + (l < n && canScratch && fullAttention(l) ? 1 : 0))
+  }
   return {
     positions: total,
     bytes: (counts) => {
-      const used = counts.reduce((a, b) => a + b, 0)
-      const out = counts.map(() => 0)
-      const held = counts.map(() => 0)
-      const full = counts.map(() => false)
-      let outputOn = -1
-      let at = total - used
-      counts.forEach((c, g) => {
-        for (let i = 0; i < c; i++, at++) {
-          out[g] += weight[at] + kv[at]
-          held[g] += weight[at]
-          if (at === n) outputOn = g
-          else if (canScratch && fullAttention(at)) full[g] = true
+      let used = 0
+      let first = -1
+      for (let g = 0; g < counts.length; g++) {
+        used += counts[g]
+        if (first < 0 && counts[g] > 0) first = g
+      }
+      const start = total - used
+      const heldTotal = heldTo[total] - heldTo[start]
+      const out: number[] = []
+      let at = start
+      for (let g = 0; g < counts.length; g++) {
+        const c = counts[g]
+        if (c === 0) {
+          out.push(0)
+          continue
         }
-      })
-      const heldTotal = held.reduce((a, b) => a + b, 0)
-      const first = counts.findIndex((c) => c > 0)
-      return out.map((b, g) => {
-        if (counts[g] === 0) return 0
-        const share = heldTotal > 0 ? (spread * held[g]) / heldTotal : g === first ? spread : 0
-        return b + share + PER_GPU_BYTES + (g === first ? mmproj : 0) + (canScratch ? scratchBytes(nHead, ctx, info.vocabSize ?? 0, ubatch, full[g], outputOn === g) : 0)
-      })
+        const end = at + c
+        const share = heldTotal > 0 ? (spread * (heldTo[end] - heldTo[at])) / heldTotal : g === first ? spread : 0
+        out.push(allTo[end] - allTo[at] + share + PER_GPU_BYTES + (g === first ? mmproj : 0) + (canScratch ? scratchBytes(nHead, ctx, info.vocabSize ?? 0, ubatch, fullTo[end] > fullTo[at], end === total) : 0))
+        at = end
+      }
+      return out
     },
     cpuBytes: (cpu) => {
       let sum = 0

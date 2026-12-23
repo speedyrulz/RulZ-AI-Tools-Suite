@@ -88,7 +88,7 @@ def build_model(model_config: dict) -> nn.Module:
 def load_model(model_config: dict, ckpt_path: str | Path, dtype: torch.dtype) -> nn.Module:
     """The wrapper with the weights of model.safetensors (the pretransform tensors are not read), in `dtype`, frozen.
     Built in float32 and cast, as the official load_model does. A weight the checkpoint lacks is an error.
-    The random starting values are skipped: on the CPU a seed's first LoRA weights differ from versions before 0.24.6."""
+    The random starting values are skipped: on the CPU a seed's first LoRA weights differ from versions before 0.24.8."""
     from safetensors import safe_open
 
     from .vendor.loading_utils import remap_state_dict_keys

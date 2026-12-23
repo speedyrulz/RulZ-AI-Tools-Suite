@@ -1,5 +1,5 @@
 import { Download, FileSearch, FolderOpen, GraduationCap, LoaderCircle, MessageSquare, Play, RefreshCw, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { CLONE_LANGUAGES, CLONE_PIECES, outputInsideTarget, RE_DEFAULT_MODEL_ID, RE_GOALS } from '@shared/re'
 import type { ReClone, ReOutcome, RePracticeInfo, ReSettings, ReSkillsInfo, ReTraceInfo } from '@shared/types'
@@ -605,10 +605,99 @@ interface SessionRow {
 
 const OUTCOME_LABEL: Record<ReOutcome, string> = { unrated: 'Not graded', solved: 'Solved', partial: 'Partial', failed: 'Failed' }
 
+const gradeApi = (id: string, outcome: ReOutcome): void => {
+  void invoke('re:setApiOutcome', id, outcome)
+    .then(useReTraces.getState().refresh)
+    .catch((e) => toast.error(errorMessage(e)))
+}
+
+/** One session of the list, given only plain values: any saved chat makes a new list, and new trace objects with it. */
+const SessionTr = memo(function SessionTr({
+  id,
+  title,
+  target,
+  when,
+  outcome,
+  client,
+  recorded,
+  responses,
+  toolRounds,
+  bytes,
+  trimmed
+}: {
+  id: string
+  title: string
+  target: string
+  /** When it was last worked on, as text, so that it moves on when the list is drawn. */
+  when: string
+  outcome: ReOutcome
+  /** The app that ran it through the API server; unset for chats here. */
+  client?: string
+  /** It has recorded data; the counts below are of that. */
+  recorded: boolean
+  responses: number
+  toolRounds: number
+  bytes: number
+  trimmed: boolean
+}) {
+  return (
+    <tr className="border-t border-border/60 hover:bg-hover/40">
+      <td className="max-w-0 px-3 py-1.5">
+        <div className="flex items-center gap-1.5">
+          <span className="truncate">{title}</span>
+          {client && <Badge tone="accent">{client}</Badge>}
+        </div>
+        <div className="truncate font-mono text-[10.5px] text-faint" title={target}>
+          {target ? baseName(target) : ''} · {when}
+        </div>
+      </td>
+      <td className="px-2 py-1.5 text-right whitespace-nowrap text-muted tabular-nums">
+        {recorded ? (
+          <Tooltip content={`${responses} model replies, ${toolRounds} with tool calls, ${formatBytes(bytes)}${trimmed ? '; context was trimmed' : ''}`}>
+            <span>
+              {toolRounds} rounds {trimmed && <Badge tone="warn">trimmed</Badge>}
+            </span>
+          </Tooltip>
+        ) : (
+          <span className="text-faint">—</span>
+        )}
+      </td>
+      <td className="px-2 py-1.5">
+        <OutcomeButtons id={id} outcome={outcome} size="sm" onChange={client !== undefined ? (o) => gradeApi(id, o) : undefined} />
+      </td>
+      <td className="px-2 py-1.5">
+        <div className="flex justify-end gap-0.5">
+          {client === undefined && (
+            <IconButton
+              size="sm"
+              label="Open in chat"
+              onClick={async () => {
+                await useChat.getState().open(id)
+                useApp.getState().setPage('chat')
+              }}
+            >
+              <MessageSquare size={13} />
+            </IconButton>
+          )}
+          <IconButton
+            size="sm"
+            label={client === undefined ? 'Delete recorded data (keeps the chat)' : 'Delete this session and its recorded data'}
+            disabled={!recorded}
+            onClick={async () => {
+              await invoke('re:deleteTrace', id).catch((e) => toast.error(errorMessage(e)))
+              useReTraces.getState().refresh()
+            }}
+          >
+            <Trash2 size={13} />
+          </IconButton>
+        </div>
+      </td>
+    </tr>
+  )
+})
+
 function Sessions() {
   const summaries = useChat((s) => s.summaries)
-  const open = useChat((s) => s.open)
-  const setPage = useApp((s) => s.setPage)
   const list = useReTraces((s) => s.traces)
   const traces = useMemo(() => new Map(list.map((t) => [t.conversationId, t])), [list])
   const [filter, setFilter] = useState<ReOutcome | 'all'>('all')
@@ -641,11 +730,6 @@ function Sessions() {
   for (const s of graded) for (const m of s.trace!.models) models.set(m, (models.get(m) ?? 0) + 1)
   const skip = skipModels.filter((m) => models.has(m))
   const exportable = graded.filter((s) => !s.trace!.models.some((m) => skip.includes(m))).length
-  const gradeApi = (id: string, outcome: ReOutcome): void => {
-    void invoke('re:setApiOutcome', id, outcome)
-      .then(refresh)
-      .catch((e) => toast.error(errorMessage(e)))
-  }
 
   const doExport = async (): Promise<void> => {
     const dir = await invoke('dialog:pickFolder', { title: 'Folder for train.jsonl' })
@@ -703,63 +787,22 @@ function Sessions() {
               </tr>
             </thead>
             <tbody>
-              {sessions.map((s) => {
-                const t = s.trace
-                return (
-                  <tr key={s.id} className="border-t border-border/60 hover:bg-hover/40">
-                    <td className="max-w-0 px-3 py-1.5">
-                      <div className="flex items-center gap-1.5">
-                        <span className="truncate">{s.title}</span>
-                        {s.client && <Badge tone="accent">{s.client}</Badge>}
-                      </div>
-                      <div className="truncate font-mono text-[10.5px] text-faint" title={s.target}>
-                        {s.target ? baseName(s.target) : ''} · {relativeTime(s.updatedAt)}
-                      </div>
-                    </td>
-                    <td className="px-2 py-1.5 text-right whitespace-nowrap text-muted tabular-nums">
-                      {t ? (
-                        <Tooltip content={`${t.responses} model replies, ${t.toolRounds} with tool calls, ${formatBytes(t.bytes)}${t.trimmed ? '; context was trimmed' : ''}`}>
-                          <span>
-                            {t.toolRounds} rounds {t.trimmed && <Badge tone="warn">trimmed</Badge>}
-                          </span>
-                        </Tooltip>
-                      ) : (
-                        <span className="text-faint">—</span>
-                      )}
-                    </td>
-                    <td className="px-2 py-1.5">
-                      <OutcomeButtons id={s.id} outcome={s.outcome} size="sm" onChange={s.client !== undefined ? (o) => gradeApi(s.id, o) : undefined} />
-                    </td>
-                    <td className="px-2 py-1.5">
-                      <div className="flex justify-end gap-0.5">
-                        {s.client === undefined && (
-                          <IconButton
-                            size="sm"
-                            label="Open in chat"
-                            onClick={async () => {
-                              await open(s.id)
-                              setPage('chat')
-                            }}
-                          >
-                            <MessageSquare size={13} />
-                          </IconButton>
-                        )}
-                        <IconButton
-                          size="sm"
-                          label={s.client === undefined ? 'Delete recorded data (keeps the chat)' : 'Delete this session and its recorded data'}
-                          disabled={!t}
-                          onClick={async () => {
-                            await invoke('re:deleteTrace', s.id).catch((e) => toast.error(errorMessage(e)))
-                            refresh()
-                          }}
-                        >
-                          <Trash2 size={13} />
-                        </IconButton>
-                      </div>
-                    </td>
-                  </tr>
-                )
-              })}
+              {sessions.map((s) => (
+                <SessionTr
+                  key={s.id}
+                  id={s.id}
+                  title={s.title}
+                  target={s.target}
+                  when={relativeTime(s.updatedAt)}
+                  outcome={s.outcome}
+                  client={s.client}
+                  recorded={!!s.trace}
+                  responses={s.trace?.responses ?? 0}
+                  toolRounds={s.trace?.toolRounds ?? 0}
+                  bytes={s.trace?.bytes ?? 0}
+                  trimmed={!!s.trace?.trimmed}
+                />
+              ))}
             </tbody>
           </table>
         </div>

@@ -13,11 +13,14 @@ from __future__ import annotations
 
 import io
 import logging
+import os
+import threading
+from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageCms
+from PIL import Image, ImageCms, ImageOps
 
 # AVIF pictures (since 4.154.0, after Fizgig 2026-12): read as any other picture where the installed Pillow decodes
 # them (Pillow 11.3 and later ship the codec; the Trainer asks for 13 on Python 3.11+). An older Pillow leaves them
@@ -141,6 +144,39 @@ def to_rgb(im: Image.Image) -> Image.Image:
         return im.convert("RGB")
     rgba = im.convert("RGBA")
     return Image.alpha_composite(Image.new("RGBA", rgba.size, WHITE), rgba).convert("RGB")
+
+
+_KEPT = threading.local()
+
+
+@contextmanager
+def keep_last():
+    """While the block runs, upright() in this thread keeps the picture it read last, so scorers that look at one file
+    in turn (the face, then the pose) decode it once: a phone photo's decode and colour conversion take 0.1-0.4 s."""
+    before = getattr(_KEPT, "last", None)
+    _KEPT.last = (None, None)
+    try:
+        yield
+    finally:
+        _KEPT.last = before
+
+
+def upright(path: str | Path) -> Image.Image:
+    """The picture as training and scoring see it: turned by its EXIF orientation, in RGB (to_rgb). The caller may
+    change it."""
+    last = getattr(_KEPT, "last", None)
+    if last is not None:
+        st = os.stat(path)
+        key = (str(path), st.st_mtime_ns, st.st_size)
+        if last[0] == key:
+            return last[1].copy()
+        _KEPT.last = (None, None)  # one picture in memory at a time
+    with Image.open(path) as im:
+        im = to_rgb(ImageOps.exif_transpose(im))
+    if last is not None:
+        _KEPT.last = (key, im)
+        return im.copy()
+    return im
 
 
 def file_has_alpha(path: str | Path) -> bool:

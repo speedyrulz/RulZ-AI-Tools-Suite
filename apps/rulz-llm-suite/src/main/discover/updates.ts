@@ -53,6 +53,8 @@ interface Listing {
 }
 
 const MAX_SOURCES = 5000
+/** Repositories a check reads at the same time. */
+const CHECK_AT_ONCE = 6
 
 const relKey = (rel: string): string => (process.platform === 'win32' ? rel.toLowerCase() : rel)
 
@@ -244,7 +246,13 @@ export class ModelUpdates {
       return got
     }
     // Every repository is read first: a download that finishes meanwhile is then compared as the new file it is.
-    for (const m of models) for (const t of this.tracked(m)) await listing(t.repo)
+    // A few at a time, each repository once: one after another, sixty of them took a quarter of a minute.
+    const repos = [...new Set(models.flatMap((m) => this.tracked(m).map((t) => t.repo)))]
+    await Promise.all(
+      Array.from({ length: CHECK_AT_ONCE }, async () => {
+        for (let repo = repos.shift(); repo !== undefined; repo = repos.shift()) await listing(repo)
+      })
+    )
     const results: ModelUpdateStatus[] = []
     let skipped = 0
     for (const m of models) {

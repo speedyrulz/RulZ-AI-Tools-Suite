@@ -102,6 +102,8 @@ namespace RulZ.ImageTournament
         bool _launchesPending, _launchesDelete;
         readonly SaveFailures _stateFailures = new SaveFailures();
         readonly SaveFailures _settingsFailures = new SaveFailures();
+        int _undos; // counts the undos, for a save that one overtook (see WriteState)
+        Task<string> _saving; // tournament.txt is being written on a worker thread (see FlushState)
         PendingPick _pick; // the pick being carried out, while its losing file is handled
         UndoEntry _undoing; // the undo whose image is being moved back by _undoMove
         Task _undoMove;
@@ -526,6 +528,7 @@ namespace RulZ.ImageTournament
         void UndoPick(UndoEntry last)
         {
             _history.RemoveAt(_history.Count - 1);
+            Interlocked.Increment(ref _undos);
             _t.Restore(last.Before); // images added since the pick stay in
             if (last.MovedTo != null) _t.Remove(last.MovedTo);
             _lostInScan.Remove(last.Loser);
@@ -627,7 +630,7 @@ namespace RulZ.ImageTournament
         void LaunchesHandled()
         {
             _launchesDelete = true;
-            if (!_stateDue) DeleteLaunches(); // nothing left to write: they are in the saved tournament, or weren't added
+            if (!_stateDue && _saving == null) DeleteLaunches(); // nothing left to write: they are in the saved tournament, or weren't added
         }
 
         void DeleteLaunches()
@@ -689,6 +692,9 @@ namespace RulZ.ImageTournament
             _holdState = _resuming = true;
             try
             {
+                // The answer is usually Resume: its first pair is decoded while the question is read. ShowCurrent uses it, or
+                // frees it when another pair comes first; the other answers free it here.
+                Preload(new[] { saved.Left, saved.Right });
                 string where = string.Format("Round {0}, {1} images still in the running, {2} of {3} matches decided.",
                     saved.Round, saved.Remaining, saved.MatchesPlayed, saved.TotalMatches);
                 var answer = Ask(new Notice
@@ -705,6 +711,7 @@ namespace RulZ.ImageTournament
                 if (answer != DialogResult.Yes)
                 {
                     _resuming = _holdState = false;
+                    TrimCache(_onScreen);
                     DeleteState();
                     AddPendingPaths();
                     return;
@@ -720,7 +727,7 @@ namespace RulZ.ImageTournament
                 {
                     PickJournal.Reconcile(saved, PickJournal.Read(picks), PickJournal.FileExists);
                     alive = saved.AliveImages().ToList();
-                    return alive.Where(p => !File.Exists(p)).ToList();
+                    return MissingFiles(alive);
                 });
                 if (IsDisposed || _closing) return;
                 _view.Loading = false;
@@ -748,6 +755,7 @@ namespace RulZ.ImageTournament
                         // Kept for later: _holdState stays set, so images handed in during the questions only start
                         // a new tournament after AddFound has asked whether to replace the saved one.
                         _resuming = false;
+                        TrimCache(_onScreen);
                         AddPendingPaths();
                         return;
                     }
@@ -764,6 +772,14 @@ namespace RulZ.ImageTournament
                 AddPendingPaths(); // images handed in during the questions join the resumed tournament
             }
             finally { _resuming = false; } // never left set by an early return, or adds and New Tournament would stay blocked
+        }
+
+        // The images whose file isn't there, in the same order. Several are asked about at once: each answer is a wait for
+        // the disk, or for the network.
+        internal static List<string> MissingFiles(List<string> images)
+        {
+            return images.AsParallel().AsOrdered().WithDegreeOfParallelism(8).WithExecutionMode(ParallelExecutionMode.ForceParallelism)
+                .Where(p => !File.Exists(p)).ToList();
         }
 
         void AddPendingPaths()
@@ -786,19 +802,41 @@ namespace RulZ.ImageTournament
             _saveTimer.Stop();
             if (_stateDue) FlushState();
             if (_settingsUnsaved) SaveSettings();
-            if (_launchesDelete && !_stateDue) DeleteLaunches();
+            if (_launchesDelete && !_stateDue && _saving == null) DeleteLaunches();
         }
 
-        void FlushState()
+        // Writes tournament.txt after a pick on a worker thread: waiting for the disk (and the whole list, in a big tournament)
+        // held up the window a moment after every pick. One write at a time; what changes meanwhile is written after it.
+        async void FlushState()
         {
+            if (_saving != null) return; // it looks at _stateDue when it is done
             _saveTimer.Stop();
             _stateDue = false;
             string error;
-            if (SaveState(out error)) { _stateFailures.Record(true); return; }
-            if (_closing) return;
-            _stateDue = true;
-            _saveTimer.Start();
-            if (_stateFailures.Record(false)) WarnSaveFailed("your progress", error);
+            if (_holdState || _t.IsEmpty) SaveState(out error); // nothing to write, or a quick delete
+            else
+            {
+                Tournament copy = _t.CopyToSave();
+                int undos = _undos;
+                _saving = Task.Run(() => WriteState(copy, () => Volatile.Read(ref _undos) == undos));
+                try { error = await _saving; }
+                finally { _saving = null; }
+                if (_closing || IsDisposed) return; // closing has saved what there is by now
+                // As in SaveState. With changes still to write, the launches' images may be among them.
+                if (error == null && _launchesDelete && !_stateDue) DeleteLaunches();
+            }
+            if (error == null) _stateFailures.Record(true);
+            else _stateDue = true;
+            if (_stateDue && !_saveTimer.Enabled) _saveTimer.Start();
+            if (error != null && _stateFailures.Record(false)) WarnSaveFailed("your progress", error);
+        }
+
+        // Before this thread writes or deletes tournament.txt: a write under way on the worker finishes first, so it can't put
+        // an older tournament back afterwards. The worker never waits for this thread.
+        void WaitForSave()
+        {
+            Task<string> saving = _saving;
+            if (saving != null) ((IAsyncResult)saving).AsyncWaitHandle.WaitOne();
         }
 
         // False (with the reason) if tournament.txt couldn't be written. Leaving it alone while it is held counts
@@ -807,32 +845,42 @@ namespace RulZ.ImageTournament
         {
             error = null;
             if (_holdState) return true;
+            WaitForSave();
+            if (_t.IsEmpty)
+            {
+                // Emptied by the user (New Tournament): launch images already dealt with don't come back.
+                if (_launchesDelete) DeleteLaunches();
+                return DeleteState(out error);
+            }
+            error = WriteState(_t, null);
+            if (error != null) return false;
+            if (_launchesDelete) DeleteLaunches(); // its images were dealt with, and are saved now
+            return true;
+        }
+
+        // Writes tournament.txt; null, or why it couldn't be written. Runs on a worker thread too: touches nothing but t.
+        // current: for PickJournal.Prune, false once a pick was undone since t was copied.
+        static string WriteState(Tournament t, Func<bool> current)
+        {
             try
             {
-                if (_t.IsEmpty)
-                {
-                    // Emptied by the user (New Tournament): launch images already dealt with don't come back.
-                    if (_launchesDelete) DeleteLaunches();
-                    return DeleteState(out error);
-                }
                 Directory.CreateDirectory(Settings.Folder);
                 string tmp = StatePath + ".tmp";
                 using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write))
                 using (var w = new StreamWriter(fs))
                 {
-                    _t.Save(w);
+                    t.Save(w);
                     w.Flush();
                     fs.Flush(true); // on disk before it replaces the old file, so a power cut can't leave it empty
                 }
                 JournalFile.Replace(tmp, StatePath);
             }
-            catch (IOException ex) { error = ex.Message; return false; }
-            catch (UnauthorizedAccessException ex) { error = ex.Message; return false; }
+            catch (IOException ex) { return ex.Message; }
+            catch (UnauthorizedAccessException ex) { return ex.Message; }
             // Written: the journal's lines for picks it now has can go (never throws, and a failure there doesn't
-            // make this save count as failed). So can launches.txt once its images were dealt with.
-            PickJournal.Prune(PicksPath, _t.Id, _t.MatchesPlayed);
-            if (_launchesDelete) DeleteLaunches();
-            return true;
+            // make this save count as failed).
+            PickJournal.Prune(PicksPath, t.Id, t.MatchesPlayed, current);
+            return null;
         }
 
         static void DeleteState()
@@ -1039,7 +1087,10 @@ namespace RulZ.ImageTournament
                 }
                 else if (LoadedImage.IsImageFile(path) && File.Exists(path) && seen.Add(path)) result.Add(path);
             }
-            result.Sort(NativeMethods.StrCmpLogicalW); // natural order: 2.jpg before 10.jpg
+            // Natural order: 2.jpg before 10.jpg. Windows lists a folder by name, so numbers with leading zeros or a date
+            // come in that order already, and one look along the list is enough.
+            for (int i = 1; i < result.Count; i++)
+                if (NativeMethods.StrCmpLogicalW(result[i - 1], result[i]) > 0) { result.Sort(NativeMethods.StrCmpLogicalW); break; }
             return result;
         }
 
@@ -1168,7 +1219,7 @@ namespace RulZ.ImageTournament
             long total = 0;
             foreach (var entry in _cache.Values)
                 if (entry.Task.Status == TaskStatus.RanToCompletion && entry.Task.Result != null)
-                    total += DecodeBudget.Bytes(entry.Task.Result.Mips.Select(m => m.Size));
+                    total += DecodeBudget.Bytes(entry.Task.Result.Sizes);
             return total;
         }
 
@@ -1183,7 +1234,13 @@ namespace RulZ.ImageTournament
             if (image != null && image.Bitmap != null) return;
             _cache.Remove(path);
             entry.Cancel.Dispose();
-            if (image != null) image.Dispose();
+            if (image != null) Free(image);
+        }
+
+        void Free(LoadedImage image)
+        {
+            _view.Forget(image); // it may be drawing it for the next match
+            image.Dispose();
         }
 
         // Frees decoded images that are not in keep, and cancels decodes of them that haven't started.
@@ -1197,7 +1254,7 @@ namespace RulZ.ImageTournament
                 // A finished decode is freed right away, so its memory is back before the next preloads start.
                 if (entry.Task.IsCompleted)
                 {
-                    if (entry.Task.Status == TaskStatus.RanToCompletion && entry.Task.Result != null) entry.Task.Result.Dispose();
+                    if (entry.Task.Status == TaskStatus.RanToCompletion && entry.Task.Result != null) Free(entry.Task.Result);
                     entry.Cancel.Dispose();
                     _cache.Remove(path);
                     continue;
@@ -1276,6 +1333,16 @@ namespace RulZ.ImageTournament
             // Preloads start only now, once the previous pair's images are freed, and only within the budget.
             Preload(upcoming);
             _ready = true;
+            if (upcoming.Count == 2) PrepareNext(upcoming[0], upcoming[1], token);
+        }
+
+        // Once the next pair is decoded, the view draws it ahead, so it is there as soon as this one is decided.
+        async void PrepareNext(string left, string right, int token)
+        {
+            CacheEntry l, r;
+            if (!_cache.TryGetValue(left, out l) || !_cache.TryGetValue(right, out r)) return; // no room for it now
+            await Task.WhenAll(l.Task, r.Task);
+            if (token == _showToken && !_closing && !IsDisposed) _view.Prepare(l.Task.Result, r.Task.Result, !_keepZoom);
         }
 
         void UpdateStatus()
@@ -1671,6 +1738,7 @@ namespace RulZ.ImageTournament
             {
                 // If it can't be deleted (another program has it open), the save timer tries again and warns, so
                 // the old tournament isn't silently offered again at the next start.
+                WaitForSave();
                 string error;
                 if (!DeleteState(out error))
                 {

@@ -40,7 +40,8 @@ interface QuantStore {
   starting: boolean
   /** Log text per job id. */
   logs: Record<string, string>
-  runProbe: () => Promise<void>
+  /** `fresh` (the Check button): the engine's Python is asked now, its last answer is not used. */
+  runProbe: (fresh?: boolean) => Promise<void>
   /** The check of a page that opens: a check of the same ComfyUI that still runs is not started again. */
   probeOnOpen: () => Promise<void>
   loadLpips: () => Promise<void>
@@ -130,12 +131,12 @@ export const useQuant = create<QuantStore>((set, get) => ({
 
   setSection: (section) => set({ section }),
 
-  runProbe: async () => {
+  runProbe: async (fresh = false) => {
     const seq = ++probeSeq
     probedComfy = comfyKey()
     set({ probing: true, probeError: null })
     try {
-      const probe = await invoke('quant:probe')
+      const probe = await invoke('quant:probe', fresh)
       if (seq !== probeSeq) return
       set({ probe, probing: false })
       if (probe.ok) void get().loadLpips()
@@ -167,7 +168,10 @@ export const useQuant = create<QuantStore>((set, get) => ({
       const status = await invoke('quant:installLpips')
       lpipsSeq++
       set({ lpips: status, lpipsInstalling: false })
-      if (status?.installed) toast.success('lpips installed')
+      if (status?.installed) {
+        toast.success('lpips installed')
+        void get().runProbe(true)
+      }
     } catch (e) {
       lpipsSeq++
       set({ lpipsInstalling: false, lpipsError: errText(e) })

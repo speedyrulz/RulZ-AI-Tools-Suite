@@ -17,10 +17,13 @@ prefix of it although the answer is the same (answer_start): Qwen3.6 opens "<thi
 closes the way the message does; Gemma 4 adds an empty thought block that it never renders in a message.
 
 A Renderer caches its renders by prefix length, so the long-session code (cutting.py) can re-label a cut prefix
-without rendering anything twice.
+without rendering anything twice. The renders of one conversation repeat each other's text, so they are tokenized in
+Pieces: a piece of text that an earlier render had is not tokenized again.
 """
 from __future__ import annotations
 
+import json
+import unicodedata
 from array import array
 from dataclasses import dataclass
 
@@ -37,12 +40,125 @@ class TemplateError(Exception):
     """The chat template (jinja) refused to render a conversation."""
 
 
+# the tokenizer parts known to work on each stretch of text between two added tokens by itself (Pieces)
+_NORMALIZERS = {"NFC", "NFD", "NFKC", "NFKD", "Replace", "Prepend", "Lowercase", "Strip", "StripAccents", "Nmt",
+                "Precompiled", "ByteLevel"}
+_PRE_TOKENIZERS = {"ByteLevel", "Split", "Metaspace", "Digits", "Punctuation", "Whitespace", "WhitespaceSplit",
+                   "BertPreTokenizer", "UnicodeScripts"}
+_POST_PROCESSORS = {"ByteLevel", "TemplateProcessing"}
+
+
+def _part_types(part, inner: str) -> set[str]:
+    """The type names of a tokenizers normalizer / pre-tokenizer / post-processor, a Sequence's members included."""
+    if part is None:
+        return set()
+    found, todo = set(), [json.loads(part.__getstate__())]
+    while todo:
+        d = todo.pop()
+        if d["type"] == "Sequence":
+            todo += d[inner]
+        else:
+            found.add(d["type"])
+    return found
+
+
+def cut_tokens(tokenizer) -> tuple[str, ...]:
+    """The added tokens of the chat template (<|im_start|> and the like) before which a rendered text can be cut so
+    that the pieces, tokenized one by one, give exactly the whole text's tokens; () when that is not certain.
+
+    A fast tokenizer first takes the added tokens out of the raw text (leftmost match), then normalizes and splits
+    what is between them, each stretch by itself. So a cut where an added token starts changes nothing, provided that
+    no other added token can lie across the cut or look over it (lstrip; single_word and rstrip, which a token that
+    starts with punctuation or a symbol does not change) and that every part of the
+    tokenizer is one that works stretch by stretch (the lists above, BPE without dropout, no special-token rule of a
+    tokenizer class of its own)."""
+    from transformers import PreTrainedTokenizerFast as Fast
+    from transformers.tokenization_utils_base import PreTrainedTokenizerBase as Base
+
+    try:
+        cls, template = type(tokenizer), tokenizer.chat_template
+        if (not tokenizer.is_fast or not isinstance(template, str)
+                or cls.apply_chat_template is not Base.apply_chat_template or cls.__call__ is not Base.__call__
+                or cls._encode_plus is not Fast._encode_plus or tokenizer.split_special_tokens
+                or getattr(tokenizer, "sanitize_control_tokens", False)):
+            return ()
+        backend = tokenizer.backend_tokenizer
+        if (type(backend.model).__name__ != "BPE" or backend.model.dropout
+                or not _part_types(backend.normalizer, "normalizers") <= _NORMALIZERS
+                or not _part_types(backend.pre_tokenizer, "pretokenizers") <= _PRE_TOKENIZERS
+                or not _part_types(backend.post_processor, "processors") <= _POST_PROCESSORS):
+            return ()
+        added = list(backend.get_added_tokens_decoder().values())
+    except Exception:  # noqa: BLE001  (a tokenizer without these parts: the whole text is tokenized each time)
+        return ()
+    cuts = []
+    for t in added:
+        s = t.content
+        if (not s or s not in template or t.normalized or t.lstrip or t.single_word
+                or unicodedata.category(s[0])[0] not in "PS" or unicodedata.category(s[0]) == "Pc"):
+            continue
+        for other in added:
+            o = other.content
+            if (o.find(s, 1) >= 0 or any(s.startswith(o[k:]) for k in range(1, len(o)))  # it can lie across the cut
+                    or (o != s and o.startswith(s) and (other.lstrip or other.single_word))):
+                break
+        else:
+            cuts.append(s)
+    return tuple(cuts)
+
+
+class Pieces:
+    """Tokenizes rendered text in the pieces between cut_tokens, each distinct piece once until forget() (or until they
+    are KEEP times the longest text: a template whose tokens do not separate the turns makes ever longer pieces)."""
+
+    KEEP = 4
+
+    def __init__(self, tokenizer):
+        self.tokenizer = tokenizer
+        self.cuts = cut_tokens(tokenizer)
+        self._ids: dict[str, array] = {}
+        self._kept = self._longest = 0  # tokens
+
+    def forget(self) -> None:
+        self._ids.clear()
+        self._kept = self._longest = 0
+
+    def ids(self, text: str) -> array:
+        parts = [text]
+        for cut in self.cuts:
+            split = []
+            for p in parts:
+                head, *rest = p.split(cut)
+                if head:
+                    split.append(head)
+                split += [cut + r for r in rest]
+            parts = split
+        new = [p for p in dict.fromkeys(parts) if p not in self._ids]
+        if new:
+            for p, ids in zip(new, self.tokenizer(new, add_special_tokens=False)["input_ids"]):
+                self._ids[p] = array("i", ids)
+                self._kept += len(ids)
+        out = array("i")
+        for p in parts:
+            out += self._ids[p]
+        self._longest = max(self._longest, len(out))
+        if self._kept > self.KEEP * self._longest:
+            self._ids.clear()
+            self._kept = 0
+        return out
+
+
 def render_ids(tokenizer, messages: list[dict], tools: list | None, *, add_generation_prompt: bool = False,
-               **template_kw) -> list[int]:
+               pieces: Pieces | None = None, **template_kw) -> list[int] | array:
     """Token ids of `messages` rendered with the tokenizer's chat template (`template_kw`: variables for the template).
     transformers 5 returns a dict from `apply_chat_template(tokenize=True)`, so the ids are taken from
-    `return_dict=True`'s "input_ids"."""
+    `return_dict=True`'s "input_ids". With `pieces` (of this tokenizer) the same ids as an array, tokenizing only what
+    it has not seen yet."""
     try:
+        if pieces is not None and pieces.cuts:
+            return pieces.ids(tokenizer.apply_chat_template(messages, tools=tools, tokenize=False,
+                                                            add_generation_prompt=add_generation_prompt,
+                                                            **template_kw))
         out = tokenizer.apply_chat_template(messages, tools=tools, tokenize=True, return_dict=True,
                                             add_generation_prompt=add_generation_prompt, **template_kw)
     except Exception as e:  # jinja TemplateError, or a template that raises on this conversation
@@ -63,13 +179,16 @@ class Renderer:
 
     Renders up to `cache_limit` tokens are kept for reuse (the labelling renders every assistant turn's prefix twice
     and the long-session code re-labels a cut prefix); longer ones are returned but not kept, so a 100k-token,
-    200-turn session does not hold every long prefix in memory. None keeps everything."""
+    200-turn session does not hold every long prefix in memory. None keeps everything. `pieces` can be shared by the
+    Renderers of related conversations (the same one cut differently, one prompt with two answers)."""
 
-    def __init__(self, tokenizer, messages: list[dict], tools: list | None, *, cache_limit: int | None = None):
+    def __init__(self, tokenizer, messages: list[dict], tools: list | None, *, cache_limit: int | None = None,
+                 pieces: Pieces | None = None):
         self.tokenizer = tokenizer
         self.messages = messages
         self.tools = tools
         self.cache_limit = cache_limit
+        self.pieces = pieces if pieces is not None else Pieces(tokenizer)
         self._cache: dict[tuple, array] = {}
         self._empty_thought: array | None = None
 
@@ -79,7 +198,7 @@ class Renderer:
         ids = self._cache.get(key)
         if ids is None:
             ids = as_ids(render_ids(self.tokenizer, self.messages[:n], self.tools,
-                                    add_generation_prompt=generation_prompt, **template_kw))
+                                    add_generation_prompt=generation_prompt, pieces=self.pieces, **template_kw))
             if self.cache_limit is None or len(ids) <= self.cache_limit:
                 self._cache[key] = ids
         return ids

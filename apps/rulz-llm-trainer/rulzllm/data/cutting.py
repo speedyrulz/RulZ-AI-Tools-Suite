@@ -23,7 +23,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .template import IGNORE, SKIP_TEMPLATE_ERROR, Labelled, Renderer, TemplateError, label_turns, refusal_reason
+from .template import (IGNORE, SKIP_TEMPLATE_ERROR, Labelled, Pieces, Renderer, TemplateError, label_turns,
+                       refusal_reason)
 
 CUT_AT_TURN = "cut_at_turn"
 MIDDLE_DROPPED = "middle_dropped"
@@ -58,11 +59,15 @@ class Refusal:
 
 
 def encode_conversation(tokenizer, messages: list[dict], tools: list | None, *, max_tokens: int,
-                        long_sessions: str = "cut") -> Encoded | Refusal:
-    """Render, fit and label one conversation (see the module docstring for the three long-session modes)."""
+                        long_sessions: str = "cut", pieces: Pieces | None = None) -> Encoded | Refusal:
+    """Render, fit and label one conversation (see the module docstring for the three long-session modes). `pieces`:
+    template.Pieces of this tokenizer, for a caller with many conversations (emptied here)."""
     if long_sessions not in LONG_SESSIONS:
         raise ValueError(f"long_sessions must be one of {', '.join(LONG_SESSIONS)}, not {long_sessions!r}")
-    r = Renderer(tokenizer, messages, tools, cache_limit=2 * max_tokens)
+    if pieces is None:
+        pieces = Pieces(tokenizer)
+    pieces.forget()
+    r = Renderer(tokenizer, messages, tools, cache_limit=2 * max_tokens, pieces=pieces)
     try:
         full = r.render(len(messages))
     except TemplateError as e:
@@ -74,7 +79,7 @@ def encode_conversation(tokenizer, messages: list[dict], tools: list | None, *, 
         return Refusal(REFUSE_LONG, len(full))
     if long_sessions == "cut":
         return _cut(r, full, total, max_tokens)
-    return _middle(tokenizer, messages, tools, full, total, max_tokens)
+    return _middle(tokenizer, messages, tools, full, total, max_tokens, pieces)
 
 
 def _finish(ids, lab: Labelled, cut: str | None, full_length: int, total: int,
@@ -163,7 +168,7 @@ def _alternating(msgs: list[dict], head: int) -> list[dict] | None:
 
 
 def _middle(tokenizer, messages: list[dict], tools: list | None, full, total: int,
-            max_tokens: int) -> Encoded | Refusal:
+            max_tokens: int, pieces: Pieces) -> Encoded | Refusal:
     """Keep the head and the most trailing units that fit and still give a trainable turn.
 
     The counts are tried from the most units (all but the first) down to one, and the first that fits wins. No
@@ -177,7 +182,7 @@ def _middle(tokenizer, messages: list[dict], tools: list | None, full, total: in
     refusal = Refusal(REFUSE_LONG_MIDDLE, len(full))
     for k in range(len(units) - 1, 0, -1):  # all units is the whole conversation, which does not fit
         msgs = [messages[i] for i in list(range(head)) + [i for u in units[len(units) - k:] for i in u]]
-        r = Renderer(tokenizer, msgs, tools, cache_limit=2 * max_tokens)
+        r = Renderer(tokenizer, msgs, tools, cache_limit=2 * max_tokens, pieces=pieces)
         try:
             ids = r.render(len(msgs))
         except TemplateError:
@@ -185,7 +190,7 @@ def _middle(tokenizer, messages: list[dict], tools: list | None, full, total: in
             if fixed is None:
                 continue
             msgs = fixed
-            r = Renderer(tokenizer, msgs, tools, cache_limit=2 * max_tokens)
+            r = Renderer(tokenizer, msgs, tools, cache_limit=2 * max_tokens, pieces=pieces)
             try:
                 ids = r.render(len(msgs))
             except TemplateError:

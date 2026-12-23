@@ -112,11 +112,11 @@ export function spawnWorker<Req, M extends WorkerMessageBase>(workerPath: string
 }
 
 export function defaultRunWorker(workerPath: string): NonNullable<LoraMergeServiceDeps['runWorker']> {
-  return (req, onMessage) => spawnWorker<LoraWorkerRequest, LoraWorkerMessage>(workerPath, req, onMessage)
+  return (req, onMessage) => spawnWorker<LoraWorkerRequest, LoraWorkerMessage>(workerPath, { ...req, workerPath }, onMessage)
 }
 
 export function defaultRunRankTableWorker(workerPath: string): NonNullable<LoraMergeServiceDeps['runRankTableWorker']> {
-  return (req, onMessage) => spawnWorker<RankTableWorkerRequest, RankTableWorkerMessage>(workerPath, req, onMessage)
+  return (req, onMessage) => spawnWorker<RankTableWorkerRequest, RankTableWorkerMessage>(workerPath, { ...req, workerPath }, onMessage)
 }
 
 /** A rank table being computed (one at a time). */

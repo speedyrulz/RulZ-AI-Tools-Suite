@@ -17,6 +17,9 @@ export interface Loaded<T> {
   loaded: boolean
 }
 
+/** A read still out after this long (a connection that went silent) no longer holds back the next one. */
+const READ_OUT_MS = 10000
+
 const msg = (e: unknown): string => (e instanceof ApiError ? e.message : e instanceof Error ? e.message : 'The request failed')
 
 /**
@@ -53,9 +56,20 @@ export function useRunsList(): Loaded<RunsList> & { reload: () => void } {
   const [st, setSt] = useState<Loaded<RunsList>>(() => ({ data: lastList, error: null, loaded: lastList != null }))
   const rev = useRef<string | null>(lastList?.rev ?? null)
   const seq = useRef(0)
+  /** When the newest read went out (0: none is), and the rev the topic said meanwhile: compared with the answer when it is here. */
+  const out = useRef(0)
+  const told = useRef<string | null>(null)
   useLiveTopics(['runs', 'queue'])
   const load = useCallback(() => {
     const n = ++seq.current
+    out.current = Date.now()
+    told.current = null
+    const settled = () => {
+      const r = told.current
+      out.current = 0
+      told.current = null
+      if (r != null && r !== rev.current) load()
+    }
     const g = ++listGen
     const qn = queueEvt.n
     getJson<RunsList>('/api/v1/runs')
@@ -66,16 +80,21 @@ export function useRunsList(): Loaded<RunsList> & { reload: () => void } {
         if (n !== seq.current) return
         rev.current = d.rev
         setSt({ data: d, error: null, loaded: true })
+        settled()
       })
       .catch((e: unknown) => {
-        if (n === seq.current) setSt((s) => ({ ...s, error: msg(e), loaded: true }))
+        if (n !== seq.current) return
+        setSt((s) => ({ ...s, error: msg(e), loaded: true }))
+        settled()
       })
   }, [])
   useEffect(() => {
     load()
     const offRuns = onTopic('runs', (d) => {
       const r = (d as { rev?: string } | null)?.rev
-      if (r != null && r !== rev.current) load()
+      if (r == null) return
+      if (Date.now() - out.current < READ_OUT_MS) told.current = r
+      else if (r !== rev.current) load()
     })
     const offQueue = onTopic('queue', (d) => {
       if (!d || typeof d !== 'object') return
@@ -170,19 +189,33 @@ export function useRunPictures(id: string, enabled: boolean): Loaded<Pictures> &
   })
   const rev = useRef<string | null>(null)
   const seq = useRef(0)
+  /** When the newest read went out (0: none is), and the rev the topic said meanwhile: compared with the answer when it is here. */
+  const out = useRef(0)
+  const told = useRef<string | null>(null)
   const load = useCallback(() => {
     const n = ++seq.current
+    out.current = Date.now()
+    told.current = null
+    const settled = () => {
+      const r = told.current
+      out.current = 0
+      told.current = null
+      if (r != null && r !== rev.current) load()
+    }
     const g = picturesKeep.begin(id)
     getJson<Pictures>(runPath(id, '/pictures'))
       .then((d) => {
         picturesKeep.put(id, g, d)
         if (n !== seq.current) return
-        rev.current = d.rev
+        rev.current = d.images_rev ?? null
         setSt({ data: d, error: null, loaded: true })
+        settled()
       })
       .catch((e: unknown) => {
         if (e instanceof ApiError && e.status === 404) picturesKeep.dropIf(id, g)
-        if (n === seq.current) setSt((s) => ({ ...s, error: msg(e), loaded: true }))
+        if (n !== seq.current) return
+        setSt((s) => ({ ...s, error: msg(e), loaded: true }))
+        settled()
       })
   }, [id])
   useEffect(() => {
@@ -194,7 +227,9 @@ export function useRunPictures(id: string, enabled: boolean): Loaded<Pictures> &
     load()
     return onTopic('run.images', (d) => {
       const r = (d as { rev?: string } | null)?.rev
-      if (r != null && r !== rev.current) load()
+      if (r == null) return
+      if (Date.now() - out.current < READ_OUT_MS) told.current = r
+      else if (r !== rev.current) load()
     })
   }, [id, enabled, load])
   return { ...st, reload: load }

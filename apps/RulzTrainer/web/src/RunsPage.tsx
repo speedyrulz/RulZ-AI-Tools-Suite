@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { AppLink } from './components'
 import { Ring } from './Rail'
 import { navigate } from './nav'
@@ -179,7 +179,18 @@ function RunMenu({ item, onQueueAgain, ops, onFleet }: { item: Item; onQueueAgai
   return <PopMenu label={`Actions for ${item.name}`} icon="More" items={items.length ? items : [{ label: 'No actions for this run', disabled: true }]} small onOpen={fleet ? undefined : () => ops.loadParts(item.id)} />
 }
 
-function Row(props: { item: Item; ticked: boolean; onTick: () => void; ops: QueueOps; onQueueAgain: (id: string) => void; onFleet: (what: FleetAct, item: Item) => void }) {
+interface RowProps { item: Item; ticked: boolean; onTick: () => void; ops: QueueOps; onQueueAgain: (id: string) => void; onFleet: (what: FleetAct, item: Item) => void }
+
+/** Would the row be drawn as it is now? Every live push builds the items again; a run that moved on (`live`) or whose line
+ *  counts the minutes (`remote`) is always drawn again. The callbacks are not compared: they only reach refs and state setters. */
+function sameRow(a: RowProps, b: RowProps): boolean {
+  if (a.ticked !== b.ticked || a.item.live || b.item.live || a.item.remote || b.item.remote) return false
+  if ((Object.keys(b.item) as (keyof Item)[]).some((k) => a.item[k] !== b.item[k])) return false
+  if (a.ops.parts[a.item.id] !== b.ops.parts[b.item.id]) return false
+  return !b.item.queue || (a.ops.busy === b.ops.busy && a.ops.count === b.ops.count && a.ops.dragging === b.ops.dragging)
+}
+
+const Row = memo(function Row(props: RowProps) {
   const { item, ops } = props
   const r = item.row
   const look = stateLook(item)
@@ -209,9 +220,9 @@ function Row(props: { item: Item; ticked: boolean; onTick: () => void; ops: Queu
       <td className="rn-act">{q ? <QueueButtons item={item} ops={ops} handle /> : <RunMenu item={item} onQueueAgain={props.onQueueAgain} ops={ops} onFleet={props.onFleet} />}</td>
     </tr>
   )
-}
+}, sameRow)
 
-function Card(props: { item: Item; ticked: boolean; onTick: () => void; ops: QueueOps; onQueueAgain: (id: string) => void; onFleet: (what: FleetAct, item: Item) => void }) {
+const Card = memo(function Card(props: RowProps) {
   const { item, ops } = props
   const r = item.row
   const href = runHref(item.id)
@@ -247,7 +258,7 @@ function Card(props: { item: Item; ticked: boolean; onTick: () => void; ops: Que
       {item.queue ? <QueueButtons item={item} ops={ops} /> : <RunMenu item={item} onQueueAgain={props.onQueueAgain} ops={ops} onFleet={props.onFleet} />}
     </div>
   )
-}
+}, sameRow)
 
 const EMPTY_TICKS: Set<string> = new Set()
 

@@ -35,9 +35,13 @@ def _port_free(host: str, port: int) -> bool:
 
 def _already_running(port: int, host: str = '127.0.0.1') -> bool:
     # Never through a proxy: it would answer for this computer, and a second copy would start beside the running one.
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    opener = None
     for name in ('127.0.0.1', '[::1]') if ':' in host else ('127.0.0.1',):
         try:
+            # A plain connect first: 30 free ports asked over HTTP took 0.2 s, and seconds each where a closed port
+            # gives no quick refusal.
+            socket.create_connection((name.strip('[]'), port), timeout=0.5).close()
+            opener = opener or urllib.request.build_opener(urllib.request.ProxyHandler({}))
             with opener.open(f'http://{name}:{port}{PING_PATH}', timeout=1.5) as r:
                 if json.loads(r.read().decode()).get('app') == APP_NAME:
                     return True
@@ -191,6 +195,7 @@ def main(argv: list[str] | None = None) -> None:
 
     from nicegui import app, ui
 
+    from . import hub
     from .ui import browser, dashboard, settings_page, theme, vast_page  # noqa: F401  (registers the pages)
 
     theme.setup()
@@ -221,6 +226,9 @@ def main(argv: list[str] | None = None) -> None:
     show = not args.no_browser and not is_wsl()
     if is_wsl() and not args.no_browser:
         app.on_startup(lambda: open_url(url))
+
+    if not args.no_browser:  # a page is about to open: ask the Hub for what it shows first meanwhile
+        hub.prefetch()
 
     ui.run(
         host=host,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import posixpath
 import time
@@ -97,6 +98,14 @@ def notify_error(e: BaseException | str, prefix: str = '') -> None:
 
 def notify_ok(msg: str) -> None:
     ui.notify(msg, type='positive')
+
+
+def start_early(fn: Callable[..., Any], *args: Any) -> asyncio.Task:
+    """Ask the Hub now, in a worker thread, for something the page needs in a moment. Its error is raised where the
+    task is awaited; one nobody awaits is dropped silently."""
+    task = asyncio.create_task(run.io_bound(fn, *args))
+    task.add_done_callback(lambda t: t.cancelled() or t.exception())
+    return task
 
 
 def in_client(client: Client, fn: Callable[[], Any]) -> None:
@@ -210,7 +219,57 @@ class OnceGuard:
 class KeySelectTable(ui.table):
     """A ``ui.table`` whose selection events send the row keys, not the rows. Ticking the header checkbox of a table
     with thousands of rows sent every row back, over the 1 MB the page may send in one message: the message was
-    dropped and nothing was selected. The rows are looked up here by key and handed to NiceGUI's own handler."""
+    dropped and nothing was selected. The rows are looked up here by key and handed to NiceGUI's own handler.
+
+    The other way round, every change of the table sent all its rows to the browser: one tick in a folder of 3,000
+    files was 0.75 MB. A change made inside ``same_rows()`` (a tick, the sorting, the filter, the loading bar) tells the
+    browser to keep the rows it has. So a selection or pagination handler must not edit the rows in place."""
+
+    _same_rows = False  # inside same_rows()
+    _light = False  # the update waiting to be sent goes without the rows
+    _light_props: dict | None = None  # the props of every update sent without rows (see _to_dict)
+
+    @contextmanager
+    def same_rows(self) -> Iterator[None]:
+        before, self._same_rows = self._same_rows, True
+        try:
+            yield
+        finally:
+            self._same_rows = before
+
+    def update(self) -> None:
+        client = self._client()
+        if client is not None and not client.is_deleted:
+            # Without the rows only when the browser has them: the page is connected, and no update that carries rows
+            # is still waiting (this one takes its place).
+            waiting = client.outbox.updates.get(self.id) is self
+            self._light = self._same_rows and client.has_socket_connection and (self._light or not waiting)
+        super().update()
+
+    def _to_dict(self) -> dict[str, Any]:
+        light, self._light = self._light, False
+        if light and self._light_props is None:
+            self._light_props = {}
+        if self._light_props is not None:
+            # After a dropped connection NiceGUI sends lost messages again, behind newer updates. So they must hold
+            # what is true then, not when they were made: all of them share this one dict, brought up to date here.
+            now = {k: v for k, v in self._props.items() if k != 'rows'}
+            self._light_props.clear()
+            self._light_props.update(now)
+        if not light:
+            return super()._to_dict()
+        out = super(ui.table, self)._to_dict()  # ui.table's own step only looks through the rows
+        out['props'] = self._light_props
+        out['preserved_props'] = [*out.get('preserved_props', []), 'rows']
+        return out
+
+    def _handle_filter_change(self, filter_: str) -> None:
+        with self.same_rows():
+            super()._handle_filter_change(filter_)
+
+    def set_loading(self, loading: bool) -> None:
+        with self.same_rows():
+            self.props('loading') if loading else self.props(remove='loading')
 
     def on(self, type: str, handler=None, args=None, *rest, **kwargs):  # noqa: A002
         if type == 'selection' and handler is not None and args and 'rows' in args:
@@ -226,8 +285,16 @@ class KeySelectTable(ui.table):
                     e.args['rows'] = []
                 # NiceGUI's handler drops unticked rows with ``row[key] not in keys``: on a list that is O(n^2).
                 e.args['keys'] = set(keys)
-                return inner(e)
+                with self.same_rows():
+                    return inner(e)
             handler = with_rows
+        elif type == 'update:pagination' and handler is not None:
+            change = handler
+
+            def without_rows(e):
+                with self.same_rows():
+                    return change(e)
+            handler = without_rows
         return super().on(type, handler, args, *rest, **kwargs)
 
 

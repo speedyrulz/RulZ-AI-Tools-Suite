@@ -86,7 +86,11 @@ class SeenSet:
 
 def _fit(urls: list[str], shas: list[str]) -> list[str]:
     """The addresses that fit in WRITE_BUDGET_BYTES after the hashes (which are kept whole)."""
-    used = 64 + sum(len(json_bytes(h)) + 2 for h in shas)
+    # A list is written as its items with two characters after each, so its length is theirs plus two each: the usual
+    # case, where everything fits, needs no look at every address.
+    used = 64 + (len(json_bytes(shas)) if shas else 0)
+    if used + len(json_bytes(urls)) <= WRITE_BUDGET_BYTES:
+        return urls
     kept: list[str] = []
     for u in urls:
         used += len(json_bytes(u)) + 2

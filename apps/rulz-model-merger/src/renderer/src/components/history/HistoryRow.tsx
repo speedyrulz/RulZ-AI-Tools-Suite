@@ -53,8 +53,9 @@ function ReadableRow({ entry, onDeleteGrid }: RowProps) {
   const output = entryOutput(entry)
   const running = entry.kind === 'grid' && entry.job.status === 'running'
   const { reopen, rerun, remove, openInResults } = useHistory.getState()
+  // Rows out of sight are not laid out or painted. 92 px is the usual height without padding and border.
   return (
-    <li className="space-y-2 rounded-lg border border-border bg-panel-2 px-3 py-2.5">
+    <li className="space-y-2 rounded-lg border border-border bg-panel-2 px-3 py-2.5 [contain-intrinsic-size:auto_92px] [content-visibility:auto]">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
         <Badge tone={entry.kind === 'grid' ? 'accent' : 'neutral'}>{entryKindLabel(entry)}</Badge>
         <span className="text-xs text-faint tabular-nums">{entryDate(entry)}</span>

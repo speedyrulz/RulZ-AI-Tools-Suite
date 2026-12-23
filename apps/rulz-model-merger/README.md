@@ -101,7 +101,7 @@ text-encoder strength.
 ## Merging LoRAs
 
 The **LoRA merge** page combines two to ten LoRAs into one new LoRA, or shrinks a single LoRA to a smaller rank. The app
-computes it itself, on the CPU in a background thread; ComfyUI does not need to run. It reads the LoRAs from the own server's models folder
+computes it itself, on the CPU in the background (**Shrink** and the rank table use up to half of the processor's threads, at most 8); ComfyUI does not need to run. It reads the LoRAs from the own server's models folder
 (`models/loras`) and saves the result to `models/loras/merged/`, where ComfyUI lists it.
 
 Each LoRA gets a weight (the slider covers −2 to 2, the number box takes −10 to 10; negative weights subtract a LoRA).
@@ -795,7 +795,7 @@ npm test
 | `engine/win/rental_check.py` | Asks vast.ai which machines of the account are still there, and destroys one machine on request. |
 | `src/shared/quantOptimizer.ts` | The mix optimizer, ported from the Model Quantization Optimizer's dashboard. `tests/fixtures/quant/` holds golden results made by running the dashboard and `optimize.py` with `tools/quant-golden/`. |
 | `engine/` | The bundled Model Quantization Optimizer (Python), an unchanged copy that leaves out `mqo/app` (the engine's own web app, which this app never starts); `MQO_VERSION.json` names its commit and the checksum of every file. Update it with `node tools/sync-mqo.mjs <mqo checkout> <commit>`, never by hand. |
-| `engine/win/mqo_run.py` | Runs the engine like `python -m mqo`, and adds the memory-guard marker, the check that the engine got the chosen GPU (name and UUID) and ComfyUI's user folder inside the run folder. |
+| `engine/win/mqo_run.py` | Runs the engine like `python -m mqo`, and adds the memory-guard marker, the check that the engine got the chosen GPU (name and UUID) and ComfyUI's user folder inside the run folder. Reading a model file (`inspect`) runs without loading torch. |
 | `engine/win/verify_reuse.py` | Asks the engine whether Verify can use the linked quantized file as it is, before anything is rendered. |
 | `src/main/models/` | Reads the header of a `.safetensors` file. |
 | `src/main/server/` | The own server: start and stop, checks before starting, GPUs, ports. |

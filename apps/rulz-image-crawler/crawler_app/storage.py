@@ -10,8 +10,9 @@ import threading
 import time
 import zipfile
 from datetime import datetime
+from itertools import islice
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterable, Iterator
 
 from image_detection.rubrics import TAG_ID_RE
 
@@ -19,6 +20,7 @@ from .fetcher import FetchedImage
 from .neardup import Fingerprint, near
 from .urls import file_stem, site_key, slug
 
+SEND_BYTES = 1024 * 1024  # zip downloads are sent in pieces of at least this much
 REPLACE_TRIES = 10  # matches.json replace attempts, 50 ms apart
 # A run folder's name, as the history routes and re-checks take it: any plain folder name (also one the user renamed,
 # "red hair (best)"), never a path. A leading space and a trailing dot or space (Windows drops those, so the name would
@@ -73,6 +75,32 @@ def move_aside(path: Path) -> Path:
 
 def _plain_name(name: object) -> bool:
     return isinstance(name, str) and name not in ("", ".", "..") and Path(name).name == name and "\\" not in name and ":" not in name
+
+
+def joined(chunks: Iterable[bytes], size: int = SEND_BYTES) -> Iterator[bytes]:
+    """The same bytes in pieces of at least `size` (the first and the last may be smaller: a download starts at once).
+    The web server takes each piece in a worker thread and sends it by itself, which costs more than a small picture."""
+    chunks = iter(chunks)
+    yield from islice(chunks, 1)
+    held: list[bytes] = []
+    n = 0
+    for c in chunks:
+        held.append(c)
+        n += len(c)
+        if n >= size:
+            yield b"".join(held)
+            held, n = [], 0
+    if held:
+        yield b"".join(held)
+
+
+def _files_in(folder: Path) -> set[str]:
+    """The names of the files in `folder`, from one listing (a look at each file of a big run takes much longer)."""
+    try:
+        with os.scandir(folder) as found:
+            return {f.name for f in found if f.is_file()}
+    except OSError:
+        return set()
 
 
 def _unlink_quietly(path: Path) -> None:
@@ -188,11 +216,13 @@ class RunStorage:
             raise ValueError("matches.json is not an object")
         entries = doc.pop("matches", [])
         st = cls(folder, doc)
+        there = _files_in(folder)
         # Plain file names only: a hand-edited "../x" or "C:\x" must never be served from outside the folder.
         st.entries = [
             e
             for e in (entries if isinstance(entries, list) else [])
-            if isinstance(e, dict) and _plain_name(e.get("file")) and (folder / e["file"]).is_file()
+            if isinstance(e, dict) and _plain_name(e.get("file"))
+            and (e["file"] in there or (folder / e["file"]).is_file())  # (the name in another case, on Windows)
         ]
         st._names = {e["file"] for e in st.entries}
         st._owners = {e["file"]: e.get("sha256") for e in st.entries}

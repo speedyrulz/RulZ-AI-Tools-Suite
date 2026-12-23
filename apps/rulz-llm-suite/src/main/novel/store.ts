@@ -221,6 +221,9 @@ interface OpenProject {
   wordCache: Map<string, { key: string; words: number }>
   /** A state for the others who have the project open is waiting to be built (tellOthers). */
   tellOthers?: boolean
+  /** The state being built for files changed outside the app, and the one waiting to follow it (publishFollowing). */
+  following?: Promise<unknown>
+  followingNext?: Promise<unknown>
   /** How many states were begun for an announcement, and the newest of those that was sent. */
   stateBegun?: number
   stateSent?: number
@@ -550,6 +553,21 @@ export class NovelStore {
     p.stateSent = Math.max(p.stateSent ?? 0, n)
     this.announce({ kind: 'state', folder: p.folder, state })
     return state
+  }
+
+  /**
+   * publish() for a file that changed outside the app. Many can change at once (a sync, a git checkout), so those that
+   * arrive while a state is being built share the next one. Resolves once a state begun after the call was announced.
+   */
+  private publishFollowing(p: OpenProject): Promise<unknown> {
+    p.followingNext ??= (p.following ?? Promise.resolve())
+      .catch(() => undefined)
+      .then(() => {
+        p.followingNext = undefined
+        // Started by whichever change came first, so it has no origin of its own.
+        return (p.following = originStore.run(undefined, () => this.publish(p)))
+      })
+    return p.followingNext
   }
 
   /** Text-file hash of a user file, for announcing a restored file. */
@@ -2162,7 +2180,7 @@ export class NovelStore {
       if (hash) this.announce({ kind: 'text', folder: p.folder, path: rel, hash })
       else if (known) this.announce({ kind: 'deleted', folder: p.folder, path: rel })
       // The outline tree (words, missing, orphans) and the bible list follow the files.
-      await this.publish(p)
+      await this.publishFollowing(p)
     })
   }
 }

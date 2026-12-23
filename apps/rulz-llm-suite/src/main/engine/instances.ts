@@ -1339,7 +1339,8 @@ export class InstanceManager {
       } catch {
         // not listening yet
       }
-      if (!healthy) await new Promise((r) => setTimeout(r, 400))
+      // A model on this PC is asked often: up to 0.4 s of waiting shows on a small one.
+      if (!healthy) await new Promise((r) => setTimeout(r, remote ? 400 : 100))
     }
     if (!healthy) {
       await this.unload(run.info.instanceId).catch(() => undefined)

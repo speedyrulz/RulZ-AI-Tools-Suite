@@ -47,15 +47,16 @@ if "%TRAY%"=="1" (
     if errorlevel 1 set TRAY=0
 )
 
+rem -m webui, not webui.py: Python keeps the compiled form of a module, but compiles a script again at every start
 if "%TRAY%"=="1" (
     if not exist "logs" mkdir "logs"
-    start "" "venv\Scripts\pythonw.exe" rulz_tray.py --name "RulZ AI Trainer" --icon "assets\icon.ico" --port %PORT% --log "logs\webui.log" --quit-timeout 25 -- "venv\Scripts\python.exe" webui.py --port %PORT% --open %EXTRA%
+    start "" "venv\Scripts\pythonw.exe" rulz_tray.py --name "RulZ AI Trainer" --icon "assets\icon.ico" --port %PORT% --log "logs\webui.log" --quit-timeout 25 -- "venv\Scripts\python.exe" -m webui --port %PORT% --open %EXTRA%
     exit /b 0
 )
 
 echo Starting RulZ AI Trainer WebUI on http://127.0.0.1:%PORT%  (close this window to stop)
 echo.
-"venv\Scripts\python.exe" webui.py --port %PORT% --open %EXTRA%
+"venv\Scripts\python.exe" -m webui --port %PORT% --open %EXTRA%
 if errorlevel 1 (
     echo.
     echo [ERROR] The WebUI exited with an error. See the messages above.

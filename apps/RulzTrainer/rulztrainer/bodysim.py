@@ -339,11 +339,9 @@ class BodyScorer:
     @staticmethod
     def _image(path: str | Path):
         """The image as RGB, EXIF-rotated, longest side at most 1536 (the size landmarks are found on)."""
-        from PIL import Image, ImageOps
-        from .pictures import to_rgb
+        from .pictures import upright
 
-        with Image.open(path) as im:
-            im = to_rgb(ImageOps.exif_transpose(im))
+        im = upright(path)
         if max(im.size) > 1536:
             im.thumbnail((1536, 1536))
         return im
