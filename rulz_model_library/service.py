@@ -1324,6 +1324,8 @@ class Library:
         with self._cache_lock:
             if self._cache and self._cache[0] == sig:
                 return self._cache[1], self._cache[2]
+            # let the old records go before the new ones are read, or both are in memory at once
+            self._cache = self._dup_cache = self._real_cache = None
         enabled = set(sig[1])
         root_kinds = dict(sig[3])
         rows = [r for r in self._index.all_files() if r['root_id'] in enabled]
@@ -1381,7 +1383,9 @@ class Library:
                     differ_keys.add(m['key'])
 
         records = []
-        for r in rows:
+        done = groups = members = m = r = None  # they hold rows, which would outlive the loop below
+        for i, r in enumerate(rows):
+            rows[i] = None  # each row is let go once its record is made
             sha = r['sha256']
             is_done = bool(sha) and r['hash_state'] == 'done'
             hf = r.get('hf')
@@ -1851,12 +1855,15 @@ class Library:
         try:
             with self._relink_lock:  # an older calculation must not write after a newer one: the later run reads newer rows
                 all_runs = runs.load_runs(runs.history_dirs(self._trainer_outputs()))
-                rows = self._index.light_rows()
-                files = [{'key': r['key'], 'side': r['side'], 'path': r['path'], 'mtime': r['mtime'],
-                          'sha256': r['sha256'] if r['hash_state'] == 'done' else None} for r in rows]
+                files, stored = [], {}  # not the whole rows: only what the matching and the comparison need
+                for r in self._index.iter_light_rows():
+                    files.append({'key': r['key'], 'side': r['side'], 'path': r['path'], 'mtime': r['mtime'],
+                                  'sha256': r['sha256'] if r['hash_state'] == 'done' else None})
+                    if r['run']:
+                        stored[r['key']] = r['run']
                 linked = runs.link(files, all_runs)
-                changed = {r['key']: linked.get(r['key']) for r in rows
-                           if (r.get('run') or None) != linked.get(r['key'])}
+                changed = {f['key']: linked.get(f['key']) for f in files
+                           if stored.get(f['key']) != linked.get(f['key'])}
                 if changed:
                     self._index.set_runs(changed)
         except Exception:
@@ -1942,8 +1949,9 @@ class Library:
 
     def _updates_worker(self) -> None:
         try:
-            records, _ = self._assemble()
+            records = self._assemble()[0]
             ids = updates.model_ids(r['civitai'] for r in records if r.get('civitai'))
+            records = None  # the run takes long: the list may be replaced meanwhile and must not stay in memory
             # turning the setting off stops the run before its next request, like closing the app does
             updates.run(self._index, ids, self._upd, self._lock, lambda: self._closed or not self._updates_on(),
                         self._shutdown.wait, self._updates_pause)
@@ -2007,7 +2015,7 @@ class Library:
 
     def _civitai_worker(self) -> None:
         try:
-            records, _ = self._assemble()
+            records = self._assemble()[0]
             shas = []
             seen = set()
             look = inbox.Look()  # one listing of the inbox folder for the whole run
@@ -2022,6 +2030,8 @@ class Library:
                         shas.append(sha)
                     else:  # known already: only the picture is missing (when the setting is on)
                         self._queue_preview(sha, (cached or {}).get('preview_url'))
+            # the run takes long: the list may be replaced meanwhile and must not stay in memory
+            records = r = cached = None
             with self._lock:
                 self._civ['total'] = len(shas)
             streak = 0
@@ -2540,7 +2550,7 @@ class Library:
         rules = _pickle_rules()
         out = []
         look = inbox.Look()
-        for r in self._index.light_rows():
+        for r in self._index.iter_light_rows():
             if r['root_id'] not in enabled or r['key'] in skip or _broken_link(r) \
                     or not picklescan.is_pickle_name(r['path']) or inbox.not_ready(self, r, look):
                 continue
@@ -3944,8 +3954,9 @@ class Library:
             limit = max(1, min(int(limit), HISTORY_MAX))
         except (TypeError, ValueError):
             limit = HISTORY_MAX
-        actions: dict[str, dict] = {}
-        rows: list[dict] = []
+        # Only light facts and the raw lines are kept: rows are made (their lines parsed again) for the newest only.
+        actions: dict[str, list] = {}  # id -> [time, start line, end line, batch-check, ended well]
+        autos: list[tuple] = []  # (time, line, None) of the auto-empty lines
         with self._log_lock:  # a rotation cannot swap the files while they are read
             for name in (ACTIONS_LOG + '.1', ACTIONS_LOG):
                 try:
@@ -3966,22 +3977,37 @@ class Library:
                         ev, aid = rec.get('event'), rec.get('action')
                         if ev == 'start' and isinstance(aid, str):
                             if aid not in actions:  # the same start line is in .1 and, carried over, in the log
-                                actions[aid] = {'start': rec, 'end': None}
+                                actions[aid] = [t, line, None, rec.get('op') == 'batch-check', False]
                         elif ev == 'end' and isinstance(aid, str):
                             if aid in actions:
-                                actions[aid]['end'] = rec
+                                actions[aid][2], actions[aid][4] = line, bool(rec.get('ok'))
                         elif ev == 'auto-empty':
-                            rows.append(self._history_auto_row(rec))
+                            autos.append((t, line, None))
         running = {self._current_aid, self._current_batch, self._current_check} - {None}
-        for aid, a in actions.items():
-            if a['start'].get('op') == 'batch-check' and a['end'] is not None and a['end'].get('ok'):
-                continue  # 0.9.0: a batch's after-move check is a row only when it failed or never finished
+
+        def row_of(item: tuple) -> dict | None:
+            _t, start, key = item
+            if key is None:
+                return self._history_auto_row(json.loads(start))
+            end = actions[key][2]
             try:
-                rows.append(self._history_row(a['start'], a['end'], aid in running))
+                return self._history_row(json.loads(start), None if end is None else json.loads(end), key in running)
             except (TypeError, AttributeError, ValueError):
-                continue
-        rows.sort(key=lambda r: r['time'])
-        return rows[-limit:][::-1]
+                return None
+
+        # 0.9.0: a batch's after-move check is a row only when it failed or never finished
+        items = autos + [(a[0], a[1], aid) for aid, a in actions.items() if not (a[3] and a[4])]
+        if any(i[0] != i[0] for i in items):  # a time of NaN has no order: sort exactly the rows there are
+            items = [i for i in items if row_of(i) is not None]
+        items.sort(key=lambda i: i[0])
+        rows: list[dict] = []
+        for item in reversed(items):
+            row = row_of(item)
+            if row is not None:
+                rows.append(row)
+                if len(rows) == limit:
+                    break
+        return rows
 
     @staticmethod
     def _history_base(path: str) -> str:
@@ -4060,7 +4086,21 @@ class Library:
     def records_csv(cls, records: list[dict]) -> bytes:
         """The records as CSV: UTF-8 with a byte order mark (Excel), every field quoted, CRLF line ends, the header
         first (CSV_COLUMNS)."""
-        out = io.StringIO(newline='')
+        # encoded as it is written, so the text is not held three times (text, bytes, bytes with the mark)
+        data = io.BytesIO()
+        data.write(codecs.BOM_UTF8)
+        try:
+            out = io.TextIOWrapper(data, encoding='utf-8', newline='')
+            cls._write_csv(out, records)
+            out.flush()
+            return data.getvalue()
+        except UnicodeEncodeError:  # a lone surrogate: encoded in one piece, so the error says what it always said
+            out = io.StringIO(newline='')
+            cls._write_csv(out, records)
+            return codecs.BOM_UTF8 + out.getvalue().encode('utf-8')
+
+    @classmethod
+    def _write_csv(cls, out, records: list[dict]) -> None:
         w = csv.writer(out, quoting=csv.QUOTE_ALL, lineterminator='\r\n')
         w.writerow(CSV_COLUMNS)
         text = cls._csv_text
@@ -4079,7 +4119,6 @@ class Library:
                         'yes' if r.get('favourite') else '', text('; '.join(r.get('tags') or [])),
                         text(r.get('note')), '' if r.get('used_by') is None else len(r['used_by']),
                         text((r.get('update') or {}).get('version'))])
-        return codecs.BOM_UTF8 + out.getvalue().encode('utf-8')
 
     def export_csv(self, search: str = '', root_id: str = '', kind: str = '', base_model: str = '',
                    flag: str = '', linked_only: bool = False, favourites_only: bool = False,

@@ -2507,3 +2507,17 @@ The 0.9.0 loader was run on a 0.10.0 `settings.json` (both inbox keys set): stat
   draws the runs again only when one differs; **Refresh** always does. Only sample pictures of steps with a listed file are
   opened.
 - A close during a scan does not link the runs any more (the next start's rescan does); a cancelled scan still does.
+
+# 0.13.6: less memory (same results)
+
+- **One library view at a time.** `_assemble()` drops `_cache`, `_dup_cache` and `_real_cache` before it reads the rows, and
+  lets each row go once its record is made. A long worker (the Civitai lookup, the update check) must not keep the list
+  of records while it runs.
+- **Index.** `all_files()` finds a JSON text it parsed before by the SHA-256 of the text, and files share equal metadata names
+  and short values (not through `sys.intern`: Python 3.12 never frees those). `iter_light_rows()` gives `light_rows()` one
+  at a time: read it to the end before writing to the index. `unhashed_for_queue()` is what "Hash all" reads.
+- **Headers.** The signature in `compact()` is still the SHA-1 of `json.dumps([meta, body], default=str)`, hashed in slices.
+- **Pickle check.** When the first 64 KiB do not decide, a file whose first pickle ends there is tried on 1 MiB before up to
+  64 MiB are read. The verdict and `checked_bytes` are those of the whole read.
+- **`action_history`** parses a line again only for the rows it returns. **`records_csv`** encodes while it writes.
+- **Page.** The Library table's rows are held once per browser tab (`_drawn_rows` is the table's own list: never edit it).
