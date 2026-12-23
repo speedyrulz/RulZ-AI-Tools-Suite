@@ -702,14 +702,15 @@ namespace RulZImageGrid
                     {
                         if (cancel.IsCancellationRequested) break;
                         BitmapSource bmp;
-                        try { bmp = SharpenLoad(item.Path, item.Orientation, width >= item.PixelW ? 0 : width); }
-                        catch (Exception) { continue; } // moved or unreadable since it was added: keep the preview
+                        int orientation;
+                        try { bmp = SharpenLoad(item.Path, orientation = ImageLoader.CurrentOrientation(item), width >= item.PixelW ? 0 : width); }
+                        catch (Exception) { continue; } // moved, unreadable or cropped since it was added: keep the preview
                         Dispatcher.BeginInvoke(new Action(() =>
                         {
                             // A decode that was cancelled while it ran is still good if the latest view wants this tile
                             // at about this size; otherwise it's dropped.
                             if (closed) return;
-                            if (item.Orientation != 1) LetGo(bmp); // turning it left the unturned one behind, as big
+                            if (orientation != 1) LetGo(bmp); // turning it left the unturned one behind, as big
                             if (!items.Contains(item) || !wanted.TryGetValue(item, out int need) || bmp.PixelWidth < need || bmp.PixelWidth > need * 4)
                             {
                                 LetGo(bmp);
@@ -894,12 +895,35 @@ namespace RulZImageGrid
             remove.Click += (s, a) => RemoveSelected();
             var show = new MenuItem { Header = "Show in File Explorer" };
             var path = items[idx].Path;
-            show.Click += (s, a) => Process.Start("explorer.exe", $"/select,\"{path}\"");
+            show.Click += (s, a) => ShowInExplorer(path);
             menu.Items.Add(remove);
             menu.Items.Add(show);
             menu.IsOpen = true;
             e.Handled = true;
         }
+
+        /// <summary>Opens a file's folder with the file selected. Explorer says nothing when the file is gone and opens some other folder, so that is checked first.</summary>
+        async void ShowInExplorer(string path)
+        {
+            bool there = await Task.Run(() => System.IO.File.Exists(path)); // a drive that is gone can take a while to say so
+            if (closed) return;
+            if (there)
+            {
+                using (Process.Start(ExplorerAt(path))) { }
+                return;
+            }
+            Dialogs.Show(this, "The image can't be found",
+                "This image can't be found. It was moved, renamed or deleted after it was added, or it's on a drive that isn't available right now:\n\n" + path,
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+
+        /// <summary>
+        /// Windows' own Explorer by its full path: a bare "explorer.exe" is looked for in the current folder first, which is
+        /// the last one a file dialog showed, so a program of that name among downloaded images would run instead.
+        /// </summary>
+        internal static ProcessStartInfo ExplorerAt(string path) => new ProcessStartInfo(
+            System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"), $"/select,\"{path}\"")
+        { UseShellExecute = false };
 
         // ───────────────────────── adding / removing images ─────────────────────────
 
