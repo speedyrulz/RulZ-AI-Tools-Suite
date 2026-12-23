@@ -105,6 +105,7 @@ def test_reference_set_of_a_removed_library_is_not_used(qapp, tmp_path, ready, m
     real_score = window.host.score
     monkeypatch.setattr(window.host, "score", lambda *a, **k: (scored.append(1), real_score(*a, **k))[1])
     window.library_panel._remove_library("Poses")  # the last library goes while its set loads
+    pump(qapp, lambda: not window.library_panel.removing, what="the removal")
     assert window.library_panel.current_library() is None
     gate.set()
     settle(qapp, 0.5)

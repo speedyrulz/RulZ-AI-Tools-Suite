@@ -337,6 +337,10 @@ def _lookup_cards(lister: Callable[[], list], token: object, relay: _CardRelay) 
         pass  # the app is shutting down
 
 
+CLEAR_NOT_ANALYSING = "Not while an analysis is running"
+CLEAR_NOT_REMOVING = "Not while a library is being removed"
+
+
 class SettingsDialog(BaseDialog):
     """Engine, card, idle-unload minutes and theme.
 
@@ -408,7 +412,7 @@ class SettingsDialog(BaseDialog):
         clear_row.addWidget(self.clear_button)
         clear_row.addStretch(1)
         self.body.addLayout(clear_row)
-        self.clear_note = Label("Not while an analysis is running", "caption", "faint")
+        self.clear_note = Label(CLEAR_NOT_ANALYSING, "caption", "faint")
         self.clear_note.setVisible(not clear_enabled)
         self.body.addWidget(self.clear_note)
 
@@ -425,8 +429,9 @@ class SettingsDialog(BaseDialog):
         self._engine_changed()
         self._initial = self.values()  # what the dialog showed when it opened
 
-    def set_clear_enabled(self, enabled: bool) -> None:
-        """An analysis started or ended while the dialog is open."""
+    def set_clear_enabled(self, enabled: bool, why_not: str = CLEAR_NOT_ANALYSING) -> None:
+        """An analysis or a removal started or ended while the dialog is open."""
+        self.clear_note.setText(why_not)
         self.clear_button.setEnabled(enabled)
         self.clear_note.setVisible(not enabled)
 

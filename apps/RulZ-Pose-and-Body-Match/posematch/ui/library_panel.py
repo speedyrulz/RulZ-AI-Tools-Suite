@@ -7,9 +7,10 @@ engine host. While an index run is going every edit is disabled.
 from __future__ import annotations
 
 import sqlite3
+import threading
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, Signal
+from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QListWidget, QMenu, QVBoxLayout, QWidget
 
 from posematch.library import LibraryError, remove_library, remove_source
@@ -38,6 +39,9 @@ class LibraryPanel(QFrame):
     library_edited = Signal()  # sources were added or removed: saved results must be read again
     analyse_requested = Signal(str)
     stop_requested = Signal()
+    removing_changed = Signal(bool)  # a library is being removed in the background, or that ended
+    remove_failed = Signal()  # the library is still there; removing_changed(False) came before
+    _removed = Signal(object)  # from the removing thread: the exception, or None
 
     def __init__(self, data_dir: str | Path, settings: Settings, engine_id: str, engine_name: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -48,6 +52,7 @@ class LibraryPanel(QFrame):
         self._engine_name = engine_name
         self._libraries: list[LibraryInfo] = []
         self._running = False
+        self._remove_thread: threading.Thread | None = None  # remove_library runs here
         self._read_failed = False  # the last refresh could not read the saved libraries
         self.dialog: QWidget | None = None  # the dialog that is open, if any
 
@@ -125,6 +130,7 @@ class LibraryPanel(QFrame):
         self.analyse_button.clicked.connect(self._on_analyse)
         self.stop_button.clicked.connect(self.stop_requested)
         self.sources.itemSelectionChanged.connect(self._sync_buttons)
+        self._removed.connect(self._on_removed, Qt.ConnectionType.QueuedConnection)
         self.refresh()
 
     def apply_look(self, new: bool) -> None:
@@ -239,7 +245,7 @@ class LibraryPanel(QFrame):
 
     def _sync_buttons(self) -> None:
         has = self._info() is not None
-        idle = not self._running
+        idle = not self._running and not self.removing
         self.combo.setEnabled(idle and self.combo.count() > 0)
         self.new_button.setEnabled(idle)
         self.add_button.setEnabled(idle and has)
@@ -315,15 +321,59 @@ class LibraryPanel(QFrame):
         dialog.confirmed.connect(lambda: self._remove_library(name))
         self._open(dialog)
 
+    @property
+    def removing(self) -> bool:
+        """True while a library is being removed in the background."""
+        return self._remove_thread is not None
+
     def _remove_library(self, name: str) -> None:
-        try:
-            remove_library(self._data_dir, name)
-        except (LibraryError, LockHeldError, OSError, sqlite3.Error) as exc:
-            self._show_error(self._problem(exc))
+        """Remove a library in a thread (the poses and thumbnails of a large one take a while);
+        the rest happens in ``_on_removed`` on the UI thread. Nothing can be edited meanwhile."""
+        if self._running or self.removing:
             return
-        self.summary.setVisible(False)
+        data_dir, remove = self._data_dir, remove_library
+
+        def work() -> None:
+            error = None
+            try:
+                remove(data_dir, name)
+            except Exception as exc:  # noqa: BLE001 - every kind is reported by _on_removed
+                error = exc
+            try:
+                self._removed.emit(error)
+            except (RuntimeError, TypeError):
+                pass  # the panel was deleted while this ran
+
         self._show_error("")
+        self.summary.setText(f"Removing the library \"{name}\"…")
+        self.summary.setVisible(True)
+        self._remove_thread = threading.Thread(target=work, name="posematch-remove", daemon=False)
+        self._sync_buttons()
+        self.removing_changed.emit(True)
+        try:
+            self._remove_thread.start()
+        except RuntimeError:  # no more threads: remove it here
+            work()
+
+    def _on_removed(self, error: Exception | None) -> None:
+        if self._remove_thread is None:
+            return  # the window closed and waited for it: nothing to show any more
+        self._remove_thread = None
+        self.summary.setVisible(False)
+        self._sync_buttons()
+        self.removing_changed.emit(False)
+        if error is not None:
+            self._show_error(self._problem(error))
+            self.remove_failed.emit()
+            return
         self._reread_after_edit()
+
+    def finish_removing(self) -> None:
+        """Wait for a removal that is going on (it holds the data lock: it is never cut off). For
+        the window's end: its answer is not shown any more."""
+        thread, self._remove_thread = self._remove_thread, None
+        if thread is not None and thread.ident is not None:  # (None: it could not be started)
+            thread.join()
 
     def _reread_after_edit(self) -> None:
         """Read the libraries again after a removal, with one signal: library_selected (from
