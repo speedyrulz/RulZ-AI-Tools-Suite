@@ -716,17 +716,20 @@ static class ImageGridTests
         // TEMPORARY proof: a harmless Windows program under Explorer's name in the current folder.
         string planted = Path.Combine(dir, "planted"), was = Environment.CurrentDirectory;
         Directory.CreateDirectory(planted);
-        File.Copy(Path.Combine(Environment.SystemDirectory, "notepad.exe"), Path.Combine(planted, "explorer.exe"));
+        using (var csc = new Microsoft.CSharp.CSharpCodeProvider())
+        {
+            var made = csc.CompileAssemblyFromSource(new System.CodeDom.Compiler.CompilerParameters { GenerateExecutable = true, OutputAssembly = Path.Combine(planted, "explorer.exe") },
+                "class P { static int Main() { return 77; } }");
+            Check(!made.Errors.HasErrors, "the stand-in is made");
+        }
         Environment.CurrentDirectory = planted;
         try
         {
             using (var p = Process.Start(info))
             {
-                Thread.Sleep(1000);
-                string ran = p == null ? "(none)" : p.HasExited ? "(ended)" : p.MainModule.FileName;
-                Console.WriteLine("PROOF: Show in File Explorer ran " + ran);
-                Check(!ran.StartsWith(planted, StringComparison.OrdinalIgnoreCase), "a planted explorer.exe doesn't run: " + ran);
-                if (p != null && !p.HasExited && ran.StartsWith(planted, StringComparison.OrdinalIgnoreCase)) { p.Kill(); p.WaitForExit(); }
+                bool ended = p.WaitForExit(10000);
+                Console.WriteLine("PROOF: Show in File Explorer ended " + ended + " with " + (ended ? p.ExitCode : -1) + " (77: the planted program)");
+                Check(!ended || p.ExitCode != 77, "a planted explorer.exe doesn't run");
             }
         }
         catch (Exception ex) { Console.WriteLine("PROOF: " + ex.Message); }

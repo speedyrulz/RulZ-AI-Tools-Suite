@@ -80,7 +80,7 @@ static class WindowTests
             w.ClearAllNow();
             w.AddFiles(new[] { path });
             PumpUntil(() => Get<int>(w, "loading") == 0, 20000);
-            Write(800, 800);
+            Write(1200, 1200);
             w.ZoomActualSize();
             Pump(1500);
             Check(sharp.Count == 0, "a cropped file is not stretched over its tile");
