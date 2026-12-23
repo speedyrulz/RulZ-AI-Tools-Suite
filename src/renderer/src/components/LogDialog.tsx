@@ -1,9 +1,15 @@
 import { Copy } from 'lucide-react'
-import { useEffect, useRef } from 'react'
+import { memo, useEffect, useRef } from 'react'
 import { toast } from 'sonner'
 import { invoke } from '../lib/api'
+import { logBlocks } from '../lib/logBlocks'
 import { useApps } from '../stores/apps'
 import { Button, Dialog } from './ui'
+
+/** One block of the log: drawn again only when its own text changes. */
+const LogBlock = memo(function LogBlock({ text }: { text: string }) {
+  return <div>{text}</div>
+})
 
 export function LogDialog({ appId, title, onClose }: { appId: string; title: string; onClose: () => void }) {
   const lines = useApps((s) => s.logs[appId])
@@ -45,7 +51,7 @@ export function LogDialog({ appId, title, onClose }: { appId: string; title: str
       }
     >
       <pre className="min-h-[200px] rounded-lg border border-border bg-code p-3 font-mono text-[12px] leading-relaxed whitespace-pre-wrap text-body">
-        {lines?.length ? lines.join('\n') : 'Nothing logged yet.'}
+        {lines?.length ? logBlocks(lines).map((text, i) => <LogBlock key={i} text={text} />) : 'Nothing logged yet.'}
         <div ref={end} />
       </pre>
     </Dialog>

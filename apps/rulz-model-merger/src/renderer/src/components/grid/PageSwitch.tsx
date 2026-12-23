@@ -1,5 +1,6 @@
 import type { GridJob } from '@shared/grid'
 import { pageButtonLabel, pageTitle, pageTotal } from '../../lib/results'
+import { pageCardText } from '../../lib/twoGpu'
 import { Segmented } from '../ui'
 
 /**
@@ -17,6 +18,7 @@ export function PageSwitch({ job, page, onPage }: { job: GridJob; page: number; 
       <p className="text-[13px] break-words text-muted">
         <span className="font-medium text-text">Page {page + 1} of {total}.</span> {pageTitle(job, page)}
       </p>
+      {pageCardText(job, page) && <p className="text-xs text-faint">{pageCardText(job, page)}</p>}
     </div>
   )
 }

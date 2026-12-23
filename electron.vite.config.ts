@@ -36,7 +36,8 @@ export default defineConfig({
     build: {
       rollupOptions: {
         // The workflow runner is a program of its own beside the launcher (docs/workflow-runner.md).
-        input: { index: resolve(__dirname, 'src/main/index.ts'), runner: resolve(__dirname, 'src/runner/main.ts') }
+        // boot.ts is started (package.json main) and loads the launcher, out/main/launcher.js.
+        input: { index: resolve(__dirname, 'src/main/boot.ts'), launcher: resolve(__dirname, 'src/main/index.ts'), runner: resolve(__dirname, 'src/runner/main.ts') }
       }
     }
   },
@@ -62,6 +63,8 @@ export default defineConfig({
     plugins: [react(), tailwindcss(), productionCsp()],
     worker: { format: 'es' },
     build: {
+      // Half the script to read and parse at each start (electron-vite leaves it off).
+      minify: 'esbuild',
       rollupOptions: {
         // flow.html is the Workflows window: the guide's new look, with its own stylesheet and no Tailwind.
         input: { index: resolve(__dirname, 'src/renderer/index.html'), flow: resolve(__dirname, 'src/renderer/flow.html') }

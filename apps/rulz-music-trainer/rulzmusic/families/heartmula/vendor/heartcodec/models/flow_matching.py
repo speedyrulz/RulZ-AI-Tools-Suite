@@ -6,6 +6,20 @@ from vector_quantize_pytorch import ResidualVQ
 from .transformer import LlamaTransformer
 
 
+# RulZ edit: the RVQ's construction is a function of its own, so that the quantizer can be loaded without the decoder
+RVQ_ARGS = ("dim", "codebook_size", "decay", "commitment_weight", "threshold_ema_dead_code", "use_cosine_sim",
+            "codebook_dim", "num_quantizers")
+
+
+def build_quantizer(config):
+    """The decoder's `vq_embed` alone, from a HeartCodecConfig."""
+    return build_rvq(**{name: getattr(config, name) for name in RVQ_ARGS})
+
+
+def build_rvq(**kwargs):
+    return ResidualVQ(**kwargs)
+
+
 class FlowMatching(nn.Module):
     def __init__(
         self,
@@ -29,7 +43,7 @@ class FlowMatching(nn.Module):
     ):
         super().__init__()
 
-        self.vq_embed = ResidualVQ(
+        self.vq_embed = build_rvq(
             dim=dim,
             codebook_size=codebook_size,
             decay=decay,

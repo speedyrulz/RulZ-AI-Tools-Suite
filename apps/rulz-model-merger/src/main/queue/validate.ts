@@ -4,7 +4,7 @@
 // the service's own check when the job starts.
 import { COMBINE_MAX_TUNES, type CombineMethod, type CombineRecipe } from '@shared/combine'
 import type { ExtractRecipe } from '@shared/extract'
-import { GRID_MAX_PROMPTS, GRID_MAX_SEEDS, GRID_MAX_VALUES, GRID_PROMPT_MAX, type GridAxis, type GridAxisKind, type GridRequest, type GridRowKind } from '@shared/grid'
+import { GRID_MAX_PROMPTS, GRID_MAX_SEEDS, GRID_MAX_VALUES, GRID_PROMPT_MAX, type GridAxis, type GridAxisKind, type GridCard, type GridRequest, type GridRowKind, type GridTwoGpus } from '@shared/grid'
 import type { LoraMergeDtype, LoraMergeMode, LoraMergeRecipe } from '@shared/loraMerge'
 import { MAX_LORA_MERGE_INPUTS } from '@shared/loraMerge'
 import { MAX_LORAS, type ClipChoice, type LoraEntry, type MergeMode, type MergeRecipe, type MergeSourceKind, type UnetDtype, type VaeChoice } from '@shared/merge'
@@ -185,6 +185,25 @@ function validateAxis(v: unknown, what: string): GridAxis {
   return axis
 }
 
+function validateCard(v: unknown, what: string): GridCard {
+  const c = obj(v, what)
+  const index = finite(c.index, `The number of ${what}`)
+  if (!Number.isInteger(index) || index < 0) return fail(`The number of ${what} is not valid.`)
+  return { index, name: text(c.name, `The name of ${what}`) }
+}
+
+function validateTwoGpus(v: unknown): GridTwoGpus {
+  const t = obj(v, 'The choice of two cards')
+  // Told, not guessed: a sweep must never quietly become another one than the user added.
+  if (typeof t.references !== 'boolean') return fail('The choice of two cards is not valid.')
+  return {
+    first: validateCard(t.first, 'the first card'),
+    second: validateCard(t.second, 'the second card'),
+    confirmed: strings(t.confirmed, 'The confirmed warnings', 50),
+    references: t.references
+  }
+}
+
 export function validateGridRequest(v: unknown): GridRequest {
   const r = obj(v, 'The sweep')
   const req: GridRequest = {
@@ -197,6 +216,7 @@ export function validateGridRequest(v: unknown): GridRequest {
   if (r.axisY !== undefined && r.axisY !== null) req.axisY = validateAxis(r.axisY, 'the second setting')
   if (r.rowKind !== undefined) req.rowKind = oneOf(r.rowKind, ROW_KINDS, 'The kind of rows')
   if (r.seeds !== undefined) req.seeds = array(r.seeds, 'The seeds', GRID_MAX_SEEDS).map((s) => finite(s, 'A seed'))
+  if (r.twoGpus !== undefined && r.twoGpus !== null) req.twoGpus = validateTwoGpus(r.twoGpus)
   return req
 }
 

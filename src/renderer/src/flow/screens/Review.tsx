@@ -70,7 +70,7 @@ function useSend(view: RunView): { busy: boolean; error: string | null; send: (r
 export function ReviewPictures({ id, step }: { id: RunId; step: string }): React.JSX.Element {
   const run = useRun(id)
   const t = run.load.state === 'ready' ? target(run.load.data, step) : null
-  const items = useItems(id, t?.itemsOf ?? null)
+  const items = useItems(id, t?.itemsOf ?? null, run.load.state === 'ready' ? run.load.data : null)
   if (run.load.state !== 'ready') return <Loading load={run.load} what="this run" back />
   if (!t || t.kind !== 'review') return <Loading load={{ state: 'error', message: 'That is not a step to look at.' }} what="" back />
   if (items.load.state !== 'ready') return <Loading load={items.load} what="the pictures" back />
@@ -171,7 +171,7 @@ function Pictures({ view, step, t, items }: { view: RunView; step: string; t: Re
 export function ReviewCaptions({ id, step }: { id: RunId; step: string }): React.JSX.Element {
   const run = useRun(id)
   const t = run.load.state === 'ready' ? target(run.load.data, step) : null
-  const items = useItems(id, t?.itemsOf ?? null)
+  const items = useItems(id, t?.itemsOf ?? null, run.load.state === 'ready' ? run.load.data : null)
   if (run.load.state !== 'ready') return <Loading load={run.load} what="this run" back />
   if (!t || !t.kind) return <Loading load={{ state: 'error', message: 'That is not a step to look at.' }} what="" back />
   if (items.load.state !== 'ready') return <Loading load={items.load} what="the captions" back />
