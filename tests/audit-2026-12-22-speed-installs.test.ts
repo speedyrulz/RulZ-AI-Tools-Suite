@@ -1,6 +1,6 @@
 // M3 of the 2026-12-22 launcher audit: the start looks into Windows' installed-apps list with ONE PowerShell run for all
 // installer apps that are not installed, not one per app.
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -114,5 +114,28 @@ describe('the start-up search of the installed-apps list', () => {
     }
     await m.detectInstalls()
     expect(where.scripts.length).toBe(0)
+  })
+})
+
+describe('leftover downloads', () => {
+  it('go also while the launcher runs, but never during a job, and not when they are recent', async () => {
+    const { m } = await manager()
+    const dir = join(root, 'downloads')
+    await mkdir(dir, { recursive: true })
+    const old = join(dir, 'old.zip')
+    const part = join(dir, 'half.zip.part')
+    const twoHours = new Date(Date.now() - 2 * 3600_000)
+    for (const f of [old, part]) {
+      await writeFile(f, 'x')
+      await utimes(f, twoHours, twoHours)
+    }
+    await writeFile(join(dir, 'new.zip'), 'x')
+    const x = m as unknown as { cleanDownloads(): Promise<void>; hasActiveJobs(): boolean }
+    const busy = vi.spyOn(x, 'hasActiveJobs').mockReturnValue(true)
+    await x.cleanDownloads()
+    expect((await readdir(dir)).sort()).toEqual(['half.zip.part', 'new.zip', 'old.zip'])
+    busy.mockReturnValue(false)
+    await x.cleanDownloads()
+    expect((await readdir(dir)).sort()).toEqual(['half.zip.part', 'new.zip'])
   })
 })

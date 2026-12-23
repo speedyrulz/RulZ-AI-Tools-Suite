@@ -28,13 +28,20 @@ export function readResult(out: string): JobResult | null {
   }
 }
 
-/** The real place of a name inside `out`, or null when there is no such file or a link leads out of the folder. */
+/** Whether a real path lies inside a real folder. */
+export function insideRoot(root: string, file: string): boolean {
+  return file.toLowerCase().startsWith(root.toLowerCase().replace(/[\\/]+$/, '') + sep)
+}
+
+/**
+ * The real place of a name inside `out`, or null when there is no such file or a link leads out of the folder. For the
+ * runner, which has no window to hold up; the launcher asks the same without waiting (realFileOf in flowFiles.ts).
+ */
 export function realFile(out: string, name: string): string | null {
   try {
     const root = realpathSync.native(out)
     const file = realpathSync.native(join(out, ...name.split('/')))
-    const inside = file.toLowerCase().startsWith(root.toLowerCase().replace(/[\\/]+$/, '') + sep)
-    return inside && statSync(file).isFile() ? file : null
+    return insideRoot(root, file) && statSync(file).isFile() ? file : null
   } catch {
     return null
   }

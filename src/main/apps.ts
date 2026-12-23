@@ -144,6 +144,8 @@ const PART_MAX_AGE_MS = 7 * 24 * 3600_000
  * crash leaves one; launcher setups from before the updater deleted them) and is deleted after this long.
  */
 const LEFTOVER_MAX_AGE_MS = 3600_000
+/** How often leftover downloads are looked for while the launcher runs (it may stay in the tray for weeks). */
+const CLEAN_DOWNLOADS_EVERY_MS = 6 * 3600_000
 /** How long quitting waits for cancelled jobs to stop their programs. */
 const CANCEL_WAIT_MS = 15_000
 /**
@@ -642,6 +644,8 @@ export class AppManager {
     for (const [id, entry] of readLatestCache(cache)) this.latest.set(id, entry)
     loadEtags(await this.o.store.loadCache<Record<string, EtagEntry> | null>('github-etags.json', null))
     void this.cleanDownloads()
+    this.cleanTimer ??= setInterval(() => void this.cleanDownloads(), CLEAN_DOWNLOADS_EVERY_MS)
+    this.cleanTimer.unref?.()
     // The first window shows "Files missing" from this look: it gets a second to answer, not the 3 s a drive may take.
     let timer: ReturnType<typeof setTimeout> | undefined
     await Promise.race([
@@ -714,6 +718,9 @@ export class AppManager {
     return this.detected
   }
 
+  private cleanTimer: ReturnType<typeof setInterval> | null = null
+
+  /** Deletes old leftovers of downloads. Never while an app is being installed or updated: the job may use such a file. */
   private async cleanDownloads(): Promise<void> {
     const dir = this.o.downloadsDir
     for (const name of await readdir(dir).catch(() => [] as string[])) {
@@ -721,6 +728,8 @@ export class AppManager {
       const s = await stat(file).catch(() => null)
       if (!s?.isFile()) continue
       const maxAge = /\.part(\.json)?$/.test(name) ? PART_MAX_AGE_MS : LEFTOVER_MAX_AGE_MS
+      // (asked for each file: a job may have started meanwhile)
+      if (this.closing || this.hasActiveJobs()) return
       if (Date.now() - s.mtimeMs > maxAge) await rm(file, { force: true }).catch(() => undefined)
     }
   }
@@ -1322,6 +1331,7 @@ export class AppManager {
   async cancelAll(): Promise<void> {
     // The window stays usable while this waits; an install started now would be cut off by the quit.
     this.closing = true
+    if (this.cleanTimer) clearInterval(this.cleanTimer)
     this.stopFollowing()
     this.setWatching(false)
     const running = [...this.jobs.values()]
@@ -1857,6 +1867,7 @@ export class AppManager {
         ctx.set({ phase: 'downloading', label: 'Cloning the repository…', progress: null })
         await mkdir(dir, { recursive: true })
         ctx.log(`> git clone --depth 1 --branch ${app.branch} ${url}`)
+        await this.assertAnswers(app, dir)
         const code = await runCommand(['git', 'clone', '--progress', '--depth', '1', '--branch', app.branch, url, '.'], {
           cwd: dir,
           signal: ctx.signal,
@@ -1931,8 +1942,9 @@ export class AppManager {
   /** The commands of a git install, run in its folder with their output in the job's log. */
   private gitTools(ctx: JobContext, dir: string): GitTools {
     return {
-      run: (step) => {
+      run: async (step) => {
         ctx.log(`> ${step.join(' ')}`)
+        await this.assertAnswers(this.app(ctx.appId), dir)
         return runCommand(step, { cwd: dir, signal: ctx.signal, onLine: ctx.log })
       },
       // Only stdout: a warning on stderr (a config file git can't read) must not pass for "local changes".
@@ -1985,6 +1997,8 @@ export class AppManager {
     for (const step of app.install.setup) {
       ctx.set({ phase: 'setup', label: `${step.label}…`, progress: null })
       ctx.log(`> ${step.run.join(' ')}`)
+      // Starting a program in a folder that does not answer would hold the whole launcher up.
+      await this.assertAnswers(app, info.dir)
       const code = await runCommand(step.run, { cwd: info.dir, signal: ctx.signal, onLine: ctx.log })
       if (code !== 0) throw new Error(`${step.label} failed (exit code ${code}). See the log for details.`)
     }
