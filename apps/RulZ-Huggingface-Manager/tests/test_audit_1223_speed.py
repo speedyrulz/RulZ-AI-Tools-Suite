@@ -464,7 +464,9 @@ def test_a_passed_check_is_not_repeated_until_something_changes(monkeypatch, tmp
     assert len(runs) == 9
 
 
-def test_a_timer_does_not_join_a_call_older_than_a_kept_list(monkeypatch):
+@pytest.mark.parametrize('clock', [time, NS(monotonic=lambda: 100.0)], ids=['clock', 'same tick'])
+def test_a_timer_does_not_join_a_call_older_than_a_kept_list(monkeypatch, clock):
+    monkeypatch.setattr(vast, 'time', clock)  # the clock of Windows stands still for 16 ms at a time
     conn, gate, asked = vast.Conn(host='9.9.9.9', port=1), threading.Event(), threading.Event()
 
     def call(self, cmd, timeout=0):
@@ -475,7 +477,7 @@ def test_a_timer_does_not_join_a_call_older_than_a_kept_list(monkeypatch):
     slow = threading.Thread(target=vast.shared_jobs, args=(conn,))
     slow.start()
     assert asked.wait(10)
-    vast.keep_jobs(conn, time.monotonic(), ['new'])
+    vast.keep_jobs(conn, clock.monotonic(), ['new'])
     threading.Timer(0.3, gate.set).start()
     assert vast.shared_jobs(conn) == {'jobs': ['new']}
     slow.join(10)
