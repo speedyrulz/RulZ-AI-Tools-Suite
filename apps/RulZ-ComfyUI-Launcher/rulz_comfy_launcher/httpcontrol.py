@@ -288,7 +288,7 @@ class _HttpConnection(QObject):
         socket.flush()
         # A flushing close; the linger timer cuts a client that never reads its answer.
         self.timer.timeout.disconnect()
-        self.timer.timeout.connect(socket.abort)
+        self.timer.timeout.connect(self._cut)
         self.timer.start(LINGER_MS)
         socket.disconnectFromHost()
 
@@ -296,6 +296,10 @@ class _HttpConnection(QObject):
         """Stop the deadline: the answer comes later (a slowed-down refusal)."""
         self.done = True
         self.timer.stop()
+
+    def _cut(self):
+        # Not timeout.connect(socket.abort): PySide keeps a little memory for good for each such connect.
+        self.socket.abort()
 
     def _release(self):
         if self.owner.forget(self):
