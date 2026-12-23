@@ -19,7 +19,7 @@ from dataclasses import dataclass
 
 import numpy as np
 from PySide6.QtCore import Qt, Signal, QRectF, QPointF
-from PySide6.QtGui import QImage, QImageReader, QPainter, QColor, QColorSpace, QPen, QPixmap
+from PySide6.QtGui import QImage, QImageReader, QPainter, QColorSpace, QPen, QPixmap
 try:
     import cv2
 except ImportError:  # OpenCV is optional (an old source-install .venv); apply_tables uses numpy then
@@ -135,19 +135,18 @@ def pixels_at(rgb: np.ndarray, sel) -> np.ndarray:
     return rgb[region].reshape(-1, 3)[idx]
 
 
-def sample_stats(rgb: np.ndarray, box: QRectF | None, use_skin: bool, sel=None) -> SkinStats | None:
-    if sel is None:
-        sel, used = select_pixels(rgb, box, use_skin)
-        if sel is None:
-            return None
-    else:
-        used = True
+def mean_rgb(px: np.ndarray) -> tuple[int, int, int]:
+    return tuple(int(v) for v in px.mean(axis=0))
+
+
+def sample_stats(rgb: np.ndarray, sel, used: bool) -> SkinStats:
+    """Stats of the pixels select_pixels() chose."""
     px = pixels_at(rgb, sel)
     lin = _SRGB2LIN[px]                                   # (n, 3)
     logs = np.log(lin + EPS)
     lum = 0.2126 * lin[:, 0] + 0.7152 * lin[:, 1] + 0.0722 * lin[:, 2]
     return SkinStats(logs.mean(axis=0), float(np.log(lum + EPS).std()), len(px),
-                     tuple(int(v) for v in px.mean(axis=0)), used)
+                     mean_rgb(px), used)
 
 
 @dataclass
@@ -455,6 +454,7 @@ class ColorMatchDialog(QDialog):
         self.ref_rgb: np.ndarray | None = None
         self.correction: Correction | None = None
         self.tables: np.ndarray | None = None
+        self._measured: dict = {}   # view -> (what it was measured on, selection, stats)
 
         self.v_view = SampleView("Video frame: drag a box over the person's skin")
         self.r_view = SampleView("Reference photo: drag a box over the same person's skin")
@@ -544,6 +544,19 @@ class ColorMatchDialog(QDialog):
         self._recompute()
 
     # --- fit
+    def _measure(self, view: SampleView, use_skin: bool):
+        """(selected pixels, their stats) of the view's image, or None when the box is too small.
+        Kept until its image, box or the skin option changes: the strength and contrast controls
+        leave them alone, and a strength drag comes here on every step."""
+        box = view.box
+        key = (view.rgb, None if box is None else box.getRect(), use_skin)
+        old = self._measured.get(view)
+        if old is None or old[0][0] is not key[0] or old[0][1:] != key[1:]:
+            sel, used = select_pixels(view.rgb, box, use_skin)
+            stats = None if sel is None else sample_stats(view.rgb, sel, used)
+            old = self._measured[view] = (key, sel, stats)
+        return old[1], old[2]
+
     def _recompute(self, *_):
         self.strength_label.setText(f"{self.strength.value()}%")
         self.correction = self.tables = None
@@ -552,9 +565,8 @@ class ColorMatchDialog(QDialog):
             self.ok_btn.setEnabled(False)
             return
         use_skin = self.cb_skin.isChecked()
-        vsel, _ = select_pixels(self.frame_rgb, self.v_view.box, use_skin)
-        vs = sample_stats(self.frame_rgb, self.v_view.box, use_skin)
-        rs = sample_stats(self.ref_rgb, self.r_view.box, use_skin)
+        vsel, vs = self._measure(self.v_view, use_skin)
+        _, rs = self._measure(self.r_view, use_skin)
         if vs is None or rs is None:
             self.stats_label.setText("Sample box too small.")
             self.out_view.set_rgb(None)
@@ -564,14 +576,14 @@ class ColorMatchDialog(QDialog):
         self.tables = build_tables(self.correction)
         corrected = apply_tables(self.frame_rgb, self.tables)
         self.out_view.set_rgb(corrected)
-        after = sample_stats(corrected, None, False, sel=vsel)
-        def px(s):
-            return f"RGB({s.mean_rgb[0]}, {s.mean_rgb[1]}, {s.mean_rgb[2]})"
+        after = mean_rgb(pixels_at(corrected, vsel))
+        def px(m):
+            return f"RGB({m[0]}, {m[1]}, {m[2]})"
         warn = ""
         if use_skin and (not vs.used_skin_filter or not rs.used_skin_filter):
             warn = "  ⚠ too few skin-coloured pixels in a box, used every pixel in it."
         self.stats_label.setText(
-            f"Video skin {px(vs)} ({vs.count} px)   →   reference skin {px(rs)} ({rs.count} px)   |   "
+            f"Video skin {px(vs.mean_rgb)} ({vs.count} px)   →   reference skin {px(rs.mean_rgb)} ({rs.count} px)   |   "
             f"{self.correction.describe()}   |   same skin pixels after correction {px(after)}{warn}")
         self.ok_btn.setEnabled(True)
 

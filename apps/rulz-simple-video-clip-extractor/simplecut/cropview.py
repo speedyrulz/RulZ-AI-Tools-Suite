@@ -5,7 +5,7 @@ so it maps 1:1 onto ffmpeg's crop filter after the same rotation is applied.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal, QRectF, QPointF, QRect
+from PySide6.QtCore import Qt, Signal, QRectF, QPointF
 from PySide6.QtGui import QPainter, QColor, QPen, QPixmap, QImage, QBrush
 from PySide6.QtWidgets import QWidget, QSizePolicy
 
@@ -273,7 +273,7 @@ class VideoView(QWidget):
             sx = 1 if dx >= 0 else -1
             sy = 1 if dy >= 0 else -1
             w, h = abs(dx), abs(dy)
-            self.crop = self._grow_from_anchor(ax, ay, sx, sy, w, h, a, corner=True)
+            self.crop = self._grow_from_anchor(ax, ay, sx, sy, w, h, a)
             return
 
         # resize modes: anchor is the opposite edge / corner
@@ -318,9 +318,9 @@ class VideoView(QWidget):
         ay = top if sy > 0 else bottom
         w = max((right - left) + sx * dx, MIN_SIZE)
         h = max((bottom - top) + sy * dy, MIN_SIZE)
-        self.crop = self._grow_from_anchor(ax, ay, sx, sy, w, h, a, corner=True)
+        self.crop = self._grow_from_anchor(ax, ay, sx, sy, w, h, a)
 
-    def _grow_from_anchor(self, ax, ay, sx, sy, w, h, a, corner: bool) -> QRectF:
+    def _grow_from_anchor(self, ax, ay, sx, sy, w, h, a) -> QRectF:
         W, H = self._frame_w, self._frame_h
         max_w = W - ax if sx > 0 else ax
         max_h = H - ay if sy > 0 else ay
