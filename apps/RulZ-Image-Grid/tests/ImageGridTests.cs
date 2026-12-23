@@ -48,6 +48,11 @@ static class ImageGridTests
             SourceImageAsTarget(dir, files);
             SettingsFile(dir);
             MemoryAfterASave(dir, files);
+            BandedExport(dir);
+            WholeExport(dir);
+            BandedReading(dir);
+            BandedFailures(dir, files);
+            RotatedImages(dir);
             WindowTests.Run(dir, files, Check); // last: it creates the WPF Application
         }
         finally
@@ -637,6 +642,306 @@ static class ImageGridTests
         }
         Check(Decode(target).PixelWidth == (int)Math.Round(GridLayout.Compute(s, items).Width * 6), "and the picture is saved");
         File.Delete(target);
+    }
+
+    static byte[] Bytes(BitmapSource bmp, PixelFormat format, out int stride)
+    {
+        var c = new FormatConvertedBitmap(bmp, format, null, 0);
+        stride = (c.PixelWidth * format.BitsPerPixel + 7) / 8;
+        var px = new byte[stride * c.PixelHeight];
+        c.CopyPixels(px, stride, 0);
+        return px;
+    }
+
+    // What is wrong with b, or null when it is the same picture as a. WPF doesn't draw text exactly the same twice, so a
+    // few bytes may differ a little (up to about 470 measured between two runs of the same code, whatever the size of the
+    // picture); a line that is missing, doubled or moved may not. A JPG spreads a small difference
+    // over the block around it, so only the bigger ones are counted there.
+    static string Differs(byte[] a, byte[] b, int stride, bool jpg = false)
+    {
+        if (a.Length != b.Length) return $"{b.Length} bytes instead of {a.Length}";
+        int count = 0, most = 0, row = 0;
+        for (int i = 0; i < a.Length; i++)
+        {
+            if (i % stride == 0) row = 0;
+            int d = Math.Abs(a[i] - b[i]);
+            most = Math.Max(most, d);
+            if (d > (jpg ? 4 : 0)) count++;
+            if (d > 4 && ++row > stride * 0.05) return $"line {i / stride} is different";
+        }
+        if (most > (jpg ? 40 : 32)) return $"a byte is {most} off";
+        return count > Math.Max(1000, a.Length * 0.0005) ? $"{count} of {a.Length} bytes are different" : null;
+    }
+
+    // Images where every line looks different from the ones around it, all in one size or in several shapes.
+    static List<ImageItem> Noise(string dir, int n, bool mixed = false)
+    {
+        var random = new Random(7);
+        var sizes = new[] { (160, 120), (90, 150), (200, 60) };
+        return Enumerable.Range(0, n).Select(k =>
+        {
+            var (w, h) = sizes[mixed ? k % sizes.Length : 0];
+            var px = new byte[w * h * 3];
+            random.NextBytes(px);
+            var enc = new PngBitmapEncoder();
+            enc.Frames.Add(BitmapFrame.Create(BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgr24, null, px, w * 3)));
+            string path = Path.Combine(dir, "\u00c5gj\u1ea4 " + k + ".png"); // tall and deep letters in the captions
+            using (var fs = File.Create(path)) enc.Save(fs);
+            return ImageLoader.ReadInfo(path);
+        }).ToList();
+    }
+
+    // The export draws a few grid rows at a time: the file must be the one a picture drawn whole gives.
+    static void BandedExport(string dir)
+    {
+        string folder = Path.Combine(dir, "bands");
+        Directory.CreateDirectory(folder);
+        var items = Noise(folder, 7);
+        string whole = Path.Combine(folder, "whole"), banded = Path.Combine(folder, "banded");
+        long usual = Renderer.BandBytes;
+        try
+        {
+            Renderer.BandBytes = 0; // one grid row per band
+            foreach (int columns in new[] { 3, 1 }) // 3: the last row has one image
+                foreach (int padding in new[] { 0, 20 })
+                    foreach (double scale in new[] { 1, 0.35 }) // 0.35: file names and labels start inside a pixel
+                    {
+                        var s = new GridSettings
+                        {
+                            Columns = columns, Padding = padding, LabelFont = 200, Background = Color.FromRgb(200, 220, 240),
+                            ColLabels = new List<string> { "\u00c5g" }, RowLabels = new List<string> { "\u00c5g", "", "j|", "\u1ea4g" },
+                        }.ForExport(items.Count);
+                        var layout = GridLayout.Compute(s, items);
+                        Check(layout.LabelLineH > layout.RowStride + 20, "the row labels of this test reach over the rows next to them");
+                        Check(Renderer.CanDrawInBands(layout, items, scale), "images of one size are drawn in bands");
+                        foreach (var (name, jpg, alpha) in new[] { ("PNG", false, false), ("transparent PNG", false, true), ("JPG", true, false) })
+                        {
+                            s.Transparent = alpha;
+                            string what = $"{name}, {columns} column(s), padding {padding}, scale {scale}";
+                            Renderer.Save(Renderer.Render(s, items, scale, jpg, null), whole, jpg, 90, alpha);
+                            Renderer.Export(s, items, banded, scale, jpg, 90, alpha, null).Wait();
+                            BitmapSource a = Decode(whole), b = Decode(banded);
+                            Check(a.Format == b.Format && a.PixelWidth == b.PixelWidth && a.PixelHeight == b.PixelHeight
+                                  && a.DpiX == b.DpiX && a.DpiY == b.DpiY, "a file drawn in bands has the same size and format: " + what);
+                            var pa = Bytes(a, PixelFormats.Pbgra32, out int stride);
+                            var pb = Bytes(b, PixelFormats.Pbgra32, out _);
+                            string wrong = Differs(pa, pb, stride, jpg);
+                            Check(wrong == null, $"a file drawn in bands shows the same picture: {what}: {wrong}");
+                            if (scale != 1 || jpg) continue;
+
+                            // The comparison does notice a doubled line, and a picture one line off.
+                            int line = (int)layout.ImageRect(0, items[0].PixelW, items[0].PixelH).Bottom - 10;
+                            Buffer.BlockCopy(pb, (line - 1) * stride, pb, line * stride, stride);
+                            Check(Differs(pa, pb, stride) != null, "a doubled line is noticed: " + what);
+                            Buffer.BlockCopy(pa, 0, pb, stride, pa.Length - stride);
+                            Check(Differs(pa, pb, stride) != null, "a picture one line lower is noticed: " + what);
+                        }
+                    }
+        }
+        finally { Renderer.BandBytes = usual; }
+        Directory.Delete(folder, true); // fails if an export left an image open
+    }
+
+    // WPF rounds a resized image differently in a band, so a grid with one is still drawn whole.
+    static void WholeExport(string dir)
+    {
+        string folder = Path.Combine(dir, "whole");
+        Directory.CreateDirectory(folder);
+        var same = Noise(folder, 4);
+        var s = new GridSettings { Columns = 2 }.ForExport(4);
+        bool Bands(List<ImageItem> items, double scale, bool enlarge = true)
+        {
+            s.Upscale = enlarge;
+            return Renderer.CanDrawInBands(GridLayout.Compute(s, items), items, scale);
+        }
+        Check(Bands(same, 1) && Bands(same, 0.5), "images of one size, pixel for pixel: in bands");
+        Check(!Bands(same, 1.5), "a scale above 100% enlarges the images: whole");
+        Check(!Bands(same, 0.333), "a scale that gives sizes with a fraction: whole");
+        Check(Renderer.EstimateExportBytes(GridLayout.Compute(s, same), same, 1.5) > 1.5 * 1.5 * 4 * GridLayout.Compute(s, same).Width * GridLayout.Compute(s, same).Height,
+            "the memory shown for those has room for the whole picture");
+        var mixed = Noise(folder, 4, mixed: true);
+        Check(!Bands(mixed, 1) && Bands(mixed, 1, enlarge: false), "images of several sizes: whole when the smaller ones are enlarged");
+        s.Upscale = true;
+        var log = new List<string>();
+        string target = Path.Combine(folder, "grid.png");
+        Renderer.Export(s, mixed, target, 1, false, 90, false, m => { lock (log) log.Add(m); }).Wait();
+        string wrong = Differs(Bytes(Renderer.Render(s, mixed, 1, false, null), PixelFormats.Bgr24, out int stride), Bytes(Decode(target), PixelFormats.Bgr24, out _), stride);
+        Check(wrong == null && log.Count == 5 && log[4].StartsWith("Encoding"), $"a grid drawn whole is saved as before: {wrong}, {string.Join(", ", log)}");
+        Directory.Delete(folder, true);
+    }
+
+    // The encoder may ask for any lines of a picture drawn in bands, in any portions.
+    static void BandedReading(string dir)
+    {
+        string folder = Path.Combine(dir, "reading");
+        Directory.CreateDirectory(folder);
+        var items = Noise(folder, 8);
+        var s = new GridSettings { Columns = 1, LabelFont = 60, RowLabels = new List<string> { "A", "B", "C" } }.ForExport(items.Count);
+        long usual = Renderer.BandBytes;
+        try
+        {
+            Renderer.BandBytes = 0;
+            int firsts = 0, encoding = 0;
+            void Progress(string m)
+            {
+                if (m.StartsWith("Loading image 1 of")) firsts++;
+                if (m.StartsWith("Encoding")) encoding++;
+            }
+            using (var p = new Renderer.BandedPicture(s, items, 1, false, false, Progress))
+            {
+                int w = p.PixelWidth, h = p.PixelHeight, stride = w * 3;
+                Check(p.Format == PixelFormats.Bgr24, "a picture without transparency is given to the encoder as 24-bit");
+                Check(p.BandHeight < h / 4, $"a band is much smaller than the picture ({p.BandHeight} of {h} lines)");
+                double guess = Renderer.EstimateExportBytes(GridLayout.Compute(s, items), items, 1), real = 4.0 * w * p.BandHeight + 8 * 160 * 120 * 4;
+                Check(guess > real * 0.7 && guess < real * 1.3, $"the memory shown for the band and the images is about right ({guess:0} for {real:0})");
+
+                var expected = Bytes(Renderer.Render(s, items, 1, false, null), PixelFormats.Bgr24, out _);
+                var all = new byte[stride * h];
+                p.CopyPixels(new Int32Rect(0, 0, w, h), all, stride, 0);
+                string wrong = Differs(expected, all, stride);
+                Check(wrong == null, "all lines asked for at once are the picture: " + wrong);
+                Check(p.LargestRequest == h, "the largest request is known");
+                Check(firsts == 1 && encoding == 1, $"each image is loaded once, then the encoding is reported ({firsts}, {encoding})");
+
+                var again = new byte[stride * h];
+                p.CopyPixels(Int32Rect.Empty, again, stride, 0); // no size: all of it
+                wrong = Differs(expected, again, stride);
+                Check(wrong == null && firsts == 2, $"asked again, it starts again and gives the same: {firsts}, {wrong}");
+
+                // Odd portions, some over several bands, into a wider buffer that starts further on.
+                var pieces = new byte[stride * h];
+                int y = 0;
+                for (int k = 0; y < h; k++)
+                {
+                    int n = Math.Min(h - y, new[] { 1, 7, 31, 2, 401, 13 }[k % 6]), wide = stride + 3;
+                    var part = new byte[5 + n * wide];
+                    p.CopyPixels(new Int32Rect(0, y, w, n), part, wide, 5);
+                    for (int i = 0; i < n; i++) Buffer.BlockCopy(part, 5 + i * wide, pieces, (y + i) * stride, stride);
+                    Check(part.Take(5).All(v => v == 0), "nothing is written before the offset");
+                    y += n;
+                }
+                wrong = Differs(expected, pieces, stride);
+                Check(wrong == null && firsts == 3, $"the picture is the same in odd portions: {firsts}, {wrong}");
+
+                // Part of the width, back near the top.
+                var corner = new byte[40 * 3 * 50];
+                p.CopyPixels(new Int32Rect(w - 60, 90, 40, 50), corner, 40 * 3, 0);
+                var same = new byte[corner.Length];
+                for (int i = 0; i < 50; i++) Buffer.BlockCopy(expected, (90 + i) * stride + (w - 60) * 3, same, i * 40 * 3, 40 * 3);
+                wrong = Differs(same, corner, 40 * 3);
+                Check(wrong == null, "part of the width is the right part: " + wrong);
+
+                bool threw = false;
+                try { p.CopyPixels(new Int32Rect(0, h - 1, w, 2), new byte[stride * 2], stride, 0); }
+                catch (ArgumentException) { threw = true; }
+                Check(threw, "lines past the end are refused");
+            }
+
+            using (var p = new Renderer.BandedPicture(s, items, 1, false, false, null))
+            {
+                string target = Path.Combine(folder, "out.png");
+                Renderer.Save(p, target, false, 90, false);
+                Check(p.LargestRequest > 0 && Decode(target).PixelHeight == p.PixelHeight, "the encoder takes the picture from the bands");
+                Renderer.Save(p, target, true, 90, false);
+                Check(p.LargestRequest <= 64, $"the PNG and JPG encoders ask for a few lines at a time, not the whole picture ({p.LargestRequest} of {p.PixelHeight})");
+            }
+
+            Renderer.BandBytes = usual;
+            using (var p = new Renderer.BandedPicture(s, items, 1, false, true, null))
+            {
+                Check(p.Format == PixelFormats.Bgra32, "a transparent picture is given to the encoder with its transparency");
+                Check(p.BandHeight == p.PixelHeight, "a small picture is drawn in one go");
+            }
+        }
+        finally { Renderer.BandBytes = usual; }
+        Directory.Delete(folder, true);
+    }
+
+    // An error or a stop part way through a save drawn in bands: reported as itself, and the old file is left alone.
+    static void BandedFailures(string dir, List<string> files)
+    {
+        string folder = Path.Combine(dir, "failing"), sources = Path.Combine(dir, "failing sources");
+        Directory.CreateDirectory(folder);
+        Directory.CreateDirectory(sources);
+        var items = files.Take(6).Select((f, k) =>
+        {
+            string copy = Path.Combine(sources, "f" + k + ".jpg");
+            File.Copy(f, copy);
+            return ImageLoader.ReadInfo(copy);
+        }).ToList();
+        var s = new GridSettings { Columns = 1 }.ForExport(items.Count);
+        string target = Path.Combine(folder, "grid.png");
+        long usual = Renderer.BandBytes;
+        Exception Fails(Action<string> report, CancellationToken cancel, bool jpg)
+        {
+            try { Renderer.Export(s, items, target, 0.5, jpg, 90, false, report, cancel).GetAwaiter().GetResult(); }
+            catch (Exception ex) { return ex; }
+            return null;
+        }
+        try
+        {
+            Renderer.BandBytes = 0;
+            foreach (bool old in new[] { false, true })
+                foreach (bool jpg in new[] { false, true })
+                {
+                    var before = new byte[] { 1, 2, 3 };
+                    if (old) File.WriteAllBytes(target, before);
+                    bool Kept() => old ? Names(folder).SequenceEqual(new[] { "grid.png" }) && File.ReadAllBytes(target).SequenceEqual(before)
+                                       : Names(folder).Count == 0;
+
+                    string last = null;
+                    var cts = new CancellationTokenSource();
+                    var ex = Fails(m => { last = m; if (m.StartsWith("Loading image 4 ")) cts.Cancel(); }, cts.Token, jpg);
+                    Check(ex is OperationCanceledException && last.StartsWith("Loading image 4 "), $"a stop between two bands ends the save as a stop ({ex?.GetType().Name}, {last})");
+                    Check(Kept(), "a save stopped between two bands leaves the folder as it was: " + string.Join(", ", Names(folder)));
+
+                    File.Move(items[4].Path, items[4].Path + ".away");
+                    ex = Fails(m => last = m, default, jpg);
+                    File.Move(items[4].Path + ".away", items[4].Path);
+                    Check(ex is IOException && ex.Message.Contains("f4.jpg") && last.StartsWith("Loading image 5 "),
+                        $"an image that is missing part way through is named ({ex?.GetType().Name}: {ex?.Message}, {last})");
+                    Check(Kept(), "and that save leaves the folder as it was: " + string.Join(", ", Names(folder)));
+                }
+            Check(Fails(null, default, false) == null && Decode(target).PixelWidth > 0, "with all images there the same save works");
+        }
+        finally { Renderer.BandBytes = usual; }
+        Directory.Delete(folder, true);
+        Directory.Delete(sources, true); // fails if a failed save left an image open
+    }
+
+    // A turned photo is kept as plain pixels: a TransformedBitmap would keep the unturned photo as well.
+    static void RotatedImages(string dir)
+    {
+        const int w = 40, h = 24;
+        var px = new byte[w * h * 3];
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) { px[(y * w + x) * 3] = (byte)(x * 6); px[(y * w + x) * 3 + 1] = (byte)(y * 10); }
+        string path = Path.Combine(dir, "turned.jpg");
+        var seen = new HashSet<string>();
+        for (int o = 2; o <= 8; o++)
+        {
+            var meta = new BitmapMetadata("jpg");
+            meta.SetQuery("/app1/ifd/{ushort=274}", (ushort)o);
+            var enc = new JpegBitmapEncoder { QualityLevel = 100 };
+            enc.Frames.Add(BitmapFrame.Create(BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgr24, null, px, w * 3), null, meta, null));
+            using (var fs = File.Create(path)) enc.Save(fs);
+
+            var it = ImageLoader.ReadInfo(path);
+            Check(it.Orientation == o && it.PixelW == (o >= 5 ? h : w), $"orientation {o} is read from the photo ({it.Orientation})");
+            foreach (var (kept, width) in new[] { (it.Thumb, 0), (ImageLoader.Load(path, o, 12), 12) })
+            {
+                var turned = ImageLoader.LoadForDrawing(path, o, width);
+                Check(turned is TransformedBitmap, $"orientation {o} is turned for drawing");
+                Check(!(kept is TransformedBitmap) && kept.IsFrozen, $"orientation {o} is kept as plain pixels, usable from any thread");
+                Check(kept.PixelWidth == turned.PixelWidth && kept.PixelHeight == turned.PixelHeight && kept.Format == turned.Format,
+                    $"orientation {o} keeps its size and format");
+                var a = Bytes(turned, PixelFormats.Bgra32, out _);
+                Check(a.SequenceEqual(Bytes(kept, PixelFormats.Bgra32, out _)), $"orientation {o} keeps its pixels");
+                if (width == 0) seen.Add(it.PixelW + ":" + Convert.ToBase64String(a));
+            }
+        }
+        Check(seen.Count == 7, $"every orientation gives another picture ({seen.Count})");
+        File.Delete(path);
     }
 
     // settings.ini is replaced as a whole file, never written in place.

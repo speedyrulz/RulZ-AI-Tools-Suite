@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -23,85 +24,439 @@ namespace RulZImageGrid
         public static BitmapSource Render(GridSettings s, IList<ImageItem> items, double scale, bool forceOpaque,
             Action<string> progress, bool useThumbs = false, CancellationToken cancel = default)
         {
-            var layout = GridLayout.Compute(s, items);
-            int w = Math.Max(1, (int)Math.Round(layout.Width * scale));
-            int h = Math.Max(1, (int)Math.Round(layout.Height * scale));
-            cancel.ThrowIfCancellationRequested(); // before allocating what can be a 2 GB bitmap
-            var rtb = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
-            var zoom = new ScaleTransform(scale, scale);
-            zoom.Freeze();
-            var textBrush = Ui.Frozen(s.ResolveTextColor());
-
-            var back = new DrawingVisual();
-            using (var dc = back.RenderOpen())
+            using (var painter = new Painter(s, items, scale, forceOpaque, progress, useThumbs, cancel))
             {
-                dc.PushTransform(zoom);
-                Color bg = s.Transparent ? (forceOpaque ? Colors.White : Colors.Transparent) : s.Background;
-                dc.DrawRectangle(Ui.Frozen(bg), null, new Rect(0, 0, layout.Width, layout.Height));
+                cancel.ThrowIfCancellationRequested(); // before allocating what can be a 2 GB bitmap
+                var rtb = new RenderTargetBitmap(painter.W, painter.H, 96, 96, PixelFormats.Pbgra32);
+                painter.DrawBackground(rtb, 0, null);
+                for (int i = 0; i < items.Count; i++) painter.DrawTile(rtb, i, 0);
+                painter.DrawLabels(rtb, 0, painter.H);
+                rtb.Freeze();
+                return rtb;
             }
-            rtb.Render(back);
+        }
 
-            // Each tile is drawn on top of what's there already (RenderTargetBitmap.Render adds to the bitmap), and
-            // its decoded image can be freed before the next one loads.
-            var jobs = new List<LoadAhead.Job>(); // the images that must come from their files, in order
-            for (int i = 0; i < items.Count; i++)
+        /// <summary>
+        /// Draws the parts of one grid: the background, then the tiles in order, then the labels. The bitmap drawn into
+        /// can be the whole picture or a band of it: <c>top</c> is the picture line that the bitmap starts at. That is a
+        /// whole number, applied after the scale, so every pixel gets the same value either way.
+        /// </summary>
+        sealed class Painter : IDisposable
+        {
+            // Text can be drawn slightly past the ink its metrics give (soft edges, the baseline moved to a whole pixel).
+            const int InkMargin = 2;
+            // How many bytes of drawn source images may wait for a garbage collection.
+            internal const long MaxDrawnBytes = 64L << 20;
+
+            sealed class Label
             {
-                var it = items[i];
-                int target = Math.Max(1, (int)Math.Ceiling(layout.ImageRect(i, it.PixelW, it.PixelH).Width * scale));
-                // The file can't give more pixels than the image has, so a full-size preview is always enough.
-                if (useThumbs && it.Thumb != null && it.Thumb.PixelWidth >= Math.Min(target, it.PixelW)) continue;
-                jobs.Add(new LoadAhead.Job(i, it, target < it.PixelW ? target : 0));
+                public FormattedText Text;
+                public Point At;
+                public int Top, Bottom; // the picture lines it can touch
             }
-            using (var ahead = new LoadAhead(jobs, job => LoadForRender(job.Item, job.Width, useThumbs), cancel))
+
+            public readonly GridLayout Layout;
+            public readonly int W, H;
+            readonly GridSettings s;
+            readonly IList<ImageItem> items;
+            readonly double scale;
+            readonly bool forceOpaque, useThumbs;
+            readonly Action<string> progress;
+            readonly CancellationToken cancel;
+            readonly Brush textBrush;
+            readonly List<LoadAhead.Job> jobs = new List<LoadAhead.Job>(); // the images that must come from their files, in order
+            LoadAhead ahead;
+            int next;   // the next job to draw
+            long drawn; // bytes of loaded images drawn since the last garbage collection
+            List<Label> labels;
+
+            public Painter(GridSettings s, IList<ImageItem> items, double scale, bool forceOpaque, Action<string> progress,
+                bool useThumbs, CancellationToken cancel)
             {
-                int next = 0;
+                this.s = s;
+                this.items = items;
+                this.scale = scale;
+                this.forceOpaque = forceOpaque;
+                this.progress = progress;
+                this.useThumbs = useThumbs;
+                this.cancel = cancel;
+                Layout = GridLayout.Compute(s, items);
+                W = Math.Max(1, (int)Math.Round(Layout.Width * scale));
+                H = Math.Max(1, (int)Math.Round(Layout.Height * scale));
+                textBrush = Ui.Frozen(s.ResolveTextColor());
                 for (int i = 0; i < items.Count; i++)
                 {
-                    cancel.ThrowIfCancellationRequested();
-                    progress?.Invoke($"Loading image {i + 1} of {items.Count}…");
                     var it = items[i];
-                    var bmp = next < jobs.Count && jobs[next].Index == i ? ahead.Take(next++) : it.Thumb;
-
-                    var r = layout.ImageRect(i, it.PixelW, it.PixelH);
-                    var tile = new DrawingVisual();
-                    RenderOptions.SetBitmapScalingMode(tile, BitmapScalingMode.HighQuality);
-                    using (var dc = tile.RenderOpen())
-                    {
-                        dc.PushTransform(zoom);
-                        dc.DrawImage(bmp, r);
-                        if (s.ShowCaptions) TextMetrics.DrawCaption(dc, layout, i, it.Name, s.CaptionFont, textBrush);
-                    }
-                    rtb.Render(tile);
+                    double width = Layout.ImageRect(i, it.PixelW, it.PixelH).Width * scale;
+                    int target = Math.Max(1, (int)Math.Ceiling(width));
+                    // The file can't give more pixels than the image has, so a full-size preview is always enough.
+                    if (useThumbs && it.Thumb != null && it.Thumb.PixelWidth >= Math.Min(target, it.PixelW)) continue;
+                    jobs.Add(new LoadAhead.Job(i, it, LoadWidth(width, it)));
                 }
             }
 
-            var labels = new DrawingVisual();
-            using (var dc = labels.RenderOpen())
+            Transform Zoom(int top)
             {
-                dc.PushTransform(zoom);
+                var t = new MatrixTransform(scale, 0, 0, scale, 0, -top);
+                t.Freeze();
+                return t;
+            }
+
+            /// <summary>
+            /// Fills the bitmap with the background. <paramref name="carry"/>, if any, is its first lines, already drawn:
+            /// they are put in as they are, with no background under them (it would show through where they're see-through).
+            /// </summary>
+            public void DrawBackground(RenderTargetBitmap rtb, int top, BitmapSource carry)
+            {
+                var back = new DrawingVisual();
+                RenderOptions.SetBitmapScalingMode(back, BitmapScalingMode.NearestNeighbor);
+                using (var dc = back.RenderOpen())
+                {
+                    int skip = carry?.PixelHeight ?? 0;
+                    // Clipped rather than drawn smaller, so its right and bottom edges, which can end inside a pixel, stay the same.
+                    if (skip > 0) dc.PushClip(new RectangleGeometry(new Rect(0, skip, rtb.PixelWidth, Math.Max(0, rtb.PixelHeight - skip))));
+                    dc.PushTransform(Zoom(top));
+                    Color bg = s.Transparent ? (forceOpaque ? Colors.White : Colors.Transparent) : s.Background;
+                    dc.DrawRectangle(Ui.Frozen(bg), null, new Rect(0, 0, Layout.Width, Layout.Height));
+                    dc.Pop();
+                    if (skip > 0)
+                    {
+                        dc.Pop();
+                        dc.DrawImage(carry, new Rect(0, 0, carry.PixelWidth, skip));
+                    }
+                }
+                rtb.Render(back);
+            }
+
+            /// <summary>
+            /// Draws one tile and its file name on top of what's there already (RenderTargetBitmap.Render adds to the
+            /// bitmap). Tiles are drawn in order; its decoded image can be freed before the next one loads.
+            /// </summary>
+            public void DrawTile(RenderTargetBitmap rtb, int i, int top)
+            {
+                cancel.ThrowIfCancellationRequested();
+                progress?.Invoke($"Loading image {i + 1} of {items.Count}…");
+                drawn += LoadAndDraw(rtb, i, top);
+                if (drawn <= MaxDrawnBytes) return;
+                // A WPF bitmap's memory goes only with a garbage collection, which the small managed heap seldom asks for.
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                drawn = 0;
+            }
+
+            /// <summary>Returns the bytes loaded for the tile. A method of its own, so nothing refers to the image once it returns.</summary>
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            long LoadAndDraw(RenderTargetBitmap rtb, int i, int top)
+            {
+                var it = items[i];
+                BitmapSource bmp = it.Thumb;
+                long bytes = 0;
+                if (next < jobs.Count && jobs[next].Index == i)
+                {
+                    if (ahead == null) ahead = new LoadAhead(jobs, job => LoadForRender(job.Item, job.Width, useThumbs), cancel);
+                    bytes = jobs[next].Bytes;
+                    bmp = ahead.Take(next++);
+                }
+                var tile = new DrawingVisual();
+                RenderOptions.SetBitmapScalingMode(tile, BitmapScalingMode.HighQuality);
+                using (var dc = tile.RenderOpen())
+                {
+                    dc.PushTransform(Zoom(top));
+                    dc.DrawImage(bmp, Layout.ImageRect(i, it.PixelW, it.PixelH));
+                    if (s.ShowCaptions) TextMetrics.DrawCaption(dc, Layout, i, it.Name, s.CaptionFont, textBrush);
+                }
+                rtb.Render(tile);
+                return bytes;
+            }
+
+            /// <summary>Draws the labels over everything else. Those that don't reach the lines top to bottom are skipped.</summary>
+            public void DrawLabels(RenderTargetBitmap rtb, int top, int bottom)
+            {
+                if (labels == null) labels = MakeLabels();
+                var visual = new DrawingVisual();
+                using (var dc = visual.RenderOpen())
+                {
+                    dc.PushTransform(Zoom(top));
+                    foreach (var l in labels)
+                        if (l.Top < bottom && l.Bottom > top) dc.DrawText(l.Text, l.At);
+                }
+                rtb.Render(visual);
+            }
+
+            List<Label> MakeLabels()
+            {
+                var list = new List<Label>();
+                void Add(FormattedText ft, Point at)
+                {
+                    var (top, bottom) = Ink(ft, at.Y);
+                    list.Add(new Label { Text = ft, At = at, Top = LineAbove(top), Bottom = LineBelow(bottom) });
+                }
                 if (s.ShowColLabels)
-                    for (int c = 0; c < layout.Cols; c++)
+                    for (int c = 0; c < Layout.Cols; c++)
                     {
                         var text = s.ColLabel(c);
                         if (text.Length == 0) continue;
-                        var hr = layout.ColHeaderRect(c);
-                        var ft = TextMetrics.Line(text, s.LabelFont, true, textBrush, hr.Width, TextAlignment.Center);
-                        dc.DrawText(ft, hr.TopLeft);
+                        var hr = Layout.ColHeaderRect(c);
+                        Add(TextMetrics.Line(text, s.LabelFont, true, textBrush, hr.Width, TextAlignment.Center), hr.TopLeft);
                     }
 
                 if (s.ShowRowLabels)
-                    for (int r = 0; r < layout.Rows; r++)
+                    for (int r = 0; r < Layout.Rows; r++)
                     {
                         var text = s.RowLabel(r);
                         if (text.Length == 0) continue;
-                        var hr = layout.RowHeaderRect(r);
+                        var hr = Layout.RowHeaderRect(r);
                         var ft = TextMetrics.Line(text, s.LabelFont, true, textBrush, hr.Width, TextAlignment.Right);
-                        dc.DrawText(ft, new Point(hr.X, hr.Y + (hr.Height - ft.Height) / 2));
+                        Add(ft, new Point(hr.X, hr.Y + (hr.Height - ft.Height) / 2));
                     }
+                return list;
             }
-            rtb.Render(labels);
-            rtb.Freeze();
-            return rtb;
+
+            /// <summary>Where a text drawn at y really has ink: tall or deep letters can go past its line.</summary>
+            static (double top, double bottom) Ink(FormattedText ft, double y)
+            {
+                double bottom = y + ft.Height + ft.OverhangAfter;
+                return (bottom - ft.Extent, bottom);
+            }
+
+            int LineAbove(double y) => (int)Math.Max(0, Math.Min(H, Math.Floor(y * scale) - InkMargin));
+            int LineBelow(double y) => (int)Math.Max(0, Math.Min(H, Math.Ceiling(y * scale) + InkMargin));
+
+            /// <summary>The picture lines that the images and file names of a grid row can touch.</summary>
+            public (int top, int bottom) RowLines(int row)
+            {
+                double top = double.MaxValue, bottom = 0;
+                for (int i = row * Layout.Cols; i < Math.Min(items.Count, (row + 1) * Layout.Cols); i++)
+                {
+                    var r = Layout.ImageRect(i, items[i].PixelW, items[i].PixelH);
+                    top = Math.Min(top, r.Top);
+                    bottom = Math.Max(bottom, r.Bottom);
+                    if (!s.ShowCaptions) continue;
+                    var cr = Layout.CaptionRect(i); // the same text as TextMetrics.DrawCaption draws
+                    var ink = Ink(TextMetrics.Line(items[i].Name, s.CaptionFont, false, textBrush, cr.Width, TextAlignment.Center), cr.Y);
+                    top = Math.Min(top, ink.top);
+                    bottom = Math.Max(bottom, ink.bottom);
+                }
+                return (LineAbove(top), LineBelow(bottom));
+            }
+
+            /// <summary>Back to the first tile.</summary>
+            public void Rewind()
+            {
+                ahead?.Dispose();
+                ahead = null;
+                next = 0;
+                foreach (var job in jobs) { job.Result = null; job.Error = null; } // loaded ahead, but never drawn
+            }
+
+            public void Dispose() => Rewind();
+        }
+
+        /// <summary>
+        /// How big a band of the picture <see cref="Export"/> draws at a time, in bytes. A band is at least one grid row,
+        /// however big. Not constant so a test can set 0: one row per band.
+        /// </summary>
+        internal static long BandBytes = 32L << 20;
+
+        /// <summary>
+        /// True when drawing in bands gives exactly the picture that drawing it whole does: every image goes in pixel for
+        /// pixel, at the size it is loaded in. Where WPF has to resize one (a smaller image enlarged to fill its tile, a
+        /// scale that gives sizes with a fraction), its rounding depends on how far down the bitmap the tile is, and a
+        /// band would change some pixels by a few levels.
+        /// </summary>
+        internal static bool CanDrawInBands(GridLayout layout, IList<ImageItem> items, double scale)
+        {
+            for (int i = 0; i < items.Count; i++)
+            {
+                var it = items[i];
+                var r = layout.ImageRect(i, it.PixelW, it.PixelH);
+                double w = r.Width * scale, h = r.Height * scale;
+                int loadedW = LoadWidth(w, it); // and the height that goes with it, rounded as WPF does
+                if (loadedW == 0) loadedW = it.PixelW;
+                int loadedH = Math.Max(1, (int)((double)loadedW / it.PixelW * it.PixelH + 0.5));
+                if (Math.Abs(w - loadedW) > 1e-6 || Math.Abs(h - loadedH) > 1e-6) return false;
+            }
+            return true;
+        }
+
+        /// <summary>The width to load an image in that is drawn this wide; 0 for its full size.</summary>
+        static int LoadWidth(double drawnWidth, ImageItem it)
+        {
+            int target = Math.Max(1, (int)Math.Ceiling(drawnWidth));
+            return target < it.PixelW ? target : 0;
+        }
+
+        /// <summary>
+        /// Roughly the memory an export needs: the band (or the whole picture), the source images loaded ahead and the
+        /// drawn ones that wait for a garbage collection. Cheap: it lays out no text.
+        /// </summary>
+        internal static double EstimateExportBytes(GridLayout layout, IList<ImageItem> items, double scale)
+        {
+            double w = Math.Max(1, layout.Width * scale), h = Math.Max(1, layout.Height * scale);
+            double lines = CanDrawInBands(layout, items, scale) ? Math.Min(h, Math.Max(layout.RowStride * scale, BandBytes / 4 / w)) : h;
+            double tile = layout.CellW * scale * layout.CellH * scale * 4;
+            return w * lines * 4 + Math.Min(items.Count * tile, Painter.MaxDrawnBytes + 6 * tile);
+        }
+
+        /// <summary>
+        /// The same picture as <see cref="Render"/> gives, in the format to encode, but drawn a few grid rows at a time as
+        /// the encoder asks for its lines, so it is never in memory as a whole. Reading backwards starts again from the
+        /// first row. Use it on the thread that made it. Dispose stops the loading of its images.
+        /// </summary>
+        internal sealed class BandedPicture : BitmapSource, IDisposable
+        {
+            struct Band
+            {
+                public int FirstRow, LastRow; // LastRow is not in the band
+                public int Top, End;          // the picture lines that are finished once the band is drawn
+                public int Bottom;            // drawn down to here: past End are the first lines of the next band
+            }
+
+            readonly Painter painter;
+            readonly PixelFormat format;
+            readonly Action<string> progress;
+            readonly int count;
+            readonly List<Band> bands = new List<Band>();
+            int current = -1;
+            RenderTargetBitmap rtb;   // one for all bands
+            BitmapSource converted;   // the current band in the format to encode
+            BitmapSource carry;       // the lines past the current band's end, without labels
+
+            public BandedPicture(GridSettings s, IList<ImageItem> items, double scale, bool jpg, bool keepAlpha,
+                Action<string> progress, CancellationToken cancel = default)
+            {
+                painter = new Painter(s, items, scale, jpg, progress, false, cancel);
+                format = EncodedFormat(jpg, keepAlpha);
+                this.progress = progress;
+                count = items.Count;
+                PlanBands();
+            }
+
+            /// <summary>The height of the bitmap the bands are drawn in.</summary>
+            internal int BandHeight { get; private set; }
+
+            /// <summary>The most lines asked for in one call.</summary>
+            internal int LargestRequest { get; private set; }
+
+            /// <summary>What went wrong while drawing. The encoder only passes on an error code.</summary>
+            internal ExceptionDispatchInfo Error { get; private set; }
+
+            void PlanBands()
+            {
+                int rows = painter.Layout.Rows, h = painter.H;
+                var lines = new (int top, int bottom)[rows];
+                for (int r = 0; r < rows; r++) lines[r] = painter.RowLines(r);
+                // Everything above cut[r] is finished once row r - 1 is drawn: no later row reaches it.
+                var cut = new int[rows + 1];
+                cut[rows] = h;
+                for (int r = rows - 1; r > 0; r--) cut[r] = Math.Min(cut[r + 1], lines[r].top);
+
+                int lowest = 0; // the end of the ink so far
+                for (int first = 0; first < rows;)
+                {
+                    Band To(int last) => new Band
+                    {
+                        FirstRow = first, LastRow = last, Top = cut[first], End = cut[last],
+                        Bottom = Math.Max(cut[last], Math.Max(lowest, lines[last - 1].bottom)),
+                    };
+                    var band = To(first + 1);
+                    while (band.LastRow < rows)
+                    {
+                        lowest = Math.Max(lowest, lines[band.LastRow - 1].bottom);
+                        var more = To(band.LastRow + 1);
+                        // Rows too thin to finish a line of their own always join their neighbours.
+                        if (band.End > band.Top && band.End < h && 4L * painter.W * (more.Bottom - more.Top) > BandBytes) break;
+                        band = more;
+                    }
+                    bands.Add(band);
+                    BandHeight = Math.Max(BandHeight, band.Bottom - band.Top);
+                    first = band.LastRow;
+                }
+            }
+
+            public override PixelFormat Format => format;
+            public override int PixelWidth => painter.W;
+            public override int PixelHeight => painter.H;
+            public override double DpiX => 96;
+            public override double DpiY => 96;
+            public override BitmapPalette Palette => null;
+            public override bool IsDownloading => false;
+            protected override Freezable CreateInstanceCore() => throw new NotSupportedException();
+
+            public override void CopyPixels(Int32Rect rect, Array pixels, int stride, int offset)
+            {
+                Error?.Throw();
+                try
+                {
+                    // As in WPF's own bitmaps, no size means all of it.
+                    if (rect.Width <= 0) rect.Width = PixelWidth;
+                    if (rect.Height <= 0) rect.Height = PixelHeight;
+                    if (rect.X < 0 || rect.Y < 0 || rect.Width > PixelWidth - rect.X || rect.Height > PixelHeight - rect.Y)
+                        throw new ArgumentOutOfRangeException(nameof(rect));
+                    if (!(pixels is byte[])) throw new ArgumentException("Only byte arrays.", nameof(pixels)); // offset counts elements
+                    LargestRequest = Math.Max(LargestRequest, rect.Height);
+                    int end = rect.Y + rect.Height;
+                    for (int y = rect.Y; y < end;)
+                    {
+                        MoveTo(y);
+                        var band = bands[current];
+                        int n = Math.Min(end, band.End) - y;
+                        converted.CopyPixels(new Int32Rect(rect.X, y - band.Top, rect.Width, n), pixels, stride, offset + (y - rect.Y) * stride);
+                        y += n;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Error = ExceptionDispatchInfo.Capture(ex);
+                    throw;
+                }
+            }
+
+            void MoveTo(int y)
+            {
+                if (current >= 0 && y < bands[current].Top)
+                {
+                    painter.Rewind();
+                    carry = null;
+                    current = -1;
+                }
+                while (current < 0 || y >= bands[current].End) DrawBand(++current);
+            }
+
+            void DrawBand(int n)
+            {
+                var band = bands[n];
+                converted = null;
+                if (rtb == null) rtb = new RenderTargetBitmap(PixelWidth, BandHeight, 96, 96, PixelFormats.Pbgra32);
+                else rtb.Clear();
+                painter.DrawBackground(rtb, band.Top, carry);
+                carry = null;
+                int last = Math.Min(count, band.LastRow * painter.Layout.Cols);
+                for (int i = band.FirstRow * painter.Layout.Cols; i < last; i++) painter.DrawTile(rtb, i, band.Top);
+                // The next band draws the labels over these lines itself, after its own tiles.
+                if (band.Bottom > band.End && n + 1 < bands.Count) carry = Lines(band.End - band.Top, band.Bottom - band.End);
+                painter.DrawLabels(rtb, band.Top, band.Bottom);
+                converted = new FormatConvertedBitmap(rtb, format, null, 0);
+                if (n == bands.Count - 1) progress?.Invoke("Encoding and writing file…");
+            }
+
+            /// <summary>A copy of some lines of the band.</summary>
+            BitmapSource Lines(int y, int height)
+            {
+                int stride = PixelWidth * 4;
+                var px = new byte[height * stride];
+                rtb.CopyPixels(new Int32Rect(0, y, PixelWidth, height), px, stride, 0);
+                var copy = BitmapSource.Create(PixelWidth, height, 96, 96, PixelFormats.Pbgra32, null, px, stride);
+                copy.Freeze();
+                return copy;
+            }
+
+            public void Dispose()
+            {
+                painter.Dispose();
+                rtb = null;
+                converted = carry = null;
+            }
         }
 
         /// <summary>
@@ -183,6 +538,7 @@ namespace RulZImageGrid
                         if (error != null) stop = true; // the render ends when it gets there: load nothing past it
                         Monitor.PulseAll(gate);
                     }
+                    bmp = null; // or this thread keeps the image in memory while it waits
                 }
             }
 
@@ -228,7 +584,7 @@ namespace RulZImageGrid
         /// </summary>
         static BitmapSource LoadForRender(ImageItem it, int width, bool previewOk)
         {
-            try { return ImageLoader.Load(it.Path, it.Orientation, width); }
+            try { return ImageLoader.LoadForDrawing(it.Path, it.Orientation, width); }
             catch (Exception ex) when (!(ex is OutOfMemoryException))
             {
                 if (previewOk && it.Thumb != null) return it.Thumb;
@@ -237,7 +593,9 @@ namespace RulZImageGrid
         }
 
         /// <summary>
-        /// Renders the grid and saves it, on a thread of its own, and gives the picture's memory back however it ends.
+        /// Renders the grid and saves it, on a thread of its own, and gives the memory back however it ends. The picture is
+        /// drawn a band at a time while it is encoded (<see cref="BandedPicture"/>) where that gives the same pixels, and
+        /// whole otherwise (<see cref="CanDrawInBands"/>).
         /// </summary>
         public static async Task Export(GridSettings s, IList<ImageItem> items, string path, double scale, bool jpg,
             int quality, bool keepAlpha, Action<string> report, CancellationToken cancel = default)
@@ -249,9 +607,15 @@ namespace RulZImageGrid
                     // The temporary file first: a folder that can't be written to fails now, not after the render.
                     using (var pending = Prepare(path))
                     {
-                        var bmp = Render(s, items, scale, jpg, report, cancel: cancel);
-                        report?.Invoke("Encoding and writing file…");
-                        pending.Complete(bmp, jpg, quality, keepAlpha, cancel);
+                        if (CanDrawInBands(GridLayout.Compute(s, items), items, scale))
+                            using (var picture = new BandedPicture(s, items, scale, jpg, keepAlpha, report, cancel))
+                                pending.Complete(picture, jpg, quality, keepAlpha, cancel);
+                        else
+                        {
+                            var bmp = Render(s, items, scale, jpg, report, cancel: cancel);
+                            report?.Invoke("Encoding and writing file…");
+                            pending.Complete(bmp, jpg, quality, keepAlpha, cancel);
+                        }
                     }
                     return true;
                 });
@@ -263,6 +627,9 @@ namespace RulZImageGrid
                 _ = Task.Run(() => { GC.Collect(); GC.WaitForPendingFinalizers(); });
             }
         }
+
+        /// <summary>The pixel format a file is encoded from.</summary>
+        static PixelFormat EncodedFormat(bool jpg, bool keepAlpha) => keepAlpha && !jpg ? PixelFormats.Bgra32 : PixelFormats.Bgr24;
 
         /// <summary>Encodes and saves in one go. Use <see cref="Prepare"/> instead to find out before a long render.</summary>
         public static void Save(BitmapSource bmp, string path, bool jpg, int quality, bool keepAlpha,
@@ -312,22 +679,18 @@ namespace RulZImageGrid
             public void Complete(BitmapSource bmp, bool jpg, int quality, bool keepAlpha, CancellationToken cancel = default)
             {
                 BitmapEncoder enc;
-                if (jpg)
-                {
-                    enc = new JpegBitmapEncoder { QualityLevel = Math.Max(1, Math.Min(100, quality)) };
-                    enc.Frames.Add(BitmapFrame.Create(new FormatConvertedBitmap(bmp, PixelFormats.Bgr24, null, 0)));
-                }
-                else
-                {
-                    enc = new PngBitmapEncoder();
-                    var src = keepAlpha ? (BitmapSource)new FormatConvertedBitmap(bmp, PixelFormats.Bgra32, null, 0)
-                                        : new FormatConvertedBitmap(bmp, PixelFormats.Bgr24, null, 0);
-                    enc.Frames.Add(BitmapFrame.Create(src));
-                }
+                if (jpg) enc = new JpegBitmapEncoder { QualityLevel = Math.Max(1, Math.Min(100, quality)) };
+                else enc = new PngBitmapEncoder();
+                var banded = bmp as BandedPicture; // already in the format to encode
+                enc.Frames.Add(BitmapFrame.Create(banded ?? (BitmapSource)new FormatConvertedBitmap(bmp, EncodedFormat(jpg, keepAlpha), null, 0)));
                 cancel.ThrowIfCancellationRequested();
                 try { enc.Save(new CancelableStream(fs, cancel)); }
                 // The encoder may report the stopped write as some other error: while a stop was asked for, it is one.
                 catch (Exception) when (cancel.IsCancellationRequested) { throw new OperationCanceledException(cancel); }
+                // An error while drawing comes back through the encoder as another one, without its message.
+                catch (Exception) when (banded?.Error != null) { banded.Error.Throw(); }
+                banded?.Error?.Throw(); // never swap in a picture with a part missing, whatever the encoder made of it
+                GC.KeepAlive(banded); // WPF gives the encoder only a weak reference to it
                 fs.Dispose(); // the file must be closed before it can be moved
                 fs = null;
                 cancel.ThrowIfCancellationRequested(); // the last point where a stop is honoured
