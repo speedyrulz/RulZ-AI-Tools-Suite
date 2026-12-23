@@ -165,6 +165,9 @@ def _stack_saved(rows: list[Any]) -> tuple[np.ndarray, np.ndarray]:
     """The joints and confidences of saved people rows, as `stack_people` gives them for the
     `Person` of each row (float64 joints, float32 confidences), read from the blobs in one go."""
     n = len(rows)
+    for r in rows:  # joined, two damaged rows could make up for each other and shift the others
+        if len(r["joints3d"]) != NUM_JOINTS * 3 * 4 or len(r["conf"]) != NUM_JOINTS * 4:
+            raise ValueError(f"the saved person of file {r['file_id']} is damaged")
     joints = np.frombuffer(b"".join(r["joints3d"] for r in rows), dtype="<f4")
     conf = np.frombuffer(b"".join(r["conf"] for r in rows), dtype="<f4")
     return (

@@ -199,6 +199,24 @@ def test_the_reference_arrays_are_those_of_the_saved_people(tmp_path):
         assert got.dtype == wanted.dtype and got.shape == wanted.shape and got.tobytes() == wanted.tobytes()
 
 
+@pytest.mark.parametrize("column", ["joints3d", "conf"])
+def test_damaged_saved_people_are_an_error_also_when_the_lengths_add_up(tmp_path, column):
+    data = _library(tmp_path, 4)
+    conn = connect(data)
+    try:
+        ids = [r[0] for r in conn.execute("SELECT file_id FROM people WHERE idx = 0 ORDER BY file_id")]
+        conn.execute(f"UPDATE people SET {column} = substr({column}, 5) WHERE idx = 0 AND file_id = ?", ids[:1])
+        conn.execute(
+            f"UPDATE people SET {column} = CAST({column} || x'00000000' AS BLOB) WHERE idx = 0 AND file_id = ?",
+            ids[1:2])
+        sizes = [r[0] for r in conn.execute(f"SELECT length({column}) FROM people WHERE idx = 0 ORDER BY file_id")]
+        assert sizes[0] < sizes[2] < sizes[1] and sum(sizes) == 4 * sizes[2]
+    finally:
+        conn.close()
+    with pytest.raises(ValueError, match="damaged"):
+        load_reference_set(data, "L", ENGINE, True)
+
+
 # -- scoring again with other weights ------------------------------------------------------------
 
 

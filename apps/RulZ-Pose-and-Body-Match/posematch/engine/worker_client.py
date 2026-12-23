@@ -607,11 +607,12 @@ class EngineWorker:
         """End the process now. With nothing in flight, ask it to shut down first. With
         `only_if_idle`, do nothing unless no request is in flight and the idle time has passed
         (checked under the request lock)."""
+        idle_s = self._idle_s  # read once: set_idle_unload may change it at any time
         free = self._lock.acquire(blocking=False)
         try:
             if only_if_idle and (
-                not free or self._idle_s is None
-                or time.monotonic() - self._last_used < self._idle_s
+                not free or idle_s is None
+                or time.monotonic() - self._last_used < idle_s
             ):
                 return
             with self._state:
