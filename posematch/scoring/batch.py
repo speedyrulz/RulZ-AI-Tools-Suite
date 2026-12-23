@@ -75,6 +75,8 @@ _LIMB_JOINTS: dict[str, list[int]] = {
     "head:nose": [_LS, _RS, _NOSE],
     "torso_twist": [_LS, _RS, _LH, _RH],
 }
+_LIMB_ROWS = ("limb_compared", "limb_angle", "limb_score", "limb_weight")  # one column per limb
+_CHUNK = 8192  # references worked on at a time: the working arrays are many times their size
 _NAN3 = (np.nan, np.nan, np.nan)
 
 Vec = tuple  # (x, y, z): three (M,) float64 arrays, or three floats for a query value
@@ -100,6 +102,8 @@ class BatchScores:
     limb_angle,        (N, 10) float64; NaN where the limb was not compared.
     limb_score
     limb_weight        (N, 10) float64; 0.0 where the limb was not compared.
+
+    The four limb arrays are None when the comparison was made with `limbs=False`.
     """
 
     ok: np.ndarray
@@ -110,16 +114,19 @@ class BatchScores:
     mirrored: np.ndarray
     limbs_compared: np.ndarray
     facing_uncertain: np.ndarray
-    limb_compared: np.ndarray
-    limb_angle: np.ndarray
-    limb_score: np.ndarray
-    limb_weight: np.ndarray
+    limb_compared: np.ndarray | None = None
+    limb_angle: np.ndarray | None = None
+    limb_score: np.ndarray | None = None
+    limb_weight: np.ndarray | None = None
 
     def __len__(self) -> int:
         return int(self.ok.shape[0])
 
     def pair_score(self, i: int) -> PairScore:
-        """The `PairScore` that score_pair returns for reference `i`, in plain Python types."""
+        """The `PairScore` that score_pair returns for reference `i`, in plain Python types.
+        ValueError when the comparison left the limbs out."""
+        if self.limb_compared is None:
+            raise ValueError("these scores were made without the limbs")
         if not self.ok[i]:
             return _not_enough_body()
         limbs = []
@@ -591,8 +598,13 @@ def compare_batch(
     allow_mirror: bool = True,
     *,
     has_joint_conf: bool = True,
+    limbs: bool = True,
 ) -> BatchComparison:
-    """The first step of `score_batch`: nearly all of its work."""
+    """The first step of `score_batch`: nearly all of its work. `limbs=False` leaves out the four
+    limb arrays, nearly nine tenths of the result, for a caller that needs the totals only.
+
+    The references are worked on `_CHUNK` at a time. A reference's result does not depend on the
+    others, so the chunks change nothing but the memory needed."""
     rj, rc = _as_arrays(ref_joints, ref_conf)
     n = rj.shape[0]
     if n == 0:
@@ -605,16 +617,28 @@ def compare_batch(
         qvis = visible_mask(qj, qc)
         qmin = {key: float(qc[idx].min()) for key, idx in _LIMB_JOINTS.items()}
         qmodes = {mode: _query_mode(qj, qc, qvis, mode, has_joint_conf) for mode in (FULL, UPPER)}
-        vis = visible_mask(rj.reshape(-1, 3), rc.reshape(-1)).reshape(n, NUM_JOINTS)
-        J = np.ascontiguousarray(rj.transpose(1, 2, 0))
-        rows = _score_rows(qvis, qmodes, qmin, J, rc, vis, has_joint_conf)
-        if allow_mirror:  # contract.mirror_joints3d on every row
-            J = J[SWAP_INDEX]
-            J[:, 0] = -J[:, 0]
-            mirrored = _score_rows(
-                qvis, qmodes, qmin, J, rc[:, SWAP_INDEX], vis[:, SWAP_INDEX], has_joint_conf
-            )
-            rows = {key: np.concatenate([rows[key], mirrored[key]]) for key in rows}
+        rows: dict[str, np.ndarray] = {}
+
+        def keep(part: dict[str, np.ndarray], at: int) -> None:
+            for key, values in part.items():
+                if not limbs and key in _LIMB_ROWS:
+                    continue
+                if key not in rows:
+                    shape = (2 * n if allow_mirror else n, *values.shape[1:])
+                    rows[key] = np.empty(shape, dtype=values.dtype)
+                rows[key][at:at + len(values)] = values
+
+        for at in range(0, n, _CHUNK):
+            j, c = rj[at:at + _CHUNK], rc[at:at + _CHUNK]
+            vis = visible_mask(j.reshape(-1, 3), c.reshape(-1)).reshape(len(j), NUM_JOINTS)
+            J = np.ascontiguousarray(j.transpose(1, 2, 0))
+            keep(_score_rows(qvis, qmodes, qmin, J, c, vis, has_joint_conf), at)
+            if allow_mirror:  # contract.mirror_joints3d on every row
+                J = J[SWAP_INDEX]
+                J[:, 0] = -J[:, 0]
+                keep(_score_rows(
+                    qvis, qmodes, qmin, J, c[:, SWAP_INDEX], vis[:, SWAP_INDEX], has_joint_conf
+                ), n + at)
     return BatchComparison(n, allow_mirror, rows)
 
 
@@ -648,6 +672,19 @@ def facing_batch(
 ) -> FacingBatch:
     """facing_of for each of N people at once: `joints` (N, 17, 3), `conf` (N, 17)."""
     rj, rc = _as_arrays(joints, conf)
+    parts = [
+        _facing_rows(rj[at:at + _CHUNK], rc[at:at + _CHUNK], has_joint_conf)
+        for at in range(0, max(1, len(rj)), _CHUNK)  # one empty part for no people
+    ]
+    if len(parts) == 1:
+        return parts[0]
+    return FacingBatch(*(
+        np.concatenate([getattr(part, name) for part in parts])
+        for name in ("valid", "yaw_deg", "pitch_deg", "uncertain")
+    ))
+
+
+def _facing_rows(rj: np.ndarray, rc: np.ndarray, has_joint_conf: bool) -> FacingBatch:
     n = rj.shape[0]
     with np.errstate(invalid="ignore", divide="ignore", over="ignore"):
         vis = visible_mask(rj.reshape(-1, 3), rc.reshape(-1)).reshape(n, NUM_JOINTS)
