@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (QPainter, QPen, QPolygonF, QSyntaxHighlighter, QTextCharFormat, QTextCursor,
-                           QTextDocument)
+                           QTextDocument, QTextOption)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QFrame,
                                QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPlainTextEdit,
                                QProgressBar, QPushButton, QRadioButton, QSizePolicy, QSpinBox,
@@ -248,6 +248,9 @@ class LogHighlighter(QSyntaxHighlighter):
             self.setFormat(0, len(text), self._format)
 
 
+_LONG_WORD = 20000   # characters without a space, see LogView._choose_break
+
+
 class LogView(QPlainTextEdit):
     """Shows process output the way a terminal would (progress bars rewrite their line)."""
 
@@ -261,6 +264,7 @@ class LogView(QPlainTextEdit):
         self.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
         self._stream = TextStream()
         self._pending: list[str] = []
+        self._anywhere_lines = 0   # new lines until the last very long word has dropped out of the log
         self._counted: tuple[tuple[str, int], int] | None = None   # count_matches: (text, log revision), result
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -277,9 +281,16 @@ class LogView(QPlainTextEdit):
         self.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth if wrap
                              else QPlainTextEdit.LineWrapMode.NoWrap)
 
+    def set_max_lines(self, lines: int):
+        if self._anywhere_lines:   # with room for more lines a very long word stays that much longer
+            self._anywhere_lines += max(0, lines - self.maximumBlockCount())
+        self.setMaximumBlockCount(lines)
+
     def clear_log(self):
         self._pending.clear()
         self.clear()
+        self._anywhere_lines = 0
+        self._set_break_anywhere(False)
 
     def retheme(self):
         """Redraw the error colour after a theme switch (``theme.retheme`` calls this)."""
@@ -292,14 +303,15 @@ class LogView(QPlainTextEdit):
             return False
         self._flush()
         flags = QTextDocument.FindFlag.FindBackward if backwards else QTextDocument.FindFlag(0)
-        if self.find(text, flags):
+        nowhere = text.isascii() and self.count_matches(text) == 0   # counting is one pass, find() two
+        if not nowhere and self.find(text, flags):
             return True
         edge = QTextCursor.MoveOperation.End if backwards else QTextCursor.MoveOperation.Start
         wrapped = self.textCursor()
         wrapped.clearSelection()
         wrapped.movePosition(edge)
         self.setTextCursor(wrapped)
-        return self.find(text, flags)
+        return not nowhere and self.find(text, flags)
 
     def count_matches(self, text: str) -> int:
         """How many times the text occurs in the log, ignoring case."""
@@ -308,7 +320,11 @@ class LogView(QPlainTextEdit):
         self._flush()
         key = (text.lower(), self.document().revision())
         if self._counted is None or self._counted[0] != key:   # Next and Previous ask again for the same log
-            self._counted = (key, self.toPlainText().lower().count(key[0]))
+            old = self._counted
+            if old is not None and old[1] == 0 and old[0][1] == key[1] and old[0][0] in key[0]:
+                self._counted = (key, 0)   # a longer word around one that is not there
+            else:
+                self._counted = (key, self.toPlainText().lower().count(key[0]))
         return self._counted[1]
 
     def save_to(self, path: Path) -> None:
@@ -320,6 +336,26 @@ class LogView(QPlainTextEdit):
         with open(path, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(text)
 
+    def _choose_break(self, lines: list[str], restarted: bool):
+        """Break lines anywhere while the log holds a very long word, else between words. Qt searches such a
+        word to its end again for every row it makes, so 1 MB without a space would freeze the window."""
+        added = len(lines) - 1
+        self._anywhere_lines = max(0, self._anywhere_lines - added)
+        first = lines[0]
+        last = self.document().lastBlock()
+        if not restarted and last.length() + len(first) > _LONG_WORD:
+            first = last.text() + first
+        for index, line in enumerate((first, *lines[1:])):
+            if len(line) > _LONG_WORD and max(map(len, line.split()), default=0) > _LONG_WORD:
+                self._anywhere_lines = self.maximumBlockCount() - (added - index)
+        self._set_break_anywhere(self._anywhere_lines > 0)
+
+    def _set_break_anywhere(self, anywhere: bool):
+        mode = (QTextOption.WrapMode.WrapAnywhere if anywhere
+                else QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        if self.wordWrapMode() != mode:
+            self.setWordWrapMode(mode)
+
     def _flush(self):
         if not self._pending:
             return
@@ -328,21 +364,41 @@ class LogView(QPlainTextEdit):
         steps = self._stream.feed(text)
         if not steps:
             return
-        bar = self.verticalScrollBar()
-        at_bottom = bar.value() >= bar.maximum() - 4
-        cursor = QTextCursor(self.document())
-        cursor.movePosition(QTextCursor.MoveOperation.End)
-        cursor.beginEditBlock()
+        # Only what is left of this batch goes into the document: a progress bar redrawn many times is written
+        # once, and lines that would drop out at the top again are not made at all.
+        restarted = False
+        lines: list[str] = []
+        current: list[str] = []
         for step in steps:
             kind = step[0]
             if kind == "text":
-                cursor.insertText(step[1])
+                *ended, rest = step[1].split("\u2029")   # Qt starts a new line there
+                for part in ended:
+                    lines.append("".join(current) + part)
+                    current = []
+                current.append(rest)
             elif kind == "newline":
-                cursor.insertBlock()
+                lines.append("".join(current))
+                current = []
             else:  # restart: the next text replaces the current line
-                cursor.movePosition(QTextCursor.MoveOperation.StartOfBlock,
-                                    QTextCursor.MoveMode.KeepAnchor)
-                cursor.removeSelectedText()
+                current = []
+                restarted = restarted or not lines
+        lines.append("".join(current))
+        limit = self.maximumBlockCount()
+        if 0 < limit < len(lines) - 1:
+            lines[1:] = lines[-limit:]
+            lines[0] = ""
+        bar = self.verticalScrollBar()
+        at_bottom = bar.value() >= bar.maximum() - 4
+        self._choose_break(lines, restarted)
+        cursor = QTextCursor(self.document())
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        cursor.beginEditBlock()
+        if restarted:
+            cursor.movePosition(QTextCursor.MoveOperation.StartOfBlock,
+                                QTextCursor.MoveMode.KeepAnchor)
+            cursor.removeSelectedText()
+        cursor.insertText("\n".join(lines))
         cursor.endEditBlock()
         if at_bottom:
             bar.setValue(bar.maximum())

@@ -32,7 +32,7 @@ EXIT_WAIT_TIMEOUT = 7
 REPLY_TIMEOUT = 30.0      # the launcher's RAM check before a start can take a few seconds
 CONNECT_TIMEOUT = 3.0     # a pipe that is there but busy
 SPAWN_TIMEOUT = 20.0      # a launcher just started needs a moment before it listens
-POLL_SECONDS = 1.0        # --wait: how often the state is read
+POLL_SECONDS = 0.25       # --wait: how often the state is read
 MAX_WAIT = 86400.0
 ERROR_PIPE_BUSY = 231
 
