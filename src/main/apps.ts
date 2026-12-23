@@ -110,6 +110,7 @@ import {
 import {
   actOnProcesses,
   capture,
+  keepListing,
   launchDetached,
   listProcessesIn,
   pidAlive,
@@ -299,6 +300,8 @@ export interface ProcessTools {
    * Left out, a clean Stop waits its full second before it looks.
    */
   alive?(pid: number): boolean
+  /** Whether listings will come often (the window can be seen): the tools may keep a program open for them. */
+  keep?(on: boolean): void
 }
 
 /** The real tools, but for the real path, which depends on the manager's Reach. */
@@ -314,7 +317,8 @@ const realTools: Omit<ProcessTools, 'realpath'> = {
     return readFile(join(base, dirName, 'settings.json'), 'utf8').catch(() => null)
   },
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-  alive: pidAlive
+  alive: pidAlive,
+  keep: keepListing
 }
 
 /** What the last look at the PC found of one app. */
@@ -2476,6 +2480,7 @@ export class AppManager {
     this.watchSet = true
     const changed = on !== this.watching
     this.watching = on
+    if (changed) this.tools.keep?.(on && !this.closing)
     if (!on) {
       if (this.pollTimer) clearTimeout(this.pollTimer)
       this.pollTimer = null
