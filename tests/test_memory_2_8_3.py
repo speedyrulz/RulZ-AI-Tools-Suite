@@ -81,6 +81,11 @@ def test_decode_size(tmp_path):
     assert size(_image(tmp_path / "a.png", 400)) == 400 * 400 * 4
     assert size(_image(tmp_path / "a.png", 400), QSize(10, 10)) == 400 * 400 * 4  # decoded in full, then scaled
     assert size(_image(tmp_path / "deep.png", 400, QImage.Format_RGBA64)) == 400 * 400 * 8
+    # Qt makes a full-size copy of these to scale them
+    assert size(_image(tmp_path / "deep.png", 400, QImage.Format_RGBA64), QSize(10, 10)) == 400 * 400 * 16
+    assert size(_image(tmp_path / "clear.png", 400, QImage.Format_ARGB32), QSize(10, 10)) == 400 * 400 * 8
+    assert size(_image(tmp_path / "grey.png", 400, QImage.Format_Grayscale8), QSize(10, 10)) == 400 * 400 * 6
+    assert size(_image(tmp_path / "grey.png", 400, QImage.Format_Grayscale8)) == 400 * 400
     assert size(_image(tmp_path / "a.jpg", 400), QSize(10, 10)) == 20 * 20 * 4  # scaled while it is decoded
     (tmp_path / "bad.png").write_bytes(b"not a picture")
     assert size(str(tmp_path / "bad.png")) == 0
