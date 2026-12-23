@@ -59,6 +59,10 @@ export interface RequirementRef {
   note?: string
   /** The oldest version the app works with ("3.11"), when it needs more than the check itself asks for. Python only. */
   minVersion?: string
+  /** The folder of the app's Python environment, when its setup keeps one that is there: an update then uses that Python. */
+  keepsVenv?: string
+  /** The app's setup also finds a Python through the `py` launcher, not only the one on PATH. */
+  viaPy?: boolean
 }
 
 /** Another app of the suite that this app works together with: one row of the "Works with" box on this app's page. */
@@ -266,6 +270,8 @@ export interface RequirementStatus {
   detail: string
   /** The version found ("3.12.4"), where an app may need a newer one (Python). */
   version?: string
+  /** The newest Python the `py` launcher finds, which need not be the one on PATH. */
+  pyVersion?: string
   /** winget can install it (whether or not it is missing: an app may need a newer Python than the one found). */
   canInstall: boolean
   helpUrl: string

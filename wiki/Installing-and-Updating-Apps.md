@@ -184,9 +184,11 @@ A green **Running** mark shows which apps are open. **Stop** closes one after as
 <details>
 <summary>More details</summary>
 
-- **Apps that open in your browser** are asked to quit through their tray icon. If a job runs, the app asks you first. The
+- **Browser apps with a tray icon** (RulZ AI Trainer, Music Trainer, LLM Trainer, Trainer Optimizer, Model Library,
+  Huggingface Manager and Image Crawler) are asked to quit through that icon. If a job runs, the app asks you first. The
   launcher waits up to a minute, then offers **Check again**.
 - **Open in browser** opens such an app's page again while it runs.
+- **RulZ Workflow to Bucket Helper** also opens in your browser but has no tray icon: close its console window.
 - **Other apps** are asked to close, as with their window's close button. **Force stop** is offered after 10 seconds for an
   app with its own .exe that the launcher installed.
 - Apps started through Python or a batch file have no **Force stop**: close them yourself if they stay open.

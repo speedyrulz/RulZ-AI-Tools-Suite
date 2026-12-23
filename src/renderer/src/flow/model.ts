@@ -505,7 +505,7 @@ export function howItWent(view: RunView, saves: number): { label: string; text: 
 // ---------- what the user did on a review screen, kept until they press the button ----------
 
 const DRAFT_PREFIX = 'fl-review:'
-/** Drafts nobody opened for this long are dropped. */
+/** Drafts nobody changed for this long are dropped. */
 export const DRAFT_DAYS = 90
 
 /** When a run began: its first step's start; 0 before that. */
@@ -555,7 +555,7 @@ export function writeDraft(store: DraftStore | null, key: string, d: Draft, now 
   }
 }
 
-/** Drops the drafts that were not opened for DRAFT_DAYS: they outlive the window, so nothing else would. */
+/** Drops the drafts that were not changed for DRAFT_DAYS: they outlive the window, so nothing else would. */
 export function dropOldDrafts(store: Pick<Storage, 'length' | 'key' | 'getItem' | 'removeItem'> | null, now = Date.now()): void {
   try {
     if (!store) return
