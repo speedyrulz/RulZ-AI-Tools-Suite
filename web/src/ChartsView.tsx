@@ -182,20 +182,23 @@ export function ChartsView({ answer, job, state = null, reload }: { answer: Stat
       /* blocked storage */
     }
   }
+  // the clock changes at every step: only a chart drawn by time is built again for it
+  const clock = mode === 'time' ? st?.clock : null
+  const racerClocks = mode === 'time' ? st?.clock_racers : null
   const place = (specs: Spec[]): Placed => {
     const l: Left = {}
     return { specs: placeSpecs(specs, mode, src, l), left: l }
   }
-  const lossP = useMemo(() => place(lossSpecs(st, smooth, mode)), [st?.losses, st?.id_losses, st?.step, st?.race_step, st?.clock, st?.clock_racers, smooth, mode]) // eslint-disable-line react-hooks/exhaustive-deps
-  const gradP = useMemo(() => place(gradSpecs(st, smooth, mode)), [st?.grad_norms, st?.grad_clip, st?.step, st?.race_step, st?.clock, st?.clock_racers, smooth, mode]) // eslint-disable-line react-hooks/exhaustive-deps
-  const rateP = useMemo(() => place(rateSpecs(st)), [st?.lr_pools, st?.clock, st?.clock_racers, mode]) // eslint-disable-line react-hooks/exhaustive-deps
-  const likeP = useMemo(() => place(likenessSpecs(st, record, metrics, true)), [st?.probes, st?.likeness, st?.race?.names, st?.clock, st?.clock_racers, record, metrics, mode]) // eslint-disable-line react-hooks/exhaustive-deps
+  const lossP = useMemo(() => place(lossSpecs(st, smooth, mode)), [st?.losses, st?.id_losses, st?.step, st?.race_step, clock, racerClocks, smooth, mode]) // eslint-disable-line react-hooks/exhaustive-deps
+  const gradP = useMemo(() => place(gradSpecs(st, smooth, mode)), [st?.grad_norms, st?.grad_clip, st?.step, st?.race_step, clock, racerClocks, smooth, mode]) // eslint-disable-line react-hooks/exhaustive-deps
+  const rateP = useMemo(() => place(rateSpecs(st)), [st?.lr_pools, clock, racerClocks, mode]) // eslint-disable-line react-hooks/exhaustive-deps
+  const likeP = useMemo(() => place(likenessSpecs(st, record, metrics, true)), [st?.probes, st?.likeness, st?.race?.names, clock, racerClocks, record, metrics, mode]) // eslint-disable-line react-hooks/exhaustive-deps
   const identP = useMemo((): Placed => {
     if (mode === 'time' && st?.clock_racers && Object.keys(st.clock_racers as object).length) {
       return { specs: [], left: identitySpecs(st).length ? { race_identity: ['this run'] } : {} }
     }
     return place(identitySpecs(st))
-  }, [st?.face_scores, st?.face_ref_similarity, st?.clock, st?.clock_racers, mode]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [st?.face_scores, st?.face_ref_similarity, clock, racerClocks, mode]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const configs = sweepConfigs(st)
   const chosen: SweepSource | null = configs.length ? configs[Math.min(cfg, configs.length - 1)] : ((st?.region_sweep as SweepSource | null) ?? null)
@@ -204,14 +207,14 @@ export function ChartsView({ answer, job, state = null, reload }: { answer: Stat
   const sweepP = useMemo((): Placed => {
     if (mode === 'time' && racedClocks && !configs.length) return { specs: [], left: history.length ? { race_sweeps: ['this run'] } : {} }
     return place(configs.length ? raceGapSpecs(configs) : sweepGapSpecs(history))
-  }, [st?.region_sweep, st?.region_sweep_race, st?.clock, st?.clock_racers, mode]) // eslint-disable-line react-hooks/exhaustive-deps
-  const raceHeldP = useMemo(() => place(raceHeldSpecs(configs)), [st?.region_sweep_race, st?.clock, st?.clock_racers, mode]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [st?.region_sweep, st?.region_sweep_race, clock, racerClocks, mode]) // eslint-disable-line react-hooks/exhaustive-deps
+  const raceHeldP = useMemo(() => place(raceHeldSpecs(configs)), [st?.region_sweep_race, clock, racerClocks, mode]) // eslint-disable-line react-hooks/exhaustive-deps
   const regionCharts = useMemo(() => SWEEP_REGIONS.map((r) => {
     const group = configs.length ? (chosen?.config ?? null) : null
     const raw = sweepRegionSpecs(history, r, chosen?.best, group)
     const p = mode === 'time' && racedClocks && !configs.length ? { specs: [], left: {} as Left } : place(raw)
     return { region: r as SweepRegion, specs: p.specs, left: p.left, needed: configs.length ? 1 : 2 }
-  }), [st?.region_sweep, st?.region_sweep_race, st?.clock, st?.clock_racers, cfg, mode]) // eslint-disable-line react-hooks/exhaustive-deps
+  }), [st?.region_sweep, st?.region_sweep_race, clock, racerClocks, cfg, mode]) // eslint-disable-line react-hooks/exhaustive-deps
   const regionShown = regionCharts.filter((r) => r.specs.some((s) => s.data.length >= r.needed))
 
   const probes = st?.probes ?? []

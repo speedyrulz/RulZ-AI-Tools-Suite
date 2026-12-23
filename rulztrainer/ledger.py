@@ -207,6 +207,11 @@ def spend(rows: list[dict], start: float, end: float, runs: list[dict] | None = 
            "gaps": [], "samples": 0}
     if end <= start:
         return out
+    by_instance: dict[str, list[dict]] = {}
+    for s in spans:
+        if s["end"] > start and s["start"] < end:
+            by_instance.setdefault(s["instance"], []).append(s)
+    days = _Days()
     rows = [r for r in rows if _num(r.get("t")) is not None]
     if not rows:
         return out
@@ -239,23 +244,44 @@ def spend(rows: list[dict], start: float, end: float, runs: list[dict] | None = 
         if b <= a:
             continue
         for inst in row["instances"]:
-            _integrate(out, inst, a, b, spans)
+            _integrate(out, inst, a, b, by_instance.get(str(inst.get("id")), ()), days)
     out["total"] = out["split"]["training"] + out["split"]["idle"] + out["split"]["stopped"]
     return out
 
 
-def _integrate(out: dict, inst: dict, a: float, b: float, spans: list[dict]) -> None:
+class _Days:
+    """_day and _next_midnight for times that mostly go forward: worked out again only when the time leaves the day."""
+
+    def __init__(self):
+        self.start = self.end = 0.0
+        self.name = ""
+
+    def look(self, t: float) -> None:
+        if not self.start <= t < self.end:
+            self.start, self.end, self.name = t, _next_midnight(t), _day(t)
+
+    def day(self, t: float) -> str:
+        self.look(t)
+        return self.name
+
+    def next_midnight(self, t: float) -> float:
+        self.look(t)
+        return self.end
+
+
+def _integrate(out: dict, inst: dict, a: float, b: float, spans, days: _Days) -> None:
+    """`spans`: the runs of this instance."""
     iid = str(inst.get("id"))
     rate = _num(inst.get("per_hour")) or 0.0
     billing = bool(inst.get("billing"))
-    mine = [s for s in spans if s["instance"] == iid and s["end"] > a and s["start"] < b]
+    mine = [s for s in spans if s["end"] > a and s["start"] < b]
     cuts = {a, b}
     for s in mine:
         cuts.update(t for t in (s["start"], s["end"]) if a < t < b)
-    t = _next_midnight(a)
+    t = days.next_midnight(a)
     while t < b:
         cuts.add(t)
-        t = _next_midnight(t)
+        t = days.next_midnight(t)
     pts = sorted(cuts)
     node = out["by_instance"].setdefault(iid, {**_empty_part(), "id": inst.get("id"), "label": "", "gpu": "",
                                                "hours": 0.0, "idle_hours": 0.0, "stopped_hours": 0.0})
@@ -272,7 +298,7 @@ def _integrate(out: dict, inst: dict, a: float, b: float, spans: list[dict]) -> 
             kind = "training"
         else:
             kind = "idle"
-        day = out["by_day"].setdefault(_day(mid), _empty_part())
+        day = out["by_day"].setdefault(days.day(mid), _empty_part())
         for part in (day, node):
             part[kind] += cost
             part["total"] += cost
