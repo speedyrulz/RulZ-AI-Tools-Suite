@@ -147,8 +147,9 @@ For each source of the library:
 - A file source is that one file, if it exists and has a supported extension.
 - A source that does not exist is reported as missing. A source that hit any listing error is
   reported as not listed completely. Both keep their `source_files` as they were.
-- A source listed completely gets its `source_files` replaced by what was found.
-- Every file found is stat-ed and its `files` row is added or updated (`path`, `size`,
+- A source listed completely gets its `source_files` made equal to what was found; only the
+  difference is written.
+- Every file found is stat-ed and its `files` row is added, or updated if it differs (`path`, `size`,
   `mtime_ns`; a damaged modified time outside the range of a signed 64-bit number is held at the
   end of that range).
 - A file that is already known but cannot be stat-ed now keeps its row and its saved analysis;
@@ -292,6 +293,8 @@ the saved first person of each scorable file, and the references' facing) and re
 `ReferenceSet`; `rank_references(refset, query, *, weights, allow_mirror)` scores it and builds
 the `RankResult`. The set keeps no database connection and its arrays are read-only;
 `rank_references` never changes it, so one set can be scored again and again, from any thread.
+With `last=LastComparison()` (one per thread, kept by the caller) a call that changes only the
+weights reuses the comparison of the call before, with the same result.
 Reload the set when the library, its files or the engine change. `RankedEntry.file_id` is the
 `files` row; it is not part of `to_dict()` or the JSON file.
 

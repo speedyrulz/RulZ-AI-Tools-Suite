@@ -193,13 +193,7 @@ def connect_readonly(data_dir: str | Path) -> sqlite3.Connection:
             if isinstance(exc, sqlite3.OperationalError) and "locked" in str(exc):
                 raise
             raise LibraryError(f"{db} cannot be read as a library database ({exc})") from exc
-        found_schema, found_format = meta.get("schema_version"), meta.get("format_version")
-        if found_schema != str(SCHEMA_VERSION) or found_format != str(FORMAT_VERSION):
-            raise LibraryVersionError(
-                f"{db} was written with schema_version={found_schema} and format_version="
-                f"{found_format}, but this program uses schema_version={SCHEMA_VERSION} and "
-                f"format_version={FORMAT_VERSION}. Nothing was changed or migrated."
-            )
+        _check_version(meta, db)
     except BaseException:
         conn.close()
         raise
@@ -230,6 +224,11 @@ def _init_or_check(conn: sqlite3.Connection, db: Path) -> None:
         if conn.in_transaction:
             conn.execute("ROLLBACK")
         raise
+    _check_version(meta, db)
+
+
+def _check_version(meta: dict[str, str], db: Path) -> None:
+    """Refuse a database of another schema or format version."""
     found_schema, found_format = meta.get("schema_version"), meta.get("format_version")
     if found_schema != str(SCHEMA_VERSION) or found_format != str(FORMAT_VERSION):
         raise LibraryVersionError(
@@ -382,6 +381,14 @@ def library_members(conn: sqlite3.Connection, library_id: int) -> list[sqlite3.R
     return conn.execute(MEMBERS_SQL, (library_id,)).fetchall()
 
 
+def count_members(conn: sqlite3.Connection, library_id: int) -> int:
+    """How many files `library_members` would give, without reading them."""
+    return int(conn.execute(
+        "SELECT COUNT(DISTINCT sf.file_id) FROM source_files sf "
+        "JOIN sources s ON s.id = sf.source_id WHERE s.library_id = ?", (library_id,),
+    ).fetchone()[0])
+
+
 def list_libraries(data_dir: str | Path) -> list[LibraryInfo]:
     """Every library with its sources and, from the stored data only, the member count and the
     number of members with a valid analysis per engine_id."""
@@ -390,7 +397,7 @@ def list_libraries(data_dir: str | Path) -> list[LibraryInfo]:
         out = []
         for lib in conn.execute("SELECT * FROM libraries ORDER BY name").fetchall():
             lid = int(lib["id"])
-            members = len(library_members(conn, lid))
+            members = count_members(conn, lid)
             valid = {
                 r["engine_id"]: int(r["n"])
                 for r in conn.execute(

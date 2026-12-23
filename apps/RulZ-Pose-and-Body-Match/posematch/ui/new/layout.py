@@ -197,7 +197,6 @@ class NewLayout(UiLayout):
 
         card = QFrame()
         card.setObjectName("card")
-        self.results_card = card
         card_col = QVBoxLayout(card)
         theme.set_margins(card_col, 20, 18, 20, 20, 16)
         card_col.addWidget(w.controls)
