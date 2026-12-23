@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { CATALOG } from '@shared/catalog'
 import type { ActItem, ProcInfo } from '@shared/running'
 import type { AppView, InstalledInfo } from '@shared/types'
 import { Store } from '../src/main/store'
@@ -289,5 +290,16 @@ describe('an app installed inside another app folder while that folder was looke
     expect(() => x.assertNothingInside(other, outer, 'this', looks)).not.toThrow()
     await store.setInstalled(GRID, info(inner, join(inner, 'a.exe')))
     expect(() => x.assertNothingInside(other, outer, 'this', looks)).toThrow()
+  })
+})
+
+describe('a share that goes off in the middle of an install', () => {
+  it('ends the setup with the sentence instead of starting a program there', async () => {
+    const { m } = await manager()
+    const app = CATALOG.find((a) => a.install.kind === 'source' && a.install.setup.length)!
+    const ctx = { set: () => undefined, log: () => undefined, signal: new AbortController().signal, appId: app.id }
+    const x = m as unknown as { runSetupSteps(c: unknown, a: unknown, i: InstalledInfo): Promise<void> }
+    const at = `${SHARE}\\apps\\other`
+    await expect(x.runSetupSteps(ctx, app, info(at, `${at}\\a.bat`))).rejects.toThrow(/doesn't answer/)
   })
 })

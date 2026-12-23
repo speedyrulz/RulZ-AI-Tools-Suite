@@ -184,7 +184,9 @@ def test_status_run_id_answers_and_reads_again_only_when_the_file_changed(tmp_pa
     for _ in range(5):
         assert runs.status_run_id(folder) == (True, "r-1")
     assert len(reads) == n  # unchanged: not read again
-    (folder / "status.json").write_text(json.dumps({"run_id": "r-2", "step": 3}), encoding="utf-8")
+    # (a new file in its place, as the trainer writes it: the same size, maybe within the same clock tick)
+    (folder / "new.json").write_text(json.dumps({"run_id": "r-2", "step": 3}), encoding="utf-8")
+    os.replace(folder / "new.json", folder / "status.json")
     assert runs.status_run_id(folder) == (True, "r-2") and len(reads) == n + 1
     (folder / "status.json").write_text(json.dumps({"step": 3}), encoding="utf-8")
     assert runs.status_run_id(folder) == (True, None)

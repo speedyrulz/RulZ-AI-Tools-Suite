@@ -325,6 +325,8 @@ def validate(cfg) -> None:
     for name, vcfg, _ in variant_configs(cfg):
         try:
             vcfg.validate()
+            if vcfg.optimizer.lower() == "hull":  # (a row's validate() has the race switch off)
+                vcfg.validate_hull_race()
         except ValueError as e:
             raise ValueError(f"race configuration '{name}': {e}") from e
         if vcfg.network_type == "delora":  # a race parks each configuration's weights and switches kinds on shared layers

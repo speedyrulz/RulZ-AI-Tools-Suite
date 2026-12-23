@@ -7,7 +7,7 @@ page. Datasets are described only as far as a result needs: no names, prompts or
 Scores are on the trainer's normalized scale, where 0 is the base model and 100 is the mean of the references. Numbers
 from different runs are not comparable when their probes, scale or weights differ.
 
-## Where things stand (2026-11-06)
+## Where things stand (2026-12-23)
 
 | Question | Answer | Strength |
 |---|---|---|
@@ -16,7 +16,8 @@ from different runs are not comparable when their probes, scale or weights diffe
 | Does the body carry to a pose and scene unlike the data? | Yes, at 1000 steps, all three ceilings | One set, by eye and by score |
 | Is 2000 steps too many? | Not shown: scores were still rising near the end | One set |
 | Keel against AdamW 8-bit | Repeated face gain (about 5 to 9 FaceNet points), no repeated body gain | One set, 2 seeds, [details](experimental-test-results.md) |
-| Hull against AdamW 8-bit | No measurable difference | One set, 4 runs each |
+| Hull against AdamW 8-bit | No measurable difference | One set, 4 runs each, and one race on a second set |
+| Hull step: 1e-3 instead of 2e-4? | No: it broke down at step 580 | One set, 1 seed |
 | `keel_fb` against `keel` | Tie | One set, 1 seed |
 | Face gain, consensus gate and vote, lookahead, band weights | **Not measured** | |
 | Gauge preconditioner, cautious mask, paired sigma, each alone | **Not measured** | |
@@ -128,6 +129,42 @@ Means over the 4 runs, standard deviation in brackets, with the difference's app
   2000. That is the second time Hull's top run has crossed the limit, so read a high Hull score with its copy score.
 - **Test size.** The two spreads pool to about 3.7 points. To catch a true 5-point gap 4 times in 5 would take about 9
   runs of each row, and a 3-point gap about 24 [computed]. Single pairs of runs can't settle gaps that small.
+
+## Step-size race: AdamW, Hull and OFT (2026-12-23)
+
+OFT led plain LoRA by 14 to 15 points in November, but at lr 1e-4 its first step is about 11 times Hull's at 2e-4 and
+roughly 24 times plain AdamW LoRA's on Krea 2 [computed, first step only]. This race asked whether the lead came from the
+rotation or from the bigger step. Krea 2 at 0.25 MP, rank 32, 2000 steps, seed 42, 8 probe seeds, constant schedule, one
+RTX 5090, **another photo set than November's**: 46 generated photos trained, 4 held out and swept every 100 steps. Six rows
+took about 2 h 50 min.
+
+Likeness and held-out are means over steps 1000 to 2000. Held-out is the share of the subject learned on photos the
+model never trained on, and training fit the same share on its training photos.
+
+| Row | Likeness | Face (FaceNet) | Body | Best smoothed | Peak copy (limit 0.50) | Held-out | Held-out peak | Training fit, last step |
+|---|---|---|---|---|---|---|---|---|
+| AdamW 1e-4 | 42.4 | 53.4 | 16.8 | 41.4 | 0.42 | 12.5% | 14.0% (step 500) | 34.5% |
+| AdamW 3e-4 | 45.7 | 56.4 | 20.5 | 47.4 | 0.45 | 8.4% | 13.9% (step 300) | 51.2% |
+| AdamW 1e-3 | 31.1 | 44.0 | 1.0 | 34.3 | **0.67** | -7.5% | 10.4% (step 200) | 42.4% |
+| Hull 2e-4 | 43.4 | 56.1 | 13.9 | 42.4 | 0.44 | 13.4% | 14.6% (step 500) | 30.4% |
+| Hull 1e-3 | 42.3 | 53.2 | 16.8 | 43.8 | 0.40 | 10.8% | 14.3% (step 400) | 35.4% |
+| OFT 1e-4 | 42.8 | 53.8 | 17.2 | 44.7 | 0.46 | 8.5% | 13.5% (step 500) | 44.2% |
+
+- **OFT's lead did not appear.** It scored as in November (42.8 against 43.4 and 42.9). Plain AdamW was the one that
+  changed: 42.4 here against 27.9 to 37.1. So the question stays open: with no lead there is nothing to explain. Perhaps OFT
+  helps on sets where a plain LoRA struggles [hypothesis; the sets differ].
+- **Hull tied AdamW again.** Hull 2e-4 kept its held-out score best, but it also fitted its training photos least. At the
+  same training fit the two score about alike (at 30%: 13.4 against 12.4), so this reads as slower memorising.
+- **1e-3 is too high for both.** AdamW broke down at step 800 and went over the copy limit. Hull's loss jumped at step 580: by
+  step 600 its training fit had fallen from 24% to 9% and its held-out score to -3%. It recovered, but its held-out score
+  never got back to its earlier peak.
+- **AdamW 3e-4 was the highest row**, ahead of 1e-4 on 7 of 8 probe seeds. That is one training run, and it memorised sooner.
+- **Every row's held-out score peaked by step 500** while its training fit went on rising. Likeness went on rising too, so the
+  held-out score has not been shown to follow it.
+- **One seed.** The five rows other than AdamW 1e-3 are within 4 points, and gaps up to about 15 between single runs can be chance.
+- **Hull's logged gradient norm says nothing about its health.** It read 2 to 10 with spikes to 276, against 0.01 to 0.03 for
+  AdamW 1e-4. Krea 2's `text_fusion.projector` (12 -> 1) is never rebalanced, so its two factors drift apart and one gets a
+  huge gradient. In a CPU run of that layer the weight change and its average stayed normal.
 
 ## How to run the next tests
 

@@ -15,7 +15,8 @@ held-out-loss retreat and G are not worth building on this evidence. A first A/A
 four runs each of H0 and AdamW 8-bit on one character) could not tell them apart: best smoothed score 33.5 against 33.6,
 difference -0.1 ± 6.4, body +1.8 ± 4.1, with identical runs up to 10 points apart. That shows no gain from H0 and does
 not show non-inferiority, so M1a's kill rule is still open. Development is paused here (2026-11-05): H0 stays an experimental option until a new
-idea or a larger test gives a reason to spend more on it. Not built yet: those, the `adam` base and everything
+idea or a larger test gives a reason to spend more on it. A race on a second set (2026-12-23, `docs/keel-test-results.md`) tied
+again at 2e-4, and rho 1e-3 broke down at step 580, so it gives none. Not built yet: those, the `adam` base and everything
 from M2 on. Everything else here is design. Every number below is a starting value to race unless it is cited, measured in
 a synthetic benchmark or computed, and then it carries a tag. Working name "Hull": Keel is a ship's spine, the hull
 its whole body and skin. Hull is for any character LoRA; Qwen-Image 2.1 is the main target.
@@ -727,7 +728,8 @@ recommending `adamw8bit` until a race says otherwise.
   the frame is recomputed from the factors each step (the stored T only seeds the fallback); mirrors are
   median-unified after a relay.
 - **Load.** Constructor options win for Hull's own options, never for `lr` and `initial_lr` (the scheduler's, which
-  torch restores; `optimizers/automagic3.py:678-680` resets every default, `lr` included); fp32 values come back
+  torch restores; `optimizers/automagic3.py:678-680` resets every default, `lr` included). When the config's `hull_rho` differs
+  from the saved one, the trainer then scales both by new / saved (4.170.1; as it does a changed `learning_rate` for AdamW and the others); fp32 values come back
   exactly (as `optimizers/automagic3.py:668-672`); torch casts state to the parameter's dtype and moves it to the
   parameter's device, so `m` is cast back to bf16 and every `host_keys` entry is moved back to pinned CPU memory. Hull
   states resume only under Hull (`trainer.py:1765-1775`).

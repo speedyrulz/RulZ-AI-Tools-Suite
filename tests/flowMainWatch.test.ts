@@ -133,6 +133,32 @@ describe('notices', () => {
     expect(told).toHaveLength(2)
   })
 
+  it('look at a done run once a minute, and at once more often when the user goes on with it', async () => {
+    let now = 0
+    const told: Notice[] = []
+    const n = new FlowNotices({ runs: async () => [...runs], notify: (x) => void told.push(x), everyMs: 1e9, now: () => now })
+    run.state.status = 'done'
+    run.save()
+    await n.tick()
+    // Changed while it rests: not seen yet, then seen when its minute is over.
+    run.state.status = 'waiting-for-you'
+    run.state.step = '2-review'
+    run.save()
+    now = 59_000
+    await n.tick()
+    expect(told).toEqual([])
+    now = 60_000
+    await n.tick()
+    expect(told).toHaveLength(1)
+    // It is not at rest any more: the next change is seen at the next look.
+    run.state.status = 'failed'
+    run.state.step = '4-caption'
+    run.save()
+    now = 65_000
+    await n.tick()
+    expect(told).toHaveLength(2)
+  })
+
   it('announce a run made after the start when it is done', async () => {
     const { n, told } = notices()
     await n.tick()
