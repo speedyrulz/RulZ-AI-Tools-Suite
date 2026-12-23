@@ -299,10 +299,12 @@ def test_edits_not_applied_are_dropped_when_the_panel_is_closed_or_the_old_look_
 # ------------------------------------------------------------------ the frame made again
 def test_the_old_frame_lets_go_of_the_prompt_panel(new):
     """Else its scroll area and the next frame's resize the panel in turn, without end."""
-    old = new.frame
+    old, held = new.frame, []
+    take_down = old.teardown
+    old.teardown = lambda: (take_down(), held.append(old.left_scroll.widget()))  # looked at here: it is deleted next
     new.set_page_size(100)
     assert new.frame is not old
-    assert old.left_scroll.widget() is None
+    assert held == [None]
     assert new.frame.left_scroll.widget() is new.prompt_widget
 
 

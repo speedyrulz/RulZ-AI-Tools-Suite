@@ -5,7 +5,8 @@ import time
 import uuid
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import (QCoreApplication, QEvent, QItemSelection, QItemSelectionModel, QObject, Qt, QTimer,
+                            Signal)
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (QAbstractItemDelegate, QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout,
                                QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
@@ -25,7 +26,8 @@ from .prompt_dialogs import PreviewDialog, RecaptionDialog
 from .rules_dialog import RemoveBannedDialog
 from .gridview import CaptionEditor, ImageGrid
 from .model import (BUSY, ERROR, IDLE, QUEUED, FilterProxy, ImageModel, PathRole, caption_clashes,
-                    caption_path, collect_images, load_entries, read_caption, tidy, unique_new, write_caption)
+                    _runs, caption_path, collect_images, load_entries, read_caption, tidy, unique_new,
+                    write_caption)
 from .settings_dialog import SettingsDialog
 from .terms_panel import TermsPanel
 from .vast_dialog import VastDialog
@@ -37,6 +39,7 @@ SEARCH_DELAY_MS = 200
 IN_USE = ("{} in use by another open window of this app: go on there. If you see no other window, the app is still closing "
           "or left a process behind: try again in a moment, or end that process.")
 MORE_RUNS = "\n\n{} more open run(s): Leave it shows the next one, Leave all asks again next time."
+BIG_SELECTION = 500   # more selected images than this are put back by hand after a new filter (see _refilter)
 PROGRESS_FROM = 500   # more captions than this written at once get a progress dialog
 PROGRESS_EVERY = 25   # ...which is updated, and events let in, after this many
 FILTERS = [("all", "All"), ("missing", "Missing captions"), ("captioned", "Captioned"),
@@ -385,10 +388,24 @@ class MainWindow(QMainWindow):
         config.save_settings(self.current_settings())
         if theme.NEW:
             theme.set_look(True, percent)
-            theme.apply(QApplication.instance(), theme.current())
-            self._install_frame(True)  # every size of the frame is set when it is built
+            self._rebuild_frame()  # every size of the frame is set when it is built
             if self._preview is not None:
                 self._preview.set_look(True)
+
+    def _rebuild_frame(self):
+        """The new look's frame made again in the theme and page size set now. The old frame goes first: styling it once
+        more on its way out was more than half of the wait. Never call this from a signal of the frame's own widgets."""
+        old, self.frame = self.frame, None
+        self.setUpdatesEnabled(False)
+        try:
+            root = old.root
+            old.teardown()
+            for gone in (old, root):  # deleted now, or the stylesheet below is worked out for them too
+                QCoreApplication.sendPostedEvents(gone, QEvent.DeferredDelete)
+            theme.apply(QApplication.instance(), theme.current())
+            self._install_frame(True)
+        finally:
+            self.setUpdatesEnabled(True)
 
     def _show_log(self):
         """A run or a server start has something to say in the log."""
@@ -773,7 +790,10 @@ class MainWindow(QMainWindow):
                   recursive=True)
 
     def _selected_rows(self):
-        return sorted({self.proxy.mapToSource(i).row() for i in self.grid.selectedIndexes()})
+        # by the selection's ranges: selectedIndexes() asks the model for the flags of every image
+        px = self.proxy
+        return sorted({px.mapToSource(px.index(r, 0)).row() for g in self.grid.selectionModel().selection()
+                       for r in range(g.top(), g.bottom() + 1)})
 
     def remove_selected(self):
         # paths, taken first: a caption saved now may not pass the filter any more, which ends its selection
@@ -824,7 +844,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(msg, 10000)
 
     def _term_filter(self, term, mode):
-        self.proxy.set_term(term, mode)
+        self._refilter(lambda: self.proxy.set_term(term, mode))
         self._update_stats()
 
     def _open_preview(self, idx=None):
@@ -858,17 +878,33 @@ class MainWindow(QMainWindow):
         else:
             self.statusBar().showMessage(f"{os.path.basename(path)} is no longer shown in the grid", 4000)
 
+    def _refilter(self, change):
+        """Run `change`, which sets a new filter. A big selection is taken off meanwhile and what is still shown is
+        selected again at once: Qt splits and joins the selection for every group of cards that goes or comes, which
+        took seconds with thousands of them. The current image is Qt's to keep, as before."""
+        sm = self.grid.selectionModel()
+        if self.proxy.held or sum(g.height() for g in sm.selection()) <= BIG_SELECTION:
+            return change()
+        rows = self._selected_rows()
+        sm.clearSelection()
+        change()
+        shown = [i.row() for i in (self.proxy.mapFromSource(self.model.index(r)) for r in rows) if i.isValid()]
+        again = QItemSelection()
+        for lo, hi in _runs(shown):
+            again.select(self.proxy.index(lo, 0), self.proxy.index(hi, 0))
+        sm.select(again, QItemSelectionModel.Select)
+
     def _filter_changed(self, i):
         mode = FILTERS[i][0]
         if mode == "review":
             self.model.recheck()  # the check trails captions by a moment: list what is true now
-        self.proxy.set_filter(mode=mode)
+        self._refilter(lambda: self.proxy.set_filter(mode=mode))
         self._update_stats()
 
     def _apply_search(self):
         self.search_timer.stop()
         if self.search.text().lower() != self.proxy.text:
-            self.proxy.set_filter(text=self.search.text())
+            self._refilter(lambda: self.proxy.set_filter(text=self.search.text()))
             self._update_stats()
 
     def _thumb_size(self, v):
@@ -1100,12 +1136,22 @@ class MainWindow(QMainWindow):
         mode = theme.LIGHT if on else theme.DARK
         if mode == theme.current():
             return
-        theme.apply(QApplication.instance(), mode)
-        self.frame.retheme()
+        if theme.NEW:
+            theme.set_mode(mode)
+            QTimer.singleShot(0, self._retheme_new)  # the switch that was clicked is in the frame made again
+        else:
+            theme.apply(QApplication.instance(), mode)
+            self.frame.retheme()
         self.grid.empty_logo = None
         self.grid.viewport().update()
         self.s["theme"] = mode
         config.save_settings(self.current_settings())
+
+    def _retheme_new(self):
+        """The new look's half of set_light_mode, once its click is done with. The side panel that was open stays."""
+        if theme.NEW:  # else the look was switched meanwhile, which put the theme on
+            self._side_after = self.frame.side_name
+            self._rebuild_frame()
 
     def _log(self, line):
         self.log_view.appendPlainText(line)
