@@ -83,6 +83,11 @@ vi.mock('../src/lib/native', () => {
       if (h.s.prefFail(key)) return false
       h.s.prefs[key] = JSON.stringify(value)
       return true
+    },
+    removePref: async (key: string) => {
+      if (h.s.prefFail(key)) return false
+      delete h.s.prefs[key]
+      return true
     }
   }
 })
@@ -810,7 +815,7 @@ describe('undo and interrupted runs', () => {
     expect(Object.keys(heads)).toEqual([`pc1\n${FOLDER}`])
     expect(heads[`pc1\n${FOLDER}`].id).not.toBe(first)
     // The first replace's texts are gone.
-    expect(Object.keys(h.s.prefs).filter((k) => k.startsWith(`searchReplace.${first}.`) && h.s.prefs[k] !== 'null')).toEqual([])
+    expect(Object.keys(h.s.prefs).filter((k) => k.startsWith(`searchReplace.${first}.`))).toEqual([])
   })
 })
 
@@ -1000,7 +1005,7 @@ describe('the undo of the replace before', () => {
     expect(st.record!.entries.map((e) => e.path)).toEqual([P('a.md')])
     expect(m.search.canUndoOutcomes(st)).toBe(true)
     expect(h.s.prefs.searchReplace).not.toContain(first)
-    expect(Object.keys(h.s.prefs).filter((k) => k.startsWith(`searchReplace.${first}.`) && h.s.prefs[k] !== 'null')).toEqual([])
+    expect(Object.keys(h.s.prefs).filter((k) => k.startsWith(`searchReplace.${first}.`))).toEqual([])
   })
 })
 
@@ -1065,7 +1070,7 @@ describe('a replace on top of one that can still be undone', () => {
     await m.search.useSearch.getState().loadRecord()
     await settle()
     expect(m.search.useSearch.getState().record!.id).toBe(first)
-    expect(h.s.prefs[texts]).not.toBe('null')
+    expect(h.s.prefs[texts]).toBeDefined()
     const order: string[] = []
     h.s.prefFail = (key) => {
       order.push(key)
@@ -1256,5 +1261,29 @@ describe('a replace on top of one that can still be undone', () => {
     await m.search.useSearch.getState().undo()
     expect(disk('c.md')).toBe('A cat and a CAT.\n')
     expect(m.search.canUndoReplace(m.search.useSearch.getState().record)).toBe(false)
+  })
+})
+
+describe('the texts kept for Undo', () => {
+  const texts = (): string[] => Object.keys(h.s.prefs).filter((k) => k.startsWith('searchReplace.'))
+  it('go once their scene is put back; the others stay', async () => {
+    const m = await boot()
+    await replaceAll(m, 'cat', 'dog')
+    await m.search.useSearch.getState().replace()
+    await settle()
+    expect(texts()).toHaveLength(3)
+    // One scene changed since: left alone, and Undo of it is over as well. One can't be saved now: still to undo.
+    h.s.before['novel:saveFile'] = (args) => ((args[0] as NovelSaveRequest).path === P('d.md') ? { ok: false, reason: 'journal' } : undefined)
+    await m.search.useSearch.getState().undo()
+    await settle()
+    expect(disk('a.md')).toBe('The cat sat.\n')
+    const left = m.search.useSearch.getState().record!.entries.filter((e) => e.state === 'written')
+    expect(left.map((e) => e.path)).toEqual([P('d.md')])
+    expect(texts()).toHaveLength(1)
+    h.s.before = {}
+    await m.search.useSearch.getState().undo()
+    await settle()
+    expect(disk('d.md')).toBe('Cats, cat.\n')
+    expect(texts()).toEqual([])
   })
 })

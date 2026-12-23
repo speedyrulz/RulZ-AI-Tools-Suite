@@ -538,6 +538,107 @@ describe('the copy, and opening without the computer', () => {
     expect(reads()).toEqual([M, A, B].sort())
   })
 
+  describe('files that are not read again', () => {
+    const reads = (): string[] => log.filter((l) => l.channel === 'novel:readFile').map((l) => String(l.args[1]))
+    const opened = async (): Promise<void> => {
+      await connect()
+      await app.project.getState().open(F)
+      await wait(3000)
+    }
+    const copyOf = async (path: string) => (await import('../src/lib/offlineDb')).readFileCopy('pc1', F, path)
+
+    it('the phone’s own save, though the computer announces it before it answers', async () => {
+      await opened()
+      for (const [path, text] of [[A, 'Alpha one, two and three.'], [M, `${MARA} And rows.`]]) {
+        await open(path)
+        log = []
+        await write(path, text)
+        await wait(5000)
+        expect(saves(path)).toHaveLength(1)
+        expect(reads()).toEqual([])
+        expect(await copyOf(path)).toMatchObject({ text, hash: hashOf(text) })
+        // Known for good: another change does not bring it back.
+        desktopWrites(F, B, `Beta ${text.length}.`)
+        await wait(3000)
+        expect(reads()).toEqual([B])
+      }
+    })
+
+    it('but one changed on the computer right after that save is', async () => {
+      await opened()
+      await write(A, 'Alpha one, two and three.')
+      await wait(1100)
+      expect(disk(A)).toBe('Alpha one, two and three.')
+      log = []
+      // The same number of words, so only the event tells; the editor has let go of it.
+      expect(await app.scene.getState().leave()).toBe(true)
+      desktopWrites(F, A, 'Alpha six, two and three.')
+      await wait(3000)
+      expect(reads()).toEqual([A])
+      expect(await copyOf(A)).toMatchObject({ text: 'Alpha six, two and three.' })
+    })
+
+    it('an announced save is read when the connection was lost before the copies were looked at', async () => {
+      await opened()
+      await open(A)
+      app.scene.getState().edit('Alpha one, two and three.')
+      await app.scene.getState().saveNow()
+      await disconnect()
+      expect(await app.scene.getState().leave()).toBe(true)
+      pcs.pc1.get(F)!.files.set(A, fileOf('Alpha six, two and three.'))
+      log = []
+      await connect()
+      await app.project.getState().reopen(true)
+      await wait(3000)
+      expect(await copyOf(A)).toMatchObject({ text: 'Alpha six, two and three.' })
+    })
+
+    it('after a first copy that was cut off: only what is still missing is read', async () => {
+      const p = pcs.pc1.get(F)!
+      for (let i = 0; i < 20; i++) {
+        p.scenes.push({ id: `x${i}`, title: `X ${i}` })
+        p.files.set(`manuscript/x${i}.md`, fileOf(`Scene number ${i}.`))
+      }
+      await connect()
+      await app.project.getState().open(F)
+      hold = (channel) => channel === 'novel:readFile' && reads().length >= 12
+      await wait(3000)
+      const first = new Set(reads())
+      expect(first.size).toBe(12)
+      hold = null
+      await disconnect()
+      log = []
+      await connect()
+      await app.project.getState().reopen(true)
+      await wait(3000)
+      expect(reads().filter((r) => first.has(r))).toEqual([])
+      expect(reads()).toHaveLength(23 - 12)
+      expect(await copyOf('manuscript/x19.md')).toMatchObject({ text: 'Scene number 19.' })
+      // Done now, and 30 minutes after the oldest read every file is read again.
+      log = []
+      desktopWrites(F, B, 'Beta six.')
+      await wait(3000)
+      expect(reads()).toEqual([B])
+      log = []
+      await wait(31 * 60_000)
+      desktopWrites(F, B, 'Beta ten.')
+      await wait(3000)
+      expect(reads()).toHaveLength(23)
+    })
+
+    it('while one file can’t be read: the others are not read again with every change', async () => {
+      await connect()
+      const invoke = h.invoke
+      h.invoke = (channel, args) => (channel === 'novel:readFile' && args[1] === M ? (log.push({ pc: 'pc1', channel, args }), Promise.reject(new Error('Access is denied.'))) : invoke(channel, args))
+      await app.project.getState().open(F)
+      await wait(3000)
+      log = []
+      desktopWrites(F, B, 'Beta six.')
+      await wait(3000)
+      expect(reads().sort()).toEqual([M, B].sort())
+    })
+  })
+
   it('deleting the copies leaves the unsent text; switched off, nothing is copied', async () => {
     await usedBefore()
     await leftWaiting(A, 'Typed offline.')
@@ -3407,5 +3508,50 @@ describe('what the phone holds open on the computer', () => {
     expect(opened()).toEqual([F])
     await store().close()
     expect(opened()).toEqual([])
+  })
+})
+
+describe('a file put back to its old text while the phone\'s save of it is unanswered', () => {
+  const copyOf = async (path: string) => (await import('../src/lib/offlineDb')).readFileCopy('pc1', F, path)
+  for (const leave of [false, true])
+    it(`the copy of a scene ends with the computer's text (${leave ? 'left' : 'open'})`, async () => {
+      await connect()
+      await app.project.getState().open(F)
+      await wait(3000)
+      await open(A)
+      hold = (c) => c === 'novel:saveFile'
+      app.scene.getState().edit('Alpha two.')
+      const left = leave ? app.scene.getState().leave() : null
+      await (leave ? settle() : wait(1100))
+      expect(held.length).toBe(1)
+      held[0].land()
+      await settle()
+      desktopWrites(F, A, 'Alpha one.')
+      hold = null
+      held.splice(0)[0].answer()
+      await settle()
+      await left
+      await wait(10000)
+      expect(disk(A)).toBe('Alpha one.')
+      expect((await copyOf(A))?.text).toBe('Alpha one.')
+    })
+  it("the copy of an entry ends with the computer's text", async () => {
+    await connect()
+    await app.project.getState().open(F)
+    await wait(3000)
+    await open(M)
+    hold = (c) => c === 'novel:saveFile'
+    app.entry.getState().edit(MARA + ' x')
+    const left = app.entry.getState().leave()
+    await settle()
+    held[0].land()
+    await settle()
+    desktopWrites(F, M, MARA)
+    hold = null
+    held.splice(0)[0].answer()
+    await settle()
+    await left
+    await wait(10000)
+    expect((await copyOf(M))?.text).toBe(MARA)
   })
 })

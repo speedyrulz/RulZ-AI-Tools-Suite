@@ -106,13 +106,6 @@ public class KeepAlivePlugin extends Plugin {
         }
     }
 
-    /** { id } */
-    @PluginMethod
-    public void cancel(PluginCall call) {
-        NotificationManagerCompat.from(getContext()).cancel(call.getInt("id", 0));
-        call.resolve();
-    }
-
     /** { allowed, problem }: whether notifications can show at all, and if not, why. */
     @PluginMethod
     public void notificationStatus(PluginCall call) {

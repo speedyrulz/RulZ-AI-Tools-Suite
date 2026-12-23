@@ -1,7 +1,7 @@
 import type { GuidedAssistRequest, GuidedExtraBlock, GuidedLength, GuidedPlanning, GuidedSaveDocRequest, GuidedSaveTarget, GuidedSceneRange, GuidedSizeKey, GuidedStory, GuidedTemplateId, GuidedValues } from '@shared/guided'
 import { GUIDED_OVERVIEW_ID, GUIDED_SIZE_KEYS, guidedSizeProblem } from '@shared/guided'
 import { lengthDefaults, sceneRangeFromFields, storedSceneRange } from '@shared/guidedPlan'
-import { bodyToForm, cleanValue, emptyValues, GUIDED_TEMPLATES, joinEnding, splitEnding, SUMMARY_FIELD_ID, type GuidedEndingChoice } from '@shared/guidedTemplates'
+import { bodyToForm, cleanValue, emptyValues, GUIDED_TEMPLATES, joinEnding, splitEnding, type GuidedEndingChoice } from '@shared/guidedTemplates'
 
 // The wizard form on the phone: the pure part (reading a file into a form, what changed, the save request). The
 // computer does the Markdown work (guided:saveDoc); the phone only sends the values and what they were based on.
@@ -389,8 +389,6 @@ export function suggestedValues(values: GuidedValues, form: GuidedForm, overwrit
   }
   return out
 }
-
-export const isSummary = (id: string): boolean => id === SUMMARY_FIELD_ID
 
 /** The entry id the open form saves to (null for a new entry or the style). */
 export function formEntryId(form: GuidedForm): string | null {

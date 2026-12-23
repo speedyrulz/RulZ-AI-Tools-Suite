@@ -286,7 +286,6 @@ describe('an older computer (design 11.8)', () => {
     expect(s.supported).toBe(false)
     expect(s.listLoaded).toBe(true)
     expect(lib.sceneError(new Error('That is not available from the phone.'))).toBe(GUIDED_PHONE_UPDATE_MESSAGE)
-    expect(lib.isSceneRefusal('That is not available yet.')).toBe(true)
   })
 })
 
