@@ -188,7 +188,7 @@ async function runChecks(): Promise<RequirementStatus[]> {
 }
 
 /** winget installs in progress: Install can be clicked in several places, and two installs of one package clash. */
-const installing = new Map<RequirementId, Promise<void>>()
+const installing = new Map<RequirementId, { run: Promise<void>; signal?: AbortSignal }>()
 
 /** Resolves or rejects with `p`, or rejects as soon as `signal` is aborted (`p` itself carries on). */
 function untilAborted(p: Promise<void>, signal?: AbortSignal): Promise<void> {
@@ -203,17 +203,21 @@ function untilAborted(p: Promise<void>, signal?: AbortSignal): Promise<void> {
 
 /**
  * Installs a requirement with winget (Windows may ask for permission), then reloads PATH. A second call for the same
- * requirement while it installs waits for that install instead of starting winget again.
+ * requirement while it installs waits for that install instead of starting winget again. When the caller that started it
+ * cancels, winget ends for everyone: a waiting caller that did not cancel then starts it again (the others join that one).
  */
 export function installRequirement(id: RequirementId, onLine: (line: string) => void, signal?: AbortSignal): Promise<void> {
   const running = installing.get(id)
   if (running) {
     onLine(`${DEFS[id].label} is already being installed; waiting for it to finish.`)
-    return untilAborted(running, signal)
+    return untilAborted(running.run, signal).catch((e) => {
+      if (running.signal?.aborted && !signal?.aborted) return installRequirement(id, onLine, signal)
+      throw e
+    })
   }
-  const p = wingetInstall(id, onLine, signal).finally(() => installing.delete(id))
-  installing.set(id, p)
-  return p
+  const run = wingetInstall(id, onLine, signal).finally(() => installing.delete(id))
+  installing.set(id, { run, signal })
+  return run
 }
 
 async function wingetInstall(id: RequirementId, onLine: (line: string) => void, signal?: AbortSignal): Promise<void> {

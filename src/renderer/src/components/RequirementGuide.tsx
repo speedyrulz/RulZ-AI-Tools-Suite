@@ -2,8 +2,7 @@ import { CheckCircle2, ExternalLink, Loader2, RefreshCw, XCircle } from 'lucide-
 import { useState } from 'react'
 import { REQUIREMENT_GUIDES, requirementRefLabel, statusFor } from '@shared/requirements'
 import type { RequirementRef } from '@shared/types'
-import { invoke } from '../lib/api'
-import { useApps } from '../stores/apps'
+import { openLink, useApps } from '../stores/apps'
 import { Button, Dialog } from './ui'
 
 /** Step-by-step instructions for installing a prerequisite by hand, with a "Check again" button. */
@@ -47,7 +46,7 @@ export function RequirementGuide() {
           <Button variant="ghost" onClick={close}>
             Close
           </Button>
-          <Button onClick={() => void invoke('shell:openExternal', guide.helpUrl)}>
+          <Button onClick={() => openLink(guide.helpUrl)}>
             <ExternalLink className="size-4" /> {guide.linkLabel}
           </Button>
           <Button variant="primary" disabled={checking} onClick={() => void checkAgain()}>

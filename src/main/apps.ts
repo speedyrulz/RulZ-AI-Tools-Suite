@@ -2091,6 +2091,8 @@ export class AppManager {
         } catch (e) {
           if (!onError) throw e
           onError(e)
+          // The one from before is still there: kept on record, so the next update and Uninstall know of it.
+          result[where] = info.shortcuts[where]
         }
       } else {
         await removeShortcut(info.shortcuts[where])

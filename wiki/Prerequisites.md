@@ -10,11 +10,21 @@ app never installs it along the way, but you can still press its **Install** but
 
 | Prerequisite | What the launcher looks for | Installed by the launcher |
 | --- | --- | --- |
-| **Python** | `python` on PATH, version 3.10 or newer (an app can ask for more: RulZ Image Crawler and RulZ Model Library need 3.11 or newer, RulZ LLM Trainer and RulZ Pose and Body Match need 3.12). The Microsoft Store's `python` stand-in does not count. When no usable `python` is on PATH, a per-user python.org install that is not on PATH is found too | Yes, Python 3.12 |
+| **Python** | `python` on PATH, version 3.10 or newer; some apps need a newer one (see below) | Yes, Python 3.12 |
 | **FFmpeg** | Both `ffmpeg` and `ffprobe` on PATH | Yes |
 | **Git** | `git` on PATH | Yes |
 | **NVIDIA GPU** | `nvidia-smi` answers, with driver 580 or newer and a card of compute capability 7.5 or higher, that is a GTX 16-series, RTX 20-series or newer (CUDA 13). A card whose compute capability the driver does not report passes on the driver check alone | No: a driver has to be installed by hand |
 | **.NET Framework** | .NET Framework 4.8, which Windows 10 and 11 include | No: run Windows Update, or install it by hand |
+
+Some apps need a newer Python than 3.10, and the launcher says so on their page:
+
+| App | Python it needs |
+| --- | --- |
+| RulZ Image Crawler, RulZ Model Library, RulZ AI Trainer Optimizer | 3.11 or newer |
+| RulZ LLM Trainer, RulZ Pose and Body Match | 3.12 or newer |
+
+The Microsoft Store's `python` stand-in does not count. When no usable `python` is on PATH, a per-user python.org
+install that is not on PATH is found too.
 
 ## Automatic installs
 
@@ -41,8 +51,9 @@ the app is found, the guide says to uninstall the old one after installing the n
 Some apps need more than these five. The launcher does not check or install them; the app's page (*Good to know*)
 says so:
 
-- **WSL 2 with ComfyUI already installed**, for [RulZ ComfyUI Launcher](ComfyUI-Launcher) and
-  [RulZ Model Merger](Model-Merger).
+- **ComfyUI, already installed.** [RulZ ComfyUI Launcher](ComfyUI-Launcher) works with one in a WSL 2 distro or on
+  Windows itself. [RulZ Model Merger](Model-Merger) needs one on Windows with its venv (by default `C:\ai\ComfyUI`), and
+  no WSL.
 - **A llama.cpp build with `llama-server.exe`**, for [RulZ LLM Suite](LLM-Suite) (set in the app under Settings, Engine).
   [Rulz Training Captioner](Training-Captioner) and [RulZ Image Crawler](Image-Crawler) offer a llama.cpp download as an
   optional part of their install.

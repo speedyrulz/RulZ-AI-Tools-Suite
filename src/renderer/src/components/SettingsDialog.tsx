@@ -7,7 +7,7 @@ import { TRAY_MEMORY_MB } from '@shared/tray'
 import { NOTIFY_HINT, NOTIFY_LABEL, mutedAfter } from '../lib/jobNews'
 import { idleWarningHint, idleWarningOn } from '../lib/rentals'
 import { errorMessage, invoke } from '../lib/api'
-import { act, useApps } from '../stores/apps'
+import { act, openLink, useApps } from '../stores/apps'
 import { RequirementList } from './Requirements'
 import { ThemeCard } from './ThemeChooser'
 import { Button, Dialog, Switch } from './ui'
@@ -336,7 +336,7 @@ function GitHubTokenField() {
         to public repositories is enough. It is kept encrypted on this PC.{' '}
         <button
           className="inline-flex cursor-pointer items-center gap-1 text-link hover:underline"
-          onClick={() => void invoke('shell:openExternal', 'https://github.com/settings/personal-access-tokens/new')}
+          onClick={() => openLink('https://github.com/settings/personal-access-tokens/new')}
         >
           Create a token on GitHub <ExternalLink className="size-3" />
         </button>

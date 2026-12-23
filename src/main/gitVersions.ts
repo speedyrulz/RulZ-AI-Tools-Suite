@@ -32,10 +32,12 @@ export async function refuseLocalChanges(t: GitTools, folder: string): Promise<v
 
 /**
  * Refuses a folder whose HEAD is detached, before anything is changed: `git branch --set-upstream-to` at the end of an
- * update fails on it, after the files have already moved.
+ * update fails on it, after the files have already moved. A folder git can't read at all (it belongs to another Windows
+ * user, or .git is damaged) gives no answer either: it is told apart, and git's own reason goes to the log.
  */
 export async function refuseDetachedHead(t: GitTools, folder: string, branch: string): Promise<void> {
   if (!(await t.capture(['symbolic-ref', '-q', 'HEAD']))) {
+    if ((await t.run(['git', 'rev-parse', 'HEAD'])) !== 0) throw new Error(`Git can't read ${folder}. See the log for git's reason.`)
     throw new Error(`The folder ${folder} is not on a branch (HEAD is detached). Check out ${branch} in it first, then try again.`)
   }
 }
