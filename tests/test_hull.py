@@ -626,3 +626,98 @@ def test_only_lora_pairs_are_accepted():
         Hull([a, b], [(a, b)], [W0, W0], [1.0], lr=1e-3)
     empty = torch.nn.Parameter(torch.zeros(0))  # a kind's unused tensor
     Hull([a, b, empty], [(a, b)], [W0], [1.0], lr=1e-3)
+
+
+# ---------------------------------------------------------------- fixes from the Krea 2 step-size race (4.170.1)
+
+
+def _race_cfg(**kw):
+    rows = kw.pop("rows", [{"name": "adamw"}, {"name": "hull", "optimizer": "hull", "hull_rho": 2e-4}])
+    return TrainConfig(**{**dict(optimizer="adamw", race=True, race_configs=rows, race_drop_lowest=False, steps=400,
+                                 probe_every=200, face_refs="refs", probe_face_prompt="a face", face_gold="facenet",
+                                 copy_check="on"), **kw})
+
+
+def test_a_hull_row_in_another_optimizers_race_needs_the_guards():
+    R.validate(_race_cfg())
+    for change in (dict(copy_check="auto"), dict(face_gold="auto")):
+        with pytest.raises(ValueError, match="'hull'.*face_gold.*copy_check"):
+            R.validate(_race_cfg(**change))
+    R.validate(_race_cfg(copy_check="auto", face_gold="auto", rows=[{"name": "a"}, {"name": "b", "learning_rate": 3e-4}]))
+    rows = [{"name": "adamw"}, {"name": "hull", "optimizer": "hull", "hull_rho": 2e-4, "copy_check": "off"}]
+    with pytest.raises(ValueError, match="copy_check"):
+        R.validate(_race_cfg(rows=rows))
+
+
+def _resumed(saved_rho, now_rho, steps=30, **kw):
+    """The optimizer and schedule of a run at now_rho after the trainer's resume of a state saved at saved_rho."""
+    def build(rho):
+        cfg = _cfg(hull_rho=rho, warmup_steps=10, lr_scheduler="cosine", steps=100, **kw)
+        a, b = factors(o=12, i=16, r=4, dtype=torch.float32)
+        opt = T.build_optimizer(cfg, [a, b], pairs=[(a, b)], ref_norms=[W0], scales=[1.0])
+        return cfg, a, b, opt, T.build_scheduler(cfg, opt)
+
+    old, a, b, opt, sched = build(saved_rho)
+    for t in range(steps):
+        push(a, b, 1.0, target_of(12, 16, torch.float32, seed=t))
+        opt.step()
+        sched.step()
+    now, _, _, opt2, sched2 = build(now_rho)
+    opt2.load_state_dict(copy.deepcopy(opt.state_dict()))
+    sched2.load_state_dict(copy.deepcopy(sched.state_dict()))
+    t = T.Trainer.__new__(T.Trainer)
+    t.cfg = now
+    t._rescale_resumed_rate(opt2, sched2, old.to_dict())
+    return opt, sched, opt2, sched2
+
+
+def test_a_changed_hull_rho_takes_effect_on_resume(caplog):
+    with caplog.at_level("INFO"):
+        opt, sched, opt2, sched2 = _resumed(2e-4, 1e-4)
+    assert "hull_rho" in caplog.text
+    assert opt2.param_groups[0]["lr"] == pytest.approx(opt.param_groups[0]["lr"] / 2)
+    for _ in range(20):  # and stays there along the schedule
+        opt.step(), sched.step(), opt2.step(), sched2.step()
+        assert opt2.param_groups[0]["lr"] == pytest.approx(opt.param_groups[0]["lr"] / 2)
+
+
+def test_an_unchanged_hull_rho_resumes_exactly(caplog):
+    with caplog.at_level("INFO"):
+        opt, sched, opt2, sched2 = _resumed(2e-4, 2e-4)
+    assert "hull_rho" not in caplog.text
+    assert opt2.param_groups[0]["lr"] == opt.param_groups[0]["lr"] and sched2.base_lrs == sched.base_lrs
+
+
+def test_the_resume_applies_the_hull_step_after_the_schedule_is_loaded():
+    import inspect
+
+    source = inspect.getsource(T.Trainer)
+    load, apply = source.index('scheduler.load_state_dict(st["scheduler"])'), source.index("self._rescale_resumed_rate(")
+    assert load < apply
+
+
+@pytest.mark.parametrize("stepped", [True, False])
+def test_a_finished_hull_row_logs_its_caps_before_its_state_goes(monkeypatch, tmp_path, caplog, stepped):
+    from types import SimpleNamespace as NS
+
+    a, b = factors(dtype=torch.float32)
+    opt = make(a, b)
+    if stepped:
+        run(a, b, opt, 25)
+    t = T.Trainer.__new__(T.Trainer)
+    v = NS(name="hull_2e4", idx=0, kind="lora", rank=8, alpha=8.0, factor=8, block=32, constraint=0.0, overrides={},
+           cfg=_cfg(), state={"optimizer": opt, "step": 25, "controller": None}, view=lambda use_average: {},
+           alive=True)
+    t.race = NS(base_cfg=TrainConfig(job_name="j"), active=None,
+                schedule=NS(finished={0}, manual=set(), stale=set(), drifted=set(), dropped={0: 1}, patience=0))
+    t.job_dir, t.race_parallel, t.status = tmp_path, False, NS(data={"saved": []})
+    t.arch = NS(lora_file_view=lambda x: x, lora_format="x")
+    monkeypatch.setattr(T, "arch_metadata", lambda arch: {})
+    monkeypatch.setattr(T.lora_mod, "save_lora", lambda *k, **kw: None)
+    for name in ("_lora_init_meta", "_merge_meta"):
+        monkeypatch.setattr(T.Trainer, name, lambda self, *k: {})
+    monkeypatch.setattr(T.Trainer, "_race_sweep_publish", lambda self, *k, **kw: None)
+    with caplog.at_level("INFO"):
+        t._race_drop(v)
+    assert "hull_2e4: Hull: safety cap bound on" in caplog.text
+    assert "optimizer" not in v.state
