@@ -50,7 +50,7 @@ from .trainclock import Clock
 from .ema import LoraEMA, ema_placement
 from . import quant as Q
 from .config import AUTOMAGIC, KEEL, KEEL_FB, ON_A5, REMOVED_OPTIMIZERS, MUON_EDGE_TARGETS, SCHEDULE_FREE, TrainConfig, alpha_lr_note, effective_optimizer, trained_optimizer, \
-    alpha_lr_factor, _saved_alpha_cfg, parse_prodigyplus_args, PRODIGYPLUS_DEFAULT_ARGS, \
+    alpha_lr_factor, SELF_SETTING_RATE, _saved_alpha_cfg, parse_prodigyplus_args, PRODIGYPLUS_DEFAULT_ARGS, \
     keel_band_weights, keel_consensus_mode, weight_noise_reason, module_dropout_reason
 from . import schedulefree
 from .config import EVERY_KEYS, side_to_mp, training_adapter_in_finetune
@@ -4364,7 +4364,7 @@ class Trainer(RaceParallelMixin):
         scheduler.load_state_dict(st["scheduler"])
         if fresh_at is None:
             self._rescale_resumed_alpha_lr(optimizer, scheduler, st.get("config") or {})
-            self._rescale_resumed_hull_rho(optimizer, scheduler, st.get("config") or {})
+            self._rescale_resumed_rate(optimizer, scheduler, st.get("config") or {})
         if fresh_at is not None and getattr(scheduler, "lr_lambdas", None):  # the schedule's rate at that step
             for g, base, fn in zip(optimizer.param_groups, scheduler.base_lrs, scheduler.lr_lambdas):
                 g["lr"] = base * fn(fresh_at)
@@ -4443,13 +4443,29 @@ class Trainer(RaceParallelMixin):
         log.info("Training state was saved with Scale LR to alpha = rank at x%g, now x%g: its rates are scaled by "
                  "x%g and its weight decay by 1/%g", saved_f, now_f, r, r)
 
-    def _rescale_resumed_hull_rho(self, optimizer, scheduler, saved_config: dict) -> None:
-        """A Hull state saved at another hull_rho than the config's: loading it brought back the saved step, so the step
-        and the schedule's base move to the config's (at the same point of the schedule)."""
-        if self.cfg.optimizer.lower() != "hull":
+    def _rescale_resumed_rate(self, optimizer, scheduler, saved_config: dict) -> None:
+        """A state saved at another learning_rate (hull_rho with Hull) than the config's: loading it brought back the
+        saved rates, so every group's rate and the schedule's base rates move by now / saved, at the same point of the
+        schedule and keeping what the run did to them (LoRA+ and adapter ratios, the likeness controller's factor).
+        Automagic, Keel and Prodigy + Schedule-Free find their own rate: theirs stays. lr_alpha_scale's factor is
+        _rescale_resumed_alpha_lr's."""
+        name, now, _ = effective_optimizer(self.cfg)
+        key = "learning_rate"
+        if name == "hull":
+            key, now = "hull_rho", self.cfg.hull_rho
+        elif name in SELF_SETTING_RATE:
             return
-        saved, now = float(saved_config.get("hull_rho") or 0.0), float(self.cfg.hull_rho)
-        if saved <= 0 or abs(now - saved) <= 1e-12 * max(now, saved):
+        if not saved_config.get(key):  # (a state that does not say what it was saved at)
+            return
+        if name == "hull":
+            saved = float(saved_config[key])
+        else:
+            old = _saved_alpha_cfg(saved_config)
+            if old is None:
+                return
+            saved = effective_optimizer(old)[1]  # (isolation's AdamW may train at another rate than the field's)
+        now = float(now)
+        if saved <= 0 or now <= 0 or abs(now - saved) <= 1e-9 * max(now, saved):
             return
         r = now / saved
         for g in optimizer.param_groups:
@@ -4458,7 +4474,7 @@ class Trainer(RaceParallelMixin):
                 g["initial_lr"] = g["initial_lr"] * r
         if getattr(scheduler, "base_lrs", None):
             scheduler.base_lrs = [b * r for b in scheduler.base_lrs]
-        log.info("Training state was saved with hull_rho %g, the config says %g: the run goes on at %g", saved, now, now)
+        log.info("Training state was saved with %s %g, the config says %g: the run goes on at %g", key, saved, now, now)
 
     def _resume_controller(self) -> None:
         """A resumed run carries on with the likeness controller it had: its scale, best scores, patience, smoothing

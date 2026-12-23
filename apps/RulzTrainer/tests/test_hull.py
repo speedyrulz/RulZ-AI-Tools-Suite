@@ -667,7 +667,7 @@ def _resumed(saved_rho, now_rho, steps=30, **kw):
     sched2.load_state_dict(copy.deepcopy(sched.state_dict()))
     t = T.Trainer.__new__(T.Trainer)
     t.cfg = now
-    t._rescale_resumed_hull_rho(opt2, sched2, old.to_dict())
+    t._rescale_resumed_rate(opt2, sched2, old.to_dict())
     return opt, sched, opt2, sched2
 
 
@@ -692,7 +692,7 @@ def test_the_resume_applies_the_hull_step_after_the_schedule_is_loaded():
     import inspect
 
     source = inspect.getsource(T.Trainer)
-    load, apply = source.index('scheduler.load_state_dict(st["scheduler"])'), source.index("self._rescale_resumed_hull_rho(")
+    load, apply = source.index('scheduler.load_state_dict(st["scheduler"])'), source.index("self._rescale_resumed_rate(")
     assert load < apply
 
 

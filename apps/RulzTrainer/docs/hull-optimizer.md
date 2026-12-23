@@ -729,7 +729,7 @@ recommending `adamw8bit` until a race says otherwise.
   median-unified after a relay.
 - **Load.** Constructor options win for Hull's own options, never for `lr` and `initial_lr` (the scheduler's, which
   torch restores; `optimizers/automagic3.py:678-680` resets every default, `lr` included). When the config's `hull_rho` differs
-  from the saved one, the trainer then scales both by new / saved (4.170.1; before, the old rho stayed without a word); fp32 values come back
+  from the saved one, the trainer then scales both by new / saved (4.170.1; as it does a changed `learning_rate` for AdamW and the others); fp32 values come back
   exactly (as `optimizers/automagic3.py:668-672`); torch casts state to the parameter's dtype and moves it to the
   parameter's device, so `m` is cast back to bf16 and every `host_keys` entry is moved back to pinned CPU memory. Hull
   states resume only under Hull (`trainer.py:1765-1775`).
