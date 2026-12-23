@@ -1317,8 +1317,10 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
     if character:
         if cfg.probe_every_unit != "epochs":  # (25 is a step count)
             r["probe_every"] = (25, "frequent quick checks give the best-checkpoint and early-stop decisions enough points")
-        if turbo_lora_applies(cfg) or cfg.samples_on_distilled_model() or anima_turbo:
-            r["probe_steps"] = (r["sample_steps"][0], "fast probes with the turbo model" if (cfg.samples_on_distilled_model() or anima_turbo)
+        # (a Klein fine-tune ignores the sampling model: klein2_distilled)
+        distilled = klein2_distilled if klein2 else cfg.samples_on_distilled_model()
+        if turbo_lora_applies(cfg) or distilled or anima_turbo:
+            r["probe_steps"] = (r["sample_steps"][0], "fast probes with the turbo model" if (distilled or anima_turbo)
                                 else "fast probes with the turbo LoRA")
             r["probe_cfg"] = (1.0, "turbo models sample without guidance")
         else:

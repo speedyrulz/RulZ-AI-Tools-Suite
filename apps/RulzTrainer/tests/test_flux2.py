@@ -503,7 +503,22 @@ def test_a_new_setup_samples_on_the_distilled_model_as_fizgig():
     f.w["model_preset"].value = "MOSS-Image-Base"  # leaving empties it and gives that model its own steps
     assert now() == fresh
     f.w["model_preset"].value = "FLUX-2-Klein-9B"  # the distilled model itself needs no other
-    assert f.w["sample_model_path"].value == ""
+    assert now() == ("", 4, 1.0)
+    f.w["model_preset"].value = "FLUX-2-Klein-9B-Base"  # one family, so only the variant changes
+    assert now() == (path, 4, 1.0)
+    f.w["model_preset"].value = "FLUX-2-Klein-9B"
+    assert now() == ("", 4, 1.0)
+    f.w["model_preset"].value = "MOSS-Image-Base"  # leaving the distilled one: that model's own steps again
+    assert now() == fresh
+
+
+def test_a_fine_tune_probes_with_bases_guidance():
+    import webui
+    from rulztrainer.config import ARCH_SAMPLE_MODEL
+
+    cfg = TrainConfig(model_path=BASE, sample_model_path=ARCH_SAMPLE_MODEL["flux2_klein"]["path"], finetune=True)
+    rec = webui.wizard_recommendations(cfg, "character", [{"total": 24000}], None)
+    assert (rec["probe_steps"][0], rec["probe_cfg"][0]) == (40, 4.5)
 
 
 def test_the_default_sampling_model_downloads_at_the_start():

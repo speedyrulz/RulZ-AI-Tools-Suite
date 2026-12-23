@@ -1496,13 +1496,16 @@ class RulesEngine:
         previous model do not carry over (a notice says so when they were not that model's defaults). Variants of one
         family (Krea 2 Raw and Turbo) keep them; a loaded config or restored page brings its own."""
         family = self.effective_family()
+        was, self.distilled_before = getattr(self, "distilled_before", None), self.trains_distilled(family)
         if family == self.target_family:
+            if not self.loading and was is not None and was != self.distilled_before:
+                self.follow_trained_variant(family)
             return
         if not self.loading:
             # read first: writing the layers below can make the Wizard's bound controls refresh and apply the new
             # family's values (its Turbo LoRA mode among them) before this runs on, and the old family's sample
             # defaults are the ones for the mode the old model had
-            old_turbo, old_model = self.turbo_on(), self.sample_model_on(self.target_family)
+            old_turbo, old_model = self.turbo_on(), self.sample_model_on(self.target_family, was)
             self.reset_family_layers(self.target_family, family)
             # the sample steps / CFG likewise: each family samples at its own (its turbo LoRA's, or full quality)
             self.clear_foreign_sampling_files(family)
@@ -1609,14 +1612,37 @@ class RulesEngine:
                 mode.value = "auto"
             self.turbo_none_by_family = False
 
-    def sample_model_on(self, family: str) -> bool:
-        """Do samples render on the distilled sampling model of a family that starts with one (ARCH_SAMPLE_MODEL)? A
-        full fine-tune ignores the sampling model."""
+    def sample_model_on(self, family: str, trained: bool | None = None) -> bool:
+        """Do samples render on a distilled model, in a family that starts with one as its sampling model
+        (ARCH_SAMPLE_MODEL)? The sampling model, else (also on a full fine-tune, which ignores it) the model to train:
+        `trained` says whether that is distilled, for a model just left (None: the one picked now)."""
         box, finetune = self.w.get("sample_model_path"), self.w.get("finetune")
         path = str(box.value or "").strip() if box is not None else ""
-        if family not in ARCH_SAMPLE_MODEL or not path or (finetune is not None and finetune.value):
+        if family not in ARCH_SAMPLE_MODEL:
             return False
+        if not path or (finetune is not None and finetune.value):
+            return self.trains_distilled(family) if trained is None else trained
         return TrainConfig(model_arch=family, sample_model_path=path).samples_on_distilled_model()
+
+    def trains_distilled(self, family: str) -> bool:
+        """Is the model to train itself the distilled one, in a family with a default sampling model?"""
+        if family not in ARCH_SAMPLE_MODEL:
+            return False
+        preset = self.w["model_preset"].value
+        path = (self.w["model_path"].value or "") if preset == CUSTOM else MODEL_PRESETS.get(preset, preset or "")
+        return TrainConfig(model_path=path, model_arch=family).samples_on_distilled_model()
+
+    def follow_trained_variant(self, family: str) -> None:
+        """Base and distilled of one family (FLUX.2 Klein 9B): the distilled one samples on itself, so the default
+        sampling model goes (it would load a second time), and picking Base brings it back."""
+        box = self.w.get("sample_model_path")
+        if box is None:
+            return
+        if not self.distilled_before:
+            self.follow_family_sample_model(family)
+        elif str(box.value or "").strip() == ARCH_SAMPLE_MODEL[family]["path"]:
+            box.value = ""
+        self.on_sample_model()
 
     def follow_family_sample_model(self, family: str) -> None:
         """Picking FLUX.2 Klein 9B sets its distilled model as the sampling model (ARCH_SAMPLE_MODEL), as Fizgig samples.
@@ -1626,9 +1652,7 @@ class RulesEngine:
         if (family not in ARCH_SAMPLE_MODEL or box is None or str(box.value or "").strip()
                 or (mode is not None and mode.value == "file") or (finetune is not None and finetune.value)):
             return
-        preset = self.w["model_preset"].value
-        path = (self.w["model_path"].value or "") if preset == CUSTOM else MODEL_PRESETS.get(preset, preset or "")
-        if not TrainConfig(model_path=path, model_arch=family).samples_on_distilled_model():
+        if not self.trains_distilled(family):
             box.value = ARCH_SAMPLE_MODEL[family]["path"]
 
     def on_sample_model(self, _=None) -> None:
