@@ -21,9 +21,8 @@ import uuid
 from collections import namedtuple
 from pathlib import Path
 
-import requests
-
 from . import config, vast_ignore, winjob
+from .lazy_requests import requests
 
 BASE = "https://console.vast.ai/api/v0/"
 # vast.ai's own base image (it has python3), as rulz-llm-suite uses it. llama.cpp comes from a pinned release.
@@ -187,13 +186,13 @@ class VastError(RuntimeError):
 class VastApi:
     """The account API. The key goes in a header only; no message carries it."""
 
-    def __init__(self, key, http=requests.request, sleep=time.sleep):
-        self.key, self.http, self.sleep = key, http, sleep
+    def __init__(self, key, http=None, sleep=time.sleep):
+        self.key, self.http, self.sleep = key, http, sleep  # http None: requests.request, looked up when it is called
 
     def call(self, method, path, timeout=30, **kw):
         status = None
         try:
-            r = self.http(method, BASE + path, headers={"Authorization": "Bearer " + self.key}, timeout=timeout, **kw)
+            r = (self.http or requests.request)(method, BASE + path, headers={"Authorization": "Bearer " + self.key}, timeout=timeout, **kw)
             status = r.status_code
             if status >= 400:
                 raise VastError(f"vast.ai answered HTTP {status} to {method} {path}", status)
@@ -318,13 +317,14 @@ class VastApi:
         return self.set_state(ident, "running")
 
 
-def hf_size(repo, path, token="", http=requests.request):
+def hf_size(repo, path, token="", http=None):
     """The file's size in bytes from a HEAD of its resolve URL (x-linked-size, else Content-Length)."""
     if not valid_repo_path(repo, path):
         raise ValueError(f"Not a valid Hugging Face repo and file: {repo} / {path}")
     headers = {"Authorization": "Bearer " + token} if token else {}
     url = hf_url(repo, path)
     try:
+        http = http or requests.request
         r = http("HEAD", url, headers=headers, allow_redirects=False, timeout=30)
         size = r.headers.get("x-linked-size") or r.headers.get("X-Linked-Size")
         if not size and 300 <= r.status_code < 400:

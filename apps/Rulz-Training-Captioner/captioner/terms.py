@@ -68,13 +68,53 @@ def words_of(caption, hide_common=False):
 def count_terms(captions, mode=TAGS, hide_common=False):
     """([(term, number of captions with it)] most used first, then by name, number of captions that have
     any text). `captions` is a list of strings."""
+    counts, filled = _tally(captions, mode, hide_common)
+    return _ranked(counts), filled
+
+
+def _tally(captions, mode, hide_common):
     counts, filled, memo = Counter(), 0, {}
     for caption in captions:
         if not caption or not caption.strip():
             continue
         filled += 1
         counts.update(tags_of(caption, memo) if mode == TAGS else words_of(caption, hide_common))
-    return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])), filled
+    return counts, filled
+
+
+def _ranked(counts):
+    return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+
+
+class TermCounter:
+    """count_terms() for a list that is counted again and again while a few captions change (the panel during a job):
+    only the changed ones are taken out and added. Counting all 20,000 took 0.2 to 0.5 s after every caption."""
+
+    def __init__(self):
+        self.clear()
+
+    def clear(self):
+        """Forget the last count (and let go of its captions)."""
+        self._key, self._captions, self._counts, self._filled = None, [], Counter(), 0
+
+    def count(self, captions, mode=TAGS, hide_common=False):
+        key, changed = (mode, bool(hide_common)), None
+        if key == self._key and len(captions) == len(self._captions):
+            changed = [(a, b) for a, b in zip(self._captions, captions) if a is not b and a != b]
+        if changed is None or len(changed) * 4 > len(captions):  # many changes: counting all is less work
+            counts, filled = _tally(captions, mode, hide_common)
+        else:
+            self._key = None  # an error half way must not leave these counts in use
+            gone, less = _tally([a for a, _ in changed], mode, hide_common)
+            come, more = _tally([b for _, b in changed], mode, hide_common)
+            counts, filled = self._counts, self._filled + more - less
+            counts.update(come)
+            for term, n in gone.items():
+                counts[term] -= n
+                if not counts[term]:
+                    del counts[term]
+        self._key, self._captions, self._counts, self._filled = key, list(captions), counts, filled
+        return _ranked(counts), filled
 
 
 def _phrase_regex(term):
@@ -197,11 +237,20 @@ def delete_term(caption, term, mode=TAGS):
     return out if any(norm_tag(i) for i in items) else ""
 
 
+def _with_tag(captions, term, mode):
+    """The (key, caption) pairs an edit of `term` can change: in Tags mode only captions with the tag, so the others are
+    not taken apart. (In Words mode looking for the word is the edit's own search.)"""
+    if mode != TAGS:
+        return captions
+    has = make_matcher(term, mode)
+    return [(key, caption) for key, caption in captions if has(caption)]
+
+
 def plan_rename(captions, old, new, mode=TAGS):
     """What renaming `old` to `new` would do to `captions`, a list of (key, caption): ([(key, new caption)],
     [(key, caption, new caption)] for a preview)."""
     changes, preview = [], []
-    for key, caption in captions:
+    for key, caption in _with_tag(captions, old, mode):
         new_caption = rename_term(caption, old, new, mode)
         if new_caption != caption:
             changes.append((key, new_caption))
@@ -213,7 +262,7 @@ def plan_delete(captions, term, mode=TAGS):
     """What deleting `term` would do: (changes, preview, keys of captions that would be left empty and are
     skipped)."""
     changes, preview, empty = [], [], []
-    for key, caption in captions:
+    for key, caption in _with_tag(captions, term, mode):
         new_caption = delete_term(caption, term, mode)
         if new_caption == caption:
             continue
