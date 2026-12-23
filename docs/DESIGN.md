@@ -596,6 +596,11 @@ def thumbnail(path: Path) -> bytes | None
     # a WebP at most 300 px high, keyed by path, mtime and size, the newest 256 kept, 2 made at a time; None (the
     # route then sends the original) for a small, animated, 16-bit grey or unreadable image. Enlarging an image and
     # sending it to an AI always use the original file.
+def turn_upright(im) -> None   # ImageOps.exif_transpose in place: the plain one copies an upright picture too
+    # Memory: a decoded picture takes 4 bytes a pixel (64 MB at 16 MP), so neither thumbs, flawspot nor the scan makes a
+    # second full-size copy without need, and the threads of a scan decode at most 100 MP together
+    # (dataset_scan._PixelGate). On Linux main() makes glibc give blocks of 1 MB and more back at once
+    # (_give_back_large_blocks); without it each thread keeps its freed pictures.
 
 # race.py   (race a disputed setting; nothing here writes a file)
 # The owner's race practice, not the trainer's defaults: every row trains all the steps (no drops), a row counts only
