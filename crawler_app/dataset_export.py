@@ -345,7 +345,8 @@ def render_image(
             ImageOps.exif_transpose(src, in_place=True)
         except Exception:  # noqa: BLE001 - damaged EXIF: when only rewriting it failed, the pixels are turned already
             pass
-        img = src.copy()
+        img = src  # not a copy: that would double the memory
+    del src  # so the steps below free the decoded picture once they replace it
     img = _normal_mode(img)
     if crop and img.width != img.height:
         img = img.crop(crop_rect(img.width, img.height, box))

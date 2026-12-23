@@ -99,6 +99,8 @@ def _has_transparency(img: Image.Image) -> bool:
     return False
 
 
+_STRIP_ROWS = 256
+
 # 16-bit grayscale modes -> offset of each pixel's high byte in tobytes() (I;16N is the machine's order).
 _HIGH_BYTE = {"I;16": 1, "I;16L": 1, "I;16B": 0, "I;16N": 0 if sys.byteorder == "big" else 1}
 
@@ -108,7 +110,12 @@ def _to_8bit(img: Image.Image) -> Image.Image:
     grayscale PNG (mode I;16) would reach the model almost white. Every other mode is returned as is."""
     if img.mode in _HIGH_BYTE:
         # value // 256, exactly: keep each pixel's high byte. (Pillow's own I;16N -> I conversion clips.)
-        out = Image.frombytes("L", img.size, img.tobytes()[_HIGH_BYTE[img.mode] :: 2])
+        # In strips: tobytes() of the whole picture, and the sliced copy of it, would more than double the memory.
+        out = Image.new("L", img.size)
+        for y in range(0, img.height, _STRIP_ROWS):
+            strip = img.crop((0, y, img.width, min(y + _STRIP_ROWS, img.height)))
+            high = strip.tobytes()[_HIGH_BYTE[img.mode] :: 2]
+            out.paste(Image.frombytes("L", strip.size, high), (0, y))
         out.info = dict(img.info)
     elif img.mode in ("I", "F"):
         top = img.getextrema()[1]

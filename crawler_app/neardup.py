@@ -79,10 +79,11 @@ def fingerprint(data: bytes) -> Fingerprint | None:
             # are decoded whole (the caller holds the image's share of the in-flight byte budget meanwhile)
             im.draft(None, (max(64, w // 8), max(64, h // 8)))
             im.load()
-            rotated = ImageOps.exif_transpose(im)
-            if rotated.size != im.size:  # rotated by 90 or 270 degrees
+            stored = im.size
+            ImageOps.exif_transpose(im, in_place=True)  # in place: the default returns a full copy
+            if im.size != stored:  # rotated by 90 or 270 degrees
                 w, h = h, w
-            value = dhash(rotated)
+            value = dhash(im)
     except Exception:  # noqa: BLE001 - any decode problem: unique, never an error
         return None
     if not w or not h:

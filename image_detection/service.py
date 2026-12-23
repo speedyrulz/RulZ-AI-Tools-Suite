@@ -14,6 +14,7 @@ import httpx
 
 from .cache import ResultCache, TagResult, rubric_hash
 from .config import Settings
+from .decode_gate import DecodeGate, decode_pixels
 from .llm import LlamaClient, ModelError, ModelServerDown, ModelTimeout
 from .preprocess import ImageError, ImageTooSmall, PreparedImage, decode_b64, fetch_url, prepare_image
 from .rubrics import enforce_adult_subject, normalize_tag_id
@@ -248,6 +249,7 @@ class DetectionService:
         self._fetch = fetch_client or httpx.AsyncClient()
         self._owns_fetch = fetch_client is None
         self._fetch_slots = asyncio.Semaphore(self.s.fetch_concurrency)
+        self.decode_gate = DecodeGate()  # the crawler's fingerprinting draws from it too
 
     async def aclose(self) -> None:
         for c in self.llamas:
@@ -337,13 +339,16 @@ class DetectionService:
         call of that input gets the result, or the same error."""
         args = (self.s.max_edge, min_short_edge, self.s.jpeg_quality)
         if img.shared is None:
-            return await asyncio.to_thread(prepare_image, data, *args)
+            return await self._decode(data, args)
         task = img.shared.get(args)
         if task is None:
-            task = img.shared[args] = asyncio.create_task(asyncio.to_thread(prepare_image, data, *args))
+            task = img.shared[args] = asyncio.create_task(self._decode(data, args))
             # Looked at here too: with every caller cancelled, asyncio would warn about an error nobody retrieved.
             task.add_done_callback(lambda t: t.cancelled() or t.exception())
         return await asyncio.shield(task)  # shield: one call being cancelled must not take it from the others
+
+    async def _decode(self, data: bytes, args: tuple[int, int, int]) -> PreparedImage:
+        return await self.decode_gate.run(decode_pixels(data), prepare_image, data, *args)
 
     async def caption(self, image: ImageInput | PreparedImage, prompt: str) -> str:
         """A caption for one picture (the training export): one model call through the same slot gate as
