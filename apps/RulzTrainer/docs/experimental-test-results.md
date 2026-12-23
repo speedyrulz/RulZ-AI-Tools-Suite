@@ -1,6 +1,7 @@
 # Experimental settings: test results
 
-What the experimental settings did to face and body likeness on Krea 2, measured in November 2026. The settings tips
+What the experimental settings did to face and body likeness on Krea 2, measured in November 2026 (one later race is
+linked under OFT). The settings tips
 follow from this page. Datasets are described only as far as a result needs: no names, prompts or file names.
 
 All of it is **one small set of a generated fictional character**, 20 photos at 0.25 MP. A setting that helps here may
@@ -70,7 +71,8 @@ Mean from step 1000 on. Peak copy is the highest at any probe.
 
 - **OFT is the one confirmed gain.** It led its own base rows by 14.1 and 15.0 points on two seeds, on all 8 probe seeds,
   on face and on body, and it was still rising at step 2000. Copy crossed the limit once, at the last probe on one seed.
-  Read its best file with its copy score, and look at the pictures.
+  Read its best file with its copy score, and look at the pictures. **A race on another set in December did not repeat the lead**:
+  OFT 42.8, plain AdamW 42.4, one seed ([step-size race](keel-test-results.md#step-size-race-adamw-hull-and-oft-2026-12-23)).
 - **Isolation is unsettled.** 54.5 then 32.0, the widest spread here: one run was at 49 by step 600, the other reached 46
   only by step 1800. It repeated one fault on both seeds: headshot probes came back in a training photo's room. Its first
   run's body followed the unseen scene with a closer build than OFT's, but the second did not reach that score. Its main

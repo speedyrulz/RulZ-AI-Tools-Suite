@@ -1721,7 +1721,8 @@ EXPERIMENTS = [
              "the layer's input side like OFT's that starts exactly at the base model; its file is a plain LoRA.",
      "tested": "OFT is the one confirmed gain in RulZ AI Trainer's tests: 43.4 and 42.9 combined on two seeds, 14 to 15 "
                "points over its own base rows on face and body, on all 8 probe seeds, and still rising at step 2000. "
-               "One small set of a generated character on Krea 2; the copy check crossed its limit once (0.59 at the "
+               "One small set of a generated character on Krea 2; a later race on another set did not repeat the lead "
+               "(42.8 against 42.4, one seed). The copy check crossed its limit once (0.59 at the "
                "last probe on one seed), so check the pictures. LoKr factor 8 tied plain here (29.5, one seed) with "
                "the lowest body score of the adapters, unlike Fizgig, who measured it as 'the highest likeness we've "
                "ever measured, with noticeably more natural skin than standard LoRA on the same data'. The badge and these "
