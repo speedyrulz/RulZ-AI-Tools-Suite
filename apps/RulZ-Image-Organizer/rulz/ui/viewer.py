@@ -8,7 +8,6 @@ import threading
 from datetime import datetime
 
 import numpy as np
-from PIL import Image
 from PySide6.QtCore import QObject, QPoint, QPointF, QRect, QRectF, QRunnable, QSize, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import (QColor, QContextMenuEvent, QFont, QFontMetrics, QGuiApplication, QImage, QPainter, QPen,
                            QPixmap)
@@ -20,7 +19,7 @@ from ..ai import settings as ai_settings
 from ..db import Face
 from ..duplicates import size_text
 from . import dialogs, player as player_module, theme
-from .common import button, circle_pixmap, face_image, show_in_explorer, open_default
+from .common import button, circle_pixmap, face_image, show_in_explorer, show_menu, open_default
 from .dragout import drag_files
 from .thumbs import ThumbLoader
 
@@ -278,10 +277,11 @@ class ImageCanvas(QWidget):
         self.update()
 
 
-class FaceRow(QFrame):
-    clicked = Signal(object, QPoint)
+class _PersonRow(QFrame):
+    """What a row of the People list shows: the face, who it is, a second line and what was estimated about them.
+    A subclass adds what stands at the end of ``self.lay``."""
 
-    def __init__(self, face: Face):
+    def __init__(self, face: Face, second_line: str):
         super().__init__()
         self.face = face
         self.setObjectName("FaceRow")
@@ -290,20 +290,19 @@ class FaceRow(QFrame):
         self.setFocusPolicy(Qt.TabFocus)
         self.setAttribute(Qt.WA_StyledBackground, True)
         theme.set_style(self, "#FaceRow:focus { border: 2px solid %(accent)s; }")
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(8, 6, 8, 6)
+        self.lay = QHBoxLayout(self)
+        self.lay.setContentsMargins(8, 6, 8, 6)
         av = QLabel()
         av.setPixmap(circle_pixmap(face_image(face.id), 40))
-        lay.addWidget(av)
+        self.lay.addWidget(av)
         col = QVBoxLayout()
         col.setSpacing(0)
-        name = QLabel(face.person_name or ("Unnamed person" if face.person_id else "Unknown"))
-        name.setStyleSheet("font-weight: 600;")
-        sub = QLabel("Confirmed by you" if face.assigned_by == "user" and face.person_id
-                     else "Grouped automatically" if face.person_id else "Click to say who this is")
+        self.name = QLabel(face.person_name or ("Unnamed person" if face.person_id else "Unknown"))
+        self.name.setStyleSheet("font-weight: 600;")
+        sub = QLabel(second_line)
         sub.setProperty("muted", True)
         sub.setStyleSheet(f"color: {theme.C['muted']}; font-size: 12px;")
-        col.addWidget(name)
+        col.addWidget(self.name)
         col.addWidget(sub)
         tags = face.tags()
         if tags:
@@ -312,10 +311,18 @@ class FaceRow(QFrame):
             t.setStyleSheet(f"color: {theme.C['muted']}; font-size: 12px; font-weight: 600;")
             t.setToolTip("Estimated automatically")
             col.addWidget(t)
-        lay.addLayout(col, 1)
+        self.lay.addLayout(col, 1)
+
+
+class FaceRow(_PersonRow):
+    clicked = Signal(object, QPoint)
+
+    def __init__(self, face: Face):
+        super().__init__(face, "Confirmed by you" if face.assigned_by == "user" and face.person_id
+                         else "Grouped automatically" if face.person_id else "Click to say who this is")
         more = QLabel()
         more.setPixmap(theme.icon_pixmap("more", theme.C["muted"], 16))
-        lay.addWidget(more)
+        self.lay.addWidget(more)
 
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:
@@ -450,7 +457,7 @@ class SeekBar(QWidget):
         self.update()
 
 
-class AppearanceRow(QFrame):
+class AppearanceRow(_PersonRow):
     """A person in a video, and from when to when they are on screen. A click (or Enter) goes to that moment; the
     "more" button, a right-click and the menu key open the corrections a photo's face row opens on a click."""
 
@@ -458,36 +465,9 @@ class AppearanceRow(QFrame):
     menu_wanted = Signal(object, QPoint)
 
     def __init__(self, face: Face):
-        super().__init__()
-        self.face = face
-        self.setObjectName("FaceRow")
-        self.setCursor(Qt.PointingHandCursor)
-        self.setFocusPolicy(Qt.TabFocus)  # reachable with Tab, not by a click: the arrow keys stay with the viewer
-        self.setAttribute(Qt.WA_StyledBackground, True)
-        theme.set_style(self, "#FaceRow:focus { border: 2px solid %(accent)s; }")
         self._key_menu = False
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(8, 6, 8, 6)
-        av = QLabel()
-        av.setPixmap(circle_pixmap(face_image(face.id), 40))
-        lay.addWidget(av)
-        col = QVBoxLayout()
-        col.setSpacing(0)
-        name = QLabel(face.person_name or ("Unnamed person" if face.person_id else "Unknown"))
-        name.setStyleSheet("font-weight: 600;")
-        when = QLabel(f"{video.clock(face.from_ms)} – {video.clock(face.to_ms)}")
-        when.setProperty("muted", True)
-        when.setStyleSheet(f"color: {theme.C['muted']}; font-size: 12px;")
-        col.addWidget(name)
-        col.addWidget(when)
-        tags = face.tags()
-        if tags:
-            t = QLabel(" · ".join(tags))
-            t.setWordWrap(True)
-            t.setStyleSheet(f"color: {theme.C['muted']}; font-size: 12px; font-weight: 600;")
-            t.setToolTip("Estimated automatically")
-            col.addWidget(t)
-        lay.addLayout(col, 1)
+        when = f"{video.clock(face.from_ms)} – {video.clock(face.to_ms)}"
+        super().__init__(face, when)
         self.more = QToolButton()
         self.more.setIcon(theme.icon("more", theme.C["muted"], 16))
         self.more.setFixedSize(30, 30)
@@ -496,9 +476,9 @@ class AppearanceRow(QFrame):
         self.more.setToolTip("Correct who this is (or right-click, or the menu key)")
         self.more.clicked.connect(lambda: self.menu_wanted.emit(self.face, self.more.mapToGlobal(
             self.more.rect().bottomLeft())))
-        lay.addWidget(self.more)
+        self.lay.addWidget(self.more)
         self.setToolTip("Go to where they appear (Enter)")
-        self.setAccessibleName(f"{name.text()}, {when.text()}")
+        self.setAccessibleName(f"{self.name.text()}, {when}")
 
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:
@@ -855,8 +835,9 @@ class ViewerPage(QWidget):
         else:
             self.canvas.message = ""
             self.canvas.set_image(QPixmap.fromImage(img))
-        self.canvas.faces = self._faces  # the rows are already built by _load: only the boxes show now
+        self.canvas.faces = self._faces
         self.canvas.update()
+        self._show_rows()
 
     # ---- videos ---------------------------------------------------------------
     def _get_player(self):
@@ -1338,6 +1319,13 @@ class ViewerPage(QWidget):
         self.canvas.reset_pointer()
         self.canvas.update()
         self._clear_rows()
+        self.people_hint.setText("")
+        if not self._loading:
+            self._show_rows()
+
+    def _show_rows(self):
+        """The rows of a photo's faces, once it is decoded: those of a photo only stepped past are never made."""
+        faces = self._faces
         for f in faces:
             row = FaceRow(f)
             row.clicked.connect(self._face_menu)
@@ -1362,6 +1350,7 @@ class ViewerPage(QWidget):
         while self.rows.count() > 1:
             w = self.rows.takeAt(0).widget()
             if w:
+                w.hide()  # said outright: the layout's own late show would open it as a window of its own
                 w.setParent(None)
                 w.deleteLater()
 
@@ -1395,7 +1384,7 @@ class ViewerPage(QWidget):
         else:
             m.addAction(theme.icon("close"), "Not a face / ignore", lambda: self._apply(
                 lambda: db.ignore_faces([face.id]), "Mark a face as not a face"))
-        m.exec(pos)
+        show_menu(m, pos)
         if self.isVisible():
             self.setFocus()  # ← / → browse again after a choice made from the info panel
 

@@ -17,7 +17,7 @@ from .. import config, duplicates
 from ..duplicates import ALIKE, IDENTICAL, Group, Member, Request, size_text
 from . import dialogs, theme
 from .bgquery import BackgroundQuery
-from .common import Segmented, button, label, menu_action, plural, show_in_explorer
+from .common import Segmented, button, label, menu_action, plural, show_menu, show_in_explorer
 from .tilegrid import Section, Tile, TileGrid
 from .worker import FILE_JOBS
 
@@ -144,7 +144,7 @@ class _View:
         g = self.group_of.get(tile.key)
         keep.setEnabled(g is not None and self.keeper(g) != tile.key)
         menu_action(m, "close", "Not duplicates", lambda: self.page.dismiss(self, tile.key))
-        m.exec(pos)
+        show_menu(m, pos)
 
     def requests(self) -> list[Request]:
         out = []

@@ -15,7 +15,7 @@ from ..search import search
 from . import dialogs, theme
 from .bgquery import BackgroundQuery
 from .common import (SelectionBar, button, circle_pixmap, face_image, h_scroll, label, media_count, menu_action,
-                     month_sections, open_default, photo_tile, plural, show_in_explorer)
+                     month_sections, open_default, photo_tile, plural, show_in_explorer, show_menu)
 from .onthisday import OnThisDayRow
 from .tilegrid import TileGrid
 
@@ -399,9 +399,7 @@ class PhotosPage(QWidget):
         """The words the search box offers: people, earlier Look for searches, favourites, albums and the places the
         library has photos from (the window reads those in the background and calls this when they are in)."""
         db = self.ctx.db
-        people = {p.name for p in db.people(include_hidden=True) if p.name}
-        searches = {s["text"] for s in db.ai_searches()}  # earlier Look for searches complete too
-        albums = [a.name for a in db.albums()]
+        people, searches, albums = db.search_words()
         names = people | searches | {"favourites", "on this day"} | {_album_term(a) for a in albums}
         # A place named like a person, an album, an expression or a date word is offered as place:Name, which
         # always means the place.
@@ -493,6 +491,22 @@ class PhotosPage(QWidget):
 
         return self._cache_photos, tile
 
+    def keep_photos(self) -> None:
+        """The change just counted in data_version touched no photo row: the photos and tiles stay good. (Not when
+        something else was counted since they were read.)"""
+        if self._cache_version == self.ctx.data_version - 1:
+            self._cache_version += 1
+
+    def mark_favorites(self, photo_ids, on: bool) -> None:
+        """These photos are favourites now (or no longer): shown without reading the whole library again."""
+        ids = set(photo_ids)
+        for ph in self._cache_photos:
+            if ph.id in ids:
+                ph.favorite = on
+                t = self._cache_tiles.get(ph.id)
+                if t is not None:
+                    t.fav = on
+
     def _photo_ids(self) -> list[int]:
         return [t.key for t in self.grid.flat]
 
@@ -522,7 +536,7 @@ class PhotosPage(QWidget):
         m.addAction(theme.icon("tag"), "Tag with AI…", lambda: self.ctx.ai_dialog("tag", current=tile.key))
         m.addSeparator()
         m.addAction(theme.icon("delete"), "Move to Recycle Bin…", lambda: self._recycle(picked))
-        m.exec(pos)
+        show_menu(m, pos)
 
     # ---- AI ------------------------------------------------------------------
     def _ai(self, kind: str):

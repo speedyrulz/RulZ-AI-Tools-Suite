@@ -22,7 +22,7 @@ from . import common, dialogs, theme
 from .ai_panel import AIJobDialog
 from .albums_page import AlbumsPage
 from .bgquery import BackgroundQuery
-from .common import item_count, media_count, plural
+from .common import item_count, media_count, plural, show_menu
 from .duplicates_page import DuplicatesPage
 from .library_page import LibraryPage
 from .people_page import PeoplePage
@@ -330,7 +330,7 @@ class MainWindow(QMainWindow):
             a.setToolTip(label)
             # The steps this entry undoes, as the menu shows them: undone only if the history is still that.
             a.triggered.connect(lambda _=False, s=step_id, ids=[st[0] for st in steps[:i + 1]]: self.undo(s, ids))
-        m.exec(self.undo_menu_btn.mapToGlobal(self.undo_menu_btn.rect().topRight()))
+        show_menu(m, self.undo_menu_btn.mapToGlobal(self.undo_menu_btn.rect().topRight()))
 
     def _undo_key(self):
         fw = QApplication.focusWidget()
@@ -583,7 +583,8 @@ class MainWindow(QMainWindow):
             on, n = self.db.toggle_favorites_counted(photo_ids)
             what = self.count_of(n, photo_ids)
             step.label = f"Add {what} to favourites" if on else f"Remove {what} from favourites"
-        self.data_changed(quiet=quiet)
+        self.photos.mark_favorites(photo_ids, on)
+        self.data_changed(quiet=quiet, photos=False)
         return on
 
     def add_to_album(self, photo_ids: list[int]) -> bool:
@@ -613,7 +614,7 @@ class MainWindow(QMainWindow):
         else:
             self._note = f"{self.count_of(len(ids), ids)} already in “{album.name}”."
         self._note_timer.start()
-        self.data_changed(quiet=self.root.currentWidget() is self.viewer)
+        self.data_changed(quiet=self.root.currentWidget() is self.viewer, photos=False)
         if not self.scanner.running:
             self._refresh_status()
         return True
@@ -939,6 +940,7 @@ class MainWindow(QMainWindow):
 
     def _ai_saved(self):
         self.data_version += 1
+        self.photos.keep_photos()
         for p in self.all_pages:
             p.dirty = True
         if not self._ai_timer.isActive():
@@ -972,9 +974,12 @@ class MainWindow(QMainWindow):
         self.show_search(search.quote(job.queries[0]))
 
     # ---- refresh -------------------------------------------------------------
-    def data_changed(self, quiet: bool = False):
-        """Called after the user edits something. ``quiet`` defers refresh (e.g. while in the viewer)."""
+    def data_changed(self, quiet: bool = False, photos: bool = True):
+        """Called after the user edits something. ``quiet`` defers refresh (e.g. while in the viewer).
+        ``photos=False``: no photo row changed (or PhotosPage knows how), so it needn't read them all again."""
         self.data_version += 1
+        if not photos:
+            self.photos.keep_photos()
         for p in self.all_pages:
             p.dirty = True
         if not quiet:

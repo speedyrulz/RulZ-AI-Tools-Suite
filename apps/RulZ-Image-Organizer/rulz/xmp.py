@@ -29,6 +29,7 @@ from xml.sax.saxutils import escape, quoteattr
 
 from . import checks, config, transfer
 from .db import Database
+from .transfer import _remove_quietly, _why
 
 Progress = Callable[[int, int, str], None]
 
@@ -206,13 +207,6 @@ def _new_temp(folder: str, data: bytes) -> str:
         _remove_quietly(tmp)
         raise
     return tmp
-
-
-def _remove_quietly(path: str) -> None:
-    try:
-        os.remove(path)
-    except OSError:
-        pass
 
 
 def _claim(tmp: str, final: str) -> None:
@@ -401,24 +395,33 @@ class _Folders:
     """The stems of the picture and video files in each folder (case ignored). A folder is listed again when its
     time changed since the last look: a file may have been added while the job runs."""
 
+    RELIST = 5.0  # seconds a listing is trusted once RulZ's own writes hide what else changed the folder's time
+
     def __init__(self):
-        self._seen: dict[str, tuple[int, Counter]] = {}  # folder -> (its time before it was listed, the stems)
+        # folder -> [its time as RulZ last left it, the stems, when it was listed, RulZ wrote in it since]
+        self._seen: dict[str, list] = {}
 
     def stems(self, folder: str) -> Counter | None:
         key = os.path.normcase(folder)
         try:
             mtime = os.stat(folder).st_mtime_ns  # before the listing: a file added during it is seen next time
             seen = self._seen.get(key)
-            if seen is None or seen[0] != mtime:
-                seen = self._seen[key] = (mtime, Counter(os.path.splitext(n)[0].casefold() for n in os.listdir(folder)
-                                                         if os.path.splitext(n)[1].lower() in SHARED_NAME_EXTS))
+            if seen is None or seen[0] != mtime or (seen[3] and time.monotonic() - seen[2] > self.RELIST):
+                seen = self._seen[key] = [mtime, Counter(os.path.splitext(n)[0].casefold() for n in os.listdir(folder)
+                                                         if os.path.splitext(n)[1].lower() in SHARED_NAME_EXTS),
+                                          time.monotonic(), False]
         except OSError:
             return None
         return seen[1]
 
-
-def _why(e: BaseException) -> str:
-    return (getattr(e, "strerror", None) or str(e) or type(e).__name__).rstrip(".")
+    def wrote(self, folder: str) -> None:
+        """RulZ just wrote a sidecar in ``folder`` (after ``stems``): that new time is its own."""
+        seen = self._seen.get(os.path.normcase(folder))
+        if seen is not None:
+            try:
+                seen[0], seen[3] = os.stat(folder).st_mtime_ns, True
+            except OSError:
+                pass
 
 
 def write_sidecars(db: Database, scope=None, progress: Progress | None = None,
@@ -491,6 +494,7 @@ def write_sidecars(db: Database, scope=None, progress: Progress | None = None,
             res.problems.append((sc, f"your library could not be read or updated for it ({_why(e)})"))
             continue
         if outcome in (CREATED, REPLACED):
+            folders.wrote(folder)
             res.written += 1
         elif outcome == SAME:
             res.same += 1

@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QVBoxLayout, QWidget
 
 from .. import config
 from . import theme
-from .common import button, h_scroll, label, media_count, plural
+from .common import button, h_scroll, label, media_count
 from .tilegrid import paint_play_mark
 from .thumbs import ThumbLoader
 

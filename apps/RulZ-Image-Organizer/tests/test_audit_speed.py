@@ -1,0 +1,608 @@
+"""Work that was done for nothing, or over and over: these count queries, decodes and leftover objects (not seconds)."""
+import re
+import threading
+import time
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from PIL import Image
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QTimer
+
+from ai_stub import StubAI
+from rulz import clustering, config, duplicates, imaging, recycle, scanner, search, video, xmp
+from rulz.ai import client
+from rulz.db import Database
+from test_ai import _own, _photos
+from test_audit_ui_pages import _library, _wait, window  # noqa: F401 - a fixture
+from test_clustering import _face, _library as _rows, _unit
+
+
+def _count(monkeypatch, owner, name):
+    """Counts the calls of ``owner.name`` (which still does its work)."""
+    calls, real = [], getattr(owner, name)
+
+    def counted(*args, **kw):
+        calls.append(args)
+        return real(*args, **kw)
+
+    monkeypatch.setattr(owner, name, counted)
+    return calls
+
+
+def _nothing(*_a):
+    pass
+
+
+def _never():
+    return False
+
+
+# ---- library ------------------------------------------------------------------------------------------------------
+def test_deleting_people_does_not_read_every_rejection(db):
+    plan = " ".join(r["detail"] for r in db.q("EXPLAIN QUERY PLAN DELETE FROM rejections WHERE person_id=1"))
+    assert "SCAN" not in plan and "ix_rejections_person" in plan
+
+
+def test_an_older_library_gets_the_rejections_index(data_dir):
+    d = Database()
+    d.x("DROP INDEX ix_rejections_person")
+    d.close()
+    d = Database()
+    assert d.one("SELECT 1 FROM sqlite_master WHERE name='ix_rejections_person'")
+    d.close()
+
+
+def test_people_are_counted_from_the_index_that_has_them_together(db):
+    seen = []
+    db.conn.set_trace_callback(seen.append)
+    db.people(include_hidden=True)
+    db.conn.set_trace_callback(None)
+    plan = " ".join(r["detail"] for r in db.q("EXPLAIN QUERY PLAN " + seen[-1]))
+    assert "ix_faces_person_ignored_photo" in plan and "FOR GROUP BY" not in plan
+
+
+def test_merging_many_groups_keeps_rejections_right(db):
+    _rows(db, 6)
+    db.x("INSERT INTO people(id, name) VALUES(1,'Mom'),(2,NULL),(3,NULL),(4,'Dad')")
+    f = [_face(db, i + 1, np.eye(128)[i], person, "auto") for i, person in enumerate((1, 2, 3, 4, None, None))]
+    # f[1] was rejected from group 3, and f[4] from group 2; both now speak of Mom. f[1] will be Mom's: contradiction.
+    db.conn.executemany("INSERT INTO rejections VALUES(?,?)", [(f[1], 3), (f[4], 2), (f[5], 4)])
+    db.merge_people([2, 1, 3], 1)
+    assert {r[0] for r in db.q("SELECT id FROM faces WHERE person_id=1")} == set(f[:3])
+    assert db.rejected_pairs() == {(f[4], 1), (f[5], 4)}
+    assert [tuple(r) for r in db.q("SELECT id, merged FROM people ORDER BY id")] == [(1, 1), (4, 0)]
+    db.merge_people([4], 4)  # with nobody else: not a merge
+    assert db.one("SELECT merged FROM people WHERE id=4")[0] == 0
+
+
+def test_an_album_is_found_by_name_without_reading_them_all(db, monkeypatch):
+    a, b = db.create_album("Été 2019"), db.create_album("Other")
+    monkeypatch.setattr(db, "albums", None)
+    assert db.album_by_name("éTÉ 2019").id == a and db.album_by_name("other").id == b
+    assert db.album_by_name("none") is None and db.album_by_name(" ") is None
+
+
+def test_repairing_nobodys_profile_photo_changes_nothing(db):
+    _rows(db, 1)
+    db.x("INSERT INTO people(id, name) VALUES(1,'Mom')")
+    f = _face(db, 1, np.eye(128)[0], 1, "auto")
+    db._repair_covers(set())
+    assert db.one("SELECT cover_face_id FROM people")[0] is None
+    db._repair_covers(None)
+    assert db.one("SELECT cover_face_id FROM people")[0] == f
+
+
+# ---- scanning -----------------------------------------------------------------------------------------------------
+def test_grouping_rests_until_something_it_goes_by_changes(db, monkeypatch):
+    _rows(db, 8)
+    e = np.eye(128)
+    mom = [_face(db, i + 1, e[0]) for i in range(3)]
+    alone = _face(db, 4, e[1])
+    assert clustering.cluster(db)["new_people"] == 1
+    clustering.cluster(db)  # finds nothing left to do
+    reads = _count(monkeypatch, db, "embeddings")
+
+    def works():
+        reads.clear()
+        clustering.cluster(db)
+        first = bool(reads)
+        clustering.cluster(db)  # (one that changed nothing settles it; one that did needs one more)
+        reads.clear()
+        clustering.cluster(db)
+        assert not reads
+        return first
+
+    assert not works()
+    person = db.one("SELECT person_id FROM faces WHERE id=?", (mom[0],))[0]
+    db.unassign_faces([mom[0]])
+    assert works()
+    db.x("INSERT INTO rejections VALUES(?,?)", (alone, person))
+    assert works()
+    db.ignore_faces([mom[1]])
+    assert works()
+    late = _face(db, 5, e[1])
+    assert works()  # the new face finds its twin
+    assert db.one("SELECT person_id FROM faces WHERE id=?", (late,))[0] is not None
+    reads.clear()
+    clustering.cluster(db, threshold=0.77)
+    assert reads
+    reads.clear()
+    clustering.regroup(db)
+    assert reads
+
+
+def test_an_edit_during_grouping_is_not_missed(db, monkeypatch):
+    _rows(db, 3)
+    a = _face(db, 1, np.eye(128)[0])
+    real = db.cleanup_people
+
+    def cleanup():  # the user puts the face to someone while the pass runs
+        real()
+        db.x("INSERT OR IGNORE INTO people(id, name) VALUES(9,'Mom')")
+        db.x("UPDATE faces SET person_id=9, assigned_by='user' WHERE id=?", (a,))
+
+    monkeypatch.setattr(db, "cleanup_people", cleanup)
+    clustering.cluster(db)
+    monkeypatch.setattr(db, "cleanup_people", real)
+    reads = _count(monkeypatch, db, "embeddings")
+    clustering.cluster(db)
+    assert reads
+
+
+def test_suggestions_do_not_depend_on_the_block_size(db, monkeypatch):
+    rng = np.random.default_rng(3)
+    _rows(db, 60)
+    db.x("INSERT INTO people(id, name) VALUES(1,'Mom')")
+    base = _unit(rng.normal(size=128))
+    for i in range(60):
+        _face(db, i + 1, base + rng.normal(size=128) * rng.uniform(0, .25), *((1, "user") if i < 5 else ()))
+    whole = clustering.suggestions(db, 1)
+    monkeypatch.setattr(clustering, "SUGGEST_CHUNK", 7)
+    parts = clustering.suggestions(db, 1)
+    assert whole and [f for f, _ in whole] == [f for f, _ in parts]
+    assert np.allclose([s for _, s in whole], [s for _, s in parts], atol=1e-5)
+
+
+def test_a_folder_that_is_away_costs_no_reads_and_no_models(db, tmp_path, monkeypatch):
+    folder = tmp_path / "usb"
+    folder.mkdir()
+    for i in range(3):
+        Image.new("RGB", (64, 48), (i * 40, 90, 160)).save(folder / f"{i}.jpg")
+    db.add_folder(str(folder))
+    scanner.sync_files(db, _nothing, _never)
+    first = db.one("SELECT MIN(id) FROM photos")[0]
+    db.x("UPDATE photos SET faces_done=1 WHERE id=?", (first,))
+    db.x("INSERT INTO faces(photo_id, x, y, w, h, score, attrs_done, body_done) VALUES(?,.1,.1,.2,.2,.9,0,0)", (first,))
+    folder.rename(tmp_path / "gone")
+    loads = _count(monkeypatch, imaging, "load")
+
+    def models():
+        raise AssertionError("the models were loaded")
+
+    assert scanner.process_pending(db, _nothing, _nothing, _never, engine_factory=models) == 0
+    assert scanner.backfill_attributes(db, models, _nothing, _nothing, _never) == 0
+    assert not loads
+    assert db.one("SELECT COUNT(*) FROM photos WHERE faces_done=0")[0] == 2  # they still wait
+    (tmp_path / "gone").rename(folder)
+    with pytest.raises(AssertionError, match="models"):
+        scanner.backfill_attributes(db, models, _nothing, _nothing, _never)
+
+
+def test_a_passer_by_in_a_video_is_not_carried_to_its_end():
+    def seen(px, looks):
+        return video.Appearance(SimpleNamespace(px=px, sharp=1e9, box=(0, 0, 1, 1)), 0, 0, looks)
+
+    t = video.Tracker(0.4)
+    small, twice, big = seen(1, 1), seen(1, 2), seen(video.ONE_LOOK_PX, 1)
+    t.open = [small, twice, big]
+    t.add(video.GAP_MS + 1, [])
+    assert t.done == [twice, big] and not t.open
+    assert t.finish() == [twice, big]
+
+
+# ---- search -------------------------------------------------------------------------------------------------------
+def test_a_search_makes_patterns_only_for_names_that_can_be_in_it(db, monkeypatch):
+    _rows(db, 600)
+    db.conn.executemany("INSERT INTO people(id, name) VALUES(?,?)",
+                        [(i + 1, f"First{i} Last{i}") for i in range(598)] + [(599, "Zoë Müller"), (600, "Mary June")])
+    db.conn.executemany("INSERT INTO faces(photo_id, person_id, score) VALUES(?,?,.9)",
+                        [(i + 1, i + 1) for i in range(600)])
+    made = _count(monkeypatch, re, "compile")
+    monkeypatch.setattr(db, "people", lambda **_: pytest.fail("counted every face, for names only"))
+    search.search(db, "dog, cat")
+    assert len(made) < 60, len(made)
+    ids = lambda text: search.search(db, text).photo_ids  # noqa: E731
+    assert ids("zoë müller") == {599} and ids("ZOË MÜLLER") == {599}
+    assert ids("mary  june") == {600} and ids("First7 Last7") == {8}
+    texts = ["mary june 2019", "First7 Last7 smiling", "zoë müller, dog", "last7", "first1 last1, mary june"]
+    fast = [search.search(db, t).photo_ids for t in texts]
+    monkeypatch.setattr(search, "_maybe_in", lambda text, names: list(names))
+    assert fast == [search.search(db, t).photo_ids for t in texts]
+
+
+def test_a_search_asks_each_question_about_the_library_once(db, monkeypatch):
+    _rows(db, 4)
+    db.conn.executemany("INSERT INTO ai_tags(photo_id, tags, fp) VALUES(?,?,NULL)", [(1, "| dog |"), (2, "| cat |")])
+    asked = _count(monkeypatch, db, "ai_tag_matches")
+    faces = _count(monkeypatch, db, "search_faces")
+    search.search(db, "dog, cat, zzz", ["expression='happy'"])
+    words = [a[0] for a in asked]
+    assert words and len(words) == len(set(words)), words
+    conds = [repr(a) for a in faces]
+    assert len(conds) == len(set(conds)), conds
+
+
+# ---- duplicates ---------------------------------------------------------------------------------------------------
+def _finder(phash, dhash, sizes=None):
+    n = len(phash)
+    f = duplicates._Finder(None, _never, recycle.Bins())
+    f.rows = [dict(id=i, path=f"p{i}", size=1, mtime=1, fp="", phash=int(phash[i]), dhash=int(dhash[i]),
+                   width=(sizes or [4])[i % len(sizes or [4])], height=3, meta_done=1) for i in range(n)]
+    f.ok = lambda r: f.usable.setdefault(r["id"], (1, r["id"] + 1)) is not None
+    f.bins.problem = lambda path: ""
+    return f
+
+
+def _groups(f):
+    return [[m.id for m in g.members] for g in f.alike()]
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_look_alikes_are_the_same_with_and_without_the_bands(seed, monkeypatch):
+    rng = np.random.default_rng(seed)
+    n = 1500
+    bits = rng.random((n, 64)) < .5
+    bits[n // 2:] = bits[rng.integers(0, n // 8, n - n // 2)] ^ (rng.random((n - n // 2, 64)) < .04)  # near copies
+    other = bits ^ (rng.random((n, 64)) < .03)
+    weights = np.uint64(1) << np.arange(64, dtype=np.uint64)
+    ph, dh = ((b * weights).sum(1, dtype=np.uint64).view(np.int64) for b in (bits, other))
+    dismissed = [(int(a), int(b)) for a, b in rng.integers(0, n, (4000, 2))]
+
+    def groups():
+        f = _finder(ph, dh, [4, 4, 4, 5])
+        for a, b in dismissed:
+            f.dismissed.setdefault(a, set()).add(b)
+            f.dismissed.setdefault(b, set()).add(a)
+        return _groups(f)
+
+    used = _count(monkeypatch, duplicates._Finder, "_alike_from")
+    banded = groups()
+    assert used and len(banded) > 50
+    monkeypatch.setattr(duplicates, "_close_pairs", lambda *a: None)
+    assert banded == groups()
+
+
+def test_thousands_of_equal_pictures_are_compared_in_blocks():
+    n = 3000
+    z = np.zeros(n, np.uint64)
+    assert duplicates._close_pairs(z, z, np.zeros(n), _nothing) is None  # n*n/2 pairs would not fit in memory
+    assert _groups(_finder(np.zeros(n), np.zeros(n))) == [list(range(n))]
+
+
+def test_every_pair_is_named_once_and_in_order():
+    ph = np.array([0, 1, 0, 1 << 63, 0b11111], np.uint64)
+    i, j = duplicates._close_pairs(ph, np.zeros(5, np.uint64), np.zeros(5), _nothing)
+    assert list(zip(i.tolist(), j.tolist())) == [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (1, 4), (2, 3)]
+
+
+# ---- files and AI -------------------------------------------------------------------------------------------------
+def test_sidecars_list_a_folder_once_not_once_per_photo(tmp_path, monkeypatch):
+    listed = _count(monkeypatch, xmp.os, "listdir")
+    f = xmp._Folders()
+    (tmp_path / "a.jpg").touch()
+    for i in range(20):
+        assert f.stems(str(tmp_path)) == {"a": 1}
+        (tmp_path / f"{i}.xmp").touch()
+        f.wrote(str(tmp_path))
+    assert len(listed) == 1
+    time.sleep(0.05)
+    (tmp_path / "a.png").touch()  # another program: seen at the next photo
+    assert f.stems(str(tmp_path)) == {"a": 2}
+    f.wrote(str(tmp_path))
+    (tmp_path / "b.png").touch()
+    f.wrote(str(tmp_path))  # hidden by RulZ's own write, so only trusted for a while
+    monkeypatch.setattr(f, "RELIST", -1.0)
+    assert f.stems(str(tmp_path)) == {"a": 2, "b": 1}
+
+
+@pytest.fixture
+def stub():
+    s = StubAI()
+    yield s
+    s.close()
+
+
+def test_several_things_to_look_for_prepare_each_photo_once(qapp, db, data_dir, tmp_path, stub, monkeypatch):
+    from rulz.ai.jobs import AIController, Job
+
+    ids = _photos(db, tmp_path, ["red", "blue", "green", "red"])
+    _own(stub)
+    encoded = _count(monkeypatch, client, "encode_photo")
+    ai = AIController()
+    ai.start(Job("look", photo_ids=ids, queries=["red", "blue", "green"]))
+    _wait(qapp, lambda: not ai.running, 60)
+    assert len(stub.requests) == 12 and len(encoded) == 4
+    for colour, want in (("red", {ids[0], ids[3]}), ("blue", {ids[1]}), ("green", {ids[2]})):
+        assert db.ai_answered(db.ai_search_id(colour))[0] == want
+
+
+def test_the_next_photo_is_prepared_while_the_server_is_busy(qapp, db, data_dir, tmp_path, stub, monkeypatch):
+    from rulz.ai.jobs import AIController, Job
+
+    ids = _photos(db, tmp_path, ["red", "blue", "green"])
+    _own(stub)
+    encoded = _count(monkeypatch, client, "encode_photo")
+    second_ready, busy, most = [], [], []
+    lock = threading.Lock()
+
+    def reply(_body, _colour, _text):
+        with lock:
+            busy.append(1)
+            most.append(len(busy))
+        if not second_ready:  # the first request: does the second photo get ready meanwhile?
+            end = time.monotonic() + 10
+            while len(encoded) < 2 and time.monotonic() < end:
+                time.sleep(0.01)
+            second_ready.append(len(encoded) >= 2)
+        with lock:
+            busy.pop()
+        return "YES"
+
+    stub.reply = reply
+    ai = AIController()
+    ai.start(Job("look", photo_ids=ids, queries=["red"]))
+    _wait(qapp, lambda: not ai.running, 60)
+    assert second_ready == [True] and max(most) == 1
+    assert len(db.ai_answered(db.ai_search_id("red"))[0]) == 3
+
+
+def test_certificates_are_loaded_only_for_a_request():
+    import subprocess
+    import sys
+
+    code = ("import ssl; n=[]; real=ssl.SSLContext.load_default_certs\n"
+            "ssl.SSLContext.load_default_certs=lambda *a, **k: (n.append(1), real(*a, **k))\n"
+            "from rulz.ai import client; assert not n; assert client._opener('http://127.0.0.1:1') is "
+            "client._opener('http://localhost:1')")
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=60, cwd=config.resource_path())
+
+
+# ---- window -------------------------------------------------------------------------------------------------------
+def _flush(qapp):
+    qapp.processEvents()
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+
+
+def _close_popups(qapp, times=1):
+    """Closes the menu or dialog that opens next, from inside its own event loop."""
+    left = [times]
+
+    def close():
+        w = qapp.activePopupWidget() or qapp.activeModalWidget()
+        if w is None:
+            QTimer.singleShot(10, close)
+            return
+        w.close()
+        left[0] -= 1
+        if left[0]:
+            QTimer.singleShot(10, close)
+
+    QTimer.singleShot(10, close)
+
+
+def test_a_right_click_menu_is_gone_when_it_closes(qapp, window, tmp_path):  # noqa: F811
+    from PySide6.QtWidgets import QMenu
+
+    _library(window, tmp_path)
+    window.data_changed()
+    page = window.photos
+    page.refresh()
+    page.grid.select_all()
+    before = len(page.findChildren(QMenu))
+    for _ in range(3):
+        _close_popups(qapp)
+        page._menu(page.grid.flat[0], QPoint(5, 5))
+    _flush(qapp)
+    assert len(page.findChildren(QMenu)) == before
+
+
+def test_no_other_menu_or_dialog_is_kept():
+    """Every one goes through show_menu() or run(), which delete it."""
+    import ast
+
+    root = config.resource_path("rulz", "ui")
+    for path in root.glob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "exec":
+                at = (path.name, ast.unparse(node.func.value))
+                assert at in {("common.py", "menu"), ("dialogs.py", "dlg"), ("dragout.py", "drag"),
+                              ("player.py", "loop"), ("main_window.py", "dlg")}, at
+
+
+def test_closed_dialogs_are_deleted(qapp, window, tmp_path):  # noqa: F811
+    from rulz.ui import ai_panel, dialogs
+
+    _library(window, tmp_path)
+    window.data_changed()
+    mom = window.db.person(1)
+    for _ in range(2):
+        _close_popups(qapp)
+        assert dialogs.ask_training_export(window, window.db, mom) is None
+        _close_popups(qapp)
+        assert dialogs.pick_person(window, window.db) is None
+        dlg = ai_panel.AIJobDialog(window, window, "look", shown=[1, 2, 3])
+        _close_popups(qapp)
+        assert not dlg.exec()
+    _flush(qapp)
+    assert not [w for w in window.findChildren(dialogs.QDialog)
+                if isinstance(w, (dialogs.TrainingExportDialog, dialogs.PersonPicker, ai_panel.AIJobDialog))]
+
+
+def test_a_favourite_does_not_read_the_whole_library_again(qapp, window, tmp_path, monkeypatch):  # noqa: F811
+    _library(window, tmp_path)
+    window.data_changed()
+    window.photos.refresh()
+    reads = _count(monkeypatch, window.db, "photos")
+
+    def fav(pid):
+        return next(t.fav for t in window.photos.grid.flat if t.key == pid)
+
+    window.toggle_favorites([3])
+    assert fav(3) and not fav(4) and not reads
+    window.toggle_favorites([3])
+    assert not fav(3) and not reads
+    window.data_version += 1  # the scanner found something: what is kept is not good any more
+    window.toggle_favorites([4])
+    window.photos.refresh()
+    assert fav(4) and reads
+    reads.clear()
+    window.undo()
+    window.photos.refresh()
+    assert not fav(4) and reads
+
+
+def test_ai_answers_do_not_read_the_whole_library_again(qapp, window, tmp_path, monkeypatch):  # noqa: F811
+    _library(window, tmp_path)
+    window.data_changed()
+    window.photos.refresh()
+    reads = _count(monkeypatch, window.db, "photos")
+    window._ai_saved()
+    window.photos.refresh()
+    assert not reads
+    window.data_version += 1
+    window._ai_saved()
+    window.photos.refresh()
+    assert len(reads) == 1
+
+
+def test_the_search_words_come_without_counting_anything(qapp, window, tmp_path, monkeypatch):  # noqa: F811
+    db = window.db
+    _library(window, tmp_path)
+    db.x("INSERT INTO people(id, name, hidden) VALUES(3,'Hidden',1),(4,'Faceless',0),(5,NULL,0),(6,'Ignored',0)")
+    db.x("INSERT INTO faces(photo_id, person_id, ignored, score) VALUES(1,3,0,.9),(1,5,0,.9),(1,6,1,.9)")
+    db.create_album("Trip")
+    db.ai_search_id("red sweater", create=True)
+    want = ({p.name for p in db.people(include_hidden=True) if p.name}, {s["text"] for s in db.ai_searches()},
+            [a.name for a in db.albums()])
+    assert db.search_words() == want and want[0] == {"Mom", "Dad", "Hidden"}
+    for name in ("people", "albums", "ai_searches"):
+        monkeypatch.setattr(db, name, None)
+    window.photos.update_names()
+    assert {"Mom", "Hidden", "red sweater"} <= set(window.photos.names.stringList())
+
+
+def test_going_back_to_an_overview_reads_nothing_when_nothing_changed(qapp, window, tmp_path, monkeypatch):  # noqa: F811
+    db = window.db
+    _library(window, tmp_path)
+    db.create_album("Trip")
+    window.data_changed()
+    people, albums = window.people.overview, window.albums.overview
+    people.refresh()
+    albums.refresh()
+    calls = {n: _count(monkeypatch, db, n) for n in ("people", "albums")}
+    for _ in range(3):
+        people.refresh()
+        albums.refresh()
+    assert not calls["people"] and not calls["albums"]
+    window.data_version += 1
+    people.refresh()
+    albums.refresh()
+    people.show_hidden.setChecked(True)
+    people.refresh()
+    assert len(calls["people"]) == 2 and len(calls["albums"]) == 1
+
+
+def test_a_persons_faces_are_read_when_their_tab_is_opened(qapp, window, tmp_path, monkeypatch):  # noqa: F811
+    _library(window, tmp_path)
+    window.data_changed()
+    reads = _count(monkeypatch, window.db, "faces_of_person")
+    page = window.people.detail
+    window.people.open_person(1)
+    assert not reads
+    page.stack.setCurrentIndex(page.TAB_FACES)
+    page._tab_changed(page.TAB_FACES)
+    assert len(reads) == 1 and len(page.faces.flat) == 15
+    page.faces.select_all()
+    window.people.open_person(2)
+    if page.stack.currentIndex() == page.TAB_FACES:
+        assert len(page.faces.flat) == 10 and not page.faces.selected
+
+
+def test_only_the_photo_that_stays_gets_people_rows(qapp, window, tmp_path, monkeypatch):  # noqa: F811
+    from rulz.ui import viewer as module
+
+    folder = tmp_path / "pics"
+    _library(window, tmp_path, 6)
+    for i in range(5):  # the last one is missing: it can't be opened
+        Image.new("RGB", (320, 240), (i * 40, 90, 160)).save(folder / f"p{i}.jpg")
+    window.db.x("INSERT INTO faces(photo_id, person_id, score, x, y, w, h) "
+                "SELECT id, 2, .9, .1, .1, .2, .2 FROM photos WHERE id NOT IN (SELECT photo_id FROM faces)")
+    window.data_changed()
+    built = _count(monkeypatch, module, "FaceRow")
+    v = window.viewer
+    window.open_viewer([1, 2, 3, 4, 5, 6], 0)
+    for _ in range(4):
+        v.step(1)
+    _wait(qapp, lambda: not v._loading)
+    assert built and {f.photo_id for f, in built} == {5}
+    built.clear()
+    v.step(1)
+    _wait(qapp, lambda: not v._loading)
+    assert built  # a photo that can't be opened still says who is in it
+
+
+def test_moving_the_mouse_repaints_the_tiles_it_leaves_and_enters(qapp, window, tmp_path):  # noqa: F811
+    from PySide6.QtCore import QObject, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+
+    _library(window, tmp_path)
+    window.data_changed()
+    window.navigate(window.PHOTOS)
+    grid = window.photos.grid
+    for _ in range(5):
+        qapp.processEvents()
+
+    class Paints(QObject):
+        areas = []
+
+        def eventFilter(self, _o, e):
+            if e.type() == QEvent.Paint:
+                self.areas.append(e.region())
+            return False
+
+    def move(i):
+        row = grid._rows[grid._row_of(i)]
+        at = QPointF(grid._tile_rect(row, i - row[2]).center())
+        grid.mouseMoveEvent(QMouseEvent(QEvent.MouseMove, at, grid.viewport().mapToGlobal(at), Qt.NoButton, Qt.NoButton,
+                                        Qt.NoModifier))
+        return grid._tile_rect(row, i - row[2])
+
+    first = move(0)
+    qapp.processEvents()
+    seen = Paints()
+    grid.viewport().installEventFilter(seen)
+    second = move(1)
+    qapp.processEvents()
+    grid.viewport().removeEventFilter(seen)
+    assert grid.hover == 1 and seen.areas
+    whole = grid.viewport().rect()
+    for area in seen.areas:
+        assert area.contains(first.center()) and area.contains(second.center())
+        assert area.boundingRect().width() * area.boundingRect().height() < whole.width() * whole.height() / 2
+
+
+def test_the_look_for_window_counts_the_saved_answers_once(qapp, window, tmp_path, monkeypatch):  # noqa: F811
+    from rulz.ui import ai_panel, dialogs
+
+    _library(window, tmp_path)
+    for text in ("red sweater", "dog"):
+        window.db.ai_search_id(text, create=True)
+    counts = _count(monkeypatch, window.db, "ai_searches")
+    dlg = ai_panel.AIJobDialog(window, window, "look")
+    assert len(counts) == 1 and dlg.saved_list.count() == 2
+    monkeypatch.setattr(dialogs, "confirm", lambda *a, **k: True)
+    dlg.saved_list.setCurrentRow(0)
+    dlg._forget()
+    assert dlg.saved_list.count() == 1
+    dlg.done(0)
