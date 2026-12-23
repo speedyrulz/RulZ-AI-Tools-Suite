@@ -87,6 +87,14 @@ describe('KeptPowerShell', () => {
     expect(made.length).toBe(1)
   })
 
+  it('sees a failed first answer at once, also behind a byte order mark', async () => {
+    const k = kept()
+    k.keep(true)
+    answer = (q, say) => say(`\ufeffrulz ${q.id} failed>>\r\n`)
+    expect(await k.ask({})).toBe('unusable')
+    expect(made[0].killed).toBe(false)
+  })
+
   it('one that ends during a question is replaced at the next', async () => {
     const k = kept()
     k.keep(true)

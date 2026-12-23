@@ -164,7 +164,7 @@ export class KeptPowerShell {
       host.buffer = ''
       host.settle = (alive) => {
         if (!alive) return finish(null)
-        const end = new RegExp(`^rulz ${id} (ok|failed)>>\\r?\\n`, 'm').exec(host.buffer)
+        const end = new RegExp(`^\\ufeff?rulz ${id} (ok|failed)>>\\r?\\n`, 'm').exec(host.buffer)
         if (!end) return
         if (end[1] === 'failed') return finish(null)
         const begin = new RegExp(`<<rulz ${id}\\r?\\n`).exec(host.buffer)
