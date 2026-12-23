@@ -27,6 +27,9 @@ class FakeHub:
         self.commits: list[tuple[str, list[dict]]] = []
         self.wrong: set[str] = set()  # paths whose content is not what the listing says
         self.now = self.most = 0
+        self.allowed: int | None = None  # file requests per ``window`` seconds; the next ones get 429
+        self.window, self.refused = 1.0, 0
+        self.began, self.served = 0.0, 0
         lock = threading.Lock()
         fake = self
 
@@ -86,6 +89,15 @@ class FakeHub:
                             {'path': f['path'], 'uploadMode': 'regular', 'shouldIgnore': False}
                             for f in json.loads(body)['files']]}).encode())
                     return self.answer(json.dumps({'id': repo, 'sha': COMMIT, 'siblings': []}).encode())
+                if fake.allowed is not None:
+                    with lock:
+                        if time.monotonic() - fake.began >= fake.window:
+                            fake.began, fake.served = time.monotonic(), 0
+                        fake.served += 1
+                        over = fake.served > fake.allowed
+                        fake.refused += over
+                    if over:
+                        return self.answer(b'', 429, {'RateLimit': '"resolvers";r=0;t=1'})
                 repo, name = '/'.join(parts[0:2]), '/'.join(parts[4:])
                 data = fake.files.get(repo, {}).get(name)
                 if data is None:

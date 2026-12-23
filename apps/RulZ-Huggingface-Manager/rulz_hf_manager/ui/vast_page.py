@@ -1104,7 +1104,7 @@ async def vast_page() -> None:
 
     async def test_attached() -> None:
         # Test shows what is attached now, also when another tab changed it since this page was drawn.
-        conn, info, ticket = vast.attached(), None, state['jobs_ticket']
+        conn, info, asked = vast.attached(), None, (state['jobs_ticket'], time.monotonic())
         if conn:
             try:
                 info, error = await instance_info(conn), None
@@ -1128,17 +1128,19 @@ async def vast_page() -> None:
                 notify_ok('The instance answers')
         else:
             render_attached(None)
-        await jobs_from(conn, info, ticket)
+        await jobs_from(conn, info, asked)
 
-    async def jobs_from(conn: vast.Conn | None, info: dict | None, ticket: int) -> None:
+    async def jobs_from(conn: vast.Conn | None, info: dict | None, asked: tuple[int, float]) -> None:
         """Show the transfer list that came along with the instance's info (a second ssh login only for it takes over a
-        second), or load it when anything about the list or the instance changed since ``ticket``."""
+        second), or load it when anything about the list or the instance changed since ``asked`` (the list's ticket, the time)."""
+        ticket, started = asked
         now = vast.attached()
         if not info or 'jobs' not in info or ticket != state['jobs_ticket'] or not vast.same_instance(conn, now) \
                 or attached_elsewhere_shown():
             await load_jobs()
             return
         state['jobs_ticket'] += 1
+        vast.keep_jobs(now, started, info['jobs'])
         state['jobs_conn'], state['jobs'], state['jobs_at'] = now, info['jobs'], time.monotonic()
         render_jobs()
 
@@ -1215,7 +1217,7 @@ async def vast_page() -> None:
         render_instances()
 
     async def attach(inst: vast.Instance) -> None:
-        ticket = state['jobs_ticket']
+        asked = state['jobs_ticket'], time.monotonic()
         n = ui.notification(f'Connecting to {inst.title}...', type='ongoing', spinner=True, timeout=None)
         try:
             conn, info = await run.io_bound(vast.attach_instance, inst)
@@ -1228,7 +1230,7 @@ async def vast_page() -> None:
         notify_ok(f'Attached {inst.title} ({conn.route} route)')
         render_attached(conn, info)
         render_instances()
-        await jobs_from(conn, info, ticket)
+        await jobs_from(conn, info, asked)
 
     async def offer_forget_key(e: BaseException) -> bool:
         """A Connect or Attach failed. On a changed host key there is no card with "Forget this host's key" yet: ask
@@ -1245,7 +1247,7 @@ async def vast_page() -> None:
             except ValueError as e:
                 notify_error(str(e))
                 return
-        ticket = state['jobs_ticket']
+        asked = state['jobs_ticket'], time.monotonic()
         n = ui.notification(f'Connecting to {conn.title}...', type='ongoing', spinner=True, timeout=None)
         try:
             conn, info = await run.io_bound(vast.attach_manual, conn)
@@ -1258,7 +1260,7 @@ async def vast_page() -> None:
         notify_ok(f'Attached {conn.title}')
         render_attached(conn, info)
         render_instances()
-        await jobs_from(conn, info, ticket)
+        await jobs_from(conn, info, asked)
 
     def render_key_box() -> None:
         key_input.props['placeholder'] = masked_hint(settings.vast_api_key, 'empty: use the vastai CLI\'s key')

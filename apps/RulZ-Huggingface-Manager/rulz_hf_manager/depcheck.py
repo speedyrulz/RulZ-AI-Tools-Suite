@@ -108,14 +108,18 @@ def problem(lines: list[str], version_of: Callable[[str], str | None] = installe
 
 def fingerprint() -> str | None:
     """Everything a passed check depends on, as text; None when it cannot be told (or outside a virtual environment).
-    Installing, upgrading or removing any package changes a name or a time directly in site-packages."""
+    Installing, upgrading or removing any package changes a name or a time directly in site-packages. Every other folder
+    Python looks in counts too (PYTHONPATH, a .pth file), except the app's own."""
     if sys.prefix == sys.base_prefix:
         return None
     try:
         out = [sys.version, sys.prefix, Path(__file__).read_text(encoding='utf-8'),
                REQUIREMENTS.read_text(encoding='utf-8-sig')]
-        for folder in sorted({p for p in sys.path if p.rstrip('/\\').endswith(('site-packages', 'dist-packages'))}):
+        app = os.path.realpath(REQUIREMENTS.parent)
+        for folder in dict.fromkeys(sys.path):
             out.append(folder)
+            if not os.path.isdir(folder) or os.path.realpath(folder) in (app, os.path.join(app, 'rulz_hf_manager')):
+                continue
             for name in sorted(os.listdir(folder)):
                 if name != '__pycache__':  # filled while the app runs
                     out.append(f'{name} {os.stat(os.path.join(folder, name)).st_mtime_ns}')

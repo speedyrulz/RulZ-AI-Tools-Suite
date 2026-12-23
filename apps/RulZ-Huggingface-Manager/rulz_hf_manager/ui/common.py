@@ -227,6 +227,7 @@ class KeySelectTable(ui.table):
 
     _same_rows = False  # inside same_rows()
     _light = False  # the update waiting to be sent goes without the rows
+    _light_props: dict | None = None  # the props of every update sent without rows (see _to_dict)
 
     @contextmanager
     def same_rows(self) -> Iterator[None]:
@@ -247,10 +248,18 @@ class KeySelectTable(ui.table):
 
     def _to_dict(self) -> dict[str, Any]:
         light, self._light = self._light, False
+        if light and self._light_props is None:
+            self._light_props = {}
+        if self._light_props is not None:
+            # After a dropped connection NiceGUI sends lost messages again, behind newer updates. So they must hold
+            # what is true then, not when they were made: all of them share this one dict, brought up to date here.
+            now = {k: v for k, v in self._props.items() if k != 'rows'}
+            self._light_props.clear()
+            self._light_props.update(now)
         if not light:
             return super()._to_dict()
         out = super(ui.table, self)._to_dict()  # ui.table's own step only looks through the rows
-        out['props'] = {k: v for k, v in out['props'].items() if k != 'rows'}
+        out['props'] = self._light_props
         out['preserved_props'] = [*out.get('preserved_props', []), 'rows']
         return out
 

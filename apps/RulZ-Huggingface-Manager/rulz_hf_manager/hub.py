@@ -33,8 +33,8 @@ from huggingface_hub import errors as hf_errors
 from huggingface_hub import set_client_factory
 from huggingface_hub.utils._http import default_client_factory
 from huggingface_hub.hf_api import DEFAULT_IGNORE_PATTERNS, RepoFolder
-from huggingface_hub.utils import build_hf_headers, filter_repo_objects, get_session, hf_raise_for_status, paginate, \
-    parse_datetime, parse_hf_uri
+from huggingface_hub.utils import build_hf_headers, filter_repo_objects, get_session, hf_raise_for_status, \
+    http_stream_backoff, paginate, parse_datetime, parse_hf_uri
 from huggingface_hub.utils import tqdm as hf_tqdm
 
 from . import __version__, config, platform_utils
@@ -1140,23 +1140,34 @@ def _is_small_git_file(e: Any) -> bool:
         and e.size <= SMALL_FILE
 
 
-def _get_file(a: HfApi, kind: str, repo_id: str, path: str, revision: str | None) -> httpx2.Response:
+def _file_request(a: HfApi, kind: str, repo_id: str, path: str, revision: str | None) -> dict:
     """One GET for a repo file (hf_hub_download sends a HEAD first)."""
-    url = hf_hub_url(repo_id, path, repo_type=kind, revision=revision or 'main', endpoint=a.endpoint)
-    r = get_session().get(url, headers=build_hf_headers(token=a.token, library_name=a.library_name,
-                                                        library_version=a.library_version))
-    hf_raise_for_status(r)
-    return r
+    return {'url': hf_hub_url(repo_id, path, repo_type=kind, revision=revision or 'main', endpoint=a.endpoint),
+            'headers': build_hf_headers(token=a.token, library_name=a.library_name,
+                                        library_version=a.library_version)}
 
 
-def _git_file_content(a: HfApi, kind: str, repo_id: str, e: Any, revision: str | None) -> bytes | None:
+def _git_file_content(a: HfApi, kind: str, repo_id: str, e: Any, revision: str | None, retries: int = 0,
+                      stop: threading.Event | None = None) -> bytes | None:
     """A small git file's content, or None when it is not (or no longer) exactly the file ``e`` describes, or could not
-    be read: the caller then leaves the file to huggingface_hub, whose errors and retries stay as they are."""
-    try:
-        data = _get_file(a, kind, repo_id, e.path, revision).content
-    except Exception:  # noqa: BLE001
+    be read: the caller then leaves the file to huggingface_hub, whose errors stay as they are. ``retries`` waits out
+    the Hub's rate limit, as huggingface_hub does for downloads. ``stop`` is set when a file could not be read, and
+    skips the rest: no further requests against a Hub that refuses them."""
+    if stop is not None and stop.is_set():
         return None
-    return data if hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest() == e.blob_id else None
+    data = bytearray()
+    try:
+        with http_stream_backoff('GET', max_retries=retries, **_file_request(a, kind, repo_id, e.path, revision)) as r:
+            hf_raise_for_status(r)
+            for part in r.iter_bytes():
+                data += part
+                if len(data) > e.size:  # replaced since it was listed, maybe by a model of many GB
+                    return None
+    except Exception:  # noqa: BLE001
+        if stop is not None:
+            stop.set()
+        return None
+    return bytes(data) if hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest() == e.blob_id else None
 
 
 def copy_operations(a: HfApi, src: RemoteFS, plan: list[tuple[Any, str]], dest: RemoteFS,
@@ -1181,8 +1192,9 @@ def copy_operations(a: HfApi, src: RemoteFS, plan: list[tuple[Any, str]], dest: 
     except Exception:  # noqa: BLE001  (the library asks again and reports it)
         return ops
 
-    for i, data in zip(small, each(lambda i: _git_file_content(a, src.kind, src.repo_id, plan[i][0], src.revision),
-                                   small)):
+    stop = threading.Event()
+    for i, data in zip(small, each(lambda i: _git_file_content(a, src.kind, src.repo_id, plan[i][0], src.revision,
+                                                               retries=5, stop=stop), small)):
         if data is None:
             continue
         op = CommitOperationAdd(path_in_repo=plan[i][1], path_or_fileobj=data)
@@ -1850,7 +1862,8 @@ class RepoFS(RemoteFS):
         if not _is_small_git_file(entry):
             return None
         try:
-            r = _get_file(self.api, self.kind, self.repo_id, entry.path, self.revision)
+            r = get_session().get(**_file_request(self.api, self.kind, self.repo_id, entry.path, self.revision))
+            hf_raise_for_status(r)
         except Exception:  # noqa: BLE001
             return None
         # The first answer names the commit (it redirects to the content at exactly that commit).

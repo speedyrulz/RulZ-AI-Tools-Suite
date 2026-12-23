@@ -138,6 +138,34 @@ def test_small_files_go_into_a_bucket_in_one_batch(monkeypatch, tmp_path):
     assert singles == ['hf://u/m/bad.txt', 'hf://u/m/big.bin']  # the library copies these, or says why not
 
 
+def test_a_move_waits_out_the_rate_limit(fake):
+    f = fake({'u/m': dict(SMALL)}, wait=0)
+    fs = hub.RepoFS('model', 'u/m')
+    plan = fs.plan_moves([(hub.Entry('c', True), 'd')])
+    f.allowed, f.window = 10, 1  # then 429 until the next second
+    fs.move(plan, 'Move')
+    assert len(f.committed()) == len(SMALL) + 1 and f.refused
+
+
+def test_a_hub_that_keeps_refusing_is_not_asked_for_every_file(fake, monkeypatch):
+    f = fake({'u/m': dict(SMALL)}, wait=0)
+    fs = hub.RepoFS('model', 'u/m')
+    plan = fs.plan_moves([(hub.Entry('c', True), 'd')])
+    f.allowed, f.window = 0, 0
+    monkeypatch.setattr('huggingface_hub.utils._http.time.sleep', lambda s: None)
+    assert {type(o).__name__ for o in hub.copy_operations(fs.api, fs, plan, fs)} == {'CommitOperationCopy'}
+    assert f.refused <= 8 * 6 + 8
+
+
+def test_a_small_file_replaced_by_a_big_one_is_not_read_whole(fake, monkeypatch):
+    f = fake({'u/m': {'a.txt': b'small'}})
+    fs = hub.RepoFS('model', 'u/m')
+    entry = fs.list_dir('')[0]
+    f.files['u/m']['a.txt'] = b'x' * 50_000_000
+    monkeypatch.setattr(hub, 'hashlib', NS(sha1=lambda d: pytest.fail('read to the end')))
+    assert hub._git_file_content(fs.api, 'model', 'u/m', entry, None) is None
+
+
 # ---------------------------------------------------------------- download
 
 def test_small_files_are_downloaded_with_one_request_each(fake, tmp_path):
@@ -340,6 +368,16 @@ def test_ticks_filter_and_loading_bar_do_not_send_the_rows(monkeypatch):
         assert 'rows' not in sent(table)['props']
         table.set_loading(True)
         assert 'rows' not in sent(table)['props']
+        # A message lost with the connection is sent again behind newer updates: it must not bring the loading bar back.
+        table.set_loading(False)
+        table.set_loading(True)
+        lost = sent(table)
+        assert lost['props']['loading'] is True
+        table.set_loading(False)
+        table.rows.append({'n': 9})
+        assert 'rows' in sent(table)['props'] and not lost['props'].get('loading') and 'rows' not in lost['props']
+        table.rows.pop()
+        table.client.outbox.updates.clear()
         # Any update with rows wins, before or after a light one.
         table.update()
         await tick()
@@ -378,9 +416,20 @@ def test_a_passed_check_is_not_repeated_until_something_changes(monkeypatch, tmp
     depcheck.STAMP.write_bytes(b'\xff\xfe')
     depcheck.main()
     assert len(runs) == 3
-    monkeypatch.setattr(sys, 'base_prefix', sys.prefix)  # not a virtual environment: always checked
+    extra = tmp_path / 'libs'  # found through PYTHONPATH or a .pth file
+    extra.mkdir()
+    monkeypatch.setattr(sys, 'path', [*sys.path, str(extra)])
+    depcheck.main()
     depcheck.main()
     assert len(runs) == 4
+    (extra / 'nicegui').mkdir()
+    depcheck.main()
+    extra.rename(tmp_path / 'gone')
+    depcheck.main()
+    assert len(runs) == 6
+    monkeypatch.setattr(sys, 'base_prefix', sys.prefix)  # not a virtual environment: always checked
+    depcheck.main()
+    assert len(runs) == 7
 
 
 def test_a_failed_check_is_not_remembered(monkeypatch):
@@ -497,4 +546,6 @@ def test_test_shows_the_transfers_that_came_with_the_info(monkeypatch, case):
         assert ('Came along' in page.texts()) == (case == 'same')
         assert ('Asked for' in page.texts()) == (case != 'same')
         assert bool([c for c in page.calls if c[0] == 'jobs']) == (case != 'same')
+        if case == 'same':  # what the 5 s timer of any tab reuses is this list, not the one from before Test
+            assert vast.shared_jobs(A)['jobs'][0]['title'] == 'Came along'
     asyncio.run(go())
