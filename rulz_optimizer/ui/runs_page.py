@@ -173,6 +173,14 @@ def load_mark_info(path: Path, status: dict | None = None) -> tuple[str, str | N
     return key, None, started, None
 
 
+def folder_time(path: Path) -> float | None:
+    """When the run folder last changed; None when it cannot be read. Blocking."""
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return None
+
+
 def ending_of(run: Any) -> str:
     return "stopped with an error" if runs.run_error(run) else "finished" if run.finished \
         else "not finished (or still running)"
@@ -713,11 +721,8 @@ def build(state: AppState) -> None:
         head["title"].set_text(run.job or run.path.name)
         mid = run.arch or run.config.get("model_arch")
         known = knowledge.models.get(mid) if knowledge else None
-        age = ""
-        try:
-            age = runs.data_age_text(time.time() - run.path.stat().st_mtime)
-        except (OSError, AttributeError, TypeError, ValueError):
-            pass
+        changed = head.get("changed")  # read when the run was opened: a slow folder must not hold up the page
+        age = runs.data_age_text(time.time() - changed) if changed else ""
         set_line(head["line"], " · ".join(x for x in (
             known.name if known else mid or "unknown model", ending_of(run),
             f"{len(run.probes)} probe points", age) if x))
@@ -843,6 +848,7 @@ def build(state: AppState) -> None:
                 mark_info = await common.io(load_mark_info, run.path, run.status)
             except Exception:  # noqa: BLE001  (the control still works, with no mark shown)
                 mark_info = (marks.folder_key(run.path), None, None)
+            changed = await common.io(folder_time, run.path)
             if mine != opened["n"]:
                 return
             with detail_box:
@@ -855,15 +861,15 @@ def build(state: AppState) -> None:
                     common.banner(f"Could not read this run: {e}", "error", "info")
             return
         state.run, state.findings, state.focus = run, findings, "run"
+        head["changed"] = changed
         runs_root.classes(add="rz-has-run")
         close_find()
         show_head()
-        try:
+        state.changed()
+        if state.new:  # the rail's recent runs; the old look keeps none
             from .new.frame import remember_run
             remember_run(str(run.path))
-        except Exception:  # noqa: BLE001  (the rail's list is a convenience: the run is open anyway)
-            log.debug("could not remember the run", exc_info=True)
-        state.changed()
+            await common.io(settings.save_quietly)
 
     def ask_ai() -> None:
         state.focus = "run"

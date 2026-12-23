@@ -711,6 +711,9 @@ def switch_look(state: AppState, new: bool, rail_slot: Any = None, save: bool = 
     if save:
         s = settings.get()
         s.ui = "new" if new else "old"
+        if new and state.run is not None:  # the old look keeps no list: start it with the run that is open
+            from .new.frame import remember_run
+            remember_run(str(state.run.path))
         settings.save_quietly()
     ui.run_javascript(f"window.rzLook && window.rzLook({'true' if new else 'false'})")
     if state.frame is not None:
