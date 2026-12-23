@@ -13,7 +13,7 @@ import dataclasses
 import logging
 from pathlib import Path
 
-from .config import (ARCH_SAMPLE_LORA, ARCH_TRAINING_ADAPTER, ARCH_TURBO, COMFY_DIFFUSION_FILES, COMFY_DIFFUSION_QUANTS, COMFY_REPOS,
+from .config import (ARCH_SAMPLE_LORA, ARCH_SAMPLE_MODEL, ARCH_TRAINING_ADAPTER, ARCH_TURBO, COMFY_DIFFUSION_FILES, COMFY_DIFFUSION_QUANTS, COMFY_REPOS,
                      COMFY_TEXT_ENCODER_FILES, COMFY_TEXT_ENCODER_QUANTS, COMFY_VAE_FILES, SDXL_SINGLE_FILE, TrainConfig)
 from .config import (COMFY_DEFAULT_QUANT, COMFY_TEXT_ENCODER_REPOS, COMFY_VAE_REPOS, MGIT_FILE, MGIT_REPO,
                      WAN22_14B_FAMILIES, training_adapter_for, training_adapter_in_finetune)
@@ -168,6 +168,12 @@ def planned_downloads(cfg: TrainConfig) -> list[tuple[str, str, str]]:
         named = named_file(cfg.sample_model_path)
         if named is not None:
             out.append(("sample_model_path", *named))
+    default = ARCH_SAMPLE_MODEL.get(fam)
+    if (default is not None and not cfg.finetune  # (a fine-tune renders itself)
+            and cfg.sample_model_path.strip().rstrip("/").lower() == default["path"].lower()):
+        # the family's default sampling model: fetched with the other files, so a gated repo stops the start of the run
+        # and not its first sample
+        out.append(("sample_model_path", default["path"], default["file"]))
     if (cfg.turbo_lora == "auto" and cfg.turbo_lora_2 == "auto" and fam in WAN22_14B_FAMILIES
             and not cfg.samples_on_distilled_model()):
         # Wan 2.2 A14B's Lightning LoRA is a pair: turbo_lora the high-noise expert's, turbo_lora_2 the low-noise one's

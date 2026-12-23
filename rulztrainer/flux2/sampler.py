@@ -11,7 +11,7 @@ import math
 
 import torch
 
-BASE_STEPS, BASE_CFG = 20, 3.5  # BFL's defaults for flux.2-klein-base-9b
+BASE_STEPS, BASE_CFG = 40, 4.5  # Fizgig's previews on flux.2-klein-base-9b (config.ARCH_FULL_SAMPLE)
 DISTILLED_STEPS, DISTILLED_SHIFT = 4, 2.02  # ComfyUI's Flux2 sampling shift
 
 
