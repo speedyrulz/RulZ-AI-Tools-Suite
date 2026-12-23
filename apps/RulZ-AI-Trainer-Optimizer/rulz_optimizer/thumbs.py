@@ -21,7 +21,13 @@ _MODES = {"RGB", "RGBA", "L", "LA", "P"}  # others (16-bit grey, CMYK) would cha
 
 _lock = threading.Lock()
 _made: OrderedDict[tuple[str, int, int], bytes] = OrderedDict()
-_decoding = threading.BoundedSemaphore(2)  # a 16 MP image takes about 50 MB while it is decoded
+_decoding = threading.BoundedSemaphore(2)  # a 16 MP image takes 60 to 120 MB while it is decoded
+
+
+def turn_upright(im: Image.Image) -> None:
+    """ImageOps.exif_transpose(im), but in im itself: exif_transpose gives a second full-size copy of the image, also
+    of one that is upright already (64 MB at 16 MP). Loads the image, so a later im.thumbnail() has nothing to draft."""
+    ImageOps.exif_transpose(im, in_place=True)
 
 
 def thumbnail(path: Path) -> bytes | None:
@@ -59,10 +65,11 @@ def _make(path: Path) -> bytes | None:
         icc = im.info.get("icc_profile")
         if icc and (len(icc) > MAX_PROFILE or im.mode in ("L", "LA")):  # a grey profile does not fit an RGB copy
             return None
-        small = ImageOps.exif_transpose(im)  # browsers turn a photo by its EXIF orientation; the copy has no EXIF
+        turn_upright(im)  # browsers turn a photo by its EXIF orientation; the copy has no EXIF
         # a PNG can name one see-through colour ("transparency") without having an alpha channel
-        alpha = small.mode in ("RGBA", "LA") or "transparency" in small.info
-        small = small.convert("RGBA" if alpha else "RGB")
+        alpha = im.mode in ("RGBA", "LA") or "transparency" in im.info
+        wanted = "RGBA" if alpha else "RGB"
+        small = im if im.mode == wanted else im.convert(wanted)  # convert() copies an image of that mode too
         small.thumbnail((MAX_WIDTH, HEIGHT), Image.Resampling.LANCZOS)
         out = io.BytesIO()
         small.save(out, "WEBP", quality=85, **({"icc_profile": icc} if icc else {}))

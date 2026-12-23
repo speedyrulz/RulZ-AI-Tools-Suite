@@ -123,6 +123,23 @@ def _read_ahead() -> None:
     timer.start()
 
 
+LARGE_BLOCK = 1024 * 1024  # bytes
+
+
+def _give_back_large_blocks() -> bool:
+    """Linux (glibc): memory of LARGE_BLOCK and more goes back to the system as soon as it is free. By default glibc
+    raises that limit to 32 MB as pictures are decoded, and each thread then keeps its freed ones: 200 MB and more after
+    a scan of 16 MP PNG files, for as long as the app runs. Windows gives large blocks back by itself."""
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        import ctypes
+        m_mmap_threshold = -3  # malloc.h
+        return ctypes.CDLL(None).mallopt(m_mmap_threshold, LARGE_BLOCK) == 1
+    except (ImportError, OSError, AttributeError):  # a libc without mallopt
+        return False
+
+
 def main(argv: list[str] | None = None) -> None:
     cfg = settings.get()
     parser = argparse.ArgumentParser(prog="rulz-ai-trainer-optimizer", description=APP_NAME)
@@ -166,6 +183,8 @@ def main(argv: list[str] | None = None) -> None:
                 print(f"Port {port} is busy, using {candidate} instead.")
                 port, url = candidate, _local_url(host, candidate, "localhost")
                 break
+
+    _give_back_large_blocks()
 
     from nicegui import app, ui
 
