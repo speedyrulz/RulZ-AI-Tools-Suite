@@ -1,6 +1,7 @@
 // Training data for RE sessions: every finished model round is recorded as llama-server saw it,
 // and graded sessions are exported as chat samples for fine-tuning.
 import { promises as fs } from 'node:fs'
+import type { FileHandle } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { ApiReSession, ReExportOptions, ReExportResult, ReKind, ReSession, ReTraceInfo, WireMessage } from '@shared/types'
 import { describedTools } from '@shared/tools'
@@ -431,8 +432,43 @@ export interface ExportSession {
   kind?: ReKind
 }
 
+/** Writes all of `data` at `position`; one call may write only part of it. */
+async function writeAt(fh: FileHandle, data: Buffer, position: number): Promise<void> {
+  for (let done = 0; done < data.length; ) done += (await fh.write(data, done, data.length - done, position + done)).bytesWritten
+}
+
+/** Reads `length` bytes at `position`; one call may read only part of them. */
+async function readAt(fh: FileHandle, position: number, length: number): Promise<Buffer> {
+  const data = Buffer.allocUnsafe(length)
+  for (let done = 0; done < length; ) {
+    const { bytesRead } = await fh.read(data, done, length - done, position + done)
+    if (!bytesRead) throw new Error('The temporary file of the export was cut short.')
+    done += bytesRead
+  }
+  return data
+}
+
 /** Writes graded RE sessions as train.jsonl (plus a manifest) in `opts.outDir`. */
 export async function exportDataset(
+  traces: TraceStore,
+  sessions: ExportSession[],
+  opts: ReExportOptions
+): Promise<ReExportResult> {
+  await fs.mkdir(opts.outDir, { recursive: true })
+  // The lines wait in this file, not in memory, while the sessions are sorted.
+  const spoolPath = join(opts.outDir, `.samples.${Math.random().toString(16).slice(2, 10)}.spool`)
+  // Not in the try below: when this fails, a file of that name is not this export's to remove.
+  const spool = await fs.open(spoolPath, 'wx+')
+  try {
+    return await exportThrough(spool, traces, sessions, opts)
+  } finally {
+    await spool.close().catch(() => undefined)
+    await fs.rm(spoolPath, { force: true }).catch(() => undefined)
+  }
+}
+
+async function exportThrough(
+  spool: FileHandle,
   traces: TraceStore,
   sessions: ExportSession[],
   opts: ReExportOptions
@@ -442,8 +478,10 @@ export async function exportDataset(
     dropped[why] = (dropped[why] ?? 0) + 1
   }
   const outcomes = new Set(opts.outcomes)
-  type Candidate = { sample: TrainingSample; rounds: number; task: string | null }
+  /** Where a sample's line is in the spool (in bytes), and what sorting and the manifest need. */
+  type Candidate = { offset: number; length: number; rounds: number; task: string | null; model: string }
   const candidates: Candidate[] = []
+  let spooled = 0
   for (const c of sessions) {
     const re = c.re
     if (!re) continue
@@ -484,13 +522,16 @@ export async function exportDataset(
       continue
     }
     const rounds = data.responses.filter((r) => r.toolCalls?.length).length
-    candidates.push({ sample, rounds, task: re.practice?.taskId ?? null })
+    const line = Buffer.from(sampleLine(sample), 'utf8')
+    await writeAt(spool, line, spooled)
+    candidates.push({ offset: spooled, length: line.length, rounds, task: re.practice?.taskId ?? null, model: String(sample.meta.model) })
+    spooled += line.length
   }
 
   // Per practice task, the sessions with the fewest tool rounds (the kit's --max-per-task).
   const perTask = new Map<string, number>()
   candidates.sort((a, b) => a.rounds - b.rounds)
-  const kept: TrainingSample[] = []
+  const kept: Candidate[] = []
   for (const cand of candidates) {
     if (cand.task && opts.maxPerTask > 0) {
       const n = perTask.get(cand.task) ?? 0
@@ -500,28 +541,22 @@ export async function exportDataset(
       }
       perTask.set(cand.task, n + 1)
     }
-    kept.push(cand.sample)
+    kept.push(cand)
   }
 
   const byModel: Record<string, number> = {}
-  for (const s of kept) byModel[String(s.meta.model)] = (byModel[String(s.meta.model)] ?? 0) + 1
+  for (const s of kept) byModel[s.model] = (byModel[s.model] ?? 0) + 1
 
-  await fs.mkdir(opts.outDir, { recursive: true })
   const trainPath = join(opts.outDir, 'train.jsonl')
   const manifestPath = join(opts.outDir, 'manifest.json')
-  // Line by line through a temporary file, so the whole set is never one string; each sample is let go once written.
-  const pending: (TrainingSample | undefined)[] = kept
-  candidates.length = 0
+  // Line by line through a temporary file, so the whole set is never one string.
   const tmpPath = join(opts.outDir, `.train.jsonl.${Math.random().toString(16).slice(2, 10)}.tmp`)
   const train = new LineSink(trainPath, tmpPath)
   // Not in the try below: when this fails, a file of that name is not this export's to remove.
   await train.open()
   let keepTmp = false
   try {
-    for (let i = 0; i < pending.length; i++) {
-      await train.write(sampleLine(pending[i]!))
-      pending[i] = undefined
-    }
+    for (const s of kept) await train.write((await readAt(spool, s.offset, s.length)).toString('utf8'))
     await train.commit().catch(async (err: NodeJS.ErrnoException) => {
       // Windows won't rename over a file another program has open, though it may still let it be written.
       if (err.syscall !== 'rename') throw err

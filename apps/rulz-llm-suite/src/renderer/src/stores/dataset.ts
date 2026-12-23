@@ -41,10 +41,18 @@ export const useDataset = create<DatasetStore>((set, get) => ({
       }))
     })
     on('dataset:item', ({ item, summary }) => {
-      set((s) => ({
-        list: s.list.map((x) => (x.id === summary.id ? summary : x)),
-        run: s.run?.id === summary.id ? { ...s.run, status: summary.status, updatedAt: summary.updatedAt, items: s.run.items.map((i) => (i.id === item.id ? item : i)) } : s.run
-      }))
+      set((s) => {
+        const next: Partial<DatasetStore> = {
+          list: s.list.map((x) => (x.id === summary.id ? summary : x)),
+          run: s.run?.id === summary.id ? { ...s.run, status: summary.status, updatedAt: summary.updatedAt, items: s.run.items.map((i) => (i.id === item.id ? item : i)) } : s.run
+        }
+        // A finished item holds its own text; the streamed copy is only shown while it runs.
+        if (item.state !== 'running' && item.id in s.live) {
+          next.live = { ...s.live }
+          delete next.live[item.id]
+        }
+        return next
+      })
     })
     on('dataset:delta', (d) => {
       if (get().run?.id === d.id) set((s) => ({ live: { ...s.live, [d.itemId]: d.text } }))

@@ -243,6 +243,79 @@ describe('writing train.jsonl', () => {
     expect(await fs.readFile(taken, 'utf8')).toBe('of another export')
   })
 
+  it('keeps order and content with non-ASCII sessions and a per-task limit, also when the spool is read and written in pieces', async () => {
+    // Recorded tool rounds decide the order within the export.
+    const rounds: Record<string, number> = { a: 2, b: 0, c: 1, d: 0, e: 1 }
+    const task: Record<string, string | undefined> = { a: 't', b: 't', c: 't', d: undefined, e: 'u' }
+    for (const [id, n] of Object.entries(rounds)) {
+      const store = new TraceStore(data)
+      const round = (i: number, over: object) =>
+        store.record(id, {
+          requestId: `r${i}`,
+          at: i,
+          model: `modèle-${id < 'c' ? 'é' : '😀'}`,
+          messages: [{ role: 'user', content: `${odd} ${id}` }],
+          tools: [],
+          trimmed: false,
+          response: { content: '', reasoning: '', toolCalls: [], ...over }
+        })
+      for (let i = 0; i < n; i++) await round(i, { toolCalls: [call] })
+      await round(n, { content: `${odd} ${id}`, reasoning: '思考' })
+    }
+    const sessions = Object.keys(rounds).map((id): ExportSession => ({ id, re: { ...re, ...(task[id] ? { practice: { taskId: task[id]!, family: 'f', tier: '1' } } : {}) } }))
+    const open = fs.open
+    vi.spyOn(fs, 'open').mockImplementation(async (path, flags, mode) => {
+      const fh = await open(path, flags, mode)
+      if (!String(path).endsWith('.spool')) return fh
+      const write = fh.write.bind(fh) as (...a: unknown[]) => unknown
+      const read = fh.read.bind(fh) as (...a: unknown[]) => unknown
+      Object.assign(fh, {
+        write: (b: Buffer, o: number, n: number, p: number) => write(b, o, Math.min(n, 7), p),
+        read: (b: Buffer, o: number, n: number, p: number) => read(b, o, Math.min(n, 5), p)
+      })
+      return fh
+    })
+    const r = await exportDataset(new TraceStore(data), sessions, { ...options(), maxPerTask: 2 })
+
+    const store = new TraceStore(data)
+    const lines: string[] = []
+    for (const id of ['b', 'd', 'c', 'e']) {
+      const d = (await store.load(id))!
+      const practice = task[id] ? { task: task[id], family: 'f', tier: '1' } : {}
+      const sample = buildSample(d.request, d.responses, d.tools, { conversation: id, outcome: 'solved', graded: 'user', ...practice })
+      if (typeof sample === 'string') throw new Error(sample)
+      lines.push(sampleLine(sample))
+    }
+    expect((await written()).equals(Buffer.from(lines.join('\n') + '\n', 'utf8'))).toBe(true)
+    expect(r.dropped).toEqual({ 'more sessions than the per-task limit': 1 })
+    const manifest = JSON.parse(await fs.readFile(join(out, 'manifest.json'), 'utf8'))
+    expect(Object.entries(manifest.models)).toEqual([['modèle-é', 1], ['modèle-😀', 3]])
+    expect((await fs.readdir(out)).sort()).toEqual(['manifest.json', 'train.jsonl'])
+  })
+
+  it('leaves no temporary file when the spool cannot be written', async () => {
+    await record('a', 'first', odd)
+    const open = fs.open
+    vi.spyOn(fs, 'open').mockImplementation(async (path, flags, mode) => {
+      const fh = await open(path, flags, mode)
+      if (String(path).endsWith('.spool')) Object.assign(fh, { write: () => Promise.reject(new Error('disk full')) })
+      return fh
+    })
+    await expect(exportDataset(new TraceStore(data), [session('a')], options())).rejects.toThrow('disk full')
+    expect(await fs.readdir(out)).toEqual([])
+  })
+
+  it('does not remove a file that already has the name of its spool', async () => {
+    await record('a', 'first', odd)
+    await fs.mkdir(out)
+    vi.spyOn(Math, 'random').mockReturnValue(0.5)
+    const taken = join(out, `.samples.${(0.5).toString(16).slice(2, 10)}.spool`)
+    await fs.writeFile(taken, 'of another export')
+    await expect(exportDataset(new TraceStore(data), [session('a')], options())).rejects.toThrow('EEXIST')
+    expect(await fs.readFile(taken, 'utf8')).toBe('of another export')
+    expect(await fs.readdir(out)).toEqual([taken.slice(out.length + 1)])
+  })
+
   const failures: Record<string, () => void> = {
     'a sample cannot be written': () => {
       const write = LineSink.prototype.write

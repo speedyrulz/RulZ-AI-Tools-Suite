@@ -464,9 +464,9 @@ export class CloudGatewayCore {
       return errorResponse('cloud_error', 'OpenRouter sent an empty answer.')
     }
     if (!t.stream) {
-      const frames: string[] = []
       let failure: unknown
-      const sink: Sink = { write: (f) => void frames.push(f), close: () => undefined, fail: (e) => void (failure = e) }
+      // The answer comes from tr.collected(), so the stream frames are not kept.
+      const sink: Sink = { write: () => undefined, close: () => undefined, fail: (e) => void (failure = e) }
       await this.pump(res.body, run, tr, t, sink, watch, haveGeneration)
       if (failure) throw failure
       // An error ends a stream as an error chunk; a collected reply must not pass for a whole one.
