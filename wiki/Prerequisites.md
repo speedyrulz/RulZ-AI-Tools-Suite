@@ -41,8 +41,8 @@ the app is found, the guide says to uninstall the old one after installing the n
 Some apps need more than these five. The launcher does not check or install them; the app's page (*Good to know*)
 says so:
 
-- **WSL 2 with ComfyUI already installed**, for [RulZ ComfyUI Launcher](ComfyUI-Launcher) and
-  [RulZ Model Merger](Model-Merger).
+- **WSL 2 with ComfyUI already installed**, for [RulZ ComfyUI Launcher](ComfyUI-Launcher).
+- **ComfyUI installed on Windows with its venv**, for [RulZ Model Merger](Model-Merger). It needs no WSL.
 - **A llama.cpp build with `llama-server.exe`**, for [RulZ LLM Suite](LLM-Suite) (set in the app under Settings, Engine).
   [Rulz Training Captioner](Training-Captioner) and [RulZ Image Crawler](Image-Crawler) offer a llama.cpp download as an
   optional part of their install.
