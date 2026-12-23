@@ -41,6 +41,9 @@ class _LoadSignals(QObject):
     done = Signal(int, object, object, str)  # generation, PIL image, QImage, error
 
 
+VIEW_SIDE = 2560  # the long side of the picture that is shown
+
+
 class _LoadJob(QRunnable):
     """Decodes a photo on a pool thread so stepping through photos never freezes the window."""
 
@@ -50,7 +53,7 @@ class _LoadJob(QRunnable):
 
     def run(self):
         try:
-            li = imaging.load(self.path, 2560)
+            li = imaging.load(self.path, VIEW_SIDE, quick=True)
             w, h = li.image.size
             data = li.image.tobytes()  # QImage only borrows this buffer until copy()
             img = QImage(data, w, h, 3 * w, QImage.Format_RGB888).copy()
@@ -67,17 +70,38 @@ class _EmbedSignals(QObject):
 ENGINE_LOCK = threading.Lock()
 
 
+class _Shot:
+    """The picture that drawn faces are read from. A big photo is shown from a quick decode; what is stored about a
+    face comes from the usual one, so it is decoded again (once, on the embed thread)."""
+
+    def __init__(self, photo, pil):
+        self.photo, self.pil = photo, pil
+        self._again = not 0 < max(photo.width, photo.height) < 2 * VIEW_SIDE  # (0: not known yet)
+
+    def read(self):
+        if self._again:
+            self._again = False
+            try:
+                pil = imaging.load(self.photo.path, VIEW_SIDE).image
+                if pil.size == self.pil.size:  # else the file is another picture by now: the box is not for that one
+                    self.pil = pil
+            except Exception:  # noqa: BLE001 - the file is away now: the picture on screen is nearly the same
+                pass
+        return self.pil
+
+
 class _EmbedJob(QRunnable):
     """Embeds a drawn face box on a pool thread: loading the model and the first embed took seconds."""
 
-    def __init__(self, gen: int, ctx, bgr, box, sig: _EmbedSignals):
+    def __init__(self, gen: int, ctx, shot: _Shot, box, sig: _EmbedSignals):
         super().__init__()
-        self.gen, self.ctx, self.bgr, self.box, self.sig = gen, ctx, bgr, box, sig
+        self.gen, self.ctx, self.shot, self.box, self.sig = gen, ctx, shot, box, sig
 
     def run(self):
         try:
+            bgr = np.ascontiguousarray(np.asarray(self.shot.read())[:, :, ::-1])
             with ENGINE_LOCK:
-                found = self.ctx.face_engine().embed_region(self.bgr, self.box)
+                found = self.ctx.face_engine().embed_region(bgr, self.box)
             result = (found, "")
         except Exception as e:  # noqa: BLE001
             result = (None, str(e) or type(e).__name__)
@@ -528,7 +552,7 @@ class ViewerPage(QWidget):
         self._embed_sig = _EmbedSignals(self)
         self._embed_sig.done.connect(self._face_embedded)
         self._embeds = 0       # drawn boxes still being embedded (busy cursor while > 0)
-        self._embed_ctx: dict[int, tuple] = {}
+        self._embed_ctx: dict[int, _Shot] = {}
         # Drawn faces read and waiting for their "Who is this?": one dialog at a time, each face its own step.
         self._tag_queue: list[tuple] = []
         self._tagging = False
@@ -1436,11 +1460,10 @@ class ViewerPage(QWidget):
         ph = self._photo()
         if ph is None or self.pil is None or ph.is_video:
             return
-        bgr = np.ascontiguousarray(np.asarray(self.pil)[:, :, ::-1])
         self._embeds += 1
         QGuiApplication.setOverrideCursor(Qt.BusyCursor)
-        self._embed_ctx[self._gen] = (ph, self.pil)
-        self._embed_pool.start(_EmbedJob(self._gen, self.ctx, bgr, (box.x(), box.y(), box.width(), box.height()),
+        shot = self._embed_ctx.setdefault(self._gen, _Shot(ph, self.pil))
+        self._embed_pool.start(_EmbedJob(self._gen, self.ctx, shot, (box.x(), box.y(), box.width(), box.height()),
                                          self._embed_sig))
 
     def _face_embedded(self, gen: int, found, err: str):
@@ -1469,11 +1492,12 @@ class ViewerPage(QWidget):
     def _tag_face(self, gen: int, found, err: str):
         if gen != self._gen:
             return  # the user left that photo while the face was being read
-        ph, pil = self._embed_ctx.get(gen, (None, None))
-        if ph is None or found is None:
+        shot = self._embed_ctx.get(gen)
+        if shot is None or found is None:
             if err:
                 dialogs.info(self, "Couldn't read that face", f"The face in that box couldn't be read.\n{err}")
             return
+        ph, pil = shot.photo, shot.pil
         db = self.ctx.db
         now = db.photo(ph.id)
         if now is None or now.path != ph.path:  # a scan removed the photo (or gave its id to another) meanwhile
