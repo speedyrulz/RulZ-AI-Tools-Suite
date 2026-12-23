@@ -202,18 +202,21 @@ def save_lrclib(folder: str | Path, enabled: bool) -> Path:
     return _update_dataset_file(folder, lambda d: d.__setitem__("lrclib", bool(enabled)), "try again")
 
 
-def read_held_out(folder: str | Path) -> tuple[list[str], bool]:
+def read_held_out(folder: str | Path, songs: Iterable[str] | None = None) -> tuple[list[str], bool]:
     """`(held_out, automatic)`: the dataset's held-out songs (relative POSIX paths). When `.rulz_dataset.json` has a
     `"held_out"` list, those songs (ignoring paths that no longer exist) are returned with `automatic=False`;
-    otherwise `rulzmusic.probes.choose_held_out` is used (`automatic=True`) and nothing is written."""
+    otherwise `rulzmusic.probes.choose_held_out` is used (`automatic=True`) and nothing is written.
+    `songs`: the folder's songs (relative POSIX paths) when the caller has just listed them."""
     root = Path(folder)
-    existing = {p.relative_to(root).as_posix() for p in scan_dataset(root)} if root.is_dir() else set()
     try:
         data = json.loads((root / RIGHTS_FILE).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         data = None
     raw = data.get("held_out") if isinstance(data, dict) else None
     if isinstance(raw, list) and all(isinstance(p, str) for p in raw):
+        if songs is None:
+            songs = [p.relative_to(root).as_posix() for p in scan_dataset(root)] if root.is_dir() else []
+        existing = set(songs)
         cleaned = [p.replace("\\", "/").strip() for p in raw if p.strip()]
         return [p for p in dict.fromkeys(cleaned) if p in existing], False
     try:
@@ -221,7 +224,7 @@ def read_held_out(folder: str | Path) -> tuple[list[str], bool]:
         picked = [str(p).replace("\\", "/").strip() for p in mod.choose_held_out(root)]
     except Exception:  # noqa: BLE001
         picked = []
-    return [p for p in dict.fromkeys(picked) if not existing or p in existing], True
+    return list(dict.fromkeys(picked)), True
 
 
 def write_held_out(folder: str | Path, held_out: Iterable[str]) -> Path:

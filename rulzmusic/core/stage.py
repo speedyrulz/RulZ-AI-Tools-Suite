@@ -28,7 +28,6 @@ class Stage(ABC):
     frame_rate: float = 1.0
     crop_multiple: int = 1
     max_seconds: float = 30.0
-    adapter_roots: dict[str, Any] = {}  # root name -> export prefix, target groups, defaults, ...
 
     @property
     def max_frames(self) -> int:

@@ -1,6 +1,6 @@
 # Vendored from github.com/ostris/ai-toolkit, extensions_built_in/audio_models/yue2/src/model.py (MIT, Copyright (c)
 # 2024 Ostris, LLC; see LICENSE in this folder). Changed: the ai-toolkit imports and mixins are removed, only
-# the bf16 checkpoint loads (no int8 convrot repack).
+# the bf16 checkpoint loads (no int8 convrot repack), into a model built on the meta device.
 """YuE2 AR + NAR mixture-of-transformers backbone in the ComfyUI repack layout.
 
 Two 28-layer Qwen3-shaped experts share one architecture:
@@ -361,14 +361,19 @@ class YuE2Model(nn.Module):
         """``sd`` is the Comfy-Org all-in-one bf16 checkpoint (raw keys)."""
         if any(k.endswith(".comfy_quant") for k in sd):
             raise ValueError("this is the int8 convrot repack: use checkpoints/yue2_3b_bf16.safetensors")
-        model = cls()
+        # no random init to overwrite, so the CPU RNG is untouched: a seed gives other LoRA weights than up to 0.24
+        with torch.device("meta"):
+            model = cls()
         nar_sd = {k[len("model.diffusion_model.") :]: v for k, v in sd.items() if k.startswith("model.diffusion_model.")}
         ar_sd = {k[len("text_encoders.") :]: v for k, v in sd.items() if k.startswith("text_encoders.") and k != "text_encoders.yue2_tokenizer_json"}
         for name, module, part in (("NAR", model.nar, nar_sd), ("AR", model.ar, ar_sd)):
             part = {k: (v.to(dtype) if v.is_floating_point() else v) for k, v in part.items()}
-            missing, unexpected = module.load_state_dict(part, strict=False)
+            missing, unexpected = module.load_state_dict(part, strict=False, assign=True)
             if missing:
                 raise ValueError(f"YuE2 {name} missing keys: {missing[:5]} (+{max(0, len(missing) - 5)})")
+        empty = [k for k, v in (*model.named_parameters(), *model.named_buffers()) if v.is_meta]
+        if empty:
+            raise ValueError(f"YuE2 tensors without weights: {empty[:5]} (+{max(0, len(empty) - 5)})")
         return model.to(dtype)
 
 
