@@ -35,6 +35,8 @@ jobs:
           $old = (Get-ItemProperty $k).Personal
           Set-ItemProperty $k Personal 'Q:\Gone\Documents'
           Run 'documents on a missing drive'
+          Set-Content probe.cjs "const {app}=require('electron');app.whenReady().then(()=>{for(const n of ['documents','desktop']){try{console.log(n,app.getPath(n))}catch(e){console.log(n,'THROWS',e.message)}};app.quit()})"
+          & node_modules\electron\dist\electron.exe probe.cjs | Out-String
           Set-ItemProperty $k Personal $old
           Set-Content "$env:APPDATA\RulZ AI Tools Suite\settings.json" '{"theme":"blue","installRoot":5}'
           Run 'unknown theme'
@@ -42,3 +44,23 @@ jobs:
           $q = "'" + $line.Replace([string][char]0x2019, [string][char]0x2019 * 2) + "'"
           "doubled quote parses: " + ((powershell.exe -NoProfile -Command "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $q.Length") -eq '5')
           powershell.exe -NoProfile -Command "'$line'.Length"; "single quote exit: $LASTEXITCODE"; exit 0
+      - name: Crash the page, look again
+        shell: pwsh
+        run: |
+          Set-Content crash.mjs @'
+          import { spawn } from 'node:child_process'
+          const exe = process.argv[2]; const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+          const p = spawn(exe, ['--remote-debugging-port=9334'], { stdio: 'ignore' }); await wait(15000)
+          const page = async () => (await (await fetch('http://127.0.0.1:9334/json/list')).json()).find((t) => t.type === 'page')
+          const call = async (method, params = {}) => { const t = await page(); const w = new WebSocket(t.webSocketDebuggerUrl); await new Promise((r) => (w.onopen = r))
+            const a = new Promise((r) => { w.onmessage = (m) => r(JSON.parse(m.data)); setTimeout(() => r(null), 4000) }); w.send(JSON.stringify({ id: 1, method, params })); const v = await a; w.close(); return v }
+          const text = async () => (await call('Runtime.evaluate', { expression: 'document.body.innerText.length' }))?.result?.result?.value
+          console.log('text before', await text()); await call('Page.crash'); await wait(5000)
+          const after = await text(); console.log('text after crash', after); p.kill(); process.exit(after > 100 ? 0 : 1)
+          '@
+          node crash.mjs "C:\Test Apps\O$([char]0x2019)Brien\Suite\RulZ AI Tools Suite.exe"
+          if ($LASTEXITCODE) { throw 'page did not come back' }
+      - name: A real Python environment
+        shell: pwsh
+        run: |
+          python -m venv .venv; Get-Content .venv\pyvenv.cfg; Test-Path .venv\Scripts\python.exe; py -3 --version; exit 0
