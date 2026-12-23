@@ -287,3 +287,34 @@ def test_list_runs_parses_a_status_file_once(tmp_path, monkeypatch):
     assert [r["name"] for r in jobs.list_runs(tmp_path)] == ["b"]
     (tmp_path / "b" / "status.json").unlink()
     assert jobs.list_runs(tmp_path) == []
+
+
+def test_keep_blocks_auto_measures_at_the_longest_sample(monkeypatch):
+    """Every place that measures or verifies the kept layers uses the longest sample's length, never past max_tokens."""
+    from types import SimpleNamespace as NS
+
+    import rulzllm.model as model_pkg
+    from rulzllm import train
+
+    def sample(n):
+        return NS(input_ids=range(n))
+
+    t = object.__new__(train.Trainer)
+    t.cfg = NS(data=NS(max_tokens=100), memory=NS(vram_limit_gb=None))
+    for tr, held, want in (([30, 60], [10], 60), ([30], [70], 70), ([100], [5], 100), ([300], [], 100), ([], [], 100)):
+        t.build = NS(train=[sample(n) for n in tr], held_out=[sample(n) for n in held])
+        assert t.calibration_tokens() == want
+    t.build = None
+    assert t.calibration_tokens() == 100
+
+    t.build = NS(train=[sample(60)], held_out=[])
+    card, asked = NS(verified=None), []
+    t.cards, t.copies, t.lora = [card], [], None
+    monkeypatch.setattr(t, "copy_on", lambda pos: NS(model=None, mem=None), raising=False)
+    monkeypatch.setattr(t, "_settle_card_calibration", lambda *a: None, raising=False)
+    monkeypatch.setattr(t, "capacity", lambda pos: 0, raising=False)
+    monkeypatch.setattr(train, "plan_kept_blocks", lambda *a, **kw: (0, {}))
+    monkeypatch.setattr(train, "free_cuda", lambda: None)
+    monkeypatch.setattr(model_pkg, "calibrate", lambda m, n, state=None: asked.append(n))
+    t._calibrate_card(0)
+    assert asked == [60]

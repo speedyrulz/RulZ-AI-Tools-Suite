@@ -226,7 +226,7 @@ def synthetic_step(model: nn.Module, state: MemoryState, sample_len: int, *, see
 
 
 def calibrate(model: nn.Module, sample_len: int, *, state: MemoryState | None = None) -> dict | None:
-    """Peak GPU memory of one forward + backward of a synthetic `sample_len` sample (the run's max_tokens) with the
+    """Peak GPU memory of one forward + backward of a synthetic `sample_len` sample (the run's longest) with the
     last 1 and the last 3 candidate layers keeping their activations; the trainer turns this into a kept count
     (rulzllm.common.checkpointing.choose_kept_blocks: peak_one + (k - 1) * per_block must fit the budget). The kept
     count is restored afterwards. CUDA only: on the CPU it returns None (nothing to measure). Needs LoRA injected (the
