@@ -519,6 +519,7 @@ class MainWindow(QMainWindow):
 
         self.info: VideoInfo | None = None
         self.dec: Decoder | None = None
+        self._shown_frame = None        # the decoded frame _show_current drew last
         self.mark_in: float | None = None
         self.mark_out: float | None = None
         # Screen transform = hflip^flip o rotate(rotation) o rotate(source flag).
@@ -1485,7 +1486,7 @@ class MainWindow(QMainWindow):
         self._video_token = None
         if self.dec:
             self.dec.close()
-            self.dec = None
+            self.dec = self._shown_frame = None
         self._close_end_view()
         self.player.stop()
         self.player.setSource(QUrl())
@@ -2089,6 +2090,7 @@ class MainWindow(QMainWindow):
         self.time_label.setText(f"{fmt_time(t - info.start_time)} / {fmt_time(info.duration)}")
         self.frame_label.setText(f"  frame {round((t - info.start_time) * info.fps)}")
         self._update_keyframe_label()
+        self._shown_frame = f
 
     def _render_frame(self, view: VideoView, f):
         """Draw a decoded frame in a view, scaled for the view's size."""
@@ -2243,9 +2245,9 @@ class MainWindow(QMainWindow):
     def _seek_and_show(self, t: float):
         """Seek, and draw the frame unless it is the one on screen already (mouse moves within one
         frame's width on the timeline)."""
-        shown = self.dec.current
         self._decoder_seek(t)
-        if self.dec.current is not shown:
+        # Not "did the decoder move": a seek that failed on the way moved it without a drawing.
+        if self.dec.current is not self._shown_frame:
             self._show_current()
 
     def _decoder_seek(self, t: float):

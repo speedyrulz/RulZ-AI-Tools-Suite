@@ -183,6 +183,29 @@ def test_a_move_within_one_frame_draws_nothing(window, video, monkeypatch):  # n
 
 
 @needs_ffmpeg
+def test_a_seek_after_a_failed_one_draws_the_frame_it_lands_on(window, video, monkeypatch):  # noqa: F811
+    """A read error halfway leaves the decoder on a frame that was never drawn."""
+    w = window
+    _open(w, video)
+    w.seek_to(0.4)
+    real, calls = Decoder._next_raw, []
+
+    def bad(dec):
+        calls.append(1)
+        if len(calls) == 5:
+            dec._gen.close()
+            raise OSError(5, "Input/output error")
+        return real(dec)
+
+    monkeypatch.setattr(Decoder, "_next_raw", bad)
+    with pytest.raises(OSError):
+        w.seek_to(1.0)
+    assert w.dec.time > 0.41 and w.timeline.position == pytest.approx(0.4, abs=1e-3)
+    w.seek_to(1.0)
+    assert w.timeline.position == pytest.approx(w.dec.time, abs=1e-6)
+
+
+@needs_ffmpeg
 def test_a_theme_switch_does_not_draw_the_frame_again(window, video, monkeypatch):  # noqa: F811
     w, before = window, theme.mode()
     _open(w, video)
