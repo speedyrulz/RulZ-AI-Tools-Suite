@@ -995,7 +995,7 @@ class MainWindow(QMainWindow):
     def _schedule_refresh(self):
         self.data_version += 1  # the scanner changed something
         self._update_undo_button()  # a regroup or folder removal there clears the undo history
-        ThumbLoader.instance().failed.clear()  # thumbnails that didn't exist yet may exist now
+        ThumbLoader.instance().retry_failed()  # thumbnails that didn't exist yet may exist now
         # Rebuilding the timeline is O(photos): while a scan runs, do it every few seconds at most.
         # The first refresh of a scan stays quick so newly found photos show up right away.
         interval = SCAN_REFRESH_MS if self.scanner.running and self._scan_stats is not None else REFRESH_MS

@@ -108,6 +108,7 @@ class ThumbLoader(QObject):
         self.cache_bytes = 0
         self.cache: OrderedDict[str, QPixmap] = OrderedDict()
         self.failed: set[str] = set()
+        self.forgotten = 0                               # goes up when a picture on screen may have to be read again
         self.pending: set[str] = set()
         self._outdated: set[str] = set()                 # invalidated while being read: that result is old
         # Queue shared with the pool threads (guarded by _lock): newest request first.
@@ -153,7 +154,14 @@ class ThumbLoader(QObject):
                 return key, path, fallback, max_side, self._seq + neg > STALE_AFTER
             return None
 
+    def retry_failed(self) -> None:
+        """Pictures that couldn't be read may be there now: they are asked for again when they are painted."""
+        if self.failed:
+            self.failed.clear()
+            self.forgotten += 1
+
     def invalidate(self, path: str) -> None:
+        self.forgotten += 1
         pm = self.cache.pop(path, None)
         if pm is not None:
             self.cache_bytes -= _cost(pm)

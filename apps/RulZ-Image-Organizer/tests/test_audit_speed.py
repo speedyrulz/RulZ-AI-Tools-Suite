@@ -696,13 +696,21 @@ def test_scrolling_paints_only_what_came_into_view(qapp):
     qapp.processEvents()
     heights, real = [], grid.paintEvent
     grid.paintEvent = lambda e: (heights.append(e.region().boundingRect().height()), real(e))
-    grid.verticalScrollBar().setValue(48)
+    grid.verticalScrollBar().setValue(1)  # (paints everything when pictures were forgotten before)
+    qapp.processEvents()
+    heights.clear()
+    grid.verticalScrollBar().setValue(49)
     qapp.processEvents()
     scrolled = grid.viewport().grab().toImage()
     assert heights and heights[0] <= 60, heights
     grid.viewport().update()
     qapp.processEvents()
     assert grid.viewport().grab().toImage() == scrolled
+    ThumbLoader.instance().retry_failed()  # a picture on screen may be there now: the next scroll asks for all of them
+    heights.clear()
+    grid.verticalScrollBar().setValue(97)
+    qapp.processEvents()
+    assert heights[0] == grid.viewport().height()
     grid.close()
 
 

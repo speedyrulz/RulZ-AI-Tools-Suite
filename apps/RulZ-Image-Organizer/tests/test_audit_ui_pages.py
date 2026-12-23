@@ -52,11 +52,11 @@ def _library(window, tmp_path, n=30):
     db.x("INSERT INTO people(id,name,created_at) VALUES(1,'Mom',0),(2,'Dad',0)")
     for i in range(n):
         if i % 2 == 0:
-            db.x("INSERT INTO faces(photo_id,person_id,expression,expr_conf,attrs_done,body_done,score) "
-                 "VALUES(?,1,?,0.9,1,1,0.9)", (i + 1, "happy" if i % 4 == 0 else "neutral"))
+            db.x("INSERT INTO faces(photo_id,person_id,expression,expr_conf,attrs_done,body_done,score,x,y,w,h) "
+                 "VALUES(?,1,?,0.9,1,1,0.9,.1,.1,.2,.2)", (i + 1, "happy" if i % 4 == 0 else "neutral"))
         if i % 3 == 0:
-            db.x("INSERT INTO faces(photo_id,person_id,expression,expr_conf,attrs_done,body_done,score) "
-                 "VALUES(?,2,'neutral',0.9,1,1,0.9)", (i + 1,))
+            db.x("INSERT INTO faces(photo_id,person_id,expression,expr_conf,attrs_done,body_done,score,x,y,w,h) "
+                 "VALUES(?,2,'neutral',0.9,1,1,0.9,.6,.1,.2,.2)", (i + 1,))
     db.conn.commit()
     window.data_changed()
 
