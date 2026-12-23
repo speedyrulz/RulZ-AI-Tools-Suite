@@ -132,7 +132,7 @@ class _Connection(QObject):
         socket.flush()
         # A flushing hang-up: the reply is written first. The linger timer cuts a client that never reads.
         self.timer.timeout.disconnect(self._on_timeout)
-        self.timer.timeout.connect(socket.abort)
+        self.timer.timeout.connect(self._cut)
         self.timer.start(LINGER_MS)
         socket.disconnectFromServer()
 
@@ -148,6 +148,10 @@ class _Connection(QObject):
         self.timer.stop()
         self.socket.abort()
         self._release()
+
+    def _cut(self):
+        # Not timeout.connect(socket.abort): PySide keeps a little memory for good for each such connect.
+        self.socket.abort()
 
     def _release(self):
         if self.owner.forget(self):
