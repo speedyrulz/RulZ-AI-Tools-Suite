@@ -87,13 +87,19 @@ shift
 goto args
 :args_done
 set "SAVED="
-if not defined PORT for /f "delims=" %%p in ('2^>nul "%VENV%\Scripts\python.exe" -c "from rulz_optimizer import settings; print(settings.get().port or 8775)"') do set "SAVED=%%p"
+set "ASK="
+if not defined PORT set ASK=1
+if not defined LISTEN set ASK=1
+rem one Python call reads both saved values; what the arguments gave is kept
+if defined ASK for /f "tokens=1,*" %%p in ('2^>nul "%VENV%\Scripts\python.exe" -c "from rulz_optimizer import settings; s = settings.get(); print(s.port or 8775, s.host or '127.0.0.1')"') do (
+    if not defined PORT set "SAVED=%%p"
+    if not defined LISTEN set "LISTEN=%%q"
+)
 if defined SAVED (
     set "PORT=%SAVED%"
     set ARGS=%ARGS% --port %SAVED%
 )
 if not defined PORT set "PORT=8775"
-if not defined LISTEN for /f "delims=" %%h in ('2^>nul "%VENV%\Scripts\python.exe" -c "from rulz_optimizer import settings; print(settings.get().host or '127.0.0.1')"') do set "LISTEN=%%h"
 
 rem Tray mode needs pythonw.exe, rulz_tray.py and pystray + Pillow in the venv (an install from before pystray was
 rem added keeps the console until the next dependency install).

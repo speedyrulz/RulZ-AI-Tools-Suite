@@ -55,10 +55,6 @@ class DatasetScan:
     def image_count(self) -> int:
         return len(self.images)
 
-    @property
-    def has_captions(self) -> bool:
-        return self.captions_ok()
-
 
 # RuntimeError: Pillow's AVIF decoder on a damaged file.
 _IMAGE_ERRORS = (OSError, ValueError, SyntaxError, RuntimeError, Image.DecompressionBombError, UnidentifiedImageError)
@@ -125,9 +121,9 @@ def _read_image(path: Path, caption_ext: str):
         return None, exc
 
 
-def scan(folders: list[Path], trigger: str | None = None, caption_ext: str = '.txt') -> DatasetScan:
-    """trigger is not used: whether it fits the captions is checked where it is shown (trigger_warning), because it can
-    be changed after the scan."""
+def scan(folders: list[Path], *, caption_ext: str = '.txt') -> DatasetScan:
+    """Read the images, videos and captions of the folders. Whether a trigger word fits the captions is checked where it
+    is shown (trigger_warning), because it can be changed after the scan."""
     images, videos, duplicates, small, warnings, hashes = [], [], [], [], [], {}
     seen = set()
     # Decoding dominates the time, so the images of a folder are read by a few threads; the results are used here in

@@ -50,6 +50,14 @@ def kill_tree(proc: subprocess.Popen) -> None:
         pass
 
 
+def own_group(windows: bool) -> dict:
+    """The Popen options that put the command in its own process group (a new session on POSIX), so kill_tree reaches
+    all of it."""
+    if windows:
+        return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+    return {"start_new_session": True}
+
+
 def _reader(stream, chunks: list[bytes]) -> None:
     try:
         while True:
@@ -72,13 +80,8 @@ def run_capture(args: list[str], cwd: str | os.PathLike | None = None, timeout: 
     On a timeout the whole process tree is killed, returncode is None and the partial output is returned.
     Raises OSError when the command cannot be started (like subprocess.run).
     """
-    kwargs: dict = {}
-    if IS_WINDOWS:
-        kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-    else:
-        kwargs["start_new_session"] = True
     proc = subprocess.Popen(args, cwd=None if cwd is None else str(cwd), env=env, stdin=subprocess.DEVNULL,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs)
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, **own_group(IS_WINDOWS))
     out_chunks: list[bytes] = []
     err_chunks: list[bytes] = []
     threads = [threading.Thread(target=_reader, args=(proc.stdout, out_chunks), daemon=True),

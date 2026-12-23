@@ -24,16 +24,9 @@ GAP_HEADINGS = {"guess": "Guesses", "reported": "Only reported", "disputed": "Di
 
 
 def setting_rows(k: Any, model_id: str, settings_map: dict) -> list[tuple[str, str, str, str, str]]:
-    from .. import knowledge as kmod
-
     rows = []
     for key, s in settings_map.items():
-        srcs = []
-        for sid in s.sources:
-            try:
-                srcs.append(kmod.source_text(k, model_id, sid))
-            except Exception:  # noqa: BLE001
-                srcs.append(sid)
+        srcs = common.source_texts(k, model_id, s.sources)
         value = common.fmt_value(s.value) + (f" ({s.op})" if s.op else "")
         rows.append((key, value, s.why or "", s.confidence, "; ".join(srcs)))
     return rows
@@ -107,13 +100,7 @@ def build(state: AppState) -> None:
                             common.settings_table(setting_rows(knowledge, m.id, rule.set))
             if m.evaluate:
                 with common.section("How to evaluate", "visibility"):
-                    for key, val in m.evaluate.items():
-                        if isinstance(val, list):
-                            ui.label(f"{key}:").classes("text-sm font-semibold")
-                            for v in val:
-                                ui.label(f"- {v}").classes("text-sm")
-                        else:
-                            ui.label(f"{key}: {val}").classes("text-sm")
+                    common.evaluate_lines(m.evaluate)
             flaws = list(m.flaws) + list(knowledge.general_flaws)
             if flaws:
                 with common.section("Known flaws and fixes", "build_circle"):
@@ -170,20 +157,10 @@ def build(state: AppState) -> None:
         overview_box.clear()
         with overview_box:
             ui.label("All models").classes("text-sm font-semibold")
-            with ui.element("table").classes("rz-set-table"):
-                with ui.element("thead"):
-                    with ui.element("tr"):
-                        for head in ("Model", "Guess", "Reported", "Disputed", "Measured", "Newest source"):
-                            with ui.element("th"):
-                                ui.label(head)
-                with ui.element("tbody"):
-                    for mg in gaps_mod.all_gaps(knowledge, date.today()):
-                        cells = (mg.name, mg.counts.get("guess", 0), mg.counts.get("reported", 0),
-                                 mg.counts.get("disputed", 0), mg.measured, mg.newest_source or "none")
-                        with ui.element("tr"):
-                            for cell in cells:
-                                with ui.element("td"):
-                                    ui.label(str(cell))
+            common.simple_table(("Model", "Guess", "Reported", "Disputed", "Measured", "Newest source"),
+                                [(mg.name, mg.counts.get("guess", 0), mg.counts.get("reported", 0),
+                                  mg.counts.get("disputed", 0), mg.measured, mg.newest_source or "none")
+                                 for mg in gaps_mod.all_gaps(knowledge, date.today())])
 
     show_overview()
 

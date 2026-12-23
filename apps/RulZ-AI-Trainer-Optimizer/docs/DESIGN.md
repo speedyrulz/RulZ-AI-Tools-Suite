@@ -271,6 +271,8 @@ def load(root: Path | None = None) -> Knowledge          # raises KnowledgeError
 def validate(k: Knowledge, trainer_keys: set[str]) -> list[str]   # problems: unknown TrainConfig keys,
     # unknown source ids, bad confidence, unknown arch ids, `when` keys not in Conditions
 def source_text(k: Knowledge, model_id: str, source_id: str) -> str  # "banodoco Discord #x, 2026-10, 4 people"
+def load_yaml(text: str)                       # yaml.safe_load with the fast C loader when PyYAML has it; use it for
+    # every config.yaml (a trainer config takes about 5 ms instead of 40)
 
 # dataset_scan.py
 @dataclass class ImageInfo: path: Path; width: int; height: int; mp: float; caption: str | None
@@ -280,8 +282,9 @@ def source_text(k: Knowledge, model_id: str, source_id: str) -> str  # "banodoco
     small: list[Path]                        # shortest side < 512
     trigger_found: str | None                # the most common first caption token if it is in >= 60% captions
     warnings: list[str]
-    @property image_count: int; has_captions: bool (>= 80% captioned)
-def scan(folders: list[Path], trigger: str | None = None, caption_ext: str = ".txt") -> DatasetScan
+    @property image_count: int
+    def captions_ok(...) -> bool             # >= 80% captioned, counted as the model reads captions
+def scan(folders: list[Path], *, caption_ext: str = ".txt") -> DatasetScan
     # images: .png .jpg .jpeg .webp .bmp; videos: .mp4 .mov .mkv .webm; recursive (os.walk) over every sub-folder,
     # skipping hidden folders and files (a leading dot) and excluded_by_look; PIL only
 
@@ -330,10 +333,11 @@ def load_trainer_config(path: Path) -> dict                # lenient read of a t
 @dataclass class Checkpoint: path: Path; step: int | None; kind: str   # "periodic" | "final" | "best" | "best_face"
                                                                         # | "best_body" | "racer"
 @dataclass class Run: path: Path; job: str; arch: str | None; config: dict; status: dict; probes: list[ProbePoint];
-    checkpoints: list[Checkpoint]; probe_images: dict[int, list[Path]]; samples: list[Path];
+    checkpoints: list[Checkpoint]; samples: list[Path];
     lr_series: list[tuple[int, float]]; loss_series: list[tuple[int, float]]; errors: list[str];
     finished: bool; race: dict | None; probe_images_by_racer: dict[tuple[str, int], list[Path]]
-    # probe_images mixes the racers' images of one step; probe_images_by_racer is {(racer, step): images}
+    # probe_images_by_racer is {(racer, step): images}; read it with probe_images_of
+def vast_home() -> Path                          # RULZ_VAST_HOME, else ~/.rulz_vast
 def find_runs(roots: list[Path]) -> list[Path]   # folders holding config.yaml plus status.json or likeness.jsonl
 def default_roots(trainer_dir: Path | None) -> list[Path]   # <trainer>/output, pulled_roots(), ~/.rulz_vast/fleet/runs
 def pulled_roots() -> list[Path]   # the Fleet download folders (pulls_dir, pulls_roots, ~/.rulz_vast/runs) and each <instance> folder in them
@@ -349,7 +353,7 @@ def data_age_text(seconds: float) -> str    # "just now" (<60 s), "3 min ago", "
 
 # diagnose.py
 @dataclass class Finding: symptom: str; detail: str; evidence: dict; severity: str  # "info" | "warn" | "bad"
-@dataclass class Proposal: symptom: str; fix: Fix; source_model: str | None   # None = general.yaml
+@dataclass class Proposal: symptom: str; fix: Fix; alternative_of: int | None; step_round_to: int | float | None
 def detect(run: Run) -> list[Finding]            # metric symptoms only (see list above); thresholds as module
                                                  # constants with a comment each
 LIVE_SYMPTOMS = ("peaked_early", "nan_or_diverged", "out_of_memory", "lr_collapsed"); LIVE_MIN_PROBES_AFTER_PEAK = 2
@@ -454,7 +458,8 @@ def record_export(job, parent: Run, proposals, chosen: list[int], config_path, n
     # appends one line for the ticked proposals; raises OSError when the log cannot be written
 def find_parent(job, path=None) -> ExportRecord | None   # newest line for the job; reads the last 5 MiB; bad lines skipped
 def locate_parent_run(record, candidates=()) -> Path | None   # record.parent_path while it holds a run, else the first
-    # candidate folder named like, or with job_name equal to, the parent job
+    # candidate folder named like, or with job_name equal to, the parent job (a config that does not hold a plain job
+    # name anywhere in its text is not parsed)
 def compare(parent: Run, child: Run, record=None) -> Comparison
     # verdict "Better: ..." / "Worse: ..." when |delta combined| >= max(4, half the widest seed spread of the two best
     # points), "Too close to call: ...", or a plain line for no probes / different scales; " The new run is still going."
@@ -466,8 +471,8 @@ def compare(parent: Run, child: Run, record=None) -> Comparison
 @dataclass class Estimate: seconds: float | None; runs_used: int; matched: bool; cost_low: float | None;
     cost_high: float | None; text: str; notes: list[str]
 def run_speeds(roots: list[Path], arch_of: dict | None = None) -> list[RunSpeed]   # from the training clock in each
-    # run's status.json (RulZ AI Trainer 4.10.0+, clock v1); partial, shared or unreadable clocks are skipped; cached
-    # by (path, mtime, size). model_arch auto (or none): arch_of[status.json run_id] (yourruns.arch_map), else left out;
+    # run's status.json (RulZ AI Trainer 4.10.0+, clock v1); partial, shared or unreadable clocks are skipped; cached,
+    # one entry per run, until its status.json or config.yaml changes. model_arch auto (or none): arch_of[status.json run_id] (yourruns.arch_map), else left out;
     # the mapping is applied after the cache
 def estimate(arch, steps, resolution, batch_size, target, speeds, instances=None, model_name=None) -> Estimate
     # median seconds per step of earlier runs of the model (the target's own kind first, same resolution and batch size
@@ -482,8 +487,9 @@ def folder_run_key(folder, started) -> str       # folder_key + "@" + int(starte
     # the folder; folder_key alone without a finite number
 def split_run_key(key) -> tuple[str, int | None] # (folder part, time) of a folder_run_key: digits after the LAST "@"
     # of a "folder:" key (a path may hold "@"); (key, None) for any other key
-def run_id_of(folder) -> str | None              # run_id in the folder's status.json (= the history record id); a
+def status_run_id(status) -> str | None          # run_id of a parsed status.json (= the history record id); a
     # true / false run_id is none
+def run_id_of(folder) -> str | None              # the same, read from the folder's status.json
 def config_time(folder) -> float | None          # mtime (s) of the folder's config.yaml: a folder mark's "started"
 def set_mark(key, mark | None, *, folder='', job='', started=None, path=None, replaces=None) -> None   # key: the
     # history run id when known, else folder_run_key(folder, config_time); None clears; replaces: an older key holding
@@ -499,8 +505,8 @@ COPYABLE = ('optimizer', 'learning_rate', 'lr_scheduler', 'lr_min_factor', 'warm
             'lora_plus_ratio', 'automagic_lr_reset', 'automagic_lr_reset_to', 'lora_ema', 'max_grad_norm')   # copied together, never
             # alone; equal to _trainer_helper.COPYABLE
 MARK_ORDER = {'good': 0, 'ok': 1, None: 2, 'bad': 3}; MIN_VOTES = 2; NEUTRAL_SHARE = 0.5; YOUR_RUN = 'your_run'
-@dataclass class YourRun: id; job; arch; state; started; mark; best (dict | None); wins; losses; ties; config;
-    subject; job_dir; scoring (face_model, body_score, 'face' | 'face+body' | '' without a best point); reason
+@dataclass class YourRun: id; job; started; mark; best (dict | None); wins; losses; ties; config;
+    subject; scoring (face_model, body_score, 'face' | 'face+body' | '' without a best point); reason
     # comparisons / share (None under MIN_VOTES)
 @dataclass class Evidence: model_id; subject; runs (same model AND subject, ranked); other_subject (count of runs of
     another known subject; runs without a known subject are counted nowhere); best: YourRun | None; reason

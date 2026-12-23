@@ -12,6 +12,11 @@ from .trainer_keys import ARCH_NAMES
 _YAML_LOADER = getattr(yaml, 'CSafeLoader', yaml.SafeLoader)
 
 
+def load_yaml(text):
+    """Parse YAML text with the fast loader (the same data as yaml.safe_load)."""
+    return yaml.load(text, Loader=_YAML_LOADER)
+
+
 class KnowledgeError(Exception):
     pass
 
@@ -193,7 +198,7 @@ def _flaws(data):
 
 def _read(path):
     try:
-        value = yaml.load(path.read_text(encoding='utf-8'), Loader=_YAML_LOADER)
+        value = load_yaml(path.read_text(encoding='utf-8'))
         if not isinstance(value, dict):
             raise ValueError('root must be a mapping')
         return value

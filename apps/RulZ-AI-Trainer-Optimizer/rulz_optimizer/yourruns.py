@@ -53,8 +53,6 @@ _NOT_SUBJECT = re.compile(r'[^a-z0-9_]+')  # what a subject loses, as recommend(
 class YourRun:
     id: str
     job: str
-    arch: str
-    state: str
     started: float | None
     mark: str | None
     best: dict | None  # {"face", "body", "combined", "step"} on the common scale, or None
@@ -63,7 +61,6 @@ class YourRun:
     ties: int = 0
     config: dict = field(default_factory=dict)  # the COPYABLE keys (+ trigger_word, face_model, body_score) it has
     subject: str = ''
-    job_dir: str = ''
     scoring: tuple = ()  # (face_model, body_score, 'face' | 'face+body' | ''): compared by score only inside one
     reason: str = ''  # set on Evidence.best: why it is the best
 
@@ -315,10 +312,9 @@ def evidence(history: dict, marks: dict, model_id: str, subject: str) -> Evidenc
             votes = [v for v in (e.get('votes') or []) if isinstance(v, dict)]
             mark = _mark_of(e, marks, folders, run_marks)
             trigger = e.get('trigger') or config.get('trigger_word')
-            run = YourRun(str(e['id']), str(e.get('job') or ''), model_id, str(e.get('state') or ''),
-                          _number(e.get('started')), mark, best, config=dict(config),
-                          subject=subject_of(trigger, list(e.get('datasets') or [])),
-                          job_dir=str(e.get('job_dir') or ''), scoring=_scoring(config, best))
+            run = YourRun(str(e['id']), str(e.get('job') or ''), _number(e.get('started')), mark, best,
+                          config=dict(config), subject=subject_of(trigger, list(e.get('datasets') or [])),
+                          scoring=_scoring(config, best))
             candidates.append((run, votes))
         except Exception:  # noqa: BLE001 - an odd entry is skipped
             continue
