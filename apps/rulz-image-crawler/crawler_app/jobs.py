@@ -42,6 +42,7 @@ MMPROJ_FILE = f"{MODEL_NAME}.mmproj-f16.gguf"
 SERVER_CONTEXT = 8192
 SERVER_PARALLEL = 2  # LLAMA_PARALLEL of the engine stays at its default, the same number
 SERVER_KV_TYPE = "q8_0"
+VISION_SIDE = 46  # llama-server's own largest picture for this model: 46 x 46 tokens (1472 px)
 VRAM_MB = 11800  # about 11.5 GB with these flags
 LOAD_WAIT_S = 900  # the longest wait for the model to load
 
@@ -62,6 +63,19 @@ def server_args(model: Path, mmproj: Path, port: int) -> list[str]:
     return ["-m", str(model), "--mmproj", str(mmproj), "-ngl", "99", "-fa", "on", "--jinja",
             "-c", str(SERVER_CONTEXT), "--parallel", str(SERVER_PARALLEL), "-ctk", SERVER_KV_TYPE, "-ctv", SERVER_KV_TYPE,
             "--host", "127.0.0.1", "--port", str(port)]
+
+
+def server_env(env: dict[str, str], max_edge: int) -> dict[str, str]:
+    """`env` with room in VRAM for the pictures the engine sends (at most max_edge px, one token per 32x32 px) instead
+    of up to 1472x1472 px (start_llama_server.ps1 sets the same). Left alone when the user set a largest size, or a
+    smallest one: the two together change the resizing. In the environment, not as a flag: a llama-server too old to
+    know it ignores it. LLAMA_ARG_CACHE_RAM=0 would save RAM too, but made searches with three descriptions 30% slower."""
+    env = dict(env)
+    side = -(-max_edge // 32)
+    own = env.get("LLAMA_ARG_IMAGE_MAX_TOKENS") or env.get("LLAMA_ARG_IMAGE_MIN_TOKENS")
+    if side < VISION_SIDE and not own:  # else its own limit: never shrink a picture
+        env["LLAMA_ARG_IMAGE_MAX_TOKENS"] = str(side * side)
+    return env
 
 
 def find_server() -> tuple[str, list[str]] | None:
@@ -186,7 +200,9 @@ class _ModelServer:
 
     def start(self) -> None:
         model, mmproj = model_files()
-        env = dict(os.environ)
+        from image_detection.config import Settings
+
+        env = server_env(dict(os.environ), Settings().max_edge)
         if self.path:
             env["PATH"] = os.pathsep.join([*self.path, env.get("PATH", "")])
         try:
