@@ -1,4 +1,5 @@
 name: Temporary setup test of five apps
+# Compares the setups built for this commit with the published ones.
 on:
   push:
     branches: [claude/beautiful-pasteur-bypq9m]
