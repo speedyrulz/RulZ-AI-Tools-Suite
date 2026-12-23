@@ -6,7 +6,7 @@ import rehypeKatex from 'rehype-katex'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import { cn } from '../../lib/format'
-import { liveBlocks } from '../../lib/mdBlocks'
+import { liveBlocks, liveCodeHead } from '../../lib/mdBlocks'
 
 /**
  * Models often write LaTeX as \( … \) and \[ … \]; remark-math only knows $ and $$.
@@ -36,9 +36,36 @@ function highlight(code: string, lang: string | undefined, live = false): string
   return code.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]!)
 }
 
+const CodeHtml = memo(function CodeHtml({ code, lang, live = false }: { code: string; lang?: string; live?: boolean }) {
+  const html = useMemo(() => highlight(code, lang, live), [code, lang, live])
+  return <code className="hljs" dangerouslySetInnerHTML={{ __html: html }} />
+})
+
+/**
+ * Code that is still being written: highlighting all of it again for every few words took longer the longer it got (0.1 s
+ * at 900 lines). Only the end is; what comes before it follows a couple of thousand characters at a time (liveCodeHead).
+ * The colours of the end can be off meanwhile, inside a long comment say; the finished block is highlighted in one piece.
+ */
+function LiveCode({ code, lang }: { code: string; lang?: string }) {
+  const [head, setHead] = useState('')
+  const now = liveCodeHead(code, head)
+  if (now !== head) setHead(now)
+  if (!now) return <CodeHtml code={code} lang={lang} live />
+  // Plain blocks around them: the code itself stays inline, or its lines get another height than in the finished block.
+  return (
+    <>
+      <div>
+        <CodeHtml code={now} lang={lang} live />
+      </div>
+      <div>
+        <CodeHtml code={code.slice(now.length)} lang={lang} live />
+      </div>
+    </>
+  )
+}
+
 export function CodeBlock({ code, lang, live = false }: { code: string; lang?: string; live?: boolean }) {
   const [copied, setCopied] = useState(false)
-  const html = useMemo(() => highlight(code, lang, live), [code, lang, live])
   return (
     <div className="group/code my-3 overflow-hidden rounded-lg border border-border bg-code">
       <div className="flex items-center justify-between border-b border-border px-3 py-1 text-[11px] text-faint">
@@ -56,7 +83,7 @@ export function CodeBlock({ code, lang, live = false }: { code: string; lang?: s
         </button>
       </div>
       <pre className="m-0 overflow-x-auto p-3 font-mono text-[12.5px] leading-relaxed">
-        <code className="hljs" dangerouslySetInnerHTML={{ __html: html }} />
+        {live ? <LiveCode code={code} lang={lang} /> : <CodeHtml code={code} lang={lang} />}
       </pre>
     </div>
   )
