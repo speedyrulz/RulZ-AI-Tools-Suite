@@ -531,8 +531,9 @@ The engine destroys the machine in every ordinary ending, then asks vast.ai whet
 - **The run ends,** with a report or with an error.
 - **A cap is reached:** the spend cap, or the time cap. The run stops and the machine is destroyed.
 - **The machine dies during the job** (0.33.1): when it stops answering, the engine asks vast.ai about it. If vast.ai says that
-  it is down, or it runs but has not answered for about ten minutes, the run ends as failed and the machine is destroyed.
-  A short drop, or this PC being offline, does not end the run.
+  it stopped or is gone, the run ends as failed within minutes and the machine is destroyed. If vast.ai says that it runs, or
+  that its host is offline, that happens after about 30 minutes without an answer. A shorter drop, or this PC being
+  offline, does not end the run.
 - **Cancel** sends one interrupt and the engine destroys the machine. If the request to rent is still waiting for
   vast.ai's answer, Cancel waits for it (up to two minutes), so that a machine whose number nobody learned is not left
   behind. The app never kills the engine, because that would skip the destroy.

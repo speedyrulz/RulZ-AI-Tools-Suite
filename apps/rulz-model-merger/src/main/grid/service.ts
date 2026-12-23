@@ -1587,7 +1587,12 @@ export class GridService extends EventEmitter {
     if (this.jobs.some((c) => c.job.id === id && c.job.status === 'running')) throw new Error('This grid is still running. Cancel it first.')
     const blocked = this.d.deleteBlocked?.(id) ?? null
     if (blocked) throw new Error(blocked)
-    await this.d.trashItem(dir)
+    // A folder deleted outside the app is nothing to move to the bin; the sweep only has to leave the list.
+    const missing = await stat(dir).then(
+      () => false,
+      (e: NodeJS.ErrnoException) => e.code === 'ENOENT'
+    )
+    if (!missing) await this.d.trashItem(dir)
     this.jobs = this.jobs.filter((c) => c.job.id !== id)
   }
 }

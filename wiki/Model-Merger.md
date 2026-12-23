@@ -454,7 +454,7 @@ Runs a measurement on a GPU rented on vast.ai, for a model too large for your ow
 
 - when the run ends, with a report or an error;
 - when the spend cap or the time cap is reached;
-- when the machine dies during the job (0.33.1): vast.ai says it is down, or it has not answered for about ten minutes;
+- when the machine dies during the job (0.33.1): vast.ai says it stopped or is gone, or it has not answered for about 30 minutes;
 - on **Cancel**, and when you close the app (the app waits up to ten minutes for it).
 
 The app never kills the engine, because that would skip the destroy.
@@ -703,8 +703,8 @@ Notes on the app's own server: GPU numbers, custom node packs, memory, extra opt
 ## Recent versions
 
 - **0.33.1:** Fixes from an audit.
-  - **Rentals:** a rented machine that dies during a measurement is given up and destroyed within minutes, not at the time or
-    spend cap. A model file whose download stopped early is refused before anything is built, uploaded or rented.
+  - **Rentals:** a rented machine that dies during a measurement is given up and destroyed (within minutes when vast.ai says it
+    stopped, after about 30 minutes when it only does not answer), not at the time or spend cap. A model file whose download stopped early is refused before anything is built, uploaded or rented.
   - **Cancel:** cancelling a merge no longer ends it as failed with "Interrupted", which also stopped the queue.
   - **Sweeps:** one lost answer of the server no longer ends the sweep. A sweep whose folder you deleted yourself can be
     removed from the list.
