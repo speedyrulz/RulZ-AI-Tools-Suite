@@ -1,6 +1,7 @@
 """Helpers for talking to WSL through ``wsl.exe``."""
 from __future__ import annotations
 
+import os
 import re
 
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal
@@ -40,6 +41,16 @@ def clean_windows_path(path: str) -> str:
         if entry and not _BROKEN_PATH_ENTRY.match(entry):
             kept.append(entry)
     return ";".join(kept)
+
+
+def environment() -> dict[str, str]:
+    """The environment for a wsl.exe started with ``subprocess`` (a new dictionary each time)."""
+    env = dict(os.environ)
+    env["WSL_UTF8"] = "1"
+    for name in list(env):
+        if name.upper() == "PATH":
+            env[name] = clean_windows_path(env[name])
+    return env
 
 
 def process_environment() -> QProcessEnvironment:

@@ -17,6 +17,14 @@ from PySide6.QtCore import QObject, QProcess, QTimer, Signal
 _QUERY = "index,uuid,name,pci.bus_id,memory.used,memory.total,utilization.gpu,temperature.gpu"
 
 
+def without_vendor(name: str) -> str:
+    """"NVIDIA GeForce RTX 4090" as "RTX 4090"."""
+    for prefix in ("NVIDIA GeForce ", "NVIDIA "):
+        if name.startswith(prefix):
+            return name[len(prefix):]
+    return name
+
+
 @dataclass(frozen=True)
 class GpuInfo:
     index: int            # nvidia-smi index (PCI bus order)
@@ -30,11 +38,7 @@ class GpuInfo:
 
     @property
     def short_name(self) -> str:
-        name = self.name
-        for prefix in ("NVIDIA GeForce ", "NVIDIA "):
-            if name.startswith(prefix):
-                return name[len(prefix):]
-        return name
+        return without_vendor(self.name)
 
     @property
     def memory_text(self) -> str:

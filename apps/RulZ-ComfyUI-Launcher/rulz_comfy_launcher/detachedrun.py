@@ -194,8 +194,16 @@ def build_helper_script(run_dir: str, token: str, tail_lines: int | None, pid: i
         "fi",
         'case "$RCL_P" in ""|*[!0-9]*) RCL_P=0 ;; esac',
         "printf 'rcl-pid %s %s %s\\n' \"$RCL_P\" \"$RCL_S\" \"$RCL_BO\" >&2",
-        'while [ "$RCL_P" != 0 ] && [ -n "$RCL_S" ] && [ "$RCL_BO" = "$RCL_B" ] '
-        '&& [ "$(' + _START_TIME.format(pid="$RCL_P") + ')" = "$RCL_S" ]; do sleep 1; done',
+        # What _START_TIME reads (the 20th word after the process name), with bash alone: this runs every second
+        # as long as the server does, and sed and cut would be about four new processes each time.
+        "rcl_same() {",
+        "  local s",
+        '  IFS= read -r s 2>/dev/null < "/proc/$RCL_P/stat" || return 1',
+        "  s=${s##*) }",
+        "  set -- $s",
+        '  [ "${20}" = "$RCL_S" ]',
+        "}",
+        'while [ "$RCL_P" != 0 ] && [ -n "$RCL_S" ] && [ "$RCL_BO" = "$RCL_B" ] && rcl_same; do sleep 1; done',
         "sleep 1",   # the last lines of the log reach tail first
         'kill "$RCL_T" 2>/dev/null',
         'wait "$RCL_T" 2>/dev/null',
@@ -401,6 +409,9 @@ class DetachedRecords:
         entry = self.servers.get(profile_id)
         if entry is None:
             return
+        if (self._blocked is None and not self.save_error
+                and all(name in entry and entry[name] == value for name, value in fields.items())):
+            return   # already in the file (a re-attach reports what the record says)
         entry.update(fields)
         self.save()
 
