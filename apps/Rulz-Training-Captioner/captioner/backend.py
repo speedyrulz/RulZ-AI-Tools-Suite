@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QImageReader, QPainter
 
-from . import check, folder_settings, placeholders, video, winjob
+from . import check, decode_gate, folder_settings, placeholders, video, winjob
 from .config import VIDEO_SYSTEM, VIDEO_USER
 from .lazy_requests import requests
 
@@ -149,8 +149,14 @@ class ServerManager:
     def server_env(env_over):
         """Environment for one llama-server. The GPU list in Settings uses nvidia-smi's numbering (PCI
         bus order), but CUDA numbers the fastest card first unless CUDA_DEVICE_ORDER says otherwise, so
-        on mixed cards CUDA_VISIBLE_DEVICES=1 could pick nvidia-smi's GPU 0."""
+        on mixed cards CUDA_VISIBLE_DEVICES=1 could pick nvidia-smi's GPU 0.
+
+        llama-server copies every finished prompt into RAM, up to 8 GB per server, in case the same one comes back.
+        Each image makes a new one, so here the copies only pile up (the start all prompts share is still reused).
+        Said in the environment and not as an argument: a build from before the option ignores it instead of failing
+        to start, and --cache-ram in the extra arguments, or the user's own variable, still wins."""
         env = dict(os.environ)
+        env.setdefault("LLAMA_ARG_CACHE_RAM", "0")
         env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
         env.update(env_over)
         return env
@@ -346,10 +352,11 @@ def encode_image(path, max_side):
     r = QImageReader(path)
     r.setAutoTransform(True)
     sz = r.size()  # stored size; the EXIF rotation is applied after scaling, so the long side still matches
+    scaled = None
     if sz.isValid() and max(sz.width(), sz.height()) > max_side:
-        sz.scale(max_side, max_side, Qt.KeepAspectRatio)
-        r.setScaledSize(sz)  # decoders like JPEG scale while decoding: far less work than a full decode
-    img = r.read()
+        scaled = sz.scaled(max_side, max_side, Qt.KeepAspectRatio)
+        r.setScaledSize(scaled)  # decoders like JPEG scale while decoding: far less work than a full decode
+    img = decode_gate.read(r, sz, scaled)
     if img.isNull():
         raise RuntimeError("Could not read image: " + r.errorString())
     if max(img.width(), img.height()) > max_side:
