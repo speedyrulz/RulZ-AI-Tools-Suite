@@ -383,6 +383,31 @@ def test_mount_twice_is_refused(world):
         api.mount(world.app, world.hooks, dist_dir=world.tmp / "dist")
 
 
+# ---------------------------------------------------------------- the address itself (5.0.0)
+
+
+def test_the_address_opens_the_new_ui(tmp_path):
+    """/ opens the new UI; the classic page where the new one cannot be shown (a Host it refuses, no build)."""
+    def go(dist, host=None):
+        app = FastAPI()
+        api.mount(app, api.Hooks(version="v", job=JobState(job_file=tmp_path / "j.json"),
+                                 history_root=lambda: tmp_path), dist_dir=dist, names=set(), classic="/classic")
+        r = TestClient(app, base_url=BASE, client=HERE).get("/", headers={"host": host} if host else {},
+                                                            follow_redirects=False)
+        assert r.status_code == 307 and "no-store" in r.headers["cache-control"]
+        return r.headers["location"]
+
+    dist = make_dist(tmp_path)
+    assert go(dist) == "/app/"
+    assert go(dist, "trainer.example.com") == "/classic"
+    assert go(tmp_path / "not-built") == "/classic"
+
+
+def test_webui_serves_the_classic_page_at_classic():
+    src = (ROOT / "webui.py").read_text(encoding="utf-8")
+    assert '@ui.page("/classic"' in src and '@ui.page("/",' not in src and 'classic="/classic")' in src
+
+
 # ---------------------------------------------------------------- on NiceGUI's own app
 
 

@@ -2,7 +2,7 @@
 
 ![An open dataset: each picture with its Face ref / Body ref / Baseline ticks and its caption](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/RulzTrainer/docs/screenshots/07-dataset.png)
 
-Since 4.103.0 the new UI (*Try the new UI* in the classic header) has the same tools under **Datasets**: a page per dataset with captions that save as you type and warn when a caption changed on disk meanwhile, **Captions in bulk** (find and replace or add a trigger word, with a preview and one undo), Check, the Look filter, upload, copy and delete. It also opens as a side panel from the new UI's Train page.
+Since 4.103.0 the new UI (what the app opens with since 5.0.0) has the same tools under **Datasets**: a page per dataset with captions that save as you type and warn when a caption changed on disk meanwhile, **Captions in bulk** (find and replace or add a trigger word, with a preview and one undo), Check, the Look filter, upload, copy and delete. It also opens as a side panel from the new UI's Train page.
 
 The **Dataset** tab lists every dataset as a card with a few thumbnails. *Create dataset* makes a folder in `datasets/`
 on the machine running RulZ AI Trainer; *Add a folder* lists one you already have, and *Remove from list* (in the opened

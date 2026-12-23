@@ -48,6 +48,8 @@ Make a dataset of 20 to 60 varied pictures, let the Wizard pick the settings, pr
 <details>
 <summary>Show the steps</summary>
 
+Since 5.0.0 the app opens in the new UI, where the same work is under **Datasets**, **Train** (its **Guided** view is the Wizard) and **Runs**. The steps below name the classic UI's tabs: to follow them word for word, pick **Open the classic UI** in the gear menu, or open http://127.0.0.1:7870/classic.
+
 1. **Make a dataset.** On the **Dataset** tab click *Create dataset*, name it, open it and upload your images. A caption
    is a `.txt` file with the same name as the image; you can also type captions in the grid. 20 to 60 varied images is
    a normal range for a person. Pictures with a transparent background (cut-out PNGs) are trained and scored on
@@ -66,7 +68,7 @@ Make a dataset of 20 to 60 varied pictures, let the Wizard pick the settings, pr
    explains it and what testing found. A **race** of several setups is one of them (see
    [Character LoRAs](RulzTrainer-Character-LoRAs#4-race-setups-against-each-other)). Styles and concepts are set up on
    the Train tab.
-   Since 4.94.0 the new UI (*Try the new UI* in the classic header, then **Train**) has the same Wizard as its **Guided**
+   Since 4.94.0 the new UI's **Train** has the same Wizard as its **Guided**
    view, with recipes to start from (character, style, object and your own).
    Since 4.102.0 the new UI has **Help** (the **?** button: the manual as topics, and every setting's full text behind its (i) button), **Ctrl+K** search, a short first-run guide, and **Settings > Keys** for the Hugging Face token, Civitai token and vast.ai key.
    Since 4.130.0 the new UI's frame is a **left rail** in place of the top bar: the five places, a card for the run that is going, this machine's GPUs, memory and free disk space, then Search, Help, the theme switch and the settings gear. Text and controls are larger throughout. The rail shrinks to icons in a window narrower than 1,240 px.
@@ -124,7 +126,7 @@ Make a dataset of 20 to 60 varied pictures, let the Wizard pick the settings, pr
    To use the LoRA, see [ComfyUI](RulzTrainer-ComfyUI). Switch on *Run report when training ends* (Train tab, *Saving
    & samples*) for a summary picture and a PDF of the run ([Run report](RulzTrainer-Training-options#run-report)).
 
-![The wizard's first page: job name, trigger word and what the likeness should cover](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/rulz-trainer/screenshots/04-wizard-goal.png)
+![The wizard's first page: job name, trigger word and what the likeness should cover](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/RulzTrainer/docs/screenshots/12-wizard-goal.png)
 
 The **Train** tab holds every option, one section at a time: pick it in the list on the left (Job, Model, Dataset, LoRA
 and so on). Each setting's explanation sits beside it, and rarely changed ones are folded under *Advanced*. *Save* and

@@ -27,7 +27,8 @@ page, the queue and the first Settings page: their routes and live topics are at
 - `GET /app/assets/{file}` serves `web/dist/assets/` with `Cache-Control: no-cache` (file names are stable, so the
   browser revalidates by ETag). Only files inside `web/dist/` are served.
 - When `web/dist/index.html` is missing, `/app/` answers 503 with a one-line plain-text message.
-- The classic UI stays at `/` and keeps its `/rz-*` routes. Nothing in this contract changes them.
+- The classic UI is at `/classic` (at `/` before 5.0.0) and keeps its `/rz-*` routes. Since 5.0.0 `GET /` redirects
+  (307) to `/app/`, or to `/classic` when the new UI is not built or does not answer to the request's Host. Nothing in this contract changes them.
 
 ## Token
 
@@ -43,7 +44,7 @@ page, the queue and the first Settings page: their routes and live topics are at
 - **What the token is for, and what it is not.** Reads (GET) need no token. The token and the Host and Origin checks
   stop other web sites open in the same browser, and DNS-rebinding pages, from changing anything or reading through the
   live socket; plain cross-site reads are already blocked by the browser (no CORS headers are sent). They do not stop a
-  device that can reach the server itself: `GET /app/` hands any such device a token, just as the classic UI at `/`
+  device that can reach the server itself: `GET /app/` hands any such device a token, just as the classic UI at `/classic`
   lets it do everything with no token at all. Who can reach the server is decided where it listens: `--host 127.0.0.1`
   (the default) for this PC only, Tailscale serve for your own devices, and the local-only rules below for what only
   this PC may do. Starting with `--host 0.0.0.0` opens both UIs to the whole network.
@@ -256,7 +257,8 @@ and `queue`; phase 6 adds `fleet`, `task` and `vast.credit`.
 - **A percent says 100 only when the whole is reached** (`wholePercent` in `format.ts`, 4.143.0): the rail's ring
   (and its spoken name), the run page's band, the Runs list and an instance's card read 99% at step 399 of 400.
   It is a run's own percent only: a send, a dataset job, a scoring and a setup stage round as before.
-- **Back to the classic UI:** a link in the settings menu and on every empty place page, to `/`.
+- **Open the classic UI:** a link in the settings menu and on every empty place page, to `/classic` (before 5.0.0
+  **Back to the classic UI**, to `/`).
 - Colours, type, spacing and radii only from the design guide's tokens (CSS custom properties); no raw colour values
   in `web/src` outside `web/src/guide/`. That folder is the guide's copy (`SOURCE.md` there says how it is made):
   `tokens.json` is the guide's file byte for byte, `tokens.css` is written from it by `web/scripts/guide-tokens.mjs`,
@@ -824,7 +826,8 @@ Where the server differs from or adds to the text above:
 - `/app/runs/<id>` and `/app/runs/<id>/<view>`, `view` one of `overview`, `pictures`, `charts`, `maps`, `log`,
   `files`, `settings`.
 - `/app/settings`: the first Settings page.
-- The classic header has a **Try the new UI** button (to `/app/runs`: the Runs pages are the first finished part; it
+- Since 5.0.0 the classic header has **Back to the new UI** (to `/app/`) and the gear menu **Open the classic UI** (to
+  `/classic`). Before: the classic header has a **Try the new UI** button (to `/app/runs`: the Runs pages are the first finished part; it
   may move to `/app/` once Train is built in phase 3); the new UI keeps **Back to the classic UI** in the gear menu
   and on the placeholder pages.
 

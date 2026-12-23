@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import type { ApiReSession, ReExportOptions, ReExportResult, ReKind, ReSession, ReTraceInfo, WireMessage } from '@shared/types'
 import { describedTools } from '@shared/tools'
 import type { RecordedRound } from '../chat/service'
+import { LineSink, readRawLines } from '../novel/records'
 import { writeTextAtomic } from '../util/jsonFile'
 
 const ID_RE = /^[\w-]{1,64}$/
@@ -47,6 +48,19 @@ const TRACE_FILES = ['request.json', 'responses.jsonl', 'tools.json', 'session.j
 const STATE_LIMIT = 64
 /** Conversations looked at together for the list. */
 const LIST_AT_ONCE = 8
+/** A reply file up to this size is read in one go to count it: quicker, and no more memory than the pieces a bigger one is read in. */
+const COUNT_WHOLE_BYTES = 1 << 20
+
+/** One line of responses.jsonl, or null for a damaged one: not JSON, or not an object (the app only writes objects). */
+function parseReply(line: string): ResponseLine | null {
+  if (!line.trim()) return null
+  try {
+    const reply: unknown = JSON.parse(line)
+    return reply && typeof reply === 'object' && !Array.isArray(reply) ? (reply as ResponseLine) : null
+  } catch {
+    return null
+  }
+}
 
 /** What record() needs from the rounds before, kept so it doesn't re-read request.json every round. */
 interface RecordState {
@@ -196,6 +210,33 @@ export class TraceStore {
     })
   }
 
+  /**
+   * What info() needs from responses.jsonl (`size` bytes long). A big file is read a line at a time, so it is never held
+   * whole; null when it can't be read. The lines and the damaged ones skipped are those of responses().
+   */
+  private async countResponses(conversationId: string, size: number): Promise<{ responses: number; toolRounds: number; lastAt?: number } | null> {
+    const path = join(this.folder(conversationId), 'responses.jsonl')
+    const count: { responses: number; toolRounds: number; lastAt?: number } = { responses: 0, toolRounds: 0 }
+    const add = (line: string): void => {
+      const reply = parseReply(line)
+      if (!reply) return
+      count.responses++
+      if (reply.toolCalls?.length) count.toolRounds++
+      count.lastAt = reply.at
+    }
+    try {
+      if (size <= COUNT_WHOLE_BYTES) {
+        for (const line of (await fs.readFile(path, 'utf8')).split('\n')) add(line)
+      } else {
+        // No length limit: a reply can be longer than the records' limit.
+        for await (const bytes of readRawLines(path, Infinity)) add(bytes!.toString('utf8'))
+      }
+    } catch {
+      return null
+    }
+    return count
+  }
+
   async info(conversationId: string): Promise<ReTraceInfo | null> {
     const dir = this.folder(conversationId)
     // Taken before the stat: a write finishing after it bumps the count, so its entry misses next time.
@@ -204,8 +245,8 @@ export class TraceStore {
     const sig = `${writes}|` + stats.map((s) => (s ? `${s.size}:${s.mtimeMs}` : '-')).join('|')
     const hit = this.infoCache.get(conversationId)
     if (hit?.sig === sig) return { ...hit.info }
-    const lines = await this.responses(conversationId)
-    if (!lines) {
+    const count = await this.countResponses(conversationId, stats[TRACE_FILES.indexOf('responses.jsonl')]?.size ?? 0)
+    if (!count) {
       this.infoCache.delete(conversationId)
       return null
     }
@@ -214,12 +255,12 @@ export class TraceStore {
     const info: ReTraceInfo = {
       ...(api ? { api } : {}),
       conversationId,
-      responses: lines.length,
-      toolRounds: lines.filter((l) => l.toolCalls?.length).length,
+      responses: count.responses,
+      toolRounds: count.toolRounds,
       trimmed: !!req?.trimmedEver,
       models: modelsOf(req),
       bytes: stats.slice(0, 3).reduce((sum, s) => sum + (s?.size ?? 0), 0),
-      updatedAt: req?.at ?? lines.at(-1)?.at ?? 0
+      updatedAt: req?.at ?? count.lastAt ?? 0
     }
     // Files read after the stat can only be newer than it, so a stale entry is just read again.
     this.infoCache.set(conversationId, { sig, info })
@@ -240,16 +281,7 @@ export class TraceStore {
   async responses(conversationId: string): Promise<ResponseLine[] | null> {
     const text = await fs.readFile(join(this.folder(conversationId), 'responses.jsonl'), 'utf8').catch(() => null)
     if (text === null) return null
-    return text
-      .split('\n')
-      .filter((l) => l.trim())
-      .flatMap((l) => {
-        try {
-          return [JSON.parse(l) as ResponseLine]
-        } catch {
-          return []
-        }
-      })
+    return text.split('\n').flatMap((l) => parseReply(l) ?? [])
   }
 
   async load(conversationId: string): Promise<{ request: RequestFile; responses: ResponseLine[]; tools: Record<string, unknown> } | null> {
@@ -459,7 +491,41 @@ export async function exportDataset(
   await fs.mkdir(opts.outDir, { recursive: true })
   const trainPath = join(opts.outDir, 'train.jsonl')
   const manifestPath = join(opts.outDir, 'manifest.json')
-  await fs.writeFile(trainPath, kept.map(sampleLine).join('\n') + (kept.length ? '\n' : ''), 'utf8')
+  // Line by line through a temporary file, so the whole set is never one string; each sample is let go once written.
+  const pending: (TrainingSample | undefined)[] = kept
+  candidates.length = 0
+  const tmpPath = join(opts.outDir, `.train.jsonl.${Math.random().toString(16).slice(2, 10)}.tmp`)
+  const train = new LineSink(trainPath, tmpPath)
+  // Not in the try below: when this fails, a file of that name is not this export's to remove.
+  await train.open()
+  let keepTmp = false
+  try {
+    for (let i = 0; i < pending.length; i++) {
+      await train.write(sampleLine(pending[i]!))
+      pending[i] = undefined
+    }
+    await train.commit().catch(async (err: NodeJS.ErrnoException) => {
+      // Windows won't rename over a file another program has open, though it may still let it be written.
+      if (err.syscall !== 'rename') throw err
+      // Not writable either (read-only, or locked): this throws before anything is touched.
+      const existing = await fs.open(trainPath, 'r+').catch((e: NodeJS.ErrnoException) => {
+        if (e.code === 'ENOENT') return null
+        throw e
+      })
+      await existing?.close()
+      try {
+        await fs.copyFile(tmpPath, trainPath)
+      } catch (copyErr) {
+        // It may have stopped halfway (a full disk) and left train.jsonl damaged, so the finished export stays.
+        keepTmp = true
+        throw new Error(`train.jsonl could not be written and may be incomplete (${(copyErr as Error).message}). The complete export is in ${tmpPath}`)
+      }
+      await train.abort()
+    })
+  } catch (err) {
+    if (!keepTmp) await train.abort()
+    throw err
+  }
   await fs.writeFile(
     manifestPath,
     JSON.stringify(

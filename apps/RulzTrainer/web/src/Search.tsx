@@ -152,7 +152,7 @@ function Palette() {
         openTopic(a.id, searchOpener)
         return
       case 'classic':
-        location.assign('/')
+        location.assign('/classic')
         return
       case 'setting':
         // a setting with no control here (or no Train data) opens its text
