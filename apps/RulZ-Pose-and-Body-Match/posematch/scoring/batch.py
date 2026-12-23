@@ -601,20 +601,20 @@ def compare_batch(
     qj = np.asarray(query.joints3d, dtype=np.float64)
     qc = np.asarray(query.conf)
 
-    if allow_mirror:  # contract.mirror_joints3d on every row, scored in the same pass
-        mj = rj[:, SWAP_INDEX]
-        mj[:, :, 0] = -mj[:, :, 0]
-        rj = np.concatenate([rj, mj])
-        rc = np.concatenate([rc, rc[:, SWAP_INDEX]])
-    m = rj.shape[0]
-
     with np.errstate(invalid="ignore", divide="ignore", over="ignore"):
         qvis = visible_mask(qj, qc)
         qmin = {key: float(qc[idx].min()) for key, idx in _LIMB_JOINTS.items()}
         qmodes = {mode: _query_mode(qj, qc, qvis, mode, has_joint_conf) for mode in (FULL, UPPER)}
-        vis = visible_mask(rj.reshape(-1, 3), rc.reshape(-1)).reshape(m, NUM_JOINTS)
+        vis = visible_mask(rj.reshape(-1, 3), rc.reshape(-1)).reshape(n, NUM_JOINTS)
         J = np.ascontiguousarray(rj.transpose(1, 2, 0))
         rows = _score_rows(qvis, qmodes, qmin, J, rc, vis, has_joint_conf)
+        if allow_mirror:  # contract.mirror_joints3d on every row
+            J = J[SWAP_INDEX]
+            J[:, 0] = -J[:, 0]
+            mirrored = _score_rows(
+                qvis, qmodes, qmin, J, rc[:, SWAP_INDEX], vis[:, SWAP_INDEX], has_joint_conf
+            )
+            rows = {key: np.concatenate([rows[key], mirrored[key]]) for key in rows}
     return BatchComparison(n, allow_mirror, rows)
 
 
