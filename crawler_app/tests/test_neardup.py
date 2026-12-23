@@ -303,7 +303,7 @@ def test_a_copy_whose_model_call_failed_leaves_the_index(tmp_path):
         a, b = _img("large", large), _img("small", small)
         await run._accept(a, q)
         assert q.qsize() == 1
-        await run._classify_one(a, tags, asyncio.Semaphore(1))  # fails: a model error
+        await run._classify_one(a, tags)  # fails: a model error
         assert run.stats["errors"] == 1
         await run._accept(b, q)  # so the smaller copy is judged after all
         assert q.qsize() == 2 and run.stats["near_duplicates"] == 0
@@ -371,7 +371,7 @@ def test_a_smaller_copy_waits_for_a_pending_larger_one_and_is_judged_if_that_fai
         waiting = asyncio.ensure_future(run._accept(b, q))
         await asyncio.sleep(0.2)
         assert not waiting.done() and q.qsize() == 1  # the larger one is pending: the smaller waits
-        await run._classify_one(a, tags, asyncio.Semaphore(1))
+        await run._classify_one(a, tags)
         await asyncio.wait_for(waiting, 5)
         return run, q
 
@@ -405,7 +405,7 @@ def test_a_cancelled_waiter_gives_its_budget_back_and_a_cancelled_judging_leaves
             return await orig(*args, **kw)
 
         run.svc.classify = slow
-        judging = asyncio.ensure_future(run._classify_one(a, [Tag("pic", "any")], asyncio.Semaphore(1)))
+        judging = asyncio.ensure_future(run._classify_one(a, [Tag("pic", "any")]))
         await asyncio.sleep(0.05)
         judging.cancel()
         await asyncio.gather(judging, return_exceptions=True)
@@ -486,11 +486,11 @@ def test_events_never_leave_a_hidden_card_whatever_order_saves_finish_in(tmp_pat
             return out
 
         run.storage.save_match = save_match
-        first = asyncio.ensure_future(run._classify_one(a, tags, asyncio.Semaphore(1)))
+        first = asyncio.ensure_future(run._classify_one(a, tags))
         await asyncio.to_thread(small_saved.wait, 5)
         reconnect = run.snapshot()  # a page connecting now: the small match is in its snapshot
         late = run.subscribe()
-        await run._classify_one(b, tags, asyncio.Semaphore(1))
+        await run._classify_one(b, tags)
         go_on.set()
         await first
 
@@ -564,31 +564,44 @@ def test_reading_entries_never_waits_for_the_disk(tmp_path, monkeypatch):
 
 def test_a_paused_run_makes_no_new_model_call_from_a_queued_one(tmp_path):
     """Review item 3: a call waiting for a model slot re-checks Pause once it gets the slot."""
+    from image_detection import DetectionService
+    from image_detection.cache import TagResult
+    from image_detection.config import Settings
+
     calls_made: list[str] = []
 
-    class Down(Fake):
-        async def classify(self, images, tags, threshold=None):
-            calls_made.append(images[0].id)
-            return await super().classify(images, tags, threshold)
+    class Llama:
+        url = "fake"
+        _model_id = "m"
+
+        async def model_id(self):
+            return "m"
+
+        async def aclose(self):
+            pass
+
+        async def classify(self, prepared, pairs):
+            calls_made.append(prepared.sha256)
+            return {t: TagResult(False, 0.9, "") for t, _ in pairs}, set()
 
     async def go():
-        run = _direct_run(tmp_path, Down(), "p1", near="off")
+        svc = DetectionService(Settings(llama_parallel=1, cache_path=tmp_path / "c.sqlite3"), llamas=[Llama()])
+        run = _direct_run(tmp_path, svc, "p1", near="off")
         run.status = "running"
-        calls = asyncio.Semaphore(1)
-        await calls.acquire()  # every slot busy
-        inp = _img("x", encode(photo(3)))
-        from image_detection import ImageInput
-
-        task = asyncio.ensure_future(run._classify_tag(ImageInput(inp.sha256, mime=inp.mime, data=inp.data), Tag("pic", "any"), calls))
-        await asyncio.sleep(0.05)
-        run.pause("Paused.")  # paused while the call waits for its slot
-        calls.release()
+        slot = await svc.pool._acquire(set(), None)  # every slot busy
+        task = asyncio.ensure_future(run._classify_one(_img("x", encode(photo(3))), [Tag("pic", "any"), Tag("b", "b")]))
+        async with asyncio.timeout(5):
+            while len(svc.pool._waiting) < 2:
+                await asyncio.sleep(0.01)
+        run.pause("Paused.")  # paused while the calls wait for their slot
+        svc.pool._release(slot, None)
         await asyncio.sleep(0.1)
         assert calls_made == [] and not task.done()
-        assert not calls.locked()  # the slot went back for others
+        assert svc.pool.busy == [0] and not svc.pool._waiting  # the slot went back for others
         run.resume()
-        out = await asyncio.wait_for(task, 5)
-        assert out["status"] == "ok" and len(calls_made) == 1
+        await asyncio.wait_for(task, 5)
+        assert len(calls_made) == 2 and run.stats["classified"] == 1
+        await svc.aclose()
 
     asyncio.run(go())
 
@@ -605,9 +618,8 @@ def test_a_model_down_cascade_pauses_once(tmp_path):
     async def go():
         run = _direct_run(tmp_path, Down(), "p2", near="off")
         run.status = "running"
-        calls = asyncio.Semaphore(4)
         inps = [_img(f"i{k}", encode(photo(10 + k))) for k in range(3)]
-        tasks = [asyncio.ensure_future(run._classify_tag(ImageInput(i.sha256, mime=i.mime, data=i.data), Tag("pic", "any"), calls))
+        tasks = [asyncio.ensure_future(run._classify_tag(ImageInput(i.sha256, mime=i.mime, data=i.data), Tag("pic", "any")))
                  for i in inps]
         await asyncio.sleep(0.2)
         assert run.status == "paused" and run.control_count == 1

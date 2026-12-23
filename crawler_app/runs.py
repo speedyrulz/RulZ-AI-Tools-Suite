@@ -1357,18 +1357,16 @@ class Run:
         up nothing else.
 
         In-flight accounting: `in_flight` admits whole images (as before: it bounds the images held in
-        memory, together with the byte budget); within an image each description is its own model call,
-        and `calls` bounds those calls across all images to the same number, so every model slot has
-        work waiting without one image's eight descriptions decoding it eight times at once on top of
-        everything else."""
+        memory, together with the byte budget). Within an image each description is its own model call;
+        all of them wait in the engine's LlamaPool, which gives a slot the next question about the picture
+        it still holds, so the model reads a picture about once instead of once per slot."""
         tags = [Tag(t["id"], t["rubric"]) for t in self.opts.tags]
         n = self._in_flight()
         in_flight = asyncio.Semaphore(n)
-        calls = asyncio.Semaphore(n * len(tags))
 
         async def one(img: FetchedImage) -> None:
             try:
-                await self._classify_one(img, tags, calls)
+                await self._classify_one(img, tags)
             finally:
                 in_flight.release()
                 self._budget.release(len(img.data))
@@ -1378,18 +1376,16 @@ class Run:
                 await in_flight.acquire()
                 tg.create_task(one(img))
 
-    async def _classify_tag(self, inp: ImageInput, tag: Tag, calls: asyncio.Semaphore) -> dict[str, Any]:
+    async def _classify_tag(self, inp: ImageInput, tag: Tag) -> dict[str, Any]:
         """One description for one image, in its own model call: several descriptions packed into one
         call change each other's answers (measured on the real model). The engine's result for this image;
         a model server that is down pauses the run and this call is tried again on Resume."""
         while True:
             await self._resume.wait()
             try:
-                async with calls:
-                    if not self._resume.is_set():
-                        continue  # paused while this waited for a slot: no new model call (the slot is freed)
-                    # threshold=0 returns the raw model answer; this run applies its own thresholds.
-                    return (await self.svc.classify([inp], [tag], threshold=0.0))[inp.id]
+                # threshold=0 returns the raw model answer; this run applies its own thresholds. A call still
+                # waiting for a slot when the run is paused does not start (`go` in _judge).
+                return (await self.svc.classify([inp], [tag], threshold=0.0))[inp.id]
             except ModelServerDown:
                 # Several calls fail together when the server goes: the run is paused once. Not pause()
                 # again while paused, which would also drop a Resume the user pressed meanwhile.
@@ -1422,10 +1418,10 @@ class Run:
             top = max(passed, key=lambda r: r["confidence"])
         return True, per_tag, top["confidence"], top["evidence"]
 
-    async def _classify_one(self, img: FetchedImage, tags: list[Tag], calls: asyncio.Semaphore) -> None:
+    async def _classify_one(self, img: FetchedImage, tags: list[Tag]) -> None:
         try:
             again: FetchedImage | None = img
-            while again is not None and not await self._judge(again, tags, calls):
+            while again is not None and not await self._judge(again, tags):
                 again = self._another_try(img)
         finally:
             self._groups.pop(img.sha256, None)
@@ -1449,12 +1445,12 @@ class Run:
         self._bump("images_fetched")
         return replace(copy, data=img.data)
 
-    async def _judge(self, img: FetchedImage, tags: list[Tag], calls: asyncio.Semaphore) -> bool:
+    async def _judge(self, img: FetchedImage, tags: list[Tag]) -> bool:
         """Checks one image and saves it if it matches; False when the check or the save failed."""
         # The hash is already known: the engine doesn't hash the bytes again.
         # `shared`: the descriptions' calls decode and resize the picture once between them.
         inp = ImageInput(img.sha256, mime=img.mime, data=img.data, sha256=img.sha256, shared={}, go=self._resume)
-        outs = await asyncio.gather(*(self._classify_tag(inp, tag, calls) for tag in tags))
+        outs = await asyncio.gather(*(self._classify_tag(inp, tag) for tag in tags))
         # Counted once per image whatever the number of descriptions: an error in any one of them makes
         # the image an error, and the engine skips (too small) for all of them alike.
         bad = next((r for r in outs if r.get("status") not in ("ok", "skipped")), None)

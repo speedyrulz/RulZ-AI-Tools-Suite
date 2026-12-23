@@ -106,40 +106,55 @@ class LlamaPool:
         self._down_until = [0.0] * len(self.clients)
         self._next = 0
         self._waiting: list[_Waiting] = []
+        self._keyless = 0  # how many of them have no picture key
+        self._keyless_last = False  # the last slot went to one of those
         self._running: Counter[str] = Counter()  # picture -> calls at work on it
         self._holds: list[list[str]] = [[] for _ in self.clients]  # per server: the pictures its free slots hold, oldest first
 
-    def _usable(self, exclude: set[int]) -> list[int]:
-        now = time.monotonic()
+    def _free(self, exclude: set[int], now: float) -> list[int]:
+        """The servers a call may use that have a free slot."""
         left = [i for i in range(len(self.clients)) if i not in exclude]
         live = [i for i in left if self._down_until[i] <= now]
-        return live or left  # every one recently down: try anyway, it may be back
+        # every one recently down: try anyway, it may be back
+        return [i for i in live or left if self.busy[i] < self.parallel]
+
+    def _pick(self) -> tuple[int, list[int]] | None:
+        """The waiting call that is next (its place in line) and the servers it may go to, best ones only."""
+        now = time.monotonic()  # read once: a server's down mark must not run out halfway
+        anywhere = self._free(set(), now)
+        best: tuple[int, int, list[int]] | None = None  # (how good, place in line, servers)
+        for n, w in enumerate(self._waiting):
+            free = self._free(w.exclude, now) if w.exclude else anywhere
+            if not free:
+                continue
+            if w.key is None:
+                rank = 3 if self._keyless_last else 0
+            elif holding := [i for i in free if w.key in self._holds[i]]:
+                rank, free = 1, holding
+            else:
+                rank = 2 if w.key not in self._running else 4
+            if best is None or rank < best[0]:
+                best = (rank, n, free)
+                if rank == 0 or (rank == 1 and (self._keyless_last or not self._keyless)):
+                    break  # nothing further back can be better
+        return best and best[1:]
 
     def _hand_out(self) -> None:
         """Gives the free slots to the waiting calls. A slot goes first to a call for the picture it still holds: the
         server then keeps its work on that picture and reads only the new question. Else to a call for a picture that
         no slot is working on (another question for one that is waits for its slot), else to the first in line. No slot
-        stays free while a call waits."""
-        while self._waiting:
-            best: tuple[int, int] | None = None  # (how good, place in line)
-            for n, w in enumerate(self._waiting):
-                free = [i for i in self._usable(w.exclude) if self.busy[i] < self.parallel]
-                if not free:
-                    continue
-                if w.key is not None and any(w.key in self._holds[i] for i in free):
-                    rank = 0
-                else:
-                    rank = 1 if w.key is None or w.key not in self._running else 2
-                if best is None or rank < best[0]:
-                    best = (rank, n)
-                    if rank == 0:
-                        break
-            if best is None:
-                return
-            w = self._waiting.pop(best[1])
-            free = [i for i in self._usable(w.exclude) if self.busy[i] < self.parallel]
-            if best[0] == 0:
-                free = [i for i in free if w.key in self._holds[i]]
+        stays free while a call waits. Calls without a picture key (a checklist being written, a caption) take turns
+        with these, so a search with many descriptions doesn't hold them up."""
+        if all(b >= self.parallel for b in self.busy):
+            return
+        # A cancelled call is still in line until its task runs: a slot given to it would be lost.
+        self._waiting = [w for w in self._waiting if not w.slot.done()]
+        self._keyless = sum(w.key is None for w in self._waiting)
+        while self._waiting and (found := self._pick()):
+            place, free = found
+            w = self._waiting.pop(place)
+            self._keyless_last = w.key is None
+            self._keyless -= w.key is None
             n = len(self.clients)  # least busy; ties go round-robin so idle servers share the work
             i = min(free, key=lambda k: (self.busy[k], (k - self._next) % n))
             self._next = (i + 1) % n
@@ -187,6 +202,7 @@ class LlamaPool:
             if go is not None and not go.is_set():
                 self._release(i, key)
                 await go.wait()
+                tried.clear()  # a server that was down before the pause may be back
                 continue
             try:
                 return await fn(self.clients[i])
