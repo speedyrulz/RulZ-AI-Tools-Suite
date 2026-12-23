@@ -1679,7 +1679,8 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                     .props('fit=contain').classes('w-full h-full')
             # Closing only hides a dialog: delete it after it has hidden, or every preview (an image is up to ~6.7 MB
             # of base64 text) stays in the tab until it closes.
-            delete_when_hidden(dialog, release=lambda: picture.set_source(''))
+            state['release_preview'] = lambda: None if picture.is_deleted else picture.set_source('')
+            delete_when_hidden(dialog, release=state['release_preview'])
             dialog.open()
             return
 
@@ -1792,8 +1793,22 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         edit_btn.on_click(start_edit)
         save_btn.on_click(save)
         show_view()
+        state['release_preview'] = release
         delete_when_hidden(dialog, release=release)
         dialog.open()
+
+    def tab_closed() -> None:
+        """The tab is gone for good: let go of the listing and of a preview left open. The page's functions and elements
+        refer to each other, so Python frees them only at its next full garbage collection, maybe much later."""
+        state['listing'] = state.get('listing', 0) + 1  # a listing or dates still on their way are dropped
+        early.clear()
+        state['entries'] = {}  # not cleared in place: a job that was started keeps what it was given
+        state['dates'] = {}
+        table.selected.clear()
+        table.rows.clear()
+        if release := state.pop('release_preview', None):
+            release()
+    ui.context.client.on_delete(tab_closed)
 
     # ======================================================================== initial load
     render_crumbs()
