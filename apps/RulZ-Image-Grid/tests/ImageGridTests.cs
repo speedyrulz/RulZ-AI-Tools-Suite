@@ -41,7 +41,6 @@ static class ImageGridTests
             MissingFiles(dir, files);
             Compositing(dir);
             LoadingAhead(dir, files);
-            FullSizeCopies(dir, files);
             Formats();
             Framework();
             StoppingASave(dir, files);
@@ -502,46 +501,6 @@ static class ImageGridTests
         }
         Check(right, "every tile of a render shows its own image");
         foreach (var f in solid) File.Delete(f); // fails if a render left one open
-    }
-
-    // Tiles drawn at their own size are copied instead of filtered: the picture must be the same to the last bit.
-    static void FullSizeCopies(string dir, List<string> files)
-    {
-        var rnd = new Random(3);
-        var paths = new List<string>();
-        foreach (var (w, h, alpha) in new[] { (301, 200, true), (301, 200, false), (150, 199, true), (77, 31, false) })
-        {
-            var f = alpha ? PixelFormats.Bgra32 : PixelFormats.Bgr24;
-            int stride = w * f.BitsPerPixel / 8;
-            var px = new byte[stride * h];
-            rnd.NextBytes(px);
-            var enc = new PngBitmapEncoder();
-            enc.Frames.Add(BitmapFrame.Create(BitmapSource.Create(w, h, 72, 72, f, null, px, stride)));
-            paths.Add(Path.Combine(dir, "noise" + paths.Count + ".png"));
-            using (var fs = File.Create(paths.Last())) enc.Save(fs);
-        }
-        var items = paths.Concat(files.Take(2)).Select(ImageLoader.ReadInfo).ToList();
-        foreach (var it in items.Take(1).ToList()) // a rotated one too
-            items.Add(new ImageItem { Path = it.Path, Name = "turned", PixelW = it.PixelH, PixelH = it.PixelW, Orientation = 6, Thumb = it.Thumb });
-        foreach (bool upscale in new[] { false, true })
-            foreach (bool transparent in new[] { false, true })
-            {
-                var s = new GridSettings { Columns = 3, Padding = 7, Upscale = upscale, Transparent = transparent, RowLabels = new List<string> { "row" } };
-                byte[] Pixels(bool copy)
-                {
-                    Renderer.CopyAtFullSize = copy;
-                    try
-                    {
-                        var b = Renderer.Render(s, items, 1, false, null);
-                        var px = new byte[b.PixelWidth * 4 * b.PixelHeight];
-                        b.CopyPixels(px, b.PixelWidth * 4, 0);
-                        return px;
-                    }
-                    finally { Renderer.CopyAtFullSize = true; }
-                }
-                Check(Pixels(true).SequenceEqual(Pixels(false)), $"tiles copied at 100% are the same as filtered ones (enlarge {upscale}, transparent {transparent})");
-            }
-        foreach (var f in paths) File.Delete(f);
     }
 
     static string Solid(string dir, string name, int w, int h, Color c)

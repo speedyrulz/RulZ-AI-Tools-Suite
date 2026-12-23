@@ -13,9 +13,6 @@ namespace RulZImageGrid
 {
     public static class Renderer
     {
-        /// <summary>Test seam: false draws tiles at 100% with the high-quality filter too, to compare.</summary>
-        internal static bool CopyAtFullSize = true;
-
         /// <summary>
         /// Renders the grid to a bitmap. Loads each source image at exactly the size it needs, a few ahead on other
         /// threads (<see cref="LoadAhead"/>), and draws it into the output in turn, so only those few decoded images are
@@ -66,13 +63,8 @@ namespace RulZImageGrid
                     var bmp = next < jobs.Count && jobs[next].Index == i ? ahead.Take(next++) : it.Thumb;
 
                     var r = layout.ImageRect(i, it.PixelW, it.PixelH);
-                    // Pixel for pixel, as in most exports at 100%, the slow high-quality filter only copies: a plain copy
-                    // gives the same picture (a test compares them). The layout's positions are whole numbers.
-                    bool copy = CopyAtFullSize && scale == 1 && bmp.PixelWidth == r.Width && bmp.PixelHeight == r.Height
-                        && r.X == Math.Floor(r.X) && r.Y == Math.Floor(r.Y);
-
                     var tile = new DrawingVisual();
-                    RenderOptions.SetBitmapScalingMode(tile, copy ? BitmapScalingMode.NearestNeighbor : BitmapScalingMode.HighQuality);
+                    RenderOptions.SetBitmapScalingMode(tile, BitmapScalingMode.HighQuality);
                     using (var dc = tile.RenderOpen())
                     {
                         dc.PushTransform(zoom);

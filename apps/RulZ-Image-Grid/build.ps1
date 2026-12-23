@@ -54,7 +54,6 @@ if ($Test) {
     if ($LASTEXITCODE -ne 0) { throw "Test build failed ($LASTEXITCODE)" }
     & $testExe
     if ($LASTEXITCODE -ne 0) { throw "Tests failed ($LASTEXITCODE)" }
-    & (Join-Path $root 'bench\run.ps1') -csc $csc -refs $refs -root $root # TEMPORARY
 }
 
 & $csc -nologo -target:winexe -platform:anycpu -optimize+ -langversion:latest `
