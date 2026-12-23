@@ -198,7 +198,8 @@ export function pidsBelow(rows: ProcLink[], pid: number): number[] {
   return descendantsOf([root], rows).map((r) => r.pid)
 }
 
-function pidAlive(pid: number): boolean {
+/** Whether a process has this id now (it can be a later one than the one meant: Windows uses ids again). */
+export function pidAlive(pid: number): boolean {
   try {
     process.kill(pid, 0)
     return true

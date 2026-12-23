@@ -115,21 +115,29 @@ class LyricScorer:
 
     def score(self, wave: np.ndarray, sr: int, expected_lyrics: str) -> dict:
         """`{"wer": float | None, "transcript": str}`; wer is None when the expected lyrics have no words."""
+        import torch
+
         from rulzmusic.prep.omni import resample
 
         transcriber = self._require()
+        if torch.device(transcriber.device).type == "cpu" and any(
+                p.device.type != "cpu" or p.dtype != torch.float32 for p in transcriber.model.parameters()):
+            # parked in half precision and the move back to the GPU failed, maybe half way: the CPU computes in float32
+            transcriber.model.to(torch.device("cpu"), torch.float32)
+            transcriber.dtype = torch.float32
         out = transcriber.transcribe(resample(np.asarray(wave, dtype=np.float32), sr, 16000))
         transcript = str(out.get("text") or "")
         value = window_wer(expected_lyrics, transcript) if normalise_words(expected_lyrics) else None
         return {"wer": value, "transcript": transcript}
 
     def to(self, device: str) -> None:
-        """Move the model (offload to "cpu" and back). Half precision on CUDA, float32 on the CPU."""
+        """Move the model (offload to "cpu" and back). Half precision on CUDA; elsewhere the weights keep their dtype,
+        since float32 would double the RAM of a model that is only parked (score() converts it if it must run there)."""
         import torch
 
         transcriber = self._require()
         target = torch.device(device)
-        dtype = torch.float16 if target.type == "cuda" else torch.float32
+        dtype = torch.float16 if target.type == "cuda" else next(transcriber.model.parameters()).dtype
         transcriber.model.to(target, dtype)
         transcriber.device, transcriber.dtype = target, dtype
         self.device = device

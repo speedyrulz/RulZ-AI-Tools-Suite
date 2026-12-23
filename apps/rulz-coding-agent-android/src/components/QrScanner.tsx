@@ -50,15 +50,17 @@ function Camera({ onPair, onClose }: { onPair: (c: Omit<Computer, 'id'>) => void
       timer = setTimeout(tick, 100)
       const video = videoRef.current
       if (!decode || !video || video.readyState < 2 || !shouldDecode(Date.now(), last)) return
-      last = Date.now()
       const { width, height } = frameSize(video.videoWidth, video.videoHeight)
       if (!width) return
-      canvas.width = width
-      canvas.height = height
+      // Setting the size clears the canvas and its memory, also to the same size.
+      if (canvas.width !== width) canvas.width = width
+      if (canvas.height !== height) canvas.height = height
       const ctx = canvas.getContext('2d', { willReadFrequently: true })
       if (!ctx) return
       ctx.drawImage(video, 0, 0, width, height)
       const code = decode(ctx.getImageData(0, 0, width, height).data, width, height, { inversionAttempts: 'dontInvert' })
+      // Counted from here: on a slow phone decoding takes as long as the pause, which must stay free for the rest of the page.
+      last = Date.now()
       if (!code?.data) return
       const result = interpretScan(code.data)
       if (result.kind === 'other') return setNotice(NOT_A_PAIRING_LINK)

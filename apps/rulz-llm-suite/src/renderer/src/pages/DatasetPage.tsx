@@ -1,7 +1,7 @@
 // Dataset generator (0.74.0): a prompt template over a list of inputs with one or more models; keep, reject or edit each
 // output, then export the kept ones as training data for RulZ LLM Trainer.
 import { Check, Database, Download, FileUp, Pencil, Play, Plus, RotateCcw, Square, Trash2, X } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import {
   datasetProblems,
@@ -334,7 +334,8 @@ function RunView({ run }: { run: DatasetRun }) {
   )
 }
 
-function OutputRow({ item, model, many }: { item: DatasetItem; model: string; many: boolean }) {
+/** Memoized: every finished output and every verdict makes a new run object, but only the changed item is new in it. */
+const OutputRow = memo(function OutputRow({ item, model, many }: { item: DatasetItem; model: string; many: boolean }) {
   const live = useDataset((s) => s.live[item.id])
   const mark = useDataset((s) => s.mark)
   const [editing, setEditing] = useState<string | null>(null)
@@ -392,7 +393,7 @@ function OutputRow({ item, model, many }: { item: DatasetItem; model: string; ma
       )}
     </div>
   )
-}
+})
 
 function ExportDialog({ run, open, onClose }: { run: DatasetRun; open: boolean; onClose: () => void }) {
   const [undecided, setUndecided] = useState(false)

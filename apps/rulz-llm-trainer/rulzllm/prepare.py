@@ -24,7 +24,7 @@ def load_tokenizer(cfg_model):
     files are fetched, never the weights)."""
     from transformers import AutoTokenizer
 
-    from rulzllm.model.load import resolve_source
+    from rulzllm.source import resolve_source
 
     src = resolve_source(cfg_model.path, weights=False, revision=getattr(cfg_model, "revision", None))
     return AutoTokenizer.from_pretrained(src.path)
@@ -96,7 +96,7 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     from rulzllm import config as rcfg
     from rulzllm.data import DataError
-    from rulzllm.model.load import LoadError
+    from rulzllm.source import LoadError
 
     try:
         cfg = rcfg.load(a.config)

@@ -151,7 +151,8 @@ describe('9: the tasks "Go back to before this" removes', () => {
   it('stay listed in the confirmation, which goes away with its task', () => {
     changed(three)
     const sheet = mount(HistorySheet, { open: true, onOpenChange: () => undefined })
-    elements(sheet.draw()).filter((e) => e.type === Button).at(-1).props.onClick() // the oldest: a
+    const oldest = elements(sheet.draw()).filter((e) => e.props.onGoBack).at(-1) // the oldest: a
+    button(mount(oldest.type.type, oldest.props).draw(), 'Go back to before this').props.onClick()
     changed(three)
     expect(text(sheet.draw())).toContain('Everything these 3 tasks')
     changed(state(A, { tasks: [task('a', { undone: true }), task('b'), task('c')] }))

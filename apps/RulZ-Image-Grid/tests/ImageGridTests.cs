@@ -40,6 +40,7 @@ static class ImageGridTests
             SavingKeepsOtherFiles(dir, files);
             MissingFiles(dir, files);
             Compositing(dir);
+            LoadingAhead(dir, files);
             Formats();
             Framework();
             StoppingASave(dir, files);
@@ -397,6 +398,109 @@ static class ImageGridTests
         }
         Check(Dark(layout.ColHeaderRect(0)), "the column label is drawn");
         Check(Dark(layout.CaptionRect(0)), "the file name is drawn");
+    }
+
+    // A render loads its images on a few threads: in order, only a little ahead, and stopping with the render.
+    static void LoadingAhead(string dir, List<string> files)
+    {
+        var item = ImageLoader.ReadInfo(files[0]);
+        var bmp = item.Thumb;
+        List<Renderer.LoadAhead.Job> Jobs(int n, int width = 100) =>
+            Enumerable.Range(0, n).Select(i => new Renderer.LoadAhead.Job(i, item, width)).ToList();
+        bool Within(Action a) { var t = new Thread(() => a()) { IsBackground = true }; t.Start(); return t.Join(20000); }
+
+        int started = 0, running = 0, most = 0, furthest = 0, taken = 0;
+        var results = new BitmapSource[30];
+        var given = new BitmapSource[30];
+        for (int i = 0; i < 30; i++) { given[i] = BitmapSource.Create(1, 1, 96, 96, PixelFormats.Gray8, null, new byte[] { (byte)i }, 1); given[i].Freeze(); }
+        var gate = new object();
+        bool done = Within(() =>
+        {
+            using (var a = new Renderer.LoadAhead(Jobs(30), j =>
+            {
+                lock (gate) { started++; most = Math.Max(most, ++running); furthest = Math.Max(furthest, j.Index - taken); }
+                Thread.Sleep((j.Index * 7) % 11); // finish out of order
+                lock (gate) running--;
+                return given[j.Index];
+            }, default))
+                for (int i = 0; i < 30; i++) { results[i] = a.Take(i); lock (gate) taken = i + 1; }
+        });
+        Check(done && results.SequenceEqual(given) && started == 30, "images loaded ahead arrive in order, each loaded once");
+        Check(most <= 4 && (most > 1 || Environment.ProcessorCount == 1), $"on a few threads at once ({most})");
+        Check(furthest <= 6, $"and never far ahead of the drawing ({furthest})");
+
+        // Images too big to keep several of: one at a time, but it never waits for ever.
+        var huge = new ImageItem { Path = item.Path, PixelW = 12000, PixelH = 12000 }; // 549 MB each
+        most = running = 0;
+        done = Within(() =>
+        {
+            using (var a = new Renderer.LoadAhead(Enumerable.Range(0, 5).Select(i => new Renderer.LoadAhead.Job(i, huge, 0)).ToList(), j =>
+            {
+                lock (gate) most = Math.Max(most, ++running);
+                Thread.Sleep(20);
+                return bmp;
+            }, default))
+                for (int i = 0; i < 5; i++) { a.Take(i); lock (gate) running--; }
+        });
+        Check(done && most <= 2, $"images over the memory limit are not loaded ahead of each other ({most} at once)");
+
+        // An error comes out at its own image, as itself, and nothing past it is started for long.
+        string error = null;
+        started = 0;
+        int before = 0;
+        done = Within(() =>
+        {
+            using (var a = new Renderer.LoadAhead(Jobs(200), j =>
+            {
+                Interlocked.Increment(ref started);
+                if (j.Index >= 5) throw new IOException("image " + j.Index);
+                return bmp;
+            }, default))
+                try { for (int i = 0; i < 200; i++) { a.Take(i); before++; } }
+                catch (IOException ex) { error = ex.Message; }
+        });
+        Check(done && error == "image 5" && before == 5 && started < 20, $"the first image that can't be read stops the render ({error}, {before} before it, {started} started)");
+
+        // A stop wakes a render that is waiting, and Dispose waits for the load under way.
+        var cts = new CancellationTokenSource();
+        bool stopped = false;
+        int inside = 0, left = -1;
+        done = Within(() =>
+        {
+            try
+            {
+                using (var a = new Renderer.LoadAhead(Jobs(10), j =>
+                {
+                    Interlocked.Increment(ref inside);
+                    Thread.Sleep(200);
+                    cts.Cancel();
+                    Thread.Sleep(200);
+                    Interlocked.Decrement(ref inside);
+                    return bmp;
+                }, cts.Token))
+                    for (int i = 0; i < 10; i++) a.Take(i);
+            }
+            catch (OperationCanceledException) { stopped = true; }
+            left = Volatile.Read(ref inside);
+        });
+        Check(done && stopped && left == 0, $"a stopped render ends with no load still running ({left})");
+
+        // Many different images: every tile is the one that belongs there.
+        var solid = Enumerable.Range(0, 12).Select(i => Solid(dir, "tile" + i + ".png", 60 + i, 40, Color.FromRgb((byte)(i * 20), 10, 200))).ToList();
+        var tiles = solid.Select(ImageLoader.ReadInfo).ToList();
+        var s = new GridSettings { Columns = 5, ShowCaptions = false };
+        var grid = Renderer.Render(s, tiles, 1, false, null);
+        var layout = GridLayout.Compute(s, tiles);
+        bool right = true;
+        for (int i = 0; i < tiles.Count; i++)
+        {
+            var r = layout.ImageRect(i, tiles[i].PixelW, tiles[i].PixelH);
+            var px = new byte[4];
+            grid.CopyPixels(new Int32Rect((int)(r.X + r.Width / 2), (int)(r.Y + r.Height / 2), 1, 1), px, 4, 0);
+            right &= px[2] == i * 20;
+        }
+        Check(right, "every tile of a render shows its own image");
+        foreach (var f in solid) File.Delete(f); // fails if a render left one open
     }
 
     static string Solid(string dir, string name, int w, int h, Color c)

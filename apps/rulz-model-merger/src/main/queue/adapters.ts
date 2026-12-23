@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises'
 import { win32 } from 'node:path'
 import { combineMemoryProblem, type CombineRecipe } from '@shared/combine'
 import type { ExtractRecipe } from '@shared/extract'
-import type { GridRequest } from '@shared/grid'
+import { GRID_MEMORY_CODE, type GridRequest } from '@shared/grid'
 import type { LoraMergeRecipe } from '@shared/loraMerge'
 import type { MergeRecipe } from '@shared/merge'
 import type { QuantMixBuildRequest, QuickQuantRecipe } from '@shared/quant'
@@ -321,9 +321,20 @@ export function buildAdapters(s: AdapterServices): Record<QueueKind, QueueAdapte
     title: (r) => `Sweep: ${(r as GridRequest).recipe.outputName || (r as GridRequest).recipe.a}`,
     // The sweep's workflow file as the service reads it (a leading byte order mark is dropped).
     stamp: async (r) => sha256(withoutBom(await readWorkflow((r as GridRequest).templatePath))),
-    // A sweep has no inspect: its own start reads the file and checks it fits.
-    precheck: async () => NONE,
-    start: (r) => s.grids.start(r as GridRequest).then(gridView),
+    // A sweep has no inspect: its own start reads the file and checks it fits. On two cards a second server holds the models
+    // too: like a merge, that memory is waited for and then the sweep is started anyway (with a note).
+    async precheck(r): Promise<PrecheckResult> {
+      const req = r as GridRequest
+      const message = req.twoGpus ? await s.grids.twoGpuMemory(req) : null
+      return message === null ? NONE : { problems: [], memory: { hard: false, message } }
+    },
+    start: (r) => {
+      const req = r as GridRequest
+      const two = req.twoGpus
+      // The memory was waited for above, so that warning does not hold the job. Every other new warning does.
+      return s.grids.start(two ? { ...req, twoGpus: { ...two, confirmed: [...two.confirmed, GRID_MEMORY_CODE] } } : req).then(gridView)
+    },
+    cancelStart: () => s.grids.cancelStart(),
     find: async (id) => {
       const j = await s.grids.getJob(id)
       return j ? gridView(j) : null

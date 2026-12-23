@@ -14,7 +14,7 @@ import { useUi } from './ui'
 // Search the project, and find and replace.
 //
 // Search reads every scene in outline order: the open scene as the editor holds it (unsaved typing included), the
-// others with novel:readFile, three at a time, cached by folder and path with their hash. A change event for a file
+// others with novel:readFile, six at a time, cached by folder and path with their hash. A change event for a file
 // drops its cached copy; every change of the link's state (a reconnect misses events) and every project switch drops
 // them all.
 //
@@ -43,7 +43,7 @@ import { useUi } from './ui'
 //   interrupted and offers Undo. A replace is never resumed by itself.
 
 /** How many scene files are read at once. */
-const READ_AT_ONCE = 3
+const READ_AT_ONCE = 6
 const HEADS_KEY = 'searchReplace'
 const textsKey = (id: string, n: number): string => `searchReplace.${id}.${n}`
 const recordKey = (computerId: string, folder: string): string => `${computerId}\n${folder}`

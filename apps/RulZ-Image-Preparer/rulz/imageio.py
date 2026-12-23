@@ -205,15 +205,9 @@ def can_copy_unchanged(src) -> bool:
 def orient(img: np.ndarray, orientation: int) -> np.ndarray:
     """Apply an EXIF orientation (1-8) the way OpenCV does."""
     if orientation >= 5:
-        img = img.swapaxes(0, 1)
+        img = cv2.transpose(img)
     flip = {2: 1, 3: -1, 4: 0, 6: 1, 7: -1, 8: 0}.get(orientation)
-    if flip == 1:
-        img = img[:, ::-1]
-    elif flip == 0:
-        img = img[::-1]
-    elif flip == -1:
-        img = img[::-1, ::-1]
-    return np.ascontiguousarray(img)
+    return img if flip is None else cv2.flip(img, flip)
 
 
 def _ifd_value(buf, start: int, end: int, tag: int) -> int | None:
@@ -643,6 +637,58 @@ def _with_exif(ext: str, buf: bytes, exif: bytes) -> bytes:
     return buf
 
 
+_PNG_DENSE = [cv2.IMWRITE_PNG_COMPRESSION, 3]
+# Quickest first: OpenCV's own settings (one row filter, runs only), then the best filter for each row with runs only
+_PNG_QUICK = ([], [*_PNG_DENSE, cv2.IMWRITE_PNG_STRATEGY, cv2.IMWRITE_PNG_STRATEGY_RLE])
+_TIFF_PLAIN = [cv2.IMWRITE_TIFF_COMPRESSION, 1]
+
+
+def _sample(img: np.ndarray) -> list[np.ndarray]:
+    """Bands of whole rows from all over the picture, to try encoder settings on; none when the picture is too
+    small for that to be worth it."""
+    h, rows = img.shape[0], 16
+    n = max(12, min(24, h // 128))
+    if h < 3 * n * rows or img.size < 300_000:
+        return []
+    return [img[y:y + rows] for y in np.linspace(0, h - rows, n).astype(int)]
+
+
+def _encoded_size(ext: str, img: np.ndarray, params: list[int]) -> int:
+    ok, buf = cv2.imencode(ext, img, params)
+    return len(buf) if ok else sys.maxsize
+
+
+def _png_params(img: np.ndarray) -> list[int]:
+    """The quickest PNG settings that hardly make the file bigger. Looking for repeated patterns takes most of the
+    time and gains nothing in a photo, but a lot in a screenshot or a drawing with a pattern, so the settings are
+    tried on bands of the picture first. One band that gets clearly bigger is enough to say no: a picture that is
+    part text and part flat color came out several times bigger when only the total counted."""
+    bands = _sample(img)
+    if bands:
+        dense = [_encoded_size(".png", b, _PNG_DENSE) for b in bands]
+        total = sum(dense)
+        for params in _PNG_QUICK:
+            more = 0
+            for band, size in zip(bands, dense):
+                extra = _encoded_size(".png", band, params) - size
+                more += extra
+                if extra > max(0.1 * size, 0.005 * total):
+                    break
+            else:
+                if more <= 0.02 * total:
+                    return params
+    return _PNG_DENSE
+
+
+def _tiff_params(img: np.ndarray) -> list[int]:
+    """No compression for a TIFF that OpenCV's usual one (LZW) would make bigger, as it does with the fine noise
+    of a 16-bit photo: that is far quicker, and a smaller file. An 8-bit one is hardly ever that noisy."""
+    bands = _sample(img) if img.dtype == np.uint16 else []
+    if bands and sum(_encoded_size(".tif", b, []) for b in bands) >= sum(b.nbytes for b in bands):
+        return _TIFF_PLAIN
+    return []
+
+
 def save(path: str | Path, img: np.ndarray, icc: bytes | None = None,
          exif: tuple[dict, dict] | None = None) -> None:
     """Write in the format given by the file extension. `icc` is the source's color profile (icc_profile()),
@@ -664,7 +710,9 @@ def save(path: str | Path, img: np.ndarray, icc: bytes | None = None,
         img = to_8bit(img)
         params = [cv2.IMWRITE_WEBP_QUALITY, 101]  # >100 = lossless
     elif ext == ".png":
-        params = [cv2.IMWRITE_PNG_COMPRESSION, 3]
+        params = _png_params(img)
+    elif ext in (".tif", ".tiff"):
+        params = _tiff_params(img)
     elif ext == ".bmp":
         img = to_8bit(img)
     ok, buf = cv2.imencode(ext, img, params)

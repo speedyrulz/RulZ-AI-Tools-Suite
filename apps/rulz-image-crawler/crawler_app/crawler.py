@@ -7,7 +7,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Iterable
 from urllib.parse import quote, urlsplit
 
 from playwright.async_api import BrowserContext
@@ -53,7 +53,9 @@ SCROLL_JS = """async (maxSteps) => {
 }"""
 
 # Waits (up to `ms`) until every <img> has loaded or failed, instead of for network idle, which pages
-# with analytics or long polling never reach. (Not document.images: an element named "images" hides it.)
+# with analytics or long polling never reach. (Not document.images: an element named "images" hides it.) A lazy <img>
+# in a closed menu or gallery is never loaded, so such a page takes all of `ms`. Leaving early for it was tried: it loses
+# pictures that scripts add or a gallery shows in that time, and the copy of one hidden while it was loading.
 IMAGES_DONE_JS = """async (ms) => {
   const end = Date.now() + ms;
   while (Date.now() < end) {
@@ -65,6 +67,7 @@ IMAGES_DONE_JS = """async (ms) => {
 IMAGES_WAIT_MS = 1500
 PAGE_CLOSE_TIMEOUT_S = 10.0  # the longest page.close() is waited for
 ROBOTS_MAX_BYTES = 500 * 1024  # robots.txt is read up to here
+ROBOTS_AT_ONCE = 8  # how many sites are asked for theirs at the same time
 
 EXTRACT_JS = r"""() => {
   // The href of a link inside an <svg> is an object, not a string.
@@ -616,6 +619,23 @@ class Robots:
                 parser = None
             self._parsers[origin] = parser
         return self._parsers[origin]
+
+    async def ask_ahead(self, urls: Iterable[str]) -> None:
+        """Reads the robots.txt of every site in `urls` not read yet, several at once: allowed() then answers at once,
+        instead of a page's picture hosts being asked one after another."""
+        ask: dict[str, str] = {}
+        for u in urls:
+            try:
+                ask.setdefault(url_origin(u), u)
+            except ValueError:
+                pass  # an address nobody can read: allowed() deals with it
+        few = asyncio.Semaphore(ROBOTS_AT_ONCE)
+
+        async def one(url: str) -> None:
+            async with few:
+                await self._parser(url)
+
+        await asyncio.gather(*(one(u) for origin, u in ask.items() if origin not in self._parsers))
 
     async def allowed(self, url: str) -> bool:
         parser = await self._parser(url)

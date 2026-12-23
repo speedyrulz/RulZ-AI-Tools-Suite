@@ -25,7 +25,7 @@ from playwright.async_api import Browser, BrowserContext
 
 from .config import AppSettings
 from .crawler import ImageCandidate, PageError, Robots, load_page
-from .fetcher import FetchBlocked, FetchedImage, FetchError, HostGate, check_image_bytes, fetch_image
+from .fetcher import FetchBlocked, FetchedImage, FetchError, FetchLine, HostGate, check_image_bytes, fetch_image
 from .folder import list_image_files
 from .neardup import Fingerprint, NearDupIndex, fingerprint
 from .review import CAPPED_MESSAGE, NearMissStore, is_near_miss, recheck_items
@@ -50,7 +50,8 @@ RISKY_START_MESSAGE = (
 )
 TICK_S = 0.5  # how often the run publishes its stats and (at most) rewrites matches.json
 CLEANUP_TIMEOUT_S = 10.0  # the longest a cancel request, app shutdown or a browser close waits on cleanup
-READ_AHEAD = 4  # folder scans: files read in worker threads ahead of the one being judged
+READ_AHEAD = 4  # folder scans: files read (and fingerprinted) in worker threads ahead of the one being judged
+AHEAD_MAX_MP = 25.0  # bigger ones are fingerprinted one at a time: READ_AHEAD decoded together hold no more than one of 100 MP
 
 def _without_risky(cand: ImageCandidate) -> ImageCandidate | None:
     """A signed-in crawl's picture with every http(s) address that could sign out or change the account
@@ -170,6 +171,13 @@ class ByteBudget:
 
     def cost(self, n_bytes: int) -> int:
         return min(max(n_bytes, 0), self.total)
+
+    def take_now(self, n_bytes: int) -> bool:
+        """acquire() that never waits: False, and nothing taken, when the share is not free right now."""
+        if self._waiters or self.free < self.cost(n_bytes):
+            return False
+        self.free -= self.cost(n_bytes)
+        return True
 
     async def acquire(self, n_bytes: int) -> None:
         n = self.cost(n_bytes)
@@ -617,7 +625,7 @@ class Run:
             await self._install_guard()
         self._mark_running()
 
-        fetch_q: asyncio.Queue[ImageCandidate | None] = asyncio.Queue(maxsize=200)
+        fetch_q = FetchLine(200, self._gate)
         classify_q: asyncio.Queue[FetchedImage | None] = asyncio.Queue(maxsize=self._in_flight())
         async with asyncio.TaskGroup() as tg:
             tg.create_task(self._crawl(fetch_q))
@@ -888,6 +896,24 @@ class Run:
         # strictly in file order: a rescan whose verdicts are all cached is otherwise bound by reading
         # one file at a time.
         reading: deque[tuple[Path, asyncio.Future]] = deque()
+
+        async def read_and_print(path: Path) -> tuple[FetchedImage, Fingerprint | None, bool]:
+            """The file, its fingerprint, and whether that was made. The fingerprint decodes the picture, which takes far
+            longer than reading it: made here, several at a time, not one after another in _accept."""
+            img = await read_one(path)
+            known = img.sha256 in self._prior_sha or img.sha256 in self._seen_hashes
+            big = img.megapixels is None or img.megapixels > AHEAD_MAX_MP
+            if not self._neardup.enabled or known or big or self._too_small(img):
+                return img, None, False
+            # Inside the byte budget, as in _accept, but never waiting for a share: the picture being handled may need
+            # it, and the ones behind it are not handled before it. None free: made in _accept.
+            if not self._budget.take_now(len(img.data)):
+                return img, None, False
+            try:
+                return img, await asyncio.to_thread(fingerprint, img.data), True
+            finally:
+                self._budget.release(len(img.data))
+
         try:
             files = iter(paths)
             self.stats["pages_queued"] = 0
@@ -899,7 +925,7 @@ class Run:
                     if path is None:
                         more = False
                         break
-                    read = asyncio.ensure_future(read_one(path))
+                    read = asyncio.ensure_future(read_and_print(path))
                     reading.append((path, read))
                 if not reading:
                     break
@@ -907,12 +933,12 @@ class Run:
                 self.current_page = str(path)
                 self._bump("images_found")
                 try:
-                    img = await read
+                    img, fp, printed = await read
                 except (OSError, FetchError) as e:
                     self._bump("fetch_errors")
                     self._error(f"file {path}: {e}")
                     continue
-                await self._accept(img, classify_q)
+                await self._accept(img, classify_q, printed=(fp,) if printed else None)
         finally:
             # Cancelled or failed: reads not yet used are dropped (a thread can't be stopped, it just ends),
             # and a failed one is looked at so asyncio doesn't warn about an exception nobody retrieved.
@@ -960,7 +986,7 @@ class Run:
         if self._saves:
             await asyncio.gather(*list(self._saves), return_exceptions=True)
 
-    async def _crawl(self, fetch_q: asyncio.Queue) -> None:
+    async def _crawl(self, fetch_q: FetchLine) -> None:
         o, s = self.opts, self.s
         start = normalize_page_url(o.url)
         guard = risky_link if self._signed_in else None
@@ -992,6 +1018,7 @@ class Run:
         links_followed = 0  # links that passed the link patterns and were queued
         filtered_links: set[str] = set()  # links the link patterns left out
         sent_to_login = 0  # signed in: pages in a row that were redirected to a sign-in page
+        asking: asyncio.Future | None = None  # the robots.txt of the page's picture hosts, asked for ahead
 
         def in_crawl(u: str) -> bool:
             """Inside the site (and the folder, with Stay in this folder); anything before the start page
@@ -1081,6 +1108,20 @@ class Run:
                     if o.stay_in_path:
                         scope = path_scope(page.url)
 
+                if robots:
+                    # The loop below waits for the answers it needs, picture by picture; the others come in meanwhile.
+                    room = o.max_images - self.stats["images_found"]
+                    new = []  # as the loop will take them
+                    for c in page.images:
+                        for known in (seen_images, self._prior_urls):
+                            if c is not None and any(u in known for u in c.ids):
+                                c = _linked_alone(c, known)
+                        if c is not None and (c.short_edge is None or c.short_edge >= s.min_short_edge):
+                            new.append(c)
+                    asking = asyncio.ensure_future(robots.ask_ahead([
+                        u for c in new[:room] for u in c.urls
+                        if u.startswith(("http://", "https://")) and not (self._signed_in and risky_link(u))
+                    ]))
                 for cand in page.images:
                     if any(u in seen_images for u in cand.ids):
                         cand = _linked_alone(cand, seen_images)
@@ -1122,6 +1163,8 @@ class Run:
                             continue
                     self._bump("images_found")
                     await fetch_q.put(cand)
+                if asking is not None:
+                    asking.cancel()  # what is still unanswered was not needed (Max images)
 
                 if depth < o.max_depth:
                     for link in page.links:
@@ -1148,10 +1191,11 @@ class Run:
             if self.stats["pages_crawled"] == 1 and self.stats["links_filtered"] > 0 and links_followed == 0:
                 self._error("No links on the start page matched your link patterns, so only the start page was read.")
         finally:
+            if asking is not None:
+                asking.cancel()
             self.current_page = None
             self._dirty = True
-        for _ in range(self.s.fetch_concurrency):
-            await fetch_q.put(None)
+        await fetch_q.put(None)
 
     def _note_blocked(self, url: str, blocked_origins: set[str]) -> None:
         """Under Problems, once per site: its robots.txt rules out a picture."""
@@ -1181,14 +1225,15 @@ class Run:
             return cand
         return replace(cand, url=kept[0], fallbacks=tuple(kept[1:]), guesses=guesses)
 
-    async def _fetch_stage(self, fetch_q: asyncio.Queue, classify_q: asyncio.Queue) -> None:
+    async def _fetch_stage(self, fetch_q: FetchLine, classify_q: asyncio.Queue) -> None:
         async with asyncio.TaskGroup() as tg:
             for _ in range(self.s.fetch_concurrency):
                 tg.create_task(self._fetch_worker(fetch_q, classify_q))
         await classify_q.put(None)
 
-    async def _fetch_worker(self, fetch_q: asyncio.Queue, classify_q: asyncio.Queue) -> None:
-        while (cand := await fetch_q.get()) is not None:
+    async def _fetch_worker(self, fetch_q: FetchLine, classify_q: asyncio.Queue) -> None:
+        while (got := await fetch_q.get()) is not None:
+            host, cand = got
             await self._resume.wait()
             try:
                 img = await fetch_image(
@@ -1204,6 +1249,8 @@ class Run:
                 if not e.temporary:  # one that may work next time (a timeout, a 503) is left for "new images only"
                     self.seen.add_urls(cand.ids)
                 continue
+            finally:
+                fetch_q.done(host)  # the download only: _accept may wait for the model
             await self._accept(img, classify_q, cand.ids)
 
     def _repeated(self, sha256: str, url: str) -> bool:
@@ -1221,9 +1268,22 @@ class Run:
         if rec is not None:
             self.seen.add_urls(rec.ids)
 
-    async def _accept(self, img: FetchedImage, classify_q: asyncio.Queue, ids: tuple[str, ...] = ()) -> None:
+    def _too_small(self, img: FetchedImage) -> str | None:
+        """The counter of the size limit this picture is under, None when it is under none."""
+        mp = img.megapixels
+        if self.opts.min_megapixels > 0 and mp is not None and mp < self.opts.min_megapixels:
+            return "too_small_mp"
+        if img.width and img.height and min(img.width, img.height) < self.s.min_short_edge:
+            return "skipped"  # icons and thumbnails; the engine would skip them anyway
+        return None
+
+    async def _accept(
+        self, img: FetchedImage, classify_q: asyncio.Queue, ids: tuple[str, ...] = (),
+        printed: tuple[Fingerprint | None] | None = None,
+    ) -> None:
         """Dedupe by content and apply the size limit and the near-duplicate filter, then queue for the
-        model. `ids`: the picture's addresses, for the seen list (a folder scan has none)."""
+        model. `ids`: the picture's addresses, for the seen list (a folder scan has none). `printed`: its fingerprint
+        when it was made already (a folder scan), None when it was not."""
         old = img.sha256 in self._prior_sha  # an earlier search checked this very picture ("only new images")
         if old and self.opts.folder:
             # As for a website (_crawl): not counted toward Max images. Only here is it known that it is an old one.
@@ -1250,13 +1310,8 @@ class Run:
             return
         if img.is_original:
             self._bump("originals")
-        mp = img.megapixels
-        if self.opts.min_megapixels > 0 and mp is not None and mp < self.opts.min_megapixels:
-            self._bump("too_small_mp")
-            self._finished_with(img.sha256)
-            return
-        if img.width and img.height and min(img.width, img.height) < self.s.min_short_edge:
-            self._bump("skipped")  # icons and thumbnails; the engine would skip them anyway
+        if (small := self._too_small(img)) is not None:
+            self._bump(small)
             self._finished_with(img.sha256)
             return
         # Taken here, given back when the image's classification ends (_classify_loop), or when it is
@@ -1265,7 +1320,7 @@ class Run:
         await self._budget.acquire(len(img.data))
         if self._neardup.enabled:
             try:
-                fp = await asyncio.to_thread(fingerprint, img.data)
+                fp = printed[0] if printed is not None else await asyncio.to_thread(fingerprint, img.data)
                 while True:
                     # Lookup and insert with no await between them: two copies arriving together can't
                     # both pass. A copy at least as large still being judged: wait for its verdict (the

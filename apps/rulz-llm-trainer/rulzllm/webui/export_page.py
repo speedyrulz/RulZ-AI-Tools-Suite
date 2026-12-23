@@ -193,7 +193,7 @@ def checkpoint_rows(status: dict | None, run_dir: str | Path) -> list[dict]:
 def exportable_runs(output_root: str | Path) -> list[dict]:
     """Runs that have at least one checkpoint (complete on disk, or listed in their status.json so the page can say
     why it cannot be exported), newest first."""
-    return [r for r in list_runs(output_root) if checkpoint_rows(read_status(r["path"]), r["path"])]
+    return [r for r in list_runs(output_root) if checkpoint_rows(r["status"], r["path"])]
 
 
 def run_checkpoint_options(run_dir: str | Path) -> dict[int, str]:

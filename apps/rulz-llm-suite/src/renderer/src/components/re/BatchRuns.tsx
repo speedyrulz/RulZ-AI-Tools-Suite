@@ -1,5 +1,6 @@
 import { ChevronRight, ListChecks, LoaderCircle, MessageSquare, Play, SkipForward, Square, Trash2, X } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useState } from 'react'
+import { shallow } from 'zustand/shallow'
 import {
   DEFAULT_BATCH_OPTIONS,
   MAX_BATCH_MODELS,
@@ -378,9 +379,63 @@ function ActiveRun({ run: active }: { run: BatchRun }) {
   )
 }
 
+interface ItemRowProps {
+  item: BatchItem
+  multi: boolean
+  /** The model's name in a run with several, else ''. */
+  model: string
+  /** Its chat still exists. */
+  hasChat: boolean
+}
+
+/** One task of a run. The run comes whole with each of its events, so items are compared by what is in them (all plain values). */
+const ItemRow = memo(
+  function ItemRow({ item: i, multi, model, hasChat }: ItemRowProps) {
+    const st = STATUS[i.status]
+    return (
+      <tr className="border-t border-border/60 hover:bg-hover/40">
+        <td className="max-w-0 px-3 py-1">
+          <div className="truncate font-mono text-[11.5px]">
+            {i.taskId}
+            {multi && <span className="text-faint"> · try {i.attempt}</span>}
+          </div>
+          <div className="truncate text-[10.5px] text-faint">
+            {i.family} · {i.tier}
+            {i.host ? ` · ${i.host}` : model ? ` · ${model}` : ''}
+          </div>
+        </td>
+        <td className="px-2 py-1">
+          <Tooltip content={i.error ?? (i.answer ? `${st.hint} Answer given: ${i.answer}` : st.hint)}>
+            <span className="inline-flex items-center gap-1">
+              <Badge tone={st.tone}>{st.label}</Badge>
+              {!!i.denied && <Badge tone="warn">{i.denied} refused</Badge>}
+            </span>
+          </Tooltip>
+        </td>
+        <td className="px-2 py-1 text-right text-muted tabular-nums">{i.toolRounds ?? '—'}</td>
+        <td className="px-2 py-1 text-right whitespace-nowrap text-muted tabular-nums">{isFinished(i.status) ? formatDuration(i.ms) : '—'}</td>
+        <td className="px-2 py-1 text-right text-muted tabular-nums">{i.promptTokens ? formatCompact(i.promptTokens) : '—'}</td>
+        <td className="px-2 py-1">
+          {hasChat && (
+            <IconButton
+              size="sm"
+              label="Open in chat"
+              onClick={async () => {
+                await useChat.getState().open(i.conversationId!)
+                useApp.getState().setPage('chat')
+              }}
+            >
+              <MessageSquare size={13} />
+            </IconButton>
+          )}
+        </td>
+      </tr>
+    )
+  },
+  (a, b) => a.multi === b.multi && a.model === b.model && a.hasChat === b.hasChat && shallow(a.item, b.item)
+)
+
 function ItemRows({ run }: { run: BatchRun }) {
-  const open = useChat((s) => s.open)
-  const setPage = useApp((s) => s.setPage)
   const exists = useChat((s) => s.summaries)
   const known = useMemo(() => new Set(exists.map((s) => s.id)), [exists])
   const multi = run.options.attempts > 1
@@ -402,48 +457,9 @@ function ItemRows({ run }: { run: BatchRun }) {
           </tr>
         </thead>
         <tbody>
-          {run.items.map((i: BatchItem, n) => {
-            const st = STATUS[i.status]
-            return (
-              <tr key={n} className="border-t border-border/60 hover:bg-hover/40">
-                <td className="max-w-0 px-3 py-1">
-                  <div className="truncate font-mono text-[11.5px]">
-                    {i.taskId}
-                    {multi && <span className="text-faint"> · try {i.attempt}</span>}
-                  </div>
-                  <div className="truncate text-[10.5px] text-faint">
-                    {i.family} · {i.tier}
-                    {i.host ? ` · ${i.host}` : itemModelName(run, i) ? ` · ${itemModelName(run, i)}` : ''}
-                  </div>
-                </td>
-                <td className="px-2 py-1">
-                  <Tooltip content={i.error ?? (i.answer ? `${st.hint} Answer given: ${i.answer}` : st.hint)}>
-                    <span className="inline-flex items-center gap-1">
-                      <Badge tone={st.tone}>{st.label}</Badge>
-                      {!!i.denied && <Badge tone="warn">{i.denied} refused</Badge>}
-                    </span>
-                  </Tooltip>
-                </td>
-                <td className="px-2 py-1 text-right text-muted tabular-nums">{i.toolRounds ?? '—'}</td>
-                <td className="px-2 py-1 text-right whitespace-nowrap text-muted tabular-nums">{isFinished(i.status) ? formatDuration(i.ms) : '—'}</td>
-                <td className="px-2 py-1 text-right text-muted tabular-nums">{i.promptTokens ? formatCompact(i.promptTokens) : '—'}</td>
-                <td className="px-2 py-1">
-                  {i.conversationId && known.has(i.conversationId) && (
-                    <IconButton
-                      size="sm"
-                      label="Open in chat"
-                      onClick={async () => {
-                        await open(i.conversationId!)
-                        setPage('chat')
-                      }}
-                    >
-                      <MessageSquare size={13} />
-                    </IconButton>
-                  )}
-                </td>
-              </tr>
-            )
-          })}
+          {run.items.map((i, n) => (
+            <ItemRow key={n} item={i} multi={multi} model={itemModelName(run, i)} hasChat={!!i.conversationId && known.has(i.conversationId)} />
+          ))}
         </tbody>
       </table>
     </div>

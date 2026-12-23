@@ -61,6 +61,14 @@ def _open(path: Path) -> Image.Image:
         return Image.open(path)
 
 
+def pixel_count(path: str | Path) -> int:
+    """Width times height from the file's header, without decoding the pixels. Any error is
+    Pillow's own."""
+    p = Path(path)
+    with _open(p) as img:
+        return img.width * img.height
+
+
 def load_image(path: str | Path) -> np.ndarray:
     """Load an image as RGB uint8 (H, W, 3) with the EXIF orientation applied.
 

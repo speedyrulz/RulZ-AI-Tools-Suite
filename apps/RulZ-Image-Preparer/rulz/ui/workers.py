@@ -136,18 +136,19 @@ def path_key(path: Path, folders: dict) -> str:
     doesn't exist yet (3,000 pictures: over a minute), so it's done once per folder, cached in `folders`:
     each folder is resolved and listed once, and only the files its listing shows to be links (to a file
     somewhere else, maybe a picture in the list) are resolved on their own."""
-    folder = path.parent
+    # Text, not Path steps: path.parent and folder / name made two new Paths a picture, half the time of adding
+    folder, name = os.path.split(str(path))
     known = folders.get(folder)
     if known is None:
         try:
-            links = {os.path.normcase(e.name) for e in os.scandir(folder) if e.is_symlink()}
+            links = {os.path.normcase(e.name) for e in os.scandir(folder or ".") if e.is_symlink()}
         except OSError:  # not there (yet): nothing in it is a link
             links = set()
-        known = folders[folder] = (folder.resolve(), links)
+        known = folders[folder] = (str(Path(folder).resolve()), links)
     real, links = known
-    if os.path.normcase(path.name) in links:
+    if links and os.path.normcase(name) in links:
         return os.path.normcase(str(path.resolve()))
-    return os.path.normcase(str(real / path.name))
+    return os.path.normcase(os.path.join(real, name))
 
 
 def output_paths(items: list[ImageItem], out_dir: Path, others=()) -> list[Path]:
@@ -165,11 +166,11 @@ def output_paths(items: list[ImageItem], out_dir: Path, others=()) -> list[Path]
         stem, ext = it.path.stem, it.path.suffix
         name = f"{stem}{ext}"
         n = 1
-        while name.lower() in used or path_key(out_dir / name, folders) in sources:
+        while name.lower() in used or path_key(dest := out_dir / name, folders) in sources:
             name = f"{stem}{'_prepared' if n == 1 else f'_prepared_{n}'}{ext}"
             n += 1
         used.add(name.lower())
-        paths.append(out_dir / name)
+        paths.append(dest)
     return paths
 
 

@@ -3,6 +3,7 @@ import { ChevronRight, Copy, Database, Ellipsis, FileJson, FileText, Folder, Fol
 import { memo, useMemo, useRef, useState } from 'react'
 import type { ChatExportScope, ConversationSummary } from '@shared/types'
 import { cn, relativeTime } from '../../lib/format'
+import { useGrowing } from '../../hooks/useGrowing'
 import { useChat } from '../../stores/chat'
 import { Button, Dialog, DropdownMenu, IconButton, Input, Select, type MenuItem } from '../ui'
 
@@ -138,7 +139,9 @@ function FolderSection({ name, items, folders, onRemove }: { name: string; items
 function ChatRows({ items, folders }: { items: ConversationSummary[]; folders: string[] }) {
   const currentId = useChat((s) => s.current?.id)
   const generatingId = useChat((s) => s.generation?.conversationId)
-  return items.map((s) => (
+  // Hundreds of saved chats took a few tenths of a second at every start and every visit of the page.
+  const shown = useGrowing(items.length, 40, 80)
+  return items.slice(0, shown).map((s) => (
     <ChatRow key={s.id} summary={s} folders={folders} active={currentId === s.id} generating={generatingId === s.id} age={relativeTime(s.updatedAt)} />
   ))
 }
@@ -161,6 +164,12 @@ const ChatRow = memo(function ChatRow({
   const cancelRename = useRef(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [moving, setMoving] = useState(false)
+  // The dialogs are only made once one is asked for: most rows never need them. They stay, so that closing one is animated.
+  const [dialogs, setDialogs] = useState(false)
+  const ask = (show: (open: boolean) => void): void => {
+    setDialogs(true)
+    show(true)
+  }
 
   const items: (MenuItem | 'sep')[] = [
     { label: 'Rename', icon: <Pencil size={13} />, onSelect: () => setRenaming(true) },
@@ -169,12 +178,12 @@ const ChatRow = memo(function ChatRow({
       icon: summary.pinned ? <PinOff size={13} /> : <Pin size={13} />,
       onSelect: () => void togglePin(summary.id)
     },
-    { label: 'Move to folder…', icon: <FolderInput size={13} />, onSelect: () => setMoving(true), disabled: !folders.length },
+    { label: 'Move to folder…', icon: <FolderInput size={13} />, onSelect: () => ask(setMoving), disabled: !folders.length },
     { label: 'Duplicate', icon: <Copy size={13} />, onSelect: () => void duplicate(summary.id) },
     'sep',
     ...exportItems({ type: 'chat', id: summary.id }),
     'sep',
-    { label: 'Delete', icon: <Trash2 size={13} />, onSelect: () => setConfirmDelete(true), danger: true }
+    { label: 'Delete', icon: <Trash2 size={13} />, onSelect: () => ask(setConfirmDelete), danger: true }
   ]
 
   return (
@@ -243,29 +252,33 @@ const ChatRow = memo(function ChatRow({
         </div>
       </div>
 
-      <Dialog
-        open={confirmDelete}
-        onOpenChange={setConfirmDelete}
-        title="Delete chat?"
-        description={`"${summary.title}" will be moved to the Recycle Bin.`}
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setConfirmDelete(false)}>
-              Cancel
-            </Button>
-            <Button
-              variant="danger"
-              onClick={() => {
-                setConfirmDelete(false)
-                void remove(summary.id)
-              }}
-            >
-              Delete
-            </Button>
-          </>
-        }
-      />
-      <MoveDialog open={moving} onOpenChange={setMoving} summary={summary} folders={folders} />
+      {dialogs && (
+        <>
+          <Dialog
+            open={confirmDelete}
+            onOpenChange={setConfirmDelete}
+            title="Delete chat?"
+            description={`"${summary.title}" will be moved to the Recycle Bin.`}
+            footer={
+              <>
+                <Button variant="ghost" onClick={() => setConfirmDelete(false)}>
+                  Cancel
+                </Button>
+                <Button
+                  variant="danger"
+                  onClick={() => {
+                    setConfirmDelete(false)
+                    void remove(summary.id)
+                  }}
+                >
+                  Delete
+                </Button>
+              </>
+            }
+          />
+          <MoveDialog open={moving} onOpenChange={setMoving} summary={summary} folders={folders} />
+        </>
+      )}
     </>
   )
 })

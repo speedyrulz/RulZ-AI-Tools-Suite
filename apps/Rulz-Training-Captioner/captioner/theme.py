@@ -37,6 +37,12 @@ def current():
     return _mode
 
 
+def set_mode(mode):
+    """Dark or light from now on, for current() and colors(). Call ``apply`` afterwards to show it."""
+    global _mode
+    _mode = mode if mode in PALETTES else DARK
+
+
 def set_look(new, page=None):
     """Use the old look or the new one (at ``page`` percent). Call ``apply`` afterwards to show it."""
     global NEW
@@ -92,8 +98,7 @@ def logo(height):
 
 def apply(app, mode=DARK):
     """Apply a theme to the whole app; can be called again at runtime to switch live."""
-    global _mode
-    _mode = mode if mode in PALETTES else DARK
+    set_mode(mode)
     c = colors()
     try:  # native title bar follows the app's choice instead of the Windows setting
         app.styleHints().setColorScheme(Qt.ColorScheme.Dark if _mode == DARK else Qt.ColorScheme.Light)

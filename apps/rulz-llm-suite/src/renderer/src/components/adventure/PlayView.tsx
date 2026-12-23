@@ -1,7 +1,7 @@
 import { ArrowLeft, Download, Eye, MoreHorizontal, PanelRightClose, PanelRightOpen, Pencil, Shuffle, Signpost, Square } from 'lucide-react'
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { childForChoice, pathTo, type Adventure, type AdventureNode } from '@shared/adventure'
-import { isRunning, jobStatusText, liveView, stepLine } from '../../lib/adventure'
+import { isRunning, jobStatusText, liveView, siblingIndex, stepLine } from '../../lib/adventure'
 import { cn } from '../../lib/format'
 import { useAdventure } from '../../stores/adventure'
 import { useModels } from '../../stores/models'
@@ -142,12 +142,15 @@ export function PlayView() {
               </div>
             )}
 
-            {path.map((n, i) => (
-              <Fragment key={n.id}>
-                <PassageBlock adv={adv} node={n} isPosition={n.id === position} busy={running} actions={actions} />
-                {i < path.length - 1 && <StepLine text={stepFor(path[i + 1])} />}
-              </Fragment>
-            ))}
+            {path.map((n, i) => {
+              const sib = siblingIndex(adv, n.id)
+              return (
+                <Fragment key={n.id}>
+                  <PassageBlock node={n} sibIndex={sib.index} sibCount={sib.count} sibPrev={sib.prev} sibNext={sib.next} isPosition={n.id === position} actions={actions} />
+                  {i < path.length - 1 && <StepLine text={stepFor(path[i + 1])} />}
+                </Fragment>
+              )
+            })}
 
             {live.kind === 'passage' && (
               <>

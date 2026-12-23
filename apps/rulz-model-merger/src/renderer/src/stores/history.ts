@@ -108,7 +108,10 @@ function gridForm(): Record<string, unknown> {
     prompts: g.prompts,
     seed: g.seed,
     seeds: g.seeds,
-    template: g.template?.path ?? null
+    template: g.template?.path ?? null,
+    twoGpus: g.twoGpus,
+    twoReferences: g.twoReferences,
+    twoSecond: g.twoSecond
   }
 }
 
@@ -334,6 +337,8 @@ export const useHistory = create<HistoryStore>((set, get) => ({
     // The Merge page checks the files after Reopen and that tells which blocks the model has: wait for it.
     await settled(useMerge)
     await useGrid.getState().loadList()
+    // A sweep on two cards is checked again now. Its ticks were not carried over, so a warning stops the Re-run here.
+    if (useGrid.getState().twoGpus) await useGrid.getState().checkTwoNow()
     if (snapshotChanged(snap, gridForm())) {
       toast.error(CHANGED_TEXT)
       return

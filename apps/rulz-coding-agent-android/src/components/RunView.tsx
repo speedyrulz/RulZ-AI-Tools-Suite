@@ -7,6 +7,7 @@ import { openInBrowser } from '../lib/native'
 import { nearBottom } from '../lib/uiLogic'
 import { currentComputer } from '../stores/link'
 import { useWorkspace } from '../stores/workspace'
+import { TextBlocks } from './TextBlocks'
 import { Button, Input } from './ui'
 
 /** "Run my app" on the computer: start and stop it, watch its output, and ask for a fix. */
@@ -141,7 +142,7 @@ export function RunView() {
             stick.current = nearBottom(el.scrollTop, el.clientHeight, el.scrollHeight)
           }}
           className="max-h-[55dvh] min-h-24 overflow-auto rounded-lg border border-border bg-code px-3 py-2 font-mono text-[12px] whitespace-pre-wrap text-muted">
-          {run.output || 'Starting…'}
+          <TextBlocks text={run.output || 'Starting…'} />
         </pre>
       )}
       <div>

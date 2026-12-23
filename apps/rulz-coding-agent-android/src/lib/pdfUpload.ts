@@ -52,6 +52,9 @@ export function planChunks(size: number, chunkBytes: number): { index: number; s
 
 /** Base64 of bytes, without spreading a big array into one call (that overflows the stack). Blocks are multiples of 3 bytes, so they join without padding. */
 export function base64Of(bytes: Uint8Array): string {
+  // Newer WebViews do it themselves, faster.
+  const own = bytes as Uint8Array & { toBase64?: () => string }
+  if (typeof own.toBase64 === 'function') return own.toBase64()
   const BLOCK = 3 * 4096
   const parts: string[] = []
   for (let i = 0; i < bytes.length; i += BLOCK) {

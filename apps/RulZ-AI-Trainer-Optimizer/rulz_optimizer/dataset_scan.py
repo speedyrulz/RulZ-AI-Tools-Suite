@@ -7,6 +7,7 @@ from statistics import median
 import codecs
 import os
 import string
+import threading
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 # What the trainer trains on (dataset.IMAGE_EXTS and config.VIDEO_EXTS); AVIF only where Pillow can read it.
@@ -100,23 +101,52 @@ def trigger_warning(found: str | None, trigger: str | None) -> str | None:
     return f'Caption trigger appears to be {found}, not {trigger}.'
 
 
+HASH_SIDE = 256  # a JPEG is decoded at 1/2, 1/4 or 1/8 of its size, but no side below this, for its 8x8 hash
+KEEP_MEASURED = 20_000  # images whose measurements are remembered, the oldest go first
+_measured: dict[tuple[str, int, int], tuple[int, int, bool, int]] = {}  # (path, mtime_ns, bytes) -> _measure()
+_measured_lock = threading.Lock()
+
+
+def _measure(path: Path) -> tuple[int, int, bool, int]:
+    """(width, height, has contrast, average hash) of an image, upright."""
+    with Image.open(path) as im:
+        full = im.size
+        im.draft('L', (HASH_SIDE, HASH_SIDE))  # JPEG only: several times faster, a photo's hash moves by a bit or so
+        small = im.size != full
+        turned = 1
+        try:
+            turned = im.getexif().get(0x0112, 1)
+            if turned != 1:
+                im = ImageOps.exif_transpose(im)  # as the trainer: a phone photo stored sideways is upright
+        except Exception:  # noqa: BLE001  damaged EXIF data must not lose the picture
+            turned = 1
+        width, height = im.size
+        if small:  # the size before draft(), upright
+            width, height = full[::-1] if turned in (5, 6, 7, 8) else full
+        pixels = im.convert('L').resize((8, 8)).tobytes()
+    avg = sum(pixels) / len(pixels)
+    return width, height, max(pixels) - min(pixels) > 2, sum((pixel >= avg) << i for i, pixel in enumerate(pixels))
+
+
 def _read_image(path: Path, caption_ext: str):
-    """Decode, average-hash and read the caption of one image. Returns (data, None) or (None, the error): one
-    broken file must not stop the scan, and the warning is written by the caller so the order stays the path order."""
+    """Measure (_measure) and read the caption of one image. Returns (data, None) or (None, the error): one broken file
+    must not stop the scan, and the warning is written by the caller so the order stays the path order. The
+    measurements of a file that did not change are remembered, so scanning again after an edit of the captions does not
+    decode the images again; captions are always read."""
     try:
-        with Image.open(path) as im:
-            try:
-                if im.getexif().get(0x0112, 1) != 1:
-                    im = ImageOps.exif_transpose(im)  # as the trainer: a phone photo stored sideways is upright
-            except Exception:  # noqa: BLE001  damaged EXIF data must not lose the picture
-                pass
-            width, height = im.size
-            thumb = im.convert('L').resize((8, 8))
-            pixels = list(thumb.tobytes())
-            avg = sum(pixels) / len(pixels)
-            ahash = sum((pixel >= avg) << i for i, pixel in enumerate(pixels))
-        caption = _read_caption(path.with_suffix(caption_ext))
-        return (width, height, caption, pixels, ahash), None
+        st = path.stat()
+        key = (str(path), st.st_mtime_ns, st.st_size)
+        measured = _measured.get(key)
+        if measured is None:
+            measured = _measure(path)
+            now = path.stat()
+            if (now.st_mtime_ns, now.st_size) == key[1:]:  # not replaced while it was read
+                with _measured_lock:
+                    _measured[key] = measured
+                    while len(_measured) > KEEP_MEASURED:
+                        del _measured[next(iter(_measured))]
+        width, height, contrast, ahash = measured
+        return (width, height, _read_caption(path.with_suffix(caption_ext)), contrast, ahash), None
     except _IMAGE_ERRORS as exc:
         return None, exc
 
@@ -153,11 +183,11 @@ def scan(folders: list[Path], *, caption_ext: str = '.txt') -> DatasetScan:
                 if exc is not None:
                     warnings.append(f'{path}: {exc}')
                     continue
-                width, height, caption, pixels, ahash = data
+                width, height, caption, contrast, ahash = data
                 images.append(ImageInfo(path, width, height, width * height / 1_000_000, caption))
                 # Average hashes within four bits are near duplicates.
                 # Five disjoint chunks guarantee a shared chunk within four bit errors.
-                if max(pixels) - min(pixels) > 2:
+                if contrast:
                     candidates = set()
                     for chunk in range(5):
                         part = (ahash >> (chunk * 13)) & ((1 << (12 if chunk == 4 else 13)) - 1)

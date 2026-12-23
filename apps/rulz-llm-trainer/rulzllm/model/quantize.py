@@ -14,6 +14,9 @@ and loses relatively more. Tests pass a smaller `min_dim` so the tiny models qua
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+
+import torch
 from torch import nn
 
 from rulzllm.common import quant
@@ -60,6 +63,66 @@ def expert_parameters(model: nn.Module) -> list[str]:
     return out
 
 
+BLOCK_ROWS = 128  # nvfp4's block scales are laid out in groups of 128 rows, so a block's bytes are the whole's
+
+
+def _nvfp4_block(w: torch.Tensor, s: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """quant.quantize_nvfp4 of some rows at the tensor's own scale `s`: (packed codes, block scales), byte for byte
+    (test_quantize_blocks). The code comes from torch.round (halves to even, as quant.py's tie rule) instead of
+    bucketize + isin, which took most of the time."""
+    w = w.float()
+    rows, cols = w.shape
+    pr, pc = -(-rows // 16) * 16, -(-cols // 16) * 16
+    if (pr, pc) != (rows, cols):
+        w = nn.functional.pad(w, (0, pc - cols, 0, pr - rows))
+    x = w.reshape(pr, -1, 16)
+    a = x.abs()
+    scaled = ((a.amax(dim=-1) / quant.F4_E2M1_MAX) / s).clamp(max=quant.F8_E4M3_MAX).to(torch.float8_e4m3fn)
+    total = s * scaled.float()
+    zero = total == 0
+    a = a.div_(torch.where(zero, torch.ones_like(total), total).unsqueeze(-1)).clamp_(max=quant.F4_E2M1_MAX)
+    if zero.any():
+        a.masked_fill_(zero.unsqueeze(-1), 0.0)
+    # e2m1's magnitudes: 0 .5 1 1.5 2 3 4 6 (codes 0..7)
+    code = torch.where(a < 2, torch.round(a * 2), torch.where(a > 5, 7.0, torch.round(a).clamp_(max=4) + 2))
+    code = (code.to(torch.uint8) | (((x < 0) & (a > 0)).to(torch.uint8) << 3)).reshape(pr, pc)
+    return code[:, ::2] << 4 | code[:, 1::2], quant.to_blocked(scaled)
+
+
+def quantize_weight(w: torch.Tensor, fmt: str, pool: ThreadPoolExecutor) -> quant.QuantWeight:
+    """quant.quantize_weight for a CPU weight, the same bytes, in blocks of rows on `pool`: the whole tensor's fp32
+    copies (200 MB each for an 8B's MLP) do not fit the CPU's cache, a block's do."""
+    w = w.detach()
+    parts = w.split(BLOCK_ROWS)
+    if fmt == "int8":
+        s, done = None, list(pool.map(lambda p: quant.quantize_int8(p, False), parts))  # (a scale per row)
+    else:
+        s = (w.abs().amax().float() / (quant.F8_E4M3_MAX * quant.F4_E2M1_MAX)).clamp(min=1e-12)
+        done = list(pool.map(lambda p: _nvfp4_block(p, s), parts))
+    return quant.QuantWeight(fmt, torch.cat([d for d, _ in done]), torch.cat([c for _, c in done]), s, tuple(w.shape))
+
+
+def _quantize_linears(model: nn.Module, fmt: str, *, min_dim: int, prefix: str) -> int:
+    """quant.quantize_module_linears for the Linears under `prefix`, with quantize_weight above for weights on the
+    CPU (where load() quantizes)."""
+    names = [(n, m) for n, m in model.named_modules() if isinstance(m, nn.Linear) and n.startswith(prefix)
+             and quant.can_quantize(m.weight, fmt, min_dim)]
+    threads = torch.get_num_threads()
+    try:
+        # one torch thread per worker: the blocks are the parallelism
+        with ThreadPoolExecutor(threads, initializer=torch.set_num_threads, initargs=(1,)) as pool:
+            for i, (name, m) in enumerate(names):
+                names[i] = None  # (the original weight goes as soon as it is replaced)
+                w = m.weight.data
+                qw = quantize_weight(w, fmt, pool) if w.device.type == "cpu" else quant.quantize_weight(w, fmt)
+                ql = quant.QuantLinear(qw, m.bias.data if m.bias is not None else None, w.dtype)
+                parent, _, child = name.rpartition(".")
+                setattr(model.get_submodule(parent) if parent else model, child, ql.to(w.device))
+    finally:
+        torch.set_num_threads(threads)  # (a worker's setting is the whole process's for MKL)
+    return len(names)
+
+
 def quantize_decoder(model: nn.Module, base_format: str, *, min_dim: int = MIN_DIM, log=None) -> int:
     """Replace the eligible decoder-layer Linears of `model` (in place, on the device they are on: the CPU at load)
     with QuantLinear in the format of `base_format`. Returns the number of Linears quantized (0 for bf16)."""
@@ -68,7 +131,7 @@ def quantize_decoder(model: nn.Module, base_format: str, *, min_dim: int = MIN_D
         return 0
     _, _, path = find_decoder(model)
     prefix = path + "."
-    n = quant.quantize_module_linears(model, fmt, min_dim=min_dim, name_filter=lambda name: name.startswith(prefix))
+    n = _quantize_linears(model, fmt, min_dim=min_dim, prefix=prefix)
     if fmt == "nvfp4":
         quant.configure_nvfp4(model, native=False)  # storage only: dequantized on the fly, runs on both cards
     experts = expert_parameters(model)

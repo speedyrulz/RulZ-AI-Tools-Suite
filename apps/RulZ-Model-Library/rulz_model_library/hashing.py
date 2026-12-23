@@ -1,11 +1,12 @@
 """The background hash queue: one worker thread, one file at a time, smallest first.
 
-Windows files are hashed here (8 MiB reads); WSL files through the agent's `hash` command. A file that is a link to
+Windows files are hashed here (8 MiB reads, a big file read ahead: blocks.read_blocks); WSL files through the agent's `hash` command. A file that is a link to
 another indexed file is hashed once: the hash is stored for every row with the same real path. The size and mtime are
 read before hashing and again after; the hash is stored with the ones it was made at, so a later change shows as
 'stale'. Queued and hashing are states of this object, not of the index (a crash cannot leave them stuck)."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import heapq
 import logging
@@ -15,11 +16,10 @@ import threading
 import time
 from typing import Callable
 
-from . import fsops, verify, wsl
+from . import blocks, fsops, verify, wsl
 
 log = logging.getLogger(__name__)
 
-CHUNK = 8 * 1024 * 1024
 MAX_ERRORS = 30
 WSL_IDLE_TIMEOUT = 120.0  # the agent prints a heartbeat every 0.5 s: silence this long means it is gone
 LOCK_RETRIES = 5  # a finished hash is written again this many times when the index is locked or busy
@@ -510,6 +510,13 @@ class HashQueue:
                 except Exception:
                     log.exception('after-re-check hook failed')
 
+    def _may_read(self) -> bool:
+        """Waits while the queue is paused. False: this job was cancelled."""
+        while not self._gate.wait(0.3):
+            if self._cancel.is_set():
+                return False
+        return not self._cancel.is_set()
+
     def _verify_windows(self, job: dict) -> dict | None:
         """Read a Windows file again from the disk (not the file cache): fsops._UncachedReader (a normal read only
         when the drive refuses unbuffered reads). Same stability checks as hashing: the path names the same file
@@ -520,8 +527,6 @@ class HashQueue:
             if int(st0.st_size) != int(job['size']) or abs(st0.st_mtime - float(job['mtime'])) >= 0.002:
                 return {'stale': True}
             h = hashlib.sha256()
-            buf = bytearray(CHUNK)
-            view = memoryview(buf)
             total = 0
             f = fsops._open_verify(path)
             want = (st0.st_dev, st0.st_ino)
@@ -529,18 +534,16 @@ class HashQueue:
                 got = _identity(f)
                 if got is not None and not same_identity(got, want):  # the opened file is not the path's file
                     return {'error': 'the file changed while it was read'}
-                while True:
-                    while not self._gate.wait(0.3):
-                        if self._cancel.is_set():
-                            return None
-                    if self._cancel.is_set():
+                with contextlib.closing(blocks.read_blocks(f, st0.st_size)) as data:
+                    while self._may_read():
+                        block = next(data, None)
+                        if block is None:
+                            break
+                        h.update(block)
+                        total += len(block)
+                        self._current_done += len(block)
+                    else:
                         return None
-                    n = f.readinto(buf)
-                    if not n:
-                        break
-                    h.update(view[:n])
-                    total += n
-                    self._current_done += n
                 got = _identity(f)  # again after the loop: a fallback to a normal read may have happened meanwhile
                 if got is not None and not same_identity(got, want):
                     return {'error': 'the file changed while it was read'}
@@ -600,25 +603,21 @@ class HashQueue:
     def _hash_windows(self, path: str) -> dict | None:
         try:
             h = hashlib.sha256()
-            buf = bytearray(CHUNK)
-            view = memoryview(buf)
             with open(path, 'rb', buffering=0) as f:
                 # checks use the OPENED file (fstat of the handle), and the path must still name that very file
                 # (device + file index): a rename over the path during the read must not keep the old bytes' hash
                 st = os.fstat(f.fileno())
                 if not os.path.samestat(st, os.stat(path)):
                     return {'error': 'the file changed while it was hashed'}
-                while True:
-                    while not self._gate.wait(0.3):
-                        if self._cancel.is_set():
-                            return None
-                    if self._cancel.is_set():
+                with contextlib.closing(blocks.read_blocks(f, st.st_size)) as data:
+                    while self._may_read():
+                        block = next(data, None)
+                        if block is None:
+                            break
+                        h.update(block)
+                        self._current_done += len(block)
+                    else:
                         return None
-                    n = f.readinto(buf)
-                    if not n:
-                        break
-                    h.update(view[:n])
-                    self._current_done += n
                 st2 = os.fstat(f.fileno())
                 st3 = os.stat(path)
         except OSError as e:

@@ -184,7 +184,8 @@ export class ConversationStore {
   private async write(c: Conversation): Promise<ConversationSummary> {
     const path = this.file(c.id)
     if (this.deleted.has(c.id)) throw new DeletedConversationError()
-    await writeJsonAtomic(path, c)
+    // Indented, the probabilities of every token take three times the space and twice the time.
+    await writeJsonAtomic(path, c, c.messages.some((m) => !!m.tokenProbs))
     // Deleted while the write was in flight: take the file back out.
     if (this.deleted.has(c.id)) {
       await fs.rm(path, { force: true }).catch(() => undefined)

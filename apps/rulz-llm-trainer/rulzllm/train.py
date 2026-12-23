@@ -526,7 +526,7 @@ def resolve_model(cfg_model, revision: str | None = None):
     becomes the commit it points at now, and the returned config pins that commit, so the tokenizer, the prepared base,
     the weights and the recorded base identity are all of one commit even if the branch moves during the run. A local
     folder is returned as it is."""
-    from rulzllm.model.load import resolve_source
+    from rulzllm.source import resolve_source
 
     asked = revision if revision is not None else getattr(cfg_model, "revision", None)
     src = resolve_source(cfg_model.path, weights=False, revision=asked)
@@ -543,7 +543,7 @@ def load_tokenizer(cfg_model, src=None):
     snapshot; never the weights), or of an already resolved Source (resolve_model)."""
     from transformers import AutoTokenizer
 
-    from rulzllm.model.load import resolve_source
+    from rulzllm.source import resolve_source
 
     if src is None:
         src = resolve_source(cfg_model.path, weights=False, revision=getattr(cfg_model, "revision", None))
@@ -605,10 +605,10 @@ def base_identity(cfg_model, src=None, *, pinned=_UNSET) -> dict:
     resolved, `src`; the model.revision the user asked for is recorded as `pinned` and not compared), or a local
     folder's safetensors shards by name, size and sha256. A shard's sha256 is taken from the prepared base's manifest
     when its size and modification time still match the ones hashed there (the prepared base's own rule), else
-    computed now (once per run: an 8B's bf16 shards take a minute or so). Without `src` model.path is resolved
+    computed now (once per run: several shards at a time). Without `src` model.path is resolved
     here."""
     from rulzllm.model import prepared
-    from rulzllm.model.load import resolve_source
+    from rulzllm.source import resolve_source
 
     if pinned is _UNSET:
         pinned = getattr(cfg_model, "revision", None)
@@ -621,12 +621,15 @@ def base_identity(cfg_model, src=None, *, pinned=_UNSET) -> dict:
         out.update(repo=ident.get("repo"), revision=ident.get("revision"), pinned=pinned)
         return out
     known = _prepared_shard_hashes(cfg_model, src)
-    shards = {}
+    shards, unknown = {}, []
     for name, e in ident.get("shards", {}).items():
         k = known.get(name) or {}
         same_file = (k.get("size"), k.get("mtime_ns")) == (e["size"], e["mtime_ns"]) and k.get("sha256")
-        sha = k["sha256"] if same_file else prepared.sha256_file(src.path / name)
-        shards[name] = {"size": e["size"], "sha256": sha}
+        shards[name] = {"size": e["size"], "sha256": k["sha256"] if same_file else None}
+        if not same_file:
+            unknown.append(name)
+    for name, sha in zip(unknown, prepared.sha256_files(src.path / name for name in unknown)):
+        shards[name]["sha256"] = sha
     out["shards"] = shards
     return out
 
@@ -2860,7 +2863,7 @@ def check_resume_base(ckpt: Path, state: dict, cfg):
     disk and not fetchable. A local folder is compared file by file. A checkpoint without a record (none is written
     without one since the base identity was added) is let through with a warning, resolved as configured; so are the
     weights of a folder that has no safetensors, when the checkpoint lists none (.bin files were not listed once)."""
-    from rulzllm.model.load import resolve_source
+    from rulzllm.source import resolve_source
 
     saved = state.get("base") or {}
     path, pin = str(cfg.model.path), getattr(cfg.model, "revision", None)
@@ -3055,7 +3058,7 @@ def check(config_path, job_dir=None) -> dict:
     Reads the tokenizer only: no weights, no status file; the job dir's data cache is read when valid, nothing is
     written."""
     from rulzllm.data import DataError, step_plan
-    from rulzllm.model.load import LoadError
+    from rulzllm.source import LoadError
 
     try:
         cfg = rcfg.load(config_path)

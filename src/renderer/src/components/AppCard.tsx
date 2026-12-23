@@ -11,7 +11,8 @@ export function StatusBadge({ view, showNew = true }: { view: AppView; showNew?:
   if (view.running) {
     return (
       <Badge tone="ok">
-        <span className="size-1.5 animate-pulse rounded-full bg-ok" /> Running
+        {/* No pulse: an endless animation draws the page (and the blur behind the badge) at the full screen rate. */}
+        <span className="size-1.5 rounded-full bg-ok" /> Running
       </Badge>
     )
   }
