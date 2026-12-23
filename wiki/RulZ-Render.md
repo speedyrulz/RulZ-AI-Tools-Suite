@@ -8,6 +8,8 @@ your servers, shows live previews and files every result in a gallery that remem
 
 ## Recent versions
 
+- **0.18.1**: the setup no longer crashes now and then right after its start, before it installed anything. The app itself
+  works as before (`RulZ-Render-Setup-0.18.1.exe`).
 - **0.18.0**: a job that waits for RAM while ComfyUI is idle now has a **Free ComfyUI's memory** button. Before, a video
   could wait for ever behind the models of an earlier job. See **How jobs are shared out** below
   (`RulZ-Render-Setup-0.18.0.exe`).

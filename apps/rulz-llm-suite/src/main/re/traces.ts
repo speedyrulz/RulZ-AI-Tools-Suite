@@ -9,7 +9,10 @@ import { LineSink, readRawLines } from '../novel/records'
 import { writeTextAtomic } from '../util/jsonFile'
 
 const ID_RE = /^[\w-]{1,64}$/
-const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g
+/** The part of an email address before the "@", one character. */
+const EMAIL_NAME_CHAR = /[A-Za-z0-9._%+-]/
+/** The rest of an email address, from its "@" on. */
+const EMAIL_HOST_RE = /@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/y
 
 /** A recorded response line (the request is kept separately, only the latest one). */
 export interface ResponseLine {
@@ -385,9 +388,24 @@ export function buildSample(
   return { messages, tools, meta: { ...meta, model: request.model } }
 }
 
-/** Replaces email addresses, as the kit does. */
+/**
+ * Replaces email addresses, as the kit does: every match of [A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}.
+ * It looks back from each "@" instead of running that pattern over the text, which takes time with the square of the
+ * length on long text without a break (an image as base64).
+ */
 export function scrub(text: string): string {
-  return text.replace(EMAIL_RE, 'user@example.com')
+  let out = ''
+  let done = 0 // the text before this is in `out`
+  for (let at = text.indexOf('@'); at !== -1; at = text.indexOf('@', at + 1)) {
+    let start = at
+    while (start > done && EMAIL_NAME_CHAR.test(text[start - 1])) start--
+    if (start === at) continue
+    EMAIL_HOST_RE.lastIndex = at
+    if (!EMAIL_HOST_RE.test(text)) continue
+    out += text.slice(done, start) + 'user@example.com'
+    done = EMAIL_HOST_RE.lastIndex
+  }
+  return done ? out + text.slice(done) : text
 }
 
 /**

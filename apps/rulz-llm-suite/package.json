@@ -1,7 +1,7 @@
 {
   "name": "rulz-llm-suite",
   "productName": "RulZ LLM Suite",
-  "version": "0.95.6",
+  "version": "0.95.8",
   "description": "Run local LLMs with llama.cpp: model library, model loading and chat.",
   "main": "./out/main/index.js",
   "author": "RulZ",
@@ -11,7 +11,7 @@
     "dev": "electron-vite dev",
     "start": "electron-vite preview",
     "build": "electron-vite build",
-    "build:win": "npm run build && electron-builder --win --config electron-builder.yml",
+    "build:win": "npm run build && node scripts/safe-setup.mjs && electron-builder --win --config electron-builder.yml",
     "typecheck:node": "tsc --noEmit -p tsconfig.node.json",
     "typecheck:web": "tsc --noEmit -p tsconfig.web.json",
     "typecheck": "npm run typecheck:node && npm run typecheck:web",

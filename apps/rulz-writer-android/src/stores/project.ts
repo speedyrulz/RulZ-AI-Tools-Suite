@@ -96,12 +96,10 @@ async function copiedList(): Promise<NovelProjectSummary[] | null> {
   if (list) return list.projects
   const id = computerId()
   const copies = await offlineDb()
-    .list<ProjectCopy>(projectsPrefix(id))
+    .map(projectsPrefix(id), (_key, { state: s }: ProjectCopy): NovelProjectSummary => ({ id: s.project.id, title: s.project.title, folder: s.folder, updatedAt: s.project.updatedAt ?? '', words: Object.values(s.words ?? {}).reduce((n, w) => n + w, 0) }))
     .catch(() => [])
   if (!copies.length || computerId() !== id) return null
-  return copies
-    .map(({ value: { state: s } }) => ({ id: s.project.id, title: s.project.title, folder: s.folder, updatedAt: s.project.updatedAt ?? '', words: Object.values(s.words ?? {}).reduce((n, w) => n + w, 0) }))
-    .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0))
+  return copies.sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0))
 }
 
 export const useProject = create<ProjectStore>((set, get) => {

@@ -1,7 +1,7 @@
 {
   "name": "rulz-studio",
   "productName": "RulZ Render",
-  "version": "0.18.0",
+  "version": "0.18.1",
   "description": "Render with your own models and LoRAs on your ComfyUI servers, with a gallery that keeps every setting.",
   "main": "./out/main/index.js",
   "author": "RulZ",
@@ -11,7 +11,7 @@
     "dev": "electron-vite dev",
     "start": "electron-vite preview",
     "build": "electron-vite build",
-    "build:win": "npm run build && electron-builder --win --config electron-builder.yml",
+    "build:win": "npm run build && node scripts/safe-setup.mjs && electron-builder --win --config electron-builder.yml",
     "typecheck:node": "tsc --noEmit -p tsconfig.node.json",
     "typecheck:web": "tsc --noEmit -p tsconfig.web.json",
     "typecheck": "npm run typecheck:node && npm run typecheck:web",
