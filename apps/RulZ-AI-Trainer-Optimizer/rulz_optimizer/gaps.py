@@ -68,30 +68,24 @@ def model_gaps(k: Knowledge, model_id: str, today: date) -> ModelGaps:
     found = {kind: [] for kind in GAP_KINDS}
     keys = set()
     measured = 0
+    entries = []  # (key, where, confidence)
     for where, values in _setting_places(model):
         for key, setting in values.items():
             keys.add(key)
-            confidence = getattr(setting, 'confidence', None)
-            if confidence == 'MEAS':
-                measured += 1
-            elif confidence == 'GUESS':
-                found['guess'].append(Gap('guess', key, f'{key} ({where}): Guess, no evidence. A test run would settle it.'))
-            elif confidence == 'REP':
-                found['reported'].append(Gap('reported', key, f'{key} ({where}): one source only.'))
-            elif confidence == 'DISP':
-                found['disputed'].append(Gap('disputed', key, f'{key} ({where}): sources disagree.'))
+            entries.append((key, where, getattr(setting, 'confidence', None)))
     steps = getattr(model, 'steps', None)  # the step count is its own entry, beside base and the rules
     if isinstance(steps, dict) and steps.get('confidence'):
         keys.add('steps')
-        confidence = steps.get('confidence')
+        entries.append(('steps', 'step count', steps.get('confidence')))
+    for key, where, confidence in entries:
         if confidence == 'MEAS':
             measured += 1
         elif confidence == 'GUESS':
-            found['guess'].append(Gap('guess', 'steps', 'steps (step count): Guess, no evidence. A test run would settle it.'))
+            found['guess'].append(Gap('guess', key, f'{key} ({where}): Guess, no evidence. A test run would settle it.'))
         elif confidence == 'REP':
-            found['reported'].append(Gap('reported', 'steps', 'steps (step count): one source only.'))
+            found['reported'].append(Gap('reported', key, f'{key} ({where}): one source only.'))
         elif confidence == 'DISP':
-            found['disputed'].append(Gap('disputed', 'steps', 'steps (step count): sources disagree.'))
+            found['disputed'].append(Gap('disputed', key, f'{key} ({where}): sources disagree.'))
     facts = getattr(model, 'facts', None)
     for fact in facts if isinstance(facts, list) else []:
         if isinstance(fact, dict) and fact.get('confidence') == 'MEAS':

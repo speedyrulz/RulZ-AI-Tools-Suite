@@ -377,7 +377,7 @@ def test_probe_images_of_several_people_are_shown(env):
     base = env.tmp / 'runs'
     path = write_run(base, 'runA', [row(100, 50)], probes=names)
     run = runs.load_run(path)
-    assert sorted(p.name for p in run.probe_images[100]) == names
+    assert sorted(p.name for p in runs.probe_images_of(run)[100]) == names
     assert sorted(p.name for p in runs_page.image_groups(run)[100]) == names
 
     async def scenario(h):

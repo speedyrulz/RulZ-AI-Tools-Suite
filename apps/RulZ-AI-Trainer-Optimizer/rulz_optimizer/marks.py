@@ -66,16 +66,21 @@ def split_run_key(key: str) -> tuple[str, int | None]:
     return str(key), None
 
 
+def status_run_id(status) -> str | None:
+    """The run_id of a parsed status.json (the trainer writes it at the start = the history record id); None when
+    there is none or status is not a mapping."""
+    rid = status.get('run_id') if isinstance(status, dict) else None
+    # true / false is no id (bool is an int)
+    return str(rid) if isinstance(rid, (str, int)) and not isinstance(rid, bool) and str(rid).strip() else None
+
+
 def run_id_of(folder) -> str | None:
-    """The run_id in a run folder's status.json (the trainer writes it at the start = the history record id); None
-    when there is none or the file cannot be read."""
+    """The run_id in a run folder's status.json; None when there is none or the file cannot be read."""
     try:
         data = json.loads((Path(folder) / 'status.json').read_text(encoding='utf-8', errors='replace'))
     except (OSError, ValueError):
         return None
-    rid = data.get('run_id') if isinstance(data, dict) else None
-    # true / false is no id (bool is an int)
-    return str(rid) if isinstance(rid, (str, int)) and not isinstance(rid, bool) and str(rid).strip() else None
+    return status_run_id(data)
 
 
 def config_time(folder) -> float | None:

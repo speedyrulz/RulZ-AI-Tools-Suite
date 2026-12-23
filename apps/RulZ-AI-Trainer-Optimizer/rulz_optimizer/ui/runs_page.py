@@ -153,7 +153,7 @@ def load_mark_info(path: Path, status: dict | None = None) -> tuple[str, str | N
     nor overwrite this run's mark). Without a per-run mark, an older per-folder mark is shown when it is this run's
     (_legacy_is_this_runs); a save then moves it to the per-run key. Blocking (reads status.json, config.yaml's time and
     marks.json): run it off the UI thread."""
-    rid = marks.run_id_of(path)
+    rid = marks.status_run_id(status) if status else marks.run_id_of(path)  # a parsed status is not read again
     if rid:
         started = (status or {}).get("started")
         started = started if isinstance(started, (int, float)) and not isinstance(started, bool) else None
@@ -363,10 +363,7 @@ class FlawSpotter:
                     if url is None:
                         continue
                     with ui.column().classes("gap-1 items-start"):
-                        image = common.image_element(common.thumb_url(url), img.name, loading="lazy", tabindex=0,
-                                                     role="button", **{"aria-label": f"Enlarge {img.name}"})
-                        for event in ("click", "keydown.enter", "keydown.space.prevent"):
-                            image.on(event, lambda _, u=url, n=img.name: _zoom(u, n))
+                        zoom_thumb(url, img.name)
                         box = ui.checkbox(img.name, value=shown < MAX_AI_IMAGES)
                         box.on_value_change(lambda e, box=box: self.toggled(box, e.value))
                         self.checks.append((img, box))
@@ -399,12 +396,7 @@ class FlawSpotter:
             with ui.row().classes("w-full justify-end gap-2"):
                 common.secondary_button("Cancel", on_click=lambda: dialog.submit(False)).props("autofocus")
                 common.secondary_button("Send", "send", on_click=lambda: dialog.submit(True))
-        try:
-            result = await dialog
-        finally:
-            if not dialog.is_deleted:
-                dialog.delete()
-        return result is True
+        return await common.answer_of(dialog) is True
 
     async def ask(self) -> None:
         if self.busy:
@@ -528,24 +520,12 @@ def lineage_section(info: tuple, knowledge: Any) -> None:
                 ("Combined", cmp.parent.combined, cmp.child.combined, cmp.deltas.get("combined"), 1)]
         step_delta = (None if cmp.parent.best_step is None or cmp.child.best_step is None
                       else cmp.child.best_step - cmp.parent.best_step)
-        with ui.element("table").classes("rz-set-table"):
-            with ui.element("thead"), ui.element("tr"):
-                for head in ("", "Before", "After", "Change"):
-                    with ui.element("th"):
-                        ui.label(head)
-            with ui.element("tbody"):
-                for name, before, after, delta, digits in rows:
-                    with ui.element("tr"):
-                        for text in (name, common.fmt_num(before, digits), common.fmt_num(after, digits),
-                                     signed(delta, digits)):
-                            with ui.element("td"):
-                                ui.label(text)
-                with ui.element("tr"):
-                    for text in ("Best step", "-" if cmp.parent.best_step is None else str(cmp.parent.best_step),
-                                 "-" if cmp.child.best_step is None else str(cmp.child.best_step),
-                                 "-" if step_delta is None else f"{step_delta:+d}"):
-                        with ui.element("td"):
-                            ui.label(text)
+        cells = [(name, common.fmt_num(before, digits), common.fmt_num(after, digits), signed(delta, digits))
+                 for name, before, after, delta, digits in rows]
+        cells.append(("Best step", "-" if cmp.parent.best_step is None else str(cmp.parent.best_step),
+                      "-" if cmp.child.best_step is None else str(cmp.child.best_step),
+                      "-" if step_delta is None else f"{step_delta:+d}"))
+        common.simple_table(("", "Before", "After", "Change"), cells)
         ui.label("Fixes applied").classes("text-sm font-semibold")
         if not cmp.fixes:
             ui.label("No fixes were ticked.").classes("text-sm rulz-muted")
@@ -560,18 +540,10 @@ def lineage_section(info: tuple, knowledge: Any) -> None:
             if not cmp.settings:
                 ui.label("No differences.").classes("text-sm rulz-muted")
             else:
-                with ui.element("table").classes("rz-set-table"):
-                    with ui.element("thead"), ui.element("tr"):
-                        for head in ("Setting", "Before", "After"):
-                            with ui.element("th"):
-                                ui.label(head)
-                    with ui.element("tbody"):
-                        for key, before, after in cmp.settings[:MAX_SETTING_ROWS]:
-                            with ui.element("tr"):
-                                for text in (key, "-" if before is None else common.fmt_value(before),
-                                             "-" if after is None else common.fmt_value(after)):
-                                    with ui.element("td"):
-                                        ui.label(text)
+                common.simple_table(("Setting", "Before", "After"),
+                                    [(key, "-" if before is None else common.fmt_value(before),
+                                      "-" if after is None else common.fmt_value(after))
+                                     for key, before, after in cmp.settings[:MAX_SETTING_ROWS]])
                 if len(cmp.settings) > MAX_SETTING_ROWS:
                     ui.label(f"and {len(cmp.settings) - MAX_SETTING_ROWS} more").classes("text-sm rulz-muted")
         ui.label("To overlay both runs' likeness, open them on RulZ AI Trainer's Previous Runs page.") \
@@ -664,7 +636,7 @@ def named_datasets(cfg: dict, root: Path | None = None) -> list[Path]:
 
 
 def build(state: AppState) -> None:
-    from .. import diagnose, export, runs
+    from .. import diagnose, export
 
     knowledge, kerr = common.get_knowledge()
     cur: dict[str, Any] = {"proposals": [], "checks": [], "visual": set()}
@@ -707,11 +679,19 @@ def build(state: AppState) -> None:
 
     # ------------------------------------------------------------------ one run
     opened = {"n": 0}  # the newest pick: a slower, older load must not render over it
+    shown: dict[str, Any] = {"retheme": None}  # the look listener of the run shown now
+
+    def drop_retheme() -> None:
+        """A chart that is gone must not keep its run alive through the look's listener."""
+        if state.look is not None and shown["retheme"] is not None:
+            state.look.off(shown["retheme"])
+        shown["retheme"] = None
 
     async def open_run(path_text: str) -> None:
         opened["n"] += 1
         mine = opened["n"]
         detail_box.clear()
+        drop_retheme()
         state.live_check = None  # its section is gone with the box; its timer stops itself (alive() is false now)
         state.run, state.findings, state.proposals = None, [], []  # nothing of the previous run stays as the context
         cur.update(proposals=[], checks=[], visual=set())
@@ -745,12 +725,12 @@ def build(state: AppState) -> None:
                 mark_info = (marks.folder_key(run.path), None, None)
             if mine != opened["n"]:
                 return
-            common.run_token(run.path)
             with detail_box:
                 render_run(run, findings, live, lineage_info, mine, mark_info)
         except Exception as e:  # noqa: BLE001
             if mine == opened["n"]:
                 detail_box.clear()
+                drop_retheme()
                 with detail_box:
                     common.banner(f"Could not read this run: {e}", "error", "info")
             return
@@ -778,11 +758,7 @@ def build(state: AppState) -> None:
                 # the danger look: danger wash, danger border and danger text (theme.py, .bg-negative)
                 ui.button("Replace", color="negative", on_click=lambda: dialog.submit("replace")) \
                     .props("unelevated no-caps")
-        try:
-            result = await dialog
-        finally:
-            if not dialog.is_deleted:
-                dialog.delete()
+        result = await common.answer_of(dialog)
         return result if result in ("keep_both", "replace") else None
 
     async def copy_to_comfy(run: Any, ck: Any, step: int | None, kind: str, btn: Any) -> None:
@@ -866,6 +842,7 @@ def build(state: AppState) -> None:
 
                 if look is not None:
                     look.on_change(retheme)
+                    shown["retheme"] = retheme  # open_run takes it off again with the run
             else:
                 ui.label("This run has no likeness probes yet.").classes("rulz-muted")
 
@@ -1173,13 +1150,17 @@ def probe_images(run: Any, images: list[Path]) -> None:
     with ui.element("div").classes("rz-probe-grid"):
         for img in images:
             url = common.probe_url(run.path, img)
-            if url is None:
-                continue
-            # focusable and a button for a screen reader; Enter and Space open it like a click
-            image = common.image_element(common.thumb_url(url), img.name, loading="lazy", tabindex=0, role="button",
-                                         **{"aria-label": f"Enlarge {img.name}"})
-            for event in ("click", "keydown.enter", "keydown.space.prevent"):
-                image.on(event, lambda _, u=url, n=img.name: _zoom(u, n))
+            if url is not None:
+                zoom_thumb(url, img.name)
+
+
+def zoom_thumb(url: str, name: str) -> None:
+    """The small copy of a probe_url() image that opens the full one. Focusable and a button for a screen reader; Enter
+    and Space open it like a click."""
+    image = common.image_element(common.thumb_url(url), name, loading="lazy", tabindex=0, role="button",
+                                 **{"aria-label": f"Enlarge {name}"})
+    for event in ("click", "keydown.enter", "keydown.space.prevent"):
+        image.on(event, lambda _: _zoom(url, name))
 
 
 def _zoom(url: str, name: str = "") -> None:
