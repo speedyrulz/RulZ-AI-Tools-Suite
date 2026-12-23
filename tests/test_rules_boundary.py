@@ -813,7 +813,7 @@ VISIBILITY_SITES = {
         (),
     "train tab | hint('FLUX 3 Klein: no turbo LoRA. Base sample...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'flux3_klein')":
         (),
-    "train tab | hint('FLUX.2 Klein 9B: Base samples with vafip...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'flux2_klein')":
+    "train tab | hint('FLUX.2 Klein 9B: no turbo LoRA. Base sam...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'flux2_klein')":
         (),
     "train tab | hint('Z-Image: Turbo samples 8 steps at CFG 1,...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'zimage')":
         (),

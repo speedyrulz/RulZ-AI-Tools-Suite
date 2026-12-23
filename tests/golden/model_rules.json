@@ -180,7 +180,8 @@
     "cfg": {
      "model_file_quant": "bf16",
      "model_path": "black-forest-labs/FLUX.2-klein-9B",
-     "sample_steps": 4,
+     "sample_cfg": 3.5,
+     "sample_steps": 20,
      "text_encoder_file_quant": "fp8_scaled"
     },
     "family_limited": ["audio_preservation_every", "audio_preservation_weight", "ffn_chunk_rows", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
@@ -507,7 +508,8 @@
     "cfg": {
      "model_file_quant": "fp8_scaled",
      "model_path": "black-forest-labs/FLUX.2-klein-base-9B",
-     "sample_steps": 4,
+     "sample_cfg": 3.5,
+     "sample_steps": 20,
      "text_encoder_file_quant": "bf16"
     },
     "family_limited": ["audio_preservation_every", "audio_preservation_weight", "ffn_chunk_rows", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
@@ -4400,7 +4402,8 @@
     "cfg": {
      "model_file_quant": "fp8_scaled",
      "model_path": "black-forest-labs/FLUX.2-klein-9B",
-     "sample_steps": 4,
+     "sample_cfg": 3.5,
+     "sample_steps": 20,
      "text_encoder_file_quant": "fp8_scaled"
     },
     "family_limited": ["audio_preservation_every", "audio_preservation_weight", "ffn_chunk_rows", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
@@ -5061,7 +5064,8 @@
     "cfg": {
      "model_file_quant": "fp8_scaled",
      "model_path": "black-forest-labs/FLUX.2-klein-9B",
-     "sample_steps": 4,
+     "sample_cfg": 3.5,
+     "sample_steps": 20,
      "text_encoder_file_quant": "fp8_scaled"
     },
     "family_limited": ["audio_preservation_every", "audio_preservation_weight", "ffn_chunk_rows", "mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
@@ -5079,7 +5083,8 @@
     "cfg": {
      "model_file_quant": "fp8_scaled",
      "model_path": "black-forest-labs/FLUX.2-klein-9B",
-     "sample_steps": 4,
+     "sample_cfg": 3.5,
+     "sample_steps": 20,
      "text_encoder_file_quant": "fp8_scaled",
      "turbo_lora": "",
      "turbo_lora_2": ""

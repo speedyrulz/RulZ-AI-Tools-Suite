@@ -457,7 +457,7 @@ def zimage_variant_of(variant: str, model_path: str) -> str:
 
 def turbo_lora_applies(cfg: TrainConfig) -> bool:
     """A turbo LoRA is attached for samples and probes: a file of the user's own, or "auto" for a family that has one
-    (ARCH_TURBO; the trainer downloads it). "auto" on a family without one (Z-Image, FLUX 3 Klein, FLUX.2 Klein 4B...)
+    (ARCH_TURBO; the trainer downloads it). "auto" on a family without one (Z-Image, FLUX 3 Klein, FLUX.2 Klein...)
     attaches nothing."""
     if not cfg.turbo_lora:
         # Wan 2.2 A14B: a Lightning file for the low-noise expert alone still attaches a turbo LoRA
@@ -568,7 +568,7 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
     klein2_4b = cfg.arch_name() == "flux2_klein4b"
     klein2 = cfg.arch_name() == "flux2_klein" or klein2_4b
     k2_note = " (measured on the 9B, reused for 4B)" if klein2_4b else ""
-    klein2_distilled = klein2 and get_arch(cfg).distilled_sample_model(cfg.sample_model_path or "")
+    klein2_distilled = klein2 and cfg.samples_on_distilled_model()  # the sampling model, or the trained one without it
     ideo = cfg.arch_name() == "ideogram4"
     ideo46 = cfg.arch_name() == "ideogram46"
     sdxl = cfg.arch_name() == "sdxl"
@@ -1200,7 +1200,7 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         r["sample_steps"] = (16, "the distilled FLUX 3 Klein (your sampling model) is a 16-step flow map")
         r["sample_cfg"] = (1.0, "the distilled Klein samples without guidance")
     elif klein2_distilled:
-        r["sample_steps"] = (4, "the distilled FLUX.2 Klein (your sampling model) is a 4-step model")
+        r["sample_steps"] = (4, "the distilled FLUX.2 Klein that renders your previews is a 4-step model")
         r["sample_cfg"] = (1.0, "the distilled Klein samples without guidance")
     elif anima_turbo:
         r["sample_steps"] = (ANIMA_TURBO_SAMPLE[0], "Anima Turbo (the previews' model) is made for 8-12 steps (the card): 10")
@@ -1233,7 +1233,7 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                                  "the sampling model takes 4)")
         r["sample_cfg"] = (4.0, "the Klein pipeline's guidance 4.0 for Base; it has no guidance embedding, CFG is all "
                                 "that steers it")
-    elif klein2 and not cfg.turbo_lora:  # the turbo LoRA switched off
+    elif klein2 and cfg.turbo_lora in ("auto", ""):  # auto has no turbo LoRA for Klein 9B (config.ARCH_TURBO)
         r["sample_steps"] = (20, "BFL's default for Klein Base (the distilled Klein as the sampling model takes 4)")
         r["sample_cfg"] = (3.5, "BFL's guidance for Klein Base; it has no guidance embedding, CFG is all that steers it")
     elif klein and cfg.turbo_lora in ("auto", ""):  # no turbo LoRA for Klein
