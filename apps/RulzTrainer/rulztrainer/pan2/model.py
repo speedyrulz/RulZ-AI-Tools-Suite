@@ -35,7 +35,9 @@ from torch import nn
 
 from ..attention import sdpa
 from ..checkpointing import checkpointed
-from ..compiling import thread_prepare
+from ..familycommon import run_block
+from ..multigpu import module_device as _module_device
+from ..quant import linear_compute_dtype as _wdtype
 from ..lora import mark_text_inputs
 
 PATCH = 2
@@ -76,19 +78,6 @@ def apply_rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.T
     x_real, x_imag = x.reshape(*x.shape[:-1], -1, 2).unbind(-1)
     rotated = torch.stack([-x_imag, x_real], dim=-1).flatten(3)
     return (x.float() * cos[None, :, None, :] + rotated.float() * sin[None, :, None, :]).to(x.dtype)
-
-
-def _wdtype(m: nn.Module) -> torch.dtype:
-    d = getattr(m, "compute_dtype", None)
-    return d if d is not None else m.weight.dtype
-
-
-def _module_device(m: nn.Module) -> torch.device | None:
-    p = next(m.parameters(), None)
-    if p is not None:
-        return p.device
-    b = next(m.buffers(), None)
-    return b.device if b is not None else None
 
 
 class RMSNorm(nn.Module):
@@ -304,11 +293,7 @@ class PAN2Transformer(nn.Module):
         return cls(**{k: config[k] for k in cls.CONFIG_KEYS if k in config})
 
     def _run(self, block, *args):
-        thread_prepare()  # dynamo's limits in this thread (autograd recompute, data-parallel workers)
-        if (self.gradient_checkpointing and self.training and torch.is_grad_enabled()
-                and not getattr(block, "keep_activations", False)):  # see rulztrainer.checkpointing
-            return checkpointed(self, block, *args)
-        return block(*args)
+        return run_block(self, checkpointed, block, *args)
 
     def embed_patches(self, latents: torch.Tensor) -> torch.Tensor:
         """[B, 48, h, w] or a clip [B, 48, T, h, w] -> [B, T * h/2 * w/2, dim]: the patch embedding on the noisy

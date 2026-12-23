@@ -24,7 +24,7 @@ from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from . import theme
 from .cliplist import _file_stamp
-from .npzcache import cache_dir, cache_path, clean_dir, load_npz, save_npz
+from .npzcache import Cancelled, _stored, cache_dir, cache_path, clean_dir, load_npz, save_npz
 
 WAVE_VERSION = 1
 RATE = 200                 # buckets per second
@@ -89,10 +89,6 @@ def _empty() -> Envelope:
 
 
 # ------------------------------------------------------------------ reading
-class Cancelled(Exception):
-    pass
-
-
 class _Buckets:
     """Grows to whatever absolute buckets the frames land on, before or after those so far."""
 
@@ -140,10 +136,6 @@ class _Buckets:
         rms = np.sqrt(np.divide(self.sq[:n], cnt, out=np.zeros(n), where=cnt > 0))
         # (rounded the way they are stored, so a fresh read and a reopened video draw the same)
         return Envelope(self.lo, _stored(peak), _stored(np.minimum(rms, 1.0)))
-
-
-def _stored(a: np.ndarray) -> np.ndarray:
-    return a.astype(np.float16).astype(np.float32)
 
 
 def _frames(container, stream, cancelled=None):

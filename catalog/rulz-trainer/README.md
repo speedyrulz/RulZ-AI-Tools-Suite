@@ -5089,7 +5089,7 @@ has loaded. A Send to vast.ai also uploads `turbo_lora_2` now (before, only the 
 | MiniMax H3 | lightx2v's `minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16` ([Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3)), the FL2VA Turbo 8-step LoRA | 8 | 1 | 12 |
 
 FLUX.2 Klein, FLUX 3 Klein, P-H3-Image, MiniMax-H3-Image and PAN 2 have none: FLUX.2 Klein 9B samples at 20 steps, CFG 3.5
-(it had one before 4.170.2, which broke every preview: see [its section](#flux2-klein-9b)), P-H3-Image and MiniMax-H3-Image are distilled
+(it had one before 4.170.3, which broke every preview: see [its section](#flux2-klein-9b)), P-H3-Image and MiniMax-H3-Image are distilled
 already (8 and 6 steps, no guidance), PAN 2 samples at 50 steps, CFG 2.5, and FLUX 3 Klein at 50 steps unless the
 distilled Klein is the sampling model (see each model's section).
 
@@ -5571,7 +5571,7 @@ entry refuses the other size's files by name.
 - **Blocks.** `model.layers` runs double then single: blocks 0-7 are `double_blocks`, 8-31 are `single_blocks`, for
   `lora_blocks`, block swap, the model split and attention localization.
 - **Samples.** Base samples 20 steps at CFG 3.5 on BFL's empirical-mu schedule, without a turbo LoRA (about 12 s per 1 MP
-  picture on an RTX 5090). Before 4.170.2 `turbo_lora: auto` took vafipas663's
+  picture on an RTX 5090). Before 4.170.3 `turbo_lora: auto` took vafipas663's
   [flux2-klein-base-9b-distill-lora](https://huggingface.co/vafipas663/flux2-klein-base-9b-distill-lora) at strength 1,
   whose author reports static noise above 0.5. On the real Base it turned every sample and probe into a field of scraps
   from step 0, with nothing for the likeness scores to find; the same prompts and seeds without it were clean. A setup

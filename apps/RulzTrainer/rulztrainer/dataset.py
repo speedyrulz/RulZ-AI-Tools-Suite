@@ -20,7 +20,7 @@ from .archs import get_arch
 from .atomic import save_safetensors, writing
 from .config import AUDIO_EXTS, VIDEO_EXTS, TrainConfig
 from .caption_text import read_caption_text
-from .pictures import AVIF_EXTS, file_colour_tag, file_has_alpha, has_alpha, to_rgb
+from .pictures import AVIF_EXTS, colour_tag, file_colour_tag, file_has_alpha, has_alpha, to_rgb
 
 log = logging.getLogger("rulztrainer")
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"} | AVIF_EXTS  # .avif where Pillow reads it
@@ -34,10 +34,14 @@ def skipped(path: Path, root: Path | None = None) -> bool:
     folders may be hidden."""
     if root is None:
         return any(p in SKIP_DIRS for p in path.parts)
-    try:
-        parts = path.relative_to(root).parts
-    except ValueError:
-        return any(p in SKIP_DIRS for p in path.parts)
+    parts, above = path.parts, root.parts
+    if above and parts[:len(above)] == above:  # what a walk of `root` yields: relative_to's answer, much sooner
+        parts = parts[len(above):]
+    else:
+        try:
+            parts = path.relative_to(root).parts
+        except ValueError:
+            return any(p in SKIP_DIRS for p in parts)
     return any(p in SKIP_DIRS or p.startswith(".") for p in parts)
 
 
@@ -171,6 +175,10 @@ def describe_sides(cfg: TrainConfig) -> str:
     return ", ".join(f"{side_to_mp(s):g} MP" for s in cfg.training_sides())
 
 
+# the text chunks that can carry an Orientation: ImageMagick's raw EXIF profile and XMP's tiff:Orientation
+PNG_ORIENTATION_TEXT = (b"Raw profile type exif", b"Raw profile type APP1", b"XML:com.adobe.xmp")
+
+
 def png_has_exif_chunk(path) -> bool:
     """True when a PNG file has an eXIf chunk ahead of its first IDAT (only the chunk headers are read, the pixel data
     is skipped). Pillow's open() reads eXIf only up to the first IDAT (a later one only after load()), so this is
@@ -190,13 +198,42 @@ def png_has_exif_chunk(path) -> bool:
                     return True
                 if kind in (b"IDAT", b"IEND"):
                     return False
-                if kind in (b"tEXt", b"zTXt", b"iTXt"):  # ImageMagick's raw EXIF profile and XMP's tiff:Orientation
+                if kind in (b"tEXt", b"zTXt", b"iTXt"):
                     keyword = f.read(min(n, 80)).split(b"\0", 1)[0]
-                    if keyword in (b"Raw profile type exif", b"Raw profile type APP1", b"XML:com.adobe.xmp"):
+                    if keyword in PNG_ORIENTATION_TEXT:
                         return True
                     f.seek(n - min(n, 80) + 4, 1)
                     continue
                 f.seek(n + 4, 1)  # data + crc
+    except OSError:
+        return True
+
+
+def png_late_orientation(path) -> bool:
+    """True when a PNG file has an eXIf chunk, or a text chunk that can carry an Orientation, after its pixel data:
+    Pillow finds it only by decoding the picture. Reads the chunk headers up to the end of the file. Odd or cut-off
+    files: True (Pillow decides)."""
+    try:
+        with open(path, "rb") as f:
+            if f.read(8) != b"\x89PNG\r\n\x1a\n":
+                return True
+            pixels = False
+            while True:
+                head = f.read(8)
+                if len(head) < 8:
+                    return True
+                n, kind = int.from_bytes(head[:4], "big"), head[4:]
+                if kind == b"IEND":
+                    return False
+                pixels = pixels or kind == b"IDAT"
+                if pixels and kind == b"eXIf":
+                    return True
+                read = 0
+                if pixels and kind in (b"tEXt", b"zTXt", b"iTXt"):
+                    read = min(n, 80)
+                    if f.read(read).split(b"\0", 1)[0] in PNG_ORIENTATION_TEXT:
+                        return True
+                f.seek(n - read + 4, 1)  # data + crc
     except OSError:
         return True
 
@@ -213,14 +250,29 @@ def exif_orientation(im, path=None) -> int:
         return 1
 
 
+def _upright(im: Image.Image, path: Path) -> tuple[int, int, bool]:
+    w, h = im.size
+    if exif_orientation(im, path) in (5, 6, 7, 8):  # Orientation: the rotations by 90 degrees
+        w, h = h, w
+    return w, h, has_alpha(im)
+
+
 def upright_header(path: Path) -> tuple[int, int, bool]:
     """(width, height, transparent?) as ImageOps.exif_transpose turns the picture, from the header alone: transposing
     decodes the whole image, which a scan of every training photo at every start does not need."""
     with Image.open(path) as im:
-        w, h = im.size
-        if exif_orientation(im, path) in (5, 6, 7, 8):  # Orientation: the rotations by 90 degrees
-            w, h = h, w
-        return w, h, has_alpha(im)
+        return _upright(im, path)
+
+
+def scan_header(path: Path) -> tuple[int, int, bool, str | None]:
+    """upright_header() and file_colour_tag() from one open of the file. The colour tag is None when only that could
+    not be read: file_colour_tag() then says why."""
+    with Image.open(path) as im:
+        try:
+            colour = colour_tag(im)  # first: a PNG's Orientation may take a decode, which can add to what is read here
+        except Exception:  # noqa: BLE001
+            colour = None
+        return *_upright(im, path), colour
 
 
 def upright_size(path: Path) -> tuple[int, int]:
@@ -405,7 +457,7 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
                 ref = matches[0]
                 used.add(ref)
             try:
-                w, h, transparent = upright_header(p)
+                w, h, transparent, colour = scan_header(p)
             except Exception as e:  # noqa: BLE001
                 log.warning("Skipping unreadable image %s: %s", p, e)
                 continue
@@ -413,7 +465,8 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
             if ref:
                 rw, rh = upright_size(ref)
                 aspect_mismatch += abs((rw / rh) / (w / h) - 1) > 0.02
-            colour = file_colour_tag(p)
+            if colour is None:
+                colour = file_colour_tag(p)
             captions = read_captions(p, cfg, spec.trigger or cfg.trigger_word, edit=ref is not None)
             caption, alts = captions[0], captions[1:]
             if folder:
@@ -661,7 +714,7 @@ def scan_reg(cfg: TrainConfig) -> list[Item]:
         if p.suffix.lower() not in IMAGE_EXTS:
             continue
         try:
-            w, h, transparent = upright_header(p)
+            w, h, transparent, colour = scan_header(p)
         except Exception as e:  # noqa: BLE001
             log.warning("Skipping unreadable regularisation image %s: %s", p, e)
             continue
@@ -682,7 +735,8 @@ def scan_reg(cfg: TrainConfig) -> list[Item]:
             caption = read_caption(p, cfg, "")
             if any(t in caption.lower() for t in triggers):
                 triggered.append(p)
-        colour = file_colour_tag(p)
+        if colour is None:
+            colour = file_colour_tag(p)
         n_images += 1
         seen: set[tuple[int, int]] = set()
         for side in sides:

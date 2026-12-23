@@ -28,6 +28,7 @@ import torch
 from .. import quant as Q
 from ..config import ZIMAGE_VARIANT_DATA, TrainConfig, resolve_zimage_variant
 from ..downloads import component_ready
+from ..familycommon import auto_quant, flux3_gpu_gb
 from ..fibo.loading import place_text_encoder
 from ..flux2 import single_file as fsf
 from ..flux3.loading import pad_embeds  # noqa: F401 (the same batch: zero-padded rows and a bool mask)
@@ -58,21 +59,8 @@ SAMPLE_PATTERNS = ["*.json", "transformer/*"]
 def resolve_quant(quant: str, devices) -> str:
     """`auto`: bf16 with 22 GB+, int8 from 10 GB, else nvfp4, counting the memory of every GPU the model is split over.
     A model loaded on the CPU (a sampling model) is sized for the smallest GPU, where it will run."""
-    if quant != "auto" or not torch.cuda.is_available():
-        return "none" if quant == "auto" else quant
-    from ..flux3.loading import _gpu_gb
-
-    devices = [devices] if isinstance(devices, (str, torch.device)) else list(devices)
-    gpus = [d for d in devices if torch.device(d).type == "cuda"]
-    if gpus:
-        total, where = sum(_gpu_gb(d) for d in gpus), "+".join(str(d) for d in gpus)
-    else:
-        total = min(_gpu_gb(f"cuda:{i}") for i in range(torch.cuda.device_count()))
-        where = "the smallest GPU"
-    fmt = "none" if total >= AUTO_BF16_FROM_GB else "int8_convrot" if total >= AUTO_INT8_FROM_GB else "nvfp4"
-    if fmt != "none":
-        log.info("Z-Image transformer: auto quantization -> %s for %.0f GB (%s)", fmt, total, where)
-    return fmt
+    return auto_quant(quant, devices, AUTO_BF16_FROM_GB, AUTO_INT8_FROM_GB, "int8_convrot", "Z-Image transformer",
+                      flux3_gpu_gb)
 
 
 def resolve_text_quant(quant: str) -> str:

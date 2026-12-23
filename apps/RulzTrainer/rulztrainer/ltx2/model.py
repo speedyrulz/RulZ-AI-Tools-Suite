@@ -50,7 +50,7 @@ from torch import nn
 
 from ..attention import sdpa
 from ..checkpointing import checkpointed
-from ..compiling import thread_prepare
+from ..familycommon import run_block
 from ..lora import mark_text_inputs
 from ..pan2.model import timestep_embedding, _wdtype, _module_device
 
@@ -447,10 +447,7 @@ class LtxTransformer(nn.Module):
         return [m for name, m in self.named_modules() if NON_IMAGE.search(name)]
 
     def _run(self, block, *args):
-        thread_prepare()
-        if self.gradient_checkpointing and self.training and torch.is_grad_enabled() and not getattr(block, 'keep_activations', False):
-            return checkpointed(self, block, *args)
-        return block(*args)
+        return run_block(self, checkpointed, block, *args)
 
     def _head(self, x, table, emb, norm, proj):
         """_process_output (model.py 469-488): LayerNorm, then shift / scale from the table plus the embedding."""
@@ -548,6 +545,3 @@ class LtxTransformer(nn.Module):
         audio_out = None if ax is None else self._head(ax, self.audio_scale_shift_table, a_emb, self.audio_norm_out,
                                                        self.audio_proj_out).to(device)
         return out, audio_out
-
-
-LTXTransformer = LtxTransformer

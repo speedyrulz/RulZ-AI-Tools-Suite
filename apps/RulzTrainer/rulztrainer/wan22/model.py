@@ -8,7 +8,7 @@ from torch import nn
 
 from ..attention import sdpa
 from ..checkpointing import checkpointed
-from ..compiling import thread_prepare
+from ..familycommon import run_block
 from ..lora import mark_text_inputs
 from ..pan2.model import timestep_embedding, _wdtype, _module_device
 
@@ -127,10 +127,7 @@ class Wan22Transformer(nn.Module):
         return [self.head]
 
     def _run(self, block, *args):
-        thread_prepare()
-        if self.gradient_checkpointing and self.training and torch.is_grad_enabled() and not getattr(block, 'keep_activations', False):
-            return checkpointed(self, block, *args)
-        return block(*args)
+        return run_block(self, checkpointed, block, *args)
 
     def forward(self, hidden_states, timestep, encoder_hidden_states, encoder_attention_mask=None, skip_layers=None,
                 condition=None):

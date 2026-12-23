@@ -13,12 +13,12 @@ import time
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 
 from . import attributes, config
-from .undo import UndoMixin
+from .undo import UndoMixin, _chunks
 
 if TYPE_CHECKING:
     from .faces import DetectedFace, FaceAttrs
@@ -82,6 +82,8 @@ CREATE TABLE IF NOT EXISTS rejections(
     person_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
     PRIMARY KEY(face_id, person_id)
 );
+-- Deleting a person deletes its rejections: without this index each delete scanned every rejection.
+CREATE INDEX IF NOT EXISTS ix_rejections_person ON rejections(person_id);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
 CREATE INDEX IF NOT EXISTS ix_photos_folder ON photos(folder_id);
 CREATE INDEX IF NOT EXISTS ix_photos_taken ON photos(taken_at);
@@ -286,6 +288,11 @@ class Person:
     @property
     def display_name(self) -> str:
         return self.name or "Unnamed"
+
+
+class NamedPerson(NamedTuple):
+    id: int
+    name: str
 
 
 class RebuildRefused(Exception):
@@ -761,11 +768,6 @@ class Database(UndoMixin):
                 else:
                     self.after_commit(lambda p=config.face_crop_path(fid): _unlink(p))
 
-    def clear_photo_faces(self, photo_id: int) -> None:
-        """Delete every face of a photo, crop files included."""
-        with self.transaction():
-            self.delete_faces([r[0] for r in self.q("SELECT id FROM faces WHERE photo_id=?", (photo_id,))])
-
     def set_face_attrs(self, face_id: int, attrs: "FaceAttrs | None") -> None:
         if attrs is None:
             self.x("UPDATE faces SET attrs_done=1 WHERE id=?", (face_id,))
@@ -781,7 +783,9 @@ class Database(UndoMixin):
 
         ``conditions`` are trusted SQL fragments from attributes.SEARCH_TERMS.
         """
-        sql = "SELECT DISTINCT photo_id FROM faces WHERE ignored=0"
+        # DISTINCT only pays with people (their index gives the photos in order). Without them it made SQLite look up
+        # every face row through an index; the set below removes the repeats anyway.
+        sql = f"SELECT {'DISTINCT ' if person_ids is not None else ''}photo_id FROM faces WHERE ignored=0"
         params: list = []
         if person_ids is not None:
             sql += f" AND person_id IN ({','.join('?' * len(person_ids))})"
@@ -803,11 +807,17 @@ class Database(UndoMixin):
         return ids, pids, embs
 
     # ---- people --------------------------------------------------------------
+    def named_people(self) -> list[NamedPerson]:
+        """Everyone with a name and a face, hidden people too: what a search needs, without people()'s counts."""
+        return [NamedPerson(*r) for r in self.q(
+            "SELECT id, name FROM people WHERE name<>'' AND EXISTS("
+            "SELECT 1 FROM faces f WHERE f.person_id=people.id AND f.ignored=0)")]
+
     def people(self, include_hidden: bool = False) -> list[Person]:
         rows = self.q("""
             SELECT p.id, p.name, p.cover_face_id, p.hidden,
                    COUNT(DISTINCT f.photo_id) AS photos, COUNT(f.id) AS faces
-            FROM people p JOIN faces f ON f.person_id=p.id AND f.ignored=0
+            FROM people p CROSS JOIN faces f ON f.person_id=p.id AND f.ignored=0
             """ + ("" if include_hidden else "WHERE p.hidden=0 ") + """
             GROUP BY p.id
             ORDER BY (p.name IS NULL), photos DESC, p.name COLLATE NOCASE""")
@@ -865,10 +875,11 @@ class Database(UndoMixin):
                 self.x("UPDATE faces SET person_id=? WHERE person_id=?", (target_id, sid))
                 self.x("INSERT OR IGNORE INTO rejections(face_id, person_id) "
                        "SELECT face_id, ? FROM rejections WHERE person_id=?", (target_id, sid))
-                # A face rejected from the source but now in the target would contradict itself.
+                self.x("DELETE FROM people WHERE id=?", (sid,))
+            if any(sid != target_id for sid in source_ids):
+                # A face rejected from a source but now in the target would contradict itself.
                 self.x("DELETE FROM rejections WHERE person_id=? AND face_id IN "
                        "(SELECT id FROM faces WHERE person_id=?)", (target_id, target_id))
-                self.x("DELETE FROM people WHERE id=?", (sid,))
                 self.x("UPDATE people SET merged=1 WHERE id=?", (target_id,))
             self._repair_covers({target_id})  # a named person who had no faces left has no profile photo yet
 
@@ -930,13 +941,7 @@ class Database(UndoMixin):
         """Delete unnamed people with no faces and fix stale cover faces."""
         self.x("DELETE FROM people WHERE name IS NULL AND NOT EXISTS("
                "SELECT 1 FROM faces f WHERE f.person_id=people.id AND f.ignored=0)")
-        self.x("UPDATE people SET cover_face_id=NULL WHERE cover_face_id IS NOT NULL AND NOT EXISTS("
-               "SELECT 1 FROM faces f WHERE f.id=people.cover_face_id AND f.person_id=people.id AND f.ignored=0)")
-        self.x("""UPDATE people SET cover_face_id=(
-                    SELECT f.id FROM faces f WHERE f.person_id=people.id AND f.ignored=0
-                    ORDER BY (f.assigned_by='user') DESC, (f.from_ms IS NULL) DESC, f.score * f.w * f.h DESC
-                    LIMIT 1)
-                  WHERE cover_face_id IS NULL""")
+        self._repair_covers(None)
 
     def rejected_pairs(self) -> set[tuple[int, int]]:
         return {(r[0], r[1]) for r in self.q("SELECT face_id, person_id FROM rejections")}
@@ -1227,7 +1232,16 @@ class Database(UndoMixin):
         want = self.album_name(name).casefold()
         if not want:
             return None
-        return next((a for a in self.albums() if a.name.casefold() == want), None)
+        r = next((r for r in self._album_names() if r["name"].casefold() == want), None)
+        return self.album(r["id"]) if r else None
+
+    def _album_names(self) -> list[sqlite3.Row]:
+        return self.q("SELECT id, name FROM albums ORDER BY name COLLATE NOCASE, id")
+
+    def search_words(self) -> tuple[set[str], set[str], list[str]]:
+        """What the search box offers: the names of people, earlier AI searches and albums (no counts or covers)."""
+        return ({p.name for p in self.named_people()}, {r[0] for r in self.q("SELECT text FROM ai_searches")},
+                [r["name"] for r in self._album_names()])
 
     def create_album(self, name: str) -> int:
         name = self.album_name(name)
@@ -1352,11 +1366,6 @@ def _run_hooks(hooks: list, which: int) -> None:
                 fn()
             except Exception:  # noqa: BLE001 - file tidying must never turn a saved edit into an error
                 pass
-
-
-def _chunks(seq, n):
-    for i in range(0, len(seq), n):
-        yield seq[i:i + n]
 
 
 # What refers to the rows of each id table (upgrade_ids seeds the next id above all of them).

@@ -35,7 +35,7 @@ from torch import nn
 
 from ..attention import sdpa
 from ..checkpointing import checkpointed
-from ..compiling import thread_prepare
+from ..familycommon import run_block
 from ..flux3.model import (QKNorm, TimestepEmbedding, _module_device, _wdtype, apply_rope, image_ids, rope_tables,
                            text_ids, timestep_proj)
 
@@ -207,11 +207,7 @@ class Flux2KleinTransformer(nn.Module):
         return cls(**{k: config[k] for k in cls.CONFIG_KEYS if k in config})
 
     def _run(self, block, *args):
-        thread_prepare()  # dynamo's limits in this thread (autograd recompute, data-parallel workers)
-        if (self.gradient_checkpointing and self.training and torch.is_grad_enabled()
-                and not getattr(block, "keep_activations", False)):  # see rulztrainer.checkpointing
-            return checkpointed(self, block, *args)
-        return block(*args)
+        return run_block(self, checkpointed, block, *args)
 
     def forward(self, hidden_states: torch.Tensor, timestep, encoder_hidden_states: torch.Tensor,
                 encoder_attention_mask: torch.Tensor | None = None, skip_layers=None,

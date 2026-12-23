@@ -494,7 +494,7 @@ class RunLister:
         res, hooks = self.res, self.hooks
         index = res.history_index()
         live_folder, alive = jobs.current(hooks.job)
-        live_id = res.local_id(live_folder) if alive and live_folder is not None else None
+        live_id = res.local_id(live_folder, index) if alive and live_folder is not None else None
         adapters = self._adapter_map(index.records)
         costs: dict = {}
         if hooks.vast_run_costs is not None and (self.relay is not None or any(
@@ -517,7 +517,7 @@ class RunLister:
         hidden = self.hidden_folders()
         for token, folder in folders.items():
             try:
-                rec = res.holder(folder)
+                rec = res.holder(folder, index)
             except Exception:  # noqa: BLE001
                 rec = None
             if rec is not None:

@@ -144,5 +144,3 @@ export function useXMode(): XMode {
 
 /** "step" or "training time": what the charts are drawn by. */
 export const basisText = (m: XMode): string => (m === 'time' ? 'training time' : 'step')
-
-export const NO_CLOCK_NOTE = 'No training time recorded (runs from before 4.10.0, or resumed from an older state): '

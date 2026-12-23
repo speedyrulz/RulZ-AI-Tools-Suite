@@ -35,7 +35,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 from pathlib import Path
 
@@ -46,6 +45,8 @@ from .. import lora_merge
 from .. import quant as Q
 from ..config import TrainConfig
 from ..downloads import component_ready
+from ..familycommon import device_total_gb, pad_rows
+from ..familycommon import gpu_gb as _gpu_gb
 from ..moss import loading as moss_loading
 from ..moss import single_file as sf
 from . import convert as C
@@ -83,11 +84,6 @@ def is_h3_dir(model_dir: Path) -> bool:
     return False
 
 
-def _gpu_gb(device) -> float:
-    dev = torch.device(device)
-    return torch.cuda.get_device_properties(dev.index or 0).total_memory / 2**30
-
-
 def resolve_quant(quant: str, devices, bf16_gb: float, quantized: bool = False) -> str:
     """`auto`: a quantized file keeps its formats; a bf16 source runs in bf16 where the GPUs it runs on hold it with a
     quarter to spare (plus 4 GB), else int8_convrot where that holds half of it, else nvfp4 (a quarter). A model on
@@ -98,13 +94,7 @@ def resolve_quant(quant: str, devices, bf16_gb: float, quantized: bool = False) 
         return "auto"
     if not torch.cuda.is_available():
         return "none"
-    devices = [devices] if isinstance(devices, (str, torch.device)) else list(devices)
-    gpus = [d for d in devices if torch.device(d).type == "cuda"]
-    if gpus:
-        total, where = sum(_gpu_gb(d) for d in gpus), "+".join(str(d) for d in gpus)
-    else:
-        total = min(_gpu_gb(f"cuda:{i}") for i in range(torch.cuda.device_count()))
-        where = "the smallest GPU"
+    total, where = device_total_gb(devices, _gpu_gb)
     fmt = ("none" if total >= bf16_gb * 1.25 + 4 else "int8_convrot" if total >= bf16_gb * 0.625 + 4 else "nvfp4")
     if fmt != "none":
         log.info("MiniMax H3 transformer: auto quantization -> %s for %.0f GB (%s; the bf16 weights are %.0f GB)", fmt,
@@ -549,13 +539,7 @@ def prompt_tokens(tokenizer, prompt: str, max_length: int = 1024) -> tuple[str, 
 
 def pad_embeds(rows: list[torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
     """[S_i, 5120] rows -> [B, S, 5120] (right-padded with zeros) and a [B, S] bool mask of the real tokens."""
-    length = max(r.shape[0] for r in rows)
-    embeds = rows[0].new_zeros(len(rows), length, rows[0].shape[-1])
-    mask = torch.zeros(len(rows), length, dtype=torch.bool)
-    for i, r in enumerate(rows):
-        embeds[i, : r.shape[0]] = r
-        mask[i, : r.shape[0]] = True
-    return embeds, mask
+    return pad_rows(rows)
 
 
 # ---------------------------------------------------------------- config-driven entry points

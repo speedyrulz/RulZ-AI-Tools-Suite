@@ -411,13 +411,15 @@ class SMPLXScorer(_ProfileScorer):
             self.kind, self.profile_class = "smplx_ratio", RatioProfile
         import torchvision  # noqa: F401  (registers the detector's ops NLF's TorchScript calls)
 
+        from .torchscript import load_torchscript
+
         path = find_nlf(model_path, models_dir)
         if path is None:
             raise FileNotFoundError(missing_nlf_message(models_dir))
         if progress:
             progress("Loading NLF (SMPL-X body shape)...", None)
         self.torch = torch
-        self.model = torch.jit.load(str(path), map_location="cpu").eval()
+        self.model = load_torchscript(path)
         self.device = device if (device == "cpu" or torch.cuda.is_available()) else "cpu"
         self.beta_regularizer = float(beta_regularizer)
         self.held = False

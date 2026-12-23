@@ -15,13 +15,13 @@ try:
     import cv2
 except ImportError:  # OpenCV is optional (an old source-install .venv): numpy does the colour tables then
     cv2 = None
-from PySide6.QtCore import Qt, QTimer, QThread, Signal, QSettings, QRect, QEvent, QUrl, QElapsedTimer
+from PySide6.QtCore import Qt, QTimer, QThread, Signal, QRect, QEvent, QUrl, QElapsedTimer
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
 from PySide6.QtGui import QImage, QKeySequence, QAction, QActionGroup, QShortcut, QTransform
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QLabel, QPushButton, QVBoxLayout,
     QHBoxLayout, QFileDialog, QMessageBox, QDialog, QDialogButtonBox,
-    QComboBox, QSpinBox, QDoubleSpinBox, QFormLayout, QRadioButton, QLineEdit,
+    QComboBox, QSpinBox, QDoubleSpinBox, QRadioButton, QLineEdit,
     QProgressBar, QStyle, QFrame, QSlider,
 )
 
@@ -29,12 +29,12 @@ from .probe import VideoInfo, needs_clock_check, avi_reordered, probe_streams, s
 from .decoder import Decoder, rgb_reformat_args
 from .timeline import Timeline
 from .cropview import VideoView, even
-from .export import (ExportSettings, ExportJob, NVENC_CODECS, FPS_PRESETS, parse_fps,
+from .export import (ExportSettings, ExportJob,
                      make_export_job, default_output_path, unique_path, keeps_rotation_flag,
                      lossless_can_rotate, lossless_end_ok, lossless_start_ok, has_extra_frame, can_hide_frame)
 from . import joins, theme
 from .cliplist import (BatchExport, ClipEntry, ClipList, ClipListPanel, clean_store, entry_settings,
-                       video_key, DONE, FAILED, PENDING, RUNNING)
+                       _remove as remove_partial, shared_repair, video_key, DONE, FAILED, PENDING, RUNNING)
 from .frames import (FramesItem, FramesRun, estimate_bytes, fmt_bytes, frame_count, unique_dir)
 from .colormatch import ColorMatchDialog, apply_tables, clean_temp, write_cube_1d
 from .scenes import (DEFAULT_SENSITIVITY, SENSITIVITY, SENSITIVITY_LABELS, SceneScanThread, SceneScores,
@@ -49,8 +49,8 @@ except ImportError as _e:  # OpenCV missing (a source install whose .venv predat
     RepairExport = RepairSettings = RepairState = describe_repair = orient = None
     REPAIR_UNAVAILABLE = (f"Distortion repair needs OpenCV ({_e}). Install it with:\n"
                           f"    .venv\\Scripts\\python -m pip install -r requirements.txt")
-from .defaults import (background_mode, ASPECT_PRESETS, PRESET_LABELS, AUDIO_LABELS, AUDIO_KEYS, settings,
-                       parse_aspect, load_export_defaults, load_ui_defaults, DefaultsDialog,
+from .defaults import (EncodeForm, background_mode, ASPECT_PRESETS, settings,
+                       parse_aspect, load_export_defaults, load_ui_defaults,
                        PreferencesDialog, load_quick_defaults, prefer_lossless,
                        quick_lossless_when_possible, save_theme, ensure_theme_chosen)
 
@@ -86,15 +86,6 @@ def partial_name(out: str) -> str:
     if not ext and base.startswith(".") and "." not in base[1:]:
         return os.path.join(os.path.dirname(out), f".partial{base}")
     return f"{stem}.partial{ext}"
-
-
-def remove_partial(path: str | None):
-    """Delete what a cancelled export wrote, if anything."""
-    if path:
-        try:
-            os.remove(path)
-        except OSError:
-            pass
 
 
 def replace_file(src: str, dst: str, tries: int = 5, pause: float = 0.15) -> bool:
@@ -149,23 +140,17 @@ def fmt_time(t: float) -> str:
     return f"{int(h):02d}:{int(m):02d}:{s:06.3f}"
 
 
-class ProbeThread(QThread):
-    """Reads the stream info (fast) and reports it, then scans the keyframes (reads the whole
-    file: about a second per 400 MB) and reports those, so the video shows before the scan ends."""
-    done = Signal(object, int)                # info, token
-    failed = Signal(str, int)                 # message, token
-    keyframes = Signal(object, object, int)   # sorted keyframe pts, pts -> dts, token
-    keyframes_failed = Signal(str, int)       # message, token
+class _ProcThread(QThread):
+    """A worker that runs an ffprobe/ffmpeg process; cancel() (another file was opened, or the app
+    closes) kills it."""
 
-    def __init__(self, path, token: int = 0):
+    def __init__(self, token: int):
         super().__init__()
-        self.path = path
-        self.token = token  # which open_file() call this answers; a newer one makes it stale
+        self.token = token   # which question this answers; a newer one makes it stale
         self._proc = None
         self._cancelled = False
 
     def cancel(self):
-        """Stop the keyframe scan (another file was opened, or the app closes)."""
         self._cancelled = True
         proc = self._proc
         if proc is not None and proc.poll() is None:
@@ -178,6 +163,19 @@ class ProbeThread(QThread):
         self._proc = proc
         if self._cancelled:
             self.cancel()
+
+
+class ProbeThread(_ProcThread):
+    """Reads the stream info (fast) and reports it, then scans the keyframes (reads the whole
+    file: about a second per 400 MB) and reports those, so the video shows before the scan ends."""
+    done = Signal(object, int)                # info, token
+    failed = Signal(str, int)                 # message, token
+    keyframes = Signal(object, object, int)   # sorted keyframe pts, pts -> dts, token
+    keyframes_failed = Signal(str, int)       # message, token
+
+    def __init__(self, path, token: int = 0):
+        super().__init__(token)
+        self.path = path
 
     def run(self):
         try:
@@ -199,7 +197,7 @@ class ProbeThread(QThread):
             self.keyframes.emit(kfs, dts, self.token)
 
 
-class JoinThread(QThread):
+class JoinThread(_ProcThread):
     """Runs one job of joins.py that reads a whole file off the UI thread: planning the copy of joined
     recordings, or checking the finished copy. job(on_start, cancelled) returns the answer; a cancelled
     thread (its ffprobe killed) reports nothing."""
@@ -207,26 +205,10 @@ class JoinThread(QThread):
     failed = Signal(str, int)      # message, token
 
     def __init__(self, job, token: int):
-        super().__init__()
+        super().__init__(token)
         self.job = job
-        self.token = token   # which question this answers; a newer one makes it stale
         self.result = None   # the answer, also when nobody wants it any more (a cancelled check may have
-        self._proc = None    # renamed its file just before)
-        self._cancelled = False
-
-    def cancel(self):
-        self._cancelled = True
-        proc = self._proc
-        if proc is not None and proc.poll() is None:
-            try:
-                proc.kill()
-            except OSError:
-                pass
-
-    def _started(self, proc):
-        self._proc = proc
-        if self._cancelled:
-            self.cancel()
+                             # renamed its file just before)
 
     def run(self):
         try:
@@ -346,43 +328,11 @@ class ExportDialog(QDialog):
             note.setObjectName("note")
             lay.addWidget(note)
 
-        defaults = load_export_defaults()
-        form = QFormLayout()
-        self.codec = QComboBox()
-        self.codec.addItems(list(NVENC_CODECS.keys()))
-        for key, val in NVENC_CODECS.items():
-            if val == defaults.codec:
-                self.codec.setCurrentText(key)
-        self.cq = QSpinBox()
-        self.cq.setRange(0, 51)
-        self.cq.setValue(defaults.cq)
-        self.cq.setToolTip("NVENC constant quality: lower = better quality / bigger file. 18-24 is typical.")
-        self.preset = QComboBox()
-        self.preset.addItems(PRESET_LABELS)
-        for i in range(self.preset.count()):
-            if self.preset.itemText(i).split()[0] == defaults.preset:
-                self.preset.setCurrentIndex(i)
-        self.audio = QComboBox()
-        self.audio.addItems(AUDIO_LABELS)
-        self.audio.setCurrentIndex(AUDIO_KEYS.index(defaults.audio))
-        self.fps = QComboBox()
-        self.fps.setEditable(True)
-        self.fps.addItems(list(FPS_PRESETS.keys()))
-        for key, val in FPS_PRESETS.items():
-            if val == defaults.fps:
-                self.fps.setCurrentText(key)
-                break
-        else:
-            self.fps.setCurrentText(defaults.fps or "Same as source")
+        form = self.form_widget = EncodeForm(margins=True)
+        form.load(load_export_defaults())
+        self.codec, self.cq, self.preset, self.audio, self.fps = form.codec, form.cq, form.preset, form.audio, form.fps
         self.fps.setToolTip(f"Source is {info.fps:.3f} fps. Pick a rate or type one (e.g. 48 or 24000/1001). "
                             "Frames are duplicated or dropped to hit the new rate.")
-        form.addRow("Codec", self.codec)
-        form.addRow("Quality (CQ)", self.cq)
-        form.addRow("Preset", self.preset)
-        form.addRow("Audio", self.audio)
-        form.addRow("Frame rate", self.fps)
-        self.form_widget = QWidget()
-        self.form_widget.setLayout(form)
         lay.addWidget(self.form_widget)
 
         row = QHBoxLayout()
@@ -439,16 +389,13 @@ class ExportDialog(QDialog):
             self._replace_ok = p  # the save dialog has asked about replacing it already
 
     def settings(self) -> ExportSettings:
-        s = ExportSettings(mode=self._mode())
-        s.codec = NVENC_CODECS[self.codec.currentText()]
-        s.cq = self.cq.value()
-        s.preset = self.preset.currentText().split()[0]
-        s.audio = AUDIO_KEYS[self.audio.currentIndex()]
+        # (a lossless cut ignores the encode settings, so a frame rate typed wrong must not stop it)
+        s = self.form_widget.read() if self._mode() == "nvenc" else ExportSettings()
+        s.mode = self._mode()
         s.rotation = self.rotation
         if s.mode == "nvenc":
             s.hflip = self.hflip
             s.lut_path = self.lut_path
-            s.fps = parse_fps(self.fps.currentText())
             s.crop = self.crop
             s.out_size = self.out_size
             s.repair = self.repair
@@ -572,6 +519,7 @@ class MainWindow(QMainWindow):
 
         self.info: VideoInfo | None = None
         self.dec: Decoder | None = None
+        self._shown_frame = None        # the decoded frame _show_current drew last
         self.mark_in: float | None = None
         self.mark_out: float | None = None
         # Screen transform = hflip^flip o rotate(rotation) o rotate(source flag).
@@ -1292,8 +1240,6 @@ class MainWindow(QMainWindow):
             self.set_theme(theme.LIGHT if light else theme.DARK)
             self.status.showMessage("Preferences saved.", 4000)
 
-    edit_defaults = edit_preferences   # old name
-
     # ------------------------------------------------------------------ theme
     def set_theme(self, mode: str):
         """Switch Dark/Light live and remember it (Settings > Light mode, Preferences > Appearance)."""
@@ -1306,8 +1252,6 @@ class MainWindow(QMainWindow):
             return
         theme.apply_mode(QApplication.instance(), mode)
         self.brand_logo.setPixmap(theme.logo_pixmap(22))
-        if self.dec is not None and self.dec.current is not None:
-            self._show_current()
         self.timeline.update()
         self.wave.update()
         self.view.update()
@@ -1542,7 +1486,7 @@ class MainWindow(QMainWindow):
         self._video_token = None
         if self.dec:
             self.dec.close()
-            self.dec = None
+            self.dec = self._shown_frame = None
         self._close_end_view()
         self.player.stop()
         self.player.setSource(QUrl())
@@ -1732,14 +1676,7 @@ class MainWindow(QMainWindow):
         """Aspect the crop box is locked to: output WxH when scaling, else the preset."""
         if self.rb_scale.isChecked():
             return self.out_w.value() / self.out_h.value()
-        key = self.aspect_combo.currentText()
-        v = ASPECT_PRESETS.get(key)
-        if v == "custom":
-            try:
-                return parse_aspect(self.aspect_edit.text())
-            except ValueError:
-                return None
-        return v
+        return self._preset_aspect()
 
     def _aspect_changed(self, key: str):
         self.aspect_edit.setVisible(ASPECT_PRESETS.get(key) == "custom")
@@ -2125,8 +2062,7 @@ class MainWindow(QMainWindow):
         self._selection_changed()
         if seek and self.dec:
             self.stop()
-            self._decoder_seek(self._cut_time(self.sel_start))
-            self._show_current()
+            self._seek_and_show(self._cut_time(self.sel_start))
         self._queue_end_view()
 
     def _move_selection(self, start: float):
@@ -2154,6 +2090,7 @@ class MainWindow(QMainWindow):
         self.time_label.setText(f"{fmt_time(t - info.start_time)} / {fmt_time(info.duration)}")
         self.frame_label.setText(f"  frame {round((t - info.start_time) * info.fps)}")
         self._update_keyframe_label()
+        self._shown_frame = f
 
     def _render_frame(self, view: VideoView, f):
         """Draw a decoded frame in a view, scaled for the view's size."""
@@ -2303,8 +2240,15 @@ class MainWindow(QMainWindow):
         self.stop()
         if self.fixed:
             t = self._clamp_to_selection(t)
+        self._seek_and_show(t)
+
+    def _seek_and_show(self, t: float):
+        """Seek, and draw the frame unless it is the one on screen already (mouse moves within one
+        frame's width on the timeline)."""
         self._decoder_seek(t)
-        self._show_current()
+        # Not "did the decoder move": a seek that failed on the way moved it without a drawing.
+        if self.dec.current is not self._shown_frame:
+            self._show_current()
 
     def _decoder_seek(self, t: float):
         """Seek for the timeline. While the mouse drags it, video whose exact seeks are slow (4K)
@@ -2530,17 +2474,7 @@ class MainWindow(QMainWindow):
         """Export the selection (or the whole video) with the default settings, no dialog."""
         if not self.info or self.quick_job is not None:
             return
-        if self.batch.running:
-            self.status.showMessage(BATCH_BUSY, 5000)
-            return
-        if self.frames_run is not None:
-            self.status.showMessage(FRAMES_BUSY, 5000)
-            return
-        if self._copy is not None:
-            self.status.showMessage(JOIN_BUSY, 5000)
-            return
-        if not have_ffmpeg():
-            QMessageBox.critical(self, "Quick export", NO_FFMPEG)
+        if self._frames_blocked("Quick export"):
             return
         self.stop()
         self._commit_typed()
@@ -2570,11 +2504,15 @@ class MainWindow(QMainWindow):
         self.quick_job.progress.connect(lambda f: self.qx_progress.setValue(int(f * 1000)))
         self.quick_job.finished.connect(self._quick_done)
         self.qx_label.setText(f"Exporting {'whole video' if whole else 'clip'} \u2192 {os.path.basename(out)}")
-        self.qx_progress.setValue(0)
-        for wdg in (self.qx_label, self.qx_progress, self.qx_cancel):
-            wdg.setVisible(True)
+        self._show_export_progress(True)
         self.b_quick.setEnabled(False)
         self.quick_job.start()
+
+    def _show_export_progress(self, on: bool):
+        if on:
+            self.qx_progress.setValue(0)
+        for wdg in (self.qx_label, self.qx_progress, self.qx_cancel):
+            wdg.setVisible(on)
 
     def _quick_cancel(self):
         if self.batch.running:   # (the status bar's Cancel button serves all four)
@@ -2591,8 +2529,7 @@ class MainWindow(QMainWindow):
             self.quick_job.cancel()
 
     def _quick_done(self, ok: bool, log: str):
-        for wdg in (self.qx_label, self.qx_progress, self.qx_cancel):
-            wdg.setVisible(False)
+        self._show_export_progress(False)
         job = self.quick_job
         cmd_text = job.cmd_text if job else ""
         warning = getattr(job, "warning", "") if job else ""
@@ -2623,16 +2560,20 @@ class MainWindow(QMainWindow):
         tags = ("_repair" if repaired else "") + ("_crop" if cropped else "")
         return f"{stem}_{fmt_time(t).replace(':', '-')}_f{round(t * self.info.fps)}{tags}_frames"
 
+    def _export_running(self) -> bool:
+        """The clip list, a PNG frames export or a fixed copy is writing: says so."""
+        busy = (BATCH_BUSY if self.batch.running else FRAMES_BUSY if self.frames_run is not None
+                else JOIN_BUSY if self._copy is not None else "")
+        if busy:
+            self.status.showMessage(busy, 5000)
+        return bool(busy)
+
     def _frames_blocked(self, title: str) -> bool:
         """Refuse (and say why) while another export runs or ffmpeg is missing."""
         if self.quick_job is not None:
             self.status.showMessage("Wait for the export that is running to finish.", 5000)
-        elif self.batch.running:
-            self.status.showMessage(BATCH_BUSY, 5000)
-        elif self.frames_run is not None:
-            self.status.showMessage(FRAMES_BUSY, 5000)
-        elif self._copy is not None:
-            self.status.showMessage(JOIN_BUSY, 5000)
+        elif self._export_running():
+            pass
         elif not have_ffmpeg():
             QMessageBox.critical(self, title, NO_FFMPEG)
         else:
@@ -2670,11 +2611,13 @@ class MainWindow(QMainWindow):
         self.stop()
         chosen = {id(e) for e in entries}
         items, skipped = [], []
+        reuse = None
         for e in self.clips.entries:   # (in list order)
             if id(e) not in chosen:
                 continue
             try:
                 s = entry_settings(self.info, e, ExportSettings(), False)
+                s.repair, reuse = shared_repair(reuse, self.info, e, s.repair)
             except Exception as err:  # noqa: BLE001 - e.g. a repair that needs OpenCV: that clip is left out
                 skipped.append(str(err) or type(err).__name__)
                 continue
@@ -2708,7 +2651,9 @@ class MainWindow(QMainWindow):
         box = QMessageBox(QMessageBox.Warning if free is not None and size > free else QMessageBox.Question,
                           "Frames as PNG", text, QMessageBox.Ok | QMessageBox.Cancel, self)
         box.setDefaultButton(QMessageBox.Ok)
-        if box.exec() != QMessageBox.Ok:
+        answer = box.exec()
+        box.deleteLater()   # (the window, its parent, would keep it)
+        if answer != QMessageBox.Ok:
             return
         run = self.frames_run = FramesRun(items, out_dir, self)
         run.clip_started.connect(self._frames_clip_started)
@@ -2720,13 +2665,10 @@ class MainWindow(QMainWindow):
     def _frames_clip_started(self, name: str, n: int, total: int):
         self.qx_label.setText(("Writing frames" if total == 1 else f"Writing frames, clip {n} of {total}")
                               + f" → {name}")
-        self.qx_progress.setValue(0)
-        for wdg in (self.qx_label, self.qx_progress, self.qx_cancel):
-            wdg.setVisible(True)
+        self._show_export_progress(True)
 
     def _frames_done(self, frames: int, failed: int, cancelled: bool):
-        for wdg in (self.qx_label, self.qx_progress, self.qx_cancel):
-            wdg.setVisible(False)
+        self._show_export_progress(False)
         run = self.frames_run
         self.frames_run = None
         self.b_quick.setEnabled(self.b_play.isEnabled() and not self._exporting())
@@ -2994,9 +2936,7 @@ class MainWindow(QMainWindow):
         run.job.progress.connect(lambda f: self.qx_progress.setValue(int(f * 1000)))
         run.job.finished.connect(lambda ok, log, r=run: self._copy_job_done(r, ok, log))
         self.qx_label.setText(f"Making a fixed copy \u2192 {os.path.basename(out)}")
-        self.qx_progress.setValue(0)
-        for wdg in (self.qx_label, self.qx_progress, self.qx_cancel):
-            wdg.setVisible(True)
+        self._show_export_progress(True)
         self.b_quick.setEnabled(False)
         run.job.start()
 
@@ -3025,8 +2965,7 @@ class MainWindow(QMainWindow):
     def _copy_end(self, run: "FixedCopy", message: str):
         """The copy is over (made or not): the status bar and the buttons go back, files that must not stay
         are removed. `message` is shown in the status bar unless empty."""
-        for wdg in (self.qx_label, self.qx_progress, self.qx_cancel):
-            wdg.setVisible(False)
+        self._show_export_progress(False)
         self._copy = None
         if run.job is not None:
             run.job.deleteLater()
@@ -3565,9 +3504,7 @@ class MainWindow(QMainWindow):
 
     def _batch_clip_started(self, name: str, n: int, total: int):
         self.qx_label.setText(f"Exporting clip {n} of {total} → {name}")
-        self.qx_progress.setValue(0)
-        for wdg in (self.qx_label, self.qx_progress, self.qx_cancel):
-            wdg.setVisible(True)
+        self._show_export_progress(True)
         self.b_quick.setEnabled(False)
         self.b_export.setEnabled(False)
 
@@ -3576,8 +3513,7 @@ class MainWindow(QMainWindow):
         self.clip_panel.update_status()
 
     def _batch_finished(self, saved: int, failed: int, cancelled: bool):
-        for wdg in (self.qx_label, self.qx_progress, self.qx_cancel):
-            wdg.setVisible(False)
+        self._show_export_progress(False)
         self.b_quick.setEnabled(self.b_play.isEnabled() and not self._exporting())
         self._selection_changed()   # (the Export button is available again)
         # (read here: a cancelled run with clips still queued starts again, and clears it, as
@@ -3613,14 +3549,7 @@ class MainWindow(QMainWindow):
         if not self.info or rng is None:
             QMessageBox.information(self, "Export", "Set an In or Out mark first, or enable Fixed length.")
             return
-        if self.batch.running:
-            self.status.showMessage(BATCH_BUSY, 5000)
-            return
-        if self.frames_run is not None:
-            self.status.showMessage(FRAMES_BUSY, 5000)
-            return
-        if self._copy is not None:
-            self.status.showMessage(JOIN_BUSY, 5000)
+        if self._export_running():
             return
         self.stop()
         crop, out_size = self._export_geometry()

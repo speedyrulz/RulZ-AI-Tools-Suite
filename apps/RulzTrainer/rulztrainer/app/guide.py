@@ -431,7 +431,6 @@ def block_swap_fit(cfg: TrainConfig, vram: float, quant: str,
     GB returned is still what the n blocks hold in system RAM."""
     from rulztrainer.measured import INFLIGHT_BLOCKS
 
-    fam = cfg.arch_name()
     quant = plan_quant(cfg, vram, quant)
     gb = model_gb_row(cfg).get(quant, 10.0)
     blocks = config_blocks(cfg)

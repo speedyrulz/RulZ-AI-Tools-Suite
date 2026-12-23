@@ -7,7 +7,6 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QGuiApplication, QIcon, QPalette, QPixmap
 
 APP_NAME = "RulZ Simple Video Clip Extractor"
-APP_SHORT = "RulZ Clip Extractor"
 
 ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
 LOGO_DARK = os.path.join(ASSETS, "logo_dark.png")      # white lettering, for dark backgrounds
@@ -149,7 +148,7 @@ def _arrow(name: str) -> str:
 
 
 def _families() -> list[str]:
-    # QFontDatabase needs a QGuiApplication; the module-level STYLESHEET below is built before there is one.
+    # (QFontDatabase needs a QGuiApplication)
     return QFontDatabase.families() if QGuiApplication.instance() is not None else []
 
 
@@ -161,14 +160,6 @@ def ui_family() -> str:
 def display_family() -> str:
     """Titles: Segoe UI Variable Display, else Segoe UI."""
     return "Segoe UI Variable Display" if "Segoe UI Variable Display" in _families() else "Segoe UI"
-
-
-def mono_family() -> str:
-    families = _families()
-    for fam in ("Cascadia Code", "Cascadia Mono", "Consolas"):
-        if fam in families:
-            return fam
-    return "monospace"
 
 
 def stylesheet() -> str:
@@ -308,9 +299,6 @@ QFrame#lookCard[selected="true"] {{ border-color: {RED}; }}
 QLabel#lookTitle {{ font-family: "{display_family()}"; font-size: 15px; font-weight: 600; }}
 QLabel#lookHeading {{ font-family: "{display_family()}"; font-size: 20px; font-weight: 600; }}
 """
-
-
-STYLESHEET = stylesheet()   # the dark sheet; kept for anything that imported the old constant
 
 
 def apply_mode(app, m: str):

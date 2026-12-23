@@ -613,7 +613,7 @@ def _run_score(req: dict, out_path: Path, models_dir: Path, progress: Progress) 
         try:
             row = core.score_rows(refs, [(img["id"], img["path"])])[0]
             row["index"] = i + 1
-        except Exception as e:  # noqa: BLE001
+        except Exception:  # noqa: BLE001
             if _openable(img["path"]):
                 traceback.print_exc()
                 raise

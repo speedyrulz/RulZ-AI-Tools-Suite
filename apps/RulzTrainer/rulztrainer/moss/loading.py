@@ -17,6 +17,7 @@ from safetensors.torch import load_file
 
 from ..config import TrainConfig
 from ..downloads import component_ready
+from ..familycommon import pad_rows
 from . import single_file as sf
 from .model import MOSSImageTransformer
 
@@ -321,10 +322,4 @@ def prompt_tokens(tokenizer, prompt: str, max_length: int = 4096) -> tuple[str, 
 
 
 def pad_embeds(rows: list[torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
-    length = max(r.shape[0] for r in rows)
-    embeds = rows[0].new_zeros(len(rows), length, rows[0].shape[-1])
-    mask = torch.zeros(len(rows), length, dtype=torch.bool)
-    for i, r in enumerate(rows):
-        embeds[i, : r.shape[0]] = r
-        mask[i, : r.shape[0]] = True
-    return embeds, mask
+    return pad_rows(rows)

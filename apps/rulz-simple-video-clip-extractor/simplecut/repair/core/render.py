@@ -94,9 +94,6 @@ class Renderer:
     def __init__(self, image: StillImage):
         self.image = image
         self.focal = focal_from_35mm(image.focal_35mm)
-        self._orient_key = None
-        self._full = None
-        self._preview = None
         self._cached = None                     # (key, full, preview), replaced as one piece
         self._sources_lock = threading.Lock()   # the window renders from two pool threads
 
@@ -119,7 +116,6 @@ class Renderer:
                     prev = cv2.resize(prev, (max(1, round(w * s)), max(1, round(h * s))), interpolation=cv2.INTER_AREA)
                 cached = (key, full, np.ascontiguousarray(prev))
                 self._cached = cached       # one tuple: readers never see a half-updated pair
-                self._orient_key, self._full, self._preview = cached
         return cached[1], cached[2]
 
     def frame(self, o: Orientation) -> Frame:
@@ -179,29 +175,6 @@ class Renderer:
             f = apply_tiltshift(f, c.tiltshift)
             out = np.clip(f * maxval + 0.5, 0, maxval).astype(src.dtype)
         return RenderResult(out, crop, (frame.width, frame.height), upto)
-
-    def render_full(self, c: Corrections) -> np.ndarray:
-        """Full-resolution output: RGBA when the source has transparency, RGB otherwise."""
-        res = self.render(c, full=True)
-        return np.ascontiguousarray(res.rgba if self.image.has_alpha else res.rgba[..., :3])
-
-    def render_full_rgb(self, c: Corrections) -> np.ndarray:
-        res = self.render(c, full=True)
-        return np.ascontiguousarray(res.rgba[..., :3])
-
-    def set_pixels(self, pixels: np.ndarray):
-        """Swap in a new source picture of the same kind (e.g. the current video frame)."""
-        with self._sources_lock:   # a sources() call building from the old pixels finishes first
-            self.image.pixels = pixels
-            self._orient_key = None
-            self._cached = None
-
-    def mapper(self, c: Corrections, src_size: tuple[int, int], max_side: int | None = None,
-               full: bool = False) -> "FrameMapper":
-        """Cached remap tables for applying ``c`` to many frames of ``src_size`` (oriented-before) pixels."""
-        frame = self.frame(c.orientation)
-        return FrameMapper(c, frame, self.focal, self.crop_rect(c), src_size, max_side,
-                           cv2.INTER_CUBIC if full else cv2.INTER_LINEAR)
 
 
 class FrameMapper:

@@ -2,7 +2,7 @@
 
 import re
 
-TRAINER_VERSION = '4.170.2'
+TRAINER_VERSION = '4.170.3'
 
 KEYS = {'preset': 'str',
  'job_name': 'str',

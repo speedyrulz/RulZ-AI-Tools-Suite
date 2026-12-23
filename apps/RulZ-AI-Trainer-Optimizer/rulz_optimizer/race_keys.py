@@ -3,7 +3,7 @@
 RACE_KEYS: what a race configuration (a race_configs row) may change, by group; ALLOWED: all of them;
 NAME_PATTERN: a row name (re.fullmatch)."""
 
-TRAINER_VERSION = '4.170.2'
+TRAINER_VERSION = '4.170.3'
 
 RACE_KEYS = {'LR & optimizer': ('learning_rate',
                     'optimizer',
