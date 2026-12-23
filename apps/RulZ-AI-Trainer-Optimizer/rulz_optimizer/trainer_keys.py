@@ -2,7 +2,7 @@
 
 import re
 
-TRAINER_VERSION = '4.170.3'
+TRAINER_VERSION = '5.2.0'
 
 KEYS = {'preset': 'str',
  'job_name': 'str',
@@ -1060,7 +1060,7 @@ ARCH_FULL_SAMPLE = {'moss_image': (25, 3.5),
  'qwen_image21': (25, 1.0),
  'flux3_klein': (50, 3.5),
  'minimax_h3': (30, 1.0),
- 'flux2_klein': (20, 3.5),
+ 'flux2_klein': (40, 4.5),
  'flux2_klein4b': (50, 4.0),
  'ideogram4': (20, 7.0),
  'ideogram46': (12, 1.0),
