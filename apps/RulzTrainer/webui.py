@@ -81,7 +81,7 @@ from rulztrainer.app.rules import (CUSTOM, EXTRA_TARGETS, FILE_SOURCE, HF_SOURCE
                                    single_file_source_allowed, sync_alpha_scale, sync_schedule)
 # read by the moved Wizard logic (guide.py) and still reached as webui.X
 from rulztrainer.app.rules import LTX_ARCHS, anima_29b  # noqa: F401
-from rulztrainer.config import (ANIMA_TURBO_SAMPLE, ARCH_FULL_SAMPLE, MGIT_FIELDS, PRESETS,  # noqa: F401
+from rulztrainer.config import (ANIMA_TURBO_SAMPLE, ARCH_FULL_SAMPLE, ARCH_SAMPLE_MODEL, MGIT_FIELDS, PRESETS,  # noqa: F401
                                 WAN22_14B_FAMILIES, WAN22_14B_MEMORY_GB)  # noqa: F401
 # the setup Wizard's value logic and the tables it reads (NiceGUI-free, shared with the new UI's draft)
 from rulztrainer.app.guide import (adapter_extra_gb, ADAPTER_NAMES, adapter_overrides, ADAPTER_PLAN_KEYS,  # noqa: F401
@@ -4146,8 +4146,9 @@ class Form:
     def follow_family_turbo(self, old_family: str, new_family: str) -> None:
         self.rules.follow_family_turbo(old_family, new_family)
 
-    def follow_sample_defaults(self, old_family: str, new_family: str, old_turbo: bool, new_turbo: bool) -> None:
-        self.rules.follow_sample_defaults(old_family, new_family, old_turbo, new_turbo)
+    def follow_sample_defaults(self, old_family: str, new_family: str, old_turbo: bool, new_turbo: bool,
+                               old_model: bool = False, new_model: bool = False) -> None:
+        self.rules.follow_sample_defaults(old_family, new_family, old_turbo, new_turbo, old_model, new_model)
 
     def set_quant_options(self, family: str) -> None:
         self.rules.set_quant_options(family)
@@ -12689,8 +12690,11 @@ def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus:
     elif cfg.arch_name() == "flux2_klein":
         out.append(("info", "Black Forest Labs' FLUX.2 Klein repos are gated: accept the FLUX Non-Commercial License on "
                             "huggingface.co/black-forest-labs/FLUX.2-klein-base-9b-fp8 (or -base-9B for bf16) and log "
-                            "in with hf auth login before the first download. This trains text-to-image LoRAs, not "
-                            "edit LoRAs."))
+                            "in with hf auth login before the first download."
+                            + (" The distilled Klein that renders the samples has a page of its own: accept the license "
+                               "on huggingface.co/black-forest-labs/FLUX.2-klein-9b-fp8 as well."
+                               if cfg.sample_model_path == ARCH_SAMPLE_MODEL["flux2_klein"]["path"] else "")
+                            + " This trains text-to-image LoRAs, not edit LoRAs."))
     elif cfg.arch_name() == "zimage":
         variant = zimage_variant_of(getattr(cfg, "zimage_variant", "auto"),
                                     cfg.transformer_file if cfg.model_source == "files" and cfg.transformer_file
@@ -14383,6 +14387,13 @@ class Wizard(Guide):
                           "training stays on Base: the model card says to generate on Turbo. The prompts are cached "
                           "again with Turbo's own LLM adapter. Empty = preview on Base (20 steps at CFG 4.5). Anima "
                           "2.9B has no Turbo: leave it empty there.", show_if=is_anima, adv=True):
+            self.bind(ui.input("Sampling model (repo id, file or folder)"), "sample_model_path").classes("w-full")
+        is_klein2 = (self.MODEL_STATE, lambda m: m.family == "flux2_klein")
+        with self.setting("sample_model_path", "Preview with the distilled Klein",
+                          "Renders previews and probes on the distilled FLUX.2 Klein 9B (4 steps, no guidance) carrying "
+                          "your LoRA, while training stays on Base, as Fizgig does. A download of about 9 GB with its own "
+                          "license page on Hugging Face. Empty = preview on Base (40 steps at CFG 4.5).",
+                          show_if=is_klein2, adv=True):
             self.bind(ui.input("Sampling model (repo id, file or folder)"), "sample_model_path").classes("w-full")
         with self.setting("turbo_mode", "Turbo LoRA",
                           "A step-distilled LoRA used only while rendering samples and probes, never in training: "
@@ -24996,11 +25007,10 @@ def build_page(local: bool = True):
                              "black-forest-labs/flux-3-image-klein (or its -comfy flux3-image-klein-*.safetensors) as "
                              "the sampling model below and sample 16 steps at CFG 1.").bind_visibility_from(
                             model_view, "state", lambda m: m.family == "flux3_klein")
-                        hint("FLUX.2 Klein 9B: no turbo LoRA. Base samples 20 steps at CFG 3.5 (about 12 s per 1 MP "
-                             "preview on an RTX 5090); the distilled "
-                             "black-forest-labs/FLUX.2-klein-9B as the sampling model below takes 4 steps at CFG 1. "
-                             "A setup saved before 4.170.3 still has 4 steps at CFG 1: raise samples and probes to "
-                             "20 steps, CFG 3.5.").bind_visibility_from(
+                        hint("FLUX.2 Klein 9B: samples render on the distilled Klein, set as the sampling model below, in "
+                             "4 steps at CFG 1, as in Fizgig. Clear it to sample on Base: 40 steps at CFG 4.5 with a "
+                             "negative prompt. A setup saved before 4.170.3 has 4 steps at CFG 1 and no sampling model: "
+                             "set the distilled one, or raise samples and probes to 40 steps, CFG 4.5.").bind_visibility_from(
                             model_view, "state", lambda m: m.family == "flux2_klein")
                         hint("Z-Image: Turbo samples 8 steps at CFG 1, Base 30 steps at CFG 4 with a negative prompt "
                              "(the sampler's shift of 3 is built in). No turbo LoRA applies. Which one it is comes "
@@ -25044,6 +25054,8 @@ def build_page(local: bool = True):
                             with fields():
                                 path_input(f, "sample_model_path", "Sampling model (optional; .safetensors, diffusers "
                                                                    "folder or repo id)", "file", "", "w-[34rem]")
+                                # FLUX.2 Klein 9B's sample steps / CFG follow it (a fine-tune ignores it)
+                                f.rules.wire("sample_model", "sample_model_path", "finetune")
                                 # (the samples' model decides whether H3 sample clips can start / end on a picture)
                                 # (the sampling model: the pictures' other input, with the model source)
                                 w["sample_start_images"].bind_visibility_from(w["sample_model_path"], "value",
@@ -29025,10 +29037,11 @@ The wizard suggests Fizgig's full-model recipe: rank 16, alpha 16, learning rate
 blocks. Fizgig finds style and composition mostly in blocks 0-9 and identity in 9-24. q, k and v are one fused layer, and
 a single block fuses its attention and feed-forward projections, so those target groups overlap there.
 
-Previews on Base take 20 steps at CFG 3.5, without a turbo LoRA (about 12 seconds per 1 MP picture on an RTX 5090). For
-quicker ones, set the distilled black-forest-labs/FLUX.2-klein-9B as the sampling model (4 steps, CFG 1). Before 4.170.3
-Auto used a turbo LoRA that turned every preview into scraps: a setup saved then still has its 4 steps at CFG 1, so set
-samples and probes to 20 steps, CFG 3.5. LoRAs are saved under BFL's module
+Previews render on the distilled black-forest-labs/FLUX.2-klein-9b-fp8, the sampling model a new setup starts with, in 4
+steps at CFG 1, as in Fizgig. It is a gated download of about 9 GB: accept its license once too. Clear the sampling model to
+preview on Base: 40 steps at CFG 4.5 with a negative prompt. Before 4.170.3 Auto used a turbo LoRA that turned every
+preview into scraps: a setup saved then has 4 steps at CFG 1 and no sampling model, so set the distilled one, or 40
+steps at CFG 4.5. LoRAs are saved under BFL's module
 names (`diffusion_model.<module>.lora_A / lora_B`, the alpha folded in), the layout ai-toolkit writes, which ComfyUI's
 Load LoRA node reads for Base and the distilled model and diffusers' Flux2KleinPipeline converts. The FLUX
 Non-Commercial License covers non-commercial use: read it before you share or sell a LoRA.

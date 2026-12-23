@@ -484,7 +484,7 @@ ARCH_FULL_SAMPLE = {"moss_image": (25, 3.5), "fibo2": (30, 5.0), "krea2": (28, 5
                     "flux3_klein": (50, 3.5)}  # FLUX 3 Klein Base: BFL's 50 steps at guidance 3.5 (diffusers' CFG)
 # MiniMax H3 is guidance-distilled (no CFG); 30 steps as musubi-tuner's one-frame example (the pipeline: 49)
 ARCH_FULL_SAMPLE["minimax_h3"] = (30, 1.0)
-ARCH_FULL_SAMPLE["flux2_klein"] = (20, 3.5)  # FLUX.2 Klein Base: BFL's defaults (no guidance embedding, CFG only)
+ARCH_FULL_SAMPLE["flux2_klein"] = (40, 4.5)  # FLUX.2 Klein 9B Base: Fizgig's preview settings (BFL's own: 20 at 3.5)
 # Klein 4B Base: diffusers' Flux2KleinPipeline defaults (50 steps, guidance_scale 4.0), the pipeline BFL's card for
 # FLUX.2-klein-base-4B uses. No turbo LoRA exists for 4B (ARCH_TURBO has none): the distilled FLUX.2-klein-4B as the
 # sampling model takes 4 steps at CFG 1
@@ -514,10 +514,15 @@ ARCH_TURBO = {
                    "file": "loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors", "strength": 1.0,
                    "steps": 8, "cfg": 1.0, "shift": 12.0},
 }
+# The sampling model a new setup of a family starts with (sample_model_path), its file, steps and CFG. FLUX.2 Klein 9B:
+# the 4-step distilled Klein, as Fizgig's previews ("Use Distilled model for samples", on by default); BFL's fp8 repo
+# holds that one file. Without it (cleared, or a full fine-tune) samples render on Base at ARCH_FULL_SAMPLE
+ARCH_SAMPLE_MODEL = {"flux2_klein": {"path": "black-forest-labs/FLUX.2-klein-9b-fp8",
+                                     "file": "flux-2-klein-9b-fp8.safetensors", "steps": 4, "cfg": 1.0}}
 # FLUX.2 Klein 9B has none since 4.170.3. Before, auto took vafipas663/flux2-klein-base-9b-distill-lora (rank 256) at
 # strength 1, whose card reports static noise above strength 0.5: on the real Base (23 Dec 2026, RTX 5090, int8 and
 # nvfp4, 4 and 8 steps at CFG 1) every sample and probe was a field of scraps from step 0, with no face or body to score.
-# The same prompts and seeds without it, 20 steps at CFG 3.5 (ARCH_FULL_SAMPLE), were clean
+# The same prompts and seeds without it, 20 steps at CFG 3.5 (the default then), were clean
 # Each family's training adapter (training_adapter: auto downloads it): a LoRA that is on while the LoRA trains and off
 # while it samples, and never saved into it, so the trained LoRA works on the plain model. Fizgig measured on
 # Qwen-Image 2.1: a LoRA trained without one collapses into texture or wobbles part-way, with no warning in the loss;
