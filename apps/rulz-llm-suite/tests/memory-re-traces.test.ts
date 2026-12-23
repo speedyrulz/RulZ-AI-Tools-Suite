@@ -94,15 +94,15 @@ describe('info() over responses.jsonl', () => {
     expect(await new TraceStore(data).info('c')).toMatchObject({ responses: 1, updatedAt: 99, models: ['m'] })
   })
 
-  it('keeps a conversation in the list when a line is null, or the last one is a bare string or list', async () => {
+  it('keeps a conversation in the list when a line is null, a bare string or a list, and does not count that line', async () => {
     await put('a-null', 'responses.jsonl', `${reply(1)}\nnull\n`)
     await put('b-string', 'responses.jsonl', `${reply(1)}\n"text"\n`)
     await put('c-list', 'responses.jsonl', `${reply(1)}\n[1]\n`)
     const list = await new TraceStore(data).list()
     expect(list.map((i) => [i.conversationId, i.responses, i.toolRounds, i.updatedAt])).toEqual([
-      ['a-null', 2, 0, 0],
-      ['b-string', 2, 0, 0],
-      ['c-list', 2, 0, 0]
+      ['a-null', 1, 0, 1],
+      ['b-string', 1, 0, 1],
+      ['c-list', 1, 0, 1]
     ])
   })
 
@@ -182,6 +182,17 @@ describe('writing train.jsonl', () => {
     })
   }
 
+  it('exports a recording with lines that are not replies as if they were not there', async () => {
+    await record('a', 'first', odd)
+    await record('b', 'second', 'answer')
+    const expected = await whole(['a', 'b'])
+    const good = await fs.readFile(join(data, 'a', 'responses.jsonl'), 'utf8')
+    await put('a', 'responses.jsonl', `null\n5\n${good}null\n"text"\n[1]\n`)
+    expect((await new TraceStore(data).info('a'))?.responses).toBe(1)
+    expect((await exportDataset(new TraceStore(data), [session('a'), session('b')], options())).kept).toBe(2)
+    expect(await written().then((b) => b.toString('utf8'))).toBe(Buffer.from(expected, 'utf8').toString('utf8'))
+  })
+
   it('writes into the existing file when another program stops it being replaced', async () => {
     await record('a', 'first', odd)
     await fs.mkdir(out)
@@ -190,6 +201,36 @@ describe('writing train.jsonl', () => {
     expect((await exportDataset(new TraceStore(data), [session('a')], options())).kept).toBe(1)
     expect((await written()).equals(Buffer.from(await whole(['a']), 'utf8'))).toBe(true)
     expect((await fs.readdir(out)).sort()).toEqual(['manifest.json', 'train.jsonl'])
+  })
+
+  it('keeps the finished export when writing into the existing file stops halfway', async () => {
+    await record('a', 'first', odd)
+    await fs.mkdir(out)
+    await fs.writeFile(join(out, 'train.jsonl'), 'old train')
+    vi.spyOn(fs, 'rename').mockRejectedValue(Object.assign(new Error('in use'), { code: 'EPERM', syscall: 'rename' }))
+    vi.spyOn(fs, 'copyFile').mockImplementation(async (_from, to) => {
+      await fs.writeFile(to, '{"half')
+      throw new Error('no space left')
+    })
+    const failed = await exportDataset(new TraceStore(data), [session('a')], options()).then(
+      () => '',
+      (err: Error) => err.message
+    )
+    const left = (await fs.readdir(out)).filter((n) => n.endsWith('.tmp'))
+    expect(left).toHaveLength(1)
+    expect(failed).toContain('no space left')
+    expect(failed).toContain(join(out, left[0]))
+    expect((await fs.readFile(join(out, left[0]))).equals(Buffer.from(await whole(['a']), 'utf8'))).toBe(true)
+  })
+
+  it('does not remove a file that already has the name of its temporary file', async () => {
+    await record('a', 'first', odd)
+    await fs.mkdir(out)
+    vi.spyOn(Math, 'random').mockReturnValue(0.5)
+    const taken = join(out, `.train.jsonl.${(0.5).toString(16).slice(2, 10)}.tmp`)
+    await fs.writeFile(taken, 'of another export')
+    await expect(exportDataset(new TraceStore(data), [session('a')], options())).rejects.toThrow('EEXIST')
+    expect(await fs.readFile(taken, 'utf8')).toBe('of another export')
   })
 
   const failures: Record<string, () => void> = {
@@ -203,6 +244,10 @@ describe('writing train.jsonl', () => {
     },
     'the finished file cannot be renamed': () => {
       vi.spyOn(fs, 'rename').mockRejectedValue(new Error('disk full'))
+    },
+    'the existing file can be neither replaced nor written': () => {
+      vi.spyOn(fs, 'rename').mockRejectedValue(Object.assign(new Error('in use'), { code: 'EPERM', syscall: 'rename' }))
+      vi.spyOn(fs, 'copyFile').mockRejectedValue(new Error('disk full'))
     },
     // Windows gives the same code as for a file in use, but the temporary file is not whole: it must not be copied.
     'the temporary file cannot be finished': () => {

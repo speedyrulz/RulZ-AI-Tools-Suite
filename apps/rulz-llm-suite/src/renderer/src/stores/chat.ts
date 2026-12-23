@@ -253,7 +253,7 @@ export function toWire(
  */
 export function withoutImageData(wire: WireMessage[]): WireMessage[] {
   return wire.map((m) =>
-    typeof m.content === 'string' || !m.content.some((p) => p.type === 'image_url')
+    !Array.isArray(m.content) || !m.content.some((p) => p.type === 'image_url')
       ? m
       : { ...m, content: m.content.map((p) => (p.type === 'image_url' ? { ...p, image_url: { ...p.image_url, url: '' } } : p)) }
   )

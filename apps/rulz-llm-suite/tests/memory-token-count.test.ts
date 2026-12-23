@@ -109,6 +109,9 @@ describe('withoutImageData', () => {
     expect(out[1].content).toEqual([{ type: 'text', text: 'look' }, { type: 'image_url', image_url: { url: '' } }, { type: 'image_url', image_url: { url: '' } }])
     expect(out[0]).toBe(wire[0])
     expect(out[2]).toBe(wire[2])
+    // A damaged message is passed on as it is.
+    const damaged = [{ role: 'user' }] as unknown as WireMessage[]
+    expect(withoutImageData(damaged)).toEqual(damaged)
     // The input is untouched.
     expect((wire[1].content as { image_url?: { url: string } }[])[1].image_url?.url).toBe(DATA_A)
   })

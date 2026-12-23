@@ -51,6 +51,17 @@ const LIST_AT_ONCE = 8
 /** A reply file up to this size is read in one go to count it: quicker, and no more memory than the pieces a bigger one is read in. */
 const COUNT_WHOLE_BYTES = 1 << 20
 
+/** One line of responses.jsonl, or null for a damaged one: not JSON, or not an object (the app only writes objects). */
+function parseReply(line: string): ResponseLine | null {
+  if (!line.trim()) return null
+  try {
+    const reply: unknown = JSON.parse(line)
+    return reply && typeof reply === 'object' && !Array.isArray(reply) ? (reply as ResponseLine) : null
+  } catch {
+    return null
+  }
+}
+
 /** What record() needs from the rounds before, kept so it doesn't re-read request.json every round. */
 interface RecordState {
   trimmedEver: boolean
@@ -207,18 +218,11 @@ export class TraceStore {
     const path = join(this.folder(conversationId), 'responses.jsonl')
     const count: { responses: number; toolRounds: number; lastAt?: number } = { responses: 0, toolRounds: 0 }
     const add = (line: string): void => {
-      if (!line.trim()) return
-      let reply: ResponseLine | null
-      try {
-        reply = JSON.parse(line) as ResponseLine | null
-      } catch {
-        return
-      }
+      const reply = parseReply(line)
+      if (!reply) return
       count.responses++
-      if (reply?.toolCalls?.length) count.toolRounds++
-      // A damaged file may hold a bare string or list, whose `at` is a method rather than a time.
-      const at = reply?.at
-      count.lastAt = typeof at === 'function' ? undefined : at
+      if (reply.toolCalls?.length) count.toolRounds++
+      count.lastAt = reply.at
     }
     try {
       if (size <= COUNT_WHOLE_BYTES) {
@@ -277,16 +281,7 @@ export class TraceStore {
   async responses(conversationId: string): Promise<ResponseLine[] | null> {
     const text = await fs.readFile(join(this.folder(conversationId), 'responses.jsonl'), 'utf8').catch(() => null)
     if (text === null) return null
-    return text
-      .split('\n')
-      .filter((l) => l.trim())
-      .flatMap((l) => {
-        try {
-          return [JSON.parse(l) as ResponseLine]
-        } catch {
-          return []
-        }
-      })
+    return text.split('\n').flatMap((l) => parseReply(l) ?? [])
   }
 
   async load(conversationId: string): Promise<{ request: RequestFile; responses: ResponseLine[]; tools: Record<string, unknown> } | null> {
@@ -501,8 +496,10 @@ export async function exportDataset(
   candidates.length = 0
   const tmpPath = join(opts.outDir, `.train.jsonl.${Math.random().toString(16).slice(2, 10)}.tmp`)
   const train = new LineSink(trainPath, tmpPath)
+  // Not in the try below: when this fails, a file of that name is not this export's to remove.
+  await train.open()
+  let keepTmp = false
   try {
-    await train.open()
     for (let i = 0; i < pending.length; i++) {
       await train.write(sampleLine(pending[i]!))
       pending[i] = undefined
@@ -510,11 +507,20 @@ export async function exportDataset(
     await train.commit().catch(async (err: NodeJS.ErrnoException) => {
       // Windows won't rename over a file another program has open, though it may still let it be written.
       if (err.syscall !== 'rename') throw err
-      await fs.copyFile(tmpPath, trainPath)
+      const state = async (): Promise<string> => fs.stat(trainPath).then((s) => `${s.size}:${s.mtimeMs}`, () => 'gone')
+      const before = await state()
+      try {
+        await fs.copyFile(tmpPath, trainPath)
+      } catch (copyErr) {
+        if ((await state()) === before) throw copyErr
+        // Stopped halfway (a full disk): the old file is damaged, so the finished export stays.
+        keepTmp = true
+        throw new Error(`train.jsonl could only be written in part (${(copyErr as Error).message}). The complete export is in ${tmpPath}`)
+      }
       await train.abort()
     })
   } catch (err) {
-    await train.abort()
+    if (!keepTmp) await train.abort()
     throw err
   }
   await fs.writeFile(
