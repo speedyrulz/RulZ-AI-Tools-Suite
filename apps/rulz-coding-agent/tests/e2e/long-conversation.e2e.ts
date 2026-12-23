@@ -76,22 +76,30 @@ describe('a long conversation', () => {
   })
 
   it('scrolling up reaches the first message, and nothing jumps under the pointer', async () => {
-    const r = await box().evaluate(async (el) => {
-      const frame = () => new Promise((d) => (globalThis as any).requestAnimationFrame(() => setTimeout(d, 0)))
-      let jumps = 0
-      let steps = 0
-      while (el.scrollTop > 0 && steps++ < 1500) {
-        const seen = [...el.firstElementChild!.children].find((c) => c.getBoundingClientRect().bottom > 150)!
-        const y = seen.getBoundingClientRect().top
-        const want = Math.min(400, el.scrollTop)
-        el.scrollTop -= 400
-        await frame()
-        await frame()
-        if (Math.abs(seen.getBoundingClientRect().top - y - want) > 2) jumps++
-      }
-      return { jumps, requests: el.querySelectorAll('[data-task-request]').length }
-    })
-    expect(r).toEqual({ jumps: 0, requests: TASKS })
+    // A few steps per call: a slow computer needs more than one call's time limit for all of them.
+    const scrollUp = () =>
+      box().evaluate(async (el) => {
+        const frame = () => new Promise((d) => (globalThis as any).requestAnimationFrame(() => setTimeout(d, 0)))
+        let jumps = 0
+        for (let steps = 0; el.scrollTop > 0 && steps < 25; steps++) {
+          const seen = [...el.firstElementChild!.children].find((c) => c.getBoundingClientRect().bottom > 150)!
+          const y = seen.getBoundingClientRect().top
+          const want = Math.min(400, el.scrollTop)
+          el.scrollTop -= 400
+          await frame()
+          await frame()
+          if (Math.abs(seen.getBoundingClientRect().top - y - want) > 2) jumps++
+        }
+        return { jumps, top: el.scrollTop, requests: el.querySelectorAll('[data-task-request]').length }
+      })
+    let r = await scrollUp()
+    let jumps = r.jumps
+    let calls = 1
+    for (; r.top > 0 && calls < 60; calls++) {
+      r = await scrollUp()
+      jumps += r.jumps
+    }
+    expect({ jumps, top: r.top, requests: r.requests }).toEqual({ jumps: 0, top: 0, requests: TASKS })
   })
 
   it('the Home key goes to the first message', async () => {
