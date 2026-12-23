@@ -99,21 +99,26 @@ namespace RulZ.ImageTournament
             Bitmap bmp = null;
             try
             {
-                bool png;
                 PixelFormat format;
                 Size size;
-                int orientation;
-                data.Position = 0;
-                using (var img = Image.FromStream(data, false, false)) // reads no pixels
+                int orientation = 0;
+                // A PNG isn't opened with GDI+ at all: just for that it holds the whole file twice (measured).
+                if (IsPng(data))
                 {
-                    png = img.RawFormat.Equals(ImageFormat.Png);
-                    if (!png && !img.RawFormat.Equals(ImageFormat.Jpeg) && !img.RawFormat.Equals(ImageFormat.Bmp)) return null;
-                    format = img.PixelFormat;
-                    size = img.Size;
-                    orientation = ExifOrientation(img);
+                    if (!IsPlainPng(data, out format, out size)) return null;
                 }
-                if (format != PixelFormat.Format24bppRgb && !(png && format == PixelFormat.Format32bppArgb)) return null;
-                if (png && HasUnusualGamma(data)) return null;
+                else
+                {
+                    data.Position = 0;
+                    using (var img = Image.FromStream(data, false, false)) // reads no pixels
+                    {
+                        if (!img.RawFormat.Equals(ImageFormat.Jpeg) && !img.RawFormat.Equals(ImageFormat.Bmp)) return null;
+                        format = img.PixelFormat;
+                        size = img.Size;
+                        orientation = ExifOrientation(img);
+                    }
+                    if (format != PixelFormat.Format24bppRgb) return null;
+                }
 
                 data.Position = 0;
                 var decoder = BitmapDecoder.Create(data, BitmapCreateOptions.PreservePixelFormat | BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.None);
@@ -133,19 +138,52 @@ namespace RulZ.ImageTournament
             }
         }
 
-        // GDI+ may correct a PNG's pixels for its gAMA chunk, which WIC used this way doesn't. The usual 1/2.2
-        // (which GDI+ and WIC write themselves) changes nothing.
-        static bool HasUnusualGamma(Stream png)
+        static bool IsPng(Stream data)
         {
-            var head = new byte[12]; // a chunk's length, type and first four bytes
+            var head = new byte[8];
+            data.Position = 0;
+            return data.Read(head, 0, 8) == 8 && BigEndian(head, 0) == 0x89504E47 && BigEndian(head, 4) == 0x0D0A1A0A;
+        }
+
+        // True for a whole 8-bit RGB or RGBA PNG with nothing in it that could make GDI+ decode other pixels, or turn
+        // them: only chunks known to be harmless, and a gamma, if any, of the usual 1/2.2 (which GDI+ and WIC write
+        // themselves). Reads the chunk headers and skips the data.
+        static bool IsPlainPng(Stream png, out PixelFormat format, out Size size)
+        {
+            const uint IHDR = 0x49484452, PLTE = 0x504C5445, IDAT = 0x49444154, IEND = 0x49454E44, sRGB = 0x73524742,
+                cHRM = 0x6348524D, pHYs = 0x70485973, iCCP = 0x69434350, tIME = 0x74494D45, gAMA = 0x67414D41,
+                bKGD = 0x624B4744, tEXt = 0x74455874;
+            format = PixelFormat.Undefined;
+            size = Size.Empty;
+            var b = new byte[13];
             for (long at = 8; ; )
             {
                 png.Position = at;
-                if (png.Read(head, 0, head.Length) < head.Length) return false;
-                string type = System.Text.Encoding.ASCII.GetString(head, 4, 4);
-                if (type == "IDAT") return false;
-                if (type == "gAMA") return BigEndian(head, 8) != 45455;
-                at += 12L + BigEndian(head, 0);
+                if (png.Read(b, 0, 8) != 8) return false;
+                uint length = BigEndian(b, 0), type = BigEndian(b, 4);
+                if (at + 12 + length > png.Length) return false; // cut short
+                if (at == 8)
+                {
+                    if (type != IHDR || length != 13 || png.Read(b, 0, 13) != 13) return false;
+                    uint w = BigEndian(b, 0), h = BigEndian(b, 4);
+                    if (w < 1 || w > int.MaxValue || h < 1 || h > int.MaxValue || b[8] != 8 || (b[9] != 2 && b[9] != 6)) return false;
+                    size = new Size((int)w, (int)h);
+                    format = b[9] == 2 ? PixelFormat.Format24bppRgb : PixelFormat.Format32bppArgb;
+                }
+                else if (type == gAMA)
+                {
+                    if (length != 4 || png.Read(b, 0, 4) != 4 || BigEndian(b, 0) != 45455) return false;
+                }
+                else if (type == tEXt)
+                {
+                    // ImageMagick and others store EXIF data as text under "Raw profile type ...".
+                    int n = (int)Math.Min(length, 11u);
+                    if (png.Read(b, 0, n) != n || System.Text.Encoding.ASCII.GetString(b, 0, n) == "Raw profile") return false;
+                }
+                else if (type == IEND) return true;
+                else if (type != IHDR && type != PLTE && type != IDAT && type != sRGB && type != cHRM && type != pHYs
+                    && type != iCCP && type != tIME && type != bKGD) return false;
+                at += 12L + length;
             }
         }
 
