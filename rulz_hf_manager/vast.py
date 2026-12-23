@@ -604,6 +604,16 @@ def shared_jobs(conn: Conn, fresh: bool = False, timeout: float = 45) -> dict:
     return copy.deepcopy(result)
 
 
+def keep_jobs(conn: Conn, started: float, jobs: list) -> None:
+    """Share a transfer list that came with another answer, asked for at ``started`` (monotonic), as ``shared_jobs``
+    shares its own: else the next timer could reuse an older one and the list would go backwards."""
+    with _jobs_lock:
+        entry = _jobs_shared.setdefault((conn.host.lower(), int(conn.port), conn.user),
+                                        {'at': 0.0, 'start': 0.0, 'result': None, 'call': None})
+        if started >= entry['start']:
+            entry['start'], entry['at'], entry['result'] = started, time.monotonic(), {'jobs': copy.deepcopy(jobs)}
+
+
 def reconnect(conn: Conn, key_changed: bool = False) -> Conn | None:
     """Look the instance up on vast.ai again and return the first route that answers. The new address is saved as the
     attached one only when this instance is the attached one: following a transfer on another instance (attached
