@@ -8,6 +8,7 @@ variant's model.safetensors, one key at a time on the CPU (never the whole model
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -69,18 +70,16 @@ def stored_key(key: str, keys: set[str]) -> str | None:
     return None
 
 
-def base_weights(ckpt: str | Path, modules: list[str], dtype: torch.dtype) -> dict[str, torch.Tensor]:
-    """The base weights of `modules`, read one key at a time from model.safetensors on the CPU and cast to the
+def base_weights(ckpt: str | Path, modules: list[str], dtype: torch.dtype) -> Iterator[tuple[str, torch.Tensor]]:
+    """(module, base weight) of `modules`, one at a time so only one is in memory, read from model.safetensors on the CPU and cast to the
     training dtype (the norms are taken from the weights as training held them)."""
-    out = {}
     with safe_open(str(ckpt), framework="pt", device="cpu") as f:
         keys = set(f.keys())
         for module in modules:
             key = stored_key(base_key(module), keys)
             if key is None:
                 raise KeyError(f"{ckpt} has no {base_key(module)} (the adapted layer {module})")
-            out[module] = f.get_tensor(key).to(dtype)
-    return out
+            yield module, f.get_tensor(key).to(dtype)
 
 
 def baked_norms(tensors: dict[str, torch.Tensor], weights: dict[str, torch.Tensor],
@@ -119,10 +118,10 @@ def export_from_checkpoint(run: str | Path, step: int, name: str | None, cfg: An
     ndims: dict[str, int] = {}
     row_norms: dict[str, torch.Tensor] = {}
     if settings.adapter == "dora-rows":
-        weights = base_weights(files.ckpt_path, modules, torch_dtype(settings.model_dtype))
-        baked = baked_norms(tensors, weights, settings)
-        ndims = {m: int(w.ndim) for m, w in weights.items()}
-        row_norms = {m: export.row_norm(w) for m, w in weights.items()}
+        for m, w in base_weights(files.ckpt_path, modules, torch_dtype(settings.model_dtype)):
+            baked.update(baked_norms(tensors, {m: w}, settings))
+            ndims[m] = int(w.ndim)
+            row_norms[m] = export.row_norm(w)
     rights = resolve_rights(cfg)
     meta = {"trainer": export.TRAINER_NAME, "steps": step, "rights_source": rights["source"],
             "rights_note": rights["note"], "chosen_step": step}

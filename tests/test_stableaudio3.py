@@ -442,7 +442,10 @@ def test_keep_reads_only_the_adapted_base_weights(tmp_path, monkeypatch):
             return self.f.get_tensor(key)
 
     monkeypatch.setattr(keep, "safe_open", Spy)
-    weights = keep.base_weights(tmp_path / "model" / "model.safetensors", modules, torch.float32)
+    stream = keep.base_weights(tmp_path / "model" / "model.safetensors", modules, torch.float32)
+    first = next(stream)[0]
+    assert read == [keep.base_key(first)]  # one weight in memory at a time
+    weights = [first, *(module for module, _ in stream)]
     assert set(weights) == set(modules)
     assert sorted(read) == sorted(keep.base_key(m) for m in modules)
     assert not any(k.startswith("pretransform.") for k in read)
@@ -585,11 +588,11 @@ def test_same_is_read_from_disk_once_and_kept_in_system_ram_between_render_sets(
     codec = fam.StableAudio3Codec(tmp_path / "model_config.json", tmp_path / "model.safetensors", device="cpu",
                                   chunked=False)
     first = codec.autoencoder
-    assert len(loads) == 1 and moves == []
+    assert len(loads) == 1 and moves == ["cpu"]  # read on the CPU, then moved to the device
     codec.offload()
-    assert moves == ["cpu"] and codec._autoencoder is first
-    assert codec.autoencoder is first and moves == ["cpu", "cpu"]  # back to the device, not read again
-    assert codec.autoencoder is first and len(moves) == 2  # no move when it was not offloaded
+    assert moves == ["cpu"] * 2 and codec._autoencoder is first
+    assert codec.autoencoder is first and moves == ["cpu"] * 3  # back to the device, not read again
+    assert codec.autoencoder is first and len(moves) == 3  # no move when it was not offloaded
     codec.release()
     codec.autoencoder
     assert len(loads) == 2  # a release still drops it

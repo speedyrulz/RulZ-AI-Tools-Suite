@@ -182,15 +182,19 @@ class Llama(nn.Module):
         return torch.cos(angles), torch.sin(angles)
 
     def forward(self, h: torch.Tensor, pos: torch.Tensor, caches: list | None = None, use_cache: bool = False):
-        """h [b, s, d], pos [b, s]. Returns the normed states and, with use_cache, the layers' key/value caches."""
+        """h [b, s, d], pos [b, s]. Returns the normed states and, with use_cache, the layers' key/value caches.
+        `caches` is used up: its entries are None afterwards."""
         cos, sin = self.rope(pos)
         new = []
         for i, layer in enumerate(self.layers):
-            cache = caches[i] if caches is not None else None
+            cache = None
+            if caches is not None:  # taken out of the list, so each old cache is freed once its layer has grown it
+                cache, caches[i] = caches[i], None
             if self.gradient_checkpointing and torch.is_grad_enabled() and cache is None:
                 h, kv = checkpoint(layer, h, cos, sin, None, use_reentrant=False)
             else:
                 h, kv = layer(h, cos, sin, cache)
+            del cache
             if use_cache:
                 new.append(kv)
         return self.norm(h), (new if use_cache else None)

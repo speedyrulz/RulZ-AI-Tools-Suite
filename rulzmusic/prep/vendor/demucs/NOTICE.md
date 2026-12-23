@@ -22,7 +22,7 @@ Only what HTDemucs inference needs is kept. Edits to the upstream files (everyth
 | `demucs.py` | `demucs/demucs.py` | Removed the `julius` import and the `Demucs` class (only `DConv`, `LocalState`, `BLSTM` and `rescale_module` are used). |
 | `states.py` | `demucs/states.py` | Kept only `capture_init`; removed `omegaconf`, `dora` and the save/load/quantizer helpers. |
 | `utils.py` | `demucs/utils.py` | Kept only `unfold` and `center_trim`. |
-| `apply.py` | `demucs/apply.py` | Trimmed: `TensorChunk`, `tensor_chunk` and the split/overlap path of `apply_model` for one model. Removed `BagOfModels` (combined in `stems.py`), random shifts, thread pools and tqdm; added an `on_segment` progress callback. |
+| `apply.py` | `demucs/apply.py` | Trimmed: `TensorChunk`, `tensor_chunk` and the split/overlap path of `apply_model` for one model. Removed `BagOfModels` (combined in `stems.py`), random shifts, thread pools and tqdm; added an `on_segment` progress callback and `keep` (return only the named sources, to save memory). |
 | `transformer.py`, `spec.py` | same names | Unchanged. |
 | `__init__.py` | (new) | One-line docstring. |
 

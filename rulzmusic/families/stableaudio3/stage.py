@@ -95,8 +95,14 @@ def load_model(model_config: dict, ckpt_path: str | Path, dtype: torch.dtype) ->
 
     with unfilled_weights():
         model = build_model(model_config)
+    # Each tensor is cast as it is read and then becomes the model's own (assign): the whole float32 model, 5.8 GB for
+    # Medium, never exists in RAM. Whatever is not in the file (buffers) is still built in float32 and cast below.
     with safe_open(str(ckpt_path), framework="pt", device="cpu") as f:
-        state = {k: f.get_tensor(k) for k in f.keys() if not k.startswith("pretransform.")}
+        state = {}
+        for k in f.keys():
+            if not k.startswith("pretransform."):
+                t = f.get_tensor(k)
+                state[k] = t.to(dtype if t.is_floating_point() else t.dtype, copy=True)
     target = model.state_dict()
     state = remap_state_dict_keys(state, target)
     missing = sorted(set(target) - set(state))
@@ -105,7 +111,7 @@ def load_model(model_config: dict, ckpt_path: str | Path, dtype: torch.dtype) ->
     unexpected = sorted(set(state) - set(target))
     if unexpected:
         log.warning("%s: %d weights not used by the model, for example %s", ckpt_path, len(unexpected), unexpected[:3])
-    model.load_state_dict({k: v for k, v in state.items() if k in target}, strict=True)
+    model.load_state_dict({k: v for k, v in state.items() if k in target}, strict=True, assign=True)
     return model.to(dtype).eval().requires_grad_(False)
 
 

@@ -5,7 +5,7 @@
 # LICENSE file in the root directory of this source tree.
 # RulZ edit: trimmed from demucs/apply.py (v4.0.1). Kept: TensorChunk, tensor_chunk, and the split / overlap path of
 # apply_model for ONE model. Removed: BagOfModels (stems.py combines the bag), random shifts, thread pools, tqdm.
-# Added: an optional `on_segment` callback.
+# Added: an optional `on_segment` callback, and `keep` (return only some of the sources).
 """Segment-wise application of a Demucs model to a long mixture."""
 import typing as tp
 
@@ -71,14 +71,16 @@ def tensor_chunk(tensor_or_chunk):
 
 def apply_model(model: HTDemucs, mix: tp.Union[th.Tensor, TensorChunk], overlap: float = 0.25,
                 transition_power: float = 1., device=None, split: bool = True,
-                on_segment: tp.Optional[tp.Callable[[int, int], None]] = None) -> th.Tensor:
+                on_segment: tp.Optional[tp.Callable[[int, int], None]] = None,
+                keep: tp.Optional[tp.List[int]] = None) -> th.Tensor:
     """Apply one model to a mixture [batch, channels, length]; segments of `model.segment` seconds overlap by
-    `overlap` and are joined with a triangular weight. Returns [batch, sources, channels, length] on `mix.device`."""
+    `overlap` and are joined with a triangular weight. Returns [batch, sources, channels, length] on `mix.device`;
+    with `keep` (source indexes) only those sources, in that order."""
     device = mix.device if device is None else th.device(device)
     assert transition_power >= 1, "transition_power < 1 leads to weird behavior."
     batch, channels, length = mix.shape
     if split:
-        out = th.zeros(batch, len(model.sources), channels, length, device=mix.device)
+        out = th.zeros(batch, len(model.sources) if keep is None else len(keep), channels, length, device=mix.device)
         sum_weight = th.zeros(length, device=mix.device)
         segment = model.segment
         assert segment is not None and segment > 0.
@@ -99,6 +101,8 @@ def apply_model(model: HTDemucs, mix: tp.Union[th.Tensor, TensorChunk], overlap:
             chunk_out = apply_model(model, chunk, overlap=overlap, transition_power=transition_power,
                                     device=device, split=False)
             chunk_length = chunk_out.shape[-1]
+            if keep is not None:
+                chunk_out = chunk_out[:, keep]
             out[..., offset:offset + segment_length] += (
                 weight[:chunk_length] * chunk_out).to(mix.device)
             sum_weight[offset:offset + segment_length] += weight[:chunk_length].to(mix.device)
