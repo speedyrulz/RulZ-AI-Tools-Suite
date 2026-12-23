@@ -2,6 +2,7 @@
 vast.ai, no GPU."""
 from __future__ import annotations
 
+import os
 import sys
 import urllib.error
 from pathlib import Path
@@ -29,7 +30,7 @@ def test_a_retry_forgets_the_name_beside_the_old_dataset(tmp_path, gone):
     old one is removed from the instance: the run has to read datasets/anna, not the name of the failed try."""
     w = World(tmp_path)
     m, folder = w.machines["1"], w.dataset()
-    before = (folder / "0.flac").read_bytes()
+    before, times = (folder / "0.flac").read_bytes(), (folder / "0.flac").stat()
     m.datasets, m.marks = ["anna"], {"anna": rulz_remote.dataset_digest(folder)}
     (folder / "0.flac").write_bytes(b"changed")
     real = w.fleet.send
@@ -46,6 +47,7 @@ def test_a_retry_forgets_the_name_beside_the_old_dataset(tmp_path, gone):
         m.datasets, m.marks = [], {}
     else:
         (folder / "0.flac").write_bytes(before)
+        os.utime(folder / "0.flac", ns=(times.st_atime_ns, times.st_mtime_ns))  # the digest has the time, in seconds
     w.mgr.retry(send["id"])
     assert w.run_to_end(send["id"])["state"] == "done"
     assert m.datasets == ["anna"] and m.configs["t1"]["dataset"] == "datasets/anna"
