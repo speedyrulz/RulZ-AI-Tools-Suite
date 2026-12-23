@@ -182,6 +182,12 @@ def test_freeing_the_unused_parts_saves_memory_and_changes_no_number(monkeypatch
     if photo.is_file():
         pictures.append((_photo(FIT), None))
 
+    def result(engine, img, boxes):
+        people = engine.analyse(img, boxes)
+        return [(p.joints3d.tobytes(), p.joints2d.tobytes(), p.bbox, p.det_score) for p in people], [
+            u.tobytes() for u in engine.last_uncertainties
+        ]
+
     def measure(free):
         with monkeypatch.context() as patch:
             if not free:
@@ -191,14 +197,14 @@ def test_freeing_the_unused_parts_saves_memory_and_changes_no_number(monkeypatch
             engine.load(os.environ["POSEMATCH_GPU_DEVICE"])
             try:
                 held = torch.cuda.memory_allocated() - before
-                people = [engine.analyse(img, boxes) for img, boxes in pictures * 2]  # twice: warm as well
+                found = [result(engine, img, boxes) for img, boxes in pictures * 2]  # twice: warm as well
                 torch.cuda.empty_cache()
                 torch.cuda.reset_peak_memory_stats()
-                people += [engine.analyse(img, boxes) for img, boxes in pictures]
+                found += [result(engine, img, boxes) for img, boxes in pictures]
                 peak = torch.cuda.max_memory_allocated() - before, torch.cuda.max_memory_reserved()
             finally:
                 engine.unload()
-        return held, *peak, [[(p.joints3d.tobytes(), p.joints2d.tobytes(), p.bbox) for p in found] for found in people]
+        return held, *peak, found
 
     was, now = measure(False), measure(True)
     for label, a, b in zip(("held after load", "peak in use", "peak reserved (whole process)"), was, now):
