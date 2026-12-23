@@ -3,7 +3,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 import json
+import re
 import yaml
+from .knowledge import load_yaml
 from .runs import ProbePoint, Run, best_points, main_probes, run_error
 from . import settings
 
@@ -121,9 +123,14 @@ def _holds_run(folder: Path) -> bool:
         return False
 
 
-def _config_job(folder: Path):
+def _config_job(folder: Path, wanted=None):
+    """The job_name in the folder's config.yaml. A plain `wanted` name (letters, digits, _ . -: written to YAML
+    as it is) that the text does not contain is answered with None without parsing."""
     try:
-        cfg = yaml.safe_load((folder / 'config.yaml').read_text(encoding='utf-8', errors='replace'))
+        text = (folder / 'config.yaml').read_text(encoding='utf-8', errors='replace')
+        if isinstance(wanted, str) and wanted not in text and re.fullmatch(r'[A-Za-z0-9_.-]+', wanted):
+            return None
+        cfg = load_yaml(text)
     except (OSError, ValueError, yaml.YAMLError):
         return None
     return cfg.get('job_name') if isinstance(cfg, dict) else None
@@ -147,13 +154,12 @@ def locate_parent_run(record: ExportRecord, candidates: list[Path] = (), exclude
         return direct
     for candidate in candidates:
         folder = Path(candidate)
-        if _same_folder(folder, exclude):
-            continue
         try:
-            if folder.name == record.parent_job or _config_job(folder) == record.parent_job:
-                return folder
+            matched = folder.name == record.parent_job or _config_job(folder, record.parent_job) == record.parent_job
         except OSError:
             continue
+        if matched and not _same_folder(folder, exclude):
+            return folder
     return None
 
 

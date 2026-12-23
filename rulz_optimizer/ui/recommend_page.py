@@ -416,6 +416,8 @@ def build(state: AppState) -> None:
             trigger = (trigger_in.value or "").strip() or None
 
             async def run_check() -> None:
+                if mine != caption_slot["n"]:
+                    return  # asked for again before this one started: only the newest one reads the captions
                 try:
                     issues = await common.io(caption_check.check_captions, sc, trigger)
                 except Exception as e:  # noqa: BLE001
@@ -467,7 +469,7 @@ def build(state: AppState) -> None:
                     ui.notify("Not a folder: " + ", ".join(missing), type="negative")
                     return
                 trigger = (trigger_in.value or "").strip() or _trigger_from(folders)
-                state.scan = await common.io(dataset_scan.scan, folders, trigger)
+                state.scan = await common.io(dataset_scan.scan, folders)
                 state.folders = folders
                 if not trigger_in.value:
                     trigger_in.set_value(trigger)
@@ -650,13 +652,7 @@ def build(state: AppState) -> None:
                 raceable = race.raceable(k, rec.model_id) if k else {}
                 blocked = race_blocker(rec) if raceable else ""
                 for key, c in rec.choices.items():
-                    srcs = []
-                    for sid in c.sources:
-                        try:
-                            from .. import knowledge as kmod
-                            srcs.append(kmod.source_text(k, rec.model_id, sid))
-                        except Exception:  # noqa: BLE001
-                            srcs.append(sid)
+                    srcs = common.source_texts(k, rec.model_id, c.sources)
                     if not srcs and c.origin == "trainer_wizard":
                         srcs.append(common.WIZARD_SOURCE)
                     mine_run = c.origin == yourruns.YOUR_RUN
@@ -673,13 +669,7 @@ def build(state: AppState) -> None:
                 draw_yours()
             if rec.evaluate:
                 with common.section("How to judge the checkpoints", "visibility"):
-                    for key, val in rec.evaluate.items():
-                        if isinstance(val, list):
-                            ui.label(f"{key}:").classes("text-sm font-semibold")
-                            for v in val:
-                                ui.label(f"- {v}").classes("text-sm")
-                        else:
-                            ui.label(f"{key}: {val}").classes("text-sm")
+                    common.evaluate_lines(rec.evaluate)
             if rec.open_questions:
                 with common.section("Open questions", "help_outline", "Nobody has settled these."):
                     for q in rec.open_questions:
@@ -884,11 +874,7 @@ def build(state: AppState) -> None:
             with ui.row().classes("w-full justify-end gap-2"):
                 common.secondary_button("Cancel", on_click=lambda: dialog.submit(None)).props("autofocus")
                 use_btn = common.secondary_button("Use recipe", on_click=use)
-        try:
-            result = await dialog
-        finally:
-            if not dialog.is_deleted:
-                dialog.delete()
+        result = await common.answer_of(dialog)
         if result is None:
             return
         new_rec, unchecked = result  # unchecked: "" when the trainer accepted it, else the status line's note
@@ -1263,11 +1249,9 @@ def build(state: AppState) -> None:
         twin_cb.on_value_change(lambda _: schedule())
         background_tasks.create(setup())
         try:
-            result = await dialog
+            result = await common.answer_of(dialog)
         finally:
             flow["gen"] += 1
-            if not dialog.is_deleted:
-                dialog.delete()
         if result is None:
             return
         kind, plan, with_second = result

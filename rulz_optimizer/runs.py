@@ -6,6 +6,7 @@ import math
 import os
 import re
 import yaml
+from .knowledge import load_yaml
 
 
 @dataclass
@@ -46,7 +47,6 @@ class Run:
     status: dict
     probes: list[ProbePoint]
     checkpoints: list[Checkpoint]
-    probe_images: dict[int, list[Path]]
     samples: list[Path]
     lr_series: list[tuple[int, float]]
     loss_series: list[tuple[int, float]]
@@ -54,7 +54,7 @@ class Run:
     finished: bool
     race: dict | None
     # The probe images of each racer: {(racer, step): images}; racer '' is a name without a prefix (no race, or the
-    # winner training on after it). probe_images above mixes the racers' images of the same step.
+    # winner training on after it).
     probe_images_by_racer: dict[tuple[str, int], list[Path]] = field(default_factory=dict)
     # loss_series and lr_series of each racer ('': logged without a racer's name)
     loss_by_racer: dict[str, list[tuple[int, float]]] = field(default_factory=dict)
@@ -135,14 +135,15 @@ def _point(row):
                       _number(row.get('face_over')), _number(row.get('body_over')), scale, racer)
 
 
-def _vast_home() -> Path:
+def vast_home() -> Path:
+    """The folder of the vast.ai tools: RULZ_VAST_HOME, else ~/.rulz_vast."""
     return Path(os.environ.get('RULZ_VAST_HOME') or Path.home() / '.rulz_vast')
 
 
 def pull_folders() -> list[Path]:
     """The download folders themselves: the Fleet page's choice (settings.pulls_dir in ~/.rulz_vast/fleet/state.json),
     older ones it still lists (pulls_roots) and the built-in ~/.rulz_vast/runs."""
-    home = _vast_home()
+    home = vast_home()
     try:
         settings = json.loads((home / 'fleet' / 'state.json').read_text(encoding='utf-8')).get('settings') or {}
     except (OSError, ValueError, AttributeError):
@@ -173,7 +174,7 @@ def pulled_roots() -> list[Path]:
 
 def default_roots(trainer_dir: Path | None) -> list[Path]:
     roots = [Path(trainer_dir) / 'output'] if trainer_dir else []
-    return roots + pulled_roots() + [_vast_home() / 'fleet' / 'runs']
+    return roots + pulled_roots() + [vast_home() / 'fleet' / 'runs']
 
 
 def find_runs(roots: list[Path]) -> list[Path]:
@@ -260,7 +261,7 @@ def run_error(run) -> str:
 
 def load_run(path: Path) -> Run:
     path = Path(path)
-    cfg = _read(path / 'config.yaml', yaml.safe_load, {})
+    cfg = _read(path / 'config.yaml', load_yaml, {})
     status = _read(path / 'status.json', json.loads, {})
     rows = []
     try:
@@ -280,7 +281,7 @@ def load_run(path: Path) -> Run:
     names = race.get('names') if isinstance(race.get('names'), list) else []
     racers = sorted({str(n) for n in names if n} | {p.racer for p in probes if p.racer})
     job = str(cfg.get('job_name') or path.name)
-    checkpoints, images, samples, logged, errors = [], {}, [], [], []
+    checkpoints, samples, logged, errors = [], [], [], []
     images_by_racer: dict[tuple[str, int], list[Path]] = {}
     try:
         checkpoints = [c for p in sorted(path.glob('*.safetensors')) if (c := _checkpoint(p, job, racers)) is not None]
@@ -290,7 +291,6 @@ def load_run(path: Path) -> Run:
         for p in sorted((path / 'probes').glob('*'), key=lambda p: ('_check-' in p.name, p.name)):
             match = pattern.match(p.name)
             if match:
-                images.setdefault(int(match.group(2)), []).append(p)
                 images_by_racer.setdefault((match.group(1) or '', int(match.group(2))), []).append(p)
         samples = sorted(p for p in (path / 'samples').glob('*') if p.suffix.lower() in ('.png', '.jpg', '.jpeg', '.webp', '.bmp'))
     except OSError:
@@ -341,7 +341,7 @@ def load_run(path: Path) -> Run:
             loss_by_racer.setdefault(racer, []).append((step, loss_value))
         if lr_value is not None:
             lr_by_racer.setdefault(racer, []).append((step, lr_value))
-    return Run(path, job, cfg.get('model_arch'), cfg, status, probes, checkpoints, images, samples, lr, loss,
+    return Run(path, job, cfg.get('model_arch'), cfg, status, probes, checkpoints, samples, lr, loss,
                errors, bool(status.get('done')), race or None, images_by_racer, loss_by_racer, lr_by_racer)
 
 
