@@ -60,8 +60,9 @@ class LiveCheck:
             self.box = ui.column().classes("w-full gap-1")
             self.draw(findings, when)
             common.secondary_button("Reload run", "refresh", reload, small=True)
+            # weak: state.live_check holds this object while its section is shown
             # immediate=False: the run was just read to draw this section; the first re-read is a minute later
-            self.timer = ui.timer(LIVE_SECONDS, self.tick, immediate=False)
+            self.timer = ui.timer(LIVE_SECONDS, common.weak_call(self.tick), immediate=False)
 
     def draw(self, findings: list[Any], when: float | None) -> None:
         self.box.clear()
