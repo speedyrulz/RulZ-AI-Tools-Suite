@@ -9,6 +9,7 @@ import logging
 import os
 import socket
 import sys
+import threading
 import urllib.request
 
 from . import APP_NAME, __version__, hostcheck, settings
@@ -104,6 +105,24 @@ def _already_running(port: int, host: str = "127.0.0.1") -> bool:
         return False
 
 
+READ_AHEAD_SECONDS = 0.2  # after the server's start, which would wait for it otherwise
+
+
+def _read_ahead() -> None:
+    """Read the knowledge files (over 100 ms) and look for the AI programs while the browser opens, not when it asks for
+    the first page. Both remember their answer; a page that comes sooner reads them itself, as without this."""
+    from . import advisor
+    from .ui import common
+
+    def read() -> None:
+        common.get_knowledge()
+        advisor.available()
+
+    timer = threading.Timer(READ_AHEAD_SECONDS, read)
+    timer.daemon = True
+    timer.start()
+
+
 def main(argv: list[str] | None = None) -> None:
     cfg = settings.get()
     parser = argparse.ArgumentParser(prog="rulz-ai-trainer-optimizer", description=APP_NAME)
@@ -157,6 +176,8 @@ def main(argv: list[str] | None = None) -> None:
 
     theme.setup()
     common.register_routes()
+
+    app.on_startup(_read_ahead)
 
     @app.get(PING_PATH)
     def ping() -> dict:
