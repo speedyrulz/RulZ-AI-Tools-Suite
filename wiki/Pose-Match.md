@@ -10,6 +10,10 @@ two people side by side with their skeletons, and a match can be dragged straigh
 
 ## Recent versions
 
+- **0.3.7**: NLF-L needs less graphics memory, with the same results. The parts of the model that the app never uses
+  are let go of after loading (about 160 MiB), and spare memory is given back after each image: while the model
+  waits, PyTorch keeps about 450 MiB instead of up to 1,100 MiB (measured on an RTX 5060 Ti; the driver's own share
+  comes on top).
 - **0.3.6**: less memory, with the same results. **Photos**: opening, previewing or analysing a 24 MP photo needs 25%
   less memory at its peak, 45% less when the photo is stored sideways, and 70% less for a transparent PNG. **Large
   libraries**: loading 100,000 saved results needs half the memory, and ranking them needs far less. **Compare**: the

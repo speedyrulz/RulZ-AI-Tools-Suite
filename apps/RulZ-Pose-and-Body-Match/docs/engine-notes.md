@@ -371,10 +371,37 @@ fixed to `cuda:0`, so the process must see exactly one card.
 
 **Loading.** Order: unload what was loaded; file exists; size; card lookup; at least
 3,072 MiB free on the card; SHA-256; `use_only`; `torch.jit.load`; the model's `coco_19` joint
-names must be the expected 19; weights; two warm-up calls with one box on a 480 x 640 noise
+names must be the expected 19; weights; the unused parts of the model are freed; two warm-up calls with one box on a 480 x 640 noise
 image. After any failed load the engine is unloaded. Measured: 23.2 s and 26.0 s for the whole
 `load()`, and 42.9 s in a third run. The cause of the longer load was not looked into; other
 programs were at work on both cards at the time.
+
+**Unused parts.** 164 of the model's 523 MiB are read only by the parametric and SMPL calls, or to make
+the weights of the points asked for: the body models, their fitters, the `parametric_*` tensors and
+`crop_model.heatmap_head.weight_field`. `_free_unused` empties them once our weights are made, so
+those calls no longer work on the loaded model (the adapter makes none). Checked on the real file on
+a CPU in float32 (which needs a stand-in for `batch_norm_elemt`, and leaves out the detector, which
+only runs on CUDA): poses and uncertainties are bit-identical, for one and three passes.
+`test_freeing_the_unused_parts_saves_memory_and_changes_no_number` in `tests/test_nlf_gpu.py` checks it
+on a card, the detector included.
+
+**Memory given back.** After the warm-up and after each image the adapter calls
+`torch.cuda.empty_cache()`: PyTorch otherwise keeps what the largest image needed for as long as the
+model is loaded.
+
+Measured on an RTX 5060 Ti (torch 2.9.1, CUDA 12.8), with one small photo of three people and noise
+pictures of 12 and 30 MP; all results byte-identical with and without the two changes. The memory
+figures above are from before them.
+
+| MiB on the card, as PyTorch counts it | Before | Unused parts freed | Memory given back too |
+| --- | --- | --- | --- |
+| Model loaded, in use | 537 | 373 | 373 |
+| Most in use | 1,012 | 848 | 848 |
+| Most reserved | 1,104 | 970 to 1,114 | 928 |
+| Kept between images | 1,104 | 970 to 1,114 | 446 |
+
+Giving it back costs 1 to 4 ms per image (27 to 28 ms became 30 to 31 ms at 12 MP, with the picture
+already in memory).
 
 **Call times with the adapter.** One box, warm: 0.07 to 0.17 s. The first call of the own
 detector: 4.6 s. In the harness, with every box of the image in one call (1 to 6 people):
