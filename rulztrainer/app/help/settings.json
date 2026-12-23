@@ -79,14 +79,21 @@
   ]
  },
  "automagic_depth_rates": {
-  "long": "Automagic 5 and Keel 5 only. On (default), the optimizer adapts one learning rate for about the first 7/8 of the layers and another for the last 1/8 (more parts on a fine-tune), as in ai-toolkit. Off, it adapts a single rate for every layer (or one per layer type, with [Automagic lr groups](setting:automagic_groups) at `by_type`). The Monitor's Learning rate tile and chart show each rate. Which of the two trains a better LoRA has not been measured. You can change it when you resume a run: each part then starts at the middle of its layers' saved rates.",
+  "long": "Automagic 5 and Keel 5 only. On, the optimizer adapts one learning rate for about the first 7/8 of the layers and another for the last 1/8 (more parts on a fine-tune). Off (default since 4.170.0, as in ai-toolkit, whose author found that separate rates could sink), it adapts a single rate for every layer (or one per layer type, with [Automagic lr groups](setting:automagic_groups) at `by_type`). The Monitor's Learning rate tile and chart show each rate. Which of the two trains a better LoRA has not been measured. You can change it when you resume a run: each part then starts at the middle of its layers' saved rates.",
+  "topics": [
+   "optimizers-automagic",
+   "optimizers"
+  ]
+ },
+ "automagic_momentum": {
+  "long": "Automagic 5 only (Keel ignores it). How much each step follows the updates before it. `0` (default) is off: each step follows its own gradient alone. `0.9` is ai-toolkit's value since 21 December 2026: the step is an average of about the last 10 updates, and the learning rate is judged against those 10 steps, not 64. Experimental: in two small synthetic tests it was better in one and worse in the other, and it has not been tried on a real model here, so race it against `0`. Race at full length: where it won, it was behind early on. The steps get smaller where the gradient is noisy, so the learning rates it settles on do not compare with those at `0`.",
   "topics": [
    "optimizers-automagic",
    "optimizers"
   ]
  },
  "automagic_groups": {
-  "long": "Whether Automagic and Keel use one learning rate for every layer (`single`, default) or one each for text-side layers (Krea's text fusion), attention, feed-forward and the rest (`by_type`). `by_type` keeps a small, slower group from being outvoted by the large ones; Fizgig trains Krea 2 that way, with a polarity history of 16. With Keel, use `single`: it beat `by_type` by 4.4 body points over 8 seeds on one body-only set (p = 0.03). Automagic 5 and `keel5` split each group further into pools of layers with a rate each.",
+  "long": "Whether Automagic and Keel use one learning rate for every layer (`single`, default) or one each for text-side layers (Krea's text fusion), attention, feed-forward and the rest (`by_type`). `by_type` keeps a small, slower group from being outvoted by the large ones; Fizgig trains Krea 2 that way, with a polarity history of 16. With Keel, use `single`: it beat `by_type` by 4.4 body points over 8 seeds on one body-only set (p = 0.03). With [Separate rates by depth](setting:automagic_depth_rates) on, Automagic 5 and `keel5` split each group further.",
   "topics": [
    "optimizers-automagic",
    "optimizers"

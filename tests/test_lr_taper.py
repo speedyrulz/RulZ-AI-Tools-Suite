@@ -23,7 +23,7 @@ STEPS = 40
 
 def _cfg(**kw):
     base = dict(optimizer="keel5", steps=STEPS, learning_rate=1e-4, automagic_min_lr=2e-5, automagic_max_lr=1e-3,
-                automagic_taper=0.25, keel_gauge=False, keel_consensus=0.0)
+                automagic_taper=0.25, automagic_depth_rates=True, keel_gauge=False, keel_consensus=0.0)
     return TrainConfig(**{**base, **kw})
 
 

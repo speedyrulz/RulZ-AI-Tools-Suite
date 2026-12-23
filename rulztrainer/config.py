@@ -1607,8 +1607,12 @@ class TrainConfig:
     automagic_clip_threshold: float = 1.0  # automagic3 and keel3: update trust region
     automagic_groups: str = "single"  # automagic3/5 and keel: single (one adaptive lr) | by_type (text / attention / feed-forward
     #                                   / other layers each adapt their own; Fizgig's setup for Krea 2's text fusion)
-    automagic_depth_rates: bool = True  # automagic5 and keel5: an lr each for the first ~7/8 of a group's layers and
-    #                                     for the last ~1/8 (more parts on a fine-tune), as upstream; False = one
+    automagic_depth_rates: bool = False  # automagic5 and keel5: an lr each for the first ~7/8 of a group's layers and
+    #                                      for the last ~1/8 (more parts on a fine-tune); False = one, as upstream
+    #                                      since 20 Dec 2026 (True before 4.170.0)
+    automagic_momentum: float = 0.0  # automagic5 only: beta1, the step follows an average of the recent updates (0.9 =
+    #                                  upstream since 21 Dec 2026, about the last 10 steps); 0 = off. Not Keel 5: its
+    #                                  gates read a longer history from the same buffer
     keel_gauge: bool = True  # keel: the r x r gauge preconditioner on each LoRA pair's gradient (lora_up by the down's
     #                          Gram, lora_down by the up's), so neither factor takes the whole update
     keel_gauge_eps: float = 0.01  # keel: the preconditioner's floor as a fraction of the larger Gram's mean diagonal
@@ -3043,6 +3047,8 @@ class TrainConfig:
                 raise ValueError("automagic_taper_to must be 0 (Min lr) or above")
             if self.automagic_taper_to >= self.automagic_max_lr:
                 raise ValueError("automagic_taper_to must be below automagic_max_lr")
+        if not 0 <= self.automagic_momentum < 1:
+            raise ValueError("automagic_momentum must be 0 (off) or above, and below 1 (ai-toolkit uses 0.9)")
         if not 2 <= self.automagic_polarity_history <= 64:
             raise ValueError("automagic_polarity_history must be between 2 and 64")
         if self.automagic_clip_threshold <= 0:

@@ -711,7 +711,7 @@ VISIBILITY_SITES = {
         ('prodigyplus_args',),
     "train tab | ui.column().bind_visibility_from(w['optimizer'], 'value', lambda x: x in AUTOMAGIC)":
         ('automagic_clip_threshold', 'automagic_depth_rates', 'automagic_groups', 'automagic_lr_reset', 'automagic_lr_reset_to',
-         'automagic_max_lr', 'automagic_min_lr', 'automagic_polarity_history', 'automagic_taper', 'automagic_taper_to', 'keel_band_weights', 'keel_bands', 'keel_body_weight',
+         'automagic_max_lr', 'automagic_min_lr', 'automagic_momentum', 'automagic_polarity_history', 'automagic_taper', 'automagic_taper_to', 'keel_band_weights', 'keel_bands', 'keel_body_weight',
          'keel_cautious', 'keel_consensus', 'keel_consensus_mode', 'keel_consensus_power', 'keel_face_gain',
          'keel_face_gain_beta', 'keel_face_gain_max', 'keel_gauge', 'keel_gauge_eps', 'keel_history', 'keel_lookahead',
          'keel_lookahead_grace', 'keel_lookahead_lock', 'keel_lookahead_lr', 'keel_lookahead_lr_to',
@@ -732,6 +732,8 @@ VISIBILITY_SITES = {
         ('automagic_clip_threshold', 'automagic_polarity_history'),
     "train tab | w['automagic_depth_rates'].bind_visibility_from(w['optimizer'], 'value', lambda x: x in ON_A5)":
         ('automagic_depth_rates',),
+    "train tab | w['automagic_momentum'].bind_visibility_from(w['optimizer'], 'value', lambda x: x == 'automagic5')":
+        ('automagic_momentum',),
     "train tab | w['keel_history'].bind_visibility_from(w['optimizer'], 'value', lambda x: x in KEEL_ON_A5)":
         ('keel_history',),
     "train tab | fields().bind_visibility_from(w['optimizer'], 'value', lambda x: x in KEEL)":

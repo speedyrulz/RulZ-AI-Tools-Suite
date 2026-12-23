@@ -4298,6 +4298,7 @@ class Form:
             automagic_polarity_history=int(v("automagic_polarity_history")), automagic_groups=v("automagic_groups"),
             automagic_clip_threshold=float(v("automagic_clip_threshold")),
             automagic_depth_rates=bool(v("automagic_depth_rates")),
+            automagic_momentum=num("automagic_momentum", float),
             hull_rho=float(v("hull_rho")), hull_regions=v("hull_regions"), hull_gain_body=float(v("hull_gain_body")),
             keel_gauge=bool(v("keel_gauge")), keel_gauge_eps=float(v("keel_gauge_eps")),
             keel_cautious=bool(v("keel_cautious")), keel_pair_sigma=bool(v("keel_pair_sigma")),
@@ -11770,6 +11771,7 @@ RACE_LABELS = {
     "automagic_taper": "Automagic late taper", "automagic_taper_to": "Automagic taper to",
     "automagic_polarity_history": "Automagic polarity history", "automagic_clip_threshold": "Automagic clip threshold",
     "automagic_groups": "Automagic lr groups", "automagic_depth_rates": "Automagic separate rates by depth",
+    "automagic_momentum": "Automagic momentum",
     "hull_rho": "Hull step", "hull_betas": "Hull betas", "hull_state_dtype": "Hull momentum dtype",
     "hull_clip": "Hull channel clip", "hull_factor_cap": "Hull factor cap", "hull_safety_cap": "Hull safety cap",
     "hull_gain_max": "Hull largest gain", "hull_ns_iters": "Hull matrix-root iterations",
@@ -24018,7 +24020,7 @@ def build_page(local: bool = True):
                             hint("Automagic tunes its own learning rate: the learning rate above is its start, and the "
                                  "schedule and warm-up are ignored (Late taper lowers the rate at the end instead). "
                                  "automagic5 is ostris's newest (experimental "
-                                 "upstream): a rotated Adafactor step and one rate per layer pool, steered by how "
+                                 "upstream): a rotated Adafactor step and one rate for every layer, steered by how "
                                  "well each gradient agrees with the recent moves; Polarity history and Clip "
                                  "threshold are automagic3's. Keel is Automagic plus a LoRA preconditioner, a "
                                  "cautious mask, noise bands and a consensus gate: keel5 on Automagic 5, keel3 on "
@@ -24085,10 +24087,18 @@ def build_page(local: bool = True):
                                 w["automagic_depth_rates"] = ui.switch("Separate rates by depth",
                                                                        value=d.automagic_depth_rates) \
                                     .tooltip("On: one self-tuned rate for about the first 7/8 of the layers and one "
-                                             "for the last 1/8, as in ai-toolkit. Off: a single rate. The Learning "
-                                             "rate chart shows each one. Which is better is not measured.")
+                                             "for the last 1/8. Off (the default, as in ai-toolkit): a single rate. "
+                                             "The Learning rate chart shows each one. Which is better is not measured.")
                                 w["automagic_depth_rates"].bind_visibility_from(w["optimizer"], "value",
                                                                                 lambda x: x in ON_A5)
+                                w["automagic_momentum"] = ui.number("Momentum", value=d.automagic_momentum, min=0,
+                                                                    max=0.99, step=0.05, format="%.2f") \
+                                    .classes("w-32") \
+                                    .tooltip("How much each step follows the updates before it: 0 = off (the "
+                                             "default), 0.9 = ai-toolkit's value. Experimental: better in one small "
+                                             "synthetic test and worse in another, so race it, at full length.")
+                                w["automagic_momentum"].bind_visibility_from(w["optimizer"], "value",
+                                                                             lambda x: x == "automagic5")
                             with fields().bind_visibility_from(w["optimizer"], "value", lambda x: x in KEEL):
                                 w["keel_gauge"] = ui.switch("Gauge preconditioner", value=d.keel_gauge) \
                                     .tooltip("Each LoRA pair's gradient is scaled by the other factor's r x r Gram "
@@ -28261,7 +28271,7 @@ text-side, attention, feed-forward and other layers their own rate). Automagic 3
 signs (*Polarity history*, *Clip threshold*). `automagic5` is ostris's version 5 (ai-toolkit, December 2026, marked
 experimental there): Adafactor's step with each matrix's dominant gradient direction rotated out of the way first, so
 one strong direction cannot swamp the per-element scaling, and every tensor's step normalised to the same size. Its
-rate is one per pool of layers (the vectors, then the matrices in early, middle and late chunks of depth), nudged
+rate is one for every layer (or one by depth, with *Separate rates by depth*), nudged
 every step by how well the raw gradient agrees with each weight's recent moves; it keeps 1 byte per weight. It
 replaces Automagic 4, which ostris took out of ai-toolkit as not working right: a config naming `automagic4` loads as
 `automagic5`. Neither has run on a real model in RulZ AI Trainer yet; race them.
@@ -28315,7 +28325,7 @@ Neither family has been raced yet: race `keel5` against `keel3` and `adamw8bit` 
 *History gate* (`keel5` and `keel5_fb` only, 0 = off, the default) asks the consensus gate's question over the last 64
 steps, so it works at gradient accumulation 1: a weight that keeps moving one way takes its full step, one that flips
 from photo to photo a smaller one. It has not been measured on a real model, and in two small synthetic tests it did not
-help, so race it first. *Separate rates by depth* (Automagic 5, `keel5`, `keel5_fb`, on by default) keeps a rate for
+help, so race it first. *Separate rates by depth* (Automagic 5, `keel5`, `keel5_fb`, off by default) keeps a rate for
 the early and middle layers and one for the late ones; off, every layer shares one. The Monitor's *Learning rate* tile
 and chart show each rate.
 

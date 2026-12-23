@@ -838,6 +838,13 @@ def build_optimizer(cfg: TrainConfig, params, pairs=None, ref_norms=None, scales
             kw.update(polarity_history=cfg.automagic_polarity_history, clip_threshold=cfg.automagic_clip_threshold)
         else:  # Automagic 5's stochastic rounding: its own stream from the run's seed, not the global one
             kw.update(seed=int(cfg.seed), auto_pools=bool(cfg.automagic_depth_rates))
+        if cfg.automagic_momentum > 0:
+            if name == "automagic5":  # upstream's step since e933faf: its beta2 goes with its momentum
+                kw.update(beta1=float(cfg.automagic_momentum), beta2=0.99)
+                log.info("automagic5: momentum %g (the step follows about the last %d updates; experimental)",
+                         cfg.automagic_momentum, round(1 / (1 - cfg.automagic_momentum)))
+            else:
+                log.warning("automagic_momentum is ignored with %s (automagic5 only)", name)
         if name in KEEL:
             from .optimizers.keel import Keel3, Keel5
 
