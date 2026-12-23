@@ -28,6 +28,25 @@ log = logging.getLogger("rulztrainer")
 
 ALPHA_MODES = ("RGBA", "LA", "PA", "RGBa", "La")
 WHITE = (255, 255, 255, 255)
+SKIP_DIRS = {".rulz_cache", "excluded_by_look"}  # folders inside a dataset that never train (cache, look filter)
+
+
+def skipped(path: Path, root: Path | None = None) -> bool:
+    """True for a file that never trains, below `root` when given: one inside SKIP_DIRS, and any hidden file or
+    folder (a name starting with "."): a NAS's .thumbnails or .@__thumb, a tool's own cache, macOS's ._ copies.
+    (OneTrainer skips hidden folders too, #1303.) Without a root only SKIP_DIRS count, as the dataset's own parent
+    folders may be hidden."""
+    if root is None:
+        return any(p in SKIP_DIRS for p in path.parts)
+    parts, above = path.parts, root.parts
+    if above and parts[:len(above)] == above:  # what a walk of `root` yields: relative_to's answer, much sooner
+        parts = parts[len(above):]
+    else:
+        try:
+            parts = path.relative_to(root).parts
+        except ValueError:
+            return any(p in SKIP_DIRS for p in parts)
+    return any(p in SKIP_DIRS or p.startswith(".") for p in parts)
 
 
 def has_alpha(im: Image.Image) -> bool:

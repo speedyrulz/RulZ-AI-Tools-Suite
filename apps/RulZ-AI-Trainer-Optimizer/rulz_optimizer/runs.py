@@ -177,17 +177,30 @@ def default_roots(trainer_dir: Path | None) -> list[Path]:
     return roots + pulled_roots() + [vast_home() / 'fleet' / 'runs']
 
 
+def _is_run(folder: str) -> bool:
+    return os.path.isfile(os.path.join(folder, 'config.yaml')) and (
+        os.path.isfile(os.path.join(folder, 'status.json')) or os.path.isfile(os.path.join(folder, 'likeness.jsonl')))
+
+
+def _is_folder(entry: os.DirEntry) -> bool:
+    try:
+        return entry.is_dir()
+    except OSError:  # a link that cannot be followed: the other folders still count
+        return False
+
+
 def find_runs(roots: list[Path]) -> list[Path]:
-    found = []
+    found: dict[Path, None] = {}  # a dict for the order and the quick look-up; plain strings until a run is found
     for root in map(Path, roots):
         try:
-            candidates = [root] + [p for p in root.iterdir() if p.is_dir()]
-            for path in candidates:
-                if (path / 'config.yaml').is_file() and ((path / 'status.json').is_file() or (path / 'likeness.jsonl').is_file()) and path not in found:
-                    found.append(path)
+            with os.scandir(root) as entries:
+                folders = [entry.path for entry in entries if _is_folder(entry)]
         except OSError:
             continue
-    return found
+        for folder in (root, *folders):
+            if _is_run(str(folder)):
+                found.setdefault(Path(folder))
+    return list(found)
 
 
 def _drop_replaced(rows: list, key, same_step: bool) -> list:
@@ -259,6 +272,12 @@ def run_error(run) -> str:
     return str(status.get('error') or 'no reason was recorded')
 
 
+def _name_order(path: Path) -> str:
+    """Sorts the files of one folder as sorting the paths does (letter case folded on Windows), without comparing whole
+    paths."""
+    return os.path.normcase(path.name)
+
+
 def load_run(path: Path) -> Run:
     path = Path(path)
     cfg = _read(path / 'config.yaml', load_yaml, {})
@@ -284,7 +303,7 @@ def load_run(path: Path) -> Run:
     checkpoints, samples, logged, errors = [], [], [], []
     images_by_racer: dict[tuple[str, int], list[Path]] = {}
     try:
-        checkpoints = [c for p in sorted(path.glob('*.safetensors')) if (c := _checkpoint(p, job, racers)) is not None]
+        checkpoints = [c for p in sorted(path.glob('*.safetensors'), key=_name_order) if (c := _checkpoint(p, job, racers)) is not None]
         # <racer>_step<N>_<person>_<face, body or check-name>_<K>: racer and person only where the run has them
         pattern = re.compile(r'^(?:(.+)_)?step(\d{6})_(?:[A-Za-z0-9]+_)?(?:face|body|check-.+)_\d+\.(?:png|jpg|jpeg|webp)$', re.I)
         # the page shows the first few: faces and bodies before the prompt checks
@@ -292,7 +311,8 @@ def load_run(path: Path) -> Run:
             match = pattern.match(p.name)
             if match:
                 images_by_racer.setdefault((match.group(1) or '', int(match.group(2))), []).append(p)
-        samples = sorted(p for p in (path / 'samples').glob('*') if p.suffix.lower() in ('.png', '.jpg', '.jpeg', '.webp', '.bmp'))
+        samples = sorted((p for p in (path / 'samples').glob('*')
+                          if p.suffix.lower() in ('.png', '.jpg', '.jpeg', '.webp', '.bmp')), key=_name_order)
     except OSError:
         pass
     pattern = re.compile(r'(?:\[([^\]]+)\] )?step (\d+)/\d+ loss (\S+) avg \S+ lr (\S+)')
@@ -305,10 +325,11 @@ def load_run(path: Path) -> Run:
             seen_errors.discard(line)
     try:
         with (path / 'train.log').open(encoding='utf-8', errors='replace') as log:
-            for line in log:
+            for line in log:  # a long run has 100,000 lines and more: a plain text test comes before each pattern
                 line = line.rstrip('\r\n')
-                match = pattern.search(line)
-                again = None if match else re.search(r'Resumed training state from .* at step (\d+)', line)
+                match = pattern.search(line) if ' loss ' in line else None
+                again = (re.search(r'Resumed training state from .* at step (\d+)', line)
+                         if match is None and 'Resumed training state from ' in line else None)
                 if again:
                     resumed.append(int(again.group(1)))
                     if not racers:
@@ -322,7 +343,8 @@ def load_run(path: Path) -> Run:
                     except ValueError:
                         loss_value = None
                     logged.append((match.group(1) or '', int(match.group(2)), loss_value, _number(match.group(4))))
-                elif (re.search(r'\b(?:WARNING|ERROR)\b', line) or OOM_LINE.search(line)) and line not in seen_errors:
+                elif ((('WARNING' in line or 'ERROR' in line) and re.search(r'\b(?:WARNING|ERROR)\b', line))
+                      or ('memory' in line.lower() and OOM_LINE.search(line))) and line not in seen_errors:
                     errors.append(line)
                     seen_errors.add(line)
     except OSError:

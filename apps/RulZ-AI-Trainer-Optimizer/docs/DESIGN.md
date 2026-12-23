@@ -38,7 +38,7 @@ apps/RulZ-AI-Trainer-Optimizer/
     models/<arch>.yaml           # one per RulZ AI Trainer arch
   rulz_optimizer/
     __init__.py                  # __version__ (the app version, bumped per release), APP_NAME = "RulZ AI Trainer Optimizer"
-    __main__.py  main.py         # NiceGUI app, port search from 8775, /api/rulz-ping
+    __main__.py  main.py         # NiceGUI app, port search from 8775, /api/rulz-ping; reads the knowledge ahead
     hostcheck.py                 # Host header check (DNS rebinding) while listening on loopback
     settings.py                  # app settings (see "Settings")
     knowledge.py                 # load + validate the knowledge base
@@ -286,7 +286,9 @@ def load_yaml(text: str)                       # yaml.safe_load with the fast C 
     def captions_ok(...) -> bool             # >= 80% captioned, counted as the model reads captions
 def scan(folders: list[Path], *, caption_ext: str = ".txt") -> DatasetScan
     # images: .png .jpg .jpeg .webp .bmp; videos: .mp4 .mov .mkv .webm; recursive (os.walk) over every sub-folder,
-    # skipping hidden folders and files (a leading dot) and excluded_by_look; PIL only
+    # skipping hidden folders and files (a leading dot) and excluded_by_look; PIL only. A JPEG is decoded at reduced size
+    # for its hash, and the size and hash of a file with the same path, mtime and byte count are remembered for the
+    # process (KEEP_MEASURED), so a second scan decodes only new images; captions are read every time
 
 # recommend.py
 @dataclass class Goals: goal="balanced"; focus="face_body"; target="local"; vram_gb: float | None = None;

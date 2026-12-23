@@ -104,7 +104,7 @@ class ModelLibraryPage:
         else:
             self._build_old()
         self._update_badges()
-        self.holding_tab.refresh()
+        self.holding_tab.refresh(draw=False)
         if carry:
             self._apply_carry(carry)
         self._last_view_version = self._view_version()  # what is drawn now; the poll redraws when it changes
@@ -387,11 +387,11 @@ class ModelLibraryPage:
         elif tab_name == 'space' and self.space_tab is not None:
             self.space_tab.refresh(force=True)
         elif tab_name == 'runs' and self.runs_tab is not None:
-            self.runs_tab.refresh(True)
+            self.runs_tab.refresh()  # drawn again only when a run differs
         elif tab_name == 'inbox' and self.inbox_tab is not None:
             self.inbox_tab.refresh(True)
         elif tab_name == 'holding' and self.holding_tab is not None:
-            self.holding_tab.refresh()
+            self.holding_tab.show()
         elif tab_name == 'settings' and self.settings_tab is not None:
             self.settings_tab.refresh()
 
