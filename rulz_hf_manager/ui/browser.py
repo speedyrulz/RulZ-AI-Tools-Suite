@@ -18,7 +18,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from nicegui import app, background_tasks, events, run, ui
-from nicegui.elements.markdown import prepare_content
+from nicegui.elements import markdown as nicegui_markdown
 
 from .. import config, hub, vast
 from ..jobs import Job
@@ -150,8 +150,13 @@ def _render_markdown(text: str) -> bool:
 
 def _warm_markdown(text: str) -> None:
     """Convert in a worker thread into NiceGUI's cache, so ui.markdown finds it there instead of converting on the
-    event loop. The call must match ui.markdown's own exactly: lru_cache keys ``extras=`` apart from a positional."""
-    prepare_content(text, extras=' '.join(MARKDOWN_EXTRAS))
+    event loop. The call must match ui.markdown's own exactly: lru_cache keys ``extras=`` apart from a positional.
+    A call that does not match converts the text twice and keeps both."""
+    freeze = getattr(nicegui_markdown, '_freeze', None)
+    if freeze:  # NiceGUI 4.2: the extras as a frozen mapping
+        nicegui_markdown.prepare_content(text, freeze(dict.fromkeys(MARKDOWN_EXTRAS)))
+    else:
+        nicegui_markdown.prepare_content(text, extras=' '.join(MARKDOWN_EXTRAS))
 
 
 def _suffix(name: str) -> str:

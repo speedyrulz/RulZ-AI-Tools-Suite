@@ -4,8 +4,16 @@ from rulz_hf_manager.ui import browser, vast_page
 
 
 def test_shell_batch_keeps_only_latest_lines():
-    assert vast_page._tail_shell_lines(['a', 'b', 'c'], 2) == ['b', 'c']
-    assert vast_page._tail_shell_lines(['a'], 2) == ['a']
+    out = vast_page.ShellOutput(2)
+    assert out.take() == ([], None, False)
+    for x in 'abc':
+        out.put('line', x)
+    assert out.take() == (['b', 'c'], '', False)
+    out.put('line', 'a')
+    out.put('cr', '50%')
+    out.put('done', '')
+    assert out.take() == (['a'], '50%', True)
+    assert out.take() == ([], None, False)
 
 
 def test_download_sweep_respects_six_hour_age(monkeypatch):
@@ -26,11 +34,21 @@ def test_markdown_limit_counts_utf8_bytes():
 
 
 def test_markdown_warm_up_fills_the_cache_ui_markdown_reads():
-    # ui.markdown converts through prepare_content(content, extras=' '.join(extras)); the warm-up in a worker thread
-    # only helps if the event loop's later call is a cache hit.
+    # Through the real ui.markdown: NiceGUI 4.2 changed how it calls prepare_content, and a warm-up that no longer
+    # matched converted every README twice (once on the event loop) and kept both.
+    from nicegui import Client, ui
     from nicegui.elements.markdown import prepare_content
     text = '# audit warm-up check\n\n```py\nx = 1\n```\n'
     browser._warm_markdown(text)
-    hits = prepare_content.cache_info().hits
-    prepare_content(text, extras=' '.join(browser.MARKDOWN_EXTRAS))
-    assert prepare_content.cache_info().hits == hits + 1
+    before = prepare_content.cache_info()
+    with Client(ui.page('/t-markdown-warm')) as client:
+        shown = ui.markdown(text, extras=browser.MARKDOWN_EXTRAS)
+    client.delete()
+    after = prepare_content.cache_info()
+    assert (after.hits, after.misses) == (before.hits + 1, before.misses)
+    assert 'audit warm-up check</h1>' in shown.props['innerHTML']
+
+
+def test_only_a_few_markdown_texts_are_kept():
+    from nicegui.elements.markdown import prepare_content
+    assert prepare_content.cache_info().maxsize == 8
