@@ -305,7 +305,7 @@ class NlfEngine:
 
     def _give_back(self) -> None:
         """Hand the card memory that PyTorch keeps for the next call back to the other programs: about
-        half a gigabyte, for as long as the model waits. It costs the next call under a millisecond."""
+        650 MiB, for as long as the model waits. It costs the next call 1 to 4 ms."""
         if self._device.type == "cuda":
             import torch  # noqa: PLC0415
 

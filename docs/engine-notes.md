@@ -383,7 +383,25 @@ those calls no longer work on the loaded model (the adapter makes none). Checked
 a CPU in float32 (which needs a stand-in for `batch_norm_elemt`, and leaves out the detector, which
 only runs on CUDA): poses and uncertainties are bit-identical, for one and three passes.
 `test_freeing_the_unused_parts_saves_memory_and_changes_no_number` in `tests/test_nlf_gpu.py` checks it
-on a card. The memory figures above are from before this change.
+on a card, the detector included.
+
+**Memory given back.** After the warm-up and after each image the adapter calls
+`torch.cuda.empty_cache()`: PyTorch otherwise keeps what the largest image needed for as long as the
+model is loaded.
+
+Measured on an RTX 5060 Ti (torch 2.9.1, CUDA 12.8), with one small photo of three people and noise
+pictures of 12 and 30 MP; all results byte-identical with and without the two changes. The memory
+figures above are from before them.
+
+| MiB on the card, as PyTorch counts it | Before | Unused parts freed | Memory given back too |
+| --- | --- | --- | --- |
+| Model loaded, in use | 537 | 373 | 373 |
+| Most in use | 1,012 | 848 | 848 |
+| Most reserved | 1,104 | 970 to 1,114 | 928 |
+| Kept between images | 1,104 | 970 to 1,114 | 446 |
+
+Giving it back costs 1 to 4 ms per image (27 to 28 ms became 30 to 31 ms at 12 MP, with the picture
+already in memory).
 
 **Call times with the adapter.** One box, warm: 0.07 to 0.17 s. The first call of the own
 detector: 4.6 s. In the harness, with every box of the image in one call (1 to 6 people):
