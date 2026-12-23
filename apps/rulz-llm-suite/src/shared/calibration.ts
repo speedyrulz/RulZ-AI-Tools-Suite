@@ -31,7 +31,9 @@ export function samplesFromRuns(runs: BenchmarkRun[]): Map<string, VramSample[]>
       build: result.engineVersion === undefined ? run.engineVersion : (result.engineVersion ?? undefined),
       config: comboConfig(run.base, result.combo), gpus: result.perGpu, raw: result.estimate,
       baselineFree: result.baselineFree, offloadedLayers: result.offloadedLayers, date: run.startedAt, promptTokens: run.prompt.promptTokens }
-    index.set(run.modelId, [...(index.get(run.modelId) ?? []), sample])
+    const list = index.get(run.modelId)
+    if (list) list.push(sample)
+    else index.set(run.modelId, [sample])
   }
   return index
 }
@@ -44,12 +46,15 @@ function stable(value: unknown): string {
   return JSON.stringify(value) ?? 'undefined'
 }
 // Runs saved before 0.69.0 have no moeCache: that is the same as off.
-const norm = (c: LoadConfig): LoadConfig => ({ ...c, moeCache: c.moeCache === true })
+const valueOf = (c: LoadConfig, key: string): unknown => (key === 'moeCache' ? c.moeCache === true : (c as unknown as Record<string, unknown>)[key])
+// An estimate compares its settings with every past measurement of the model, so only lists and objects are written out.
+const sameValue = (a: unknown, b: unknown): boolean => a === b || stable(a) === stable(b)
 function sameConfig(a: LoadConfig, b: LoadConfig): boolean {
-  const keep = (c: LoadConfig): object => Object.fromEntries(Object.entries(norm(c)).filter(([k]) => !ignored.has(k)))
-  return stable(keep(a)) === stable(keep(b))
+  const keys = (c: LoadConfig): string[] => Object.keys(c).filter((k) => k !== 'moeCache' && !ignored.has(k))
+  const of = keys(b)
+  return sameValue(valueOf(a, 'moeCache'), valueOf(b, 'moeCache')) && keys(a).length === of.length && of.every((k) => Object.hasOwn(a, k) && sameValue(valueOf(a, k), valueOf(b, k)))
 }
-function samePlacement(a: LoadConfig, b: LoadConfig): boolean { return placement.every((key) => stable(norm(a)[key]) === stable(norm(b)[key])) }
+function samePlacement(a: LoadConfig, b: LoadConfig): boolean { return placement.every((key) => sameValue(valueOf(a, key), valueOf(b, key))) }
 function compatible(s: VramSample, model: ModelEntry, gpus: GpuFree[]): boolean {
   return s.modelId === model.id && (s.modelSize === undefined || s.modelSize === model.sizeBytes) && s.gpus.length === gpus.length &&
     gpus.every((g) => s.gpus.some((p) => p.index === g.index && p.name === g.name))

@@ -104,9 +104,29 @@ const clean = (s: string): string => s.replace(/\u0000/g, '').replace(/[\u00a0\u
  * text comes in the order the file draws it.
  */
 export function itemsToText(items: TextItemLike[]): string {
-  let out = ''
+  // Finished lines, and the line being built (it has no newline): looking at the end of the whole page for every item
+  // took longer the more text the page had.
+  const done: string[] = []
+  let line = ''
+  /** The last two characters of the finished lines. */
+  let tail = ''
   let prev: { y: number; end: number; size: number } | null = null
-  const endsWithBreak = (): boolean => out === '' || out.endsWith('\n')
+  const add = (s: string): void => {
+    line += s
+    const nl = line.lastIndexOf('\n')
+    if (nl < 0) return
+    const finished = line.slice(0, nl + 1)
+    done.push(finished)
+    tail = (tail + finished).slice(-2)
+    line = line.slice(nl + 1)
+  }
+  const trimEnd = (): void => {
+    let n = line.length
+    while (n > 0 && line[n - 1] === ' ') n--
+    if (n < line.length) line = line.slice(0, n)
+  }
+  // At the very start, or right after a line break (finished lines always end with one).
+  const endsWithBreak = (): boolean => line === ''
   for (const it of items) {
     if (typeof it.str !== 'string') continue
     const str = clean(it.str)
@@ -118,21 +138,21 @@ export function itemsToText(items: TextItemLike[]): string {
       const dy = Math.abs(y - prev.y)
       if (dy > Math.max(prev.size, size) * 0.5) {
         // A new baseline. A gap of more than about a line and a half is a paragraph break.
-        out = out.replace(/ +$/, '')
-        if (!endsWithBreak()) out += dy > Math.max(prev.size, size) * 1.9 ? '\n\n' : '\n'
-        else if (dy > Math.max(prev.size, size) * 1.9 && !out.endsWith('\n\n')) out += '\n'
-      } else if (!endsWithBreak() && !/\s$/.test(out) && !/^\s/.test(str) && x - prev.end > Math.max(prev.size, size) * 0.15) {
-        out += ' '
+        trimEnd()
+        if (!endsWithBreak()) add(dy > Math.max(prev.size, size) * 1.9 ? '\n\n' : '\n')
+        else if (dy > Math.max(prev.size, size) * 1.9 && tail !== '\n\n') add('\n')
+      } else if (!endsWithBreak() && !/\s/.test(line[line.length - 1]) && !/^\s/.test(str) && x - prev.end > Math.max(prev.size, size) * 0.15) {
+        line += ' '
       }
     }
-    out += str
+    add(str)
     if (str.length && x !== null && y !== null) prev = { y, end: x + (it.width || 0), size }
     if (it.hasEOL) {
-      out = out.replace(/ +$/, '')
-      if (!endsWithBreak()) out += '\n'
+      trimEnd()
+      if (!endsWithBreak()) add('\n')
     }
   }
-  return out
+  return (done.join('') + line)
     .split('\n')
     .map((l) => l.replace(/[ \t]+$/, ''))
     .join('\n')

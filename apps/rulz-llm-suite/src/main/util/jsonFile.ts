@@ -53,11 +53,11 @@ const writeQueues = new Map<string, Promise<void>>()
 
 /**
  * Writes JSON via a temp file + rename so a crash never leaves a half-written file.
- * Writes to the same path are serialized.
+ * Writes to the same path are serialized. `compact` leaves the indentation out, for data that is mostly small numbers.
  */
-export function writeJsonAtomic(path: string, data: unknown): Promise<void> {
+export function writeJsonAtomic(path: string, data: unknown, compact = false): Promise<void> {
   const previous = writeQueues.get(path) ?? Promise.resolve()
-  const next = previous.catch(() => undefined).then(() => doWrite(path, data))
+  const next = previous.catch(() => undefined).then(() => doWrite(path, data, compact))
   writeQueues.set(path, next)
   // Handles the rejection on this branch only; the caller still gets it through `next`.
   const cleanup = (): void => {
@@ -67,9 +67,9 @@ export function writeJsonAtomic(path: string, data: unknown): Promise<void> {
   return next
 }
 
-async function doWrite(path: string, data: unknown): Promise<void> {
+async function doWrite(path: string, data: unknown, compact: boolean): Promise<void> {
   await fs.mkdir(dirname(path), { recursive: true })
-  await writeTextAtomic(path, JSON.stringify(data, null, 2))
+  await writeTextAtomic(path, compact ? JSON.stringify(data) : JSON.stringify(data, null, 2))
 }
 
 /**

@@ -88,3 +88,19 @@ export function liveBlocks(src: string): string[] {
   blocks.push(lines.slice(start).join('\n'))
   return blocks
 }
+
+/** Code blocks up to this size are highlighted whole on every update: that is quick, and the colours are always right. */
+export const LIVE_CODE_WHOLE = 8000
+
+/** The most code of a block still being written that is highlighted again on every update. */
+export const LIVE_CODE_TAIL = 2000
+
+/**
+ * The first part of a long code block still being written that is highlighted once and then left alone: whole lines, moved on
+ * only when more than LIVE_CODE_TAIL characters have come after it. `head` is the part of the update before.
+ */
+export function liveCodeHead(code: string, head: string): string {
+  if (code.length <= LIVE_CODE_WHOLE) return ''
+  const kept = code.startsWith(head) ? head : ''
+  return code.length - kept.length > LIVE_CODE_TAIL ? code.slice(0, code.lastIndexOf('\n') + 1) : kept
+}

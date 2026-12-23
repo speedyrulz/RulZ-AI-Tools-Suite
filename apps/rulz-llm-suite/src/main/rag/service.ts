@@ -17,6 +17,7 @@ import { cutAt } from '@shared/tools'
 import { htmlToText } from '../web/html'
 import { chunkPages, chunkText } from './chunk'
 import type { Embedder } from './embedder'
+import { parseIndex, readHead, writeIndex, type IndexFile, type StoredChunk } from './indexFile'
 
 /** Bumped when the index format or the chunking changes: older indexes are rebuilt. */
 export const RAG_INDEX_VERSION = 1
@@ -26,29 +27,10 @@ export const MAX_PDF_BYTES = 200 * 1024 * 1024
 const WATCH_DELAY_MS = 5_000
 /** An index stays in memory this long after its last use (as the embedding server does). */
 const KEEP_LOADED_MS = 5 * 60_000
-
-interface StoredChunk {
-  text: string
-  line0?: number
-  line1?: number
-  page?: number
-}
-
-interface StoredFile {
-  mtimeMs: number
-  size: number
-  chunks: StoredChunk[]
-}
-
-interface IndexFile {
-  version: number
-  model: string
-  dim: number
-  files: Record<string, StoredFile>
-  skipped: number
-  /** Files without any text (a scanned PDF, say), so they are not read again at every update. */
-  empty?: Record<string, { mtimeMs: number; size: number; skipped: boolean }>
-}
+const STAT_AT_ONCE = 16
+/** While a folder is indexed, what is done so far is kept this often (less often when that takes long). */
+const CHECKPOINT_MS = 120_000
+const CHECKPOINT_WAIT_FACTOR = 20
 
 interface Loaded {
   index: IndexFile
@@ -57,6 +39,8 @@ interface Loaded {
   vectors: Float32Array
   /** A search used it (an index only read for an update is let go again). */
   searched: boolean
+  /** The saved file starts with the line of dates and sizes (indexFile.ts). */
+  stamped: boolean
 }
 
 /** Where each vector's chunk is: file by file, in the order they were written. */
@@ -75,6 +59,8 @@ interface FolderRecord {
   chunks: number
   skipped: number
   error?: string
+  /** The model of an update that was cut off and left its work in partial.json and partial.bin. */
+  partial?: string
 }
 
 export interface RagDeps {
@@ -85,6 +71,8 @@ export interface RagDeps {
   onChange: (folders: RagFolder[]) => void
   /** Watch folders for changes (off in tests). */
   watch?: boolean
+  /** For tests: see CHECKPOINT_MS. */
+  checkpointMs?: number
 }
 
 /** Files to index under `root` (relative paths with forward slashes), skipping hidden and build folders and links. */
@@ -129,9 +117,41 @@ export function watchMatters(event: string, name: string): boolean | 'folder' {
   return ragExtension(name) === '' || 'folder'
 }
 
+/** The vectors of each file of an index. */
+function vectorsByFile(l: Loaded | null): Map<string, Float32Array[]> {
+  const out = new Map<string, Float32Array[]>()
+  l?.order.forEach((o, i) => {
+    const v = l.vectors.subarray(i * l.index.dim, (i + 1) * l.index.dim)
+    const list = out.get(o.file)
+    if (list) list.push(v)
+    else out.set(o.file, [v])
+  })
+  return out
+}
+
+/** Writes vectors one after the other; returns them as they are in the file. */
+async function writeVectors(path: string, vecs: Float32Array[], dim: number): Promise<Float32Array> {
+  const flat = new Float32Array(vecs.length * dim)
+  vecs.forEach((v, i) => flat.set(v, i * dim))
+  const fh = await fs.open(path, 'w')
+  try {
+    await fh.writeFile(Buffer.from(flat.buffer, flat.byteOffset, flat.byteLength))
+    await fh.sync()
+  } finally {
+    await fh.close()
+  }
+  return flat
+}
+
 export class RagService {
   private folders: FolderRecord[] = []
   private loaded = new Map<string, Loaded>()
+  /** Indexes being read now, so that callers arriving together share one copy. */
+  private loading = new Map<string, Promise<Loaded | null>>()
+  /** Goes up before and after the index files of a folder are replaced, so a read that overlaps it is done again. */
+  private replaced = new Map<string, number>()
+  /** Folders whose index files cannot be used: their next update does not trust the first line. */
+  private damaged = new Set<string>()
   /** Drop an index from `loaded` once it was not used for a while. */
   private keepTimers = new Map<string, NodeJS.Timeout>()
   private indexing = new Map<string, { done: number; total: number }>()
@@ -164,7 +184,8 @@ export class RagService {
     const model = this.deps.embedder.name()
     if (!model) return
     // Not for an index of another model (that is a full index, started by hand) or a folder that is not there now.
-    for (const f of this.folders) if (f.model === model && existsSync(f.path)) this.reindex(f.id)
+    // A first index that was cut off goes on.
+    for (const f of this.folders) if ((f.model ?? f.partial) === model && existsSync(f.path)) this.reindex(f.id)
   }
 
   list(): RagFolder[] {
@@ -274,6 +295,8 @@ export class RagService {
 
   private unload(id: string): void {
     this.loaded.delete(id)
+    // What is being read may be out of date from here on: the next use reads the files again.
+    this.loading.delete(id)
     clearTimeout(this.keepTimers.get(id))
     this.keepTimers.delete(id)
   }
@@ -292,21 +315,117 @@ export class RagService {
   private async load(id: string): Promise<Loaded | null> {
     const hit = this.loaded.get(id)
     if (hit) return this.keep(id, hit)
+    const under = this.loading.get(id)
+    if (under) return under
+    const read = this.read(id).finally(() => {
+      if (this.loading.get(id) === read) this.loading.delete(id)
+    })
+    this.loading.set(id, read)
+    return read
+  }
+
+  private async read(id: string): Promise<Loaded | null> {
+    for (;;) {
+      const at = this.replaced.get(id)
+      const l = await this.readFiles(id, 'index.json', 'vectors.bin')
+      // An update that ended while these files were read has put the newer index here.
+      const newer = this.loaded.get(id)
+      if (newer) return this.keep(id, newer)
+      if (this.replaced.get(id) !== at) continue
+      if (l === 'damaged') this.damaged.add(id)
+      return typeof l === 'object' && l ? this.keep(id, l) : null
+    }
+  }
+
+  private async readFiles(id: string, indexName: string, vectorsName: string): Promise<Loaded | 'damaged' | null> {
     try {
-      const index = JSON.parse(await fs.readFile(join(this.dir(id), 'index.json'), 'utf8')) as IndexFile
+      // Both before the parsing, which takes a while.
+      const [text, buf] = await Promise.all([indexName, vectorsName].map((n) => fs.readFile(join(this.dir(id), n))))
+      const { index, stamped } = await parseIndex(text)
       if (index.version !== RAG_INDEX_VERSION) return null
-      const buf = await fs.readFile(join(this.dir(id), 'vectors.bin'))
       // Copied only when the floats do not start where a Float32Array can.
       const vectors = buf.byteOffset % 4 === 0 && buf.byteLength % 4 === 0
         ? new Float32Array(buf.buffer, buf.byteOffset, buf.byteLength / 4)
         : new Float32Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength))
       const order = orderOf(index)
-      if (vectors.length !== order.length * index.dim) return null
-      // An update that ended while these files were read has put the newer index here.
-      return this.keep(id, this.loaded.get(id) ?? { index, order, vectors, searched: false })
-    } catch {
-      return null
+      if (vectors.length !== order.length * index.dim) throw new RangeError('The vectors do not belong to the index.')
+      return { index, order, vectors, searched: false, stamped }
+    } catch (err) {
+      // Not one that is missing or locked now.
+      return (err as NodeJS.ErrnoException).code ? null : 'damaged'
     }
+  }
+
+  private replacing(id: string): void {
+    this.replaced.set(id, (this.replaced.get(id) ?? 0) + 1)
+  }
+
+  /** Writes the files embedded so far next to the index, for the next update should this one be cut off. */
+  private async checkpoint(rec: FolderRecord, done: IndexFile, vecs: Float32Array[]): Promise<void> {
+    const dir = this.dir(rec.id)
+    const tmp = randomBytes(3).toString('hex')
+    try {
+      await fs.mkdir(dir, { recursive: true })
+      await writeVectors(join(dir, `partial.bin.${tmp}`), vecs, done.dim)
+      await writeIndex(join(dir, `partial.json.${tmp}`), done)
+      // The old one goes first, so that the two files always belong together.
+      await fs.rm(join(dir, 'partial.json'), { force: true })
+      await fs.rename(join(dir, `partial.bin.${tmp}`), join(dir, 'partial.bin'))
+      await fs.rename(join(dir, `partial.json.${tmp}`), join(dir, 'partial.json'))
+      if (rec.partial !== done.model) {
+        rec.partial = done.model
+        await this.save()
+      }
+    } catch {
+      // Without it the next update embeds more again.
+      await Promise.all(['bin', 'json'].map((x) => fs.rm(join(dir, `partial.${x}.${tmp}`), { force: true }).catch(() => undefined)))
+    }
+    // Removed while this was written, which made its directory again.
+    await this.dropIfRemoved(rec)
+  }
+
+  private async dropIfRemoved(rec: FolderRecord): Promise<void> {
+    if (!this.folders.includes(rec)) await fs.rm(this.dir(rec.id), { recursive: true, force: true }).catch(() => undefined)
+  }
+
+  /** Deletes what an update left half written when the app was closed: for a big folder that is hundreds of MB each time. */
+  private async dropLeftovers(rec: FolderRecord): Promise<void> {
+    const names = await fs.readdir(this.dir(rec.id)).catch(() => [] as string[])
+    const left = names.filter((n) => /^(partial|vectors|index)\.(bin|json)\.[0-9a-f]{6}$/.test(n) || (rec.partial === undefined && /^partial\.(bin|json)$/.test(n)))
+    await Promise.all(left.map((n) => fs.rm(join(this.dir(rec.id), n), { force: true }).catch(() => undefined)))
+  }
+
+  private async dropPartial(rec: FolderRecord): Promise<void> {
+    if (rec.partial === undefined) return
+    delete rec.partial
+    await Promise.all(['partial.json', 'partial.bin'].map((n) => fs.rm(join(this.dir(rec.id), n), { force: true }).catch(() => undefined)))
+  }
+
+  /**
+   * What an update of the folder would find, when nothing in it has changed since the saved index was written: told from
+   * the index's first line, so the texts and vectors (hundreds of MB for a big folder) stay on the disk. Else null.
+   */
+  private async unchanged(rec: FolderRecord, model: string, files: string[], signal: AbortSignal): Promise<Pick<FolderRecord, 'files' | 'chunks' | 'skipped'> | null> {
+    const head = await readHead(join(this.dir(rec.id), 'index.json'))
+    if (!head || head.version !== RAG_INDEX_VERSION || head.model !== model) return null
+    const vectors = await fs.stat(join(this.dir(rec.id), 'vectors.bin')).catch(() => null)
+    if (vectors?.size !== head.chunks * head.dim * 4) return null
+    const empty = head.empty ?? {}
+    const indexed = Object.keys(head.stamps).length
+    // A file that could not be read last time is in neither list, so it is tried again.
+    if (files.length !== indexed + Object.keys(empty).length) return null
+    for (let i = 0; i < files.length; i += STAT_AT_ONCE) {
+      signal.throwIfAborted()
+      const same = await Promise.all(
+        files.slice(i, i + STAT_AT_ONCE).map(async (rel) => {
+          const [mtimeMs, size] = head.stamps[rel] ?? [empty[rel]?.mtimeMs, empty[rel]?.size]
+          const st = await fs.stat(join(rec.path, ...rel.split('/'))).catch(() => null)
+          return !!st && st.mtimeMs === mtimeMs && st.size === size
+        })
+      )
+      if (same.includes(false)) return null
+    }
+    return { files: indexed, chunks: head.chunks, skipped: Object.values(empty).filter((e) => e.skipped).length }
   }
 
   private async chunksOf(full: string, rel: string, size: number, signal: AbortSignal): Promise<StoredChunk[] | null> {
@@ -332,26 +451,33 @@ export class RagService {
       if (!model) throw new Error('Choose an embedding model in Settings ▸ Document folders first.')
       if (!existsSync(rec.path)) throw new Error('The folder is gone.')
       const wasLoaded = this.loaded.has(id)
-      const old = full ? null : await this.load(id)
-      const reuse = old && old.index.model === model ? old : null
       // A folder that cannot be listed now (a locked drive, say) must not empty its index.
       await fs.readdir(rec.path)
+      await this.dropLeftovers(rec)
       const files = await listRagFiles(rec.path)
+      const found = full || wasLoaded || this.damaged.has(id) ? null : await this.unchanged(rec, model, files, signal)
+      if (found) {
+        Object.assign(rec, { ...found, indexedAt: Date.now(), model, error: undefined })
+        await this.dropPartial(rec)
+        return await this.save()
+      }
+      const old = full ? null : await this.load(id)
+      const reuse = old && old.index.model === model ? old : null
       const progress = { done: 0, total: files.length }
       this.indexing.set(id, progress)
       this.changed()
       const prefix = embedPrefixes(model).doc
       const next: IndexFile = { version: RAG_INDEX_VERSION, model, dim: reuse?.index.dim ?? 0, files: {}, skipped: 0, empty: {} }
       const vecs: Float32Array[] = []
-      // Vectors of unchanged files, by file.
-      const oldVecs = new Map<string, Float32Array[]>()
-      if (reuse) {
-        reuse.order.forEach((o, i) => {
-          const list = oldVecs.get(o.file) ?? []
-          list.push(reuse.vectors.subarray(i * reuse.index.dim, (i + 1) * reuse.index.dim))
-          oldVecs.set(o.file, list)
-        })
-      }
+      const oldVecs = vectorsByFile(reuse)
+      if (full) await this.dropPartial(rec)
+      // Files embedded by an update that was cut off, and those embedded since it (or since the start).
+      const left = rec.partial === model ? await this.readFiles(id, 'partial.json', 'partial.bin') : null
+      const kept = left && left !== 'damaged' && left.index.model === model ? left : null
+      const keptVecs = vectorsByFile(kept)
+      const fresh: IndexFile = { version: RAG_INDEX_VERSION, model, dim: 0, files: {}, skipped: 0 }
+      const freshVecs: Float32Array[] = []
+      let checkpointAt = Date.now() + (this.deps.checkpointMs ?? CHECKPOINT_MS)
       let lastEmit = 0
       let same = !!reuse
       for (const rel of files) {
@@ -371,6 +497,12 @@ export class RagService {
         } else if (none && none.mtimeMs === st.mtimeMs && none.size === st.size) {
           next.empty![rel] = none
           if (none.skipped) next.skipped++
+        } else if (keptVecs.has(rel) && kept!.index.files[rel].mtimeMs === st.mtimeMs && kept!.index.files[rel].size === st.size && (!next.dim || next.dim === kept!.index.dim)) {
+          same = false
+          next.dim = kept!.index.dim
+          fresh.files[rel] = next.files[rel] = kept!.index.files[rel]
+          vecs.push(...keptVecs.get(rel)!)
+          freshVecs.push(...keptVecs.get(rel)!)
         } else {
           same &&= !prev
           let failed = false
@@ -394,8 +526,18 @@ export class RagService {
             if (!next.dim) next.dim = v[0].length
             if (v.some((x) => x.length !== next.dim)) throw new Error('The embedding model changed size while indexing; index the folder again.')
             same = false
-            next.files[rel] = { mtimeMs: st.mtimeMs, size: st.size, chunks }
+            fresh.files[rel] = next.files[rel] = { mtimeMs: st.mtimeMs, size: st.size, chunks }
             vecs.push(...v)
+            freshVecs.push(...v)
+            if (Date.now() >= checkpointAt) {
+              const from = Date.now()
+              fresh.dim = next.dim
+              // With those of the update before that this one has not come to yet.
+              const waiting = kept?.index.dim === fresh.dim ? Object.entries(kept.index.files).filter(([f]) => !fresh.files[f] && keptVecs.has(f)) : []
+              await this.checkpoint(rec, { ...fresh, files: { ...fresh.files, ...Object.fromEntries(waiting) } }, [...freshVecs, ...waiting.flatMap(([f]) => keptVecs.get(f)!)])
+              const ms = Date.now() - from
+              checkpointAt = Date.now() + (this.deps.checkpointMs ?? Math.max(CHECKPOINT_MS, ms * CHECKPOINT_WAIT_FACTOR))
+            }
           }
         }
         progress.done++
@@ -404,25 +546,30 @@ export class RagService {
           this.changed()
         }
       }
-      // Nothing changed: the saved index stays as it is.
-      if (!same || Object.keys(next.files).length !== Object.keys(reuse!.index.files).length) {
-        const flat = new Float32Array(vecs.length * next.dim)
-        vecs.forEach((v, i) => flat.set(v, i * next.dim))
+      // The folder may have been removed during the last file.
+      signal.throwIfAborted()
+      // Nothing changed: the saved index stays as it is (one from before 0.95.5 is written once in the new form).
+      if (!same || !reuse!.stamped || Object.keys(next.files).length !== Object.keys(reuse!.index.files).length) {
         await fs.mkdir(this.dir(id), { recursive: true })
         const tmp = randomBytes(3).toString('hex')
-        await fs.writeFile(join(this.dir(id), `vectors.bin.${tmp}`), Buffer.from(flat.buffer, flat.byteOffset, flat.byteLength))
-        await fs.writeFile(join(this.dir(id), `index.json.${tmp}`), JSON.stringify(next))
+        const flat = await writeVectors(join(this.dir(id), `vectors.bin.${tmp}`), vecs, next.dim)
+        await writeIndex(join(this.dir(id), `index.json.${tmp}`), next)
         // Should a rename fail, the next use reads what is on the disk.
         this.unload(id)
+        this.replacing(id)
         await fs.rename(join(this.dir(id), `vectors.bin.${tmp}`), join(this.dir(id), 'vectors.bin'))
         await fs.rename(join(this.dir(id), `index.json.${tmp}`), join(this.dir(id), 'index.json'))
+        this.replacing(id)
+        this.damaged.delete(id)
         // The next search or update uses it as it is, without reading it back.
-        this.keep(id, { index: next, order: orderOf(next), vectors: flat, searched: false })
+        this.keep(id, { index: next, order: orderOf(next), vectors: flat, searched: false, stamped: true })
       } else if (!wasLoaded && !this.loaded.get(id)?.searched) this.unload(id)
       Object.assign(rec, { indexedAt: Date.now(), model, files: Object.keys(next.files).length, chunks: vecs.length, skipped: next.skipped, error: undefined })
+      await this.dropPartial(rec)
     } catch (e) {
       if (!signal.aborted) rec.error = (e as Error).message
     }
+    await this.dropIfRemoved(rec)
     await this.save()
   }
 
@@ -441,9 +588,12 @@ export class RagService {
     } catch {
       // The index being built may have files of it that the saved one does not.
       if (this.runningId === rec.id) return true
-      const index = (await this.load(rec.id))?.index
+      // Asked for every temporary file that goes away, so the whole index is not read for it.
+      const index = this.loaded.get(rec.id)?.index
+      const head = index ? null : await readHead(join(this.dir(rec.id), 'index.json'))
+      const known = index ?? (head ? { files: head.stamps, empty: head.empty } : (await this.load(rec.id))?.index)
       const under = `${name.split(sep).join('/')}/`
-      return !!index && [index.files, index.empty ?? {}].some((l) => Object.keys(l).some((f) => f.startsWith(under)))
+      return !!known && [known.files, known.empty ?? {}].some((l) => Object.keys(l).some((f) => f.startsWith(under)))
     }
   }
 
@@ -471,6 +621,8 @@ export class RagService {
       const rec = this.folders.find((f) => f.id === id)
       const l = rec ? await this.load(id) : null
       if (l) l.searched = true
+      // Damaged files (a power cut): made again rather than finding nothing from now on.
+      else if (rec?.model === model && this.damaged.has(id)) this.reindex(id)
       if (rec && l && l.index.model === model && l.order.length) sets.push({ rec, l })
     }
     if (!sets.length || !query.trim()) return []

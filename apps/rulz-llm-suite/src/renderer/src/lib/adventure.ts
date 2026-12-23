@@ -1,6 +1,6 @@
 // Adventure mode, renderer side: pure helpers (no React, no IPC) so the store and the tests can use them.
 import {
-  childrenOf,
+  childrenByParent,
   type Adventure,
   type AdventureJob,
   type AdventureNode,
@@ -164,11 +164,16 @@ export function cleanSetup(setup: AdventureSetup): AdventureSetup {
   }
 }
 
+/** Children by parent, per nodes object: the window never changes one in place (applyChange makes a new one). */
+const childrenCache = new WeakMap<Adventure['nodes'], Map<string, AdventureNode[]>>()
+
 /** The node a "Go back here" or sibling switch lands on: where the story stands after `nodeId` is picked as a path. */
 export function siblingIndex(adv: Adventure, nodeId: string): { index: number; count: number; prev: string | null; next: string | null } {
   const n = adv.nodes[nodeId]
   if (!n || n.parentId === null) return { index: 0, count: 1, prev: null, next: null }
-  const sibs = childrenOf(adv, n.parentId)
+  let children = childrenCache.get(adv.nodes)
+  if (!children) childrenCache.set(adv.nodes, (children = childrenByParent(adv.nodes)))
+  const sibs = children.get(n.parentId) ?? []
   const index = Math.max(0, sibs.findIndex((s) => s.id === nodeId))
   return { index, count: sibs.length, prev: sibs[index - 1]?.id ?? null, next: sibs[index + 1]?.id ?? null }
 }

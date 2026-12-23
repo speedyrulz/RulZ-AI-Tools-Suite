@@ -367,11 +367,26 @@ export const PHONE_ADVENTURE_CHANNELS = [
 // Pure tree helpers (shared so every side reads the tree the same way)
 // ---------------------------------------------------------------------------------------------
 
+const oldestFirst = (a: AdventureNode, b: AdventureNode): number => a.createdAt - b.createdAt || a.id.localeCompare(b.id)
+
 /** A node's children, oldest first. */
 export function childrenOf(adv: Adventure, nodeId: string): AdventureNode[] {
   return Object.values(adv.nodes)
     .filter((n) => n.parentId === nodeId)
-    .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
+    .sort(oldestFirst)
+}
+
+/** Every node's children, oldest first, by parent id: for a walk that would otherwise ask childrenOf for each node. */
+export function childrenByParent(nodes: Adventure['nodes']): Map<string, AdventureNode[]> {
+  const out = new Map<string, AdventureNode[]>()
+  for (const n of Object.values(nodes)) {
+    if (n.parentId === null) continue
+    const list = out.get(n.parentId)
+    if (list) list.push(n)
+    else out.set(n.parentId, [n])
+  }
+  for (const list of out.values()) list.sort(oldestFirst)
+  return out
 }
 
 /** The nodes from the root to `nodeId`, root first. Empty when the node is unknown. Stops on a cycle. */
@@ -398,17 +413,18 @@ export function siblingsOf(adv: Adventure, nodeId: string): AdventureNode[] {
 /** Every node under `nodeId`, not including it, parents before children. */
 export function descendantsOf(adv: Adventure, nodeId: string): string[] {
   const out: string[] = []
-  const queue = [nodeId]
+  const children = childrenByParent(adv.nodes)
   const seen = new Set<string>([nodeId])
-  while (queue.length) {
-    const id = queue.shift() as string
-    for (const c of childrenOf(adv, id)) {
+  const add = (id: string): void => {
+    for (const c of children.get(id) ?? []) {
       if (seen.has(c.id)) continue
       seen.add(c.id)
       out.push(c.id)
-      queue.push(c.id)
     }
   }
+  add(nodeId)
+  // `out` grows while it is walked: level by level, so parents come before their children.
+  for (let i = 0; i < out.length; i++) add(out[i])
   return out
 }
 
