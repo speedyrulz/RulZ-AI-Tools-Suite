@@ -8,6 +8,8 @@ yourself.
 
 ## Recent versions
 
+- **0.7.1**: the setup no longer crashes now and then right after its start, before it installed anything. The app itself works as before
+  (`RulZ-File-Manager-Setup-0.7.1.exe`).
 - **0.7.0**: drop files and folders into the app (`RulZ-File-Manager-Setup-0.7.0.exe`).
 - **0.6.0**: drag files and folders to other apps (`RulZ-File-Manager-Setup-0.6.0.exe`).
 - **0.5.0**: each folder remembers Details or Icons (`RulZ-File-Manager-Setup-0.5.0.exe`).
