@@ -285,6 +285,68 @@ def test_a_closed_page_is_let_go(monkeypatch):
     asyncio.run(visit())
 
 
+@pytest.mark.parametrize('new_look', [False, True])
+def test_a_long_timer_does_not_keep_a_closed_page_or_a_replaced_run(tmp_path, monkeypatch, new_look):
+    """The timers of the Live check (60 s) and of the trainer card (30 s) sleep on after their page or section is gone."""
+    pytest.importorskip('nicegui.testing.user_simulation')
+    import gc
+    import weakref
+
+    from nicegui.testing.user_simulation import user_simulation
+    from rulz_optimizer import settings
+    from rulz_optimizer.ui import common
+    monkeypatch.setenv('RULZ_OPT_CONFIG_DIR', str(tmp_path / 'config'))
+    settings.reset()
+    monkeypatch.setattr(settings.get(), 'ui', 'new' if new_look else 'old')
+    monkeypatch.setattr(settings.get(), 'look_chosen', True)
+    monkeypatch.setattr(common, '_pages', {})
+    monkeypatch.setattr(common, 'get_trainer', lambda: None)
+    monkeypatch.setattr(runs, 'default_roots', lambda trainer: [])
+    states, loaded, load = [], [], runs.load_run
+
+    class State(common.AppState):
+        def __init__(self):
+            super().__init__()
+            states.append(weakref.ref(self))
+
+    def load_run(path):
+        run = load(path)
+        loaded.append(weakref.ref(run))
+        return run
+    monkeypatch.setattr(common, 'AppState', State)
+    monkeypatch.setattr(runs, 'load_run', load_run)
+    folder = tmp_path / 'live'
+    folder.mkdir()
+    (folder / 'config.yaml').write_text('job_name: live\nmodel_arch: flux\nsteps: 500\n', encoding='utf-8')
+    (folder / 'status.json').write_text('{"done": false}', encoding='utf-8')
+    (folder / 'train.log').write_text(''.join(f'step {n}/500 loss 0.3 avg 0.4 lr 0.0001\n' for n in range(1, 200)),
+                                      encoding='utf-8')
+
+    async def left(refs, wanted):
+        for _ in range(40):  # the short timers of the page end within about a second
+            gc.collect()
+            if sum(ref() is not None for ref in refs) <= wanted:
+                break
+            await asyncio.sleep(0.1)
+        return sum(ref() is not None for ref in refs)
+
+    async def visit():
+        async with user_simulation(root=common.build_main_page) as user:
+            await user.open('/')
+            for _ in range(3):
+                await states[0]().open_run(str(folder))
+            assert states[0]().live_check is not None and (states[0]().frame is not None) is new_look
+            assert await left(loaded, 1) == 1
+            user.client.delete()
+            user.client = None
+            assert await left(states, 0) == 0
+            assert await left(loaded, 0) == 0
+    try:
+        asyncio.run(visit())
+    finally:
+        settings.reset()
+
+
 # ------------------------------------------------------------------------------------------------- Linux
 
 def test_large_blocks_are_given_back_on_linux_only(monkeypatch):

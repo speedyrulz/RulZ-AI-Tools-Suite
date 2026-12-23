@@ -11,6 +11,7 @@ import subprocess
 import threading
 import time
 import urllib.parse
+import weakref
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date
@@ -324,6 +325,18 @@ class Waiting:
 
 _waiting: dict[int, Waiting] = {}
 _pages: dict[str, AppState] = {}  # the open pages by client id (the running card finds its page's work)
+
+
+def weak_call(method: Callable) -> Callable[[], Any]:
+    """A bound method as a timer's callback that does not keep its object alive. A deleted NiceGUI timer sleeps on to
+    the end of its interval, and with the plain method its page and the opened run stayed in memory until then. Something
+    else must hold the object for as long as the timer should work."""
+    ref = weakref.WeakMethod(method)
+
+    def call() -> Any:
+        alive = ref()
+        return alive() if alive is not None else None
+    return call
 
 
 def waiting_for(client_id: str) -> list[Waiting]:
