@@ -738,30 +738,47 @@ def build() -> None:
                 for k, rel in status["exports"].items():
                     path_row(files_box, str(k).replace("_", " ").capitalize(), job_dir, rel)
 
+        run_rows: dict[str, dict[str, Any]] = {}  # path -> the row's elements
+
         def fill_runs(active_dir: Path | None) -> None:
             runs = list_runs(st.output_root())
-            runs_box.clear()
-            with runs_box:
-                if not runs:
-                    ui.label("No runs in the output folder yet.").classes("rz-hint")
-                for r in runs:
-                    path = Path(r["path"])
-                    is_active = st.jobs.is_running() and st.jobs.current_job_dir() == path
-                    # a run started outside this WebUI holds its folder's lock: looked at only when it matters
-                    outside = not is_active and r["state"] in ACTIVE_STATES and is_held(path)
-                    value = display_state(read_status(path), is_active or outside,
-                                          (st.jobs.record() or {}).get("started")
-                                          if is_active else None)
-                    with ui.row().classes("w-full items-center gap-3 no-wrap"):
-                        ui.label(r["name"]).classes("rulz-mono w-64 ellipsis")
-                        word, icon, tone = STATUS.get(value, STATUS["none"])
-                        with ui.row().classes(f"rz-status items-center gap-1 no-wrap {tone} w-40"):
-                            ui.icon(icon).classes("text-base")
-                            ui.label(word)
-                        ui.label(f"step {r['step']} of {r['steps']}").classes("text-sm rz-num w-32")
-                        ui.label(fmt_when(r["updated"])).classes("text-sm rulz-muted w-40")
-                        ui.space()
-                        button("Open", icon="open_in_new", on_click=lambda _e=None, p=r["path"]: open_run(p))
+            running_dir = st.jobs.current_job_dir() if st.jobs.is_running() else None
+            started = (st.jobs.record() or {}).get("started") if running_dir is not None else None
+            paths = [r["path"] for r in runs]
+            if view.get("run_paths") != paths:  # rows are made again only when a run came, went or moved up
+                view["run_paths"] = paths
+                run_rows.clear()
+                runs_box.clear()
+                with runs_box:
+                    if not runs:
+                        ui.label("No runs in the output folder yet.").classes("rz-hint")
+                    for r in runs:
+                        with ui.row().classes("w-full items-center gap-3 no-wrap"):
+                            ui.label(r["name"]).classes("rulz-mono w-64 ellipsis")
+                            cells = run_rows[r["path"]] = {"state": None, "tone": ""}
+                            with ui.row().classes("rz-status items-center gap-1 no-wrap w-40") as cells["box"]:
+                                pass
+                            cells["step"] = ui.label("").classes("text-sm rz-num w-32")
+                            cells["when"] = ui.label("").classes("text-sm rulz-muted w-40")
+                            ui.space()
+                            button("Open", icon="open_in_new", on_click=lambda _e=None, p=r["path"]: open_run(p))
+            for r in runs:
+                path = Path(r["path"])
+                is_active = running_dir == path
+                # a run started outside this WebUI holds its folder's lock: looked at only when it matters
+                outside = not is_active and r["state"] in ACTIVE_STATES and is_held(path)
+                value = display_state(r["status"], is_active or outside, started if is_active else None)
+                cells = run_rows[r["path"]]
+                if cells["state"] != value:
+                    word, icon, tone = STATUS.get(value, STATUS["none"])
+                    cells["box"].classes(remove=cells["tone"], add=tone)
+                    cells["box"].clear()
+                    with cells["box"]:
+                        ui.icon(icon).classes("text-base")
+                        ui.label(word)
+                    cells.update(state=value, tone=tone)
+                cells["step"].set_text(f"step {r['step']} of {r['steps']}")
+                cells["when"].set_text(fmt_when(r["updated"]))
 
         def tick() -> None:
             job_dir = current_target(st)

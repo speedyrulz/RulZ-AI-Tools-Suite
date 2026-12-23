@@ -134,6 +134,9 @@ export interface PreflightReport {
 
 export type ServerStatus = 'stopped' | 'starting' | 'running' | 'stopping' | 'error'
 
+/** In the error of a server whose end could not be confirmed: it may still run, so the Server page keeps Stop server. */
+export const STOP_UNCONFIRMED = 'could not be confirmed stopped'
+
 export interface ServerState {
   status: ServerStatus
   port: number | null

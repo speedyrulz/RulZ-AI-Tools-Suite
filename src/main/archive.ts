@@ -1,6 +1,5 @@
 import { cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import extract from 'extract-zip'
 
 /**
  * The folder to install into, tidied up ("D:/Apps/X\" and Explorer's quoted "Copy as path" both give D:\Apps\X). It
@@ -85,6 +84,8 @@ export function backupDir(dir: string): string {
 export async function extractZip(zip: string, dest: string, onProgress?: (fraction: number) => void): Promise<void> {
   await mkdir(dest, { recursive: true })
   let done = 0
+  // Loaded here: only an install unpacks something, and every start of the launcher would pay for it.
+  const { default: extract } = await import('extract-zip')
   await extract(zip, {
     dir: dest,
     onEntry: (_entry, zipfile) => {

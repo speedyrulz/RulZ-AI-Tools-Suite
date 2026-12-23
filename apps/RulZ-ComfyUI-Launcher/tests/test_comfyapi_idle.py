@@ -13,7 +13,7 @@ import pytest
 from PySide6.QtCore import QCoreApplication, QEventLoop, QTimer
 from PySide6.QtWidgets import QApplication
 
-from rulz_comfy_launcher.comfyapi import (DeviceStatus, ServerStatus, StatusPoller, parse_queue,
+from rulz_comfy_launcher.comfyapi import (DeviceStatus, ServerStatus, StatusPoller, parse_queue, parse_queue_size,
                                           parse_system_stats)
 from rulz_comfy_launcher.idle import IdleTracker
 
@@ -81,6 +81,9 @@ class FakeComfy:
         self.mode = "ok"        # ok | slow | error | junk
         self.delay = 0.0
         self.hits: list[str] = []
+        self.answers = {"/prompt": {"exec_info": {"queue_remaining": 3}}, "/queue": QUEUE_OK,
+                        "/system_stats": STATS_OK}
+        self.missing = 404
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -96,10 +99,15 @@ class FakeComfy:
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
+                if self.path not in outer.answers:
+                    self.send_response(outer.missing)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 if outer.mode == "junk":
                     body = b"<html>not json"
                 else:
-                    body = json.dumps(QUEUE_OK if self.path == "/queue" else STATS_OK).encode()
+                    body = json.dumps(outer.answers[self.path]).encode()
                 try:
                     self.send_response(200)
                     self.send_header("Content-Type", "application/json")
@@ -167,9 +175,37 @@ def test_poller_reads_status(fake):
     pid, st = rec.statuses[0]
     assert pid == "a" and (st.running, st.pending) == (1, 2)
     assert st.server_vram_bytes == 14 * GIB and st.read_at > 0
-    assert "/queue" in fake.hits and "/system_stats" in fake.hits
+    assert "/prompt" in fake.hits and "/system_stats" in fake.hits
+    assert "/queue" not in fake.hits            # it holds every waiting workflow
     assert rec.resp == []
     p.unwatched_all()
+
+
+@pytest.mark.parametrize("answer, missing", [({"exec_info": {}}, 404), ([], 404), (None, 404), (None, 405)])
+def test_poller_reads_the_whole_queue_when_the_size_is_not_given(fake, answer, missing):
+    if answer is None:
+        del fake.answers["/prompt"]
+    else:
+        fake.answers["/prompt"] = answer
+    fake.missing = missing
+    p, rec = make_poller(interval_ms=40)
+    p.watch("a", fake.url)
+    assert pump(lambda: len(rec.statuses) >= 3)
+    assert all((st.running, st.pending) == (1, 2) for _pid, st in rec.statuses)
+    assert rec.failed == [] and fake.hits.count("/prompt") == 1   # found out once
+    p.unwatched_all()
+
+
+@pytest.mark.parametrize("data, expected", [
+    ({"exec_info": {"queue_remaining": 0}}, (0, 0)),
+    ({"exec_info": {"queue_remaining": 1}}, (1, 0)),
+    ({"exec_info": {"queue_remaining": 7}}, (1, 6)),
+    ({"exec_info": {"queue_remaining": -1}}, None),
+    ({"exec_info": {"queue_remaining": True}}, None),
+    ({"exec_info": None}, None), ({}, None), (None, None), ("x", None),
+])
+def test_parse_queue_size(data, expected):
+    assert parse_queue_size(data) == expected
 
 
 def test_poller_watch_bookkeeping_and_timer(qapp):
@@ -260,7 +296,7 @@ def test_one_request_of_each_kind_in_flight(fake):
     p.watch("a", fake.url)
     pump_for(0.3)
     # Many timer ticks passed while the first round was waiting: still one request per path.
-    assert fake.hits.count("/queue") == 1 and fake.hits.count("/system_stats") == 1
+    assert fake.hits.count("/prompt") == 1 and "/queue" not in fake.hits and fake.hits.count("/system_stats") == 1
     p.unwatched_all()
 
 

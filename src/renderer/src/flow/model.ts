@@ -5,6 +5,17 @@ import { unsureStep } from '@shared/flow/view'
 import type { ItemView, RunRow, RunView, Shown, StepStateV } from '@shared/flow/window'
 import { appName } from './workflow'
 
+/**
+ * What the items of a step (its pictures and captions) depend on, or null while they can still change by themselves: the
+ * step is not done, or the run is not known yet. A run says it changed about once a second while any step works, and the
+ * items of a done step need not be read again for that (hundreds of caption files).
+ */
+export function itemsKey(view: RunView | null, step: string | null): string | null {
+  const st = view && step !== null ? view.state.steps[step] : undefined
+  if (!view || !st || step === null || st.state !== 'done') return null
+  return JSON.stringify([st.attempt, st.out, view.state.corrections[step] ?? null])
+}
+
 export type Tone = 'neutral' | 'ok' | 'warn' | 'danger'
 export type IconKey = 'globe' | 'eye' | 'wand' | 'captions' | 'shield' | 'dumbbell' | 'flask' | 'flag'
 export type TintKey = 'neutral' | 'blue' | 'amber' | 'orange' | 'violet' | 'teal' | 'pink'

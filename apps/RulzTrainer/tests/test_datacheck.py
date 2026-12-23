@@ -460,3 +460,18 @@ def test_a_report_naming_files_outside_the_dataset_is_ignored(tmp_path):
     ok = {"version": dc.VERSION, "stamps": {}, "duplicates": {"groups": [{"files": ["a.png", "sub/b.png"]}]}}
     (cache / dc.REPORT_FILE).write_text(json.dumps(ok), encoding="utf-8")
     assert dc.load_report(tmp_path) is not None
+
+
+def test_reading_a_saved_report_does_not_load_torch(tmp_path):
+    """RulZ AI Trainer Optimizer reads the report in a process of its own: PyTorch would add seconds to it."""
+    import subprocess
+
+    Image.new("RGB", (8, 8)).save(tmp_path / "a.png")
+    (tmp_path / DC.CACHE_DIR).mkdir()
+    (tmp_path / DC.CACHE_DIR / DC.REPORT_FILE).write_text(
+        json.dumps({"version": DC.VERSION, "stamps": {"a.png": DC.stamp_of(tmp_path / "a.png")}}), encoding="utf-8")
+    code = ("import sys; from rulztrainer import datacheck as d; r = d.load_report(sys.argv[1]); "
+            "print(r['stale'], 'torch' in sys.modules)")
+    done = subprocess.run([sys.executable, "-c", code, str(tmp_path)], cwd=Path(__file__).resolve().parents[1],
+                          capture_output=True, text=True, timeout=60)
+    assert done.stdout.split() == ["False", "False"], done.stderr

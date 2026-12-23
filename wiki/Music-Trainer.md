@@ -612,6 +612,12 @@ files are the same runs as full fine-tunes.
 
 ## Recent versions
 
+- **0.24.5:** **Less GPU memory held, faster Stable Audio 3 renders.** After a sample set, HeartMuLa's audio codec (6.2 GB)
+  and YuE2's (0.5 GB) move to system RAM instead of staying on the GPU for the rest of the training. Preparing songs for
+  HeartMuLa needs under 0.3 GB for the codec's token table instead of 6.2 GB. Stable Audio 3 sampling takes 26 to 59 %
+  less time with an adapter when enough GPU memory is free (measured on an RTX 3090). Lyric scoring takes half the system
+  RAM between sample sets, and a render helper whose model failed to load gives its GPU memory back.
+
 - **0.24.4:** **Quit really ends everything.** Quit in the tray icon menu now also ends a program that the app started
   while it was shutting down. Before, such a program could stay running after the app was gone.
 - **0.24.2:** **Faster, and fewer leftovers.** From an audit for repeated work:

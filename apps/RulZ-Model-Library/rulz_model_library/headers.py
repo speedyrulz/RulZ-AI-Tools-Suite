@@ -111,8 +111,9 @@ def read_safetensors(path) -> dict:
             raise HeaderError('tensor %r has no description' % name)
         tensors[name] = {'dtype': info.get('dtype'), 'shape': info.get('shape')}
         offsets = info.get('data_offsets')
-        if isinstance(offsets, list) and len(offsets) == 2 and all(isinstance(o, int) for o in offsets):
-            end = max(end, offsets[1])
+        if isinstance(offsets, list) and len(offsets) == 2 and isinstance(offsets[0], int) \
+                and isinstance(offsets[1], int) and offsets[1] > end:
+            end = offsets[1]
     if 8 + n + end > size:
         raise HeaderError('file is shorter than its header says (cut off?)')
     return {'metadata': metadata, 'tensors': tensors}
@@ -188,6 +189,7 @@ def _gguf_skip_array(f, etype: int, count: int) -> None:
     raise HeaderError('unsupported GGUF array of type %d' % etype)
 
 
+_LENGTH = struct.Struct('<Q')
 GGUF_BLOCK = 1 << 20  # a string array is walked from blocks of this many bytes held in memory
 
 
@@ -203,16 +205,23 @@ def _gguf_skip_strings(f, count: int) -> None:
     buf = b''
     buf_at = pos
     size = f.size
-    for _ in range(count):
+    length_at = _LENGTH.unpack_from
+    last = -8  # the last offset in buf that holds a whole length field
+    fine = min(size, GGUF_BUDGET, MAX_GGUF_STRING)  # a string that ends by here passes all three checks below
+    for _ in range(count):  # up to a few hundred thousand times per file (a tokenizer's tokens and merges)
         off = pos - buf_at
-        if off + 8 > len(buf):
+        if off > last:
             raw.seek(pos)
             buf = raw.read(GGUF_BLOCK)
             buf_at = pos
             off = 0
-            if len(buf) < 8:
+            last = len(buf) - 8
+            if last < 0:
                 raise HeaderError('GGUF header is cut off')
-        (n,) = struct.unpack_from('<Q', buf, off)
+        (n,) = length_at(buf, off)
+        if pos + 8 + n <= fine:
+            pos += 8 + n
+            continue
         if n > MAX_GGUF_STRING:
             raise HeaderError('GGUF string length is not sane')
         pos += 8 + n
@@ -276,12 +285,13 @@ def compact(header: dict, fmt: str) -> dict:
         return {'metadata': meta, 'tensor_count': count, 'tensor_hints': {}, 'sig': sig}
     tensors = header.get('tensors') or {}
     names = list(tensors)
+    joined = '\n'.join(names)  # no marker holds a newline, so a marker found in it is inside one name
     hints = {
-        'lora': any(m in n for n in names for m in LORA_MARKERS),
+        'lora': any(m in joined for m in LORA_MARKERS),
         'encdec_only': bool(names) and all(n.startswith(('decoder.', 'encoder.', 'quant_conv', 'post_quant_conv'))
                                            for n in names)
         and not any(TEXT_ENCODER_NAME.match(n) for n in names),
-        'diffusion': any(n.startswith('model.diffusion_model.') for n in names),
+        'diffusion': 'model.diffusion_model.' in joined and any(n.startswith('model.diffusion_model.') for n in names),
     }
     body = [[n, tensors[n].get('dtype'), tensors[n].get('shape')] for n in sorted(names)]
     sig = hashlib.sha1(json.dumps([meta, body], default=str).encode('utf-8')).hexdigest()

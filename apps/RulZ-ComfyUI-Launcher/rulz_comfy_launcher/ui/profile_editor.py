@@ -81,7 +81,9 @@ class ProfileEditor(QWidget):
 
         # ---- install and network -------------------------------------------
         card = Card("ComfyUI install")
+        column.addWidget(card)
         grid = QGridLayout()
+        card.body().addLayout(grid)
         grid.setHorizontalSpacing(12)
         grid.setVerticalSpacing(8)
         grid.setColumnStretch(1, 3)
@@ -218,23 +220,22 @@ class ProfileEditor(QWidget):
         self.keep_running_hint.setWordWrap(True)
         self.keep_running_hint.setContentsMargins(24, 0, 0, 0)
         grid.addWidget(self.keep_running_hint, 13, 0, 1, 4)
-        card.body().addLayout(grid)
-        column.addWidget(card)
 
         # ---- GPUs ----------------------------------------------------------
         card = Card("GPUs")
+        column.addWidget(card)
         self.gpus = GpuSelector()
         card.body().addWidget(self.gpus)
-        column.addWidget(card)
 
         # ---- options -------------------------------------------------------
         card = Card("ComfyUI options")
+        column.addWidget(card)
         self.options = OptionsPanel()
         card.body().addWidget(self.options)
-        column.addWidget(card)
 
         # ---- environment ---------------------------------------------------
         card = Card("Environment inside WSL")
+        column.addWidget(card)
         self.env_card = card
         hint = QLabel(_ENV_HINT_WSL)
         hint.setObjectName("hint")
@@ -253,10 +254,10 @@ class ProfileEditor(QWidget):
         self.pre_commands.setFixedHeight(64)
         self.pre_commands.setTabChangesFocus(True)
         card.body().addWidget(self.pre_commands)
-        column.addWidget(card)
 
         # ---- extra arguments and preview -----------------------------------
         card = Card("Command")
+        column.addWidget(card)
         card.body().addWidget(_label("Extra arguments (added at the end, as you would type them in a terminal)"))
         self.extra_args = QLineEdit()
         self.extra_args.setFont(theme.mono_font())
@@ -283,7 +284,6 @@ class ProfileEditor(QWidget):
         self.issues.setTextFormat(Qt.TextFormat.RichText)
         self.issues.setVisible(False)
         card.body().addWidget(self.issues)
-        column.addWidget(card)
         column.addStretch(1)
 
         # ---- wiring --------------------------------------------------------

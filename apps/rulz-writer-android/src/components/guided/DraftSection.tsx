@@ -1,9 +1,12 @@
-import { useEffect, useRef } from 'react'
+import { memo, useEffect, useMemo, useRef } from 'react'
 import { Square } from 'lucide-react'
 import { sceneJobTitle } from '../../lib/guidedScene'
 import { useGuidedScene } from '../../stores/guidedScene'
 import { Button, Spinner } from '../ui'
 import { Card, Line, useScene } from './SceneSheet'
+
+/** One line of the draft with its line break: only the last one changes as the text grows, so only that one is laid out again. */
+const DraftLine = memo(({ text }: { text: string }) => <div>{text}</div>)
 
 /** The drafting step: the scene streams in, read only, with "Beat 2 of 5" and Stop. */
 export function DraftSection() {
@@ -12,6 +15,7 @@ export function DraftSection() {
   const live = useGuidedScene((s) => s.live)
   const stop = useGuidedScene((s) => s.stop)
   const text = live?.text ?? ''
+  const lines = useMemo(() => text.split(/(?<=\n)/), [text])
   const end = useRef<HTMLDivElement>(null)
   // Follow the text as it grows, unless the author scrolled up to read.
   useEffect(() => {
@@ -39,7 +43,15 @@ export function DraftSection() {
         <Line tone="faint">Stop keeps the text written so far as a version you can review.</Line>
       </Card>
       <article className="space-y-3 rounded-2xl border border-border bg-panel p-3 text-[15.5px] leading-relaxed whitespace-pre-wrap" aria-live="off">
-        {text === '' ? <span className="text-faint">The first words arrive soon…</span> : text}
+        {text === '' ? (
+          <span className="text-faint">The first words arrive soon…</span>
+        ) : (
+          <div>
+            {lines.map((line, i) => (
+              <DraftLine key={i} text={line} />
+            ))}
+          </div>
+        )}
       </article>
       <div ref={end} />
     </div>

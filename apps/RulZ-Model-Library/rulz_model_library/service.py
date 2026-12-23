@@ -339,6 +339,10 @@ class Library:
         or a missing file with no backup. Never in the settings-problem or the invalid state."""
         return not self._inert and self._settings_status.first_start
 
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
     def _refuse_if_inert(self) -> None:
         """Every writer, scan, hash, lookup and file action calls this first."""
         if self._inert:
@@ -961,8 +965,8 @@ class Library:
             if self._scan['running']:
                 self._scan_cancel.set()
 
-    def rescan(self, root_ids: list[str] | None = None, workflow_ids: list[str] | None = None) -> None:
-        """Start a scan in the background (nothing happens when one is running). ValueError while a file action
+    def rescan(self, root_ids: list[str] | None = None, workflow_ids: list[str] | None = None) -> bool:
+        """Start a scan in the background (False, and nothing happens, when one is running). ValueError while a file action
         runs: scans and actions exclude each other. A scan of all folders (no root_ids) reads the workflow folders
         too; workflow_ids scans only those workflow folders (and no model folder)."""
         self._refuse_if_inert()
@@ -970,7 +974,7 @@ class Library:
             if self._act['running'] and self._act['op'] != 'auto-empty':  # it only touches holding folders
                 raise ValueError('A file action is running: scan when it has finished.')
             if self._scan['running'] or self._closed:
-                return
+                return False
             self._scan.update(running=True, root='', files=0, errors=[])
             self._scan_cancel.clear()
         if workflow_ids is not None:
@@ -980,6 +984,7 @@ class Library:
             t = threading.Thread(target=self._scan_worker, args=(root_ids,), name='ml-scan', daemon=True)
         self._scan_thread = t
         t.start()
+        return True
 
     def scan_status(self) -> dict:
         with self._lock:
@@ -1142,7 +1147,8 @@ class Library:
             if not self._scan_cancel.is_set() and not self._shutdown.is_set():
                 self._index.finish_scan(scan_id)
                 finished = True
-            self._relink()
+            if not self._shutdown.is_set():  # closing waits for this thread; the next start's scan links the runs
+                self._relink()
             if self._settings.hash_auto and not self._scan_cancel.is_set():
                 try:
                     self._start_hash(None)
@@ -1657,7 +1663,7 @@ class Library:
         """Pick the files that are due and queue them. Sets verify_last_start. Returns how many were queued."""
         s = self._settings
         gb = s.verify_budget_gb if isinstance(s.verify_budget_gb, int) and s.verify_budget_gb > 0 else 200
-        rows = self._index.all_files()
+        rows = self._index.light_rows()
         if not self._active:  # WSL is not available: its files would only use up the budget, run after run
             rows = [r for r in rows if r['side'] != 'wsl']
         vmap = self._index.verify_map()
@@ -1845,7 +1851,7 @@ class Library:
         try:
             with self._relink_lock:  # an older calculation must not write after a newer one: the later run reads newer rows
                 all_runs = runs.load_runs(runs.history_dirs(self._trainer_outputs()))
-                rows = self._index.all_files()
+                rows = self._index.light_rows()
                 files = [{'key': r['key'], 'side': r['side'], 'path': r['path'], 'mtime': r['mtime'],
                           'sha256': r['sha256'] if r['hash_state'] == 'done' else None} for r in rows]
                 linked = runs.link(files, all_runs)
@@ -2534,7 +2540,7 @@ class Library:
         rules = _pickle_rules()
         out = []
         look = inbox.Look()
-        for r in self._index.all_files():
+        for r in self._index.light_rows():
             if r['root_id'] not in enabled or r['key'] in skip or _broken_link(r) \
                     or not picklescan.is_pickle_name(r['path']) or inbox.not_ready(self, r, look):
                 continue
@@ -2610,14 +2616,14 @@ class Library:
     def _holding_override(side: str) -> str:
         return os.environ.get('RULZ_ML_HOLDING_WIN' if side == 'win' else 'RULZ_ML_HOLDING_WSL', '') or ''
 
-    def _refusal(self, row: dict) -> str:
-        """Why no action may touch this row ('' = allowed)."""
+    def _refusal(self, row: dict, look=None) -> str:
+        """Why no action may touch this row ('' = allowed). look: see inbox.not_ready (only for a plan of many files)."""
         root = self._root_by_id(row['root_id'])
         if root is None or not root.enabled:
             return 'That source is turned off or no longer listed.'
         if root.kind == 'hf_cache':
             return 'Hugging Face cache files are look-only.'
-        if inbox.not_ready(self, row):  # 0.10.0: kept with its hash, but nothing acts on it until it settles
+        if inbox.not_ready(self, row, look):  # 0.10.0: kept with its hash, but nothing acts on it until it settles
             return 'This file in the Downloads inbox is not a finished download right now: wait until it has been ' \
                    'unchanged for a minute.'
         if _broken_link(row):
@@ -2806,18 +2812,19 @@ class Library:
 
     def _plan(self, op: str, key: str = '', new_name: str = '', root_id: str = '', folder: str = '',
               entry: str = '', listings: dict | None = None, hold_dry: dict | None = None,
-              empty_all: bool = False, warnings: bool = True) -> dict:
+              empty_all: bool = False, warnings: bool = True, look=None) -> dict:
         """Plan an action (dry runs, nothing changes). Raises ValueError or OpFailed with the refusal. listings
         (Empty only): one call's own holding folder listings, see _fresh_entry. hold_dry (Delete only, the batch):
         key -> (request, dry-run answer or the OpFailed it gave), used only when the request is the one this plan
         makes now; otherwise the dry run is made here as usual. warnings=False (a running batch, which shows no
-        dialog): the texts for the dialog are left out; they need the whole library view, which each moved file resets."""
+        dialog): the texts for the dialog are left out; they need the whole library view, which each moved file resets.
+        look: the inbox plan's one listing of the Downloads folder (inbox.Look)."""
         self._refuse_if_inert()
         if op in ('rename', 'move', 'delete'):
             row = self._index.get(key or '')
             if row is None:
                 raise ValueError('That file is not in the library any more.')
-            why = self._refusal(row)
+            why = self._refusal(row, look)
             if why:
                 raise ValueError(why)
             unproven = inbox.unproven(row)  # 0.10.0: a Downloads file whose format does not show it whole
@@ -2839,7 +2846,7 @@ class Library:
             elif op == 'delete':
                 req = self._hold_request(row)
                 ready = (hold_dry or {}).get(key)
-                if ready is not None and ready[0] == req:  # the batch's one WSL run planned exactly this request
+                if ready is not None and ready[0] == req:  # the batch's one run for its side planned exactly this request
                     if isinstance(ready[1], Exception):
                         raise ready[1]
                     plan = ready[1]

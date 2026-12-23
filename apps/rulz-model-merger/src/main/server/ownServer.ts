@@ -6,7 +6,7 @@
 // only ever uses that launch, never the current settings. Start, stop and dispose run one at a time; stop cancels a
 // start in flight.
 import { EventEmitter } from 'node:events'
-import type { OwnServerSettings, ServerState } from '@shared/types'
+import { STOP_UNCONFIRMED, type OwnServerSettings, type ServerState } from '@shared/types'
 import type { HostedExit, StopOptions, StopResult, WinhostInfo } from '../win/processHost'
 import type { ProcessQuery } from '../win/processInfo'
 import { buildServerArgs, baseDirOf, USER_COMFY_PORT, type ServerLaunch } from './launch'
@@ -39,6 +39,8 @@ export interface OwnServerDeps {
   sendCtrlC: (pid: number, creationDate: string) => Promise<number | null>
   /** `taskkill /PID <pid> /T /F` for a leftover server. */
   killTree: (pid: number) => Promise<boolean>
+  /** The second server only: the first one's input folder, passed as --input-directory. Asked once per start. */
+  inputDirectory?: () => string | null
   files?: ServerFiles
   now?: () => number
   /** Test hooks. Defaults: 500 ms and 180 s. */
@@ -61,12 +63,18 @@ interface Launch {
   proc: ServerProcess | null
   exited: boolean
   rec: LaunchRecord | null
+  /** The record written to server.json (null until written): endUnconfirmed looks for that process again. */
+  written: ServerRecord | null
   cancelled: boolean
 }
 
 const MAX_LOG_LINES = 2000
 const MAX_LOG_LINE_CHARS = 8192
 const EMPTY_STATE: ServerState = { status: 'stopped', port: null, url: null, pid: null, device: null, startedAt: null, error: null }
+
+/** The next start only finds a server that server.json names. */
+const unconfirmedMessage = (l: Launch): string =>
+  `ComfyUI (pid ${l.rec?.pid ?? 'unknown'}) ${STOP_UNCONFIRMED}, so you may still have a server running. End it in Task Manager${l.written ? ', or start the server again: the start stops the old one first' : ''}.`
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
@@ -91,6 +99,10 @@ export class OwnServer extends EventEmitter {
   /** Counts stop() calls; a start queued before a stop() is cancelled by it even if it has not begun. */
   private stopTicket = 0
   private stopDone: Promise<ServerState> = Promise.resolve({ ...EMPTY_STATE })
+  /** A launch whose stop could not be confirmed: its process may still run. Kept until it is known to be gone. */
+  private unconfirmed: Launch | null = null
+  /** The clean-up of a leftover that runs outside a start (cleanStale, confirmStopped); stop() ends its waits. */
+  private cleaning: Launch | null = null
 
   constructor(private readonly d: OwnServerDeps) {
     super()
@@ -107,6 +119,13 @@ export class OwnServer extends EventEmitter {
   /** The running (or starting) launch's process record: absolute base folder and pid. Null before the host said it. */
   record(): LaunchRecord | null {
     return this.launch?.rec ?? null
+  }
+
+  /** The settings the running (or starting) server was started with, as a copy; null when there is none. */
+  launchSettings(): OwnServerSettings | null {
+    const l = this.launch
+    if (!l || l.cancelled || (this.st.status !== 'starting' && this.st.status !== 'running')) return null
+    return structuredClone(l.settings)
   }
 
   logTail(): string {
@@ -140,7 +159,8 @@ export class OwnServer extends EventEmitter {
     this.emit('log', text)
   }
 
-  private note(text: string): void {
+  /** A line of the app's own in the server's log. */
+  note(text: string): void {
     this.appendLog(`[model merger] ${text}\n`)
   }
 
@@ -236,6 +256,7 @@ export class OwnServer extends EventEmitter {
     const written: ServerRecord = { pid: rec.pid, creationDate: q.info.creationDate, port: launch.port, baseDir: launch.baseDir }
     try {
       await this.files.writeRecord(launch.baseDir, written)
+      launch.written = written
     } catch (e) {
       this.note(`Could not write server.json: ${(e as Error).message}`)
     }
@@ -251,14 +272,98 @@ export class OwnServer extends EventEmitter {
         this.note(`The server did not stop within ${timeoutSec} s; it was ended.`)
       }
       if (!r.exited) {
-        return {
-          ok: false,
-          message: `ComfyUI (pid ${launch.rec?.pid ?? 'unknown'}) could not be confirmed stopped, so you may still have a server running. End it in Task Manager, or start the server again: the start stops the old one first.`
-        }
+        this.unconfirmed = launch
+        return { ok: false, message: unconfirmedMessage(launch) }
       }
       this.markExited(launch)
     }
     if (launch.rec) await this.files.removeRecord(launch.baseDir, launch.rec.pid).catch(() => undefined)
+    if (this.unconfirmed === launch) this.unconfirmed = null
+    return { ok: true, message: '' }
+  }
+
+  /** Runs killStale outside a start, with a launch of its own (`stop()` can end its waits). Throws what killStale throws. */
+  private async cleanWith(settings: OwnServerSettings, port: number): Promise<void> {
+    const l: Launch = {
+      settings,
+      port,
+      url: `http://127.0.0.1:${port}`,
+      baseDir: baseDirOf(settings),
+      proc: null,
+      exited: true,
+      rec: null,
+      written: null,
+      cancelled: false
+    }
+    this.cleaning = l
+    try {
+      await this.killStale(l)
+      if (l.cancelled) throw new Error('The clean-up was stopped.')
+    } finally {
+      this.cleaning = null
+    }
+  }
+
+  /**
+   * Stops a leftover server of an earlier session in this base folder, by exactly the rules of a start (staleMismatch), without
+   * starting anything. Does nothing while a server of this session runs. Never rejects; a leftover that would not stop is
+   * noted in the log.
+   */
+  cleanStale(settings: OwnServerSettings = this.d.settings()): Promise<void> {
+    const s = structuredClone(settings)
+    const ticket = this.stopTicket
+    return this.enqueue(async () => {
+      if (this.launch || ticket !== this.stopTicket) return
+      try {
+        await this.cleanWith(s, s.portStart)
+      } catch (e) {
+        this.note((e as Error).message)
+      }
+    })
+  }
+
+  /** No server runs or starts, and the last one is known to be gone (a stop that could not be confirmed does not count). */
+  isConfirmedStopped(): boolean {
+    return this.launch === null && (this.unconfirmed === null || this.unconfirmed.exited)
+  }
+
+  /**
+   * After stop(): whether the server is gone. One whose stop could not be confirmed is tried again (endUnconfirmed).
+   * Resolves false while it may still run.
+   */
+  confirmStopped(): Promise<boolean> {
+    return this.enqueue(async () => {
+      if (this.launch) return false
+      const l = this.unconfirmed
+      if (!l) return true
+      if (!(await this.endUnconfirmed(l)).ok) return false
+      if (this.st.status === 'error') this.set(null, { ...EMPTY_STATE })
+      return true
+    })
+  }
+
+  /**
+   * Tries again to end a server whose stop could not be confirmed: through its server.json, by exactly the rules for a
+   * leftover, and when that does not settle it (server.json was never written, the rules leave it alone, Windows could not be
+   * asked) through the launch's own process host, which can only reach that process.
+   */
+  private async endUnconfirmed(l: Launch): Promise<{ ok: boolean; message: string }> {
+    if (!l.exited) {
+      const ticket = this.stopTicket
+      let gone = false
+      if (l.written) {
+        await this.cleanWith(l.settings, l.port).catch(() => undefined)
+        gone = l.exited || !(await this.staleAlive(l.written))
+        // A newer stop() (the app closes) ended the wait and tries by itself.
+        if (!gone && ticket !== this.stopTicket) return { ok: false, message: unconfirmedMessage(l) }
+      }
+      if (!gone) {
+        const r = await this.terminate(l)
+        if (!r.ok) return r
+      }
+    }
+    if (l.rec) await this.files.removeRecord(l.baseDir, l.rec.pid).catch(() => undefined)
+    if (this.unconfirmed === l) this.unconfirmed = null
     return { ok: true, message: '' }
   }
 
@@ -283,6 +388,7 @@ export class OwnServer extends EventEmitter {
   stop(): Promise<ServerState> {
     this.stopTicket++
     if (this.launch) this.launch.cancelled = true // cancels a start in flight; it ends at its next checkpoint
+    if (this.cleaning) this.cleaning.cancelled = true
     if (this.st.status === 'starting' || this.st.status === 'running') this.set(null, { status: 'stopping' })
     const p = this.enqueue(() => this.doStop())
     this.stopDone = p
@@ -302,15 +408,20 @@ export class OwnServer extends EventEmitter {
 
   private async doStop(): Promise<ServerState> {
     const l = this.launch
-    if (!l) {
-      if (this.st.status !== 'stopped') this.set(null, { ...EMPTY_STATE })
-      return this.state()
+    let r = { ok: true, message: '' }
+    if (l) {
+      this.set(null, { status: 'stopping' })
+      r = await this.terminate(l)
+      this.launch = null
     }
-    this.set(null, { status: 'stopping' })
-    const r = await this.terminate(l)
-    this.launch = null
-    if (r.ok) this.set(null, { ...EMPTY_STATE })
-    else this.set(null, { ...EMPTY_STATE, status: 'error', error: r.message })
+    // A server whose earlier stop could not be confirmed may still run: "stopped" would hide it.
+    const left = this.unconfirmed
+    if (r.ok && left) {
+      if (!left.exited) this.set(null, { status: 'stopping', error: null })
+      r = await this.endUnconfirmed(left)
+    }
+    if (!r.ok) this.set(null, { ...EMPTY_STATE, status: 'error', error: r.message })
+    else if (this.st.status !== 'stopped') this.set(null, { ...EMPTY_STATE })
     return this.state()
   }
 
@@ -332,6 +443,7 @@ export class OwnServer extends EventEmitter {
       proc: null,
       exited: true,
       rec: null,
+      written: null,
       cancelled: false
     }
     this.launch = launch
@@ -355,7 +467,7 @@ export class OwnServer extends EventEmitter {
       await this.killStale(launch)
       if (launch.cancelled) return cancelled()
 
-      const spec = buildServerArgs(s, port)
+      const spec = buildServerArgs(s, port, this.d.inputDirectory?.() ?? null)
       await this.files.prepare(spec.baseDir, spec.extraPathsYaml)
       if (launch.cancelled) return cancelled()
 

@@ -25,8 +25,10 @@ looks at each file fresh: the lines carry that moment's size, mtime and header, 
 """
 from __future__ import annotations
 
+import contextlib
 import glob
 import hashlib
+import importlib
 import json
 import os
 import stat
@@ -35,11 +37,18 @@ import threading
 
 sys.dont_write_bytecode = True  # nothing is written next to the code (it may sit in the Windows install folder)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import fsops  # noqa: E402
-import headers  # noqa: E402
+import blocks  # noqa: E402
+
+
+def __getattr__(name):
+    """fsops and headers are imported by the commands that use them: a process is started for every file that is
+    hashed, and without saved bytecode (above) it would compile both each time. As attributes they are found here."""
+    if name in ('fsops', 'headers'):
+        return importlib.import_module(name)
+    raise AttributeError(name)
+
 
 KINDS = ('comfyui', 'trainer', 'llm', 'hf_cache', 'custom')
-CHUNK = 8 * 1024 * 1024
 PROGRESS_EVERY = 0.5
 
 
@@ -97,6 +106,7 @@ def _file_line(root: str, item: dict, with_header: bool) -> dict:
         if item['error']:  # a broken link: there is nothing to read
             line['header'] = None
         else:
+            import headers
             line['header'], line['error'] = headers.inspect_file(item['path'], item['fmt'], item['size'])
     return line
 
@@ -105,6 +115,7 @@ def _walk(args, with_header: bool) -> int:
     if not args:
         sys.stderr.write('scan needs at least one folder\n')
         return 2
+    import headers
     state = {'count': 0}
     with Heartbeat(lambda: {'type': 'progress', 'files': state['count']}):
         for arg in args:
@@ -134,6 +145,7 @@ def _fresh_item(path: str, on_error, real_dir=None):
     """What iter_model_files would have yielded for this path right now, or None when it would not list it (gone, not
     a model format, a small .bin/.pt): the walker's own per-file rules (headers.model_file_item); a file that is gone
     is silent, as a scan now would not list it."""
+    import headers
     return headers.model_file_item(path, on_error, missing_ok=True, real_dir=real_dir)
 
 
@@ -158,6 +170,7 @@ def cmd_scan_headers(args) -> int:
     if args:
         sys.stderr.write('scan-headers takes its paths on standard input\n')
         return 2
+    import headers
     state = {'count': 0}
     with Heartbeat(lambda: {'type': 'progress', 'files': state['count']}):
         raw = sys.stdin.buffer.read()
@@ -233,15 +246,14 @@ def cmd_hash(args) -> int:
                 emit(changed)
                 return 0
             if nocache:
+                import fsops
                 fsops._drop_cache(fd)
             total = st.st_size
             with Heartbeat(lambda: {'type': 'progress', 'done': state['done'], 'total': total}):
-                while True:
-                    block = f.read(CHUNK)
-                    if not block:
-                        break
-                    h.update(block)
-                    state['done'] += len(block)
+                with contextlib.closing(blocks.read_blocks(f, total)) as data:
+                    for block in data:
+                        h.update(block)
+                        state['done'] += len(block)
             st2 = os.fstat(fd)
             if st2.st_size != st.st_size or st2.st_mtime != st.st_mtime:
                 emit(changed)
@@ -365,6 +377,7 @@ def cmd_fileop(args) -> int:
     The argument "-" (0.9.0): the JSON object is read from standard input instead (all of it, UTF-8), for a request
     too long for wsl.exe's command line (the batch's hold-plan). Only for an operation that never changes a file:
     hold-plan; and never with "cancel_on_eof", which needs the standard input for itself."""
+    import fsops
     if len(args) != 1:
         sys.stderr.write('fileop needs exactly one JSON argument\n')
         return 2
