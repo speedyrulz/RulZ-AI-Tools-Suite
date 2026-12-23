@@ -1,0 +1,78 @@
+name: Temporary setup crash hunt
+on:
+  push:
+    branches: [claude/beautiful-pasteur-bypq9m]
+    paths: ['.github/workflows/tmp-setup.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: npm ci --no-audit --no-fund
+      - run: node node_modules/electron/install.js
+      - run: node scripts/safe-setup.mjs
+      - run: npm run build:win -- --publish never
+        env: { CSC_IDENTITY_AUTO_DISCOVERY: 'false' }
+      - run: mkdir out2; copy dist\RulZ-AI-Tools-Suite-Setup-1.54.7.exe out2\safe.exe
+      - uses: actions/upload-artifact@v4
+        with: { name: safe, path: out2/safe.exe, compression-level: 0, retention-days: 1 }
+  hunt:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix: { n: [1, 2, 3, 4, 5, 6] }
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: safe, path: C:\s }
+      - name: Hunt
+        shell: pwsh
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          gh release download v1.54.7 -R ${{ github.repository }} -D C:\r -p '*.exe'
+          Copy-Item C:\r\*.exe C:\s\released.exe
+          $wer = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps'
+          foreach ($e in 'released.exe', 'safe.exe') { New-Item -Force "$wer\$e" | Out-Null; Set-ItemProperty "$wer\$e" DumpFolder C:\d; Set-ItemProperty "$wer\$e" DumpType 2 -Type DWord; Set-ItemProperty "$wer\$e" DumpCount 3 -Type DWord }
+          function Clean {
+            Get-ChildItem HKCU:\Software | Where-Object { $_.GetValue('InstallLocation') -like '*RulZ AI Tools Suite*' } | Remove-Item -Recurse -Force
+            Get-ChildItem HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall -ErrorAction SilentlyContinue | Where-Object { $_.GetValue('DisplayName') -like 'RulZ AI Tools*' } | Remove-Item -Recurse -Force
+            Remove-Item "$env:LOCALAPPDATA\Programs\RulZ AI Tools Suite" -Recurse -Force -ErrorAction SilentlyContinue
+            Get-ChildItem $env:TEMP -Filter 'ns*.tmp' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+          }
+          # One start as on a PC without the launcher, ended as soon as its start-up is over (it unpacks the program).
+          function Early($e) {
+            Clean; $p = Start-Process "C:\s\$e" -ArgumentList '/S' -PassThru; $null = $p.Handle; $end = (Get-Date).AddSeconds(40)
+            while (-not $p.HasExited -and (Get-Date) -lt $end) {
+              if (Get-ChildItem "$env:TEMP\ns*.tmp\app-64.7z" -ErrorAction SilentlyContinue) { $p.Kill(); $p.WaitForExit(); return 'started' }
+              Start-Sleep -Milliseconds 40
+            }
+            if ($p.HasExited) { return '0x{0:X8}' -f $p.ExitCode }; $p.Kill(); 'slow'
+          }
+          function Count($name, $list) { Write-Host "RESULT $name $(($list | Group-Object | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join ', ')" }
+          $a = @(); $b = @(); $stop = (Get-Date).AddMinutes(8)
+          while ((Get-Date) -lt $stop -and $a.Count -lt 80) { $a += Early released.exe; $b += Early safe.exe }
+          Count 'normal released' $a; Count 'normal safe' $b
+          Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Id = 1000 } -ErrorAction SilentlyContinue | Where-Object { $_.Message -match 'released|safe' } | Select-Object -First 4 | ForEach-Object { Write-Host "RESULT event $(($_.Message -split "`n" | Select-Object -First 5 | ForEach-Object Trim) -join ' | ')" }
+          $cdb = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x86\cdb.exe', 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          Write-Host "RESULT cdb $cdb dumps $((Get-ChildItem C:\d -ErrorAction SilentlyContinue).Name -join ', ')"
+          function Look($name) { $d = Get-ChildItem C:\d -ErrorAction SilentlyContinue | Where-Object Name -like "$name*" | Select-Object -First 1; if ($d -and $cdb) { & $cdb -z $d.FullName -c '.ecxr;r;ub @eip L4;u @eip L2;kb 6;!address @esi;!address @esi-1;s -u @esi-4200 L2100 "Programs";q' 2>&1 | Select-Object -Last 90 | ForEach-Object { Write-Host "RESULT dump $_" } } }
+          Look released
+          # Page heap: a read past the end of a piece of memory fails every time.
+          Remove-Item C:\d\* -ErrorAction SilentlyContinue
+          foreach ($e in 'released.exe', 'safe.exe') { foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion') { $i = "$k\Image File Execution Options\$e"; New-Item -Force $i | Out-Null; Set-ItemProperty $i GlobalFlag 0x02000000 -Type DWord; Set-ItemProperty $i PageHeapFlags 3 -Type DWord } }
+          $a = @(); $b = @(); 1..8 | ForEach-Object { $a += Early released.exe; $b += Early safe.exe }
+          Count 'pageheap released' $a; Count 'pageheap safe' $b
+          Look released; Look safe
+          foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion') { foreach ($e in 'released.exe', 'safe.exe') { Remove-Item "$k\Image File Execution Options\$e" -Recurse -ErrorAction SilentlyContinue } }
+          # Whole installs with the safe one: first install, over it, and as the launcher's own update does.
+          Clean; $exe = "$env:LOCALAPPDATA\Programs\RulZ AI Tools Suite\RulZ AI Tools Suite.exe"
+          $p = Start-Process C:\s\safe.exe -ArgumentList '/S' -Wait -PassThru; Write-Host "RESULT whole first exit $($p.ExitCode) program $(Test-Path $exe)"
+          $p = Start-Process C:\s\safe.exe -ArgumentList ('/S /currentuser /D="' + (Split-Path $exe) + '"') -WorkingDirectory $env:SystemRoot -Wait -PassThru; Write-Host "RESULT whole update exit $($p.ExitCode) program $(Test-Path $exe)"
+          Clean; $p = Start-Process C:\s\safe.exe -ArgumentList '/S /currentuser /D="C:\My Apps\RulZ"' -Wait -PassThru; Write-Host "RESULT whole own folder exit $($p.ExitCode) program $(Test-Path 'C:\My Apps\RulZ\RulZ AI Tools Suite.exe')"
+          exit 0
