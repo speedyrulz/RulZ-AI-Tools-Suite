@@ -32,7 +32,9 @@ Free some space and click **Resume**.
 
 Each match appears as soon as the model has checked it. It shows the picture, **how confident** the model is, a short reason, its size, where it came from, and a
 **Download** link. Website matches also have a **Source page** link to the page the picture was on. Click a picture
-to open it full size.
+to open it full size. For a large JPEG photo the card itself shows a small preview, to spare memory: to keep a
+picture, use **Download** (or open it first), not your browser's "Save image as" or "Copy image" on the card, and do not
+drag it out of the card: those give the preview.
 
 - Drag the **Show confidence** slider to the right to hide the less certain matches. It starts at the search's
   **Save if confidence ≥** value.
