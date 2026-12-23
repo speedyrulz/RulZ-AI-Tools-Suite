@@ -226,6 +226,18 @@ describe('stop order (fake process)', () => {
     expect(await b).toEqual(await a)
   })
 
+  it('a stop after one that could not confirm the end takes the steps again', async () => {
+    let kills = 0
+    const { h, calls } = fake(() => undefined, (c) => ++kills === 2 && c.end(1), false)
+    await h.started
+    const o = { ctrlCTimeoutMs: 10, closeTimeoutMs: 10, killTimeoutMs: 200 }
+    expect(await h.stop(o)).toEqual({ exited: false, step: 'taskkill' })
+    expect(await h.stop(o)).toEqual({ exited: true, step: 'taskkill' })
+    expect(calls.filter((c) => c.startsWith('ctrl-c')).length).toBe(2)
+    expect(calls.filter((c) => c.startsWith('end host')).length).toBe(2)
+    expect(await h.stop(o)).toEqual({ exited: true, step: 'already' })
+  })
+
   it('reads the info line split over chunks, and passes on program output that came in the same chunk', async () => {
     const c = new FakeChild()
     const h = new HostedProcess({ python: 'py', helpersDir: 'C:\\h', target: ['x'] }, { spawn: () => c as unknown as ChildProcess, drainMs: 10 })
