@@ -25,6 +25,7 @@ import {
   type TrayState
 } from '@shared/running'
 import type { GpuStatus } from '@shared/types'
+import { KeptPowerShell } from './keptPowerShell'
 
 /** Quotes one argument the way CommandLineToArgvW (and so most Windows programs) reads it back. */
 export function quoteArg(arg: string): string {
@@ -357,6 +358,13 @@ export function likePattern(dir: string): string {
  * which programs show a window (only a Stop asks: it costs another look at the PC's programs).
  */
 export function listingScript(detail: boolean): string {
+  // Any error (a query that fails, a folder list that can't be read) ends the script with a non-zero exit: the listing
+  // is then null, never an empty list that would read as "nothing runs".
+  return `$ErrorActionPreference = 'Stop'; try { ${listingBody(detail)} } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }`
+}
+
+/** What listingScript runs, without what it does with an error (the kept PowerShell runs it too, see keepListing). */
+function listingBody(detail: boolean): string {
   const query =
     "'SELECT ProcessId,ParentProcessId,ExecutablePath,CommandLine,CreationDate FROM Win32_Process WHERE ' + " +
     '(($dirs | ForEach-Object { "ExecutablePath LIKE \'$_\'" }) -join \' OR \')'
@@ -366,17 +374,24 @@ export function listingScript(detail: boolean): string {
       'if ($p.MainWindowHandle.ToInt64() -ne 0) { $win[[int]$p.Id] = 1 } } ' +
       'catch [Microsoft.PowerShell.Commands.ProcessCommandException] { } }; '
     : '$win = @{}; '
-  // Any error (a query that fails, a folder list that can't be read) ends the script with a non-zero exit: the listing
-  // is then null, never an empty list that would read as "nothing runs".
   return (
-    "$ErrorActionPreference = 'Stop'; try { " +
     '$dirs = @(($env:RULZ_DIRS | ConvertFrom-Json).dirs); ' +
     `$rows = @(Get-CimInstance -ErrorAction Stop -Query (${query})); ${win}` +
     'foreach ($r in $rows) { ConvertTo-Json -Compress @{ p = [int]$r.ProcessId; q = [int]$r.ParentProcessId; ' +
     "x = [string]$r.ExecutablePath; c = [string]$r.CommandLine; w = [int]$win.ContainsKey([int]$r.ProcessId); " +
-    "d = $(if ($r.CreationDate) { $r.CreationDate.ToUniversalTime().ToString('o') } else { '' }) } }" +
-    ' } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }'
+    "d = $(if ($r.CreationDate) { $r.CreationDate.ToUniversalTime().ToString('o') } else { '' }) } }"
   )
+}
+
+/** The PowerShell that stays open for the regular looks at the running apps. */
+const keptListing = new KeptPowerShell({ body: listingBody(false), variable: 'RULZ_DIRS' })
+
+/**
+ * On while the launcher's window can be seen, when it looks every few seconds: the plain listings then share one
+ * PowerShell that stays open. Off (as at the start), each listing starts its own.
+ */
+export function keepListing(on: boolean): void {
+  if (process.platform === 'win32') keptListing.keep(on)
 }
 
 /**
@@ -389,7 +404,10 @@ export function listProcessesIn(dirs: string[], detail = false): Promise<ProcInf
   const usable = [...new Set(dirs.filter((d) => usableDir(d)))]
   if (!usable.length) return Promise.resolve([])
   const run = async (): Promise<ProcInfo[] | null> => {
-    const out = await powershell(listingScript(detail), 60_000, { RULZ_DIRS: JSON.stringify({ dirs: usable.map(likePattern) }) })
+    const asked = { dirs: usable.map(likePattern) }
+    // A listing for a Stop (detail) always has a PowerShell of its own; so has one the kept PowerShell could not answer.
+    const kept = detail ? 'unusable' : await keptListing.ask(asked)
+    const out = kept !== 'unusable' ? kept.text : await powershell(listingScript(detail), 60_000, { RULZ_DIRS: JSON.stringify(asked) })
     if (out === null) return null
     // WQL LIKE is a superset (an underscore matches any one character): the exact test is made here.
     return parseProcessLines(out).filter((p) => usable.some((d) => insideDir(p.path, d)))

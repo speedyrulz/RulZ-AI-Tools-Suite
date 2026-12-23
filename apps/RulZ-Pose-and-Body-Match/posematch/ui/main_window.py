@@ -39,6 +39,8 @@ from .compare import CompareContext, CompareWindow
 from .controls import ControlsPanel
 from .dialogs import (
     CARD_ENGINES,
+    CLEAR_NOT_ANALYSING,
+    CLEAR_NOT_REMOVING,
     ConfirmDialog,
     MessageDialog,
     SettingsDialog,
@@ -61,6 +63,7 @@ NOTE_WIDTH = 420  # the note for hand-over results (the top bar's, or the new lo
 NOTE_SECONDS = 10  # how long a note stays
 CLEAR_BUSY_NOTE = "An analysis is running, so nothing was cleared. Try again when it ends."
 CLEARING_NOTE = "Clearing saved results ..."
+REMOVING_BUSY_NOTE = "A library is being removed. Try again when that ends."
 CLEARING_BUSY_NOTE = "Saved results are being cleared. Try again when that ends."
 COMPARE_CLEARED = "The input, the library or the engine changed. Open a result again to compare it."
 ANALYSING_INPUT = "Analysing the input image…"
@@ -130,6 +133,7 @@ class MainWindow(QMainWindow):
         self._person: int | None = None
         self._refset = None
         self._refs_pending = False
+        self._refs_skipped = False  # the saved results were wanted while the library was being removed
         self._searching = False
         self._input_failed = False  # the last search of the input ended in an error
         # The token each kind of reply must carry to be shown. The host only drops a reply that
@@ -269,6 +273,8 @@ class MainWindow(QMainWindow):
         self.library_panel.library_edited.connect(self._reload_and_rescore)
         self.library_panel.analyse_requested.connect(self._start_index)
         self.library_panel.stop_requested.connect(h.stop_index)
+        self.library_panel.removing_changed.connect(self._sync_clear_button)
+        self.library_panel.remove_failed.connect(self._on_remove_failed)
         self.controls.changed.connect(self._request_score)
         self.controls.changed.connect(self._update_compare)
         self.controls.filters_changed.connect(
@@ -293,6 +299,7 @@ class MainWindow(QMainWindow):
                 self.compare.close()
             self.host.shutdown()  # stops the threads and leaves no worker process
             self.flipped_copies.shutdown()
+            self.library_panel.finish_removing()
             clearing = self._clear_thread
             if clearing is not None:
                 clearing.join()  # it holds the data lock: let it finish, never cut it off
@@ -471,7 +478,7 @@ class MainWindow(QMainWindow):
         for before now may be shown or used."""
         self._expect["refs"] = None
         self._expect["rank"] = None
-        self._refset, self._refs_pending = None, False
+        self._refset, self._refs_pending, self._refs_skipped = None, False, False
         self._clear_compare()  # nothing it shows may be of the old input, library or engine
 
     def _reset_query(self) -> None:
@@ -496,6 +503,11 @@ class MainWindow(QMainWindow):
     def _request_references(self, message: bool = True) -> None:
         library = self.library_panel.current_library()
         if not library or self._refs_pending:
+            return
+        if self.library_panel.removing:  # its saved results are going: read again if it stays
+            self._refs_skipped = True
+            if message:
+                self.results.show_message("Removing the library…")
             return
         self._refs_pending = True
         if message:
@@ -571,6 +583,9 @@ class MainWindow(QMainWindow):
         if not self._current("refs", token):
             return
         self._refs_pending = False
+        if self.library_panel.removing:
+            self._refs_skipped = True
+            return  # it is gone already; the panel says so when the removal ends
         self.results.clear(f"{error.title}. {error.message}")
 
     def _on_ranked(self, token, result) -> None:
@@ -607,14 +622,26 @@ class MainWindow(QMainWindow):
     # -- indexing -------------------------------------------------------------------------
     def _set_running(self, running: bool, library: str = "") -> None:
         self.library_panel.set_running(running)
-        if self.settings_dialog is not None:
-            self.settings_dialog.set_clear_enabled(not running)
+        self._sync_clear_button()
         self._index_state = (running, 0, 0, library)
         self.ui.index_changed(*self._index_state)
 
+    def _on_remove_failed(self) -> None:
+        """The library stays. What is shown stays too, unless something could not be read meanwhile."""
+        if self._refs_skipped:
+            self._reload_and_rescore()
+
+    def _sync_clear_button(self, *_changed) -> None:
+        """Clear saved results in the open settings: off during an analysis or a removal."""
+        if self.settings_dialog is not None:
+            removing = self.library_panel.removing
+            self.settings_dialog.set_clear_enabled(
+                not (removing or self.library_panel.is_running()),
+                CLEAR_NOT_REMOVING if removing else CLEAR_NOT_ANALYSING)
+
     def _start_index(self, library: str) -> None:
-        if self.clearing:
-            self.show_note("error", CLEARING_BUSY_NOTE)
+        if self.clearing or self.library_panel.removing:
+            self.show_note("error", CLEARING_BUSY_NOTE if self.clearing else REMOVING_BUSY_NOTE)
             return
         self._invalidate()  # the saved results are about to change
         self._set_running(True, library)
@@ -682,15 +709,19 @@ class MainWindow(QMainWindow):
         running = {"engine": self.engine, "device": self.device,
                    "idle_minutes": self.idle_minutes, "theme": self.mode}
         dialog = SettingsDialog(self.settings, self._card_lister, self, running,
-                                clear_enabled=not self.library_panel.is_running())
+                                clear_enabled=not (self.library_panel.is_running() or self.library_panel.removing))
         dialog.applied.connect(self._on_settings_applied)
         dialog.clear_results_requested.connect(self._confirm_clear_results)
         self._adopt_dialog("settings_dialog", dialog)
+        self._sync_clear_button()
         dialog.open()
 
     def _confirm_clear_results(self) -> None:
         if self.library_panel.is_running():
             self.show_note("error", CLEAR_BUSY_NOTE)
+            return
+        if self.library_panel.removing:
+            self.show_note("error", REMOVING_BUSY_NOTE)
             return
         if self.clearing:
             self.show_note("error", CLEARING_BUSY_NOTE)
@@ -716,8 +747,8 @@ class MainWindow(QMainWindow):
     def _clear_results(self) -> None:
         """Delete every saved analysis and thumbnail. It runs in a thread (it can take many seconds
         for a large library); the rest happens in ``_on_clear_finished`` on the UI thread."""
-        if self.clearing:
-            self.show_note("error", CLEARING_BUSY_NOTE)
+        if self.clearing or self.library_panel.removing:
+            self.show_note("error", CLEARING_BUSY_NOTE if self.clearing else REMOVING_BUSY_NOTE)
             return
         data_dir = self.data_dir
 

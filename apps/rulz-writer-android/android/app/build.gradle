@@ -7,8 +7,8 @@ android {
         applicationId "com.rulz.writer.android"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 24
-        versionName "0.20.3"
+        versionCode 25
+        versionName "0.20.4"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -17,6 +17,12 @@ android {
         }
     }
     buildTypes {
+        // The published APK is the debug build (it carries the key every earlier version was signed with), but it isn't
+        // debuggable: Android runs debuggable apps without its ahead-of-time compiled code, which slows the start.
+        // To attach a debugger or chrome://inspect, build with -PdevBuild.
+        debug {
+            debuggable project.hasProperty('devBuild')
+        }
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
