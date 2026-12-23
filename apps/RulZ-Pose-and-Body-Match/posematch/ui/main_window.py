@@ -39,6 +39,8 @@ from .compare import CompareContext, CompareWindow
 from .controls import ControlsPanel
 from .dialogs import (
     CARD_ENGINES,
+    CLEAR_NOT_ANALYSING,
+    CLEAR_NOT_REMOVING,
     ConfirmDialog,
     MessageDialog,
     SettingsDialog,
@@ -270,7 +272,7 @@ class MainWindow(QMainWindow):
         self.library_panel.library_edited.connect(self._reload_and_rescore)
         self.library_panel.analyse_requested.connect(self._start_index)
         self.library_panel.stop_requested.connect(h.stop_index)
-        self.library_panel.removing_changed.connect(self._on_removing_changed)
+        self.library_panel.removing_changed.connect(self._sync_clear_button)
         self.controls.changed.connect(self._request_score)
         self.controls.changed.connect(self._update_compare)
         self.controls.filters_changed.connect(
@@ -500,6 +502,10 @@ class MainWindow(QMainWindow):
         library = self.library_panel.current_library()
         if not library or self._refs_pending:
             return
+        if self.library_panel.removing:  # its saved results are going: read again when that ends
+            if message:
+                self.results.show_message("Removing the library…")
+            return
         self._refs_pending = True
         if message:
             self.results.show_message("Reading the library…")
@@ -574,6 +580,8 @@ class MainWindow(QMainWindow):
         if not self._current("refs", token):
             return
         self._refs_pending = False
+        if self.library_panel.removing:
+            return  # it is gone already; the panel says so when the removal ends
         self.results.clear(f"{error.title}. {error.message}")
 
     def _on_ranked(self, token, result) -> None:
@@ -610,14 +618,17 @@ class MainWindow(QMainWindow):
     # -- indexing -------------------------------------------------------------------------
     def _set_running(self, running: bool, library: str = "") -> None:
         self.library_panel.set_running(running)
-        if self.settings_dialog is not None:
-            self.settings_dialog.set_clear_enabled(not running and not self.library_panel.removing)
+        self._sync_clear_button()
         self._index_state = (running, 0, 0, library)
         self.ui.index_changed(*self._index_state)
 
-    def _on_removing_changed(self, removing: bool) -> None:
+    def _sync_clear_button(self, *_changed) -> None:
+        """Clear saved results in the open settings: off during an analysis or a removal."""
         if self.settings_dialog is not None:
-            self.settings_dialog.set_clear_enabled(not removing and not self.library_panel.is_running())
+            removing = self.library_panel.removing
+            self.settings_dialog.set_clear_enabled(
+                not (removing or self.library_panel.is_running()),
+                CLEAR_NOT_REMOVING if removing else CLEAR_NOT_ANALYSING)
 
     def _start_index(self, library: str) -> None:
         if self.clearing or self.library_panel.removing:
@@ -693,6 +704,7 @@ class MainWindow(QMainWindow):
         dialog.applied.connect(self._on_settings_applied)
         dialog.clear_results_requested.connect(self._confirm_clear_results)
         self._adopt_dialog("settings_dialog", dialog)
+        self._sync_clear_button()
         dialog.open()
 
     def _confirm_clear_results(self) -> None:

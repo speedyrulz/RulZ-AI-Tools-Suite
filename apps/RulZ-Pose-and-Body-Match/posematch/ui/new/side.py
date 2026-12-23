@@ -40,6 +40,7 @@ class SettingsSection(SettingsDialog):
         self.applied.connect(window._on_settings_applied)
         self.clear_results_requested.connect(window._confirm_clear_results)
         window.settings_dialog = self
+        window._sync_clear_button()
         self._move_apply_up()
         self._add_appearance()
         self.outer.addStretch(1)  # the panel's content packs to the top

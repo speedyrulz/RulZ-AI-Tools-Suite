@@ -1,10 +1,14 @@
-"""The slowdowns left over from the speed audit of 2026-12 (0.3.5): removing a library and closing
-the old engine do not hold up the window."""
+"""The slowdowns left over from the speed audit of 2026-12 (0.3.5): removing a library, closing
+the old engine and Unload now do not hold up the window."""
 
 from __future__ import annotations
 
 import threading
+import time
 
+import pytest
+
+from posematch.engine.errors import WorkerStopped
 from posematch.engine.fake import FakeEngine, make_fake_image
 from posematch.engine.runner import InProcessRunner
 from posematch.library import add_sources
@@ -47,10 +51,48 @@ def test_a_library_is_removed_in_the_background(qapp, tmp_path, monkeypatch, bui
     window._clear_results()
     assert not window.clearing
     window.open_settings()
+    dialog = window.settings_dialog
+    assert not dialog.clear_button.isEnabled() and dialog.clear_note.text() == "Not while a library is being removed"
     slow.gate.set()
     pump(qapp, lambda: not panel.removing, what="the removal")
     assert len(slow.threads) == 1 and panel.current_library() is None and panel.new_button.isEnabled()
     assert panel.summary.isHidden() and window.settings.last_library is None
+    assert dialog.clear_button.isEnabled() and dialog.clear_note.isHidden()
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_search_during_the_removal_reads_no_library_that_is_gone(
+    qapp, tmp_path, monkeypatch, build, fails):  # noqa: F811
+    window = build()
+    panel = window.library_panel
+    create_library(qapp, window, reference_folder(tmp_path, extra=False))
+    entered, gate, failed = threading.Event(), threading.Event(), []
+    real = library_panel.remove_library
+
+    def remove(*args):  # as with a large library: the rows go first, then the long part
+        if not fails:
+            real(*args)
+        entered.set()
+        assert gate.wait(30)
+        if fails:
+            raise OSError("the disk is full")
+
+    monkeypatch.setattr(library_panel, "remove_library", remove)
+    window.host.references_failed.connect(lambda *a: failed.append(a))
+    panel._remove_library("Poses")
+    assert entered.wait(10)
+    window.input_panel.use_path(str(make_fake_image(tmp_path / "q.png", 20)))
+    pump(qapp, lambda: window._analysis is not None, what="the search")
+    settle(qapp)
+    assert failed == [] and window._refset is None
+    gate.set()
+    pump(qapp, lambda: not panel.removing, what="the removal")
+    if fails:
+        assert "disk is full" in panel.message.text() and panel.current_library() == "Poses"
+        pump(qapp, lambda: window._refset is not None, what="the library to be read")
+    else:
+        assert panel.current_library() is None
+    assert failed == []
 
 
 def test_closing_the_window_waits_for_the_removal(qapp, tmp_path, monkeypatch, build):  # noqa: F811
@@ -128,3 +170,118 @@ def test_shutdown_waits_for_the_old_engine_and_starts_no_new_one(qapp, tmp_path)
     threading.Timer(0.2, gate.set).start()
     host.shutdown()
     assert made[0].done.is_set() and len(made) == 1 and not host._engine_thread.is_alive()
+
+
+class SlowUnload(InProcessRunner):
+    """A runner that may be unloaded from any thread; that waits for the gate, then ends a call in
+    flight, as the EngineWorker does."""
+
+    safe_to_stop_from_any_thread = True
+
+    def __init__(self, delay=0.0):
+        super().__init__(FakeEngine(), "cpu")
+        self.gate, self.unloaders, self.stops, self.delay = threading.Event(), [], 0, delay
+
+    def unload(self):
+        self.unloaders.append(threading.current_thread())
+        assert self.gate.wait(30)
+        self.stops += 1
+        super().unload()
+
+    def analyse_file(self, path, **kwargs):
+        before = self.stops
+        found = super().analyse_file(path, **kwargs)
+        time.sleep(self.delay)
+        if self.stops != before:
+            raise WorkerStopped("the worker was ended by unload() or close()")
+        return found
+
+
+def _host(tmp_path, runner):
+    host = EngineHost(tmp_path / "data", "fake", "cpu", factory=lambda *_a: runner)
+    answers = []
+    host.input_ready.connect(lambda token, _found: answers.append(token))
+    host.input_failed.connect(lambda token, error: answers.append((token, error.kind)))
+    return host, answers
+
+
+def test_unload_now_returns_at_once_and_a_later_search_waits_for_it(qapp, tmp_path):
+    runner = SlowUnload(delay=0.1)
+    host, answers = _host(tmp_path, runner)
+    try:
+        image = make_fake_image(tmp_path / "q.png", 20)
+        host.search(1, image)
+        pump(qapp, lambda: host.status == "loaded" and answers == [1], what="the first search")
+        host.unload_now()  # returns while the engine is still being unloaded
+        assert runner.stops == 0 and host.status == "not loaded" and runner.is_loaded
+        host.poll_status()
+        assert host.status == "not loaded"  # not "loaded" again while it ends
+        host.search(2, image)
+        settle(qapp, 0.3)
+        assert answers == [1] and runner.unloaders != [threading.current_thread()]
+        runner.gate.set()
+        pump(qapp, lambda: len(answers) == 2, what="the second search")
+        assert answers == [1, 2]  # the unload did not end it
+        pump(qapp, lambda: host.status == "loaded", what="the engine to be loaded again")
+    finally:
+        runner.gate.set()
+        host.shutdown()
+
+
+def test_a_search_after_unload_now_during_an_index_run_is_answered(qapp, tmp_path):
+    for i in range(8):
+        make_fake_image(tmp_path / "refs" / f"{i}.png", 10.0 * i)
+    add_sources(tmp_path / "data", "L", [tmp_path / "refs"])
+    runner = SlowUnload(delay=0.1)
+    host, answers = _host(tmp_path, runner)
+    try:
+        ended, seen = [], []
+        host.index_finished.connect(lambda _token, summary: ended.append(summary.stopped))
+        host.index_progress.connect(lambda *a: seen.append(a))
+        host.start_index("run", "L")
+        pump(qapp, lambda: seen, what="the first image of the run")
+        host.unload_now()
+        host.search(2, make_fake_image(tmp_path / "q.png", 20))
+        settle(qapp, 0.4)
+        assert answers == []
+        runner.gate.set()
+        pump(qapp, lambda: answers and ended, what="the search and the end of the run")
+        assert answers == [2] and ended == [True]
+    finally:
+        runner.gate.set()
+        host.shutdown()
+
+
+def test_shutdown_waits_for_an_unload(qapp, tmp_path):
+    runner = SlowUnload()
+    host, answers = _host(tmp_path, runner)
+    host.search(1, make_fake_image(tmp_path / "q.png", 20))
+    pump(qapp, lambda: answers == [1], what="the search")
+    host.unload_now()
+    threading.Timer(0.2, runner.gate.set).start()
+    host.shutdown()
+    assert runner.stops >= 1 and not any(t.is_alive() for t in host._closing)
+
+
+def test_unload_now_takes_back_a_search_that_waits_for_the_old_engine(qapp, tmp_path):
+    gate, made, statuses, answers = threading.Event(), [], [], []
+    host = EngineHost(tmp_path / "data", "fake", "cpu",
+                      factory=lambda *_a: made.append(SlowClose(gate)) or made[-1])
+    host.engine_status.connect(statuses.append)
+    host.input_failed.connect(lambda token, error: answers.append((token, error.kind)))
+    try:
+        image = make_fake_image(tmp_path / "q.png", 20)
+        host.search(1, image)
+        pump(qapp, lambda: host.status == "loaded", what="the first engine")
+        host.set_engine("fake", "cpu", 5)
+        host.search(2, image)
+        pump(qapp, lambda: host.status == "starting", what="the waiting search to show")
+        host.unload_now()
+        gate.set()
+        pump(qapp, lambda: answers and host.status == "not loaded", what="the search to be taken back")
+        settle(qapp)
+        assert [token for token, _kind in answers] == [2] and len(made) == 1
+        assert host.status == "not loaded"
+    finally:
+        gate.set()
+        host.shutdown()
