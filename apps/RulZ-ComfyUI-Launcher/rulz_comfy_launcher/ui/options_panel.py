@@ -171,7 +171,7 @@ class OptionsPanel(QWidget):
         self._built_catalog: Catalog | None = None   # the catalog the rows on screen were built from
         self._options: dict[str, OptionState] | None = None
         self._rows: dict[str, OptionRow] = {}              # only the rows built so far
-        self._row_order: list[str] = []
+        self._built_specs: list[OptionSpec] = []
         self._sections: dict[str, CollapsibleSection] = {}
         self._section_rows: dict[str, list[OptionRow]] = {}   # built rows of each section
         # Rows are built when their section is first opened (by the user, because an option in it
@@ -237,15 +237,17 @@ class OptionsPanel(QWidget):
         if catalog is not None:
             self._catalog = catalog
         if self._section_specs and _same_options(self._catalog, self._built_catalog) \
-                and [s.name for s in self._specs()] == list(self._row_order):
+                and self._specs() == self._built_specs:
             # Same set of rows as before: only the ticks and values change.
+            # Another install: the sections the user opened stay open, as after a build.
+            keep = self._catalog is not self._built_catalog
             self._built_catalog = self._catalog
             self.source_label.setText(f"Option list: {self._catalog.label()}")
             for name, row in self._rows.items():
                 row.set_state(options.get(name) if options else None)
                 row.setEnabled(options is not None)
             for category, section in self._sections.items():
-                section.set_expanded(self._count_on(category) > 0)
+                section.set_expanded(self._count_on(category) > 0 or (keep and section.is_expanded()))
             self._update_badges()
             self._apply_filter()
             return
@@ -288,7 +290,7 @@ class OptionsPanel(QWidget):
 
         by_category: dict[str, list[OptionSpec]] = {}
         specs = self._specs()
-        self._row_order = [spec.name for spec in specs]
+        self._built_specs = specs   # not only the names: an unknown option has a value field or not
         for spec in specs:
             by_category.setdefault(spec.category, []).append(spec)
             self._spec_category[spec.name] = spec.category

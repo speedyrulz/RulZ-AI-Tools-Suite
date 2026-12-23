@@ -534,10 +534,11 @@ class ProfileEditor(QWidget):
         self.python_found.setVisible(True)
 
     def python_choice(self, profile: Profile) -> winlaunch.PythonChoice | None:
-        """What "Found:" shows, when it was looked up for these very settings: the preview needs the same."""
+        """What was just looked up for "Found:", when it was for these very settings: the preview made right
+        after it needs the same. Given once only: a later preview looks again, the files may have changed."""
         if self._python_choice is None:
             return None
-        key, choice = self._python_choice
+        (key, choice), self._python_choice = self._python_choice, None
         return choice if key == (profile.id, profile.comfy_dir, profile.python) else None
 
     def _browse_folder(self):

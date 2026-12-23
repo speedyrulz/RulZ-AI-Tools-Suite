@@ -2082,7 +2082,9 @@ class MainWindow(QMainWindow):
         # The preview and its checks use which cards there are, not how busy they are (read every 2 seconds).
         cards = self.gpu_monitor.index_by_uuid()
         changed, self._preview_cards = cards != self._preview_cards, cards
-        if changed and self._current is not None and self._current.gpus:
+        # A Windows configuration's preview also shows the Python found on disk, which can appear meanwhile.
+        profile = self._current
+        if profile is not None and profile.gpus and (changed or profile.is_windows):
             self._refresh_preview()
 
     def _sync_ram_monitor(self):

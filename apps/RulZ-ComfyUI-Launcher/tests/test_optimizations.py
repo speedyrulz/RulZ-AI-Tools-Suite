@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QCoreApplication, QEvent, QObject
@@ -54,7 +55,8 @@ def _until(check, tries=400):
 # -- Windows' memory ----------------------------------------------------------------
 def _pointer_types() -> int:
     """How many structure types ctypes keeps for POINTER() (newer Pythons keep them on the type itself)."""
-    return len(getattr(ctypes, "_pointer_type_cache", ()))
+    cache = getattr(ctypes, "_pointer_type_cache", ())
+    return len(cache) if hasattr(cache, "__len__") else 0
 
 
 def _structure_types() -> int:
@@ -246,6 +248,50 @@ def test_equal_option_lists_keep_the_rows(qapp, monkeypatch):
     panel.deleteLater()
 
 
+def test_an_unknown_option_keeps_its_value(qapp):
+    """The same unknown option, once as a flag and once with a value: the second needs a value field."""
+    panel = OptionsPanel()
+    first = builtin_catalog()
+    for catalog in (first, copy.deepcopy(first)):   # one install, two installs with equal lists
+        panel.set_options({"--foo": OptionState(True, "")}, first)
+        options = {"--foo": OptionState(True, "bar")}
+        panel.set_options(options, catalog)
+        row = panel._rows["--foo"]
+        row.check.setChecked(False)
+        row.check.setChecked(True)
+        assert options == {"--foo": OptionState(True, "bar")}
+    panel.deleteLater()
+
+
+def test_an_opened_section_stays_open_for_an_equal_list(qapp):
+    panel = OptionsPanel()
+    first = builtin_catalog()
+    panel.set_options({}, first)
+    section = next(iter(panel._sections.values()))
+    section.set_expanded(True)
+    panel.set_options({}, copy.deepcopy(first))
+    assert section.is_expanded() and next(iter(panel._sections.values())) is section
+    panel.deleteLater()
+
+
+def test_the_preview_shows_a_python_that_appears_later(qapp, tmp_path, monkeypatch):
+    profile = Profile(name="w", port=18992, backend=BACKEND_WINDOWS, comfy_dir="C:\\ComfyUI", python="",
+                      gpu_mode=GPU_SELECT, gpus=[GpuRef("GPU-aaaa", "x")])
+    found = [""]
+    monkeypatch.setattr(winlaunch, "python_for", lambda *a: winlaunch.PythonChoice(found[0], False, ()))
+    window = make_window(tmp_path, monkeypatch, [profile], sample_gpus())
+    try:
+        window._on_gpus()
+        for path, refresh in (("C:\\one\\python.exe", window._on_gpus),
+                              ("C:\\two\\python.exe", window.editor.options.changed.emit)):
+            found[0] = path
+            refresh()
+            assert path in window.editor.preview.toPlainText()
+    finally:
+        close_window(window)
+        _flush()
+
+
 def test_a_search_makes_its_rows_while_the_page_is_hidden(qapp, monkeypatch):
     panel = OptionsPanel()
     panel.set_options({}, builtin_catalog())
@@ -423,5 +469,6 @@ def test_the_helper_ends_at_once_for_a_process_that_is_gone(bash, tmp_path):
 def test_rcl_does_not_load_the_model():
     code = ("import sys, rulz_comfy_launcher.rcl; "
             "print([m for m in sys.modules if m == 'rulz_comfy_launcher.model' or m.startswith('PySide6')])")
-    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60,
+                          cwd=Path(__file__).resolve().parent.parent)
     assert done.stdout.strip() == "[]", done.stderr
