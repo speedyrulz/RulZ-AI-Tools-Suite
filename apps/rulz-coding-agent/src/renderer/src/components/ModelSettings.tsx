@@ -6,6 +6,7 @@ import { clampFillLimit, fillChoices, fillSummary, MAX_FILL_GB, MIN_FILL_GB, par
 import type { AgentMode, KvCacheType, LoadEstimate, LoadSettings, ModelLoadInfo, ModelModes, ReasoningEffort, SamplingSettings } from '@shared/types'
 import { errorMessage, invoke } from '../lib/api'
 import { formatBytes, formatTokens } from '../lib/format'
+import { samplingSaver, withSampling } from '../lib/sampling'
 import { useApp } from '../stores/app'
 import { useModelModes, useModes } from '../stores/modes'
 import { RentalNote } from './common'
@@ -31,10 +32,16 @@ const REQUEST_FIELD: Partial<Record<NumericKey, string>> = { temperature: 'tempe
 /** The settings that are a form value of this app's and not the longest answer. */
 const NOT_LENGTH = (own: SamplingSettings): SamplingSettings => (own.maxOutputTokens === undefined ? {} : { maxOutputTokens: own.maxOutputTokens })
 
+/** One for the whole window: the panel can be closed and opened again while a change is on its way. */
+const changeSampling = samplingSaver(
+  () => invoke('settings:get'),
+  (patch) => useApp.getState().updateSettings(patch),
+  (e) => toast.error(`Could not save settings: ${errorMessage(e)}`)
+)
+
 /** How the model writes: the owner's values over LLM Suite's Coding values over the recommended ones, saved per model. */
 function Sampling({ model, modes }: { model: string; modes: ModelModes | null | undefined }) {
   const all = useApp((s) => s.settings?.modelSampling ?? {})
-  const update = useApp((s) => s.updateSettings)
   const own = all[model] ?? {}
   const suite = modes?.modes.coding.sampling ?? null
   const suiteRe = modes?.modes.re.sampling ?? null
@@ -48,13 +55,7 @@ function Sampling({ model, modes }: { model: string; modes: ModelModes | null | 
   const overridden = SAMPLING_FIELDS.filter((f) => own[f.key] !== undefined && suiteValue(f.key) !== undefined)
 
   const set = <K extends keyof SamplingSettings>(key: K, v: SamplingSettings[K] | undefined): void => {
-    const next: SamplingSettings = { ...own }
-    if (v === undefined || v === '') delete next[key]
-    else next[key] = v
-    const rest = { ...all }
-    if (Object.keys(next).length) rest[model] = next
-    else delete rest[model]
-    void update({ modelSampling: rest })
+    void changeSampling((latest) => withSampling(latest, model, key, v))
   }
   const thinkingOff = own.thinking === 'off'
 
@@ -148,17 +149,19 @@ function Sampling({ model, modes }: { model: string; modes: ModelModes | null | 
             <Button
               size="sm"
               variant="ghost"
-              onClick={() => {
-                const keep = NOT_LENGTH(own)
-                const rest = Object.fromEntries(Object.entries(all).filter(([k]) => k !== model))
-                void update({ modelSampling: Object.keys(keep).length ? { ...rest, [model]: keep } : rest })
-              }}
+              onClick={() =>
+                void changeSampling((latest) => {
+                  const keep = NOT_LENGTH(latest[model] ?? {})
+                  const { [model]: _old, ...rest } = latest
+                  return Object.keys(keep).length ? { ...rest, [model]: keep } : rest
+                })
+              }
             >
               Use LLM Suite&apos;s Coding values
             </Button>
           )
         ) : (
-          <Button size="sm" variant="ghost" onClick={() => void update({ modelSampling: Object.fromEntries(Object.entries(all).filter(([k]) => k !== model)) })}>
+          <Button size="sm" variant="ghost" onClick={() => void changeSampling(({ [model]: _old, ...rest }) => rest)}>
             Back to recommended
           </Button>
         ))}
