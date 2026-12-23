@@ -10,6 +10,11 @@ $wpf = "$fx\WPF"
 New-Item -ItemType Directory -Force bin | Out-Null
 
 if ($Test) {
+    (Get-CimInstance Win32_Processor).Name; (Get-CimInstance Win32_VideoController).Name; (Get-CimInstance Win32_OperatingSystem).Caption
+    & $csc /nologo /optimize+ /unsafe /out:bin\Bench.exe /r:System.Core.dll /r:System.Drawing.dll "/r:$wpf\PresentationCore.dll" "/r:$wpf\WindowsBase.dll" /r:System.Xaml.dll src\LoadedImage.cs tests\Bench.cs
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    & .\bin\Bench.exe | Out-Host
+    exit 1 # measurement only
     # System.Web.Extensions reads the suite's shared test cases (tests\fixtures\send-to.json in the repository root).
     & $csc /nologo /unsafe /out:bin\TournamentTests.exe /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll `
         /r:System.Web.Extensions.dll "/r:$wpf\PresentationCore.dll" "/r:$wpf\WindowsBase.dll" /r:System.Xaml.dll `
