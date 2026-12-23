@@ -120,7 +120,7 @@ no GPU. Without an index URL, both installers read the CUDA version the driver s
 with a warning to update the driver (after OneTrainer). On a headless
 box (no display) the WebUI has no native Browse dialogs: Browse opens a browser of that machine's files inside the
 page instead, and datasets can be uploaded on the Dataset tab.
-Cloud GPUs: see [Running on vast.ai](#running-on-vastai).
+Cloud GPUs: see [Running on vast.ai](#running-on-vastai) and [Running on Google Colab](#running-on-google-colab).
 
 **Manual:**
 
@@ -1040,6 +1040,47 @@ Like `rulz_remote.py`, the fleet never rents, stops or destroys an instance (it 
 RulZ AI Trainer, only when told to), a run it starts goes through that instance's own WebUI queue, and an instance left
 running keeps billing. An instance's disk goes with the instance:
 what the rules have not downloaded by then is gone.
+
+## Running on Google Colab
+
+Since 5.1.0 a run can also train on a GPU of [Google Colab](https://colab.research.google.com/), with free or paid
+compute units (Google AI Pro has some each month). Your PC packs the run into Google Drive, a notebook in your browser
+trains it, and your PC copies the results back. It was tested with stand-ins for Drive, the notebook and the trainer; **no
+run on real Colab has been made yet**.
+
+1. Install [Google Drive for desktop](https://www.google.com/drive/download/) (without it, upload the package at
+   drive.google.com yourself).
+2. Set the run up on Train as usual, then press **Google Colab** (beside *Send to vast.ai*; in the classic UI beside
+   *Run on*) and **Pack the run**. One file with the settings, the datasets and your own model files goes to
+   `My Drive/RulzTrainer/runs/<job>.rulzrun.zip`. A name that is taken gets a number.
+3. When Drive has uploaded it, press **Open the notebook**. Pick a GPU under *Runtime > Change runtime type*, then
+   *Runtime > Run all*, and allow access to your Drive. The notebook
+   ([RulzTrainer_Colab.ipynb](scripts/colab/RulzTrainer_Colab.ipynb)) installs the trainer, trains the newest package (or
+   the one you name) and copies LoRAs, samples, logs and the newest training state to `My Drive/RulzTrainer/output/<job>/`
+   every two minutes. Stopping the training cell once saves and ends the run.
+4. If Colab ends the session, open the notebook and press *Run all* again: the run goes on from its newest state on Drive.
+5. Back in the same window, **Copy to this PC** copies the run into the output folder. A run here with the same name is
+   never written over, and neither is one you trained further here. Without Google Drive for desktop, download `RulzTrainer/output/<job>` at drive.google.com first and
+   unpack it into the `output` folder beside the package's `runs` folder.
+
+Limits, and what to know:
+
+- **Colab ends sessions.** At most 12 hours at a time (up to 24 with Pro+ and compute units), sooner when idle or out of
+  units. A run goes on from its newest state on Drive, so keep *Save training state* on with a save every few hundred
+  steps. A configuration race and a full fine-tune keep no such state and start again.
+- **Compute units.** With *Release the GPU when done* ticked in the notebook (the default) the session is ended as soon as
+  everything is on Drive, also after a failed training, so no units go to an idle GPU.
+- **Room on Drive.** The package and the results both need it (15 GB without a storage plan). When Drive is full,
+  training goes on and the notebook says what could not be saved. Delete old packages in `RulzTrainer/runs` yourself.
+- **Tokens.** No token or password is ever put into a package. For gated or private downloads add Colab secrets (the key
+  icon in the notebook): `HF_TOKEN`, `CIVITAI_TOKEN`, and `RULZ_ZIP_PASSWORD` for a protected dataset zip. A dataset that
+  came from a Hugging Face zip is downloaded by Colab itself and not copied to Drive, unless its files changed on this PC;
+  with a password it is then refused. Any other dataset is in the package as plain pictures.
+- **One run at a time**, on one GPU. A set of several seeds is not packed.
+
+Pick a GPU with enough memory for the model ([VRAM guidance](#vram-guidance-16-gb-cards)): the free T4 has 16 GB and no
+bf16 in hardware, so an L4 or A100 is the better choice for the large models. The window is on this PC only, and not on
+a vast.ai instance.
 
 ## How it trains
 
