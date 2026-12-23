@@ -1141,5 +1141,13 @@ static class TournamentTests
         Check(DecodeBudget.MayPreload(2 * big, true) && !DecodeBudget.MayPreload(5 * big, true), "64-bit: two big images leave room, five don't");
         Check(!DecodeBudget.MayPreload(2 * big, false), "32-bit: two big images fill the budget");
         Check(DecodeBudget.MayPreload(0, false) && !DecodeBudget.MayPreload(DecodeBudget.Limit(true), true), "budget edges");
+
+        Check(DecodeBudget.Bytes(new long[0], 2) == 0 && DecodeBudget.Bytes(new long[] { 5, 7 }, 0) == 12
+              && DecodeBudget.Bytes(new long[] { 5, 7 }, 2) == 26, "a running decode counts as the largest finished one");
+        var huge = new List<System.Drawing.Size>();
+        for (int s = 11000; ; s /= 2) { huge.Add(new System.Drawing.Size(s, s)); if (s <= 1024) break; }
+        long one = DecodeBudget.Bytes(huge);
+        Check(DecodeBudget.MayPreload(DecodeBudget.Bytes(new[] { one, one }, 0), true), "two 11000 x 11000 images on screen: the first preload starts");
+        Check(!DecodeBudget.MayPreload(DecodeBudget.Bytes(new[] { one, one }, 1), true), "and the second not while the first is running");
     }
 }

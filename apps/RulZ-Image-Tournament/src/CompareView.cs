@@ -489,8 +489,11 @@ namespace RulZ.ImageTournament
         {
             if (_nextOf == null || !of.SequenceEqual(_nextOf)) return false;
             bool drawn = _nextTask.Result; // waits for the rest of it if need be, which is never longer than starting over
-            Bitmap old = _still;
-            if (drawn) { _still = _next; _next = old; }
+            // The other bitmap is let go, not kept for drawing ahead again: often nothing more is prepared (the last
+            // match, the champion), and it is as big as the window.
+            if (drawn) { DropStill(); _still = _next; }
+            else _next.Dispose();
+            _next = null;
             _nextOf = null;
             _nextTask = null;
             _nextScene = null;

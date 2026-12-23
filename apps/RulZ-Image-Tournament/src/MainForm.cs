@@ -1213,14 +1213,16 @@ namespace RulZ.ImageTournament
             }
         }
 
-        // The memory taken by the finished decodes in the cache (decodes still running aren't known yet).
+        // The memory taken by the decodes in the cache; those still running are counted by the largest finished one.
         long CachedBytes()
         {
-            long total = 0;
+            var finished = new List<long>();
+            int running = 0;
             foreach (var entry in _cache.Values)
-                if (entry.Task.Status == TaskStatus.RanToCompletion && entry.Task.Result != null)
-                    total += DecodeBudget.Bytes(entry.Task.Result.Sizes);
-            return total;
+                if (!entry.Task.IsCompleted) running++;
+                else if (entry.Task.Status == TaskStatus.RanToCompletion && entry.Task.Result != null)
+                    finished.Add(DecodeBudget.Bytes(entry.Task.Result.Sizes));
+            return DecodeBudget.Bytes(finished, running);
         }
 
         // A decode that failed (for example a file still being written when it was preloaded) is dropped so it is
@@ -1340,7 +1342,15 @@ namespace RulZ.ImageTournament
         async void PrepareNext(string left, string right, int token)
         {
             CacheEntry l, r;
-            if (!_cache.TryGetValue(left, out l) || !_cache.TryGetValue(right, out r)) return; // no room for it now
+            if (!_cache.TryGetValue(left, out l)) return; // no room for it now
+            if (!_cache.TryGetValue(right, out r))
+            {
+                // Perhaps refused only because the first one's size wasn't known yet: ask again now that it is.
+                await l.Task;
+                if (token != _showToken || _closing || IsDisposed) return;
+                Preload(new[] { left, right });
+                if (!_cache.TryGetValue(left, out l) || !_cache.TryGetValue(right, out r)) return;
+            }
             await Task.WhenAll(l.Task, r.Task);
             if (token == _showToken && !_closing && !IsDisposed) _view.Prepare(l.Task.Result, r.Task.Result, !_keepZoom);
         }
