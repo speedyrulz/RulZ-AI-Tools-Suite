@@ -34,7 +34,6 @@ from posematch.engine.errors import (
     EngineAnalyseError,
     EngineLoadError,
     EngineWorkerError,
-    NotEnoughVramError,
     VramFailure,
     WorkerCrashed,
     WorkerProtocolError,
@@ -43,7 +42,7 @@ from posematch.engine.errors import (
     build_vram_error,
 )
 from posematch.engine.registry import create_engine
-from posematch.engine.runner import FileAnalysis
+from posematch.engine.runner import FileAnalysis, _notify
 from posematch.imageio import ImageReadError
 
 _SLICE_S = 0.2  # how long one wait lasts before the caller's thread looks around again
@@ -132,17 +131,6 @@ class _Phase:
         return self.name in ("start", "load") or self.loading
 
 
-def _notify(on_event: Callable[[str], None] | None, name: str) -> None:
-    """Call a caller's status callback. Its exceptions are ignored (one line on stderr): a
-    callback from a window must never end the worker."""
-    if on_event is None:
-        return
-    try:
-        on_event(name)
-    except Exception as exc:  # noqa: BLE001
-        print(f"posematch: on_event({name!r}) raised {type(exc).__name__}: {exc}", file=sys.stderr)
-
-
 def _package_parent() -> str:
     return str(Path(posematch.__file__).resolve().parent.parent)
 
@@ -189,8 +177,8 @@ class EngineWorker:
         self._resolved: tuple[str, dict[str, str]] | None = None
         self._ids = itertools.count(1)
         self._last_used = time.monotonic()
-        if idle_unload_s is not None:
-            threading.Thread(target=self._idle_loop, name="worker-idle", daemon=True).start()
+        self._idle_thread: threading.Thread | None = None
+        self._start_idle_thread()
 
     # -- public ----------------------------------------------------------------------------
 
@@ -257,14 +245,20 @@ class EngineWorker:
     def unload(self) -> None:
         """End the process now (a polite shutdown when nothing is in flight, otherwise a kill).
         The next call starts it again. A call in flight raises WorkerStopped."""
-        self._end(polite=True)
+        self._end()
+
+    def set_idle_unload(self, seconds: float | None) -> None:
+        """Change ``idle_unload_s`` while running; None switches it off. The worker process and
+        a request in flight are not touched. Never waits."""
+        self._idle_s = seconds
+        self._start_idle_thread()
 
     def close(self) -> None:
         """Unload, and refuse every later call. Safe to call twice."""
         with self._state:
             self._closed = True
         self._closed_event.set()
-        self._end(polite=True)
+        self._end()
 
     def __enter__(self) -> "EngineWorker":
         return self
@@ -609,15 +603,16 @@ class EngineWorker:
             if self._child is child:
                 self._child = None
 
-    def _end(self, *, polite: bool, only_if_idle: bool = False) -> None:
+    def _end(self, *, only_if_idle: bool = False) -> None:
         """End the process now. With nothing in flight, ask it to shut down first. With
         `only_if_idle`, do nothing unless no request is in flight and the idle time has passed
         (checked under the request lock)."""
+        idle_s = self._idle_s  # read once: set_idle_unload may change it at any time
         free = self._lock.acquire(blocking=False)
         try:
             if only_if_idle and (
-                not free or self._idle_s is None
-                or time.monotonic() - self._last_used < self._idle_s
+                not free or idle_s is None
+                or time.monotonic() - self._last_used < idle_s
             ):
                 return
             with self._state:
@@ -625,7 +620,7 @@ class EngineWorker:
                 child = self._child
             if child is None:
                 return
-            if free and polite and child.proc.poll() is None:
+            if free and child.proc.poll() is None:
                 try:
                     rid = next(self._ids)
                     wire.write_frame(child.proc.stdin, {"type": "shutdown", "id": rid})
@@ -639,12 +634,22 @@ class EngineWorker:
             if free:
                 self._lock.release()
 
+    def _start_idle_thread(self) -> None:
+        """Start the idle timer the first time there is an idle time."""
+        with self._state:
+            if self._idle_s is None or self._idle_thread is not None or self._closed:
+                return
+            self._idle_thread = threading.Thread(target=self._idle_loop, name="worker-idle", daemon=True)
+        self._idle_thread.start()
+
     def _idle_loop(self) -> None:
-        assert self._idle_s is not None
-        poll = min(1.0, max(0.05, self._idle_s / 5))
-        while not self._closed_event.wait(poll):
-            if self._child is not None:
-                self._end(polite=True, only_if_idle=True)
+        while True:
+            idle_s = self._idle_s  # set_idle_unload may change it at any time
+            poll = 1.0 if idle_s is None else min(1.0, max(0.05, idle_s / 5))
+            if self._closed_event.wait(poll):
+                return
+            if idle_s is not None and self._child is not None:
+                self._end(only_if_idle=True)
 
 
 class _RequestGuard:

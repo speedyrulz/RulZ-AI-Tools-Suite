@@ -45,6 +45,193 @@ static class WindowTests
         AltGrIsNotCtrl();
         LongMessages();
         PageSizeOnClose();
+        ClearStopsReading(dir);
+        LessRebuilding(files);
+        ThemeSwaps();
+        StartingLook();
+    }
+
+    // Starting in a look loads that look only: its styles and its colours, one change of the app's resources each.
+    static void StartingLook()
+    {
+        var app = Application.Current;
+        int changes = 0;
+        System.Collections.Specialized.NotifyCollectionChangedEventHandler count = (s, e) => changes++;
+        var merged = (System.Collections.Specialized.INotifyCollectionChanged)app.Resources.MergedDictionaries;
+        Settings With(string ui, string theme)
+        {
+            var s = new Settings();
+            if (ui != null) s.Set("ui", ui);
+            if (theme != null) s.Set("theme", theme);
+            return s;
+        }
+        merged.CollectionChanged += count;
+        try
+        {
+            foreach (bool light in new[] { false, true })
+            {
+                string name = light ? "light" : "dark";
+                Theme.Init(app, Palette.Dark); // the old look, as the app's own defaults are
+                changes = 0;
+                Program.StartLook(app, With("new", name), null);
+                Check(changes == 2, $"starting in the new look ({name}) doesn't load the old one first ({changes} resource changes, 2 needed)");
+                Check(Theme.NewLook && Theme.Current == (light ? NewPalettes.Light : NewPalettes.Dark) && app.TryFindResource("RailButton") != null,
+                    $"and starts in the new look's {name} colours and styles");
+
+                changes = 0;
+                Program.StartLook(app, With(light ? "old" : null, name), null);
+                Check(changes == 2 && !Theme.NewLook && Theme.Current == (light ? Palette.Light : Palette.Dark) && app.TryFindResource("RailButton") == null,
+                    $"starting in the old look ({name}) loads just that ({changes} resource changes)");
+            }
+
+            // A first run asks in the old look, whatever the settings say, then starts in the look they name.
+            var first = With("new", null);
+            bool askedInOld = false;
+            Program.StartLook(app, first, () => { askedInOld = !Theme.NewLook && app.TryFindResource("RailButton") == null; return Palette.Light; });
+            Check(askedInOld, "the first-run question is asked in the old look");
+            Check(Theme.NewLook && Theme.Current == NewPalettes.Light && first.Get("theme", "") == "light", "and its answer is used and remembered in the new look");
+        }
+        finally
+        {
+            merged.CollectionChanged -= count;
+            Theme.Init(app, Palette.Dark);
+        }
+    }
+
+    // Clear All stops the reading itself: the files not read yet stay unread instead of being decoded and dropped.
+    static void ClearStopsReading(string dir)
+    {
+        int read = 0;
+        ImageLoader.ReadOne = path => { Interlocked.Increment(ref read); Thread.Sleep(50); return ImageLoader.ReadInfo(path); };
+        var w = ShowWindow();
+        try
+        {
+            w.AddFiles(new[] { Path.Combine(dir, "forty") }); // 80 images
+            Check(PumpUntil(() => Volatile.Read(ref read) > 0, 20000), "the slow load starts reading");
+            w.ClearAllNow();
+            Check(PumpUntil(() => Get<int>(w, "loading") == 0, 20000), "the cleared load ends");
+            Check(read < 40, $"Clear All leaves the rest of the images unread ({read} of 80 read)");
+            Check(Get<List<ImageItem>>(w, "items").Count == 0 && w.statusText.Text == "Cleared.", "and adds none of those it had read");
+        }
+        finally { ImageLoader.ReadOne = ImageLoader.ReadInfo; w.Close(); }
+    }
+
+    // A change redraws only what it affects, and what is kept shows the same as a grid built from nothing.
+    static void LessRebuilding(List<string> files)
+    {
+        var w = ShowWindow();
+        var items = Get<List<ImageItem>>(w, "items");
+        var tiles = Get<List<Image>>(w, "tileImages");
+        var canvas = Get<Canvas>(w, "canvas");
+        CaptionLayer Captions() => canvas.Children.OfType<CaptionLayer>().Single();
+        TextBlock Header(int c) => canvas.Children.OfType<TextBlock>().ElementAt(c); // the column headers come first
+        string Info() => Get<TextBlock>(w.CurrentLayout, "infoText").Text;
+        void SameAsFresh(string what)
+        {
+            var layout = Get<GridLayout>(w, "layout");
+            bool ok = tiles.Count == items.Count && canvas.Children.OfType<Image>().SequenceEqual(tiles);
+            for (int i = 0; ok && i < items.Count; i++)
+            {
+                var r = layout.ImageRect(i, items[i].PixelW, items[i].PixelH);
+                ok = tiles[i].Source == items[i].Thumb && tiles[i].Opacity == 1 && tiles[i].Width == r.Width && tiles[i].Height == r.Height
+                    && Canvas.GetLeft(tiles[i]) == r.X && Canvas.GetTop(tiles[i]) == r.Y;
+            }
+            Check(ok, "every tile shows its own image in its own place after " + what);
+        }
+        w.AddFiles(files);
+        PumpUntil(() => Get<int>(w, "loading") == 0, 20000);
+        Pump(50);
+
+        // Typing a column label changes that header only.
+        var names = Captions();
+        string before = Info();
+        w.colLabelsBox.Text = "Left";
+        Pump(50);
+        Check(Captions() == names, "typing a column label doesn't rebuild the tiles and file names");
+        Check(Header(0).Text == "Left" && Header(0).Opacity == 1 && Header(0).FontStyle == FontStyles.Normal, "the header shows the label");
+        Check(Header(1).Text == "Column 2" && Header(1).Opacity < 1 && Header(1).FontStyle == FontStyles.Italic, "the others keep their placeholders");
+        string typed = Info();
+        Check(typed != before, "the saved size now has room for the labels");
+        Call(w, "Rebuild");
+        Check(Info() == typed && Header(0).Text == "Left", "a full rebuild shows the same");
+        w.colLabelsBox.Text = "";
+        Pump(50);
+        Check(Header(0).Text == "Column 1" && Header(0).Opacity < 1 && Header(0).FontStyle == FontStyles.Italic && Info() == before, "deleting the label brings the placeholder back");
+        w.columnsBox.Value = 2;
+        w.colLabelsBox.Text = "A" + Environment.NewLine + "B"; // while a rebuild is waiting
+        Pump(50);
+        Check(Header(0).Text == "A" && Header(1).Text == "B", "a label typed while a rebuild waits is shown too");
+        w.colLabelsCheck.IsChecked = false;
+        w.colLabelsBox.Text = "C";
+        Pump(50);
+        w.colLabelsCheck.IsChecked = true;
+        Pump(50);
+        Check(Header(0).Text == "C", "a label typed while the labels are off is there when they come back");
+
+        // Other changes keep the picture elements.
+        var first = tiles[0];
+        w.paddingBox.Value += 10;
+        Pump(50);
+        Check(tiles[0] == first, "a new padding moves the tiles instead of making them again");
+        SameAsFresh("a new padding");
+        items.Reverse();
+        Call(w, "Rebuild");
+        SameAsFresh("a new order");
+        Call(w, "Select", 2);
+        w.RemoveSelected();
+        SameAsFresh("removing an image");
+        w.AddFiles(files.Take(2), 1);
+        PumpUntil(() => Get<int>(w, "loading") == 0, 20000);
+        SameAsFresh("adding images");
+
+        // Esc during a drag puts everything back without a rebuild.
+        Call(w, "Select", 1);
+        names = Captions();
+        typeof(MainWindow).GetField("dragIndex", Private).SetValue(w, 1);
+        Call(w, "BeginDrag");
+        int during = canvas.Children.Count;
+        Check(tiles[1].Opacity < 1, "a dragged tile is dimmed");
+        w.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(w), 0, Key.Escape) { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+        Check(Captions() == names, "Esc during a drag doesn't rebuild the grid");
+        Check(canvas.Children.Count == during - 2 && !Get<bool>(w, "dragging") && Get<int>(w, "dragIndex") == -1, "the drag's picture and marker are gone");
+        Check(Get<System.Windows.Shapes.Rectangle>(w, "selRect").Visibility == Visibility.Visible, "the selection outline is back");
+        SameAsFresh("a cancelled drag");
+
+        w.ClearAllNow();
+        Check(canvas.Children.Count == 0 && tiles.Count == 0, "Clear All leaves no picture elements behind");
+        w.Close();
+    }
+
+    // Each change of the app's resources makes WPF restyle every open window, so a switch makes as few as it can.
+    static void ThemeSwaps()
+    {
+        var w = ShowWindow();
+        int changes = 0;
+        System.Collections.Specialized.NotifyCollectionChangedEventHandler count = (s, e) => changes++;
+        var merged = (System.Collections.Specialized.INotifyCollectionChanged)Application.Current.Resources.MergedDictionaries;
+        merged.CollectionChanged += count;
+        try
+        {
+            w.SetLightMode(true);
+            Check(changes == 1, $"switching to light restyles the windows once (was {changes})");
+            Check(((SolidColorBrush)w.Background).Color == Palette.Light.Back, "and shows the light colours");
+            changes = 0;
+            var old = Get<Image>(w.CurrentLayout, "logoImage");
+            var logo = old.Source;
+            w.SwitchLook(true);
+            Check(changes == 2, $"switching the look changes the styles and the colours once each (was {changes})");
+            Check(old.Source == logo, "the outgoing look doesn't load a logo for the new one");
+            Check(((SolidColorBrush)w.Background).Color == NewPalettes.Light.Back && w.TryFindResource("RailButton") != null, "and shows the new look's styles and colours");
+            Check(Application.Current.Resources.MergedDictionaries.Count == 2, "no old dictionary is left behind");
+            Pump(50);
+            Get<Button>(w.CurrentLayout, "settingsButton").RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Check(Get<CheckBox>(w.CurrentLayout, "settingsLight") != null, "the Settings panel has its switch");
+            Call(w.CurrentLayout, "ClosePanel", false);
+            Check(Get<CheckBox>(w.CurrentLayout, "settingsLight") == null, "a closed Settings panel is let go");
+            w.SetLightMode(false);
+            w.SwitchLook(false);
+        }
+        finally { merged.CollectionChanged -= count; w.Close(); }
     }
 
     // The new look's preview: switching both ways keeps the images, every layout setting, the selection and the

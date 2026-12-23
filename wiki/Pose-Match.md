@@ -10,6 +10,12 @@ two people side by side with their skeletons, and a match can be dragged straigh
 
 ## Recent versions
 
+- **0.3.2**: less work and less memory, with the same scores. **Sliders**: moving a weight slider in a large library is
+  several times faster (30 instead of 160 ms for 20,000 images on the test machine). **Memory**: images that fail in
+  the engine no longer stay in memory during a long analysis, and the window lets go of old results, previews and
+  folder pickers. **Settings**: changing only the idle minutes keeps the loaded model, a running analysis and the
+  results. **Library**: opening a large library is faster, and analysing one with no new files no longer rewrites
+  its database entries. A closed compare window is no longer scored in the background.
 - **0.3.1**: fixes from an audit. **Images**: 16-bit grey images no longer turn white, a transparent colour becomes
   white in every kind of PNG, a photo with a damaged EXIF entry and HEIC photos named `.jpg` can be read. An image that
   was already saved as having no person or as unreadable keeps that result until the file changes or you use **Clear

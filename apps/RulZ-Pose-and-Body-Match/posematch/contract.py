@@ -50,8 +50,8 @@ JOINT_NAMES: tuple[str, ...] = (
 NUM_JOINTS = len(JOINT_NAMES)
 JOINT_INDEX: dict[str, int] = {name: i for i, name in enumerate(JOINT_NAMES)}
 
-# The five face joints are optional: an engine that has none sets their confidence to 0.
-FACE_JOINTS: tuple[str, ...] = ("nose", "left_eye", "right_eye", "left_ear", "right_ear")
+# The five face joints (nose, eyes, ears) are optional: an engine that has none sets their
+# confidence to 0.
 
 
 def _build_swap_index() -> np.ndarray:

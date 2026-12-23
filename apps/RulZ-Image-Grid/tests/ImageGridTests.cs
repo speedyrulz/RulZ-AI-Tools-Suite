@@ -46,6 +46,7 @@ static class ImageGridTests
             PreparingASave(dir, files);
             SourceImageAsTarget(dir, files);
             SettingsFile(dir);
+            MemoryAfterASave(dir, files);
             WindowTests.Run(dir, files, Check); // last: it creates the WPF Application
         }
         finally
@@ -180,6 +181,18 @@ static class ImageGridTests
         var fromThumbs = Renderer.Render(s, items, 0.2, false, null, useThumbs: true);
         Check(fromThumbs.PixelWidth == fromDisk.PixelWidth && fromThumbs.PixelHeight == fromDisk.PixelHeight,
             "a preview drawn from the in-memory previews has the same size");
+
+        // An image no bigger than its in-memory preview is never read again for the preview, even where it is enlarged.
+        string small = Solid(Path.GetDirectoryName(files[0]), "small.png", 100, 100, Colors.Red);
+        string large = Solid(Path.GetDirectoryName(files[0]), "large.png", 400, 400, Colors.Green);
+        var two = new[] { small, large }.Select(ImageLoader.ReadInfo).ToList();
+        Solid(Path.GetDirectoryName(files[0]), "small.png", 100, 100, Colors.Blue); // shows whether the file is read again
+        var px = new byte[4];
+        Renderer.Render(new GridSettings { Columns = 2, Padding = 0, ShowColLabels = false, ShowRowLabels = false }, two, 1, false, null, useThumbs: true)
+            .CopyPixels(new Int32Rect(200, 200, 1, 1), px, 4, 0);
+        Check(px[2] == 255 && px[0] == 0, "an enlarged small image in the preview comes from memory, not from its file");
+        File.Delete(small);
+        File.Delete(large);
 
         var cts = new CancellationTokenSource();
         cts.Cancel();
@@ -499,6 +512,27 @@ static class ImageGridTests
         Check(!ExportWindow.IsSourceImage(Path.Combine(folder, "other.png"), items), "a file next to a source image is not a match");
         Check(!ExportWindow.IsSourceImage(files[5], items), "an image that is not in the grid is not a match");
         Check(!ExportWindow.IsSourceImage("a|b<c>.png", items), "an invalid path is not a match");
+    }
+
+    // The finished picture's memory is given back after a save, not whenever the idle app next collects garbage.
+    static void MemoryAfterASave(string dir, List<string> files)
+    {
+        long Now() { var p = Process.GetCurrentProcess(); p.Refresh(); return p.PrivateMemorySize64 >> 20; }
+        var items = files.Take(4).Select(ImageLoader.ReadInfo).ToList();
+        var s = new GridSettings { Columns = 2 }.ForExport(items.Count);
+        string target = Path.Combine(dir, "memory.jpg");
+        Renderer.Export(s, items, target, 0.2, true, 90, false, null).Wait(); // warm up
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        long before = Now(), left = 0;
+        for (int round = 0; round < 3; round++)
+        {
+            Renderer.Export(s, items, target, 6, true, 90, false, null).Wait(); // a picture of about 150 MB
+            for (int i = 0; i < 40 && (left = Now() - before) > 60; i++) Thread.Sleep(50);
+            Check(left <= 60, $"save {round + 1} gives its picture's memory back ({left} MB kept)");
+        }
+        Check(Decode(target).PixelWidth == (int)Math.Round(GridLayout.Compute(s, items).Width * 6), "and the picture is saved");
+        File.Delete(target);
     }
 
     // settings.ini is replaced as a whole file, never written in place.

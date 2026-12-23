@@ -63,11 +63,3 @@ def write_thumbnail_bytes(
             pass
         raise
     return final
-
-
-def write_thumbnail(
-    data_dir: str | Path, key: str, size: int | None, mtime_ns: int | None, rgb: np.ndarray
-) -> Path:
-    """Write the thumbnail from an already decoded RGB array (thumbnail_jpeg, then
-    write_thumbnail_bytes)."""
-    return write_thumbnail_bytes(data_dir, key, size, mtime_ns, thumbnail_jpeg(rgb))

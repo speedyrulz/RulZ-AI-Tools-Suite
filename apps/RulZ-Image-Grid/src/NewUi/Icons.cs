@@ -24,7 +24,7 @@ namespace RulZImageGrid
     //   CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
     static class Icons
     {
-        // Each icon is a list of elements: "P:<path data>", "C:cx cy r", "R:x y w h rx".
+        // Each icon is a list of elements: "P:<path data>" or "C:cx cy r".
         internal static readonly Dictionary<string, string[]> Shapes = new Dictionary<string, string[]>
         {
             { "image-plus", new[] { "P:M16 5h6", "P:M19 2v6", "P:M21 11.5V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7.5",
@@ -50,7 +50,6 @@ namespace RulZImageGrid
             { "info", new[] { "C:12 12 10", "P:M12 16v-4", "P:M12 8h.01" } },
             { "triangle-alert", new[] { "P:m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3", "P:M12 9v4", "P:M12 17h.01" } },
             { "circle-x", new[] { "C:12 12 10", "P:m15 9-6 6", "P:m9 9 6 6" } },
-            { "arrow-left", new[] { "P:m12 19-7-7 7-7", "P:M19 12H5" } },
         };
 
         static readonly Dictionary<string, Geometry> cache = new Dictionary<string, Geometry>();
@@ -74,7 +73,6 @@ namespace RulZImageGrid
                 {
                     case 'P': group.Children.Add(System.Windows.Media.Geometry.Parse(data)); break;
                     case 'C': group.Children.Add(new EllipseGeometry(new Point(n[0], n[1]), n[2], n[2])); break;
-                    case 'R': group.Children.Add(new RectangleGeometry(new Rect(n[0], n[1], n[2], n[3]), n[4], n[4])); break;
                 }
             }
             group.Freeze();

@@ -9,8 +9,6 @@ from __future__ import annotations
 
 import sys
 
-STILL_ACTIVE = 259
-
 if sys.platform == "win32":
     import ctypes
     from ctypes import wintypes

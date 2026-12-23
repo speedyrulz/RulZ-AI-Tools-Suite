@@ -168,16 +168,6 @@ class Button(_Pressable):
     def variant(self) -> str:
         return self._variant
 
-    def setVariant(self, variant: str) -> None:  # noqa: N802
-        if variant not in VARIANTS:
-            raise ValueError(f"unknown button variant {variant!r}")
-        self._variant = variant
-        self._enabled_changed()
-        self.update()
-
-    def buttonSize(self) -> str:  # noqa: N802
-        return self._size
-
     def setIconName(self, name: str | None) -> None:  # noqa: N802
         self._icon = name
         self.updateGeometry()
@@ -462,10 +452,6 @@ class Chip(_Pressable):
 
     def highlight(self) -> bool:
         return self._highlight
-
-    def setHighlight(self, on: bool) -> None:  # noqa: N802
-        self._highlight = on
-        self.update()
 
     def _count_font(self):
         return theme.font("badge")
@@ -762,11 +748,6 @@ class Label(QLabel):
         self._style, self._font_options = style, dict(font_options)
         self.setFont(theme.font(style, **font_options))
         self.retheme()
-
-    def setStyleName(self, style: str, **font_options) -> None:  # noqa: N802
-        """Another type style (kept across a look switch)."""
-        self._style, self._font_options = style, dict(font_options)
-        self.restyle()
 
     def restyle(self) -> None:
         self.setFont(theme.font(self._style, **self._font_options))

@@ -199,7 +199,8 @@ it also sets `engine_load_failure`.
   no request is in flight, otherwise a kill; a call in flight raises `WorkerStopped`.
 - Idle unload: with `idle_unload_s` set, a daemon timer thread ends the worker after that many
   seconds with no request. It re-checks "idle and nothing in flight" under the request lock
-  before ending it. The window passes 300; the command line passes None.
+  before ending it. The window passes 300; the command line passes None. `set_idle_unload(seconds)`
+  changes the time while the worker runs (None switches it off), without touching the process.
 - Killing: `kill()`, `wait()`, join the threads, close the pipes.
 - A stop request is never lost while the worker is being started: every `unload()`, `close()`
   and idle end bumps a stop generation under the state lock. `_start` reads it before it

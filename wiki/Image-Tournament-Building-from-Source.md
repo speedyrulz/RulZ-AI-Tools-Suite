@@ -38,7 +38,7 @@ What each source file does.
 | `src\Program.cs` | Entry point, long-path support and version number. |
 | `tests\TournamentTests.cs` | Tests for the bracket logic. |
 | `tests\AppTests.cs` | Tests that run the window itself (new look), on a temporary data folder, and the `.bat` files. |
-| `tools\make_logo.py` | Builds the logo files and app icon from `assets\logo-source.webp` (needs Pillow). |
+| `tools\make_logo.py` | Builds the logo files from `assets\logo-source.webp` (needs Pillow). |
 | `launch.bat`, `install.bat`, `uninstall.bat` | Run, install and remove the app. |
 
 </details>
@@ -51,7 +51,7 @@ It also opens the real window on a temporary data folder, never your own, and ch
 
 ## Changing the logo
 
-Replace `assets\logo-source.webp` (a logo on a white background), run `python tools\make_logo.py`, then `.\build.ps1`. It makes the transparent logos for both looks and the app icon.
+Replace `assets\logo-source.webp` (a logo on a white background), run `python tools\make_logo.py`, then `.\build.ps1`. It makes the transparent logos for both looks. The app icon is drawn by the suite's own `tools\make_app_icons.py --install --only image-tournament`, run from the repository root.
 
 ## Contributing
 

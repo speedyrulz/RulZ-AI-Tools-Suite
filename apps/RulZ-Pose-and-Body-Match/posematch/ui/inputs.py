@@ -63,13 +63,10 @@ def _is_link(folder: Path) -> bool:
         return True
 
 
-def clean_inputs(data_dir: str | Path, *, own_only: bool = False) -> int:
-    """Delete this app's pasted images; return how many files were deleted. Never raises.
-
-    ``own_only`` (at close): only files of this process. Otherwise (at start): the files whose
-    process is not running. Nothing else is deleted; nothing at all when ``inputs`` is a link.
-    The folder is removed only when it is empty afterwards."""
-    folder = inputs_dir(data_dir)
+def clean_folder(folder: Path, pattern: re.Pattern[str], *, own_only: bool) -> int:
+    """Delete the files in ``folder`` whose whole name matches ``pattern`` (its first group is the
+    pid that made the file); return how many were deleted. Never raises. See ``clean_inputs`` for
+    the rules; ``handover.clean_handover`` follows the same ones."""
     if _is_link(folder):
         return 0
     try:
@@ -79,7 +76,7 @@ def clean_inputs(data_dir: str | Path, *, own_only: bool = False) -> int:
     me = os.getpid()
     removed = 0
     for entry in entries:
-        match = _PATTERN.fullmatch(entry.name)
+        match = pattern.fullmatch(entry.name)
         if not match:
             continue
         pid = int(match.group(1))
@@ -100,6 +97,15 @@ def clean_inputs(data_dir: str | Path, *, own_only: bool = False) -> int:
     except OSError:
         pass
     return removed
+
+
+def clean_inputs(data_dir: str | Path, *, own_only: bool = False) -> int:
+    """Delete this app's pasted images; return how many files were deleted. Never raises.
+
+    ``own_only`` (at close): only files of this process. Otherwise (at start): the files whose
+    process is not running. Nothing else is deleted; nothing at all when ``inputs`` is a link.
+    The folder is removed only when it is empty afterwards."""
+    return clean_folder(inputs_dir(data_dir), _PATTERN, own_only=own_only)
 
 
 def is_own_pasted(path: str | Path, data_dir: str | Path) -> bool:

@@ -1,8 +1,8 @@
 """The new look's side panels: Settings and Help.
 
 Settings holds the same fields as the old look's Settings dialog (it is that dialog, shown in the
-panel): the engine, the card and the idle minutes still wait for **Apply**, as they restart the
-engine. The appearance choices apply at once: light mode, the page size and **Back to the old UI**.
+panel): the engine, the card and the idle minutes still wait for **Apply** (a new engine or
+card restarts the engine). The appearance choices apply at once: light mode, the page size and **Back to the old UI**.
 """
 
 from __future__ import annotations

@@ -49,7 +49,7 @@ namespace RulZImageGrid
         {
             S = settings;
             this.items = items;
-            layout = GridLayout.Compute(S, items.Select(i => new Size(i.PixelW, i.PixelH)).ToList());
+            layout = GridLayout.Compute(S, items);
 
             Owner = owner;
             Title = "Export Image";
@@ -205,7 +205,6 @@ namespace RulZImageGrid
             previewTimer.Tick += (s, e) => { previewTimer.Stop(); RenderPreview(); };
 
             FormatChanged();
-            UpdateResolution();
             Loaded += (s, e) => RenderPreview();
             // Closing mid-save would leave the save running with nowhere to report back to: ask it to stop instead, and
             // the window stays open until it has.
@@ -241,16 +240,14 @@ namespace RulZImageGrid
 
         void FormatChanged()
         {
-            if (qualityRow == null) return;
             qualityRow.Visibility = IsJpg ? Visibility.Visible : Visibility.Collapsed;
             UpdateResolution();
-            previewTimer?.Stop();
-            previewTimer?.Start();
+            previewTimer.Stop();
+            previewTimer.Start();
         }
 
         void UpdateResolution()
         {
-            if (resText == null) return;
             int w = OutW, h = OutH;
             double mp = (double)w * h / 1e6;
             resText.Text = $"{w:N0} × {h:N0} px";
@@ -407,17 +404,8 @@ namespace RulZImageGrid
             SetBusy(true);
             try
             {
-                await Renderer.RunSta(() =>
-                {
-                    // The temporary file first: a folder that can't be written to fails now, not after the render.
-                    using (var pending = Renderer.Prepare(path))
-                    {
-                        var bmp = Renderer.Render(S, items, scale, jpg, msg => { if (!cancel.IsCancellationRequested) Report(msg); }, cancel: cancel);
-                        if (!cancel.IsCancellationRequested) Report("Encoding and writing file…");
-                        pending.Complete(bmp, jpg, quality, keepAlpha, cancel);
-                    }
-                    return true;
-                });
+                await Renderer.Export(S, items, path, scale, jpg, quality, keepAlpha,
+                    msg => { if (!cancel.IsCancellationRequested) Report(msg); }, cancel);
                 SavedPath = path;
                 SavedSize = size;
                 busy = false; // let the window close
