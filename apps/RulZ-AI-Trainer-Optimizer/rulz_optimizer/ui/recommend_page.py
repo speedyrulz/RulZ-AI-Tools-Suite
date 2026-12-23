@@ -321,6 +321,12 @@ def build(state: AppState) -> None:
 
     inputs: dict[str, Any] = {}  # the fields show_head reads, once they exist
     empty: dict[str, Any] = {}  # the new look's empty state of the results
+    go: dict[str, Any] = {}  # the new look's own Recommend settings button
+
+    def promote_rec(primary: bool) -> None:
+        for btn in (rec_btn, go.get("btn")):
+            if btn is not None and not btn.is_deleted:
+                common.promote(btn, primary)
 
     def show_empty() -> None:
         box = empty.get("box")
@@ -554,7 +560,7 @@ def build(state: AppState) -> None:
                           type="warning")
 
         detect.on_click(detect_vram)
-        with ui.row().classes("items-center gap-3"):
+        with ui.row().classes("items-center gap-3 rz-old-only"):  # the new look has its own under the steps (build_go)
             rec_btn = common.primary_button("Recommend settings", "auto_fix_high")
 
     # ------------------------------------------------------------------ result
@@ -575,7 +581,8 @@ def build(state: AppState) -> None:
             with ui.column().classes("gap-1 items-start max-w-xs"):
                 q_vast = common.secondary_button("Queue on vast.ai", "cloud_upload")
                 vast_estimate = ui.column().classes("gap-0")  # the time and cost estimate for a rented GPU
-            webui_btn = common.ghost_button("Open RulZ AI Trainer", "open_in_new")
+            webui_btn = common.ghost_button("Open RulZ AI Trainer", "open_in_new") \
+                .classes("rz-old-only")  # the new look has it in the page header
         out = Output()
         trainer_line = ui.label("").classes("text-xs rulz-muted")
         ui.label("The local queue only starts runs while the RulZ AI Trainer WebUI is running. The vast.ai queue "
@@ -592,6 +599,7 @@ def build(state: AppState) -> None:
         card.move(inputs_col)
     result_box.move(results_col)
     export_card.move(results_col)
+
     def build_empty() -> None:
         from .new.frame import empty_state
         empty["box"] = empty_state("sliders-horizontal", "No recommendation yet",
@@ -599,8 +607,15 @@ def build(state: AppState) -> None:
                                    "Recommend settings. The settings table and the export show up here.")
         show_empty()
 
+    def build_go() -> None:
+        go["btn"] = common.primary_button("Recommend settings", "auto_fix_high", do_recommend) \
+            .bind_enabled_from(rec_btn, "enabled")
+        promote_rec(state.rec is None)
+
     with results_col:
         common.new_part(state, build_empty)
+    with inputs_col:
+        common.new_part(state, build_go, "rz-rec-go")
     inputs.update(trigger=trigger_in, vram=vram)
     trigger_in.on_value_change(lambda _: show_head() if head else None)
     vram.on_value_change(lambda _: show_head() if head else None)
@@ -693,7 +708,7 @@ def build(state: AppState) -> None:
         written.clear()  # files of another model or dataset are not replaced without asking
         export_card.set_visibility(False)
         common.promote(save_btn, False)
-        common.promote(rec_btn, True)
+        promote_rec(True)
         show_empty()
 
     def show_result() -> None:
@@ -1002,7 +1017,7 @@ def build(state: AppState) -> None:
             auto_job["name"] = _default_job(state)
             job_in.set_value(auto_job["name"])
         export_card.set_visibility(True)
-        common.promote(rec_btn, False)  # one red button per view: it moves to Save YAML
+        promote_rec(False)  # one red button per view: it moves to Save YAML
         common.promote(save_btn, True)
         trainer = common.get_trainer()
         trainer_line.set_text(f"RulZ AI Trainer: {trainer.root} (version {trainer.version or '?'})" if trainer else

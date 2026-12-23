@@ -3,7 +3,13 @@
 Written 2026-12-20 against the RulZ Design Guide (GitHub copy `speedyrulz/RulZ-Design-Guide`, main of that day, with
 *The new look in NiceGUI* from Model Library and Huggingface Manager). The app then: version **0.36.0**, a local web
 page made with NiceGUI 4 (Quasar), its own `--rz-*` CSS variables in the compact look (a 48px top bar, 14px text,
-Material icons, content 1280px wide at most), a tray icon on Windows. The preview ships in **0.37.0**.
+Material icons, content 1280px wide at most), a tray icon on Windows. The preview ships in **0.39.0** (0.37.0 and
+0.38.x went to fixes and speed work meanwhile).
+
+**Status, 2026-12-23: the preview is built (steps 0 to 4).** Done differently from the plan below: the old frame stayed
+in `ui/common.py` instead of a file of its own; the recent runs are kept in `settings.json` (`recent_runs`), not per
+browser; the **Recommend settings** button stays in view under the inputs. Later: Lucide icons inside dialogs, chips
+and folded sections (Material icons today). Waiting for the owner's OK: 1.0.0 and 1.1.0.
 
 This is the seventh app and the third web app with a rail, after Model Library and Huggingface Manager. It reuses what
 they built: the stylesheet scoped to `body.rz-new` and generated from `tokens.json`, the rail at 256 / 72px and the
@@ -35,7 +41,7 @@ phone bars, the page size by CSS `zoom` kept per browser, Lucide icons. Two thin
 
 | Stage | Version | What the user sees |
 | --- | --- | --- |
-| Preview | **0.37.0**, then 0.38.0… as it changes | The old UI is the default. **Try the new UI** in the top bar, left of the dark / light button, opens the new one; its Settings has **Back to the old UI**. |
+| Preview | **0.39.0**, then 0.40.0… as it changes | The old UI is the default. **Try the new UI** in the top bar, left of the dark / light button, opens the new one; its Settings has **Back to the old UI**. |
 | New UI is the default | **1.0.0** (after you OK it) | The new UI opens by default. The button goes the other way: **Use the old UI**. |
 | Old UI removed | 1.1.0 (when you say so) | The old UI, its button, its settings key and every file only it uses are deleted. |
 
@@ -145,14 +151,14 @@ chart keeps ECharts and takes the token colours. Focus only from the keyboard; a
 
 ## Releases
 
-- **0.37.0**: the preview. README section *The new look (preview)* with a screenshot, Lucide's ISC notice, the wiki's
+- **0.39.0**: the preview. README section *The new look (preview)* with a screenshot, Lucide's ISC notice, the wiki's
   Trainer-Optimizer page (version line and a short section), the catalog synced.
-- **0.38.0…**: your feedback from trying it.
+- **0.40.0…**: your feedback from trying it.
 - **1.0.0**: after your OK. The new UI is the default, the button reads **Use the old UI**, the README and its
   screenshots show the new look.
 - **1.1.0**: when you say so. Delete `ui/old_frame.py`, the old top bar and tab strip, the old CSS, the switch and its
   settings key, and the old screenshots.
-- **Design guide**, with 0.37.0: add the app to the NiceGUI row's "new look", and record switching in place for an app
+- **Design guide**, with 0.39.0: add the app to the NiceGUI row's "new look", and record switching in place for an app
   whose work lives in the page, and the inputs-beside-results layout if you OK them.
 
 ## Proposals
@@ -177,6 +183,6 @@ chart keeps ECharts and takes the token colours. Focus only from the keyboard; a
    Find runs moves into a side panel. Today it is one long page.
 8. **Knowledge gets an *On this page* list** at 1456px and wider.
 9. **Lucide icons everywhere**: in the frame, the page headers and every section title (`common.section()` is one
-   function, so its ~30 icons change in one place); the icons inside dialogs and chips follow in 0.38.0.
+   function, so its ~30 icons change in one place); the icons inside dialogs and chips follow later.
 10. **Page size per browser** (localStorage); the look (old/new) in `settings.json`.
-11. **Versions:** 0.37.0 preview, 1.0.0 default, 1.1.0 removal.
+11. **Versions:** 0.39.0 preview, 1.0.0 default, 1.1.0 removal.

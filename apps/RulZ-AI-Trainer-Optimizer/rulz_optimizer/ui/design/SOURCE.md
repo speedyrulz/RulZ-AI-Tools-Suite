@@ -2,7 +2,7 @@
 
 - `tokens.json` is a copy of the RulZ AI Tools design guide's `tokens.json` (same content), from
   `project/tokens.json` of the guide's repository (speedyrulz/RulZ-Design-Guide, commit
-  `21df29a`), copied on **2026-12-19** for the new look (1.14.0). The new look's colours, shadows
+  `21df29a`), copied on **2026-12-19** for the new look (0.39.0). The new look's colours, shadows
   and the accent's hover are read from its `comfortable-*` and plain entries when the app starts
   (`ui/new/style.py`); no colour of the new look is typed in Python. The old look does not read it.
 - The Lucide icon paths in `ui/new/icons.py` are copied from lucide-react 0.544.0 (ISC licence),
