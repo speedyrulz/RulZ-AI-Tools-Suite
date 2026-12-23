@@ -320,8 +320,12 @@ class OptionsPanel(QWidget):
         self._built_sections.add(category)
         needle, only_enabled = self._filter_state()
         rows = self._section_rows[category]
+        # The section is open already: rows added to a visible page are styled and laid out one by one, so its
+        # (still empty) content is hidden while they are made.
+        shown = not section.content.isHidden()
+        section.content.hide()
         for spec in self._section_specs[category]:
-            row = OptionRow(spec)
+            row = OptionRow(spec, section.content)
             row.set_exclusive_hint(catalog.exclusive_with(spec.name))
             row.set_state(self._options.get(spec.name) if self._options else None)
             row.setEnabled(self._options is not None)
@@ -331,6 +335,7 @@ class OptionsPanel(QWidget):
                 row.setVisible(False)
             self._rows[spec.name] = row
             rows.append(row)
+        section.content.setVisible(shown)
 
     def _is_on(self, name: str) -> bool:
         row = self._rows.get(name)
