@@ -22,9 +22,9 @@ jobs:
       - run: |
           function Build($src, $name) {
             $wpf = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\WPF"
-            $o = '/nologo', '/optimize+', '/unsafe', '/win32manifest:app.manifest', '/resource:assets\logo.png,RulZ.ImageTournament.logo.png', '/resource:assets\logo-light.png,RulZ.ImageTournament.logo-light.png', '/resource:assets\mark.png,RulZ.ImageTournament.mark.png', '/resource:assets\mark-light.png,RulZ.ImageTournament.mark-light.png', '/r:System.dll', '/r:System.Core.dll', '/r:System.Drawing.dll', '/r:System.Windows.Forms.dll', "/r:$wpf\PresentationCore.dll", "/r:$wpf\WindowsBase.dll", '/r:System.Xaml.dll', "/recurse:$src\*.cs"
-            & "$wpf\..\csc.exe" @o /main:Compare "/out:bin\bench-$name.exe" tests\bench\Compare.cs; if ($LASTEXITCODE) { exit 1 }
-            & "$wpf\..\csc.exe" @o /target:winexe /win32icon:assets\app.ico "/out:bin\$name.exe"; if ($LASTEXITCODE) { exit 1 }
+            $o = '/nologo', '/optimize+', '/unsafe', '/win32manifest:app.manifest', '/resource:assets\logo.png,RulZ.ImageTournament.logo.png', '/resource:assets\logo-light.png,RulZ.ImageTournament.logo-light.png', '/resource:assets\mark.png,RulZ.ImageTournament.mark.png', '/resource:assets\mark-light.png,RulZ.ImageTournament.mark-light.png', '/r:System.dll', '/r:System.Core.dll', '/r:System.Drawing.dll', '/r:System.Windows.Forms.dll', "/r:$wpf\PresentationCore.dll", "/r:$wpf\WindowsBase.dll", '/r:System.Xaml.dll'
+            & "$wpf\..\csc.exe" @o /main:Compare "/out:bin\bench-$name.exe" tests\bench\Compare.cs "/recurse:$src\*.cs"; if ($LASTEXITCODE) { exit 1 }
+            & "$wpf\..\csc.exe" @o /target:winexe /win32icon:assets\app.ico "/out:bin\$name.exe" "/recurse:$src\*.cs"; if ($LASTEXITCODE) { exit 1 }
           }
           mkdir bin | Out-Null
           git worktree add --quiet "$env:RUNNER_TEMP\old" origin/main
