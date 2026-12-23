@@ -45,6 +45,8 @@ class SpaceTab:
         self._summary: Any = None
         self._box: Any = None
         self._token = 0
+        self._reading = False
+        self._again: bool | None = None  # asked again during a read (True: with force)
         self._drawn_version: Any = None  # the Library's view version the drawn data was read at
 
     def build(self) -> None:
@@ -74,7 +76,24 @@ class SpaceTab:
         version = self._version()
         if not force and self.data is not None and version is not None and version == self._drawn_version:
             return
-        background_tasks.create(self.refresh_async(version), name='space-refresh')
+        if self._reading:  # one read at a time: it can list the holding folders through WSL
+            self._again = bool(self._again) or force
+            return
+        self._reading = True
+        background_tasks.create(self._read(version), name='space-refresh')
+
+    async def _read(self, version: Any) -> None:
+        try:
+            while True:
+                self._again = None
+                await self.refresh_async(version)
+                if self._again is None:
+                    return
+                version = self._version()
+                if not self._again and version is not None and version == self._drawn_version:
+                    return
+        finally:
+            self._reading = False
 
     async def refresh_async(self, version: Any = None) -> None:
         self._token += 1
@@ -91,8 +110,10 @@ class SpaceTab:
             return
         if token != self._token:
             return  # a newer read is on its way
-        self.data = data
         self._drawn_version = version
+        if data == self.data:
+            return
+        self.data = data
         self.render()
 
     def _goto(self, tab: str) -> None:

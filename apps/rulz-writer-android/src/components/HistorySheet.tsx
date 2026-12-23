@@ -5,6 +5,7 @@ import { historyRows, sameText, type HistoryRow } from '../lib/history'
 import { link } from '../lib/remote'
 import { trimContext, wordDiff } from '../lib/wordDiff'
 import { useProject } from '../stores/project'
+import { DiffText } from './DiffText'
 import { NeedsComputer } from './NeedsComputer'
 import { Button, Sheet, Spinner } from './ui'
 
@@ -69,6 +70,12 @@ export function HistorySheet({ open, onOpenChange, folder, path, title, currentT
       restoreGen.current++
       setRestoring(false)
       setConfirm(false)
+      // The sheet stays mounted under the editor: a version left here would be compared with every key typed.
+      setRows(null)
+      setPicked(null)
+      setText(null)
+      setReading(false)
+      setCompare(false)
       return
     }
     if (fromCopy) return
@@ -102,8 +109,8 @@ export function HistorySheet({ open, onOpenChange, folder, path, title, currentT
     )
   }
 
-  const same = text !== null && sameText(text, currentText)
-  const parts = useMemo(() => (compare && text !== null ? trimContext(wordDiff(text.replace(/\r\n/g, '\n'), currentText.replace(/\r\n/g, '\n'))) : null), [compare, text, currentText])
+  const same = open && text !== null && sameText(text, currentText)
+  const parts = useMemo(() => (open && compare && text !== null ? trimContext(wordDiff(text.replace(/\r\n/g, '\n'), currentText.replace(/\r\n/g, '\n'))) : null), [open, compare, text, currentText])
 
   const doRestore = async (): Promise<void> => {
     if (text === null) return
@@ -144,19 +151,7 @@ export function HistorySheet({ open, onOpenChange, folder, path, title, currentT
               ) : compare && parts ? (
                 <>
                   <p className="rounded-2xl border border-border bg-panel p-3 text-[14.5px] leading-relaxed whitespace-pre-wrap">
-                    {parts.map((p, i) =>
-                      p.kind === 'same' ? (
-                        <span key={i}>{p.text}</span>
-                      ) : p.kind === 'add' ? (
-                        <ins key={i} className="rounded bg-ok/15 text-ok no-underline">
-                          {p.text}
-                        </ins>
-                      ) : (
-                        <del key={i} className="rounded bg-danger/10 text-danger">
-                          {p.text}
-                        </del>
-                      )
-                    )}
+                    <DiffText parts={parts} />
                   </p>
                   <p className="text-[12.5px] text-faint">Red text is only in this version; green text is only in the text you have now.</p>
                 </>

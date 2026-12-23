@@ -179,8 +179,12 @@ def cmd_scan_headers(args) -> int:
             wanted.append((str(obj.get('root') or ''), obj['path']))
         on_error = lambda p, m: emit({'type': 'error', 'path': p, 'message': m})  # noqa: E731
         real_dirs = {}  # folder -> its realpath, resolved once per folder
+        linked = {}  # (root, folder) -> is a folder link in between, looked at once per folder
         for root, path in wanted:
-            if _through_folder_link(root, path):
+            where = (root, os.path.dirname(os.path.normpath(path)))
+            if where not in linked:
+                linked[where] = _through_folder_link(root, path)
+            if linked[where]:
                 continue
             folder = os.path.dirname(path)
             if folder not in real_dirs:

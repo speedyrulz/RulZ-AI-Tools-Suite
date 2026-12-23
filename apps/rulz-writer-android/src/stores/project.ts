@@ -6,7 +6,7 @@ import { errorMessage } from '../lib/format'
 import { listKey, offlineDb, projectKey, projectsPrefix, type ListCopy, type ProjectCopy } from '../lib/offlineDb'
 import { link } from '../lib/remote'
 import { findChapter, findScene, isOutlineConflict, OUTLINE_CONFLICT_MESSAGE } from '@shared/novelOutline'
-import { entryPath, flatScenes, scenePath } from '../lib/outlineOps'
+import { entryPath, scenePath } from '../lib/outlineOps'
 import { holdFile, keepDraftOfDeleted, setProjectHooks, useEntry, useScene, type EditorStore } from './editor'
 import { currentComputer } from './link'
 import { closeUnused, createProject, holdProject, isOtherComputer, notYet, openProject, setOnScreen } from './projectUse'
@@ -447,12 +447,18 @@ export const useProject = create<ProjectStore>((set, get) => {
   }
 })
 
+/** The title of the scene in a file. (Asked for at every key typed, so no list of all scenes is made for it.) */
+function sceneTitle(outline: NovelProjectState['outline'], path: string): string | undefined {
+  for (const chapter of outline.chapters) for (const scene of chapter.scenes) if (scenePath(scene) === path) return scene.title
+  return undefined
+}
+
 /** The titles of a project and of one of its scenes or entries (and its id while it is open), as far as this phone knows them now. */
 export function titlesOf(folder: string, path: string): { project?: string; name?: string; projectId?: string } {
   const { state, projects } = useProject.getState()
   const open = state?.folder === folder ? state : null
   const project = open?.project.title ?? projects.find((p) => p.folder === folder)?.title
-  const name = open ? (flatScenes(open.outline).find((s) => scenePath(s.scene) === path)?.scene.title ?? open.bible.find((e) => entryPath(e.id) === path)?.name) : undefined
+  const name = open ? (sceneTitle(open.outline, path) ?? open.bible.find((e) => entryPath(e.id) === path)?.name) : undefined
   const projectId = open?.project.id
   return { ...(project !== undefined ? { project } : {}), ...(name !== undefined ? { name } : {}), ...(projectId !== undefined ? { projectId } : {}) }
 }

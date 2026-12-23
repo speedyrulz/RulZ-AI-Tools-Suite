@@ -1,7 +1,7 @@
 import { ArrowDown, ArrowUp, ChevronRight, Ellipsis, ListPlus, Plus, Smartphone, Sparkles, Trash2, Undo2 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import type { NovelChapter, NovelScene, SceneStatus } from '@shared/novel'
+import type { NovelChapter, NovelOutline, NovelScene, SceneStatus } from '@shared/novel'
 import { findChapter, findScene } from '@shared/novelOutline'
 import { scenePath, SCENE_STATUSES, addChapterOps, addSceneOps, chapterEdit, moveChapterOps, moveSceneOps, renameChapterEdit, renameSceneEdit, sceneEdit, setBeatsEdit, setStatusOps, statusLabel, type OutlineEdit } from '../lib/outlineOps'
 import { cn, formatNumber } from '../lib/format'
@@ -55,6 +55,65 @@ function UnsentMark({ folder, path }: { folder: string; path: string }) {
 
 const statusTone = (s: SceneStatus): 'neutral' | 'warn' | 'ok' | 'accent' => (s === 'revised' ? 'ok' : s === 'draft' ? 'accent' : s === 'beats' ? 'warn' : 'neutral')
 
+/**
+ * The rows of the outline. Apart from the sheet, which holds what is typed in the fields over it: a book has a thousand
+ * rows, and they are not drawn again for every key.
+ */
+const ChapterList = memo(function ChapterList({
+  outline,
+  words,
+  folder,
+  sceneId,
+  fromCopy,
+  onPick,
+  onMenu,
+  onAsk
+}: {
+  outline: NovelOutline
+  words: Record<string, number>
+  folder: string
+  sceneId: string | null
+  fromCopy: boolean
+  onPick: (id: string) => void
+  onMenu: (menu: Menu) => void
+  onAsk: (ask: Ask) => void
+}) {
+  return outline.chapters.map((chapter, ci) => (
+    <section key={chapter.id} className="rounded-2xl border border-border bg-panel p-1.5">
+      <div className="flex items-center">
+        <button className="min-w-0 flex-1 rounded-xl px-3 py-2.5 text-left active:bg-hover disabled:pointer-events-none" disabled={fromCopy} onClick={() => onMenu({ kind: 'chapter', id: chapter.id })}>
+          <div className="truncate text-[16px] font-medium">
+            {ci + 1}. {chapter.title}
+          </div>
+          {(chapter.act || chapter.summary) && <div className="truncate text-[12.5px] text-faint">{[chapter.act, chapter.summary].filter(Boolean).join(' · ')}</div>}
+        </button>
+        <IconButton label={`Options for ${chapter.title}`} disabled={fromCopy} onClick={() => onMenu({ kind: 'chapter', id: chapter.id })}>
+          <Ellipsis size={18} />
+        </IconButton>
+      </div>
+      {chapter.scenes.map((scene) => (
+        <div key={scene.id} className={cn('flex items-center rounded-xl', scene.id === sceneId && 'bg-accent-soft')}>
+          <button className="flex min-w-0 flex-1 items-center gap-2 px-3 py-2.5 text-left active:bg-hover" onClick={() => onPick(scene.id)}>
+            <ChevronRight size={15} className="shrink-0 text-faint" />
+            <span className="min-w-0 flex-1 truncate text-[15px]">{scene.title}</span>
+            <UnsentMark folder={folder} path={scenePath(scene)} />
+            <span className="shrink-0 text-[12px] text-faint">{formatNumber(words[scenePath(scene)] ?? 0)} w</span>
+            <Badge tone={statusTone(scene.status)}>{statusLabel(scene.status)}</Badge>
+          </button>
+          <IconButton label={`Options for ${scene.title}`} disabled={fromCopy} onClick={() => onMenu({ kind: 'scene', id: scene.id })}>
+            <Ellipsis size={18} />
+          </IconButton>
+        </div>
+      ))}
+      <div className="px-1 pt-0.5 pb-1">
+        <Button size="sm" variant="ghost" disabled={fromCopy} onClick={() => onAsk({ kind: 'new-scene', chapterId: chapter.id, value: '' })}>
+          <ListPlus size={15} /> Add a scene
+        </Button>
+      </div>
+    </section>
+  ))
+})
+
 /** The chapters and scenes of the open project: pick a scene to write, and change the outline. */
 export function OutlineSheet() {
   const open = useUi((s) => s.outlineOpen)
@@ -71,13 +130,16 @@ export function OutlineSheet() {
   const [trashOpen, setTrashOpen] = useState(false)
   // One edit at a time: a second tap or Enter while the first is in flight would send the same change again.
   const sending = useRef(false)
+  const pick = useCallback(
+    (id: string): void => {
+      setScene(id)
+      setOpen(false)
+    },
+    [setScene, setOpen]
+  )
   if (!state) return null
   const { outline } = state
 
-  const pick = (id: string): void => {
-    setScene(id)
-    setOpen(false)
-  }
   const run = async (ops: OutlineEdit['ops'] | null): Promise<boolean> => (ops ? patch(ops) : false)
   const sceneOf = (id: string): NovelScene | undefined => outline.chapters.flatMap((c) => c.scenes).find((s) => s.id === id)
   const chapterOf = (id: string): NovelChapter | undefined => outline.chapters.find((c) => c.id === id)
@@ -175,40 +237,7 @@ export function OutlineSheet() {
           {fromCopy && <WhyOff className="px-2">{needsComputerLine('outline')}</WhyOff>}
           {state.blocked && <p className="rounded-lg border border-danger-border bg-danger-bg p-3 text-[14px] text-danger-text">The computer couldn’t read this project’s files ({state.blocked}). It is read-only until that is fixed there.</p>}
           {outline.chapters.length === 0 && <p className="px-2 py-8 text-center text-[14px] text-faint">No chapters yet. Add one, or plan them with the AI.</p>}
-          {outline.chapters.map((chapter, ci) => (
-            <section key={chapter.id} className="rounded-2xl border border-border bg-panel p-1.5">
-              <div className="flex items-center">
-                <button className="min-w-0 flex-1 rounded-xl px-3 py-2.5 text-left active:bg-hover disabled:pointer-events-none" disabled={fromCopy} onClick={() => setMenu({ kind: 'chapter', id: chapter.id })}>
-                  <div className="truncate text-[16px] font-medium">
-                    {ci + 1}. {chapter.title}
-                  </div>
-                  {(chapter.act || chapter.summary) && <div className="truncate text-[12.5px] text-faint">{[chapter.act, chapter.summary].filter(Boolean).join(' · ')}</div>}
-                </button>
-                <IconButton label={`Options for ${chapter.title}`} disabled={fromCopy} onClick={() => setMenu({ kind: 'chapter', id: chapter.id })}>
-                  <Ellipsis size={18} />
-                </IconButton>
-              </div>
-              {chapter.scenes.map((scene) => (
-                <div key={scene.id} className={cn('flex items-center rounded-xl', scene.id === sceneId && 'bg-accent-soft')}>
-                  <button className="flex min-w-0 flex-1 items-center gap-2 px-3 py-2.5 text-left active:bg-hover" onClick={() => pick(scene.id)}>
-                    <ChevronRight size={15} className="shrink-0 text-faint" />
-                    <span className="min-w-0 flex-1 truncate text-[15px]">{scene.title}</span>
-                    <UnsentMark folder={state.folder} path={scenePath(scene)} />
-                    <span className="shrink-0 text-[12px] text-faint">{formatNumber(state.words[scenePath(scene)] ?? 0)} w</span>
-                    <Badge tone={statusTone(scene.status)}>{statusLabel(scene.status)}</Badge>
-                  </button>
-                  <IconButton label={`Options for ${scene.title}`} disabled={fromCopy} onClick={() => setMenu({ kind: 'scene', id: scene.id })}>
-                    <Ellipsis size={18} />
-                  </IconButton>
-                </div>
-              ))}
-              <div className="px-1 pt-0.5 pb-1">
-                <Button size="sm" variant="ghost" disabled={fromCopy} onClick={() => setAsk({ kind: 'new-scene', chapterId: chapter.id, value: '' })}>
-                  <ListPlus size={15} /> Add a scene
-                </Button>
-              </div>
-            </section>
-          ))}
+          <ChapterList outline={outline} words={state.words} folder={state.folder} sceneId={sceneId} fromCopy={fromCopy} onPick={pick} onMenu={setMenu} onAsk={setAsk} />
           {state.missing.length > 0 && <p className="px-2 text-[12.5px] text-warn">Missing on the computer: {state.missing.join(', ')}.</p>}
           {state.orphans.length > 0 && <p className="px-2 text-[12.5px] text-faint">Not in the outline: {state.orphans.join(', ')}. Add them on the computer.</p>}
         </div>

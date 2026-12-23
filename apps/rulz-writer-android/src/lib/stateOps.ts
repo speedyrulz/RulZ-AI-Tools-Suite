@@ -1,5 +1,5 @@
 import type { BibleEntry, NovelProjectState, StateFact, StateKind, StateOp } from '@shared/novel'
-import { factsAtScene, stateAfter, stateBefore } from '@shared/novelState'
+import { factsAtScene, stateAfter } from '@shared/novelState'
 
 // Tracked state (state.json) for the scene being written, and the manual edits the phone offers.
 
@@ -17,8 +17,6 @@ export function kindLabel(kind: StateKind): string {
 }
 
 export interface SceneFacts {
-  /** True at the start of the scene. */
-  before: StateFact[]
   /** Recorded from this scene on. */
   added: StateFact[]
   /** Ended at this scene. */
@@ -32,7 +30,6 @@ export function factsForScene(state: NovelProjectState, sceneId: string): SceneF
   const facts = state.state.facts
   const { added, ended } = factsAtScene(facts, sceneId)
   return {
-    before: stateBefore(facts, sceneId, state.outline, state.bible),
     added,
     ended,
     after: stateAfter(facts, sceneId, state.outline, state.bible)

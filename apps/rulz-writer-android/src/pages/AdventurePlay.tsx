@@ -107,7 +107,7 @@ export function AdventurePlay() {
             </button>
           )}
           {path.map((passage, index) => (
-            <PassageCard key={passage.id} node={passage} next={path[index + 1]?.input} onMenu={() => setMenu(passage.id)} />
+            <PassageCard key={passage.id} node={passage} next={path[index + 1]?.input} onMenu={setMenu} />
           ))}
           {active && <JobStatus job={active} onStop={stop} />}
           {node && (

@@ -22,7 +22,6 @@ from .common import (OnceGuard, await_dialog, browse_url, confirm, delete_when_h
 
 # What the user collected to send together (lives as long as the app runs).
 BASKET: list[vast.Source] = []
-_info: dict = {'conn': None, 'info': None, 'at': 0.0}
 # Command prompt history and each instance's current folder (as long as the app runs).
 SHELL: dict = {'history': [], 'cwd': {}}
 
@@ -63,6 +62,7 @@ async def gather_in(element: ui.element, *coros) -> list:
 
 
 ACTIVE_STATES = {'running', 'installing', 'starting', 'queued'}
+FOLLOWED_LIST_SECONDS = 30.0  # how old the transfer list may get while a Follow reports every running transfer
 
 
 def transfer_shape(st: dict) -> tuple:
@@ -101,16 +101,27 @@ def with_live(jobs: list[dict], conn: vast.Conn | None) -> list[dict]:
     return out
 
 
+def all_followed(jobs: list[dict], conn: vast.Conn | None) -> bool:
+    """Whether a running Follow reports everything the page would learn about the running ``jobs`` by reading the list
+    again: the same run, in the same state, with the same failed files (which ``with_live`` does not overlay)."""
+    for st in jobs:
+        if st.get('state') in ACTIVE_STATES:
+            live = vast.watched_status(conn, st.get('id') or '')
+            if not live or not live.get('spawned') or live.get('spawned') != st.get('spawned') \
+                    or live.get('state') != st.get('state') or (live.get('failed') or []) != (st.get('failed') or []):
+                return False
+    return True
+
+
 def transfer_progress(st: dict) -> float:
     total = st.get('bytes_total') or 0
-    done = (st.get('bytes_done') or 0) + (st.get('partial') or 0)
-    return min(1.0, done / total) if total else 0.0
+    return min(1.0, _done_bytes(st) / total) if total else 0.0
 
 
 def transfer_line(st: dict) -> str:
     s = st.get('state') or '?'
     total = st.get('bytes_total') or 0
-    done = (st.get('bytes_done') or 0) + (st.get('partial') or 0)
+    done = _done_bytes(st)
     bits = [f'{st.get("files_done", 0)}/{st.get("files_total", 0)} files',
             f'{hub.human_size(done)} of {hub.human_size(total)}' if total else '']
     if s == 'running' and (st.get('speed') or 0) > 1024:
@@ -276,22 +287,13 @@ def transfers_elsewhere(shown: vast.Conn | None, now: vast.Conn | None) -> str:
     return f'Another tab attached {now.title}: reload the page to see its transfers.'
 
 
-def _info_key(conn: vast.Conn) -> tuple:
-    return conn.instance_id, conn.host, conn.port, conn.user
-
-
-async def instance_info(force: bool = False, conn: vast.Conn | None = None) -> dict | None:
-    """An instance's info (folders worth a click, disk...), cached for a minute: ``conn``'s (a dialog's own), else the
-    attached one's."""
+async def instance_info(conn: vast.Conn | None = None) -> dict | None:
+    """An instance's info (folders worth a click, disk...), read now: ``conn``'s (a dialog's own), else the attached
+    one's."""
     conn = conn or vast.attached()
     if not conn:
         return None
-    key = _info_key(conn)
-    if not force and _info['conn'] == key and _info['info'] and time.time() - _info['at'] < 60:
-        return _info['info']
-    info = await run.io_bound(lambda: vast.Remote(conn).call('info', timeout=60))
-    _info.update(conn=key, info=info, at=time.time())
-    return info
+    return await run.io_bound(lambda: vast.Remote(conn).call('info', timeout=60))
 
 
 # --------------------------------------------------------------------------------------------------
@@ -566,7 +568,7 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
         replan()  # the example line shows the folder in the box, not the one before it was edited
         state['space_ticket'] = state.get('space_ticket', 0) + 1
         ticket = state['space_ticket']
-        path = (dest.value or '').strip()
+        path = state['space_path'] = (dest.value or '').strip()
         if not path:
             free_label.text = ''
             return
@@ -575,17 +577,28 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
         except Exception as e:  # noqa: BLE001
             if dialog.is_deleted:
                 return
-            if ticket == state['space_ticket'] and path == (dest.value or '').strip():
+            if ticket != state['space_ticket']:
+                return
+            state['space_path'] = None  # leaving the box again tries again
+            if path == (dest.value or '').strip():
                 free_label.text = f'Could not check the space there: {error_text(e, vast.attached())}'
             return
-        if dialog.is_deleted or ticket != state['space_ticket'] or path != (dest.value or '').strip():
+        if dialog.is_deleted or ticket != state['space_ticket']:
+            return
+        if path != (dest.value or '').strip():
+            state['space_path'] = None  # not shown, so not checked either
             return
         state['free'] = r.get('free')
         free_label.text = (f'{hub.human_size(r["free"])} free there' if r.get('free') is not None else '') + \
             ('' if r.get('exists') else '  (the folder is created)')
         update_warning()
 
-    dest.on('blur', check_space)
+    async def on_blur() -> None:
+        # Each check is an ssh login: not for a click in and out of a box whose folder was checked. Enter always checks.
+        if (dest.value or '').strip() != state.get('space_path'):
+            await check_space()
+
+    dest.on('blur', on_blur)
     dest.on('keydown.enter', check_space)
 
     def update_warning() -> None:
@@ -690,11 +703,11 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
 
     async def load() -> None:
         async def info() -> None:
-            # Read afresh: the cache (up to a minute old, filled by Attach and Test) would show old free space and
-            # running transfers. The rest of the dialog does not wait for it.
+            # Read afresh, not taken from Attach or Test: free space and running transfers change. The rest of the
+            # dialog does not wait for it.
             inst_note.text = 'Checking the instance...'
             try:
-                state['info'] = await instance_info(force=True, conn=conn)
+                state['info'] = await instance_info(conn)
             except Exception as e:  # noqa: BLE001
                 state['info_done'] = True
                 update_warning()
@@ -844,7 +857,8 @@ async def vast_page() -> None:
     # and the page's start, change it; the transfer list and the command prompt belong to it. Another tab attaching a
     # different instance does not move them (they say so instead).
     # inst_error: what the instance list says instead of instances ('' = the listing worked, None = not listed yet)
-    state: dict = {'instances': [], 'inst_error': None, 'inst_ticket': 0, 'jobs': [], 'jobs_ticket': 0, 'search_ticket': 0, 'shown': None}
+    state: dict = {'instances': [], 'inst_error': None, 'inst_ticket': 0, 'jobs': [],
+                   'jobs_at': float('-inf'), 'jobs_ticket': 0, 'search_ticket': 0, 'shown': None}
     once = OnceGuard()  # a double click on Connect, Test or Attach must connect (and ask) once
 
     with frame('vast') as look:
@@ -1081,7 +1095,7 @@ async def vast_page() -> None:
         conn = vast.attached()
         if conn:
             try:
-                info, error = await instance_info(force=True, conn=conn), None
+                info, error = await instance_info(conn), None
             except Exception as e:  # noqa: BLE001
                 info, error = None, e
             now = vast.attached()
@@ -1112,7 +1126,6 @@ async def vast_page() -> None:
         vast.save_attached(None)
         state['jobs_ticket'] += 1
         state['jobs'] = []
-        _info.update(conn=None, info=None)
         render_attached(None)
         render_instances()
         render_jobs()
@@ -1187,7 +1200,6 @@ async def vast_page() -> None:
                 await attach(inst)
             return
         n.dismiss()
-        _info.update(conn=_info_key(conn), info=info, at=time.time())
         notify_ok(f'Attached {inst.title} ({conn.route} route)')
         render_attached(conn, info)
         render_instances()
@@ -1217,7 +1229,6 @@ async def vast_page() -> None:
                 await attach_manual(conn)  # the same address again, not whatever the box holds now
             return
         n.dismiss()
-        _info.update(conn=_info_key(conn), info=info, at=time.time())
         notify_ok(f'Attached {conn.title}')
         render_attached(conn, info)
         render_instances()
@@ -1387,13 +1398,15 @@ async def vast_page() -> None:
         try:
             r = await run.io_bound(lambda: vast.shared_jobs(conn, fresh=not shared))
             if ticket == state['jobs_ticket'] and not attached_elsewhere_shown():
-                state['jobs'] = r.get('jobs', [])
+                state['jobs'], state['jobs_at'] = r.get('jobs', []), time.monotonic()
                 render_jobs()
         except Exception as e:  # noqa: BLE001
             # Not when another tab reconnected the instance at a new address meanwhile: the error came from the old
             # one (maybe another rental by now) and is stale; the next refresh uses the new address. Except a changed
             # host key at the new address itself (this call moved the instance there): drawn for the new address.
             now = vast.attached()
+            if ticket == state['jobs_ticket']:
+                state['jobs_at'] = float('-inf')  # the next refresh reads the list again, also while all are followed
             if ticket == state['jobs_ticket'] and not attached_elsewhere_shown() \
                     and (vast.same_address(conn, now) or key_changed_at(e, now)):
                 render_jobs(error_text(e, now))
@@ -1616,6 +1629,12 @@ async def vast_page() -> None:
         if state.get('jobs_inflight') is not None and state['jobs_inflight'] == state['jobs_ticket']:
             return  # a slow instance: do not stack a new ssh call every 5 s behind the one still running
         if any(j.get('state') in ACTIVE_STATES for j in state['jobs']):
+            # Each reading of the list is an ssh login. While a Follow reports every running transfer (show_live shows
+            # it), once in a while is enough: for a transfer someone started from another computer.
+            if time.monotonic() - state['jobs_at'] < FOLLOWED_LIST_SECONDS \
+                    and all_followed(state['jobs'], state.get('jobs_conn')):
+                attached_elsewhere_shown()
+                return
             await load_jobs(shared=True)
 
     async def init() -> None:

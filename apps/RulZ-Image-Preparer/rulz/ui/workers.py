@@ -74,14 +74,16 @@ class ThumbLoad(QRunnable):
         self.item, self.emitter, self.side = item, emitter, side
 
     def run(self):
-        if self.item.removed:
+        item, emitter = self.item, self.emitter
+        self.item = self.emitter = None  # as in RenderThumb: PySide6 may never free this job
+        if item.removed:
             return
         try:
-            img = imageio.shrink(imageio.load(self.item.path, self.side), self.side)
+            img = imageio.shrink(imageio.load(item.path, self.side), self.side)
             result = imageio.to_8bit(img)
         except Exception as e:  # noqa: BLE001 - reported on the card
             result = e
-        self.emitter.done.emit(self.item, result)
+        emitter.done.emit(item, result)
 
 
 class FullLoad(QRunnable):
@@ -103,7 +105,9 @@ class FullLoad(QRunnable):
 
 
 class Process(QRunnable):
-    """The editor's full-size preview. Emits (QImage of the result, cache): pass the cache to the next Process
+    """The editor's full-size preview. Emits (QImage of the result, cache), with None for the QImage when the settings
+    change nothing: the view shows the original's own picture then, instead of a second copy of it (96 MB for a
+    24 MP photo, and every photo opened with the sliders at 0 made one). Pass the cache to the next Process
     of the same picture, so moving only the color noise or detail slider skips the JPEG and shadow steps."""
 
     def __init__(self, key, img: np.ndarray, settings: dict, mode: str, emitter: _Emitter,
@@ -115,7 +119,7 @@ class Process(QRunnable):
     def run(self):
         try:
             img, cache = process_cached(self.img, self.settings, self.mode, self.shadow, self.cache)
-            result = (imageio.to_qimage(img), cache)
+            result = (None if img is self.img else imageio.to_qimage(img), cache)
         except Exception as e:  # noqa: BLE001
             result = e
         self.cache = self.img = None

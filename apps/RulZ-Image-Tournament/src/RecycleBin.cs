@@ -24,7 +24,7 @@ namespace RulZ.ImageTournament
             string full = Path.GetFullPath(path);
             IShellItem item;
             Guid iid = typeof(IShellItem).GUID;
-            int hr = SHCreateItemFromParsingName(full, IntPtr.Zero, ref iid, out item);
+            int hr = NativeMethods.SHCreateItemFromParsingName(full, IntPtr.Zero, ref iid, out item);
             if (hr != S_OK) throw new IOException("Windows couldn't find the file to recycle it (error 0x" + hr.ToString("X8") + ").");
 
             var op = (IFileOperation)new FileOperationRCW();
@@ -81,9 +81,6 @@ namespace RulZ.ImageTournament
             public int ResumeTimer() { return S_OK; }
         }
 
-        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
-        static extern int SHCreateItemFromParsingName(string path, IntPtr pbc, ref Guid riid, out IShellItem item);
-
         [ComImport, Guid("3ad05575-8857-4850-9277-11b85bdb8e09")]
         class FileOperationRCW { }
 
@@ -133,16 +130,6 @@ namespace RulZ.ImageTournament
             [PreserveSig] int ResetTimer();
             [PreserveSig] int PauseTimer();
             [PreserveSig] int ResumeTimer();
-        }
-
-        [ComImport, Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        interface IShellItem
-        {
-            void BindToHandler(IntPtr pbc, ref Guid bhid, ref Guid riid, out IntPtr ppv);
-            void GetParent(out IShellItem parent);
-            void GetDisplayName(uint sigdn, out IntPtr name);
-            void GetAttributes(uint mask, out uint attributes);
-            void Compare(IShellItem other, uint hint, out int order);
         }
     }
 }

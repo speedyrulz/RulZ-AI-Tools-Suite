@@ -1,7 +1,5 @@
 using System;
 using System.Drawing;
-using System.Drawing.Drawing2D;
-using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace RulZ.ImageTournament
@@ -49,7 +47,7 @@ namespace RulZ.ImageTournament
                 WordWrap = true,
                 ScrollBars = ScrollBars.None,
             };
-            _close = new NButton { Kind = NKind.Ghost, Size96 = 40, Icon = "x", IconOnly = true, Tip = "Close", DialogResult = DialogResult.Cancel };
+            _close = new NButton { Kind = NKind.Ghost, Size96 = 40, Icon = "x", IconOnly = true, Tip = "Close" };
 
             bool yesNo = n.Buttons == MessageBoxButtons.YesNo;
             _yes = new NButton
@@ -125,17 +123,10 @@ namespace RulZ.ImageTournament
             }
         }
 
-        [DllImport("dwmapi.dll")]
-        static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
-
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            // Rounded corners on Windows 11 (DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND); ignored elsewhere.
-            int round = 2;
-            try { DwmSetWindowAttribute(Handle, 33, ref round, sizeof(int)); }
-            catch (DllNotFoundException) { }
-            catch (EntryPointNotFoundException) { }
+            NativeMethods.RoundCorners(Handle);
         }
 
         protected override void OnShown(EventArgs e)

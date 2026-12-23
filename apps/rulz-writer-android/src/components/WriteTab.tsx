@@ -1,8 +1,9 @@
 import { ChevronLeft, ChevronRight, History, ListTree, Redo2, Smartphone, Sparkles, Undo2, Volume2 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { findScene } from '@shared/novelOutline'
 import { wordCount } from '@shared/novelText'
+import { copyText } from '../lib/clipboard'
 import { cn, formatNumber } from '../lib/format'
 import { neighbourScene, scenePath } from '../lib/outlineOps'
 import { NO_VOICE_MESSAGE, startReading, textToRead } from '../lib/speech'
@@ -18,7 +19,6 @@ import { HistorySheet } from './HistorySheet'
 import { JobsPill } from './JobCards'
 import { ReadAloud } from './ReadAloud'
 import { WhyOff } from './NeedsComputer'
-import { copyText } from './WaitingTexts'
 import { Button, Field, IconButton, Sheet, Textarea } from './ui'
 
 let lastAlternatives = 1
@@ -33,6 +33,12 @@ type SceneSnapshot = EditorSnapshot & { folder: string; path: string }
 export function snapshotNow(snap: SceneSnapshot, b: { folder: string; path: string; text: string; baseHash: string } | null): EditorSnapshot | null {
   if (!b || b.folder !== snap.folder || b.path !== snap.path || b.text !== snap.text) return null
   return { ...snap, baseHash: b.baseHash }
+}
+
+/** The words of a text. Counted a moment after the key is on screen, and only when the text is another one. */
+function WordCount({ text }: { text: string }) {
+  const counted = useDeferredValue(text)
+  return useMemo(() => formatNumber(wordCount(counted)), [counted])
 }
 
 /** The scene editor with the AI actions under it. */
@@ -112,7 +118,7 @@ export function WriteTab() {
         <div className="min-w-0 flex-1">
           <div className="truncate text-[16px] font-medium">{scene.title}</div>
           <div className="truncate text-[12.5px] text-faint">
-            {chapter.title} · {formatNumber(wordCount(buffer?.text ?? ''))} words
+            {chapter.title} · <WordCount text={buffer?.text ?? ''} /> words
             {scene.targetWords ? ` of about ${formatNumber(scene.targetWords)}` : ''}
           </div>
         </div>

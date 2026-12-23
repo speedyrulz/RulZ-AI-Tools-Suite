@@ -35,6 +35,7 @@ type W = {
   linked: string
   invoke: (channel: string, args: unknown[]) => Promise<unknown>
   savePref: (key: string, value: unknown) => Promise<boolean>
+  removePref: (key: string) => Promise<boolean>
   loadPref: (key: string, fallback: unknown) => unknown
   onState: (fn: (s: { kind: string }) => void) => void
   on: (fn: (c: unknown) => void) => void
@@ -44,7 +45,8 @@ const h = vi.hoisted(() => ({ w: null as unknown as W }))
 vi.mock('../src/lib/native', () => ({
   isNative: false,
   loadPref: async (key: string, fallback: unknown) => h.w.loadPref(key, fallback),
-  savePref: (key: string, value: unknown) => h.w.savePref(key, value)
+  savePref: (key: string, value: unknown) => h.w.savePref(key, value),
+  removePref: (key: string) => h.w.removePref(key)
 }))
 vi.mock('sonner', () => ({ toast: { error: () => undefined, success: () => undefined } }))
 vi.mock('../src/stores/link', () => ({
@@ -181,7 +183,8 @@ class Sim {
   eventListeners: ((c: unknown) => void)[] = []
   requests: Req[] = []
   prefs: Record<string, string> = {}
-  prefOps: { key: string; raw: string; resolve: (ok: boolean) => void }[] = []
+  /** `raw` null: the key is removed. */
+  prefOps: { key: string; raw: string | null; resolve: (ok: boolean) => void }[] = []
   runs: Run[] = []
   /** The run the app is doing now (requests it sends are tagged with it). */
   activeRun: Run | null = null
@@ -232,6 +235,11 @@ class Sim {
   savePref = (key: string, value: unknown): Promise<boolean> => {
     const raw = JSON.stringify(value)
     return new Promise((resolve) => this.prefOps.push({ key, raw, resolve }))
+  }
+  removePref = (key: string): Promise<boolean> => new Promise((resolve) => this.prefOps.push({ key, raw: null, resolve }))
+  keep(op: { key: string; raw: string | null }): void {
+    if (op.raw === null) delete this.prefs[op.key]
+    else this.prefs[op.key] = op.raw
   }
   onState = (fn: (s: { kind: string }) => void): void => void this.stateListeners.push(fn)
   on = (fn: (c: unknown) => void): void => void this.eventListeners.push(fn)
@@ -367,7 +375,7 @@ class Sim {
   prefOne(ok = true): boolean {
     const op = this.prefOps.shift()
     if (!op) return false
-    if (ok) this.prefs[op.key] = op.raw
+    if (ok) this.keep(op)
     else this.note(`  pref ${op.key} failed`)
     op.resolve(ok)
     return true
@@ -376,7 +384,7 @@ class Sim {
   settling(): boolean {
     const op = this.prefOps[0]
     const open = (raw: string | undefined): number => (raw?.match(/"state":"(sending|written|unknown)"/g) ?? []).length
-    return op?.key === 'searchReplace' && open(op.raw) < open(this.prefs.searchReplace)
+    return op?.key === 'searchReplace' && open(op.raw ?? '') < open(this.prefs.searchReplace)
   }
   disconnect(dead = false): void {
     for (const r of [...this.requests]) {
@@ -773,7 +781,7 @@ async function runOnce(seed: number, steps: number): Promise<string | null> {
       }
       case 'kill': {
         const keep = Math.floor(sim.rnd() * (sim.prefOps.length + 1))
-        for (const p of sim.prefOps.slice(0, keep)) sim.prefs[p.key] = p.raw
+        for (const p of sim.prefOps.slice(0, keep)) sim.keep(p)
         sim.prefOps = []
         sim.disconnect(true)
         for (const r of sim.runs) if (r.status === 'running') r.status = 'killed'

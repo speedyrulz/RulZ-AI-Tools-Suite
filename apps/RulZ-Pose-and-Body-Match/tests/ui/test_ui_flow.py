@@ -519,14 +519,11 @@ def test_engine_change_clears_the_results_and_searches_again(qapp, tmp_path, rea
     search(qapp, window, make_fake_image(tmp_path / "query.png", 30))
     engine = window.engines[0]
     calls = engine.analyse_calls
-    window.open_settings()
-    dialog = window.settings_dialog
-    dialog.idle_spin.setValue(9)
-    dialog.apply_button.click()
+    window._use_card(CARDS[1].name, None)  # another card: a new engine (a new idle time alone is not)
     assert window._analysis is None and window.results.model.rowCount() == 0  # nothing of the old engine stays
     pump(qapp, lambda: window.results.model.rowCount() > 0, what="the new results")
     assert engine.analyse_calls == calls + 1  # the input was analysed again
-    assert window.idle_minutes == 9
+    assert window.device == CARDS[1].name
 
 
 def test_settings_dialog_applies_and_saves(qapp, tmp_path, build, monkeypatch):

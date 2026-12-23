@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { WritingJob } from '../src/shared/phone'
 import { checkAccept, mergeSticky, pickAlt, STALE_MESSAGE, WRONG_SCENE_MESSAGE } from '../src/lib/accept'
 import { alertForJob, statusLine } from '../src/lib/alerts'
-import { isRunning, jobLine, jobsOf, newlyFinished, reduceJobs, runningJob, type JobMap } from '../src/lib/jobs'
+import { isRunning, jobLine, jobsOf, newlyFinished, reduceJobs, type JobMap } from '../src/lib/jobs'
 
 function job(id: string, extra: Partial<WritingJob> = {}): WritingJob {
   return {
@@ -62,10 +62,9 @@ describe('job store reducer', () => {
     expect(reduceJobs(s, { type: 'clear' })).toEqual({})
   })
 
-  it('lists a project’s jobs newest first and finds the running one', () => {
+  it('lists a project’s jobs newest first and tells which is running', () => {
     const s: JobMap = { a: job('a', { startedAt: 1, status: 'done' }), b: job('b', { startedAt: 3, status: 'writing' }), c: job('c', { startedAt: 2, folder: 'G' }) }
     expect(jobsOf(s, 'F').map((j) => j.id)).toEqual(['b', 'a'])
-    expect(runningJob(s, 'F')?.id).toBe('b')
     expect(isRunning(s.a)).toBe(false)
   })
 

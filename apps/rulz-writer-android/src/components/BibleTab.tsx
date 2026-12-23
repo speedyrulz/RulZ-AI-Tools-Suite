@@ -1,7 +1,8 @@
 import { MessagesSquare, Plus, Redo2, Trash2, Undo2 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import type { BibleEntry, BibleKind } from '@shared/novel'
+import { untouched } from '../lib/autosave'
 import { entryPath, stillOpenAfterRefusal } from '../lib/outlineOps'
 import { errorMessage } from '../lib/format'
 import { link } from '../lib/remote'
@@ -135,12 +136,21 @@ function EntrySheet({ id, onClose, onStillOpen }: { id: string | null; onClose: 
   const setCharacter = useUi((s) => s.setCharacter)
   const setTab = useUi((s) => s.setTab)
 
+  /** The hash the entry's file was opened with; null when that is not known (it was open already, or is not yet). */
+  const opened = useRef<string | null>(null)
+
   useEffect(() => {
+    opened.current = null
     if (!id || !state) return
     const { folder } = state
     let shown = true
+    const wasOpen = useEntry.getState().buffer?.path === entryPath(id)
     void useEntry.getState().open(folder, entryPath(id)).then((ok) => {
-      if (ok) return
+      if (ok) {
+        const b = useEntry.getState().buffer
+        if (shown && !wasOpen && b?.path === entryPath(id)) opened.current = b.baseHash
+        return
+      }
       // (An entry stays open when the tab was left without closing its sheet, by a pairing link for example.)
       const entries = (useProject.getState().state?.bible ?? []).map((e) => ({ id: e.id, path: entryPath(e.id) }))
       const still = stillOpenAfterRefusal(entries, { folder, id }, shown ? id : null, useEntry.getState().buffer)
@@ -154,11 +164,12 @@ function EntrySheet({ id, onClose, onStillOpen }: { id: string | null; onClose: 
   }, [id])
 
   const close = async (): Promise<boolean> => {
+    const same = id !== null && !useProject.getState().fromCopy && untouched(useEntry.getState().buffer, entryPath(id), opened.current)
     // Stays open while a conflict waits for an answer: its sheet is shown instead.
     if (!(await useEntry.getState().leave())) return false
     onClose()
-    // The list shows names and flags from the file, which may have changed.
-    void useProject.getState().reopen()
+    // The list shows names and flags from the file, which may have changed (not when it was only read).
+    if (!same) void useProject.getState().reopen()
     return true
   }
 

@@ -2,6 +2,7 @@ using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using System.Linq;
 using System.Windows.Forms;
 
 namespace RulZ.ImageTournament
@@ -26,6 +27,12 @@ namespace RulZ.ImageTournament
         Font _big = Theme.Font(16f);
         Font _banner = Theme.Font(20f, FontStyle.Bold);
         bool _comfortable; // the new look: larger text (nothing under 14px) and rounded boxes
+
+        // The images as last drawn in high quality, and what they were drawn from. Drawing them takes most of a repaint
+        // (40 ms in a small window, many times that on a 4K screen), so what only changes on top of them (the "Loading…"
+        // pill, the drop hint) is drawn over this copy.
+        Bitmap _still;
+        object[] _stillOf;
 
         LoadedImage _left, _right;
         string _message = "", _bannerText;
@@ -99,6 +106,7 @@ namespace RulZ.ImageTournament
         public void ShowMessage(string message)
         {
             _left = _right = null;
+            DropStill();
             _bannerText = null;
             _message = message;
             _loading = false;
@@ -127,6 +135,7 @@ namespace RulZ.ImageTournament
 
         public void ResetView()
         {
+            if (_zoom == 1f && _center == new PointF(0.5f, 0.5f)) return;
             _zoom = 1f;
             _center = new PointF(0.5f, 0.5f);
             Invalidate();
@@ -298,36 +307,82 @@ namespace RulZ.ImageTournament
 
             if (_left == null)
                 DrawMessage(g);
-            else if (!IsPair)
-            {
-                DrawImage(g, _left, ClientRectangle, ClientRectangle);
-                DrawLabel(g, _left, ClientRectangle, null, false);
-            }
             else
             {
+                bool pictures = _left.Bitmap != null || IsPair && _right.Bitmap != null; // not just "Couldn't open this image"
+                if (_fast || !pictures || !DrawStill(g)) DrawImages(g);
                 Rectangle a, b;
                 GetPanes(out a, out b);
-                if (_mode == ViewMode.SideBySide)
-                {
-                    DrawImage(g, _left, a, a);
-                    DrawImage(g, _right, b, b);
-                    DrawLabel(g, _left, a, "LEFT", false);
-                    DrawLabel(g, _right, b, "RIGHT", false);
-                }
+                if (!IsPair) DrawLabel(g, _left, a, null, false);
                 else
                 {
-                    int x = DividerX;
-                    DrawImage(g, _left, a, new Rectangle(a.X, a.Y, x - a.X, a.Height));
-                    DrawImage(g, _right, b, new Rectangle(x, b.Y, b.Right - x, b.Height));
-                    DrawDivider(g, x);
+                    bool split = _mode == ViewMode.Split;
+                    if (split) DrawDivider(g, DividerX);
                     DrawLabel(g, _left, a, "LEFT", false);
-                    DrawLabel(g, _right, b, "RIGHT", true);
+                    DrawLabel(g, _right, b, "RIGHT", split);
                 }
             }
 
             if (_bannerText != null) DrawBanner(g);
             if (_loading) DrawPill(g, "Loading…", _bold, Theme.Text, ClientSize.Height / 2);
             if (_dropHint) DrawDropHint(g);
+        }
+
+        void DrawImages(Graphics g)
+        {
+            Rectangle a, b;
+            GetPanes(out a, out b);
+            if (!IsPair) DrawImage(g, _left, a, a);
+            else if (_mode == ViewMode.SideBySide)
+            {
+                DrawImage(g, _left, a, a);
+                DrawImage(g, _right, b, b);
+            }
+            else
+            {
+                int x = DividerX;
+                DrawImage(g, _left, a, new Rectangle(a.X, a.Y, x - a.X, a.Height));
+                DrawImage(g, _right, b, new Rectangle(x, b.Y, b.Right - x, b.Height));
+            }
+        }
+
+        // Draws the images from _still, which is drawn again first if anything they depend on has changed. False if there
+        // is no memory for it.
+        bool DrawStill(Graphics g)
+        {
+            Size size = ClientSize;
+            if (size.Width <= 0 || size.Height <= 0) return false;
+            // The palette and the font are for an image that couldn't be opened: its message is part of the picture.
+            var of = new object[] { _left, _right, _mode, _zoom, _center, _split, size, BackColor, Theme.Current, _bold };
+            if (_stillOf == null || !of.SequenceEqual(_stillOf))
+            {
+                _stillOf = null; // not valid until it is drawn
+                if (_still == null || _still.Size != size)
+                {
+                    DropStill();
+                    try { _still = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppRgb); }
+                    catch (ArgumentException) { return false; }
+                }
+                using (var s = Graphics.FromImage(_still))
+                {
+                    s.Clear(BackColor);
+                    DrawImages(s);
+                }
+                _stillOf = of;
+            }
+            g.CompositingMode = CompositingMode.SourceCopy;
+            g.InterpolationMode = InterpolationMode.NearestNeighbor;
+            g.PixelOffsetMode = PixelOffsetMode.Half; // also for the shapes drawn over the images
+            g.DrawImage(_still, ClientRectangle, 0, 0, size.Width, size.Height, GraphicsUnit.Pixel);
+            g.CompositingMode = CompositingMode.SourceOver;
+            return true;
+        }
+
+        void DropStill()
+        {
+            if (_still != null) _still.Dispose();
+            _still = null;
+            _stillOf = null;
         }
 
         void DrawImage(Graphics g, LoadedImage image, Rectangle pane, Rectangle clip)
@@ -491,6 +546,7 @@ namespace RulZ.ImageTournament
             if (disposing)
             {
                 _settle.Dispose();
+                DropStill();
                 _edgeClamp.Dispose();
                 _bold.Dispose();
                 _small.Dispose();

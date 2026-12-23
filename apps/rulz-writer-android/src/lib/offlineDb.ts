@@ -54,6 +54,12 @@ export function copyAsFile(c: FileCopy): NovelTextFile {
   return { path: c.path, text: c.text, hash: c.hash, meta: { bom: false, eol: 'lf' }, readOnly: c.readOnly, journal: null }
 }
 
+/** About how many bytes a record takes. (Turning every text of every book into JSON only for its length takes long.) */
+function sizeOf(key: string, value: unknown): number {
+  const text = (value as Partial<FileCopy> | null)?.text
+  return key.length + (typeof text === 'string' ? text.length + 100 : (JSON.stringify(value) ?? '').length)
+}
+
 /** In memory: for tests, and for what it is worth where there is no IndexedDB. */
 export function memoryDb(): OfflineDb {
   const all = new Map<string, unknown>()
@@ -71,7 +77,7 @@ export function memoryDb(): OfflineDb {
       for (const key of under(prefix)) all.delete(key)
       return true
     },
-    size: async () => [...all].reduce((n, [key, value]) => n + key.length + JSON.stringify(value).length, 0)
+    size: async () => [...all].reduce((n, [key, value]) => n + sizeOf(key, value), 0)
   }
 }
 
@@ -176,7 +182,7 @@ export function indexedDb(name = 'rulz-writer-copies'): OfflineDb {
         r.onsuccess = () => {
           const at = r.result
           if (!at) return done(n)
-          n += String(at.key).length + JSON.stringify(at.value).length
+          n += sizeOf(String(at.key), at.value)
           at.continue()
         }
       })

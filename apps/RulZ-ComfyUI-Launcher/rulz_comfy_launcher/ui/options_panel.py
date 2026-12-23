@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QLocale, Qt, Signal
 from PySide6.QtGui import QDoubleValidator, QIntValidator
-from PySide6.QtWidgets import (QCheckBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
                                QPushButton, QVBoxLayout, QWidget)
 
 from ..model import OptionState
@@ -92,14 +92,10 @@ class OptionRow(QWidget):
         grid.addWidget(self.help, 1, 0, 1, 2)
         self.help.setVisible(bool(help_text))
         self._sync_editor()
-        self._search_text = (spec.name + " " + spec.help).lower()
 
     def set_exclusive_hint(self, names: list[str]):
         if names:
             self.check.setToolTip("Only one of these can be on at a time:\n" + "\n".join([self.spec.name, *names]))
-
-    def matches(self, needle: str) -> bool:
-        return not needle or needle in self._search_text
 
     def is_on(self) -> bool:
         return self.check.isChecked()
@@ -158,6 +154,13 @@ class OptionRow(QWidget):
             self.changed.emit(self.spec.name)
 
 
+def _same_options(a: Catalog | None, b: Catalog | None) -> bool:
+    """Whether two option lists give the same rows (two installs of one ComfyUI version, for example)."""
+    if a is None or b is None:
+        return False
+    return a is b or (a.options == b.options and a.groups == b.groups)
+
+
 class OptionsPanel(QWidget):
     changed = Signal()
     refresh_requested = Signal()
@@ -168,7 +171,7 @@ class OptionsPanel(QWidget):
         self._built_catalog: Catalog | None = None   # the catalog the rows on screen were built from
         self._options: dict[str, OptionState] | None = None
         self._rows: dict[str, OptionRow] = {}              # only the rows built so far
-        self._row_order: list[str] = []
+        self._built_specs: list[OptionSpec] = []
         self._sections: dict[str, CollapsibleSection] = {}
         self._section_rows: dict[str, list[OptionRow]] = {}   # built rows of each section
         # Rows are built when their section is first opened (by the user, because an option in it
@@ -233,14 +236,18 @@ class OptionsPanel(QWidget):
         self._options = options
         if catalog is not None:
             self._catalog = catalog
-        if self._section_specs and self._catalog is self._built_catalog \
-                and [s.name for s in self._specs()] == list(self._row_order):
+        if self._section_specs and _same_options(self._catalog, self._built_catalog) \
+                and self._specs() == self._built_specs:
             # Same set of rows as before: only the ticks and values change.
+            # Another install: the sections the user opened stay open, as after a build.
+            keep = self._catalog is not self._built_catalog
+            self._built_catalog = self._catalog
+            self.source_label.setText(f"Option list: {self._catalog.label()}")
             for name, row in self._rows.items():
                 row.set_state(options.get(name) if options else None)
                 row.setEnabled(options is not None)
             for category, section in self._sections.items():
-                section.set_expanded(self._count_on(category) > 0)
+                section.set_expanded(self._count_on(category) > 0 or (keep and section.is_expanded()))
             self._update_badges()
             self._apply_filter()
             return
@@ -283,7 +290,7 @@ class OptionsPanel(QWidget):
 
         by_category: dict[str, list[OptionSpec]] = {}
         specs = self._specs()
-        self._row_order = [spec.name for spec in specs]
+        self._built_specs = specs   # not only the names: an unknown option has a value field or not
         for spec in specs:
             by_category.setdefault(spec.category, []).append(spec)
             self._spec_category[spec.name] = spec.category
@@ -377,6 +384,23 @@ class OptionsPanel(QWidget):
 
     def _apply_filter(self, *_):
         needle, only_enabled = self._filter_state()
+        # Rows added to a visible page are styled and laid out one by one, which took most of a second for a
+        # first search. So the page is hidden while rows are made, but not when a row has the keyboard focus:
+        # hiding would move it.
+        hide = ((needle or only_enabled) and self._host.isVisible()
+                and not self._host.isAncestorOf(QApplication.focusWidget())
+                and any(category not in self._built_sections
+                        and any(self._shown(spec.name, needle, only_enabled) for spec in specs)
+                        for category, specs in self._section_specs.items()))
+        if hide:
+            self._host.hide()
+        try:
+            self._filter_sections(needle, only_enabled)
+        finally:
+            if hide:
+                self._host.show()
+
+    def _filter_sections(self, needle: str, only_enabled: bool):
         any_visible = False
         for category, section in self._sections.items():
             # Decided from the specs, so a section that is not built yet can still match.

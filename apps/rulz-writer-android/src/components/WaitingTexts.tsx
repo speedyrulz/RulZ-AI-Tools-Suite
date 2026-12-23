@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { stampOf } from '../lib/capture'
 import { isEntryPath } from '../lib/autosave'
+import { copyText } from '../lib/clipboard'
 import type { Computer } from '../lib/computers'
 import { flatScenes, scenePath } from '../lib/outlineOps'
 import {
@@ -25,18 +26,6 @@ import { useLink } from '../stores/link'
 import { useProject } from '../stores/project'
 import { useUi } from '../stores/ui'
 import { Badge, Button, Sheet, Spinner } from './ui'
-
-export function copyText(text: string): void {
-  const done = navigator.clipboard?.writeText(text)
-  if (!done) {
-    toast.error('Could not copy.')
-    return
-  }
-  void done.then(
-    () => toast.success('Copied.'),
-    () => toast.error('Could not copy.')
-  )
-}
 
 /** The bible entry the Bible tab opens by itself when it is shown (a waiting text of an entry was opened from the list). */
 let wantedEntry: string | null = null

@@ -1,8 +1,11 @@
 // Undo and redo history for one open file: pure functions, so they can be tested. The history lives in memory only.
-// Each step holds a whole text (scenes are a few thousand words, and at most HISTORY_MAX steps are kept).
+// Each step holds a whole text, so the steps are limited by number and by size: a scene is a few thousand words, but a
+// file can be up to 4 MB, and a hundred of those would take all the memory a phone gives the app.
 
 /** The most steps kept; the oldest is dropped past this. */
 export const HISTORY_MAX = 100
+/** The most characters all steps together keep; the oldest are dropped past this, never the last one. */
+export const HISTORY_CHARS = 10_000_000
 /** Typing within this long of the last keystroke joins the same undo step. */
 export const GROUP_MS = 1000
 
@@ -22,7 +25,13 @@ export const canRedo = (h: History): boolean => h.future.length > 0
 
 function push(past: string[], text: string): string[] {
   const next = [...past, text]
-  return next.length > HISTORY_MAX ? next.slice(next.length - HISTORY_MAX) : next
+  let from = Math.max(0, next.length - HISTORY_MAX)
+  let chars = 0
+  for (let i = next.length - 1; i >= from; i--) {
+    chars += next[i].length
+    if (chars > HISTORY_CHARS && i < next.length - 1) from = i + 1
+  }
+  return from ? next.slice(from) : next
 }
 
 /** Typing: `before` became `after` at time `now`. Joins the open step unless there was a pause. Clears redo. */
