@@ -212,6 +212,14 @@ async function importEnvKeys(path?: string): Promise<QuantKeysStatus | null> {
   return quant.keysStatus()
 }
 
+/** Only the server this app started, and only when nothing is queued or running on it. Never any other server. */
+function freeIdleOwnServer(): Promise<boolean> {
+  return freeOwnServerIfIdle(
+    () => ownServer.state(),
+    (url) => new ComfyClient(url, { timeoutMs: 10_000 })
+  )
+}
+
 /** What the queue needs from the app: what is busy, where jobs would go now, and /free for the own idle server. */
 function queueHost(): QueueHost {
   return {
@@ -237,12 +245,8 @@ function queueHost(): QueueHost {
       const o = settings.get().ownServer
       return { distro: o.distro, comfyDir: o.comfyDir, modelsDir: o.modelsDir }
     },
-    // Only the server this app started, and only when nothing is queued or running on it. Never any other server.
     freeOwnServer: async () => {
-      await freeOwnServerIfIdle(
-        () => ownServer.state(),
-        (url) => new ComfyClient(url, { timeoutMs: 10_000 })
-      )
+      await freeIdleOwnServer()
     }
   }
 }
@@ -633,6 +637,7 @@ async function main(): Promise<void> {
       return (st.status === 'starting' || st.status === 'running') && st.device?.kind === 'gpu' ? st.device.index : null
     },
     secondServerGpu: () => secondServer.gpu(),
+    freeOwnServer: () => freeIdleOwnServer(),
     pickOpen: async (what) => {
       const opts =
         what === 'workflow'

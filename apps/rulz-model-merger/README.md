@@ -312,6 +312,9 @@ result is a report the **Mixes** section uses. **Where** sets whether it runs on
   safety net, not a hard limit. A run without this guard is refused. **Max RAM used** and **Keep this much RAM free**
   are optional fields for its limits. The **Memory cap** only lowers the guard's limit: without Max RAM it counts only
   when it is below 70% of this PC's memory.
+- **Its own ComfyUI makes room:** right before a build, measurement or verification on this PC, the app asks its own ComfyUI
+  server to unload its models, when nothing runs on it (the log says so). The server loads them again for its next job. A
+  server the app did not start is never asked.
 - **While it runs:** stage, calibration run and measured layer counts, the log, **Cancel**. The recorded layer inputs
   (the captures) can take several GB; **Delete captures** removes them and keeps the report.
 - **Import report** takes a `report.json` from the Model Quantization Optimizer itself, for example from a run on
