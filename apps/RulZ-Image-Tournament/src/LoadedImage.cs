@@ -59,12 +59,18 @@ namespace RulZ.ImageTournament
             try
             {
                 Bitmap bmp;
+                bool codec;
                 // The file's bytes are let go before the halved copies are made.
                 using (var data = FileCopy.Read(path))
                 {
                     image.FileSize = data.Length;
-                    bmp = DecodeDirect(data) ?? DecodeGdi(data) ?? DecodeWic(data);
+                    bmp = DecodeDirect(data) ?? DecodeGdi(data);
+                    codec = bmp == null;
+                    if (codec) bmp = DecodeWic(data);
                 }
+                // A codec may keep its decoded picture until its finalizer runs (WebP's does: 185 MB for 24 megapixels),
+                // and WPF offers no other way to let go of it. The managed heap is small, so this takes milliseconds.
+                if (codec) GC.Collect();
                 image._mips.Add(bmp);
                 while (Math.Max(bmp.Width, bmp.Height) > SmallestMip)
                 {
