@@ -612,6 +612,8 @@ files are the same runs as full fine-tunes.
 
 ## Recent versions
 
+- **0.24.9:** **HeartMuLa: preparing songs works again with newer transformers.** With transformers 5.16 to 5.19 (what a
+  new install gets) turning songs into tokens stopped with "'NoneType' object is not subscriptable".
 - **0.24.8:** **Faster start, less repeated work.**
   - The WebUI answers about 1 second after it is started instead of 3.5 to 4.5, and uses about 110 MB of RAM instead of
     370 to 400: it no longer loads PyTorch, which only the jobs it starts need.
