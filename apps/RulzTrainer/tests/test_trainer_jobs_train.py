@@ -368,7 +368,8 @@ def stop_when_the_marker_cannot_be_written(h):
 @scenario
 def stop_while_training_then_resume(h):
     req = h.train_request()
-    p, n = h.start("run", "train", req, env={"RTJ_FAKE_STEP": "0.5"})
+    # (4 steps are left when STOP is written: 12 s to see it, or a busy PC lets the training end by itself first)
+    p, n = h.start("run", "train", req, env={"RTJ_FAKE_STEP": "3"})
     kit.until(lambda: (json.loads((run_dir(h) / "status.json").read_text(encoding="utf-8")) if (run_dir(h) / "status.json").exists() else {}).get("step", 0) >= 2, 90)
     (h.out / "STOP").touch()
     code, events, err = h.end(p, n)
