@@ -1,7 +1,7 @@
 {
   "name": "rulz-ai-tools-suite",
   "productName": "RulZ AI Tools Suite",
-  "version": "1.54.7",
+  "version": "1.54.8",
   "description": "One launcher for the RulZ AI tools: browse, install, update and launch every app.",
   "main": "./out/main/index.js",
   "author": "RulZ",
@@ -11,7 +11,7 @@
     "dev": "electron-vite dev",
     "start": "electron-vite preview",
     "build": "electron-vite build",
-    "build:win": "npm run build && electron-builder --win --config electron-builder.yml",
+    "build:win": "npm run build && node scripts/safe-setup.mjs && electron-builder --win --config electron-builder.yml",
     "typecheck:node": "tsc --noEmit -p tsconfig.node.json",
     "typecheck:web": "tsc --noEmit -p tsconfig.web.json",
     "typecheck": "npm run typecheck:node && npm run typecheck:web",
