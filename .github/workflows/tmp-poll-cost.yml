@@ -1,0 +1,85 @@
+name: Temporary polling cost measurement
+on:
+  push:
+    branches: [claude/beautiful-pasteur-bypq9m]
+    paths: ['.github/workflows/tmp-poll-cost.yml']
+permissions:
+  contents: read
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix: { run: [1, 2] }
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - name: Measure
+        shell: bash
+        run: |
+          npx --yes esbuild@0.25.10 src/main/process.ts --bundle --platform=node --format=cjs --external:electron --alias:@shared=./src/shared --outfile="$RUNNER_TEMP/process.cjs" --log-level=error
+          cat > "$RUNNER_TEMP/m.cjs" <<'J'
+          const os = require('os'), path = require('path'), { spawn, execFileSync } = require('child_process')
+          const P = require('./process.cjs')
+          const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+          const cpu = () => { let b = 0, i = 0; for (const c of os.cpus()) { b += c.times.user + c.times.sys + c.times.irq; i += c.times.idle } return { b, i } }
+          const med = (a) => [...a].sort((x, y) => x - y)[a.length >> 1]
+          const q = (a, p) => [...a].sort((x, y) => x - y)[Math.floor((a.length - 1) * p)]
+          const snap = () => { const o = {}; for (const l of execFileSync('powershell', ['-NoProfile', '-Command', "Get-Process | % { \"$($_.Id)|$($_.ProcessName)|$([int]($_.TotalProcessorTime.TotalMilliseconds))|$([int]($_.WorkingSet64/1MB))\" }"], { encoding: 'utf8' }).trim().split(/\r?\n/)) { const [id, n, c, m] = l.split('|'); o[id] = { n, c: +c, m: +m } } return o }
+          const cores = os.cpus().length
+          console.log('CPU', os.cpus()[0].model, cores, 'cores;', os.release())
+          console.log(execFileSync('powershell', ['-NoProfile', '-Command', "$PSVersionTable.PSVersion.ToString(); try { 'Defender real-time: ' + (Get-MpComputerStatus).RealTimeProtectionEnabled } catch { 'Defender: unknown' }"], { encoding: 'utf8' }).trim())
+          const dirs = Array.from({ length: 22 }, (_, i) => `C:\\Users\\someone\\AppData\\Local\\RulZ AI Tools\\App number ${i}`)
+          const nodeDir = path.dirname(process.execPath)
+          async function idle(ms) { const a = cpu(); const t = Date.now(); await wait(ms); return (cpu().b - a.b) / (Date.now() - t) } // busy ms per ms
+          // Blocks of work between idle blocks; what the PC used above idle, per piece of work.
+          async function cost(name, fn, n = 8, rounds = 3) {
+            const wall = [], per = []
+            for (let r = 0; r < rounds; r++) {
+              const i0 = await idle(2500); const a = cpu(), t = Date.now()
+              for (let k = 0; k < n; k++) { const s = performance.now(); await fn(); wall.push(performance.now() - s) }
+              await wait(300)
+              const used = cpu().b - a.b, took = Date.now() - t; const i1 = await idle(2500)
+              per.push((used - ((i0 + i1) / 2) * took) / n)
+            }
+            console.log(name.padEnd(46), 'CPU ms per look', per.map((x) => x.toFixed(0)).join(' / '), '| wall ms median', med(wall).toFixed(0), 'p90', q(wall, 0.9).toFixed(0))
+            return med(per)
+          }
+          ;(async () => {
+            const bare = () => P.powershell('1')
+            const list = async () => { const r = await P.listProcessesIn(dirs); if (r === null) throw new Error('listing failed') }
+            const seen = await P.listProcessesIn([nodeDir]); console.log('finds this node:', seen && seen.some((p) => p.pid === process.pid))
+            const count = () => Object.keys(snap()).length
+            console.log('processes', count())
+            await list(); await bare()
+            const B = await cost('PowerShell start alone', bare)
+            const before = snap(); const L = await cost('one look (22 app folders)', list); const after = snap()
+            const by = {}; for (const id in after) { const d = after[id].c - (before[id]?.n === after[id].n ? before[id].c : 0); if (d > 40) by[after[id].n] = (by[after[id].n] || 0) + d }
+            console.log('CPU ms by surviving processes over the 24 looks and idle blocks:', JSON.stringify(by))
+            await cost('one look with windows (Stop)', () => P.listProcessesIn(dirs, true), 6, 2)
+            const trays = [1, 2, 3].map((i) => ({ mutex: 'Local\\none' + i, quitAsk: 'Local\\noneq' + i }))
+            await cost('tray probe (3 trays)', () => P.probeTrays(trays), 6, 2)
+            // A PowerShell that stays open and answers one query per line.
+            const like = JSON.stringify({ dirs: dirs.map(P.likePattern) })
+            const script = P.listingScript(false).replace('exit 1', "'ERR'")
+            const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `while (($l = [Console]::In.ReadLine()) -ne $null) { ${script}; [Console]::Out.WriteLine('<<end>>') }`], { env: { ...process.env, RULZ_DIRS: like }, windowsHide: true })
+            let buf = '', done; ps.stdout.on('data', (d) => { buf += d; if (buf.includes('<<end>>')) { if (buf.includes('ERR')) console.log('kept-open query failed'); buf = ''; done() } })
+            const ask = () => new Promise((r) => { done = r; ps.stdin.write('x\n') })
+            await ask(); await ask()
+            const K = await cost('same query, PowerShell kept open', ask)
+            console.log('kept-open PowerShell memory MB', snap()[ps.pid]?.m); ps.stdin.end()
+            // As many programs as a busy desktop.
+            const extra = Array.from({ length: 150 }, () => spawn('ping', ['-n', '600', '127.0.0.1'], { stdio: 'ignore', windowsHide: true }))
+            await wait(4000); console.log('processes', count())
+            const M = await cost('one look, 150 more programs running', list)
+            extra.forEach((p) => p.kill()); await wait(1500)
+            // As the launcher does it: a look, then 10 s.
+            const share = []; for (let r = 0; r < 2; r++) { const i = await idle(11000); const a = cpu(), t = Date.now(); for (let k = 0; k < 2; k++) { await list(); await wait(10000) } share.push([(i * 100) / cores, ((cpu().b - a.b) / (Date.now() - t) / cores) * 100]) }
+            console.log('whole PC busy %, idle then polling every 10 s:', share.map((s) => s.map((x) => x.toFixed(2)).join(' -> ')).join(' ; '))
+            console.log('per hour at 10 s:', ((L * 3600) / 11 / 1000).toFixed(0), 's of one core; average share of one core', ((L / 11000) * 100).toFixed(1) + '%; start alone', B.toFixed(0), 'look', L.toFixed(0), 'kept open', K.toFixed(0), 'busy desktop', M.toFixed(0))
+            process.exit(0)
+          })().catch((e) => { console.error(e); process.exit(1) })
+          J
+          node "$RUNNER_TEMP/m.cjs"
