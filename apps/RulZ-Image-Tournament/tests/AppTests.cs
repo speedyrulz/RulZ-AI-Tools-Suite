@@ -1438,10 +1438,20 @@ static class AppTests
             Add(form, Pictures(p, 4));
             string loser = T(form).Right;
             using (new FileStream(loser, FileMode.Open, FileAccess.Read, FileShare.Read))
-                PickRefused(form, "couldn't be removed from its own folder", "a move to " + other + " that only copied");
-            Check(File.Exists(loser) && Directory.GetFiles(other).Length == 0, "the original stays and the copy goes");
+                PickRefused(form, "used by another process", "a move of a file that is open elsewhere");
+            Check(File.Exists(loser) && Directory.GetFiles(other).Length == 0, "the original stays, and no copy");
+            // Without the right to delete there Windows can copy the file, leave the original and call it moved.
+            string me = Environment.UserDomainName + "\\" + Environment.UserName;
+            RunCmd("/c icacls \"" + p + "\" /deny \"" + me + "\":(DC) & icacls \"" + loser + "\" /deny \"" + me + "\":(DE)");
+            try
+            {
+                PickRefused(form, "", "a pick whose loser may not be deleted");
+                Check(File.Exists(loser) && Directory.GetFiles(other).Length == 0, "the original stays, and no copy");
+            }
+            finally { RunCmd("/c icacls \"" + p + "\" /remove:d \"" + me + "\" & icacls \"" + loser + "\" /remove:d \"" + me + "\""); }
+            loser = T(form).Right;
             Pick(form, true);
-            Check(!File.Exists(loser) && Directory.GetFiles(other).Length == 1, "a move to another drive still works");
+            Check(!File.Exists(loser) && File.Exists(Path.Combine(other, Path.GetFileName(loser))), "a move to another drive still works");
             Close(form);
         }
         finally { Directory.Delete(other, true); }
@@ -1462,7 +1472,7 @@ static class AppTests
         Check(!T(form).Contains(moved) && T(form).Contains(extra), "the image moved back isn't added again under its old name");
         WaitFor(() => (bool)Get(form, "_ready"));
         Pick(form, true);
-        Call(form, "AddFound", new List<string> { moved });
+        if (!T(form).Contains(moved)) Call(form, "AddFound", new List<string> { moved }); // a notice otherwise, which nothing answers
         Check(File.Exists(moved) && T(form).Contains(moved), "picked again, it can be added from the Losers folder");
         Set(form, "_collecting", false);
         Close(form);
