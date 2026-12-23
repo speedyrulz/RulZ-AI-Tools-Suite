@@ -4,9 +4,12 @@ import threading
 import time
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from rulztrainer import train_queue  # noqa: E402
 from rulztrainer.train_queue import TrainQueue  # noqa: E402
 
 
@@ -63,6 +66,45 @@ def test_move_and_remove(tmp_path):
     assert q.remove(ids[1]) and [e["job"] for e in q.snapshot()["waiting"]] == ["a", "c"]
     q.clear()
     assert q.snapshot()["waiting"] == []
+
+
+@pytest.mark.parametrize("damaged", [b"{broken", b"[]", b"\xff\xfe", b'{"waiting": 3}', b"[" * 100_000])
+def test_a_damaged_queue_file_is_kept_when_a_run_is_added(tmp_path, capsys, damaged):
+    q = TrainQueue(tmp_path / "_queue.json")
+    q.path.write_bytes(damaged)
+    assert q.snapshot()["waiting"] == [] and q.advance(False, _starter([])) is None and q.on_startup(False) is False
+    assert q.path.read_bytes() == damaged  # looking at it, and the queue's own ticks, change nothing
+    q.add({"job_name": "new"})
+    assert [e["job"] for e in q.snapshot()["waiting"]] == ["new"]
+    kept = list(tmp_path.glob("_queue.json.broken-*"))
+    assert len(kept) == 1 and kept[0].read_bytes() == damaged and str(kept[0]) in capsys.readouterr().err
+
+
+def test_a_queue_saved_by_notepad_with_a_byte_order_mark_keeps_its_runs(tmp_path):
+    q = TrainQueue(tmp_path / "_queue.json")
+    q.add({"job_name": "a"})
+    q.set_paused(True)
+    q.path.write_bytes(b"\xef\xbb\xbf" + q.path.read_bytes())
+    q.add({"job_name": "b"})
+    assert [e["job"] for e in q.snapshot()["waiting"]] == ["a", "b"] and q.snapshot()["paused"]
+
+
+def test_a_queue_file_that_cannot_be_read_is_never_written_over(tmp_path, monkeypatch):
+    q = TrainQueue(tmp_path / "_queue.json")
+    q.add({"job_name": "a"})
+    before, real = q.path.read_bytes(), Path.read_bytes
+    monkeypatch.setattr(train_queue.time, "sleep", lambda s: None)
+
+    def held(path):
+        if path == q.path:
+            raise PermissionError("held by another program")
+        return real(path)
+
+    monkeypatch.setattr(Path, "read_bytes", held)
+    with pytest.raises(PermissionError):
+        q.add({"job_name": "b"})
+    monkeypatch.undo()
+    assert q.path.read_bytes() == before
 
 
 def test_a_webui_restarted_while_a_job_runs_keeps_the_queue_going(tmp_path):
