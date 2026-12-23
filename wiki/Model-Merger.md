@@ -523,7 +523,7 @@ for other seeds). With a second setting each prompt or seed is a page of its own
     seeds go to which. With an odd count, the extra one goes to the card with the newer GPU generation, else to the first card.
   - **The second server** is started by the app on the other card when the sweep starts, with its own folder
     (`<base folder>-2`), and stopped when the sweep ends. While it is still stopping, a new sweep cannot start.
-    **Cancel** works while it starts.
+    **Cancel** works while it starts. Its log is on the Sweep page and can still be read after it stopped.
   - **Memory:** both servers load models into the memory of the PC. The page shows what the second server may need and
     what is free. A warning needs its own tick (**I understand**) before Start or Add to queue works; a tick is dropped
     when the warning changes or goes away, or when you pick another card.

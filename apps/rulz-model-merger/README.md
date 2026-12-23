@@ -548,7 +548,8 @@ to see whether a difference holds for other seeds). With a **second setting** th
     goes to the card with the newer GPU generation (higher compute capability), else to the first card.
   - **The second server:** the app starts a second server of its own on the other card when the sweep starts, with its own
     folder next to the base folder (`<base folder>-2`), and stops it when the sweep ends. While it is still stopping, a
-    new sweep cannot start. **Cancel** works while the second server starts.
+    new sweep cannot start. **Cancel** works while the second server starts. Its log is on the Sweep page and can
+    still be read after it stopped.
   - **Memory:** both servers load the models into the memory of the PC. The page shows how much the second server may need
     and how much is free; if it may not fit, you must tick **I understand** under that warning before **Start** or
     **Add to queue** works. Every warning needs its own tick, and a tick is dropped when the warning changes or goes
