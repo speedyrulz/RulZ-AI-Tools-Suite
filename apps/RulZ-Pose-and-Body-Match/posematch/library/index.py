@@ -158,7 +158,8 @@ def _run(
             summary.stopped = True
             return
         status, n_people, error, failures, exc = _analyse_one(
-            conn, data_dir, runner, m, failures, todo[done]["path"] if done < total else None
+            conn, data_dir, runner, m, failures, todo[done]["path"] if done < total else None,
+            should_stop,
         )
         summary.analysed[status] += 1
         if on_progress is not None:
@@ -171,14 +172,15 @@ def _run(
 
 def _analyse_one(
     conn: sqlite3.Connection, data_dir: Path, runner, m: sqlite3.Row, failures: int,
-    next_path: str | None = None,
+    next_path: str | None = None, should_stop: Callable[[], bool] | None = None,
 ) -> tuple[str, int, str | None, int, BaseException | None]:
     """Analyse and save one file. Returns (status, people found, error text, new consecutive
     failure count, the exception if the status is engine_error).
 
     The runner reads the image, makes the thumbnail and runs the engine. Load errors and
     NotEnoughVramError propagate: nothing is recorded for the image. `next_path` is the file that
-    comes after this one, for the runner to read ahead."""
+    comes after this one, for the runner to read ahead. When that may be what broke this image (the
+    worker ended, or memory ran out), it is tried once more on its own, unless the run is to stop."""
     t0 = time.perf_counter()
     file_id, key, path = m["id"], m["key"], m["path"]
 
@@ -197,12 +199,19 @@ def _analyse_one(
                       time.perf_counter() - t0, []), failures, None)
     size, mtime_ns = st.st_size, storable_mtime(st.st_mtime_ns)
     try:
+        result = None
         try:
             result = runner.analyse_file(path, thumbnail=True, next_path=next_path)
-        except WorkerCrashed:
-            if next_path is None:
+        except EngineAnalyseError as exc:
+            if (
+                next_path is None
+                # (a thumbnail is made before the next image is read, so that is not the cause)
+                or not (isinstance(exc, WorkerCrashed)
+                        or (exc.type_name == "MemoryError" and exc.stage == "engine"))
+                or (should_stop is not None and should_stop())
+            ):
                 raise
-            # Reading the next image may have ended the worker: this one is not blamed for that.
+        if result is None:  # outside the except block, which would keep the failed try's image
             result = runner.analyse_file(path, thumbnail=True)
     except ImageReadError as exc:
         return (*save("unreadable", str(exc), size, mtime_ns, None, None,
