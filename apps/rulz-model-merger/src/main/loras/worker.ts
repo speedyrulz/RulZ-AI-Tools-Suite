@@ -1,7 +1,8 @@
 // Worker thread entry: reads the input LoRAs, merges them on the CPU, writes the result, reads it back and verifies it.
 // Started by LoraMergeService; the main thread can terminate it at any time (cancel).
 import { parentPort, workerData } from 'node:worker_threads'
-import { readSafetensorsFile, writeSafetensors } from '../models/tensors'
+import { readSafetensorsHeader } from '../models/safetensors'
+import { openTensorReader, readSafetensorsFile, writeSafetensors } from '../models/tensors'
 import { computeRankTable, mergeLoras, layerNeeds, verifyMergedLora, type MergedLayer, type MergeInput } from './merge'
 import { helperCount, LayerPool, serveLayers, type HelperRequest } from './pool'
 import type { LoraWorkerMessage, LoraWorkerRequest, RankTableWorkerMessage, RankTableWorkerRequest } from './workerTypes'
@@ -56,9 +57,16 @@ async function run(req: LoraWorkerRequest): Promise<void> {
     ...(pool ? { layer: (index) => pool.run<MergedLayer>({ index }) } : {})
   }).finally(() => pool?.close())
   const written = await writeSafetensors(req.outPath, merged.tensors, merged.metadata)
-  merged.tensors.length = 0 // on disk now: free them before the whole file is read back
-  const back = await readSafetensorsFile(req.outPath)
-  const verify = verifyMergedLora({ header: back.header, data: back.data }, inputs.map((i) => ({ header: i.header, data: i.data, weight: i.weight })), req.recipe)
+  merged.tensors.length = 0 // on disk now: free them before the check allocates its values
+  // Read back a tensor at a time: the whole file in RAM would cost its size again.
+  const header = await readSafetensorsHeader(req.outPath)
+  const saved = openTensorReader(req.outPath, header)
+  let verify: ReturnType<typeof verifyMergedLora>
+  try {
+    verify = verifyMergedLora({ header, read: saved.read }, inputs.map((i) => ({ header: i.header, data: i.data, weight: i.weight })), req.recipe)
+  } finally {
+    saved.close()
+  }
   post({
     type: 'done',
     sizeBytes: written.bytes,

@@ -18,12 +18,15 @@ const fake = vi.hoisted(() => ({
   collect: (): Promise<unknown> => Promise.resolve({ controls: [], css: { valid: false, items: [] } }),
   act: (): Promise<unknown> => Promise.resolve({ ok: true, notes: [] }),
   clear: (): Promise<void> => Promise.resolve(),
+  clearCache: (): Promise<void> => Promise.resolve(),
   onReload: (_wc: EventEmitter): void => undefined,
   debuggerFails: false,
   windowThrows: false,
   /** Addresses loadURL was called with. */
   loads: [] as string[],
   windows: [] as { destroyed: boolean }[],
+  /** Each clearCache call: whether a window was open then. */
+  cacheClears: [] as boolean[],
   /** webRequest calls: 'onBeforeRequest:set' (a handler) or 'onBeforeRequest:cleared' (null), and so on. */
   handlers: [] as string[],
   /** DevTools protocol commands sent, and the protocol's message listener. */
@@ -102,7 +105,10 @@ vi.mock('electron', async () => {
     }
   const ses = Object.assign(new EventEmitter(), {
     clearStorageData: () => fake.clear(),
-    clearCache: async () => undefined,
+    clearCache: () => {
+      fake.cacheClears.push(fake.windows.some((w) => !w.destroyed))
+      return fake.clearCache()
+    },
     setPermissionRequestHandler: () => undefined,
     webRequest: { onBeforeRequest: record('onBeforeRequest'), onCompleted: record('onCompleted'), onErrorOccurred: record('onErrorOccurred') }
   })
@@ -124,6 +130,7 @@ describe('check_page window', () => {
     fake.windows.length = 0
     fake.handlers.length = 0
     fake.loads.length = 0
+    fake.cacheClears.length = 0
     fake.commands.length = 0
     fake.dbgListener = null
     fake.load = () => Promise.resolve()
@@ -131,6 +138,7 @@ describe('check_page window', () => {
     fake.collect = () => Promise.resolve({ controls: [], css: { valid: false, items: [] } })
     fake.act = () => Promise.resolve({ ok: true, notes: [] })
     fake.clear = () => Promise.resolve()
+    fake.clearCache = () => Promise.resolve()
     fake.onReload = () => undefined
     fake.debuggerFails = false
     fake.windowThrows = false
@@ -158,6 +166,22 @@ describe('check_page window', () => {
     const report = await checkPageInWindow(target, 0, new AbortController().signal)
     expect(report).toMatchObject({ title: 'My app', text: 'Hello' })
     expect(fake.windows[0].destroyed).toBe(true)
+  })
+
+  it('empties the page cache before the check and again once its window is gone', async () => {
+    await checkPageInWindow(target, 0, new AbortController().signal)
+    expect(fake.cacheClears).toEqual([false, false])
+  })
+
+  it('storage and a cache that both never empty hold up the end of the check only once', async () => {
+    const hangAfter = (): Promise<void> => (fake.windows.at(-1)?.destroyed ? never() : Promise.resolve())
+    fake.clear = hangAfter
+    fake.clearCache = hangAfter
+    const { ms } = await timed(checkPageInWindow(target, 0, new AbortController().signal))
+    expect(fake.cacheClears).toHaveLength(2)
+    expect(ms).toBeGreaterThan(2500)
+    expect(ms).toBeLessThan(5500)
+    allTakenDown()
   })
 
   it('stops at once while the page is still loading', async () => {

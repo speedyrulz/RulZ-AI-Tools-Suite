@@ -22,6 +22,19 @@ const errText = (e: unknown): string => (e instanceof Error && e.message ? e.mes
 
 type Stage = 'target' | 'preview' | 'sent'
 
+/** The draft the server holds, once every edit of the page is in it. Throws the words to show when one is not. */
+export async function draftRef(): Promise<{ id: string; rev: number } | null> {
+  const hold = holdText(draftStore.getSnapshot().unsent)
+  if (hold) throw new Error(`${hold}: an edit on the Train page is not saved yet.`)
+  // what was typed on the page goes first; when a change could not be sent the saved rows are older than the page
+  if (!(await draftStore.settle())) throw new Error('A change of yours could not be sent, so nothing was previewed. Look at the setting on the Train page, then try again.')
+  const hold2 = holdText(draftStore.getSnapshot().unsent)
+  if (hold2) throw new Error(`${hold2}: an edit on the Train page is not saved yet.`)
+  if (!draftStore.current()) await draftStore.load()
+  const d = draftStore.current()
+  return d ? { id: d.id, rev: d.rev } : null
+}
+
 export function SendDialog({ onClose }: { onClose: () => void }) {
   const [stage, setStage] = useState<Stage>('target')
   const [targets, setTargets] = useState<SendTargets | null>(null)
@@ -41,17 +54,6 @@ export function SendDialog({ onClose }: { onClose: () => void }) {
     return () => { dead = true }
   }, [])
 
-  const draftRef = useCallback(async (): Promise<{ id: string; rev: number } | null> => {
-    const hold = holdText(draftStore.getSnapshot().unsent)
-    if (hold) throw new Error(`${hold}: an edit on the Train page is not saved yet.`)
-    // what was typed on the page goes first; when a change could not be sent the saved rows are older than the page
-    if (!(await draftStore.settle())) throw new Error('A change of yours could not be sent, so nothing was previewed. Look at the setting on the Train page, then try again.')
-    const hold2 = holdText(draftStore.getSnapshot().unsent)
-    if (hold2) throw new Error(`${hold2}: an edit on the Train page is not saved yet.`)
-    if (!draftStore.current()) await draftStore.load()
-    const d = draftStore.current()
-    return d ? { id: d.id, rev: d.rev } : null
-  }, [])
 
   /** `told`: why the plan is read again (the send was refused because it changed): it stays shown over the new plan. */
   const loadPreview = async (t: SendTarget, told = '') => {

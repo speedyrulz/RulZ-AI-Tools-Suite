@@ -7,6 +7,7 @@ load, a data folder that is in use or has another version). A traceback only for
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import math
 import os
@@ -312,18 +313,26 @@ def _print_rank(args, result: RankResult, person_count: int, query_facing) -> No
         )
 
 
+def _write_json_text(fh, payload: dict, *, ensure_ascii: bool) -> None:
+    pieces = json.JSONEncoder(indent=2, allow_nan=False, ensure_ascii=ensure_ascii).iterencode(payload)
+    while batch := "".join(itertools.islice(pieces, 8192)):
+        fh.write(batch.encode("utf-8"))
+    fh.write(b"\n")
+
+
 def _write_json(path: str, payload: dict) -> None:
-    text = json.dumps(payload, indent=2, allow_nan=False, ensure_ascii=False)
-    try:
-        text.encode("utf-8")
-    except UnicodeEncodeError:  # half a UTF-16 pair in a file name: written as an escape
-        text = json.dumps(payload, indent=2, allow_nan=False)
+    """Written piece by piece: the text of a large library is several hundred MB in one string."""
     target = Path(path)
     fd, tmp = tempfile.mkstemp(dir=target.parent if str(target.parent) else ".",
                                prefix=target.name + ".", suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(text + "\n")
+        with os.fdopen(fd, "wb") as fh:
+            try:
+                _write_json_text(fh, payload, ensure_ascii=False)
+            except UnicodeEncodeError:  # half a UTF-16 pair in a file name: written as an escape
+                fh.seek(0)
+                fh.truncate()
+                _write_json_text(fh, payload, ensure_ascii=True)
         os.replace(tmp, target)
     except BaseException:
         try:
@@ -385,15 +394,15 @@ def _cmd_rank(data_dir: Path, args: argparse.Namespace) -> int:
                 f"--person {args.person}: only {n} {'person was' if n == 1 else 'people were'} "
                 f"found in the input image", 2,
             )
-        query = found.people[args.person]
-        weights = ScoreWeights(args.pose_weight, args.facing_weight, args.combine)
-        result = rank_library(
-            data_dir, args.library, engine.engine_id, engine.has_joint_conf, query,
-            weights=weights, allow_mirror=not args.no_mirror,
-        )
-        query_facing = facing_of(query, has_joint_conf=engine.has_joint_conf)
     finally:
-        runner.close()
+        runner.close()  # before the ranking: the model is not needed for it
+    query = found.people[args.person]
+    weights = ScoreWeights(args.pose_weight, args.facing_weight, args.combine)
+    result = rank_library(
+        data_dir, args.library, engine.engine_id, engine.has_joint_conf, query,
+        weights=weights, allow_mirror=not args.no_mirror,
+    )
+    query_facing = facing_of(query, has_joint_conf=engine.has_joint_conf)
     _print_rank(args, result, len(found.people), query_facing)
     if args.json:
         payload = result.to_dict()

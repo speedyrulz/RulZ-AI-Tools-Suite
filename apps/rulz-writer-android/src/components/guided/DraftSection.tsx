@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useRef } from 'react'
 import { Square } from 'lucide-react'
 import { sceneJobTitle } from '../../lib/guidedScene'
+import { ownText } from '../../lib/ownText'
 import { useGuidedScene } from '../../stores/guidedScene'
 import { Button, Spinner } from '../ui'
 import { Card, Line, useScene } from './SceneSheet'
@@ -15,7 +16,8 @@ export function DraftSection() {
   const live = useGuidedScene((s) => s.live)
   const stop = useGuidedScene((s) => s.stop)
   const text = live?.text ?? ''
-  const lines = useMemo(() => text.split(/(?<=\n)/), [text])
+  // (A finished line stays as it was first drawn. Each in memory of its own, or it would keep the whole draft of then.)
+  const lines = useMemo(() => text.split(/(?<=\n)/).map(ownText), [text])
   const end = useRef<HTMLDivElement>(null)
   // Follow the text as it grows, unless the author scrolled up to read.
   useEffect(() => {

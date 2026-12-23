@@ -37,6 +37,12 @@ describe('adventure store', () => {
     expect(useAdventure.getState().adventure?.rev).toBe(2)
     expect(useAdventure.getState().position).toBe('two')
   })
+  it('keeps the text of a running job only (a finished passage is in the adventure)', () => {
+    useAdventure.getState().job({ ...job('mine', 'two'), text: 'Streaming' })
+    expect(useAdventure.getState().jobs.mine.text).toBe('Streaming')
+    useAdventure.getState().job({ ...job('mine', 'two'), status: 'done', text: 'Streaming on.', endedAt: 2 })
+    expect(useAdventure.getState().jobs.mine).toEqual({ ...job('mine', 'two'), status: 'done', text: '', endedAt: 2 })
+  })
   it('closes an adventure deleted on the computer', () => {
     useAdventure.getState().change({ id: 'a', rev: null })
     expect(useAdventure.getState().adventure).toBeNull()

@@ -15,6 +15,9 @@ export interface ReadmeWorker {
 
 const KEEP = 4
 const IDLE_MS = 30_000
+/** A worker that parsed this many characters holds over 100 MB for them: it ends soon, and the next README gets a new one. */
+const LONG_WORK = 300_000
+const LONG_IDLE_MS = 1_000
 /** A long README takes about a second. A worker silent for this long is given up on: "Loading README…" must not stay for good. */
 const ANSWER_MS = 10_000
 
@@ -35,6 +38,8 @@ const cache = new Map<string, { key: string; tree: Root }>() // least recently u
 const running = new Map<string, Promise<Root>>() // the parses in progress, so two callers share one
 const jobs = new Map<number, Job>()
 let worker: ReadmeWorker | null = null
+/** How many characters the worker was given to parse. */
+let given = 0
 let broken = false
 let nextId = 1
 let idleTimer: ReturnType<typeof setTimeout> | undefined
@@ -58,6 +63,7 @@ function stopWorker(): void {
   idleTimer = undefined
   worker?.terminate()
   worker = null
+  given = 0
 }
 
 /** Ends the worker, and parses the documents that wait for it on the page. */
@@ -87,7 +93,7 @@ function startIdleTimer(): void {
   clearTimeout(idleTimer)
   idleTimer = setTimeout(() => {
     if (jobs.size === 0) stopWorker()
-  }, IDLE_MS)
+  }, given >= LONG_WORK ? LONG_IDLE_MS : IDLE_MS)
 }
 
 function getWorker(): ReadmeWorker | null {
@@ -125,6 +131,7 @@ function parse(doc: ReadmeDoc): Promise<Root> {
     jobs.set(id, { doc, resolve, reject })
     try {
       w.postMessage({ id, doc })
+      given += doc.markdown.length
       if (jobs.size === 1) awaitAnswer()
     } catch {
       breakWorker()

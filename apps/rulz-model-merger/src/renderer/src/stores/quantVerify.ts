@@ -4,6 +4,7 @@ import type { GridTemplateInfo } from '@shared/grid'
 import { MEASURE_MAX_PROMPTS, type QuantVerifyCheck, type QuantVerifyJob, type QuantVerifyRequest } from '@shared/quant'
 import type { GpuInfo } from '@shared/types'
 import { call, errText, invoke } from '../lib/api'
+import { IMAGE_FETCH_LIMIT, Limiter } from '../lib/grid'
 import { snapshotChanged, snapshotOf } from '../lib/history'
 import { engineBlockReason, mergeSnapshot, quantJobIsActive } from '../lib/quant'
 import { measureJobIsActive } from '../lib/quantMeasure'
@@ -93,6 +94,8 @@ let targetsSeq = 0
 let checkTimer: number | undefined
 let checkedKey = ''
 const imageLoading = new Set<string>()
+/** The page asks for every image of a verification at once: they are read a few at a time. */
+const fetchLimiter = new Limiter(IMAGE_FETCH_LIMIT)
 /** Verification ids whose images were used, most recent last. */
 let imageUse: string[] = []
 
@@ -342,7 +345,10 @@ export const useVerify = create<VerifyStore>((set, get) => ({
     const key = verifyImageKey(jobId, file)
     if (key in get().images || imageLoading.has(key)) return
     imageLoading.add(key)
+    await fetchLimiter.acquire()
     try {
+      // The verification may have been deleted while this one waited for its turn.
+      if (!get().jobs.some((j) => j.id === jobId)) return
       const url = await invoke('quant:verifyImage', jobId, file)
       // The verification may have been deleted while the image was read.
       if (!get().jobs.some((j) => j.id === jobId)) return
@@ -351,6 +357,7 @@ export const useVerify = create<VerifyStore>((set, get) => ({
       // The tile keeps saying "Loading image"; a failed read is retried the next time the page asks.
     } finally {
       imageLoading.delete(key)
+      fetchLimiter.release()
     }
   },
 

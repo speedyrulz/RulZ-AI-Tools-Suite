@@ -238,7 +238,7 @@ describe('search', () => {
     ])
     expect(r.total).toBe(6)
     expect(r.scenes[1].chapterTitle).toBe('Storm')
-    expect(r.scenes[1].hits[2].snippet.match).toBe('cat')
+    expect(r.scenes[1].hits.at(2).snippet.match).toBe('cat')
   })
 
   it('reads each file once and keeps it until a change event, a reconnect or another project', async () => {
@@ -276,7 +276,7 @@ describe('search', () => {
     m.search.useSearch.getState().setMatchCase(true)
     await m.search.useSearch.getState().search()
     const gull = m.search.useSearch.getState().result!.scenes.find((s) => s.sceneTitle === 'Gull')!
-    const hit = gull.hits[0]
+    const hit = gull.hits.at(0)
     const why = await m.search.useSearch.getState().goTo(gull, hit.from)
     expect(why).toBeNull()
     expect(m.ui.useUi.getState().tab).toBe('write')
@@ -297,8 +297,8 @@ describe('preview', () => {
       ['Dock', 1, true],
       ['Gull', 2, true]
     ])
-    expect(p.scenes[1].changes[1].before.match).toBe('CAT')
-    expect(p.scenes[1].changes[1].after.match).toBe('dog')
+    expect(p.scenes[1].changes.at(1).before.match).toBe('CAT')
+    expect(p.scenes[1].changes.at(1).after.match).toBe('dog')
     expect(p.skipped.map((s) => [s.ref.sceneTitle, s.reason])).toEqual([
       ['Ferry', m.search.MESSAGES.readOnly],
       ['Night', m.search.MESSAGES.journal]

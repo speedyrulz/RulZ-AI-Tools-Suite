@@ -56,7 +56,7 @@ def tile_size() -> QSize:
 
 def thumb_size() -> tuple[int, int]:
     return (THUMB_W, THUMB_H) if not theme.NEW_LOOK else (theme.px(176), theme.px(132))
-CACHE_LIMIT = 600
+CACHE_LIMIT = 240  # about 0.3 MB each; "Show top" starts at 200
 MATCHES_KEY = "matches"
 EntryRole = Qt.ItemDataRole.UserRole
 
@@ -416,6 +416,7 @@ class ResultsPanel(QFrame):
         self._keeping_current(lambda: self.model.set_entries([] if result is None else result.ranked))
         if self._group != MATCHES_KEY and (result is None or not result.groups.get(self._group)):
             self._group = MATCHES_KEY
+            self._empty_group_table()
         self._refresh()
 
     def clear(self, message: str | None = None) -> None:
@@ -426,6 +427,7 @@ class ResultsPanel(QFrame):
         self._message = message
         self.cache.forget_missing()
         self.model.set_entries([])
+        self._empty_group_table()
         self._refresh()
 
     def show_message(self, message: str | None) -> None:
@@ -518,6 +520,11 @@ class ResultsPanel(QFrame):
             self.chip_row.addWidget(chip)
             self._chips[key] = chip
         self.chip_widget.setVisible(len(entries) > 1)
+
+    def _empty_group_table(self) -> None:
+        """The table is not shown: let its cells go (three per file, for a whole library)."""
+        self.group_table.setRowCount(0)
+        self._filled = None
 
     def _fill_group(self, key: str) -> None:
         entries = self._result.groups.get(key, []) if self._result else []

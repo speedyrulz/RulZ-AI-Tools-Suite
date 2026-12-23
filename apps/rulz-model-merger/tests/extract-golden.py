@@ -106,6 +106,20 @@ def stops(name, part, run):
         check(name, False, "did not stop")
 
 
+# all_finite must answer as torch.isfinite(t).all() does (its own generator: the data above stays as it was).
+own = torch.Generator().manual_seed(1)
+noise = lambda *shape: torch.randn(*shape, generator=own)
+cases = [torch.zeros(0), torch.tensor(1.5), torch.tensor(float("nan")), torch.tensor(float("-inf")), noise(12, 34)]
+for size in (1, 7, 100003):
+    cases += [noise(size), torch.full((size,), float("nan"))]
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        for at in (0, size // 2, size - 1):
+            cases.append(noise(size))
+            cases[-1][at] = bad
+wrong = [i for i, t in enumerate(cases) if E.all_finite(t) is not bool(torch.isfinite(t).all())]
+check("all_finite as isfinite().all()", not wrong, "{} cases, differing: {}".format(len(cases), wrong))
+
+
 steps = []
 tensors, summary = E.extract(model("A", base), model("B", changed), 16, lambda d, t: steps.append((d, t)))
 print(summary)

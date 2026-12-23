@@ -97,15 +97,39 @@ export function snippet(text: string, from: number, to: number, radius = 40): Sn
   }
 }
 
+/**
+ * A long list whose items are made when they are asked for. A search for a letter finds a match in every other word of a
+ * book: kept as numbers, those take a fraction of what an object each takes.
+ */
+export class LazyList<T> {
+  constructor(
+    readonly length: number,
+    /** The item at `i` (0 to length - 1). */
+    readonly at: (i: number) => T
+  ) {}
+
+  /** The first `n` items, or all of them. */
+  first(n = this.length): T[] {
+    return Array.from({ length: Math.min(n, this.length) }, (_, i) => this.at(i))
+  }
+}
+
+/** Matches as numbers: where each starts, then where it ends. */
+export function packed(matches: Match[]): Uint32Array {
+  const out = new Uint32Array(matches.length * 2)
+  matches.forEach((m, i) => out.set([m.from, m.to], i * 2))
+  return out
+}
+
 export interface ReplacePlan {
   /** The new text, as the computer will keep it once saved. */
   text: string
   /** How many matches change (a match that already reads as the replacement is no change). */
   count: number
-  changes: Change[]
+  changes: LazyList<Change>
 }
 
-/** One change of a plan. Its snippets are made when they are asked for: a plan can hold thousands, and few are shown. */
+/** One change of a plan. Its snippets are made when they are asked for: few of them are shown. */
 export class Change {
   constructor(
     private readonly text: string,
@@ -126,6 +150,8 @@ export class Change {
   }
 }
 
+const NO_CHANGES = new LazyList<Change>(0, () => undefined as never)
+
 /**
  * What Replace all does to one text: the new text (the replacement normalised once, the way the computer saves text),
  * how many matches change, and a before and after snippet for each change.
@@ -133,13 +159,16 @@ export class Change {
 export function planReplace(text: string, query: string, opts: SearchOptions, replacement: string, radius = 40): ReplacePlan {
   const rep = computerText(replacement)
   const changing = findMatches(text, query, opts).filter((m) => text.slice(m.from, m.to) !== rep)
-  if (!changing.length) return { text, count: 0, changes: [] }
+  if (!changing.length) return { text, count: 0, changes: NO_CHANGES }
   const next = replaceMatches(text, changing, rep)
+  const places = packed(changing)
+  // Where each one is in the new text.
+  const placed = new Uint32Array(changing.length)
   let shift = 0
-  const changes = changing.map((m) => {
-    const at = m.from + shift
+  changing.forEach((m, i) => {
+    placed[i] = m.from + shift
     shift += rep.length - (m.to - m.from)
-    return new Change(text, m, next, { from: at, to: at + rep.length }, radius)
   })
-  return { text: computerText(next), count: changing.length, changes }
+  const changes = new LazyList(changing.length, (i) => new Change(text, { from: places[i * 2], to: places[i * 2 + 1] }, next, { from: placed[i], to: placed[i] + rep.length }, radius))
+  return { text: computerText(next), count: changes.length, changes }
 }

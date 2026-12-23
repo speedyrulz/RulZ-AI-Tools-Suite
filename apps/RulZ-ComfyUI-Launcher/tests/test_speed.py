@@ -112,8 +112,8 @@ def test_a_search_for_something_that_is_not_there_reads_the_log_once(qapp, monke
     log = LogView()
     _write(log, "one\ntwo Error\nthree\n")
     reads = []
-    real = LogView.toPlainText
-    monkeypatch.setattr(LogView, "toPlainText", lambda self: reads.append(1) or real(self))
+    real = LogView._plain_pieces
+    monkeypatch.setattr(LogView, "_plain_pieces", lambda self: reads.append(1) or real(self))
     monkeypatch.setattr(LogView, "find", lambda *a: pytest.fail("searched again"))
     for word in ("zq", "zqx", "zqxy"):
         assert log.find_text(word) is False and log.count_matches(word) == 0

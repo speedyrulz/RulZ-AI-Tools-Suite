@@ -366,8 +366,9 @@ two identical references always tie and are ordered by `key`.
    worker crashes or times out or the engine fails on the input image (one line), or if no
    person is found in the input image; exit 2 if `--person N` is beyond the people found (the
    message says how many were found).
-6. Rank and print. The runner is closed at the end, also after an error: the worker process
-   ends and frees its VRAM.
+6. Close the runner, also after an error: the worker process ends and frees its memory and VRAM
+   before the library is loaded and ranked.
+7. Rank and print.
 
 ### What is printed
 
@@ -383,7 +384,8 @@ says to run `index` with the engine asked for, or to rank with that engine.
 ### The JSON file
 
 `--json FILE`: the file name must end in `.json` (any letter case) and must not be the input
-image itself, otherwise exit 2 before the model loads. It writes UTF-8 JSON through a temporary file in the same folder and `os.replace`.
+image itself, otherwise exit 2 before the model loads. It writes UTF-8 JSON through a temporary file in the same folder and `os.replace`,
+piece by piece, so a large result is never one string in memory.
 It holds `library`, `engine_id`, `settings` (weights, `combine`, `allow_mirror`,
 `has_joint_conf`), `members`, `scored`, `scoring_seconds`, every ranked entry in full
 (`path`, `key`, `total`, `pose`, `facing`, `facing_angle_deg`, `mirrored`, `limbs_compared`,

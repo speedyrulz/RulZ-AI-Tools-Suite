@@ -1,7 +1,7 @@
 // Restore points for "Undo last task". With git installed, each project gets its own repository in
 // the app's data folder (never a .git inside the project, so the owner's own repositories are
 // untouched). Without git, files the agent changes are copied aside before each change.
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { promises as fs, type Dirent } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { ChangedFile, TaskRecord } from '@shared/types'
@@ -65,8 +65,11 @@ export interface Snapshotter {
    * `rescan` (default true) first looks for new very large files to leave out, a walk over the project.
    */
   changedSince(snapshot: Snapshot, opts?: { rescan?: boolean }): Promise<ChangedFile[] | null>
-  /** A file's content at the snapshot: null when it didn't exist, undefined when unknown. */
-  fileBefore(snapshot: Snapshot, rel: string): Promise<Buffer | null | undefined>
+  /**
+   * A file's content at the snapshot: null when it didn't exist, undefined when unknown. With `maxBytes`, only that
+   * much of its start is kept in memory (a big file may be needed only to say it is too big).
+   */
+  fileBefore(snapshot: Snapshot, rel: string, maxBytes?: number): Promise<Buffer | null | undefined>
   restore(snapshot: Snapshot, label: string): Promise<void>
 }
 
@@ -162,8 +165,8 @@ export class GitSnapshots implements Snapshotter {
     private readonly workTree: string
   ) {}
 
-  private git(args: string[], opts: { buffer?: boolean; input?: string } = {}): Promise<string | Buffer> {
-    const full = [
+  private fullArgs(args: string[]): string[] {
+    return [
       '--git-dir',
       this.gitDir,
       '--work-tree',
@@ -184,10 +187,13 @@ export class GitSnapshots implements Snapshotter {
       'commit.gpgsign=false',
       ...args
     ]
+  }
+
+  private git(args: string[], opts: { buffer?: boolean; input?: string } = {}): Promise<string | Buffer> {
     return new Promise((resolve, reject) => {
       const child = execFile(
         'git',
-        full,
+        this.fullArgs(args),
         { cwd: this.workTree, windowsHide: true, maxBuffer: 256 * 1024 * 1024, encoding: opts.buffer ? 'buffer' : 'utf8' },
         (err, stdout, stderr) => {
           if (err) reject(new Error(`git ${args[0]} failed: ${String(stderr || err.message).trim()}`))
@@ -195,6 +201,30 @@ export class GitSnapshots implements Snapshotter {
         }
       )
       if (opts.input !== undefined) child.stdin?.end(opts.input)
+    })
+  }
+
+  /**
+   * The first `maxBytes` bytes git prints. Once they are here the pipe is closed, which ends git, instead of reading a
+   * big file to its end only to drop it.
+   */
+  private gitHead(args: string[], maxBytes: number): Promise<Buffer> {
+    return new Promise((resolve, reject) => {
+      const child = spawn('git', this.fullArgs(args), { cwd: this.workTree, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
+      // First: a program that could not be started has no stdout, and says so only through this event.
+      child.on('error', reject)
+      const kept: Buffer[] = []
+      let room = maxBytes
+      child.stdout?.on('error', () => undefined)
+      child.stdout?.on('data', (d: Buffer) => {
+        if (room <= 0) return
+        kept.push(d.length > room ? d.subarray(0, room) : d)
+        room -= d.length
+        if (room > 0) return
+        resolve(Buffer.concat(kept))
+        child.stdout?.destroy()
+      })
+      child.on('close', (code) => (code === 0 ? resolve(Buffer.concat(kept)) : reject(new Error(`git ${args[0]} failed (${code}).`))))
     })
   }
 
@@ -371,10 +401,11 @@ export class GitSnapshots implements Snapshotter {
     return out.filter((f) => f.change !== 'created' || !wasLeftOut(f.path)).sort((a, b) => a.path.localeCompare(b.path))
   }
 
-  async fileBefore(snapshot: Snapshot, rel: string): Promise<Buffer | null> {
+  async fileBefore(snapshot: Snapshot, rel: string, maxBytes?: number): Promise<Buffer | null> {
     if (snapshot.kind !== 'git') return null
     await this.ensure()
     try {
+      if (maxBytes !== undefined) return await this.gitHead(['show', `${snapshot.commit}:${rel}`], maxBytes)
       return (await this.git(['show', `${snapshot.commit}:${rel}`], { buffer: true })) as Buffer
     } catch {
       return null
@@ -565,6 +596,27 @@ async function filesUnder(root: string, rel: string, limits: { maxFiles?: number
   return over() ? null : out
 }
 
+/** The first `maxBytes` bytes of a file (all of it when it is smaller). */
+async function readHead(path: string, maxBytes: number): Promise<Buffer> {
+  const file = await fs.open(path, 'r')
+  try {
+    const st = await file.stat()
+    // Windows opens a folder and says its size is 0: it must not pass for an empty file.
+    if (!st.isFile()) throw new Error(`"${path}" is not a file.`)
+    const buf = Buffer.alloc(Math.min(maxBytes, st.size))
+    let at = 0
+    // One read may give less than was asked for.
+    while (at < buf.length) {
+      const { bytesRead } = await file.read(buf, at, buf.length - at, at)
+      if (!bytesRead) break
+      at += bytesRead
+    }
+    return buf.subarray(0, at)
+  } finally {
+    await file.close()
+  }
+}
+
 /** Whether a file or folder still holds exactly what its copy does. */
 async function sameContent(a: string, b: string): Promise<boolean> {
   try {
@@ -641,12 +693,13 @@ export class CopySnapshots implements Snapshotter {
     return out.sort((a, b) => a.path.localeCompare(b.path))
   }
 
-  async fileBefore(snapshot: Snapshot, rel: string): Promise<Buffer | null | undefined> {
+  async fileBefore(snapshot: Snapshot, rel: string, maxBytes?: number): Promise<Buffer | null | undefined> {
     if (snapshot.kind !== 'copy') return undefined
     const m = await this.manifest(snapshot.dir)
     if (!m.files[rel]) return undefined
     if (m.files[rel] === 'absent') return null
-    return fs.readFile(join(snapshot.dir, 'files', rel)).catch(() => undefined)
+    const copy = join(snapshot.dir, 'files', rel)
+    return (maxBytes === undefined ? fs.readFile(copy) : readHead(copy, maxBytes)).catch(() => undefined)
   }
 
   async restore(snapshot: Snapshot): Promise<void> {

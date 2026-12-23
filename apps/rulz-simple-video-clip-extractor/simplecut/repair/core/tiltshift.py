@@ -1,7 +1,7 @@
 """Miniature (tilt-shift) effect: progressive bokeh blur outside a sharp band.
 
-Copied unchanged from RulZ Image Distortion Repair (package viewpointer), plus TiltShiftPlan
-at the end (Clip Extractor addition: the same effect for a stream of video frames).
+Copied from RulZ Image Distortion Repair (package viewpointer), plus band_weights' `rows` and
+TiltShiftPlan at the end (Clip Extractor addition: the same effect for a stream of video frames).
 """
 from __future__ import annotations
 
@@ -45,10 +45,13 @@ def bokeh_kernel(shape: str, radius: float) -> np.ndarray:
     return k / s if s > 0 else k
 
 
-def band_weights(shape_hw, p: TiltShiftParams) -> np.ndarray:
-    """0 inside the sharp band, rising to 1 at the transition lines and beyond."""
+def band_weights(shape_hw, p: TiltShiftParams, rows: tuple[int, int] | None = None) -> np.ndarray:
+    """0 inside the sharp band, rising to 1 at the transition lines and beyond.
+
+    rows: only these (Clip Extractor addition); one column, the same for all, when the band is level."""
     h, w = shape_hw
-    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    y0, y1 = rows or (0, h)
+    yy, xx = np.mgrid[y0:y1, 0:1 if rows and not p.angle else w].astype(np.float32)
     cx, cy = p.center[0] * w, p.center[1] * h
     a = math.radians(p.angle)
     # signed distance perpendicular to the band (y-down, positive = below the centre line)
@@ -110,22 +113,33 @@ class TiltShiftPlan:
         h, w = shape_hw
         self.shape = (int(h), int(w))
         rmax = p.intensity / 100.0 * 0.025 * math.hypot(w, h)
-        # (blend weight, (downscale, kernel) or None for the sharp level, first row, end row)
+        # (blend weight of rows first..end, one column when it is the same in all of them; (downscale,
+        # kernel) or None for the sharp level; first row, end row)
         self.levels: list[tuple[np.ndarray, tuple[int, np.ndarray] | None, int, int]] = []
         if rmax < 0.75:
             return  # too little blur to show (apply_tiltshift returns the frame unchanged too)
-        pos = band_weights((h, w), p) * (len(LEVELS) - 1)
+        # (in strips: on 4K the temporaries of the whole frame took several times the result's memory)
+        pos = np.empty((h, w if p.angle else 1), np.float32)
+
+        def weigh(y0: int, y1: int) -> None:
+            pos[y0:y1] = band_weights((h, w), p, (y0, y1)) * (len(LEVELS) - 1)
+
+        each_strip(weigh, 0, h)
         for i, t in enumerate(LEVELS):
-            hat = np.maximum(0.0, 1.0 - np.abs(pos - i)).astype(np.float32)
-            if not hat.any():
+            shows = np.flatnonzero((np.abs(pos - i) < 1.0).any(axis=1))
+            if not len(shows):
                 continue
+            first, end = int(shows[0]), int(shows[-1]) + 1
+            hat = pos[first:end] - i     # max(0, 1 - |pos - i|), in one array
+            np.abs(hat, out=hat)
+            np.subtract(1.0, hat, out=hat)
+            np.maximum(0.0, hat, out=hat)
             blur = None
             if t:
                 r = rmax * t
                 ds = int(min(4, max(1, r // 6)))
                 blur = (ds, bokeh_kernel(p.blur_shape, r / ds))
-            rows = np.flatnonzero(hat.any(axis=1))
-            self.levels.append((hat[..., None], blur, int(rows[0]), int(rows[-1]) + 1))
+            self.levels.append((hat[..., None], blur, first, end))
         self._to_lin = ((np.arange(256) / 255.0) ** 2.2).astype(np.float32)
         # linear light (16-bit steps) back to 8-bit gamma, rounded like apply_tiltshift's caller
         self._from_lin = np.floor((np.arange(65536) / 65535.0) ** (1 / 2.2) * 255.0 + 0.5).astype(np.uint8)
@@ -143,7 +157,9 @@ class TiltShiftPlan:
         acc = np.zeros((h, w, 3), np.float32)
         out = np.empty((h, w, 3), np.uint8)
         strips = each_strip if h * w >= THREADED_PIXELS else (lambda work, y0, y1: work(y0, y1))
+        layer = small = add = None
         for hat, blur, first, end in self.levels:
+            layer = small = add = None    # (the level before: 100 MB on 4K, not needed while this one is made)
             if blur is None:
                 layer = lin
             else:
@@ -153,10 +169,11 @@ class TiltShiftPlan:
                 small = cv2.filter2D(small, -1, k, borderType=cv2.BORDER_REFLECT)   # (whole: in strips it rounds differently)
                 layer = small if ds == 1 else cv2.resize(small, (w, h), interpolation=cv2.INTER_LINEAR)
 
-            def add(y0: int, y1: int, layer=layer, hat=hat) -> None:
-                acc[y0:y1] += layer[y0:y1] * hat[y0:y1]
+            def add(y0: int, y1: int, layer=layer, hat=hat, first=first) -> None:
+                acc[y0:y1] += layer[y0:y1] * hat[y0 - first:y1 - first]
 
             strips(add, first, end)
+        del lin, layer, small, add
 
         def finish(y0: int, y1: int) -> None:
             a = acc[y0:y1]

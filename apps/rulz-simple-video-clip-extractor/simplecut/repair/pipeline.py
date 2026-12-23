@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import math
 import threading
+import weakref
 from collections import OrderedDict
 from dataclasses import dataclass, field, fields, is_dataclass
 
@@ -319,18 +320,28 @@ class RepairPipeline:
         h = max(2, int(round(frame_h * self.crop[3])) & ~1)
         self.out_size = (w, h)
         self._mappers: OrderedDict[tuple, FrameMapper] = OrderedDict()
+        # what exports made: shared while one of them holds it, gone with the last (at 4K 66 MB)
+        self._lent: weakref.WeakValueDictionary[tuple, FrameMapper] = weakref.WeakValueDictionary()
         self._lock = threading.Lock()
 
-    def mapper(self, w: int, h: int, full: bool) -> FrameMapper:
+    def mapper(self, w: int, h: int, full: bool, keep: bool = True) -> FrameMapper:
+        """The mapper for frames of w x h. keep=False: the caller holds on to it for as long as it is needed
+        (an export), so it isn't cached here."""
         key = (int(w), int(h), bool(full))
         with self._lock:
             m = self._mappers.get(key)
             if m is not None:
                 self._mappers.move_to_end(key)
                 return m
+            m = self._lent.get(key)
+            if m is not None:
+                return m
         m = FrameMapper(self.c, self.frame, self.focal, self.crop, (int(w), int(h)),
                         interp=cv2.INTER_CUBIC if full else cv2.INTER_LINEAR)
         with self._lock:
+            if not keep:
+                self._lent[key] = m
+                return m
             self._mappers[key] = m
             while len(self._mappers) > MAPPER_CACHE:
                 self._mappers.popitem(last=False)

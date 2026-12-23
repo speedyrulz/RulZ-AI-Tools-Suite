@@ -137,9 +137,9 @@ describe('planReplace', () => {
     expect(p.text).toBe('The dog sat. The dog ran.')
     expect(p.count).toBe(2)
     expect(p.changes).toHaveLength(2)
-    expect(p.changes[1].before.match).toBe('cat')
-    expect(p.changes[1].after.match).toBe('dog')
-    expect(p.changes[1].after.before.endsWith('The ')).toBe(true)
+    expect(p.changes.at(1).before.match).toBe('cat')
+    expect(p.changes.at(1).after.match).toBe('dog')
+    expect(p.changes.at(1).after.before.endsWith('The ')).toBe(true)
   })
 
   it('gives the same snippets when they are asked for later, with text of another length around them', () => {
@@ -153,17 +153,19 @@ describe('planReplace', () => {
       return { before: snippet(text, m.from, m.to, 12), after: snippet(p.text, at, at + rep.length, 12) }
     })
     expect(wanted).toHaveLength(13)
-    expect(p.changes.map((c) => ({ before: c.before, after: c.after }))).toEqual(wanted)
+    expect(p.changes.first().map((c) => ({ before: c.before, after: c.after }))).toEqual(wanted)
   })
 
   it('makes no snippet until it is asked for (a plan can hold thousands, and few are shown)', () => {
     const p = planReplace('The cat sat.', 'cat', plain, 'dog')
-    expect(Object.keys(p.changes[0])).not.toContain('before')
-    expect(Object.keys(p.changes[0])).not.toContain('after')
+    expect(Object.keys(p.changes.at(0))).not.toContain('before')
+    expect(Object.keys(p.changes.at(0))).not.toContain('after')
   })
 
   it('makes no change when nothing matches', () => {
-    expect(planReplace('Nothing here', 'cat', plain, 'dog')).toMatchObject({ text: 'Nothing here', count: 0, changes: [] })
+    const p = planReplace('Nothing here', 'cat', plain, 'dog')
+    expect(p).toMatchObject({ text: 'Nothing here', count: 0 })
+    expect(p.changes.first()).toEqual([])
   })
 
   it('gives the text as the computer will save it (the replacement normalised once)', () => {

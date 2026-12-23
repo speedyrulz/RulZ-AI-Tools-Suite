@@ -418,6 +418,7 @@ def train(stage: Stage, items: Sequence[Any], cfg: LoopConfig, *, nets: dict[str
         else:
             streak = 0
             optimizer.step()
+            optimizer.zero_grad(set_to_none=True)  # not kept through the callbacks, saves and renders below
             if ema is not None:
                 ema.update(cfg.batch_size * cfg.grad_accum)
         del plist
@@ -644,6 +645,7 @@ def _finetune_step(cfg: LoopConfig, optimizer: torch.optim.Optimizer, params: di
         optimizer.zero_grad(set_to_none=True)
         return total, False
     optimizer.step()
+    optimizer.zero_grad(set_to_none=True)  # the window's fp32 gradients must not sit beside a save or a sample render
     return total, True
 
 

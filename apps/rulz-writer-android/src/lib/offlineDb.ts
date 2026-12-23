@@ -12,8 +12,11 @@ export interface OfflineDb {
   /** False when it was not kept. */
   put(key: string, value: unknown): Promise<boolean>
   delete(key: string): Promise<void>
-  /** The records whose key starts with `prefix`. */
-  list<T>(prefix: string): Promise<{ key: string; value: T }[]>
+  /**
+   * What `fn` makes of each record whose key starts with `prefix`, in the order of the keys; nothing when they can't all
+   * be read. One record is in memory at a time: together they can be a whole book. Rejects with what `fn` throws.
+   */
+  map<T, R>(prefix: string, fn: (key: string, value: T) => R): Promise<R[]>
   keys(prefix: string): Promise<string[]>
   /** Deletes the records whose key starts with `prefix` ('' for all). False when they were not deleted. */
   clear(prefix: string): Promise<boolean>
@@ -71,7 +74,7 @@ export function memoryDb(): OfflineDb {
       return true
     },
     delete: async (key) => void all.delete(key),
-    list: async <T>(prefix: string) => under(prefix).map((key) => ({ key, value: structuredClone(all.get(key)) as T })),
+    map: async <T, R>(prefix: string, fn: (key: string, value: T) => R) => under(prefix).map((key) => fn(key, structuredClone(all.get(key)) as T)),
     keys: async (prefix) => under(prefix),
     clear: async (prefix) => {
       for (const key of under(prefix)) all.delete(key)
@@ -152,17 +155,27 @@ export function indexedDb(name = 'rulz-writer-copies'): OfflineDb {
         done(true)
       }),
     delete: (key) => run<void>('readwrite', undefined, (store) => void store.delete(key)),
-    list: <T>(prefix: string) =>
-      run<{ key: string; value: T }[]>('readonly', [], (store, done) => {
-        const found: { key: string; value: T }[] = []
+    map: async <T, R>(prefix: string, fn: (key: string, value: T) => R) => {
+      const thrown: unknown[] = []
+      const all = await run<R[]>('readonly', [], (store, done) => {
+        const found: R[] = []
         const r = store.openCursor(range(prefix))
         r.onsuccess = () => {
           const at = r.result
           if (!at) return done(found)
-          found.push({ key: String(at.key), value: at.value as T })
+          try {
+            found.push(fn(String(at.key), at.value as T))
+          } catch (e) {
+            // (Thrown from here, it would only end the transaction, and read as "no records".)
+            thrown.push(e)
+            return
+          }
           at.continue()
         }
-      }),
+      })
+      if (thrown.length) throw thrown[0]
+      return all
+    },
     keys: (prefix) =>
       run<string[]>('readonly', [], (store, done) => {
         const r = store.getAllKeys(range(prefix))

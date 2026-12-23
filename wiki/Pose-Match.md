@@ -10,6 +10,11 @@ two people side by side with their skeletons, and a match can be dragged straigh
 
 ## Recent versions
 
+- **0.3.6**: less memory, with the same results. **Photos**: opening, previewing or analysing a 24 MP photo needs 25%
+  less memory at its peak, 45% less when the photo is stored sideways, and 70% less for a transparent PNG. **Large
+  libraries**: loading 100,000 saved results needs half the memory, and ranking them needs far less. **Compare**: the
+  flipped copy of a mirrored match is made after its picture is shown, not at the same time. **Command line**: `rank`
+  ends the engine, which frees the graphics card, before it ranks.
 - **0.3.5**: less waiting, with the same results. **Network drives**: a library whose images are on a slow drive opens
   and is scanned many times faster, because its files are looked at 16 at a time. **Removing a library**,
   **switching the engine or card** and **Unload now** no longer freeze the window: they go on in the background. **NLF-L** starts a

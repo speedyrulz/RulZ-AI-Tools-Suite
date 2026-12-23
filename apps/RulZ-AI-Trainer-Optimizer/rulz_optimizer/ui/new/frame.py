@@ -15,6 +15,7 @@ from typing import Any, Callable
 from nicegui import run, ui
 
 from ... import bridge, settings
+from .. import common
 from ..theme import STATIC, STATIC_URL
 from . import style
 from .icons import svg
@@ -94,7 +95,7 @@ class NewFrame:
         ui.keyboard(on_key=self._on_key, ignore=["input", "select", "textarea"])
         ui.timer(TICK_SECONDS, self.tick)
         ui.timer(0.2, self.refresh_trainer, once=True)
-        ui.timer(TRAINER_SECONDS, self.refresh_trainer)
+        ui.timer(TRAINER_SECONDS, common.weak_call(self.refresh_trainer))  # state.frame holds this object
 
     def _mark(self) -> None:
         if (STATIC / "icon.png").is_file():

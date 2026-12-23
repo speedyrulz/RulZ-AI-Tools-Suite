@@ -21,6 +21,7 @@ from .neardup import Fingerprint, near
 from .urls import file_stem, site_key, slug
 
 SEND_BYTES = 1024 * 1024  # zip downloads are sent in pieces of at least this much
+WRITE_BYTES = 64 * 1024  # matches.json is written in pieces of this size, never held whole
 REPLACE_TRIES = 10  # matches.json replace attempts, 50 ms apart
 # A run folder's name, as the history routes and re-checks take it: any plain folder name (also one the user renamed,
 # "red hair (best)"), never a path. A leading space and a trailing dot or space (Windows drops those, so the name would
@@ -46,6 +47,21 @@ def json_bytes(doc: Any, **kwargs: Any) -> bytes:
     emoji, and such text has no UTF-8 form: it is written as the JSON escape (\\ud83d), which is valid
     JSON and reads back as the same text. Everything else stays readable UTF-8."""
     return json.dumps(doc, ensure_ascii=False, **kwargs).encode("utf-8", "backslashreplace")
+
+
+def manifest_pieces(doc: dict[str, Any]) -> Iterator[bytes]:
+    """json_bytes(doc, indent=2), one match at a time: the whole text of a big run would be held twice (as str and
+    as bytes). "matches" must be the last key, as _doc() makes it; anything else is made in one go."""
+    entries = doc.get("matches")
+    if not (isinstance(entries, list) and entries and next(reversed(doc)) == "matches"):
+        yield json_bytes(doc, indent=2)
+        return
+    yield json_bytes({**doc, "matches": []}, indent=2)[:-3]  # up to and including the "["
+    before = b"\n    "
+    for e in entries:
+        yield before + json_bytes(e, indent=2).replace(b"\n", b"\n    ")  # JSON text has no other line breaks
+        before = b",\n    "
+    yield b"\n  ]\n}"
 
 
 def replace_retrying(tmp: Path, target: Path) -> None:
@@ -78,18 +94,36 @@ def _plain_name(name: object) -> bool:
 
 
 def joined(chunks: Iterable[bytes], size: int = SEND_BYTES) -> Iterator[bytes]:
-    """The same bytes in pieces of at least `size` (the first and the last may be smaller: a download starts at once).
-    The web server takes each piece in a worker thread and sends it by itself, which costs more than a small picture."""
+    """The same bytes, as bytes, in pieces of at least `size` (the first, the last and one just before a big chunk may
+    be smaller: a download starts at once). The web server takes each piece in a worker thread and sends it by itself,
+    which costs more than a small picture. A chunk of `size` or more (a whole file) is cut into pieces instead of being
+    copied whole, and is let go before the next one is asked for, so two files are never held together."""
     chunks = iter(chunks)
-    yield from islice(chunks, 1)
+    for c in islice(chunks, 1):
+        with memoryview(c) as view:
+            for i in range(0, len(view), size):
+                yield bytes(view[i : i + size])
+        c = view = None
     held: list[bytes] = []
     n = 0
     for c in chunks:
-        held.append(c)
-        n += len(c)
-        if n >= size:
-            yield b"".join(held)
-            held, n = [], 0
+        if len(c) < size:
+            held.append(c)
+            n += len(c)
+            if n >= size:
+                yield b"".join(held)
+                held, n = [], 0
+        else:
+            if held:
+                yield b"".join(held)
+                held, n = [], 0
+            with memoryview(c) as view:
+                cut = len(view) - len(view) % size
+                for i in range(0, cut, size):
+                    yield bytes(view[i : i + size])
+                if cut < len(view):  # the rest goes with what follows
+                    held, n = [bytes(view[cut:])], len(view) - cut
+        c = view = None  # not kept while the next file is read
     if held:
         yield b"".join(held)
 
@@ -386,7 +420,9 @@ class RunStorage:
                 version = self._version
             doc = self._doc()
             tmp = self.folder / "matches.json.part"
-            tmp.write_bytes(json_bytes(doc, indent=2))
+            with tmp.open("wb") as f:
+                for piece in joined(manifest_pieces(doc), WRITE_BYTES):
+                    f.write(piece)
             try:
                 replace_retrying(tmp, self.folder / "matches.json")
             except PermissionError:
@@ -470,7 +506,13 @@ class RunStorage:
                     except OSError:  # deleted (or locked) by hand since it was saved
                         break
                     yield out.take()
-            zf.writestr("matches.json", json_bytes(doc, indent=2))
+            # What writestr sets for a name, then written in pieces: the text of a big run is never held whole.
+            info = zipfile.ZipInfo("matches.json", date_time=time.localtime(time.time())[:6])
+            info.compress_type = zf.compression
+            info.external_attr = 0o600 << 16
+            with zf.open(info, "w") as f:
+                for piece in joined(manifest_pieces(doc), WRITE_BYTES):
+                    f.write(piece)
         yield out.take()
 
 
@@ -506,19 +548,23 @@ class _ZipStream(io.RawIOBase):
         return offset
 
     def write(self, b) -> int:
-        data = bytes(b)
+        n = memoryview(b).nbytes  # copied straight into the buffer: a bytes(b) first would hold it twice
         i = self._pos - self._base
         if i > len(self._buf):
             self._buf.extend(bytes(i - len(self._buf)))
-        self._buf[i : i + len(data)] = data
-        self._pos += len(data)
-        return len(data)
+        self._buf[i : i + n] = b
+        self._pos += n
+        return n
 
-    def take(self) -> bytes:
+    def take(self) -> bytes | bytearray:
         """Everything before the current position, which zipfile has finished with."""
         n = self._pos - self._base
-        chunk = bytes(self._buf[:n])
-        del self._buf[:n]
+        if n == len(self._buf):  # everything held (the usual case): handed over, not copied
+            chunk, self._buf = self._buf, bytearray()
+        else:
+            with memoryview(self._buf) as view:  # released before the del, which resizes the buffer
+                chunk = bytes(view[:n])
+            del self._buf[:n]
         self._base = self._pos
         return chunk
 

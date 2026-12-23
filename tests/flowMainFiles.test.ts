@@ -90,6 +90,19 @@ describe('the log', () => {
 })
 
 describe('the items of a step', () => {
+  it('come from a result that is read again once the cache was cleared', async () => {
+    run.result([picture(run, 'a1')])
+    const cache = new ResultCache()
+    const out = join(run.folder, 'steps', '4-caption')
+    const first = await cache.get(out)
+    expect(first?.items).toHaveLength(1)
+    expect(await cache.get(out)).toBe(first)
+    cache.clear()
+    const again = await cache.get(out)
+    expect(again).not.toBe(first)
+    expect(again).toEqual(first)
+  })
+
   it('have their caption, with the user\'s corrections, cut at 4,000 characters, and their problems', async () => {
     const long = 'é'.repeat(CAPTION_MAX + 50)
     run.result([picture(run, 'a1'), picture(run, 'b2', long, 'b2.png', ['Too short.']), { id: 'c3', state: 'left-out', reason: 'blurred', from: 'c3' }])

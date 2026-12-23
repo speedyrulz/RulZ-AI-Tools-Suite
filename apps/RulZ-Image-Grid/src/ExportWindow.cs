@@ -16,7 +16,7 @@ namespace RulZImageGrid
     public class ExportWindow : Window
     {
         public const int JpegMaxSide = 65500; // the JPEG format allows 65,535, but Windows' encoder refuses more than 65,500
-        const double MaxPixels = 500_000_000; // ~2 GB of 32-bit pixels: beyond this WPF can't allocate the bitmap
+        const double MaxPixels = 500_000_000; // ~2 GB of 32-bit pixels: drawn whole, beyond this WPF can't allocate the bitmap
 
         readonly GridSettings S;
         readonly List<ImageItem> items;
@@ -251,10 +251,7 @@ namespace RulZImageGrid
             int w = OutW, h = OutH;
             double mp = (double)w * h / 1e6;
             resText.Text = $"{w:N0} × {h:N0} px";
-            // Measured: the finished image plus about 5%, and the source images drawn so far that haven't been freed
-            // yet (up to about ten). Each source image is drawn in and dropped, so they're never all in memory at once.
-            double tile = layout.CellW * Scale * layout.CellH * Scale * 4;
-            double bytes = (double)w * h * 4 * 1.05 + Math.Min(items.Count, 10) * tile;
+            double bytes = Renderer.EstimateExportBytes(layout, items, Scale); // measured: within about a fifth
             detailText.Text = $"{mp:0.0} megapixels · about {bytes / 1048576:N0} MB in memory while saving";
 
             var warnings = new List<string>();
@@ -269,8 +266,10 @@ namespace RulZImageGrid
                 warnings.Add($"JPG can't be wider or taller than {JpegMaxSide:N0} px. Lower the scale or use PNG.");
                 blocked = true;
             }
-            else if ((double)w * h > 150_000_000)
+            else if (bytes > 1L << 30)
                 warnings.Add("Very large image — saving may take a while and use a lot of memory.");
+            else if ((double)w * h > 150_000_000)
+                warnings.Add("Very large image — saving may take a while.");
             if (percent > 100)
                 warnings.Add("Above 100% enlarges the images, so they'll look softer.");
             if (IsJpg && S.Transparent)

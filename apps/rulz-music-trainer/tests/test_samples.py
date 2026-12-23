@@ -52,6 +52,9 @@ class RecordingModule(nn.Module):
         self.log.append((self.label, str(self.dev)))
         return self
 
+    def forward(self):
+        return self.dev
+
 
 class FakeGenModel(nn.Module):
     """Just what render touches: null_condition_emb (device and dtype), the moved submodules and generate_audio."""
@@ -66,7 +69,8 @@ class FakeGenModel(nn.Module):
         self.calls: list = []
 
     def generate_audio(self, **kwargs):
-        # the submodules must be on the render device while the official code runs
+        # the encoder must be on the render device while it runs, and need not be there after
+        kwargs["_encoder_ran_on"] = str(self.encoder())
         kwargs["_devices"] = {m.label: str(m.dev) for m in (self.encoder, self.tokenizer, self.detokenizer)}
         kwargs["_grad"] = torch.is_grad_enabled()
         self.calls.append(kwargs)
@@ -137,15 +141,18 @@ def test_turbo_uses_its_own_sampler_settings(tmp_path):
         assert key not in call
 
 
-def test_render_moves_the_condition_modules_to_the_device_and_back(tmp_path):
+def test_render_has_the_condition_encoder_on_the_device_only_while_it_runs(tmp_path):
     stage, _ = fake_stage("base")
     model = FakeGenModel()
     stage.render_all({"dit": model}, PROMPTS, T_SECONDS, 1, 2, 1.0, tmp_path, 0)
-    # while generate_audio ran, encoder, tokenizer and detokenizer were on the render device (cpu here)
-    assert all(c["_devices"] == {"encoder": "cpu", "tokenizer": "cpu", "detokenizer": "cpu"} for c in model.calls)
-    # moved there once for the whole set, and back to where they were ("meta" stands for "off the GPU")
-    assert model.log == [("encoder", "cpu"), ("tokenizer", "cpu"), ("detokenizer", "cpu"),
-                         ("encoder", "meta"), ("tokenizer", "meta"), ("detokenizer", "meta")]
+    # the encoder ran on the render device (cpu here) and was back where it was ("meta" stands for "off the GPU")
+    # before the diffusion and the VAE decode
+    assert [c["_encoder_ran_on"] for c in model.calls] == ["cpu", "cpu"]
+    assert all(c["_devices"] == {"encoder": "meta", "tokenizer": "meta", "detokenizer": "meta"} for c in model.calls)
+    # the tokenizer and detokenizer make hints only covers use: the render passes hints instead of running them
+    assert {label for label, _ in model.log} == {"encoder"}
+    assert all(c["precomputed_lm_hints_25Hz"].shape == c["src_latents"].shape for c in model.calls)
+    assert not model.encoder._forward_pre_hooks and not model.encoder._forward_hooks
 
 
 def test_modules_return_even_when_generation_fails(tmp_path):
@@ -394,7 +401,7 @@ def test_render_yields_one_prompt_at_a_time_and_closing_restores_the_modules(tmp
     gen = stage.render({"dit": model}, PROMPTS, T_SECONDS, 1, 2, 1.0, tmp_path, 0)
     first = next(gen)
     assert {m.label: str(m.dev) for m in (model.encoder, model.tokenizer, model.detokenizer)} == {
-        "encoder": "cpu", "tokenizer": "cpu", "detokenizer": "cpu"}  # on the render device while it runs
+        "encoder": "meta", "tokenizer": "meta", "detokenizer": "meta"}  # off the render device between prompts too
     gen.close()
     assert len(model.calls) == 1
     assert sorted(p.name for p in (tmp_path / "step-000000").glob("*.wav")) == [Path(first["path"]).name]

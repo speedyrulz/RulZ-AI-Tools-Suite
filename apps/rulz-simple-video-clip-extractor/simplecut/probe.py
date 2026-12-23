@@ -3,10 +3,14 @@ from __future__ import annotations
 
 import json
 import shutil
+from array import array
 from bisect import bisect_left, bisect_right
 import subprocess
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from fractions import Fraction
+
+import numpy as np
 
 CREATE_NO_WINDOW = 0x08000000  # keep console windows from popping up on Windows
 # A picture track's clock stepping back or ahead by more than this (seconds) is where joined recordings
@@ -28,6 +32,20 @@ def _run(args: list[str], on_start=None) -> str:
         msg = (err or "").strip() or f"exit code {proc.returncode}"
         raise RuntimeError(f"ffprobe failed: {msg}")
     return out
+
+
+LINE_BLOCK = 1 << 16   # characters of a listing split into lines at a time
+
+
+def each_line(out: str) -> Iterator[str]:
+    """The lines of a packet listing that hold anything, one at a time: a two-hour video has hundreds of
+    thousands, and a list of them takes several times the memory of the text. (Split in blocks, which is
+    as fast as splitting it whole.)"""
+    a = 0
+    while a < len(out):
+        b = out.find("\n", a + LINE_BLOCK) + 1 or len(out)
+        yield from filter(None, out[a:b].splitlines())
+        a = b
 
 
 def have_ffmpeg() -> bool:
@@ -337,25 +355,26 @@ def _open_cuts_from_video(path: str, keys: list[tuple[int, float]], packets: lis
     return cuts
 
 
-def _video_packets(lines: list[str]) -> tuple[list[str], bool]:
+def _video_packets(out: str, found: KeyframeTimes) -> Iterator[str]:
     """The first video stream's packets, without their first two fields, of a listing of all packets
-    ("type,stream,pts,dts,flags"); and whether its times and the first sound track's run on steadily.
+    ("type,stream,pts,dts,flags"). After the last one, found.steady_clock says whether its times and the
+    first sound track's run on steadily.
     ffmpeg corrects a step of 0.1 s back or 10 s ahead in a track, or 10 s between the tracks where one
     starts. The limits here are tighter: a steady file called unsteady is only exported the older way."""
-    tracks = {tuple(r[:2]) for x in lines if len(r := x.split(",", 2)) == 3}
+    tracks = {tuple(r[:2]) for x in each_line(out) if len(r := x.split(",", 2)) == 3}
     first = {kind: min((int(n) for k, n in tracks if k == kind and n.isdigit()), default=None)
              for kind in ("video", "audio")}
     kinds = {(k, n): k for k, n in tracks if k in first and n.isdigit() and int(n) == first[k]}
-    steady, video = True, []
+    steady = True
     last: dict[str, float] = {}      # per track
     before = None                    # the packet before, of either
-    for x in lines:
+    for x in each_line(out):
         kind, _, rest = x.partition(",")
         stream, _, rest = rest.partition(",")
         if (kind := kinds.get((kind, stream))) is None or not rest:
             continue
         if kind == "video":
-            video.append(rest)
+            yield rest
         dts = rest.split(",")[1]
         if dts in ("", "N/A"):
             continue
@@ -365,7 +384,7 @@ def _video_packets(lines: list[str]) -> tuple[list[str], bool]:
         elif before is not None:
             steady = steady and abs(t - before) <= 5
         last[kind] = before = t
-    return video, steady
+    found.steady_clock = steady
 
 
 def _scan_keyframes_ffprobe(path: str, on_start=None, clock: bool = False,
@@ -377,10 +396,7 @@ def _scan_keyframes_ffprobe(path: str, on_start=None, clock: bool = False,
     ], on_start)
     kfs = KeyframeTimes()
     packed = avi == "mpeg4"
-    lines = out.splitlines()
-    del out
-    if clock:
-        lines, kfs.steady_clock = _video_packets(lines)
+    lines = _video_packets(out, kfs) if clock else each_line(out)
     # The keyframe whose leading packets (stored after it, shown before it) are being read, and the
     # dts of the last one seen. They follow their keyframe directly; the first packet after them
     # ends the run. A packet without the time needed ends it too, with nothing recorded.
@@ -393,7 +409,7 @@ def _scan_keyframes_ffprobe(path: str, on_start=None, clock: bool = False,
     # after them: what is left at the end of the file lies past the visible end.
     hidden: list[tuple[float, bool]] = []
     shown = False
-    times: list[float] = []      # pts of the shown frames
+    times = array("d")           # pts of the shown frames
     for line in lines:
         parts = line.strip().split(",")
         if len(parts) < 3:
@@ -450,9 +466,11 @@ def _scan_keyframes_ffprobe(path: str, on_start=None, clock: bool = False,
     elif lead_dts is not None and packed:
         kfs.open_cuts[lead_key] = past_lead   # (the placeholder after them is the last packet)
     if times and avi not in ("h264", "hevc"):
-        times.sort()
-        kfs.last_pts = times[-1]
-        kfs.min_gap = min((b - a for a, b in zip(times, times[1:]) if b > a), default=None)
+        shown_at = np.sort(np.frombuffer(times))
+        kfs.last_pts = float(shown_at[-1])
+        gaps = np.diff(shown_at)
+        gaps = gaps[gaps > 0]
+        kfs.min_gap = float(gaps.min()) if len(gaps) else None
     # A keyframe hidden there (the Out keyframe of a lossless cut, see mp4edit.py) is no frame to
     # go to, so it isn't listed; the maps keep it, for a cut to the end of this video.
     past_end = {p for p, is_key in hidden if is_key} if shown else set()

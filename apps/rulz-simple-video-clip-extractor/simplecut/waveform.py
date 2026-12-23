@@ -14,7 +14,7 @@ import math
 import time
 from bisect import bisect_left, bisect_right
 import traceback
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import av
 import numpy as np
@@ -47,7 +47,6 @@ class Envelope:
     first: int
     peak: np.ndarray   # float32
     rms: np.ndarray    # float32
-    _padded: tuple | None = field(default=None, repr=False, compare=False)
 
     def __len__(self) -> int:
         return len(self.peak)
@@ -64,9 +63,6 @@ class Envelope:
         """Peak and RMS of n equal columns from a to a + span seconds (the loudest bucket in each,
         or the bucket under it when a column is narrower than one), and which columns have sound
         data at all."""
-        if self._padded is None:   # (a 0 after the end: a column past it reduces to nothing)
-            self._padded = (np.append(self.peak, np.float32(0)), np.append(self.rms, np.float32(0)))
-        pk, rm = self._padded
         m = len(self.peak)
         pos = (a + np.arange(n + 1) * (span / n)) * RATE - self.first
         edges = np.floor(pos).astype(np.int64)
@@ -77,8 +73,11 @@ class Envelope:
             z = np.zeros(n, dtype=np.float32)
             return z, z, inside
         lo, hi = idx[0], idx[-1] + 1   # (only that stretch: the last index reduces to the array's end)
-        p = np.maximum.reduceat(pk[lo:hi], idx - lo)[:n]
-        r = np.maximum.reduceat(rm[lo:hi], idx - lo)[:n]
+        pk, rm = self.peak[lo:hi], self.rms[lo:hi]
+        if hi > m:   # (a 0 after the end: a column past it reduces to nothing)
+            pk, rm = np.append(pk, np.float32(0)), np.append(rm, np.float32(0))
+        p = np.maximum.reduceat(pk, idx - lo)[:n]
+        r = np.maximum.reduceat(rm, idx - lo)[:n]
         p[~inside] = 0
         r[~inside] = 0
         return p, r, inside
@@ -97,7 +96,7 @@ class _Buckets:
         self.n = 0
         self.peak = np.zeros(max(capacity, 1024), dtype=np.float32)
         self.sq = np.zeros_like(self.peak, dtype=np.float64)   # sum of squares, channels averaged
-        self.cnt = np.zeros_like(self.peak, dtype=np.int64)    # samples in it
+        self.cnt = np.zeros_like(self.peak, dtype=np.int32)    # samples in it
 
     def _fit(self, a: int, b: int):
         if self.lo is None:
@@ -133,9 +132,11 @@ class _Buckets:
         n = self.n
         peak = np.minimum(self.peak[:n], 1.0)
         cnt = self.cnt[:n]
-        rms = np.sqrt(np.divide(self.sq[:n], cnt, out=np.zeros(n), where=cnt > 0))
+        rms = np.divide(self.sq[:n], cnt, out=np.zeros(n), where=cnt > 0)
+        np.sqrt(rms, out=rms)
+        np.minimum(rms, 1.0, out=rms)
         # (rounded the way they are stored, so a fresh read and a reopened video draw the same)
-        return Envelope(self.lo, _stored(peak), _stored(np.minimum(rms, 1.0)))
+        return Envelope(self.lo, _stored(peak), _stored(rms))
 
 
 def _frames(container, stream, cancelled=None):
@@ -292,7 +293,7 @@ def load_envelope(video: str) -> Envelope | None:
         return None
     if not (np.isfinite(peak).all() and np.isfinite(rms).all()):
         return None
-    return Envelope(first, np.clip(peak, 0, 1), np.clip(rms, 0, 1))
+    return Envelope(first, np.clip(peak, 0, 1, out=peak), np.clip(rms, 0, 1, out=rms))
 
 
 def clean_envelopes(now: float | None = None):

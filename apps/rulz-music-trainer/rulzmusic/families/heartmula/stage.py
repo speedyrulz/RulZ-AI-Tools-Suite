@@ -171,7 +171,7 @@ class HeartMuLaCodec:
             sd = load_folder_state(self.files.codec, torch.float32, strip="decoder.")
             with unfilled_weights():
                 dec = HeartCodecDecoder(config)
-            dec.load_state_dict(sd, strict=True)
+            dec.load_state_dict(sd, strict=True, assign=True)  # not held twice (about 6 GB)
             self._decoder = dec.eval().requires_grad_(False)
         return self._decoder.to(self.device)
 
@@ -198,8 +198,8 @@ class HeartMuLaCodec:
             with unfilled_weights():
                 enc = HeartCodecEncoder(json.loads(cfg_path.read_text(encoding="utf-8")))
             sd = load_folder_state(folder, torch.float32, strip="encoder.")
-            enc.load_state_dict(sd, strict=True)
-            self._encoder = enc.eval()
+            enc.load_state_dict(sd, strict=True, assign=True)
+            self._encoder = enc.eval().requires_grad_(False)
         self._encoder.to(self.device)
         return self._encoder.tokenize(wave, sample_rate, self.quantizer())
 
@@ -210,6 +210,12 @@ class HeartMuLaCodec:
         self._decoder = None
         self._encoder = None
         self._quantizer = None
+
+    def device_bytes(self) -> int:
+        """VRAM the decoder holds now."""
+        if self._decoder is None:
+            return 0
+        return sum(p.numel() * p.element_size() for p in self._decoder.parameters() if p.device.type == "cuda")
 
     def offload(self) -> None:
         """Move the decoder to system RAM, freeing its VRAM (about 6 GB in float32), without dropping it: the next
@@ -427,6 +433,7 @@ class HeartMuLaStage(Stage):
         device = model.device
         folder = Path(out_dir) / f"step-{step:06d}"
         folder.mkdir(parents=True, exist_ok=True)
+        parked = False  # the model is in system RAM while HeartCodec decodes
         try:
             for prompt, name in zip(prompts, unique_names([p.get("name") for p in prompts])):
                 ids = prompt_ids(self.tokenizer(), str(prompt.get("caption") or ""), str(prompt.get("lyrics") or ""))
@@ -439,7 +446,16 @@ class HeartMuLaStage(Stage):
                                            topk=s.topk, cfg_scale=s.cfg_scale, generator=gen)
                     if codes.shape[1] == 0:
                         codes = torch.zeros(8, 1, dtype=torch.long)
+                    if self._codec_needs_room(device):
+                        parked = True  # (before the move: one that fails half way is undone below)
+                        model.to("cpu")
+                        torch.cuda.empty_cache()
                     wave = self.codec().detokenize(codes, int(s.codec_steps)).float().cpu()
+                    if parked:
+                        self._codec.offload()
+                        torch.cuda.empty_cache()
+                        model.to(device)
+                        parked = False
                 wave = wave[..., : int(codes.shape[1] / FRAME_RATE * SAMPLE_RATE)]
                 if wave.ndim == 1:
                     wave = wave[None]
@@ -448,11 +464,26 @@ class HeartMuLaStage(Stage):
                 yield {"step": int(step), "name": name, "path": str(path),
                        "seconds": round(wave.shape[-1] / SAMPLE_RATE, 2)}
         finally:  # also when the generator is closed early: the codec (about 6 GB) takes no part in training
-            if self.files is not None and self._codec is not None and hasattr(self._codec, "offload"):
-                self._codec.offload()
-                gc.collect()
-                if torch.cuda.is_available():
-                    torch.cuda.empty_cache()
+            try:
+                if self.files is not None and self._codec is not None and hasattr(self._codec, "offload"):
+                    self._codec.offload()
+                    gc.collect()
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
+            finally:
+                if parked:  # the decode or a move failed
+                    model.to(device)
+
+    CODEC_ROOM = 10 * 2 ** 30  # HeartCodec's weights (about 6 GB in float32) and room for its decode
+
+    def _codec_needs_room(self, device: torch.device) -> bool:
+        """True when the free VRAM cannot take HeartCodec beside the model: the model then waits in system RAM during
+        the decode, which costs two moves of about 8 GB per prompt (and system RAM for both at the swap). Only for a codec loaded from files."""
+        if self.files is None or torch.device(device).type != "cuda":
+            return False
+        torch.cuda.empty_cache()
+        held = self._codec.device_bytes() if hasattr(self._codec, "device_bytes") else 0
+        return torch.cuda.mem_get_info(device)[0] + held < self.CODEC_ROOM
 
     # ---- export
     def lora_pairs(self) -> dict[str, tuple[torch.Tensor, torch.Tensor]]:

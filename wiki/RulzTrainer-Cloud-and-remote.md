@@ -1,6 +1,6 @@
 # Cloud and remote
 
-Train on GPUs rented from vast.ai, run several of them at once from your own computer, or use the WebUI from your phone. Each section starts with the short version; click **More details** for the rest.
+Train on GPUs rented from vast.ai or on Google Colab, run several of them at once from your own computer, or use the WebUI from your phone. Each section starts with the short version; click **More details** for the rest.
 
 Since 4.104.0 the new UI (what the app opens with since 5.0.0) does this too: the **GPUs** place rents, watches and destroys instances, **Send to vast.ai** on Train sends a run with a preview of what changes on the instance, and runs on an instance show in the Runs list with live status and log. Rent, start and destroy work only from a browser on the PC; Stop instance and Stop run also work from a phone.
 
@@ -333,6 +333,43 @@ The rules all of this keeps to are in [docs/vast-send-contract.md](https://githu
 
 *Not tried yet on a real rental: it was built and tested against stand-ins, with only the reading calls (search, credit,
 templates, instances) run against vast.ai.*
+
+</details>
+
+## Google Colab (5.1.0)
+
+Train a run on a Google GPU, with free or paid compute units (Google AI Pro has some each month). Your PC packs the run into Google Drive, a notebook trains it, and your PC copies the results back.
+
+No run on real Colab has been made yet: it was tested with stand-ins for Drive, the notebook and the trainer.
+
+<details>
+<summary>More details</summary>
+
+1. Install [Google Drive for desktop](https://www.google.com/drive/download/). Without it, upload the package at
+   drive.google.com yourself, into `My Drive/RulzTrainer/runs`.
+2. Set the run up on Train, press **Google Colab** (beside *Send to vast.ai*; in the classic UI beside *Run on*), then
+   **Pack the run**.
+3. When Drive has uploaded it, press **Open the notebook**. Pick a GPU under *Runtime > Change runtime type*, press
+   *Runtime > Run all* and allow access to your Drive. It saves to Drive every two minutes.
+4. If Colab ends the session, press *Run all* again: the run goes on from its newest state on Drive.
+5. In the same window on your PC, **Copy to this PC** copies the run into the output folder.
+   Without Google Drive for desktop, download `RulzTrainer/output/<job>` at drive.google.com first and
+   unpack it into the `output` folder beside the package's `runs` folder.
+
+Limits, and what to know:
+
+- **Colab ends sessions.** At most 12 hours at a time (up to 24 with Pro+ and compute units), sooner when idle or out of
+  units. A run goes on from its newest state on Drive, so keep *Save training state* on with a save every few hundred
+  steps. A configuration race and a full fine-tune keep no such state and start again.
+- **Compute units.** With *Release the GPU when done* ticked in the notebook (the default) the session is ended as soon as
+  everything is on Drive, also after a failed training, so no units go to an idle GPU.
+- **Room on Drive.** The package and the results both need it (15 GB without a storage plan). When Drive is full,
+  training goes on and the notebook says what could not be saved. Delete old packages in `RulzTrainer/runs` yourself.
+- **Tokens.** No token or password is ever put into a package. For gated or private downloads add Colab secrets (the key
+  icon in the notebook): `HF_TOKEN`, `CIVITAI_TOKEN`, and `RULZ_ZIP_PASSWORD` for a protected dataset zip. A dataset that
+  came from a Hugging Face zip is downloaded by Colab itself and not copied to Drive, unless its files changed on this PC;
+  with a password it is then refused. Any other dataset is in the package as plain pictures.
+- **One run at a time**, on one GPU. A set of several seeds is not packed.
 
 </details>
 

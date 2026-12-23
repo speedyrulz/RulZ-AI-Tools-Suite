@@ -828,7 +828,7 @@ def load_score_models(scorer) -> None:
     for name in ("clap", "lyrics", "aesthetics"):
         if name != "lyrics" or (scorer.supports_lyrics and not scorer.instrumental):  # (else it is never scored)
             scorer._model(name)
-    scorer.offload()
+            scorer.offload()  # one at a time on the GPU, as the sets score
 
 
 # MT: amendment 11, one class for the in-process path and every pool worker (RT's Renderer lives in probeworker.py)
