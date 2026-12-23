@@ -50,7 +50,7 @@ import { TrayIcon } from './trayIcon'
 import { UsageStore } from './usage'
 import { demoRentals, VastApi, type Timers } from './vastApi'
 import { machineListPath, readMachines, setIgnored } from './vastMachines'
-import { cleanWindowState, quitAfterFlush, startBounds, trackWindowState, type StartBounds } from './windowState'
+import { cleanWindowState, createCoverState, quitAfterFlush, startBounds, trackWindowState, type StartBounds } from './windowState'
 
 const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
 
@@ -550,6 +550,10 @@ async function main(): Promise<void> {
 
   const mainVisible = (): boolean =>
     !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()
+  /** Other windows cover the launcher completely, as its page last said ('window:covered'). */
+  const cover = createCoverState()
+  /** The running apps are looked for, one PowerShell every 10 seconds, only while the window can be seen. */
+  const syncWatching = (): void => apps.setWatching(mainVisible() && !cover.get())
 
   /** Once, for a window start and a tray start alike (not for a headless start from the jump list until it opens the window). */
   const interactive = (): void => {
@@ -782,8 +786,12 @@ async function main(): Promise<void> {
   handle('settingsBackup:undo', (confirmId, closedByOwner) => settingsBackup.undo(confirmId, closedByOwner))
   handle('apps:log', (id) => apps.getLog(id))
 
+  handle('window:covered', (covered) => {
+    cover.set(covered)
+    syncWatching()
+  })
+
   // The Rentals page. What comes from the window is checked in rentals.ts (ids, the confirm id); none of these throws.
-  handle('rentals:state', () => rentals.state())
   handle('rentals:refresh', () => rentals.refresh())
   handle('rentals:watch', (open) => {
     rentals.setVisible(mainVisible())
@@ -924,28 +932,38 @@ async function main(): Promise<void> {
     )
     const win = createWindow(theme, start)
     mainWindow = win
+    cover.reset()
     win.once('ready-to-show', () => {
       windowShown = true
     })
-    // The running apps are looked for only while the window can be seen (not hidden to the tray, minimized or closed).
-    // The Rentals page's reads likewise.
+    // The running apps are looked for only while the window can be seen (not hidden to the tray, minimized, covered or
+    // closed). The Rentals page's reads likewise, except that a covered window goes on.
     const watch = (): void => {
-      apps.setWatching(!win.isDestroyed() && win.isVisible() && !win.isMinimized())
+      syncWatching()
       rentals.setVisible(mainVisible())
     }
-    win.on('show', watch)
+    const uncovered = (): void => {
+      cover.reset()
+      watch()
+    }
+    win.on('show', uncovered)
     win.on('hide', watch)
     win.on('minimize', watch)
-    win.on('restore', watch)
+    win.on('restore', uncovered)
+    win.on('focus', uncovered)
     win.on('closed', () => {
       apps.setWatching(false)
       rentals.setVisible(false)
       rentals.watch(false)
     })
     // A page that was reloaded or crashed never says that it was left. (did-navigate, not did-start-navigation: that
-    // one also comes for a link that is then opened in the browser instead.)
-    win.webContents.on('did-navigate', () => rentals.watch(false))
-    win.webContents.on('render-process-gone', () => rentals.watch(false))
+    // one also comes for a link that is then opened in the browser instead.) Nor that it is not covered any more.
+    const pageGone = (): void => {
+      rentals.watch(false)
+      uncovered()
+    }
+    win.webContents.on('did-navigate', pageGone)
+    win.webContents.on('render-process-gone', pageGone)
     // (The start-up work, finding installs and the update check, runs in `interactive`, once.)
     win.on('close', (e) => {
       // With the tray: hidden, and nothing is asked (nothing is quitting). Without it, or on the real quit: as before.

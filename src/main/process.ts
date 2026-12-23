@@ -240,18 +240,10 @@ function killOne(pid: number, waitMs: number): Promise<boolean> {
       const code = (err as (Error & { code?: unknown }) | null)?.code
       const reported = /ERROR/i.test(String(stdout) + String(stderr))
       const failed = (err !== null && code !== 128) || (reported && code !== 128)
-      const alive = (): boolean => {
-        try {
-          process.kill(pid, 0)
-          return true
-        } catch (e) {
-          return (e as NodeJS.ErrnoException).code === 'EPERM'
-        }
-      }
       const start = Date.now()
       const look = (): void => {
         if (failed) return resolve(false)
-        if (!alive()) return resolve(true)
+        if (!pidAlive(pid)) return resolve(true)
         if (Date.now() - start >= waitMs) return resolve(false)
         setTimeout(look, 50)
       }
@@ -334,20 +326,6 @@ export async function refreshPath(): Promise<void> {
     merged.push(e)
   }
   process.env.PATH = merged.join(';')
-}
-
-/**
- * Names of the programs in `listing` (one executable path per line) that live inside `dir`. Pure, for tests.
- */
-export function programsInside(listing: string | null, dir: string): string[] {
-  if (!listing) return []
-  const root = dir.replace(/[\\/]+$/, '').toLowerCase() + '\\'
-  const names = new Set<string>()
-  for (const raw of listing.split(/\r?\n/)) {
-    const path = raw.trim().replace(/\//g, '\\')
-    if (path && path.toLowerCase().startsWith(root)) names.add(path.slice(path.lastIndexOf('\\') + 1))
-  }
-  return [...names].sort()
 }
 
 /**

@@ -311,6 +311,32 @@ interface FoundApp {
   dir: string
 }
 
+/** How long a found tray is believed without probing for it again. */
+const TRAY_MEMO_MS = 60_000
+
+/** What a real probe found for a browser app, and what it was found for: when any of it changes, the app is probed again. */
+interface TrayMemo {
+  /** Its own programs by pid and start time (see programsKey). */
+  programs: string
+  dir: string
+  /** The candidate ports it was asked on, in order. */
+  ports: number[]
+  /** The port whose mutex opened. */
+  port: number
+  /** performance.now() of the probe. */
+  at: number
+}
+
+/** The programs as a set by pid and start time; null when one has no start time (a pid alone can be a later program). */
+function programsKey(list: ProcInfo[]): string | null {
+  if (list.some((p) => !p.created)) return null
+  return list.map((p) => `${p.pid}@${p.created}`).sort().join('|')
+}
+
+function sameList(a: number[], b: number[]): boolean {
+  return a.length === b.length && a.every((v, i) => v === b[i])
+}
+
 /** A window app's stop whose outcome is still to be told: what it worked on, so Check again can look for exactly that. */
 interface WindowPending {
   kind: 'window'
@@ -471,17 +497,19 @@ export function uninstallerFileName(app: CatalogApp): string {
   return `Uninstall ${program}.exe`
 }
 
-/** Finds an app installed by its own setup program in the Windows "Installed apps" list. */
-async function findUninstallEntry(displayNames: string[]): Promise<{ location: string; version: string | null } | null> {
+/**
+ * Searches the Windows "Installed apps" list for entries under any of these display names (those of several apps at
+ * once: one PowerShell run, not one per app). Its output is read by parseUninstallEntries, once per app.
+ */
+async function findUninstallEntries(displayNames: string[]): Promise<string | null> {
   // One PowerShell call reads both lists, the per-user one first (it wins when both have the app). Its output is
   // UTF-8: reg.exe's would garble an install path under C:\Users\José.
-  const out = await powershell(
+  return powershell(
     "Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*', " +
       "'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' -ErrorAction SilentlyContinue | " +
       `Where-Object { @(${displayNames.map(psString).join(', ')}) -contains $_.DisplayName } | ` +
       'ForEach-Object { ConvertTo-Json -Compress @{ n = [string]$_.DisplayName; l = [string]$_.InstallLocation; u = [string]$_.UninstallString; v = [string]$_.DisplayVersion } }'
   )
-  return parseUninstallEntries(out, displayNames)
 }
 
 /** Installs, updates, launches and removes the apps in the catalog. */
@@ -505,6 +533,11 @@ export class AppManager {
    * RUNNING_EVERY_MS while the launcher's window is showing (setWatching).
    */
   private found = new Map<string, FoundApp>()
+  /**
+   * What the last real tray probe found for a browser app, so a look where nothing changed does not start a second
+   * PowerShell for it (see lookForRunning). Only a probe that found the tray is kept.
+   */
+  private trayMemo = new Map<string, TrayMemo>()
   private watching = false
   private pollTimer: ReturnType<typeof setTimeout> | null = null
   /** The look in progress: calls made meanwhile share it, so two never run at once. */
@@ -799,23 +832,30 @@ export class AppManager {
    * installed-apps list, which is slow, so only the startup check does it.
    */
   private async reconcileInstalls(registry: boolean): Promise<void> {
-    await Promise.all(
-      CATALOG.map(async (app) => {
-        // A found install whose files are gone may have moved: look for it again.
-        const known = this.o.store.getInstalled(app.id)
-        const lost = !!known && !known.managed && !existsSync(known.launchPath)
-        if ((known && !lost) || this.o.store.isDetectHidden(app.id)) return
-
-        let launchPath: string | null = null
-        let version: string | null = null
-        for (const p of app.detect ?? []) {
-          if (existsSync(expandEnv(p))) {
-            launchPath = expandEnv(p)
-            break
-          }
+    const todo: { app: CatalogApp; known: InstalledInfo | null; launchPath: string | null }[] = []
+    for (const app of CATALOG) {
+      // A found install whose files are gone may have moved: look for it again.
+      const known = this.o.store.getInstalled(app.id)
+      const lost = !!known && !known.managed && !existsSync(known.launchPath)
+      if ((known && !lost) || this.o.store.isDetectHidden(app.id)) continue
+      let launchPath: string | null = null
+      for (const p of app.detect ?? []) {
+        if (existsSync(expandEnv(p))) {
+          launchPath = expandEnv(p)
+          break
         }
+      }
+      todo.push({ app, known, launchPath })
+    }
+    // The apps that need the registry get one search for all of them (none when no app needs it).
+    const names = todo.flatMap((t) => (!t.launchPath && registry && t.app.install.kind === 'installer' ? uninstallListNames(t.app.install) : []))
+    const found = names.length ? await findUninstallEntries([...new Set(names)]) : null
+    await Promise.all(
+      todo.map(async ({ app, known, launchPath: detected }) => {
+        let launchPath = detected
+        let version: string | null = null
         if (!launchPath && registry && app.install.kind === 'installer') {
-          const entry = await findUninstallEntry(uninstallListNames(app.install))
+          const entry = parseUninstallEntries(found, uninstallListNames(app.install))
           const exe = entry && join(entry.location, app.launch.target)
           if (exe && existsSync(exe)) {
             launchPath = exe
@@ -2046,9 +2086,11 @@ export class AppManager {
     if (!targets.length) return out
     const procs = await this.tools.list(targets.flatMap(targetDirs))
     const owned = procs && this.ownPrograms(procs, targets)
+    // Once: it looks up the real path of every installed app.
+    const installs = this.installs()
     for (const t of targets) {
       // Apps in one folder own no program by rule, so "owns none" says nothing there once something runs in it.
-      const unclear = !procs || (foldersAround(t, this.installs()).shared && procs.some((p) => targetDirs(t).some((d) => insideDir(p.path, d))))
+      const unclear = !procs || (foldersAround(t, installs).shared && procs.some((p) => targetDirs(t).some((d) => insideDir(p.path, d))))
       out.set(t.id, unclear ? null : (owned!.get(t.id)?.length ?? 0) > 0)
     }
     return out
@@ -2353,7 +2395,8 @@ export class AppManager {
       const procs = await this.tools.list(targets.flatMap(targetDirs))
       if (!procs) {
         // A list that can't be read says nothing about what runs (what was known stays), but its page addresses are
-        // not to be trusted any more.
+        // not to be trusted any more. Nor is what the trays' probes found.
+        this.trayMemo.clear()
         let cleared = false
         for (const [id, f] of this.found) {
           if (!f.browserUrl) continue
@@ -2364,23 +2407,52 @@ export class AppManager {
         return false
       }
       const owned = this.ownPrograms(procs, targets)
+      // An app that is not running any more has nothing to remember.
+      for (const id of [...this.trayMemo.keys()]) if (!owned.has(id)) this.trayMemo.delete(id)
       const asks: { id: string; port: number; names: TrayNames }[] = []
+      // Apps whose tray was found at an earlier look and whose programs, install and ports are still the same: no probe.
+      const remembered = new Map<string, TrayMemo>()
+      const keys = new Map<string, { programs: string | null; dir: string; ports: number[] }>()
       for (const [id, list] of owned) {
-        next.set(id, { browserUrl: null, port: null, dir: this.o.store.getInstalled(id)?.dir ?? '' })
+        const dir = this.o.store.getInstalled(id)?.dir ?? ''
+        next.set(id, { browserUrl: null, port: null, dir })
         const app = findApp(id)
         if (!app?.webui) continue
-        for (const port of await this.trayPorts(app, list)) asks.push({ id, port, names: trayNames(app.webui.trayName, port) })
+        const ports = await this.trayPorts(app, list)
+        const programs = programsKey(list)
+        keys.set(id, { programs, dir, ports })
+        const memo = this.trayMemo.get(id)
+        if (memo && programs !== null && memo.programs === programs && memo.dir === dir && sameList(memo.ports, ports) && performance.now() - memo.at < TRAY_MEMO_MS) {
+          remembered.set(id, memo)
+          continue
+        }
+        for (const port of ports) asks.push({ id, port, names: trayNames(app.webui.trayName, port) })
       }
       const states = asks.length ? await this.tools.trays(asks.map((a) => a.names)) : []
+      const probedAt = performance.now()
       await Promise.all(
         [...next].map(async ([id, found]) => {
-          const i = asks.findIndex((a, k) => a.id === id && trayPresent(states?.[k]))
-          if (i < 0) return
-          const port = asks[i].port
+          const memo = remembered.get(id)
+          const i = memo ? -1 : asks.findIndex((a, k) => a.id === id && trayPresent(states?.[k]))
+          if (!memo && i < 0) {
+            // A probe that failed or found no tray is never remembered.
+            this.trayMemo.delete(id)
+            return
+          }
+          const port = memo ? memo.port : asks[i].port
           found.port = port
-          if (statusPageAnswers(await this.tools.status(port))) found.browserUrl = browserUrl(port)
+          if (statusPageAnswers(await this.tools.status(port))) {
+            found.browserUrl = browserUrl(port)
+            const key = keys.get(id)
+            if (!memo && key?.programs != null) this.trayMemo.set(id, { ...key, programs: key.programs, port, at: probedAt })
+          } else {
+            // The page does not answer: the next look probes again.
+            this.trayMemo.delete(id)
+          }
         })
       )
+    } else {
+      this.trayMemo.clear()
     }
     this.pollStartedAt = startedAt
     // An app stopped since this look began: the look saw it as it was.
@@ -2389,6 +2461,7 @@ export class AppManager {
       if (gen === (gens.get(id) ?? 0)) continue
       overtaken = true
       next.delete(id)
+      this.trayMemo.delete(id)
     }
     const same =
       next.size === this.found.size &&
