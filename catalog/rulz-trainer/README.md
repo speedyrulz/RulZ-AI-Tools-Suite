@@ -2105,8 +2105,8 @@ multiplier stay Python constants instead of becoming CPU tensors (which would ma
 behind a graph break, so int8 layers keep their fused triton path inside compiled blocks.
 
 **Learning rate** (since 4.168.0). With a self-tuning optimizer (any Automagic or Keel) the *Learning rate* chart draws
-the rate over the run, read every 20 steps. When the optimizer adapts more than one (Automagic 5 and Keel 5: one for the
-early and middle layers and one for the late ones; any of them with `automagic_groups: by_type`: one per group), there is
+the rate over the run, read every 20 steps. When the optimizer adapts more than one (Automagic 5 and Keel 5 with
+`automagic_depth_rates` on: one for the early and middle layers and one for the late ones; any of them with `automagic_groups: by_type`: one per group), there is
 a line for each and the tile names them. A race shows the configuration it is training.
 
 **Gradient norm** (after musubi-tuner's `--log_grad_metrics`). Every step's gradient norm before clipping goes to the
@@ -2761,12 +2761,12 @@ keep their own step): counted on CPU for a LoRA of 600 tensors, a step dispatche
 `automagic3` and 6 with `keel3`, where it took about 50 and 55. In fp32 it is the per-tensor step exactly (weights, lr
 and sign windows checked equal); in bf16 only the random rounding draws differ. Not timed on a GPU here yet.
 
-**Automagic 5** (since 4.159.0; ai-toolkit's version 5 of 20 December 2026, which ai-toolkit marks experimental and
+**Automagic 5** (since 4.159.0; ai-toolkit's version 5, since 4.170.0 as of 21 December 2026, which ai-toolkit marks experimental and
 under active development): the step is Adafactor's with each matrix's dominant gradient direction tracked by a power
 iteration and rotated out of the way first (a Householder reflection) and back after, so one strong direction cannot
-swamp the per-element scaling, and every tensor's step is normalised to unit RMS. The rate is one per vote pool: the
-1-D tensors of a param group, then its matrices (each its own pool when there are 6 or fewer, else early, middle and
-late chunks of depth). Each step it measures the cosine between the raw gradient and every weight's recent moves
+swamp the per-element scaling, and every tensor's step is normalised to unit RMS. The rate is one per param group, or with
+*Separate rates by depth* one per vote pool: the group's 1-D tensors, then its matrices (each its own pool when there
+are 6 or fewer, else early, middle and late chunks of depth). Each step it measures the cosine between the raw gradient and every weight's recent moves
 (an int8 copy) and nudges the pool's rate up while they agree and down while they disagree. bf16 weights get a
 transient Kahan remainder, so small steps are not lost to rounding. Its state is 1 byte per weight plus the factored
 second moments; `automagic_polarity_history` and `automagic_clip_threshold` do not apply to it. On a CUDA GPU with
@@ -2781,10 +2781,32 @@ from a random stream of its own, seeded from the run's `seed`, so an Automagic 5
 draws (timesteps, noise) where a run with any other optimizer and the same seed has them: optimizer races compare like
 with like.
 
-**Separate rates by depth** (`automagic_depth_rates`, on by default, since 4.168.0; Automagic 5, `keel5` and `keel5_fb`):
-Automagic 5 gives the matrices of a param group one learning rate per vote pool, and a LoRA has enough of them for two:
-the early and middle layers (0-88% of the depth) and the late ones (88-100%). Off, every layer shares one rate, voted
-on by all of them, as Automagic 3 does. Which is better is not measured; it can be raced. A resume with the switch
+**A fix from ai-toolkit, and one left out** (4.170.0; its commit e933faf). A bf16 weight of exactly 0 with a leftover
+rounding remainder no longer sticks at 0; the trainer's LoRAs and fine-tunes are fp32, so no run here met it. The same
+commit starts the direction tracked for each matrix at the whole first gradient, so that the very first update no longer
+moves element [0, 0] by about 3 times the average. That is not taken over: where a gradient is close to rank 1 (a LoRA
+on a modulation layer at batch size 1), it leaves only rounding noise to scale up. On such gradients the first step's
+cosine with the gradient fell from about 0.6 to 0 in a small test, and stayed there while the gradient kept its
+direction. The spike itself made no measurable difference.
+
+**Momentum** (`automagic_momentum`, 0 = off, the default; since 4.170.0; `automagic5` only): ai-toolkit's newest step.
+At its value, 0.9, a weight moves along an average of about the last 10 updates, not along the newest one, and the rate
+is voted on against those 10 steps, not 64; the second moments' beta2 goes from 0.999 to 0.99 with it. It takes no more
+memory. The average is not scaled back up, so where the gradient is noisy the steps get smaller (to about 0.23 of their
+size on pure noise) and the rate it settles on does not compare with one without momentum. **Whether it is better is
+open**: in a small synthetic test built like LoRA training (batch 1, random noise levels, 2400 steps) the error was 5 to
+16% lower on 8 of 8 seeds, in another with noisy gradients it was higher, and it has not been tried on a real model.
+Race `0` against `0.9` at full length with `race_drop_lowest: false`: where it won it was behind at step 600. Keel
+ignores it (the log says so): its history gate needs the 64 steps, and its cautious mask holds for one step's update,
+not for an average.
+
+**Separate rates by depth** (`automagic_depth_rates`, since 4.168.0; off by default since 4.170.0, on before;
+Automagic 5, `keel5` and `keel5_fb`): on, Automagic 5 gives the matrices of a param group one learning rate per vote
+pool, and a LoRA has enough of them for two: the early and middle layers (0-88% of the depth) and the late ones
+(88-100%). Off, every layer shares one rate, voted on by all of them, as Automagic 3 does. ai-toolkit turned them off
+on 20 December 2026 because separate rates could sink; the two tied in small synthetic tests, and neither is measured
+on a real model. It can be raced. A saved config that names the setting keeps its value; one from before
+4.168.0 does not name it and now trains with one rate (set it to `true` to go on as before). A resume with the switch
 flipped starts each new rate at the median of the saved ones. The Monitor shows the rates apart: the *Learning rate*
 tile names both, the *Learning rate* chart draws a line for each (also with `by_type` groups; up to 8 lines, one per
 group when there are more rates than that), and the log writes them every 100 steps (`learning rates: layers 0-88%
@@ -3015,8 +3037,8 @@ and 3e-4 tied at 1000 steps with every racer still improving. Use `single`, keep
 plan on more than 1000 steps. The other Keel settings have no results yet.
 
 **For ai-toolkit users** (MiniMax H3 and FLUX Klein were trained there before RulZ AI Trainer had its own ports):
-`rulztrainer/optimizers/automagic5.py` is ai-toolkit's own Automagic 5 with Keel's two gain hooks added (unset, it
-runs ai-toolkit's code path), so there is nothing to copy back. On H3, the `adaln_proj` layers call their
+`rulztrainer/optimizers/automagic5.py` is ai-toolkit's own Automagic 5 with Keel's two gain hooks added (unset, and
+with `beta1=0.9, beta2=0.99, auto_pools=False`, its step is ai-toolkit's but for the direction's start), so there is nothing to copy back. On H3, the `adaln_proj` layers call their
 raw weight, so a LoRA injected there receives no gradient (exclude them with `ignore_if_contains: ["adaln_proj"]`), and
 Fizgig's ablations put identity in blocks 20 to 49.
 
@@ -3073,7 +3095,7 @@ These levers change the training objective and data for likeness, all off by def
   their own learning rate instead of one shared rate the largest group dominates. Fizgig trains Krea 2 this way (its
   text fusion is the slow minority), with `automagic_polarity_history: 16`. Resuming a state requires the same setting.
 - **Automagic 5** (`optimizer: automagic5`): ai-toolkit's newest self-tuning optimizer, a rotated Adafactor step with
-  one learning rate per pool of layers; experimental, not raced yet; see *Self-tuning optimizers* above.
+  one learning rate for every layer (or by depth); experimental, not raced yet; see *Self-tuning optimizers* above.
 - **Keel** (`optimizer: keel5`): Automagic 5 plus a preconditioner that keeps either LoRA factor from taking the whole
   update, a mask against steps that point away from the gradient, noise bands so the quiet noise levels (where the
   face forms) step as far as the loud ones, a consensus gate that moves a weight by how far the step's photos agree

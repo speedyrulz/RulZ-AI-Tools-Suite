@@ -60,7 +60,8 @@ class Hooked(A5.Automagic5):
 SHAPES = [(16, 96), (96, 16), (40,), (1, 24), (8, 8, 3)]  # a LoRA pair, a vector, a 1-row matrix, a 3-d stack
 
 
-def run(fused, dtype, gain_kind, ug, mask, steps=1, kahan_bits=8, history=0.0):
+def run(fused, dtype, gain_kind, ug, mask, steps=1, kahan_bits=8, history=0.0, beta1=0.0,
+        zero=False):
     torch.manual_seed(0)
     ps = [torch.nn.Parameter((torch.randn(*sh) * 0.05).to(dtype)) for sh in SHAPES]
     g = torch.Generator().manual_seed(1)
@@ -71,7 +72,7 @@ def run(fused, dtype, gain_kind, ug, mask, steps=1, kahan_bits=8, history=0.0):
         elif gain_kind == "all":
             gains[id(p)] = torch.rand(p.shape, generator=g) + 0.25
     opt = Hooked(ps, lr=1e-3, fused=False, use_triton=fused, gains=gains, ug=ug, mask=mask, kahan_bits=kahan_bits,
-                 seed=3, weight_decay=0.01, history=history)
+                 seed=3, weight_decay=0.01, history=history, beta1=beta1)
     if history:  # a run some way in: recent moves of about twice what noise leaves, past the gate's warm-up
         for i, p in enumerate(ps):
             opt._init_state(p, opt.param_groups[0])
@@ -79,6 +80,12 @@ def run(fused, dtype, gain_kind, ug, mask, steps=1, kahan_bits=8, history=0.0):
             st["step"] = 100 + 20 * i  # (the first ones inside the warm-up's ramp)
             st["recent_move"].copy_(torch.randint(-127, 128, p.shape, generator=g))
             st["move_scale"].fill_(0.3 / 127)
+    if zero:  # a bf16 weight of exactly 0 with a leftover negative remainder (4 bits: a pair packed in a byte)
+        for p in ps:
+            with torch.no_grad():
+                p.view(-1)[:2] = 0.0
+            opt._init_state(p, opt.param_groups[0])
+            opt._get_kahan_rem(p, opt.state[p]).view(-1)[:2] = 0xBB if kahan_bits == 4 else -5
     for st in range(steps):
         gg = torch.Generator().manual_seed(100 + st)
         for p in ps:
@@ -126,6 +133,25 @@ for gk, ug, mask in ((None, None, False), ("all", 0.5, True)):  # the history ga
         failures.append(f"fp32 history gain={gk}: gate means {oa.gate} vs {ob.gate}")
     if not all(0.3 < m < 0.95 for m in ob.gate):
         failures.append(f"fp32 history gain={gk}: gate means {ob.gate} are not between the floor and 1")
+    checked += 1
+
+for gk, ug, mask in ((None, None, False), ("all", 0.5, True)):  # momentum: the step follows the recent moves
+    a, oa = run(False, torch.float32, gk, ug, mask, beta1=0.9)
+    b, ob = run(True, torch.float32, gk, ug, mask, beta1=0.9)
+    plain, _ = run(True, torch.float32, gk, ug, mask)
+    for x, y, z in zip(a, b, plain):
+        dw = (x - y).abs().max().item()
+        if dw > 1e-7:
+            failures.append(f"fp32 momentum gain={gk} ug={ug} mask={mask} {tuple(x.shape)}: |dw| {dw:.2e}")
+        if (y - z).abs().max().item() < 1e-6:
+            failures.append(f"the fused step ignored the momentum (gain={gk}) {tuple(x.shape)}")
+    checked += 1
+
+for kb in (4, 8, 16):  # a bf16 weight of exactly 0 trains on, whatever remainder was left there
+    b, _ = run(True, torch.bfloat16, None, None, False, kahan_bits=kb, beta1=0.9 if kb == 8 else 0.0, zero=True)
+    for y in b:
+        if not torch.isfinite(y).all() or (y.view(-1)[:2] == 0).any():
+            failures.append(f"bf16 kahan {kb} {tuple(y.shape)}: a weight of 0 with a remainder is stuck")
     checked += 1
 
 base, _ = run(True, torch.float32, None, None, False)

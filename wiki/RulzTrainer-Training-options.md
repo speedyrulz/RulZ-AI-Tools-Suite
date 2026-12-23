@@ -1115,11 +1115,12 @@ AdamW, AdamW 8-bit, Adafactor, Muon, NorMuon, Automagic 3, Automagic 5, Keel, Ke
 (the rate you enter is the start; **Automagic lr groups** `by_type` gives the text-side, attention, feed-forward and
 other layers their own rate). Automagic 3 follows the signs of each weight's recent updates. **Automagic 5**
 (`optimizer: automagic5`, 4.159.0) is ai-toolkit's newest: an Adafactor step with each matrix's strongest direction
-rotated out of the way, every tensor's step evened to the same size, and one rate per pool of layers (early, middle and
-late depth, and the 1-D tensors) that rises while the gradient agrees with the recent moves and falls while it does
-not. ai-toolkit marks it experimental, and it has not been raced here yet. On a LoRA that makes two rates, the early and
-middle layers' and the late layers'; **Separate rates by depth** (`automagic_depth_rates`, 4.168.0, on by default) off leaves
-one for every layer. The Monitor names the rates on its *Learning rate* tile and draws each in its *Learning rate* chart
+rotated out of the way, every tensor's step evened to the same size, and one rate that rises while the gradient agrees
+with the recent moves and falls while it does not. ai-toolkit marks it experimental, and it has not been raced here yet.
+**Separate rates by depth** (`automagic_depth_rates`, 4.168.0, off by default since 4.170.0, as in ai-toolkit) gives a
+LoRA two rates, the early and middle layers' and the late layers'. **Momentum** (`automagic_momentum`, 4.170.0, 0 = off,
+`automagic5` only) lets each step follow an average of the last updates; ai-toolkit uses 0.9. It is not measured on a real
+model, so race it against 0 at full length with *Drop the lowest after each round* off. The Monitor names the rates on its *Learning rate* tile and draws each in its *Learning rate* chart
 (4.168.0; also for the `by_type` groups), and the log writes them every 100 steps. **Automagic 4 was removed in
 4.159.0** (ostris took it out of ai-toolkit as not working right): a config or training state naming `automagic4`,
 `keel` or `keel_fb` loads as `automagic5`, `keel5` or `keel5_fb`, and Automagic 4's own settings (Sensitivity
@@ -1395,7 +1396,8 @@ The optimizer choices (`optimizer`) are `adamw` (default), `adamw8bit`, `adafact
 | `automagic_polarity_history` | 8 | Automagic 3 and Keel 3: the sign-history window (2 to 64). |
 | `automagic_clip_threshold` | 1.0 | Automagic 3 and Keel 3: the update's trust region (above 0). |
 | `automagic_groups` | `single` | `single` (one rate) or `by_type` (text, attention, feed-forward and other layers each adapt their own). |
-| `automagic_depth_rates` | on | Automagic 5 and Keel 5: a rate for the early and middle layers and one for the late ones. Off = one for every layer. |
+| `automagic_depth_rates` | off | Automagic 5 and Keel 5: a rate for the early and middle layers and one for the late ones. Off = one for every layer. On by default before 4.170.0. |
+| `automagic_momentum` | 0 | Automagic 5 only: each step follows an average of the last updates (0 = off, below 1; ai-toolkit uses 0.9). |
 | `automagic_lr_reset`, `automagic_lr_reset_to` | off, 0 | The saw-tooth reset ([Controlling the self-tuned rate](#controlling-the-self-tuned-rate-4240)). |
 | `automagic_taper`, `automagic_taper_to` | 0, 0 | The late taper: the last share of the run over which the rate falls, and the rate it ends on (0 = Min lr). |
 

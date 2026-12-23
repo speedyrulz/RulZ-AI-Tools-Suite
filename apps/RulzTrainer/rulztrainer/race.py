@@ -76,7 +76,7 @@ RACE_KEYS: dict[str, tuple[str, ...]] = {
         "adam_beta2", "adam_eps", "max_grad_norm", "lora_plus_ratio", "oftlora_oft_lr_ratio", "combined_lokr_lr_ratio", "lora_ema", "automagic_min_lr",
         "automagic_max_lr", "automagic_lr_reset", "automagic_lr_reset_to", "automagic_taper",
         "automagic_taper_to", "automagic_polarity_history",
-        "automagic_clip_threshold", "automagic_groups", "automagic_depth_rates", "keel_gauge", "keel_gauge_eps", "keel_cautious", "keel_pair_sigma", "keel_bands",
+        "automagic_clip_threshold", "automagic_groups", "automagic_depth_rates", "automagic_momentum", "keel_gauge", "keel_gauge_eps", "keel_cautious", "keel_pair_sigma", "keel_bands",
         "keel_band_weights", "keel_consensus", "keel_consensus_power", "keel_consensus_mode", "keel_history", "keel_lookahead",
         "keel_lookahead_pullback", "keel_lookahead_lr", "keel_lookahead_lr_to", "keel_lookahead_lock", "keel_lookahead_grace", "keel_face_gain", "keel_face_gain_max",
         "keel_face_gain_beta", "keel_body_weight", "hull_rho", "hull_betas", "hull_state_dtype", "hull_clip",
@@ -994,6 +994,8 @@ def follow_leader(win: Variant, v: Variant) -> list[str]:
             for p, st in wo.state.items():
                 vo.state[p] = {k: t.detach().clone() if torch.is_tensor(t) else copy.deepcopy(t) for k, t in st.items()}
             v.offloaded = list(win.offloaded)
+            if hasattr(vo, "unify_pool_lrs"):  # Automagic 5: the winner may keep separate rates by depth, v one
+                vo.unify_pool_lrs()
         else:
             notes.append(f"{v.name}'s optimizer ({type(vo).__name__}) starts over: {win.name} uses "
                          f"{type(wo).__name__ if wo is not None else 'none'}")

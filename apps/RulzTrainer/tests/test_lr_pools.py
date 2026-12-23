@@ -17,7 +17,7 @@ from rulztrainer.trainer import LearningRateReader, RateHistory, build_optimizer
 
 
 def _cfg(**kw):
-    return TrainConfig(**{"optimizer": "keel5", "learning_rate": 1e-4, "steps": 100, **kw})
+    return TrainConfig(**{"optimizer": "keel5", "learning_rate": 1e-4, "steps": 100, "automagic_depth_rates": True, **kw})
 
 
 def _lora(n=8):
@@ -65,7 +65,7 @@ def test_every_rate_comes_back_in_one_read():
 def test_the_switch_leaves_one_rate_for_every_layer():
     opt = build_optimizer(_cfg(automagic_depth_rates=False), _lora())
     assert [(r["label"], r["share"]) for r in opt.pool_rates()] == [("all layers", 1.0)]
-    assert TrainConfig().automagic_depth_rates is True
+    assert TrainConfig().automagic_depth_rates is False  # (upstream's default since 20 Dec 2026)
 
 
 def test_a_resume_with_the_switch_flipped_starts_at_the_saved_rates_median():
@@ -170,3 +170,32 @@ def test_a_rented_instances_status_keeps_only_well_formed_rates():
     assert remoterun.clean({"lr_pools": bad}, "job")["lr_pools"]["rows"] == [[60, 1e-4, 2e-4]]
     for odd in ("x", None, {}, {"labels": [], "rows": []}, {"labels": ["a"], "rows": "x"}):
         assert "lr_pools" not in remoterun.clean({"step": 1, "lr_pools": odd}, "job")
+
+
+@pytest.mark.parametrize("name", ["automagic5", "keel5"])
+def test_a_relay_from_separate_rates_into_one_rate_trains_at_one(name):
+    """follow_leader copies the winner's state tensor by tensor: the follower's own pools each get one rate again."""
+    from types import SimpleNamespace
+
+    from rulztrainer.race import follow_leader
+
+    ps = _lora()
+    two = build_optimizer(_cfg(optimizer=name), ps)
+    _set(two, (3e-4, 1e-4))
+    one = build_optimizer(_cfg(optimizer=name, automagic_depth_rates=False), ps)
+    win = SimpleNamespace(name="a", weights={}, state={"optimizer": two}, offloaded=[])
+    v = SimpleNamespace(name="b", weights={}, state={"optimizer": one}, offloaded=[])
+    follow_leader(win, v)
+    assert {round(float(one.state[p]["lr"]), 7) for p in ps} == {3e-4}
+    assert sorted({round(float(two.state[p]["lr"]), 7) for p in ps}) == [1e-4, 3e-4]  # (the winner's are its own)
+
+
+def test_a_resume_that_merges_rates_says_so(caplog):
+    ps = _lora()
+    two = build_optimizer(_cfg(), ps)
+    _set(two, (3e-4, 1e-4))
+    with caplog.at_level("INFO", logger="rulztrainer"):
+        build_optimizer(_cfg(), ps).load_state_dict(two.state_dict())
+        assert "go on as one" not in caplog.text
+        build_optimizer(_cfg(automagic_depth_rates=False), ps).load_state_dict(two.state_dict())
+    assert "go on as one" in caplog.text
