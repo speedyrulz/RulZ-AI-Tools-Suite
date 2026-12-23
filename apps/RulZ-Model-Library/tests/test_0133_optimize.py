@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import os
 import random
+import threading
 import time
 from pathlib import Path
 
@@ -487,13 +488,15 @@ def test_the_holding_list_is_kept_while_nothing_changed(lib):
 @pytest.mark.parametrize('name', ['space', 'runs'])
 def test_only_one_background_read_at_a_time_and_the_last_change_is_read(lib, monkeypatch, name):
     running, most, calls = [0], [0], []
+    changed = threading.Event()  # the first read lasts until every change is in, however slow the PC is
     real = getattr(lib, {'space': 'space', 'runs': 'runs_view'}[name])
 
     def slow():
         running[0] += 1
         most[0] = max(most[0], running[0])
         calls.append(lib._index.revision)
-        time.sleep(0.15)
+        changed.wait(30)
+        time.sleep(0.05)
         running[0] -= 1
         return real()
 
@@ -501,12 +504,20 @@ def test_only_one_background_read_at_a_time_and_the_last_change_is_read(lib, mon
 
     async def check(page) -> None:
         tab = getattr(page, name + '_tab')
-        tab.refresh(True)
-        for _ in range(5):
-            await asyncio.sleep(0.02)
-            lib._index._bump()
-            tab.refresh()
-        await asyncio.sleep(1.0)
+        try:
+            tab.refresh(True)
+            deadline = time.monotonic() + 30
+            while not calls and time.monotonic() < deadline:
+                await asyncio.sleep(0.01)
+            for _ in range(5):
+                await asyncio.sleep(0.02)
+                lib._index._bump()
+                tab.refresh()
+            assert len(calls) == 1  # the changes started no read of their own
+        finally:
+            changed.set()
+        while tab._reading and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
         assert most[0] == 1 and len(calls) == 2 and calls[-1] == lib._index.revision and not tab._reading
 
     _with_page(lib, check)
