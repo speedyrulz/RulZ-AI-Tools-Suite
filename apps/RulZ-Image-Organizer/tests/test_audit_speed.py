@@ -538,16 +538,17 @@ def test_moving_the_mouse_repaints_the_tiles_it_leaves_and_enters(qapp):
     from PySide6.QtGui import QMouseEvent
 
     from rulz.ui import theme
+    from rulz.ui.thumbs import ThumbLoader
     from rulz.ui.tilegrid import Section, Tile, TileGrid
 
-    # A grid of its own: in the app's window, background work can ask for a full repaint at the same moment.
+    # A grid of its own, and no picture still loading: one that arrives repaints its tiles too.
     theme.apply(qapp)
     grid = TileGrid(tile_size=130)
     grid.resize(900, 700)
     grid.set_sections([Section(None, [Tile(key=i, image="") for i in range(30)])])
     grid.show()
-    for _ in range(5):
-        qapp.processEvents()
+    _wait(qapp, lambda: grid.flat[0].image in ThumbLoader.instance().failed)
+    qapp.processEvents()
 
     class Paints(QObject):
         areas = []
