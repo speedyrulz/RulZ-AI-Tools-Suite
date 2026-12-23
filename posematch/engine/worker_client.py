@@ -221,8 +221,12 @@ class EngineWorker:
         boxes: Sequence[Box] | None = None,
         thumbnail: bool = False,
         on_event: Callable[[str], None] | None = None,
+        next_path: str | Path | None = None,
     ) -> FileAnalysis:
         """Analyse one image file. Starts the worker and loads the engine on first need.
+
+        `next_path` is the file the caller will ask for next, if it knows: the worker reads that
+        image while the engine works on this one. It changes no answer.
 
         `on_event`, if given, is called with "loading" and "loaded" as the worker reports them
         (only when this call loads the engine), on the calling thread; an exception it raises
@@ -236,6 +240,7 @@ class EngineWorker:
                 "path": os.fspath(path),
                 "boxes": None if boxes is None else [[float(v) for v in b] for b in boxes],
                 "thumbnail": bool(thumbnail),
+                "next_path": None if next_path is None else os.fspath(next_path),
             }
             phase = _Phase("analyse")
             reply = self._run(child, req, self._analyse_timeout, phase, on_event)

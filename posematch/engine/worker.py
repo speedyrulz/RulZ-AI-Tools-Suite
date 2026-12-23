@@ -52,7 +52,7 @@ def main() -> int:
         type_name_of,
     )
     from posematch.engine.registry import create_engine
-    from posematch.engine.runner import analyse_path
+    from posematch.engine.runner import ReadAhead, analyse_path
     from posematch.imageio import ImageReadError
 
     def send(obj: dict[str, Any]) -> None:
@@ -83,6 +83,7 @@ def main() -> int:
     })
 
     state: dict[str, Any] = {"engine": None, "name": None, "loaded": False, "load_s": None}
+    ahead = ReadAhead()
 
     def get_engine(name: str) -> Any:
         if state["engine"] is None or state["name"] != name:
@@ -150,7 +151,7 @@ def main() -> int:
                 boxes = [tuple(float(v) for v in b) for b in boxes]
             result = analyse_path(
                 engine, ensure_loaded, req["path"], boxes=boxes,
-                thumbnail=bool(req.get("thumbnail")),
+                thumbnail=bool(req.get("thumbnail")), ahead=ahead, next_path=req.get("next_path"),
             )
         except ImageReadError as exc:
             send({"type": "error", "id": rid, "kind": "unreadable", "message": str(exc)})

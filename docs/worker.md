@@ -23,7 +23,8 @@ class EngineWorker:
     load_s: float | None    # the last load time, from the worker
     is_loaded: bool         # read-only: a process is alive and has loaded the engine
     def ensure_loaded(self, *, on_event=None) -> None   # start if needed and load (a window's preload)
-    def analyse_file(self, path, *, boxes=None, thumbnail=False, on_event=None) -> FileAnalysis
+    def analyse_file(self, path, *, boxes=None, thumbnail=False, on_event=None,
+                     next_path=None) -> FileAnalysis
     def unload(self) -> None             # end the process now; the next call starts again
     def close(self) -> None              # unload; later calls raise; safe twice
     # context manager: __exit__ calls close()
@@ -41,6 +42,13 @@ prominence yourself), `analyse_s`, `thumbnail_jpeg` (`bytes` or `None`). The par
 - `thumbnail=True` returns the JPEG bytes `posematch.library.thumbs.thumbnail_jpeg` makes, the
   same bytes the library has always written.
 - `boxes` is a list of `(x0, y0, x1, y1)` pixel boxes, passed to `engine.analyse`.
+- `next_path` is the file the caller will ask for next (an index run gives it). While the engine
+  works, the worker reads that image and makes its thumbnail on another thread, one image at most.
+  It is used only if the file's size and modified time are still the same when its turn comes;
+  otherwise, or when reading it failed, the image is read again in the normal way. An engine with
+  `read_ahead = False` (RTMW3D-x, which uses every processor core) switches this off. When the
+  worker crashes on an image that had a `next_path`, the index run tries that image once more
+  without it, because reading the next image may have been the cause.
 
 ## 2. The process
 
@@ -106,7 +114,7 @@ Requests (parent to child):
 | `type` | Fields | Does |
 | --- | --- | --- |
 | `load` | `engine`, `device` | `create_engine(engine)`, then `engine.load(device)` |
-| `analyse` | `engine`, `device`, `path`, `boxes` (list of 4-number lists, or null), `thumbnail` (bool) | See below |
+| `analyse` | `engine`, `device`, `path`, `boxes` (list of 4-number lists, or null), `thumbnail` (bool), `next_path` (or null) | See below |
 | `shutdown` | | unloads the engine, replies, exits |
 
 `engine` and `device` are on every request, so the child needs no earlier state.
