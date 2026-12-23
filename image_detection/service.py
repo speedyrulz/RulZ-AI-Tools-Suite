@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import logging
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Sequence, TypeVar
 
@@ -62,6 +63,7 @@ class ImageInput:
     # A dict the caller makes for one picture it sends in several calls (one per description, a caption and a box):
     # the prepared picture is kept in it, so the picture is decoded and re-encoded once. It lives as long as the input.
     shared: dict[Any, Any] | None = field(default=None, compare=False, repr=False)
+    go: asyncio.Event | None = field(default=None, compare=False, repr=False)  # no model call starts while it is cleared
 
 
 @dataclass(frozen=True)
@@ -81,9 +83,16 @@ def _chunks(seq: Sequence, n: int) -> list[Sequence]:
     return [seq[i : i + n] for i in range(0, len(seq), n)]
 
 
+@dataclass(eq=False)
+class _Waiting:
+    key: str | None
+    exclude: set[int]
+    slot: asyncio.Future
+
+
 class LlamaPool:
     """Spreads model calls over one or more llama-servers (e.g. one per GPU), `parallel` at a time
-    on each, least busy first. A server that stops answering is skipped for a while and the call is
+    on each, least busy first, the calls for one picture on one slot where possible. A server that stops answering is skipped for a while and the call is
     retried on another; only when every server is down does the caller see ModelServerDown. A server
     that takes the request but times out is treated the same while another is left to try; after the
     last one it stays a ModelTimeout, which fails only that image."""
@@ -95,8 +104,10 @@ class LlamaPool:
         self.parallel = max(1, parallel)
         self.busy = [0] * len(self.clients)
         self._down_until = [0.0] * len(self.clients)
-        self._changed = asyncio.Event()
         self._next = 0
+        self._waiting: list[_Waiting] = []
+        self._running: Counter[str] = Counter()  # picture -> calls at work on it
+        self._holds: list[list[str]] = [[] for _ in self.clients]  # per server: the pictures its free slots hold, oldest first
 
     def _usable(self, exclude: set[int]) -> list[int]:
         now = time.monotonic()
@@ -104,26 +115,79 @@ class LlamaPool:
         live = [i for i in left if self._down_until[i] <= now]
         return live or left  # every one recently down: try anyway, it may be back
 
-    async def _acquire(self, exclude: set[int]) -> int:
-        while True:
-            free = [i for i in self._usable(exclude) if self.busy[i] < self.parallel]
-            if free:
-                n = len(self.clients)  # least busy; ties go round-robin so idle servers share the work
-                i = min(free, key=lambda k: (self.busy[k], (k - self._next) % n))
-                self._next = (i + 1) % n
-                self.busy[i] += 1
-                return i
-            self._changed.clear()
-            await self._changed.wait()
+    def _hand_out(self) -> None:
+        """Gives the free slots to the waiting calls. A slot goes first to a call for the picture it still holds: the
+        server then keeps its work on that picture and reads only the new question. Else to a call for a picture that
+        no slot is working on (another question for one that is waits for its slot), else to the first in line. No slot
+        stays free while a call waits."""
+        while self._waiting:
+            best: tuple[int, int] | None = None  # (how good, place in line)
+            for n, w in enumerate(self._waiting):
+                free = [i for i in self._usable(w.exclude) if self.busy[i] < self.parallel]
+                if not free:
+                    continue
+                if w.key is not None and any(w.key in self._holds[i] for i in free):
+                    rank = 0
+                else:
+                    rank = 1 if w.key is None or w.key not in self._running else 2
+                if best is None or rank < best[0]:
+                    best = (rank, n)
+                    if rank == 0:
+                        break
+            if best is None:
+                return
+            w = self._waiting.pop(best[1])
+            free = [i for i in self._usable(w.exclude) if self.busy[i] < self.parallel]
+            if best[0] == 0:
+                free = [i for i in free if w.key in self._holds[i]]
+            n = len(self.clients)  # least busy; ties go round-robin so idle servers share the work
+            i = min(free, key=lambda k: (self.busy[k], (k - self._next) % n))
+            self._next = (i + 1) % n
+            self.busy[i] += 1
+            # llama-server takes the free slot whose text starts most like the new one, else the one used longest ago.
+            held = self._holds[i]
+            if w.key in held:
+                held.remove(w.key)
+            elif len(held) > self.parallel - self.busy[i]:
+                held.pop(0)
+            if w.key is not None:
+                self._running[w.key] += 1
+            w.slot.set_result(i)
 
-    def _release(self, i: int) -> None:
+    async def _acquire(self, exclude: set[int], key: str | None) -> int:
+        w = _Waiting(key, exclude, asyncio.get_running_loop().create_future())
+        self._waiting.append(w)
+        self._hand_out()
+        try:
+            return await w.slot
+        except asyncio.CancelledError:
+            if w.slot.done() and not w.slot.cancelled():
+                self._release(w.slot.result(), key)  # given in the same moment
+            else:
+                self._waiting = [x for x in self._waiting if x is not w]
+            raise
+
+    def _release(self, i: int, key: str | None) -> None:
         self.busy[i] -= 1
-        self._changed.set()
+        if key is not None:
+            self._running[key] -= 1
+            if not self._running[key]:
+                del self._running[key]
+            self._holds[i].append(key)
+        self._hand_out()
 
-    async def call(self, fn: Callable[[LlamaClient], Awaitable[T]]) -> T:
+    async def call(
+        self, fn: Callable[[LlamaClient], Awaitable[T]], key: str | None = None, go: asyncio.Event | None = None
+    ) -> T:
+        """`key`: what the call's prompt starts with (the picture), see _hand_out. `go`: no call starts while it is
+        cleared (a paused run); one that gets its turn then gives it back and waits."""
         tried: set[int] = set()
         while True:
-            i = await self._acquire(tried)
+            i = await self._acquire(tried, key)
+            if go is not None and not go.is_set():
+                self._release(i, key)
+                await go.wait()
+                continue
             try:
                 return await fn(self.clients[i])
             except ModelServerDown:
@@ -142,7 +206,7 @@ class LlamaPool:
                 self._down_until[i] = time.monotonic() + self.DOWN_FOR_S
                 log.warning("model server %s did not answer in time; retrying on another", self.clients[i].url)
             finally:
-                self._release(i)
+                self._release(i, key)
 
 
 class DetectionService:
@@ -378,7 +442,9 @@ class DetectionService:
             return None, {}
         return prepared_hash, self.cache.get_many(prepared_hash, hashes.values(), model_id)
 
-    async def _run_chunk(self, prepared: PreparedImage, chunk: Sequence[Tag], model_id: str) -> dict[str, TagResult]:
+    async def _run_chunk(
+        self, prepared: PreparedImage, chunk: Sequence[Tag], model_id: str, go: asyncio.Event | None = None
+    ) -> dict[str, TagResult]:
         pairs = [(t.id, t.rubric) for t in chunk]
         async def call(c: LlamaClient) -> tuple[tuple[dict[str, TagResult], set[str]], str | None]:
             out = await c.classify(prepared, pairs)
@@ -387,7 +453,7 @@ class DetectionService:
             except Exception:  # noqa: BLE001 - a good answer is never thrown away (or the server marked down) for this
                 return out, None
 
-        (results, missing), answered_by = await self.pool.call(call)
+        (results, missing), answered_by = await self.pool.call(call, prepared.sha256, go)
         # The servers may run different models (one was already running on its port when the app
         # started), so the verdicts are stored under the model that gave them, not under the first
         # server's. Lookups still use the first server's id: a miss only costs a call, never a wrong answer.
@@ -448,7 +514,7 @@ class DetectionService:
         if todo:
             chunks = _chunks(todo, self.s.max_tags_per_call)
             outcomes = await asyncio.gather(
-                *(self._run_chunk(prepared, c, model_id) for c in chunks), return_exceptions=True
+                *(self._run_chunk(prepared, c, model_id, img.go) for c in chunks), return_exceptions=True
             )
             errors: list[str] = []
             for outcome in outcomes:
