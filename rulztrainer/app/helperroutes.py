@@ -56,7 +56,6 @@ REPLACED_NOTE = "A newer preview replaced these pictures."
 PRESET_LOCK = threading.Lock()  # (one read-modify-write of the presets file at a time, across every request)
 NO_GPU_CHECK = ("This server cannot check that the GPU is free, so it does not start work on one. Set the CPU, or use "
                 "the classic page.")
-LOCAL_NOTE = "Only from a browser on this PC."
 
 
 class Busy(Exception):

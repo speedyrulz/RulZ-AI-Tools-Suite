@@ -22,10 +22,12 @@ happen in the classic History tab only, so a record imported while the run ran c
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import os
 import re
 import threading
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -422,6 +424,50 @@ def vast_keys(records: list[dict]) -> dict[str, dict]:
     return out
 
 
+STATUS_IDS_KEEP = 512  # job folders whose run_id is kept at once
+_status_ids: OrderedDict[str, tuple] = OrderedDict()  # status.json path -> (stamp, ok, run_id), least recent first
+_status_ids_lock = threading.Lock()
+
+
+def status_run_id(folder) -> tuple[bool, str | None]:
+    """(status.json could be read as a JSON object, its run_id or None), read again only when the file changed. The
+    stamp is (mtime_ns, size, file id): the trainer replaces status.json atomically at every step, which gives it a new
+    file id even when a clock tick and the size are the same; only an in-place rewrite of the same size within one tick
+    could be missed. A file that cannot be read now (locked, torn) is not kept."""
+    if folder is None:
+        return False, None
+    path = os.path.join(os.fspath(folder), "status.json")
+    try:
+        st = os.stat(path)
+    except OSError:
+        with _status_ids_lock:
+            _status_ids.pop(path, None)
+        return False, None
+    stamp = (st.st_mtime_ns, st.st_size, st.st_ino)  # (taken before the read: a rewrite meanwhile is seen next time)
+    with _status_ids_lock:
+        kept = _status_ids.get(path)
+        if kept is not None and kept[0] == stamp:
+            _status_ids.move_to_end(path)
+            return kept[1], _copy_id(kept[2])
+    status = jobs.read_status(folder)
+    if status is None:
+        return False, None
+    ok = isinstance(status, dict)
+    rid = status.get("run_id") if ok else None
+    with _status_ids_lock:
+        _status_ids[path] = (stamp, ok, rid)
+        _status_ids.move_to_end(path)
+        while len(_status_ids) > STATUS_IDS_KEEP:
+            _status_ids.popitem(last=False)
+    return ok, _copy_id(rid)
+
+
+def _copy_id(rid):
+    """A kept run_id for a caller: what status.json holds is a string; any other JSON value is copied, so a caller
+    that changes it cannot change what is kept."""
+    return copy.deepcopy(rid) if isinstance(rid, (list, dict)) else rid
+
+
 class Resolver:
     """Run id -> Run. history_root: a callable giving the Previous Runs folder (rulztrainer.history.history_dir);
     history_job_dir(record, records): the record's folder while it holds that run (webui.history_job_dir); fleet(): the
@@ -449,13 +495,14 @@ class Resolver:
 
     # -- ids
 
-    def local_id(self, folder) -> str | None:
-        """The id a job folder goes by: `history:<id>` when a record holds it, else `local:<token>` (the pill)."""
+    def local_id(self, folder, index: HistoryIndex | None = None) -> str | None:
+        """The id a job folder goes by: `history:<id>` when a record holds it, else `local:<token>` (the pill). index:
+        the history_index() of a caller that asks for many folders."""
         if folder is None:
             return None
         plain = self.plain_local_id(folder)
         try:
-            rec = self.holder(folder)
+            rec = self.holder(folder, index)
         except Exception:  # noqa: BLE001  (an odd record: the plain id still names the run)
             rec = None
         return f"history:{rec['id']}" if rec is not None else plain
@@ -513,14 +560,14 @@ class Resolver:
         index = self.history_index()
         return index.records, index.folders
 
-    def holder(self, folder) -> dict | None:
+    def holder(self, folder, index: HistoryIndex | None = None) -> dict | None:
         """The record that holds this job folder (its status.json's run_id, else webui's history_job_dir rule), or
-        None: a folder with no record."""
-        index = self.history_index()
+        None: a folder with no record. index: the history_index() of a caller that asks for many folders (one look at
+        the history files for all of them)."""
+        index = self.history_index() if index is None else index
         if not index.records:
             return None
-        status = jobs.read_status(folder)
-        rid = status.get("run_id") if isinstance(status, dict) else None
+        rid = status_run_id(folder)[1]
         if rid:
             rec = index.by_id.get(rid)
             src = rec.get("source") if rec else None

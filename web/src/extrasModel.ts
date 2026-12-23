@@ -515,7 +515,6 @@ export function gpuText(g: ScoreCheck['gpu']): string {
   return g.free === false ? `${g.device} is not free.` : `${g.device} is free.`
 }
 
-export type ScoreState = 'queued' | 'loading' | 'scoring' | 'saving' | 'done' | 'failed' | 'stopped'
 export const SCORE_FINAL: string[] = ['done', 'failed', 'stopped']
 export const scoreFinal = (state: string): boolean => SCORE_FINAL.includes(state)
 

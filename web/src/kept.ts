@@ -118,8 +118,3 @@ export function useKept<T>(key: string, init: T): [T, Dispatch<SetStateAction<T>
   }, [])
   return [cur.v, set]
 }
-
-/** Forget one kept choice (a page that wants a fresh start when something else changed). */
-export function forgetChoice(key: string): void {
-  choices.delete(key)
-}

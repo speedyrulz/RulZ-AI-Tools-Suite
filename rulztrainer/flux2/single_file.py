@@ -32,7 +32,6 @@ MARKER = "double_stream_modulation_img.lin.weight"  # Flux 1 has no such key; FL
 DIFFUSERS_MARKER = "double_stream_modulation_img.linear.weight"
 TEXT_DIM_9B = 12288  # Qwen3-8B's three stacked layers; FLUX.2 dev reads Mistral (15360), Klein 4B Qwen3-4B (7680)
 TEXT_DIM_4B = 7680  # Qwen3-4B's three stacked layers (3 x 2560)
-SIZES = ("9b", "4b")
 # the model entry (arch name) and label of each size: what an error names when a file is the other size
 SIZE_ENTRY = {"9b": ("flux2_klein", "FLUX.2 Klein 9B"), "4b": ("flux2_klein4b", "FLUX.2 Klein 4B")}
 
@@ -170,11 +169,6 @@ def is_distilled_name(name: str) -> bool:
     """The 4-step distilled Klein by its file or folder name (flux-2-klein-9b*): not flux-2-klein-base-9b*."""
     stem = (name or "").replace("\\", "/").lower().rstrip("/").rsplit("/", 1)[-1]
     return "klein" in stem and "base" not in stem
-
-
-def is_flux2_state(keys) -> bool:
-    keys = set(keys)
-    return MARKER in keys or DIFFUSERS_MARKER in keys
 
 
 def load_transformer_file(path: str | Path, device, quant: str = "auto", dtype=torch.bfloat16,

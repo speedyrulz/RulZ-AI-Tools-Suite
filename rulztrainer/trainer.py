@@ -72,6 +72,10 @@ from .multigpu import (Balancer, choose_counts, clone_to, compile_count, job_ord
 log = logging.getLogger("rulztrainer")
 _MD_LOCK = threading.Lock()  # (data-parallel threads reach module_dropout's first log line together)
 DP_COMPILE_QUIET_STEPS = 3  # data parallel + compile: serial steps without a new graph before going parallel
+BOARD_STEP_SECONDS = 0.3  # a render's step counter is written to status.json at most this often (_Board.step)
+START_CONDITIONS = 8  # encoded I2V start pictures kept in RAM (Trainer._start_condition)
+START_SETTLED_NS = 2_000_000_000  # one is kept only when its file is at least this old
+_START_LOCK = threading.Lock()  # (the GPUs of a round share them)
 TEXT_TIMING_PROMPTS = 3 * TEXT_BATCH  # prompts (three batches) timed on the first copy before deciding on a second
 NEAR_DUPLICATES_SHOWN = 20  # pairs of near-identical training photos named in the log and on the Monitor
 BAD_STEP_LIMIT = 25  # non-finite gradient steps in a row that end a run (a race's bad configuration just scores low)
@@ -196,16 +200,31 @@ class _Board:
         import threading
 
         self.status, self.title, self.parts, self.lock = status, title, {}, threading.Lock()
+        self.written = 0.0  # when the line was last written (time.monotonic)
+
+    def _line(self, device: str, text: str) -> str:
+        self.parts[device] = text
+        if len(self.parts) == 1 and not self.title:
+            return text
+        return " | ".join(([self.title] if self.title else []) +
+                          [f"{d}: {t}" for d, t in sorted(self.parts.items())])
 
     def set(self, device: str, text: str) -> None:
         with self.lock:
-            self.parts[device] = text
-            if len(self.parts) == 1 and not self.title:
-                line = text
-            else:
-                line = " | ".join(([self.title] if self.title else []) +
-                                  [f"{d}: {t}" for d, t in sorted(self.parts.items())])
-            self.status.update(stage=line)
+            self.status.update(stage=self._line(device, text))
+            self.written = time.monotonic()
+
+    def step(self, device: str, text: str, k: int, total: int) -> None:
+        """Denoising step k of `total`: written for a picture's first and last step and otherwise at most every
+        BOARD_STEP_SECONDS (each write is the whole status.json); between those the line is only noted, for the next
+        write of the status from anywhere."""
+        note = getattr(self.status, "note", None)  # (a stand-in status may only have update)
+        with self.lock:
+            if note is not None and 1 < k < total and time.monotonic() - self.written < BOARD_STEP_SECONDS:
+                note(stage=self._line(device, text))
+                return
+            self.status.update(stage=self._line(device, text))
+            self.written = time.monotonic()
 
 
 def setup_logging(job_dir: Path) -> None:
@@ -397,14 +416,20 @@ class Status:
                      "losses": [], "states": [], "stage_since": time.time(), "stage_frac": None}
         self.write()
 
-    def update(self, **kw):
-        """stage_since is when the stage began (the WebUI shows how long it has run) and stage_frac how far it is
-        (0-1, None when unknown); both start over when the stage changes, counts in it aside ("3 of 9", "4/100")."""
+    def note(self, **kw):
+        """update() without the write: the next write, whoever makes it, carries it. stage_since is when the stage began
+        (the WebUI shows how long it has run) and stage_frac how far it is (0-1, None when unknown); both start over when
+        the stage changes, counts in it aside ("3 of 9", "4/100")."""
         with self.lock:
             if "stage" in kw and stage_key(kw["stage"]) != stage_key(self.data.get("stage")):
                 kw.setdefault("stage_since", time.time())
                 kw.setdefault("stage_frac", None)
             self.data.update(kw)
+
+    def update(self, **kw):
+        """note() and the write."""
+        with self.lock:
+            self.note(**kw)
             self.write()
 
     def write(self):
@@ -426,6 +451,15 @@ class Status:
             self.path.write_text(payload, encoding="utf-8")
         except OSError as e:
             log.debug("status write skipped: %s", e)
+
+
+def network_metadata(kind: str, rank: int, alpha: float, factor: int, block: int, constraint: float) -> dict:
+    """ss_network_dim / ss_network_alpha of a saved adapter: a LoKr's factor, an OFT's or BOFT's block size and
+    constraint, else the rank and alpha. A DeLoRA, PSOFT or HRA file is a plain LoRA at scale 1: alpha = rank."""
+    kind = lora_mod.meta_kind(kind)
+    return {"ss_network_dim": str({"lokr": factor, "oft": block, "boft": block}.get(kind, rank)),
+            "ss_network_alpha": str({"lokr": 1.0, "oft": constraint, "boft": constraint, "delora": float(rank),
+                                     "psoft": float(rank), "hra": float(rank)}.get(kind, alpha))}
 
 
 def arch_metadata(arch) -> dict:
@@ -1725,17 +1759,10 @@ class Trainer(RaceParallelMixin):
                         holder.append(bs)
 
                         def person_fn(img, _bs=bs):
-                            import tempfile
-
-                            from .regions import person_mask_from_landmarks
-
-                            with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
-                                img.save(tf.name)
-                                lm = _bs.landmarks(tf.name)
-                            Path(tf.name).unlink(missing_ok=True)
+                            lm = _bs.landmarks_in(img)
                             if lm is None:
                                 return None
-                            return person_mask_from_landmarks(lm[0], lm[1], img.width, img.height)
+                            return R.person_mask_from_landmarks(lm[0], lm[1], img.width, img.height)
                     else:
                         log.warning("No person-mask backend (mediapipe/SAM 3): body_loss_weight ignored")
                 except Exception as e:  # noqa: BLE001
@@ -1849,8 +1876,7 @@ class Trainer(RaceParallelMixin):
         sampling_cfg = getattr(self.arch, "sampling_text_cfg", None)  # (every Arch has it; a stand-in may not)
         scfg = sampling_cfg(cfg) if sampling_cfg is not None else cfg
         split = scfg is not cfg and text_cache_path(scfg, "") != text_cache_path(cfg, "")
-        if split and (cfg.recache or any(not text_cache_path(scfg, p).exists() for p in prompts)):
-            need_text = True
+        need_sampling_text = split and (cfg.recache or any(not text_cache_path(scfg, p).exists() for p in prompts))
         ref_jobs = self._setup_reference_images(cfg)  # (MiniMax H3 Ref2VA: sample prompts read with their pictures)
         if ref_jobs and (cfg.recache or any(not path.exists() for _, _, path in ref_jobs)):
             from .h3.reference import ensure_vision_weights
@@ -1906,20 +1932,20 @@ class Trainer(RaceParallelMixin):
             del te, tok
             free_cuda()
             log.info("Text encoder unloaded after caching")
-            if split:
-                self.status.update(stage="loading the sampling model's text encoder")
-                log.info("Samples and probes render on %s, whose text cache is its own (%s, not %s): encoding their "
-                         "%d prompts again with its text encoder", cfg.sample_model_path,
-                         text_cache_path(scfg, "").name.split("_", 1)[-1], text_cache_path(cfg, "").name.split("_", 1)[-1],
-                         len(prompts))
-                te2, tok2 = self.arch.get_text_encoder(scfg, self.model_dir)
-                self.status.update(stage="caching text embeddings (sampling model)")
-                cache_text([], scfg, te2, tok2, extra_prompts=prompts,
-                           progress=lambda i, n: self.status.update(step=i, total=n),
-                           encode_batch_fn=self.arch.encode_prompts)
-                unload_model(te2)
-                del te2, tok2
-                free_cuda()
+        if need_sampling_text:
+            self.status.update(stage="loading the sampling model's text encoder")
+            log.info("Samples and probes render on %s, whose text cache is its own (%s, not %s): encoding their "
+                     "%d prompts again with its text encoder", cfg.sample_model_path,
+                     text_cache_path(scfg, "").name.split("_", 1)[-1], text_cache_path(cfg, "").name.split("_", 1)[-1],
+                     len(prompts))
+            te2, tok2 = self.arch.get_text_encoder(scfg, self.model_dir)
+            self.status.update(stage="caching text embeddings (sampling model)")
+            cache_text([], scfg, te2, tok2, extra_prompts=prompts,
+                       progress=lambda i, n: self.status.update(step=i, total=n),
+                       encode_batch_fn=self.arch.encode_prompts)
+            unload_model(te2)
+            del te2, tok2
+            free_cuda()
         self._reference_snapshot = {}  # (the pictures are in the cache files from here on)
 
     def _extra_text_encoders(self, te, tok, items, prompts, devices, load_seconds: float) -> list[tuple]:
@@ -2550,6 +2576,7 @@ class Trainer(RaceParallelMixin):
                      per_step, self.ema.nbytes() / 2**20,
                      f"in system memory ({self.ema_placement_why})" if self.ema.on_cpu
                      else f"on the GPU ({self.ema_placement_why})")
+        self.resumed_ema = None  # (loaded, or not used by this run: a whole copy of the LoRA in RAM otherwise)
         if self.balancer is not None and self.resumed_dp_counts and len(self.resumed_dp_counts) == self.balancer.n:
             self.balancer.counts, self.balancer.decided_at = list(self.resumed_dp_counts), step
             log.info("Data parallel balance from the training state: %s batches per step",
@@ -2595,6 +2622,7 @@ class Trainer(RaceParallelMixin):
                          ", ".join(side))
 
         self._setup_alignment(cfg, items)
+        self.resumed_alignment = None  # (its saved projectors: loaded, or not used by this run)
         do_compile, why = compiling.decide(cfg.compile_model, cfg.steps - step, self.devices)
         if do_compile and not self.arch.supports_compile:
             do_compile, why = False, f"{self.arch.label} runs eagerly (its blocks are not compiled)"
@@ -3874,13 +3902,8 @@ class Trainer(RaceParallelMixin):
         the adapter's size, the step, the architecture, the training keys and the run's public settings."""
         cfg = self.cfg
         meta = {"ss_base_model": base_model_name(cfg),
-                "ss_network_dim": str({"lokr": cfg.lokr_factor, "oft": cfg.oft_block_size,
-                                      "boft": cfg.oft_block_size}.get(lora_mod.meta_kind(cfg.network_type), cfg.lora_rank)),
-                "ss_network_alpha": str({"lokr": 1.0, "oft": cfg.oft_constraint, "boft": cfg.oft_constraint,
-                                         "delora": float(cfg.lora_rank), "psoft": float(cfg.lora_rank),
-                                         "hra": float(cfg.lora_rank)}
-                                        .get(lora_mod.meta_kind(cfg.network_type), cfg.lora_alpha)),
-                # (delora, psoft, hra: the file is a plain LoRA at scale 1)
+                **network_metadata(cfg.network_type, cfg.lora_rank, cfg.lora_alpha, cfg.lokr_factor, cfg.oft_block_size,
+                                   cfg.oft_constraint),
                 "ss_steps": str(step), **arch_metadata(self.arch),
                 **kohya_training_keys(cfg), "rulztrainer_config": json.dumps(public_config(cfg)),
                 "ss_blocks": cfg.lora_blocks or "all"}
@@ -4586,14 +4609,6 @@ class Trainer(RaceParallelMixin):
                  f" (the {before}-noise one to RAM)" if before else "", time.time() - t0)
         self.status.update(expert=want)
 
-    def _pair_files(self, path) -> list[Path]:
-        """The files a LoRA named `path` is saved as: [path], or its expert files for an expert pair (ckptnames)."""
-        from . import ckptnames
-
-        if self.pair is None:
-            return [Path(path)]
-        return ckptnames.checkpoint_files(path, self._trained_experts())
-
     def _lora_init_meta(self, cfg=None) -> dict:
         """rulztrainer_lora_init for a file of an EVA run (eva.metadata); nothing for a default run's."""
         meta = (eva.metadata(cfg or self.cfg, getattr(self, "eva_result", None))
@@ -4897,7 +4912,31 @@ class Trainer(RaceParallelMixin):
 
     def _start_condition(self, vae, path: str, frames: int, width: int, height: int) -> torch.Tensor:
         """I2V's [1, 20, T, h, w] condition of a start picture (a video: its first frame), fitted to the render's size
-        as a training picture is ([1, 20, h, w] for a still)."""
+        as a training picture is ([1, 20, h, w] for a still). Encoded once per picture file, size and VAE placement: the
+        last START_CONDITIONS are kept on the CPU, and every call gets a copy of its own."""
+        frames, key = max(1, int(frames)), None
+        try:
+            stat, weight = Path(path).stat(), next(vae.parameters())
+            key = (str(path), stat.st_mtime_ns, stat.st_size, frames, int(width), int(height), str(weight.device),
+                   weight.dtype)
+        except (OSError, AttributeError, StopIteration):  # a file that is gone fails below; a stand-in VAE keeps nothing
+            pass
+        kept = self.__dict__.setdefault("_start_conditions", {})
+        with _START_LOCK:
+            found = kept.get(key)
+        if found is not None:
+            return found[0].to(found[1], copy=True)
+        cond = self._encode_start(vae, path, frames, width, height)
+        # (a file written in the last moments may be written again within the same tick of the clock, at the same size)
+        if key is not None and time.time_ns() - key[1] > START_SETTLED_NS:
+            with _START_LOCK:
+                kept[key] = (cond.detach().to("cpu", copy=True), cond.device)
+                while len(kept) > START_CONDITIONS:
+                    del kept[next(iter(kept))]
+        return cond
+
+    def _encode_start(self, vae, path: str, frames: int, width: int, height: int) -> torch.Tensor:
+        """_start_condition's picture read, fitted and encoded."""
         from .config import VIDEO_EXTS
         from .dataset import load_image_fit
 
@@ -4913,7 +4952,6 @@ class Trainer(RaceParallelMixin):
         import numpy as np
 
         pixels = torch.from_numpy(np.asarray(img.convert("RGB")).copy()).permute(2, 0, 1).float() / 127.5 - 1.0
-        frames = max(1, int(frames))
         cond = self.arch.condition_latent(vae, pixels.unsqueeze(0), frames, height, width)
         return cond[:, :, 0] if frames <= 1 else cond
 
@@ -5715,10 +5753,7 @@ class Trainer(RaceParallelMixin):
         sched = self.race.schedule
         finished = v.idx in sched.finished
         path = self.job_dir / f"{cfg.job_name}_{v.name}_{'final' if finished else 'dropped'}.safetensors"
-        meta = {"ss_network_dim": str({"lokr": v.factor, "oft": v.block, "boft": v.block}.get(lora_mod.meta_kind(v.kind),
-                                                                                              v.rank)),
-                "ss_network_alpha": str({"lokr": 1.0, "oft": v.constraint, "boft": v.constraint,
-                                         "hra": float(v.rank)}.get(lora_mod.meta_kind(v.kind), v.alpha)),
+        meta = {**network_metadata(v.kind, v.rank, v.alpha, v.factor, v.block, v.constraint),
                 **arch_metadata(self.arch), "rulztrainer_race": f"{v.name}: {race_mod.format_overrides(public_overrides(v.overrides))}",
                 "ss_steps": str(v.state.get("step", 0)), **self._lora_init_meta(v.cfg), **self._merge_meta()}
         if v is self.race.active and not self.race_parallel:
@@ -5857,7 +5892,7 @@ class Trainer(RaceParallelMixin):
         else:
             oft_scaled = bool(cfg.oft_scaled_lr) and name not in AUTOMAGIC + ("hull",)
             combined = lora_mod.CB.is_combined(cfg.network_type)
-            has_oft, has_lokr = (lora_mod.CB.has_part(cfg.network_type, p) for p in ("oft", "lokr"))
+            has_oft = lora_mod.CB.has_part(cfg.network_type, "oft")
             if cfg.oft_scaled_lr and not oft_scaled and (cfg.network_type in lora_mod.ROTATION_KINDS or has_oft):
                 log.warning("oft_scaled_lr is ignored with %s (it sets its own step sizes)", cfg.optimizer)
             groups = lora_mod.lora_param_groups(injected, lr, cfg.lora_plus_ratio, oft_scaled=oft_scaled,
@@ -6195,7 +6230,7 @@ class Trainer(RaceParallelMixin):
             board.set(slot.device, f"{job.label} | step 0/{steps}")
 
             def on_progress(k, total, _slot=slot, _job=job):
-                board.set(_slot.device, f"{_job.label} | step {k}/{total}")
+                board.step(_slot.device, f"{_job.label} | step {k}/{total}", k, total)
 
             clip = {"frames": job.frames} if job.frames > 1 else {}
             if job.boost:  # (only H3 Image samples: no other family's sampler is passed the key)
@@ -6400,8 +6435,6 @@ class Trainer(RaceParallelMixin):
         """A RegionSweep over the batcher's training pictures and the held-out ones, or None when it cannot run
         (logged). tag / extra / label: a race configuration's own sweep (its files, its row keys, its name in the log);
         copies: see _maps_epoch_steps."""
-        from safetensors.torch import load_file
-
         from .regions import load_region_map
 
         reader = reader_of(getattr(self, "arch", None))  # (how this family's model is read: noise, or hidden codes)
@@ -6409,13 +6442,9 @@ class Trainer(RaceParallelMixin):
             def probe(it, held: bool) -> dict:
                 rm = load_region_map(it.region_path) if it.region_path is not None else None
 
-                def load(it=it):
-                    latents = load_file(str(it.latent_path))["latent"][None].float()
-                    embeds, mask = self.arch.pad_embeds([load_file(str(it.text_path))["embeds"]])
-                    return latents, embeds, mask
-
                 # (the paths: the second GPU's process rebuilds `load` from them, maps_async / sweep_async)
-                return {"key": str(it.key), "held": held, "parts": None if rm is None else rm.parts, "load": load,
+                return {"key": str(it.key), "held": held, "parts": None if rm is None else rm.parts,
+                        "load": lambda: regionsweep.load_picture(self.arch, it.latent_path, it.text_path),
                         "latent_path": str(it.latent_path), "text_path": str(it.text_path)}
 
             train, held = self._sweep_pictures(self.batcher.items, cfg)
@@ -10455,6 +10484,11 @@ class Trainer(RaceParallelMixin):
         index = facesim.cuda_index(self.cfg.face_provider)
         return f"cuda:{index}" if index is not None and torch.cuda.is_available() else "cpu"
 
+    @staticmethod
+    def _photo_folders(items) -> dict[str, str]:
+        """{training photo: its dataset folder}, where the photo descriptors are kept (copycheck.set_photos)."""
+        return {str(it.image): getattr(it, "dataset", "") for it in items if it.category == "image"}
+
     def _check_near_duplicates(self, items) -> None:
         """Name the training photos that already match each other above the copy limit (copycheck.py). Runs unless
         copy_check is off, with its own short-lived checker when the run keeps none; it warns and never stops a run."""
@@ -10472,7 +10506,7 @@ class Trainer(RaceParallelMixin):
                 self.status.update(stage="checking the photos for near-duplicates (SSCD)")
                 checker = copycheck.CopyChecker(cfg.models_dir, self._copy_device(),
                                                 progress=self._stage_progress)
-                checker.set_photos(photos)
+                checker.set_photos(photos, self._photo_folders(items))
             limit = copycheck.copy_limit(cfg.copy_max, checker.baseline)
             pairs = checker.near_duplicates(limit)
         except Exception as e:  # noqa: BLE001
@@ -10519,7 +10553,8 @@ class Trainer(RaceParallelMixin):
         t0 = time.time()
         try:
             checker = copycheck.CopyChecker(cfg.models_dir, dev, progress=self._stage_progress)
-            checker.set_photos(photos)
+            checker.set_photos(photos, self._photo_folders(items))
+            checker._load()  # the probes need the model, also when every photo's descriptor was kept
         except Exception as e:  # noqa: BLE001
             log.warning("Could not load the copy check (%s); off", e)
             return None

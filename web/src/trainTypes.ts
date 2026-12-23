@@ -309,28 +309,11 @@ export interface DatasetInfo {
   check?: { warnings: number; stale?: boolean } | null
 }
 
-/** One ticked dataset, as the draft holds it. */
-export interface DatasetRow {
-  path: string
-  resolutions: number[]
-  repeats: number
-  trigger?: string
-  class?: string
-  kind?: string
-  weight?: number
-  samples?: number
-  control_dir?: string
-  probe_face_prompt?: string
-  probe_body_prompt?: string
-}
-
 export interface MergeRow {
   path: string
   strength: number | null
   expert: string
 }
-
-export type RaceRow = { name: string } & Record<string, unknown>
 
 // ---------------------------------------------------------------- config files and run actions
 

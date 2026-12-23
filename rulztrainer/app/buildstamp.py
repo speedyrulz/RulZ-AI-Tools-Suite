@@ -50,8 +50,3 @@ def compute_stamp(web: Path = WEB) -> str:
         h.update((web / rel).read_bytes().replace(b"\r\n", b"\n"))
         h.update(b"\0")
     return "sha256:" + h.hexdigest()
-
-
-def read_stamp(web: Path = WEB) -> str | None:
-    p = web / "dist" / "BUILD_STAMP"
-    return p.read_text(encoding="ascii").strip() if p.is_file() else None

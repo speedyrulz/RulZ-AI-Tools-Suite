@@ -182,7 +182,12 @@ def test_datacheck_wrappers_pass_exclude_dirs(tmp_path, monkeypatch):
 
     monkeypatch.setattr(datacheck, "run_check", fake_run_check)
     monkeypatch.setattr(datacheck, "is_stale", fake_is_stale)
-    monkeypatch.setattr(datacheck, "load_report", lambda folder: {"version": datacheck.VERSION, "stale": True})
+
+    def fake_load_report(folder, exclude_dirs=None):  # (load_report works out `stale` itself, with the excluded folders)
+        seen["is_stale"] = exclude_dirs
+        return {"version": datacheck.VERSION, "stale": exclude_dirs is None}
+
+    monkeypatch.setattr(datacheck, "load_report", fake_load_report)
 
     webui.run_dataset_check(ds, resolutions=[1.0])
     assert seen["run_check"] is None

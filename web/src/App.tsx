@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { usePath } from './nav'
 import { placeFromPath, PLACES } from './router'
 import { useSnapshot } from './store'
@@ -25,7 +25,17 @@ import { DatasetsRoute } from './DatasetsPage'
 import { parseRoute } from './route'
 import { ModelCleanupHost } from './ModelsPanel'
 import { SentFolders } from './SentFolders'
-import { useGpus } from './useRuns'
+
+// The frame draws again on every live `current` push (the pill, the chip): a page draws again only when its own props change
+// (what it reads itself it still follows).
+const Runs = memo(RunsPage)
+const Run = memo(RunPage)
+const Settings = memo(SettingsPage)
+const Compare = memo(ComparePage)
+const Test = memo(TestPage)
+const Train = memo(TrainPage)
+const Gpus = memo(GpusPage)
+const Datasets = memo(DatasetsRoute)
 
 export function App() {
   const path = usePath()
@@ -37,8 +47,6 @@ export function App() {
   const firstRun = useFirstRunOpen()
   const trainEpoch = useTrainEpoch()
   const helpBtn = useRef<HTMLButtonElement>(null)
-  // the GPUs and memory, on every page: the rail's meters and the phone's bar draw the same reading
-  const gpus = useGpus(true)
   useSearchKey()
   // the Help panel's place in the address (#help=...), and the first-run guide once per browser
   useEffect(() => installHelpAddress(), [])
@@ -78,7 +86,6 @@ export function App() {
         rows={rows}
         stale={stale}
         loading={loading}
-        gpus={gpus}
         help={help}
         helpBtn={helpBtn}
         onHelp={toggleHelp}
@@ -92,15 +99,15 @@ export function App() {
           </div>
         )}
         <SentFolders />
-        {route.page === 'runs' && <RunsPage />}
-        {route.page === 'run' && <RunPage key={route.id} id={route.id} view={route.view} />}
-        {route.page === 'settings' && <SettingsPage />}
-        {route.page === 'compare' && !route.test && !route.badTest && <ComparePage />}
+        {route.page === 'runs' && <Runs />}
+        {route.page === 'run' && <Run key={route.id} id={route.id} view={route.view} />}
+        {route.page === 'settings' && <Settings />}
+        {route.page === 'compare' && !route.test && !route.badTest && <Compare />}
         {route.page === 'compare' && route.badTest && <NoSuchTest />}
-        {route.page === 'compare' && route.test && <TestPage key={`${route.test.where}/${route.test.id}`} where={route.test.where} id={route.test.id} />}
-        {onTrain && <TrainPage key={trainEpoch} />}
-        {route.page === 'place' && place === 'gpus' && <GpusPage />}
-        {route.page === 'place' && place === 'datasets' && <DatasetsRoute path={path} />}
+        {route.page === 'compare' && route.test && <Test key={`${route.test.where}/${route.test.id}`} where={route.test.where} id={route.test.id} />}
+        {onTrain && <Train key={trainEpoch} />}
+        {route.page === 'place' && place === 'gpus' && <Gpus />}
+        {route.page === 'place' && place === 'datasets' && <Datasets path={path} />}
         {route.page === 'place' && !onTrain && place !== 'gpus' && place !== 'datasets' && <PlacePage place={place} pill={pill} showRun={false} stale={stale} loading={loading} />}
       </main>
       {help && <HelpPanel returnFocus={helpBtn} />}

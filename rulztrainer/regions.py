@@ -91,6 +91,29 @@ def _file_key(path: Path) -> str:
     return f"{path.resolve()}|{st.st_mtime_ns}|{st.st_size}"
 
 
+def _source_files(items) -> dict[str, tuple[Path, str]]:
+    """{str(resolved path): (path, _file_key)} of the items' source images, each looked at once."""
+    out: dict[str, tuple[Path, str]] = {}
+    for p in dict.fromkeys(it.image for it in items):
+        key = _file_key(p)
+        out.setdefault(key.rsplit("|", 2)[0], (p, key))
+    return out
+
+
+def _upright_size(path: Path) -> tuple[int, int]:
+    """(width, height) as ImageOps.exif_transpose turns the picture, from its header; a PNG that may carry its
+    orientation after the pixel data is read whole."""
+    from PIL import Image, ImageOps
+
+    from .dataset import exif_orientation, png_late_orientation
+
+    with Image.open(path) as im:
+        if im.format == "PNG" and png_late_orientation(path):
+            return ImageOps.exif_transpose(im).size
+        w, h = im.size
+        return (h, w) if exif_orientation(im, path) in (5, 6, 7, 8) else (w, h)
+
+
 def analyze_faces(items, face_scorer, cache_path: Path, progress=None, recache: bool = False,
                   embeddings: bool = False) -> dict[str, dict]:
     """Largest face per *source image* in source pixels: {str(resolved path): {bbox, kps, det, W, H}} (bbox None if
@@ -101,17 +124,16 @@ def analyze_faces(items, face_scorer, cache_path: Path, progress=None, recache: 
     start) or a detector that failed on the image, the image counts as faceless for this run only. Caching that
     used to make every later run, a working detector included, train without the image's face (regions, crops,
     curriculum, identity loss) until recache; a faceless record from then (no "detected") is looked at again."""
-    from PIL import Image, ImageOps
-
     cache: dict[str, dict] = {}
+    changed = True  # the file is written: it is missing, unreadable or not wanted, or a record differs from it
     if cache_path.exists() and not recache:
         try:
             cache = json.loads(cache_path.read_text(encoding="utf-8"))
+            changed = False
         except json.JSONDecodeError:
             cache = {}
-    sources: dict[str, Path] = {}
-    for it in items:
-        sources.setdefault(str(it.image.resolve()), it.image)
+    sources = _source_files(items)
+
     def wanted(rec: dict | None) -> bool:
         if rec is None:
             return True
@@ -119,14 +141,12 @@ def analyze_faces(items, face_scorer, cache_path: Path, progress=None, recache: 
             return not rec.get("detected")
         return embeddings and not rec.get("emb")
 
-    todo = [(k, p) for k, p in sources.items() if wanted(cache.get(_file_key(p)))]
+    todo = [(p, key) for p, key in sources.values() if wanted(cache.get(key))]
     passing: dict[str, dict] = {}  # this run's records of images no detector looked at: never cached
-    for i, (k, p) in enumerate(todo):
+    for i, (p, key) in enumerate(todo):
         rec: dict = {"bbox": None, "kps": None, "det": 0.0, "W": 0, "H": 0}
         try:
-            with Image.open(p) as im:
-                W, H = ImageOps.exif_transpose(im).size
-            rec["W"], rec["H"] = W, H
+            rec["W"], rec["H"] = _upright_size(p)
             if face_scorer is not None:
                 faces = face_scorer.faces(p)
                 rec["detected"] = True
@@ -142,22 +162,25 @@ def analyze_faces(items, face_scorer, cache_path: Path, progress=None, recache: 
         except Exception as e:  # noqa: BLE001
             log.warning("face analysis failed for %s: %s", p, e)
             rec.pop("detected", None)
-        old = cache.get(_file_key(p))
+        old = cache.get(key)
         if rec.get("detected"):
-            cache[_file_key(p)] = rec
+            cache[key] = rec
+            changed = True
         elif old is not None and old.get("bbox"):
             pass  # a face found before stays (only its embedding was wanted, and that failed)
         else:
-            cache.pop(_file_key(p), None)
-            passing[_file_key(p)] = rec
+            changed = changed or key in cache
+            cache.pop(key, None)
+            passing[key] = rec
         if progress:
             progress(i + 1, len(todo))
-    cache_path.parent.mkdir(parents=True, exist_ok=True)
-    from .atomic import writing
+    if changed:
+        from .atomic import writing
 
-    with writing(cache_path) as tmp:  # a run killed while it writes must not leave a torn cache
-        tmp.write_text(json.dumps(cache), encoding="utf-8")
-    return {k: cache.get(_file_key(p)) or passing[_file_key(p)] for k, p in sources.items()}
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        with writing(cache_path) as tmp:  # a run killed while it writes must not leave a torn cache
+            tmp.write_text(json.dumps(cache), encoding="utf-8")
+    return {k: cache.get(key) or passing[key] for k, (_, key) in sources.items()}
 
 
 def analyze_bodies(items, embed, cache_path: Path, progress=None, recache: bool = False) -> dict[str, list | None]:
@@ -170,15 +193,13 @@ def analyze_bodies(items, embed, cache_path: Path, progress=None, recache: bool 
             cache = json.loads(cache_path.read_text(encoding="utf-8"))
         except json.JSONDecodeError:
             cache = {}
-    sources: dict[str, Path] = {}
-    for it in items:
-        sources.setdefault(str(it.image.resolve()), it.image)
-    todo = [(k, p) for k, p in sources.items() if _file_key(p) not in cache]
-    for i, (k, p) in enumerate(todo):
+    sources = _source_files(items)
+    todo = [(p, key) for p, key in sources.values() if key not in cache]
+    for i, (p, key) in enumerate(todo):
         try:
             v = embed(p)
             emb = None if v is None else [round(float(x), 6) for x in v]
-            cache[_file_key(p)] = {"emb": emb}
+            cache[key] = {"emb": emb}
         except Exception as e:  # noqa: BLE001  (not cached, as analyze_faces: the next run looks at it again)
             log.warning("body analysis failed for %s: %s", p, e)
         if progress:
@@ -189,7 +210,7 @@ def analyze_bodies(items, embed, cache_path: Path, progress=None, recache: bool 
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         with writing(cache_path) as tmp:  # as analyze_faces: a run killed while it writes must not leave a torn cache
             tmp.write_text(json.dumps(cache), encoding="utf-8")
-    return {k: (cache.get(_file_key(p)) or {}).get("emb") for k, p in sources.items()}
+    return {k: (cache.get(key) or {}).get("emb") for k, (_, key) in sources.items()}
 
 
 def face_fraction(rec: dict | None, src_box=None) -> float:
