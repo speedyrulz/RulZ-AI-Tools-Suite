@@ -1671,23 +1671,22 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                 ui.button(icon='close', on_click=dialog.close).props('flat round')
             ui.separator()
             body = ui.column().classes('w-full flex-1 overflow-auto p-0 gap-0')
-        # Closing only hides a dialog: delete it after it has hidden, or every preview (an image is up to ~6.7 MB of
-        # base64 text) stays in the tab until it closes.
-        delete_when_hidden(dialog)
-
         if image:
             edit_btn.set_visibility(False)
             mime = 'image/svg+xml' if suffix == '.svg' else f'image/{suffix[1:].replace("jpg", "jpeg")}'
             with body:
-                ui.image(f'data:{mime};base64,{base64.b64encode(data).decode()}') \
+                picture = ui.image(f'data:{mime};base64,{base64.b64encode(data).decode()}') \
                     .props('fit=contain').classes('w-full h-full')
+            # Closing only hides a dialog: delete it after it has hidden, or every preview (an image is up to ~6.7 MB
+            # of base64 text) stays in the tab until it closes.
+            delete_when_hidden(dialog, release=lambda: picture.set_source(''))
             dialog.open()
             return
 
         content, encoding, newline = decode_text(data)
         dark = config.get().dark_mode != 'light'
         lang = LANGUAGE.get(suffix) or ('Markdown' if entry.name.lower().startswith('readme') else None)
-        editor_state: dict = {'editor': None}
+        editor_state: dict = {'viewer': None, 'editor': None}
         markdown_text = _strip_front_matter(content) if lang == 'Markdown' else ''
         render_markdown = lang == 'Markdown' and _render_markdown(markdown_text)
         if render_markdown:
@@ -1707,8 +1706,21 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                     viewer = ui.codemirror(shown, language=lang, theme='githubDark' if dark else 'githubLight',
                                            line_wrapping=True).classes('w-full h-full').style('min-height: 100%')
                     viewer.disable()
+                    editor_state['viewer'] = viewer
+
+        def release() -> None:
+            """The preview is closed for good: let go of the file's text (see delete_when_hidden)."""
+            nonlocal content, shown, markdown_text
+            content = shown = markdown_text = ''
+            for name in ('viewer', 'editor'):
+                if (element := editor_state[name]) is not None and not element.is_deleted:
+                    element.value = ''
+                editor_state[name] = None  # save_now does nothing without an editor: the empty text is never saved
 
         def start_edit() -> None:
+            if editor_state['viewer'] is not None:
+                editor_state['viewer'].value = ''  # it is replaced by the editor: do not keep its copy
+                editor_state['viewer'] = None
             body.clear()
             with body:
                 editor_state['editor'] = ui.codemirror(content, language=lang,
@@ -1780,6 +1792,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         edit_btn.on_click(start_edit)
         save_btn.on_click(save)
         show_view()
+        delete_when_hidden(dialog, release=release)
         dialog.open()
 
     # ======================================================================== initial load

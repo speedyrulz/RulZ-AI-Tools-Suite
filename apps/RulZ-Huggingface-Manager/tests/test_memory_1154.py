@@ -151,3 +151,48 @@ def test_shell_output_loses_no_line_between_two_threads():
         lines, _, finished = out.take()
         got += lines
     assert got == [str(i) for i in range(20_000)]
+
+
+# ---------------------------------------------------------------- previews
+
+@pytest.mark.parametrize('name', ['notes.txt', 'data.json', 'pic.png'])
+@pytest.mark.parametrize('edit', [False, True])
+def test_a_closed_preview_lets_go_of_the_file(monkeypatch, name, edit):
+    """Without waiting for Python's garbage collection: the elements of a deleted dialog and their handlers refer to
+    each other, and kept the text of every closed preview (two copies after Edit)."""
+    import asyncio
+
+    from nicegui import ui
+    from test_audit_1213_ui import Browse, callback_of, event
+    image = name.endswith('.png')
+    if image and edit:
+        pytest.skip('a picture has no Edit')
+    data = {'pic.png': b'\x89PNG' + b'q' * 3000, 'data.json': b'{"a": "' + b'q' * 3000 + b'"}'}.get(name, b'q' * 3000)
+    page = Browse(monkeypatch, [hub.Entry(name, False, size=len(data), raw=True)], files={name: data})
+
+    def held(elements) -> int:
+        return sum(len(v) for e in elements for v in e.props.values() if isinstance(v, str) and len(v) > 1000)
+
+    async def main():
+        await page.open_browser()
+        with page.client:
+            await page.handler(page.table, 'row_action')(event(page.table, {'action': 'preview', 'row': {'path': name}}))
+        shown = page.find(ui.image if image else ui.codemirror)
+        dialog = next(d for d in page.dialogs() if any(e is shown[0] for e in d.descendants()))
+        assert held(shown) >= 3000
+        if edit:
+            await page.press(page.button('Edit'))
+            assert held(shown) == 0, 'the viewer kept its copy next to the editor'
+            shown += page.find(ui.codemirror)
+            assert shown[-1].value == data.decode()
+        save = None if image else callback_of(page.button('Save'))
+        with page.client:
+            dialog.close()
+        await page.send(dialog, 'hide')  # the browser says the closing animation is over
+        await page.settle()
+        assert dialog.is_deleted and held(shown) == 0
+        if save:  # a late click on Save must never write the emptied text over the file
+            with page.client:
+                await save()
+            assert page.fs.writes == [] and not page.dialogs()
+    asyncio.run(main())
