@@ -48,6 +48,54 @@ static class WindowTests
         ClearStopsReading(dir);
         LessRebuilding(files);
         ThemeSwaps();
+        StartingLook();
+    }
+
+    // Starting in a look loads that look only: its styles and its colours, one change of the app's resources each.
+    static void StartingLook()
+    {
+        var app = Application.Current;
+        int changes = 0;
+        System.Collections.Specialized.NotifyCollectionChangedEventHandler count = (s, e) => changes++;
+        var merged = (System.Collections.Specialized.INotifyCollectionChanged)app.Resources.MergedDictionaries;
+        Settings With(string ui, string theme)
+        {
+            var s = new Settings();
+            if (ui != null) s.Set("ui", ui);
+            if (theme != null) s.Set("theme", theme);
+            return s;
+        }
+        merged.CollectionChanged += count;
+        try
+        {
+            foreach (bool light in new[] { false, true })
+            {
+                string name = light ? "light" : "dark";
+                Theme.Init(app, Palette.Dark); // the old look, as the app's own defaults are
+                changes = 0;
+                Program.StartLook(app, With("new", name), null);
+                Check(changes == 2, $"starting in the new look ({name}) doesn't load the old one first ({changes} resource changes, 2 needed)");
+                Check(Theme.NewLook && Theme.Current == (light ? NewPalettes.Light : NewPalettes.Dark) && app.TryFindResource("RailButton") != null,
+                    $"and starts in the new look's {name} colours and styles");
+
+                changes = 0;
+                Program.StartLook(app, With(light ? "old" : null, name), null);
+                Check(changes == 2 && !Theme.NewLook && Theme.Current == (light ? Palette.Light : Palette.Dark) && app.TryFindResource("RailButton") == null,
+                    $"starting in the old look ({name}) loads just that ({changes} resource changes)");
+            }
+
+            // A first run asks in the old look, whatever the settings say, then starts in the look they name.
+            var first = With("new", null);
+            bool askedInOld = false;
+            Program.StartLook(app, first, () => { askedInOld = !Theme.NewLook && app.TryFindResource("RailButton") == null; return Palette.Light; });
+            Check(askedInOld, "the first-run question is asked in the old look");
+            Check(Theme.NewLook && Theme.Current == NewPalettes.Light && first.Get("theme", "") == "light", "and its answer is used and remembered in the new look");
+        }
+        finally
+        {
+            merged.CollectionChanged -= count;
+            Theme.Init(app, Palette.Dark);
+        }
     }
 
     // Clear All stops the reading itself: the files not read yet stay unread instead of being decoded and dropped.
