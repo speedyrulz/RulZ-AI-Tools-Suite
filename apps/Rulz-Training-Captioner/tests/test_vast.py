@@ -15,7 +15,7 @@ import urllib.request
 import pytest
 from PySide6.QtGui import QColor, QImage
 
-from captioner import backend, vast, vast_reaper, vast_runner, vast_watchdog
+from captioner import backend, vast, vast_engine, vast_reaper, vast_runner, vast_watchdog
 from captioner.config import DEFAULT_SETTINGS
 from captioner.vast_engine import VastEngine
 
@@ -769,9 +769,12 @@ def test_a_run_that_failed_before_any_result_is_destroyed(tmp_path):
 
 
 def test_heartbeat_is_touched_during_a_long_encode(tmp_path, monkeypatch):
-    paths = [_image(tmp_path / f"{n}.png") for n in "abc"]
+    # one encoding thread, two images ahead: the fake clock is moved by one thread, and never more than two images' time
+    # ahead of the upload, so ten images always bring at least three heartbeats besides those of the other steps
+    monkeypatch.setattr(vast_engine, "ENCODE_WORKERS", 1)
+    paths = [_image(tmp_path / f"{n}.png") for n in "abcdefghij"]
     api = FakeApi()
-    remote = FakeRemote(results_for(["000000", "000001", "000002"]))
+    remote = FakeRemote(results_for([f"{n:06d}" for n in range(10)]))
     e = make_engine(api, remote)
     collect(e)
     real = backend.encode_image
@@ -1083,7 +1086,6 @@ def _no_upload(remote):
 
 
 def test_a_reaper_that_never_starts_stops_the_run_before_any_upload(tmp_path, monkeypatch):
-    from captioner import vast_engine
     monkeypatch.setattr(vast_engine, "REAPER_START_S", 0.3)
 
     class Silent:
@@ -1111,7 +1113,6 @@ def test_a_failed_armed_write_fails_closed(tmp_path, monkeypatch):
 
 
 def test_a_reaper_already_destroying_stops_the_run(tmp_path, monkeypatch):
-    from captioner import vast_engine
     monkeypatch.setattr(vast_engine, "REAPER_DISARM_S", 2)
 
     class Racing:

@@ -23,6 +23,9 @@ import tarfile
 import tempfile
 import threading
 import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 
 from PySide6.QtCore import QObject, Signal
 
@@ -37,6 +40,7 @@ NO_CONTACT_CHECK_S = 300  # without ssh this long, ask vast.ai whether the insta
 REAPER_START_S = 30     # the detached reaper must say "watching" within this
 REAPER_DISARM_S = 30    # and answer "armed" with "disarmed" within this (it looks every 5 s)
 HANDSHAKE_STEP_S = 0.1
+ENCODE_WORKERS = min(4, max(1, (os.cpu_count() or 2) - 1))  # images encoded at once: the instance bills meanwhile
 TOUCH_S = 60             # heartbeat during long steps on this PC
 FIND_TRIES = 5           # an unresolved create: look for its label this often before giving up for now
 
@@ -568,6 +572,25 @@ class VastEngine(QObject):
             raise RuntimeError("starting setup on the instance failed: " + err.decode("utf-8", "replace")[-200:])
         self._say("Setup started on the instance (llama.cpp and the model download)")
 
+    def _encoded(self, items, max_side):
+        """(n, id, item, future of the base64 JPEG) for each image, in order. A few are encoded ahead on other threads
+        (the decoding and scaling run outside Python's lock); at most 2 per thread wait in memory."""
+        pool = ThreadPoolExecutor(max_workers=ENCODE_WORKERS)
+        todo, ahead = iter(enumerate(items, 1)), deque()
+        try:
+            while True:
+                while len(ahead) < 2 * ENCODE_WORKERS:
+                    n, (ident, item) = next(todo, (0, (None, None)))
+                    if item is None:
+                        break
+                    if not self.is_dropped(item["path"]):
+                        ahead.append((n, ident, item, pool.submit(backend.encode_image, item["path"], max_side)))
+                if not ahead:
+                    return
+                yield ahead.popleft()
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)
+
     def _upload(self, remote, run, job):
         s = job["s"]
         max_side = int(s["max_image_side"])
@@ -578,23 +601,24 @@ class VastEngine(QObject):
             img_dir = os.path.join(tmp, "images")
             os.mkdir(img_dir)
             items = list(run["ids"].items())
-            for n, (ident, item) in enumerate(items, 1):
-                self._check_stop()
-                if self.is_dropped(item["path"]):
-                    continue
-                try:
-                    data = base64.b64decode(backend.encode_image(item["path"], max_side))
-                except Exception as e:  # noqa: BLE001
-                    self._emit(run["run_id"], ident, item["path"], "failed", str(e))
-                    continue
-                with open(os.path.join(img_dir, ident + ".jpg"), "wb") as f:
-                    f.write(data)
-                manifest_ids.append(ident)
-                if self.clock() - last_touch >= TOUCH_S:  # contact for the watchdog during a long encode
-                    self._touch(remote)
-                    last_touch = self.clock()
-                if n % 25 == 0 or n == len(items):
-                    self.status.emit(f"Preparing images {n}/{len(items)}…")
+            with closing(self._encoded(items, max_side)) as encoded:
+                for n, ident, item, future in encoded:
+                    self._check_stop()
+                    if self.is_dropped(item["path"]):
+                        continue
+                    try:
+                        data = base64.b64decode(future.result())
+                    except Exception as e:  # noqa: BLE001
+                        self._emit(run["run_id"], ident, item["path"], "failed", str(e))
+                        continue
+                    with open(os.path.join(img_dir, ident + ".jpg"), "wb") as f:
+                        f.write(data)
+                    manifest_ids.append(ident)
+                    if self.clock() - last_touch >= TOUCH_S:  # contact for the watchdog during a long encode
+                        self._touch(remote)
+                        last_touch = self.clock()
+                    if n % 25 == 0 or n == len(items):
+                        self.status.emit(f"Preparing images {n}/{len(items)}…")
             if not manifest_ids:
                 raise RuntimeError("no image could be prepared")
             manifest = {"ids": manifest_ids, "system": job["system"], "user": job["user"], "slots": int(job["slots"]),

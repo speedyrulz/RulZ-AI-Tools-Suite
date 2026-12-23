@@ -8,7 +8,7 @@ import re
 import unicodedata
 from collections import Counter
 
-from . import check, edits
+from . import edits
 
 TAGS, WORDS = "tags", "words"
 MODES = [(TAGS, "Tags (comma separated)"), (WORDS, "Words")]
@@ -92,7 +92,12 @@ def make_matcher(term, mode=TAGS):
         want = norm_tag(term)
         if not want:
             return lambda caption: False
-        return lambda caption: want in tags_of(caption)
+        parts = want.split()  # a tag's inner spaces are collapsed, so each word is looked for by itself
+
+        def has_tag(caption):
+            low = caption.lower()  # most captions don't hold the text at all: no need to split those into tags
+            return all(p in low for p in parts) and want in tags_of(caption)
+        return has_tag
     rx = _phrase_regex(term)
     if rx is None:
         return lambda caption: False

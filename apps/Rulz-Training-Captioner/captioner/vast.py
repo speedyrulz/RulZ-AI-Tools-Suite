@@ -756,16 +756,6 @@ def records(data):
     return out
 
 
-def result_ids(data):
-    ids = set()
-    for line in data.splitlines():
-        try:
-            ids.add(str(json.loads(line)["id"]))
-        except (ValueError, KeyError, TypeError):
-            pass
-    return ids
-
-
 # --------------------------------------------------------------------------- run state (vast_runs.json)
 def runs_file():
     return config.APP_DIR / "vast_runs.json"
@@ -807,14 +797,17 @@ def load_runs():
 
 def save_run(run, tries=5, wait=0.3):
     """Add or replace the run (by run_id) in vast_runs.json: written to a file of its own name, then swapped in.
-    Retried while the file is locked; raises OSError when that does not pass."""
+    Retried while the file is locked; raises OSError when that does not pass. The other runs that are over for good
+    lose their image lists: nothing reads those again, and 20 runs of 5,000 images made a file of 20 MB that was
+    read at every start."""
     path = runs_file()
     path.parent.mkdir(parents=True, exist_ok=True)
     with _runs_lock:
         for attempt in range(tries):
             tmp = path.with_name(f"vast_runs.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
             try:
-                runs = [r for r in _read_runs() if r["run_id"] != run["run_id"]] + [run]
+                runs = [dict(r, ids={}, manifest=[]) if r.get("state") in ("closed", "forgotten") else r
+                        for r in _read_runs() if r["run_id"] != run["run_id"]] + [run]
                 with open(tmp, "w", encoding="utf-8") as f:
                     json.dump({"runs": runs}, f, indent=1, ensure_ascii=False)
                     f.flush()
@@ -905,11 +898,3 @@ def caption_fingerprint(img_path):
     from .model import read_caption
     text, exists = read_caption(img_path)
     return text_hash(text) if exists else None
-
-
-def caption_unchanged(img_path, stored):
-    """True when the caption file is still as it was when the run started."""
-    try:
-        return caption_fingerprint(img_path) == stored
-    except OSError:
-        return False
