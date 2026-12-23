@@ -117,7 +117,7 @@ def test_done_returns_fast_while_a_render_runs_and_the_late_result_is_ignored(mo
     assert _wait(lambda: win.last_result is not None and not win.busy)
     gate, entered = threading.Event(), threading.Event()
     _slow_render(monkeypatch, 0, gate=gate, entered=entered)
-    win.request_render(draft=False)
+    win.request_render(draft=True)               # (the full picture is on screen: it isn't rendered again)
     assert _wait(entered.is_set)                 # the job is inside render() now
     errors = []
     monkeypatch.setattr("traceback.print_exc", lambda *a, **k: errors.append(1))

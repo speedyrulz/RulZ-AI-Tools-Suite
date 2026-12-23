@@ -473,15 +473,27 @@ def trim_before_fps(end: float) -> str:
     return f"trim=end={max(end - 0.001, 0.0):.6f}"
 
 
+def drops_frames(info: VideoInfo, rate: str) -> bool:
+    """Whether the output rate is below the source's: the fps filter then goes first, so the steps after it
+    skip the dropped frames."""
+    try:
+        return float(Fraction(rate)) < info.fps - 1e-3
+    except (ValueError, ZeroDivisionError):
+        return False
+
+
 def video_filters(info: VideoInfo, s: ExportSettings) -> list[str]:
     """The re-encode filter chain. Cheap steps go first so the costly ones see fewer pixels:
-    crop, and dropping frames when the rate goes down, run before the colour LUT (an RGB
+    dropping frames when the rate goes down, then crop, run before the colour LUT (an RGB
     round trip per pixel) and the lanczos scale. Every step works on single frames, so the
     order doesn't change the pixels (4K60 cropped to 1080x1920 at 24 fps with a LUT: 4.3 s of
     filtering became 0.9 s)."""
     # ffmpeg auto-applies the source's own rotation flag when re-encoding,
     # so only the app-chosen rotation needs a filter.
     filters = []
+    fps_early = bool(s.fps) and drops_frames(info, s.fps)
+    if fps_early:
+        filters.append(f"fps={s.fps}")
     if s.rotation:
         filters.append(ROTATE_FILTERS[s.rotation])
     if s.hflip:
@@ -489,14 +501,6 @@ def video_filters(info: VideoInfo, s: ExportSettings) -> list[str]:
     if s.crop:
         x, y, w, h = s.crop
         filters.append(f"crop={w}:{h}:{x}:{y}")
-    fps_early = False
-    if s.fps:
-        try:
-            fps_early = float(Fraction(s.fps)) < info.fps - 1e-3
-        except (ValueError, ZeroDivisionError):
-            pass
-        if fps_early:
-            filters.append(f"fps={s.fps}")
     if s.lut_path:
         # (Untagged HD is left alone: tagging it BT.709 here with setparams made ffmpeg convert
         # back to YUV with a different matrix than the tag says, shifting greens by ~20 levels.)
@@ -553,7 +557,7 @@ def is_rgb_source(info: VideoInfo) -> bool:
     return info.pix_fmt.startswith(("rgb", "bgr", "gbr", "argb", "abgr", "0rgb", "0bgr", "pal8"))
 
 
-def rgb_png_filters(info: VideoInfo, s: ExportSettings) -> list[str]:
+def rgb_png_filters(info: VideoInfo) -> list[str]:
     """Full-range RGB for the PNG, converted with the source's own matrix and range like the S key
     and the piped export do. ffmpeg's default YUV -> RGB is always BT.601."""
     if is_rgb_source(info):
@@ -568,7 +572,7 @@ def frames_filters(info: VideoInfo, s: ExportSettings) -> list[str]:
     goes just before lut1d: the preview applies its colour tables to RGB made with the source's
     matrix, while ffmpeg's own conversion in front of lut1d would use BT.601 for untagged HD."""
     filters = video_filters(info, s)
-    to_rgb = rgb_png_filters(info, s)
+    to_rgb = rgb_png_filters(info)
     lut = next((i for i, f in enumerate(filters) if f.startswith("lut1d")), None)
     if lut is None:
         return filters + to_rgb
@@ -758,11 +762,14 @@ def build_piped_commands(info: VideoInfo, start: float, end: float, out_path: st
     matrix = colour_matrix(info)
 
     dec_filters = [] if frames else [trim_before_fps(offset + duration)]
+    fps_early = not frames and drops_frames(info, rate)
+    if fps_early:
+        dec_filters.append(f"fps={rate}")
     if base_rotation:
         dec_filters.append(ROTATE_FILTERS[base_rotation])
     if base_flip:
         dec_filters.append("hflip")
-    if not frames:
+    if not frames and not fps_early:
         dec_filters.append(f"fps={rate}")
     # The explicit size makes the raw frames exactly what Python expects to read.
     in_range = "full" if full_range(info) else "limited"

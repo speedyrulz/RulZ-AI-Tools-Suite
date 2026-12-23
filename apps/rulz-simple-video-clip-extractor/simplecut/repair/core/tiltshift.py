@@ -123,10 +123,6 @@ class TiltShiftPlan:
         # linear light (16-bit steps) back to 8-bit gamma, rounded like apply_tiltshift's caller
         self._from_lin = np.floor((np.arange(65536) / 65535.0) ** (1 / 2.2) * 255.0 + 0.5).astype(np.uint8)
 
-    @property
-    def active(self) -> bool:
-        return bool(self.levels)
-
     def apply(self, rgb: np.ndarray) -> np.ndarray:
         """uint8 RGB frame of `shape` -> a new uint8 frame with the effect (or rgb itself)."""
         if not self.levels:

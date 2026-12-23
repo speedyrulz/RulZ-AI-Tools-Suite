@@ -30,7 +30,7 @@ from PySide6.QtCore import QThread, Signal
 
 from .cliplist import STALE_DAYS, _file_stamp  # noqa: F401  (STALE_DAYS: how long scans of gone videos stay)
 from .decoder import decoded_frames as _frames
-from .npzcache import cache_dir, cache_path, clean_dir, load_npz, save_npz
+from .npzcache import Cancelled, _stored, cache_dir, cache_path, clean_dir, load_npz, save_npz
 
 try:
     import cv2   # optional: only makes the frame difference faster
@@ -102,15 +102,11 @@ def _diff(a: np.ndarray, b: np.ndarray) -> float:
     score is the same to the last bit as np.abs(a.astype(np.int16) - b).mean() * (100 / 255)."""
     if cv2 is None:
         return int(np.abs(a.astype(np.int16) - b).sum(dtype=np.int64)) / a.size * (100.0 / 255.0)
-    return int(cv2.absdiff(a, b).sum(dtype=np.int64)) / a.size * (100.0 / 255.0)
+    return int(cv2.norm(a, b, cv2.NORM_L1)) / a.size * (100.0 / 255.0)
 
 
 def _thumb(frame, tw: int, th: int) -> np.ndarray:
     return frame.reformat(width=tw, height=th, format="rgb24", interpolation="AREA").to_ndarray()
-
-
-class Cancelled(Exception):
-    pass
 
 
 def scan(path: str, progress=None, cancelled=None) -> SceneScores:
@@ -175,10 +171,6 @@ def scan(path: str, progress=None, cancelled=None) -> SceneScores:
     settle_arr[1 + k:] = m[1 + k:]
     # (rounded the way they are stored, so a fresh scan and a reopened video pick the same cuts)
     return SceneScores(np.frombuffer(times, dtype=np.float64).copy(), _stored(motion_score(m)), _stored(settle_arr))
-
-
-def _stored(a: np.ndarray) -> np.ndarray:
-    return a.astype(np.float16).astype(np.float32)
 
 
 def motion_score(mafd: np.ndarray) -> np.ndarray:

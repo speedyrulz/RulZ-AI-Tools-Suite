@@ -78,7 +78,7 @@ class Decoder:
         self.stream.codec_context.thread_type = "AUTO"
         self._gen = None
         self.current: VideoFrame | None = None
-        self.eof = False
+        self._first: float | None = None   # the first frame's time, once step_back ran into it
         # Sorted keyframe pts in seconds (from probe). Optional: only used to decide whether
         # decoding forward beats a seek. Can be set later (the keyframe scan runs in the background).
         self.keyframes: list[float] = list(keyframes or [])
@@ -101,6 +101,10 @@ class Decoder:
     def close(self):
         self._back.clear()
         self._ahead.clear()
+        # The generator's frame refers back to this object: without this the codec's threads and frame
+        # buffers (100 MB and more) stay until Python's garbage collector happens to run.
+        self._gen = None
+        self.current = None
         self.container.close()
 
     # ------------------------------------------------------------------
@@ -108,16 +112,11 @@ class Decoder:
     def time(self) -> float:
         return self.current.time if self.current is not None else 0.0
 
-    @property
-    def is_keyframe(self) -> bool:
-        return bool(self.current.key_frame) if self.current is not None else False
-
     def _restart(self, t: float):
         ts = int(t / self.stream.time_base)
         self.container.seek(ts, stream=self.stream, backward=True, any_frame=False)
         self.restarts += 1
         self._gen = self._timed_frames()
-        self.eof = False
         self._back.clear()
         self._ahead.clear()
 
@@ -165,7 +164,6 @@ class Decoder:
         try:
             f = next(self._gen)
         except StopIteration:
-            self.eof = True
             return None
         return f
 
@@ -198,7 +196,7 @@ class Decoder:
             # to a frame before the target (that frame proves nothing earlier qualifies).
             back = self._back
             if not back or back[0].time is None or back[0].time >= goal:
-                return None
+                return cur if cur.time <= t + EPS else None   # (at the target already: nothing to seek)
             while back[-1].time is None or back[-1].time >= goal:
                 self._ahead.appendleft(self.current)
                 self.current = back.pop()
@@ -299,7 +297,7 @@ class Decoder:
             self.current = self._back.pop()
             return self.current
         target = self.current.time
-        if target is None:
+        if target is None or target == self._first:
             return self.current
         # Seek to a keyframe strictly before the current frame.
         self._restart_before(max(target - 1e-3, self._floor))
@@ -321,6 +319,7 @@ class Decoder:
             # just decoded, so the generator continues right after it).
             if crossed:
                 self.current = self._ahead.popleft()
+                self._first = self.current.time
             return self.current
         prev = self._back.pop()
         if not crossed:
