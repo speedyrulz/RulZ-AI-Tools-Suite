@@ -50,6 +50,13 @@ SECTION_ICONS: dict[str, str] = {
     'troubleshoot': 'stethoscope', 'tune': 'sliders-horizontal', 'visibility': 'eye', 'ios_share': 'share',
 }
 
+# The tint of a section's icon tile, by its Lucide icon: one tint per section everywhere it shows, neutral for the rest
+SECTION_TINTS: dict[str, str] = {
+    'cpu': 'violet', 'images': 'blue', 'flag': 'amber', 'sliders-horizontal': 'orange', 'share': 'teal',
+    'chart-line': 'blue', 'trophy': 'amber', 'stethoscope': 'orange', 'wrench': 'teal', 'scan-search': 'violet',
+    'brain': 'pink',
+}
+
 
 def svg(name: str, size: int = 20) -> str:
     """The icon as inline SVG in the text colour. Decorative: the button or row it sits in carries the name."""

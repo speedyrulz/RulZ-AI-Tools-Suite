@@ -1,4 +1,4 @@
-"""The new look's frame (0.37.0 preview): the left rail with Recommend, Runs, Ask AI and Knowledge, the recent runs,
+"""The new look's frame (0.39.0 preview): the left rail with Recommend, Runs, Ask AI and Knowledge, the recent runs,
 the running card, the trainer card and the foot; and the pieces the pages use for their headers. The pages keep their
 own content, so every action behaves the same in both looks; the rail drives the same tabs as the old tab strip.
 """
@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import html
 import logging
+import math
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -38,7 +39,7 @@ def remember_run(path: str) -> None:
     s = settings.get()
     recent = [p for p in (s.recent_runs if isinstance(s.recent_runs, list) else []) if isinstance(p, str) and p != path]
     s.recent_runs = [path, *recent][:RECENT_MAX]
-    settings.save()
+    settings.save_quietly()
 
 
 def elapsed(seconds: float) -> str:
@@ -58,7 +59,7 @@ def trainer_status() -> tuple[str, str, str]:
         up = bridge.webui_running()
     except Exception:  # noqa: BLE001
         up = False
-    return ("rz-ok-dot" if up else "rz-warn-dot"), name, ("WebUI running" if up else "WebUI not running")
+    return ("rz-ok-dot" if up else ""), name, ("WebUI running" if up else "WebUI not running")
 
 
 class NewFrame:
@@ -230,8 +231,9 @@ class NewFrame:
         """What this page waits for (a scan, a dataset check, an AI question, a queue). A click goes to its tab. Left
         out while nothing runs."""
         with ui.element("button").classes("rz-run-card rz-wide-only") \
-                .props('type=button role=status aria-live=polite aria-label="Working"') as card:
-            self._run_title = ui.label("").classes("rz-run-title")
+                .props('type=button') as card:
+            # only the title is announced: the line under it counts seconds
+            self._run_title = ui.label("").classes("rz-run-title").props("role=status")
             ui.linear_progress(value=None, show_value=False).props("indeterminate rounded size=6px")
             self._run_sub = ui.label("").classes("rz-run-sub")
         card.on("click", lambda _=None: self.go(self._place_of_newest or "recommend"))
@@ -290,7 +292,7 @@ class NewFrame:
         dot, name, detail, tip = self._trainer
         if dot.is_deleted:
             return
-        dot.classes(remove="rz-ok-dot rz-warn-dot")
+        dot.classes(remove="rz-ok-dot")
         if dot_cls:
             dot.classes(add=dot_cls)
         name.set_text(name_text)
@@ -308,6 +310,7 @@ class NewFrame:
 
     def appearance(self) -> None:
         """Settings, Appearance: light or dark, the page size and the way back to the old look."""
+        from ..common import secondary_button
         look = self.state.look
         ui.label("Light or dark").classes("text-base font-semibold")
         theme = ui.toggle({False: "Dark", True: "Light"}, value=bool(look and look.light),
@@ -329,14 +332,12 @@ class NewFrame:
                                           value=style.ZOOM_DEFAULT).props('label markers snap aria-label="Page size"')
             self._zoom_label = ui.label(f"{style.ZOOM_DEFAULT}%").classes("rz-zoom-value")
             self._zoom_slider.on("change", lambda e: self.set_zoom(e.args))
-            ui.button("Reset", on_click=lambda: self.set_zoom(style.ZOOM_DEFAULT), color=None) \
-                .props("outline no-caps").classes("rz-secondary")
+            secondary_button("Reset", on_click=lambda: self.set_zoom(style.ZOOM_DEFAULT))
         ui.timer(0.3, self._load_zoom, once=True)
         ui.label("The look").classes("text-base font-semibold mt-2")
         ui.label("This is the new look, a preview. You can go back at any time; nothing on the page is lost.") \
             .classes("text-sm rulz-muted")
-        ui.button("Back to the old UI", on_click=lambda: self.switch_look(False), color=None) \
-            .props("outline no-caps").classes("self-start rz-secondary rz-old-ui-btn")
+        secondary_button("Back to the old UI", on_click=lambda: self.switch_look(False)).classes("self-start")
 
     async def _load_zoom(self) -> None:
         try:
@@ -372,7 +373,7 @@ def clamp_zoom(size: Any) -> int | None:
         size = float(size)
     except (TypeError, ValueError):
         return None
-    if size != size:  # NaN
+    if not math.isfinite(size):
         return None
     return max(style.ZOOM_MIN, min(style.ZOOM_MAX, int(round(size / style.ZOOM_STEP)) * style.ZOOM_STEP))
 
@@ -415,12 +416,12 @@ def view_tabs(tabs: list[tuple[str, str]], current: str, on_change: Callable[[st
         for k, b in buttons.items():
             on = k == key
             b.classes(add="rz-current") if on else b.classes(remove="rz-current")
-            b.props(f'aria-selected={"true" if on else "false"}')
+            b.props(f'aria-pressed={"true" if on else "false"}')
         on_change(key)
 
-    with ui.element("div").classes("rz-view-tabs").props(f'role=tablist aria-label="{label}"'):
+    with ui.element("div").classes("rz-view-tabs").props(f'role=group aria-label="{label}"'):
         for key, name in tabs:
-            with ui.element("button").classes("rz-view-tab").props("type=button role=tab") as b:
+            with ui.element("button").classes("rz-view-tab").props("type=button") as b:
                 ui.label(name)
             b.on("click", lambda _=None, k=key: select(k))
             buttons[key] = b
@@ -428,7 +429,7 @@ def view_tabs(tabs: list[tuple[str, str]], current: str, on_change: Callable[[st
         on = k == current
         if on:
             b.classes(add="rz-current")
-        b.props(f'aria-selected={"true" if on else "false"}')
+        b.props(f'aria-pressed={"true" if on else "false"}')
     return {**buttons, "_select": select}
 
 

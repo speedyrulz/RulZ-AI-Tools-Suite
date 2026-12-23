@@ -1,4 +1,4 @@
-"""The new look (0.37.0 preview): the RulZ design guide's comfortable density, its left rail and its page size.
+"""The new look (0.39.0 preview): the RulZ design guide's comfortable density, its left rail and its page size.
 
 The old look's stylesheet (theme.CSS) is shared by every page. This one is added to every page too, because the page
 switches looks in place (nothing is reloaded, so a recommendation or an open run stays): every rule is scoped to
@@ -38,6 +38,8 @@ COLOR_MAP: dict[str, str] = {
     'accent-dis-bg': 'accent-disabled-bg', 'accent-dis-fg': 'accent-disabled-fg',
     'meter': 'chart-1', 'track': 'track',
     'red-line': 'accent',
+    **{f'tint-{tint}-{part}': f'tint-{tint}-{part}'
+       for tint in ('blue', 'amber', 'orange', 'violet', 'teal', 'pink', 'neutral') for part in ('bg', 'fg')},
 }
 SHADOW_MAP = {'shadow': 'shadow-dialog', 'shadow-menu': 'shadow-menu'}
 
@@ -86,12 +88,18 @@ RULES = r'''
 body:not(.rz-new) .rz-new-only { display: none !important; }
 body.rz-new .rz-old-only { display: none !important; }
 body.rz-new .q-page-container { padding-top: 0 !important; }
+/* the panels are scroll containers of their own, which would switch off the sticky columns inside them */
+body.rz-new .rz-page .q-tab-panels, body.rz-new .rz-page .q-panel, body.rz-new .rz-page .q-tab-panel { overflow: visible; }
+body.rz-new .rz-page .q-tab-panel { padding-top: 0; }
 
 /* ---- type and base ---- */
 body.rz-new {
   font-size: 16px; line-height: 24px; color: var(--rz-text);
   font-family: "Segoe UI Variable Text", "Segoe UI", Inter, system-ui, sans-serif;
 }
+body.rz-new .rz-page { overflow-wrap: anywhere; }  /* long folder paths */
+body.rz-new .rz-page .q-btn, body.rz-new .rz-page .rz-set-table:not(.rz-rows-table) { overflow-wrap: normal; }
+body.rz-new .rz-page:focus { outline: none; }  /* the target of Skip to the page */
 body.rz-new :focus-visible {
   outline: calc(2px / var(--rz-zoom, 1)) solid var(--rz-red); outline-offset: calc(2px / var(--rz-zoom, 1));
 }
@@ -136,11 +144,25 @@ body.rz-new .q-btn { font-size: 16px; }
 body.rz-new .q-btn[style*="font-size"] { font-size: 15px !important; }
 body.rz-new .q-btn-toggle { border-radius: 12px; }
 body.rz-new .q-btn-toggle .q-btn { min-height: 48px; font-size: 16px; padding: 0 16px; }
+/* a choice that changes the result: accent border on the soft red. Light or dark changes only the view: inverted.
+   In the theme layer, as in theme.py: only there an !important rule beats Quasar's bg-primary. */
+@layer theme {
+  body.rz-new .q-btn-toggle .q-btn.bg-primary, body.rz-new .q-btn-toggle .q-btn.bg-primary:hover {
+    background: var(--rz-red-soft) !important; color: var(--rz-text) !important;
+    box-shadow: inset 0 0 0 2px var(--rz-red) !important;
+  }
+  body.rz-new .q-btn-toggle.rz-theme-toggle .q-btn.bg-primary,
+  body.rz-new .q-btn-toggle.rz-theme-toggle .q-btn.bg-primary:hover {
+    background: var(--rz-text) !important; color: var(--rz-bg) !important; box-shadow: none !important;
+  }
+}
+body.rz-new .q-slider__text { font-size: 14px; }
 body.rz-new .q-field { font-size: 16px; }
 body.rz-new .q-field:not(.q-textarea) .q-field__control,
 body.rz-new .q-field:not(.q-textarea) .q-field__marginal { min-height: 48px; height: 48px; }
 body.rz-new .q-field--auto-height.q-field--labeled .q-field__control,
 body.rz-new .q-field--auto-height.q-field--labeled .q-field__marginal { height: auto; min-height: 56px; }
+body.rz-new .q-select.q-field--auto-height.q-field--labeled .q-field__control-container { padding-top: 0; }
 body.rz-new .q-field--auto-height.q-field--labeled .q-field__native { padding-top: 22px; padding-bottom: 4px; }
 body.rz-new .q-field--outlined .q-field__control { border-radius: 12px; background: var(--rz-field-bg); }
 body.rz-new .q-field--outlined .q-field__control:before { border-color: var(--rz-border-strong); }
@@ -149,6 +171,8 @@ body.rz-new .q-field--outlined.q-field--focused .q-field__control:after { border
 body.rz-new .q-field__label { font-size: 16px; }
 body.rz-new .q-field.q-field--float .q-field__label { transform: translateY(-40%) scale(0.875); }
 body.rz-new .q-field.q-field--dense.q-field--float .q-field__label { transform: translateY(-34%) scale(0.875); }
+body.rz-new .q-field.q-field--float .q-field__label { max-width: 112%; }
+body.rz-new .q-select__selected-value { line-height: 24px; }
 body.rz-new .q-field__bottom { font-size: 14px; }
 body.rz-new .q-toggle__label, body.rz-new .q-checkbox__label, body.rz-new .q-radio__label { font-size: 16px; }
 body.rz-new .q-menu {
@@ -162,8 +186,14 @@ body.rz-new .q-dialog .q-card.rulz-card { border-radius: 16px; box-shadow: var(-
 body.rz-new .q-dialog__backdrop { backdrop-filter: blur(2px); }
 body.rz-new .rz-sec-icon {
   width: 48px; height: 48px; border-radius: 12px; font-size: 24px; display: inline-flex; align-items: center;
-  justify-content: center;
+  justify-content: center; background: var(--rz-tint-neutral-bg); color: var(--rz-tint-neutral-fg);
 }
+body.rz-new .rz-sec-icon.rz-tint-blue { background: var(--rz-tint-blue-bg); color: var(--rz-tint-blue-fg); }
+body.rz-new .rz-sec-icon.rz-tint-amber { background: var(--rz-tint-amber-bg); color: var(--rz-tint-amber-fg); }
+body.rz-new .rz-sec-icon.rz-tint-orange { background: var(--rz-tint-orange-bg); color: var(--rz-tint-orange-fg); }
+body.rz-new .rz-sec-icon.rz-tint-violet { background: var(--rz-tint-violet-bg); color: var(--rz-tint-violet-fg); }
+body.rz-new .rz-sec-icon.rz-tint-teal { background: var(--rz-tint-teal-bg); color: var(--rz-tint-teal-fg); }
+body.rz-new .rz-sec-icon.rz-tint-pink { background: var(--rz-tint-pink-bg); color: var(--rz-tint-pink-fg); }
 body.rz-new .rz-sec-icon .rz-lucide { width: 24px; height: 24px; }
 body.rz-new .rz-banner { border-radius: 12px; padding: 14px 18px; font-size: 15px; }
 body.rz-new .rz-conf { font-size: 14px; line-height: 30px; padding: 0 12px 0 9px; gap: 6px; }
@@ -172,6 +202,29 @@ body.rz-new .rz-set-table { font-size: 16px; }
 body.rz-new .rz-set-table th { font-size: 14px; padding: 12px 12px; }
 body.rz-new .rz-set-table td { padding: 14px 12px; line-height: 24px; }
 body.rz-new .rz-set-table td.src { font-size: 14px; line-height: 20px; }
+/* the settings table: a wide card shows five columns, a narrower one puts the value under the name and the sources under
+   the reason, a phone stacks them */
+body.rz-new .rulz-card:has(.rz-rows-table) { container-type: inline-size; }
+body.rz-new .rz-rows-table td { overflow-wrap: anywhere; }
+@container (max-width: 1099px) {
+  body.rz-new .rz-rows-table, body.rz-new .rz-rows-table tbody { display: block; }
+  body.rz-new .rz-rows-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  body.rz-new .rz-rows-table tr {
+    display: grid; grid-template: "key why conf" auto "val why conf" auto "val src src" 1fr / 220px minmax(0, 1fr) auto;
+    gap: 4px 20px; padding: 14px 4px; border-bottom: 1px solid var(--rz-border);
+  }
+  body.rz-new .rz-rows-table td { padding: 0; border: 0; }
+  body.rz-new .rz-rows-table td.key { grid-area: key; white-space: normal; }
+  body.rz-new .rz-rows-table td.val { grid-area: val; }
+  body.rz-new .rz-rows-table td.why { grid-area: why; }
+  body.rz-new .rz-rows-table td.conf { grid-area: conf; }
+  body.rz-new .rz-rows-table td.src { grid-area: src; }
+}
+@container (max-width: 619px) {
+  body.rz-new .rz-rows-table tr {
+    grid-template: "key conf" auto "val val" auto "why why" auto "src src" auto / minmax(0, 1fr) auto;
+  }
+}
 body.rz-new .rz-probe-grid { gap: 12px; }
 body.rz-new .rz-probe-grid img { height: 180px; border-radius: 12px; }
 body.rz-new .q-notifications__list--bottom.items-center { align-items: flex-end; padding-right: 16px; }
@@ -241,11 +294,11 @@ body.rz-new .rz-trainer {
 body.rz-new .rz-trainer:hover { background: var(--rz-hover); color: var(--rz-text); }
 body.rz-new .rz-dot { width: 10px; height: 10px; border-radius: 9999px; flex-shrink: 0; background: var(--rz-faint); }
 body.rz-new .rz-dot.rz-ok-dot { background: var(--rz-ok); }
-body.rz-new .rz-dot.rz-warn-dot { background: var(--rz-warn); }
 body.rz-new .rz-trainer-name { color: var(--rz-text); font-weight: 600; }
 body.rz-new .rz-foot { display: flex; gap: 4px; padding-top: 6px; border-top: 1px solid var(--rz-border); }
 body.rz-new .rz-foot .q-btn { min-width: 48px; min-height: 48px; padding: 0; border-radius: 10px; color: var(--rz-muted); }
 body.rz-new .rz-foot .q-btn:hover, body.rz-new .rz-foot .q-btn.rz-current { color: var(--rz-text); background: var(--rz-hover); }
+body.rz-new .rz-foot .q-btn__content, body.rz-new .rz-topbar .q-btn__content { line-height: 0; }
 body.rz-new .rz-topbar { display: none; }
 body.rz-new .rz-rail-tip { display: none; }
 
@@ -262,15 +315,15 @@ body.rz-new .rz-page-head .rz-h1 {
 body.rz-new .rz-page-sub { font-size: 16px; line-height: 24px; color: var(--rz-muted); }
 body.rz-new .rz-head-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 body.rz-new .rz-view-tabs {
-  align-self: flex-start; display: inline-flex; gap: 4px; padding: 4px; border-radius: 14px; background: var(--rz-surface);
-  border: 1px solid var(--rz-border); flex-wrap: wrap;
+  align-self: flex-start; display: inline-flex; gap: 10px; flex-wrap: wrap;
 }
 body.rz-new .rz-view-tab {
-  display: inline-flex; align-items: center; gap: 10px; height: 44px; padding: 0 16px; border-radius: 10px;
-  border: 0; background: transparent; color: var(--rz-muted); font: inherit; font-size: 16px; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 10px; height: 48px; padding: 0 20px; border-radius: 9999px;
+  border: 1px solid var(--rz-border); background: var(--rz-surface); color: var(--rz-text-2); font: inherit;
+  font-size: 16px; font-weight: 600; cursor: pointer;
 }
 body.rz-new .rz-view-tab:hover { background: var(--rz-hover); color: var(--rz-text); }
-body.rz-new .rz-view-tab.rz-current { background: var(--rz-surface-2); color: var(--rz-text); font-weight: 600; }
+body.rz-new .rz-view-tab.rz-current { background: var(--rz-text); border-color: var(--rz-text); color: var(--rz-bg); }
 body.rz-new .rz-count {
   min-width: 26px; height: 24px; padding: 0 8px; border-radius: 9999px; font-size: 14px; font-weight: 600;
   line-height: 24px; text-align: center; background: var(--rz-surface-2); color: var(--rz-text);
@@ -292,7 +345,7 @@ body.rz-new .rz-tile {
   font-size: 16px; cursor: pointer;
 }
 body.rz-new .rz-tile:hover { border-color: var(--rz-border-strong); background: var(--rz-hover); }
-body.rz-new .rz-tile .rz-lucide { color: var(--rz-red-bright); }
+body.rz-new .rz-tile .rz-lucide { color: var(--rz-muted); }
 body.rz-new .rz-anchor { scroll-margin-top: 24px; }
 
 /* ---- Recommend: the inputs beside the results ---- */
@@ -300,7 +353,7 @@ body.rz-new .rz-anchor { scroll-margin-top: 24px; }
   body.rz-new .rz-rec-grid {
     display: grid !important; grid-template-columns: 380px minmax(0, 1fr); gap: 24px; align-items: start;
   }
-  body.rz-new .rz-rec-inputs { position: sticky; top: 24px; max-height: calc(100vh / var(--rz-zoom, 1) - 48px); overflow-y: auto; }
+  body.rz-new .rz-rec-inputs { position: sticky; top: 24px; max-height: calc(100vh / var(--rz-zoom, 1) - 160px); overflow-y: auto; }
   body.rz-new .rz-rec-inputs .q-card.rulz-card { padding: 18px; }
   body.rz-new .rz-rec-inputs .max-w-xl, body.rz-new .rz-rec-inputs .max-w-3xl, body.rz-new .rz-rec-inputs .w-80,
   body.rz-new .rz-rec-inputs .w-60, body.rz-new .rz-rec-inputs .w-40 { max-width: 100%; width: 100%; }
@@ -308,11 +361,17 @@ body.rz-new .rz-anchor { scroll-margin-top: 24px; }
 @media (min-width: 1240px) and (max-width: 1455px) {
   body.rz-new .rz-rec-grid { grid-template-columns: 340px minmax(0, 1fr); }
 }
+body.rz-new .rz-rec-go { width: 100%; }
+body.rz-new .rz-rec-go .q-btn { width: 100%; }
+@media (min-width: 1240px) {  /* the one primary button stays in sight while the steps above it scroll */
+  body.rz-new .rz-rec-go { position: sticky; bottom: 0; padding: 12px 0; background: var(--rz-bg); z-index: 1; }
+}
 body.rz-new .rz-rec-results { min-width: 0; }
 body.rz-new .rz-rec-results > .rz-export { order: -1; }
 body.rz-new .rz-step-no {
   width: 28px; height: 28px; border-radius: 9999px; display: inline-flex; align-items: center; justify-content: center;
-  background: var(--rz-red-soft); color: var(--rz-red-bright); font-weight: 700; font-size: 15px; flex-shrink: 0;
+  background: var(--rz-surface-2); color: var(--rz-text); font-weight: 700; font-size: 15px; flex-shrink: 0;
+  border: 1px solid var(--rz-border-strong);
 }
 
 /* ---- Runs: view tabs and Find runs as a side panel ---- */
@@ -328,14 +387,23 @@ body.rz-new .rz-runs.rz-has-run.rz-find-open > .rz-find { display: flex !importa
 body.rz-new .rz-runs.rz-has-run > .rz-find .max-w-3xl { max-width: 100%; }
 body.rz-new .rz-runs:not(.rz-has-run) .rz-find-close { display: none !important; }
 body.rz-new .rz-runs:not(.rz-has-run) .rz-run-only { display: none !important; }
-body.rz-new .rz-mark-row .q-btn.rz-secondary.rz-on { border-color: var(--rz-red); background: var(--rz-red-soft); }
+/* Your mark in the page header: a segmented control (the picked part inverted, not red: it changes no setting) */
+body.rz-new .rz-mark-row {
+  display: inline-flex; align-items: center; gap: 4px; padding: 4px; border-radius: 16px; background: var(--rz-surface);
+  border: 1px solid var(--rz-border);
+}
+body.rz-new .rz-mark-row .q-btn.rz-secondary { border-color: transparent; background: transparent; }
+body.rz-new .rz-mark-row .q-btn.rz-secondary:hover { background: var(--rz-hover); }
+body.rz-new .rz-mark-row .q-btn.rz-secondary.rz-on { background: var(--rz-text); color: var(--rz-bg); }
+body.rz-new .rz-mark-row .rz-mark-name { padding: 0 6px 0 12px; font-size: 15px; color: var(--rz-muted); }
+body.rz-new .rz-mark-row .q-btn.rz-ghost { padding: 0 10px; }
 
 /* ---- Knowledge: On this page ---- */
 @media (min-width: 1456px) {
   body.rz-new .rz-know-grid { display: grid !important; grid-template-columns: minmax(0, 1fr) 260px; gap: 24px; align-items: start; }
-  body.rz-new .rz-toc { position: sticky; top: 24px; }
+  body.rz-new .rz-toc-col { position: sticky; top: 24px; }
 }
-@media (max-width: 1455px) { body.rz-new .rz-toc { display: none !important; } }
+@media (max-width: 1455px) { body.rz-new .rz-toc-col { display: none !important; } }
 body.rz-new .rz-toc { display: flex; flex-direction: column; gap: 2px; padding-left: 12px; border-left: 1px solid var(--rz-border); }
 body.rz-new .rz-toc-link {
   font-size: 15px; line-height: 22px; color: var(--rz-muted); text-decoration: none; padding: 6px 10px; border-radius: 8px;
@@ -381,7 +449,8 @@ body.rz-new .rz-toc-link:hover { color: var(--rz-text); background: var(--rz-hov
   body.rz-new .rz-place .rz-place-name { display: block !important; flex: none; font-size: 14px; }
   body.rz-new .rz-rail-tip { display: none; }
   body.rz-new .rz-page { margin-left: 0 !important; padding: 64px 14px 76px !important; }
-  body.rz-new .rz-page-head .rz-h1 { font-size: 28px; }
+  body.rz-new .rz-page-head .rz-h1 { font-size: 24px; }
+  body.rz-new .rz-set-table:not(.rz-rows-table) { display: block; overflow-x: auto; }
 }
 '''
 

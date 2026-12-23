@@ -173,6 +173,11 @@ def load_mark_info(path: Path, status: dict | None = None) -> tuple[str, str | N
     return key, None, started, None
 
 
+def ending_of(run: Any) -> str:
+    return "stopped with an error" if runs.run_error(run) else "finished" if run.finished \
+        else "not finished (or still running)"
+
+
 class MarkControl:
     """The "Your mark" control of one run: Good / OK / Bad and Clear. A click saves at once, off the UI thread; when the
     save fails the old selection stays and a muted line says why."""
@@ -181,29 +186,54 @@ class MarkControl:
         self.run, self.alive, self.busy = run, alive, False
         # info: load_mark_info's (key, mark, started, legacy key the shown mark came from); a 3-tuple has no legacy key
         self.key, self.mark, self.started, self.legacy = (*info, None)[:4]
-        self.buttons: dict[str, ui.button] = {}
-        with ui.column().classes("gap-1 w-full"):
+        self.rows: list[tuple[dict[str, ui.button], ui.button, ui.label]] = []  # each drawn copy: buttons, Clear, error
+        with ui.column().classes("gap-1 w-full rz-old-only"):  # the new look has it in the page header (see draw)
             with ui.row().classes("items-center gap-2"):
                 ui.label("Your mark").classes("text-sm font-semibold")
-                for mark, word, off_icon, _on_icon in MARK_LOOK:
-                    btn = common.secondary_button(word, off_icon, small=True)
-                    btn.on_click(lambda m=mark: self.choose(m))
-                    self.buttons[mark] = btn
-                self.clear_btn = common.ghost_button("Clear", "close", small=True)
-                self.clear_btn.on_click(lambda: self.choose(None))
-            self.error = ui.label("").classes("text-xs rulz-muted")
-            self.error.set_visibility(False)
+                self._buttons()
+            self._error()
             ui.label(MARK_HINT).classes("text-xs rulz-faint")
         self.show()
 
+    def _buttons(self) -> None:
+        buttons: dict[str, ui.button] = {}
+        for mark, word, off_icon, _on_icon in MARK_LOOK:
+            btn = common.secondary_button(word, off_icon, small=True)
+            btn.on_click(lambda m=mark: self.choose(m))
+            buttons[mark] = btn
+        clear_btn = common.ghost_button("Clear", "close", small=True)
+        clear_btn.on_click(lambda: self.choose(None))
+        self._drawn = (buttons, clear_btn)
+
+    def _error(self) -> None:
+        error = ui.label("").classes("text-xs rulz-muted")
+        error.set_visibility(False)
+        self.rows.append((*self._drawn, error))
+
+    def draw(self) -> None:
+        """A second copy of the control, for the new look's page header. Both copies show the same mark."""
+        with ui.column().classes("gap-1"):
+            with ui.element("div").classes("rz-mark-row").props('role=group aria-label="Your mark"'):
+                ui.label("Your mark").classes("rz-mark-name")
+                self._buttons()
+                ui.tooltip(MARK_HINT)
+            self._error()
+        self.show()
+
+    def live_rows(self) -> list[tuple[dict[str, ui.button], ui.button, ui.label]]:
+        """The copies still on the page (the header's is drawn anew when the look is first switched)."""
+        self.rows = [row for row in self.rows if not row[2].is_deleted]
+        return self.rows
+
     def show(self) -> None:
         """Draw the selection: the selected button is marked (class, aria-pressed and a filled icon)."""
-        for mark, _word, off_icon, on_icon in MARK_LOOK:
-            btn, on = self.buttons[mark], mark == self.mark
-            btn.props(f"icon={on_icon if on else off_icon}")
-            btn.props["aria-pressed"] = "true" if on else "false"
-            btn.classes(add="rz-on") if on else btn.classes(remove="rz-on")
-        self.clear_btn.set_visibility(self.mark is not None)
+        for buttons, clear_btn, _error in self.live_rows():
+            for mark, _word, off_icon, on_icon in MARK_LOOK:
+                btn, on = buttons[mark], mark == self.mark
+                btn.props(f"icon={on_icon if on else off_icon}")
+                btn.props["aria-pressed"] = "true" if on else "false"
+                btn.classes(add="rz-on") if on else btn.classes(remove="rz-on")
+            clear_btn.set_visibility(self.mark is not None)
 
     async def choose(self, mark: str | None) -> None:
         if self.busy or mark == self.mark:
@@ -212,16 +242,15 @@ class MarkControl:
         try:
             await common.io(self.save, mark)
         except Exception as e:  # noqa: BLE001  (MarksUnreadable, OSError, ValueError)
-            if not self.error.is_deleted:
-                self.error.set_text(f"Could not save the mark: {e}")
-                self.error.set_visibility(True)
+            for _buttons, _clear, error in self.live_rows():
+                error.set_text(f"Could not save the mark: {e}")
+                error.set_visibility(True)
             return
         finally:
             self.busy = False
-        if self.error.is_deleted:
-            return
-        self.error.set_visibility(False)
         self.mark = mark
+        for _buttons, _clear, error in self.live_rows():
+            error.set_visibility(False)
         self.show()
 
     def save(self, mark: str | None) -> None:
@@ -652,13 +681,25 @@ def build(state: AppState) -> None:
         from .new.frame import head as page_head, view_tabs
         head["title"], head["line"], actions = page_head("Runs", "Pick a run to see how it trained.")
         with actions:
+            head["mark_box"] = ui.element("div").classes("rz-run-only")
+            draw_mark()
             reload_btn = common.secondary_button("Reload run", "refresh").classes("rz-run-only")
             reload_btn.on_click(lambda: open_run(str(state.run.path)) if state.run is not None else None)
-            common.secondary_button("Find runs", "folder_open", open_find).classes("rz-run-only")
+            head["find"] = common.secondary_button("Find runs", "folder_open", open_find).classes("rz-run-only")
         with ui.element("div").classes("rz-run-only"):
             head["tabs"] = view_tabs([("overview", "Overview"), ("samples", "Samples"), ("fix", "Fix it")],
                                      head["view"], show_view, "The run's views")
         show_head()
+
+    def draw_mark() -> None:
+        """Your mark of the open run, in the page header (the old look has it in the run's card)."""
+        box, control = head.get("mark_box"), head.get("mark")
+        if box is None or box.is_deleted:
+            return
+        box.clear()
+        if control is not None:
+            with box:
+                control.draw()
 
     def show_head() -> None:
         from .new.frame import set_line
@@ -671,17 +712,21 @@ def build(state: AppState) -> None:
             return
         head["title"].set_text(run.job or run.path.name)
         mid = run.arch or run.config.get("model_arch")
+        known = knowledge.models.get(mid) if knowledge else None
         age = ""
         try:
             age = runs.data_age_text(time.time() - run.path.stat().st_mtime)
         except (OSError, AttributeError, TypeError, ValueError):
             pass
         set_line(head["line"], " · ".join(x for x in (
-            mid or "unknown model", "finished" if run.finished else "not finished (or still running)",
+            known.name if known else mid or "unknown model", ending_of(run),
             f"{len(run.probes)} probe points", age) if x))
         samples_btn = head.get("tabs", {}).get("samples")
         if samples_btn is not None:
-            samples_btn.set_visibility(bool(runs.sample_steps(run)))
+            has_samples = bool(run.samples)
+            samples_btn.set_visibility(has_samples)
+            if not has_samples and head["view"] == "samples":  # the run opened before had some: no empty page
+                head["tabs"]["_select"]("overview")
 
     def show_view(view: str) -> None:
         head["view"] = view
@@ -692,9 +737,13 @@ def build(state: AppState) -> None:
         extra.run_method("focus")
 
     def close_find() -> None:
+        if "rz-find-open" not in runs_root.classes:
+            return
         runs_root.classes(remove="rz-find-open")
+        if head.get("find") is not None:  # the focus goes back to the button that opened the panel
+            ui.run_javascript(f"getHtmlElement({head['find'].id})?.focus()")
 
-    common.new_part(state, build_head)
+    head_slot = common.new_part(state, build_head)
     state.on_escape.append(close_find)
 
     # ------------------------------------------------------------------ run list
@@ -703,6 +752,7 @@ def build(state: AppState) -> None:
         find_card.classes("rz-find")
         extra = ui.input(label="Another folder to search (a run folder or a folder of runs)") \
             .props("outlined dense clearable").classes("w-full max-w-3xl")
+        extra.on("keydown.esc", lambda _=None: close_find())  # the page's Esc key is off while a field has the focus
         with ui.row().classes("items-center gap-3"):
             find_btn = common.secondary_button("Find runs", "search")
             spinner = ui.spinner(size="sm")
@@ -739,6 +789,7 @@ def build(state: AppState) -> None:
 
     detail_box = ui.column().classes("w-full gap-3 rz-run-detail rz-show-overview")
     runs_root = ui.column().classes("rz-runs w-full gap-3")
+    head_slot.move(runs_root)  # its buttons follow whether a run is open (a class on runs_root)
     find_card.move(runs_root)
     detail_box.move(runs_root)
 
@@ -760,6 +811,8 @@ def build(state: AppState) -> None:
         state.live_check = None  # its section is gone with the box; its timer stops itself (alive() is false now)
         state.run, state.findings, state.proposals = None, [], []  # nothing of the previous run stays as the context
         cur.update(proposals=[], checks=[], visual=set())
+        head["mark"] = None
+        draw_mark()
         state.changed()
         runs_root.classes(remove="rz-has-run")
         show_head()
@@ -891,14 +944,15 @@ def build(state: AppState) -> None:
                                          lambda: open_run(str(run.path)))
         note = chart_note(run) if run.probes else ""
         error = runs.run_error(run)
-        ending = "stopped with an error" if error else "finished" if run.finished else "not finished (or still running)"
+        ending = ending_of(run)
         with common.section(run.job or run.path.name, "show_chart",
                             f"{mid or 'unknown model'} | {ending}"
                             f" | {len(run.probes)} probe points | {len(run.checkpoints)} checkpoints"
                             + (f" | {note}" if note else ""), view="overview"):
             ui.label(str(run.path)).classes("text-xs rulz-muted rulz-mono")
             if mark_info is not None:
-                MarkControl(run, mark_info, lambda: opened["n"] == mine)
+                head["mark"] = MarkControl(run, mark_info, lambda: opened["n"] == mine)
+                draw_mark()
             if error:
                 status_line(f"The run stopped with an error: {error}", "error", "rz-err")
             for err in run.errors[:5]:

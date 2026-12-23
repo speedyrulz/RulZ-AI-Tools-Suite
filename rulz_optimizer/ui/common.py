@@ -111,7 +111,7 @@ class AppState:
     focus: str = ""  # "run" or "rec": what was opened, made or asked about last (which model the Ask AI tab is about)
     look: Any = None  # the PageLook of this browser tab (charts follow it)
     on_context_change: list[Callable[[], None]] = field(default_factory=list)
-    # The new look (0.37.0 preview). Its parts are built only once the page is in the new look (`new_built`), by the
+    # The new look (0.39.0 preview). Its parts are built only once the page is in the new look (`new_built`), by the
     # hooks the pages register with new_part(); the page then switches looks in place, so nothing here is lost.
     new: bool = False  # the look the page shows now
     new_built: bool = False
@@ -648,7 +648,8 @@ def frame(switch_look: Callable[[bool], Any] | None = None) -> Iterator[PageLook
                 ui.icon("light_mode").classes("rz-dark-only")
                 ui.icon("dark_mode").classes("rz-light-only")
                 ui.tooltip("Switch between the dark and the light look")
-    with ui.column().classes("w-full gap-3 mx-auto p-8 rz-page").style("max-width: 1280px"):
+    with ui.column().classes("w-full gap-3 mx-auto p-8 rz-page").style("max-width: 1280px") \
+            .props("id=rz-page tabindex=-1"):
         yield look
 
 
@@ -662,7 +663,8 @@ def build_main_page() -> None:
     ui.add_head_html(new_style.head_html(state.new))
     try:
         _pages[ui.context.client.id] = state
-        ui.context.client.on_disconnect(lambda cid=ui.context.client.id: _pages.pop(cid, None))
+        # on_delete, not on_disconnect: a page that lost its connection for a moment comes back as the same client
+        ui.context.client.on_delete(lambda cid=ui.context.client.id: _pages.pop(cid, None))
     except Exception:  # noqa: BLE001  (no client: a test that builds a page by hand)
         pass
     rail_slot = ui.element("div").classes("rz-new-only")  # the new look's rail and top bar, built on first use
@@ -709,7 +711,7 @@ def switch_look(state: AppState, new: bool, rail_slot: Any = None, save: bool = 
     if save:
         s = settings.get()
         s.ui = "new" if new else "old"
-        settings.save()
+        settings.save_quietly()
     ui.run_javascript(f"window.rzLook && window.rzLook({'true' if new else 'false'})")
     if state.frame is not None:
         state.frame.shown(new)
@@ -764,7 +766,7 @@ def section(title: str, icon: str, subtitle: str = "", step: int | None = None, 
     """A titled card; use as a context manager. Its icon is Material in the old look and Lucide in the new one; `step`
     numbers it as a step of a form in the new look; `view` is the view tab of the Runs tab it shows on; `anchor` is
     its element id, for a link that scrolls to it."""
-    from .new.icons import SECTION_ICONS, svg
+    from .new.icons import SECTION_ICONS, SECTION_TINTS, svg
     card = ui.card().classes("rulz-card w-full gap-3 p-3.5" + (f" rz-v-{view}" if view else "")
                              + (" rz-anchor" if anchor else ""))
     if anchor:
@@ -774,7 +776,8 @@ def section(title: str, icon: str, subtitle: str = "", step: int | None = None, 
             lucide = SECTION_ICONS.get(icon)
             if lucide:
                 ui.icon(icon).classes("rz-sec-icon rz-old-only")
-                ui.html(svg(lucide, 24), sanitize=False).classes("rz-sec-icon rz-new-only")
+                ui.html(svg(lucide, 24), sanitize=False)\
+                    .classes(f"rz-sec-icon rz-new-only rz-tint-{SECTION_TINTS.get(lucide, 'neutral')}")
             else:
                 ui.icon(icon).classes("rz-sec-icon")
             if step is not None:
@@ -806,33 +809,34 @@ def settings_table(rows: list[tuple]) -> None:
     carry two more items: a small muted line under the why, and the job of the run the value was copied from (then the
     confidence column shows the "Your run" chip instead of a rating), then a third: {"on_click": fn} for a "Race these"
     button under the why, or {"blocked": text} for the same button switched off with the reason in words."""
-    with ui.element("table").classes("rz-set-table"):
-        with ui.element("thead"):
-            with ui.element("tr"):
+    # the roles are said out loud because the new look lays the rows out as a grid in a narrow card (CSS)
+    with ui.element("table").classes("rz-set-table rz-rows-table").props("role=table"):
+        with ui.element("thead").props("role=rowgroup"):
+            with ui.element("tr").props("role=row"):
                 for head in ("Setting", "Value", "Why", "Confidence", "Sources"):
-                    with ui.element("th"):
+                    with ui.element("th").props("role=columnheader"):
                         ui.label(head)
-        with ui.element("tbody"):
+        with ui.element("tbody").props("role=rowgroup"):
             for key, value, why, conf, sources, *extra in rows:
                 note = extra[0] if extra else None
                 run_job = extra[1] if len(extra) > 1 else None
                 race = extra[2] if len(extra) > 2 else None
-                with ui.element("tr"):
+                with ui.element("tr").props("role=row"):
                     for css, text in (("key", key), ("val", value)):
-                        with ui.element("td").classes(css):
+                        with ui.element("td").classes(css).props("role=cell"):
                             ui.label(text)
-                    with ui.element("td").classes("why"):
+                    with ui.element("td").classes("why").props("role=cell"):
                         ui.label(why)
                         if note:
                             ui.label(note).classes("text-xs rulz-muted")
                         if race:
                             race_button(race)
-                    with ui.element("td"):
+                    with ui.element("td").classes("conf").props("role=cell"):
                         if run_job is not None:
                             your_run_chip(run_job)
                         else:
                             conf_chip(conf)
-                    with ui.element("td").classes("src"):
+                    with ui.element("td").classes("src").props("role=cell"):
                         ui.label(sources)
 
 
