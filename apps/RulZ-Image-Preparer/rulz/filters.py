@@ -9,6 +9,9 @@ Everything works in CIE Lab: L is lightness (detail, sharpness), a/b are color. 
 """
 from __future__ import annotations
 
+import os
+import threading
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass
 
 import cv2
@@ -25,8 +28,70 @@ ADJUSTMENTS = {
 
 
 # ---- helpers -----------------------------------------------------------------
-def _box(x: np.ndarray, r: int) -> np.ndarray:
-    return cv2.boxFilter(x, -1, (2 * r + 1, 2 * r + 1), borderType=cv2.BORDER_REFLECT)
+# A big picture is worked through in bands of rows, a few at once: most of these OpenCV and numpy steps use one
+# core by themselves, and a band's temporaries can be used again for the next band, where a full-size one is new
+# memory every time (about as slow as the work itself). The threads are shared by every picture being cleaned,
+# so two at once don't take twice as many. BAND doesn't change the result.
+BAND = 128
+_pool = ThreadPoolExecutor(min(4, os.cpu_count() or 1), "filters")
+
+
+def _in_bands(h: int, work) -> None:
+    """work(y0, y1) for every band of a picture h rows high. `work` must not call this itself."""
+    if h <= BAND:
+        work(0, h)
+        return
+    jobs = [_pool.submit(work, y, min(h, y + BAND)) for y in range(0, h, BAND)]
+    try:
+        for job in jobs:
+            job.result()
+    finally:  # after an error, nothing may go on writing into the caller's picture
+        for job in jobs:
+            job.cancel()
+        wait(jobs)
+
+
+class _Scratch(threading.local):
+    """Temporary float32 arrays, one set per thread, used again from band to band."""
+
+    def __init__(self):
+        self.arrays = {}
+
+    def __call__(self, key, *shape) -> np.ndarray:
+        size = int(np.prod(shape))
+        flat = self.arrays.get(key)
+        if flat is None or flat.size < size:
+            flat = self.arrays[key] = np.empty(size, np.float32)
+        return flat[:size].reshape(shape)
+
+
+def _with_neighbours(lab: np.ndarray, reach: int):
+    """A function that gives a band's rows of `lab` with up to `reach` more above and below, as (list of parts, rows
+    above), also when the bands next to it were changed in place already: those rows are copied here."""
+    h = lab.shape[0]
+    above = {y: lab[max(0, y - reach):y].copy() for y in range(BAND, h, BAND)}
+    below = {y: lab[y:y + reach].copy() for y in range(BAND, h, BAND)}
+
+    def parts(y0, y1):
+        out = [above[y0]] if y0 else []
+        out.append(lab[y0:y1])
+        if y1 < h:
+            out.append(below[y1])
+        return out, len(above[y0]) if y0 else 0
+
+    return parts
+
+
+def _plane(parts: list, channel: int, out: np.ndarray) -> np.ndarray:
+    y = 0
+    for part in parts:
+        cv2.extractChannel(part, channel, out[y:y + len(part)])
+        y += len(part)
+    return out
+
+
+def _box(x: np.ndarray, r: int, out: np.ndarray | None = None) -> np.ndarray:
+    return cv2.boxFilter(x, -1, (2 * r + 1, 2 * r + 1), out, borderType=cv2.BORDER_REFLECT)
 
 
 def _guided_coeffs(guide: np.ndarray, src: np.ndarray, r: int, eps: float):
@@ -40,44 +105,98 @@ def _guided_coeffs(guide: np.ndarray, src: np.ndarray, r: int, eps: float):
     return _box(a, r), _box(b, r)
 
 
+def _guided_chroma(lum: np.ndarray, chroma, r: int, eps: float, tmp: _Scratch):
+    """_guided_coeffs(lum, src) for each src in `chroma`, in turn. The two results are temporaries: they are
+    used again for the next one."""
+    shape = lum.shape
+    x, y = tmp("x", *shape), tmp("y", *shape)
+    mean_i = _box(lum, r, tmp("mean_i", *shape))  # the guide's own statistics, worked out once for both
+    denom = _box(np.multiply(lum, lum, out=x), r, tmp("denom", *shape))
+    denom -= np.multiply(mean_i, mean_i, out=x)
+    denom += np.float32(eps)
+    for src in chroma:
+        mean_p = _box(src, r, y)
+        a = _box(np.multiply(lum, src, out=x), r, tmp("a", *shape))
+        a -= np.multiply(mean_i, mean_p, out=x)
+        a /= denom
+        mean_p -= np.multiply(a, mean_i, out=x)
+        yield _box(a, r, x), _box(mean_p, r, a)
+
+
 def _smooth_chroma(lab: np.ndarray, radius: int, eps: float, mix: float) -> None:
     """Edge-aware smoothing of a/b guided by L, in place (fast guided filter)."""
-    lum = lab[:, :, 0] / 100.0
-    h, w = lum.shape
+    h, w = lab.shape[:2]
     step = max(1, radius // 4)
-    if step > 1:
-        size = (max(1, w // step), max(1, h // step))
-        lum_s = cv2.resize(lum, size, interpolation=cv2.INTER_AREA)
-        chroma_s = cv2.resize(lab[:, :, 1:], size, interpolation=cv2.INTER_AREA)
-    else:
-        lum_s, chroma_s = lum, lab[:, :, 1:]
     r = max(1, radius // step)
-    # _guided_coeffs for each color channel, with the guide's own statistics worked out once for both
-    mean_i = _box(lum_s, r)
-    denom = _box(lum_s * lum_s, r) - mean_i * mean_i + eps
-    for c in range(2):
-        src = np.ascontiguousarray(chroma_s[:, :, c])
-        mean_p = _box(src, r)
-        a = (_box(lum_s * src, r) - mean_i * mean_p) / denom
-        b = mean_p - a * mean_i
-        a, b = _box(a, r), _box(b, r)
-        if step > 1:
-            a = cv2.resize(a, (w, h), interpolation=cv2.INTER_LINEAR)
-            b = cv2.resize(b, (w, h), interpolation=cv2.INTER_LINEAR)
-        ch = np.ascontiguousarray(lab[:, :, 1 + c])
-        a *= lum  # in place: a full-size picture's worth of temporaries less per step
+    mix, tmp = np.float32(mix), _Scratch()
+
+    def blend(a, b, lum, old, y0, channel):
+        """a/b of the rows from y0 on: moved towards a * lum + b; changes a."""
+        a *= lum
         a += b
-        a -= ch
-        a *= np.float32(mix)
-        ch += a
-        lab[:, :, 1 + c] = ch
+        a -= old
+        a *= mix
+        a += old
+        cv2.insertChannel(a, lab[y0:y0 + len(a)], channel)
+
+    if step == 1:
+        rows = _with_neighbours(lab, 2 * r)
+
+        def band(y0, y1):
+            parts, top = rows(y0, y1)
+            shape = (sum(map(len, parts)), w)
+            lum = _plane(parts, 0, tmp("lum", *shape))
+            lum /= np.float32(100.0)
+            chroma = [_plane(parts, c, tmp(c, *shape)) for c in (1, 2)]
+            own = slice(top, top + y1 - y0)
+            for c, (a, b) in enumerate(_guided_chroma(lum, chroma, r, eps, tmp)):
+                blend(a[own], b[own], lum[own], chroma[c][own], y0, 1 + c)
+
+        _in_bands(h, band)
+        return
+
+    size = (max(1, w // step), max(1, h // step))
+    lum = cv2.extractChannel(lab, 0)
+    lum /= np.float32(100.0)
+    lum_s = cv2.resize(lum, size, interpolation=cv2.INTER_AREA)
+    del lum
+    chroma_s = cv2.split(cv2.resize(lab, size, interpolation=cv2.INTER_AREA))[1:]
+    a = b = None
+    for c, (a_s, b_s) in enumerate(_guided_chroma(lum_s, chroma_s, r, eps, _Scratch()), 1):
+        a = cv2.resize(a_s, (w, h), a, interpolation=cv2.INTER_LINEAR)
+        b = cv2.resize(b_s, (w, h), b, interpolation=cv2.INTER_LINEAR)
+
+        def band(y0, y1):
+            own = lab[y0:y1]
+            lum = cv2.extractChannel(own, 0, tmp("lum", y1 - y0, w))
+            lum /= np.float32(100.0)
+            blend(a[y0:y1], b[y0:y1], lum, cv2.extractChannel(own, c, tmp("old", y1 - y0, w)), y0, c)
+
+        _in_bands(h, band)
+
+
+def _median_chroma(lab: np.ndarray, size: int) -> None:
+    """Median filter of a/b, in place."""
+    rows, tmp, w = _with_neighbours(lab, size // 2), _Scratch(), lab.shape[1]
+
+    def band(y0, y1):
+        parts, top = rows(y0, y1)
+        n = sum(map(len, parts))
+        ab, y = tmp("ab", n, w, 2), 0
+        for part in parts:
+            cv2.mixChannels([part], [ab[y:y + len(part)]], [1, 0, 2, 1])
+            y += len(part)
+        out = cv2.medianBlur(ab, size, tmp("out", n, w, 2))
+        cv2.mixChannels([out[top:top + y1 - y0]], [lab[y0:y1]], [0, 1, 1, 2])
+
+    _in_bands(lab.shape[0], band)
 
 
 # ---- the three adjustments (all in place on a float32 Lab image) ------------------
 def _color_noise(lab: np.ndarray, strength: float) -> None:
     s = strength / 100.0
     if s > 0.15:  # knocks out isolated colored specks before smoothing
-        lab[:, :, 1:] = cv2.medianBlur(np.ascontiguousarray(lab[:, :, 1:]), 5 if s > 0.6 else 3)
+        _median_chroma(lab, 5 if s > 0.6 else 3)
     h, w = lab.shape[:2]
     # The filter size scales with the image, so a small preview and the full image look alike.
     radius = max(1, round(max(h, w) * (0.002 + 0.010 * s)))
@@ -89,7 +208,13 @@ def _jpeg_balanced(lab: np.ndarray, strength: float, gray: bool = False) -> None
     (JPEG stores color at half resolution, which leaves blocky color edges)."""
     # JPEG artifacts live on a fixed 8-pixel grid, so these sizes are in pixels, not relative.
     s = strength / 100.0
-    lab[:, :, 0] = cv2.bilateralFilter(lab[:, :, 0] * 2.55, 7, 3.0 + 22.0 * s, 2.0 + 2.0 * s) / 2.55
+    # Not in bands: its table of weights is made for the range of values in the picture it's given.
+    lum = cv2.extractChannel(lab, 0)
+    lum *= np.float32(2.55)
+    lum = cv2.bilateralFilter(lum, 7, 3.0 + 22.0 * s, 2.0 + 2.0 * s)
+    lum /= np.float32(2.55)
+    cv2.insertChannel(lum, lab, 0)
+    del lum
     if gray:  # there's no color to smooth, only the conversion's rounding: more than half the time for nothing
         lab[:, :, 1:] = 0.0
     else:
@@ -105,17 +230,21 @@ def _jpeg_best(bgr: np.ndarray, strength: float, cancel=None) -> np.ndarray:
     return ai_jpeg.remove_artifacts(bgr[:, :, ::-1], strength, cancel=cancel)[:, :, ::-1]
 
 
-def _detail(lab: np.ndarray, strength: float) -> None:
+DETAIL_REACH = 8  # rows around a pixel that _detail looks at: half the wider blur's 17
+
+
+def _detail(lum: np.ndarray, strength: float, tmp: _Scratch) -> np.ndarray:
     """Two-scale unsharp mask on lightness; small differences (leftover noise) are not boosted."""
     d = strength / 100.0
-    lum = np.ascontiguousarray(lab[:, :, 0])
-    out = lum.copy()
+    out, hp, low = (tmp(k, *lum.shape) for k in ("sharp", "hp", "low"))
+    np.copyto(out, lum)
     for sigma, amount, thresh in ((0.8, 1.6, 0.6), (2.0, 0.7, 0.8)):
-        hp = cv2.GaussianBlur(lum, (0, 0), sigma)
+        cv2.GaussianBlur(lum, (0, 0), sigma, hp)
         np.subtract(lum, hp, out=hp)
-        hp -= np.clip(hp, -thresh, thresh)  # = sign(hp) * max(|hp| - thresh, 0), with fewer passes
-        out += np.float32(d * amount) * hp
-    lab[:, :, 0] = np.clip(out, 0.0, 100.0)
+        hp -= np.clip(hp, -thresh, thresh, out=low)  # = sign(hp) * max(|hp| - thresh, 0), with fewer passes
+        hp *= np.float32(d * amount)
+        out += hp
+    return np.clip(out, 0.0, 100.0, out=out)
 
 
 # ---- pipeline -------------------------------------------------------------------
@@ -128,6 +257,14 @@ def _to_float(img: np.ndarray) -> np.ndarray:
     if scale != 1.0:
         f /= np.float32(scale)  # in place, here and in _finish: a 24 MP picture is 288 MB at this depth
     return f
+
+
+def _to_lab(img: np.ndarray, gray: bool) -> np.ndarray:
+    """cv2.cvtColor(_float_bgr(img, gray), cv2.COLOR_BGR2Lab), without the full-size picture in between."""
+    h, w = img.shape[:2]
+    lab = np.empty((h, w, 3), np.float32)
+    _in_bands(h, lambda y0, y1: cv2.cvtColor(_float_bgr(img[y0:y1], gray), cv2.COLOR_BGR2Lab, lab[y0:y1]))
+    return lab
 
 
 def is_noop(settings: dict) -> bool:
@@ -195,6 +332,7 @@ def _prepare(img: np.ndarray, jpeg: int, mode: str, shadow, cleaned: np.ndarray 
     either way, to pass back like `cleaned`."""
     gray = img.ndim == 2 or img.shape[2] == 1
     alpha = img[:, :, 3:] if not gray and img.shape[2] == 4 else None
+    f = None
     if jpeg and (mode == BEST or shadow):  # lift the cleaned picture, not its JPEG blocks
         if cleaned is None:
             f = _float_bgr(img, gray)
@@ -207,14 +345,15 @@ def _prepare(img: np.ndarray, jpeg: int, mode: str, shadow, cleaned: np.ndarray 
                 del lab  # not kept through the lift: 288 MB for a 24 MP picture
         f, jpeg = cleaned, 0
     else:
-        f, cleaned = _float_bgr(img, gray), None
+        cleaned = None
     if shadow:
+        f = _float_bgr(img, gray) if f is None else f
         from .shadows import lift_shadows, measure
 
         if keep_lighting and lighting is None:
             lighting = measure(f)
         f = lift_shadows(f, shadow, lighting)  # a new picture: `cleaned` is never changed
-    lab = cv2.cvtColor(f, cv2.COLOR_BGR2Lab)
+    lab = _to_lab(img, gray) if f is None else cv2.cvtColor(f, cv2.COLOR_BGR2Lab)
     if jpeg:  # Balanced without shadow areas: straight in Lab
         _jpeg_balanced(lab, jpeg, gray)
     return Stage(lab, gray, alpha, _scale(img.dtype), img.dtype, img.shape), cleaned, lighting
@@ -222,23 +361,37 @@ def _prepare(img: np.ndarray, jpeg: int, mode: str, shadow, cleaned: np.ndarray 
 
 def _finish(stage: Stage, color: int, detail: int, keep: bool = False) -> np.ndarray:
     """The rest of the pipeline; keep=True leaves stage.lab untouched so it can be used again."""
-    lab = stage.lab.copy() if keep and (color or detail) else stage.lab
+    lab = stage.lab
     if color and not stage.gray:  # grayscale has no color noise
+        lab = lab.copy() if keep else lab
         _color_noise(lab, color)
-    if detail:
-        _detail(lab, detail)
+    h, w = lab.shape[:2]
+    result, tmp = np.empty(stage.shape, stage.dtype), _Scratch()
 
-    out = cv2.cvtColor(lab, cv2.COLOR_Lab2BGR)
-    np.clip(out, 0.0, 1.0, out=out)
-    if stage.gray:
-        out = cv2.cvtColor(out, cv2.COLOR_BGR2GRAY).reshape(stage.shape)
-    if stage.scale != 1.0:
-        out *= np.float32(stage.scale)
-        np.rint(out, out=out)
-    out = out.astype(stage.dtype, copy=False)
-    if stage.alpha is not None:
-        out = np.concatenate([out, stage.alpha], axis=2)
-    return out
+    def band(y0, y1):
+        part = lab[y0:y1]
+        if detail:
+            top, end = max(0, y0 - DETAIL_REACH), min(h, y1 + DETAIL_REACH)
+            lum = cv2.extractChannel(lab[top:end], 0, tmp("lum", end - top, w))
+            sharp = _detail(lum, detail, tmp)[y0 - top:y1 - top]
+            part = tmp("lab", y1 - y0, w, 3)
+            np.copyto(part, lab[y0:y1])
+            cv2.insertChannel(sharp, part, 0)
+        out = cv2.cvtColor(part, cv2.COLOR_Lab2BGR, tmp("bgr", y1 - y0, w, 3))
+        np.clip(out, 0.0, 1.0, out=out)
+        if stage.gray:
+            out = cv2.cvtColor(out, cv2.COLOR_BGR2GRAY).reshape((y1 - y0,) + stage.shape[1:])
+        if stage.scale != 1.0:
+            out *= np.float32(stage.scale)
+            np.rint(out, out=out)
+        if stage.alpha is None:
+            result[y0:y1] = out
+        else:
+            result[y0:y1, :, :3] = out
+            result[y0:y1, :, 3:] = stage.alpha[y0:y1]
+
+    _in_bands(h, band)
+    return result
 
 
 def process_cached(img: np.ndarray, settings: dict, mode: str = BALANCED, shadow=None, cache=None):
