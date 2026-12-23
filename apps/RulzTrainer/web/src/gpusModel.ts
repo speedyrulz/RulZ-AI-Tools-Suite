@@ -216,8 +216,6 @@ export interface RentPreview {
   no_timer_note?: string | null
 }
 
-export interface MachineEntry { machine_id: number; gpu: string; note: string; added: string; app: string; dph: number | null }
-
 export interface DestroyCheck {
   instance: { id: number; label: string; machine_id: number | null; gpu_name: string; num_gpus: number | null; status: string; per_hour: number | null; ours: boolean; disk_gb?: number | null }
   refusals: { code: string; text: string }[]
@@ -286,10 +284,6 @@ export interface CreditTopic {
 // ---------------------------------------------------------------- local-only
 
 export const LOCAL_REASON = 'Only from a browser on this PC.'
-
-/** Actions whose answer can be 403 `local_only` (docs/new-ui-contract-p6-vast.md, "Local-only"). */
-export type LocalAction = 'rent' | 'start' | 'destroy' | 'ssh_key'
-export const LOCAL_ONLY_ACTIONS: LocalAction[] = ['rent', 'start', 'destroy', 'ssh_key']
 
 export interface Gate { disabled: boolean; reason: string }
 

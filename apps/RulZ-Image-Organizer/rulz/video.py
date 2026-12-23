@@ -592,6 +592,10 @@ class Appearance:
     to_ms: int
     looks: int = 1                     # in how many of the frames
 
+    @property
+    def worth_keeping(self) -> bool:
+        return self.looks > 1 or (self.best.px >= ONE_LOOK_PX and self.best.sharp >= ONE_LOOK_SHARP)
+
 
 _VERSION = 1
 
@@ -612,7 +616,10 @@ class Tracker:
         self.looked = True
         still = []
         for a in self.open:
-            (still if ms - a.to_ms <= GAP_MS else self.done).append(a)
+            if ms - a.to_ms <= GAP_MS:
+                still.append(a)
+            elif a.worth_keeping:  # the others would only be carried along (their pictures too) and dropped at the end
+                self.done.append(a)
         self.open = still
         free = set(range(len(faces)))
         if faces and still:
@@ -634,8 +641,7 @@ class Tracker:
 
     def finish(self) -> list[Appearance]:
         """Every appearance worth keeping, in the order they begin."""
-        kept = [a for a in self.done + self.open
-                if a.looks > 1 or (a.best.px >= ONE_LOOK_PX and a.best.sharp >= ONE_LOOK_SHARP)]
+        kept = [a for a in self.done + self.open if a.worth_keeping]
         return sorted(kept, key=lambda a: (a.from_ms, a.best.box[0], a.to_ms))
 
     # A video that isn't done yet is kept in the library as JSON (video_state.data).

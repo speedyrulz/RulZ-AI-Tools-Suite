@@ -376,6 +376,7 @@ class ProcessTree:
         self.root = root
         self.handles: dict[int, int] = {}  # pid -> handle (the server's own is kept apart: it is never ended here)
         self.started: dict[int, int] = {}  # pid -> start time (FILETIME ticks)
+        self.parents: dict[int, int] = {}  # held pid -> its parent's pid (an ended process is in no later list)
         self.root_handle = None
         if sys.platform == "win32":
             try:
@@ -394,7 +395,9 @@ class ProcessTree:
         try:
             k = _kernel32()
             listed_at = _now_filetime(k)  # read before the list: a process started later is not in it
-            parents = process_parents()
+            # with the held ones that have ended since: a venv's python.exe only starts the real server, and what that
+            # one starts while it shuts down hangs below it (a held pid is not reused, so its parent stays right)
+            parents = {**process_parents(), **self.parents}
             access = PROCESS_TERMINATE | SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
             for pid in descendants(self.root, parents):
                 ppid = parents.get(pid)
@@ -409,6 +412,7 @@ class ProcessTree:
                     continue
                 self.started[pid] = t
                 self.handles[pid] = h
+                self.parents[pid] = ppid
         except Exception:  # noqa: BLE001
             pass
 
@@ -438,6 +442,7 @@ class ProcessTree:
         except Exception:  # noqa: BLE001
             pass
         self.handles.clear()
+        self.parents.clear()
         self.root_handle = None
 
 

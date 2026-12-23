@@ -37,7 +37,7 @@ from torch import nn
 
 from ..attention import sdpa
 from ..checkpointing import checkpointed
-from ..compiling import thread_prepare
+from ..familycommon import run_block
 from .codes import HIDDEN, check_codes, hidden_mask
 from .tokenizer import from_house
 
@@ -208,11 +208,7 @@ class MGITTransformer(nn.Module):
     # ---------------------------------------------------------------- the blocks
 
     def _run(self, block, *args):
-        thread_prepare()  # dynamo's limits in this thread (autograd recompute, data-parallel workers)
-        if (self.gradient_checkpointing and self.training and torch.is_grad_enabled()
-                and not getattr(block, "keep_activations", False)):  # see rulztrainer.checkpointing
-            return checkpointed(self, block, *args)
-        return block(*args)
+        return run_block(self, checkpointed, block, *args)
 
     def _blocks(self, x, cos, sin, mask, text=None, keep: bool = False, skip_layers=()):
         """Every block in turn -> (x, the blocks' keys, their values) (the last two only with `keep`)."""

@@ -26,12 +26,11 @@ from torch import nn
 
 from ..config import TrainConfig
 from . import single_file as sf
-from .model import POOLED_ROW, TEXT_DIM, TEXT_ROWS, SdxlUNet, patchify, unpatchify
+from .model import TEXT_ROWS, SdxlUNet, patchify, unpatchify
 
 log = logging.getLogger("rulztrainer")
 
 MAX_TOKENS = 77
-SCALING_FACTOR = 0.13025
 REPO = "stabilityai/stable-diffusion-xl-base-1.0"
 COMPONENTS = ("unet", "vae", "text_encoder", "text_encoder_2")
 TOKENIZER_DIRS = ("tokenizer", "tokenizer_2")

@@ -476,10 +476,6 @@ class RaceConfigRun(Run):
         cfg = (self.facts.record or {}).get("config_all")
         return bool(cfg.get("race_follow")) if isinstance(cfg, dict) else False
 
-    def owns_picture(self, filename: str) -> bool:
-        """A picture of the run's probes/ or samples/ (by its file name) that is this configuration's."""
-        return self.owned(image_owner(filename, self.facts.names))
-
     def owns_probe(self, rec: dict) -> bool:
         """A probe record (status["probes"] or a likeness.jsonl row: its "images") that is this configuration's."""
         return isinstance(rec, dict) and self.owned(probe_owner(rec, self.facts.names))

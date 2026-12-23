@@ -34,10 +34,9 @@ from nicegui import app, background_tasks, run, ui
 from nicegui.binding import BindableProperty
 
 from rulztrainer.archs import get_arch
-from rulztrainer.config import (AUTOMAGIC, EVERY_KEYS, KEEL, ON_A5, KEEL_SWITCH_SAMPLINGS, SCHEDULE_FREE, alpha_differs, alpha_lr_note, alpha_scale_reason, weight_noise_reason, effective_optimizer, lr_at_alpha_rank, trained_optimizer, LR_SCHEDULERS, KEEL_FB, KEEL_ON_A5, OPTIMIZERS, ARCH_DEFAULT_TARGETS, ARCH_SAMPLE_DEFAULTS, ARCH_TURBO, MEGAPIXEL_CHOICES, SAMPLE_MP_CHOICES,
+from rulztrainer.config import (AUTOMAGIC, EVERY_KEYS, KEEL, ON_A5, KEEL_SWITCH_SAMPLINGS, SCHEDULE_FREE, alpha_differs, alpha_lr_note, effective_optimizer, lr_at_alpha_rank, trained_optimizer, LR_SCHEDULERS, KEEL_FB, KEEL_ON_A5, OPTIMIZERS, ARCH_DEFAULT_TARGETS, ARCH_TURBO, MEGAPIXEL_CHOICES, SAMPLE_MP_CHOICES,
                                 MODEL_PRESETS, ARCH_SAMPLE_LORA, VIDEO_ARCHS, VIDEO_EXTS, AUDIO_EXTS, VIDEO_DATA_PRESETS,
-                                ARCH_TURBO_DEFAULT_OFF, STILL_FFN_TARGETS, detect_video_data_preset, video_data_preset,
-                                WAN_EXPERTS,
+                                STILL_FFN_TARGETS,
                                 PRESET_PROBE_PROMPTS, TrainConfig, mp_to_side, side_to_mp)
 from rulztrainer import (__version__, blockaudit, bodysim, capabilities, ckptnames, datacheck, facesim, history, lookfilter, loratest, machine,
                          oom_recovery, promptcheck, safenames, storage, trainclock, votes)
@@ -60,6 +59,8 @@ from rulztrainer.elementboost import TOO_SMALL as ELEMENT_BOOST_TOO_SMALL, too_s
 # the new UI's server side (rulztrainer/app): the job state both UIs share, the Fleet, the is-this-PC check
 from rulztrainer.app import configfiles, fleet as app_fleet, jobs as job_state, seeds as run_seeds
 from rulztrainer.app.jobs import JOB
+from rulztrainer.procs import process_created
+from rulztrainer.app.runs import tail_lines  # the last n lines of a text file (the Monitor's log; the new UI reads it too)
 from rulztrainer.app.seeds import parse_again_seeds  # (moved to the NiceGUI-free module: the new UI's run sets use it)
 from rulztrainer.app.security import PROXY_HEADERS, is_local_viewer
 # Compare on one scale and a run's name in the tables, shared with the new UI's GET /api/v1/compare/scale
@@ -71,13 +72,12 @@ from rulztrainer.app.blindpairs import (blind_pairs_from_history, blind_scores a
 from rulztrainer.app.blind import vote_item_text  # the Your votes row text, shared with the new UI
 # the classic form's Model rules and the tables they read, shared with the headless form (the new UI's settings draft)
 from rulztrainer.app import rules as form_rules
-from rulztrainer.app.rules import (CUSTOM, EXTRA_TARGETS, FAMILY_FORM_KEYS, FAMILY_MODE_VALUES, FILE_QUANT_LABELS,
-                                   FILE_SOURCE, FORM_FAMILY_KEYS, HF_ONLY_ARCHS, HF_SOURCE, MERGE_EXPERTS,
+from rulztrainer.app.rules import (CUSTOM, EXTRA_TARGETS, FILE_SOURCE, HF_SOURCE, MERGE_EXPERTS,
                                    N_BLOCKS, N_BLOCKS_MAX, PRODIGYPLUS_LOCKS, SUBJECT_ISOLATION_KEYS, SUBJECT_REG_KEYS,
-                                   TARGETS, _LORA_MODE_VALUES, default_save_path,
+                                   TARGETS, default_save_path,
                                    family_blocks, file_quant_options, is_wan22_14b_arch, merge_loras_clean,
                                    model_state, new_training_note, preset_arch, reset_subject_settings, schedule_reason,
-                                   single_file_source_allowed, sync_alpha_scale, sync_schedule, sync_weight_noise)
+                                   single_file_source_allowed, sync_alpha_scale, sync_schedule)
 # read by the moved Wizard logic (guide.py) and still reached as webui.X
 from rulztrainer.app.rules import LTX_ARCHS, anima_29b  # noqa: F401
 from rulztrainer.config import (ANIMA_TURBO_SAMPLE, ARCH_FULL_SAMPLE, MGIT_FIELDS, PRESETS,  # noqa: F401
@@ -116,10 +116,6 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
     measured_swap (looked up at each call, so a test that replaces webui.measured_swap reaches it, as before the move)."""
     return wizard_guide.wizard_recommendations(cfg, goal, gpus, data, focus,
                                                swap_lookup=lambda *a, **k: measured_swap(*a, **k))
-
-
-def is_fibo_preset(preset: str, model_path: str = "") -> bool:
-    return preset_arch(preset, model_path) == "fibo2"
 
 
 WAN22_14B_TOOLS_REASON = "Not available for Wan 2.2 A14B yet (two-expert LoRA pairs)."
@@ -1807,10 +1803,17 @@ def _queue_tick_locked() -> None:
             running = _running()
         # a LoRA test owns its GPUs until it ends: the next queued run waits for it (Test LoRAs tab); so does a Score
         # sample folders run on a GPU (4d)
-        done = QUEUE.advance(running or lt_live_test() is not None or sf_holder_text() is not None, _start_queued)
+        held: list[bool] = []  # whether a LoRA test or a Score run holds a GPU: looked at once per tick, when first needed
+        # (a start of either takes the start lock this tick holds, and starting the queued run touches neither)
+
+        def other_holds() -> bool:
+            if not held:
+                held.append(lt_live_test() is not None or sf_holder_text() is not None)
+            return held[0]
+
+        done = QUEUE.advance(running or other_holds(), _start_queued)
         try:  # the queue-empty message and the after-queue countdown must never stop the queue itself
-            empty = not _running() and not QUEUE.snapshot()["waiting"] and lt_live_test() is None \
-                and sf_holder_text() is None
+            empty = not _running() and not QUEUE.snapshot()["waiting"] and not other_holds()
             became_empty = empty and _queue_empty["was"] is False
             if not empty and AFTER_QUEUE.counting():
                 AFTER_QUEUE.cancel("Cancelled: a run or test started")
@@ -1833,14 +1836,7 @@ def _queue_tick_locked() -> None:
         notify_post({"kind": "queue_empty", "source": "local", **({"countdown": countdown} if countdown else {})})
 
 
-def _process_created(pid: int):
-    """When a process started (seconds since 1970), or None when it cannot be read."""
-    try:
-        import psutil
-
-        return psutil.Process(pid).create_time()
-    except Exception:  # noqa: BLE001  (gone, access denied, psutil missing)
-        return None
+_process_created = process_created  # (when the run's process started: what tells it from a later one with its pid)
 
 
 def slow_notify() -> None:
@@ -1889,29 +1885,63 @@ def queue_loop() -> None:
         time.sleep(1.0 if AFTER_QUEUE.counting() else 3.0)
 
 
-def read_status() -> dict | None:
-    """The job's status.json (rulztrainer/app/jobs.py); None when there is none or it is torn mid-write."""
-    return job_state.read_status(JOB.job_dir)
+STAMP_SETTLE_NS = 100_000_000  # a file changed less than this ago may change again in the clock's tick, unseen
 
 
-def tail_lines(path: Path, n: int, chunk: int = 65536) -> list[str]:
-    """The last n lines of a text file, read from its end: a long run's train.log is not read whole on every poll."""
+def file_stamp(path) -> tuple | None:
+    """(mtime_ns, size) of a file, None when it is not there. Two changes that leave both the same need a rewrite within
+    one tick of the file system's clock, which stamp_settled rules out."""
     try:
-        with open(path, "rb") as f:
-            f.seek(0, os.SEEK_END)
-            pos = f.tell()
-            data = b""
-            while pos > 0 and data.count(b"\n") <= n:
-                size = min(chunk, pos)
-                pos -= size
-                f.seek(pos)
-                data = f.read(size) + data
+        st = os.stat(path)
     except OSError:
-        return []
-    lines = data.decode("utf-8", errors="replace").splitlines()
-    if pos > 0:  # the first line read may start mid-line
-        lines = lines[1:]
-    return lines[-n:] if n > 0 else []
+        return None
+    return st.st_mtime_ns, st.st_size
+
+
+def stamp_settled(stamp: tuple | None, now_ns: int | None = None) -> bool:
+    """Whether a file_stamp is old enough to trust: a later change then shows in it (a file in the future, which a
+    clock that is off puts there, is never settled)."""
+    return stamp is not None and (time.time_ns() if now_ns is None else now_ns) - stamp[0] > STAMP_SETTLE_NS
+
+
+class StatusCache:
+    """status.json parsed once per change: the parsed dict is kept by (path, mtime_ns, size) while that stamp is settled
+    (stamp_settled), at most `keep` of them, safe for the threads that read the status. The dict is shared: nobody may
+    change it. A torn or missing file is never kept."""
+
+    def __init__(self, load, keep: int = 4):
+        self.load, self.keep = load, keep
+        self._items: dict[str, tuple[tuple, dict]] = {}  # path -> (stamp, status), oldest first
+        self._lock = threading.Lock()
+
+    def read(self, job_dir) -> dict | None:
+        if job_dir is None:
+            return None
+        path = str(Path(job_dir) / "status.json")
+        stamp = file_stamp(path)
+        if stamp is None:
+            return self.load(job_dir)
+        with self._lock:
+            hit = self._items.pop(path, None)
+            if hit is not None and hit[0] == stamp:
+                self._items[path] = hit
+                return hit[1]
+        data = self.load(job_dir)
+        if data is not None and file_stamp(path) == stamp and stamp_settled(stamp):  # (unchanged while it was read)
+            with self._lock:
+                self._items[path] = (stamp, data)
+                while len(self._items) > self.keep:
+                    del self._items[next(iter(self._items))]
+        return data
+
+
+_status_cache = StatusCache(lambda job_dir: job_state.read_status(job_dir))
+
+
+def read_status() -> dict | None:
+    """The job's status.json (rulztrainer/app/jobs.py); None when there is none or it is torn mid-write. The same dict
+    comes back while the file is unchanged (StatusCache): read it, never change it."""
+    return _status_cache.read(JOB.job_dir)
 
 
 LOG_FIRST_BYTES = 256 * 1024  # the Monitor's log opens on this much of a long train.log (it keeps 600 lines)
@@ -1955,22 +1985,6 @@ def log_news(path: Path, state: dict, reset=lambda: None) -> list[str]:
     lines = (state["rest"] + state["decoder"].decode(data)).split("\n")
     state["rest"] = lines.pop()
     return [line.rstrip("\r") for line in lines]
-
-
-def read_log_tail(n: int = 80) -> str:
-    if JOB.job_dir is None:
-        return ""
-    text = ""
-    lp = JOB.job_dir / "train.log"
-    if lp.exists():
-        text = "\n".join(tail_lines(lp, n))
-    st = read_status() or {}
-    if not _running() and (st.get("error") or not st.get("done")):
-        cp = JOB.job_dir / "console.log"
-        if cp.exists():
-            tail = tail_lines(cp, 30)
-            text += "\n--- console.log ---\n" + "\n".join(tail)
-    return text
 
 
 def keep_both_pair_targets(pairs: list[tuple[Path, Path]]) -> list[tuple[Path, Path]]:
@@ -3536,6 +3550,24 @@ def gpu_stats_cached(max_age: float = 2.0) -> list[dict]:
 
         threading.Thread(target=sample, daemon=True, name="gpu-stats").start()
     return stats
+
+
+GPU_HOOK_KEEP_SECONDS = 30.0  # after a hook asked, a page whose Monitor is hidden keeps the sample young this long
+_gpu_hook_asked = {"at": 0.0}
+
+
+def gpu_list_missing() -> bool:
+    """No GPU is known (nothing asked yet since the WebUI started, or nvidia-smi gave none more than 30 s ago): the lists
+    that name this PC's GPUs (Test LoRAs, Score) take the sample there is, so a page's poll asks for one."""
+    return not _gpu_cache["stats"] and time.time() - _gpu_cache["at"] > GPU_HOOK_KEEP_SECONDS
+
+
+def gpu_stats_for_hooks() -> list[dict]:
+    """gpu_stats_cached() for the new page's hooks (draft, estimates, the `gpus` topic). They run under locks and in
+    request threads, so they take the sample there is; noting that they asked lets the classic page's poll keep it
+    young for them while its Monitor is hidden (that poll asks for GPU data only while the Monitor is shown)."""
+    _gpu_hook_asked["at"] = time.time()
+    return gpu_stats_cached()
 
 
 def gpu_stats() -> list[dict]:
@@ -6578,15 +6610,6 @@ def sf_launch(folder: Path, cmd: list[str], base: Path | None = None) -> int:
     return proc.pid
 
 
-def _pid_created(pid) -> float | None:
-    try:
-        import psutil
-
-        return psutil.Process(pid).create_time()
-    except Exception:  # noqa: BLE001
-        return None
-
-
 SF_COMMAND_MAX = 24_000  # characters of the scoring command line (Windows allows 32,767)
 
 
@@ -6634,7 +6657,7 @@ def sf_start(spec: dict, root: Path | None = None, launch=None, base: Path | Non
                 return rid, (f"The scoring may have started ({type(e).__name__}: {e}). Look at its run ({rid}) "
                              "before you start it again."), "unknown"
             try:
-                scoreruns.write_json(folder / "run.json", {**meta, "pid": pid, "pid_created": _pid_created(pid)})
+                scoreruns.write_json(folder / "run.json", {**meta, "pid": pid, "pid_created": process_created(pid)})
             except OSError as e:  # (it runs: its own status.json carries its pid)
                 return rid, f"Started scoring ({rid}); its pid could not be saved ({e}).", "started"
             return rid, f"Started scoring ({rid}).", "started"
@@ -6858,6 +6881,19 @@ def job_images(job_dir, kind: str) -> list[Path]:
     return sorted(p for p in d.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES)
 
 
+def has_job_images(job_dir, kind: str) -> bool:
+    """Whether a job folder's probes/ or samples/ folder holds an image (job_images' test, stopping at the first one:
+    the page asks every poll and only needs to know whether a download has anything to pack)."""
+    d = Path(job_dir) / kind if job_dir and kind in JOB_IMAGE_KINDS else None
+    if d is None:
+        return False
+    try:
+        with os.scandir(d) as entries:
+            return any(e.is_file() and Path(e.name).suffix.lower() in IMAGE_SUFFIXES for e in entries)
+    except OSError:
+        return False
+
+
 def size_text(n: int) -> str:
     return f"{n / 2**30:.1f} GB" if n >= 2**30 else f"{n / 2**20:.0f} MB"
 
@@ -6970,7 +7006,7 @@ class JobFiles:
             self.studio.visible = SENDTO is not None and SENDTO.can_send()
         loras = job_loras(self.job_dir)
         has_logs = bool(self.job_dir and (self.job_dir / "status.json").is_file())
-        images = {kind: len(job_images(self.job_dir, kind)) if has_logs else 0 for kind in JOB_IMAGE_KINDS}
+        images = {kind: has_logs and has_job_images(self.job_dir, kind) for kind in JOB_IMAGE_KINDS}
         sig = (str(self.job_dir), [(p.name, size) for p, size in loras], has_logs, images)
         if sig == self.shown:
             return
@@ -6985,7 +7021,7 @@ class JobFiles:
                 btn.enabled = bool(loras)
         self.logs.enabled = has_logs
         for kind, btn in self.images.items():
-            btn.enabled = images[kind] > 0
+            btn.enabled = images[kind]
         self.note.text = (f"{len(loras)} LoRA file{'s' if len(loras) != 1 else ''}, "
                           f"{size_text(sum(s for _, s in loras))} in {self.job_dir}" if loras else
                           "No LoRA saved yet." if has_logs else "")
@@ -7304,19 +7340,18 @@ def history_job_dir(rec: dict, runs: list[dict], root: Path | None = None) -> Pa
     vast = (rec.get("source") or {}).get("kind") == "vast"
     if vast and not rec.get("job_dir"):
         return None  # a vast.ai run that was not downloaded has no folder here
-    from rulztrainer.app.runs import record_folder_unsafe
+    from rulztrainer.app.runs import record_folder_unsafe, status_run_id
 
     if record_folder_unsafe(rec):
         return None  # a network job_dir (or a job name that is a path) is never looked up (UNC, \\?\, rooted ...)
     d = Path(rec.get("job_dir") or Path(root if root is not None else ROOT) / "output" / (rec.get("job") or ""))
-    try:
-        status = json.loads((d / "status.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    readable, run_id = status_run_id(d)  # (read again only when the file changed)
+    if not readable:
         return None
     if vast:
         return d  # its own download folder, named by the Fleet
-    if status.get("run_id"):
-        return d if status["run_id"] == rec["id"] else None
+    if run_id:
+        return d if run_id == rec["id"] else None
     later = any(r.get("job") == rec.get("job") and (r.get("started") or 0) > (rec.get("started") or 0) for r in runs)
     return None if later else d
 
@@ -8463,12 +8498,7 @@ def dataset_exclude_dirs(folder, control_dir: str = "") -> list[Path]:
 
 def load_dataset_check(folder, control_dir: str = "") -> dict | None:
     """Saved Check dataset report, with `stale` recomputed excluding the dataset's control folder."""
-    rep = datacheck.load_report(folder)
-    if rep is not None:
-        ex = dataset_exclude_dirs(folder, control_dir)
-        if ex:
-            rep["stale"] = datacheck.is_stale(rep, folder, exclude_dirs=ex)
-    return rep
+    return datacheck.load_report(folder, exclude_dirs=dataset_exclude_dirs(folder, control_dir) or None)
 
 
 def run_dataset_check(folder, control_dir: str = "", **kw) -> dict:
@@ -8531,6 +8561,13 @@ def list_dataset_images(folder: str, control_dir: str = "", exts=None) -> list[P
     return out
 
 
+def list_dataset_images_audio(folder: str, control_dir: str = "") -> tuple[list[Path], list[Path]]:
+    """(list_dataset_images(folder, control_dir), the same with AUDIO_EXTS) from one walk of the folder."""
+    both = list_dataset_images(folder, control_dir, exts=set(IMAGE_EXTS) | set(AUDIO_EXTS))
+    sounds = set(AUDIO_EXTS)
+    return [p for p in both if p.suffix.lower() not in sounds], [p for p in both if p.suffix.lower() in sounds]
+
+
 def dataset_edit_pairs(folder, control_dir: str = "", images=None) -> dict | None:
     """Pair training pictures in `folder` with their control pictures using scan_dataset's rule (same relative path
     and file stem, any image extension). Returns None when the dataset has no control folder. `images`: the dataset's
@@ -8588,7 +8625,7 @@ def dataset_summary(folder: str, control_dir: str = "") -> dict | None:
 
     if not folder or not Path(folder).is_dir():
         return None
-    images = list_dataset_images(folder, control_dir)
+    images, sounds = list_dataset_images_audio(folder, control_dir)
     captioned = sum(1 for p in images if p.with_suffix(".txt").is_file() or p.with_suffix(".json").is_file())
     sizes = []
     for p in images[:300]:  # the header is enough for the size
@@ -8599,7 +8636,7 @@ def dataset_summary(folder: str, control_dir: str = "") -> dict | None:
             continue
     sizes.sort()
     return {"folder": folder, "images": len(images), "captioned": captioned,
-            "recordings": len(list_dataset_images(folder, control_dir, exts=set(AUDIO_EXTS))),
+            "recordings": len(sounds),
             "median_mp": sizes[len(sizes) // 2] if sizes else None, "sample": images[:8]}
 
 
@@ -9668,21 +9705,35 @@ def dataset_counts(paths, control_dirs: dict[str, str] | None = None) -> dict[st
     return out
 
 
+def dataset_cards_counts(paths, n_thumbs: int = 4, control_dirs: dict[str, str] | None = None,
+                         count_dirs: dict[str, str] | None = None) -> tuple[list[dict], dict[str, tuple[int, int]]]:
+    """(dataset_cards(paths, n_thumbs, control_dirs), dataset_counts(paths, count_dirs)) from one walk of each folder;
+    a folder whose control folder differs between the two (control_dirs and count_dirs) is walked again for its counts."""
+    cdirs = {DatasetPicker.key(k): v for k, v in (control_dirs or {}).items()}
+    kdirs = {DatasetPicker.key(k): v for k, v in (count_dirs or {}).items()}
+    sources = {DatasetPicker.key(hf_source_path(src)): src for src in hf_sources()}
+    cards, counts = [], {}
+    for p in paths:
+        key = DatasetPicker.key(p)
+        imgs, sounds = list_dataset_images_audio(p, cdirs.get(key, ""))
+        pick = imgs[::max(1, len(imgs) // n_thumbs)][:n_thumbs]
+        captioned = sum(1 for i in imgs if _captioned(i))
+        cards.append({"path": p, "name": Path(p).name or p, "images": len(imgs), "recordings": len(sounds),
+                      "captioned": captioned,
+                      "thumbs": [str(t) for t in make_thumbs(pick, Path(p))] if pick else [],
+                      "source": sources.get(key), "here": Path(p).is_dir()})
+        if Path(p).is_dir():
+            if kdirs.get(key, "") == cdirs.get(key, ""):
+                counts[p] = (len(imgs), captioned)
+            else:
+                others = list_dataset_images(p, kdirs.get(key, ""))
+                counts[p] = (len(others), sum(1 for i in others if _captioned(i)))
+    return cards, counts
+
+
 def dataset_cards(paths, n_thumbs: int = 4, control_dirs: dict[str, str] | None = None) -> list[dict]:
     """The Dataset tab's cards: name, path, image and caption counts and a few thumbnails spread over the dataset."""
-    cdirs = {DatasetPicker.key(k): v for k, v in (control_dirs or {}).items()}
-    sources = {DatasetPicker.key(hf_source_path(src)): src for src in hf_sources()}
-    out = []
-    for p in paths:
-        imgs = list_dataset_images(p, cdirs.get(DatasetPicker.key(p), ""))
-        pick = imgs[::max(1, len(imgs) // n_thumbs)][:n_thumbs]
-        out.append({"path": p, "name": Path(p).name or p, "images": len(imgs),
-                    "recordings": len(list_dataset_images(p, cdirs.get(DatasetPicker.key(p), ""),
-                                                          exts=set(AUDIO_EXTS))),
-                    "captioned": sum(1 for i in imgs if _captioned(i)),
-                    "thumbs": [str(t) for t in make_thumbs(pick, Path(p))] if pick else [],
-                    "source": sources.get(DatasetPicker.key(p)), "here": Path(p).is_dir()})
-    return out
+    return dataset_cards_counts(paths, n_thumbs, control_dirs, control_dirs)[0]
 
 
 def datasets_summary(paths, control_dirs: dict[str, str] | None = None) -> dict | None:
@@ -11174,8 +11225,7 @@ def build_dataset_tab(f: Form):
     async def refresh_cards():
         paths = await run.io_bound(known_datasets, picker.selected)
         picker.refresh(paths)
-        data = await run.io_bound(dataset_cards, paths)
-        counts = await run.io_bound(dataset_counts, paths, picker.control_dirs())
+        data, counts = await run.io_bound(dataset_cards_counts, paths, 4, None, picker.control_dirs())
         picker.set_counts(counts)
         picker.set_marks(await run.io_bound(hf_source_marks))
         chosen = {DatasetPicker.key(p) for p in picker.selected}
@@ -11450,9 +11500,94 @@ def samples_info(count: int, folder, race: bool = False) -> str:
     return text + (". Race: one row per generation; Columns is not used." if race else "")
 
 
+def samples_signature(sd: Path | None) -> list:
+    """What the Samples grid is drawn from, from one pass over the folder (DirEntry.stat is the directory listing's own
+    data on Windows): each still picture's name, change time and size, with those of the clip (.webp) and the video
+    (.mp4) beside it, and the face scores file's. Equal while nothing the grid shows has changed."""
+    sig: list = []
+    if sd is None:
+        return sig
+    stills: list = []
+    beside: dict = {}  # normalized name -> entry, of the clips and videos
+    try:
+        with os.scandir(sd) as entries:
+            for e in entries:
+                key = os.path.normcase(e.name)  # (as the glob that lists the pictures matches: not by case on Windows)
+                if key.endswith(".png"):
+                    stills.append((key, e))
+                elif key.endswith((".webp", ".mp4")):
+                    beside[key] = e
+    except OSError:
+        stills = []
+
+    def stamp(entry) -> tuple | None:
+        try:
+            st = entry.stat()
+        except OSError:
+            return None
+        return st.st_mtime_ns, st.st_size
+
+    for key, e in stills:
+        sig.append((e.name, stamp(e)) + tuple(stamp(beside[key[:-4] + ext]) if key[:-4] + ext in beside else None
+                                              for ext in (".webp", ".mp4")))
+    sig.sort()
+    scores = file_stamp(sd.parent / "face_scores.jsonl")
+    if scores is not None:
+        sig.append(("face_scores", scores))
+    return sig
+
+
+def sample_thumb(png: Path, tdir: Path) -> Path | None:
+    """A copy of a sample picture that fits THUMB_SIZE on its long side (the same proportions: the Samples card shows
+    the whole picture), kept in `tdir` by the picture's path, change time and size; None when the picture has no
+    use for one (not larger, not plain RGB or grey, transparent) or cannot be read or the copy written. Runs in a
+    worker thread."""
+    import hashlib
+    import uuid
+
+    from PIL import Image, ImageOps
+    from rulztrainer.pictures import has_alpha
+
+    try:
+        st = png.stat()
+        key = hashlib.sha1(f"{png.resolve()}|{st.st_mtime_ns}|{st.st_size}|fit".encode()).hexdigest()[:16]
+        thumb = tdir / f"{key}.jpg"
+        if thumb.exists():
+            return thumb
+        with Image.open(png) as im:
+            if max(im.size) <= THUMB_SIZE or im.mode not in ("RGB", "L") or has_alpha(im):
+                return None
+            im = to_rgb(ImageOps.exif_transpose(im))
+            im.thumbnail((THUMB_SIZE, THUMB_SIZE), Image.Resampling.LANCZOS)
+            tdir.mkdir(parents=True, exist_ok=True)
+            tmp = tdir / f"{key}.{os.getpid()}-{uuid.uuid4().hex[:8]}.tmp"  # (whole or not at all: two pages share it)
+            try:
+                im.save(tmp, "JPEG", quality=85)
+                os.replace(tmp, thumb)
+            finally:
+                tmp.unlink(missing_ok=True)
+        return thumb
+    except Exception:  # noqa: BLE001  (the picture itself is shown then)
+        return None
+
+
+def sample_grid_thumbs(pics: list[Path], root: Path) -> dict[Path, Path]:
+    """{still sample picture: its thumbnail} for the pictures the Samples grid draws, thumbnails under
+    <job folder>/.rulz_cache/thumbs (make_thumbs' place, outside samples/); a picture with a clip (.webp) or a video
+    (.mp4) beside it, or none made, is not in it. Runs in a worker thread."""
+    tdir = root / ".rulz_cache" / "thumbs"
+    out = {}
+    for p in pics:
+        if sample_media(p) == ("image", p):
+            thumb = sample_thumb(p, tdir)
+            if thumb is not None:
+                out[p] = thumb
+    return out
+
+
 def build_samples_tab(f: Form):
     """Live grid of generated sample images for the current (or any) job folder."""
-    state = {"files": [], "columns": None}
+    state = {"files": [], "columns": None, "gen": 0}
     with card():
         with fields():
             folder = ui.input("Job folder (output/<job>)", value="").classes("w-96 max-w-full")
@@ -11484,29 +11619,32 @@ def build_samples_tab(f: Form):
         p = Path(folder.value)
         return p if p.name == "samples" else p / "samples"
 
-    def render_sample(p: Path):
+    def render_sample(p: Path, thumbs: dict):
         kind, shown = sample_media(p)  # MP4 with sound beside its WebP, else WebP clip or still PNG
         if kind == "video":
             ui.video(video_url(shown), controls=True).props('playsinline preload="metadata"') \
                 .classes("w-full h-64 rz-imgbg object-contain")
-        else:
-            ui.image(image_url(shown)).props("fit=contain").classes("w-full h-64 rz-imgbg cursor-pointer") \
+        else:  # (a still picture's card shows its thumbnail; a click opens the picture itself)
+            ui.image(image_url(thumbs.get(shown, shown))).props("fit=contain") \
+                .classes("w-full h-64 rz-imgbg cursor-pointer") \
                 .on("click", lambda _, q=shown: show_full(q)).tooltip("Click to view full size")
 
-    def refresh():
+    async def refresh():
         sd = samples_dir()
-        files = sorted(sd.glob("*.png"), key=lambda p: p.stat().st_mtime, reverse=True) if sd and sd.is_dir() else []
-        sig = []
-        for p in files:
-            kind, shown = sample_media(p)
-            sig.append((str(p), p.stat().st_mtime, kind, shown.stat().st_mtime if shown != p else 0))
-        fs_file = (sd.parent / "face_scores.jsonl") if sd else None
-        if fs_file is not None and fs_file.exists():
-            sig.append(("face_scores", fs_file.stat().st_mtime))
+        sig = samples_signature(sd)  # (the pictures are listed, sorted and looked up only when this changed)
         if sig == state["files"] and state["columns"] == columns.value:
             return
+        files = sorted(sd.glob("*.png"), key=lambda p: p.stat().st_mtime, reverse=True) if sd and sd.is_dir() else []
         state["files"] = sig
         state["columns"] = columns.value
+        state["gen"] += 1
+        gen = state["gen"]
+        try:
+            thumbs = await run.io_bound(sample_grid_thumbs, files[:SAMPLES_SHOWN], sd.parent) if files else {}
+        except Exception:  # noqa: BLE001  (the pictures themselves are shown then)
+            thumbs = {}
+        if gen != state["gen"]:  # a newer look took over while the thumbnails were made
+            return
         grid.style(f"grid-template-columns: repeat({columns.value}, minmax(0, 1fr))")
         scores = face_scores_by_image(sd.parent if sd else None)
         names = race_names(sd.parent if sd else None)
@@ -11521,7 +11659,7 @@ def build_samples_tab(f: Form):
                     with ui.row().classes("w-full gap-3 no-wrap"):
                         for who, path in members:
                             with ui.card().tight().classes("rz-thumb").style("flex: 1 1 0; min-width: 0"):
-                                render_sample(Path(path))
+                                render_sample(Path(path), thumbs)
                                 sc = scores.get(Path(path).name)
                                 ui.label((who or "winner") + (score_caption(sc) if sc is not None else "")) \
                                     .classes("text-xs px-2 py-1")
@@ -11529,14 +11667,18 @@ def build_samples_tab(f: Form):
         with grid:
             for p in files[:SAMPLES_SHOWN]:
                 with ui.card().tight().classes("w-full rz-thumb"):
-                    render_sample(p)
+                    render_sample(p, thumbs)
                     sc = scores.get(p.name)
                     label = p.name + (score_caption(sc) if sc is not None else "")
                     ui.label(label).classes("text-xs px-2 py-1")
 
-    columns.on_value_change(lambda e: (state.__setitem__("files", []), refresh()))
+    async def columns_changed(e):
+        state["files"] = []
+        await refresh()
+
+    columns.on_value_change(columns_changed)
     ui.timer(3.0, while_connected(refresh))
-    refresh()
+    ui.timer(0.1, refresh, once=True)
 
 
 MAP_HINTS = {
@@ -14216,8 +14358,8 @@ class Wizard(Guide):
         with self.setting("turbo_mode", "Turbo LoRA",
                           "A step-distilled LoRA used only while rendering samples and probes, never in training: "
                           "previews take seconds. The model's own is downloaded, all at CFG 1: MOSS-Image 12 steps; "
-                          "Krea 2, Qwen-Image 2.1, Ideogram 4, MiniMax H3 and SDXL (DMD2) 8; FIBO 2.0 and FLUX.2 "
-                          "Klein 9B 4. Ideogram 4.6, FLUX 3 Klein, FLUX.2 Klein 4B, Z-Image, Anima and Ostris MGIT have none (Ideogram 4.6 renders in 12 steps at CFG 1 by itself) (Anima previews on Turbo, set as the sampling model). The steps and guidance "
+                          "Krea 2, Qwen-Image 2.1, Ideogram 4, MiniMax H3 and SDXL (DMD2) 8; FIBO 2.0 4. "
+                          "Ideogram 4.6, FLUX 3 Klein, FLUX.2 Klein, Z-Image, Anima and Ostris MGIT have none (Ideogram 4.6 renders in 12 steps at CFG 1 by itself) (Anima previews on Turbo, set as the sampling model). The steps and guidance "
                           "below follow it. A new Ideogram 4 setup starts with none: community reports say its turbo "
                           "LoRA at CFG 1 wrecks character LoRAs.",
                           adv=True):
@@ -15180,6 +15322,35 @@ def maps_signature(d: Path) -> tuple:
     return tuple(out)
 
 
+class MapsCache:
+    """The maps folders read for Previous Runs (read_maps_dir), kept by folder until maps_signature changes. trim()
+    keeps the folders being drawn and the MORE last used besides, so a page left open holds a few folders, not every
+    run it was shown. A folder whose files changed a moment ago (stamp_settled) is read again next time."""
+
+    MORE = 3
+
+    def __init__(self):
+        self._items: dict[str, tuple[tuple, dict | None]] = {}  # folder -> (signature, data), least recent first
+
+    def get(self, d: Path) -> dict | None:
+        key, sig = str(d), maps_signature(d)
+        hit = self._items.pop(key, None)
+        if hit is None or hit[0] != sig:
+            hit = (sig, read_maps_dir(d))
+        if all(stamp_settled((m, s)) for _, m, s in sig if m):
+            self._items[key] = hit
+        return hit[1]
+
+    def trim(self, drawn) -> None:
+        drawn = {str(d) for d in drawn}
+        spare = [k for k in self._items if k not in drawn]
+        for k in spare[:max(0, len(spare) - self.MORE)]:
+            del self._items[k]
+
+    def clear(self) -> None:
+        self._items.clear()
+
+
 def read_maps_dir(d: Path) -> dict | None:
     """trainmaps.read for a maps folder itself (the history's kept copy is not named training_maps): {"probes",
     "sigmas", "words", "dir", "captures"}, or None without probes.json."""
@@ -15575,6 +15746,17 @@ def lt_read_json(path, max_bytes: int = LT_JSON_MAX):
     return data if isinstance(data, dict) else None
 
 
+def lt_peek_json(path, keys) -> tuple[dict | None, float | None]:
+    """(`keys` of a test file as lt_read_json would give it (None when it is not an object or cannot be read), seconds
+    since the file was written, as lt_status_age gives them), parsed once per change of the file. The dict is shared:
+    read it, never change it."""
+    try:
+        data, stat = loratest.read_json_slim(path, keys, LT_JSON_MAX)
+    except (OSError, ValueError):
+        return None, None
+    return (data if isinstance(data, dict) else None), max(0.0, time.time() - stat.st_mtime)
+
+
 def lt_confined_file(test_id, rel, exts, root: Path | None = None, prefix: str | None = None) -> Path | None:
     """A file of one test folder for a download or an <img>: `rel` inside root/<test_id>/ (root: output/_tests/), with
     an extension in `exts`, under `prefix` ("images/") when given. None for anything else: a bad id, an absolute path,
@@ -15680,13 +15862,13 @@ def lt_live_test(root: Path | None = None, now: float | None = None) -> str | No
     except OSError:
         return None
     for d in dirs:
-        st = lt_read_json(d / "status.json")
-        if st is None:
+        try:  # (parsed once per change of the file; the state is worked out afresh each time)
+            st, stat = loratest.read_json_slim(d / "status.json", loratest.STATUS_KEYS, LT_JSON_MAX)
+        except (OSError, ValueError):
             continue
-        try:
-            age = now - (d / "status.json").stat().st_mtime
-        except OSError:
+        if not isinstance(st, dict):
             continue
+        age = now - stat.st_mtime
         state = loratest.effective_state(st, age)  # a dead (or reused) pid reads failed; queued stays 120 s
         if state in loratest.FINAL_STATES:
             continue
@@ -16234,7 +16416,6 @@ def lt_agent(remote, *args: str, config: bytes | None = None, retry: bool = True
 
 LT_START_TIMEOUT = 600  # seconds test-start may take on the instance (it validates the spec) before ssh is given up
 LT_NO_ANSWER = (255, 124)  # ssh could not connect or dropped (rulz_remote.SSH_FAILED), or gave no answer in time
-LT_NO_SUCH_TEST = "No test named"  # rulz_agent.test_dir's refusal for a test id it does not have
 
 
 def lt_remote_start(remote, instance, spec: dict, pulls: Path | None = None) -> tuple[str | None, str]:
@@ -16480,9 +16661,10 @@ def lt_list_tests(pulls: Path | None = None, limit: int = 300, base: Path | None
         for d in dirs:
             if len(out) >= limit + 50:
                 break
-            spec = lt_read_json(d / "spec.json") or {}
+            spec = lt_peek_json(d / "spec.json", loratest.SPEC_KEYS)[0] or {}
+            status, age = lt_peek_json(d / "status.json", ("state",))
             out.append({"id": d.name, "test_id": d.name, "name": spec.get("name"),
-                        "state": lt_state(d, lt_read_json(d / "status.json"), lt_status_age(d), remote=True),
+                        "state": lt_state(d, status, age, remote=True),
                         "created": spec.get("created"),
                         "instance": ip.name})
     out.sort(key=lambda t: (t["id"], t["instance"] or ""), reverse=True)
@@ -17039,13 +17221,7 @@ def it_log_tail(folder, n: int = 8) -> str:
     return "\n".join(x.rstrip()[:300] for x in [x for x in lines if x.strip()][-n:])
 
 
-def it_pid_created(pid):
-    try:
-        import psutil
-
-        return psutil.Process(pid).create_time()
-    except Exception:  # noqa: BLE001  (no psutil, or the process is already gone)
-        return None
+it_pid_created = process_created
 
 
 def it_launch(folder: Path, cmd: list[str], base: Path | None = None) -> int:
@@ -18187,11 +18363,12 @@ def build_loratest_tab(is_visible=lambda: True) -> None:
     ui.timer(0.2, lambda: (refresh_gpus(), refresh_saved(), refresh_view()), once=True)
 
 
-def build_history_tab(charts: list, f: Form | None = None, goto=None):
+def build_history_tab(charts: list, f: Form | None = None, goto=None, is_visible=lambda: True):
     """Previous Runs: the saved likeness history of every run (output/_history), any number of them ticked to overlay
-    their charts."""
+    their charts. Its timers look only while is_visible() says the tab is shown; the function it returns looks at
+    once (the page calls it when the tab is opened)."""
     state = {"runs": [], "view": [], "own": [], "sig": None, "picks": [], "captions": [], "shown": None,
-             "fleet_sig": None, "maps_cache": {}, "maps_pics": {}, "maps_shown": None, "left": {}}
+             "fleet_sig": None, "maps_cache": MapsCache(), "maps_pics": {}, "maps_shown": None, "left": {}}
     again_btns: dict = {}  # Open in Train tab, Queue again, Compare settings: (button, how many ticked runs it takes)
 
     def refresh_again_buttons(count: int) -> None:
@@ -18332,12 +18509,8 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
         refresh_time_note(picked)
 
     def maps_data(d: Path) -> dict | None:
-        """A maps folder read, kept until its files change."""
-        sig = maps_signature(d)
-        hit = state["maps_cache"].get(str(d))
-        if hit is None or hit[0] != sig:
-            hit = state["maps_cache"][str(d)] = (sig, read_maps_dir(d))
-        return hit[1]
+        """A maps folder read, kept until its files change (MapsCache)."""
+        return state["maps_cache"].get(d)
 
     def maps_picture(data: dict, probe: dict):
         key = (data["dir"], probe["image"])
@@ -18353,12 +18526,15 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
         from rulztrainer import trainmaps as TM
 
         picked = selected_runs()
-        entries = []
+        entries, drawn = [], []
         for r in picked:
             d = history_maps_dir(r, state["runs"])
             data = maps_data(d) if d is not None else None
+            if d is not None:
+                drawn.append(d)
             if data and data["probes"]:
                 entries.append((history_label(r), data))
+        state["maps_cache"].trim(drawn)
         pics = {i: f"Picture {i + 1}" for i in range(max((len(dt["probes"]) for _, dt in entries), default=0))}
         if maps_pick.options != pics:
             maps_pick.set_options(pics, value=maps_pick.value if maps_pick.value in pics else (0 if pics else None))
@@ -19260,7 +19436,7 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
                            "of the same job name, so its files cannot be downloaded here.")
         run_files.show(job_dir)
 
-    ui.timer(5.0, while_connected(refresh_files))  # a running run's new checkpoints
+    ui.timer(5.0, while_connected(lambda: refresh_files() if is_visible() else None))  # a running run's new checkpoints
     with ui.column().classes("w-full gap-1"):  # Steps / Time: every chart below, by step or by training time
         x_mode = XModeSwitch(lambda: draw())
         time_note = hint("", warn=True).classes("whitespace-pre-line")
@@ -19479,8 +19655,17 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
     start_history_import()  # the runs from before the history existed: once per WebUI, off the page (4 s timer below)
     sync_fleet(True)  # the Fleet's vast.ai runs, once; reload() then follows the Fleet's changes
     reload(True)
-    ui.timer(4.0, while_connected(reload))
-    ui.timer(4.0, while_connected(refresh_votes))  # votes saved from the Test LoRAs tab; skips when nothing changed
+    # (hidden: only the Fleet's runs still come into the history, as the other tabs that list it expect)
+    ui.timer(4.0, while_connected(lambda: reload() if is_visible() else sync_fleet()))
+    # votes saved from the Test LoRAs tab; skips when nothing changed
+    ui.timer(4.0, while_connected(lambda: refresh_votes() if is_visible() else None))
+
+    def refresh_now() -> None:
+        reload()
+        refresh_files()
+        refresh_votes()
+
+    return refresh_now
 
 
 # ---------------------------------------------------------------- page
@@ -20321,52 +20506,14 @@ def fleet_remove_summary(done: list[dict], failed: list[str]) -> str:
     return text + (" Not removed: " + "; ".join(failed) if failed else "")
 
 
-_REPORT_IMAGES = {".png", ".jpg", ".jpeg", ".webp"}
-
-
-def _fleet_report_maps_expected(folder, rec: dict | None) -> bool:
-    """Whether the run was set to make training maps: its record's config, else the downloaded config.yaml or
-    status.json says so."""
-    cfg = (rec or {}).get("config")
-    if isinstance(cfg, dict) and cfg.get("training_maps"):
-        return True
-    if folder:
-        try:
-            import yaml
-
-            data = yaml.safe_load((Path(folder) / "config.yaml").read_text(encoding="utf-8"))
-            if isinstance(data, dict) and data.get("training_maps"):
-                return True
-        except Exception:  # noqa: BLE001  (no config.yaml, no PyYAML, or an unreadable file: it says nothing)
-            pass
-        try:
-            data = json.loads((Path(folder) / "status.json").read_text(encoding="utf-8"))
-            if isinstance(data, dict) and data.get("training_maps"):
-                return True
-        except (OSError, ValueError):
-            pass
-    return False
-
-
 def fleet_report_missing(folder, rec: dict | None = None) -> list[str]:
     """What a run's report needs that its downloaded folder does not hold yet, as download kinds: "logs" (settings,
     status, likeness, sweeps, train.log) when config.yaml or status.json is absent, "probes" when probes/ has no
-    image, "maps" when the run had training maps and training_maps/ has no maps.jsonl. Everything for no folder."""
-    path = Path(folder) if folder else None
-    if path is None or not path.is_dir():
-        return ["logs", "probes"] + (["maps"] if _fleet_report_maps_expected(None, rec) else [])
-    out = []
-    if not (path / "config.yaml").is_file() or not (path / "status.json").is_file():
-        out.append("logs")
-    try:
-        has_probes = any(p.suffix.lower() in _REPORT_IMAGES for p in (path / "probes").iterdir())
-    except OSError:
-        has_probes = False
-    if not has_probes:
-        out.append("probes")
-    if _fleet_report_maps_expected(path, rec) and not (path / "training_maps" / "maps.jsonl").is_file():
-        out.append("maps")
-    return out
+    image, "maps" when the run had training maps and training_maps/ has no maps.jsonl. Everything for no folder. The
+    new UI's rule (rulztrainer/app/fleetroutes.py), loaded when first asked."""
+    from rulztrainer.app.fleetroutes import report_missing
+
+    return report_missing(folder, rec)
 
 
 def fleet_report_kinds(folder, rec: dict | None = None) -> list[str]:
@@ -20450,7 +20597,36 @@ async def fleet_make_report(rec: dict, root, pull, make, notify, send, reload=No
 _REPORT_BUSY: set = set()  # keys of the runs whose report is being made, for every browser page of this WebUI
 
 
-_STATUS_PROBES: dict = {}  # status.json path -> ((mtime, size), its probe records)
+_FLEET_STATUS: dict[str, tuple[tuple, dict]] = {}  # status.json path -> ((mtime_ns, size), entry), least recent first
+_FLEET_STATUS_KEEP = 20  # downloaded runs held (what the Previous Runs comparison draws, and a few more)
+_fleet_status_lock = threading.Lock()
+
+
+def _fleet_status_entry(folder) -> dict | None:
+    """A Fleet run's downloaded status.json, parsed once per change: {"data": the parsed JSON, ...} where the views
+    made from it (fleet_full_probes' "probes", _fleet_status_fields' "fields") are added as they are first asked for.
+    Kept by (mtime_ns, size) while that stamp is settled (stamp_settled: a rewrite within the clock's tick is read
+    again) and unchanged while it was read, at most _FLEET_STATUS_KEEP folders, safe for the threads that ask. The
+    data is shared: read it, never change it. None without a readable file."""
+    path = str(Path(folder) / "status.json")
+    stamp = file_stamp(path)
+    if stamp is None:
+        return None
+    with _fleet_status_lock:
+        hit = _FLEET_STATUS.pop(path, None)
+        if hit is not None and hit[0] == stamp:
+            _FLEET_STATUS[path] = hit
+            return hit[1]
+    try:
+        entry = {"data": json.loads(Path(path).read_text(encoding="utf-8"))}
+    except (OSError, ValueError):
+        return None
+    if file_stamp(path) == stamp and stamp_settled(stamp):
+        with _fleet_status_lock:
+            _FLEET_STATUS[path] = (stamp, entry)
+            while len(_FLEET_STATUS) > _FLEET_STATUS_KEEP:
+                del _FLEET_STATUS[next(iter(_FLEET_STATUS))]
+    return entry
 
 
 def fleet_full_probes(folder) -> list[dict]:
@@ -20458,21 +20634,16 @@ def fleet_full_probes(folder) -> list[dict]:
     record keeps only the agent's probe columns (no normalised scores, no image names). [] without one."""
     if not folder:
         return []
-    path = Path(folder) / "status.json"
-    try:
-        st = path.stat()
-        sig = (st.st_mtime_ns, st.st_size)
-        if _STATUS_PROBES.get(str(path), (None,))[0] != sig:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            probes = [p for p in (data.get("probes") if isinstance(data, dict) else None) or []
-                      if isinstance(p, dict) and p.get("step") is not None]
-            _STATUS_PROBES[str(path)] = (sig, probes)
-        return _STATUS_PROBES[str(path)][1]
-    except (OSError, ValueError):
+    entry = _fleet_status_entry(folder)
+    if entry is None:
         return []
+    if "probes" not in entry:
+        data = entry["data"]
+        entry["probes"] = [p for p in (data.get("probes") if isinstance(data, dict) else None) or []
+                           if isinstance(p, dict) and p.get("step") is not None]
+    return entry["probes"]
 
 
-_STATUS_CLOCKS: dict[str, tuple] = {}  # status.json path -> (signature, its clock fields)
 CLOCK_FIELDS = ("clock", "clock_racers", "clock_of")
 
 
@@ -20489,18 +20660,17 @@ def _fleet_status_fields(folder) -> dict:
     file changes; {} without a readable one."""
     if not folder:
         return {}
-    path = Path(folder) / "status.json"
-    try:
-        st = path.stat()
-        sig = (st.st_mtime_ns, st.st_size)
-        if _STATUS_CLOCKS.get(str(path), (None,))[0] != sig:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            fields = ({**{k: data.get(k) for k in CLOCK_FIELDS}, "race_names": history.race_names(data)}
-                      if isinstance(data, dict) else {})
-            _STATUS_CLOCKS[str(path)] = (sig, fields)
-        return _STATUS_CLOCKS[str(path)][1]
-    except (OSError, ValueError, AttributeError, TypeError):
+    entry = _fleet_status_entry(folder)
+    if entry is None:
         return {}
+    if "fields" not in entry:
+        data = entry["data"]
+        try:
+            entry["fields"] = ({**{k: data.get(k) for k in CLOCK_FIELDS}, "race_names": history.race_names(data)}
+                               if isinstance(data, dict) else {})
+        except (AttributeError, TypeError):
+            return {}
+    return entry["fields"]
 
 
 def fleet_probe_entries(folder, probes: list[dict] | None = None, full: bool = False) -> list[dict]:
@@ -20529,13 +20699,14 @@ def fleet_probe_entries(folder, probes: list[dict] | None = None, full: bool = F
     return out
 
 
-_FLEET_SWEEPS: dict[str, tuple] = {}  # folder -> ((status.json, region_sweep.jsonl signatures), sweeps)
+_FLEET_SWEEPS: dict[str, tuple] = {}  # folder -> ((status.json, region_sweep.jsonl signatures), sweeps), least recent first
 
 
 def fleet_sweeps(folder) -> list[dict]:
     """A downloaded run's region sweeps as history.sweep_series gives them ([{"step", "train", "held"}], oldest
     first): the downloaded status.json's sweep history, else its region_sweep.jsonl (the "logs" kind brings both).
-    Cached until either file changes. [] without a folder or without sweeps."""
+    Cached until either file changes (the status.json is the one parse of _fleet_status_entry). [] without a folder or
+    without sweeps."""
     if not folder:
         return []
     folder = Path(folder)
@@ -20550,14 +20721,19 @@ def fleet_sweeps(folder) -> list[dict]:
     key = (sig("status.json"), sig("region_sweep.jsonl"))
     if key == (None, None):
         return []
-    hit = _FLEET_SWEEPS.get(str(folder))
-    if hit is None or hit[0] != key:
-        try:
-            status = json.loads((folder / "status.json").read_text(encoding="utf-8")) if key[0] else {}
-        except (OSError, ValueError):
-            status = {}
-        hit = (key, history.sweep_series(status if isinstance(status, dict) else {}, folder))
-        _FLEET_SWEEPS[str(folder)] = hit
+    with _fleet_status_lock:
+        hit = _FLEET_SWEEPS.pop(str(folder), None)
+        if hit is not None and hit[0] == key:
+            _FLEET_SWEEPS[str(folder)] = hit
+            return hit[1]
+    entry = _fleet_status_entry(folder) if key[0] else None
+    status = entry["data"] if entry is not None else {}
+    hit = (key, history.sweep_series(status if isinstance(status, dict) else {}, folder))
+    if all(k is None or stamp_settled(k) for k in key):
+        with _fleet_status_lock:
+            _FLEET_SWEEPS[str(folder)] = hit
+            while len(_FLEET_SWEEPS) > _FLEET_STATUS_KEEP:
+                del _FLEET_SWEEPS[next(iter(_FLEET_SWEEPS))]
     return hit[1]
 
 
@@ -24636,7 +24812,7 @@ def build_page(local: bool = True):
                                 .tooltip("A step-distilled LoRA used only to render samples and probes, never in "
                                          "training. auto downloads the model's own, at CFG 1: MOSS-Image 12 steps; "
                                          "Krea 2, Qwen-Image 2.1, MiniMax H3, SDXL and Ideogram 4 (a new setup starts "
-                                         "with none) 8 steps; FIBO 2.0 and FLUX.2 Klein 9B 4 steps. The other models "
+                                         "with none) 8 steps; FIBO 2.0 4 steps. The other models "
                                          "have none (Ideogram 4.6 renders in 12 steps at CFG 1 by itself).")
                             path_input(f, "turbo_lora", "Turbo / step-distill LoRA file", "file", "", "w-[30rem]")
                             f.w["turbo_lora"].parent_slot.parent.bind_visibility_from(w["turbo_mode"], "value",
@@ -24760,12 +24936,11 @@ def build_page(local: bool = True):
                              "black-forest-labs/flux-3-image-klein (or its -comfy flux3-image-klein-*.safetensors) as "
                              "the sampling model below and sample 16 steps at CFG 1.").bind_visibility_from(
                             model_view, "state", lambda m: m.family == "flux3_klein")
-                        hint("FLUX.2 Klein 9B: Base samples with vafipas663's turbo LoRA (1.2 GB) at 4 steps, CFG 1. "
-                             "Its author reports static noise above strength 0.5, sometimes needing as low as 0.1: "
-                             "lower the strength if previews come out noisy. Without it, Base samples 20 steps at "
-                             "CFG 3.5; the distilled "
-                             "black-forest-labs/FLUX.2-klein-9B as the sampling model takes 4 steps at CFG 1 and "
-                             "needs no turbo LoRA.").bind_visibility_from(
+                        hint("FLUX.2 Klein 9B: no turbo LoRA. Base samples 20 steps at CFG 3.5 (about 12 s per 1 MP "
+                             "preview on an RTX 5090); the distilled "
+                             "black-forest-labs/FLUX.2-klein-9B as the sampling model below takes 4 steps at CFG 1. "
+                             "A setup saved before 4.170.3 still has 4 steps at CFG 1: raise samples and probes to "
+                             "20 steps, CFG 3.5.").bind_visibility_from(
                             model_view, "state", lambda m: m.family == "flux2_klein")
                         hint("Z-Image: Turbo samples 8 steps at CFG 1, Base 30 steps at CFG 4 with a negative prompt "
                              "(the sampler's shift of 3 is built in). No turbo LoRA applies. Which one it is comes "
@@ -27236,10 +27411,19 @@ def build_page(local: bool = True):
                 loss_chart.options["legend"]["data"] = ["raw", "smoothed"]
                 loss_chart.update()
                 lw_state["sig"] = rw_state["sig"] = None
+                chart_seen.update(st=None, key=None)
                 sample_gallery.set({})
 
+            # what the charts were last drawn from (the status dict, and the settings, run and sidecar it is drawn
+            # with): while it is the same the charts are not built again
+            chart_seen: dict = {"st": None, "key": None}
+
             def poll():
-                update_gpus()
+                on_monitor = current_tab() == "Monitor"  # (the charts and the GPU tiles are drawn for a shown tab only)
+                if on_monitor:
+                    update_gpus()
+                elif time.time() - _gpu_hook_asked["at"] < GPU_HOOK_KEEP_SECONDS or gpu_list_missing():
+                    gpu_stats_cached()  # (keeps the sample the new page's hooks read young, or takes the first one)
                 update_machine()
                 if JOB.job_dir != shown_run["dir"]:
                     shown_run["dir"] = JOB.job_dir
@@ -27270,11 +27454,20 @@ def build_page(local: bool = True):
                 # Steps / Time: the charts' axes, and the points of a Time chart by the run's clock (a race's
                 # losses by the configuration training now, numbered from its own step)
                 mode = x_mode.value
+                # the charts are built again when what they draw changed: the status (the same dict while its file is
+                # unchanged), a setting, the run, the clarity sidecar, the page's look; and only on the shown tab
+                # (they are drawn when it is shown). A status or sidecar written a moment ago may change again
+                # unseen: it is drawn.
+                side = file_stamp(Path(JOB.job_dir) / rz_clarity.SIDECAR) if JOB.job_dir is not None else None
+                chart_key = (mode, float(smoothing.value), str(JOB.job_dir), side, bool(look["light"]))
+                redraw = on_monitor and (chart_seen["st"] is not st or chart_seen["key"] != chart_key
+                                         or (side is not None and not stamp_settled(side)))
                 clk = pick_clock(st) if mode == "time" else None
-                time_left.clear()
-                for chart in (probe_chart, loss_chart, grad_chart, lr_chart, face_chart, rs_gap_chart, race_held_chart,
-                              *(c for _, c in rs_region.values())):
-                    apply_x_mode(chart, mode)
+                if redraw:
+                    time_left.clear()
+                    for chart in (probe_chart, loss_chart, grad_chart, lr_chart, face_chart, rs_gap_chart,
+                                  race_held_chart, *(c for _, c in rs_region.values())):
+                        apply_x_mode(chart, mode)
 
                 def tm(pts: list) -> list:
                     return trainclock.remap(pts, clk) if mode == "time" else pts
@@ -27327,9 +27520,10 @@ def build_page(local: bool = True):
                     job_bar.props(remove="indeterminate")
                     job_bar.value = (step / total) if total else 0
                 job_bar.props(f"color={'primary' if running else 'warning' if st.get('error') else 'positive' if st.get('done') else 'grey-6'}")
-                update_lr_chart(st)
+                if redraw:
+                    update_lr_chart(st)
                 losses = st.get("losses") or []
-                if losses:
+                if losses and redraw:
                     race_own = mode == "time" and st.get("clock_racers") and isinstance(st.get("race_step"), int)
                     lstep = st["race_step"] if race_own else step
                     # a race's status step counts every configuration's steps: without race_step the losses cannot be
@@ -27370,54 +27564,56 @@ def build_page(local: bool = True):
                 fscores = st.get("face_scores") or []
                 if fscores:
                     face_exp.visible = True
-                    by_prompt: dict[int, list] = {}
-                    per_step: dict[int, dict[str, list]] = {}
                     normalized = any(sc.get("combined_norm") is not None for sc in fscores)  # else raw (older runs)
                     nz = lambda sc, nk, rk: sc.get(nk) if normalized else sc.get(rk)  # noqa: E731
-
-                    for sc in fscores:
-                        comb = nz(sc, "combined_norm", "combined_percent")
-                        if comb is not None:
-                            by_prompt.setdefault(sc["prompt_index"], []).append([sc["step"], round(comb, 1)])
-                        d_ = per_step.setdefault(sc["step"], {"face": [], "body": [], "combined": []})
-                        if nz(sc, "face_norm", "percent") is not None:
-                            d_["face"].append(nz(sc, "face_norm", "percent"))
-                        if nz(sc, "body_norm", "body_percent") is not None:
-                            d_["body"].append(nz(sc, "body_norm", "body_percent"))
-                        if comb is not None:
-                            d_["combined"].append(comb)
-                    series = []
-                    for key, color, style in (("combined", "#F59E0B", {"width": 3}), ("face", "#FF3B30", {"width": 2}),
-                                              ("body", "#F4F4F5", {"width": 2, "type": "dashed"})):
-                        pts = [[stp, round(sum(v[key]) / len(v[key]), 1)] for stp, v in sorted(per_step.items()) if v[key]]
-                        if pts:
-                            series.append(_line(f"mean {key}", color, lineStyle=style, showSymbol=True, symbolSize=4,
-                                                data=pts))
-                    series += [_line(f"prompt {k + 1}", CHART_COLORS[(k + 3) % len(CHART_COLORS)],
-                                     lineStyle={"width": 1, "opacity": 0.45}, data=v)
-                               for k, v in sorted(by_prompt.items())]
                     ref_sim = st.get("face_ref_similarity")
-                    if series and (normalized or ref_sim is not None):
-                        xs = [pt[0] for v in by_prompt.values() for pt in v] or [0, 1]
-                        level = 100.0 if normalized else ref_sim * 100  # normalized: the references are 100 as such
-                        series.append(_line("your references" if normalized else "face reference self-similarity",
-                                            "#34D399", lineStyle={"type": "dashed", "width": 1},
-                                            data=[[min(xs), level], [max(xs), level]]))
-                    face_left: dict = {}
-                    time_left["face"] = face_left
-                    if mode == "time":
-                        if st.get("clock_racers"):  # the scores do not say which configuration's samples they are
-                            if series:
-                                _leave(face_left, "race_identity", "this run")
-                            series = []
-                        else:
-                            moved = remap_series(series, clk, flat=("your references",
-                                                                    "face reference self-similarity"))
-                            no_clock_left(bool(series) and not any(sr["data"] for sr in moved), face_left)
-                            series = [sr for sr in moved if sr["data"]]
-                    face_chart.options["legend"]["data"] = [sr["name"] for sr in series]
-                    face_chart.options["series"] = series
-                    face_chart.update()
+                    if redraw:
+                        by_prompt: dict[int, list] = {}
+                        per_step: dict[int, dict[str, list]] = {}
+                        for sc in fscores:
+                            comb = nz(sc, "combined_norm", "combined_percent")
+                            if comb is not None:
+                                by_prompt.setdefault(sc["prompt_index"], []).append([sc["step"], round(comb, 1)])
+                            d_ = per_step.setdefault(sc["step"], {"face": [], "body": [], "combined": []})
+                            if nz(sc, "face_norm", "percent") is not None:
+                                d_["face"].append(nz(sc, "face_norm", "percent"))
+                            if nz(sc, "body_norm", "body_percent") is not None:
+                                d_["body"].append(nz(sc, "body_norm", "body_percent"))
+                            if comb is not None:
+                                d_["combined"].append(comb)
+                        series = []
+                        for key, color, style in (("combined", "#F59E0B", {"width": 3}),
+                                                  ("face", "#FF3B30", {"width": 2}),
+                                                  ("body", "#F4F4F5", {"width": 2, "type": "dashed"})):
+                            pts = [[stp, round(sum(v[key]) / len(v[key]), 1)]
+                                   for stp, v in sorted(per_step.items()) if v[key]]
+                            if pts:
+                                series.append(_line(f"mean {key}", color, lineStyle=style, showSymbol=True,
+                                                    symbolSize=4, data=pts))
+                        series += [_line(f"prompt {k + 1}", CHART_COLORS[(k + 3) % len(CHART_COLORS)],
+                                         lineStyle={"width": 1, "opacity": 0.45}, data=v)
+                                   for k, v in sorted(by_prompt.items())]
+                        if series and (normalized or ref_sim is not None):
+                            xs = [pt[0] for v in by_prompt.values() for pt in v] or [0, 1]
+                            level = 100.0 if normalized else ref_sim * 100  # normalized: the references are 100 as such
+                            series.append(_line("your references" if normalized else "face reference self-similarity",
+                                                "#34D399", lineStyle={"type": "dashed", "width": 1},
+                                                data=[[min(xs), level], [max(xs), level]]))
+                        face_left: dict = {}
+                        time_left["face"] = face_left
+                        if mode == "time":
+                            if st.get("clock_racers"):  # the scores do not say which configuration's samples they are
+                                if series:
+                                    _leave(face_left, "race_identity", "this run")
+                                series = []
+                            else:
+                                moved = remap_series(series, clk, flat=("your references",
+                                                                        "face reference self-similarity"))
+                                no_clock_left(bool(series) and not any(sr["data"] for sr in moved), face_left)
+                                series = [sr for sr in moved if sr["data"]]
+                        face_chart.options["legend"]["data"] = [sr["name"] for sr in series]
+                        face_chart.options["series"] = series
+                        face_chart.update()
                     latest_step = max(sc["step"] for sc in fscores)
                     latest = [sc for sc in fscores if sc["step"] == latest_step]
                     fv = [nz(sc, "face_norm", "percent") for sc in latest if nz(sc, "face_norm", "percent") is not None]
@@ -27470,7 +27666,8 @@ def build_page(local: bool = True):
                 if ba:  # the block audit's latest line (report only), by the region sweep's
                     rw_exp.visible = True
                     ba_label.text = f"Block audit at step {ba.get('step')}: {ba.get('line') or ''}"
-                paint_region_sweep(st)
+                if on_monitor:  # (its charts and held-out photos; it repaints only when its own signature changed)
+                    paint_region_sweep(st)
                 dup_note = near_duplicate_note(st.get("near_duplicates"))
                 near_dup_label.visible = bool(dup_note)
                 near_dup_label.text = dup_note
@@ -27547,7 +27744,8 @@ def build_page(local: bool = True):
                     probe_view["probes"], probe_view["names"] = probes, (rc or {}).get("names") or []
                     probe_view["st"] = st
                     race_chips_row.visible = bool(probe_view["names"])
-                    draw_probe_chart()
+                    if redraw:
+                        draw_probe_chart()
                     has_clarity = clarity_has(probes)
                     # the Clarity chart shows once there are numbers; the measure button for a finished run without
                     clarity_box.visible = has_clarity or not running
@@ -27612,6 +27810,8 @@ def build_page(local: bool = True):
                 states = list(st.get("states") or [])
                 saved_label.text = "Training states:\n" + "\n".join(states) if states else ""
                 update_log()
+                if redraw:
+                    chart_seen.update(st=st, key=chart_key)
 
             ui.timer(2.0, while_connected(poll))
 
@@ -27628,7 +27828,8 @@ def build_page(local: bool = True):
         # ------------------------------------------------------------ Previous Runs
         with ui.tab_panel(tab_history):
             with ui.column().classes("rz-page gap-4 rz-history"):
-                build_history_tab(charts, f, goto=goto)
+                history_refresh = build_history_tab(charts, f, goto=goto,
+                                                    is_visible=lambda: current_tab() == "Previous Runs")
 
         # ------------------------------------------------------------ Test LoRAs
         with ui.tab_panel(tab_loratest):
@@ -27819,7 +28020,18 @@ def build_page(local: bool = True):
         if name in tab_names:
             tabs.value = name
 
+    async def monitor_shown(_) -> None:
+        """The Monitor was opened: its charts and tiles are drawn at once (a poll leaves them while it is hidden)."""
+        if current_tab() != "Monitor":
+            return
+        poll()
+        await asyncio.sleep(0.4)  # (the GPU sample the poll asked for is taken in the background)
+        if current_tab() == "Monitor":
+            update_gpus()
+
     tabs.on_value_change(remember_tab)
+    tabs.on_value_change(monitor_shown)
+    tabs.on_value_change(lambda _: history_refresh() if current_tab() == "Previous Runs" else None)
     ui.timer(0.05, restore_tab, once=True)
     if vast_ui is not None:
         # the Rent GPUs tab is drawn when first opened; the chip and the tab follow the shared account snapshot
@@ -28754,10 +28966,10 @@ The wizard suggests Fizgig's full-model recipe: rank 16, alpha 16, learning rate
 blocks. Fizgig finds style and composition mostly in blocks 0-9 and identity in 9-24. q, k and v are one fused layer, and
 a single block fuses its attention and feed-forward projections, so those target groups overlap there.
 
-Previews on Base use vafipas663's turbo LoRA (extracted from the distilled model, 1.2 GB) at 4 steps, CFG 1, strength 1.
-Its author reports static noise above strength 0.5, sometimes needing as low as 0.1: lower it if previews are noisy. Turn it off
-for Base's own 20 steps at CFG 3.5, or set the distilled black-forest-labs/FLUX.2-klein-9B as the sampling model, which
-needs no turbo LoRA (4 steps, CFG 1). LoRAs are saved under BFL's module
+Previews on Base take 20 steps at CFG 3.5, without a turbo LoRA (about 12 seconds per 1 MP picture on an RTX 5090). For
+quicker ones, set the distilled black-forest-labs/FLUX.2-klein-9B as the sampling model (4 steps, CFG 1). Before 4.170.3
+Auto used a turbo LoRA that turned every preview into scraps: a setup saved then still has its 4 steps at CFG 1, so set
+samples and probes to 20 steps, CFG 3.5. LoRAs are saved under BFL's module
 names (`diffusion_model.<module>.lora_A / lora_B`, the alpha folded in), the layout ai-toolkit writes, which ComfyUI's
 Load LoRA node reads for Base and the distilled model and diffusers' Flux2KleinPipeline converts. The FLUX
 Non-Commercial License covers non-commercial use: read it before you share or sell a LoRA.
@@ -29406,7 +29618,7 @@ def new_ui_hooks():
                  tk_dialog=lambda kind, initial="": tk_dialog(kind, initial), native_dialogs=HAS_DISPLAY,
                  comfy_settings_path=ROOT / ".rulz_settings.json",
                  pair_conflicts=lambda p: pair_conflicts(p), keep_both_pair_targets=lambda p: keep_both_pair_targets(p),
-                 replace_pair=lambda p: replace_pair(p), gpu_stats=lambda: gpu_stats_cached(),
+                 replace_pair=lambda p: replace_pair(p), gpu_stats=lambda: gpu_stats_for_hooks(),
                  comfy_detect=comfy_detect,
                  # ---- phase 3 release 2, stage 3 (Train)
                  classic_file=lambda: FORM_FILE, classic_write=lambda text: save_form_state(text), app_root=ROOT,

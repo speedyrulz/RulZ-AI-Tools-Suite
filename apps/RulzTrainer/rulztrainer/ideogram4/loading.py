@@ -44,6 +44,8 @@ import torch
 
 from ..config import TrainConfig
 from ..downloads import component_ready
+from ..familycommon import auto_quant, pad_rows
+from ..familycommon import gpu_gb as _gpu_gb
 from ..moss import loading as moss_loading
 from ..moss import single_file as sf
 from . import prompts
@@ -120,16 +122,6 @@ LATENT_SCALE = (
 )
 
 
-def is_ideogram4_dir(model_dir: Path) -> bool:
-    cfg = Path(model_dir) / "transformer" / "config.json"
-    if not cfg.is_file():
-        return False
-    try:
-        return json.loads(cfg.read_text(encoding="utf-8")).get("_class_name") in TRANSFORMER_CLASSES
-    except (OSError, ValueError):
-        return False
-
-
 def _index_has_reference_weights(directory: Path) -> bool:
     """Does a transformer folder's shard index (or, for a single file, its header) hold ref_latent_proj.weight?"""
     index = directory / "diffusion_pytorch_model.safetensors.index.json"
@@ -158,28 +150,12 @@ def dir_family(model_dir: Path) -> str | None:
     return None
 
 
-def _gpu_gb(device) -> float:
-    dev = torch.device(device)
-    return torch.cuda.get_device_properties(dev.index or 0).total_memory / 2**30
-
-
 def resolve_quant(quant: str, devices) -> str:
     """`auto`: bf16 from 30 GB (a 32 GB card), int8_convrot from 15 GB (a 16 GB one), else nvfp4, counting the memory
     of every GPU the model is split over. A model loaded on the CPU (a sampling model) is sized for the smallest GPU,
     where it will run."""
-    if quant != "auto" or not torch.cuda.is_available():
-        return "none" if quant == "auto" else quant
-    devices = [devices] if isinstance(devices, (str, torch.device)) else list(devices)
-    gpus = [d for d in devices if torch.device(d).type == "cuda"]
-    if gpus:
-        total, where = sum(_gpu_gb(d) for d in gpus), "+".join(str(d) for d in gpus)
-    else:
-        total = min(_gpu_gb(f"cuda:{i}") for i in range(torch.cuda.device_count()))
-        where = "the smallest GPU"
-    fmt = "none" if total >= AUTO_BF16_FROM_GB else "int8_convrot" if total >= AUTO_INT8_FROM_GB else "nvfp4"
-    if fmt != "none":
-        log.info("Ideogram 4 transformer: auto quantization -> %s for %.0f GB (%s)", fmt, total, where)
-    return fmt
+    return auto_quant(quant, devices, AUTO_BF16_FROM_GB, AUTO_INT8_FROM_GB, "int8_convrot", "Ideogram 4 transformer",
+                      _gpu_gb)
 
 
 def resolve_model_dir(model_path: str, models_dir: str = "models", download: bool = True,
@@ -357,13 +333,7 @@ def prompt_tokens(tokenizer, prompt: str, max_length: int = 1024, family: str = 
 def pad_embeds(rows: list[torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
     """[S_i, 53248] rows -> [B, S, 53248] (right-padded with zeros) and a [B, S] bool mask of the real tokens. Rows
     may be empty (the unconditional prompt)."""
-    length = max(r.shape[0] for r in rows)
-    embeds = rows[0].new_zeros(len(rows), length, rows[0].shape[-1])
-    mask = torch.zeros(len(rows), length, dtype=torch.bool)
-    for i, r in enumerate(rows):
-        embeds[i, : r.shape[0]] = r
-        mask[i, : r.shape[0]] = True
-    return embeds, mask
+    return pad_rows(rows)
 
 
 # ---------------------------------------------------------------- VAE (Flux2), Ideogram's latent layout

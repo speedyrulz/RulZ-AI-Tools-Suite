@@ -139,7 +139,7 @@ def _take_dates(group: str, names, keep=()) -> tuple[str, list[DateTerm]]:
     cuts: list[tuple[int, int]] = []
     # Full names win: a date word inside a person's whole (several-word) name, "Mary June", belongs to the name.
     protected: list[tuple[int, int]] = list(keep)
-    for name in sorted((n for n in names if " " in n), key=len, reverse=True):
+    for name in sorted(_maybe_in(group, [n for n in names if " " in n]), key=len, reverse=True):
         pat = re.compile(r"(?<!\w)" + r"\s+".join(map(re.escape, name.split())) + r"(?!\w)", re.IGNORECASE)
         protected += [m.span() for m in pat.finditer(group)]
 
@@ -236,6 +236,35 @@ def search(db: Database, text: str, extra_conditions: list[str] | None = None, t
     return found
 
 
+class _Asked:
+    """The library during one search: each of these questions about it is asked once. The sets are shared, so nothing
+    may change them."""
+
+    def __init__(self, db: Database):
+        self._db, self._answers = db, {}
+
+    def __getattr__(self, name):
+        return getattr(self._db, name)
+
+    def _once(self, name: str, *args):
+        key = (name, *(tuple(a) if isinstance(a, list) else a for a in args))
+        if key not in self._answers:
+            self._answers[key] = getattr(self._db, name)(*args)
+        return self._answers[key]
+
+    def ai_tag_matches(self, text):
+        return self._once("ai_tag_matches", text)
+
+    def ai_search_id(self, text):
+        return self._once("ai_search_id", text)
+
+    def ai_answered(self, search_id):
+        return self._once("ai_answered", search_id)
+
+    def search_faces(self, person_ids, conditions):
+        return self._once("search_faces", person_ids, conditions)
+
+
 def _search(db: Database, text: str, extra_conditions: list[str] | None = None,
             today: date | None = None, places_limit: int | None = None) -> SearchResult:
     """The photos a search text finds. ``places_limit``: when the text needs the places of photos and more positions
@@ -245,13 +274,14 @@ def _search(db: Database, text: str, extra_conditions: list[str] | None = None,
     if not text.strip() and not extra:
         return SearchResult(None)
     today = today or current_date()
-    people = [p for p in db.people(include_hidden=True) if p.name]
+    people = db.named_people()
+    library, db = db, _Asked(db)
     by_name: dict[str, list[int]] = {}
     for p in people:
         by_name.setdefault(_norm(p.name), []).append(p.id)
     album_names, text = _take_albums(text)
     place_names, text = _take_places(text)
-    finder = places.for_search(db, places_limit)  # None: no photo has a position, or the place list is missing
+    finder = places.for_search(library, places_limit)  # None: no photo has a position, or the place list is missing
     groups = _groups(text, lambda g: _quoted(g) is not None or _norm(g) in by_name
                      or db.ai_search_id(g) is not None or bool(db.ai_tag_matches(g))
                      or (finder is not None and _SPLITTERS.search(g) is not None and finder.exact(g) is not None),
@@ -410,7 +440,7 @@ def _search(db: Database, text: str, extra_conditions: list[str] | None = None,
                 return None
         # (An AI search or tag with the name in it comes first, as for any whole group.)
         full_names = [n for n in by_name if " " in n] if _ai_photos(db, g) is None else []
-        for full in sorted(full_names, key=len, reverse=True):
+        for full in sorted(_maybe_in(g, full_names), key=len, reverse=True):
             for a, b in _name_spans(g, [full]):  # "Mad Max smiling": the "mad" is his name, not an expression
                 rest, conds, _ = attributes.parse_group(g[:a] + " " + g[b:])
                 if not rest:
@@ -522,10 +552,20 @@ def _not_a_place_word(text: str, key: str) -> bool:
     return not name or bool(conds)
 
 
+def _maybe_in(text: str, names: list[str]) -> list[str]:
+    """The names whose words are all somewhere in the text: only those are worth a pattern. (Making one for every
+    person, several times per search, took longer than the search once there were more than Python keeps, 512.) Text
+    or a name that isn't plain ASCII always goes to the pattern: ignoring case can match other letters there."""
+    if not text.isascii():
+        return list(names)
+    low = text.lower()
+    return [n for n in names if not n.isascii() or all(w in low for w in n.lower().split())]
+
+
 def _name_spans(text: str, full_names) -> list[tuple[int, int]]:
     """Where in the text a person's whole (several-word) name stands: its words are not a place."""
     out = []
-    for name in sorted(full_names, key=len, reverse=True):
+    for name in sorted(_maybe_in(text, full_names), key=len, reverse=True):
         pat = re.compile(r"(?<!\w)" + r"\s+".join(map(re.escape, name.split())) + r"(?!\w)", re.IGNORECASE)
         out += [m.span() for m in pat.finditer(text)]
     return out

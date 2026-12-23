@@ -11,9 +11,7 @@ from __future__ import annotations
 
 from . import regionwatch
 
-DEFAULT_WEIGHT = 9.0  # Fizgig FACE_BOOST
 AREAS = ("face", "hair", "skin")  # what can be boosted (regionwatch.REGIONS that belong to the person)
-DEFAULT_AREAS = "face,hair"  # Fizgig's default, "Face and hair"
 MIN_MP = 0.75  # Fizgig BOOST_MIN_MP (megapixels of 1e6 pixels): under it a small face is a patch or two wide
 UNSET_EPOCHS = 12  # Fizgig: a window with no epoch limit still splits into 12 equal stretches
 

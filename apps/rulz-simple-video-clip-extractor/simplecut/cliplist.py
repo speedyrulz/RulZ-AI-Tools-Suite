@@ -15,6 +15,7 @@ import os
 import time
 from collections import deque
 from dataclasses import dataclass, replace
+from operator import is_
 
 import numpy as np
 from PySide6.QtCore import QObject, Qt, Signal
@@ -323,7 +324,7 @@ class ClipList:
                     "clips": [e.to_dict() for e in self.entries]}
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f)
+                f.write(json.dumps(data))   # (not json.dump: its pure-Python encoder is 5 times slower)
             os.replace(tmp, path)   # (never a half-written list)
             return True
         except (OSError, TypeError, ValueError) as e:   # (the batch saves between clips: it must go on)
@@ -418,16 +419,33 @@ def entry_settings(info: VideoInfo, e: ClipEntry, base: ExportSettings, allow_lo
     return s
 
 
+def shared_repair(prev, info: VideoInfo, e: ClipEntry, rx):
+    """(repair export to use, what to pass as `prev` for the next clip). The previous clip's repair export
+    in place of rx when it does exactly the same, or a new one on its pipeline when only the
+    clip's own rotation or flip differs. Either way its remap tables are built only once."""
+    if rx is None:
+        return None, None
+    key = (json.dumps(e._repair_dict(), sort_keys=True), info.width, info.height, info.rotation)
+    if prev is not None and prev[0] == key:
+        old = prev[1]
+        if (old.rotation, old.flip) == (rx.rotation, rx.flip):
+            return old, prev
+        rx = RepairExport(old.state, rx.rotation, rx.flip, rx.source_rotation, rx.coded_size)
+    return rx, (key, rx)
+
+
 def entry_output_path(info: VideoInfo, e: ClipEntry, s: ExportSettings, out_dir: str | None) -> str:
     return unique_path(default_output_path(info, e.start, e.end, s.mode, out_dir, cropped=e.crop is not None,
                                            repaired=s.repair is not None, rotation=e.rotation))
 
 
-def _remove(path: str):
-    try:
-        os.remove(path)
-    except OSError:
-        pass
+def _remove(path: str | None):
+    """Delete a file, if there is one."""
+    if path:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
 
 
 # ------------------------------------------------------------------ batch
@@ -519,23 +537,6 @@ class BatchExport(QObject):
         if not it.clips.save() and not self.save_error:
             self.save_error = it.clips.save_error or "the clip list could not be saved"
 
-    def _shared_repair(self, info: VideoInfo, e: ClipEntry, rx):
-        """The previous clip's repair export in place of rx when it does exactly the same (same
-        settings, frame size and orientation), or a new one on its pipeline when only the
-        clip's own rotation or flip differs. Either way its remap tables are built only once."""
-        if rx is None:
-            self._repair_reuse = None
-            return None
-        key = (json.dumps(e._repair_dict(), sort_keys=True), info.width, info.height, info.rotation)
-        prev = self._repair_reuse
-        if prev is not None and prev[0] == key:
-            old = prev[1]
-            if (old.rotation, old.flip) == (rx.rotation, rx.flip):
-                return old
-            rx = RepairExport(old.state, rx.rotation, rx.flip, rx.source_rotation, rx.coded_size)
-        self._repair_reuse = (key, rx)
-        return rx
-
     def _next(self):
         while self._queue:
             it = self._item = self._queue.popleft()
@@ -547,7 +548,7 @@ class BatchExport(QObject):
                 if it.clips.stamp is not None and not it.clips.matches_file():
                     raise ValueError("The source video was changed or replaced since the clip was added.")
                 s = entry_settings(it.info, e, it.base, it.allow_lossless)
-                s.repair = self._shared_repair(it.info, e, s.repair)
+                s.repair, self._repair_reuse = shared_repair(self._repair_reuse, it.info, e, s.repair)
                 out = entry_output_path(it.info, e, s, it.out_dir)
                 self._job = make_export_job(it.info, e.start, e.end, out, s, self)
             except Exception as err:  # noqa: BLE001 - whatever stops one clip must not stop the rest
@@ -637,6 +638,7 @@ class ClipListPanel(QFrame):
         self.setFixedWidth(380)
         self._entries: list[ClipEntry] = []
         self._t0 = 0.0
+        self._shown: list[tuple] = []   # _state() of each row as its status column shows it
 
         self.title = QLabel("Clip list")
         self.title.setObjectName("accent")
@@ -685,6 +687,10 @@ class ClipListPanel(QFrame):
 
     def set_clips(self, entries: list[ClipEntry], t0: float = 0.0):
         """Show these entries; times are listed from t0, the video's first frame."""
+        if t0 == self._t0 and len(entries) == len(self._entries) and all(map(is_, entries, self._entries)):
+            self.update_status()   # (the same clips: only their statuses can have changed)
+            self._show_title()
+            return
         keep = {id(e) for e in self.selected()}
         self._entries, self._t0 = list(entries), t0
         self.tree.blockSignals(True)
@@ -700,18 +706,28 @@ class ClipListPanel(QFrame):
             if id(e) in keep:
                 item.setSelected(True)
         self.tree.blockSignals(False)
+        self._shown = [self._state(e) for e in self._entries]
+        self._show_title()
+        self._update_buttons()
+
+    def _show_title(self):
         waiting = sum(1 for e in self._entries if e.status != DONE)
         self.title.setText(f"Clip list   {len(self._entries)} clip{'s' if len(self._entries) != 1 else ''}"
                            + (f", {waiting} to export" if waiting else ", all saved"))
-        self._update_buttons()
 
     def update_status(self):
         """Refresh the status column only (an export moved on); the rows stay as they are."""
         for i, e in enumerate(self._entries):
-            item = self.tree.topLevelItem(i)
-            if item is not None:
-                self._show_status(item, e)
+            state = self._state(e)
+            if self._shown[i] != state:
+                self._show_status(self.tree.topLevelItem(i), e)
+                self._shown[i] = state
         self._update_buttons()
+
+    @staticmethod
+    def _state(e: ClipEntry) -> tuple:
+        """Everything _show_status() draws from."""
+        return e.status, int(e.progress * 100) if e.status == RUNNING else 0, e.out_path, e.error, theme.mode()
 
     def _show_status(self, item: QTreeWidgetItem, e: ClipEntry):
         text = STATUS_TEXT.get(e.status, e.status)
@@ -761,6 +777,7 @@ class ClipListPanel(QFrame):
         a_remove = m.addAction("Remove")
         a_remove.setEnabled(any(e.status != RUNNING for e in sel))
         chosen = m.exec(self.tree.viewport().mapToGlobal(pos))
+        m.deleteLater()   # (its parent, the panel, would keep every menu ever opened)
         if chosen is a_go:
             if clicked is not None:
                 self.goRequested.emit(clicked)

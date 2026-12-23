@@ -702,6 +702,11 @@ def _retry_passing_errors(db: Database) -> None:
         db.set_setting("passing_errors_retried", 1)
 
 
+def _away(db: Database) -> set[int]:
+    """The library folders that can't be reached now (a drive or share that is away)."""
+    return {f["id"] for f in db.folders() if not os.path.isdir(f["path"])}
+
+
 def process_pending(db: Database, progress: Progress, changed: Callable[[], None],
                     should_stop: Callable[[], bool], engine_factory: Callable[[], FaceEngine] = FaceEngine,
                     rewritten: Rewritten | None = None) -> int:
@@ -709,8 +714,10 @@ def process_pending(db: Database, progress: Progress, changed: Callable[[], None
     crops were (re)written, so the UI can drop stale cached copies: an edited photo keeps its id, and
     SQLite hands a deleted face's id to the next new face."""
     _retry_passing_errors(db)
-    pending = db.q("SELECT id, path, mtime, width, height FROM photos WHERE faces_done=0 AND kind=0 "
-                   f"AND id NOT IN ({recycle.HELD}) ORDER BY id")
+    away = _away(db)
+    pending = [r for r in db.q("SELECT id, folder_id, path, mtime, width, height FROM photos WHERE faces_done=0 "
+                               f"AND kind=0 AND id NOT IN ({recycle.HELD}) ORDER BY id")
+               if r["folder_id"] not in away]
     total = len(pending)
     if not total:
         return 0
@@ -795,12 +802,17 @@ def backfill_attributes(db: Database, engine: FaceEngine | Callable[[], FaceEngi
     """
     if not db.one("SELECT 1 FROM faces WHERE attrs_done=0 OR body_done=0 LIMIT 1"):
         return 0
+    away = _away(db)
+    if all(r[0] in away for r in db.q("SELECT DISTINCT p.folder_id FROM photos p JOIN faces f ON f.photo_id=p.id "
+                                      "WHERE (f.attrs_done=0 OR f.body_done=0) AND p.kind=0")):
+        return 0  # before the models are loaded
     if not isinstance(engine, FaceEngine) and callable(engine):
         engine = engine()
     want_body = engine.body is not None
     pending = "f.attrs_done=0" + (" OR f.body_done=0" if want_body else "")
-    rows = db.q(f"SELECT DISTINCT p.id, p.path FROM photos p JOIN faces f ON f.photo_id=p.id "
-                f"WHERE ({pending}) AND p.kind=0 AND p.id NOT IN ({recycle.HELD}) ORDER BY p.id")
+    rows = [r for r in db.q(f"SELECT DISTINCT p.id, p.folder_id, p.path FROM photos p JOIN faces f ON f.photo_id=p.id "
+                            f"WHERE ({pending}) AND p.kind=0 AND p.id NOT IN ({recycle.HELD}) ORDER BY p.id")
+            if r["folder_id"] not in away]
     total = len(rows)
     last_notify = time.monotonic()
     for n, row in enumerate(rows, 1):
@@ -856,7 +868,7 @@ def backfill_meta(db: Database, progress: Progress, changed: Callable[[], None],
     photo was taken, and a date before 1901. Each file is decoded once, on a few threads; the results are saved in
     small batches, so a stopped scan goes on from there. Nothing is saved for a file that isn't the one the row is
     about (the next scan sees the change), or that can't be read now (it is tried again)."""
-    away = {f["id"] for f in db.folders() if not os.path.isdir(f["path"])}
+    away = _away(db)
     rows = [r for r in db.q("SELECT id, folder_id, path, size, mtime FROM photos WHERE faces_done=1 AND meta_done=0 "
                             f"AND kind=0 AND error IS NULL AND id NOT IN ({recycle.HELD}) ORDER BY id")
             if r["folder_id"] not in away]
@@ -967,7 +979,7 @@ def _as_known(row) -> tuple | None:
 
 def _videos_todo(db: Database, where: str, order: str) -> list:
     """The videos a pass has to do, without those on a drive that is away."""
-    away = {f["id"] for f in db.folders() if not os.path.isdir(f["path"])}
+    away = _away(db)
     return [r for r in db.q("SELECT id, folder_id, path, size, mtime, fp, duration_ms FROM photos WHERE kind=1 AND "
                             f"{where} AND error IS NULL AND id NOT IN ({recycle.HELD}) ORDER BY {order}")
             if r["folder_id"] not in away]

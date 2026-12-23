@@ -329,8 +329,6 @@ export { pressOutcome }
 
 // ---------------------------------------------------------------- targets
 
-export interface TargetGate extends Gate { label: string }
-
 /** Whether an instance can be picked from this browser: a stopped one needs this PC. */
 export function instanceGate(i: SendTargetInstance, local: boolean): Gate {
   if (!i.selectable) return { disabled: true, reason: i.why || 'This instance cannot take a send now.' }

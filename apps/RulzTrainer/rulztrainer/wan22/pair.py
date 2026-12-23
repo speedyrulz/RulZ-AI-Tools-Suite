@@ -22,7 +22,6 @@ forward, the sampler's CFG choice and the trainer's sigma ranges."""
 from __future__ import annotations
 
 import contextlib
-import math
 
 import torch
 from torch import nn
@@ -255,10 +254,3 @@ class WanExpertPair(nn.Module):
 def lightning_steps_note(sigmas, boundary: float) -> str:
     """"high, high, low, low": which expert each step of a schedule runs (the log line of a Lightning sampler)."""
     return ", ".join(expert_of_sigma(float(s), boundary) for s in list(sigmas)[:-1])
-
-
-def check_boundary(boundary: float) -> float:
-    b = float(boundary)
-    if not (0.0 < b < 1.0) or math.isnan(b):
-        raise ValueError(f"expert boundary must be between 0 and 1, got {boundary}")
-    return b

@@ -19,7 +19,7 @@ import cv2
 import numpy as np
 from PySide6.QtCore import QObject, Qt, Signal
 
-from ..export import ExportSettings, build_piped_commands, command_cwd, command_text, output_rate
+from ..export import GPU_RETRY_NOTE, ExportSettings, build_piped_commands, command_cwd, command_text, output_rate
 from ..probe import VideoInfo
 from .pipeline import RepairState, fit_size, orient, oriented_size
 
@@ -246,7 +246,7 @@ class PipedExportJob(QObject):
                 # (no CUDA device, a format NVDEC can't take); other failures would just repeat.
                 if not (decoder_failed and frames == 0) or i + 1 == len(self.attempts):
                     break
-                notes = ["(the GPU-decoding attempt failed; this log is from the retry that decodes on the CPU)"]
+                notes = [GPU_RETRY_NOTE]
                 self._progress_q.emit(0.0)
         except Exception:  # noqa: BLE001 - reported in the export's error box
             ok, log = False, traceback.format_exc()

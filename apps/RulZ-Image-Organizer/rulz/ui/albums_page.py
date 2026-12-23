@@ -7,7 +7,7 @@ from PySide6.QtWidgets import QHBoxLayout, QMenu, QPushButton, QStackedWidget, Q
 from .. import config
 from ..db import AlbumNameTaken
 from . import dialogs, theme
-from .common import SelectionBar, button, ctx_items, label, menu_action, month_sections, plural
+from .common import SelectionBar, button, ctx_items, label, menu_action, month_sections, plural, show_menu
 from .tilegrid import Section, Tile, TileGrid
 
 
@@ -45,6 +45,7 @@ class AlbumsOverview(QWidget):
     def __init__(self, ctx, owner: AlbumsPage):
         super().__init__()
         self.ctx, self.owner = ctx, owner
+        self._shown = None  # the data version currently in the grid
         self.setObjectName("Page")
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -70,6 +71,9 @@ class AlbumsOverview(QWidget):
         lay.addWidget(self.grid, 1)
 
     def refresh(self):
+        version = self.ctx.data_version
+        if version == self._shown:
+            return
         albums = self.ctx.db.albums()
         self.grid.set_sections([Section(None, [
             Tile(key=a.id, image=config.thumb_file(a.cover_photo_id) if a.cover_photo_id else "",
@@ -79,6 +83,7 @@ class AlbumsOverview(QWidget):
         self.count.setText(plural(len(albums), "album") if albums else "")
         self.grid.set_empty("No albums yet",
                             "Click New album, or select photos on the Photos page and choose Add to album.")
+        self._shown = version
 
     def new_album(self):
         db = self.ctx.db
@@ -98,7 +103,7 @@ class AlbumsOverview(QWidget):
         menu_action(m, "show", "Open", lambda: self.owner.open_album(tile.key))
         menu_action(m, "edit", "Rename…", lambda: self.owner.detail.rename(tile.key))
         menu_action(m, "delete", "Delete album…", lambda: self.owner.detail.delete(tile.key))
-        m.exec(pos)
+        show_menu(m, pos)
 
 
 class AlbumPage(QWidget):
@@ -262,4 +267,4 @@ class AlbumPage(QWidget):
         m.addSeparator()
         menu_action(m, "star", "Use as album cover", self._use_as_cover).setEnabled(len(picked) == 1)
         menu_action(m, "close", "Remove from album", self._remove_selected)
-        m.exec(pos)
+        show_menu(m, pos)

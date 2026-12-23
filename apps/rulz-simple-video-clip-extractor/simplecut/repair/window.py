@@ -170,6 +170,7 @@ class AdjustmentsWindow(QDialog):
         self.signals.before.connect(self._before_done)
         self._before_busy = False
         self.gen = 0
+        self._job_key = self._shown_key = None   # what the running render, and the picture on screen, are of
         self.busy = False
         self.pending = None
         self.last_result = None
@@ -396,6 +397,10 @@ class AdjustmentsWindow(QDialog):
             except (RuntimeError, TypeError):
                 pass
         super().done(r)
+        # The closed window sits in reference cycles until Python's next full collection, which can
+        # be many edits away: give up the frame and its renders now. (A running job has its own reference.)
+        self.renderer = self.last_result = self.before_cache = None
+        self.view.set_image(None)
 
     def keyPressEvent(self, e):
         if e.key() in (Qt.Key_Return, Qt.Key_Enter):
@@ -510,18 +515,24 @@ class AdjustmentsWindow(QDialog):
         self.render_timer.start()
         if draft:
             self.hq_timer.start()
+        else:
+            self.hq_timer.stop()     # this is the full render it was waiting to ask for
 
     def _kick_render(self):
         if self.busy or self.pending is None or self._closing:
             return
         draft = self.pending
         self.pending = None
-        self.busy = True
-        self.gen += 1
-        side = DRAFT_SIDE if draft else None
-        self.pool.start(RenderJob(self.gen, self.renderer, self.c.copy(), self.render_upto(), side, self.signals))
         if self.b_compare.isChecked():
             self._ensure_before()
+        side = DRAFT_SIDE if draft else None
+        key = (self.c.to_dict(), self.render_upto(), side)
+        if key == self._shown_key:
+            return      # exactly this picture is on screen already
+        self.busy = True
+        self.gen += 1
+        self._job_key = key
+        self.pool.start(RenderJob(self.gen, self.renderer, self.c.copy(), key[1], side, self.signals))
 
     def _ensure_before(self):
         """Start rendering the original off the UI thread (one at a time); _before_done shows it."""
@@ -547,7 +558,7 @@ class AdjustmentsWindow(QDialog):
         if err is not None:
             self.show_status(f"This frame can't be processed with these settings: {err}")
         elif res is not None and gen == self.gen:
-            self.last_result = res
+            self.last_result, self._shown_key = res, self._job_key
             self._show_result(res)
         if self.pending is not None:
             self.render_timer.start()
@@ -928,8 +939,7 @@ class AdjustmentsWindow(QDialog):
         if old is not None:
             # resample the existing displacement onto the new grid
             st = WarpStage(old)
-            gu, gv = np.meshgrid(np.linspace(0, 1, cols + 1), np.linspace(0, 1, rows + 1))
-            du, dv = st.grid_sample(gu, gv)
+            du, dv = st.grid_sample(np.linspace(0, 1, cols + 1), np.linspace(0, 1, rows + 1))
             w.disp = np.dstack([du, dv]).tolist()
         ov = self.view.overlay
         if isinstance(ov, WarpOverlay):

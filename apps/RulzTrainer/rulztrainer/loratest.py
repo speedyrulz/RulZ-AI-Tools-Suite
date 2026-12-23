@@ -150,6 +150,56 @@ def read_json(path: Path):
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
+SLIM_SETTLE_NS = 100_000_000  # a file changed less than this ago may change again within the clock's tick, unseen
+SLIM_KEPT = 2000  # rows held (a row is a few values)
+STATUS_KEYS = ("state", "pid", "pid_created")  # what effective_state reads of a status.json
+SPEC_KEYS = ("name", "created")  # what a list of tests shows of a spec.json
+_slim_rows: dict[str, tuple[tuple, dict]] = {}  # file -> ((mtime_ns, size, keys), their values), oldest first
+_slim_lock = threading.Lock()
+
+
+def read_json_slim(path, keys, max_bytes: int | None = None) -> tuple[object, os.stat_result]:
+    """(`keys` of the JSON file `path`, its os.stat) as read_json would give them, raising what it raises (OSError,
+    ValueError; ValueError too above `max_bytes`). The file is parsed once per change: a row is kept by the file's
+    (mtime_ns, size) once that stamp is older than SLIM_SETTLE_NS (a rewrite after it shows in the stamp) and the file
+    did not change while it was read. The dict is shared: read it, never change it. A JSON value that is not an
+    object comes back as it is, unkept; so does a row holding a list or an object."""
+    key = os.fspath(path)
+    st = os.stat(key)
+    if max_bytes is not None and st.st_size > max_bytes:
+        raise ValueError(f"{key}: larger than {max_bytes} bytes")
+    stamp = (st.st_mtime_ns, st.st_size)
+    mark = (*stamp, tuple(keys))  # (a row made for other keys is not this one)
+    with _slim_lock:
+        held = _slim_rows.pop(key, None)
+        if held is not None and held[0] == mark:
+            _slim_rows[key] = held
+            return held[1], st
+    data = read_json(key)
+    if not isinstance(data, dict):
+        return data, st
+    row = {k: data[k] for k in keys if k in data}
+    if time.time_ns() - stamp[0] > SLIM_SETTLE_NS and not any(isinstance(v, (dict, list)) for v in row.values()):
+        try:
+            after = os.stat(key)
+        except OSError:
+            return row, st
+        if (after.st_mtime_ns, after.st_size) == stamp:  # (unchanged while it was read)
+            with _slim_lock:
+                _slim_rows[key] = (mark, row)
+                while len(_slim_rows) > SLIM_KEPT:
+                    del _slim_rows[next(iter(_slim_rows))]
+    return row, st
+
+
+def forget_slim_rows(root: Path, kept: set[str]) -> None:
+    """Drop the rows of test folders under `root` that are not in `kept` (a test that was deleted)."""
+    prefix = os.path.join(os.fspath(root), "")
+    with _slim_lock:
+        for key in [k for k in _slim_rows if k.startswith(prefix) and k[len(prefix):].split(os.sep, 1)[0] not in kept]:
+            del _slim_rows[key]
+
+
 def sha256_of(path: Path) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -1440,18 +1490,20 @@ def list_tests(base: Path | None = None) -> list[dict]:
     failed). A folder without a readable spec is listed by its name with state unknown."""
     root = tests_root(base)
     out = []
-    for d in sorted((p for p in root.iterdir() if p.is_dir()), key=lambda p: p.name, reverse=True) if root.is_dir() else []:
+    dirs = sorted((p for p in root.iterdir() if p.is_dir()), key=lambda p: p.name, reverse=True) if root.is_dir() else []
+    for d in dirs:
         try:
-            spec = read_json(d / "spec.json")
+            spec, _ = read_json_slim(d / "spec.json", SPEC_KEYS)
         except (OSError, ValueError):
             spec = {}
-        try:
-            state = effective_state(read_json(d / "status.json"),
-                                    age=time.time() - (d / "status.json").stat().st_mtime)
+        try:  # (each file is parsed once per change; the state is worked out afresh: a pid dies, a queued test ages)
+            status, st = read_json_slim(d / "status.json", STATUS_KEYS)
+            state = effective_state(status, age=time.time() - st.st_mtime)
         except (OSError, ValueError):
             state = "unknown"
         out.append({"id": d.name, "test_id": d.name, "name": spec.get("name"), "state": state,
                     "created": spec.get("created")})
+    forget_slim_rows(root, {d.name for d in dirs})
     return out
 
 

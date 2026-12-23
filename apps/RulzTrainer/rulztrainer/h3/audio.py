@@ -35,7 +35,6 @@ RECORDING_MIN_FRAMES = 22  # 17n + 5 with n = 1: the 5-frame length (0.208 s) is
 RECORDING_MAX_FRAMES = 362  # n = 21: 15.083 s, the longest clip the model makes
 RECORDING_TOLERANCE_S = 0.025  # one audio latent frame: an excess this small over a length is trimmed
 RECORDING_SIDE = 128  # a recording's video side is a zeros latent of this many pixels (8 x 8 latent cells)
-VIDEO_CHANNELS = 24  # the H3 video VAE's latent channels
 SILENCE_FLOOR = 0.0  # a recording whose every sample is exactly this is digital silence
 
 

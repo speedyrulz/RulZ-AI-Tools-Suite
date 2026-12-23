@@ -4,7 +4,7 @@ from __future__ import annotations
 import threading
 
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QCompleter, QDialog, QDoubleSpinBox, QFormLayout,
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QCompleter, QDoubleSpinBox, QFormLayout,
                                QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit,
                                QRadioButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 
@@ -295,7 +295,7 @@ class AICard(QFrame):
         self.flush()
         s = ai_settings.load()
         dlg = AdvancedDialog(self, s)
-        if dlg.exec() == QDialog.Accepted:
+        if dialogs.run(dlg):
             try:
                 ai_settings.save(dlg.result_settings(s))
             except OSError as e:
@@ -555,13 +555,14 @@ class AIJobDialog(dialogs._Base):
         stats = self.db.stats()
         self.total = stats["photos"] - stats["videos"]  # the AI is given pictures, not videos
         self.text: QLineEdit | None = None
+        searches = self.db.ai_searches() if look else []  # read once: it counts every saved answer
         if look:
             self.lay.addWidget(label("What should the AI look for in each photo? For several things, separate them "
                                      "with commas.", "Muted", wrap=True))
             self.text = QLineEdit(query)
             self.text.setProperty("plain", True)
             self.text.setPlaceholderText("e.g. red sweater")
-            comp = QCompleter([s["text"] for s in self.db.ai_searches()], self)
+            comp = QCompleter([s["text"] for s in searches], self)
             comp.setCaseSensitivity(Qt.CaseInsensitive)
             comp.setFilterMode(Qt.MatchContains)
             self.text.setCompleter(comp)
@@ -598,7 +599,6 @@ class AIJobDialog(dialogs._Base):
 
         self.saved_list: QListWidget | None = None
         if look:
-            searches = self.db.ai_searches()
             if searches:
                 self.lay.addWidget(label("Earlier searches", "Muted"))
                 self.saved_list = QListWidget()
@@ -611,7 +611,7 @@ class AIJobDialog(dialogs._Base):
                 frow.addStretch(1)
                 frow.addWidget(forget)
                 self.lay.addLayout(frow)
-                self._fill_saved()
+                self._fill_saved(searches)
         self.ok = self.add_buttons("Look for it" if look else "Tag photos")
         # connected only now: _update_info needs the info label and the OK button
         group.buttonToggled.connect(self._update_info)
@@ -624,9 +624,13 @@ class AIJobDialog(dialogs._Base):
             self.text.setFocus()
         self._update_info()
 
-    def _fill_saved(self):
+    def done(self, result: int):
+        super().done(result)
+        self.deleteLater()  # the window would keep it, with the ids of every photo shown
+
+    def _fill_saved(self, searches: list[dict]):
         self.saved_list.clear()
-        for s in self.db.ai_searches():
+        for s in searches:
             it = QListWidgetItem(f"{s['text']}   ·   found in {s['found']:,} of {s['checked']:,} checked")
             it.setData(Qt.UserRole, s["text"])
             it.setData(Qt.UserRole + 1, s["id"])
@@ -640,7 +644,7 @@ class AIJobDialog(dialogs._Base):
                            "for it? Looking for it again asks the AI again.", ok_text="Forget", danger=True):
             self.db.ai_forget_search(it.data(Qt.UserRole + 1))
             self.ctx.data_changed(quiet=True)
-            self._fill_saved()
+            self._fill_saved(self.db.ai_searches())
             self._update_info()
 
     def queries(self) -> list[str]:

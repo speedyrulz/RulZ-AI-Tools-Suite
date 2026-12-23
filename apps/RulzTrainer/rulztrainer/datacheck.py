@@ -86,11 +86,16 @@ def list_images(folder, exclude_dirs: list[Path] | None = None) -> list[Path]:
                   and not any(p.resolve().is_relative_to(d) for d in excluded))
 
 
-def rel_of(folder, p) -> str:
+def rel_in(root: Path, p) -> str | None:
+    """The file's path inside the dataset folder `root` (already resolved), None for a file outside it."""
     try:
-        return Path(p).resolve().relative_to(Path(folder).resolve()).as_posix()
+        return Path(p).resolve().relative_to(root).as_posix()
     except ValueError:
-        return Path(p).name
+        return None
+
+
+def rel_of(folder, p) -> str:
+    return rel_in(Path(folder).resolve(), p) or Path(p).name
 
 
 def stamp_of(p) -> list[int] | None:
@@ -432,7 +437,8 @@ def run_check(folder, *, resolutions=None, progress=None, device: str = "cpu", m
             raise CheckCancelled()
 
     files = list_images(folder, exclude_dirs)
-    names = [rel_of(folder, p) for p in files]
+    root = folder.resolve()
+    names = [rel_in(root, p) or p.name for p in files]
     stamps = {n: stamp_of(p) for n, p in zip(names, files)}
     n = len(files)
     unavailable: list[str] = []
@@ -603,7 +609,8 @@ def is_stale(report: dict, folder, exclude_dirs: list[Path] | None = None) -> bo
     files = list_images(folder, exclude_dirs)
     if len(files) != len(saved):
         return True
-    return any(saved.get(rel_of(folder, p)) != stamp_of(p) for p in files)
+    root = Path(folder).resolve()
+    return any(saved.get(rel_in(root, p) or p.name) != stamp_of(p) for p in files)
 
 
 def load_report(folder, exclude_dirs=None) -> dict | None:

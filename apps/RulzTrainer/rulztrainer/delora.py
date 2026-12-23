@@ -28,7 +28,6 @@ an int8 / fp8 base works (the same route DoRA's magnitude takes)."""
 from __future__ import annotations
 
 import json
-import math
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -73,12 +72,6 @@ def reference_delta(A, B, lam, r: int, w_norm) -> torch.Tensor:
     diag = torch.diag_embed(lam / r / (An * Bn))
     out = B @ diag @ A
     return out * w_norm.unsqueeze(0)
-
-
-def init_tensors(out_features: int, in_features: int, rank: int, lam: float, generator=None) -> dict[str, torch.Tensor]:
-    A = torch.empty(rank, in_features)
-    torch.nn.init.kaiming_uniform_(A, a=math.sqrt(5), generator=generator)
-    return {"delora_A": A, "delora_B": torch.zeros(out_features, rank), "delora_lambda": torch.full((1,), float(lam))}
 
 
 def trained_as(rank: int, lam: float) -> dict:

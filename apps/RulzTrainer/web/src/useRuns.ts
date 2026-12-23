@@ -42,7 +42,7 @@ export function forgetRunsList(): void {
   lastList = null
   listGen = 0
   queueEvt = { n: 0, q: null }
-  lastFleetTopic = null
+  forgetFleetTopic()
   statusKeep.clear()
   picturesKeep.clear()
   routeKeep.clear()
@@ -312,17 +312,22 @@ export function useRunLog(id: string, enabled: boolean, live: boolean): Loaded<L
   return { ...st, lines, reload: load }
 }
 
-let lastFleetTopic: FleetTopic | null = null
-/** The Fleet's instances and running runs (the `fleet` topic, every 2 s): the progress of the list's vast.ai rows. The last value is kept for the next page. */
-export function useFleetTopic(enabled = true): FleetTopic | null {
-  const [f, setF] = useState<FleetTopic | null>(lastFleetTopic)
+let lastFleetTopic: object | null = null
+/** Tests: forget the kept `fleet` value. */
+export function forgetFleetTopic(): void {
+  lastFleetTopic = null
+}
+/** The Fleet's instances and running runs (the `fleet` topic, every 2 s): the progress of the list's vast.ai rows. The last value is kept for the next page.
+ * `T` is the shape the caller reads (the Runs list and the GPUs page each have their own). */
+export function useFleetTopic<T extends { available: boolean } = FleetTopic>(enabled = true): T | null {
+  const [f, setF] = useState<T | null>(lastFleetTopic as T | null)
   useLiveTopics(enabled ? ['fleet'] : [])
   useEffect(() => {
     if (!enabled) return
     return onTopic('fleet', (d) => {
       if (d && typeof d === 'object') {
-        lastFleetTopic = d as FleetTopic
-        setF(lastFleetTopic)
+        lastFleetTopic = d
+        setF(d as T)
       }
     })
   }, [enabled])

@@ -187,28 +187,15 @@ def save_ui_defaults(ui: UiDefaults):
     st.setValue("defaults/fixed_unit", ui.fixed_unit)
 
 
-def save_defaults(exp: ExportSettings, ui: UiDefaults):
-    """Back-compat helper: export encode settings + crop/clip defaults."""
-    _save_encode("defaults", exp)
-    save_ui_defaults(ui)
-
-
-def clear_defaults():
-    st = settings()
-    for group in ("defaults", "quick"):
-        st.beginGroup(group)
-        st.remove("")
-        st.endGroup()
-
-
 # ------------------------------------------------------------------ widgets
 class EncodeForm(QWidget):
     """Codec / CQ / preset / audio / frame rate editor, shared by both export tabs."""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, margins: bool = False):
         super().__init__(parent)
         form = QFormLayout(self)
-        form.setContentsMargins(0, 0, 0, 0)
+        if not margins:
+            form.setContentsMargins(0, 0, 0, 0)
         self.codec = QComboBox()
         self.codec.addItems(list(NVENC_CODECS.keys()))
         self.cq = QSpinBox()
@@ -488,9 +475,6 @@ class PreferencesDialog(QDialog):
             st.remove("output_dir")
         save_theme(theme.LIGHT if self.rb_light.isChecked() else theme.DARK)
         self.accept()
-
-
-DefaultsDialog = PreferencesDialog   # old name
 
 
 # ------------------------------------------------------------- first run
