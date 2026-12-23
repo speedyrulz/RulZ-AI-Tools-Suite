@@ -43,6 +43,9 @@ ONSTART_LIMIT = 4000  # vast.ai limits onstart to 4048 characters
 PACKS_TOTAL_LIMIT = 800 * 1024 * 1024
 GRACE_S = 300
 LABEL = re.compile(r"mqo-[A-Za-z0-9._-]{1,80}")
+SSH_FAILS = 6  # polls in a row without an answer over ssh before vast.ai is asked about the machine
+DOWN_CHECKS = 3  # answers in a row that say the machine is down before the run gives up on it (one can be a blip)
+SSH_DEAD_S = 600  # vast.ai says the machine runs, but ssh does not answer for this long: give up on it
 FIND_TRIES = 20  # after an interrupted rental request: about a minute of looking for the instance
 # Planning estimate for compare jobs (the step time is MiniMax H3 bf16 on an RTX PRO 6000, 832x480, 124 frames).
 COMPARE_SETUP_H = 0.6
@@ -503,9 +506,15 @@ def _create_instance(offer, payload, label, key):
     for attempt in range(4):
         found = _find_by_label(label, key)
         if found:
-            for contract in found:
-                reaper.destroy_with_retry(contract, key)
-            raise RuntimeError(f"Vast create response was unclear; destroyed instance(s) {found} labelled {label}")
+            left = [contract for contract in found if not reaper.destroy_with_retry(contract, key)]
+            for contract in left:
+                print(f"Could not destroy instance {contract}; run: {reaper.manual_command(contract)}", flush=True)
+            gone = [contract for contract in found if contract not in left]
+            parts = [f"destroyed instance(s) {gone} labelled {label}"] if gone else []
+            if left:
+                parts.append(f"could not destroy instance(s) {left} labelled {label}, so they may still cost money: "
+                             f"destroy them in the vast.ai console")
+            raise RuntimeError("Vast create response was unclear; " + "; ".join(parts))
         time.sleep(3)
     raise RuntimeError(f"Vast create response was unclear and no instance labelled {label} was found; "
                        f"check the vast.ai console and destroy it if present")
@@ -529,6 +538,51 @@ def _destroy_interrupted_create(label, key):
         except BaseException:  # noqa: BLE001 - a second Ctrl+C must not stop the cleanup; the caller re-raises the first
             continue
     print(f"No instance labelled {label} was found; check the vast.ai console", flush=True)
+
+
+class _MachineWatch:
+    """Notices a rental that died during the job, so it is not paid for until the time or spend cap.
+
+    Only failures of ssh itself count, never those of the command it ran. vast.ai is asked after a few in a row, and only
+    its answers count: when it does not answer either, this PC may be offline and the job on the rental is fine."""
+
+    def __init__(self, instance, key):
+        self.instance, self.key = instance, key
+        self._reset()
+
+    def _reset(self):
+        self.failures = self.down = 0
+        self.dead_s, self.last = 0.0, None
+
+    def answered(self):
+        self._reset()
+
+    def failed(self):
+        """One more poll without an answer. Raises RuntimeError when the machine is gone."""
+        self.failures += 1
+        if self.failures < SSH_FAILS:
+            return
+        try:
+            data = _api("GET", f"instances/{self.instance}/", self.key)
+        except VastError as exc:
+            if exc.status != 404:
+                self.down, self.dead_s, self.last = 0, 0.0, None
+                return
+            data = {}
+        info = data.get("instances", data.get("instance", data)) if isinstance(data, dict) else {}
+        if isinstance(info, list):
+            info = info[0] if info else {}
+        status = info.get("actual_status") if isinstance(info, dict) and info else "gone"
+        self.down = self.down + 1 if status in ("exited", "offline", "gone") else 0
+        if self.down >= DOWN_CHECKS:
+            raise RuntimeError(f"The rented machine stopped during the job (vast.ai says: {status}); its results were not copied")
+        # Each step counts for at most one slow poll: a PC that slept in between must not end a good run.
+        now = time.monotonic()
+        if self.last is not None:
+            self.dead_s += min(now - self.last, 75)
+        self.last = now
+        if self.dead_s >= SSH_DEAD_S:
+            raise RuntimeError(f"The rented machine did not answer over SSH for {SSH_DEAD_S // 60} minutes; its results were not copied")
 
 
 def _start_reaper(instance, key, marker, deadline, log_path):
@@ -917,6 +971,7 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
                         copy_file(job_file, f"root@{host}:{REMOTE}/job.json")
                         remote("touch " + REMOTE + "/ready")
                     previous = ""
+                    watch = _MachineWatch(instance, key)
                     while True:
                         if remaining() <= 0:
                             raise _CapReached()
@@ -925,6 +980,11 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
                             result = remote(f"cat {REMOTE}/status 2>/dev/null; tail -n 20 {REMOTE}/progress.log 2>/dev/null", check=False)
                         except RuntimeError:
                             result = None
+                        # 255 is ssh's own failure; any other code comes from the command (no progress.log yet, say).
+                        if result is None or result.returncode == 255:
+                            watch.failed()
+                        else:
+                            watch.answered()
                         if result is not None:
                             if result.stdout != previous:
                                 print(result.stdout, end="")

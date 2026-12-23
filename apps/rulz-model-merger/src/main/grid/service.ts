@@ -29,6 +29,7 @@ import {
   ratioHasEffect,
   recipeForCell,
   splitPages,
+  GRID_UNKNOWN,
   type GridAxis,
   type GridCard,
   type GridCell,
@@ -1471,13 +1472,13 @@ export class GridService extends EventEmitter {
   }
 
   private async knownFolder(id: string): Promise<string> {
-    if (typeof id !== 'string' || !ID_PATTERN.test(id)) throw new Error('That grid is not known.')
+    if (typeof id !== 'string' || !ID_PATTERN.test(id)) throw new Error(GRID_UNKNOWN)
     const dir = join(this.d.gridsDir, id)
     if (this.jobs.some((c) => c.job.id === id)) return dir
     try {
       await stat(join(dir, 'grid.json'))
     } catch {
-      throw new Error('That grid is not known.')
+      throw new Error(GRID_UNKNOWN)
     }
     return dir
   }
@@ -1550,10 +1551,10 @@ export class GridService extends EventEmitter {
       try {
         raw = recOf(JSON.parse(await readFile(file, 'utf8')))
       } catch {
-        throw new Error('That grid is not known.')
+        throw new Error(GRID_UNKNOWN)
       }
       const job = await this.readRecord(id)
-      if (!job) throw new Error('That grid is not known.')
+      if (!job) throw new Error(GRID_UNKNOWN)
       job.favourites = this.cleanFavourites(job, cells)
       const record = { ...raw, job }
       const tmp = `${file}.${++this.seq}.tmp`
