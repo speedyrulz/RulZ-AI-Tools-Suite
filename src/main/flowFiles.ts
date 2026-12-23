@@ -181,6 +181,11 @@ export class ResultCache {
     this.kept.set(out, { key, result })
     return result
   }
+
+  /** Forgets every result (the Workflows window was closed). */
+  clear(): void {
+    this.kept.clear()
+  }
 }
 
 export function stepResult(r: JobResult | null): StepResult | null {
@@ -218,6 +223,23 @@ async function captionText(file: string): Promise<string | null> {
   } catch {
     return null
   }
+}
+
+/** How many captions are read at once: each has a file open and a buffer, and a step can have thousands. */
+const READS_AT_ONCE = 32
+
+/** What `work` makes of each item, in their order; only READS_AT_ONCE are worked on at a time. */
+export async function eachOf<T, R>(items: readonly T[], work: (item: T) => Promise<R>): Promise<R[]> {
+  const made = new Array<R>(items.length)
+  let next = 0
+  const worker = async (): Promise<void> => {
+    while (next < items.length) {
+      const at = next++
+      made[at] = await work(items[at])
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(READS_AT_ONCE, items.length) }, worker))
+  return made
 }
 
 const cut = (t: string): string => [...t].slice(0, CAPTION_MAX).join('')
@@ -267,8 +289,9 @@ export async function itemsOf(run: LoadedRun, step: string, token: string, resul
   const id = runIdOf(run.folder)
   const attempt = s.steps[step].attempt
   const root = await realRoot(out)
-  return Promise.all(
-    result.items.map(async (i): Promise<ItemView> => {
+  return eachOf(
+    result.items,
+    async (i): Promise<ItemView> => {
       let caption: string | null = null
       if (Object.hasOwn(fixed, i.id)) caption = cut(fixed[i.id])
       else if (i.caption) {
@@ -287,7 +310,7 @@ export async function itemsOf(run: LoadedRun, step: string, token: string, resul
         full: i.state === 'done' ? pictureUrl(token, id, step, attempt, i, 'full') : '',
         more
       }
-    })
+    }
   )
 }
 
@@ -394,6 +417,8 @@ export class ThumbCache {
   private readonly kept = new Map<string, Thumb>()
   private readonly making = new Map<string, Promise<Thumb | null>>()
   private bytes = 0
+  /** Goes up with each clear: a copy asked for before it is handed out, but not kept. */
+  private round = 0
   private active = 0
   private readonly queue: (() => void)[] = []
 
@@ -419,15 +444,23 @@ export class ThumbCache {
     }
     let pending = this.making.get(key)
     if (!pending) {
+      const round = this.round
       pending = this.inTurn(make)
         .then((made) => {
-          if (made) this.keep(key, made)
+          if (made && round === this.round) this.keep(key, made)
           return made
         })
         .finally(() => this.making.delete(key))
       this.making.set(key, pending)
     }
     return pending
+  }
+
+  /** Forgets every copy (the Workflows window was closed). The ones being made go on, for who asked, and are not kept. */
+  clear(): void {
+    this.round++
+    this.kept.clear()
+    this.bytes = 0
   }
 
   private keep(key: string, made: Thumb): void {
@@ -500,6 +533,11 @@ export class RunCache {
     }
     this.kept.set(folder, { key, run })
     return run
+  }
+
+  /** Forgets every run (the Workflows window was closed). */
+  clear(): void {
+    this.kept.clear()
   }
 }
 

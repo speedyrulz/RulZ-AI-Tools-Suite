@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
+import { open } from 'node:fs/promises'
 import {
-  appendFileSync, closeSync, createReadStream, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync,
+  appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync,
   statSync, writeFileSync
 } from 'node:fs'
 
@@ -74,10 +75,26 @@ export function namesIn(dir: string): string[] {
   }
 }
 
+/** The buffer of the last hashFile, for the next one: a result can have thousands of files, and a new one each would pile up. */
+let spare: Buffer | null = null
+
 /** The SHA-256 of a file, in hex. */
 export async function hashFile(file: string): Promise<string> {
   const hash = createHash('sha256')
-  for await (const chunk of createReadStream(file, { highWaterMark: 1024 * 1024 })) hash.update(chunk as Buffer)
+  const f = await open(file, 'r')
+  // (taken, so that another hashFile at the same time gets a buffer of its own)
+  const buffer = spare ?? Buffer.allocUnsafeSlow(1024 * 1024)
+  spare = null
+  try {
+    for (;;) {
+      const { bytesRead } = await f.read(buffer, 0, buffer.length, null)
+      if (!bytesRead) break
+      hash.update(buffer.subarray(0, bytesRead))
+    }
+  } finally {
+    spare = buffer
+    await f.close()
+  }
   return hash.digest('hex')
 }
 
@@ -91,15 +108,20 @@ export function logFile(file: string, max = LOG_MAX): (line: string) => void {
     try {
       if (size < 0) size = existsSync(file) ? statSync(file).size : 0
       if (size + Buffer.byteLength(text) > max) {
-        const keep = Buffer.alloc(Math.min(size, Math.floor(max / 2)))
+        // The note goes in front of the kept half in the same buffer: joining the two would hold the half twice.
+        const note = Buffer.from('(older lines were removed)\n')
+        const half = Math.min(size, Math.floor(max / 2))
+        const keep = Buffer.alloc(note.length + half)
         const fd = openSync(file, 'r')
         try {
-          readSync(fd, keep, 0, keep.length, size - keep.length)
+          readSync(fd, keep, note.length, half, size - half)
         } finally {
           closeSync(fd)
         }
-        const kept = keep.subarray(keep.indexOf(10) + 1)
-        writeFileSync(file, Buffer.concat([Buffer.from('(older lines were removed)\n'), kept]))
+        // From the first whole line on. (No line end at all: everything, as indexOf's -1 + 1 would give.)
+        const from = Math.max(keep.indexOf(10, note.length) + 1, note.length) - note.length
+        note.copy(keep, from)
+        writeFileSync(file, keep.subarray(from))
         size = statSync(file).size
       }
       appendFileSync(file, text, 'utf8')
