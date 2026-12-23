@@ -20,9 +20,10 @@ Rules:
   (same thread, same runner), then answers the stop flag. A failing search never ends the run.
 * ``unload_now`` and ``set_engine`` act at once for a runner that can be stopped from another
   thread (``is_thread_safe_runner``: the EngineWorker); other runners (InProcessRunner) get
-  the call queued for the engine thread, which runs it between images. ``set_engine`` closes
-  the old EngineWorker on a thread of its own (ending the process can take seconds), and no new
-  runner is made before that is done: two models must not need the card's memory at once.
+  the call queued for the engine thread, which runs it between images. Ending the
+  EngineWorker's process can take seconds, so both do it on a thread of its own. The engine thread
+  waits for that thread before it makes a runner or starts a search: two models must not need the
+  card's memory at once, and an unload must not end work that was asked for after it.
 * ``shutdown`` stops everything and joins both threads.
 
 Dialogs are never opened with ``exec()`` anywhere in this package.
@@ -134,7 +135,7 @@ class EngineHost(QObject):
         self._index_req: _Run | None = None
         self._active_run: _Run | None = None
         self._commands: list[tuple[str, Any]] = []
-        self._closing: list[threading.Thread] = []  # each closes the runner of an earlier engine
+        self._closing: list[threading.Thread] = []  # each unloads a runner, or closes an earlier engine's
         self._shutdown = False
         # state shared with the scoring thread, guarded by _score_cond
         self._score_cond = threading.Condition()
@@ -180,8 +181,7 @@ class EngineHost(QObject):
         if self._closed or self._status not in ("loaded", "not loaded"):
             return
         runner = self._runner
-        loaded = bool(runner is not None and runner.is_loaded)
-        self._set_status("loaded" if loaded else "not loaded")
+        self._set_status(self._resting_status(runner))
 
     # -- public: engine thread requests -----------------------------------------------------
     def search(self, token: Any, input_path: str | Path) -> None:
@@ -236,10 +236,7 @@ class EngineHost(QObject):
                 self._commands.append(("unload", runner))
                 self._cond.notify_all()
                 return
-        try:
-            runner.unload()  # a call in flight on the engine thread raises WorkerStopped
-        except Exception:  # noqa: BLE001
-            pass
+            self._end_in_background(runner.unload)  # a call in flight raises WorkerStopped
         self._set_status("not loaded")
 
     def set_engine(self, engine_name: str, device: str, idle_minutes: float = 5) -> None:
@@ -257,10 +254,7 @@ class EngineHost(QObject):
             old, self._runner = self._runner, None
             if old is not None:
                 if is_thread_safe_runner(old):
-                    closing = threading.Thread(
-                        target=self._close_quietly, args=(old,), name="posematch-closing", daemon=True)
-                    closing.start()
-                    self._closing.append(closing)
+                    self._end_in_background(old.close)
                 else:
                     self._commands.append(("close", old))
             self._cond.notify_all()
@@ -359,15 +353,33 @@ class EngineHost(QObject):
         except Exception:  # noqa: BLE001 - closing must never stop the caller
             pass
 
-    def _runner_for(self, generation: int) -> Any:
-        """The current runner, made on first use, after the runner of an earlier engine is closed.
-        None if the engine changed since the request, or at shutdown."""
+    def _end_in_background(self, end: Callable[[], None]) -> None:
+        """Run a runner's ``unload`` or ``close`` on a thread. Called with ``_cond`` held, so the
+        engine thread cannot start anything in between."""
+        def work() -> None:
+            try:
+                end()
+            except Exception:  # noqa: BLE001 - ending a runner must never raise
+                pass
+
+        thread = threading.Thread(target=work, name="posematch-closing", daemon=True)
+        thread.start()
+        self._closing.append(thread)
+
+    def _wait_for_closing(self) -> None:
+        """On the engine thread: until every unload and close asked for so far is done."""
         with self._cond:
             closing = list(self._closing)
         for thread in closing:
             thread.join()
         with self._cond:
             self._closing = [t for t in self._closing if t not in closing]
+
+    def _runner_for(self, generation: int) -> Any:
+        """The current runner, made on first use, after the runner of an earlier engine is closed.
+        None if the engine changed since the request, or at shutdown."""
+        self._wait_for_closing()
+        with self._cond:
             if generation != self._generation or self._shutdown:
                 return None
             if self._runner is None:
@@ -407,6 +419,8 @@ class EngineHost(QObject):
                 self._close_quietly(runner)
 
     def _resting_status(self, runner: Any) -> str:
+        if any(t.is_alive() for t in list(self._closing)):
+            return "not loaded"  # it is being unloaded: its process may still answer for a moment
         try:
             return "loaded" if runner is not None and runner.is_loaded else "not loaded"
         except Exception:  # noqa: BLE001
@@ -431,6 +445,14 @@ class EngineHost(QObject):
         same engine generation as that runner; a search asked after ``set_engine`` stays in the
         slot for the engine loop, which serves it with the new runner."""
         in_run = runner is not None  # served inside an index run, on that run's runner
+        waiting = self._search_slot
+        if waiting is not None and self._closing:
+            # An unload asked for before this search must not end it. The search stays in its slot
+            # meanwhile, so another Unload now can still take it back.
+            self._post_status(waiting[2], "starting")
+            self._wait_for_closing()
+            if self._search_slot is None:
+                self._post_status(waiting[2], "analysing" if in_run else self._resting_status(self._runner))
         with self._cond:
             slot = self._search_slot
             if slot is None or self._shutdown:
@@ -479,6 +501,8 @@ class EngineHost(QObject):
             return run.stop.is_set() or self._shutdown or generation != self._generation
 
         try:
+            if self._closing:
+                self._post_status(generation, "starting")
             runner = self._runner_for(generation)
             if runner is None:
                 return

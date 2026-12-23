@@ -360,6 +360,7 @@ class LibraryPanel(QFrame):
         self.removing_changed.emit(False)
         if error is not None:
             self._show_error(self._problem(error))
+            self.library_edited.emit()  # nothing was read meanwhile, and part of it may be gone
             return
         self._reread_after_edit()
 

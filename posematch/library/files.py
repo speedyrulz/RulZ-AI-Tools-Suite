@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from collections.abc import Callable, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from typing import TypeVar
 
 T = TypeVar("T")
@@ -12,7 +12,7 @@ T = TypeVar("T")
 _BLOCK = 64  # files looked at one after the other before the time is checked
 _SLOW_S = 0.00025  # per file: a local disk is well below this, a network drive above it
 _THREADS = 16
-_PART = 16  # files per job of a thread
+_PART = 16  # files a thread takes at a time
 
 
 def map_files(ask: Callable[[str], T], paths: Sequence[str]) -> list[T]:
@@ -33,10 +33,42 @@ def map_files(ask: Callable[[str], T], paths: Sequence[str]) -> list[T]:
             break
     rest = paths[len(out):]
     if rest:
-        # In small parts: one job per file would cost more than a fast disk's answer, which is what
-        # follows when a busy moment was taken for a slow drive.
-        parts = [rest[i:i + _PART] for i in range(0, len(rest), _PART)]
-        with ThreadPoolExecutor(min(_THREADS, len(parts)), thread_name_prefix="posematch-stat") as pool:
-            for answers in pool.map(lambda part: [ask(p) for p in part], parts):
-                out.extend(answers)
+        out.extend(_shared(ask, rest))
     return out
+
+
+def _shared(ask: Callable[[str], T], paths: Sequence[str]) -> list[T]:
+    """The answers from several threads, this one included, so it also works when none can be
+    started. They are daemon threads and take one small part at a time (not a thread pool, whose
+    queue Python finishes before the process may end): the app can close while a drive hangs."""
+    starts = range(0, len(paths), _PART)
+    answers: list[list[T]] = [[] for _ in starts]
+    errors: dict[int, BaseException] = {}
+    todo, lock = iter(enumerate(starts)), threading.Lock()
+
+    def work() -> None:
+        while not errors:
+            with lock:
+                part = next(todo, None)
+            if part is None:
+                return
+            number, start = part
+            try:
+                answers[number] = [ask(p) for p in paths[start:start + _PART]]
+            except BaseException as exc:  # noqa: BLE001 - raised by the thread that asked for it all
+                errors[number] = exc
+
+    helpers = []
+    for _ in range(min(_THREADS, len(starts)) - 1):
+        helper = threading.Thread(target=work, name="posematch-stat", daemon=True)
+        try:
+            helper.start()
+        except RuntimeError:  # no more threads: go on with the ones there are
+            break
+        helpers.append(helper)
+    work()
+    for helper in helpers:
+        helper.join()
+    if errors:
+        raise errors[min(errors)]
+    return [answer for part in answers for answer in part]

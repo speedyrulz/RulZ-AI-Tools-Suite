@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -69,6 +72,27 @@ def test_an_error_of_a_file_is_raised_here():
 
     with pytest.raises(RuntimeError, match="200"):
         map_files(ask, [str(i) for i in range(300)])
+
+
+def test_it_goes_on_when_no_thread_can_be_started(monkeypatch):
+    def refuse(self):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(files_module, "_SLOW_S", -1.0)
+    monkeypatch.setattr(threading.Thread, "start", refuse)
+    assert map_files(int, [str(i) for i in range(400)]) == list(range(400))
+
+
+def test_the_process_can_end_while_a_drive_hangs():
+    code = (
+        "import threading, time\n"
+        "from posematch.library.files import map_files\n"
+        "ask = lambda p: time.sleep(0.001 if int(p) < 128 else 60)\n"
+        "threading.Thread(target=map_files, args=(ask, [str(i) for i in range(4000)]), daemon=True).start()\n"
+        "time.sleep(1)\n"
+    )
+    root = Path(files_module.__file__).parents[2]
+    subprocess.run([sys.executable, "-c", code], cwd=root, timeout=30, check=True)
 
 
 def test_a_library_on_a_slow_drive_gives_the_same_answer(tmp_path, monkeypatch):
