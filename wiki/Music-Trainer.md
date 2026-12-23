@@ -612,6 +612,19 @@ files are the same runs as full fine-tunes.
 
 ## Recent versions
 
+- **0.24.2:** **Faster, and fewer leftovers.** From an audit for repeated work:
+  - Probe scores: the reference songs are analysed once and kept with the dataset, not at every run and resume.
+  - Prepare: with Whisper lyrics and timings together, each song is transcribed once. A stopped song check keeps what it
+    read, and another model family no longer means reading every song again.
+  - The Monitor, Dataset, Try it and Fleet pages read and redraw only what changed, also with many runs.
+  - A run going to vast.ai no longer rewrites its record every 3 seconds.
+  - DoRA renders work out each layer's norm once. YuE2 loads without first filling the model with random numbers, so it
+    needs much less system RAM; with the same seed, a new YuE2 run starts from other LoRA weights than before.
+  - HeartMuLa's audio codec also loads on PyTorch 2.16. Two prompts named *Song* and *song* no longer share one file name
+    when a PC renders for a rented GPU.
+  - Render helpers and encodes clean up their temporary folders. A PC that renders for a rented GPU needs the same
+    version as the instance.
+
 - **0.24.1:** **Two fixes for runs sent to vast.ai.** When an upload of a changed dataset failed and the folder was put
   back as it was before **Retry**, the run was told to read a dataset that is not on the instance, or an older copy. It
   now reads the right one. A download from your Hugging Face bucket no longer stops after 10 dropped connections in
