@@ -7,6 +7,12 @@ from ..wslmem import MemInfo, is_low
 from . import theme
 
 
+def _set_style(widget: QWidget, text: str) -> None:
+    """Setting a style sheet restyles the widget even when it is the same one; most readings change none."""
+    if widget.styleSheet() != text:
+        widget.setStyleSheet(text)
+
+
 class RamBar(QWidget):
     """"WSL RAM", a thin usage bar and "41.2 / 64.0 GB free".
 
@@ -88,9 +94,10 @@ class RamBar(QWidget):
             self._bar.setVisible(True)
             self._bar.setValue(max(0, min(100, round(100 - info.available_percent))))
             self.setToolTip(self._tooltip(info))
-        self._title.setStyleSheet(f"color: {theme.qss(theme.C['faint' if self._stale else 'muted'])};")
-        self._text.setStyleSheet(f"color: {theme.qss(theme.C[text_token])};")
-        self._bar.setStyleSheet(
+        _set_style(self._title, f"color: {theme.qss(theme.C['faint' if self._stale else 'muted'])};")
+        _set_style(self._text, f"color: {theme.qss(theme.C[text_token])};")
+        _set_style(
+            self._bar,
             f"QProgressBar {{ background: {theme.qss(theme.C['track'])}; border: none; border-radius: 3px; "
             f"min-height: 6px; max-height: 6px; }}"
             f"QProgressBar::chunk {{ background: {theme.qss(theme.C[bar_token])}; border-radius: 3px; }}")

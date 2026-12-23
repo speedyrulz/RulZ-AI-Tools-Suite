@@ -12,7 +12,7 @@ import type { BatchItem, BatchItemStatus, BatchOptions, BatchRun, BatchState, Re
 import { toast } from 'sonner'
 import { errorMessage, invoke, on } from '../lib/api'
 import { CLOUD_BATCH_NOTE, RENTAL_NOTE } from '@shared/modes'
-import { cn, formatDuration, relativeTime } from '../lib/format'
+import { baseName, cn, formatDuration, relativeTime } from '../lib/format'
 import { batchGate } from '../lib/modeLogic'
 import { skillsWanted, type SkillsAccess } from '../lib/skills'
 import { activeModelId, useApp } from '../stores/app'
@@ -49,8 +49,6 @@ const STATUS: Record<BatchItemStatus, { label: string; tone: 'neutral' | 'accent
 }
 
 const pct = (s: BatchScore): string => (s.rate === null ? '—' : `${Math.round(s.rate * 100)}%`)
-
-const baseName = (p: string): string => p.split(/[\\/]/).filter(Boolean).at(-1) ?? p
 
 function loadSavedOptions(): BatchOptions {
   try {

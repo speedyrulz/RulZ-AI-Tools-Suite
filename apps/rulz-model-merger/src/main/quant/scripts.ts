@@ -75,7 +75,6 @@ export const WIN_PROBE_PY = [
   'except Exception as e:',
   '    print("RULZ_PSUTIL_ERR=" + first(e))',
   'print("RULZ_KITCHEN=" + ver("comfy-kitchen", "comfy_kitchen"))',
-  'print("RULZ_LPIPS=" + ver("lpips"))',
   ''
 ].join('\n')
 

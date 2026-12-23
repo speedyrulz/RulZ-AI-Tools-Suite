@@ -688,11 +688,11 @@ def test_score_is_latest_wins(qapp, tmp_path, make_host, monkeypatch):
     calls: list[float] = []
     real = engine_host.rank_references
 
-    def slow_rank(rs, q, *, weights, allow_mirror):
+    def slow_rank(rs, q, *, weights, **kwargs):
         calls.append(weights.pose)
         entered.set()
         assert release.wait(30)
-        return real(rs, q, weights=weights, allow_mirror=allow_mirror)
+        return real(rs, q, weights=weights, **kwargs)
 
     monkeypatch.setattr(engine_host, "rank_references", slow_rank)
     host.score(1, refset, query, ScoreWeights(pose=1.0, facing=1.0), True)

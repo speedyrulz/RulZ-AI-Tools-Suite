@@ -278,7 +278,7 @@ describe('an open form and another screen', () => {
       throw new Error('Lost the connection to PC.')
     }
     await g().refresh()
-    expect(g()).toMatchObject({ error: '', loaded: true, loading: false })
+    expect(g()).toMatchObject({ error: '', loaded: true })
     expect(g().story).not.toBeNull()
   })
 })

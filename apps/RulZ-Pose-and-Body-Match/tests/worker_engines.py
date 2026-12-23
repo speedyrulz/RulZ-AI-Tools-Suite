@@ -8,10 +8,12 @@ environment variable WORKER_TEST_DIR, so a test can see what happened in the chi
 from __future__ import annotations
 
 import json
+import gc
 import os
 import struct
 import sys
 import time
+import weakref
 from pathlib import Path
 from typing import Callable
 
@@ -133,6 +135,23 @@ class AnalyseRaises(Recording):
 
     def on_analyse(self) -> None:
         raise RuntimeError("analyse blew up")
+
+
+class CountsKeptImages(Recording):
+    """Every analysis fails; the message says how many earlier images are still in memory (with
+    the garbage collector off, which does not run for pixels anyway)."""
+
+    engine_id = "t-kept-images-v1"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._seen: list[weakref.ref] = []
+
+    def analyse(self, image_rgb, boxes=None):
+        gc.disable()
+        kept = sum(ref() is not None for ref in self._seen)
+        self._seen.append(weakref.ref(image_rgb))
+        raise RuntimeError(f"kept={kept}")
 
 
 class AnalyseCrashes(Recording):
@@ -322,6 +341,7 @@ ENGINE_FACTORIES: dict[str, Callable[[], object]] = {
     "t-slow-load": SlowLoad,
     "t-analyse-raise": AnalyseRaises,
     "t-analyse-crash": AnalyseCrashes,
+    "t-kept-images": CountsKeptImages,
     "t-analyse-hang": AnalyseHangs,
     "t-wait-release": WaitForRelease,
     "t-hang-once": HangOnce,

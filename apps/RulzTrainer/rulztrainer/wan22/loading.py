@@ -39,6 +39,7 @@ from .. import lora_merge
 from .. import quant as Q
 from ..config import TrainConfig
 from ..downloads import component_ready
+from ..familycommon import auto_quant, flux3_gpu_gb
 from ..moss import loading as moss_loading
 from ..moss import single_file as sf
 from ..pan2 import loading as pan2_loading
@@ -118,21 +119,7 @@ grad_vae = pan2_loading.grad_vae
 def resolve_quant(quant: str, devices, bf16_from: float = AUTO_BF16_FROM_GB, int8_from: float = AUTO_INT8_FROM_GB) -> str:
     """`auto`: bf16 from 20 GB+, int8_convrot from 10 GB, else nvfp4 (estimates), counting all split GPUs (the A14B
     experts pass their own thresholds)."""
-    if quant != "auto" or not torch.cuda.is_available():
-        return "none" if quant == "auto" else quant
-    from ..flux3.loading import _gpu_gb
-
-    devices = [devices] if isinstance(devices, (str, torch.device)) else list(devices)
-    gpus = [d for d in devices if torch.device(d).type == "cuda"]
-    if gpus:
-        total, where = sum(_gpu_gb(d) for d in gpus), "+".join(str(d) for d in gpus)
-    else:
-        total = min(_gpu_gb(f"cuda:{i}") for i in range(torch.cuda.device_count()))
-        where = "the smallest GPU"
-    fmt = "none" if total >= bf16_from else "int8_convrot" if total >= int8_from else "nvfp4"
-    if fmt != "none":
-        log.info("Wan 2.2 transformer: auto quantization -> %s for %.0f GB (%s)", fmt, total, where)
-    return fmt
+    return auto_quant(quant, devices, bf16_from, int8_from, "int8_convrot", "Wan 2.2 transformer", flux3_gpu_gb)
 
 
 def resolve_text_quant(quant: str) -> str:

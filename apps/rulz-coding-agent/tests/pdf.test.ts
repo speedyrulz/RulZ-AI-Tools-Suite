@@ -160,7 +160,7 @@ describe('result layout', () => {
     const mixed = renderPages(info, [1, 2], [page(1, 'text'), page(2, '')])
     expect(mixed.text).toContain(`--- Page 2 ---\n${NO_TEXT_PAGE}`)
     const none = renderPages(info, [1, 2, 3], [page(1, ''), page(2, ''), page(3, ' ')])
-    expect(none.noText).toBe(true)
+    expect(none.text).toContain('scanned images')
     expect(none.text.match(/scan/g)?.length).toBe(1)
     expect(none.text).not.toContain('--- Page')
   })

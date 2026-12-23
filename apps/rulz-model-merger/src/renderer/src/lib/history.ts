@@ -51,6 +51,18 @@ export function entryId(e: HistoryEntry): string {
   return `${e?.kind}:${e?.job?.id}`
 }
 
+/** A list key per entry, all different. It does not depend on the position, so a row keeps its key while the list is
+ *  filtered; an id that is there twice gets a number. */
+export function entryRowKeys(entries: HistoryEntry[]): string[] {
+  const seen = new Map<string, number>()
+  return entries.map((e) => {
+    const id = entryId(e)
+    const n = seen.get(id) ?? 0
+    seen.set(id, n + 1)
+    return `${id}#${n}`
+  })
+}
+
 /** createdAt as a finite number (0 when missing or not a number). */
 export function entryCreatedAt(e: HistoryEntry): number {
   return safe(() => finite(e.job.createdAt), 0)

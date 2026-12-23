@@ -307,6 +307,8 @@ The **Settings** page holds:
 
 ## Recent versions
 
+- **0.9.3:** **Quit really ends everything.** Quit in the tray icon menu now also ends a program that the app started
+  while it was shutting down. Before, such a program could stay running after the app was gone.
 - **0.9.2:** Fixes from an audit of the whole app.
   - **Data:** plain chats, Alpaca and ShareGPT rows and preference pairs work with Gemma 4 and Qwen3.6 (every row was
     refused before), and Gemma 4 tool sessions train every turn. Messages given as a list of text parts are read (Qwen3

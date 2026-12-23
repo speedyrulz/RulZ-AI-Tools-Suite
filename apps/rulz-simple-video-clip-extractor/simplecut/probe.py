@@ -342,14 +342,17 @@ def _video_packets(lines: list[str]) -> tuple[list[str], bool]:
     ("type,stream,pts,dts,flags"); and whether its times and the first sound track's run on steadily.
     ffmpeg corrects a step of 0.1 s back or 10 s ahead in a track, or 10 s between the tracks where one
     starts. The limits here are tighter: a steady file called unsteady is only exported the older way."""
-    rows = [x.split(",", 2) for x in lines]
-    rows = [r for r in rows if len(r) == 3 and r[0] in ("video", "audio") and r[1].isdigit()]
-    first = {kind: min((int(r[1]) for r in rows if r[0] == kind), default=None) for kind in ("video", "audio")}
+    tracks = {tuple(r[:2]) for x in lines if len(r := x.split(",", 2)) == 3}
+    first = {kind: min((int(n) for k, n in tracks if k == kind and n.isdigit()), default=None)
+             for kind in ("video", "audio")}
+    kinds = {(k, n): k for k, n in tracks if k in first and n.isdigit() and int(n) == first[k]}
     steady, video = True, []
     last: dict[str, float] = {}      # per track
     before = None                    # the packet before, of either
-    for kind, stream, rest in rows:
-        if int(stream) != first[kind]:
+    for x in lines:
+        kind, _, rest = x.partition(",")
+        stream, _, rest = rest.partition(",")
+        if (kind := kinds.get((kind, stream))) is None or not rest:
             continue
         if kind == "video":
             video.append(rest)
@@ -375,6 +378,7 @@ def _scan_keyframes_ffprobe(path: str, on_start=None, clock: bool = False,
     kfs = KeyframeTimes()
     packed = avi == "mpeg4"
     lines = out.splitlines()
+    del out
     if clock:
         lines, kfs.steady_clock = _video_packets(lines)
     # The keyframe whose leading packets (stored after it, shown before it) are being read, and the

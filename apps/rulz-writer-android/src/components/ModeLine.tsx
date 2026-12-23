@@ -38,6 +38,8 @@ export function ModeLine({ mode, modelId }: { mode: PhoneMode; modelId: string |
       }, 3000)
     }
     const visibility = (active: boolean) => {
+      // (On the phone both the page and the app tell of the same change.)
+      if (active === visible) return
       visible = active
       if (timer) clearInterval(timer)
       timer = undefined

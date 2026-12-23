@@ -54,22 +54,26 @@ function liveId(): string | null {
   return id && link.connected && linkedComputerId() === id && useOffline.getState().enabled && !paused ? id : null
 }
 
-/** What is known of the open project's copies without reading them: hash, words and mark per path. */
+/** What is known of the open project's copies without reading them. */
 interface Known {
   hash: string
-  words: number
+  /** Only for a copy without a mark (see pass): counting the words of a whole book takes a phone a second. */
+  words?: number
   mark?: string
+  /** When a pass of this run read it from the computer. */
+  readAt?: number
 }
+const knownOf = (c: FileCopy, readAt?: number): Known => ({ hash: c.hash, words: c.mark === undefined ? wordCount(c.text) : undefined, mark: c.mark, readAt })
 let known: { key: string; files: Map<string, Known> } | null = null
 const projectId = (computerId: string, folder: string): string => `${computerId}\n${folder}`
 const knownFiles = (computerId: string, folder: string): Map<string, Known> | null => (known?.key === projectId(computerId, folder) ? known.files : null)
 /** Counts writes per file, so a read that was under way during a newer one is not written over it. */
 const writes = new Map<string, number>()
 
-function writeFile(computerId: string, folder: string, copy: FileCopy): void {
+function writeFile(computerId: string, folder: string, copy: FileCopy, readAt?: number): void {
   const key = fileKey(computerId, folder, copy.path)
   writes.set(key, (writes.get(key) ?? 0) + 1)
-  knownFiles(computerId, folder)?.set(copy.path, { hash: copy.hash, words: wordCount(copy.text), mark: copy.mark })
+  knownFiles(computerId, folder)?.set(copy.path, knownOf(copy, readAt))
   void offlineDb().put(key, copy)
 }
 function deleteFile(computerId: string, folder: string, path: string): void {
@@ -161,8 +165,11 @@ function filesOf(state: NovelProjectState): Map<string, { mark: string; words?: 
   return files
 }
 
-/** Files a change event named: read at the next pass whatever the state says. */
-const named = new Set<string>()
+/**
+ * Files a change event named, with the hash it told and the connection it came over: read at the next pass whatever the
+ * state says, unless that very text has been kept by then.
+ */
+const named = new Map<string, { hash: string; generation: number }>()
 let passTimer: ReturnType<typeof setTimeout> | null = null
 let passing = false
 let passAgain = false
@@ -207,7 +214,7 @@ async function pass(): Promise<void> {
   const db = offlineDb()
   if (!knownFiles(computerId, folder)) {
     const files = new Map<string, Known>()
-    for (const { value: c } of await db.list<FileCopy>(filesPrefix(computerId, folder))) files.set(c.path, { hash: c.hash, words: wordCount(c.text), mark: c.mark })
+    for (const { value: c } of await db.list<FileCopy>(filesPrefix(computerId, folder))) files.set(c.path, knownOf(c))
     if (!valid()) return
     // (A file written while these were being read is newer; it is only read once more.)
     known = { key: projectId(computerId, folder), files }
@@ -220,9 +227,27 @@ async function pass(): Promise<void> {
   // The state as it is now: it may have changed during the waits above.
   const files = filesOf(useProject.getState().state!)
   for (const path of [...have.keys()]) if (!files.has(path)) deleteFile(computerId, folder, path)
+  /** When the oldest of the texts this pass relies on was read. */
+  let oldest = started
   const todo = [...files].filter(([path, f]) => {
     const k = have.get(path)
-    if (all || !k || named.has(fileKey(computerId, folder, path))) return true
+    const key = fileKey(computerId, folder, path)
+    const change = named.get(key)
+    if (!k) return true
+    if (all) {
+      // A pass that was cut off, or that one file kept from finishing, goes on where it was: what it read is not read again.
+      if (change || k.readAt === undefined || k.readAt > started || started - k.readAt > FULL_PASS_MS || k.mark !== f.mark) return true
+      oldest = Math.min(oldest, k.readAt)
+      return false
+    }
+    if (change) {
+      // The phone's own save: it is announced before it is answered, and the answer has brought the copy up to date.
+      // (Not over another connection: a later change may have been missed since.)
+      if (change.generation !== gen || change.hash !== k.hash) return true
+      named.delete(key)
+      k.mark = f.mark
+      return false
+    }
     // A text kept from an editor has no mark yet: its own word count tells.
     return k.mark === undefined ? k.words !== f.words : k.mark !== f.mark
   })
@@ -232,10 +257,12 @@ async function pass(): Promise<void> {
       const [path, { mark }] = next
       const key = fileKey(computerId, folder, path)
       const before = writes.get(key)
-      const wasNamed = named.delete(key)
+      const change = named.get(key)
+      named.delete(key)
       const missed = (): void => {
         complete = false
-        if (wasNamed) named.add(key)
+        // (One that was named again meanwhile is newer.)
+        if (change && !named.has(key)) named.set(key, change)
       }
       try {
         const file = await link.invoke('novel:readFile', folder, path)
@@ -243,7 +270,7 @@ async function pass(): Promise<void> {
         // Written meanwhile (a save answered during this read): that one is newer.
         if (writes.get(key) !== before) continue
         const copy: FileCopy = { path, text: file.text, hash: file.hash, readOnly: file.readOnly, mark }
-        if (isCopy(copy)) writeFile(computerId, folder, copy)
+        if (isCopy(copy)) writeFile(computerId, folder, copy, Date.now())
         else deleteFile(computerId, folder, path)
       } catch {
         missed()
@@ -252,7 +279,7 @@ async function pass(): Promise<void> {
     }
   }
   await Promise.all(Array.from({ length: AT_ONCE }, worker))
-  if (all && complete && valid()) void db.put(passKey(computerId, folder), { at: started })
+  if (all && complete && valid()) void db.put(passKey(computerId, folder), { at: oldest })
 }
 
 /** Which projects the chosen computer has on this phone. */
@@ -329,9 +356,9 @@ function wire(): void {
     // (The state comes through the project store.)
     if (!id || change.kind === 'state') return
     if (change.kind === 'deleted') return deleteFile(id, change.folder, change.path)
-    // The phone's own saves are reported too.
-    if (knownFiles(id, change.folder)?.get(change.path)?.hash === change.hash) return
-    named.add(fileKey(id, change.folder, change.path))
+    // Always the newest hash, also when the copy has that text: a save whose answer is still under way can change the copy
+    // back to the one before. pass reads nothing for a text that is kept.
+    named.set(fileKey(id, change.folder, change.path), { hash: change.hash, generation })
     schedulePass()
   })
   useLink.subscribe((s, prev) => {

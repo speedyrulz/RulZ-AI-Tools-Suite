@@ -1,7 +1,7 @@
 // The lists of ignored and favorite vast.ai machines, shared by every RulZ app that rents on vast.ai.
 // The format, the lock and the write rules are in docs/vast-ignore-contract.md at the suite root; this module follows
 // that file exactly. The Windows side reads the lists and puts the ids into job.json ("ignore_machines",
-// "favorite_machines"); the engine in WSL never reads the file.
+// "favorite_machines"); the engine never reads the file.
 import { randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { link, mkdir, open, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
@@ -146,16 +146,6 @@ export function readMachines(opts: IgnoreOptions = {}): VastMachinesList {
   } catch (e) {
     return { ignored: [], favorites: [], error: `${READ_ERR}: ${(e as Error).message}`, file }
   }
-}
-
-/** The ids for job.json "ignore_machines". */
-export function ignoredIds(opts: IgnoreOptions = {}): number[] {
-  return readMachines(opts).ignored.map((m) => m.machineId).sort((a, b) => a - b)
-}
-
-/** The ids for job.json "favorite_machines" (a machine that is also ignored is not a favorite). */
-export function favoriteIds(opts: IgnoreOptions = {}): number[] {
-  return readMachines(opts).favorites.map((m) => m.machineId).sort((a, b) => a - b)
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))

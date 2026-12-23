@@ -10,6 +10,7 @@ import { SETTINGS_HREF } from './route'
 import { SearchLauncher, SearchPhoneButton } from './Search'
 import { GpuBarView, gpuBarModel, shortGpuLabel } from './GpuBar'
 import type { GpusData } from './runTypes'
+import { useGpus } from './useRuns'
 import type { Theme } from './theme'
 import * as I from './icons'
 
@@ -122,6 +123,16 @@ export function RailMeters({ gpus, chip, rows, stale }: { gpus: GpusData | null;
   )
 }
 
+/** The meters with the live GPU reading: the reading moves every couple of seconds, so only this part draws again. */
+function LiveMeters(p: { chip: ChipModel | null; rows: string; stale: boolean }) {
+  return <RailMeters gpus={useGpus(true)} chip={p.chip} rows={p.rows} stale={p.stale} />
+}
+
+/** The phone's strip of GPUs and memory, read from the same live topic as the meters. */
+function LiveGpuBar() {
+  return <GpuBarView gpus={useGpus(true)} />
+}
+
 export interface RailProps {
   theme: Theme
   /** The current place; null on a page that belongs to none (Settings). */
@@ -132,7 +143,6 @@ export interface RailProps {
   rows: string
   stale: boolean
   loading: boolean
-  gpus: GpusData | null
   help: boolean
   helpBtn: RefObject<HTMLButtonElement | null>
   onHelp: () => void
@@ -147,7 +157,7 @@ export function Rail(p: RailProps) {
         <Tabs place={p.place} queued={p.pill.queuedText} />
         <div className="rz-rail__mid">
           <RunCard m={p.pill} stale={p.stale} loading={p.loading} />
-          <RailMeters gpus={p.gpus} chip={p.chip} rows={p.rows} stale={p.stale} />
+          <LiveMeters chip={p.chip} rows={p.rows} stale={p.stale} />
         </div>
         <SearchLauncher />
         <div className="rz-rail__foot">
@@ -176,7 +186,7 @@ export function Rail(p: RailProps) {
         </div>
       </header>
       {/* a phone has no room for the meters in its top bar: the GPUs and memory wrap under it, as before */}
-      <GpuBarView gpus={p.gpus} />
+      <LiveGpuBar />
     </div>
   )
 }

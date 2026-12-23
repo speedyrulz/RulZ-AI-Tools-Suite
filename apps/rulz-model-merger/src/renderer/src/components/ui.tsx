@@ -428,6 +428,10 @@ export function Badge({
   )
 }
 
+/** The look of a plain <select>. */
+export const SELECT_CLASS =
+  'h-9 w-full rounded-lg border border-border bg-panel px-3 text-[13px] focus:border-accent disabled:cursor-not-allowed disabled:opacity-45'
+
 export type StatusTone = 'ok' | 'warn' | 'danger' | 'idle'
 
 /** A status always shows a word and an icon. */

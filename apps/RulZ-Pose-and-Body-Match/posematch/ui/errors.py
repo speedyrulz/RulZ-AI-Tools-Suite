@@ -23,10 +23,8 @@ from posematch.library.store import LibraryError
 
 _APP_FOLDER = Path(__file__).resolve().parents[2]  # the folder that holds the posematch package
 
-KINDS = (
-    "not_enough_vram", "load_failed", "engine_error", "unreadable", "lock_held",
-    "library_error", "stopped", "other",
-)
+# The kinds of a HostError: not_enough_vram, load_failed, engine_error, unreadable, lock_held,
+# library_error, stopped, other.
 
 
 def _setup_step() -> str:

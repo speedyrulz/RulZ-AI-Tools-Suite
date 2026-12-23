@@ -107,9 +107,6 @@ class AppState:
         self.encoder.siblings = [self.jobs, self.prep, self.race, self.tryit]
         self.tryit.siblings = [self.jobs, self.prep, self.race, self.encoder]
 
-    def save_settings(self) -> None:
-        settings_mod.save(self.settings)
-
     def output_root(self) -> Path:
         return self.settings.effective_output_dir()
 

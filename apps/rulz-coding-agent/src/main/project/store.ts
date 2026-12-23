@@ -27,7 +27,6 @@ export interface ProjectData {
   checks?: SavedCheck[]
   /** The results of the last runs of the saved checks, per task (for "Fix these" and "This changed on purpose"). */
   checkRuns?: CheckRun[]
-  /** The owner's remembered yes for starting the app for the saved checks: the exact command and its start script's key. */
   /** The task queue: requests that run one after another (see agent/queue.ts). */
   queue?: QueueItem[]
   queueState?: QueueRunState
@@ -65,6 +64,9 @@ export const emptyProject = (path: string): ProjectData => ({
   context: null
 })
 
+/** A finished step's output as it is kept: its end. (One already cut is a character longer: its `…`.) */
+export const shortStepOutput = (output: string): string => (output.length > MAX_STEP_OUTPUT + 1 ? `…${output.slice(-MAX_STEP_OUTPUT)}` : output)
+
 /** Trims what is saved: old timeline items, old tasks, long step output. */
 export function trimForSave(data: ProjectData): ProjectData {
   const tasks = data.tasks.slice(-MAX_TASKS)
@@ -85,7 +87,7 @@ export function trimForSave(data: ProjectData): ProjectData {
     timeline: data.timeline.slice(-MAX_TIMELINE),
     tasks: tasks.map((t) => ({
       ...t,
-      steps: t.steps.map((s) => (s.output && s.output.length > MAX_STEP_OUTPUT ? { ...s, output: `…${s.output.slice(-MAX_STEP_OUTPUT)}` } : s))
+      steps: t.steps.map((s) => (s.output ? { ...s, output: shortStepOutput(s.output) } : s))
     }))
   }
 }

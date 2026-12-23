@@ -1,5 +1,5 @@
 import { FolderOpen, Images, Play, RotateCcw, Trash2 } from 'lucide-react'
-import { Component, type ReactNode } from 'react'
+import { Component, memo, type ReactNode } from 'react'
 import type { HistoryEntry } from '@shared/history'
 import { call } from '../../lib/api'
 import { MIX_RERUN_TEXT, entryDate, entryKindLabel, entryOutput, entryReadable, entryStatus, entrySummary, isMixBuild } from '../../lib/history'
@@ -105,11 +105,12 @@ function ReadableRow({ entry, onDeleteGrid }: RowProps) {
   )
 }
 
-export function HistoryRow(props: RowProps) {
+/** Memoised: typing in the search box redraws the page on every key. */
+export const HistoryRow = memo(function HistoryRow(props: RowProps) {
   if (!entryReadable(props.entry)) return <BrokenRow {...props} />
   return (
     <RowBoundary {...props}>
       <ReadableRow {...props} />
     </RowBoundary>
   )
-}
+})

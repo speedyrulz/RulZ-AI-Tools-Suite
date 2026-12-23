@@ -243,7 +243,7 @@ def plan(rows: list[Packet], cancelled=None) -> Plan:
             if step < -BACK_JUMP:
                 new = True
                 rollovers += -1.0 < step + ROLLOVER < AHEAD_JUMP
-            elif step > AHEAD_JUMP and not _sound_goes_on(rows, pics[n - 1], (i, t), video, when, sounds):
+            elif step > AHEAD_JUMP and not _sound_goes_on(rows, pics[n - 1], (i, t), when, sounds):
                 new = pauses = True
         if new:
             part += 1
@@ -327,7 +327,7 @@ def plan(rows: list[Packet], cancelled=None) -> Plan:
                 rollovers=rollovers, times=times)
 
 
-def _sound_goes_on(rows, before, after, video, when, cache: dict) -> bool:
+def _sound_goes_on(rows, before, after, when, cache: dict) -> bool:
     """Whether sound runs through a step ahead of the picture's clock: a hole in the picture (the camera
     was covered, the signal lost), not a new recording. One sound track has packets at least every
     SOUND_HOLE seconds from 1 s after the picture stopped to 1 s before it goes on. (Where the packets sit

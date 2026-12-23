@@ -183,6 +183,8 @@ describe('QuantService quick quantize', () => {
     await expect(f.svc.start({ ...recipe, source: '../x.safetensors' })).rejects.toThrow(/not a name inside/)
     f.inspectJson = JSON.stringify(inspectData({ already_quantized: true }))
     await expect(f.svc.start(recipe)).rejects.toThrow(/already quantized/)
+    // Another file now: the answer for the old one is not asked for again.
+    writeFileSync(f.source, Buffer.alloc(4001))
     f.inspectJson = JSON.stringify(inspectData())
     expect(f.svc.jobs()).toHaveLength(0)
     await startRun(f)

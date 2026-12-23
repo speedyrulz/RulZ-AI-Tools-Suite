@@ -48,8 +48,8 @@ export function stateWord(d: Pick<WaitingDraft, 'state'>): string {
   return d.state === 'sending' ? 'Sending now' : d.state === 'needs' ? 'Needs you' : 'Waits for your computer'
 }
 
-const GONE_SCENE = 'This scene was removed on your computer. Restoring it there from the trash sends this text.'
-const GONE_ENTRY = 'This entry was removed on your computer. Open it to make it again, or copy the text.'
+export const GONE_SCENE = 'This scene was removed on your computer. Restoring it there from the trash sends this text.'
+export const GONE_ENTRY = 'This entry was removed on your computer. Open it to make it again, or copy the text.'
 
 /** Why a text needs the owner (empty for the others). A removed file always says what to do about it. */
 export function reasonOf(d: Pick<WaitingDraft, 'state' | 'why' | 'reason' | 'path'>): string {

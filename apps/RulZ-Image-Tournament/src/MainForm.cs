@@ -31,7 +31,6 @@ namespace RulZ.ImageTournament
             public Tournament.Snapshot Before;
             public string Loser;
             public string MovedTo;
-            public bool Reversible;
         }
 
         // A pick whose losing file is being handled on a worker thread, and the match it was made on. Done once it
@@ -64,7 +63,7 @@ namespace RulZ.ImageTournament
 
         static string StatePath { get { return Path.Combine(Settings.Folder, "tournament.txt"); } }
         static string PicksPath { get { return Path.Combine(Settings.Folder, "picks.txt"); } }       // see PickJournal
-        static string LaunchesPath { get { return Path.Combine(Settings.Folder, "launches.txt"); } } // see QueuedLaunches
+        internal static string LaunchesPath { get { return Path.Combine(Settings.Folder, "launches.txt"); } } // see QueuedLaunches
 
         // At most two full-size decodes at once: the current pair goes first and the preloads after it, and a
         // burst of undos can't start dozens of decodes that fill memory.
@@ -72,7 +71,7 @@ namespace RulZ.ImageTournament
 
         readonly Settings _settings = Settings.Load();
         string[] _startupPaths;
-        readonly List<UndoEntry> _history = new List<UndoEntry>();
+        readonly List<UndoEntry> _history = new List<UndoEntry>(); // the picks Undo can take back, oldest first
         readonly Dictionary<string, CacheEntry> _cache = new Dictionary<string, CacheEntry>(StringComparer.OrdinalIgnoreCase);
         readonly Random _random = new Random();
         readonly Timer _saveTimer = new Timer { Interval = 750 };
@@ -116,6 +115,7 @@ namespace RulZ.ImageTournament
         string[] _onScreen = new string[0]; // the images the view is drawing right now
 
         Bitmap _logo;
+        string _logoResource; // what _logo was loaded from
         CompareView _view;
         // The visible part around the images: OldUi.OldLayout or NewUi.NewLayout (see UiLayout). "ui" in settings.ini
         // says which one; the old one is the default while the new one is a preview.
@@ -178,7 +178,7 @@ namespace RulZ.ImageTournament
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); }
             catch (ArgumentException) { }
 
-            _logo = Theme.LoadLogo(Theme.Current);
+            LoadLogo();
             _view = new CompareView { Dock = DockStyle.Fill, AllowDrop = true, Logo = _logo };
             _view.UseComfortableType(_newUi);
             _sendNoteTimer.Tick += delegate { _sendNoteTimer.Stop(); _sendNote = null; if (!IsDisposed) UpdateStatus(); };
@@ -242,7 +242,7 @@ namespace RulZ.ImageTournament
             _view.ForeColor = Theme.Text;
 
             var oldLogo = _logo;
-            _logo = Theme.LoadLogo(Theme.Current);
+            LoadLogo();
             _view.Logo = _logo;
             _layout.ApplyTheme();
             if (oldLogo != null && oldLogo != _logo) oldLogo.Dispose();
@@ -251,6 +251,14 @@ namespace RulZ.ImageTournament
             UpdateStatus();
             ResumeLayout(true);
             Invalidate(true);
+        }
+
+        // Only when the theme needs another one: both UIs share the two wordmarks.
+        void LoadLogo()
+        {
+            if (_logoResource == Theme.Current.LogoResource) return;
+            _logo = Theme.LoadLogo(Theme.Current);
+            _logoResource = Theme.Current.LogoResource;
         }
 
         internal void SetLightMode(bool light)
@@ -327,9 +335,7 @@ namespace RulZ.ImageTournament
             _subfolders = _settings.GetBool("subfolders", false);
             _shuffle = _settings.GetBool("shuffle", false);
             _keepZoom = _settings.GetBool("keepZoom", false);
-            SetMode(_settings.Get("viewMode", "") == "Split" ? ViewMode.Split : ViewMode.SideBySide);
-            _layout.ShowOptions();
-            UpdateStatus();
+            SetMode(_settings.Get("viewMode", "") == "Split" ? ViewMode.Split : ViewMode.SideBySide); // shows all the options
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -818,8 +824,7 @@ namespace RulZ.ImageTournament
                     w.Flush();
                     fs.Flush(true); // on disk before it replaces the old file, so a power cut can't leave it empty
                 }
-                if (File.Exists(StatePath)) File.Replace(tmp, StatePath, null);
-                else File.Move(tmp, StatePath);
+                JournalFile.Replace(tmp, StatePath);
             }
             catch (IOException ex) { error = ex.Message; return false; }
             catch (UnauthorizedAccessException ex) { error = ex.Message; return false; }
@@ -999,7 +1004,6 @@ namespace RulZ.ImageTournament
                         NoText = "Not now",
                     }) != DialogResult.Yes)
                     return;
-                // The held save's picks journal belongs to the tournament being replaced.
                 // The held save's picks journal stays until the new tournament is written: its lines carry the old
                 // tournament's id, so they never apply to the new one, and the first save of it prunes them.
                 _history.Clear();
@@ -1033,7 +1037,7 @@ namespace RulZ.ImageTournament
                     DropLosers(path, losers, found, seen, folders);
                     result.AddRange(found);
                 }
-                else if (File.Exists(path) && LoadedImage.IsImageFile(path) && seen.Add(path)) result.Add(path);
+                else if (LoadedImage.IsImageFile(path) && File.Exists(path) && seen.Add(path)) result.Add(path);
             }
             result.Sort(NativeMethods.StrCmpLogicalW); // natural order: 2.jpg before 10.jpg
             return result;
@@ -1241,7 +1245,6 @@ namespace RulZ.ImageTournament
                 _onScreen = new[] { champion };
                 _pairShownAt = Environment.TickCount; // the champion's buttons are guarded like the Keep buttons
                 TrimCache(_onScreen);
-                UpdateStatus();
                 return;
             }
 
@@ -1273,7 +1276,6 @@ namespace RulZ.ImageTournament
             // Preloads start only now, once the previous pair's images are freed, and only within the budget.
             Preload(upcoming);
             _ready = true;
-            UpdateStatus();
         }
 
         void UpdateStatus()
@@ -1283,7 +1285,7 @@ namespace RulZ.ImageTournament
                 HasMatch = _t.HasMatch,
                 Champion = _t.Champion,
                 SendNote = _sendNote,
-                CanUndo = _history.Count > 0 && _history[_history.Count - 1].Reversible,
+                CanUndo = _history.Count > 0,
                 MatchesPlayed = _t.MatchesPlayed,
             };
             if (s.HasMatch)
@@ -1491,14 +1493,12 @@ namespace RulZ.ImageTournament
         {
             pick.Done = true;
             if (!_t.HasMatch || _t.Left != pick.Left || _t.Right != pick.Right) return false;
-            _history.Add(new UndoEntry
+            if (files.Action == LoserAction.Move || files.Action == LoserAction.Keep)
             {
-                Before = _t.TakeSnapshot(),
-                Loser = pick.Loser,
-                MovedTo = files.MovedTo,
-                Reversible = files.Action == LoserAction.Move || files.Action == LoserAction.Keep,
-            });
-            if (_history.Count > MaxUndo) _history.RemoveAt(0);
+                _history.Add(new UndoEntry { Before = _t.TakeSnapshot(), Loser = pick.Loser, MovedTo = files.MovedTo });
+                if (_history.Count > MaxUndo) _history.RemoveAt(0);
+            }
+            else _history.Clear(); // recycled or deleted: neither this pick nor any before it can be undone
             _t.Choose(pick.KeepLeft);
             if (_collecting)
                 _lostInScan[pick.Loser] = files.Missing || files.MovedTo != null || files.Action == LoserAction.Delete || files.Action == LoserAction.RecycleBin;
@@ -1569,8 +1569,7 @@ namespace RulZ.ImageTournament
             // "Losers\" is the same folder as "Losers": drop a trailing separator (but keep a drive root's) so the
             // comparisons with folder paths work. Without this the scan didn't skip the Losers folder, and ".\"
             // renamed losers in place instead of leaving them alone.
-            string root = Path.GetPathRoot(full);
-            return full.Length > root.Length ? full.TrimEnd('\\', '/') : full;
+            return WithoutTrailingSlash(full);
         }
 
         static string UniquePath(string path)
@@ -1588,7 +1587,6 @@ namespace RulZ.ImageTournament
         {
             if (_history.Count == 0 || _busy || Stopping) return;
             var last = _history[_history.Count - 1];
-            if (!last.Reversible) return;
             // Like a pick: the move back runs on a worker thread, and nothing else may change the tournament
             // until the undo is recorded.
             _busy = true;

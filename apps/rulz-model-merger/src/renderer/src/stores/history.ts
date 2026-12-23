@@ -375,7 +375,10 @@ export const useHistory = create<HistoryStore>((set, get) => ({
   init: () => {
     const schedule = (): void => {
       window.clearTimeout(refreshTimer)
-      refreshTimer = window.setTimeout(() => void get().refresh(), REFRESH_DELAY_MS)
+      refreshTimer = window.setTimeout(() => {
+        // Only the History page shows the entries, and it reads them again each time it opens.
+        if (useApp.getState().page === 'history') void get().refresh()
+      }, REFRESH_DELAY_MS)
     }
     const offChanged = window.rulz.on('history:changed', schedule)
     // A grid reaching a final status is a new history entry. Starring cells only changes favourites: not worth a rescan.

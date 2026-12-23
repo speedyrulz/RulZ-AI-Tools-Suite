@@ -141,21 +141,18 @@ namespace RulZ.ImageTournament
         // The R mark for the new look's rail (no mark for the old palettes).
         public static Bitmap LoadMark(Palette palette)
         {
-            if (palette.MarkResource == null) return null;
-            using (var s = typeof(Theme).Assembly.GetManifestResourceStream(palette.MarkResource))
-            {
-                if (s == null) return null;
-                using (var img = Image.FromStream(s)) return new Bitmap(img);
-            }
+            return palette.MarkResource == null ? null : LoadBitmap(palette.MarkResource);
         }
 
         // The translucent box behind text drawn over images.
         public static Color Overlay(int alpha) { return Color.FromArgb(alpha, Current.Overlay); }
 
         // The wordmark, embedded in the .exe by build.ps1: white lettering for dark, the original black for light.
-        public static Bitmap LoadLogo(Palette palette)
+        public static Bitmap LoadLogo(Palette palette) { return LoadBitmap(palette.LogoResource); }
+
+        static Bitmap LoadBitmap(string resource)
         {
-            using (var s = typeof(Theme).Assembly.GetManifestResourceStream(palette.LogoResource))
+            using (var s = typeof(Theme).Assembly.GetManifestResourceStream(resource))
             {
                 if (s == null) return null;
                 using (var img = Image.FromStream(s)) return new Bitmap(img);
@@ -246,6 +243,7 @@ namespace RulZ.ImageTournament
         static string FilePath { get { return Path.Combine(Folder, "settings.ini"); } }
 
         readonly Dictionary<string, string> _values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        bool _changed; // a value differs from what was loaded or last saved
 
         public static Settings Load()
         {
@@ -282,9 +280,11 @@ namespace RulZ.ImageTournament
         // Written to a temporary file that then replaces the old one, so a crash mid-write (settings are now
         // saved whenever an option changes) can't leave a half-written file. False if it couldn't be written
         // (the folder is read-only, or another program has the file open); SaveError then says why.
+        // Nothing is written when no value changed since the last time (the Losers folder box saves whenever it is left).
         public bool Save()
         {
-            return SaveTo(FilePath);
+            if (_changed || !File.Exists(FilePath)) _changed = !SaveTo(FilePath);
+            return !_changed;
         }
 
         public string SaveError { get; private set; }
@@ -296,8 +296,7 @@ namespace RulZ.ImageTournament
                 Directory.CreateDirectory(Path.GetDirectoryName(path));
                 string tmp = path + ".tmp";
                 File.WriteAllLines(tmp, _values.Select(kv => kv.Key + "=" + PathText.Escape(kv.Value)));
-                if (File.Exists(path)) File.Replace(tmp, path, null);
-                else File.Move(tmp, path);
+                JournalFile.Replace(tmp, path);
                 SaveError = null;
                 return true;
             }
@@ -328,10 +327,13 @@ namespace RulZ.ImageTournament
 
         public void Set(string key, object value)
         {
-            _values[key] = Convert.ToString(value, CultureInfo.InvariantCulture);
+            string text = Convert.ToString(value, CultureInfo.InvariantCulture), old;
+            if (_values.TryGetValue(key, out old) && old == text) return;
+            _values[key] = text;
+            _changed = true;
         }
 
-        public void Remove(string key) { _values.Remove(key); }
+        public void Remove(string key) { if (_values.Remove(key)) _changed = true; }
     }
 
     // Counts failed saves of one file in a row. A single failure is usually a backup or sync tool holding the
@@ -490,6 +492,12 @@ namespace RulZ.ImageTournament
                 fs.Write(bytes, 0, bytes.Length);
                 fs.Flush(true);
             }
+            Replace(tmp, path);
+        }
+
+        // Puts a finished temporary file in the place of path, whether or not that exists yet.
+        public static void Replace(string tmp, string path)
+        {
             if (File.Exists(path)) File.Replace(tmp, path, null);
             else File.Move(tmp, path);
         }
@@ -860,6 +868,29 @@ namespace RulZ.ImageTournament
             catch (DllNotFoundException) { }
             catch (EntryPointNotFoundException) { }
         }
+
+        // Rounded corners on Windows 11 (DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND); ignored elsewhere.
+        public static void RoundCorners(IntPtr hwnd)
+        {
+            int round = 2;
+            try { DwmSetWindowAttribute(hwnd, 33, ref round, sizeof(int)); }
+            catch (DllNotFoundException) { }
+            catch (EntryPointNotFoundException) { }
+        }
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        public static extern int SHCreateItemFromParsingName(string path, IntPtr pbc, ref Guid riid, out IShellItem item);
+    }
+
+    // The shell's object for a file or folder (FolderPicker and RecycleBin use it). The order of the methods is COM's.
+    [ComImport, Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IShellItem
+    {
+        void BindToHandler(IntPtr pbc, ref Guid bhid, ref Guid riid, out IntPtr ppv);
+        void GetParent(out IShellItem parent);
+        void GetDisplayName(uint sigdn, out IntPtr name);
+        void GetAttributes(uint mask, out uint attributes);
+        void Compare(IShellItem other, uint hint, out int order);
     }
 
     // The modern Explorer-style folder picker (FolderBrowserDialog in .NET Framework is the old tree view).
@@ -884,18 +915,25 @@ namespace RulZ.ImageTournament
                 {
                     IShellItem item;
                     Guid iid = typeof(IShellItem).GUID;
-                    if (SHCreateItemFromParsingName(initialFolder, IntPtr.Zero, ref iid, out item) == 0)
+                    if (NativeMethods.SHCreateItemFromParsingName(initialFolder, IntPtr.Zero, ref iid, out item) == 0)
+                    {
                         dialog.SetFolder(item);
+                        Marshal.ReleaseComObject(item);
+                    }
                 }
                 int hr = dialog.Show(owner == null ? IntPtr.Zero : owner.Handle);
                 if (hr == ERROR_CANCELLED) return null;
                 if (hr != 0) Marshal.ThrowExceptionForHR(hr);
                 IShellItem result;
                 dialog.GetResult(out result);
-                IntPtr name;
-                result.GetDisplayName(SIGDN_FILESYSPATH, out name);
-                try { return Marshal.PtrToStringUni(name); }
-                finally { Marshal.FreeCoTaskMem(name); }
+                try
+                {
+                    IntPtr name;
+                    result.GetDisplayName(SIGDN_FILESYSPATH, out name);
+                    try { return Marshal.PtrToStringUni(name); }
+                    finally { Marshal.FreeCoTaskMem(name); }
+                }
+                finally { Marshal.ReleaseComObject(result); }
             }
             finally { Marshal.ReleaseComObject(dialog); }
         }
@@ -905,9 +943,6 @@ namespace RulZ.ImageTournament
             using (var d = new FolderBrowserDialog { Description = title, SelectedPath = initialFolder ?? "" })
                 return d.ShowDialog(owner) == DialogResult.OK ? d.SelectedPath : null;
         }
-
-        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
-        static extern int SHCreateItemFromParsingName(string path, IntPtr pbc, ref Guid riid, out IShellItem item);
 
         [ComImport, Guid("DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7")]
         class FileOpenDialogRCW { }
@@ -939,16 +974,6 @@ namespace RulZ.ImageTournament
             void SetClientGuid(ref Guid guid);
             void ClearClientData();
             void SetFilter(IntPtr filter);
-        }
-
-        [ComImport, Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        interface IShellItem
-        {
-            void BindToHandler(IntPtr pbc, ref Guid bhid, ref Guid riid, out IntPtr ppv);
-            void GetParent(out IShellItem parent);
-            void GetDisplayName(uint sigdn, out IntPtr name);
-            void GetAttributes(uint mask, out uint attributes);
-            void Compare(IShellItem other, uint hint, out int order);
         }
     }
 }

@@ -5,6 +5,7 @@ import type { HistoryEntry } from '../src/shared/history'
 import type { GridTemplateInfo } from '../src/shared/grid'
 import type { QuantJob, QuantKeysStatus, QuantMeasureCheck, QuantMeasureJob, QuantMix, QuantProbe, QuantReport, QuantReportMeta, QuantSourceInfo, QuantVastOffer, QuantVerifyCheck, QuantVerifyJob } from '../src/shared/quant'
 import { DEFAULT_VAST } from '../src/shared/quant'
+import { quantBlockReason } from '../src/renderer/src/lib/quant'
 
 // Every test re-imports the renderer stores (vi.resetModules); the first import of the file transforms them all, which
 // takes longer than vitest's 5 s default when the whole suite runs in parallel (about 2 s alone).
@@ -21,7 +22,6 @@ const probe = (over: Partial<QuantProbe> = {}): QuantProbe => ({
   comfyKitchen: '0.2',
   safetensors: '0.6',
   lpips: null,
-  systemdRun: false,
   problems: [],
   warnings: [],
   ...over
@@ -90,7 +90,7 @@ async function freshStore() {
     setTimeout: trackedSetTimeout,
     clearTimeout: trackedClearTimeout
   }
-  const { useQuant } = await import('../src/renderer/src/stores/quant')
+  const { useQuant, blockState } = await import('../src/renderer/src/stores/quant')
   const { useApp } = await import('../src/renderer/src/stores/app')
   const { useHistory } = await import('../src/renderer/src/stores/history')
   const { useMeasure } = await import('../src/renderer/src/stores/quantMeasure')
@@ -99,7 +99,7 @@ async function freshStore() {
   const { useVerify } = await import('../src/renderer/src/stores/quantVerify')
   const { useResults } = await import('../src/renderer/src/stores/results')
   const { useGrid } = await import('../src/renderer/src/stores/grid')
-  return { useQuant, useApp, useHistory, useMeasure, useMix, useVerify, useResults, useGrid, useKeys }
+  return { useQuant, blockState, useApp, useHistory, useMeasure, useMix, useVerify, useResults, useGrid, useKeys }
 }
 
 const flush = () => new Promise((r) => setTimeout(r, 0))
@@ -149,13 +149,13 @@ describe('quant store', () => {
   })
 
   it('a failed inspect shows its message and blocks the button', async () => {
-    const { useQuant } = await freshStore()
+    const { useQuant, blockState } = await freshStore()
     invoke.mockRejectedValue(new Error("Error invoking remote method 'quant:inspect': Error: not a safetensors file"))
     useQuant.getState().setSource('a.safetensors')
     await flush()
     expect(useQuant.getState().inspectError).toBe('not a safetensors file')
     useQuant.setState({ probe: probe() })
-    expect(useQuant.getState().blockReason()).toContain('not a safetensors file')
+    expect(quantBlockReason(blockState(useQuant.getState()))).toContain('not a safetensors file')
   })
 
   it('a late answer for an earlier source is ignored', async () => {
@@ -223,7 +223,7 @@ describe('quant store', () => {
   })
 
   it('Re-run stops with the reason when a check fails', async () => {
-    const { useQuant, useHistory } = await freshStore()
+    const { useQuant, useHistory, blockState } = await freshStore()
     const entry: HistoryEntry = { kind: 'quantize', job: job('h', 'done', 1, { recipe: { source: 'm/x.safetensors', format: 'nvfp4', outputName: 'x_custom' } }) }
     invoke.mockImplementation(async (ch: string) => {
       if (ch === 'quant:inspect') return info({ name: 'm/x.safetensors', problems: ['already quantized'] })
@@ -232,7 +232,7 @@ describe('quant store', () => {
     })
     await useHistory.getState().rerun(entry)
     expect(invoke).not.toHaveBeenCalledWith('quant:start', expect.anything())
-    expect(useQuant.getState().blockReason()).toContain('problems with the source')
+    expect(quantBlockReason(blockState(useQuant.getState()))).toContain('problems with the source')
   })
 
   it('Remove calls history:remove with the quantize kind', async () => {
@@ -337,6 +337,9 @@ describe('measure store', () => {
   it('checks once the inputs are complete, then Measure is allowed', async () => {
     const { useMeasure } = await ready()
     expect(invoke).toHaveBeenCalledWith('quant:checkMeasure', expect.objectContaining({ source: 'm/x.safetensors', device: { kind: 'gpu', index: 1 }, confirmed: [] }))
+    // The Check button asks for the custom node packs as they are now; typing does not.
+    await useMeasure.getState().runCheck(true)
+    expect(invoke).toHaveBeenLastCalledWith('quant:checkMeasure', expect.objectContaining({ source: 'm/x.safetensors' }), true)
     expect(useMeasure.getState().check?.runs).toBe(1)
     expect(useMeasure.getState().startReason()).toBeNull()
   })

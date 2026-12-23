@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -11,6 +12,7 @@ using System.Threading;
 using System.Windows.Forms;
 using RulZ.ImageTournament;
 using Timer = System.Windows.Forms.Timer;
+using WpfImaging = System.Windows.Media.Imaging;
 
 // Runs the real window (build.ps1 -Test compiles this with every source file) on its own data folder in %TEMP%, and the
 // .bat files. The window opens in the new UI, whose questions are ordinary forms, so a timer can answer them.
@@ -55,7 +57,8 @@ static class AppTests
 
         foreach (Action test in new Action[] { NestedLosers, LosersSetting, LostDuringScan, LostBeforeTheQuestion, AmpersandInName, UndoAfterAddingTheLoser, AbandonWhileAdding,
             MaximizedWhileMinimized, ChampionZoom, StartupScaling, SliderThenEscape, SliderLosesTheMouse, RightClickOnChoice, LoserLine,
-            NothingFoundHint, DragDialogByTitle, HugeImage, HalfAnEmoji, SettingsHeldOpen, LaunchBat, UninstallBat, InstallBat, BuildInBrackets })
+            NothingFoundHint, DragDialogByTitle, HugeImage, HalfAnEmoji, SettingsHeldOpen,
+            SameDecodedPixels, PicturesDrawnOnce, NoRepeatedLayout, LogoLoadedOnce, SettingsWrittenOnChange, UndoStopsAtDeleted, OldLookFonts, Recycling, FolderDialog, LaunchBat, UninstallBat, InstallBat, BuildInBrackets })
         {
             _errors.Clear();
             try { test(); }
@@ -424,7 +427,9 @@ static class AppTests
         slider = OpenSettings(form);
         slider.Focus();
         SendMessage(slider.Handle, 0x100, (IntPtr)(int)Keys.Left, IntPtr.Zero);
-        Pump(900);
+        var rebuilt = form.CurrentLayout;
+        WaitFor(() => form.CurrentLayout != rebuilt); // saving the settings first can take a slow disk half a second
+        Pump(100);
         Check(Math.Abs(NM.Page - 0.9f) < 0.001f && Get(form.CurrentLayout, "_openPanel") != null, "an open panel stays open");
 
         // Pressing another button commits the size; the window isn't rebuilt under the mouse before the button is let go.
@@ -558,6 +563,329 @@ static class AppTests
         var s = Settings.Load();
         Check(s.GetInt("loserAction", 0) == 3, "settings another program holds for a moment are still read");
         held.Dispose();
+    }
+
+    // ---------- work that is not repeated ----------
+
+    static byte[] Bytes(Bitmap b)
+    {
+        var d = b.LockBits(new Rectangle(Point.Empty, b.Size), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
+        var r = new byte[d.Stride * b.Height];
+        Marshal.Copy(d.Scan0, r, 0, r.Length);
+        b.UnlockBits(d);
+        return r;
+    }
+
+    static Bitmap Dots(int w, int h, int alphaFrom)
+    {
+        var b = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+        var r = new Random(w);
+        using (var g = Graphics.FromImage(b))
+        {
+            if (alphaFrom == 255) g.Clear(Color.SteelBlue);
+            for (int i = 0; i < 300; i++)
+                using (var br = new SolidBrush(Color.FromArgb(r.Next(alphaFrom, 256), r.Next(256), r.Next(256), r.Next(256)))) g.FillEllipse(br, r.Next(w), r.Next(h), r.Next(5, 60), r.Next(5, 60));
+        }
+        return b;
+    }
+
+    static byte[] Saved(Bitmap b, ImageFormat f) { using (var m = new MemoryStream()) { b.Save(m, f); return m.ToArray(); } }
+
+    static byte[] Encoded(WpfImaging.BitmapEncoder encoder, Bitmap b, System.Windows.Media.PixelFormat f)
+    {
+        byte[] p = Bytes(b);
+        var source = WpfImaging.BitmapSource.Create(b.Width, b.Height, 96, 96, System.Windows.Media.PixelFormats.Pbgra32, null, p, b.Width * 4);
+        encoder.Frames.Add(WpfImaging.BitmapFrame.Create(new WpfImaging.FormatConvertedBitmap(source, f, null, 0)));
+        using (var m = new MemoryStream()) { encoder.Save(m); return m.ToArray(); }
+    }
+
+    // A PNG with a gAMA chunk after its header.
+    static byte[] WithGamma(byte[] png, uint gamma)
+    {
+        var chunk = new byte[] { 0, 0, 0, 4, (byte)'g', (byte)'A', (byte)'M', (byte)'A', (byte)(gamma >> 24), (byte)(gamma >> 16), (byte)(gamma >> 8), (byte)gamma, 0, 0, 0, 0 };
+        uint crc = 0xFFFFFFFF;
+        for (int i = 4; i < 12; i++) { crc ^= chunk[i]; for (int k = 0; k < 8; k++) crc = (crc & 1) != 0 ? 0xEDB88320 ^ (crc >> 1) : crc >> 1; }
+        crc ^= 0xFFFFFFFF;
+        for (int i = 0; i < 4; i++) chunk[12 + i] = (byte)(crc >> (24 - 8 * i));
+        return png.Take(33).Concat(chunk).Concat(png.Skip(33)).ToArray();
+    }
+
+    // The quick way to copy a decoded image gives the pixels that drawing it gives.
+    static void SameDecodedPixels()
+    {
+        var copy = typeof(LoadedImage).GetMethod("CopyPixels", Any);
+        var draw = typeof(LoadedImage).GetMethod("DrawPixels", Any);
+        var files = new Dictionary<string, byte[]>();
+        using (var solid = Dots(301, 203, 255)) using (var clear = Dots(301, 203, 0))
+        {
+            files["png"] = Saved(clear, ImageFormat.Png);
+            files["png with gamma"] = WithGamma(files["png"], 100000);
+            files["jpg"] = Saved(solid, ImageFormat.Jpeg);
+            files["bmp"] = Saved(solid, ImageFormat.Bmp);
+            files["tiff"] = Saved(clear, ImageFormat.Tiff);
+            files["gif"] = Saved(clear, ImageFormat.Gif);
+            foreach (var f in new[] { PixelFormat.Format1bppIndexed, PixelFormat.Format4bppIndexed, PixelFormat.Format8bppIndexed, PixelFormat.Format24bppRgb, PixelFormat.Format16bppRgb565 })
+                using (var b = solid.Clone(new Rectangle(Point.Empty, solid.Size), f)) files[f + " bmp"] = Saved(b, ImageFormat.Bmp);
+            using (var b = solid.Clone(new Rectangle(Point.Empty, solid.Size), PixelFormat.Format8bppIndexed))
+            {
+                var pal = b.Palette;
+                for (int i = 0; i < pal.Entries.Length; i += 2) pal.Entries[i] = Color.FromArgb(i, pal.Entries[i]);
+                b.Palette = pal;
+                files["png with a see-through palette"] = Saved(b, ImageFormat.Png);
+            }
+            using (var b = (Bitmap)solid.Clone()) { b.SetResolution(300, 72); files["png of 300 x 72 dpi"] = Saved(b, ImageFormat.Png); files["jpg of 300 x 72 dpi"] = Saved(b, ImageFormat.Jpeg); }
+            files["gray jpg"] = Encoded(new WpfImaging.JpegBitmapEncoder(), solid, System.Windows.Media.PixelFormats.Gray8);
+            files["CMYK jpg"] = Encoded(new WpfImaging.JpegBitmapEncoder(), solid, System.Windows.Media.PixelFormats.Cmyk32);
+            files["gray png"] = Encoded(new WpfImaging.PngBitmapEncoder(), solid, System.Windows.Media.PixelFormats.Gray8);
+            files["16-bit gray png"] = Encoded(new WpfImaging.PngBitmapEncoder(), solid, System.Windows.Media.PixelFormats.Gray16);
+            files["48-bit png"] = Encoded(new WpfImaging.PngBitmapEncoder(), solid, System.Windows.Media.PixelFormats.Rgb48);
+            files["64-bit png"] = Encoded(new WpfImaging.PngBitmapEncoder(), clear, System.Windows.Media.PixelFormats.Rgba64);
+            files["CMYK tiff"] = Encoded(new WpfImaging.TiffBitmapEncoder(), solid, System.Windows.Media.PixelFormats.Cmyk32);
+        }
+        foreach (var file in files)
+        {
+            Image img;
+            try { img = Image.FromStream(new MemoryStream(file.Value), false, true); }
+            catch (ArgumentException) { Console.WriteLine("      GDI+ can't open the " + file.Key); continue; }
+            using (img)
+            using (var a = new Bitmap(img.Width, img.Height, PixelFormat.Format32bppPArgb))
+            using (var b = new Bitmap(img.Width, img.Height, PixelFormat.Format32bppPArgb))
+            {
+                bool copied = (bool)copy.Invoke(null, new object[] { img, a });
+                draw.Invoke(null, new object[] { img, b });
+                byte[] x = Bytes(a), y = Bytes(b);
+                Check(copied && x.SequenceEqual(y), "copied and drawn pixels agree: " + file.Key + " (" + img.PixelFormat + ")" + (copied ? ", " + x.Where((v, i) => v != y[i]).Count() + " bytes differ" : ", not copied"));
+            }
+        }
+    }
+
+    static byte[] Painted(CompareView view)
+    {
+        using (var b = new Bitmap(view.Width, view.Height, PixelFormat.Format32bppRgb))
+        {
+            using (var g = Graphics.FromImage(b)) Call(view, "OnPaint", new PaintEventArgs(g, view.ClientRectangle));
+            return Bytes(b);
+        }
+    }
+
+    // What the view should show: everything drawn anew.
+    static byte[] DrawnAnew(CompareView view)
+    {
+        using (var b = new Bitmap(view.Width, view.Height, PixelFormat.Format32bppRgb))
+        {
+            using (var g = Graphics.FromImage(b))
+            {
+                object left = Get(view, "_left"), right = Get(view, "_right");
+                bool split = right != null && view.Mode == ViewMode.Split;
+                g.Clear(view.BackColor);
+                Call(view, "DrawImages", g);
+                var panes = new object[2];
+                typeof(CompareView).GetMethod("GetPanes", Any).Invoke(view, panes);
+                if (split) Call(view, "DrawDivider", g, typeof(CompareView).GetProperty("DividerX", Any).GetValue(view, null));
+                Call(view, "DrawLabel", g, left, panes[0], right == null ? null : "LEFT", false);
+                if (right != null) Call(view, "DrawLabel", g, right, panes[1], "RIGHT", split);
+                if (view.Loading) Call(view, "DrawPill", g, "Loading…", Get(view, "_bold"), Theme.Text, view.ClientSize.Height / 2);
+                if (view.DropHint) Call(view, "DrawDropHint", g);
+            }
+            return Bytes(b);
+        }
+    }
+
+    // "Loading…" and the drop hint are drawn over a copy of the pictures, and that copy is never an old one.
+    static void PicturesDrawnOnce()
+    {
+        string p = Folder("still");
+        var images = new List<LoadedImage>();
+        for (int i = 0; i < 3; i++)
+        {
+            string path = Path.Combine(p, i + ".png");
+            using (var b = Dots(700 + 90 * i, 500 - 70 * i, 40)) b.Save(path, ImageFormat.Png);
+            images.Add(LoadedImage.Load(path));
+        }
+        File.WriteAllText(Path.Combine(p, "bad.png"), "x");
+        var bad = LoadedImage.Load(Path.Combine(p, "bad.png"));
+        images.Add(bad);
+        var before = Theme.Current;
+        using (var view = new CompareView { Size = new Size(640, 400), BackColor = Color.Black })
+        {
+            Action<string> agrees = what =>
+            {
+                Set(view, "_fast", false);
+                Check(Painted(view).SequenceEqual(DrawnAnew(view)), "the pictures are up to date: " + what);
+            };
+            view.ShowPair(images[0], images[1], true);
+            agrees("a pair");
+            object drawn = Get(view, "_stillOf");
+            Check(drawn != null, "a copy is kept");
+            view.Loading = true; agrees("Loading"); view.Loading = false;
+            view.DropHint = true; agrees("the drop hint"); view.DropHint = false;
+            agrees("neither again");
+            Check(ReferenceEquals(drawn, Get(view, "_stillOf")), "the pictures weren't drawn again for what is on top of them");
+
+            view.Mode = ViewMode.Split; agrees("split view");
+            Set(view, "_split", 0.3f); agrees("the divider moved");
+            view.ZoomBy(2f); agrees("zoomed");
+            Set(view, "_center", new PointF(0.3f, 0.6f)); agrees("panned");
+            view.Mode = ViewMode.SideBySide; agrees("side by side");
+            view.ShowPair(images[1], images[2], true); agrees("another pair");
+            view.ShowPair(images[2], images[1], true); agrees("swapped");
+            view.Size = new Size(500, 420); agrees("resized");
+            view.BackColor = Color.White; agrees("another background");
+            view.ShowPair(images[0], bad, true); agrees("an image that can't be opened");
+            view.UseComfortableType(true); agrees("other type");
+            Theme.Current = Theme.IsLight ? Palette.Dark : Palette.Light; agrees("the other theme");
+            view.ShowSingle(images[0], null, true); agrees("a single image");
+            view.ShowPair(bad, bad, true);
+            view.Mode = ViewMode.Split;
+            view.DropHint = true; agrees("two images that can't be opened"); view.DropHint = false;
+
+            Set(view, "_fast", true);
+            Painted(view);
+            Set(view, "_fast", false);
+            view.ShowMessage("none");
+            Check(Get(view, "_still") == null, "without pictures no copy is kept");
+        }
+        Theme.Current = before;
+        foreach (var i in images) i.Dispose();
+    }
+
+    static void NoRepeatedLayout()
+    {
+        var form = Open();
+        var layout = form.CurrentLayout;
+        Control header = (Control)Get(layout, "_header"), bar = (Control)Get(layout, "_pickBar"), modes = (Control)Get(layout, "_viewSwitch");
+        int headers = 0, bars = 0, switches = 0;
+        header.Layout += (s, e) => { if (e.AffectedControl == header && e.AffectedProperty == "Bounds") headers++; };
+        bar.Layout += (s, e) => { if (e.AffectedControl == bar && e.AffectedProperty == "Bounds") bars++; };
+        modes.Layout += delegate { switches++; };
+        foreach (int width in new[] { 900, 1000, 1010, 1455, 1470, 1200, 850 })
+        {
+            headers = bars = 0;
+            form.Width = width;
+            int once = headers, onceBar = bars;
+            Check(once <= 1 && onceBar <= 1, "one layout for a resize to " + form.Width + ": header " + once + ", pick bar " + onceBar);
+            Func<string> places = () => string.Join(" ", header.Controls.Cast<Control>().Concat(bar.Controls.Cast<Control>()).Concat(modes.Controls.Cast<Control>()).Select(c => c.Bounds.ToString()));
+            string now = places();
+            switches = 0;
+            header.PerformLayout();
+            bar.PerformLayout();
+            Check(switches == 0, "laying the header out again leaves the view switch alone");
+            modes.PerformLayout();
+            Check(places() == now, "and everything is already in its place");
+        }
+        Close(form);
+    }
+
+    static void LogoLoadedOnce()
+    {
+        var form = Open();
+        object logo = Get(form, "_logo");
+        Check(logo != null, "there is a logo");
+        form.RebuildLayout();
+        Check(ReferenceEquals(logo, Get(form, "_logo")), "a rebuilt layout keeps the logo");
+        form.SetLightMode(true);
+        var light = (Bitmap)Get(form, "_logo");
+        Check(!ReferenceEquals(logo, light) && ReferenceEquals(light, ((CompareView)Get(form, "_view")).Logo) && light.Width > 0, "the light theme has its own");
+        form.SetLightMode(false);
+        Close(form);
+    }
+
+    static void SettingsWrittenOnChange()
+    {
+        var form = Open();
+        form.SaveOptions();
+        string file = DataFile("settings.ini");
+        Func<bool> written = () => { bool r = !File.ReadAllText(file).StartsWith("untouched"); File.WriteAllText(file, "untouched"); return r; };
+        written();
+        form.SaveOptions();
+        Check(!written(), "unchanged settings aren't written again");
+        form.LosersFolder = "Rejects";
+        form.SaveOptions();
+        Check(File.ReadAllText(file).Contains("losersFolder=Rejects"), "a changed one is");
+        written();
+        File.Delete(file);
+        form.SaveOptions();
+        Check(File.Exists(file), "a missing file is written again");
+        Close(form);
+
+        var s = Settings.Load();
+        s.Set("x", 1);
+        using (new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) Check(!s.Save(), "a held file can't be saved");
+        Check(s.Save() && File.ReadAllText(file).Contains("x=1"), "the next save writes what that one couldn't");
+        s.Remove("x");
+        Check(s.Save() && !File.ReadAllText(file).Contains("x=1"), "a removed setting is a change");
+    }
+
+    static void UndoStopsAtDeleted()
+    {
+        string p = Folder("deleted");
+        var form = Open("loserAction=3");
+        Add(form, Enumerable.Range(1, 5).Select(i => Picture(p, i + ".png")).ToArray());
+        var history = (System.Collections.ICollection)Get(form, "_history");
+        Pick(form, true);
+        Check(history.Count == 1, "a pick that keeps the file can be undone");
+        Set(form, "_loserAction", 2);
+        Set(form, "_deleteConfirmed", true);
+        Pick(form, true);
+        Check(history.Count == 0, "nothing is kept for undo behind a deleted loser");
+        Set(form, "_loserAction", 3);
+        Pick(form, true);
+        Check(history.Count == 1, "a later pick can be undone");
+        int played = T(form).MatchesPlayed;
+        form.Undo();
+        Check(WaitFor(() => T(form).MatchesPlayed == played - 1 && !(bool)Get(form, "_busy")), "and is");
+        form.Undo();
+        Pump(50);
+        Check(T(form).MatchesPlayed == played - 1, "but not the one that deleted");
+        Close(form);
+    }
+
+    static void OldLookFonts()
+    {
+        var form = Open("ui=old");
+        var old = form.CurrentLayout;
+        var big = (Font)Get(old, "_bigFont");
+        var status = (Font)Get(old, "_statusFont");
+        form.RebuildLayout();
+        Pump(50);
+        Check(form.CurrentLayout != old && !Alive(big) && !Alive(status), "the old look's fonts go with its layout");
+        Check(Alive((Font)Get(form.CurrentLayout, "_bigFont")), "the new layout has its own");
+        Close(form);
+    }
+
+    static bool Alive(Font f) { try { return f.GetHeight() > 0; } catch (ArgumentException) { return false; } }
+
+    static void Recycling()
+    {
+        string path = Picture(Folder("recycle"), "gone.png");
+        Check(RecycleBin.Send(null, path) && !File.Exists(path), "a file is sent to the Recycle Bin");
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr FindWindow(string windowClass, string title);
+
+    [DllImport("user32.dll")]
+    static extern bool PostMessage(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam);
+
+    // Answers the folder dialog with OK or Cancel, twice each: its start folder is what OK picks.
+    static void FolderDialog()
+    {
+        string start = Folder("pick me");
+        foreach (int button in new[] { 1, 1, 2, 2 })
+        {
+            string got;
+            using (var timer = new Timer { Interval = 500 })
+            {
+                timer.Tick += delegate
+                {
+                    IntPtr dialog = FindWindow("#32770", "Pick a test folder");
+                    if (dialog != IntPtr.Zero) PostMessage(dialog, 0x111, (IntPtr)button, IntPtr.Zero);
+                };
+                timer.Start();
+                got = FolderPicker.Show(null, "Pick a test folder", start);
+            }
+            Check(got == (button == 1 ? start : null), "the folder dialog, " + (button == 1 ? "OK" : "Cancel") + ": " + (got ?? "nothing"));
+        }
     }
 
     // ---------- the .bat files and build.ps1 ----------

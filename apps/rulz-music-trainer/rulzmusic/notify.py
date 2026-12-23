@@ -52,7 +52,6 @@ EVENT_LABELS = {**LOCAL_KINDS, **FLEET_KINDS, **SPEND_KINDS}
 DEFAULT_EVENTS = ["run_finished", "run_failed", "all_done", "after_queue", "run_done", "run_lost", "watch", "budget",
                   "credit_low"]  # MT
 
-DEFAULTS = {"channels": []}  # MT: no fleet_cursor_owner
 RETRIES = 2  # after the first try
 DISCORD_LIMIT = 1900  # Discord refuses a message over 2000 characters
 # MT: the event fields a JSON webhook gets (plain values only): never folders, paths or nested data
@@ -134,7 +133,7 @@ def _clean_channel(raw) -> dict | None:
 
 
 def normalize(data) -> dict:
-    out = {"channels": []}
+    out = {"channels": []}  # MT: no fleet_cursor_owner
     if not isinstance(data, dict):
         return out
     seen = set()
@@ -403,9 +402,6 @@ class Notifier:
     def channels_for(self, event: dict) -> list[dict]:
         key = event_key(event)
         return [c for c in self.get_settings().get("channels", []) if c.get("enabled") and key in c.get("events", [])]
-
-    def wants(self, key: str) -> bool:
-        return any(c.get("enabled") and key in c.get("events", []) for c in self.get_settings().get("channels", []))
 
     def _deliver(self, channel: dict, title: str, text: str, event: dict, quiet: bool = False) -> tuple[bool, str]:
         ok, err = send(channel, title, text, opener=self.opener, event=event, sleep=self.sleep)

@@ -37,7 +37,3 @@ export async function scanForFreePort(start: number, span = 50, canBind: BindChe
   }
   return { port: null, reason: 'none-free', listening }
 }
-
-export async function findFreePort(start: number, span = 50, canBind?: BindCheck): Promise<number | null> {
-  return (await scanForFreePort(start, span, canBind)).port
-}

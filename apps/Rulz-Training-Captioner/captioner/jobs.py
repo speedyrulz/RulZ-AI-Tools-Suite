@@ -227,10 +227,6 @@ class _Rec:
         self.recorded: list[str] | None = None  # the problems of the last line in items.jsonl
 
 
-class _Server(Exception):
-    """The model server stopped answering."""
-
-
 class _Captions:
     def __init__(self, job: rj.Job, prompt: dict, trigger: str, s: dict):
         from .placeholders import _words

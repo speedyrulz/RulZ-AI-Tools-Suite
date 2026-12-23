@@ -31,7 +31,8 @@ import signal
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import extract_lora as x  # noqa: E402  (open_models replaces sys.path[0] with the ComfyUI folder)
 
-CHUNK = 1 << 23
+# Values per step of sums(): small enough that its float64 buffers stay in the CPU cache, several times faster than large ones.
+CHUNK = 1 << 18
 SHARED_GRID = 0.02
 # (mantissa bits, smallest exponent) of a stored type, by its safetensors and its torch name; None: wide enough to hold any
 # value of the other types, so no rounding noise.

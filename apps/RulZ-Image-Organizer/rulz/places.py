@@ -568,9 +568,6 @@ class LibraryPlaces:
     def placed(self) -> int:
         return len(self._rows) - self.unplaced
 
-    def place_of(self, row: tuple) -> "Place | None":
-        return self._places.get((row[1], row[2]))
-
     def ids(self, place: Place) -> list[int]:
         """The photos filed exactly under this place."""
         if place.kind == "town":

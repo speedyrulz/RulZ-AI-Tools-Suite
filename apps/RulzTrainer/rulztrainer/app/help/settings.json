@@ -2836,7 +2836,7 @@
   ]
  },
  "turbo_lora": {
-  "long": "A step-distilled LoRA used only to render samples and probes, never in training. Auto (default) downloads the model's own, at CFG 1: MOSS-Image 12 steps; Krea 2, Qwen-Image 2.1, MiniMax H3, SDXL and Ideogram 4 (a new setup starts with none) 8 steps; FIBO 2.0, FLUX.2 Klein 9B and Wan 2.2 A14B (the Lightning pair) 4 steps; LTX-2.3 and LTX-2.5 8 steps. The other models have none; Ideogram 4.6 renders in 12 steps at CFG 1 by itself. Or give a `.safetensors` path, or pick none.",
+  "long": "A step-distilled LoRA used only to render samples and probes, never in training. Auto (default) downloads the model's own, at CFG 1: MOSS-Image 12 steps; Krea 2, Qwen-Image 2.1, MiniMax H3, SDXL and Ideogram 4 (a new setup starts with none) 8 steps; FIBO 2.0 and Wan 2.2 A14B (the Lightning pair) 4 steps; LTX-2.3 and LTX-2.5 8 steps. The other models have none; Ideogram 4.6 renders in 12 steps at CFG 1 by itself. Or give a `.safetensors` path, or pick none.",
   "topics": [
    "turbo-lora"
   ]

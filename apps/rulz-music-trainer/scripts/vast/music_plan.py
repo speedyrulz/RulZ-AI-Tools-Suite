@@ -64,10 +64,6 @@ def _identity(path):
     return str(path.resolve()).replace("\\", "/").casefold().rstrip("/")
 
 
-def _absolute(value):
-    return Path(value).is_absolute() or PureWindowsPath(value).is_absolute()
-
-
 def _travels_in_stems(name: str) -> bool:
     return name.endswith(".flac") or name.endswith(".stems.json")
 

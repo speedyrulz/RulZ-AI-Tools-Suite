@@ -20,6 +20,8 @@ import torch
 
 from ...common.finetune import DeltaIdentity, FineTuneError, LoraFactors
 from ...common.lora import LoRALinear, adapter_label, inject_lora
+from ...core.config import setting
+from ...core.names import unique_names
 from ...core.stage import CacheField, Stage
 from ...core.window import Window
 from . import finetune as ace_finetune
@@ -36,7 +38,6 @@ SAMPLE_RATE = 48000
 AUDIO_RULE = 1  # how load_audio_stereo makes stereo, kept in cached entries: see mono_entry_current
 LATENT_RATE = 25.0  # latent frames per second: 48000 / 1920
 LATENT_CHANNELS = 64
-CONTEXT_CHANNELS = 2 * LATENT_CHANNELS
 TEXT_TOKENS = 256
 LYRIC_TOKENS = 512
 WEIGHT_SUFFIXES = (".safetensors", ".bin", ".pt", ".pth")
@@ -112,11 +113,6 @@ class AceStepSettings:
             if not (lo <= val <= hi):
                 raise ValueError(f"loudness_lufs must be between {lo:g} and {hi:g} LUFS, not {self.loudness_lufs!r}")
             self.loudness_lufs = val
-
-
-def _cfg_value(cfg: Any, name: str, default: Any = None) -> Any:
-    value = cfg.get(name) if isinstance(cfg, dict) else getattr(cfg, name, None)
-    return default if value is None else value
 
 
 def torch_dtype(name: str) -> torch.dtype:
@@ -340,10 +336,6 @@ class AceStepAcousticStage(Stage):
     objective = "flow"
     frame_rate = LATENT_RATE
     crop_multiple = 1  # the DiT pads an odd length to its patch size of 2 itself
-    adapter_roots = {
-        "dit": {"module": "decoder", "export_prefix": "base_model.model.", "targets": DEFAULT_TARGETS,
-                "defaults": {"rank": 8, "alpha": 16.0}},
-    }
 
     def __init__(self, settings: AceStepSettings | None = None, files: AceStepFiles | None = None, *,
                  codec: Any = None, text_encoder: Any = None, tokenizer: Any = None,
@@ -662,8 +654,8 @@ class AceStepAcousticStage(Stage):
         dtype, gradient checkpointing as set), the sample renders (a fixed 4 GiB) and a margin; always > 0. See
         finetune.reserve_bytes for the arithmetic."""
         s = self._loaded_settings or self.settings
-        batch = _cfg_value(cfg, "batch_size", 1)
-        checkpointing = bool(_cfg_value(cfg, "gradient_checkpointing", s.gradient_checkpointing))
+        batch = setting(cfg, "batch_size", 1)
+        checkpointing = bool(setting(cfg, "gradient_checkpointing", s.gradient_checkpointing))
         dims = ace_finetune.model_dims(s.variant, self.model, None if self.files is None else self.files.dit_dir)
         dtype_bytes = torch.empty(0, dtype=torch_dtype(s.model_dtype)).element_size()
         return ace_finetune.reserve_bytes(frames=self.max_frames, batch_size=int(batch), dims=dims,
@@ -825,7 +817,6 @@ class AceStepAcousticStage(Stage):
         the render and back after, and the text encoder and VAE are freed after each render set. The caller puts the
         nets in eval mode (`rulzmusic.core.loop.eval_mode`). Returns [{"step", "name", "path", "seconds"}].
         """
-        import re
 
         import soundfile as sf
 
@@ -880,8 +871,8 @@ class AceStepAcousticStage(Stage):
                     guidance_name = "diffusion_guidance_scale" if "diffusion_guidance_scale" in takes                         else "diffusion_guidance_sale"
                     extra = {"infer_steps": int(steps), guidance_name: float(guidance), "shift": 1.0,
                              "use_progress_bar": False}
-                used: set[str] = set()
-                for prompt, (th, tm, lh, lm) in zip(prompts, encoded):
+                names = unique_names([p.get("name") for p in prompts])
+                for prompt, name, (th, tm, lh, lm) in zip(prompts, names, encoded):
                     out = model.generate_audio(
                         text_hidden_states=th, text_attention_mask=tm, lyric_hidden_states=lh,
                         lyric_attention_mask=lm,
@@ -894,11 +885,6 @@ class AceStepAcousticStage(Stage):
                         **extra)
                     latents = out["target_latents"].float()
                     wave = self.get_codec().decode(latents)[0]
-                    base = re.sub(r"[^A-Za-z0-9._-]+", "_", str(prompt.get("name") or "")).strip("._") or "prompt"
-                    name, n = base, 2
-                    while name.lower() in used:  # two prompts never share a file, also on Windows
-                        name, n = f"{base}_{n}", n + 1
-                    used.add(name.lower())
                     path = folder / f"{name}.wav"
                     sf.write(str(path), wave.T.numpy(), SAMPLE_RATE)
                     seconds_out = round(wave.shape[-1] / SAMPLE_RATE, 2)

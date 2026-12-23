@@ -25,6 +25,8 @@ import torch
 
 from .. import quant as Q
 from ..config import TrainConfig
+from ..familycommon import auto_quant
+from ..familycommon import gpu_gb as _gpu_gb
 from ..fibo.loading import place_text_encoder
 from ..moss import loading as moss_loading
 from ..moss import single_file as sf
@@ -48,16 +50,6 @@ MAX_TEXT_TOKENS = 512  # the pipeline's fixed text length (prompt + suffix)
 SELECT_LAYERS = (2, 5, 8, 11, 14, 17, 20, 23, 26, 29, 32, 35)  # model_index.json text_encoder_select_layers
 
 
-def is_krea2_dir(model_dir: Path) -> bool:
-    cfg = model_dir / "transformer" / "config.json"
-    if not cfg.is_file():
-        return False
-    try:
-        return json.loads(cfg.read_text(encoding="utf-8")).get("_class_name") in TRANSFORMER_CLASSES
-    except (OSError, ValueError):
-        return False
-
-
 def pipeline_config(model_dir: Path) -> dict:
     try:
         return json.loads((model_dir / "model_index.json").read_text(encoding="utf-8"))
@@ -65,27 +57,10 @@ def pipeline_config(model_dir: Path) -> dict:
         return {}
 
 
-def _gpu_gb(device) -> float:
-    dev = torch.device(device)
-    return torch.cuda.get_device_properties(dev.index or 0).total_memory / 2**30
-
-
 def resolve_quant(quant: str, devices) -> str:
     """`auto`: bf16 with 40 GB+, int8 from 22 GB, else nvfp4, counting the memory of every GPU the model is split
     over. A model loaded on the CPU (a sampling model) is sized for the smallest GPU, where it will run."""
-    if quant != "auto" or not torch.cuda.is_available():
-        return "none" if quant == "auto" else quant
-    devices = [devices] if isinstance(devices, (str, torch.device)) else list(devices)
-    gpus = [d for d in devices if torch.device(d).type == "cuda"]
-    if gpus:
-        total, where = sum(_gpu_gb(d) for d in gpus), "+".join(str(d) for d in gpus)
-    else:
-        total = min(_gpu_gb(f"cuda:{i}") for i in range(torch.cuda.device_count()))
-        where = "the smallest GPU"
-    fmt = "none" if total >= AUTO_BF16_FROM_GB else "int8" if total >= AUTO_INT8_FROM_GB else "nvfp4"
-    if fmt != "none":
-        log.info("Krea 2 transformer: auto quantization -> %s for %.0f GB (%s)", fmt, total, where)
-    return fmt
+    return auto_quant(quant, devices, AUTO_BF16_FROM_GB, AUTO_INT8_FROM_GB, "int8", "Krea 2 transformer", _gpu_gb)
 
 
 def load_transformer(model_dir: Path, device, quant: str = "auto", dtype=torch.bfloat16,

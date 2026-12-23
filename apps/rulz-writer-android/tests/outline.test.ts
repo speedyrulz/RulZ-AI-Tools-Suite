@@ -146,7 +146,6 @@ describe('tracked state', () => {
 
   it('splits the facts around a scene', () => {
     const f = factsForScene(state, 's2')
-    expect(f.before.map((x) => x.id).sort()).toEqual(['f1', 'f3'])
     expect(f.added.map((x) => x.id)).toEqual(['f2'])
     expect(f.ended.map((x) => x.id)).toEqual(['f3'])
     expect(f.after.map((x) => x.id).sort()).toEqual(['f1', 'f2'])

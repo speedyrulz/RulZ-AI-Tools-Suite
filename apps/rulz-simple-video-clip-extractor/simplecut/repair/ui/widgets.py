@@ -294,7 +294,6 @@ class CollapsiblePanel(QWidget):
 
     enabledToggled = Signal(bool)
     resetClicked = Signal()
-    moreToggled = Signal(bool)
 
     def __init__(self, title: str, has_more: bool = False, parent=None):
         super().__init__(parent)
@@ -372,7 +371,6 @@ class CollapsiblePanel(QWidget):
     def _more(self, on: bool):
         self.more_btn.setIcon(icons.icon("minus_small" if on else "plus_small", 12))
         self.more_body.setVisible(on and self.expand.isChecked())
-        self.moreToggled.emit(on)
 
     def _switched(self, on: bool):
         self._style_title(on)

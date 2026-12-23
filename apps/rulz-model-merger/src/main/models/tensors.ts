@@ -64,6 +64,8 @@ export async function readSafetensorsFile(path: string): Promise<{ header: Safet
 
 const f32 = new Float32Array(1)
 const u32 = new Uint32Array(f32.buffer)
+const f64 = new Float64Array(1)
+const f64Words = new Uint32Array(f64.buffer) // low word first
 
 /** The tensor's values as doubles. Handles BF16, F16, F32 and F64 (little-endian). */
 export function tensorValues(header: SafetensorsHeader, data: Buffer, key: string): Float64Array {
@@ -86,13 +88,27 @@ export function tensorValues(header: SafetensorsHeader, data: Buffer, key: strin
       out[i] = f32[0]
     }
   } else if (t.dtype === 'F16') {
-    for (let i = 0; i < n; i++) out[i] = halfToDouble(data.readUInt16LE(a + 2 * i))
+    const values = halfValues()
+    for (let i = 0; i < n; i++) out[i] = values[data.readUInt16LE(a + 2 * i)]
   } else if (t.dtype === 'F32') {
-    for (let i = 0; i < n; i++) out[i] = data.readFloatLE(a + 4 * i)
+    const at = data.byteOffset + a
+    // A tensor may start at any byte of the file, but a Float32Array only at a multiple of 4: copy those.
+    out.set(at % 4 === 0 ? new Float32Array(data.buffer, at, n) : new Float32Array(data.buffer.slice(at, at + 4 * n)))
   } else {
     for (let i = 0; i < n; i++) out[i] = data.readDoubleLE(a + 8 * i)
   }
   return out
+}
+
+let halves: Float64Array | null = null
+
+/** The value of every F16 code: looking it up is many times faster than working it out for each value of a LoRA. */
+function halfValues(): Float64Array {
+  if (!halves) {
+    halves = new Float64Array(65536)
+    for (let h = 0; h < 65536; h++) halves[h] = halfToDouble(h)
+  }
+  return halves
 }
 
 function halfToDouble(h: number): number {
@@ -120,26 +136,27 @@ function bf16Bits(v: number): number {
 }
 
 function f16Bits(v: number): number {
-  if (Number.isNaN(v)) return 0x7e00
-  const sign = v < 0 || Object.is(v, -0) ? 0x8000 : 0
-  const abs = Math.abs(v)
-  if (abs >= 65520) return sign | 0x7c00
-  if (abs < 2 ** -14) return sign | roundEven(abs * 2 ** 24) // subnormal; 1024 carries into the smallest normal
-  // Normal range: exponent and 10-bit mantissa from the double directly.
-  let e = Math.floor(Math.log2(abs))
-  if (2 ** e > abs) e--
-  else if (2 ** (e + 1) <= abs) e++
-  const m = roundEven((abs / 2 ** e - 1) * 1024) // 0..1024
-  return sign | (((e + 15) << 10) + m)
+  // Sign, exponent and mantissa from the double's own bits: this runs for every value of a merge, and powers are slow.
+  f64[0] = v
+  const lo = f64Words[0]
+  const hi = f64Words[1]
+  const sign = (hi >>> 16) & 0x8000
+  const e = ((hi >>> 20) & 0x7ff) - 1023
+  const m = hi & 0xfffff
+  if (e === 1024 && (m !== 0 || lo !== 0)) return 0x7e00 // NaN
+  if (e > 15) return sign | 0x7c00
+  if (e < -14) return sign | roundEven(Math.abs(v) * 2 ** 24) // subnormal or 0; 1024 carries into the smallest normal
+  const code = ((e + 15) << 10) | (m >>> 10)
+  const rest = m & 0x3ff
+  // Nearest, ties to even; the carry runs on into the exponent, and past the largest value to infinity.
+  return sign | (rest > 512 || (rest === 512 && (lo !== 0 || (code & 1) === 1)) ? code + 1 : code)
 }
 
 /** Encodes doubles as BF16 (round to nearest even), F16 or F32, little-endian. */
 export function encodeValues(values: Float64Array, dtype: 'BF16' | 'F16' | 'F32'): Buffer {
   const n = values.length
   if (dtype === 'F32') {
-    const out = Buffer.allocUnsafe(n * 4)
-    for (let i = 0; i < n; i++) out.writeFloatLE(values[i], 4 * i)
-    return out
+    return Buffer.from(new Float32Array(values).buffer)
   }
   const out = Buffer.allocUnsafe(n * 2)
   if (dtype === 'BF16') for (let i = 0; i < n; i++) out.writeUInt16LE(bf16Bits(values[i]), 2 * i)

@@ -74,25 +74,16 @@ def status() -> str:
     return READY
 
 
-def verify_download(path: Path) -> bool:
-    if not model_ok(path):
-        return False
-    if not MODEL_SHA256:
-        return True
+def sha256_of(path: Path) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
-    return h.hexdigest() == MODEL_SHA256
+    return h.hexdigest()
 
 
-def device_name() -> str:
-    m = _load()
-    import torch
-
-    if m[1].type == "cuda":
-        return torch.cuda.get_device_name(m[1])
-    return "CPU (slow - no supported NVIDIA GPU found)"
+def verify_download(path: Path) -> bool:
+    return model_ok(path) and sha256_of(path) == MODEL_SHA256
 
 
 # ---- network ---------------------------------------------------------------------
@@ -171,15 +162,20 @@ _release_pending = False
 _releases = 0  # how many times release() was called (see warm_up_task)
 
 
+def pick_device(torch):
+    """The graphics card to run on (the newest architecture, then the most memory), or the CPU without one."""
+    if not torch.cuda.is_available():
+        return torch.device("cpu")
+    best = max(range(torch.cuda.device_count()), key=lambda i: (
+        torch.cuda.get_device_capability(i), torch.cuda.get_device_properties(i).total_memory))
+    return torch.device(f"cuda:{best}")
+
+
 def _load():
     global _model
     if _model is None:
         torch, FBCNN = _build()
-        dev = torch.device("cpu")
-        if torch.cuda.is_available():  # newest architecture first, then most memory
-            best = max(range(torch.cuda.device_count()), key=lambda i: (
-                torch.cuda.get_device_capability(i), torch.cuda.get_device_properties(i).total_memory))
-            dev = torch.device(f"cuda:{best}")
+        dev = pick_device(torch)
         # Built on the meta device and given the saved tensors as they are: no random start values to make and
         # then overwrite, and no copy (measured on a busy PC: 6 s of an 11.5 s load).
         with torch.device("meta"):
@@ -197,10 +193,10 @@ def _load():
     return _model
 
 
-def _drop() -> None:
-    """Forget the model and hand its GPU memory back (call with _lock held)."""
-    global _model, _release_pending
-    _model, _release_pending = None, False
+def free_gpu_memory() -> None:
+    """Hand the GPU memory of a model that was just let go (or that failed to load) back to the system."""
+    if "torch" not in sys.modules:
+        return  # no model was ever made: a collection took 15 ms on the GUI thread, after every Save all
     gc.collect()
     # A release() while a warm-up is in its first `import torch` finds the module only half set up (no `cuda`
     # yet): nothing has reached the GPU then, so there is nothing to hand back.
@@ -210,6 +206,13 @@ def _drop() -> None:
             cuda.empty_cache()
     except AttributeError:
         pass
+
+
+def _drop() -> None:
+    """Forget the model and hand its GPU memory back (call with _lock held)."""
+    global _model, _release_pending
+    _model, _release_pending = None, False
+    free_gpu_memory()
 
 
 def release() -> None:

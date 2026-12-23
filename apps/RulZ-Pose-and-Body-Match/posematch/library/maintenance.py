@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .datadir import DB_NAME
 from .lock import DataLock
-from .store import SourceError, connect, file_key, get_library_id, transaction
+from .store import SourceError, connect, count_members, file_key, get_library_id, transaction
 from .thumbs import thumb_name, thumbs_dir
 
 
@@ -194,12 +194,8 @@ def remove_source(
                     )
                 conn.execute("DELETE FROM source_files WHERE source_id = ?", (row["id"],))
                 conn.execute("DELETE FROM sources WHERE id = ?", (row["id"],))
-                left = conn.execute(
-                    "SELECT COUNT(DISTINCT sf.file_id) FROM source_files sf "
-                    "JOIN sources s ON s.id = sf.source_id WHERE s.library_id = ?",
-                    (library_id,),
-                ).fetchone()[0]
-            return RemoveSourceResult(lib["name"], row["path"], row["kind"], int(left))
+                left = count_members(conn, library_id)
+            return RemoveSourceResult(lib["name"], row["path"], row["kind"], left)
         finally:
             conn.close()
 

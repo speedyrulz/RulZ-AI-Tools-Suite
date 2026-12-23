@@ -203,17 +203,17 @@ export interface ProbeFacts {
   engineCommit: string | null
   installed: boolean
   installError: string | null
-  /** The ComfyUI folder holds a "comfy" folder (checked by the app); absent: read from a RULZ_COMFYDIR line. */
-  comfyDir?: boolean
-  /** The NVIDIA cards nvidia-smi lists, by name; null when they could not be listed; absent: a RULZ_NVIDIA line. */
-  gpus?: string[] | null
+  /** The ComfyUI folder holds a "comfy" folder (checked by the app). */
+  comfyDir: boolean
+  /** The NVIDIA cards nvidia-smi lists, by name; null when they could not be listed. */
+  gpus: string[] | null
   freeDiskBytes?: number | null
   freeRamBytes?: number | null
-  /** The lpips version in the app's own folder (what Verify uses); absent: a RULZ_LPIPS line. */
-  lpips?: string | null
+  /** The lpips version in the app's own folder (what Verify uses), or null. */
+  lpips: string | null
 }
 
-/** What the probe says about memory on Windows, where WSL's kernel cap (systemd-run) no longer exists. */
+/** What the probe says about memory. */
 export const MEMORY_GUARD_NOTE =
   "Runs are protected by the engine's memory guard: it stops a run before this PC runs out of memory. It checks four times a second, so it is a safety net, not a hard limit; close other large programs before a big run."
 
@@ -227,11 +227,9 @@ export function parseProbe(stdout: string, facts: ProbeFacts): QuantProbe {
   const python = val('PYTHON')
   const torch = val('TORCH')
   const safetensors = val('SAFETENSORS')
-  const lpips = facts.lpips !== undefined ? facts.lpips : val('LPIPS')
+  const { lpips, comfyDir } = facts
   const psutil = val('PSUTIL')
   const psutilErr = val('PSUTIL_ERR')
-  const comfyDir = facts.comfyDir ?? val('COMFYDIR') === '1'
-  const systemdRun = val('SYSTEMD') === '1'
   const problems: string[] = []
   const warnings: string[] = []
   if (facts.installError) problems.push(`The bundled engine cannot be used: ${facts.installError}`)
@@ -244,7 +242,7 @@ export function parseProbe(stdout: string, facts: ProbeFacts): QuantProbe {
   if (!lpips) warnings.push('The lpips package is not installed. Quantizing and measuring do not need it; Verify uses it for its LPIPS score. Install lpips adds it to a folder of this app.')
   warnings.push(MEMORY_GUARD_NOTE)
   const ok = !!python && !!torch && !!safetensors && comfyDir && !facts.installError && !(psutilErr && !psutil)
-  const cuda = facts.gpus !== undefined ? (facts.gpus === null ? null : facts.gpus.length > 0) : val('NVIDIA') === null ? null : val('NVIDIA') === '1'
+  const cuda = facts.gpus === null ? null : facts.gpus.length > 0
   return {
     ok,
     engineVersion: facts.engineVersion,
@@ -256,7 +254,6 @@ export function parseProbe(stdout: string, facts: ProbeFacts): QuantProbe {
     comfyKitchen: val('KITCHEN'),
     safetensors,
     lpips,
-    systemdRun,
     ...(psutil || psutilErr ? { psutil } : {}),
     ...(facts.gpus ? { gpus: [...facts.gpus] } : {}),
     ...(facts.freeDiskBytes !== undefined ? { freeDiskBytes: facts.freeDiskBytes } : {}),

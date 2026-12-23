@@ -42,8 +42,6 @@ namespace RulZ.ImageTournament
             { "settings", new[] { "P:M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915",
                 "C:12 12 3" } },
             { "circle-help", new[] { "C:12 12 10", "P:M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3", "P:M12 17h.01" } },
-            { "trophy", new[] { "P:M10 14.66v1.626a2 2 0 0 1-.976 1.696A5 5 0 0 0 7 21.978", "P:M14 14.66v1.626a2 2 0 0 0 .976 1.696A5 5 0 0 1 17 21.978",
-                "P:M18 9h1.5a1 1 0 0 0 0-5H18", "P:M4 22h16", "P:M6 9a6 6 0 0 0 12 0V3a1 1 0 0 0-1-1H7a1 1 0 0 0-1 1z", "P:M6 9H4.5a1 1 0 0 1 0-5H6" } },
             { "folder-open", new[] { "P:m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2" } },
             { "chevron-left", new[] { "P:m15 18-6-6 6-6" } },
             { "chevron-right", new[] { "P:m9 18 6-6-6-6" } },
@@ -63,8 +61,6 @@ namespace RulZ.ImageTournament
         };
 
         static readonly Dictionary<string, GraphicsPath> Cache = new Dictionary<string, GraphicsPath>();
-
-        public static bool Has(string name) { return name != null && Shapes.ContainsKey(name); }
 
         // Draws the icon to fill box (square) in color. stroke is in view-box units (Lucide's default is 2).
         public static void Draw(Graphics g, string name, RectangleF box, Color color, float stroke = 2f)
@@ -109,7 +105,7 @@ namespace RulZ.ImageTournament
                     case 'R':
                         n = Numbers(data);
                         path.StartFigure();
-                        path.AddPath(RoundPaint.Path(new RectangleF(n[0], n[1], n[2], n[3]), n[4]), false);
+                        using (var r = RoundPaint.Path(new RectangleF(n[0], n[1], n[2], n[3]), n[4])) path.AddPath(r, false);
                         break;
                     case 'L':
                         n = Numbers(data);

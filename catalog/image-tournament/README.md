@@ -64,7 +64,7 @@ a portable copy), set `RULZ_SEND_DIR`; set and blank, it turns Send to off. The 
 
 It uses the C# compiler that ships with Windows, so no SDK or Visual Studio is needed. Both logos (white lettering for dark, black for light) are embedded in the `.exe`, so it remains a single file.
 
-`tools\make_logo.py` (needs Pillow) builds the app's artwork from `assets\logo-source.webp`. It makes a transparent wordmark with white lettering for the dark UI (`logo.png`), a light-background version (`logo-light.png`), and the "R" icon (`app.ico`). Rerun it, then `build.ps1`, if the logo changes.
+`tools\make_logo.py` (needs Pillow) builds the app's logos from `assets\logo-source.webp`. It makes a transparent wordmark with white lettering for the dark UI (`logo.png`) and a light-background version (`logo-light.png`). Rerun it, then `build.ps1`, if the logo changes. The icon (`app.ico`, `app.png`) is drawn by the suite's `tools\make_app_icons.py --install --only image-tournament`.
 
 ## How the bracket works
 

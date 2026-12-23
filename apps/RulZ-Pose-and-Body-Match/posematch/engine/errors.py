@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import sys
 from dataclasses import dataclass
-from typing import Any
 
 from posematch import gpu
 
@@ -166,7 +165,3 @@ def build_vram_error(
 
 def type_name_of(exc: BaseException) -> str:
     return type(exc).__name__
-
-
-def exc_fields(exc: BaseException) -> dict[str, Any]:
-    return {"type_name": type_name_of(exc), "message": str(exc)}

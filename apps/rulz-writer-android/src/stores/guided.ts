@@ -41,7 +41,7 @@ import {
   type GuidedForm
 } from '../lib/guidedForm'
 import { canonDirty, canonPatch, canonProblem, canonSaved, canonWaiting, keepCanonMine, openCanon, rebaseCanon, takeCanonTheirs, type CanonForm } from '../lib/guidedCanon'
-import { JOB_GONE_MESSAGE, routeFor } from '../lib/guidedPlan'
+import { JOB_GONE_MESSAGE, routeFor, sameFolder } from '../lib/guidedPlan'
 import { link } from '../lib/remote'
 import { listenForGuidedPlanChanges, useGuidedPlan } from './guidedPlan'
 import { listenForGuidedSceneChanges, setStoryAccess, useGuidedScene } from './guidedScene'
@@ -58,11 +58,8 @@ export const isJobRunning = (job: GuidedJob): boolean => ['queued', 'waiting', '
 /** guide = the chapter guide, ready = Ready to write (guided writing S2); canon and acts = Canon rules and the Act guide (0.59.0). */
 export type GuidedScreen = 'checklist' | 'list' | 'form' | 'guide' | 'ready' | 'canon' | 'acts'
 
-const sameFolder = (a: string, b: string): boolean => a.replace(/\\/g, '/').toLowerCase() === b.replace(/\\/g, '/').toLowerCase()
-
 interface GuidedStore {
   folder: string | null
-  loading: boolean
   loaded: boolean
   /** The computer is too old for guided writing. */
   unsupported: boolean
@@ -301,7 +298,7 @@ export const useGuided = create<GuidedStore>((set, get) => {
       // The own jobs that run now: one the computer does not list in its answer is gone (it was restarted).
       const running = get().ownJobs.filter((id) => get().jobs[id] && isJobRunning(get().jobs[id]))
       const planRunning = useGuidedPlan.getState().runningOwn()
-      set({ folder, loading: true })
+      set({ folder })
       try {
         const [got, jobs, planJobs] = await Promise.all([
           link.invoke('guided:get', folder),
@@ -340,8 +337,6 @@ export const useGuided = create<GuidedStore>((set, get) => {
         const s = get()
         if (message !== GUIDED_PHONE_UPDATE_MESSAGE && s.loaded && s.story && !s.error && !s.unsupported) return
         set({ unsupported: message === GUIDED_PHONE_UPDATE_MESSAGE, error: message === GUIDED_PHONE_UPDATE_MESSAGE ? '' : message, loaded: true })
-      } finally {
-        if (mine === seq) set({ loading: false })
       }
     },
 

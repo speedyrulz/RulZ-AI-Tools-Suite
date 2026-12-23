@@ -28,7 +28,6 @@ from PySide6.QtGui import QDrag, QFontMetrics, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFrame,
-    QHBoxLayout,
     QHeaderView,
     QListView,
     QMenu,
@@ -120,9 +119,6 @@ class ResultsModel(QAbstractListModel):
 
     def entries(self) -> list[RankedEntry]:
         return list(self._rows)
-
-    def total_scored(self) -> int:
-        return len(self._all)
 
     def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:  # noqa: N802
         return 0 if parent.isValid() else len(self._rows)
@@ -435,9 +431,6 @@ class ResultsPanel(QFrame):
     def show_message(self, message: str | None) -> None:
         self._message = message
         self._refresh()
-
-    def current_group(self) -> str:
-        return self._group
 
     def group_keys(self) -> list[str]:
         return [k for k in self._chips if k != MATCHES_KEY]

@@ -1,5 +1,5 @@
 // Talks to RulZ LLM Suite's local API server (OpenAI-compatible endpoints).
-import { cloudOf, isCloudCode, parseModelModes, pickDefaultModel as pickDefault, rentalOf } from '@shared/modes'
+import { cloudOf, isCloudCode, parseModelModes, rentalOf } from '@shared/modes'
 import type { AgentMode, ConnectionInfo, LoadSettings, ModelInfo, ModelLoadInfo, ModelModes, ReKind, ReOutcome, ReOverview, WireMessage, WireToolCall } from '@shared/types'
 import { noDraftMsPerToken } from './draft'
 import { errorCodeFromBody, errorFromBody, type GenTimings, interpretChunk, SseParser, ToolCallAccumulator } from './sse'
@@ -134,9 +134,6 @@ export async function findServer(candidates: string[], apiKey: string, own: stri
   if (other >= 0) return { status: 'other-server', url: '', models: [], otherUrl: urls[other] }
   return { status: 'not-found', url: '', models: [] }
 }
-
-/** The model to use when none is chosen: a loaded coder model, then any loaded one, then a coder model. Never a rental's. */
-export const pickDefaultModel = pickDefault
 
 export interface ModelProps {
   chatTemplate?: string

@@ -22,9 +22,8 @@ HOLDING_TEXT = ('The files go to the holding folder on their own drive and can b
 TABULAR = 'font-variant-numeric: tabular-nums'
 
 
-def item_state(item: dict[str, Any], include_no_space: set[str]) -> str:
-    """'refused', 'link' (a hard link of its kept copy: frees no space), or 'included'. A link is only moved when
-    its key is in include_no_space (the dialog's tick)."""
+def item_state(item: dict[str, Any]) -> str:
+    """'refused', 'link' (a hard link of its kept copy: frees no space), or 'included'."""
     if item.get('refusal'):
         return 'refused'
     if item.get('frees_no_space'):
@@ -33,7 +32,8 @@ def item_state(item: dict[str, Any], include_no_space: set[str]) -> str:
 
 
 def is_included(item: dict[str, Any], include_no_space: set[str]) -> bool:
-    state = item_state(item, include_no_space)
+    """A link is only moved when its key is in include_no_space (the dialog's tick)."""
+    state = item_state(item)
     return state == 'included' or (state == 'link' and item.get('key') in include_no_space)
 
 
@@ -256,8 +256,8 @@ class BatchDialog:
             return
         items = list(self.plan.get('items') or [])
         included = self.included
-        links = [i for i in items if item_state(i, self.include_no_space) == 'link']
-        refused = [i for i in items if item_state(i, self.include_no_space) == 'refused']
+        links = [i for i in items if item_state(i) == 'link']
+        refused = [i for i in items if item_state(i) == 'refused']
         total = self.plan.get('total_bytes')
         if total is None:
             total = sum(int(i.get('size') or 0) for i in included)

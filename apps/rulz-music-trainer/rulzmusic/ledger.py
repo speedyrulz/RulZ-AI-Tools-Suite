@@ -786,9 +786,3 @@ def instance_name(row: dict) -> str:
     """MT: an instance's name in the table; a shared one says so."""
     name = f"#{row['id']} {row.get('label') or ''}".strip()
     return f"{name} (shared with {music_identity.RT_APP})" if row.get("shared") else name
-
-
-def run_costs(rows: list[dict], runs: list[dict], now: float, days: int = 120) -> dict[str, float]:
-    """The ledger's cost per Fleet run key over the last `days` days (for the History rows)."""
-    start = day_start(now, days)
-    return spend(rows, start, now, run_spans(runs, now))["runs"]

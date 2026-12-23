@@ -2,7 +2,7 @@
 // and the zoom/pan maths shared by the compared images.
 import { axisLabel, gridPageCount, gridPageLabel, gridRowCount, gridRowLabel, gridRowOf, gridRowParts, gridYCount, type GridCellRef, type GridJob } from '@shared/grid'
 import { rowCardText } from './twoGpu'
-import { FILE_STEM_MAX, axesLabelShort, axisLabelShort, axisYLabelShort, cleanNamePart, fitNameParts, formatDate, gridDimsText, promptHeader } from './grid'
+import { FILE_STEM_MAX, axesLabelShort, axisLabelShort, axisYLabelShort, cleanNamePart, fitNameParts, formatDate, gridDims, gridDimsText, promptHeader } from './grid'
 
 // ---- which grid ----
 
@@ -22,18 +22,9 @@ export function defaultGridId(grids: GridJob[], selectedId: string | null): stri
   return list.find((g) => g.id === selectedId)?.id ?? list[0]?.id ?? null
 }
 
-export function gridDimensions(job: GridJob): { cols: number; rows: number } {
-  return { cols: job.request.axis.values.length, rows: gridRowCount(job.request) }
-}
-
 /** One line for the picker: date, template, settings, size. */
 export function pickerLabel(job: GridJob): string {
   return `${formatDate(job.createdAt)} · ${job.templateName} · ${axesLabelShort(job)} · ${gridDimsText(job.request)}`
-}
-
-/** True when the grid has pages (a second setting): X across, Y down, one page per prompt or seed. */
-export function hasPages(job: GridJob): boolean {
-  return !!job.request.axisY
 }
 
 /** How many pages the grid has to show (1 without a second setting). */
@@ -230,7 +221,7 @@ export function toggleFavourite(favs: GridCellRef[] | undefined, cell: GridCellR
 
 /** Starred cells that exist in the grid, in row-major order. */
 export function starredCells(job: GridJob, favs: GridCellRef[] | undefined = job.favourites): GridCellRef[] {
-  const { cols, rows } = gridDimensions(job)
+  const { cols, rows } = gridDims(job)
   return normalizeFavourites(favs).filter((f) => f.col >= 0 && f.row >= 0 && f.col < cols && f.row < rows)
 }
 

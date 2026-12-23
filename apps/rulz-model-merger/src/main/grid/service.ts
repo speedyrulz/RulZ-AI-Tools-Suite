@@ -45,6 +45,7 @@ import {
 } from '@shared/grid'
 import type { MergeRecipe } from '@shared/merge'
 import { PURE_A_NAME, PURE_A_TEMP_NAME, type PureARender } from '@shared/scores'
+import { ObjectInfoCache } from '../comfy/objectInfoCache'
 import { comboOptions, parseCapabilities } from '../comfy/parse'
 import { placeReferences, pureARecipe, quietly, referenceName, referenceTempName } from './references'
 import { ConnectionLost, renderPrompt, sleep, stopPrompt, wakeUp, type GridClient, type RenderState } from './render'
@@ -91,6 +92,8 @@ export interface GridServiceDeps {
   /** Wait between looks for the history entry after success (up to 8 looks). Default 250 ms. */
   historyRetryMs?: number
   objectInfoTtlMs?: number
+  /** Shared with the other users of the node lists (default: a cache of its own). */
+  objectInfoCache?: ObjectInfoCache
   /** A reason the grid service cannot start a sweep now (a reference image is being rendered), or null. */
   externalBusy?: () => string | null
   /** A reason this grid cannot be deleted now (it is being scored or its reference renders), or null. */
@@ -230,9 +233,7 @@ export class GridService extends EventEmitter {
   /** The sweep whose folder is being written while it starts: not shown (its record would read as cut off) and not touched. */
   private startingId: string | null = null
   private closing = false
-  private infoCache = new Map<string, { at: number; data: Record<string, unknown> }>()
-  /** Bumped by clearObjectInfoCache: a request that was already under way then does not refill the cache. */
-  private infoGen = 0
+  private readonly infoCache: ObjectInfoCache
   private seq = 0
   /** Pending favourite writes of grids from earlier sessions, by grid id. */
   private oldGridWrites = new Map<string, Promise<void>>()
@@ -250,6 +251,7 @@ export class GridService extends EventEmitter {
     super()
     this.store = new ScoreStore(d.gridsDir, d.appVersion)
     d.second?.on('firstDown', (reason: string) => this.firstServerDown(reason))
+    this.infoCache = d.objectInfoCache ?? new ObjectInfoCache({ ttlMs: d.objectInfoTtlMs, now: () => this.now() })
   }
 
   private now(): number {
@@ -275,23 +277,15 @@ export class GridService extends EventEmitter {
   /** Forget the cached node lists, for example after the app's own server was restarted (it may have other nodes now). */
   clearObjectInfoCache(): void {
     this.infoCache.clear()
-    this.infoGen++
   }
 
-  /** True when objectInfo(url) would answer from the cache. */
+  /** True when objectInfo(url) would answer from the cache or from a request already under way. */
   private infoCached(url: string): boolean {
-    const hit = this.infoCache.get(url)
-    return !!hit && this.now() - hit.at < (this.d.objectInfoTtlMs ?? 60_000)
+    return this.infoCache.has(url)
   }
 
-  private async objectInfo(url: string, client: GridClient, fresh = false): Promise<Record<string, unknown>> {
-    const ttl = this.d.objectInfoTtlMs ?? 60_000
-    const hit = this.infoCache.get(url)
-    if (!fresh && hit && this.now() - hit.at < ttl) return hit.data
-    const gen = this.infoGen
-    const data = await client.objectInfo()
-    if (gen === this.infoGen) this.infoCache.set(url, { at: this.now(), data })
-    return data
+  private objectInfo(url: string, client: GridClient, fresh = false): Promise<Record<string, unknown>> {
+    return this.infoCache.get(url, client, fresh)
   }
 
   /** True while a sweep runs or is starting (a reference image is not rendered then), and after a sweep on two cards until the

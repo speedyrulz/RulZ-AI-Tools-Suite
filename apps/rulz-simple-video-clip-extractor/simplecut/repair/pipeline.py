@@ -73,11 +73,6 @@ class RepairSettings:
         self.corrections.orientation = Orientation()   # orientation lives in base_* instead
 
 
-MODULE_TITLES = (("distortion", "Distortion"), ("volume", "Volume deformation"),
-                 ("perspective", "Perspective"), ("warp", "Reshape"), ("horizon", "Horizon"),
-                 ("crop", "Crop"), ("tiltshift", "Miniature effect"))
-
-
 def describe(c: Corrections) -> str:
     """One line listing the corrections that are switched on, e.g. for a tooltip."""
     parts = []

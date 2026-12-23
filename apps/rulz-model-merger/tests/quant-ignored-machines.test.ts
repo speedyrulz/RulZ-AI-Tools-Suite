@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_MEASURE, DEFAULT_VAST, type QuantMeasureRequest } from '@shared/quant'
-import { addFavorite, addIgnored, favoriteIds, ignoredFilePath, ignoredIds, machineIdOf, readMachines, removeFavorite, removeIgnored } from '../src/main/quant/ignoredMachines'
+import { addFavorite, addIgnored, ignoredFilePath, machineIdOf, readMachines, removeFavorite, removeIgnored } from '../src/main/quant/ignoredMachines'
 import { buildJobJson } from '../src/main/quant/measure'
 import { parseVastOffer, vastJobBlocks } from '../src/main/quant/vast'
 
@@ -38,6 +38,9 @@ let file: string
 let savedEnv: string | undefined
 const fast = { retryMs: 5 }
 const text = (): string => readFileSync(file, 'utf8')
+const ids = (l: Array<{ machineId: number }>): number[] => l.map((m) => m.machineId).sort((a, b) => a - b)
+const ignoredIds = (): number[] => ids(readMachines().ignored)
+const favoriteIds = (): number[] => ids(readMachines().favorites)
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'rulz-ignore-'))

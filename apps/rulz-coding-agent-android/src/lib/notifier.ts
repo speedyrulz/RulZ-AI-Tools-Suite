@@ -1,6 +1,7 @@
 import type { PendingPrompt, TaskRecord, TimelineItem } from '@shared/types'
 import { alertFor, alertIds, type AlertAction, type AlertPrefs } from './alerts'
 import { waitingActions } from './notificationAnswer'
+import { samePath } from './projectState'
 
 // One notifier for every saved computer. The computer on screen (the workspace store) and every other saved
 // computer (its watcher, see watchers.ts) report what they see; this compares it with what the same computer
@@ -59,8 +60,6 @@ export interface Tracker {
   /** A press ended without a known result: the next state decides the waiting notification again. */
   recheck: boolean
 }
-
-const samePath = (a: string | null | undefined, b: string | null | undefined): boolean => !!a && !!b && a.toLowerCase() === b.toLowerCase()
 
 /**
  * A cancel of the waiting notification must never follow a show of it in the same batch (it would remove the

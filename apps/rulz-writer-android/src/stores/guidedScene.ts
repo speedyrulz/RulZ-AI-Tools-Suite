@@ -269,7 +269,6 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
   let viewSeq = 0
   // How many views were applied: a reload knows whether a call's newer answer came in while it was asked.
   let applied = 0
-  let textSeq = 0
   let replySeq = 0
   let bookSeq = 0
   // Reading the book has its own counter: it must not make a running export or share look outdated, nor the other way round.
@@ -536,7 +535,6 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
     reset: () => {
       listSeq++
       viewSeq++
-      textSeq++
       bookSeq++
       bookLoadSeq++
       earlierSeq++
@@ -591,7 +589,6 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
     open: async (sceneId) => {
       if (!get().folder) return
       viewSeq++
-      textSeq++
       set({ openId: sceneId, view: null, viewLoading: true, loadError: '', texts: {}, live: null, selection: null, raw: null, changeOpen: false, versionsOpen: false, approveConflict: null, outlineConflict: null, earlierOpen: null, showDismissed: false })
       await get().loadView()
     },
@@ -599,7 +596,7 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
     close: () => {
       viewSeq++
       earlierSeq++
-      set({ earlierOpen: null, openId: null, view: null, viewLoading: false, live: null, selection: null, raw: null, changeOpen: false, versionsOpen: false, approveConflict: null, outlineConflict: null })
+      set({ earlierOpen: null, openId: null, view: null, viewLoading: false, live: null, selection: null, raw: null, changeOpen: false, versionsOpen: false, approveConflict: null, outlineConflict: null, texts: {} })
     },
 
     loadView: async () => {
@@ -633,7 +630,6 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
       if (cached !== undefined) return cached
       const { folder, openId } = get()
       if (!folder || !openId) return null
-      const mine = ++textSeq
       try {
         const r = await link.invoke('guided:versionText', folder, openId, versionId, 0)
         if (!here(folder, openId)) return null
@@ -643,7 +639,6 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
           return r.text
         }
         set((s) => ({ texts: { ...s.texts, [versionId]: r.text }, live: s.live?.versionId === versionId ? null : s.live }))
-        void mine
         return r.text
       } catch {
         return null

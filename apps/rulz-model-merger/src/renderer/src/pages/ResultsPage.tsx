@@ -1,9 +1,9 @@
 import { FolderOpen, Image as ImageIcon, Loader2, RefreshCw, Save, Star } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { call } from '../lib/api'
-import { GRID_STATUS, cellsDone, cellsToFetch, clampPage, columnValueUnavailable, formatDate, gridDimsText, hasFailedImages, missingImages, pageForGrid, seedText } from '../lib/grid'
+import { GRID_STATUS, cellsDone, cellsToFetch, clampPage, columnValueUnavailable, doneImageKeys, formatDate, gridDims, gridDimsText, hasFailedImages, missingImages, pageForGrid, seedText } from '../lib/grid'
 import { viewableVerifications } from '../lib/quantVerify'
-import { defaultGridId, gridDimensions, pickerLabel, saveGridImageReason, starredCells, validSelection, viewableGrids } from '../lib/results'
+import { defaultGridId, pickerLabel, saveGridImageReason, starredCells, validSelection, viewableGrids } from '../lib/results'
 import { saveGridImage, saveMix } from '../components/results/actions'
 import { LanesPanel } from '../components/grid/LanesPanel'
 import { PageSwitch } from '../components/grid/PageSwitch'
@@ -14,14 +14,11 @@ import { ScoreCard } from '../components/results/ScoreCard'
 import { ScoreCharts } from '../components/results/ScoreCharts'
 import { useScores } from '../stores/scores'
 import { VerifyResults } from '../components/results/VerifyResults'
-import { Button, Card, Checkbox, Field, PageTitle, Segmented, StatusChip } from '../components/ui'
+import { Button, Card, Checkbox, Field, PageTitle, SELECT_CLASS, Segmented, StatusChip } from '../components/ui'
 import { useApp } from '../stores/app'
-import { useGrid } from '../stores/grid'
+import { protectImages, useGrid } from '../stores/grid'
 import { useVerify } from '../stores/quantVerify'
 import { usePendingStars, useResults, type ResultsKind } from '../stores/results'
-
-const SELECT_CLASS =
-  'h-9 w-full rounded-lg border border-border bg-panel px-3 text-[13px] focus:border-accent disabled:cursor-not-allowed disabled:opacity-45'
 
 /** The Results page: sweep grids and quantization verifications, one list at a time. */
 export function ResultsPage() {
@@ -78,11 +75,6 @@ function GridResults() {
   const page = job ? clampPage(job.request, gridPage) : 0
   const starCells = job ? starredCells(job, pendingStars[job.id] ?? job.favourites) : []
 
-  // The list may not have been loaded yet when this page is the first one opened.
-  useEffect(() => {
-    void useGrid.getState().loadList()
-  }, [])
-
   // The saved scores of the grid shown (read again when it ends a scoring job).
   useEffect(() => {
     if (shownId) void useScores.getState().load(shownId)
@@ -93,12 +85,22 @@ function GridResults() {
     useResults.getState().reset()
   }, [shownId])
 
-  // Fetch the images the screen shows: the page (or the starred cells), the picked cells and the open one. A sweep can
-  // have 256 full-size images, kept in memory: the other pages are fetched when they are opened.
+  // The images the screen shows: the page (or the starred cells), the picked cells and the open one. A sweep can have 256
+  // full-size images, kept in memory: the other pages are fetched when they are opened.
+  const want = useMemo(() => {
+    if (!job) return []
+    const stars = starredCells(job, pendingStars[job.id] ?? job.favourites)
+    return cellsToFetch(job.request, { page, starredOnly, stars, picks: selection, open })
+  }, [job, page, starredOnly, selection, open, pendingStars])
+
+  // They stay in the cache while they are shown.
+  useEffect(() => {
+    if (job) return protectImages(doneImageKeys(job, want))
+  }, [job, want])
+
+  // Fetch the ones that are missing.
   useEffect(() => {
     if (!job) return
-    const stars = starredCells(job, pendingStars[job.id] ?? job.favourites)
-    const want = cellsToFetch(job.request, { page, starredOnly, stars, picks: selection, open })
     // Images still waiting for a turn when this screen changes (another page or grid) are dropped, and asked for again when
     // their page is shown again.
     let live = true
@@ -106,7 +108,7 @@ function GridResults() {
     return () => {
       live = false
     }
-  }, [job, images, page, starredOnly, selection, open, pendingStars])
+  }, [job, images, want])
 
   if (!job) {
     return (
@@ -125,7 +127,7 @@ function GridResults() {
     )
   }
 
-  const { cols, rows } = gridDimensions(job)
+  const { cols, rows } = gridDims(job)
   const st = GRID_STATUS[job.status]
   const picks = validSelection(selection, cols, rows)
   const stars = starCells.length
@@ -150,12 +152,7 @@ function GridResults() {
             {hasFailedImages(failedImages, job.id) && (
               <Button
                 size="sm"
-                onClick={() =>
-                  retryImages(
-                    job.id,
-                    missingImages(job, images, cellsToFetch(job.request, { page, starredOnly, stars: starCells, picks: selection, open }))
-                  )
-                }
+                onClick={() => retryImages(job.id, missingImages(job, images, want))}
               >
                 <RefreshCw size={14} />
                 Retry images

@@ -241,9 +241,6 @@ class Catalog:
             return []
         return [n for n in self.groups[index] if n != name]
 
-    def group_index(self, name: str) -> int | None:
-        return self._group_of.get(name)
-
     def label(self) -> str:
         if self.version:
             return f"ComfyUI {self.version} ({self.source})"

@@ -5,7 +5,7 @@ into ``PAYLOAD`` below (base64 JSON), so nothing has to be installed on the inst
 runs the same version as the app. Arguments never go on the command line: the Hugging Face token travels in this
 program's text on stdin, and the background download gets it through its environment only.
 
-Calls (``cmd`` in the payload): info, ls, mkdir, df, start, jobs, status, watch, cancel, retry, forget.
+Calls (``cmd`` in the payload): info, ls, df, start, jobs, status, watch, cancel, retry, forget.
 
 A transfer runs as a detached background process (``--run <job dir>``) that survives the ssh connection: closing the
 app, or losing the network, does not stop it. Its state lives in ``~/.rulz-hf/jobs/<id>/status.json``.
@@ -275,12 +275,6 @@ def cmd_ls(p: dict) -> dict:
             'unreadable': unreadable, **disk(path)}
 
 
-def cmd_mkdir(p: dict) -> dict:
-    path = expand(p['path'])
-    os.makedirs(path, exist_ok=True)
-    return {'path': path}
-
-
 def cmd_df(p: dict) -> dict:
     path = expand(p.get('path') or '~')
     return {'path': path, 'exists': os.path.isdir(path), **disk(path)}
@@ -541,7 +535,6 @@ class Runner:
         self.disk_full = False
         self.finished = False
         self.failed: list = []
-        self.current: list = []
         self.stop = threading.Event()
         self.st = {'id': self.job['id'], 'title': self.job.get('title'), 'dest': self.dest, 'mode': self.mode,
                    'created': self.job.get('created'), 'pid': os.getpid(), 'spawned': old.get('spawned'),
@@ -616,7 +609,6 @@ class Runner:
             self.st['skipped_by_size'] = self.skipped_by_size
             self.st['replaced'] = self.replaced
             self.st['failed'] = self.failed[:50]
-            self.st['current'] = self.current[:4]
             write_json(self.status_path, self.st)
 
     def reporter(self) -> None:
@@ -759,41 +751,34 @@ class Runner:
 
     def one(self, hf, api, item: dict) -> None:
         label = item['repo'] + '/' + item['path']
-        with self.lock:
-            self.current.append(label)
-        try:
-            for attempt in range(4):
-                if self.stop.is_set():
+        for attempt in range(4):
+            if self.stop.is_set():
+                return
+            try:
+                self.fetch(hf, api, item)
+                break
+            except Exception as e:  # noqa: BLE001
+                if is_disk_full(e):  # nothing else can be written either: stop the whole job, no more tries
+                    with self.lock:
+                        self.disk_full = True
+                        self.failed.append({'file': label, 'error': '%s: %s' % (type(e).__name__, str(e)[:400])})
+                    self.stop.set()
+                    traceback.print_exc()
                     return
-                try:
-                    self.fetch(hf, api, item)
-                    break
-                except Exception as e:  # noqa: BLE001
-                    if is_disk_full(e):  # nothing else can be written either: stop the whole job, no more tries
-                        with self.lock:
-                            self.disk_full = True
-                            self.failed.append({'file': label, 'error': '%s: %s' % (type(e).__name__, str(e)[:400])})
-                        self.stop.set()
-                        traceback.print_exc()
-                        return
-                    # 401/403 (bad or missing token, no access) will not start working on a retry.
-                    status = getattr(getattr(e, 'response', None), 'status_code', None)
-                    fatal = status in (401, 403) or type(e).__name__ in (
-                        'RepositoryNotFoundError', 'GatedRepoError', 'EntryNotFoundError',
-                        'RevisionNotFoundError', 'RemoteEntryNotFoundError', 'ValueError')
-                    if fatal or attempt == 3:
-                        with self.lock:
-                            self.failed.append({'file': label, 'error': '%s: %s' % (type(e).__name__, str(e)[:400])})
-                        traceback.print_exc()
-                        return
-                    self.stop.wait(3 * (attempt + 1))  # wakes at once when the job is stopped
-            with self.lock:
-                self.files_done += 1
-                self.done_bytes += int(item.get('size') or 0)
-        finally:
-            with self.lock:
-                if label in self.current:
-                    self.current.remove(label)
+                # 401/403 (bad or missing token, no access) will not start working on a retry.
+                status = getattr(getattr(e, 'response', None), 'status_code', None)
+                fatal = status in (401, 403) or type(e).__name__ in (
+                    'RepositoryNotFoundError', 'GatedRepoError', 'EntryNotFoundError',
+                    'RevisionNotFoundError', 'RemoteEntryNotFoundError', 'ValueError')
+                if fatal or attempt == 3:
+                    with self.lock:
+                        self.failed.append({'file': label, 'error': '%s: %s' % (type(e).__name__, str(e)[:400])})
+                    traceback.print_exc()
+                    return
+                self.stop.wait(3 * (attempt + 1))  # wakes at once when the job is stopped
+        with self.lock:
+            self.files_done += 1
+            self.done_bytes += int(item.get('size') or 0)
 
     def run(self) -> None:
         def terminated(*_):
@@ -867,7 +852,7 @@ class Runner:
             traceback.print_exc()
 
 
-COMMANDS = {'info': cmd_info, 'ls': cmd_ls, 'mkdir': cmd_mkdir, 'df': cmd_df, 'start': cmd_start,
+COMMANDS = {'info': cmd_info, 'ls': cmd_ls, 'df': cmd_df, 'start': cmd_start,
             'jobs': lambda p: {'jobs': list_jobs()}, 'status': lambda p: job_status(p['id']), 'cancel': cmd_cancel,
             'retry': cmd_retry, 'forget': cmd_forget}
 

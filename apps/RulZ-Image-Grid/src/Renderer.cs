@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -22,21 +21,21 @@ namespace RulZImageGrid
         public static BitmapSource Render(GridSettings s, IList<ImageItem> items, double scale, bool forceOpaque,
             Action<string> progress, bool useThumbs = false, CancellationToken cancel = default)
         {
-            var layout = GridLayout.Compute(s, items.Select(i => new Size(i.PixelW, i.PixelH)).ToList());
+            var layout = GridLayout.Compute(s, items);
             int w = Math.Max(1, (int)Math.Round(layout.Width * scale));
             int h = Math.Max(1, (int)Math.Round(layout.Height * scale));
             cancel.ThrowIfCancellationRequested(); // before allocating what can be a 2 GB bitmap
             var rtb = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
             var zoom = new ScaleTransform(scale, scale);
             zoom.Freeze();
-            var textBrush = Frozen(s.ResolveTextColor());
+            var textBrush = Ui.Frozen(s.ResolveTextColor());
 
             var back = new DrawingVisual();
             using (var dc = back.RenderOpen())
             {
                 dc.PushTransform(zoom);
                 Color bg = s.Transparent ? (forceOpaque ? Colors.White : Colors.Transparent) : s.Background;
-                dc.DrawRectangle(Frozen(bg), null, new Rect(0, 0, layout.Width, layout.Height));
+                dc.DrawRectangle(Ui.Frozen(bg), null, new Rect(0, 0, layout.Width, layout.Height));
             }
             rtb.Render(back);
 
@@ -49,7 +48,8 @@ namespace RulZImageGrid
                 var it = items[i];
                 var r = layout.ImageRect(i, it.PixelW, it.PixelH);
                 int target = Math.Max(1, (int)Math.Ceiling(r.Width * scale));
-                var bmp = useThumbs && it.Thumb != null && it.Thumb.PixelWidth >= target
+                // The file can't give more pixels than the image has, so a full-size preview is always enough.
+                var bmp = useThumbs && it.Thumb != null && it.Thumb.PixelWidth >= Math.Min(target, it.PixelW)
                     ? it.Thumb
                     : LoadForRender(it, target < it.PixelW ? target : 0, useThumbs);
 
@@ -74,11 +74,7 @@ namespace RulZImageGrid
                         var text = s.ColLabel(c);
                         if (text.Length == 0) continue;
                         var hr = layout.ColHeaderRect(c);
-                        var ft = TextMetrics.Make(text, s.LabelFont, true, textBrush);
-                        ft.MaxTextWidth = hr.Width;
-                        ft.MaxLineCount = 1;
-                        ft.Trimming = TextTrimming.CharacterEllipsis;
-                        ft.TextAlignment = TextAlignment.Center;
+                        var ft = TextMetrics.Line(text, s.LabelFont, true, textBrush, hr.Width, TextAlignment.Center);
                         dc.DrawText(ft, hr.TopLeft);
                     }
 
@@ -88,11 +84,7 @@ namespace RulZImageGrid
                         var text = s.RowLabel(r);
                         if (text.Length == 0) continue;
                         var hr = layout.RowHeaderRect(r);
-                        var ft = TextMetrics.Make(text, s.LabelFont, true, textBrush);
-                        ft.MaxTextWidth = hr.Width;
-                        ft.MaxLineCount = 1;
-                        ft.Trimming = TextTrimming.CharacterEllipsis;
-                        ft.TextAlignment = TextAlignment.Right;
+                        var ft = TextMetrics.Line(text, s.LabelFont, true, textBrush, hr.Width, TextAlignment.Right);
                         dc.DrawText(ft, new Point(hr.X, hr.Y + (hr.Height - ft.Height) / 2));
                     }
             }
@@ -112,6 +104,34 @@ namespace RulZImageGrid
             {
                 if (previewOk && it.Thumb != null) return it.Thumb;
                 throw new IOException($"\"{Path.GetFileName(it.Path)}\" couldn't be read: {ex.Message}", ex);
+            }
+        }
+
+        /// <summary>
+        /// Renders the grid and saves it, on a thread of its own, and gives the picture's memory back however it ends.
+        /// </summary>
+        public static async Task Export(GridSettings s, IList<ImageItem> items, string path, double scale, bool jpg,
+            int quality, bool keepAlpha, Action<string> report, CancellationToken cancel = default)
+        {
+            try
+            {
+                await RunSta(() =>
+                {
+                    // The temporary file first: a folder that can't be written to fails now, not after the render.
+                    using (var pending = Prepare(path))
+                    {
+                        var bmp = Render(s, items, scale, jpg, report, cancel: cancel);
+                        report?.Invoke("Encoding and writing file…");
+                        pending.Complete(bmp, jpg, quality, keepAlpha, cancel);
+                    }
+                    return true;
+                });
+            }
+            finally
+            {
+                // A WPF bitmap can't be disposed: its memory (up to 2 GB here) goes with the next garbage collection, and
+                // an app that sits idle after a save has none. The managed heap is small, so this takes milliseconds.
+                _ = Task.Run(() => { GC.Collect(); GC.WaitForPendingFinalizers(); });
             }
         }
 
@@ -273,13 +293,6 @@ namespace RulZImageGrid
             try { if (File.Exists(file)) File.Delete(file); }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
-        }
-
-        static SolidColorBrush Frozen(Color c)
-        {
-            var b = new SolidColorBrush(c);
-            b.Freeze();
-            return b;
         }
 
         /// <summary>Runs work on a dedicated STA thread (WPF imaging and text need STA).</summary>

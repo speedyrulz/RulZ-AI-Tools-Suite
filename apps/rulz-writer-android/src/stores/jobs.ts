@@ -6,6 +6,7 @@ import { errorMessage } from '../lib/format'
 import { isRunning, jobsOf, reduceJobs, type JobMap } from '../lib/jobs'
 import { loadPref, savePref } from '../lib/native'
 import { link } from '../lib/remote'
+import { isProseAction } from '../lib/runs'
 
 // Writing jobs run on the computer. This keeps the phone's view of them: events update it, and a reconnect or
 // opening a project asks the computer for everything it still holds. For prose jobs the phone also remembers
@@ -23,7 +24,6 @@ interface JobsStore {
   /** When each job last reached the phone (event or run answer), and when each was dismissed here. */
   receivedAt: Record<string, number>
   removedAt: Record<string, number>
-  loaded: boolean
   init: () => Promise<void>
   /** Starts a job. Returns it, or null when the computer refused (the reason is shown). */
   run: (req: WritingRunRequest) => Promise<WritingJob | null>
@@ -33,7 +33,6 @@ interface JobsStore {
   /** Resolves true when the computer answered the listing, false when it could not be asked. */
   refresh: (folder: string) => Promise<boolean>
   clear: () => void
-  memoOf: (id: string) => RunMemo | null
 }
 
 export const useJobs = create<JobsStore>((set, get) => {
@@ -44,12 +43,11 @@ export const useJobs = create<JobsStore>((set, get) => {
     memos: {},
     receivedAt: {},
     removedAt: {},
-    loaded: false,
 
     init: async () => {
       const stored = await loadPref<Record<string, StoredMemo>>('runMemos', {})
       const cutoff = Date.now() - MEMO_DAYS * 86_400_000
-      set({ memos: Object.fromEntries(Object.entries(stored).filter(([, m]) => m.at > cutoff)), loaded: true })
+      set({ memos: Object.fromEntries(Object.entries(stored).filter(([, m]) => m.at > cutoff)) })
       link.on('writing:job', (job) => set((s) => ({ jobs: reduceJobs(s.jobs, { type: 'update', job }), receivedAt: { ...s.receivedAt, [job.id]: Date.now() } })))
     },
 
@@ -59,12 +57,12 @@ export const useJobs = create<JobsStore>((set, get) => {
         // Already finished and dismissed (an interview answer adopted from its event) before this answer came: its
         // older "preparing" snapshot must not bring it back as a running job.
         if (get().removedAt[job.id]) return job
-        set((s) => ({
-          jobs: reduceJobs(s.jobs, { type: 'update', job }),
-          receivedAt: { ...s.receivedAt, [job.id]: Date.now() },
-          memos: { ...s.memos, [job.id]: { text: req.text, baseHash: req.baseHash, at: Date.now(), folder: req.folder } }
-        }))
-        saveMemos()
+        set((s) => ({ jobs: reduceJobs(s.jobs, { type: 'update', job }), receivedAt: { ...s.receivedAt, [job.id]: Date.now() } }))
+        // (Only a prose result is put in the text; a check or a summary never looks at what it was made of.)
+        if (isProseAction(req.action)) {
+          set((s) => ({ memos: { ...s.memos, [job.id]: { text: req.text, baseHash: req.baseHash, at: Date.now(), folder: req.folder } } }))
+          saveMemos()
+        }
         return job
       } catch (e) {
         toast.error(errorMessage(e))
@@ -82,12 +80,15 @@ export const useJobs = create<JobsStore>((set, get) => {
 
     dismiss: async (id) => {
       // Gone from the screen at once; the computer forgets it a moment later (or on the next listing).
-      set((s) => {
-        const memos = { ...s.memos }
-        delete memos[id]
-        return { jobs: reduceJobs(s.jobs, { type: 'remove', id }), memos, removedAt: { ...s.removedAt, [id]: Date.now() } }
-      })
-      saveMemos()
+      set((s) => ({ jobs: reduceJobs(s.jobs, { type: 'remove', id }), removedAt: { ...s.removedAt, [id]: Date.now() } }))
+      if (get().memos[id]) {
+        set((s) => {
+          const memos = { ...s.memos }
+          delete memos[id]
+          return { memos }
+        })
+        saveMemos()
+      }
       try {
         await link.invoke('writing:dismiss', id)
       } catch {
@@ -115,12 +116,7 @@ export const useJobs = create<JobsStore>((set, get) => {
       }
     },
 
-    clear: () => set({ jobs: reduceJobs(get().jobs, { type: 'clear' }) }),
-
-    memoOf: (id) => {
-      const m = get().memos[id]
-      return m ? { text: m.text, baseHash: m.baseHash } : null
-    }
+    clear: () => set({ jobs: reduceJobs(get().jobs, { type: 'clear' }) })
   }
 })
 

@@ -103,8 +103,15 @@ def test_batch_cache_and_shapes(monkeypatch):
     assert all(a[0] == b[0] == c[0] for a, b, c in model.batches)
     for pr in chosen:
         pr["load"] = lambda: pytest.fail("cached picture was reloaded")
-    monkeypatch.setattr(RS, "fixed_noise", lambda *args: pytest.fail("cached noise was regenerated"))
+    drawn, draw = [], RS.fixed_noise
+    monkeypatch.setattr(RS, "fixed_noise", lambda key, i, *args: drawn.append((key, i)) or draw(key, i, *args))
     assert_readings(RS.forward_readings(Toy(), "cpu", chosen), expected)
+    # the pictures are kept, their noise is not: drawn again from its seed, once per picture and level, but still counted
+    assert sorted(drawn) == [(pr["key"], i) for pr in chosen for i in range(len(RS.SIGMAS))]
+    held = [sum(t.numel() * t.element_size() for t in entry[1]) for entry in RS._cache.values()]
+    noise = [len(RS.SIGMAS) * entry[1][0].numel() * 4 for entry in RS._cache.values()]
+    assert all(len(entry[1]) == 3 for entry in RS._cache.values())
+    assert [entry[2] for entry in RS._cache.values()] == [a + b for a, b in zip(held, noise, strict=True)]
 
 
 def test_budget_and_single_picture(monkeypatch):

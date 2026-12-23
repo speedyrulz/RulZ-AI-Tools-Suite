@@ -61,6 +61,7 @@ class ProfileEditor(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._profile: Profile | None = None
+        self._python_choice: tuple[tuple[str, str, str], winlaunch.PythonChoice] | None = None
         self._loading = False
         self._distros: list[str] | None = None
         self._issues: list[Issue] = []
@@ -512,6 +513,7 @@ class ProfileEditor(QWidget):
     def _show_python_found(self):
         """Under the python field of a Windows configuration: the interpreter a start would use."""
         p = self._profile
+        self._python_choice = None
         if p is None or not p.is_windows:
             self.python_found.setVisible(False)
             return
@@ -521,6 +523,7 @@ class ProfileEditor(QWidget):
             self.python_found.setVisible(True)
             return
         choice = winlaunch.python_for(p)
+        self._python_choice = (p.id, p.comfy_dir, p.python), choice
         if choice.found:
             text = f"Found: {choice.path}" + ("  (portable build)" if choice.embedded else "")
         elif not winlaunch.windows_folder(p):
@@ -529,6 +532,14 @@ class ProfileEditor(QWidget):
             text = "Not found: " + winlaunch.python_missing_text(choice, p.python)
         self.python_found.setText(text)
         self.python_found.setVisible(True)
+
+    def python_choice(self, profile: Profile) -> winlaunch.PythonChoice | None:
+        """What was just looked up for "Found:", when it was for these very settings: the preview made right
+        after it needs the same. Given once only: a later preview looks again, the files may have changed."""
+        if self._python_choice is None:
+            return None
+        (key, choice), self._python_choice = self._python_choice, None
+        return choice if key == (profile.id, profile.comfy_dir, profile.python) else None
 
     def _browse_folder(self):
         start = self.comfy_dir.text().strip().strip('"') or "C:\\"

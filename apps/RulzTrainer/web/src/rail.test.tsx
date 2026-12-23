@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Rail, RailMeters, RailProps, Ring, RunCard } from './Rail'
+import { emitTopic } from './liveBus'
 import { ChipModel, chipModel, pillModel } from './pill'
 import type { GpusData } from './runTypes'
 import { AppState, EMPTY_STATE, Run } from './types'
@@ -45,7 +46,7 @@ afterEach(() => {
 })
 
 const props = (over: Partial<RailProps> = {}): RailProps => ({
-  theme: 'dark', place: 'runs', pill: pillModel(st({})), chip: DISK, rows: 'C: 412 GB free', stale: false, loading: false, gpus: GPUS,
+  theme: 'dark', place: 'runs', pill: pillModel(st({})), chip: DISK, rows: 'C: 412 GB free', stale: false, loading: false,
   help: false, helpBtn: createRef<HTMLButtonElement>(), onHelp: () => undefined, onTheme: () => undefined, ...over
 })
 const text = (el: Element | null) => (el?.textContent ?? '').replace(/\s+/g, ' ').trim()
@@ -112,6 +113,7 @@ describe('the rail', () => {
 
   it('keeps the phone strip of GPUs and memory beside the rail, outside the banner', () => {
     const h = show(createElement(Rail, props()))
+    act(() => emitTopic('gpus', GPUS))
     const head = h.querySelector('.rz-head')!
     expect(head.querySelector(':scope > .rz-gpubar')).not.toBeNull()
     expect(h.querySelector('.rz-rail .rz-gpubar')).toBeNull()

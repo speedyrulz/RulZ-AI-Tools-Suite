@@ -81,11 +81,15 @@ def main() -> int:
         paths = {name: root / name for name in labels}
 
     tags = [{"id": t, "rubric": r} for t, r in rubrics.items()]
-    images = [{"id": k, "data_b64": base64.b64encode(p.read_bytes()).decode()} for k, p in paths.items()]
+    gone = [str(p) for p in paths.values() if not p.is_file()]
+    if gone:
+        ap.error(f"no such picture: {', '.join(gone[:5])}")
+    items = list(paths.items())
     results: dict = {}
-    for i in range(0, len(images), 64):
+    for i in range(0, len(items), 64):  # read a batch at a time: a big set doesn't fit in memory as base64
+        images = [{"id": k, "data_b64": base64.b64encode(p.read_bytes()).decode()} for k, p in items[i : i + 64]]
         # threshold 0 -> get raw match/confidence back and threshold per tag here
-        r = c.post("/classify", json={"images": images[i : i + 64], "tags": tags, "threshold": 0.0})
+        r = c.post("/classify", json={"images": images, "tags": tags, "threshold": 0.0})
         r.raise_for_status()
         results.update(r.json()["results"])
 

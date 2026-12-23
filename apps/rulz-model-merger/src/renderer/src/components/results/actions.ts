@@ -1,10 +1,10 @@
 import { toast } from 'sonner'
 import { recipeForCell, type GridCellRef, type GridJob } from '@shared/grid'
 import { errText, invoke } from '../../lib/api'
-import { cellListText, clampPage, doneCellsMissing, gridImageName, imageKey, pageCells } from '../../lib/grid'
+import { cellListText, clampPage, doneCellsMissing, doneImageKeys, gridImageName, imageKey, pageCells } from '../../lib/grid'
 import { cellImageName } from '../../lib/results'
 import { useApp } from '../../stores/app'
-import { useGrid } from '../../stores/grid'
+import { protectImages, useGrid } from '../../stores/grid'
 import { useMerge } from '../../stores/merge'
 import { composeGridPng } from '../grid/compose'
 
@@ -23,8 +23,10 @@ export function saveMix(job: GridJob, cell: GridCellRef): void {
 
 /** Composes the grid (the page shown, with a second setting) as one labelled PNG and saves it through a save dialog. */
 export async function saveGridImage(job: GridJob, page = 0): Promise<void> {
+  const shown = clampPage(job.request, page)
+  // The whole page has to be in the cache at once, also when the user looks at another page meanwhile.
+  const release = protectImages(doneImageKeys(job, pageCells(job.request, shown)))
   try {
-    const shown = clampPage(job.request, page)
     // Images load in the background; fetch any finished cell of this page that is not cached before drawing. The other
     // pages are not fetched.
     const missing = doneCellsMissing(job, useGrid.getState().images, pageCells(job.request, shown))
@@ -39,11 +41,14 @@ export async function saveGridImage(job: GridJob, page = 0): Promise<void> {
     if (path) toast.success('Grid image saved')
   } catch (e) {
     toast.error(errText(e))
+  } finally {
+    release()
   }
 }
 
 /** Saves one cell's picture as it was rendered. */
 export async function saveCellImage(job: GridJob, cell: GridCellRef): Promise<void> {
+  const release = protectImages(doneImageKeys(job, [cell]))
   try {
     const data = job.cells.find((c) => c.col === cell.col && c.row === cell.row)
     if (!data || data.status !== 'done' || !data.file) {
@@ -60,5 +65,7 @@ export async function saveCellImage(job: GridJob, cell: GridCellRef): Promise<vo
     if (path) toast.success('Image saved')
   } catch (e) {
     toast.error(errText(e))
+  } finally {
+    release()
   }
 }

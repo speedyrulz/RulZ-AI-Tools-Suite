@@ -597,7 +597,7 @@ class EditorPage(QWidget):
                     self._draft_note = ""
                     self._show_message()
                     self._shown_key = self._basis = wanted
-                    self.view.set_processed(QPixmap.fromImage(image))
+                    self.view.set_processed(None if image is None else QPixmap.fromImage(image))
         self._request()
         if self.item is not None and self._shown_key == self._wanted():
             self.view.set_busy(False)

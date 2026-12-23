@@ -36,11 +36,6 @@ def default_blind_step(rec: dict) -> int | None:
     return min(steps, key=lambda s: (abs(s - best), s))
 
 
-def nearest_step(steps: list[int], want: int) -> int | None:
-    """The step of `steps` nearest to `want` (the lower one when two are as near); None without steps."""
-    return min(steps, key=lambda s: (abs(s - want), s)) if steps else None
-
-
 def probe_images_at(rec: dict, step: int) -> dict:
     """{(kind, seed): kept image entry} of a run at exactly `step`. A race keeps one set per configuration plus the
     winner's after it (racer ""): the winner's set is used, else the first configuration's."""

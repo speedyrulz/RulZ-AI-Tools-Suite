@@ -15,7 +15,8 @@ import { ComfyClient, probeServer } from './comfy/client'
 import { CombineService } from './combine/service'
 import combineWorkerPath from './combine/worker?modulePath'
 import { backgroundLockData, isBackgroundMode, sentInBackground } from './backgroundMode'
-import { normalizeServerUrl } from './comfy/parse'
+import { ObjectInfoCache } from './comfy/objectInfoCache'
+import { normalizeServerUrl, parseCapabilities } from './comfy/parse'
 import { DiffService } from './diffmap/service'
 import { DiffStore } from './diffmap/store'
 import { ExtractService } from './extract/service'
@@ -90,6 +91,8 @@ const unloadSaves = new UnloadSaves({
 })
 /** Servers the app did not start whose queue the user agreed to share, this session only. */
 const acceptedSharedQueues = new Set<string>()
+/** The server's node lists, shared by the pages' capabilities, the merges and the sweeps. */
+const objectInfoCache = new ObjectInfoCache()
 
 function windowBackground(theme: Theme): string {
   return theme === 'dark' ? '#050505' : '#ffffff'
@@ -267,7 +270,8 @@ function registerIpc(): void {
   handle('comfy:capabilities', async () => {
     const { url } = currentUrl()
     if (!url) throw new Error('No ComfyUI server is connected.')
-    return new ComfyClient(url).capabilities()
+    // Always asked anew; the answer then also serves the merge check and a sweep.
+    return parseCapabilities(await objectInfoCache.get(url, new ComfyClient(url), true))
   })
   handle('merge:inspect', (req) => mergeRunner.inspect(req))
   handle('merge:start', (recipe) => mergeRunner.start(recipe))
@@ -302,7 +306,7 @@ function registerIpc(): void {
   handle('quant:jobs', () => quant.jobs())
   handle('quant:log', (id) => quant.log(id))
   handle('quant:loadWorkflow', (path) => quant.loadWorkflow(path))
-  handle('quant:checkMeasure', (req) => quant.checkMeasure(req))
+  handle('quant:checkMeasure', (req, fresh) => quant.checkMeasure(req, fresh === true))
   handle('quant:startMeasure', (req) => quant.startMeasure(req))
   handle('quant:cancelMeasure', (id) => quant.cancelMeasure(id))
   handle('quant:measureJobs', () => quant.measureJobs())
@@ -391,9 +395,6 @@ function registerIpc(): void {
     if (typeof id !== 'string' || id === '') throw new Error('That entry is not known.')
     await history.remove(kind, id)
     broadcast('history:changed', null)
-  })
-  handle('shell:openExternal', async (url) => {
-    if (/^https?:\/\//i.test(url)) await shell.openExternal(url)
   })
 }
 
@@ -518,7 +519,8 @@ async function main(): Promise<void> {
         ownServer.off('log', listener)
       }
     },
-    appVersion: app.getVersion()
+    appVersion: app.getVersion(),
+    objectInfoCache
   })
   history = new HistoryStore({ dir: app.getPath('userData') })
   const FINAL = ['done', 'error', 'cancelled']
@@ -666,6 +668,7 @@ async function main(): Promise<void> {
     appVersion: app.getVersion(),
     gridsDir: join(app.getPath('userData'), 'grids'),
     listModelFiles: () => quant.list(),
+    objectInfoCache,
     pickFile: async () => {
       const opts = { title: 'Choose a ComfyUI workflow (API format)', properties: ['openFile' as const], filters: [{ name: 'Workflow JSON', extensions: ['json'] }] }
       const r = mainWindow ? await dialog.showOpenDialog(mainWindow, opts) : await dialog.showOpenDialog(opts)

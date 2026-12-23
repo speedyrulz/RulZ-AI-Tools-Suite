@@ -1468,7 +1468,6 @@ class MiniMaxH3Arch(Arch):
     audio_in_latent_file = False  # a clip's audio latents are a side file beside its (unchanged) latent file
     audio_read_rate = 32000  # the audio VAE's rate
     audio_rate = 32000  # decode_audio's waveform
-    audio_fit_to_clip = True  # a sample's decoded sound is cut or padded to exactly the clip's length
     video_latent_channels = 24
     # sample clips can start / end on a picture (sample_start_images / sample_end_images: h3/keyframes.py)
     keyframe_samples = True

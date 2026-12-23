@@ -54,6 +54,5 @@ export function relativeTime(ts: number): string {
   return new Date(ts).toLocaleDateString()
 }
 
-export function uid(): string {
-  return crypto.randomUUID()
-}
+/** The last part of a path (a model's file, without its folders). */
+export const baseName = (p: string): string => p.split(/[\\/]/).filter(Boolean).at(-1) ?? p
