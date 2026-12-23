@@ -224,6 +224,24 @@ def test_start_app_ends_as_the_app_ended(tmp_path, serve, app_code, hidden):
         assert "stoppedwithanerror" not in said
 
 
+@windows
+def test_start_app_loads_no_model_when_the_app_already_runs(tmp_path, serve):
+    ours = serve({"/api/health": (200, {"server": "up"})})
+    shutil.copy(APP / "start_app.ps1", tmp_path)
+    scripts = tmp_path / "image_detection" / "scripts"
+    scripts.mkdir(parents=True)
+    started = tmp_path / "model-started.txt"
+    (scripts / "start_llama_server.ps1").write_text(f"Set-Content '{started}' yes\nexit 1\n", encoding="ascii")
+    env = dict(os.environ, RULZ_BACKGROUND="1",
+               PATH=os.path.dirname(sys.executable) + os.pathsep + os.environ["PATH"])
+    command = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "start_app.ps1", "-Gpu", "0",
+               "-LlamaPort", str(free_port()), "-Port", str(ours), "-NoBrowser"]
+    code, output = run_quiet(command, tmp_path, env, 110)
+    assert code == 0, output
+    assert "alreadyrunningonport" in re.sub(r"\s", "", output), output
+    assert not started.exists(), output
+
+
 # ---- the `crawl` step ----------------------------------------------------------------------------------------------
 
 
