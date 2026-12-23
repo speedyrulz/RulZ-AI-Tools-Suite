@@ -103,7 +103,13 @@ class DataParallelLoRA:
             return [fn(job) for job in jobs]
         futures = [self._pool.submit(fn, job) for job in jobs]
         concurrent.futures.wait(futures)  # all done before an error surfaces: no replica is still mid-backward
-        return [f.result() for f in futures]
+        out = []
+        try:
+            while futures:
+                out.append(futures.pop(0).result())
+            return out
+        finally:  # an error's traceback holds this frame: a failed future left in it would keep the error, and with it
+            futures.clear()  # the failed step's tensors, on the GPU while the step is trained again
 
     def train(self, mode: bool = True) -> None:
         for m, _, _ in self.replicas:
@@ -482,12 +488,25 @@ def run_queue(workers: list, jobs: list, fn, *, serial: bool = False, on_done=No
     for t in threads:
         t.join()
     if error is not None:
-        raise error
+        try:
+            raise error
+        finally:  # the traceback holds this frame: the error left in it would keep itself, and the failed render's
+            error = exc = None  # tensors, alive until Python's next full garbage collection
     return results
 
 
+@torch.no_grad()
 def clone_to(module: nn.Module, device) -> nn.Module:
-    """A deep copy of a module on another device (meant for small ones such as the VAE)."""
+    """A deep copy of a module on another device (the VAE, the sampling model). Its plain parameters and buffers are
+    copied straight there, so no second copy of the module passes through the memory it is on now; tensor subclasses
+    (bitsandbytes) and whatever else a module holds go the ordinary way, deepcopy and then .to(device)."""
     import copy
 
-    return copy.deepcopy(module).to(device)
+    memo: dict = {}  # deepcopy takes what is in here for the copy of the object with that id
+    for p in module.parameters():
+        if type(p) is nn.Parameter:
+            memo[id(p)] = nn.Parameter(p.detach().to(device, copy=True), requires_grad=p.requires_grad)
+    for b in module.buffers():
+        if type(b) is torch.Tensor:
+            memo[id(b)] = b.detach().to(device, copy=True)
+    return copy.deepcopy(module, memo).to(device)

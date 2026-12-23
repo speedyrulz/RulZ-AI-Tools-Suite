@@ -28,6 +28,7 @@ import torch
 
 from ..config import TrainConfig
 from ..downloads import component_ready
+from ..familycommon import still_vae_cache_disabled
 from ..moss import loading as moss_loading
 from ..moss import single_file as msf
 from . import single_file as sf
@@ -179,7 +180,8 @@ def encode_images(vae, images: torch.Tensor) -> torch.Tensor:
     """images: [B,3,H,W] in [-1,1] (H, W multiples of 32). Returns normalized latents [B, 48, H/16, W/16]: each image
     a one-frame video, its posterior mode."""
     x = images.to(vae.device, _vae_dtype(vae)).unsqueeze(2)  # [B, 3, 1, H, W]
-    z = vae.encode(x).latent_dist.mode()[:, :, 0].float()
+    with still_vae_cache_disabled(vae, "encoder"):
+        z = vae.encode(x).latent_dist.mode()[:, :, 0].float()
     mean, std = _stats(vae, z)
     return (z - mean) / std
 
@@ -198,7 +200,8 @@ def _decode(vae, latents: torch.Tensor) -> torch.Tensor:
     z = latents.to(vae.device, torch.float32)
     mean, std = _stats(vae, z)
     z = (z * std + mean).unsqueeze(2).to(_vae_dtype(vae))
-    return vae.decode(z, return_dict=False)[0][:, :, 0].float()
+    with still_vae_cache_disabled(vae, "decoder"):
+        return vae.decode(z, return_dict=False)[0][:, :, 0].float()
 
 
 @torch.no_grad()
@@ -214,7 +217,7 @@ def decode_video(vae, latents: torch.Tensor) -> torch.Tensor:
     mean = torch.tensor(vae.config.latents_mean, device=z.device, dtype=torch.float32).view(1, -1, 1, 1, 1)
     std = torch.tensor(vae.config.latents_std, device=z.device, dtype=torch.float32).view(1, -1, 1, 1, 1)
     out = vae.decode((z * std + mean).to(_vae_dtype(vae)), return_dict=False)[0]  # [1, 3, F, H, W]
-    return out[0].transpose(0, 1).float().clamp(-1, 1)
+    return out[0].transpose(0, 1).float().clamp_(-1, 1)  # (in place: `out` is this call's own)
 
 
 def decode_latents_grad(vae, latents: torch.Tensor) -> torch.Tensor:
