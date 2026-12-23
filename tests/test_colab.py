@@ -561,6 +561,73 @@ def test_a_zip_dataset_is_fetched_at_its_commit_and_the_password_is_forgotten(tm
         vm.fetch_zips(info, tmp_path, "pw")
 
 
+def zip_row(name):
+    return {"name": name, "repo_type": "dataset", "repo_id": "me/d", "path": "z.zip", "commit": "c" * 40,
+            "sha256": "a" * 64, "size": 3}
+
+
+BAD_NAMES = ["..", ".", "../..", "../outside", "a/b", "a/../../outside", "a\\b", "..\\outside", "/outside", "C:",
+             "C:\\outside", "C:outside", "", "a\nb", None, 5, ["a"], {"a": 1}]
+
+
+@pytest.fixture()
+def deletions(tmp_path, monkeypatch):
+    """A machine with a dataset, a folder beside the datasets, and nothing allowed to be deleted or downloaded."""
+    root, calls = tmp_path / "vm", []
+    for folder in (root / "datasets" / "good", root / "outside"):
+        folder.mkdir(parents=True)
+        (folder / "keep.txt").write_text("x")
+    monkeypatch.setattr(vm.shutil, "rmtree", lambda *a, **k: calls.append(("rmtree", a)))
+    for name in ("add_source", "remove_source", "fetch_here"):
+        monkeypatch.setattr(hfzip, name, lambda *a, _n=name, **k: calls.append((_n, a)))
+    return SimpleNamespace(root=root, calls=calls)
+
+
+@pytest.mark.parametrize("name", BAD_NAMES, ids=repr)
+def test_a_zip_datasets_name_cannot_lead_to_another_folder(deletions, name):
+    absolute = str(deletions.root / "outside")
+    for bad in (name, absolute):
+        with pytest.raises(vm.Problem, match="not a plain folder name"):
+            vm.fetch_zips({"zips": [zip_row("good"), zip_row(bad)]}, deletions.root)  # the good one is not begun either
+    assert deletions.calls == []
+
+
+@pytest.mark.parametrize("name", BAD_NAMES, ids=repr)
+def test_a_package_with_a_bad_name_in_run_json_is_not_unpacked(deletions, tmp_path, name):
+    good = {"format": 1, "id": "0" * 32, "job": "j"}
+    for i, more in enumerate(({"zips": [zip_row(name)]}, {"job": name})):
+        path = tmp_path / f"{i}{vm.SUFFIX}"
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("run.json", json.dumps({**good, **more}))
+            z.writestr("config.yaml", "")
+            z.writestr("datasets/good/new.txt", "x")
+        with pytest.raises(vm.Problem):
+            vm.unpack(path, deletions.root)
+    assert deletions.calls == [] and not (deletions.root / "datasets" / "good" / "new.txt").exists()
+
+
+@pytest.mark.parametrize("zips", ["x", {"a": 1}, ["x"], [{"name": "good"}], [{**zip_row("good"), "path": 5}]], ids=repr)
+def test_a_damaged_list_of_zip_datasets_is_refused_in_words(deletions, zips):
+    with pytest.raises(vm.Problem):
+        vm.fetch_zips({"zips": zips}, deletions.root)
+    assert deletions.calls == []
+
+
+def test_a_dataset_folder_that_links_elsewhere_is_refused(deletions):
+    try:
+        (deletions.root / "datasets" / "link").symlink_to(deletions.root / "outside", target_is_directory=True)
+    except OSError:
+        pytest.skip("this machine may not make links")
+    with pytest.raises(vm.Problem, match="leads out of"):
+        vm.fetch_zips({"zips": [zip_row("good"), zip_row("link")]}, deletions.root)
+    assert deletions.calls == []
+
+
+@pytest.mark.parametrize("name", ["good", "Anna v1", "my.set-2", "..dots", "caf\u00e9"])
+def test_ordinary_dataset_names_are_accepted(name):
+    assert vm.plain_name(name) and vm.zip_rows({"zips": [zip_row(name)]})
+
+
 def test_the_two_sides_agree(tmp_path):
     for name in ("FORMAT", "SUFFIX", "FOLDER", "ID_FILE"):
         assert getattr(colab, name) == getattr(vm, name), name

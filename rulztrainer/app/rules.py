@@ -30,7 +30,7 @@ from typing import Any, Callable, NamedTuple
 from rulztrainer import capabilities
 from rulztrainer import combined as _combined
 from rulztrainer import modellink
-from rulztrainer.config import (ARCH_DEFAULT_TARGETS, ARCH_FULL_SAMPLE, ARCH_SAMPLE_DEFAULTS, ARCH_TURBO_DEFAULT_OFF,
+from rulztrainer.config import (ARCH_DEFAULT_TARGETS, ARCH_FULL_SAMPLE, ARCH_SAMPLE_DEFAULTS, ARCH_SAMPLE_MODEL, ARCH_TURBO_DEFAULT_OFF,
                                 AUTOMAGIC, KEEL, KEEL_FB, KEEL_ON_A3, KEEL_ON_A5, MEGAPIXEL_CHOICES, ON_A5, MODEL_PRESETS, PRESETS, SCHEDULE_FREE, VIDEO_ARCHS,
                                 VIDEO_DATA_PRESETS, WAN22_14B_FAMILIES, TrainConfig, alpha_scale_reason, apply_preset,
                                 detect_video_data_preset, effective_optimizer, sample_size_defaults, video_data_preset,
@@ -1305,6 +1305,7 @@ ROLES = {  # what wire(role, *keys) hangs on the keys' controls (Form.w, else Fo
     "schedule": "the schedule, warm-up and final share: greyed out where they do nothing",
     "prodigyplus": "the optimizer: prodigyplus locks learning rate, weight average and grad clip, and gives them back",
     "turbo_mode": "the turbo mode: the sample steps / CFG follow it",
+    "sample_model": "the sampling model, and finetune (which ignores it): FLUX.2 Klein 9B's sample steps / CFG follow it",
     "review": "a change the wizard's review follows (the review hook; its Save as path: follow_save_path)",
     "save_path": "the wizard's Save as path (extras wizard_cfg_path): typed by the user or the wizard's own",
     "rank_alpha": "lora_rank: Alpha follows Rank while the owner's Advanced switch is off (follow_rank)",
@@ -1495,19 +1496,24 @@ class RulesEngine:
         previous model do not carry over (a notice says so when they were not that model's defaults). Variants of one
         family (Krea 2 Raw and Turbo) keep them; a loaded config or restored page brings its own."""
         family = self.effective_family()
+        was, self.distilled_before = getattr(self, "distilled_before", None), self.trains_distilled(family)
         if family == self.target_family:
+            if not self.loading and was is not None and was != self.distilled_before:
+                self.follow_trained_variant(family)
             return
         if not self.loading:
             # read first: writing the layers below can make the Wizard's bound controls refresh and apply the new
             # family's values (its Turbo LoRA mode among them) before this runs on, and the old family's sample
             # defaults are the ones for the mode the old model had
-            old_turbo = self.turbo_on()
+            old_turbo, old_model = self.turbo_on(), self.sample_model_on(self.target_family, was)
             self.reset_family_layers(self.target_family, family)
             # the sample steps / CFG likewise: each family samples at its own (its turbo LoRA's, or full quality)
             self.clear_foreign_sampling_files(family)
             self.follow_family_source(self.target_family, family)
             self.follow_family_turbo(self.target_family, family)
-            self.follow_sample_defaults(self.target_family, family, old_turbo, self.turbo_on())
+            self.follow_family_sample_model(family)
+            self.follow_sample_defaults(self.target_family, family, old_turbo, self.turbo_on(), old_model,
+                                        self.sample_model_on(family))
             self.follow_sample_size(self.target_family, family)
             self.set_quant_options(family)
             self.apply_family_support(family, notify=True)
@@ -1572,8 +1578,10 @@ class RulesEngine:
 
         cleared = []
         if foreign("sample_model_path"):
+            own = self.w["sample_model_path"].value in {m["path"] for m in ARCH_SAMPLE_MODEL.values()}
             self.w["sample_model_path"].value = ""
-            cleared.append("sampling model")
+            if not own:  # (the one follow_family_sample_model set goes without a word)
+                cleared.append("sampling model")
         for key, mode, label in (("turbo_lora", "turbo_mode", "turbo LoRA"),
                                  ("sample_lora", "sample_lora_mode", "sampling LoRA"),
                                  ("training_adapter", "adapter_mode", "training adapter")):
@@ -1604,9 +1612,63 @@ class RulesEngine:
                 mode.value = "auto"
             self.turbo_none_by_family = False
 
-    def follow_sample_defaults(self, old_family: str, new_family: str, old_turbo: bool, new_turbo: bool) -> None:
-        """Move the sample steps / CFG to the new family's or mode's defaults (turbo LoRA: ARCH_SAMPLE_DEFAULTS; none:
-        ARCH_FULL_SAMPLE), unless the user changed them from the old defaults (their own choice stays)."""
+    def sample_model_on(self, family: str, trained: bool | None = None) -> bool:
+        """Do samples render on a distilled model, in a family that starts with one as its sampling model
+        (ARCH_SAMPLE_MODEL)? The sampling model, else (also on a full fine-tune, which ignores it) the model to train:
+        `trained` says whether that is distilled, for a model just left (None: the one picked now)."""
+        box, finetune = self.w.get("sample_model_path"), self.w.get("finetune")
+        path = str(box.value or "").strip() if box is not None else ""
+        if family not in ARCH_SAMPLE_MODEL:
+            return False
+        if not path or (finetune is not None and finetune.value):
+            return self.trains_distilled(family) if trained is None else trained
+        return TrainConfig(model_arch=family, sample_model_path=path).samples_on_distilled_model()
+
+    def trains_distilled(self, family: str) -> bool:
+        """Is the model to train itself the distilled one, in a family with a default sampling model?"""
+        if family not in ARCH_SAMPLE_MODEL:
+            return False
+        preset = self.w["model_preset"].value
+        path = (self.w["model_path"].value or "") if preset == CUSTOM else MODEL_PRESETS.get(preset, preset or "")
+        return TrainConfig(model_path=path, model_arch=family).samples_on_distilled_model()
+
+    def follow_trained_variant(self, family: str) -> None:
+        """Base and distilled of one family (FLUX.2 Klein 9B): the distilled one samples on itself, so the default
+        sampling model goes (it would load a second time), and picking Base brings it back."""
+        box = self.w.get("sample_model_path")
+        if box is None:
+            return
+        if not self.distilled_before:
+            self.follow_family_sample_model(family)
+        elif str(box.value or "").strip() == ARCH_SAMPLE_MODEL[family]["path"]:
+            box.value = ""
+        self.on_sample_model()
+
+    def follow_family_sample_model(self, family: str) -> None:
+        """Picking FLUX.2 Klein 9B sets its distilled model as the sampling model (ARCH_SAMPLE_MODEL), as Fizgig samples.
+        One the user set stays, and so do a turbo LoRA file, a fine-tune (which ignores a sampling model) and a model to
+        train that is itself the distilled one. Leaving the family empties it (clear_foreign_sampling_files)."""
+        box, mode, finetune = (self.w.get(k) for k in ("sample_model_path", "turbo_mode", "finetune"))
+        if (family not in ARCH_SAMPLE_MODEL or box is None or str(box.value or "").strip()
+                or (mode is not None and mode.value == "file") or (finetune is not None and finetune.value)):
+            return
+        if not self.trains_distilled(family):
+            box.value = ARCH_SAMPLE_MODEL[family]["path"]
+
+    def on_sample_model(self, _=None) -> None:
+        """The sampling model set or cleared, or fine-tuning switched: the sample steps / CFG go to the distilled model's
+        or Base's, while they are still the other one's defaults."""
+        if self.loading:
+            return
+        fam, turbo = self.effective_family(), self.turbo_on()
+        if fam in ARCH_SAMPLE_MODEL:
+            on = self.sample_model_on(fam)
+            self.follow_sample_defaults(fam, fam, turbo, turbo, not on, on)
+
+    def follow_sample_defaults(self, old_family: str, new_family: str, old_turbo: bool, new_turbo: bool,
+                               old_model: bool = False, new_model: bool = False) -> None:
+        """Move the sample steps / CFG to the new family's or mode's defaults (its distilled sampling model:
+        ARCH_SAMPLE_MODEL; turbo LoRA: ARCH_SAMPLE_DEFAULTS; none: ARCH_FULL_SAMPLE), unless the user changed them from the old defaults (their own choice stays)."""
         steps, cfg = self.w.get("sample_steps"), self.w.get("sample_cfg")
         if steps is None or cfg is None:
             return
@@ -1614,11 +1676,13 @@ class RulesEngine:
             current = (int(steps.value), float(cfg.value))
         except (TypeError, ValueError):
             return
-        def defaults(family, turbo):  # a family without a turbo LoRA (FLUX 3 Klein) samples at full quality
+        def defaults(family, turbo, model):  # a family without a turbo LoRA (FLUX 3 Klein) samples at full quality
+            if model and family in ARCH_SAMPLE_MODEL:
+                return ARCH_SAMPLE_MODEL[family]["steps"], ARCH_SAMPLE_MODEL[family]["cfg"]
             return ARCH_SAMPLE_DEFAULTS.get(family, ARCH_FULL_SAMPLE[family]) if turbo else ARCH_FULL_SAMPLE[family]
 
-        if current == defaults(old_family, old_turbo):
-            steps.value, cfg.value = defaults(new_family, new_turbo)
+        if current == defaults(old_family, old_turbo, old_model):
+            steps.value, cfg.value = defaults(new_family, new_turbo, new_model)
 
     def follow_sample_size(self, old_family: str, new_family: str) -> None:
         """Move the sample resolution (megapixels), probe size and sample downscale to the new family's starting values
@@ -1891,7 +1955,8 @@ class RulesEngine:
         if self.loading:
             return
         fam = self.effective_family()  # (a loaded model_arch: its family's sample defaults)
-        self.follow_sample_defaults(fam, fam, was, e.value != "none")
+        on = self.sample_model_on(fam)
+        self.follow_sample_defaults(fam, fam, was, e.value != "none", on, on)
 
     def request_review(self, _=None) -> None:
         if self.review is not None:
@@ -2142,6 +2207,8 @@ class RulesEngine:
                 ctl.on_value_change(self.sync_prodigyplus)
             elif role == "turbo_mode":
                 ctl.on_value_change(self.on_turbo_mode)
+            elif role == "sample_model":
+                ctl.on_value_change(self.on_sample_model)
             elif role == "review":
                 ctl.on_value_change(self.request_review)
             elif role == "save_path":

@@ -813,7 +813,7 @@ VISIBILITY_SITES = {
         (),
     "train tab | hint('FLUX 3 Klein: no turbo LoRA. Base sample...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'flux3_klein')":
         (),
-    "train tab | hint('FLUX.2 Klein 9B: no turbo LoRA. Base sam...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'flux2_klein')":
+    "train tab | hint('FLUX.2 Klein 9B: samples render on the d...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'flux2_klein')":
         (),
     "train tab | hint('Z-Image: Turbo samples 8 steps at CFG 1,...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'zimage')":
         (),
@@ -1292,7 +1292,7 @@ def test_wizard_conditions_read_the_model_only_through_the_model_source():
                         + "\nUse show_if=(self.MODEL_STATE, lambda m: m.family ...): it gets the page's model source "
                           "(ModelShowHide) and re-runs when it changes.")
     model_sites = [text for kind, text, _fn, key in _wizard_conditions(webui_source()) if key == "self.MODEL_STATE"]
-    assert len(model_sites) == 8, model_sites  # the eight family settings of stage 2b B1 (a new one: count it here)
+    assert len(model_sites) == 9, model_sites  # the eight family settings of stage 2b B1, and Klein 9B's sampling model
 
 
 def test_the_wizard_condition_check_sees_a_violation():

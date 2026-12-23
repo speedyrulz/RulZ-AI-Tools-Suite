@@ -219,7 +219,8 @@ def test_family_hints_and_entries():
     assert four.lora_format == nine.lora_format == "folded" and four.latent_tag == nine.latent_tag == ""
     assert TrainConfig(model_path=BASE4).resolved_lora_targets() == list(four.default_targets)
     assert (four.default_sample_steps, four.default_sample_cfg) == ARCH_FULL_SAMPLE["flux2_klein4b"] == (50, 4.0)
-    assert ARCH_FULL_SAMPLE["flux2_klein"] == (20, 3.5)
+    assert ARCH_FULL_SAMPLE["flux2_klein"] == (40, 4.5)
+    assert nine.default_negative and four.default_negative == ""  # Fizgig's settings are the 9B's
     assert "flux2_klein4b" not in ARCH_TURBO  # no distill LoRA exists for 4B
     from rulztrainer import capabilities
 
