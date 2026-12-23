@@ -1,5 +1,5 @@
 import { Ban, Check, ChevronRight, Circle, CircleDot, Gauge, FileMinus, FilePen, FilePlus, Hourglass, LoaderCircle, Minus, X } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { diffLines, withContext } from '@shared/diff'
 import { formatDollars } from '@shared/modes'
 import type { ChangedFile, FileDiff, PlanItem, Step } from '@shared/types'
@@ -156,7 +156,8 @@ export function StepList() {
   )
 }
 
-function StepRow({ step }: { step: Step }) {
+/** Memoized: output comes in many small pieces, and only its own step changes. */
+const StepRow = memo(function StepRow({ step }: { step: Step }) {
   const [open, setOpen] = useState(false)
   const outRef = useRef<HTMLPreElement>(null)
   // Follow the output only if the reader was at the end before this update; a box that was just opened starts at the end.
@@ -201,7 +202,7 @@ function StepRow({ step }: { step: Step }) {
       )}
     </div>
   )
-}
+})
 
 export function FileList() {
   const tasks = useWorkspace((s) => s.tasks)
@@ -274,6 +275,30 @@ function DiffSheet({ taskId, file, onClose }: { taskId: string; file: ChangedFil
     return file?.change === 'changed' ? withContext(all, 3) : all
   }, [diff, file])
 
+  // Kept while nothing in it changes: this renders again with every piece of output of a running task.
+  const rows = useMemo(
+    () =>
+      lines && (
+        <div className="overflow-x-auto rounded-lg border border-border bg-code font-mono text-[11.5px] leading-relaxed">
+          {lines.length === 0 && <p className="p-3 text-faint">(empty file)</p>}
+          {lines.slice(0, limit).map((l, i) =>
+            l === null ? (
+              <div key={i} className="border-y border-border bg-panel-2 px-3 py-0.5 text-[11px] text-faint">
+                ⋯
+              </div>
+            ) : (
+              <div key={i} className={cn('flex w-max min-w-full', l.kind === 'add' && 'diff-add', l.kind === 'del' && 'diff-del')}>
+                <span className="w-9 shrink-0 pr-1.5 text-right text-faint select-none">{l.kind === 'del' ? l.oldNo : l.newNo}</span>
+                <span className="w-3.5 shrink-0 text-faint select-none">{l.kind === 'add' ? '+' : l.kind === 'del' ? '−' : ''}</span>
+                <span className="pr-3 whitespace-pre">{l.text}</span>
+              </div>
+            )
+          )}
+        </div>
+      ),
+    [lines, limit]
+  )
+
   return (
     <Sheet
       open={!!file}
@@ -287,24 +312,7 @@ function DiffSheet({ taskId, file, onClose }: { taskId: string; file: ChangedFil
         {!diff && !error && <p className="px-2 text-sm text-faint">Loading…</p>}
         {diff?.binary && <p className="px-2 text-sm text-muted">This isn't a text file, so there's nothing to show here.</p>}
         {diff?.tooLarge && <p className="px-2 text-sm text-muted">This file is too large to show here.</p>}
-        {lines && (
-          <div className="overflow-x-auto rounded-lg border border-border bg-code font-mono text-[11.5px] leading-relaxed">
-            {lines.length === 0 && <p className="p-3 text-faint">(empty file)</p>}
-            {lines.slice(0, limit).map((l, i) =>
-              l === null ? (
-                <div key={i} className="border-y border-border bg-panel-2 px-3 py-0.5 text-[11px] text-faint">
-                  ⋯
-                </div>
-              ) : (
-                <div key={i} className={cn('flex w-max min-w-full', l.kind === 'add' && 'diff-add', l.kind === 'del' && 'diff-del')}>
-                  <span className="w-9 shrink-0 pr-1.5 text-right text-faint select-none">{l.kind === 'del' ? l.oldNo : l.newNo}</span>
-                  <span className="w-3.5 shrink-0 text-faint select-none">{l.kind === 'add' ? '+' : l.kind === 'del' ? '−' : ''}</span>
-                  <span className="pr-3 whitespace-pre">{l.text}</span>
-                </div>
-              )
-            )}
-          </div>
-        )}
+        {rows}
         {lines && lines.length > limit && <Button onClick={() => setLimit((n) => n + 2000)}>Show more</Button>}
       </div>
     </Sheet>

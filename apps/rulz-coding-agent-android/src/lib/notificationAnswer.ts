@@ -1,5 +1,6 @@
 import type { ApprovalRequest, PendingPrompt, PromptAnswer } from '@shared/types'
 import type { AlertAction } from './alerts'
+import { samePath } from './projectState'
 
 // Answering a "waiting for you" notification from its buttons (Allow, Don't allow, Reply, Keep going, Stop).
 // Android hands the press to the app's web part (KeepAlivePlugin's "notificationAction" event); this decides
@@ -98,14 +99,12 @@ export interface PressContext {
 
 export type PressCheck = { ok: true; answer: PromptAnswer } | { ok: false; message: string }
 
-const samePath = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase()
-
 /** Whether a press may be answered now, and with what. The reason it can't is shown in the notification. */
 export function checkPress(press: NotificationPress, ctx: PressContext): PressCheck {
   const no = (message: string): PressCheck => ({ ok: false, message })
   if (!ctx.computerId || ctx.computerId !== press.computerId) return no('The app is connected to another computer now.')
   if (!ctx.connected) return no(`Not connected to ${ctx.computerName}.`)
-  if (!ctx.projectPath || !samePath(ctx.projectPath, press.projectPath)) return no('Another project is open on the computer now.')
+  if (!samePath(ctx.projectPath, press.projectPath)) return no('Another project is open on the computer now.')
   const prompt = ctx.prompt
   if (!prompt || prompt.id !== press.promptId) return no('That question was already answered.')
   if (prompt.kind !== press.kind) return no('That question was already answered.')
