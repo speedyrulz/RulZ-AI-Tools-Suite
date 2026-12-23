@@ -28,7 +28,7 @@ from ..filters import ADJUSTMENTS, BEST, is_noop
 from . import theme
 from .ai_setup import ensure_ready
 from .theme import C
-from .workers import ImageItem, make_emitter, output_paths
+from .workers import ImageItem, make_emitter, output_paths, without_traceback
 
 SETTINGS_KEY = "autocrop/settings"
 DIR_KEY = "autocrop/last_dir"
@@ -75,7 +75,8 @@ class FindAll(QThread):
                                             self.find.mask_threshold, self.find.best_only)
                 self.found.emit(it, Found.of(mask, scores, size), _display(img))
             except Exception as e:  # noqa: BLE001 - shown for that picture
-                self.found.emit(it, e, None)
+                self.found.emit(it, without_traceback(e), None)
+            img = mask = None  # not held while the next picture is decoded
         # Not if Auto crop was opened again meanwhile: release() isn't tied to one screen, and the new one
         # would lose the SAM it just loaded (another load of up to half a minute).
         if self.release_after and _open_screens == 0:
@@ -105,11 +106,13 @@ class _DisplayLoad(QRunnable):
         self.item, self.emitter = item, emitter
 
     def run(self):
+        item, emitter = self.item, self.emitter
+        self.item = self.emitter = None  # PySide6 may never free this job (see workers.RenderThumb)
         try:
-            image = _display(imageio.load(self.item.path, DISPLAY_MAX_SIDE))
+            image = _display(imageio.load(item.path, DISPLAY_MAX_SIDE))
         except Exception:  # noqa: BLE001 - the thumbnail stays up
             image = None
-        self.emitter.done.emit(self.item, image)
+        emitter.done.emit(item, image)
 
 
 class CropAll(QThread):
@@ -136,8 +139,9 @@ class CropAll(QThread):
                 break
             self.progress.emit(i, it.path.name)
             try:
-                data = imageio.read(it.path)  # once, for the picture, its color profile and camera details
-                if batch.crop_one(data, it.path.name, dst, self.find, self.crop, self.mode, cleanup,
+                # Read once, for the picture, its color profile and camera details; passed straight in, so crop_one
+                # can let the bytes go when it is done with them.
+                if batch.crop_one(imageio.read(it.path), it.path.name, dst, self.find, self.crop, self.mode, cleanup,
                                   it.shadow_edit(), found, lambda: self._cancel,
                                   lambda f, key=id(it): self.masks.__setitem__(key, f)):
                     saved += 1

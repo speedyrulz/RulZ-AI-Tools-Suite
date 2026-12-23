@@ -156,3 +156,59 @@ def test_6_box_fed_calls_are_fast(engine, photo, top):
 def test_7_last_uncertainties(boxed):
     _, unc = boxed
     assert len(unc) == 1 and unc[0].shape == (17,) and unc[0].dtype == np.float32
+
+
+def test_the_card_memory_kept_between_images_is_the_model_and_little_more(engine):
+    import torch
+
+    big = np.random.default_rng(0).integers(0, 256, (6720, 4480, 3), dtype=np.uint8)
+    assert len(engine.analyse(big, [(400.0, 300.0, 4000.0, 6500.0)])) == 1
+    held, kept = torch.cuda.memory_allocated() / 2**20, torch.cuda.memory_reserved() / 2**20
+    print(f"\n[nlf-gpu] between images: {held:.0f} MiB in use, {kept:.0f} MiB kept")
+    assert kept - held < 150
+
+
+def test_freeing_the_unused_parts_saves_memory_and_changes_no_number(monkeypatch):
+    """The model loaded as it is and with its unused parts freed (0.3.7), on the same pictures. Loads
+    it twice: about a minute. Runs last: the engine of the tests above is loaded beside it."""
+    import torch
+
+    from posematch.engine import nlf
+
+    rng = np.random.default_rng(0)
+    big = rng.integers(0, 256, (6720, 4480, 3), dtype=np.uint8)  # the size of the largest photo in the notes
+    photo = PHOTOS / FIT
+    pictures = [(big, [(400.0, 300.0, 4000.0, 6500.0)]), (big[:1200, :1600], None)]
+    if photo.is_file():
+        pictures.append((_photo(FIT), None))
+
+    def result(engine, img, boxes):
+        people = engine.analyse(img, boxes)
+        return [(p.joints3d.tobytes(), p.joints2d.tobytes(), p.bbox, p.det_score) for p in people], [
+            u.tobytes() for u in engine.last_uncertainties
+        ]
+
+    def measure(free):
+        with monkeypatch.context() as patch:
+            if not free:
+                patch.setattr(nlf, "_free_unused", lambda _model: 0)
+            before = torch.cuda.memory_allocated()
+            engine = NlfEngine()
+            engine.load(os.environ["POSEMATCH_GPU_DEVICE"])
+            try:
+                held = torch.cuda.memory_allocated() - before
+                found = [result(engine, img, boxes) for img, boxes in pictures * 2]  # twice: warm as well
+                torch.cuda.empty_cache()
+                torch.cuda.reset_peak_memory_stats()
+                found += [result(engine, img, boxes) for img, boxes in pictures]
+                peak = torch.cuda.max_memory_allocated() - before, torch.cuda.max_memory_reserved()
+            finally:
+                engine.unload()
+        return held, *peak, found
+
+    was, now = measure(False), measure(True)
+    for label, a, b in zip(("held after load", "peak in use", "peak reserved (whole process)"), was, now):
+        print(f"\n[nlf-gpu] {label}: {a / 2**20:.0f} MiB -> {b / 2**20:.0f} MiB")
+    assert was[0] - now[0] > 150 * 2**20
+    assert now[1] < was[1]
+    assert now[3] == was[3]

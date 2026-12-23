@@ -264,3 +264,14 @@ class SeamBlockSwap(BlockSwap):
         self.ready.clear()
         self.inflight.clear()
         self.entries = {} if restore else self.entries
+
+
+def share_swapped(swap: BlockSwap, src: nn.Module, dst: nn.Module) -> None:
+    """Two copies: point `dst`'s frozen tensors of the swapped blocks at `src`'s, which `swap` (src's block swap) has
+    already put in page-locked RAM. Call it before `dst` gets its own block swap: pin_memory() returns a tensor that is
+    already page-locked as it is, so both cards stream from one copy. Nothing writes these tensors, and each block swap
+    rebinds `.data` on its own model's modules only. Both models must have the same module tree (LoRA injected)."""
+    paths = {id(m): n for n, m in src.named_modules()}
+    for rows in swap.entries.values():
+        for mod, name, is_buf, cpu in rows:
+            _set(dst.get_submodule(paths[id(mod)]), name, is_buf, cpu)

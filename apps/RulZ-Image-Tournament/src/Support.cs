@@ -425,6 +425,19 @@ namespace RulZ.ImageTournament
             return total;
         }
 
+        // What a cache holds. A decode still running isn't known yet, so each counts as much as the largest finished
+        // one: as nothing, two very large preloads would both start and overshoot the limit.
+        public static long Bytes(IEnumerable<long> finished, int running)
+        {
+            long total = 0, largest = 0;
+            foreach (long bytes in finished)
+            {
+                total += bytes;
+                largest = Math.Max(largest, bytes);
+            }
+            return total + running * largest;
+        }
+
         public static bool MayPreload(long cachedBytes, bool is64BitProcess)
         {
             return cachedBytes < Limit(is64BitProcess);

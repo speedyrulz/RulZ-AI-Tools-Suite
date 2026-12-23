@@ -83,15 +83,21 @@ def save_one(data: np.ndarray, name: str, dst: Path, settings: dict, shadow: Sha
     """Clean one picture up and write it to `dst` (what Save all does for each). `data` is the source file's
     bytes (imageio.read) and `name` its file name, for messages. True when the file was copied as it is.
     A picture that can't be read raises ValueError; `cancel` (returns True to stop) ends a Best quality
-    picture mid-way with ai_jpeg.Cancelled, and nothing is written."""
+    picture mid-way with ai_jpeg.Cancelled, and nothing is written.
+
+    To save memory, `data` and the decoded picture are let go as soon as possible: that frees them only when the
+    caller keeps no reference (pass imageio.read() straight in)."""
     # Decoded also when it's copied, so a file that can't be read is reported, not copied; for that check a
     # big JPEG is decoded at 1/8 size, several times faster.
     copy, img, shadow = plan(data, name, settings, shadow)
     if copy:
         imageio.write_atomic(dst, data)  # nothing to change: re-encoding would only add loss and size
     else:  # with the color profile and the camera details (no GPS location, thumbnails...)
-        imageio.save(dst, process(img, settings, mode, shadow=shadow, cancel=cancel),
-                     imageio.icc_profile(data), imageio.camera_exif(data))
+        icc, exif = imageio.icc_profile(data), imageio.camera_exif(data)  # first, so the file's bytes can go
+        del data
+        pics = [img]  # popped into the call: process() then holds the only reference and can drop it early
+        del img
+        imageio.save(dst, process(pics.pop(), settings, mode, shadow=shadow, cancel=cancel), icc, exif)
     return copy
 
 
@@ -113,15 +119,20 @@ def crop_one(data: np.ndarray, name: str, dst: Path, find: FindSettings, crop: C
     if cancel is not None and cancel():
         raise ai_jpeg.Cancelled()
     box = crop_box(mask, crop, *img.shape[:2])
+    del mask  # full size: not wanted while the picture is cleaned
     if box is None:
         return False
+    icc, exif = imageio.icc_profile(data), imageio.camera_exif(data)  # first, so the file's bytes can go
+    del data
     if cleanup is not None:  # only the crop (plus a margin) when that gives the same picture
-        out = process_crop(img, box, cleanup, mode, shadow=shadow, cancel=cancel)
+        pics = [img]  # as in save_one
+        del img
+        out = process_crop(pics.pop(), box, cleanup, mode, shadow=shadow, cancel=cancel)
     else:
         x0, y0, x1, y1 = box
         out = np.ascontiguousarray(img[y0:y1, x0:x1])
-    del img
+        del img
     if cancel is not None and cancel():
         raise ai_jpeg.Cancelled()
-    imageio.save(dst, out, imageio.icc_profile(data), imageio.camera_exif(data))
+    imageio.save(dst, out, icc, exif)
     return True

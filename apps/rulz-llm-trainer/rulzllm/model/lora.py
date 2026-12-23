@@ -43,34 +43,44 @@ def _base_device(base: nn.Module) -> torch.device:
     return torch.device("cpu")
 
 
-class _LoraDelta(torch.autograd.Function):
-    """(x A^T B^T) * scale in fp32 with PEFT's exact forward ops (x cast to fp32, linear by A, linear by B, times the
-    scale), but saving the input x in ITS OWN dtype for the backward instead of the fp32 copy plain autograd would
-    keep: at 16k tokens an fp32 copy of one projection's input is 256 MB (768 MB for down_proj's), and q/k/v (and
-    gate/up) would each keep their own copy, while the bf16 x is one tensor they all share. The backward redoes the
-    cast and runs the same matmuls autograd would (fp32)."""
+class _LoraAdd(torch.autograd.Function):
+    """out + (x A^T B^T) * scale in fp32 with PEFT's exact forward ops (x cast to fp32, linear by A, linear by B, times
+    the scale, the base output added), rounded once to the base output's dtype.
+
+    It saves the input x in ITS OWN dtype for the backward instead of the fp32 copy plain autograd would keep: at 16k
+    tokens an fp32 copy of one projection's input is 256 MB (768 MB for down_proj's), and q/k/v (and gate/up) would
+    each keep their own copy, while the bf16 x is one tensor they all share. The backward redoes the cast and runs the
+    same matmuls autograd would (fp32).
+
+    One function for the LoRA part and the sum, so that few of the wide [tokens, out] fp32 tensors live at once: the
+    forward adds in place, and the backward takes the gradient in the output's dtype (autograd would hand the LoRA
+    part an fp32 copy of it, beside the scaled one) and lets the scaled copy go before it widens x and grad_x."""
 
     @staticmethod
-    def forward(ctx, x, a, b, scale: float):
+    def forward(ctx, x, out, a, b, scale: float):
         h = nn.functional.linear(x.to(a.dtype), a)
-        out = nn.functional.linear(h, b) * scale
+        y = nn.functional.linear(h, b).mul_(scale).add_(out).to(out.dtype)
         ctx.save_for_backward(x, a, b, h)
         ctx.scale = scale
-        return out
+        return y
 
     @staticmethod
     def backward(ctx, grad):
         x, a, b, h = ctx.saved_tensors
-        gu = (grad * ctx.scale).reshape(-1, grad.shape[-1])
         grad_x = grad_a = grad_b = None
-        if ctx.needs_input_grad[2]:
-            grad_b = gu.t() @ h.reshape(-1, h.shape[-1])
-        gh = gu @ b  # [tokens, r]
-        if ctx.needs_input_grad[1]:
-            grad_a = gh.t() @ x.reshape(-1, x.shape[-1]).to(a.dtype)
-        if ctx.needs_input_grad[0]:
-            grad_x = (gh @ a).reshape(x.shape).to(x.dtype)
-        return grad_x, grad_a, grad_b, None
+        if any(ctx.needs_input_grad[i] for i in (0, 2, 3)):
+            # (never in place on `grad`: the base layer's backward gets the same tensor)
+            gu = grad * ctx.scale if grad.dtype == a.dtype else grad.to(a.dtype).mul_(ctx.scale)
+            gu = gu.reshape(-1, grad.shape[-1])
+            if ctx.needs_input_grad[3]:
+                grad_b = gu.t() @ h.reshape(-1, h.shape[-1])
+            gh = gu @ b  # [tokens, r]
+            del gu
+            if ctx.needs_input_grad[2]:
+                grad_a = gh.t() @ x.reshape(-1, x.shape[-1]).to(a.dtype)
+            if ctx.needs_input_grad[0]:
+                grad_x = (gh @ a).reshape(x.shape).to(x.dtype)
+        return grad_x, grad, grad_a, grad_b, None
 
 
 class LoraLinear(nn.Module):
@@ -102,8 +112,7 @@ class LoraLinear(nn.Module):
         out = self.base(x)
         if self.alpha == 0.0 and not torch.is_grad_enabled():  # the base model alone (evals.probes.lora_disabled)
             return out
-        added = _LoraDelta.apply(x, self.lora_A, self.lora_B, self.scale)
-        return (out + added).to(out.dtype)  # summed in fp32, rounded once (PEFT's order)
+        return _LoraAdd.apply(x, out, self.lora_A, self.lora_B, self.scale)
 
     def extra_repr(self) -> str:
         return f"rank={self.rank}, alpha={self.alpha}, rslora={self.rslora}"

@@ -68,6 +68,7 @@ class _EmbedSignals(QObject):
 
 # FaceEngine is not thread-safe: one drawn box is embedded at a time, and nothing else may use it meanwhile.
 ENGINE_LOCK = threading.Lock()
+ENGINE_IDLE_MS = 120_000
 
 
 class _Shot:
@@ -552,6 +553,10 @@ class ViewerPage(QWidget):
         self._embed_sig = _EmbedSignals(self)
         self._embed_sig.done.connect(self._face_embedded)
         self._embeds = 0       # drawn boxes still being embedded (busy cursor while > 0)
+        self._engine_timer = QTimer(self)  # the face models are let go of when no box was drawn for a while
+        self._engine_timer.setSingleShot(True)
+        self._engine_timer.setInterval(ENGINE_IDLE_MS)
+        self._engine_timer.timeout.connect(self._engine_idle)
         self._embed_ctx: dict[int, _Shot] = {}
         # Drawn faces read and waiting for their "Who is this?": one dialog at a time, each face its own step.
         self._tag_queue: list[tuple] = []
@@ -1468,9 +1473,14 @@ class ViewerPage(QWidget):
 
     def _face_embedded(self, gen: int, found, err: str):
         self._embeds -= 1
+        self._engine_timer.start()
         QGuiApplication.restoreOverrideCursor()
         self._tag_queue.append((gen, found, err))
         self._next_tag()
+
+    def _engine_idle(self):
+        if not self._embeds:  # else the one that is being read starts the timer again
+            self.ctx.release_engine()
 
     def _next_tag(self):
         """Ask about the next drawn face, unless a naming dialog (or another edit's dialog) is open: a second box

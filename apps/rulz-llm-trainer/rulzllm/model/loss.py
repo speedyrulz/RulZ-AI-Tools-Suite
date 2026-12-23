@@ -196,7 +196,13 @@ def loss_sum(model: nn.Module, info, hidden: torch.Tensor, labels: torch.Tensor,
     if n == 0:
         return hidden.sum().float() * 0.0, 0  # keeps the graph (a zero gradient), no head call
     idx = keep.nonzero()[:, 0]
-    h, y = h.index_select(0, idx), y.index_select(0, idx)
+    first = int(idx[0])
+    # one run that is most of the sample (raw text: all but the last token): a view, no second copy. A short run is
+    # copied: a view would keep the whole hidden states alive in the chunked loss's graph
+    if int(idx[-1]) - first + 1 == n and 2 * n >= h.shape[0]:
+        h, y = h.narrow(0, first, n), y.narrow(0, first, n)
+    else:
+        h, y = h.index_select(0, idx), y.index_select(0, idx)
     softcap = getattr(info, "softcap", None)
     scale = float(getattr(info, "logit_scale", 1.0) or 1.0)
     state = getattr(model, "_rulz_memory", None)

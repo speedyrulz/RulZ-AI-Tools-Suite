@@ -32,6 +32,7 @@ static class AppTests
     [STAThread]
     static int Main(string[] args)
     {
+        if (args.Length == 2 && args[0] == "--peak") return Peak(args[1]); // LoadMemory's child process
         // Copied as bin\RulZ Image Tournament.exe, this program stands in for the app: it writes down its arguments.
         string record = Environment.GetEnvironmentVariable("RULZ_TEST_RECORD");
         if (!string.IsNullOrEmpty(record)) { File.WriteAllLines(record, args); return 0; }
@@ -58,7 +59,7 @@ static class AppTests
         foreach (Action test in new Action[] { NestedLosers, LosersSetting, LostDuringScan, LostBeforeTheQuestion, AmpersandInName, UndoAfterAddingTheLoser, AbandonWhileAdding,
             MaximizedWhileMinimized, ChampionZoom, StartupScaling, SliderThenEscape, SliderLosesTheMouse, RightClickOnChoice, LoserLine,
             NothingFoundHint, DragDialogByTitle, HugeImage, HalfAnEmoji, SettingsHeldOpen,
-            SameDecodedPixels, WicDecoding, PicturesDrawnOnce, DrawnAhead, DrawnAheadInTheWindow, FastDrawing, SavedWhilePlaying, ResumedPairReady, MissingInOrder, NoRepeatedLayout, LogoLoadedOnce, SettingsWrittenOnChange, UndoStopsAtDeleted, OldLookFonts, Recycling, FolderDialog, LaunchBat, UninstallBat, InstallBat, BuildInBrackets })
+            SameDecodedPixels, LoadedAsBefore, FirstPageOnly, LoadMemory, WicDecoding, PicturesDrawnOnce, DrawnAhead, DrawnAheadInTheWindow, PreloadsWithinBudget, FastDrawing, SavedWhilePlaying, ResumedPairReady, MissingInOrder, NoRepeatedLayout, LogoLoadedOnce, SettingsWrittenOnChange, UndoStopsAtDeleted, OldLookFonts, Recycling, FolderDialog, LaunchBat, UninstallBat, InstallBat, BuildInBrackets })
         {
             _errors.Clear();
             try { test(); }
@@ -602,12 +603,202 @@ static class AppTests
     // A PNG with a gAMA chunk after its header.
     static byte[] WithGamma(byte[] png, uint gamma)
     {
-        var chunk = new byte[] { 0, 0, 0, 4, (byte)'g', (byte)'A', (byte)'M', (byte)'A', (byte)(gamma >> 24), (byte)(gamma >> 16), (byte)(gamma >> 8), (byte)gamma, 0, 0, 0, 0 };
+        return WithChunk(png, "gAMA", new[] { (byte)(gamma >> 24), (byte)(gamma >> 16), (byte)(gamma >> 8), (byte)gamma });
+    }
+
+    static byte[] WithChunk(byte[] png, string type, byte[] data)
+    {
+        var chunk = new byte[] { 0, 0, 0, (byte)data.Length }.Concat(type.Select(c => (byte)c)).Concat(data).Concat(new byte[4]).ToArray();
         uint crc = 0xFFFFFFFF;
-        for (int i = 4; i < 12; i++) { crc ^= chunk[i]; for (int k = 0; k < 8; k++) crc = (crc & 1) != 0 ? 0xEDB88320 ^ (crc >> 1) : crc >> 1; }
+        for (int i = 4; i < chunk.Length - 4; i++) { crc ^= chunk[i]; for (int k = 0; k < 8; k++) crc = (crc & 1) != 0 ? 0xEDB88320 ^ (crc >> 1) : crc >> 1; }
         crc ^= 0xFFFFFFFF;
-        for (int i = 0; i < 4; i++) chunk[12 + i] = (byte)(crc >> (24 - 8 * i));
+        for (int i = 0; i < 4; i++) chunk[chunk.Length - 4 + i] = (byte)(crc >> (24 - 8 * i));
         return png.Take(33).Concat(chunk).Concat(png.Skip(33)).ToArray();
+    }
+
+    static byte[] WithoutChunk(byte[] png, string type)
+    {
+        var rest = png.Take(8).ToList();
+        for (int at = 8, n; at < png.Length; at += n)
+        {
+            n = 12 + (png[at] << 24 | png[at + 1] << 16 | png[at + 2] << 8 | png[at + 3]);
+            if (new string(png.Skip(at + 4).Take(4).Select(c => (char)c).ToArray()) != type) rest.AddRange(png.Skip(at).Take(n));
+        }
+        return rest.ToArray();
+    }
+
+    // A JPEG with an EXIF block that says only which way up it is.
+    static byte[] WithOrientation(byte[] jpg, int orientation)
+    {
+        var exif = new byte[] { 0xFF, 0xE1, 0, 34, (byte)'E', (byte)'x', (byte)'i', (byte)'f', 0, 0, (byte)'M', (byte)'M', 0, 42, 0, 0, 0, 8,
+            0, 1, 1, 0x12, 0, 3, 0, 0, 0, 1, 0, (byte)orientation, 0, 0, 0, 0, 0, 0 };
+        return jpg.Take(2).Concat(exif).Concat(jpg.Skip(2)).ToArray();
+    }
+
+    // The decoding before DecodeDirect: GDI+, else WIC. Null if neither can.
+    static Bitmap DecodedByGdiOrWic(byte[] file)
+    {
+        using (var m = new MemoryStream(file))
+        {
+            var bmp = (Bitmap)typeof(LoadedImage).GetMethod("DecodeGdi", Any).Invoke(null, new object[] { m });
+            if (bmp != null) return bmp;
+            try { return (Bitmap)typeof(LoadedImage).GetMethod("DecodeWic", Any).Invoke(null, new object[] { m }); }
+            catch (TargetInvocationException) { return null; }
+        }
+    }
+
+    // Loading a file gives the pixels that decoding it with GDI+ (or, failing that, WIC) gives, whichever way it went.
+    static void LoadedAsBefore()
+    {
+        var direct = typeof(LoadedImage).GetMethod("DecodeDirect", Any);
+        var files = new Dictionary<string, byte[]>();
+        byte[] jpg;
+        using (var solid = Dots(301, 203, 255)) using (var clear = Dots(301, 203, 0)) using (var alpha = new Bitmap(301, 203, PixelFormat.Format32bppArgb))
+        {
+            for (int y = 0; y < alpha.Height; y++)
+                for (int x = 0; x < alpha.Width; x++) alpha.SetPixel(x, y, Color.FromArgb(x & 255, y, 255 - y, (x + y) & 255));
+            jpg = Saved(solid, ImageFormat.Jpeg);
+            files["24-bit jpg"] = jpg;
+            files["24-bit png"] = Encoded(new WpfImaging.PngBitmapEncoder(), solid, System.Windows.Media.PixelFormats.Bgr24);
+            files["32-bit png"] = Saved(clear, ImageFormat.Png);
+            files["png of every alpha"] = Saved(alpha, ImageFormat.Png);
+            files["png with a see-through colour"] = WithChunk(files["24-bit png"], "tRNS", new byte[] { 0, 70, 0, 130, 0, 180 }); // SteelBlue
+            files["png with gamma"] = WithGamma(files["32-bit png"], 100000);
+            files["png with text"] = WithChunk(files["24-bit png"], "tEXt", "Comment\0hello".Select(c => (byte)c).ToArray());
+            files["png marked sRGB"] = WithChunk(WithoutChunk(WithoutChunk(files["24-bit png"], "iCCP"), "sRGB"), "sRGB", new byte[] { 0 });
+            files["png with EXIF"] = WithChunk(files["24-bit png"], "eXIf",
+                new byte[] { (byte)'M', (byte)'M', 0, 42, 0, 0, 0, 8, 0, 1, 1, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0 }); // orientation 6
+            files["png with international text"] = WithChunk(files["24-bit png"], "iTXt", "Comment\0\0\0\0\0hello".Select(c => (byte)c).ToArray());
+            using (var b = solid.Clone(new Rectangle(Point.Empty, solid.Size), PixelFormat.Format24bppRgb)) files["24-bit bmp"] = Saved(b, ImageFormat.Bmp);
+            files["32-bit bmp"] = Saved(solid, ImageFormat.Bmp);
+            files["gray jpg"] = Encoded(new WpfImaging.JpegBitmapEncoder(), solid, System.Windows.Media.PixelFormats.Gray8);
+            files["CMYK jpg"] = Encoded(new WpfImaging.JpegBitmapEncoder(), solid, System.Windows.Media.PixelFormats.Cmyk32);
+            files["gray png"] = Encoded(new WpfImaging.PngBitmapEncoder(), solid, System.Windows.Media.PixelFormats.Gray8);
+            files["48-bit png"] = Encoded(new WpfImaging.PngBitmapEncoder(), solid, System.Windows.Media.PixelFormats.Rgb48);
+            files["tiff"] = Saved(clear, ImageFormat.Tiff);
+            files["gif"] = Saved(clear, ImageFormat.Gif);
+        }
+        files["truncated jpg"] = jpg.Take(jpg.Length * 3 / 5).ToArray();
+        files["truncated png"] = files["32-bit png"].Take(files["32-bit png"].Length * 3 / 5).ToArray();
+        files["empty file"] = new byte[0];
+
+        string p = Folder("as before");
+        foreach (var file in files)
+        {
+            string path = Path.Combine(p, file.Key);
+            File.WriteAllBytes(path, file.Value);
+            using (var loaded = LoadedImage.Load(path))
+            using (var want = DecodedByGdiOrWic(file.Value))
+                Check(want == null ? loaded.Bitmap == null && loaded.Error != null
+                                   : loaded.Error == null && loaded.Size == want.Size && Bytes(loaded.Bitmap).SequenceEqual(Bytes(want)),
+                      "loaded as before: " + file.Key + " " + loaded.Error);
+            // Not locked: it can be moved and opened by itself at once.
+            File.Move(path, path + " moved");
+            using (new FileStream(path + " moved", FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
+        }
+        var straight = new[] { "24-bit jpg", "24-bit png", "32-bit png", "png of every alpha", "24-bit bmp", "png with text", "png marked sRGB" };
+        var other = new[] { "gray jpg", "CMYK jpg", "png with EXIF", "png with international text", "png with a see-through colour", "png with gamma", "truncated png" };
+        foreach (var name in straight.Concat(other))
+            using (var m = new MemoryStream(files[name]))
+            using (var b = (Bitmap)direct.Invoke(null, new object[] { m }))
+                Check((b != null) == straight.Contains(name), (b != null ? "" : "not ") + "decoded straight by WIC: " + name);
+
+        // Every way up, against GDI+'s own decoding turned by hand.
+        var turns = new[] { RotateFlipType.RotateNoneFlipNone, RotateFlipType.RotateNoneFlipX, RotateFlipType.Rotate180FlipNone, RotateFlipType.Rotate180FlipX,
+            RotateFlipType.Rotate90FlipX, RotateFlipType.Rotate90FlipNone, RotateFlipType.Rotate270FlipX, RotateFlipType.Rotate270FlipNone };
+        for (int o = 1; o <= 8; o++)
+        {
+            byte[] file = WithOrientation(jpg, o);
+            string path = Path.Combine(p, "up " + o + ".jpg");
+            File.WriteAllBytes(path, file);
+            using (var img = Image.FromStream(new MemoryStream(file)))
+            using (var want = new Bitmap(img.Width, img.Height, PixelFormat.Format32bppPArgb))
+            {
+                typeof(LoadedImage).GetMethod("DrawPixels", Any).Invoke(null, new object[] { img, want });
+                want.RotateFlip(turns[o - 1]);
+                using (var loaded = LoadedImage.Load(path))
+                using (var m = new MemoryStream(file))
+                using (var b = (Bitmap)direct.Invoke(null, new object[] { m }))
+                    Check(b != null && loaded.Error == null && loaded.Size == want.Size && Bytes(loaded.Bitmap).SequenceEqual(Bytes(want)),
+                          "a JPEG of orientation " + o + " is turned as before: " + loaded.Error);
+            }
+        }
+    }
+
+    static void FirstPageOnly()
+    {
+        using (var first = Dots(301, 203, 255)) using (var second = Dots(207, 111, 255)) using (var m = new MemoryStream())
+        {
+            var encoder = new WpfImaging.TiffBitmapEncoder();
+            foreach (var page in new[] { first, second })
+            {
+                var source = WpfImaging.BitmapSource.Create(page.Width, page.Height, 96, 96, System.Windows.Media.PixelFormats.Pbgra32, null, Bytes(page), page.Width * 4);
+                encoder.Frames.Add(WpfImaging.BitmapFrame.Create(source));
+            }
+            encoder.Save(m);
+            using (var b = (Bitmap)typeof(LoadedImage).GetMethod("DecodeWic", Any).Invoke(null, new object[] { m }))
+                Check(b.Size == first.Size && Bytes(b).SequenceEqual(Bytes(first)), "WIC reads the first page of a TIFF");
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct MemoryCounters
+    {
+        public uint Size, PageFaultCount;
+        public UIntPtr PeakWorkingSet, WorkingSet, PeakPagedPool, PagedPool, PeakNonPagedPool, NonPagedPool, PagefileUsage, PeakPagefileUsage;
+    }
+
+    [DllImport("psapi.dll")]
+    static extern bool GetProcessMemoryInfo(IntPtr process, out MemoryCounters counters, uint size);
+
+    static MemoryCounters Memory()
+    {
+        MemoryCounters c;
+        GetProcessMemoryInfo(Process.GetCurrentProcess().Handle, out c, (uint)Marshal.SizeOf(typeof(MemoryCounters)));
+        return c;
+    }
+
+    // In a process of its own: prints how far loading the file raised the committed memory.
+    static int Peak(string path)
+    {
+        string tiny = path + ".tiny.png";
+        using (var b = new Bitmap(8, 8)) b.Save(tiny, ImageFormat.Png);
+        LoadedImage.Load(tiny).Dispose(); // loads the codecs
+        ulong before = Memory().PagefileUsage.ToUInt64();
+        using (var image = LoadedImage.Load(path))
+        {
+            Console.WriteLine(Memory().PeakPagefileUsage.ToUInt64() - before);
+            return image.Error == null ? 0 : 1;
+        }
+    }
+
+    static unsafe void LoadMemory()
+    {
+        string path = Path.Combine(Folder("peak"), "noise.png");
+        using (var b = new Bitmap(6000, 4000, PixelFormat.Format24bppRgb))
+        {
+            var d = b.LockBits(new Rectangle(Point.Empty, b.Size), ImageLockMode.WriteOnly, PixelFormat.Format24bppRgb);
+            uint r = 1;
+            for (int y = 0; y < b.Height; y++)
+            {
+                byte* p = (byte*)d.Scan0 + (long)y * d.Stride;
+                for (int x = 0; x < 3 * b.Width; x++) { r ^= r << 13; r ^= r >> 17; r ^= r << 5; p[x] = (byte)(r & 15); }
+            }
+            b.UnlockBits(d);
+            b.Save(path, ImageFormat.Png);
+        }
+        long file = new FileInfo(path).Length;
+        var start = new ProcessStartInfo(Assembly.GetExecutingAssembly().Location, "--peak \"" + path + "\"") { UseShellExecute = false, RedirectStandardOutput = true };
+        using (var child = Process.Start(start))
+        {
+            string output = child.StandardOutput.ReadToEnd();
+            child.WaitForExit();
+            long peak;
+            // The bitmap (92 MB) and then either the file or the halved copies (31 MB): holding the file as well, or a
+            // GDI+ copy of it or of the pixels, goes over.
+            Check(child.ExitCode == 0 && long.TryParse(output.Trim(), out peak) && peak < 160L * 1024 * 1024,
+                  "loading a 6000 x 4000 PNG of " + (file >> 20) + " MB takes under 160 MB: " + output.Trim() + " bytes");
+        }
     }
 
     // The quick way to copy a decoded image gives the pixels that drawing it gives.
@@ -812,6 +1003,7 @@ static class AppTests
             view.ShowPair(i[2], i[3], true);
             agrees("the next pair");
             Check(ahead != null && ReferenceEquals(ahead, Get(view, "_still")), "it is the picture that was drawn ahead");
+            Check(Get(view, "_next") == null, "with nothing more to prepare, no spare picture is kept");
 
             next("nothing changed", () => { });
             next("resized", () => view.Size = new Size(700, 380));
@@ -870,6 +1062,43 @@ static class AppTests
             if (n == 2) { Call(form, "Undo"); Pump(100); WaitFor(() => (bool)Get(form, "_ready")); Check(Painted(view).SequenceEqual(DrawnAnew(view)), "and after Undo"); }
         }
         Check(ahead >= 3, "pairs shown from the picture drawn ahead: " + ahead);
+        Close(form);
+    }
+
+    // A decode still running counts against the budget, and a preload refused for that is asked again once it is done.
+    static void PreloadsWithinBudget()
+    {
+        string p = Folder("budget");
+        string a = Picture(p, "a.png"), b = Picture(p, "b.png");
+        var form = Open();
+        var cache = (System.Collections.IDictionary)Get(form, "_cache");
+        var entryType = typeof(MainForm).GetNestedType("CacheEntry", Any);
+        Action<string, System.Threading.Tasks.Task<LoadedImage>> put = (path, task) =>
+        {
+            object entry = Activator.CreateInstance(entryType, true);
+            Set(entry, "Task", task);
+            Set(entry, "Cancel", new CancellationTokenSource());
+            cache[path] = entry;
+        };
+        foreach (var name in new[] { "big 1", "big 2" })
+        {
+            var big = new LoadedImage(); // only its sizes, no bitmaps
+            var sizes = (List<Size>)Get(big, "_sizes");
+            for (int s = 11000; ; s /= 2) { sizes.Add(new Size(s, s)); if (s <= 1024) break; }
+            put(name, System.Threading.Tasks.Task.FromResult(big));
+        }
+        var running = new System.Threading.Tasks.TaskCompletionSource<LoadedImage>();
+        put(a, running.Task);
+
+        Call(form, "Preload", (object)new[] { a, b });
+        Check(!cache.Contains(b), "no second preload while the first very large one is running");
+        Call(form, "PrepareNext", a, b, Get(form, "_showToken"));
+        Check(!cache.Contains(b), "nor yet when the next pair is to be drawn ahead");
+        running.SetResult(LoadedImage.Load(a));
+        Check(WaitFor(() => cache.Contains(b)), "once the first one's size is known, the second is preloaded");
+        var view = Get(form, "_view");
+        Check(WaitFor(() => Get(view, "_plan") != null), "and the pair is handed to the view");
+        Call(form, "TrimCache", (object)new string[0]);
         Close(form);
     }
 

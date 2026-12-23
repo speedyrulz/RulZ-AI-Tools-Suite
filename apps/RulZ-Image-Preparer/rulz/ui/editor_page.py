@@ -18,7 +18,7 @@ from . import theme
 from .ai_setup import cpu_warning
 from .compare_view import ERASE, PAINT, SIDE, SLIDER, CompareView
 from .controls import AdjustRow, ModeSwitch
-from .workers import FullLoad, ImageItem, Process, make_emitter
+from .workers import FullLoad, ImageItem, Process, make_emitter, without_traceback
 
 VIEW_KEY = "compare_mode"
 BRUSH_KEY = "shadow_brush"
@@ -70,16 +70,19 @@ class DraftProcess(QRunnable):
         self.mode, self.shadow, self.emitter = mode, shadow, emitter
 
     def run(self):
+        full, screen, emitter = self.full, self.screen, self.emitter
+        self.full = self.screen = self.emitter = None  # as in RenderThumb: PySide6 may never free this job
         try:
-            small = self.screen.get("small")
+            small = screen.get("small")
             if small is None:
-                small = self.screen["small"] = _screen_copy(self.full)
+                small = screen["small"] = _screen_copy(full)
             result = (imageio.to_qimage(process(small, self.settings, self.mode, full_size=False,
                                                 shadow=self.shadow)), None)
+            del small
         except Exception as e:  # noqa: BLE001
-            result = e
-        self.full = self.screen = None
-        self.emitter.done.emit(self.key, result)
+            result = without_traceback(e)
+        del full, screen
+        emitter.done.emit(self.key, result)
 
 
 class EditorPage(QWidget):
@@ -494,8 +497,10 @@ class EditorPage(QWidget):
             self._show_ai_busy()
             if ai_jpeg.device() is None:  # the model is still loading: look again once it knows its device
                 QTimer.singleShot(1000, self._refresh_ai_busy)
-        self._pool.start(Process((self._gen, key), self._full, dict(key[0]), key[1], self._emitter, key[2],
-                                 self._cache))
+        # Handed over, not shared: the old cache (hundreds of MB) can go while the job makes the new one, which
+        # _on_done keeps. Only one job runs at a time.
+        cache, self._cache = self._cache, None
+        self._pool.start(Process((self._gen, key), self._full, dict(key[0]), key[1], self._emitter, key[2], cache))
 
     def _request_draft(self, key):
         """A quick draft of `key` from the screen-sized copy, unless the full result for it is on screen, a draft

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import threading
 from dataclasses import dataclass
 
 os.environ.setdefault("OPENCV_LOG_LEVEL", "ERROR")
@@ -33,12 +34,18 @@ class DetectedFace:
 
 
 class FaceEngine:
-    """Not thread-safe: create one per thread."""
+    """Not thread-safe: create one per thread, the first one with ``FaceEngine()`` and the others with its ``twin()``."""
 
-    def __init__(self, score_threshold: float = config.DETECT_SCORE):
+    def __init__(self, score_threshold: float = config.DETECT_SCORE, twin_of: "FaceEngine | None" = None):
         self.score_threshold = score_threshold
         self.detector = cv2.FaceDetectorYN.create(
             str(config.DETECTOR_MODEL), "", (320, 320), score_threshold, 0.3, 5000)
+        if twin_of is not None:
+            for name in ("recognizer", "recognizer_lock", "expression_net", "expression_lock"):
+                setattr(self, name, getattr(twin_of, name))
+            self._load_body()
+            return
+        self.recognizer_lock, self.expression_lock = threading.Lock(), threading.Lock()  # shared by all twins
         self.recognizer = cv2.FaceRecognizerSF.create(str(config.RECOGNIZER_MODEL), "")
         self.expression_net = None
         if config.EXPRESSION_MODEL.exists():  # optional: without it, expressions are simply not tagged
@@ -46,6 +53,14 @@ class FaceEngine:
                 self.expression_net = cv2.dnn.readNetFromONNX(str(config.EXPRESSION_MODEL))
             except cv2.error:
                 pass
+        self._load_body()
+
+    def twin(self) -> "FaceEngine":
+        """An engine for another thread. Finding the faces is most of the work, so it has its own detector; the two big
+        models (about 170 MB of memory together) are shared, one face at a time. The results are the same."""
+        return FaceEngine(self.score_threshold, twin_of=self)
+
+    def _load_body(self) -> None:
         self.body = None  # optional too: body pose (standing/sitting/...)
         if BodyAnalyzer.available():
             try:
@@ -65,8 +80,9 @@ class FaceEngine:
         if self.expression_net is None or face_bgr.size == 0:
             return None, None
         gray = cv2.resize(cv2.cvtColor(face_bgr, cv2.COLOR_BGR2GRAY), (64, 64)).astype(np.float32)
-        self.expression_net.setInput(gray.reshape(1, 1, 64, 64))
-        logits = self.expression_net.forward().reshape(-1)
+        with self.expression_lock:
+            self.expression_net.setInput(gray.reshape(1, 1, 64, 64))
+            logits = self.expression_net.forward().reshape(-1)
         probs = np.exp(logits - logits.max())
         probs /= probs.sum()
         i = int(np.argmax(probs))
@@ -75,7 +91,11 @@ class FaceEngine:
     def analyze_row(self, bgr: np.ndarray, row: np.ndarray) -> tuple[np.ndarray, FaceAttrs]:
         """Embedding plus expression and head pose for one YuNet detection row."""
         aligned = self.recognizer.alignCrop(bgr, row)
-        return _normalize(self.recognizer.feature(aligned)), self._attrs(aligned, row)
+        return self._embedding(aligned), self._attrs(aligned, row)
+
+    def _embedding(self, aligned: np.ndarray) -> np.ndarray:
+        with self.recognizer_lock:
+            return _normalize(self.recognizer.feature(aligned))
 
     def attributes_row(self, bgr: np.ndarray, row: np.ndarray) -> FaceAttrs:
         return self._attrs(self.recognizer.alignCrop(bgr, row), row)
@@ -169,7 +189,7 @@ class FaceEngine:
             face = bgr
         face = cv2.resize(face, (112, 112), interpolation=cv2.INTER_AREA)
         expr, conf = self.expression(face)
-        return DetectedFace(tuple(box_norm), 0.0, _normalize(self.recognizer.feature(face)), FaceAttrs(expr, conf))
+        return DetectedFace(tuple(box_norm), 0.0, self._embedding(face), FaceAttrs(expr, conf))
 
 
 def _normalize(feat: np.ndarray) -> np.ndarray:

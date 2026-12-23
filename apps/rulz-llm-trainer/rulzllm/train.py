@@ -814,12 +814,13 @@ def accumulate(model, info, samples, device, *, n_step: int | None = None) -> tu
         labels = torch.tensor([s.labels], dtype=torch.long, device=device)
         hidden = hidden_states(model, ids, None)
         part, n = loss_sum(model, info, hidden, labels)
+        del hidden  # [1, tokens, hidden]: the graph does not need it, and the backward is where the step's peak is
         if n != int(s.n_trained):
             raise TrainError(f"sample {s.sample_id}: the loss counted {n} trained tokens, the data layer "
                              f"{s.n_trained} (labels and n_trained disagree)")
         (part / div).backward()
         total = total + part.detach().float()
-        del hidden, part
+        del part
     return total, n_step
 
 
@@ -1162,12 +1163,15 @@ class Trainer:
         stays where a one-card run leaves it: CUDA's are neither reseeded nor touched) and memory settings, made with
         card k as the current CUDA device; then the primary's factors copied in."""
         from rulzllm.model import apply_memory, inject_lora
+        from rulzllm.model.seam import share_swapped
 
         cfg = self.cfg
         with self._on_card(k):
             with torch.random.fork_rng(devices=[]):
                 torch.default_generator.manual_seed(int(cfg.train.seed))  # (the primary's init; its factors follow)
                 lora = inject_lora(model, cfg.lora, self.info)
+            if self.mem.block_swap is not None:  # one page-locked copy of the swapped weights serves both cards
+                share_swapped(self.mem.block_swap, self.model, model)
             mem = apply_memory(model, cfg.memory, self.info)
         tcopies.copy_lora(self.lora, lora)
         return ModelCopy(model, lora, mem, [k])
@@ -2645,6 +2649,8 @@ class Trainer:
             self.mover = None
         self.model = self.lora = self.mem = self.optimizer = self.scheduler = None
         self.copies = []
+        if self.evaluator is not None:  # (it stays for its status fields; its last evaluation is done)
+            self.evaluator.release()
         if self.pool is not None:
             self.pool.close()
             self.pool = None
@@ -2676,6 +2682,8 @@ class Trainer:
         st.data.pop("logits_check", None)  # a resume shows the last export's until here: this one makes its own
         st.set_state("exporting", exports={})
         self.release_model()
+        self.build = None  # the export reads the checkpoint: the tokenized dataset is not kept in RAM beside it
+        self._plans.clear()
         base_path = self.export_base_path()
 
         def say(msg):
@@ -2750,6 +2758,7 @@ class Trainer:
         with _CtrlC(self._ctrl_c_says) as self.ctrl_c:
             self.phase = "preparing the data"
             self.prepare_data(build)
+            del build  # (self.build alone holds it: the export lets it go)
             if (early := self._stopped_before_training()) is not None:
                 return early
             self.phase = "loading the model"
@@ -3070,8 +3079,9 @@ def _run_locked(cfg, job: Path, *, resume: bool, devs: list, dtype: torch.dtype,
         trainer = Trainer(cfg, job, status=status, devices=devs, dtype=dtype, min_dim=min_dim, on_step=on_step,
                           base=base, model_cfg=model_cfg, source=src)  # (a fresh run resolves in prepare_data)
         trainer.resume_state = state
+        given, build = [build], None  # (handed over: not kept here through the export)
         try:
-            return trainer.run(build=build, resume_ckpt=ckpt)
+            return trainer.run(build=given.pop(), resume_ckpt=ckpt)
         except _known_errors() as e:  # the message says it all: no traceback
             log.error("%s", e)
             if status.data["state"] not in FINAL_STATES:

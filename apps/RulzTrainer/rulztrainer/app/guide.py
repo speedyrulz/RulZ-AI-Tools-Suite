@@ -16,7 +16,7 @@ from rulztrainer import capabilities
 from rulztrainer import combined as CB
 from rulztrainer.app.rules import LTX_ARCHS, anima_29b, is_wan22_14b_arch
 from rulztrainer.archs import get_arch
-from rulztrainer.config import (ANIMA_TURBO_SAMPLE, ARCH_FULL_SAMPLE, ARCH_TURBO, AUTOMAGIC, PRESET_PROBE_PROMPTS,
+from rulztrainer.config import (ANIMA_TURBO_SAMPLE, ARCH_FULL_SAMPLE, ARCH_SAMPLE_MODEL, ARCH_TURBO, AUTOMAGIC, PRESET_PROBE_PROMPTS,
                                 PRESETS, SCHEDULE_FREE, WAN22_14B_FAMILIES, WAN22_14B_MEMORY_GB, TrainConfig)
 
 
@@ -567,7 +567,8 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
     klein2_4b = cfg.arch_name() == "flux2_klein4b"
     klein2 = cfg.arch_name() == "flux2_klein" or klein2_4b
     k2_note = " (measured on the 9B, reused for 4B)" if klein2_4b else ""
-    klein2_distilled = klein2 and cfg.samples_on_distilled_model()  # the sampling model, or the trained one without it
+    # the sampling model (which a fine-tune ignores), or the trained one without it
+    klein2_distilled = (klein2 and not (cfg.finetune and cfg.sample_model_path) and cfg.samples_on_distilled_model())
     ideo = cfg.arch_name() == "ideogram4"
     ideo46 = cfg.arch_name() == "ideogram46"
     sdxl = cfg.arch_name() == "sdxl"
@@ -1233,8 +1234,11 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         r["sample_cfg"] = (4.0, "the Klein pipeline's guidance 4.0 for Base; it has no guidance embedding, CFG is all "
                                 "that steers it")
     elif klein2 and cfg.turbo_lora in ("auto", ""):  # auto has no turbo LoRA for Klein 9B (config.ARCH_TURBO)
-        r["sample_steps"] = (20, "BFL's default for Klein Base (the distilled Klein as the sampling model takes 4)")
-        r["sample_cfg"] = (3.5, "BFL's guidance for Klein Base; it has no guidance embedding, CFG is all that steers it")
+        steps, guidance = ARCH_FULL_SAMPLE["flux2_klein"]
+        r["sample_steps"] = (steps, "Fizgig's preview steps on Klein Base (the distilled Klein as the sampling model takes "
+                                    "4)")
+        r["sample_cfg"] = (guidance, "Fizgig's preview CFG on Klein Base, with a negative prompt; it has no guidance "
+                                     "embedding, CFG is all that steers it")
     elif klein and cfg.turbo_lora in ("auto", ""):  # no turbo LoRA for Klein
         r["sample_steps"] = (50, "BFL samples Klein Base at 50 steps (about 2.5 min per 1 MP preview on a 16 GB card; "
                                  "the distilled Klein as the sampling model takes 16 steps)")
@@ -1291,6 +1295,12 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
     elif anima_big:
         r["sample_model_path"] = ("", "Anima 2.9B has no Turbo: previews render on 2.9B itself (a 28-block Turbo cannot "
                                       "carry a 40-block LoRA)")
+    if (fam in ARCH_SAMPLE_MODEL and not cfg.finetune and cfg.turbo_lora in ("auto", "") and not cfg.sample_model_path
+            and not cfg.samples_on_distilled_model()):
+        r["sample_model_path"] = (ARCH_SAMPLE_MODEL[fam]["path"], "previews and probes render on the distilled Klein in 4 "
+                                  "steps at CFG 1 (about 9 GB, downloaded; accept its license on Hugging Face first), as "
+                                  "Fizgig does by default; your LoRA, trained on Base, is copied onto it. Leave it empty "
+                                  "to preview on Base: 40 steps at CFG 4.5")
     if mgit:
         r["turbo_mode"] = ("none", "Ostris MGIT has no turbo LoRA: previews and probes render on the model itself, 30 "
                                    "steps at CFG 3.5")
@@ -1307,8 +1317,10 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
     if character:
         if cfg.probe_every_unit != "epochs":  # (25 is a step count)
             r["probe_every"] = (25, "frequent quick checks give the best-checkpoint and early-stop decisions enough points")
-        if turbo_lora_applies(cfg) or cfg.samples_on_distilled_model() or anima_turbo:
-            r["probe_steps"] = (r["sample_steps"][0], "fast probes with the turbo model" if (cfg.samples_on_distilled_model() or anima_turbo)
+        # (a Klein fine-tune ignores the sampling model: klein2_distilled)
+        distilled = klein2_distilled if klein2 else cfg.samples_on_distilled_model()
+        if turbo_lora_applies(cfg) or distilled or anima_turbo:
+            r["probe_steps"] = (r["sample_steps"][0], "fast probes with the turbo model" if (distilled or anima_turbo)
                                 else "fast probes with the turbo LoRA")
             r["probe_cfg"] = (1.0, "turbo models sample without guidance")
         else:

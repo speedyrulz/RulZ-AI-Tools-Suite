@@ -29,7 +29,7 @@ def test_float_tiff_in_0_1_range(tmp_path):
 
 def test_8bit_values_in_wide_mode_untouched():
     im = Image.fromarray(np.full((10, 10), 200, np.int32), "I")
-    assert np.asarray(imaging._to_8bit(im))[0, 0, 0] == 200
+    assert np.asarray(imaging._to_8bit(im))[0, 0] == 200
 
 
 def test_mpo_uses_jpeg_draft(tmp_path, monkeypatch):
@@ -61,8 +61,8 @@ def test_a_quick_decode_is_reduced_but_never_too_small(tmp_path, monkeypatch, si
     path = tmp_path / "big.jpg"
     x = np.linspace(0, 255, size[0], dtype=np.uint8)
     Image.fromarray(np.dstack([np.broadcast_to(x, size[::-1])] * 3)).save(path, quality=92)
-    seen, real = [], imaging._upright
-    monkeypatch.setattr(imaging, "_upright", lambda im: (seen.append(im.size), real(im))[1])
+    seen, real = [], imaging._turn_of
+    monkeypatch.setattr(imaging, "_turn_of", lambda im: (seen.append(im.size), real(im))[1])
     quick, usual = imaging.load(str(path), 1000, quick=True), imaging.load(str(path), 1000)
     assert seen[0] == decoded
     assert quick.image.size == usual.image.size and quick.full_size == usual.full_size == size

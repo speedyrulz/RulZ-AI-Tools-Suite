@@ -36,6 +36,7 @@ Rules of thumb:
 - **Context per request**: the default 4096 is enough for one image plus a caption on most models. An image takes several hundred to a few thousand tokens depending on the model and *Resize longest image side*. Raise it if the log says the prompt does not fit.
 - **GPU layers (`-ngl`)**: 99 puts the whole model on the GPU(s). Lower it to keep some layers on the CPU if you run out of VRAM (much slower).
 - **Extra llama-server args**: anything else, e.g. `--flash-attn on`. Passed straight through.
+- **RAM**: since 2.8.3 llama-server's prompt cache is off. It kept a copy of every finished prompt in RAM, up to 8 GB per server, and no other image ever used it. Captions and speed stay the same. To turn it on again, add `--cache-ram 8192` to the extra args.
 
 See [Settings Reference](Training-Captioner-Settings-Reference) for everything.
 

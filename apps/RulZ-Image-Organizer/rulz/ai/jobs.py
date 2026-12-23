@@ -61,7 +61,7 @@ class Job:
         return "Testing the AI connection"
 
 
-@dataclass
+@dataclass(slots=True)
 class _Item:
     photo_id: int
     path: str
@@ -82,6 +82,7 @@ class AIController(QObject):
     progress = Signal(int, int, str)      # done, total (0 = unknown), message
     saved = Signal()                      # results were written to the library
     finished = Signal(object, str, bool)  # Job, message for the user, ok (False: failed or stopped)
+    server_stopped = Signal()             # RulZ's own llama-server, because nothing uses it any more
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -131,6 +132,18 @@ class AIController(QObject):
         if self._servers is not None:
             self._servers.stop()
 
+    def stop_unused_server(self) -> None:
+        """AI was switched off or to another server: RulZ's own llama-server would only sit in the graphics card's
+        memory. Not while a job runs, and on a thread of its own: it takes a moment to exit."""
+        if self.running or self._servers is None or not self._servers.any_left() or ai_settings.load()["mode"] == "captioner":
+            return
+
+        def work():
+            self.stop_server()
+            self._emit(self.server_stopped)
+
+        threading.Thread(target=work, daemon=True, name="rulz-ai-stop").start()
+
     def shutdown(self) -> None:
         """The window is closing: stop the job (its threads die with the app) and the llama-server copies."""
         self._stop.set()
@@ -159,6 +172,9 @@ class AIController(QObject):
             conn = job.conn if job.conn is not None else ai_settings.resolve(s)
             if conn.problem:
                 raise AIError(conn.problem)
+            # The Captioner's settings may name another server since the last job. A test of unsaved settings says nothing.
+            if job.conn is None and conn.kind != "managed":
+                self.stop_server()
 
             def endpoints():
                 return self._managed_endpoints(conn, s) if conn.kind == "managed" else conn.endpoints
@@ -248,12 +264,15 @@ class AIController(QObject):
     def _look(self, db: Database, job: Job, endpoints, conn, s) -> str:
         items: list[_Item] = []
         searches: list[tuple[str, int]] = []
+        same: dict[str, str] = {}  # every question brings each photo's path and fingerprint along: kept once
         for q in job.queries:
             sid = db.ai_search_id(q, create=True)
             if sid is None:  # nothing left after normalizing
                 continue
             searches.append((q, sid))
-            items += [_Item(*row, query=q, search_id=sid) for row in db.ai_todo_search(sid, job.photo_ids, job.force)]
+            items += [_Item(i, same.setdefault(path, path), same.setdefault(fp, fp), q, sid)
+                      for i, path, fp in db.ai_todo_search(sid, job.photo_ids, job.force)]
+        del same
         if not items and _only_videos(db, job):
             return ONLY_VIDEOS
         if len(searches) > 1:  # all questions about a photo together: it is prepared once (the sort keeps the order)

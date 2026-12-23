@@ -1064,6 +1064,9 @@ class Flux2KleinArch(Arch):
     text_prefixes = ("txt_in",)
     supports_single_files = True  # BFL's fp8 / bf16 files; Comfy-Org's Qwen3-8B and Flux2 VAE
     default_sample_steps, default_sample_cfg = ARCH_FULL_SAMPLE["flux2_klein"]
+    default_negative = ("blurry, low detail, noisy, washed out, oversaturated, distorted anatomy, extra limbs, "
+                        "duplicate objects, text, watermark, logo, frame, cropped subject, flat lighting, muddy "
+                        "colors")  # Fizgig's, for Base with CFG; the distilled model (CFG 1) ignores it
     # latent_tag "": the Flux2 VAE, encoded and normalized as MOSS-Image and FIBO 2.0 do, so their latents are shared
 
     def __init__(self):
@@ -1187,6 +1190,7 @@ class Flux2Klein4bArch(Flux2KleinArch):
     default_targets = ARCH_DEFAULT_TARGETS["flux2_klein4b"]
     supports_single_files = True  # BFL's bf16 files; Comfy-Org's Qwen3-4B and Flux2 VAE
     default_sample_steps, default_sample_cfg = ARCH_FULL_SAMPLE["flux2_klein4b"]
+    default_negative = ""  # the 9B's is Fizgig's, which has no 4B
 
     def __init__(self):
         from .flux2 import loading

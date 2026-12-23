@@ -88,19 +88,23 @@ def _read_exif(im: Image.Image) -> Image.Exif:
         return Image.Exif()
 
 
-def _upright(im: Image.Image) -> tuple[Image.Image, bool]:
-    """The decoded picture turned as its EXIF says, and whether that swapped its sides. Not with
-    ImageOps.exif_transpose: that writes the EXIF anew, which fails for one odd value in it. The EXIF is read after
-    decoding: Pillow turns a TIFF by itself then, and drops the tag."""
+def _turn_of(im: Image.Image) -> Image.Transpose | None:
+    """How the decoded picture has to be turned, as its EXIF says. The EXIF is read after decoding: Pillow turns a TIFF
+    by itself then, and drops the tag."""
     try:
-        turn = _TURNS.get(_read_exif(im).get(_ORIENTATION))
+        return _TURNS.get(_read_exif(im).get(_ORIENTATION))
     except Exception:  # noqa: BLE001 - a damaged tag: shown as it is stored
-        turn = None
-    if turn is None:
-        return im, False
-    im = im.transpose(turn)
-    im.info.pop("exif", None)  # it still says to turn it
-    return im, turn in _SIDEWAYS
+        return None
+
+
+def _on_white(im: Image.Image) -> Image.Image:
+    """RGB, with white where the picture is see-through. Done strip by strip: the whole picture as RGBA on top of the
+    original and the result would be a third copy of it."""
+    bg = Image.new("RGB", im.size, (255, 255, 255))
+    for top in range(0, im.height, _STRIP):
+        rgba = im.crop((0, top, im.width, min(im.height, top + _STRIP))).convert("RGBA")
+        bg.paste(rgba, (0, top), mask=rgba.getchannel("A"))
+    return bg
 
 
 def load(path: str, max_side: int, srgb: bool = False, quick: bool = False) -> LoadedImage:
@@ -120,35 +124,44 @@ def load(path: str, max_side: int, srgb: bool = False, quick: bool = False) -> L
             im.draft("RGB", box)
         im.load()
         icc = im.info.get("icc_profile") if srgb else None
-        im, sideways = _upright(im)
-        if sideways:
+        turn = _turn_of(im)
+    # From here on ``im`` is the only name for the picture (inside the "with" the decoded original would stay in memory
+    # too), so each step lets go of the full-size copy before it.
+    if turn is not None:  # not with ImageOps.exif_transpose: it writes the EXIF anew, which fails for one odd value
+        im = im.transpose(turn)
+        im.info.pop("exif", None)  # it still says to turn it
+        if turn in _SIDEWAYS:
             w, h = h, w
-        if (w - h) * (im.width - im.height) < 0:  # a TIFF: some Pillow versions turn it, or only its size, themselves
-            w, h = h, w
-        if icc:
-            im = _profile_to_srgb(im, icc)
-        if im.mode != "RGB":
-            if im.mode in _HIGH_DEPTH:
-                im = _to_8bit(im)
-            elif im.mode in ("RGBA", "LA", "P", "PA"):
-                bg = Image.new("RGB", im.size, (255, 255, 255))
-                rgba = im.convert("RGBA")
-                bg.paste(rgba, mask=rgba.getchannel("A"))
-                im = bg
-            else:
-                im = im.convert("RGB")
-        if max(im.size) > max_side:
-            im.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
-        return LoadedImage(im, (w, h), taken, position)
+    if (w - h) * (im.width - im.height) < 0:  # a TIFF: some Pillow versions turn it, or only its size, themselves
+        w, h = h, w
+    if icc:
+        im = _profile_to_srgb(im, icc)
+    if im.mode in _HIGH_DEPTH:
+        im = _to_8bit(im)
+    elif im.mode in ("RGBA", "LA", "P", "PA"):
+        im = _on_white(im)
+    elif im.mode not in ("RGB", "L"):  # grey is made RGB when it is small: the same, for a third of the memory
+        im = im.convert("RGB")
+    if max(im.size) > max_side:
+        im.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+    if im.mode != "RGB":
+        im = im.convert("RGB")
+    return LoadedImage(im, (w, h), taken, position)
 
 
+_STRIP = 256  # rows of a big picture that are converted at a time
 _HIGH_DEPTH = ("I;16", "I;16L", "I;16B", "I;16N", "I", "F")
 
 
 def _to_8bit(im: Image.Image) -> Image.Image:
-    """16-bit / 32-bit int / float grayscale to RGB. A plain convert() clips everything above 255 to white."""
-    a = np.asarray(im, dtype=np.float32)
-    hi = float(a.max()) if a.size else 0.0
+    """16-bit / 32-bit int / float grayscale to 8-bit grey. A plain convert() clips everything above 255 to white. Strip
+    by strip: as float32 the whole picture would take eight times the memory of the result."""
+    strips = [(top, min(im.height, top + _STRIP)) for top in range(0, im.height, _STRIP)]
+
+    def pixels(top: int, bottom: int) -> np.ndarray:
+        return np.asarray(im.crop((0, top, im.width, bottom)), dtype=np.float32)
+
+    hi = float(np.max([pixels(*s).max() for s in strips])) if im.width and im.height else 0.0
     if im.mode == "F" and hi <= 1.0:
         scale = 255.0           # float images are usually 0..1
     elif hi <= 255:
@@ -157,8 +170,11 @@ def _to_8bit(im: Image.Image) -> Image.Image:
         scale = 255.0 / 65535   # 16-bit range
     else:
         scale = 255.0 / hi
-    gray = np.clip(a * scale + 0.5, 0, 255).astype(np.uint8)
-    return Image.fromarray(gray, "L").convert("RGB")
+    out = Image.new("L", im.size)
+    for top, bottom in strips:
+        gray = np.clip(pixels(top, bottom) * scale + 0.5, 0, 255).astype(np.uint8)
+        out.paste(Image.fromarray(gray), (0, top))
+    return out
 
 
 _EPOCH = datetime(1970, 1, 1)

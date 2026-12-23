@@ -132,6 +132,9 @@ Some rows follow from the model or the optimizer:
 - **Model source** is `hf` for LTX-2.5, which reads only its Hugging Face repository.
 - **Preview helper (turbo LoRA)** starts as `auto` for the models that have one, so previews run fast. A model's recipe
   can leave it empty instead (for example MOSS-Image and FLUX.2 Klein 9B).
+- **Sampling model** (`sample_model_path`) is the distilled model for FLUX.2 Klein 9B since 0.40.0, with samples and
+  probes at 4 steps and CFG 1. To sample on Base instead, empty it in RulZ AI Trainer and set 40 steps and CFG 4.5 for
+  both the samples and the probes.
 
 </details>
 

@@ -461,6 +461,42 @@ def test_a_failure_after_the_model_was_loaded_unloads(small_model, monkeypatch):
         e.analyse(image(), [(1, 1, 50, 50)])
 
 
+def test_the_cache_is_given_back_after_an_image_on_a_card_only(monkeypatch):
+    emptied = []
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: emptied.append(1))
+    e = engine_with(Stub(*people_arrays(1)))
+    e.analyse(image(), [(1, 1, 50, 50)])
+    assert emptied == []
+    e._frame = lambda img: torch.zeros(1)
+    e._estimate_raw = lambda img, boxes: e._model.out  # no card here
+    e._device = torch.device("cuda:0")
+    assert len(e.analyse(image(), [(1, 1, 50, 50)])) == 1
+    assert emptied == [1]
+
+
+def test_only_the_parts_the_adapter_never_uses_are_freed():
+    class Model(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.register_buffer("parametric_w_tensor_smpl", torch.ones(8))
+            self.register_buffer("crop_grid_homog", torch.ones(3))
+            self.body_models = torch.nn.ModuleDict({"smpl": torch.nn.Linear(4, 4, bias=False)})
+            self.crop_model = torch.nn.Module()
+            self.crop_model.heatmap_head = torch.nn.Module()
+            self.crop_model.heatmap_head.weight_field = torch.nn.Linear(2, 2, bias=False)
+            self.crop_model.heatmap_head.layer = torch.nn.Linear(2, 2, bias=False)
+
+    model = torch.jit.script(Model())
+    assert N._free_unused(model) == (8 + 16 + 4) * 4
+    left = {n: t.numel() for n, t in (*model.named_parameters(), *model.named_buffers())}
+    assert left == {
+        "parametric_w_tensor_smpl": 0, "body_models.smpl.weight": 0,
+        "crop_model.heatmap_head.weight_field.weight": 0,
+        "crop_grid_homog": 3, "crop_model.heatmap_head.layer.weight": 4,
+    }
+    assert N._free_unused(model) == 0
+
+
 # -- left and right, written out by hand (does not use COCO19_NAMES or NLF_NAME_OF) --------
 
 HAND_NAMES = ("neck", "nose", "pelv", "lsho", "lelb", "lwri", "lhip", "lkne", "lank",

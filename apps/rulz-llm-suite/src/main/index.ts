@@ -741,7 +741,7 @@ async function main(): Promise<void> {
     model: () => {
       const r = settings.get().rag
       const m = r.embeddingModelId ? library.list().find((x) => x.id === r.embeddingModelId && isLocalModel(x)) : undefined
-      return m ? { path: m.path, gpuLayers: r.gpuLayers } : null
+      return m ? { path: m.path, gpuLayers: r.gpuLayers, contextLength: m.info?.contextLength } : null
     }
   })
   const rag = new RagService({

@@ -455,7 +455,7 @@ def test_detection_caches_buckets_and_downloads(tmp_path):
     assert plan["text_encoder_file"][1] == "split_files/text_encoders/qwen_3_8b.safetensors"
     with pytest.raises(ValueError, match="model_file_quant"):
         planned_downloads(TrainConfig(model_path=BASE, model_file_quant="nvfp4"))
-    # vafipas663's distill LoRA at strength 1 broke every preview on the real Base: auto attaches none, 20 steps, CFG 3.5
+    # vafipas663's distill LoRA at strength 1 broke every preview on the real Base: auto attaches none
     assert "flux2_klein" not in ARCH_TURBO and "flux2_klein" not in ARCH_SAMPLE_DEFAULTS
     on_distilled = TrainConfig(model_path=BASE, sample_model_path=DISTILLED)
     assert "turbo_lora" not in {f for f, _, _ in planned_downloads(on_distilled)}
@@ -471,8 +471,65 @@ def test_the_wizard_samples_base_without_a_turbo_lora(turbo):
         return r["sample_steps"][0], r["sample_cfg"][0]
 
     assert not guide.turbo_lora_applies(TrainConfig(model_path=BASE, turbo_lora=turbo))
-    assert steps(model_path=BASE) == (20, 3.5)
+    assert steps(model_path=BASE) == (40, 4.5)
+    assert steps(model_path=BASE, sample_model_path=DISTILLED, finetune=True) == (40, 4.5)  # (it renders itself)
     assert steps(model_path=BASE, sample_model_path=DISTILLED) == steps(model_path=DISTILLED) == (4, 1.0)
+
+
+def test_a_new_setup_samples_on_the_distilled_model_as_fizgig():
+    import webui
+    from rulztrainer.config import ARCH_SAMPLE_MODEL
+
+    path = ARCH_SAMPLE_MODEL["flux2_klein"]["path"]
+    f = webui.headless_form()
+
+    def now():
+        return f.w["sample_model_path"].value, int(f.w["sample_steps"].value), float(f.w["sample_cfg"].value)
+
+    fresh = now()
+    f.w["model_preset"].value = "FLUX-2-Klein-9B-Base"
+    assert now() == (path, 4, 1.0)
+    f.w["sample_model_path"].value = ""  # cleared: Base's own settings, and back
+    assert now() == ("", 40, 4.5)
+    f.w["sample_model_path"].value = path
+    assert now() == (path, 4, 1.0)
+    f.w["finetune"].value = True  # a fine-tune ignores the sampling model
+    assert now() == (path, 40, 4.5)
+    f.w["finetune"].value = False
+    f.w["sample_steps"].value = 6  # the user's own steps stay
+    f.w["sample_model_path"].value = ""
+    assert now() == ("", 6, 1.0)
+    f.w["sample_steps"].value, f.w["sample_model_path"].value = 4, path
+    f.w["model_preset"].value = "MOSS-Image-Base"  # leaving empties it and gives that model its own steps
+    assert now() == fresh
+    f.w["model_preset"].value = "FLUX-2-Klein-9B"  # the distilled model itself needs no other
+    assert now() == ("", 4, 1.0)
+    f.w["model_preset"].value = "FLUX-2-Klein-9B-Base"  # one family, so only the variant changes
+    assert now() == (path, 4, 1.0)
+    f.w["model_preset"].value = "FLUX-2-Klein-9B"
+    assert now() == ("", 4, 1.0)
+    f.w["model_preset"].value = "MOSS-Image-Base"  # leaving the distilled one: that model's own steps again
+    assert now() == fresh
+
+
+def test_a_fine_tune_probes_with_bases_guidance():
+    import webui
+    from rulztrainer.config import ARCH_SAMPLE_MODEL
+
+    cfg = TrainConfig(model_path=BASE, sample_model_path=ARCH_SAMPLE_MODEL["flux2_klein"]["path"], finetune=True)
+    rec = webui.wizard_recommendations(cfg, "character", [{"total": 24000}], None)
+    assert (rec["probe_steps"][0], rec["probe_cfg"][0]) == (40, 4.5)
+
+
+def test_the_default_sampling_model_downloads_at_the_start():
+    from rulztrainer.config import ARCH_SAMPLE_MODEL
+
+    spec = ARCH_SAMPLE_MODEL["flux2_klein"]
+    cfg = TrainConfig(model_path=BASE, sample_model_path=spec["path"])
+    assert cfg.samples_on_distilled_model()
+    assert ("sample_model_path", spec["path"], spec["file"]) in planned_downloads(cfg)
+    tuned = TrainConfig(model_path=BASE, sample_model_path=spec["path"], finetune=True)
+    assert "sample_model_path" not in {f for f, _, _ in planned_downloads(tuned)}
 
 
 def test_distilled_naming_and_gated_help():
@@ -514,12 +571,13 @@ def test_wizard_review_and_block_swap(tmp_path):
     base = dict(model_path=BASE, datasets=[{"path": str(a)}])
     rec = webui.wizard_recommendations(TrainConfig(**base), "character", [{"total": 24000}], data)
     assert rec["lora_rank"][0] == 16 and rec["lora_alpha"][0] == 16.0 and rec["learning_rate"][0] == 1e-4
-    assert (rec["sample_steps"][0], rec["sample_cfg"][0]) == (20, 3.5)
-    assert (rec["probe_steps"][0], rec["probe_cfg"][0]) == (20, 3.5)
+    assert (rec["sample_steps"][0], rec["sample_cfg"][0]) == (40, 4.5)
+    assert (rec["probe_steps"][0], rec["probe_cfg"][0]) == (40, 4.5)
+    assert rec["sample_model_path"][0] == "black-forest-labs/FLUX.2-klein-9b-fp8"
     assert "int8" in rec["transformer_quant"][1]
     no_turbo = webui.wizard_recommendations(TrainConfig(**base, turbo_lora=""), "character", [{"total": 24000}], data)
-    assert (no_turbo["sample_steps"][0], no_turbo["sample_cfg"][0]) == (20, 3.5)
-    assert (no_turbo["probe_steps"][0], no_turbo["probe_cfg"][0]) == (20, 3.5)
+    assert (no_turbo["sample_steps"][0], no_turbo["sample_cfg"][0]) == (40, 4.5)
+    assert (no_turbo["probe_steps"][0], no_turbo["probe_cfg"][0]) == (40, 4.5)
     distilled = TrainConfig(**base, sample_model_path=DISTILLED)
     rec = webui.wizard_recommendations(distilled, "character", [{"total": 24000}], data)
     assert (rec["sample_steps"][0], rec["sample_cfg"][0]) == (4, 1.0) and rec["probe_cfg"][0] == 1.0

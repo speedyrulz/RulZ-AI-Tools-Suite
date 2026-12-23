@@ -137,6 +137,10 @@ def kept_settings(base: dict, model_id: str, recipe: dict) -> tuple[dict, list[s
         if (key == 'sample_model_path' and (key in recipe or model_id == 'zimage')
                 and bool(recipe.get(key)) != bool(base[key])):
             continue
+        # The same for a Klein 9B Base file named as the preview model: the recipe's steps are the distilled one's.
+        if key == 'sample_model_path' and model_id == 'flux2_klein' and recipe.get(key) \
+                and 'base' in re.split(r'[\\/]', str(base[key]).strip().rstrip('\\/'))[-1].lower():
+            continue
         try:
             kept[key] = coerce(key, base[key])
         except ValueError as exc:

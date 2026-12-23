@@ -148,6 +148,23 @@ def person_from_nlf(
 # --------------------------------------------------------------------------------------------
 
 
+# The parts of the model file that `estimate_poses_batched` and `detect_poses_batched` never read
+# once the weights for our joints are made: the SMPL body models, their fitters and flipped weights
+# (for `*_parametric_*` and `*_smpl_*` calls only), and the network that made the weights.
+_UNUSED_PARTS = ("body_models.", "fitters.", "parametric_", "crop_model.heatmap_head.weight_field.")
+
+
+def _free_unused(model: Any) -> int:
+    """Let go of the card memory of the parts this adapter never uses. Returns the bytes freed."""
+    freed = 0
+    for tensors in (model.named_parameters(), model.named_buffers()):
+        for name, tensor in list(tensors):
+            if name.startswith(_UNUSED_PARTS):
+                freed += tensor.numel() * tensor.element_size()
+                tensor.data = tensor.data.new_empty(0)
+    return freed
+
+
 class NlfEngine:
     """NLF-L (TorchScript) with its own person detector, on one CUDA card."""
 
@@ -212,11 +229,15 @@ class NlfEngine:
                 canon = model.crop_model.canonical_locs()
                 idx = torch.as_tensor(model.per_skeleton_indices[SKELETON]).long().to(canon.device)
                 weights = model.get_weights_for_canonical_points(canon[idx])
+            _free_unused(model)
+            gc.collect()
+            torch.cuda.empty_cache()
             self._attach(model, weights, torch.device("cuda:0"))
             noise = np.random.default_rng(0).integers(0, 256, size=(480, 640, 3), dtype=np.uint8)
             warm_box: Box = (160.0, 120.0, 480.0, 360.0)
             for _ in range(WARMUP_CALLS):
                 self._estimate_raw(noise, [warm_box])  # results are thrown away
+            self._give_back()
         except BaseException:
             model = weights = canon = idx = None  # so the cache can really be emptied
             self.unload()
@@ -278,6 +299,19 @@ class NlfEngine:
     # -- analysis --------------------------------------------------------------------------
 
     def analyse(self, image_rgb: np.ndarray, boxes: Sequence[Box] | None = None) -> list[Person]:
+        people = self._analyse(image_rgb, boxes)
+        self._give_back()
+        return people
+
+    def _give_back(self) -> None:
+        """Hand the card memory that PyTorch keeps for the next call back to the other programs: about
+        650 MiB, for as long as the model waits. It costs the next call 1 to 4 ms."""
+        if self._device.type == "cuda":
+            import torch  # noqa: PLC0415
+
+            torch.cuda.empty_cache()
+
+    def _analyse(self, image_rgb: np.ndarray, boxes: Sequence[Box] | None) -> list[Person]:
         if self._model is None or self._weights is None:
             raise RuntimeError("NlfEngine.analyse called before load()")
         img = np.ascontiguousarray(image_rgb)

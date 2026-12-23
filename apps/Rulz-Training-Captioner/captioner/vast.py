@@ -522,7 +522,7 @@ dl(){ local i n
 dl '@MODEL_URL@' @MODEL_SIZE@ model.gguf
 dl '@MMPROJ_URL@' @MMPROJ_SIZE@ mmproj.gguf
 st loading "Loading the model"
-setsid nohup $S -m model.gguf --mmproj mmproj.gguf -ngl 999 -fit off -lv 4 -c @CTX_TOTAL@ --parallel @SLOTS@ --host 127.0.0.1 --port @PORT@ @ARGS@ >server.log 2>&1 </dev/null & echo $!>server.pid
+setsid nohup $S -m model.gguf --mmproj mmproj.gguf -ngl 999 -fit off -lv 4 --cache-ram 0 -c @CTX_TOTAL@ --parallel @SLOTS@ --host 127.0.0.1 --port @PORT@ @ARGS@ >server.log 2>&1 </dev/null & echo $!>server.pid
 st waiting "Waiting for the images"
 while [ ! -f ready ];do sleep 5;done
 st running "Captioning"

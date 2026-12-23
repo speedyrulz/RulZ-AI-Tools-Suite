@@ -9,6 +9,8 @@
   the trainer (`calibrate` measures one forward + backward with 1 and 3 kept; `set_kept_blocks` sets the count);
   `shrink_kept_blocks` halves the count after an out-of-memory step, as RulZ AI Trainer does.
 * `tile_mlp`: each layer's MLP runs over slices of that many tokens (rulzllm.model.tiled; 0 = off).
+* Every RMSNorm of the decoder keeps its input for the backward instead of an fp32 copy of it (rulzllm.model.leannorm;
+  the same values and gradients).
 * `block_swap`: the first N layers' frozen weights live in RAM and stream in when their layer runs (SeamBlockSwap,
   inside the checkpoint function so the recomputation streams them again). These layers are always checkpointed.
 * The model is put in training mode: transformers routes a layer through the checkpoint function only then (with
@@ -31,6 +33,7 @@ from torch import nn
 from rulzllm.common import checkpointing as ckpt
 from rulzllm.common.actoffload import ActivationOffload
 
+from .leannorm import apply_lean_norms, remove_lean_norms
 from .seam import LayerSeam, SeamBlockSwap, SeamOwner
 from .tiled import apply_tiled_mlp, remove_tiled_mlp
 
@@ -50,6 +53,7 @@ class MemoryState:
     kept: int = 0  # layers keeping their activations now
     tiled: list[int] = field(default_factory=list)  # layer indices with a tiled MLP
     tile: int = 0
+    lean_norms: list[nn.Module] = field(default_factory=list)  # RMSNorms that save only their input (leannorm)
     loss: str = "liger"
     ce_chunk: int = 1024
     device: torch.device = field(default_factory=lambda: torch.device("cpu"))
@@ -91,6 +95,8 @@ class MemoryState:
         for i in self.tiled:
             remove_tiled_mlp(self.seam.layers[i])
         self.tiled = []
+        remove_lean_norms(self.lean_norms)
+        self.lean_norms = []
         self.seam.disable_checkpointing()
         if getattr(self.model, "_rulz_memory", None) is self:
             del self.model._rulz_memory
@@ -109,7 +115,8 @@ def apply_memory(model: nn.Module, cfg_memory, info, *, layer_cards: list[int] |
     device = _device_of(model)
     if layer_cards is not None and int(cfg_memory.block_swap or 0) > 0:
         raise ValueError("a split model does not combine with memory.block_swap")
-    offload = ActivationOffload() if (bool(cfg_memory.activation_offload) and device.type == "cuda") else None
+    # ahead=1: only the next layer's input comes back early (what the Fit planner counts), not two of them
+    offload = ActivationOffload(ahead=1) if (bool(cfg_memory.activation_offload) and device.type == "cuda") else None
     owner = SeamOwner(activation_offload=offload)
     seam = LayerSeam(model, owner).enable_checkpointing()
     swap = None
@@ -120,7 +127,8 @@ def apply_memory(model: nn.Module, cfg_memory, info, *, layer_cards: list[int] |
     tiled = [i for i, layer in enumerate(seam.layers) if apply_tiled_mlp(layer, tile_tokens)]
     state = MemoryState(model=model, info=info, seam=seam, owner=owner, offload=offload, block_swap=swap,
                         keep_blocks=cfg_memory.keep_blocks, tiled=tiled, tile=tile_tokens, loss=str(cfg_memory.loss),
-                        ce_chunk=int(cfg_memory.ce_chunk), device=device)
+                        ce_chunk=int(cfg_memory.ce_chunk), device=device,
+                        lean_norms=apply_lean_norms(seam.decoder))
     if layer_cards is not None:
         if len(layer_cards) != state.n_layers:
             raise ValueError(f"layer_cards gives {len(layer_cards)} cards for {state.n_layers} layers")
@@ -216,6 +224,7 @@ def synthetic_step(model: nn.Module, state: MemoryState, sample_len: int, *, see
     try:
         h = hidden_states(model, ids, None)
         loss, n = loss_sum(model, state.info, h, ids)
+        del h  # as a training step does (train.accumulate)
         (loss / max(n, 1)).backward()
         value = float(loss.detach()) / max(n, 1)
     finally:

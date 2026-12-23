@@ -14,7 +14,7 @@ from PySide6.QtCore import (QAbstractListModel, QModelIndex, QObject, QRunnable,
                             Qt, QThreadPool, QTimer, Signal)
 from PySide6.QtGui import QImage, QImageReader, QPixmap
 
-from . import check, folder_settings, placeholders, terms, video
+from . import check, decode_gate, folder_settings, placeholders, terms, video
 from .config import MEDIA_EXTS
 
 PathRole = Qt.UserRole + 1
@@ -370,10 +370,11 @@ class _ThumbJob(QRunnable):
         r = QImageReader(self.path)
         r.setAutoTransform(True)
         sz = r.size()
+        scaled = None
         if sz.isValid() and max(sz.width(), sz.height()) > THUMB_GEN:
-            sz.scale(THUMB_GEN, THUMB_GEN, Qt.KeepAspectRatio)
-            r.setScaledSize(sz)
-        return r.read()
+            scaled = sz.scaled(THUMB_GEN, THUMB_GEN, Qt.KeepAspectRatio)
+            r.setScaledSize(scaled)
+        return decode_gate.read(r, sz, scaled)
 
 
 class ImageModel(QAbstractListModel):

@@ -123,17 +123,20 @@ class Prepare(rj.Step):
             name = item.id + {".jpe": ".jpg", ".jfif": ".jpg"}.get(ext, ext)  # (the Captioner takes JPEG as .jpg)
             tmp = job.work / name
             try:
-                data = np.frombuffer(job.source.read(item), np.uint8)
+                # in a list, to hand the only reference to the last step that reads the file's bytes
+                data = [np.frombuffer(job.source.read(item), np.uint8)]
                 found = True
                 if find is not None:
-                    found = batch.crop_one(data, item.file, tmp, find, crop, BALANCED, cleanup)
+                    keep = s["notFound"] != "leave-out"  # the bytes are wanted again for the whole picture
+                    found = batch.crop_one(data[0] if keep else data.pop(), item.file, tmp, find, crop, BALANCED,
+                                           cleanup)
                     if not found and s["notFound"] == "leave-out":
                         job.leave_out(item.id, f"No {words} was found in it.", item)
                         made += 1
                         continue
                 if not found or find is None:  # the whole picture, cleaned up (copied as it is when that changes nothing)
-                    batch.save_one(data, item.file, tmp, cleanup or NO_CLEAN_UP, None, BALANCED)
-                del data
+                    batch.save_one(data.pop(), item.file, tmp, cleanup or NO_CLEAN_UP, None, BALANCED)
+                data.clear()
                 job.place(name, tmp)
             except (ValueError, cv2.error, MemoryError) as e:
                 job.leave_out(item.id, _reason(e), item)

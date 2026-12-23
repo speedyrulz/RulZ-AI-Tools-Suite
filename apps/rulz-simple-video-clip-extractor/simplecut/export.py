@@ -340,6 +340,23 @@ def reencode_input(info: VideoInfo, start: float, video: bool = True, audio: boo
     return [*genpts, *(["-itsoffset", f"{shift:.6f}"] if abs(shift) > 1e-6 else []), *seek]
 
 
+# Decoding on the GPU, ffmpeg keeps one more frame in graphics memory for each of its decoder threads (up to 16;
+# 12 MB each at 4K, 24 MB in 10-bit). Measured on an RTX 5070 with 32 processor threads: 8 decode as fast as 16
+# and give the same frames, with 96 MB less (192 MB in 10-bit); 4 seemed slower in 10-bit.
+GPU_DECODER_THREADS = 8
+GPU_FRAME_THREADED = {"h264": ("yuv420p", "yuvj420p"), "hevc": ("yuv420p", "yuvj420p", "yuv420p10le")}
+
+
+def gpu_decoding(info: VideoInfo) -> list[str]:
+    """The input options for decoding on the GPU. Only what the GPU surely takes gets fewer threads: for the
+    rest ffmpeg may go on with the processor by itself, which needs them all."""
+    cmd = ["-hwaccel", "cuda"]
+    # (without the option ffmpeg takes one thread more than the processor has: never ask for more than that)
+    if info.pix_fmt in GPU_FRAME_THREADED.get(info.codec, ()) and (os.cpu_count() or 1) >= GPU_DECODER_THREADS:
+        cmd += ["-threads", str(GPU_DECODER_THREADS)]
+    return cmd
+
+
 def build_command(info: VideoInfo, start: float, end: float,
                   out_path: str, s: ExportSettings, hwaccel: bool = False,
                   copy_all: bool = True) -> list[str]:
@@ -419,7 +436,7 @@ def build_command(info: VideoInfo, start: float, end: float,
         duration = max(end - start, 0.0)
         k = seek_keyframe(info, start)
         if hwaccel:
-            cmd += ["-hwaccel", "cuda"]
+            cmd += gpu_decoding(info)
         sound = s.audio != "none" and info.has_audio
         cmd += [*upright_input(info), *reencode_input(info, start, audio=sound), "-i", src,
                 "-ss", f"{max(start - k, 0.0):.6f}", "-t", f"{duration:.6f}"]
@@ -800,7 +817,7 @@ def build_piped_commands(info: VideoInfo, start: float, end: float, out_path: st
     def decoder(hwaccel: bool) -> list[str]:
         cmd = ["ffmpeg", "-hide_banner", "-nostats", "-loglevel", "error"]
         if hwaccel:
-            cmd += ["-hwaccel", "cuda"]
+            cmd += gpu_decoding(info)
         cmd += [*upright_input(info), *reencode_input(info, start), "-i", src,
                 "-ss", f"{offset:.6f}", "-t", f"{duration:.6f}",
                 "-map", "0:v:0", "-vf", ",".join(dec_filters), "-fps_mode", "passthrough",

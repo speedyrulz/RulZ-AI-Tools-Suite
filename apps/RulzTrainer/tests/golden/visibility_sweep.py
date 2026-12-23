@@ -482,7 +482,7 @@ async def sweep(rec: R.Recorder, full: bool) -> dict:
                                  "character": bool(wiz.is_character()),
                                  "shown": sorted(title(el) for el, _ in wiz.model_conditional if el.visible)})
 
-    wizard_families = list(families) if full else ["krea2", "ideogram4", "ltx25", "anima", "zimage"]
+    wizard_families = list(families) if full else ["krea2", "ideogram4", "ltx25", "anima", "zimage", "flux2_klein"]
     for n, fam in enumerate(wizard_families):
         path = custom_path(fam)
         away = next(custom_path(g) for g in ("krea2", "wan22_5b") if g != fam)
