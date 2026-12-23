@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .timesteps import MODES
+MODES = ("reference", "logit_normal", "uniform")
 
 SCHEDULERS = ("constant", "cosine", "linear")
 # LoopConfig's numeric settings

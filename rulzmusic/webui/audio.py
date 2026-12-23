@@ -4,7 +4,7 @@ m4a and aac) and the rule for which files the audio route may serve.
 Files are addressed as `<root key>/<relative path>`, never by an absolute path from the browser. A root is a folder the
 WebUI itself chose to show: the current dataset folder or a run folder (`AudioRoots.add`). A request is served only when
 the resolved file lies inside a registered root, its name is an audio extension and no part of its relative path starts
-with a dot (hidden files and folders are not part of a dataset, see rulzmusic.train.scan_dataset).
+with a dot (hidden files and folders are not part of a dataset, see rulzmusic.runsettings.scan_dataset).
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ..train import AUDIO_EXTS
+from ..runsettings import AUDIO_EXTS
 
 PEAK_BINS = 400
 AUDIO_ROUTE = "/music-audio"
@@ -55,7 +55,7 @@ class _Memo:
 
 
 _durations = _Memo(20_000)  # more than a dataset's songs: they are read in the same order, so a smaller one never hits
-_peaks = _Memo(64)
+_peaks = _Memo(1024)  # more than a run's samples, for the same reason (about 50 KB each)
 
 
 def _duration_av(path: Path) -> float:
@@ -104,12 +104,14 @@ def _peaks_soundfile(path: Path, bins: int) -> tuple[np.ndarray, np.ndarray, flo
             raise ValueError("empty audio")
         block = max(1, math.ceil(frames / bins))
         lo, hi = [], []
+        # 16-bit files are read as they are: the same values as float32 gives, without converting every sample
+        dtype, full = ("int16", 32768.0) if f.subtype == "PCM_16" else ("float32", 1.0)
         for _ in range(bins):
-            data = f.read(block, dtype="float32", always_2d=True)
+            data = f.read(block, dtype=dtype, always_2d=True)
             if data.shape[0] == 0:
                 break
-            lo.append(float(data.min()))
-            hi.append(float(data.max()))
+            lo.append(float(data.min()) / full)
+            hi.append(float(data.max()) / full)
     return np.array(lo), np.array(hi), frames / rate
 
 

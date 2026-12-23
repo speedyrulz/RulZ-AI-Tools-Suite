@@ -55,7 +55,7 @@ def family_adapters(family: str = "acestep15") -> tuple[str, ...]:
 def _validate_family_model(cfg: dict) -> None:
     import dataclasses
 
-    from .families.acestep15.stage import TRAIN_VARIANTS, AceStepSettings
+    from .families.acestep15.settings import TRAIN_VARIANTS, AceStepSettings
     from .webui.runconfig import FAMILIES, _validate_sa3_model
 
     family = str(cfg.get("family") or "acestep15").strip() or "acestep15"

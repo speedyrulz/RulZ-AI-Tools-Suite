@@ -2172,7 +2172,16 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
         ]
         roots = cached_roots()
         race_lines: dict[Any, str] = {}  # one look per race in this draw, not one per row
-        runs_box.clear()
+        # A look at a training run changes that run's record only: the other rows stay as they are. run_rows: key ->
+        # (what the row shows and its buttons use, its holder). It lives in "seen", so whatever empties that (a
+        # click, a save that failed) draws every row anew.
+        rows = page_state["seen"].setdefault("run_rows", {})
+        keys = [str(r["key"]) for r in filtered]
+        whole = not filtered or set(rows) != set(keys)  # other runs than before
+        moved = not whole and list(rows) != keys  # the same runs in another order
+        if whole:
+            rows.clear()
+            runs_box.clear()
         with runs_box:
             if not filtered:
                 ui.label("No past runs on record yet.").classes("rz-hint").mark("fleet-no-runs")
@@ -2205,8 +2214,20 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
                 probe_summary = fleet_probe_text(rec.get("last_probe") or rec.get("probe_summary") or rec.get("probes"))
                 folder = fleet_folder(rec, roots) or (Path(rec["folder"]) if rec.get("folder") else None)
                 net_path = is_network_path(rec.get("folder") or folder)
+                if rec.get("group") and rec["group"] not in race_lines:
+                    race_lines[rec["group"]] = race_line_text(rec["group"], runs)
 
-                with ui.column().classes("rz-step-card gap-2").mark(f"fleet-run-{key}"):
+                shown = json.dumps([{k: v for k, v in rec.items() if k not in ("losses", "probes", "config")},
+                                    str(folder), net_path, probe_summary, race_lines.get(rec.get("group")),
+                                    page_state["dl"]], sort_keys=True, default=str)
+                before, holder = rows.get(key, (None, None))
+                if before == shown:
+                    continue
+                if holder is None:
+                    holder = ui.column().classes("w-full gap-0")
+                holder.clear()
+                rows[key] = (None, holder)  # an error below leaves a row that the next draw makes again
+                with holder, ui.column().classes("rz-step-card gap-2").mark(f"fleet-run-{key}"):
                     with ui.row().classes("w-full items-center gap-3 flex-wrap"):
                         ui.label(job_name).classes("text-sm font-semibold rulz-mono")
                         StatusBadge(badge_state)
@@ -2215,11 +2236,8 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
                             ui.label(f"Race: {rec['group']}").classes("q-badge rz-badge")
                     if probe_summary:
                         ui.label(f"Last probe, {probe_summary}").classes("rz-hint rz-num")
-                    if rec.get("group"):
-                        if rec["group"] not in race_lines:
-                            race_lines[rec["group"]] = race_line_text(rec["group"], runs)
-                        if race_lines[rec["group"]]:
-                            ui.label(race_lines[rec["group"]]).classes("rz-hint")
+                    if rec.get("group") and race_lines[rec["group"]]:
+                        ui.label(race_lines[rec["group"]]).classes("rz-hint")
                     if folder:
                         ui.label(f"Folder: {folder}").classes("rz-hint rulz-mono")
                     with ui.row().classes("w-full items-center gap-2 flex-wrap"):
@@ -2278,6 +2296,12 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
                                             fl.set_download, {dk: e.value}, run=rk
                                         ),
                                     ).props("outlined dense").classes("w-48").mark(f"fleet-run-dl-{key}-{d_kind}")
+                rows[key] = (shown, holder)
+        if moved:
+            for i, key in enumerate(keys):
+                if runs_box.default_slot.children[i] is not rows[key][1]:
+                    rows[key][1].move(runs_box, i)
+            page_state["seen"]["run_rows"] = {k: rows[k] for k in keys}
 
     run_filter.on_value_change(lambda _: draw_runs())
 

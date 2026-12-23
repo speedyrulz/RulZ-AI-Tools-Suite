@@ -11,28 +11,11 @@ import torch
 
 from ...core.config import setting
 from ...core.stage import Family
+from .settings import (  # noqa: F401 - also read from here
+    REPOS, LABELS, ALLOW_PATTERNS, LICENSE_NAME, LICENSE_URL, REGISTER_URL, GEMMA_URL, POWERED_BY, LICENSE_NOTICE,
+    GEMMA_NOTICE, NOTICE_TEXT, CHANGED_TEXT)
 from .stage import (SAMPLE_RATE, TEXT_FOLDER, VARIANTS, SA3Files, SA3Settings, StableAudio3Stage,
                     resolve_device)
-
-REPOS = {v: f"stabilityai/stable-audio-3-{v}" for v in VARIANTS}
-LABELS = {"small-music-base": "Small (music)", "small-sfx-base": "Small (sound effects)", "medium-base": "Medium"}
-# Everything a base repo holds except svd_bases.pt (only the lora-xs adapters need it)
-ALLOW_PATTERNS = ("model.safetensors", "model_config.json", "LICENSE.md", "LICENSE_GEMMA.md", "NOTICE", "README.md",
-                  f"{TEXT_FOLDER}/*")
-
-LICENSE_NAME = "Stability AI Community License"
-LICENSE_URL = "https://stability.ai/license"
-REGISTER_URL = "https://stability.ai/community-license"
-GEMMA_URL = "https://ai.google.dev/gemma/terms"
-POWERED_BY = "Powered by Stability AI"
-# The attribution sentence of LICENSE.md section IV.a, character for character (the file has two spaces after ©)
-LICENSE_NOTICE = ("This Stability AI Model is licensed under the Stability AI Community License, Copyright ©  "
-                  "Stability AI Ltd. All Rights Reserved")
-GEMMA_NOTICE = "Gemma is provided under and subject to the Gemma Terms of Use found at ai.google.dev/gemma/terms"
-NOTICE_TEXT = f"{LICENSE_NOTICE}\n\n{POWERED_BY}\n\n{GEMMA_NOTICE}\n"
-CHANGED_TEXT = ("Changed: a LoRA (adapter) trained with RulZ Music Trainer on the user's own audio; the base model files "
-                "are unchanged.")
-
 
 class LicenseNotAccepted(PermissionError):
     """Stable Audio 3 is used only after the licence was confirmed in the WebUI."""

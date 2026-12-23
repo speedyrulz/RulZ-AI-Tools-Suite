@@ -20,7 +20,7 @@ def settings_of(cfg: Any) -> HeartMuLaSettings:
 
 def export_from_checkpoint(run: str | Path, step: int, name: str | None, cfg: Any) -> dict:
     from ...export_checkpoint import check_export_name
-    from ...train import resolve_rights
+    from ...runsettings import resolve_rights
 
     run = Path(run)
     if step < 1:

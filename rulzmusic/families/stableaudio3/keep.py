@@ -98,7 +98,7 @@ def export_from_checkpoint(run: str | Path, step: int, name: str | None, cfg: An
     """Write the four export files of `checkpoint-<step>` into the run folder; returns {"lora", "sa3_lora",
     "notice", "license", "step"}. The four files are installed as one set (export.write_exports), so a failed export
     leaves an earlier Keep of the same name as it was."""
-    from ...train import resolve_rights
+    from ...runsettings import resolve_rights
     from .family import local_files
 
     run = Path(run)

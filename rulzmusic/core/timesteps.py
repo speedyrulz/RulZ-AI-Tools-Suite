@@ -5,7 +5,8 @@ from typing import Callable
 
 import torch
 
-MODES = ("reference", "logit_normal", "uniform")
+from .config import MODES
+
 EPS = 1e-4  # keeps t strictly inside (0, 1) so x_t is never pure data or pure noise
 
 

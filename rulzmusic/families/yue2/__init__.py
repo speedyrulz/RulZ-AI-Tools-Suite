@@ -3,12 +3,22 @@ sheet), exported in ComfyUI's layout. Weights CC BY-NC 4.0 (non-commercial)."""
 from __future__ import annotations
 
 import dataclasses
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from .family import YuE2Family
-from .stage import YuE2Files, YuE2Settings, YuE2Stage
+from ...lazy import lazy_names
+from .settings import YuE2Settings
+
 
 FILE_KEYS = ("model_dir", "hf_cache_dir")
+
+if TYPE_CHECKING:
+    from .family import YuE2Family
+    from .stage import YuE2Stage
+
+__getattr__ = lazy_names(__name__, {  # these need torch: loaded when first used
+    ".family": ("YuE2Family",),
+    ".stage": ("YuE2Files", "YuE2Stage"),
+})
 
 __all__ = ["build", "YuE2Family", "YuE2Stage", "YuE2Files", "YuE2Settings", "settings_from_model"]
 
@@ -22,6 +32,8 @@ def settings_from_model(model: dict) -> YuE2Settings:
 
 
 def build(cfg: Any) -> tuple[YuE2Family, YuE2Stage]:
+    from .family import YuE2Family
+
     model = dict(getattr(cfg, "model", None) or {})
     settings = settings_from_model(model)
     family = YuE2Family(settings=settings)

@@ -215,7 +215,7 @@ def _needs_timing(dataset: str | Path, audio: Path) -> bool:
     if timing is None:
         return False
     try:
-        from ..train import read_sidecars
+        from ..runsettings import read_sidecars
 
         return bool(timing.needs_timing(dataset, audio, read_sidecars(audio).get("lyrics") or ""))
     except Exception:  # noqa: BLE001  (an unreadable sidecar is the health check's business)

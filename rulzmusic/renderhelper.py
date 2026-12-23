@@ -583,7 +583,7 @@ def _text(value, what: str) -> str:
 def max_render_seconds(family: str, model: dict) -> float:
     """The family's longest song: Stable Audio 3's per-variant limit (variant_max_seconds), ACE-Step's ten minutes."""
     if family == "stableaudio3":
-        from .families.stableaudio3.stage import variant_max_seconds
+        from .families.stableaudio3.settings import variant_max_seconds
 
         return float(variant_max_seconds(model.get("variant") or "small-music-base"))
     return ACE_MAX_RENDER_SECONDS
@@ -593,7 +593,7 @@ def check_model_section(family: str, model, hf_cache_dir: str) -> dict:
     """The run's model section as this PC will use it, or NotReady. The instance's folders are dropped, the licence flag
     and the Hugging Face cache are this PC's, the settings go through the family's own checks (unknown keys, ranges)."""
     from .families import FAMILIES
-    from .train import RunConfig
+    from .runsettings import RunConfig
 
     if family not in FAMILIES:
         raise NotReady(f"This PC's RulZ Music Trainer does not know the model family {family!r}.", retry=False)
@@ -613,7 +613,7 @@ def check_model_section(family: str, model, hf_cache_dir: str) -> dict:
         if family == "acestep15":
             import dataclasses
 
-            from .families.acestep15.stage import AceStepSettings
+            from .families.acestep15.settings import AceStepSettings
 
             known = {f.name for f in dataclasses.fields(AceStepSettings)}
             unknown = sorted(set(clean) - known - {"hf_cache_dir"})

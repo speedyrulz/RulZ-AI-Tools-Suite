@@ -143,9 +143,9 @@ def plan_send(config: dict, root: Path, gpus: int = 1) -> SendPlan:
         blocker("race", "", "the race is not a name, a setting and values")
     base = {k: v for k, v in config.items() if k != "race"}  # what the trainer reads: the race key is the plan's own
     try:
-        from rulzmusic import race_plan, train
+        from rulzmusic import race_plan, runsettings  # not rulzmusic.train: it loads torch
 
-        train.RunConfig.from_dict(base)
+        runsettings.RunConfig.from_dict(base)
     except (ValueError, TypeError) as e:  # a config the trainer would refuse is not sent
         blocker("config", "", f"the run settings are not valid: {e}")
         return plan
@@ -215,8 +215,8 @@ def plan_send(config: dict, root: Path, gpus: int = 1) -> SendPlan:
 
     # ---- facts that live in files that do not travel, pinned into the config
     if dataset_loc is not None:
-        local = train.RunConfig.from_dict(dict(base, dataset=str(dataset_loc)))
-        rights = train.resolve_rights(local)
+        local = runsettings.RunConfig.from_dict(dict(base, dataset=str(dataset_loc)))
+        rights = runsettings.resolve_rights(local)
         if config.get("rights") != rights:
             change(("rights",), config.get("rights"), rights, "pinned: the dataset's rights file stays on this PC")
         if isinstance(probes_cfg, dict) and probes_cfg.get("held_out") is None:

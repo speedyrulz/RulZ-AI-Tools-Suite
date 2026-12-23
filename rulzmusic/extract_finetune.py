@@ -23,7 +23,7 @@ from typing import Any, Callable
 
 from .common.finetune import FineTuneError, extract_delta_file, read_delta_metadata
 from .common.machine import cap_cpu_threads
-from .train import RunConfig
+from .runsettings import RunConfig
 
 log = logging.getLogger("rulzmusic")
 SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")  # the WebUI's job-name rule: a file stem, never a path

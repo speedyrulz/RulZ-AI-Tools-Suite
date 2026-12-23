@@ -11,7 +11,8 @@ import hashlib
 import inspect
 import logging
 from collections import OrderedDict
-from dataclasses import dataclass, replace
+from contextlib import contextmanager, nullcontext
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
@@ -25,94 +26,12 @@ from ...core.names import unique_names
 from ...core.stage import CacheField, Stage
 from ...core.window import Window
 from . import finetune as ace_finetune
+from .settings import (  # noqa: F401 - also read from here
+    custom_caption, DEFAULT_TARGETS, AUDIO_SOURCES, VARIANTS, TRAIN_VARIANTS, ADAPTERS, BASE_PRECISIONS, SAMPLE_RATE,
+    AUDIO_RULE, LATENT_RATE, LATENT_CHANNELS, TEXT_TOKENS, LYRIC_TOKENS, WEIGHT_SUFFIXES, DEFAULT_DIT_INSTRUCTION,
+    SFT_GEN_PROMPT, AceStepFiles, AceStepSettings)
 
 log = logging.getLogger("rulzmusic")
-
-DEFAULT_TARGETS = ("q_proj", "k_proj", "v_proj", "o_proj")
-AUDIO_SOURCES = ("mix", "instrumental")
-VARIANTS = ("base", "sft", "turbo", "xl-base", "xl-sft", "xl-turbo")
-TRAIN_VARIANTS = ("base", "sft", "xl-base", "xl-sft")  # the turbo models are for fast sampling, not for training
-ADAPTERS = ("lora", "lokr")
-BASE_PRECISIONS = ("bf16", "int8")
-SAMPLE_RATE = 48000
-AUDIO_RULE = 1  # how load_audio_stereo makes stereo, kept in cached entries: see mono_entry_current
-LATENT_RATE = 25.0  # latent frames per second: 48000 / 1920
-LATENT_CHANNELS = 64
-TEXT_TOKENS = 256
-LYRIC_TOKENS = 512
-WEIGHT_SUFFIXES = (".safetensors", ".bin", ".pt", ".pth")
-
-# Prompt template and instruction of ACE-Step's preprocessing (acestep/constants.py, MIT; github.com/ace-step/ACE-Step-1.5).
-DEFAULT_DIT_INSTRUCTION = "Fill the audio semantic mask based on the given conditions:"
-SFT_GEN_PROMPT = "# Instruction\n{}\n\n# Caption\n{}\n\n# Metas\n{}<|endoftext|>\n"
-
-
-@dataclass(frozen=True)
-class AceStepFiles:
-    """Local files of one variant: the DiT folder (model weights, config.json), the VAE folder, the text encoder
-    folder and the silence latent."""
-
-    variant: str
-    dit_dir: Path
-    vae_dir: Path
-    text_encoder_dir: Path
-    silence_latent: Path
-
-
-@dataclass
-class AceStepSettings:
-    """Settings of the acoustic stage (the training loop's own settings live in LoopConfig)."""
-
-    variant: str = "base"
-    rank: int = 8
-    alpha: float = 16.0
-    dropout: float = 0.0
-    targets: tuple[str, ...] = DEFAULT_TARGETS
-    gradient_checkpointing: bool = False
-    model_dtype: str = "bfloat16"
-    vae_dtype: str = "bfloat16"
-    attn_implementation: str = "sdpa"
-    device: str = "auto"
-    max_seconds: float = 30.0  # longest crop of a song used for one training example
-    cache_max_seconds: float = 240.0  # longest audio encoded into the cache
-    tag_position: str = "prepend"  # where a custom tag goes in the caption: prepend, append or replace
-    timestep_mu: float = -0.4  # used until a model is loaded; its config then replaces both
-    timestep_sigma: float = 1.0
-    loudness_lufs: float | None = None  # integrated loudness target (LUFS) before the VAE; None leaves audio as is
-    audio_source: str = "mix"  # mix (full songs) or instrumental (.rulz_stems instrumental stem)
-    adapter: str = "lora"  # lora (rank / alpha) or lokr (LyCORIS Kronecker factors, lokr_factor)
-    dora: bool = False  # DoRA's magnitude on top of the LoRA or LoKr
-    lokr_factor: int = 8  # LoKr: w1 is [a, b] with a, b the largest divisors of out / in up to this
-    base_precision: str = "bf16"  # bf16, or int8: the decoder's frozen Linear weights stored as int8 (about half)
-    section_crops: bool = False  # with lyric timings: crops start at sections and see only the lines sung in them
-
-    def __post_init__(self) -> None:
-        if self.variant not in VARIANTS:
-            raise ValueError(f"variant must be one of {', '.join(VARIANTS)}, not {self.variant!r}")
-        if self.adapter not in ADAPTERS:
-            raise ValueError(f"adapter must be lora or lokr, not {self.adapter!r}")
-        if isinstance(self.lokr_factor, bool) or not isinstance(self.lokr_factor, int) or self.lokr_factor < 1:
-            raise ValueError(f"lokr_factor must be a whole number of at least 1, not {self.lokr_factor!r}")
-        if self.base_precision not in BASE_PRECISIONS:
-            raise ValueError(f"base_precision must be bf16 or int8, not {self.base_precision!r}")
-        self.dora = bool(self.dora)
-        self.section_crops = bool(self.section_crops)
-        if self.rank < 1 or self.max_seconds <= 0:
-            raise ValueError("rank must be >= 1 and max_seconds > 0")
-        if self.audio_source not in AUDIO_SOURCES:
-            raise ValueError(f"audio_source must be mix or instrumental, not {self.audio_source!r}")
-        if self.loudness_lufs is not None:
-            if isinstance(self.loudness_lufs, bool) or not isinstance(self.loudness_lufs, (int, float)):
-                raise ValueError(f"loudness_lufs must be a number in LUFS, not {self.loudness_lufs!r}")
-            val = float(self.loudness_lufs)
-            try:
-                from ...prep.loudness import LUFS_RANGE
-            except ImportError:
-                LUFS_RANGE = (-40.0, -5.0)
-            lo, hi = float(LUFS_RANGE[0]), float(LUFS_RANGE[1])
-            if not (lo <= val <= hi):
-                raise ValueError(f"loudness_lufs must be between {lo:g} and {hi:g} LUFS, not {self.loudness_lufs!r}")
-            self.loudness_lufs = val
 
 
 def torch_dtype(name: str) -> torch.dtype:
@@ -145,19 +64,6 @@ def fingerprint(files: Iterable[str | Path], variant: str, hashed: Iterable[str 
         content = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else "missing"
         digest.update(f"{path.name}={content};".encode("utf-8"))
     return digest.hexdigest()[:12]
-
-
-def custom_caption(caption: str, custom_tag: str = "", tag_position: str = "prepend") -> str:
-    """The caption with the dataset's custom tag applied (ACE-Step's AudioSample.get_full_caption, MIT)."""
-    if not custom_tag:
-        return caption
-    if tag_position == "prepend":
-        return f"{custom_tag}, {caption}" if caption else custom_tag
-    if tag_position == "append":
-        return f"{caption}, {custom_tag}" if caption else custom_tag
-    if tag_position == "replace":
-        return custom_tag
-    return caption
 
 
 def build_metas_str(bpm: Any, timesignature: Any, keyscale: Any, duration: Any) -> str:
@@ -255,6 +161,19 @@ def model_class(variant: str):
     return importlib.import_module(f".vendor.{module}", __package__).AceStepConditionGenerationModel
 
 
+@contextmanager
+def unfilled_weights():
+    """Modules built inside keep their weights unfilled (random starting values cost seconds per billion parameters)
+    and the CPU random number generator is left as it was. Only for a model whose every weight is then loaded: load
+    with strict=True."""
+    try:
+        from transformers.initialization import no_init_weights
+    except ImportError:  # older transformers: random init runs, then the weights overwrite it
+        no_init_weights = nullcontext
+    with torch.random.fork_rng(devices=[]), no_init_weights():
+        yield
+
+
 def load_official_model(variant: str, folder: str | Path, dtype: torch.dtype, attn_implementation: str = "sdpa"):
     """The official model class built from `folder` (config.json plus model.safetensors or its shards).
 
@@ -265,7 +184,6 @@ def load_official_model(variant: str, folder: str | Path, dtype: torch.dtype, at
     at a time (an XL checkpoint is about 20 GB: all of it in one state dict would double the memory).
     """
     import json
-    from contextlib import nullcontext
 
     from safetensors.torch import load_file
 
