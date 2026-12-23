@@ -58,9 +58,19 @@ namespace RulZ.ImageTournament
             var image = new LoadedImage { Path = path };
             try
             {
-                byte[] data = File.ReadAllBytes(path);
-                image.FileSize = data.Length;
-                Bitmap bmp = DecodeGdi(data) ?? DecodeWic(data);
+                Bitmap bmp;
+                bool codec;
+                // The file's bytes are let go before the halved copies are made.
+                using (var data = FileCopy.Read(path))
+                {
+                    image.FileSize = data.Length;
+                    bmp = DecodeDirect(data) ?? DecodeGdi(data);
+                    codec = bmp == null;
+                    if (codec) bmp = DecodeWic(data);
+                }
+                // A codec may keep its decoded picture until its finalizer runs (WebP's does: 185 MB for 24 megapixels),
+                // and WPF offers no other way to let go of it. The managed heap is small, so this takes milliseconds.
+                if (codec) GC.Collect();
                 image._mips.Add(bmp);
                 while (Math.Max(bmp.Width, bmp.Height) > SmallestMip)
                 {
@@ -87,62 +97,181 @@ namespace RulZ.ImageTournament
             _sizes.Clear();
         }
 
-        static Bitmap DecodeGdi(byte[] data)
+        // WIC copying straight into our bitmap: the pixels GDI+ gives, without the decoded copy of its own that GDI+
+        // holds meanwhile (a quarter to half the peak memory, measured). Only for the formats where the two agree byte
+        // for byte; null for everything else, or if anything goes wrong, and then GDI+ decides.
+        static Bitmap DecodeDirect(Stream data)
         {
+            Bitmap bmp = null;
             try
             {
-                using (var ms = new MemoryStream(data))
-                using (var img = Image.FromStream(ms, false, true))
+                PixelFormat format;
+                Size size;
+                int orientation = 0;
+                // A PNG isn't opened with GDI+ at all: just for that it holds the whole file twice (measured).
+                if (IsPng(data))
                 {
-                    Bitmap bmp = ToPArgb(img);
-                    try
-                    {
-                        if (Array.IndexOf(img.PropertyIdList, OrientationTag) >= 0)
-                        {
-                            byte[] v = img.GetPropertyItem(OrientationTag).Value;
-                            if (v != null && v.Length >= 2) Orient(bmp, BitConverter.ToUInt16(v, 0));
-                        }
-                        return bmp;
-                    }
-                    catch { bmp.Dispose(); throw; } // don't leave a full-size bitmap to the finalizer
+                    if (!IsPlainPng(data, out format, out size)) return null;
                 }
+                else
+                {
+                    data.Position = 0;
+                    using (var img = Image.FromStream(data, false, false)) // reads no pixels
+                    {
+                        if (!img.RawFormat.Equals(ImageFormat.Jpeg) && !img.RawFormat.Equals(ImageFormat.Bmp)) return null;
+                        format = img.PixelFormat;
+                        size = img.Size;
+                        orientation = ExifOrientation(img);
+                    }
+                    if (format != PixelFormat.Format24bppRgb) return null;
+                }
+
+                data.Position = 0;
+                var decoder = BitmapDecoder.Create(data, BitmapCreateOptions.PreservePixelFormat | BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.None);
+                BitmapFrame frame = decoder.Frames[0];
+                var wanted = format == PixelFormat.Format24bppRgb ? System.Windows.Media.PixelFormats.Bgr24 : System.Windows.Media.PixelFormats.Bgra32;
+                if (frame.Format != wanted || frame.PixelWidth != size.Width || frame.PixelHeight != size.Height) return null;
+                bmp = CopyFrame(frame);
+                Orient(bmp, orientation);
+                return bmp;
             }
-            catch (ArgumentException) { return null; }      // GDI+ reports unknown formats this way
-            catch (OutOfMemoryException) { return null; }   // ...or this way
-            catch (ExternalException) { return null; }
+            catch (Exception ex)
+            {
+                if (bmp != null) bmp.Dispose();
+                if (ex is ArgumentException || ex is OutOfMemoryException || ex is ExternalException || ex is NotSupportedException
+                    || ex is FileFormatException || ex is InvalidOperationException || ex is IOException || ex is OverflowException) return null;
+                throw;
+            }
+        }
+
+        static bool IsPng(Stream data)
+        {
+            var head = new byte[8];
+            data.Position = 0;
+            return data.Read(head, 0, 8) == 8 && BigEndian(head, 0) == 0x89504E47 && BigEndian(head, 4) == 0x0D0A1A0A;
+        }
+
+        // True for a whole 8-bit RGB or RGBA PNG with nothing in it that could make GDI+ decode other pixels, or turn
+        // them: only chunks known to be harmless, and a gamma, if any, of the usual 1/2.2 (which GDI+ and WIC write
+        // themselves). Reads the chunk headers and skips the data.
+        static bool IsPlainPng(Stream png, out PixelFormat format, out Size size)
+        {
+            const uint IHDR = 0x49484452, PLTE = 0x504C5445, IDAT = 0x49444154, IEND = 0x49454E44, sRGB = 0x73524742,
+                cHRM = 0x6348524D, pHYs = 0x70485973, iCCP = 0x69434350, tIME = 0x74494D45, gAMA = 0x67414D41,
+                bKGD = 0x624B4744, tEXt = 0x74455874;
+            format = PixelFormat.Undefined;
+            size = Size.Empty;
+            var b = new byte[13];
+            for (long at = 8; ; )
+            {
+                png.Position = at;
+                if (png.Read(b, 0, 8) != 8) return false;
+                uint length = BigEndian(b, 0), type = BigEndian(b, 4);
+                if (at + 12 + length > png.Length) return false; // cut short
+                if (at == 8)
+                {
+                    if (type != IHDR || length != 13 || png.Read(b, 0, 13) != 13) return false;
+                    uint w = BigEndian(b, 0), h = BigEndian(b, 4);
+                    if (w < 1 || w > int.MaxValue || h < 1 || h > int.MaxValue || b[8] != 8 || (b[9] != 2 && b[9] != 6)) return false;
+                    size = new Size((int)w, (int)h);
+                    format = b[9] == 2 ? PixelFormat.Format24bppRgb : PixelFormat.Format32bppArgb;
+                }
+                else if (type == gAMA)
+                {
+                    if (length != 4 || png.Read(b, 0, 4) != 4 || BigEndian(b, 0) != 45455) return false;
+                }
+                else if (type == tEXt)
+                {
+                    // ImageMagick and others store EXIF data as text under "Raw profile type ...".
+                    int n = (int)Math.Min(length, 11u);
+                    if (png.Read(b, 0, n) != n || System.Text.Encoding.ASCII.GetString(b, 0, n) == "Raw profile") return false;
+                }
+                else if (type == IEND) return true;
+                else if (type != IHDR && type != PLTE && type != IDAT && type != sRGB && type != cHRM && type != pHYs
+                    && type != iCCP && type != tIME && type != bKGD) return false;
+                at += 12L + length;
+            }
+        }
+
+        static uint BigEndian(byte[] b, int at)
+        {
+            return (uint)b[at] << 24 | (uint)b[at + 1] << 16 | (uint)b[at + 2] << 8 | b[at + 3];
+        }
+
+        static Bitmap DecodeGdi(Stream data)
+        {
+            Bitmap bmp = null;
+            try
+            {
+                int orientation;
+                data.Position = 0;
+                using (var img = Image.FromStream(data, false, true))
+                {
+                    bmp = ToPArgb(img);
+                    orientation = ExifOrientation(img);
+                }
+                Orient(bmp, orientation); // only now that GDI+'s decoded copy is gone: turning takes another one
+                return bmp;
+            }
+            catch (Exception ex)
+            {
+                if (bmp != null) bmp.Dispose(); // don't leave a full-size bitmap to the finalizer
+                // GDI+ reports unknown formats as ArgumentException, or as OutOfMemoryException.
+                if (ex is ArgumentException || ex is OutOfMemoryException || ex is ExternalException) return null;
+                throw;
+            }
+        }
+
+        // 0 if the image doesn't say.
+        static int ExifOrientation(Image img)
+        {
+            if (Array.IndexOf(img.PropertyIdList, OrientationTag) < 0) return 0;
+            byte[] v = img.GetPropertyItem(OrientationTag).Value;
+            return v != null && v.Length >= 2 ? BitConverter.ToUInt16(v, 0) : 0;
         }
 
         // Windows Imaging Component handles formats GDI+ can't, e.g. WebP and HEIC (with codec installed).
-        static Bitmap DecodeWic(byte[] data)
+        static Bitmap DecodeWic(Stream data)
         {
-            using (var ms = new MemoryStream(data))
+            data.Position = 0;
+            // None: OnLoad keeps a decoded copy of every page or frame until a garbage collection.
+            var decoder = BitmapDecoder.Create(data, BitmapCreateOptions.PreservePixelFormat | BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.None);
+            BitmapFrame frame = decoder.Frames[0];
+            // Asked for premultiplied pixels, a codec may do the multiplying itself and round otherwise than WIC (WebP does,
+            // by 1). From a cached copy it is always WIC that does it.
+            bool opaque = frame.Format == System.Windows.Media.PixelFormats.Bgr24 || frame.Format == System.Windows.Media.PixelFormats.Bgr32;
+            Bitmap bmp = CopyFrame(opaque ? (BitmapSource)frame : new CachedBitmap(frame, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad));
+            try
             {
-                var decoder = BitmapDecoder.Create(ms, BitmapCreateOptions.PreservePixelFormat | BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.OnLoad);
-                BitmapFrame frame = decoder.Frames[0];
-                var src = new FormatConvertedBitmap(frame, System.Windows.Media.PixelFormats.Pbgra32, null, 0);
-                int w = src.PixelWidth, h = src.PixelHeight;
-                // GDI+ holds at most 2 GB in a bitmap and reports more as "Parameter is not valid."
-                if ((long)w * h * 4 > int.MaxValue) throw new OverflowException();
-                var bmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
                 try
                 {
-                    var bits = bmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
-                    try { src.CopyPixels(System.Windows.Int32Rect.Empty, bits.Scan0, checked(bits.Stride * h), bits.Stride); }
-                    finally { bmp.UnlockBits(bits); }
-
-                    try
-                    {
-                        var meta = frame.Metadata as BitmapMetadata;
-                        object o = meta != null ? meta.GetQuery("System.Photo.Orientation") : null;
-                        if (o != null) Orient(bmp, Convert.ToInt32(o));
-                    }
-                    catch (NotSupportedException) { }
-                    catch (InvalidOperationException) { }
-                    catch (ArgumentException) { }
-                    return bmp;
+                    var meta = frame.Metadata as BitmapMetadata;
+                    object o = meta != null ? meta.GetQuery("System.Photo.Orientation") : null;
+                    if (o != null) Orient(bmp, Convert.ToInt32(o));
                 }
-                catch { bmp.Dispose(); throw; } // don't leave a full-size bitmap to the finalizer
+                catch (NotSupportedException) { }
+                catch (InvalidOperationException) { }
+                catch (ArgumentException) { }
+                return bmp;
             }
+            catch { bmp.Dispose(); throw; } // don't leave a full-size bitmap to the finalizer
+        }
+
+        static Bitmap CopyFrame(BitmapSource frame)
+        {
+            var src = new FormatConvertedBitmap(frame, System.Windows.Media.PixelFormats.Pbgra32, null, 0);
+            int w = src.PixelWidth, h = src.PixelHeight;
+            // GDI+ holds at most 2 GB in a bitmap and reports more as "Parameter is not valid."
+            if ((long)w * h * 4 > int.MaxValue) throw new OverflowException();
+            var bmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+            try
+            {
+                var bits = bmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
+                try { src.CopyPixels(System.Windows.Int32Rect.Empty, bits.Scan0, checked(bits.Stride * h), bits.Stride); }
+                finally { bmp.UnlockBits(bits); }
+                return bmp;
+            }
+            catch { bmp.Dispose(); throw; }
         }
 
         static void Orient(Bitmap bmp, int exifOrientation)
@@ -273,6 +402,91 @@ namespace RulZ.ImageTournament
                 return bmp;
             }
             catch { bmp.Dispose(); throw; }
+        }
+
+        // The file's bytes outside the managed heap, so they are gone as soon as Dispose is called. A codec object still
+        // waiting for its finalizer may hold the stream, so it refuses to read after that. Not derived from
+        // MemoryStream, UnmanagedMemoryStream or FileStream: WPF treats those specially and may keep raw pointers.
+        sealed class FileCopy : Stream
+        {
+            IntPtr _data;
+            readonly int _length;
+            long _position;
+
+            FileCopy(int length)
+            {
+                _length = length;
+                _data = Marshal.AllocHGlobal(Math.Max(1, length));
+            }
+
+            // Like File.ReadAllBytes, with the same errors.
+            public static FileCopy Read(string path)
+            {
+                using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    if (file.Length > int.MaxValue)
+                        throw new IOException("The file is too long. This operation is currently limited to supporting files less than 2 gigabytes in size.");
+                    var copy = new FileCopy((int)file.Length);
+                    try
+                    {
+                        var chunk = new byte[65536];
+                        for (int at = 0; at < copy._length; )
+                        {
+                            int n = file.Read(chunk, 0, Math.Min(chunk.Length, copy._length - at));
+                            if (n == 0) throw new EndOfStreamException();
+                            Marshal.Copy(chunk, 0, IntPtr.Add(copy._data, at), n);
+                            at += n;
+                        }
+                        return copy;
+                    }
+                    catch { copy.Dispose(); throw; }
+                }
+            }
+
+            public override bool CanRead { get { return _data != IntPtr.Zero; } }
+            public override bool CanSeek { get { return _data != IntPtr.Zero; } }
+            public override bool CanWrite { get { return false; } }
+            public override long Length { get { return _length; } }
+            public override long Position
+            {
+                get { return _position; }
+                set { Seek(value, SeekOrigin.Begin); }
+            }
+
+            public override int Read(byte[] buffer, int offset, int count)
+            {
+                ThrowIfDisposed();
+                if (buffer == null) throw new ArgumentNullException("buffer");
+                if (offset < 0 || count < 0 || count > buffer.Length - offset) throw new ArgumentOutOfRangeException("count");
+                int n = (int)Math.Max(0, Math.Min(count, _length - _position));
+                if (n > 0) Marshal.Copy(IntPtr.Add(_data, (int)_position), buffer, offset, n);
+                _position += n;
+                return n;
+            }
+
+            public override long Seek(long offset, SeekOrigin origin)
+            {
+                ThrowIfDisposed();
+                long to = origin == SeekOrigin.Begin ? offset : origin == SeekOrigin.Current ? _position + offset : _length + offset;
+                if (to < 0) throw new IOException("Seek before the start of the file.");
+                return _position = to;
+            }
+
+            void ThrowIfDisposed()
+            {
+                if (_data == IntPtr.Zero) throw new ObjectDisposedException("FileCopy");
+            }
+
+            public override void Flush() { }
+            public override void SetLength(long value) { throw new NotSupportedException(); }
+            public override void Write(byte[] buffer, int offset, int count) { throw new NotSupportedException(); }
+
+            protected override void Dispose(bool disposing)
+            {
+                if (_data != IntPtr.Zero) Marshal.FreeHGlobal(_data);
+                _data = IntPtr.Zero;
+                base.Dispose(disposing);
+            }
         }
     }
 }
