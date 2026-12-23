@@ -505,10 +505,11 @@ class Run:
         run has one). Both are tried; the first failure is raised after."""
         first: Exception | None = None
         steps = []
+        seen = self.seen  # this one, also when the run ends (_release) while a write is under way
         if self.review is not None:
             steps.append(self.review.flush)
-        if self.storage is not None and (final or self.seen.dirty):
-            steps.append(lambda: self.seen.write(self.storage.folder))
+        if self.storage is not None and (final or seen.dirty):
+            steps.append(lambda: seen.write(self.storage.folder))
         for step in steps:
             try:
                 step()
@@ -542,6 +543,18 @@ class Run:
         finally:
             if self._context is not None:
                 await close_quietly("browser context", self._context.close)
+            self._release()
+
+    def _release(self) -> None:
+        """Lets go of what only a run in progress needs. RunManager keeps the last finished runs for the page, and
+        these lists hold every address and picture hash seen (with "new images only", the earlier searches' too).
+        New objects, never cleared in place: a file being written in a worker thread may still read the old ones."""
+        self._seen_hashes, self._prior_urls, self._prior_sha = set(), set(), set()
+        self._unfinished, self._guess_of = {}, {}
+        self._neardup = NearDupIndex(self.opts.near_duplicates)
+        self.seen = SeenSet()
+        self._context = None
+        self._redirect_allowed = None
 
     async def _pipeline(self) -> tuple[str, str]:
         """The run itself; returns its final (status, message)."""
@@ -1384,7 +1397,8 @@ class Run:
     async def _judge(self, img: FetchedImage, tags: list[Tag], calls: asyncio.Semaphore) -> bool:
         """Checks one image and saves it if it matches; False when the check or the save failed."""
         # The hash is already known: the engine doesn't hash the bytes again.
-        inp = ImageInput(img.sha256, mime=img.mime, data=img.data, sha256=img.sha256)
+        # `shared`: the descriptions' calls decode and resize the picture once between them.
+        inp = ImageInput(img.sha256, mime=img.mime, data=img.data, sha256=img.sha256, shared={})
         outs = await asyncio.gather(*(self._classify_tag(inp, tag, calls) for tag in tags))
         # Counted once per image whatever the number of descriptions: an error in any one of them makes
         # the image an error, and the engine skips (too small) for all of them alike.
@@ -1410,44 +1424,43 @@ class Run:
             await self._keep_near_miss(img, per_tag)
             return True
         group, fp = self._groups.get(img.sha256), self._fingerprints.get(img.sha256)
-        if save_it:
-            while True:
-                save = asyncio.ensure_future(asyncio.to_thread(
-                    self.storage.save_match, img, confidence, evidence, per_tag, group, fp,
-                    self._neardup.max_distance,
-                ))
-                self._saves.add(save)
-                save.add_done_callback(self._saves.discard)
-                try:
-                    # shield: a cancel leaves the save running (its thread can't be stopped) for _saves_done
-                    entry, hidden = await asyncio.shield(save)
-                    break
-                except OSError as e:
-                    if e.errno == errno.ENOSPC:  # the run waits (keeping this match) until there is room
-                        self.pause(DISK_FULL_MESSAGE)
-                        await self._resume.wait()
-                        continue
-                    # A file that can't be written (a path too long, a scanner holding it) loses only
-                    # this match, never the run. A copy of it is judged and saved instead.
-                    self._bump("errors")
-                    self._error(f"could not save {img.url[:200]}: {e}")
-                    return False
-            # Judged only once saved: a copy waiting on this one is skipped only if this one really counts.
-            self._neardup.judged(img.sha256)
-            self._finished_with(img.sha256)
-            self.stats["matches"] = self.storage.visible  # visible matches, as the storage counts them
-            self._dirty = True
-            # Event order: two saves finish in worker threads and their tasks resume in any order, so a
-            # later save may already have hidden this entry: a "match" goes out only for an entry still
-            # visible now (once hidden, an entry never shows again). A "replaced" goes out for every entry
-            # a save hid, even one whose "match" was not sent yet: the page may have its card from a
-            # snapshot, and ignores a "replaced" for a card it does not have. Either way no hidden card
-            # stays on the page once both events are in.
-            if not entry.get("replaced_by") and not self.storage.is_hidden(entry["sha256"]):
-                self._publish({"type": "match", "match": entry})
-            for h in hidden:  # smaller copies a larger one now stands for: their cards go
-                self._publish({"type": "replaced", "sha256": h["sha256"], "file": h["file"],
-                               "replaced_by": h["replaced_by"]})
+        while True:
+            save = asyncio.ensure_future(asyncio.to_thread(
+                self.storage.save_match, img, confidence, evidence, per_tag, group, fp,
+                self._neardup.max_distance,
+            ))
+            self._saves.add(save)
+            save.add_done_callback(self._saves.discard)
+            try:
+                # shield: a cancel leaves the save running (its thread can't be stopped) for _saves_done
+                entry, hidden = await asyncio.shield(save)
+                break
+            except OSError as e:
+                if e.errno == errno.ENOSPC:  # the run waits (keeping this match) until there is room
+                    self.pause(DISK_FULL_MESSAGE)
+                    await self._resume.wait()
+                    continue
+                # A file that can't be written (a path too long, a scanner holding it) loses only
+                # this match, never the run. A copy of it is judged and saved instead.
+                self._bump("errors")
+                self._error(f"could not save {img.url[:200]}: {e}")
+                return False
+        # Judged only once saved: a copy waiting on this one is skipped only if this one really counts.
+        self._neardup.judged(img.sha256)
+        self._finished_with(img.sha256)
+        self.stats["matches"] = self.storage.visible  # visible matches, as the storage counts them
+        self._dirty = True
+        # Event order: two saves finish in worker threads and their tasks resume in any order, so a
+        # later save may already have hidden this entry: a "match" goes out only for an entry still
+        # visible now (once hidden, an entry never shows again). A "replaced" goes out for every entry
+        # a save hid, even one whose "match" was not sent yet: the page may have its card from a
+        # snapshot, and ignores a "replaced" for a card it does not have. Either way no hidden card
+        # stays on the page once both events are in.
+        if not entry.get("replaced_by") and not self.storage.is_hidden(entry["sha256"]):
+            self._publish({"type": "match", "match": entry})
+        for h in hidden:  # smaller copies a larger one now stands for: their cards go
+            self._publish({"type": "replaced", "sha256": h["sha256"], "file": h["file"],
+                           "replaced_by": h["replaced_by"]})
         return True
 
     async def _keep_near_miss(self, img: FetchedImage, per_tag: dict[str, Any]) -> None:
