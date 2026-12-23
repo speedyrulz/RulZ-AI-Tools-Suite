@@ -21,6 +21,8 @@ import { useProject } from '../stores/project'
 import { Button, Select, Sheet, Spinner } from './ui'
 
 const NONE: QueuedNote[] = []
+/** More than the four lines a waiting note shows. A shared file can be 1 MB, and the page would lay out all of it. */
+const SHOWN_CHARS = 2000
 
 /** Choosing the project and entry again for a note the computer refused. */
 function MoveNote({ note, onDone }: { note: QueuedNote; onDone: () => void }) {
@@ -150,7 +152,7 @@ export function CaptureQueue() {
                 <p className="text-[12px] text-faint">
                   {n.projectTitle || 'Project'} · {n.entryName} · {stampOf(n.createdAt)}
                 </p>
-                <p className="mt-1 line-clamp-4 text-[14px] break-words whitespace-pre-wrap">{n.text}</p>
+                <p className="mt-1 line-clamp-4 text-[14px] break-words whitespace-pre-wrap">{n.text.slice(0, SHOWN_CHARS)}</p>
                 {n.error && <p className="mt-1.5 text-[13px] text-danger-text">{n.error}</p>}
                 {unknown && <p className="mt-1.5 text-[13px] text-warn">{unknown}</p>}
                 {!n.error && holds[n.id] && <p className="mt-1.5 text-[13px] text-warn">{holds[n.id].message}</p>}

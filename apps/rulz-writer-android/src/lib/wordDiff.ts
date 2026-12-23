@@ -1,5 +1,5 @@
 // A small word diff for showing what an alternative changes: text split into words and spaces, matched with a
-// longest-common-subsequence table. Big inputs fall back to "everything replaced" so the phone never stalls.
+// longest common subsequence. Big inputs fall back to "everything replaced" so the phone never stalls.
 
 export interface DiffPart {
   kind: 'same' | 'add' | 'del'
@@ -41,10 +41,16 @@ export function wordDiff(before: string, after: string): DiffPart[] {
   } else {
     const n = midA.length
     const m = midB.length
-    const table = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1))
+    // The way back needs one bit of each cell (go down, or right); the lengths themselves only those of the row below. A
+    // whole table of lengths takes 32 times as much, 16 MB at the most.
+    const down = new Uint8Array((n * m + 7) >> 3)
+    let row = new Uint32Array(m + 1)
+    let below = new Uint32Array(m + 1)
     for (let i = n - 1; i >= 0; i--) {
+      ;[row, below] = [below, row]
       for (let j = m - 1; j >= 0; j--) {
-        table[i][j] = midA[i] === midB[j] ? table[i + 1][j + 1] + 1 : Math.max(table[i + 1][j], table[i][j + 1])
+        if (below[j] >= row[j + 1]) down[(i * m + j) >> 3] |= 1 << ((i * m + j) & 7)
+        row[j] = midA[i] === midB[j] ? below[j + 1] + 1 : Math.max(below[j], row[j + 1])
       }
     }
     let i = 0
@@ -54,7 +60,7 @@ export function wordDiff(before: string, after: string): DiffPart[] {
         push('same', midA[i])
         i++
         j++
-      } else if (table[i + 1][j] >= table[i][j + 1]) {
+      } else if (down[(i * m + j) >> 3] & (1 << ((i * m + j) & 7))) {
         push('del', midA[i++])
       } else {
         push('add', midB[j++])

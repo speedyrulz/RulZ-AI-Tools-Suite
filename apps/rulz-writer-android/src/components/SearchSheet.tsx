@@ -63,7 +63,7 @@ function ChapterGroup({ title, children }: { title: string; children: ReactNode 
 
 const Hits = memo(function Hits({ scene, onOpen }: { scene: SceneHits; onOpen: (scene: SceneHits, from: number) => void }) {
   const [all, setAll] = useState(false)
-  const shown = all ? scene.hits : scene.hits.slice(0, SHOWN)
+  const shown = scene.hits.first(all ? undefined : SHOWN)
   return (
     <div className="space-y-1.5 rounded-2xl border border-border bg-panel-2 p-3">
       <div className="flex items-center justify-between gap-2">
@@ -101,7 +101,7 @@ const HitList = memo(function HitList({ scenes, onOpen }: { scenes: SceneHits[];
 
 const PreviewCard = memo(function PreviewCard({ scene, onTick }: { scene: PreviewScene; onTick: (path: string, ticked: boolean) => void }) {
   const [all, setAll] = useState(false)
-  const shown = all ? scene.changes : scene.changes.slice(0, SHOWN)
+  const shown = scene.changes.first(all ? undefined : SHOWN)
   return (
     <div className={cn('space-y-2 rounded-2xl border p-3', scene.ticked ? 'border-accent/70 bg-panel-2' : 'border-border bg-panel opacity-70')}>
       <div className="flex items-center justify-between gap-2">
