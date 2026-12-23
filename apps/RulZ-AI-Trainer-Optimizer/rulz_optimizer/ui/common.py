@@ -9,6 +9,7 @@ import re
 import secrets
 import subprocess
 import threading
+import time
 import urllib.parse
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -110,6 +111,14 @@ class AppState:
     focus: str = ""  # "run" or "rec": what was opened, made or asked about last (which model the Ask AI tab is about)
     look: Any = None  # the PageLook of this browser tab (charts follow it)
     on_context_change: list[Callable[[], None]] = field(default_factory=list)
+    # The new look (0.39.0 preview). Its parts are built only once the page is in the new look (`new_built`), by the
+    # hooks the pages register with new_part(); the page then switches looks in place, so nothing here is lost.
+    new: bool = False  # the look the page shows now
+    new_built: bool = False
+    new_hooks: list[Callable[[], None]] = field(default_factory=list)
+    frame: Any = None  # the new look's frame (ui/new/frame.py), once built
+    open_run: Callable[[str], Any] | None = None  # set by the Runs tab: open a run folder by its path
+    on_escape: list[Callable[[], None]] = field(default_factory=list)  # Esc in the new look: close a side panel
     on_settings_saved: list[Callable[[], None]] = field(default_factory=list)
 
     def changed(self) -> None:
@@ -295,26 +304,66 @@ class Output:
 _BUSY_LABELS = {"ask": "A question to an AI helper", "validate": "A config check", "queue_local": "A run being queued",
                 "queue_vast": "A run being queued on vast.ai", "ask_flaws": "An AI look at sample images",
                 "dataset_check_run": "A dataset check", "comfy_copy": "A copy to ComfyUI"}
+# What the new look's running card shows besides those: work that is only slow, not unsafe to cut off.
+_CARD_LABELS = {**_BUSY_LABELS, "scan": "Scanning the dataset folders", "find_runs": "Looking for runs",
+                "dataset_check_poll": "A dataset check"}
 _inflight: dict[int, str] = {}
 _inflight_lock = threading.Lock()
 _inflight_next = 0
 
 
+@dataclass
+class Waiting:
+    """One slow call a browser page waits for (the new look's running card): what, since when, and on which tab."""
+
+    label: str
+    client_id: str
+    place: str
+    started: float
+
+
+_waiting: dict[int, Waiting] = {}
+_pages: dict[str, AppState] = {}  # the open pages by client id (the running card finds its page's work)
+
+
+def waiting_for(client_id: str) -> list[Waiting]:
+    """What the page of this client waits for now, oldest first."""
+    with _inflight_lock:
+        return sorted((w for w in _waiting.values() if w.client_id == client_id), key=lambda w: w.started)
+
+
+def _caller() -> tuple[str, str]:
+    """(client id, the tab it shows) of the page that made the call, or ("", "")."""
+    try:
+        cid = ui.context.client.id
+    except Exception:  # noqa: BLE001  (no page: a background task)
+        return "", ""
+    state = _pages.get(cid)
+    tabs = state.tabs if state is not None else None
+    return cid, str(getattr(tabs, "value", "") or "")
+
+
 async def io(fn: Callable, *args: Any, **kwargs: Any) -> Any:
     """Run a blocking function off the UI thread."""
     global _inflight_next
-    label = _BUSY_LABELS.get(getattr(fn, "__name__", ""))
-    if label is None:
+    name = getattr(fn, "__name__", "")
+    label, card = _BUSY_LABELS.get(name), _CARD_LABELS.get(name)
+    if label is None and card is None:
         return await run.io_bound(fn, *args, **kwargs)
+    cid, place = _caller()
     with _inflight_lock:
         _inflight_next += 1
         token = _inflight_next
-        _inflight[token] = label
+        if label is not None:
+            _inflight[token] = label
+        if card is not None and cid:
+            _waiting[token] = Waiting(card, cid, place, time.monotonic())
     try:
         return await run.io_bound(fn, *args, **kwargs)
     finally:
         with _inflight_lock:
             _inflight.pop(token, None)
+            _waiting.pop(token, None)
 
 
 RULZ_TRAY_TOKEN_ENV = "RULZ_TRAY_TOKEN"
@@ -582,34 +631,53 @@ TABS = (("recommend", "Recommend", "tune"), ("runs", "Runs", "show_chart"), ("ad
 
 
 @contextmanager
-def frame() -> Iterator[PageLook]:
+def frame(switch_look: Callable[[bool], Any] | None = None) -> Iterator[PageLook]:
     look = PageLook()
     ui.page_title(APP_NAME)
-    with ui.header().classes("rz-header"):
+    with ui.header().classes("rz-header rz-old-only"):
         with ui.row().classes("rz-header-row items-center gap-3 no-wrap"):
             ui.element("img").props(f'src="{LOGO_DARK}" alt="RulZ"').classes("rz-logo rz-dark-only")
             ui.element("img").props(f'src="{LOGO_LIGHT}" alt="RulZ"').classes("rz-logo rz-light-only")
             ui.label("AI Trainer Optimizer").classes("rz-wordmark gt-xs")
             ui.space()
             ui.label(f"v{__version__}").classes("text-xs rulz-muted tabular-nums")
+            if switch_look is not None:
+                secondary_button("Try the new UI", "auto_awesome", lambda: switch_look(True), small=True) \
+                    .props('aria-label="Try the new UI (a preview)"').classes("rz-try-new")
             with ui.button(on_click=look.toggle, color=None).props("flat round").classes("rz-icon-btn"):
                 ui.icon("light_mode").classes("rz-dark-only")
                 ui.icon("dark_mode").classes("rz-light-only")
                 ui.tooltip("Switch between the dark and the light look")
-    with ui.column().classes("w-full gap-3 mx-auto p-8").style("max-width: 1280px"):
+    with ui.column().classes("w-full gap-3 mx-auto p-8 rz-page").style("max-width: 1280px") \
+            .props("id=rz-page tabindex=-1"):
         yield look
 
 
 def build_main_page() -> None:
     from . import advisor_page, knowledge_page, recommend_page, runs_page, settings_page
+    from .new import style as new_style
 
     state = AppState()
-    with frame() as look:
+    state.new = settings.get().ui == "new"
+    ui.add_css(new_style.css())  # scoped to body.rz-new: it changes nothing while the page is in the old look
+    ui.add_head_html(new_style.head_html(state.new))
+    try:
+        _pages[ui.context.client.id] = state
+        # on_delete, not on_disconnect: a page that lost its connection for a moment comes back as the same client
+        ui.context.client.on_delete(lambda cid=ui.context.client.id: _pages.pop(cid, None))
+    except Exception:  # noqa: BLE001  (no client: a test that builds a page by hand)
+        pass
+    rail_slot = ui.element("div").classes("rz-new-only")  # the new look's rail and top bar, built on first use
+
+    def switch(new: bool) -> None:
+        switch_look(state, new, rail_slot)
+
+    with frame(switch) as look:
         state.look = look
         if not settings.get().look_chosen:
             from .theme import choose_look
             ui.timer(0.3, lambda: choose_look(look), once=True)
-        with ui.tabs().classes("rz-tabs w-full").props("align=left dense no-caps") as tabs:
+        with ui.tabs().classes("rz-tabs w-full rz-old-only").props("align=left dense no-caps") as tabs:
             for key, label, icon in TABS:
                 ui.tab(key, label=label, icon=icon)
         state.tabs = tabs
@@ -630,6 +698,65 @@ def build_main_page() -> None:
                         waiting[key] = lambda panel=panel: _build_into(panel, knowledge_page.build, state)
                     else:
                         builders[key](state)
+    if state.new:
+        build_new(state, rail_slot)
+
+
+def switch_look(state: AppState, new: bool, rail_slot: Any = None, save: bool = True) -> None:
+    """Switch this page between the old and the new look, in place: the tabs and everything on them stay. The choice
+    is saved, so other browser tabs and the next start open in it (other open tabs switch at their next load)."""
+    if new and not state.new_built:
+        build_new(state, rail_slot)
+    state.new = new
+    if save:
+        s = settings.get()
+        s.ui = "new" if new else "old"
+        if new and state.run is not None:  # the old look keeps no list: start it with the run that is open
+            from .new.frame import remember_run
+            remember_run(str(state.run.path))
+        settings.save_quietly()
+    ui.run_javascript(f"window.rzLook && window.rzLook({'true' if new else 'false'})")
+    if state.frame is not None:
+        state.frame.shown(new)
+
+
+def build_new(state: AppState, rail_slot: Any) -> None:
+    """Build the new look's parts once: the rail and every page's header and extras (the hooks of new_part)."""
+    if state.new_built:
+        return
+    from .new.frame import NewFrame
+    state.new_built = True
+    state.frame = NewFrame(state, lambda new: switch_look(state, new, rail_slot))
+    with rail_slot:
+        state.frame.build()
+    for hook in list(state.new_hooks):
+        try:
+            hook()
+        except Exception:  # noqa: BLE001  (one page's extras must not stop the others)
+            log.exception("building a part of the new look failed")
+
+
+def scroll_to(anchor: str) -> None:
+    """Scroll the page to the element with this id (a section's anchor)."""
+    ui.run_javascript(f"document.getElementById({anchor!r})?.scrollIntoView({{behavior: 'smooth', block: 'start'}})")
+
+
+def new_part(state: AppState, build: Callable[[], None], classes: str = "w-full") -> ui.element:
+    """A place for a part of the new look (a page header, an empty state): an empty element now, filled by `build` once
+    the page is in the new look (at once when it already is). Hidden in the old look."""
+    slot = ui.element("div").classes(f"rz-new-only {classes}")
+
+    def fill() -> None:
+        if slot.is_deleted:
+            return
+        with slot:
+            build()
+
+    if state.new_built:
+        fill()
+    else:
+        state.new_hooks.append(fill)
+    return slot
 
 
 def _build_into(panel: ui.element, build: Callable[[AppState], None], state: AppState) -> None:
@@ -637,12 +764,27 @@ def _build_into(panel: ui.element, build: Callable[[AppState], None], state: App
         build(state)
 
 
-def section(title: str, icon: str, subtitle: str = "") -> ui.card:
-    """A titled card; use as a context manager."""
-    card = ui.card().classes("rulz-card w-full gap-3 p-3.5")
+def section(title: str, icon: str, subtitle: str = "", step: int | None = None, view: str = "",
+            anchor: str = "") -> ui.card:
+    """A titled card; use as a context manager. Its icon is Material in the old look and Lucide in the new one; `step`
+    numbers it as a step of a form in the new look; `view` is the view tab of the Runs tab it shows on; `anchor` is
+    its element id, for a link that scrolls to it."""
+    from .new.icons import SECTION_ICONS, SECTION_TINTS, svg
+    card = ui.card().classes("rulz-card w-full gap-3 p-3.5" + (f" rz-v-{view}" if view else "")
+                             + (" rz-anchor" if anchor else ""))
+    if anchor:
+        card.props(f"id={anchor}")
     with card:
         with ui.row().classes("items-center gap-3 no-wrap w-full"):
-            ui.icon(icon).classes("rz-sec-icon")
+            lucide = SECTION_ICONS.get(icon)
+            if lucide:
+                ui.icon(icon).classes("rz-sec-icon rz-old-only")
+                ui.html(svg(lucide, 24), sanitize=False)\
+                    .classes(f"rz-sec-icon rz-new-only rz-tint-{SECTION_TINTS.get(lucide, 'neutral')}")
+            else:
+                ui.icon(icon).classes("rz-sec-icon")
+            if step is not None:
+                ui.label(str(step)).classes("rz-step-no rz-new-only").props(f'aria-label="Step {step}"')
             with ui.column().classes("gap-0 min-w-0"):
                 ui.label(title).classes("rz-title")
                 if subtitle:
@@ -670,33 +812,34 @@ def settings_table(rows: list[tuple]) -> None:
     carry two more items: a small muted line under the why, and the job of the run the value was copied from (then the
     confidence column shows the "Your run" chip instead of a rating), then a third: {"on_click": fn} for a "Race these"
     button under the why, or {"blocked": text} for the same button switched off with the reason in words."""
-    with ui.element("table").classes("rz-set-table"):
-        with ui.element("thead"):
-            with ui.element("tr"):
+    # the roles are said out loud because the new look lays the rows out as a grid in a narrow card (CSS)
+    with ui.element("table").classes("rz-set-table rz-rows-table").props("role=table"):
+        with ui.element("thead").props("role=rowgroup"):
+            with ui.element("tr").props("role=row"):
                 for head in ("Setting", "Value", "Why", "Confidence", "Sources"):
-                    with ui.element("th"):
+                    with ui.element("th").props("role=columnheader"):
                         ui.label(head)
-        with ui.element("tbody"):
+        with ui.element("tbody").props("role=rowgroup"):
             for key, value, why, conf, sources, *extra in rows:
                 note = extra[0] if extra else None
                 run_job = extra[1] if len(extra) > 1 else None
                 race = extra[2] if len(extra) > 2 else None
-                with ui.element("tr"):
+                with ui.element("tr").props("role=row"):
                     for css, text in (("key", key), ("val", value)):
-                        with ui.element("td").classes(css):
+                        with ui.element("td").classes(css).props("role=cell"):
                             ui.label(text)
-                    with ui.element("td").classes("why"):
+                    with ui.element("td").classes("why").props("role=cell"):
                         ui.label(why)
                         if note:
                             ui.label(note).classes("text-xs rulz-muted")
                         if race:
                             race_button(race)
-                    with ui.element("td"):
+                    with ui.element("td").classes("conf").props("role=cell"):
                         if run_job is not None:
                             your_run_chip(run_job)
                         else:
                             conf_chip(conf)
-                    with ui.element("td").classes("src"):
+                    with ui.element("td").classes("src").props("role=cell"):
                         ui.label(sources)
 
 

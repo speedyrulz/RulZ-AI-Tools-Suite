@@ -32,7 +32,7 @@ apps/RulZ-AI-Trainer-Optimizer/
   README.md  LICENSE  LOGO-NOTICE.md  pyproject.toml  requirements.txt
   start-windows.bat  start-linux.sh
   assets/icon.png  assets/icon.ico
-  docs/DESIGN.md
+  docs/DESIGN.md  docs/new-ui-plan.md  THIRD_PARTY_NOTICES.md
   knowledge/                     # the knowledge base, data only (see "Knowledge base")
     general.yaml
     models/<arch>.yaml           # one per RulZ AI Trainer arch

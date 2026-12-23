@@ -48,6 +48,23 @@ right.
 
 The app has five tabs: **Recommend**, **Runs**, **Ask AI**, **Knowledge** and **Settings**.
 
+## The new look (preview)
+
+Click **Try the new UI** at the top right to switch to the new RulZ look, and **Settings ▸ Appearance ▸ Back to the old
+UI** to go back. The page is not reloaded, so your recommendation, the open run and your ticks stay. The old look is the
+default. Other open browser tabs change the next time you load them.
+
+![Recommend in the new look](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/trainer-optimizer/repo/docs/screenshots/08-new-look.png)
+
+| Part | What it does |
+| --- | --- |
+| Rail | **Recommend**, **Runs**, **Ask AI** and **Knowledge** instead of tabs, with the light / dark button and **Settings** at its foot. On a phone it is a bar at the bottom. |
+| Recent runs | The last five runs you opened. Click one to open it. |
+| Running card | What the page is waiting for: a scan, a dataset check, an AI question or a queue. Click it to go there. |
+| Trainer card | Whether RulZ AI Trainer is found, its version, and whether its WebUI is running. |
+| Runs | Three views, **Overview**, **Samples** and **Fix it**. **Find runs** opens a panel at the right. |
+| Page size | **Settings ▸ Appearance**: 75 to 110 %, 90 % at first, kept per browser. |
+
 ## Settings
 
 Where RulZ AI Trainer is installed, which AI helper to ask, and where exports go. None of it is needed to read the Knowledge tab or get a recommendation.

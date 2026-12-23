@@ -16,6 +16,27 @@ def build(state: AppState) -> None:
     knowledge, kerr = common.get_knowledge()
     cfg = settings.get()
     found = advisor.available()
+    head: dict[str, Any] = {}
+
+    def build_head() -> None:
+        from .new.frame import head as page_head
+        _title, head["line"], _actions = page_head("Ask AI", "")
+        show_head()
+
+    def show_head() -> None:
+        from .new.frame import set_line
+        if "provider" not in head:
+            return
+        p = head["provider"].value
+        if p in advisor.PROVIDERS:
+            model = (head["model"].value or "").strip()
+            text = advisor.PROVIDER_LABELS[p] + (f" · {model}" if model else "") \
+                + ("" if found.get(p) else " · not installed")
+        else:
+            text = "No provider chosen"
+        set_line(head.get("line"), text + " · runs read-only in an empty temporary folder")
+
+    common.new_part(state, build_head)
 
     with common.section("Ask an AI", "psychology",
                         "Sends the knowledge for your model and your own results to a coding assistant on this PC. "
@@ -48,6 +69,10 @@ def build(state: AppState) -> None:
 
         provider.on_value_change(lambda e: fill_model(e.value))
         state.on_settings_saved.append(settings_saved)
+        head.update(provider=provider, model=model_in)
+        provider.on_value_change(lambda _: show_head())
+        model_in.on_value_change(lambda _: show_head())
+        show_head()
         status = ui.label("").classes("text-xs rulz-muted")
 
         def show_status() -> None:
