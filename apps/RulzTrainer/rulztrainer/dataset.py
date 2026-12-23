@@ -17,28 +17,13 @@ from PIL import Image, ImageOps
 from safetensors.torch import load_file
 
 from .archs import get_arch
-from .atomic import save_safetensors
+from .atomic import save_safetensors, writing
 from .config import AUDIO_EXTS, VIDEO_EXTS, TrainConfig
 from .caption_text import read_caption_text
-from .pictures import file_colour_tag, file_has_alpha, has_alpha, to_rgb
+from .pictures import AVIF_EXTS, SKIP_DIRS, colour_tag, file_colour_tag, file_has_alpha, has_alpha, skipped, to_rgb  # noqa: F401
 
 log = logging.getLogger("rulztrainer")
-IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
-SKIP_DIRS = {".rulz_cache", "excluded_by_look"}  # folders inside a dataset that never train (cache, look filter)
-
-
-def skipped(path: Path, root: Path | None = None) -> bool:
-    """True for a file that never trains, below `root` when given: one inside SKIP_DIRS, and any hidden file or
-    folder (a name starting with "."): a NAS's .thumbnails or .@__thumb, a tool's own cache, macOS's ._ copies.
-    (OneTrainer skips hidden folders too, #1303.) Without a root only SKIP_DIRS count, as the dataset's own parent
-    folders may be hidden."""
-    if root is None:
-        return any(p in SKIP_DIRS for p in path.parts)
-    try:
-        parts = path.relative_to(root).parts
-    except ValueError:
-        return any(p in SKIP_DIRS for p in path.parts)
-    return any(p in SKIP_DIRS or p.startswith(".") for p in parts)
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"} | AVIF_EXTS  # .avif where Pillow reads it
 
 
 @dataclass
@@ -85,6 +70,12 @@ class Item:
     # the sound's loss trains. frames / latent_frames are the clip length it was fitted to (h3/audio.recording_frames)
     audio_only: bool = False
     audio_seconds: float = 0.0  # a recording: the seconds of the file that train
+    # smaller latents on high-noise steps (high_noise.attach, only with high_noise_downscale): the same picture scaled
+    # down to small_width x small_height and cached beside its latent (and its flipped one); None: the item has none
+    small_latent_path: Path | None = None
+    small_latent_flip_path: Path | None = None
+    small_width: int = 0
+    small_height: int = 0
 
     def all_text_paths(self) -> set[str]:
         """Every cached text this picture can train on (caption dropout's aside)."""
@@ -165,6 +156,10 @@ def describe_sides(cfg: TrainConfig) -> str:
     return ", ".join(f"{side_to_mp(s):g} MP" for s in cfg.training_sides())
 
 
+# the text chunks that can carry an Orientation: ImageMagick's raw EXIF profile and XMP's tiff:Orientation
+PNG_ORIENTATION_TEXT = (b"Raw profile type exif", b"Raw profile type APP1", b"XML:com.adobe.xmp")
+
+
 def png_has_exif_chunk(path) -> bool:
     """True when a PNG file has an eXIf chunk ahead of its first IDAT (only the chunk headers are read, the pixel data
     is skipped). Pillow's open() reads eXIf only up to the first IDAT (a later one only after load()), so this is
@@ -184,13 +179,42 @@ def png_has_exif_chunk(path) -> bool:
                     return True
                 if kind in (b"IDAT", b"IEND"):
                     return False
-                if kind in (b"tEXt", b"zTXt", b"iTXt"):  # ImageMagick's raw EXIF profile and XMP's tiff:Orientation
+                if kind in (b"tEXt", b"zTXt", b"iTXt"):
                     keyword = f.read(min(n, 80)).split(b"\0", 1)[0]
-                    if keyword in (b"Raw profile type exif", b"Raw profile type APP1", b"XML:com.adobe.xmp"):
+                    if keyword in PNG_ORIENTATION_TEXT:
                         return True
                     f.seek(n - min(n, 80) + 4, 1)
                     continue
                 f.seek(n + 4, 1)  # data + crc
+    except OSError:
+        return True
+
+
+def png_late_orientation(path) -> bool:
+    """True when a PNG file has an eXIf chunk, or a text chunk that can carry an Orientation, after its pixel data:
+    Pillow finds it only by decoding the picture. Reads the chunk headers up to the end of the file. Odd or cut-off
+    files: True (Pillow decides)."""
+    try:
+        with open(path, "rb") as f:
+            if f.read(8) != b"\x89PNG\r\n\x1a\n":
+                return True
+            pixels = False
+            while True:
+                head = f.read(8)
+                if len(head) < 8:
+                    return True
+                n, kind = int.from_bytes(head[:4], "big"), head[4:]
+                if kind == b"IEND":
+                    return False
+                pixels = pixels or kind == b"IDAT"
+                if pixels and kind == b"eXIf":
+                    return True
+                read = 0
+                if pixels and kind in (b"tEXt", b"zTXt", b"iTXt"):
+                    read = min(n, 80)
+                    if f.read(read).split(b"\0", 1)[0] in PNG_ORIENTATION_TEXT:
+                        return True
+                f.seek(n - read + 4, 1)  # data + crc
     except OSError:
         return True
 
@@ -207,14 +231,29 @@ def exif_orientation(im, path=None) -> int:
         return 1
 
 
+def _upright(im: Image.Image, path: Path) -> tuple[int, int, bool]:
+    w, h = im.size
+    if exif_orientation(im, path) in (5, 6, 7, 8):  # Orientation: the rotations by 90 degrees
+        w, h = h, w
+    return w, h, has_alpha(im)
+
+
 def upright_header(path: Path) -> tuple[int, int, bool]:
     """(width, height, transparent?) as ImageOps.exif_transpose turns the picture, from the header alone: transposing
     decodes the whole image, which a scan of every training photo at every start does not need."""
     with Image.open(path) as im:
-        w, h = im.size
-        if exif_orientation(im, path) in (5, 6, 7, 8):  # Orientation: the rotations by 90 degrees
-            w, h = h, w
-        return w, h, has_alpha(im)
+        return _upright(im, path)
+
+
+def scan_header(path: Path) -> tuple[int, int, bool, str | None]:
+    """upright_header() and file_colour_tag() from one open of the file. The colour tag is None when only that could
+    not be read: file_colour_tag() then says why."""
+    with Image.open(path) as im:
+        try:
+            colour = colour_tag(im)  # first: a PNG's Orientation may take a decode, which can add to what is read here
+        except Exception:  # noqa: BLE001
+            colour = None
+        return *_upright(im, path), colour
 
 
 def upright_size(path: Path) -> tuple[int, int]:
@@ -236,9 +275,51 @@ def latent_key(path: Path, transparent: bool | None = None, colour: str | None =
     return _file_key(path) + ("|on-white" if transparent else "") + colour
 
 
-def load_image_fit(path: Path, w: int, h: int, src_box=None) -> Image.Image:
+def upright_picture(path: Path) -> Image.Image:
     img = Image.open(path)
-    img = to_rgb(ImageOps.exif_transpose(img))
+    return to_rgb(ImageOps.exif_transpose(img))
+
+
+class UprightPictures:
+    """upright_picture() for a list of files read in about this order, each decoded once for its neighbouring uses (a
+    picture at several training resolutions, its face and bust crops): one decode of a phone photo takes longer than
+    the fitting. A picture is kept only while a later use of it is left, and at most KEEP of them; get() may be called
+    from several threads. The pictures are shared: read them, do not change them."""
+
+    KEEP = 3
+
+    def __init__(self, paths):
+        import threading
+        from collections import Counter, OrderedDict
+
+        self.left = Counter(str(p) for p in paths)
+        self.held: OrderedDict = OrderedDict()  # path -> Future
+        self.lock = threading.Lock()
+
+    def get(self, path: Path) -> Image.Image:
+        from concurrent.futures import Future
+
+        key = str(path)
+        with self.lock:
+            self.left[key] -= 1
+            fut = self.held.pop(key, None)
+            mine = fut is None
+            if mine:
+                fut = Future()
+            if self.left[key] > 0:
+                self.held[key] = fut  # the latest used last
+                while len(self.held) > self.KEEP:
+                    self.held.popitem(last=False)
+        if mine:
+            try:
+                fut.set_result(upright_picture(path))
+            except BaseException as e:  # noqa: BLE001  (each use raises it, as each decode would)
+                fut.set_exception(e)
+        return fut.result()
+
+
+def load_image_fit(path: Path, w: int, h: int, src_box=None, pictures: UprightPictures | None = None) -> Image.Image:
+    img = upright_picture(path) if pictures is None else pictures.get(path)
     if src_box is not None:
         img = img.crop(tuple(int(round(v)) for v in src_box))
     return ImageOps.fit(img, (w, h), method=Image.Resampling.LANCZOS, centering=(0.5, 0.5))
@@ -399,7 +480,7 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
                 ref = matches[0]
                 used.add(ref)
             try:
-                w, h, transparent = upright_header(p)
+                w, h, transparent, colour = scan_header(p)
             except Exception as e:  # noqa: BLE001
                 log.warning("Skipping unreadable image %s: %s", p, e)
                 continue
@@ -407,7 +488,8 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
             if ref:
                 rw, rh = upright_size(ref)
                 aspect_mismatch += abs((rw / rh) / (w / h) - 1) > 0.02
-            colour = file_colour_tag(p)
+            if colour is None:
+                colour = file_colour_tag(p)
             captions = read_captions(p, cfg, spec.trigger or cfg.trigger_word, edit=ref is not None)
             caption, alts = captions[0], captions[1:]
             if folder:
@@ -655,7 +737,7 @@ def scan_reg(cfg: TrainConfig) -> list[Item]:
         if p.suffix.lower() not in IMAGE_EXTS:
             continue
         try:
-            w, h, transparent = upright_header(p)
+            w, h, transparent, colour = scan_header(p)
         except Exception as e:  # noqa: BLE001
             log.warning("Skipping unreadable regularisation image %s: %s", p, e)
             continue
@@ -676,7 +758,8 @@ def scan_reg(cfg: TrainConfig) -> list[Item]:
             caption = read_caption(p, cfg, "")
             if any(t in caption.lower() for t in triggers):
                 triggered.append(p)
-        colour = file_colour_tag(p)
+        if colour is None:
+            colour = file_colour_tag(p)
         n_images += 1
         seen: set[tuple[int, int]] = set()
         for side in sides:
@@ -1012,6 +1095,62 @@ def conditions_missing(it: Item, cfg: TrainConfig, arch=None) -> bool:
     return any(not condition_path(p).exists() for p in paths)
 
 
+def wants_features(arch, cfg: TrainConfig) -> bool:
+    """The run's loss reads features of the real pictures (Ostris MGIT's decoded-picture loss), cached beside their
+    latents."""
+    wants = getattr(arch, "wants_features", None)  # (a stand-in arch has none)
+    return bool(wants(cfg)) if wants is not None else False
+
+
+def features_missing(it: Item, cfg: TrainConfig, arch=None) -> bool:
+    """An item whose cached picture features (or its flipped picture's) are not there yet, in a run that reads them."""
+    arch = arch if arch is not None else get_arch(cfg)
+    if not wants_features(arch, cfg):
+        return False
+    paths = [it.latent_path] + ([it.latent_flip_path] if it.latent_flip_path else [])
+    return any(not arch.feature_path(p).exists() for p in paths)
+
+
+LATENT_STAMP = "made_by{tag}.txt"  # in a latents folder: Arch.latent_fingerprint of what made its <tag> latents
+
+
+def drop_other_latents(items: list[Item], tag: str, fingerprint: str) -> int:
+    """Every latents folder these items use holds latents of one encoder only, for a family whose encoder ships inside
+    its checkpoint (Ostris MGIT's image tokenizer: the same picture is other codes to another one, and training on those
+    would run without an error and teach nonsense). A folder whose stamp names another encoder, or holds such latents
+    and no stamp, loses them (the cache alone: <stem><tag>.safetensors), and the caching makes them again. The whole
+    folder is cleared, not these items' files: another resolution's old latents must not pass for new ones later. The
+    stamp is written last, so an interrupted run finds the rest still to clear. Returns the files removed."""
+    removed = 0
+    for folder in sorted({it.latent_path.parent for it in items}):
+        stamp = folder / LATENT_STAMP.format(tag=tag)
+        try:
+            made_by = stamp.read_text(encoding="utf-8").strip()
+        except OSError:
+            made_by = ""
+        if made_by == fingerprint:
+            continue
+        old = sorted(folder.glob(f"*{tag}.safetensors")) if folder.is_dir() else []
+        if old:
+            log.warning("Dataset cache %s: its %d cached pictures were encoded by another image tokenizer (%s, this "
+                        "model's is %s): they are encoded again", folder, len(old), made_by or "not recorded",
+                        fingerprint)
+        for p in old:
+            p.unlink(missing_ok=True)
+        removed += len(old)
+        folder.mkdir(parents=True, exist_ok=True)
+        with writing(stamp) as tmp:
+            Path(tmp).write_text(fingerprint + "\n", encoding="utf-8")
+    return removed
+
+
+def small_missing(it: Item) -> bool:
+    """An item whose small latent (or its flipped one; high_noise_downscale) is not cached yet."""
+    from .high_noise import small_missing as missing
+
+    return missing(it)
+
+
 def audio_missing(it: Item) -> bool:
     """A clip whose sound sits in a side file of its own (MiniMax H3) and that file is not there yet."""
     return it.audio_path is not None and it.audio_path != it.latent_path and not it.audio_path.exists()
@@ -1024,15 +1163,17 @@ def video_missing(it: Item, cfg: TrainConfig, arch=None) -> bool:
     return bool(cfg.recache or not it.latent_path.exists()
                 or (it.latent_flip_path and not it.latent_flip_path.exists())
                 or (it.ref_latent_path and not it.ref_latent_path.exists())
-                or conditions_missing(it, cfg, arch if arch is not None else get_arch(cfg)))
+                or small_missing(it)
+                or conditions_missing(it, cfg, arch if arch is not None else get_arch(cfg))
+                or features_missing(it, cfg, arch))
 
 
 def latents_todo(items: list[Item], cfg: TrainConfig) -> list[Item]:
     arch = get_arch(cfg)
     return [it for it in items if cfg.recache or not it.latent_path.exists()
             or (it.latent_flip_path and not it.latent_flip_path.exists())
-            or (it.ref_latent_path and not it.ref_latent_path.exists())
-            or conditions_missing(it, cfg, arch) or audio_missing(it)]
+            or (it.ref_latent_path and not it.ref_latent_path.exists()) or small_missing(it)
+            or conditions_missing(it, cfg, arch) or audio_missing(it) or features_missing(it, cfg, arch)]
 
 
 def cache_latents(items: list[Item], cfg: TrainConfig, vae, progress=None, vaes: list | None = None) -> None:
@@ -1046,6 +1187,8 @@ def cache_latents(items: list[Item], cfg: TrainConfig, vae, progress=None, vaes:
     log.info("Caching latents: %d of %d images need encoding%s", len(todo), len(items),
              f" (split across {', '.join(str(d) for _, d in workers)})" if len(workers) > 1 else "")
 
+    pictures = UprightPictures(it.image for it in todo if it.frames <= 1 and not it.audio_only)
+
     def prepare(it):
         if it.audio_only or not video_missing(it, cfg, arch):  # a recording has no picture; a clip may need its sound only
             return None
@@ -1053,7 +1196,7 @@ def cache_latents(items: list[Item], cfg: TrainConfig, vae, progress=None, vaes:
             return load_clip_fit(it.image, it.frames, it.width, it.height, cfg, arch.video_fps,
                                  sound=bool(getattr(it, "has_audio", False)))
         try:
-            img = load_image_fit(it.image, it.width, it.height, it.src_box)
+            img = load_image_fit(it.image, it.width, it.height, it.src_box, pictures)
         except OSError as e:  # a truncated file passes the header scan and fails here, inside a worker thread
             raise OSError(f"The picture {it.image} cannot be read ({e}): remove or replace it, then start again") from e
         return torch.from_numpy(np.asarray(img).copy()).permute(2, 0, 1).float() / 127.5 - 1.0
@@ -1077,6 +1220,18 @@ def cache_latents(items: list[Item], cfg: TrainConfig, vae, progress=None, vaes:
             cond = cond.squeeze(1)  # a picture: [20, h, w], as its latent is [16, h, w]
         save_safetensors({"condition": cond.contiguous()}, condition_path(path))
 
+    # a family whose loss reads the real picture's features: one extractor per GPU, only for the length of the caching
+    feats = wants_features(arch, cfg)
+    extractors = {}
+    if feats and any(cfg.recache or features_missing(it, cfg, arch) for it in todo):
+        extractors = {str(d): arch.feature_extractor(cfg, d) for _, d in workers}
+
+    def features(worker, t, path):
+        """The picture's features beside its latent (Arch.feature_path), for the loss to compare the decoded guess
+        with."""
+        got = extractors[str(worker[1])](t.unsqueeze(0))[0]
+        save_safetensors({"features": got.cpu().contiguous()}, arch.feature_path(path))
+
     @torch.no_grad()
     def encode(worker, i):
         v = worker[0]
@@ -1097,13 +1252,25 @@ def cache_latents(items: list[Item], cfg: TrainConfig, vae, progress=None, vaes:
             # start picture), and alone when only it is missing (a T2V cache of the same latents has none)
             if i2v and (wrote or not condition_path(it.latent_path).exists()):
                 condition(v, t, it.latent_path)
+            # (a picture's features do not depend on what made its latent: only a missing file is written)
+            if feats and (cfg.recache or not arch.feature_path(it.latent_path).exists()):
+                features(worker, t, it.latent_path)
             if it.latent_flip_path:
-                wrote_flip = cfg.recache or not it.latent_flip_path.exists() or not i2v
+                wrote_flip = cfg.recache or not it.latent_flip_path.exists() or not (i2v or feats)
                 if wrote_flip:  # (re-encoded as before for the others)
                     lat_f = enc(v, t.flip(-1))
                     save_safetensors({"latent": lat_f.contiguous()}, it.latent_flip_path)
                 if i2v and (wrote_flip or not condition_path(it.latent_flip_path).exists()):
                     condition(v, t.flip(-1), it.latent_flip_path)
+                if feats and (cfg.recache or not arch.feature_path(it.latent_flip_path).exists()):
+                    features(worker, t.flip(-1), it.latent_flip_path)
+            if it.small_latent_path is not None:  # high_noise_downscale: the picture scaled down in pixel space, encoded
+                from .high_noise import downscale_pixels  # (a missing flipped one alone is made too)
+
+                for path, flip in ((it.small_latent_path, False), (it.small_latent_flip_path, True)):
+                    if path is not None and (cfg.recache or not path.exists()):
+                        small = downscale_pixels(t.flip(-1) if flip else t, it.small_width, it.small_height)
+                        save_safetensors({"latent": enc(v, small).contiguous()}, path)
             if it.ref_latent_path and (cfg.recache or not it.ref_latent_path.exists()):
                 img = load_image_fit(it.ref, it.width, it.height)
                 ref_tensor = torch.from_numpy(np.asarray(img).copy()).permute(2, 0, 1).float() / 127.5 - 1.0
@@ -1313,10 +1480,16 @@ def text_cache_path(cfg: TrainConfig, prompt: str) -> Path:
         length = 512  # the adapter's weights (Anima Turbo's adapter is not Base's: anima.loading.text_cache_tag)
     if arch in ("ltx2", "ltx25"):  # always 1024 Gemma tokens (the connectors' registers need them all)
         length = 1024
+    if arch == "ostris_mgit":  # a prompt is cut at 256 of its own tokens, the length the model was trained at: a higher
+        length = min(int(length), 256)  # max_token_length changes nothing (mgit.loading.MAX_TOKENS), a lower one cuts
     if arch == "sdxl":
         tag += _sdxl_text_tag(cfg)
     if arch == "anima":
         from .anima.loading import text_cache_tag
+
+        tag += text_cache_tag(cfg)
+    if arch == "ostris_mgit":  # the cache holds rows of the checkpoint's own word table, and its releases will differ
+        from .mgit.loading import text_cache_tag
 
         tag += text_cache_tag(cfg)
     return cfg.resolved_cache_dir() / "text" / f"{_hash(prompt)}_{length}{tag}.safetensors"
@@ -1581,8 +1754,10 @@ class LoadedBatch(tuple):
     """(latents, embeds, mask, regions), with the edit batch's reference latents (ref_latents), a batch with sound's
     audio latents [B, t, 128] (LTX) or rows [B, 2 * A, 32] (MiniMax H3) (audio; None for a batch without sound) and an
     image-to-video family's first-frame conditions [B, 20, T, h, w] (pictures [B, 20, h, w]; condition, None for the
-    others) as attributes. audio_only: the batch is sound recordings (its latents are zeros, only the sound's loss
-    trains)."""
+    others; Ostris MGIT's picture features [B, patches, dim] ride there too) as attributes. audio_only: the batch is
+    sound recordings (its latents are zeros, only the sound's loss trains). small_latents: with load_batch(small=True),
+    the batch's small latents [B, C, h', w'] (high_noise_downscale; the same flip as the latents), None when any
+    picture of the batch has none."""
 
     def __new__(cls, values, ref_latents=None, audio=None, condition=None, audio_only=False):
         result = super().__new__(cls, values)
@@ -1590,16 +1765,18 @@ class LoadedBatch(tuple):
         result.audio = audio
         result.condition = condition
         result.audio_only = audio_only
+        result.small_latents = None
         result.loss_mask = None  # [B, 1, h, w] (load_batch: LoRA Isolation's pairs), None for a batch without one
         return result
 
 
-def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random):
+def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random, small: bool = False):
     """Returns latents [B,128,h,w], embeds [B,S,4096], mask [B,S], regions (RegionBatch | None). A batch of video clips
     gives latents [B, C, T, h, w] and no regions (the face and region features read pictures).
 
     Only this function knows whether the flipped latent was picked, so it flips the region map (and mirrors
-    its landmarks) to match."""
+    its landmarks) to match. small (the training loop, with high_noise_downscale on): also loads each picture's small
+    latent, of the same flip, into .small_latents (None when any picture has none: a clip, an edit pair ...)."""
     if batch and any(it.ref is not None for it in batch) and not all(it.ref is not None for it in batch):
         raise ValueError("A batch cannot mix items with and without reference images")
     sound = [bool(getattr(it, "has_audio", False)) for it in batch]
@@ -1614,8 +1791,14 @@ def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random):
     pad_embeds = arch.pad_embeds
 
     latents, rows, maps, paths, audio, conds = [], [], [], [], [], []
+    smalls: list = []  # high_noise_downscale: the small latents (cleared below when a picture has none)
+    want_small = small and float(getattr(cfg, "high_noise_downscale", 0.0) or 0.0) > 0
     i2v = wants_condition(arch)
+    feats = wants_features(arch, cfg)
     empty = dropout_text_path(cfg)
+    # datasets with a trigger of their own: another subject than the run's trigger word, which a dropped caption trains
+    others = {str(Path(s.path)) for s in cfg.dataset_specs() if s.trigger and s.trigger != cfg.trigger_word} \
+        if cfg.caption_dropout > 0 and cfg.caption_dropout_keep_trigger and cfg.trigger_word else set()
     # (a family whose latent cell is not the region maps' 16 px gets none: LTX-2.3, whose features on them are refused)
     want_regions = (cfg.wants_regions() and not any(it.frames > 1 for it in batch)
                     and getattr(arch, "region_maps", True))
@@ -1630,12 +1813,27 @@ def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random):
                                        it.height // 16, it.width // 16))
         else:
             latents.append(cached["latent"])
+        if want_small:  # the small twin of the latent picked (the flipped picture has its own)
+            spath = (it.small_latent_flip_path if flipped else it.small_latent_path) if it.small_latent_path else None
+            if spath is None:
+                want_small = False
+            elif not spath.exists():
+                raise ValueError(f"The small latent of {it.image} is not cached ({spath.name}): start the run again "
+                                 "to cache it (high_noise_downscale)")
+            else:
+                smalls.append(load_file(str(spath))["latent"])
         if i2v:  # the start picture of the latent picked (a flipped latent has its flipped condition)
             cpath = condition_path(path)
             if not cpath.exists():
                 raise ValueError(f"The first-frame condition of {it.image} is not cached ({cpath.name}): start the run "
                                  "again to cache it")
             conds.append(load_file(str(cpath))["condition"])
+        if feats:  # the real picture's features for the loss, of the latent picked (the flipped picture has its own)
+            fpath = arch.feature_path(path)
+            if not fpath.exists():
+                raise ValueError(f"The cached picture features of {it.image} are missing ({fpath.name}): start the run "
+                                 "again to cache them")
+            conds.append(load_file(str(fpath))["features"])
         if getattr(it, "audio_only", False):
             if "audio" not in cached:
                 raise ValueError(f"The cached sound of {it.image} holds no audio: recache (recache: true)")
@@ -1654,8 +1852,9 @@ def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random):
                 raise ValueError(f"The cached latents of {it.image} hold no audio: recache (recache: true)")
             audio.append(stored["audio"])
         # a regularisation picture keeps its caption: a dropped one trains on the trigger word alone
-        # (caption_dropout_keep_trigger), which would teach the trigger that picture
-        drop = cfg.caption_dropout > 0 and not it.reg and rng.random() < cfg.caption_dropout
+        # (caption_dropout_keep_trigger), which would teach the trigger that picture; so does one of another subject
+        drop = cfg.caption_dropout > 0 and not it.reg and rng.random() < cfg.caption_dropout \
+            and it.dataset not in others
         tp = empty if drop else it.text_path
         alts = getattr(it, "alt_text_paths", None)
         if alts and not drop:  # caption_lines: one of the picture's lines, drawn from the run's generator
@@ -1678,4 +1877,6 @@ def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random):
     out = LoadedBatch((torch.stack(latents), embeds, mask, regions), refs, torch.stack(audio) if audio else None,
                       torch.stack(conds) if conds else None, audio_only=bool(batch) and all(only))
     out.loss_mask = batch_loss_mask(batch)
+    if want_small and len(smalls) == len(batch):
+        out.small_latents = torch.stack(smalls)
     return out

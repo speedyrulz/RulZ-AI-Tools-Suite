@@ -1,6 +1,7 @@
 // Checks a built graph against one server's object info and model lists. Literal values only: links are not
 // followed or type-checked (ComfyUI does that); a link input only has to name an input the node has.
 import type { ApiGraph, RecipeCheck } from '@shared/types'
+import { slashed } from '../comfy/modelNames'
 import { getInputSpecs, hasDynamicInputs, isDynamicType, isLink, type InputSpec } from './objectInfo'
 
 /** Loader input name -> the models folder its combo lists. */
@@ -19,11 +20,13 @@ const CLASS_MODEL_FOLDERS: Record<string, string> = {
   'UpscaleModelLoader.model_name': 'upscale_models'
 }
 
-/** Picture inputs of the edit recipes. The file is uploaded to the server's input folder just before the job is
- *  sent (as 'rulz-studio/<sha>.png'), so a server's file list cannot be checked against it; an empty value (the
- *  recipe as it stands, before the page fills it) is skipped too. Anything else still has to be in the list. */
+/** Picture and clip inputs of the edit and extend recipes. The file is uploaded to the server's input folder just
+ *  before the job is sent (as 'rulz-studio/<sha>.png' or '.mp4'), so a server's file list cannot be checked against
+ *  it; an empty value (the recipe as it stands, before the page fills it) is skipped too. Anything else still has to
+ *  be in the list. */
 function isUploadedInput(classType: string, input: string, value: unknown): boolean {
-  if (input !== 'image' || (classType !== 'LoadImage' && classType !== 'LoadImageMask')) return false
+  const picture = input === 'image' && (classType === 'LoadImage' || classType === 'LoadImageMask')
+  if (!picture && !(input === 'file' && classType === 'LoadVideo')) return false
   return value === '' || (typeof value === 'string' && value.startsWith('rulz-studio/'))
 }
 
@@ -87,7 +90,7 @@ export function checkGraph(
           continue
         }
         const list = modelLists[folder]
-        const known = list ? list.includes(value) : spec.options?.includes(value) === true
+        const known = (list ?? spec.options ?? []).some((o) => typeof o === 'string' && slashed(o) === slashed(value))
         const key = `${folder}\n${value}`
         if (!known && !seenModels.has(key)) {
           seenModels.add(key)

@@ -40,7 +40,7 @@ can ask an AI assistant on your PC for a second opinion.
 
 ![The same settings table in the light look](docs/screenshots/06-light.png)
 
-You need Python 3.10 or newer.
+You need Python 3.11 or newer.
 
 - **Windows**: double-click `start-windows.bat`. The first start makes a virtual environment and installs the
   dependencies (`nicegui`, `pyyaml`, `pillow`).
@@ -75,7 +75,7 @@ After you press **Recommend settings**, the Export panel writes a RulZ AI Traine
 | **Save YAML** | Writes `<export folder>/<job>.yaml`. Load it in the trainer WebUI with *Config file* -> Load. The default folder is the trainer's `configs` folder. If that file already exists, Save asks before replacing it (the default job name repeats, and a config you made by hand may sit there). |
 | **Validate** | Loads the file with the trainer's own `TrainConfig.load(...).validate()`, run with the trainer's own Python. |
 | **Queue locally** | Validates, then adds the run to the trainer's queue (`output/_queue.json`) through the trainer's own `TrainQueue`. **The queue only advances while the RulZ AI Trainer WebUI is running**, so open it with *Open RulZ AI Trainer*. |
-| **Queue on vast.ai** | Runs the trainer's `scripts/vast/rulz_fleet.py queue add` with your dataset folders as `--push`, so the dataset is copied to the instance and the config's paths point at the copy. The run starts on the first idle instance, but only while something is watching: the WebUI's Fleet tab, or `python scripts/vast/rulz_fleet.py daemon`. The instances the fleet knows are listed under the buttons. |
+| **Queue on vast.ai** | Runs the trainer's `scripts/vast/rulz_fleet.py queue add` with your dataset folders as `--push`, so the dataset is copied to the instance and the config's paths point at the copy. If the config names other local files, the app lists them and asks before uploading them. The run starts on the first idle instance, but only while something is watching: the WebUI's Fleet tab, or `python scripts/vast/rulz_fleet.py daemon`. The instances the fleet knows are listed under the buttons. |
 | **Open RulZ AI Trainer** | Starts `run_webui.bat` / `run_webui.sh` unless the WebUI already answers on port 7870. |
 
 This app writes the config YAML itself (flat trainer keys, written to a temporary file and moved into place). It
@@ -275,6 +275,26 @@ a plain line for each, plus one table of all models (Guess, Reported, Disputed, 
 thinnest first. Aim a test run at the gaps that teach most.
 
 The knowledge changes with the models. The Knowledge tab shows exactly what the recommendation used.
+
+**Community training logs (0.35.0).** The knowledge was checked against a large set of the training community's
+Discord logs (AI Toolkit, OneTrainer and banodoco, to December 2026) for character LoRAs and full fine-tunes on every
+model, and follows RulZ AI Trainer 4.147.0 and 4.148.0:
+
+- **Ideogram 4.6** has its own recipe now: rank 128, plain AdamW at 1e-5 (adamw8bit under 22 GB), 1024 px, 4000 to
+  7000 steps, after the community's best real-person runs and Ideogram's own recipe (AdamW8bit at 1e-4 burnt a
+  character quickly).
+- **Z-Image Base** trains at 2e-4 (Turbo keeps 1e-4) and about 100 steps per photo: many trainers found 1e-4 never
+  locked a face on Base.
+- **FLUX.2 Klein**: LoRA or LoKr 4 is now Disputed, with a race row for LoKr 4. **Qwen-Image 2.1**: the size-based
+  timestep shift is Disputed (two A/Bs favoured no shift), with a race row. **LTX-2.3** trains for 1000 to 3000
+  steps.
+- **MiniMax H3**: Ref2VA learned a face far better than FL2VA from the same data, so its comparison is Confirmed.
+  Photos teach the face and clips the voice.
+- New facts on every model (close-ups for marks and tattoos, no flip, abrupt overcooking) and on full fine-tunes
+  (plain bf16 weights lose small updates; fine-tune rates far below a LoRA's, FLUX.2 Klein at 1e-6 to 2e-6; extracted
+  LoRAs lose detail on a large fine-tune). The AI helper reads them.
+
+Every new value is a community report, not measured here: the chips say so.
 
 **Alpha and learning rate (0.3.6).** A plain LoRA's update is scaled by alpha / rank, so alpha only changes the
 effective learning rate. RulZ AI Trainer keeps alpha = rank (scale 1). OneTrainer's presets use rank 16, alpha 1 and

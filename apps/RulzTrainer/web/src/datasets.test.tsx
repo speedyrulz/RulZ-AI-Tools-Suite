@@ -621,10 +621,22 @@ describe('review fixes: the action row, dialogs and panel', () => {
   it('14: the folder box has a real label, and the side panel is a dialog that closes on Escape', async () => {
     const s = new Server()
     await mount(s, createElement(DatasetSidePanel, { path: 'D:/data/elena', onClose: () => { closed++ } }), () => document.querySelector('textarea') != null)
-    const panel = document.querySelector('aside.ds-sheet')!
+    const panel = document.querySelector('section.ds-sheet')!
     expect(panel.getAttribute('role')).toBe('dialog')
     await act(async () => { panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
     expect(closed).toBe(1)
+  })
+
+  it('15b: Save cache for reuse shows the saved cache and sends the switch', async () => {
+    const s = new Server()
+    s.datasets = [item({ source: 'hf', hf: { name: 'zip1', has_password: true, downloaded: true, link: 'https://huggingface.co/x/a.zip', save_cache: false, cache: { size: 3 * 1024 ** 3, commit: 'abc', saved: 1797465600 } } })]
+    s.handlers.push((m, p) => (m === 'PUT' && p.endsWith('/save_cache') ? { status: 200, body: { name: 'zip1', save_cache: true, cache: null } } : undefined))
+    await page(s)
+    expect(document.querySelector('[data-testid="saved-cache"]')?.textContent).toBe('Saved cache: 3.00 GB, 2026-12-17')
+    const box = document.querySelector<HTMLButtonElement>('button[aria-label="Save cache for reuse"]')
+    expect(box?.getAttribute('aria-checked')).toBe('false')
+    await click(box)
+    expect(s.to('PUT', /\/datasets\/hf\/zip1\/save_cache$/)[0].body).toEqual({ on: true })
   })
 
   it('15: an empty password says the password is removed; Forget says what stays and what goes', async () => {

@@ -108,7 +108,7 @@ export interface PoolDeps {
   openScope(opts: { alone: boolean }): PoolScope
   settings(): SessionSettings
   chat: SessionChat
-  instance(instanceId: string): { hasVision: boolean } | undefined
+  instance(instanceId: string): { hasVision: boolean; contextLength?: number | null } | undefined
   instanceState(instanceId: string): InstanceState
   prepare(kitDir: string, taskId: string): Promise<{ target: string; prompt: string; family: string; tier: string }>
   grade: SessionDeps['grade']

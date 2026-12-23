@@ -3,13 +3,15 @@ import { useEffect, useState } from 'react'
 import { axisLabel, gridRowLabel, recipeForCell, recipeForValue, type GridCell, type GridCellRef, type GridJob } from '@shared/grid'
 import { call } from '../../lib/api'
 import { cn } from '../../lib/format'
-import { GRID_STATUS, cellAt, cellPlaceText, cellsToFetch, clampPage, columnValueUnavailable, cellFraction, cellsDone, formatDate, gridDims, gridDimsText, hasFailedImages, imageKey, missingImages, pageCells, pageForGrid, pickShownGrid, promptHeader, seedText } from '../../lib/grid'
+import { GRID_STATUS, cellAt, cellPlaceText, cellsToFetch, clampPage, columnValueUnavailable, cellFraction, cellsDone, doneImageKeys, formatDate, gridDims, gridDimsText, hasFailedImages, imageKey, missingImages, pageCells, pageForGrid, pickShownGrid, promptHeader, seedText } from '../../lib/grid'
 import { pageRows, yRowLabel } from '../../lib/results'
 import { saveGridImage } from '../results/actions'
 import { useApp } from '../../stores/app'
-import { useGrid } from '../../stores/grid'
+import { protectImages, useGrid } from '../../stores/grid'
 import { useMerge } from '../../stores/merge'
 import { Button, CancelButton, Card, StatusChip, Tooltip } from '../ui'
+import { progressOfRow, rowCardText } from '../../lib/twoGpu'
+import { LanesPanel } from './LanesPanel'
 import { PageSwitch } from './PageSwitch'
 
 function CellView({ job, cell }: { job: GridJob; cell: GridCell | undefined }) {
@@ -26,7 +28,9 @@ function CellView({ job, cell }: { job: GridJob; cell: GridCell | undefined }) {
     )
   }
   if (cell.status === 'running') {
-    const frac = cellFraction(job.progress)
+    // On two cards the running image belongs to the card of its page: its own progress, not the first card's.
+    const progress = progressOfRow(job, cell.row)
+    const frac = cellFraction(progress)
     return (
       <div className="w-full space-y-1.5">
         <StatusChip tone="warn" label="Running" busy />
@@ -40,9 +44,9 @@ function CellView({ job, cell }: { job: GridJob; cell: GridCell | undefined }) {
         >
           <div className={cn('h-full bg-accent transition-[width]', frac === null && 'w-1/3 animate-pulse')} style={frac === null ? undefined : { width: `${frac * 100}%` }} />
         </div>
-        {job.progress && job.progress.max > 0 && (
+        {progress && progress.max > 0 && (
           <p className="text-xs text-faint tabular-nums">
-            {job.progress.value} / {job.progress.max}
+            {progress.value} / {progress.max}
           </p>
         )}
       </div>
@@ -73,6 +77,11 @@ export function GridResultCard() {
   const job = pickShownGrid(grids, selectedId)
   const jobId = job?.id
   const page = job ? clampPage(job.request, pageForGrid(pageWanted, jobId)) : 0
+
+  // The images of the page shown stay in the cache while it is shown.
+  useEffect(() => {
+    if (job) return protectImages(doneImageKeys(job, pageCells(job.request, page)))
+  }, [job, page])
 
   // Fetch the images of the page shown as they appear (the other pages are fetched when they are opened). Images still
   // waiting for a turn when the page or the sweep changes are dropped, and asked for again when their page is shown again.
@@ -171,6 +180,7 @@ export function GridResultCard() {
       }
     >
       {job.error && <p className="mb-3 text-[13px] break-words text-danger-text">{job.error}</p>}
+      <LanesPanel job={job} />
       <PageSwitch job={job} page={page} onPage={(p) => setPageWanted({ id: job.id, page: p })} />
       <div className="overflow-x-auto">
         <table className="w-full table-fixed border-separate border-spacing-2 text-[13px]" style={{ minWidth: 150 + cols * 170 }}>
@@ -202,6 +212,7 @@ export function GridResultCard() {
                 <tr key={r}>
                   <th className="pr-2 text-left align-top text-xs font-normal text-muted" title={rowText}>
                     {promptHeader(rowText)}
+                    {rowCardText(job, r) && <span className="mt-0.5 block text-[11px] text-faint">{rowCardText(job, r)}</span>}
                   </th>
                   {Array.from({ length: cols }, (_, c) => {
                     const cell = cellAt(job, c, r)

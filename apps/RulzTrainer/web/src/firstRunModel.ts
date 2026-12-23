@@ -58,7 +58,7 @@ export const STEPS: Step[] = [
   {
     id: 'places',
     title: 'The five places',
-    text: 'The tabs along the top are where everything lives.',
+    text: 'The places in the left rail (along the bottom on a phone) are where everything lives.',
     points: [
       { name: 'Train', text: 'set up a run and start it' },
       { name: 'Runs', text: 'every run, its pictures, charts, log and files' },
@@ -75,12 +75,12 @@ export const STEPS: Step[] = [
   {
     id: 'help',
     title: 'Help and search',
-    text: 'The (i) button beside a setting explains it. The Help button in the top bar opens the manual. Press Ctrl+K (or use the search button on a phone) to find a setting, a run, a page or a help topic. Search only takes you there: it never starts or changes anything.'
+    text: 'The (i) button beside a setting explains it. The Help button at the foot of the left rail (the ? at the top on a phone) opens the manual. Press Ctrl+K (or use the search button on a phone) to find a setting, a run, a page or a help topic. Search only takes you there: it never starts or changes anything.'
   },
   {
     id: 'classic',
     title: 'The classic UI',
-    text: 'The classic UI is still here. Use the gear menu in the top bar and pick Back to the classic UI. Runs, settings and files are the same in both.'
+    text: 'The classic UI is still here. Use the gear menu beside Help and pick Back to the classic UI. Runs, settings and files are the same in both.'
   }
 ]
 export const LOOK_STEP = 'look'

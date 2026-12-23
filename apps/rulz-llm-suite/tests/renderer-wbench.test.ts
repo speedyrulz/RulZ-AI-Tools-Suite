@@ -367,6 +367,24 @@ describe('stores', () => {
     expect(aiBusyReason()).toBeNull()
   })
 
+  it('does not save prompts over a file that could not be read', async () => {
+    vi.resetModules()
+    invokeMock.mockImplementation(async (channel) => {
+      if (channel === 'wbench:prompts') throw new Error('locked')
+      return channel === 'wbench:list' ? [] : undefined
+    })
+    try {
+      const { useWbench } = await import('../src/renderer/src/stores/wbench')
+      await useWbench.getState().init()
+      expect(useWbench.getState().loaded).toBe(true)
+      expect(await useWbench.getState().savePrompts([BUILTIN_PROMPTS[0]])).toBe(false)
+      expect(invokeMock.mock.calls.some((c) => c[0] === 'wbench:savePrompts')).toBe(false)
+    } finally {
+      invokeMock.mockImplementation(async () => undefined)
+      vi.resetModules()
+    }
+  })
+
   it('vote saves the run through wbench:save and keeps names hidden until then', async () => {
     const { useWbench } = await import('../src/renderer/src/stores/wbench')
     const r = rig(() => ok())

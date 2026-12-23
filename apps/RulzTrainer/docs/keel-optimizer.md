@@ -1,5 +1,17 @@
 # Keel: an identity-first optimizer for character LoRAs (design)
 
+> **Since 4.159.0** this design describes the first Keel, built on Automagic 4. RulZ AI Trainer removed Automagic 4
+> and that Keel (`keel`, `keel_fb`) in 4.159.0; the same mechanisms now run as `keel5` / `keel5_fb` on Automagic 5
+> (`rulztrainer/optimizers/automagic5.py`) and as `keel3` / `keel3_fb` on Automagic 3, and a config naming `keel` or
+> `keel_fb` loads as `keel5` or `keel5_fb`. Where the text below names Automagic 4's sensitivity balance, graded
+> vote, row slabs or `Automagic4` hooks, read Automagic 5: it has none of the first three, takes the two gain hooks
+> (`update_gain`, `_element_gain`) the same way, and divides each tensor's gradient by its own RMS, so the noise bands
+> matter only between the micro-batches of a step; its rotated step is not sign-preserving, so since 4.160.0 Keel5
+> runs the cautious mask a second time, on Automagic 5's final update direction (`Automagic5._sign_mask`). A
+> lookahead pull also shrinks Automagic 5's recent moves by the pull and drops its bf16 rounding remainder, and
+> Automagic 5's stochastic rounding draws from its own generator (the run's seed), not the global one. Keel on
+> Automagic 5 has trained real LoRAs since, but nothing on it has been raced yet.
+
 Status: milestones 1 to 5 built (`rulztrainer/optimizers/keel.py`: E, F, B with paired sigma, A with the
 accumulation hook and `gather()`, D with `on_probe`, and C with the LoRA face tap, `optimizer: keel`), plus the
 face-and-body version (`optimizer: keel_fb`: the body share in C, the magnitude vote in A, the `subject` band
@@ -21,7 +33,7 @@ anything that changes the saved file (the output stays a plain LoRA / LoKr).
 
 Everything identity-shaped in RulZ AI Trainer today acts on the loss, the data or the schedule: region weights,
 the identity loss, `id_align`, DOP, the curriculum, self-training. The optimizer gets one summed gradient per
-step ([trainer.py:1209](../rulztrainer/trainer.py:1209)) and cannot tell the face from the background, photo A
+step ([trainer.py:3068](../rulztrainer/trainer.py:3068)) and cannot tell the face from the background, photo A
 from photo B, or sigma 0.2 from sigma 0.9.
 
 That matters because Adam-style optimizers (AdamW, Adafactor, Automagic) divide each weight's step by that
@@ -34,7 +46,7 @@ gradients mix inside one weight. Two design rules follow:
    (which is why the cautious mask of ICLR 2026 masks the update, not the gradient).
 2. **Anything that must be compared across examples or noise levels has to be seen per micro-batch**, before
    the sum. The optimizer already has a per-backward hook for that
-   ([automagic3.py:360](../rulztrainer/optimizers/automagic3.py:360)).
+   ([automagic3.py:234](../rulztrainer/optimizers/automagic3.py:234)).
 
 ## 3. Shape of the design
 
@@ -120,9 +132,26 @@ exactly 0). `auto` is `sign` for `keel` and `magnitude` for `keel_fb`; plain Kee
 race compares against what was built. The gain is off by default in both, so with the defaults `keel_fb` differs
 from `keel` by the vote alone.
 
+**History gate (as built, `keel_history`, `keel5` / `keel5_fb` only, 4.168.0).** The gate above needs K >= 2. At K = 1
+the same question can be asked of time: does this element keep moving one way from photo to photo? Automagic 5 already
+stores the answer, `m`, the average of each element's last ~64 unit-RMS moves (decay `d` = 63/64, 1 byte per weight, what
+its lr vote reads). `a = min(1, |m| / (3 sigma_m))`, with `m` this step's (updated first) and
+`sigma_m = sqrt((1 - d) / (1 + d) * (1 - d^(2 age)))` the spread of `m` under random unit-RMS moves after `age` steps
+(0.089 once full);
+`gate = (1 - c) + c a^2`, `c = keel_history * clamp(age / 64 - 1, 0, 1)`: nothing for 64 steps, all of it from 128.
+Under pure noise the mean of `a^2` is 0.11, so the gate's mean there is `1 - 0.89 c`, and no element goes under
+`1 - c`. It is a step size only, applied after `m` is updated: `m` and the lr vote see the ungated move, or an element
+once gated would look quieter still and never come back. A lookahead pull by `b` shrinks `m` by `1 - b`, so `age` becomes
+the age at which `m` would have that spread. It runs in the eager, the batched and the fused step alike (tests compare
+them), costs no memory, and 0 is bit for bit the step without it. What two synthetic CPU tests (a shared target plus a
+part of its own per photo, K = 1, 3 seeds each, the second with room to memorise) showed: with the gate a run is
+slightly slower at first and level or very slightly worse at the end, and it memorises the same amount. The smaller
+steps make the lr controller raise the rate, which gives most of the difference back. So it is off by default, and a
+race on photos decides.
+
 **Paired sigma.** Sign disagreement between micro-batches at different noise levels is mostly the noise
 level, not the content. With `keel_pair_sigma` the step draws one sigma per step
-([`sample_sigmas`](../rulztrainer/trainer.py:220) once instead of per batch) and every micro-batch uses it.
+([`sample_sigmas`](../rulztrainer/trainer.py:527) once instead of per batch) and every micro-batch uses it.
 Noise cannot be shared (buckets differ in shape); sigma is what matters.
 
 **Multi-GPU (as built).** Replica LoRA parameters are not the optimizer's, so their micro-batches never reach
@@ -186,15 +215,15 @@ the background a smaller one. Unlike the identity loss it cannot be gamed: the g
 the diffusion update, so the step still descends the diffusion loss and cannot steer toward features that
 fool a face recognizer (the failure the FaceNet gold judge exists to catch).
 
-**Signal (as built).** In [`LoRALinear._added`](../rulztrainer/lora.py:385) (LoRA kind only) a tensor hook
+**Signal (as built).** In [`LoRALinear._added`](../rulztrainer/lora.py:884) (LoRA kind only) a tensor hook
 on the LoRA output `u = h B^T` (`h = x A^T`, kept detached) hands the backward's per-token output gradient
 `du` to `_tap_face`, which forms per sample `G = du^T h` ([out, r], `lora_up`'s gradient before the scale)
 and the face part `G_face = (du * mask)^T h` over the image tokens, summed over the samples with a face, and
 reports `||G_face||^2` and `||G||^2` to `Keel.face_energy(lora_up, ...)`: one extra rank-r product per layer and
 sample, no second backward, no sync. The trainer arms the tap per micro-batch (`lora.arm_face_tap`) with each
-sample's mask from the region map's `face_cells` ([regions.py:213](../rulztrainer/regions.py:213)), one token
+sample's mask from the region map's `face_cells` ([regions.py:252](../rulztrainer/regions.py:252)), one token
 per 16-px cell, row-major (`lora.face_token_mask`), and the model's token layout from the alignment
-[`Taps`](../rulztrainer/alignment.py:50) (`set_layout`; a bare `Taps()` is installed when no alignment loss
+[`Taps`](../rulztrainer/alignment.py:48) (`set_layout`; a bare `Taps()` is installed when no alignment loss
 needs one). The image tokens are the layout's when the layer's input holds the whole sequence, all of it when
 the input is the image tokens alone (a double-stream block's image side), and a text-only input is skipped.
 The blocks checkpoint non-reentrantly, so the main forward's hook is the one that fires and the recompute's
@@ -290,6 +319,18 @@ the LoRA is saved as `<job>_switch<1|2>_<type that finished>_<6-digit step>.safe
 there is one, the save dtype); a failed save is a warning. `ckptnames` reads these as kind `switch`, so
 `keep_checkpoints` and trimming never touch them.
 
+**Resolution at a pull.** `keel_lookahead_step_up` (needs `resolution_step_up`) ties the resolution
+stages to the pulls: every pull (a stall's, or a type's maximum steps) also enters the next resolution
+stage, after that pull's timestep switch, and logs one line ("Lookahead pull 2: timestep sampling style ->
+logit_normal, resolution 0.5 -> 1 MP (stage 3 of 3)"). The controller's own stall trigger
+(`step_up_patience`) then steps up nothing, unless the lookahead has nothing to follow (no probes): it steps
+up as before, so a run is never held at its lowest resolution. The stop at the highest stage
+(`step_up_stop_patience`) is unchanged. The stage is the step-up's own (`res_stage` in the training state,
+the controller's `stage`), so a resume keeps it; the lookahead's state also keeps the pull count. Not with
+`step_up_holdout` (4.141.0), which has the held-out photos' score step the resolution up instead: one of
+the two. A lookahead on the held-out photos (`keel_lookahead_holdout`) runs with `resolution_step_up` only
+when `step_up_holdout` is on, and then both read the same sweeps, taken at the highest resolution.
+
 **Relation to what exists.** `likeness_track_best` saves the best file but training goes on from wherever
 it is; `likeness_lr_control` scales the lr by the trend but never moves the weights; `race_follow` is this
 across configurations. Lookahead makes a single run the best of its own path.
@@ -369,15 +410,15 @@ is fighting the gradient (raise `keel_gauge_eps`).
 
 | place | change |
 |---|---|
-| [config.py:26](../rulztrainer/config.py:26) `OPTIMIZERS`, `AUTOMAGIC` | add `keel` (it owns its lr like Automagic: no schedule, LoRA+, per-image lr) |
+| [config.py:41](../rulztrainer/config.py:41) `OPTIMIZERS`, `AUTOMAGIC` | add `keel` (it owns its lr like Automagic: no schedule, LoRA+, per-image lr) |
 | [config.py](../rulztrainer/config.py) | the `keel_*` options (section 6) and their validation |
-| [trainer.py:264](../rulztrainer/trainer.py:264) `build_optimizer` | construct `Keel(params, pairs=..., **automagic kw, **keel kw)`; pairs from the injected LoRA modules |
+| [trainer.py:716](../rulztrainer/trainer.py:716) `build_optimizer` | construct `Keel(params, pairs=..., **automagic kw, **keel kw)`; pairs from the injected LoRA modules |
 | [trainer.py](../rulztrainer/trainer.py) step loop (and `race_parallel.py`'s) | `observe(sigma)` before each backward of the primary copy in `work()` and before the DOP pass (built; the parallel race observes per step); `gather()` before `reduce_grads` and `clip_grad_norm_` (built); paired sigma through `draw_sigmas` when `keel_pair_sigma` (built; the DOP pass shares it) |
-| [lora.py:385](../rulztrainer/lora.py:385) `_added` | the face tap (`_tap_face`: the output hook with `h` kept), armed per micro-batch by `work()` with the face token masks (built) |
+| [lora.py:884](../rulztrainer/lora.py:884) `_added` | the face tap (`_tap_face`: the output hook with `h` kept), armed per micro-batch by `work()` with the face token masks (built) |
 | [trainer.py](../rulztrainer/trainer.py) `run_probe` | `on_probe(score, band, ema)` after the decision, with the raw weights back (built); the parallel race passes its configuration's average |
 | [multigpu.py:64](../rulztrainer/multigpu.py:64) `reduce_grads` | `take=` callback: `Keel.take_replica` scales each replica's sum by the step's band and counts it as one vote (built) |
-| [race.py:58](../rulztrainer/race.py:58) | `keel_*` in the settings a race row may change |
-| [race.py:743](../rulztrainer/race.py:743) `follow_leader` | nothing: `type(wo) is type(vo)` already makes Keel its own kind; the anchor rides in `state[p]` |
+| [race.py:79](../rulztrainer/race.py:79) | `keel_*` in the settings a race row may change |
+| [race.py:959](../rulztrainer/race.py:959) `follow_leader` | nothing: `type(wo) is type(vo)` already makes Keel its own kind; the anchor rides in `state[p]` |
 | README | a *Keel* section under *Self-tuning optimizers*, the Wizard's optimizer choice |
 | tests | `tests/test_keel.py` (section 8) |
 
@@ -388,6 +429,7 @@ optimizer: keel                 # Automagic 4 + the switches below; automagic_* 
 keel_consensus: 0.5             # 0 = off .. 1 = hard AND-mask; gate = (1 - c) + c * agree^power
 keel_consensus_power: 2.0
 keel_consensus_mode: auto       # sign | magnitude | auto (sign for keel, magnitude for keel_fb)
+keel_history: 0.0               # 0 = off .. 1; the history gate (keel5 / keel5_fb), works at gradient_accumulation 1
 keel_pair_sigma: true           # one sigma per step for all of its micro-batches
 keel_bands: 8                   # noise bands (logit sigma); 1 = band normalisation off
 keel_band_weights: ""           # "" = flat | identity | subject | 8 numbers
@@ -400,6 +442,7 @@ keel_lookahead_pullback: 0.5
 keel_lookahead_lr: 0.7
 keel_lookahead_grace: 2         # probes before the first pull
 keel_lookahead_holdout: false   # follow the held-out photos' subject score (region sweeps) instead of the probes
+keel_lookahead_holdout_band: 0.5  # points the held-out score must rise to count as a gain / rising (0 = any rise)
 keel_lookahead_switch1: ""      # timestep sampling to switch to at the 1st pull ("" = none)
 keel_lookahead_switch1_lr: 0.0  # lr set at the 1st pull (0 = the normal pull setting)
 keel_lookahead_stage1_min: 0    # steps the starting type runs before a pull can switch it (0 = no limit)
@@ -408,6 +451,7 @@ keel_lookahead_switch2: ""      # the same at the 2nd pull (needs switch1)
 keel_lookahead_switch2_lr: 0.0
 keel_lookahead_stage2_min: 0    # the same limits for the type after the 1st switch
 keel_lookahead_stage2_max: 0
+keel_lookahead_step_up: false   # each pull also steps up to the next resolution (needs resolution_step_up)
 keel_gauge: true                # r x r preconditioner on LoRA pairs
 keel_gauge_eps: 0.01
 keel_cautious: true
@@ -466,7 +510,7 @@ against `keel` and `automagic3` (one change at a time) before relying on them.
 - Keel hyper-parameters are not restored from a state (like Automagic's): a race may change them on resume.
 - In a race every configuration owns its optimizer; `follow_leader` copies the full state including the
   anchor when both are Keel, and starts over otherwise (the log says so, as today).
-- `apply_lr_ratio` ([likeness.py:443](../rulztrainer/likeness.py:443)) scales the lr mirrors by the presence
+- `apply_lr_ratio` ([likeness.py:676](../rulztrainer/likeness.py:676)) scales the lr mirrors by the presence
   of `get_avg_learning_rate`: inherited, works unchanged.
 
 ## 8. Validation

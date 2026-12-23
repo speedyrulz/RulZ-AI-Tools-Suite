@@ -12,8 +12,12 @@ export interface SetupStep {
 export type InstallSpec =
   /** A portable zip attached to the latest GitHub release. */
   | { kind: 'zip'; asset: string }
-  /** An NSIS setup .exe attached to the latest GitHub release, run silently. */
-  | { kind: 'installer'; asset: string; uninstallName: string; shortcutName: string }
+  /**
+   * An NSIS setup .exe attached to the latest GitHub release, run silently. `formerNames` are the names its setup used
+   * before a rename (for the installed-apps entry and the shortcuts): an older install, or an older version picked in
+   * "Other versions", still carries them.
+   */
+  | { kind: 'installer'; asset: string; uninstallName: string; shortcutName: string; formerNames?: string[] }
   /** The repository itself (git clone, or the source archive without git), then the setup steps. */
   | { kind: 'source'; setup: SetupStep[] }
 
@@ -118,6 +122,11 @@ export interface CatalogApp {
    * receive, and lists the kinds that version takes; `kinds` is what the suite sends it.
    */
   receives?: { file: string; kinds: SendKind[] }
+  /**
+   * The app can do steps of a workflow without its window (docs/job-contract.md): `python` (relative to the install
+   * folder) runs `-m <module>`. `file` is there in the versions that can, and lists the kinds that version takes.
+   */
+  jobs?: { file: string; module: string; python: string; kinds: string[] }
 }
 
 // ---------- Runtime state ----------
@@ -437,4 +446,6 @@ export interface Settings {
   jobNotificationsOff?: string[]
   /** The global shortcut that opens the quick-launch box (an Electron accelerator, see accelerator.ts), or null. */
   quickLaunchKey?: string | null
+  /** "Workflows (preview)": the top bar shows the Workflows button. Unset reads as off. */
+  workflowsPreview?: boolean
 }

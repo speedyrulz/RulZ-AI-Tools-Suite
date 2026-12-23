@@ -1,0 +1,4372 @@
+<meta charset="utf-8">
+<title>Quant Mix Optimizer</title>
+<meta name="claude:search" content="A dashboard for choosing which layers of a diffusion model to keep in bf16, int8 or nvfp4 from a measured report. You load report.json, read a heatmap of per-layer errors, set an error budget or a VRAM target, pin layers and copy the resulting recipe.json; a Verify tab compares rendered images and a Job builder writes job.json. Dark technical look, like a model profiler or quantization planner.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap">
+<style>
+:root {
+  color-scheme: light;
+  --font-sans: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-head: 'Space Grotesk', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+
+  --bg: #f3f6fa;
+  --surface: #ffffff;
+  --surface-subtle: #eaf0f7;
+  --surface-hover: #e1e9f3;
+  --surface-sticky: rgba(255, 255, 255, 0.94);
+  --text: #0f1824;
+  --text-secondary: #3d4d63;
+  --text-muted: #62738a;
+  --border: #cfd9e6;
+  --border-strong: #aabacc;
+  --shadow: 0 2px 8px rgba(15, 24, 36, 0.06);
+  --shadow-lg: 0 10px 26px rgba(15, 24, 36, 0.14);
+
+  --accent: #1363df;
+  --accent-hover: #0e4fb5;
+  --accent-bg: #e3effd;
+  --accent-border: #9bc1f7;
+  --accent-contrast: #ffffff;
+  --focus-ring: #1363df;
+
+  /* Color-blind-safe format palette (Blue / Teal / Amber-Orange) */
+  --fmt-bf16: #26549c;
+  --fmt-bf16-bg: #dce9fc;
+  --fmt-bf16-border: #8eb3ea;
+  --fmt-bf16-text: #143366;
+
+  --fmt-int8: #0c7b82;
+  --fmt-int8-bg: #d5f3f4;
+  --fmt-int8-border: #6fc6cc;
+  --fmt-int8-text: #064b50;
+
+  --fmt-nvfp4: #c76200;
+  --fmt-nvfp4-bg: #fde9d3;
+  --fmt-nvfp4-border: #eda65c;
+  --fmt-nvfp4-text: #6e3500;
+
+  /* Semantic status separate from accent */
+  --good: #16794b;
+  --good-bg: #dcf5e8;
+  --good-border: #84d1ab;
+
+  --warn: #9e6500;
+  --warn-bg: #fef2d6;
+  --warn-border: #e5be6a;
+
+  --bad: #b92534;
+  --bad-bg: #fce2e5;
+  --bad-border: #e7969f;
+
+  --err-bar: #b92534;
+  --pin-ring: #0f1824;
+  --overlay-label-bg: rgba(15, 24, 36, 0.78);
+  --overlay-label-text: #ffffff;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0c1118;
+    --surface: #141c27;
+    --surface-subtle: #1b2635;
+    --surface-hover: #233043;
+    --surface-sticky: rgba(20, 28, 39, 0.94);
+    --text: #e6eef8;
+    --text-secondary: #b0c0d4;
+    --text-muted: #7f92aa;
+    --border: #273549;
+    --border-strong: #3c506b;
+    --shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+    --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.55);
+
+    --accent: #4c9aff;
+    --accent-hover: #73b0ff;
+    --accent-bg: #172b47;
+    --accent-border: #2c558c;
+    --accent-contrast: #08101a;
+    --focus-ring: #66abff;
+
+    --fmt-bf16: #6ea8f7;
+    --fmt-bf16-bg: #182a45;
+    --fmt-bf16-border: #385e96;
+    --fmt-bf16-text: #c8dfff;
+
+    --fmt-int8: #36c5ce;
+    --fmt-int8-bg: #113238;
+    --fmt-int8-border: #246f76;
+    --fmt-int8-text: #b7f2f6;
+
+    --fmt-nvfp4: #f29d38;
+    --fmt-nvfp4-bg: #3b2610;
+    --fmt-nvfp4-border: #87551c;
+    --fmt-nvfp4-text: #ffdcb2;
+
+    --good: #3dd68c;
+    --good-bg: #102f22;
+    --good-border: #216647;
+
+    --warn: #f2be42;
+    --warn-bg: #33270d;
+    --warn-border: #755818;
+
+    --bad: #f26d78;
+    --bad-bg: #38161c;
+    --bad-border: #7d2f39;
+
+    --err-bar: #ff7a85;
+    --pin-ring: #ffffff;
+    --overlay-label-bg: rgba(10, 15, 22, 0.85);
+    --overlay-label-text: #e6eef8;
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0c1118;
+  --surface: #141c27;
+  --surface-subtle: #1b2635;
+  --surface-hover: #233043;
+  --surface-sticky: rgba(20, 28, 39, 0.94);
+  --text: #e6eef8;
+  --text-secondary: #b0c0d4;
+  --text-muted: #7f92aa;
+  --border: #273549;
+  --border-strong: #3c506b;
+  --shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+  --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.55);
+
+  --accent: #4c9aff;
+  --accent-hover: #73b0ff;
+  --accent-bg: #172b47;
+  --accent-border: #2c558c;
+  --accent-contrast: #08101a;
+  --focus-ring: #66abff;
+
+  --fmt-bf16: #6ea8f7;
+  --fmt-bf16-bg: #182a45;
+  --fmt-bf16-border: #385e96;
+  --fmt-bf16-text: #c8dfff;
+
+  --fmt-int8: #36c5ce;
+  --fmt-int8-bg: #113238;
+  --fmt-int8-border: #246f76;
+  --fmt-int8-text: #b7f2f6;
+
+  --fmt-nvfp4: #f29d38;
+  --fmt-nvfp4-bg: #3b2610;
+  --fmt-nvfp4-border: #87551c;
+  --fmt-nvfp4-text: #ffdcb2;
+
+  --good: #3dd68c;
+  --good-bg: #102f22;
+  --good-border: #216647;
+
+  --warn: #f2be42;
+  --warn-bg: #33270d;
+  --warn-border: #755818;
+
+  --bad: #f26d78;
+  --bad-bg: #38161c;
+  --bad-border: #7d2f39;
+
+  --err-bar: #ff7a85;
+  --pin-ring: #ffffff;
+  --overlay-label-bg: rgba(10, 15, 22, 0.85);
+  --overlay-label-text: #e6eef8;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background-color: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.app-wrapper {
+  max-width: 1280px;
+  margin: 0 auto;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 16px 40px;
+}
+
+h1, h2, h3, h4 {
+  font-family: var(--font-head);
+  margin: 0;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Banners */
+.banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  margin-bottom: 12px;
+  font-size: 13px;
+  border: 1px solid var(--warn-border);
+  background-color: var(--warn-bg);
+  color: var(--text);
+}
+
+.banner.error {
+  border-color: var(--bad-border);
+  background-color: var(--bad-bg);
+}
+
+.banner.good {
+  border-color: var(--good-border);
+  background-color: var(--good-bg);
+}
+
+.banner[hidden] {
+  display: none !important;
+}
+
+/* Header & Drop Zone */
+.top-header {
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px 16px;
+  margin-bottom: 12px;
+  box-shadow: var(--shadow);
+}
+
+.header-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.brand-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.brand-title h1 {
+  font-size: 19px;
+}
+
+.schema-pill {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 99px;
+  background-color: var(--accent-bg);
+  color: var(--accent);
+  border: 1px solid var(--accent-border);
+  font-weight: 600;
+}
+
+.header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.drop-zone {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 8px;
+  background-color: var(--surface-subtle);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.drop-zone.drag-over {
+  border-color: var(--accent);
+  background-color: var(--accent-bg);
+}
+
+.meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  gap: 8px;
+}
+
+.meta-item {
+  background-color: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 7px 10px;
+  min-width: 0;
+}
+
+.meta-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-bottom: 2px;
+}
+
+.meta-val {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Sticky Summary Bar */
+.sticky-summary {
+  position: sticky;
+  top: env(safe-area-inset-top, 0px);
+  z-index: 30;
+  background-color: var(--surface-sticky);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  box-shadow: var(--shadow);
+}
+
+.summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  align-items: center;
+}
+
+.sum-metric {
+  min-width: 0;
+}
+
+.sum-metric[hidden] {
+  display: none !important;
+}
+
+.sum-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.sum-value {
+  font-family: var(--font-mono);
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--text);
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.sum-sub {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.sum-sub.good {
+  color: var(--good);
+}
+
+.fmt-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 3px;
+}
+
+.fmt-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px solid transparent;
+}
+
+.fmt-pill.bf16 {
+  background-color: var(--fmt-bf16-bg);
+  border-color: var(--fmt-bf16-border);
+  color: var(--fmt-bf16-text);
+}
+
+.fmt-pill.int8_convrot {
+  background-color: var(--fmt-int8-bg);
+  border-color: var(--fmt-int8-border);
+  color: var(--fmt-int8-text);
+}
+
+.fmt-pill.nvfp4 {
+  background-color: var(--fmt-nvfp4-bg);
+  border-color: var(--fmt-nvfp4-border);
+  color: var(--fmt-nvfp4-text);
+}
+
+/* Navigation Tabs */
+.tabs-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 10px;
+  margin-bottom: 16px;
+}
+
+.tab-btn {
+  font-family: var(--font-head);
+  font-size: 14px;
+  font-weight: 600;
+  padding: 8px 14px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background-color: var(--surface);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.tab-btn:hover {
+  background-color: var(--surface-hover);
+  color: var(--text);
+}
+
+.tab-btn[aria-selected="true"] {
+  background-color: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-contrast);
+}
+
+.tab-panel[hidden] {
+  display: none !important;
+}
+
+/* Panels & Cards */
+.card {
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 16px;
+  margin-bottom: 16px;
+  box-shadow: var(--shadow);
+}
+
+.card-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.card-title {
+  font-size: 16px;
+}
+
+.card-desc {
+  font-size: 13px;
+  color: var(--text-secondary);
+  margin: 0;
+}
+
+/* Buttons & Inputs */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 500;
+  padding: 6px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background-color: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.btn:hover {
+  background-color: var(--surface-hover);
+}
+
+.btn-primary {
+  background-color: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-contrast);
+  font-weight: 600;
+}
+
+.btn-primary:hover {
+  background-color: var(--accent-hover);
+}
+
+.btn-sm {
+  padding: 4px 9px;
+  font-size: 12px;
+}
+
+input[type="text"],
+input[type="number"],
+select,
+textarea {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  padding: 6px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background-color: var(--surface);
+  color: var(--text);
+  max-width: 100%;
+}
+
+textarea {
+  width: 100%;
+  resize: vertical;
+  line-height: 1.4;
+}
+
+input[type="range"] {
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+/* Optimizer Controls */
+.opt-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 14px;
+}
+
+.opt-box {
+  background-color: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+}
+
+.field-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-bottom: 10px;
+}
+
+.field-row:last-child {
+  margin-bottom: 0;
+}
+
+.field-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.slider-pair {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.slider-pair input[type="range"] {
+  flex: 1;
+  min-width: 80px;
+}
+
+.slider-pair input[type="number"] {
+  width: 105px;
+}
+
+.mode-switch {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.radio-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background-color: var(--surface);
+  cursor: pointer;
+  font-weight: 500;
+  font-size: 13px;
+}
+
+.radio-chip.active {
+  background-color: var(--accent-bg);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.status-note {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  background-color: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  color: var(--text);
+}
+
+.status-note[hidden] {
+  display: none !important;
+}
+
+/* Heatmap */
+.heatmap-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-bottom: 10px;
+}
+
+.scroll-x {
+  overflow-x: auto;
+  max-width: 100%;
+  padding-bottom: 4px;
+}
+
+.heatmap-table {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 480px;
+}
+
+.hm-row {
+  display: grid;
+  grid-template-columns: 140px 1fr;
+  align-items: center;
+  gap: 8px;
+}
+
+.hm-block-name {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hm-cells {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(64px, 1fr));
+  gap: 4px;
+}
+
+.hm-cell {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 7px 9px 7px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  cursor: pointer;
+  user-select: none;
+  text-align: left;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.hm-cell.bf16 {
+  background-color: var(--fmt-bf16-bg);
+  border-color: var(--fmt-bf16-border);
+  color: var(--fmt-bf16-text);
+}
+
+.hm-cell.int8_convrot {
+  background-color: var(--fmt-int8-bg);
+  border-color: var(--fmt-int8-border);
+  color: var(--fmt-int8-text);
+}
+
+.hm-cell.nvfp4 {
+  background-color: var(--fmt-nvfp4-bg);
+  border-color: var(--fmt-nvfp4-border);
+  color: var(--fmt-nvfp4-text);
+}
+
+.hm-cell.pinned {
+  box-shadow: inset 0 0 0 1.5px var(--pin-ring);
+}
+
+.hm-cell.synthetic {
+  outline: 1.5px dashed var(--text-secondary);
+  outline-offset: -3px;
+}
+
+.field-row[hidden] {
+  display: none !important;
+}
+
+.hm-letter {
+  font-weight: 700;
+  font-size: 12px;
+}
+
+.hm-kind {
+  font-size: 10px;
+  opacity: 0.85;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hm-err-track {
+  position: absolute;
+  left: 3px;
+  right: 3px;
+  bottom: 2px;
+  height: 3px;
+  background-color: var(--surface);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.hm-err-fill {
+  height: 100%;
+  background-color: var(--err-bar);
+}
+
+/* Tooltip Inspector */
+.hm-tooltip {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background-color: var(--surface-subtle);
+  border: 1px solid var(--border-strong);
+  font-size: 12px;
+}
+
+.hm-tooltip-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+
+.mini-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.mini-table th,
+.mini-table td {
+  padding: 3px 6px;
+  text-align: right;
+  border-bottom: 1px solid var(--border);
+}
+
+.mini-table th:first-child,
+.mini-table td:first-child {
+  text-align: left;
+}
+
+/* Fast Table */
+.filter-bar {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+  align-items: end;
+}
+
+.data-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  min-width: 720px;
+}
+
+.data-table th,
+.data-table td {
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.data-table th.num,
+.data-table td.num {
+  text-align: right;
+  font-family: var(--font-mono);
+}
+
+.data-table th {
+  background-color: var(--surface-subtle);
+  color: var(--text-secondary);
+  font-weight: 600;
+  position: sticky;
+  top: 0;
+  white-space: nowrap;
+}
+
+.sort-btn {
+  background: transparent;
+  border: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.data-table tr:hover td {
+  background-color: var(--surface-subtle);
+}
+
+/* Copy output blocks */
+.code-output-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.code-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cli-box {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background-color: var(--surface-subtle);
+  border: 1px solid var(--border);
+  overflow-x: auto;
+}
+
+/* Verify Compare Slider */
+.samples-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 14px;
+}
+
+.sample-card {
+  background-color: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+}
+
+.compare-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  margin-block: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.compare-stage img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+}
+
+.compare-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background-color: var(--accent);
+  pointer-events: none;
+}
+
+.compare-tag {
+  position: absolute;
+  top: 8px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  background-color: var(--overlay-label-bg);
+  color: var(--overlay-label-text);
+  pointer-events: none;
+}
+
+.compare-tag.left {
+  left: 8px;
+}
+
+.compare-tag.right {
+  right: 8px;
+}
+
+/* Job Builder Form */
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px;
+}
+
+.extra-file-row {
+  display: grid;
+  grid-template-columns: 1fr 1.2fr 1.8fr auto;
+  gap: 8px;
+  align-items: end;
+  margin-bottom: 8px;
+}
+
+@media (max-width: 640px) {
+  .extra-file-row {
+    grid-template-columns: 1fr;
+    padding: 8px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+  }
+  .slider-pair {
+    flex-wrap: wrap;
+  }
+  .sticky-summary {
+    position: static;
+  }
+  input[type="text"],
+  input[type="number"],
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}
+
+.help-text {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.check-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  align-items: center;
+  padding-top: 4px;
+}
+
+.check-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  cursor: pointer;
+}
+</style>
+
+<div class="app-wrapper">
+  <!-- Example Data Banner -->
+  <div id="example-banner" class="banner" role="status">
+    <span><strong>Example data.</strong> Load your <code class="mono">report.json</code> to see your model.</span>
+    <span class="mono">seed: deterministic 9B flux2 (8 double + 24 single blocks)</span>
+  </div>
+
+  <!-- Error Banner -->
+  <div id="error-banner" class="banner error" role="alert" hidden>
+    <span id="error-banner-text"></span>
+    <button type="button" id="btn-dismiss-error" class="btn btn-sm" aria-label="Dismiss error">Dismiss</button>
+  </div>
+
+  <div id="report-warnings" class="banner" role="status" hidden></div>
+
+  <!-- Header -->
+  <header class="top-header">
+    <div class="header-bar">
+      <div class="brand-title">
+        <h1>Model Quantization Optimizer</h1>
+        <span class="schema-pill">mqo/1</span>
+      </div>
+      <div class="header-actions">
+        <div id="report-drop-zone" class="drop-zone">
+          <label for="report-file-input" class="btn btn-sm btn-primary">Load report.json</label>
+          <input type="file" id="report-file-input" class="sr-only" accept=".json,application/json">
+          <span>or drop file here</span>
+        </div>
+        <button type="button" id="btn-load-example" class="btn btn-sm" aria-label="Reset to example report">Load Example</button>
+        <label for="theme-select" class="sr-only">Color theme</label>
+        <select id="theme-select" aria-label="Color theme">
+          <option value="auto">Theme: Auto</option>
+          <option value="light">Theme: Light</option>
+          <option value="dark">Theme: Dark</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="meta-grid" aria-label="Loaded report metadata">
+      <div class="meta-item">
+        <div class="meta-label">Model Name</div>
+        <div id="hdr-model-name" class="meta-val">-</div>
+      </div>
+      <div class="meta-item">
+        <div class="meta-label">Architecture</div>
+        <div id="hdr-arch" class="meta-val">-</div>
+      </div>
+      <div class="meta-item">
+        <div class="meta-label">Parameters</div>
+        <div id="hdr-params" class="meta-val">-</div>
+      </div>
+      <div class="meta-item">
+        <div class="meta-label">GPU</div>
+        <div id="hdr-gpu" class="meta-val">-</div>
+      </div>
+      <div class="meta-item">
+        <div class="meta-label">Run Cost</div>
+        <div id="hdr-cost" class="meta-val">-</div>
+      </div>
+      <div class="meta-item">
+        <div class="meta-label">Duration</div>
+        <div id="hdr-duration" class="meta-val">-</div>
+      </div>
+    </div>
+    <div id="hdr-sensitivity" class="help-text" hidden></div>
+  </header>
+
+  <!-- Sticky Summary -->
+  <section class="sticky-summary" aria-label="Quantization mix estimate summary">
+    <div class="summary-grid">
+      <div class="sum-metric">
+        <div class="sum-label">Estimated Size</div>
+        <div class="sum-value">
+          <span id="sum-size-gb">0.00 GB</span>
+          <span id="sum-size-pct" class="sum-sub">(0.0% of bf16)</span>
+        </div>
+      </div>
+      <div id="sum-step-wrap" class="sum-metric">
+        <div id="sum-time-label" class="sum-label">Step Time vs Baseline</div>
+        <div class="sum-value">
+          <span id="sum-step-ms">0.0 ms</span>
+          <span id="sum-speedup" class="sum-sub good">1.00x</span>
+        </div>
+        <div id="sum-time-note" class="sum-sub"></div>
+      </div>
+      <div class="sum-metric">
+        <div id="sum-error-label" class="sum-label">Total Error (Σ rel_mse)</div>
+        <div class="sum-value">
+          <span id="sum-total-error">0.0000</span>
+          <span id="sum-pinned-badge" class="sum-sub">0 pinned</span>
+        </div>
+        <div id="sum-output-change" class="sum-sub" hidden></div>
+      </div>
+      <div class="sum-metric">
+        <div class="sum-label">Layers by Format</div>
+        <div class="fmt-counts">
+          <span class="fmt-pill bf16" title="bf16 original precision">B: <span id="count-bf16">0</span></span>
+          <span class="fmt-pill int8_convrot" title="int8_convrot">I: <span id="count-int8">0</span></span>
+          <span class="fmt-pill nvfp4" title="nvfp4">F: <span id="count-nvfp4">0</span></span>
+        </div>
+        <div id="sum-slower" class="sum-sub"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Main Tabs -->
+  <nav id="tabs-nav-root" class="tabs-nav" role="tablist" aria-label="Dashboard sections">
+    <button type="button" role="tab" id="tab-btn-optimize" class="tab-btn" aria-controls="panel-optimize" aria-selected="true" data-tab="optimize">Optimize</button>
+    <button type="button" role="tab" id="tab-btn-layers" class="tab-btn" aria-controls="panel-layers" aria-selected="false" data-tab="layers">Layers</button>
+    <button type="button" role="tab" id="tab-btn-verify" class="tab-btn" aria-controls="panel-verify" aria-selected="false" data-tab="verify">Verify</button>
+    <button type="button" role="tab" id="tab-btn-job" class="tab-btn" aria-controls="panel-job" aria-selected="false" data-tab="job">Job builder</button>
+  </nav>
+
+  <!-- TAB 1: OPTIMIZE -->
+  <section id="panel-optimize" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-optimize">
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Greedy Mix Optimizer</h2>
+          <p class="card-desc">Starts at int8_convrot (or bf16 if disallowed) and greedily assigns nvfp4, balancing size, error and speed. Pinned layers stay locked.</p>
+        </div>
+        <button type="button" id="btn-reset-overrides" class="btn btn-sm">Reset overrides (0)</button>
+      </div>
+
+      <div class="mode-switch" role="radiogroup" aria-label="Optimization mode">
+        <label for="mode-error-budget" class="radio-chip active" id="chip-error-budget">
+          <input type="radio" name="opt-mode" id="mode-error-budget" value="error_budget" checked>
+          Error budget mode
+        </label>
+        <label for="mode-vram-target" class="radio-chip" id="chip-vram-target">
+          <input type="radio" name="opt-mode" id="mode-vram-target" value="vram_target">
+          VRAM target mode
+        </label>
+      </div>
+
+      <div class="field-row" id="metric-row" hidden>
+        <label for="metric-select" class="field-label"><span>Error score</span></label>
+        <select id="metric-select">
+          <option value="model">Model output (model_mse)</option>
+          <option value="layer">Layer output (rel_mse)</option>
+        </select>
+        <p class="help-text">Model output = how much the whole model's output changes when only this layer's group is quantized (measured by the model-output test). Layer output = error of the layer alone. Each score keeps its own error budget and int8 protection threshold.</p>
+      </div>
+      <div id="metric-note" class="status-note" role="status" hidden></div>
+      <div class="field-row" id="synthetic-row" hidden>
+        <label for="allow-synth-nvfp4" class="check-label">
+          <input type="checkbox" id="allow-synth-nvfp4"> Allow nvfp4 on layers measured on made-up inputs
+        </label>
+        <p class="help-text">The workflow never ran these layers during sampling, so their error is a guess. By default the optimizer keeps them off nvfp4. A pin still works.</p>
+      </div>
+      <div id="synthetic-note" class="status-note" role="status" hidden></div>
+
+      <div class="opt-grid">
+        <!-- Error Budget Controls -->
+        <div id="box-error-budget" class="opt-box">
+          <div class="field-row">
+            <label for="budget-log-slider" class="field-label">
+              <span id="budget-label-text">Max Total Error Budget (Σ rel_mse, log scale)</span>
+            </label>
+            <div class="slider-pair">
+              <input type="range" id="budget-log-slider" min="-2.3" max="0.7" step="0.005" value="-0.3468">
+              <label for="budget-number" class="sr-only">Max total error budget number</label>
+              <input type="number" id="budget-number" min="0.001" max="10" step="0.005" value="0.450">
+            </div>
+          </div>
+          <div class="field-row">
+            <label for="int8-thresh-slider" class="field-label">
+              <span id="int8-thresh-label-text">int8 → bf16 Protection Threshold (layer int8 rel_mse &gt; threshold)</span>
+            </label>
+            <div class="slider-pair">
+              <input type="range" id="int8-thresh-slider" min="-4" max="-1.5" step="0.01" value="-2.7447">
+              <label for="int8-thresh-number" class="sr-only">int8 error threshold number</label>
+              <input type="number" id="int8-thresh-number" min="0.0001" max="0.05" step="0.0001" value="0.0018">
+            </div>
+          </div>
+          <div id="budget-note" class="status-note" role="status" hidden></div>
+        </div>
+
+        <!-- VRAM Target Controls -->
+        <div id="box-vram-target" class="opt-box">
+          <div class="field-row">
+            <label for="vram-slider" class="field-label">
+              <span>Target Model Size (GB)</span>
+            </label>
+            <div class="slider-pair">
+              <input type="range" id="vram-slider" min="4.0" max="19.0" step="0.05" value="6.50">
+              <label for="vram-number" class="sr-only">Target VRAM GB number</label>
+              <input type="number" id="vram-number" min="1.0" max="50.0" step="0.05" value="6.50">
+            </div>
+          </div>
+          <p class="help-text">Moves layers to nvfp4 until total size ≤ target GB.</p>
+          <div id="vram-closest-note" class="status-note" role="status" hidden></div>
+        </div>
+      </div>
+      <div class="field-row" style="margin-top: 12px;">
+        <label for="speed-slider" class="field-label"><span>Speed priority (%)</span></label>
+        <div class="slider-pair">
+          <input type="range" id="speed-slider" min="0" max="90" step="1" value="25">
+          <label for="speed-number" class="sr-only">Speed priority percent</label>
+          <input type="number" id="speed-number" min="0" max="90" step="1" value="25">
+        </div>
+        <p class="help-text">Higher values accept more error for speed.</p>
+        <div id="speed-note" class="status-note" role="status" hidden></div>
+      </div>
+    </div>
+
+    <!-- Block Heatmap -->
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Block Format &amp; Sensitivity Heatmap</h2>
+          <p class="card-desc">Rows = <code class="mono">layer.block</code>, cells = layers. Letter = format (<strong>B</strong>=bf16, <strong>I</strong>=int8_convrot, <strong>F</strong>=nvfp4). Bottom bar = relative error. Click any cell to cycle manual override.</p>
+        </div>
+      </div>
+
+      <div class="heatmap-legend">
+        <span class="fmt-pill bf16">B: bf16</span>
+        <span class="fmt-pill int8_convrot">I: int8_convrot</span>
+        <span class="fmt-pill nvfp4">F: nvfp4</span>
+        <span id="hm-bar-label">Bottom bar: active error (rel_mse)</span>
+        <span>Inset border: pinned override</span>
+        <span id="hm-synth-legend" hidden>~ and dashed outline: measured on made-up inputs</span>
+      </div>
+
+      <div class="scroll-x">
+        <div id="heatmap-container" class="heatmap-table" role="group" aria-label="Layer quantization heatmap"></div>
+      </div>
+
+      <div id="heatmap-tooltip" class="hm-tooltip" aria-live="polite">
+        <div class="hm-tooltip-head">
+          <span id="tt-layer-name">Hover or focus any heatmap cell to inspect metrics</span>
+          <span id="tt-layer-meta" class="mono"></span>
+        </div>
+        <div id="tt-layer-note" class="help-text" hidden></div>
+        <div class="scroll-x">
+          <table class="mini-table" aria-label="Selected layer format metrics">
+            <thead>
+              <tr>
+                <th>Format</th>
+                <th>Bytes</th>
+                <th>rel_mse</th>
+                <th id="tt-th-model" hidden>model_mse</th>
+                <th>Cosine</th>
+                <th>Time (ms)</th>
+              </tr>
+            </thead>
+            <tbody id="tt-tbody">
+              <tr><td colspan="5">Select or hover a layer cell above.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- Recipe Export -->
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Recipe Export (<code class="mono">recipe.json</code>)</h2>
+          <p class="card-desc">Copy the JSON below and save it as <code class="mono">recipe.json</code> for the quantization engine.</p>
+        </div>
+      </div>
+
+      <div id="recipe-example-warning" class="status-note" role="status" hidden>
+        <strong>Example data.</strong> This recipe is built from the built-in example report, not your model. It carries no model hash and cannot be built by the engine. Load your own <code class="mono">report.json</code> first.
+      </div>
+
+      <div class="form-grid" style="margin-bottom: 10px;">
+        <div class="field-row">
+          <label for="recipe-output-name" class="field-label">Output Model Filename (<code class="mono">output_name</code>)</label>
+          <input type="text" id="recipe-output-name" value="flux-2-klein-9b_mqo_mix.safetensors">
+        </div>
+      </div>
+
+      <div class="code-output-wrap">
+        <div class="code-toolbar">
+          <label for="recipe-json-textarea" class="field-label">Generated recipe.json (Save as <code class="mono">recipe.json</code>)</label>
+          <button type="button" id="btn-copy-recipe" class="btn btn-primary btn-sm">Copy recipe.json</button>
+        </div>
+        <textarea id="recipe-json-textarea" rows="12" readonly></textarea>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 2: LAYERS TABLE -->
+  <section id="panel-layers" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-layers" hidden>
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Quantizable Layers (<span id="table-count-label">0</span>)</h2>
+          <p class="card-desc">Filter, sort, and pin per-layer formats. Manual changes pin the layer and update estimates immediately.</p>
+        </div>
+        <button type="button" id="btn-reset-overrides-table" class="btn btn-sm">Reset overrides</button>
+      </div>
+
+      <div class="filter-bar">
+        <div class="field-row">
+          <label for="filter-search" class="field-label">Search Name / Block</label>
+          <input type="text" id="filter-search" placeholder="e.g. double_blocks.0 or qkv">
+        </div>
+        <div class="field-row">
+          <label for="filter-kind" class="field-label">Filter Kind</label>
+          <select id="filter-kind">
+            <option value="all">All kinds</option>
+          </select>
+        </div>
+        <div class="field-row">
+          <label for="filter-format" class="field-label">Filter Format</label>
+          <select id="filter-format">
+            <option value="all">All formats</option>
+            <option value="bf16">bf16 (B)</option>
+            <option value="int8_convrot">int8_convrot (I)</option>
+            <option value="nvfp4">nvfp4 (F)</option>
+            <option value="pinned">Pinned overrides only</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="scroll-x">
+        <table class="data-table" aria-label="Quantizable layers table">
+          <thead>
+            <tr>
+              <th><button type="button" id="sort-name" class="sort-btn" data-sort="name">Name</button></th>
+              <th><button type="button" id="sort-block" class="sort-btn" data-sort="block">Block</button></th>
+              <th><button type="button" id="sort-kind" class="sort-btn" data-sort="kind">Kind</button></th>
+              <th class="num"><button type="button" id="sort-params" class="sort-btn" data-sort="params">Params</button></th>
+              <th><button type="button" id="sort-format" class="sort-btn" data-sort="format">Format (Override)</button></th>
+              <th class="num"><button type="button" id="sort-nvfp4" class="sort-btn" data-sort="nvfp4_mse">nvfp4 rel_mse</button></th>
+              <th class="num"><button type="button" id="sort-int8" class="sort-btn" data-sort="int8_mse">int8 rel_mse</button></th>
+              <th id="th-nvfp4-model" class="num" hidden><button type="button" id="sort-nvfp4-model" class="sort-btn" data-sort="nvfp4_model">nvfp4 model_mse</button></th>
+              <th id="th-int8-model" class="num" hidden><button type="button" id="sort-int8-model" class="sort-btn" data-sort="int8_model">int8 model_mse</button></th>
+              <th id="th-inputs" hidden><button type="button" id="sort-inputs" class="sort-btn" data-sort="inputs">Inputs</button></th>
+              <th class="num"><button type="button" id="sort-saved" class="sort-btn" data-sort="bytes_saved">Bytes Saved</button></th>
+            </tr>
+          </thead>
+          <tbody id="layers-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 3: VERIFY -->
+  <section id="panel-verify" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-verify" hidden>
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Verification Results (<code class="mono">verify.json</code> + PNGs)</h2>
+          <p class="card-desc">Select <code class="mono">verify.json</code> along with its PNG images (original, mixed and any reference) together to enable interactive swipe comparison.</p>
+        </div>
+        <div id="verify-drop-zone" class="drop-zone">
+          <label for="verify-files-input" class="btn btn-sm btn-primary">Load verify.json + PNGs</label>
+          <input type="file" id="verify-files-input" class="sr-only" multiple accept=".json,application/json,image/png,.png">
+          <span>or drop files here</span>
+        </div>
+      </div>
+
+      <div id="ver-example-note" class="status-note" role="status" style="margin-bottom: 12px;" hidden>
+        <strong>Example data.</strong> These scores and sample names are made up. Load your own <code class="mono">verify.json</code> to replace them.
+      </div>
+
+      <div class="meta-grid" style="margin-bottom: 14px;">
+        <div class="meta-item">
+          <div class="meta-label">Recipe Output</div>
+          <div id="ver-recipe-name" class="meta-val">-</div>
+        </div>
+        <div class="meta-item">
+          <div class="meta-label">Mean SSIM</div>
+          <div id="ver-mean-ssim" class="meta-val">-</div>
+        </div>
+        <div class="meta-item">
+          <div class="meta-label">Mean LPIPS</div>
+          <div id="ver-mean-lpips" class="meta-val">-</div>
+        </div>
+        <div class="meta-item">
+          <div class="meta-label">Verified Model Size</div>
+          <div id="ver-model-size" class="meta-val">-</div>
+        </div>
+        <div class="meta-item">
+          <div class="meta-label">Step Speed (BF16 → Mix)</div>
+          <div id="ver-speed" class="meta-val">-</div>
+        </div>
+        <div class="meta-item">
+          <div class="meta-label">Peak VRAM, Whole Workflow (BF16 → Mix)</div>
+          <div id="ver-vram" class="meta-val">-</div>
+        </div>
+        <div class="meta-item">
+          <div class="meta-label">Sampling VRAM, Diffusion Model (BF16 → Mix)</div>
+          <div id="ver-sampling-vram" class="meta-val">-</div>
+        </div>
+      </div>
+
+      <div id="ver-offload-note" class="status-note" role="status" style="margin-bottom: 12px; white-space: pre-line;" hidden></div>
+
+      <div class="scroll-x" style="margin-bottom: 14px;">
+        <table class="data-table" id="ver-compare-table" style="min-width: 560px;" aria-label="Original, reference and mixed model comparison">
+          <thead><tr id="ver-compare-head"></tr></thead>
+          <tbody id="ver-compare-body"></tbody>
+        </table>
+      </div>
+
+      <div id="ver-floor-note" class="help-text" style="margin: -6px 0 14px;" hidden></div>
+
+      <div id="verify-samples-grid" class="samples-grid"></div>
+    </div>
+  </section>
+
+  <!-- TAB 4: JOB BUILDER -->
+  <section id="panel-job" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-job" hidden>
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Job Configuration Builder (<code class="mono">job.json</code>)</h2>
+          <p class="card-desc">No API keys in the job: the vast.ai key and the Hugging Face and Civitai tokens come from the RulZ launcher's Settings &gt; Keys, or from <code class="mono">VAST_API_KEY</code>, <code class="mono">HF_TOKEN</code> and <code class="mono">CIVITAI_TOKEN</code> in the program's <code class="mono">.env</code> file.</p>
+        </div>
+        <button type="button" id="btn-reset-job" class="btn btn-sm">Reset Default Job</button>
+      </div>
+
+      <div class="form-grid" style="margin-bottom: 14px;">
+        <div class="field-row">
+          <label for="job-name" class="field-label">Job Name</label>
+          <input type="text" id="job-name" value="flux2-klein-9b-mix">
+        </div>
+        <div class="field-row">
+          <label for="job-target" class="field-label">Execution Target</label>
+          <select id="job-target">
+            <option value="local">local</option>
+            <option value="vast">vast.ai ("vast")</option>
+          </select>
+        </div>
+        <div class="field-row">
+          <label for="job-workflow" class="field-label">ComfyUI API Workflow Path</label>
+          <input type="text" id="job-workflow" value="workflows/flux2klein_calib.json">
+        </div>
+        <div class="field-row">
+          <label for="job-model-node" class="field-label">Model Node ID (optional)</label>
+          <input type="text" id="job-model-node" placeholder="null = auto-detect UNETLoader">
+        </div>
+      </div>
+
+      <div class="field-row" style="margin-bottom: 14px;">
+        <label for="job-model-source" class="field-label">Diffusion Model Source (<code class="mono">model.source</code>)</label>
+        <input type="text" id="job-model-source" value="hf:black-forest-labs/FLUX.2-klein-9B/flux-2-klein-9b.safetensors">
+        <div class="help-text">Formats: local path (or <code class="mono">local</code>), <code class="mono">hf:owner/repo/path</code> (optional <code class="mono">@rev</code>), or <code class="mono">civitai:versionId</code> / CivitAI download URL.</div>
+      </div>
+
+      <!-- Extra Files -->
+      <div class="opt-box" style="margin-bottom: 14px;">
+        <div class="card-header" style="margin-bottom: 8px;">
+          <h3 style="font-size: 14px;">Extra Workflow Files (Text Encoders, VAE, LoRAs)</h3>
+          <button type="button" id="btn-add-extra-file" class="btn btn-sm">+ Add Extra File</button>
+        </div>
+        <div id="extra-files-container"></div>
+      </div>
+
+      <!-- Calibration, Measure, Verify, Output -->
+      <div class="opt-grid" style="margin-bottom: 14px;">
+        <div class="opt-box">
+          <h3 style="font-size: 14px; margin-bottom: 8px;">Calibration</h3>
+          <div class="field-row">
+            <label for="job-calib-prompts" class="field-label">Prompts (one per line)</label>
+            <textarea id="job-calib-prompts" rows="3">a red fox in snow
+cinematic portrait of an astronaut under neon rain
+intricate clockwork owl perched on brass gears</textarea>
+          </div>
+          <div class="form-grid">
+            <div class="field-row">
+              <label for="job-calib-seeds" class="field-label">Seeds (comma-sep)</label>
+              <input type="text" id="job-calib-seeds" value="1, 2">
+            </div>
+            <div class="field-row">
+              <label for="job-calib-steps" class="field-label">Steps</label>
+              <input type="number" id="job-calib-steps" min="1" max="100" value="8">
+            </div>
+            <div class="field-row">
+              <label for="job-calib-tokens" class="field-label">Max Tokens / Layer</label>
+              <input type="number" id="job-calib-tokens" min="64" max="16384" value="512">
+            </div>
+            <div class="field-row">
+              <label for="job-calib-timesteps" class="field-label">Timestep Samples</label>
+              <input type="number" id="job-calib-timesteps" min="1" max="50" value="4">
+            </div>
+          </div>
+        </div>
+
+        <div class="opt-box">
+          <h3 style="font-size: 14px; margin-bottom: 8px;">Measure, Verify &amp; Output</h3>
+          <div class="field-row">
+            <span class="field-label">Measure Formats &amp; Benchmark</span>
+            <div class="check-row">
+              <label for="job-fmt-int8" class="check-label">
+                <input type="checkbox" id="job-fmt-int8" checked> int8_convrot
+              </label>
+              <label for="job-fmt-nvfp4" class="check-label">
+                <input type="checkbox" id="job-fmt-nvfp4" checked> nvfp4
+              </label>
+              <label for="job-bench" class="check-label">
+                <input type="checkbox" id="job-bench" checked> benchmark
+              </label>
+            </div>
+          </div>
+          <div class="form-grid">
+            <div class="field-row">
+              <label for="job-bench-iters" class="field-label">Benchmark Iters</label>
+              <input type="number" id="job-bench-iters" min="1" max="500" value="20">
+            </div>
+            <div class="field-row">
+              <label for="job-verify-seeds" class="field-label">Verify Seeds</label>
+              <input type="text" id="job-verify-seeds" value="11, 12, 13">
+            </div>
+          </div>
+          <div class="check-row" style="margin-bottom: 8px;">
+            <label for="job-verify-enabled" class="check-label">
+              <input type="checkbox" id="job-verify-enabled" checked> Verify enabled
+            </label>
+            <label for="job-verify-lpips" class="check-label">
+              <input type="checkbox" id="job-verify-lpips" checked> Compute LPIPS
+            </label>
+            <label for="job-verify-ref-int8" class="check-label">
+              <input type="checkbox" id="job-verify-ref-int8" checked> Also compare with all-int8 convrot
+            </label>
+            <label for="job-verify-seed-floor" class="check-label">
+              <input type="checkbox" id="job-verify-seed-floor" checked> Also render the original with other seeds (similarity floor)
+            </label>
+          </div>
+          <div class="field-row">
+            <label for="job-sens-enabled" class="check-label">
+              <input type="checkbox" id="job-sens-enabled" checked> Model-output test (slower: re-runs the model per layer group)
+            </label>
+            <div class="form-grid">
+              <div class="field-row">
+                <label for="job-sens-granularity" class="field-label">Test Granularity</label>
+                <select id="job-sens-granularity">
+                  <option value="group">group (default)</option>
+                  <option value="linear">linear</option>
+                  <option value="block">block</option>
+                </select>
+              </div>
+              <div class="field-row">
+                <label for="job-sens-steps" class="field-label">Sampled Steps</label>
+                <input type="number" id="job-sens-steps" min="1" max="100" value="4">
+              </div>
+              <div class="field-row">
+                <label for="job-sens-runs" class="field-label">Calibration Runs Used</label>
+                <input type="number" id="job-sens-runs" min="1" max="100" value="1">
+              </div>
+            </div>
+            <p class="help-text">Costs about (layer groups) × (formats) × (steps) × (runs) extra model evaluations; the dry-run shows the exact count (FLUX.2 Klein 9B on an RTX 5060 Ti: 640 evaluations, about 33 minutes). Layers it cannot measure keep no model score.</p>
+          </div>
+          <div class="field-row">
+            <label for="job-out-dir" class="field-label">Output Run Directory (<code class="mono">output.dir</code>)</label>
+            <input type="text" id="job-out-dir" value="runs/flux2-klein-9b-mix">
+          </div>
+          <div class="field-row">
+            <label for="job-out-model-dir" class="field-label">Output Model Directory (<code class="mono">output.model_dir</code>)</label>
+            <input type="text" id="job-out-model-dir" value="C:/ai/ComfyUI/models/diffusion_models">
+          </div>
+        </div>
+      </div>
+
+      <!-- Local & Vast.ai Target Settings -->
+      <div class="opt-grid" style="margin-bottom: 14px;">
+        <div class="opt-box">
+          <h3 style="font-size: 14px; margin-bottom: 8px;">Local Target (<code class="mono">local</code>)</h3>
+          <div class="field-row">
+            <label for="job-local-comfy" class="field-label">ComfyUI Root (<code class="mono">comfy_root</code>)</label>
+            <input type="text" id="job-local-comfy" value="C:/ai/ComfyUI">
+          </div>
+          <div class="field-row">
+            <label for="job-local-cuda" class="field-label">CUDA Device Index (<code class="mono">cuda_device</code>)</label>
+            <input type="number" id="job-local-cuda" min="0" max="16" value="1">
+            <div class="help-text">Note: <code class="mono">1</code> = RTX 5060 Ti (torch device order).</div>
+          </div>
+        </div>
+
+        <div class="opt-box">
+          <h3 style="font-size: 14px; margin-bottom: 8px;">Vast.ai Target (<code class="mono">vast</code>)</h3>
+          <div class="form-grid">
+            <div class="field-row">
+              <label for="job-vast-gpus" class="field-label">GPU Names (comma-sep)</label>
+              <input type="text" id="job-vast-gpus" value="RTX 5090">
+            </div>
+            <div class="field-row">
+              <label for="job-vast-vram" class="field-label">Min VRAM (GB)</label>
+              <input type="number" id="job-vast-vram" min="8" max="192" value="32">
+            </div>
+            <div class="field-row">
+              <label for="job-vast-dph" class="field-label">Max $/Hour (<code class="mono">max_dph</code>)</label>
+              <input type="number" id="job-vast-dph" min="0.05" max="50" step="0.05" value="1.20">
+            </div>
+            <div class="field-row">
+              <label for="job-vast-total-usd" class="field-label">Max Total USD</label>
+              <input type="number" id="job-vast-total-usd" min="0.5" max="500" step="0.5" value="6.00">
+            </div>
+            <div class="field-row">
+              <label for="job-vast-hours" class="field-label">Max Hours</label>
+              <input type="number" id="job-vast-hours" min="1" max="72" value="4">
+            </div>
+            <div class="field-row">
+              <label for="job-vast-disk" class="field-label">Disk (GB)</label>
+              <input type="number" id="job-vast-disk" min="20" max="2000" value="150">
+            </div>
+            <div class="field-row">
+              <label for="job-vast-repo" class="field-label">ComfyUI Git Repo</label>
+              <input type="text" id="job-vast-repo" value="https://github.com/speedyrulz/ComfyUI">
+            </div>
+            <div class="field-row">
+              <label for="job-vast-ref" class="field-label">ComfyUI Git Ref</label>
+              <input type="text" id="job-vast-ref" value="master">
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Generated job.json & CLI commands -->
+      <div id="job-warnings" class="status-note" role="status" style="margin-bottom: 10px;" hidden></div>
+      <div class="code-output-wrap">
+        <div class="cli-box">
+          <div><strong>Run command:</strong> <code class="mono">C:\ai\ComfyUI\venv\Scripts\python.exe -m mqo run job.json</code> (in the project folder, with the Python of your ComfyUI)</div>
+          <div><strong>Vast.ai tip:</strong> Add <code class="mono">--dry-run</code> to that command first to preview Vast.ai offers and cost limits before provisioning.</div>
+        </div>
+        <div class="code-toolbar">
+          <label for="job-json-textarea" class="field-label">Generated job.json (Save as <code class="mono">job.json</code>)</label>
+          <button type="button" id="btn-copy-job" class="btn btn-primary btn-sm">Copy job.json</button>
+        </div>
+        <textarea id="job-json-textarea" rows="14" readonly></textarea>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  /* --- Seeded PRNG (Mulberry32) for deterministic example report --- */
+  function createPrng(seed) {
+    let a = seed >>> 0;
+    return function () {
+      a |= 0;
+      a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  /* --- Pure JS SHA-256 fallback (for report_sha256) --- */
+  function sha256Ascii(ascii) {
+    function rightRotate(value, amount) {
+      return (value >>> amount) | (value << (32 - amount));
+    }
+    const mathPow = Math.pow;
+    const maxWord = mathPow(2, 32);
+    let result = '';
+    const words = [];
+    const asciiBitLength = ascii.length * 8;
+    let hash = [];
+    const k = [];
+    let primeCounter = 0;
+    const isComposite = {};
+    for (let candidate = 2; primeCounter < 64; candidate++) {
+      if (!isComposite[candidate]) {
+        for (let i = 0; i < 313; i += candidate) isComposite[i] = candidate;
+        hash[primeCounter] = (mathPow(candidate, 0.5) * maxWord) | 0;
+        k[primeCounter++] = (mathPow(candidate, 1 / 3) * maxWord) | 0;
+      }
+    }
+    ascii += '\x80';
+    while ((ascii.length % 64) - 56) ascii += '\x00';
+    for (let i = 0; i < ascii.length; i++) {
+      const j = ascii.charCodeAt(i);
+      words[i >> 2] |= j << ((3 - (i % 4)) * 8);
+    }
+    words[words.length] = (asciiBitLength / maxWord) | 0;
+    words[words.length] = asciiBitLength;
+    for (let j = 0; j < words.length; ) {
+      const w = words.slice(j, (j += 16));
+      const oldHash = hash.slice(0);
+      for (let i = 0; i < 64; i++) {
+        const w15 = w[i - 15], w2 = w[i - 2];
+        const a = hash[0], e = hash[4];
+        const temp1 =
+          hash[7] +
+          (rightRotate(e, 6) ^ rightRotate(e, 11) ^ rightRotate(e, 25)) +
+          ((e & hash[5]) ^ (~e & hash[6])) +
+          k[i] +
+          (w[i] =
+            i < 16
+              ? w[i]
+              : (w[i - 16] +
+                  (rightRotate(w15, 7) ^ rightRotate(w15, 18) ^ (w15 >>> 3)) +
+                  w[i - 7] +
+                  (rightRotate(w2, 17) ^ rightRotate(w2, 19) ^ (w2 >>> 10))) |
+                0);
+        const temp2 =
+          (rightRotate(a, 2) ^ rightRotate(a, 13) ^ rightRotate(a, 22)) +
+          ((a & hash[1]) ^ (a & hash[2]) ^ (hash[1] & hash[2]));
+        hash = [(temp1 + temp2) | 0].concat(hash);
+        hash[4] = (hash[4] + temp1) | 0;
+        hash.pop();
+      }
+      for (let i = 0; i < 8; i++) hash[i] = (hash[i] + oldHash[i]) | 0;
+    }
+    for (let i = 0; i < 8; i++) {
+      for (let j = 3; j + 1; j--) {
+        const b = (hash[i] >> (j * 8)) & 255;
+        result += (b < 16 ? '0' : '') + b.toString(16);
+      }
+    }
+    return result;
+  }
+
+  /* --- Deterministic Example Report Generator (9B flux-like, 8 double + 24 single blocks) --- */
+  function buildExampleReport() {
+    const rand = createPrng(0x4D514F31);
+    const layers = [];
+
+    const doubleSpecs = [
+      { suffix: 'img_attn.qkv', kind: 'attn_qkv', shape: [12288, 4096], sens: 1.35 },
+      { suffix: 'img_attn.proj', kind: 'attn_out', shape: [4096, 4096], sens: 1.0 },
+      { suffix: 'img_mlp.0', kind: 'mlp_in', shape: [16384, 4096], sens: 0.85 },
+      { suffix: 'img_mlp.2', kind: 'mlp_out', shape: [4096, 16384], sens: 1.05 },
+      { suffix: 'txt_attn.qkv', kind: 'attn_qkv', shape: [12288, 4096], sens: 1.25 },
+      { suffix: 'txt_mlp.0', kind: 'mlp_in', shape: [16384, 4096], sens: 0.9 }
+    ];
+
+    const singleSpecs = [
+      { suffix: 'linear1_qkv', kind: 'attn_qkv', shape: [12288, 4096], sens: 1.2 },
+      { suffix: 'linear1_mlp', kind: 'mlp_in', shape: [20480, 4096], sens: 0.8 },
+      { suffix: 'linear2_proj', kind: 'mlp_out', shape: [4096, 20480], sens: 1.05 },
+      { suffix: 'modulation.lin', kind: 'mod', shape: [12288, 4096], sens: 1.55 }
+    ];
+
+    // Model-output (model_mse) example scores: deterministic, no prng draws, so the layer scores stay as they were.
+    // The pattern differs from rel_mse on purpose: middle blocks matter most, edge blocks least.
+    const MODEL_KIND_FACTOR = { attn_qkv: 1.0, attn_out: 1.4, mlp_in: 0.8, mlp_out: 1.2, mod: 0.5 };
+    const SYNTHETIC_EXAMPLE = { 'double_blocks.6.txt_mlp.0': true, 'double_blocks.7.txt_attn.qkv': true };
+    const groupMap = {};
+    const groupOrder = [];
+
+    function addLayer(blockName, blockIdx, totalBlocksInGroup, isFirstGroup, spec) {
+      const outF = spec.shape[0];
+      const inF = spec.shape[1];
+      const params = outF * inF;
+
+      let edgeFactor = 1.0;
+      if (isFirstGroup && blockIdx === 0) edgeFactor = 2.4;
+      else if (isFirstGroup && blockIdx === 1) edgeFactor = 1.65;
+      else if (!isFirstGroup && blockIdx === totalBlocksInGroup - 1) edgeFactor = 2.5;
+      else if (!isFirstGroup && blockIdx === totalBlocksInGroup - 2) edgeFactor = 1.7;
+      else if (!isFirstGroup && blockIdx === 0) edgeFactor = 1.45;
+
+      const spike = rand() < 0.08 ? 1.85 : 1.0;
+      const mult = spec.sens * edgeFactor * spike;
+
+      const baseInt8 = 0.00012 + rand() * 0.00058;
+      const baseFp4 = 0.0052 + rand() * 0.019;
+
+      const int8Mse = Number((baseInt8 * mult).toFixed(6));
+      const fp4Mse = Number(Math.min(0.095, baseFp4 * mult).toFixed(5));
+
+      const int8Cos = Number(Math.max(0.992, 1 - int8Mse * 0.52).toFixed(5));
+      const fp4Cos = Number(Math.max(0.935, 1 - fp4Mse * 0.51).toFixed(5));
+
+      const bf16Bytes = params * 2;
+      const int8Bytes = params + (outF + inF) * 4;
+      const nvfp4Bytes = Math.round(params * 0.5625);
+
+      const scaleTime = params / 50331648;
+      const bf16Time = Number((4.65 * scaleTime * (0.95 + rand() * 0.1)).toFixed(2));
+      const int8Time = Number((bf16Time * (0.58 + rand() * 0.04)).toFixed(2));
+      const fp4Time = Number((bf16Time * (0.34 + rand() * 0.04)).toFixed(2));
+
+      const disallowFp4 = isFirstGroup && blockIdx === 0 && spec.suffix === 'img_attn.qkv' ? false :
+                          (!isFirstGroup && blockIdx === 23 && spec.kind === 'mod');
+
+      const allowed = disallowFp4 ? ['bf16', 'int8_convrot'] : ['bf16', 'int8_convrot', 'nvfp4'];
+      const bytesObj = { bf16: bf16Bytes, int8_convrot: int8Bytes };
+      const errObj = { int8_convrot: { rel_mse: int8Mse, cosine: int8Cos } };
+      const timeObj = { bf16: bf16Time, int8_convrot: int8Time };
+
+      const depth = (isFirstGroup ? blockIdx : 8 + blockIdx) / 31;
+      const modelMult = (0.35 + 1.3 * Math.sin(Math.PI * depth)) * (MODEL_KIND_FACTOR[spec.kind] || 1);
+      const groupName = blockName + '.' + spec.suffix.split('.')[0];
+      if (!groupMap[groupName]) {
+        groupMap[groupName] = { name: groupName, layers: [], int8: 0, nvfp4: 0, hasFp4: false };
+        groupOrder.push(groupName);
+      }
+      const grp = groupMap[groupName];
+      const int8Model = Number((int8Mse * 0.25 * modelMult).toFixed(6));
+      errObj.int8_convrot.model_mse = int8Model;
+      grp.int8 += int8Model;
+
+      if (!disallowFp4) {
+        bytesObj.nvfp4 = nvfp4Bytes;
+        errObj.nvfp4 = { rel_mse: fp4Mse, cosine: fp4Cos };
+        const fp4Model = Number((fp4Mse * 0.05 * modelMult).toFixed(6));
+        errObj.nvfp4.model_mse = fp4Model;
+        grp.nvfp4 += fp4Model;
+        grp.hasFp4 = true;
+        timeObj.nvfp4 = fp4Time;
+      }
+      grp.layers.push(blockName + '.' + spec.suffix);
+
+      layers.push({
+        name: blockName + '.' + spec.suffix,
+        error_source: SYNTHETIC_EXAMPLE[blockName + '.' + spec.suffix] ? 'synthetic' : 'captured',
+        model_group: groupName,
+        model_status: 'measured',
+        block: blockName,
+        kind: spec.kind,
+        shape: [outF, inF],
+        params: params,
+        calls_per_step: 1,
+        allowed: allowed,
+        bytes: bytesObj,
+        error: errObj,
+        time_ms: timeObj
+      });
+    }
+
+    for (let i = 0; i < 8; i++) {
+      const bName = 'double_blocks.' + i;
+      for (let s = 0; s < doubleSpecs.length; s++) {
+        addLayer(bName, i, 8, true, doubleSpecs[s]);
+      }
+    }
+    for (let i = 0; i < 24; i++) {
+      const bName = 'single_blocks.' + i;
+      for (let s = 0; s < singleSpecs.length; s++) {
+        addLayer(bName, i, 24, false, singleSpecs[s]);
+      }
+    }
+
+    const sensGroups = groupOrder.map(function (gname) {
+      const g = groupMap[gname];
+      const entry = { name: g.name, layers: g.layers, status: 'measured' };
+      if (g.hasFp4) entry.nvfp4 = { rel_l2: Number(Math.sqrt(g.nvfp4).toFixed(5)) };
+      entry.int8_convrot = { rel_l2: Number(Math.sqrt(g.int8).toFixed(5)) };
+      return entry;
+    });
+
+    return {
+      schema: 'mqo/1',
+      kind: 'report',
+      created: '2026-11-23T18:00:00Z',
+      job_name: 'flux2-klein-9b-mix',
+      model: {
+        name: 'flux-2-klein-9b.safetensors',
+        source: 'hf:black-forest-labs/FLUX.2-klein-9B/flux-2-klein-9b.safetensors',
+        sha256: '8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4',
+        arch: 'flux2',
+        total_params: 9100000000,
+        orig_dtype: 'bf16'
+      },
+      run: {
+        target: 'vast',
+        gpu: 'NVIDIA GeForce RTX 5090',
+        compute_capability: '12.0',
+        torch: '2.15.0+cu132',
+        comfy_version: '0.45.0',
+        comfy_kitchen: '0.2.41',
+        duration_s: 1834,
+        cost_usd: 0.61
+      },
+      formats: ['bf16', 'int8_convrot', 'nvfp4'],
+      non_quantizable_bytes: 214824448,
+      baseline_step_ms: 812.0,
+      layers: layers,
+      sensitivity: {
+        granularity: 'group',
+        formats: ['int8_convrot', 'nvfp4'],
+        steps: [0, 2, 5, 7],
+        total_steps: 8,
+        noise_floor: { rel_l2: 0.004, by_step: [0.003, 0.005, 0.004, 0.004] },
+        runs: [{ seed: 1, prompt: 'a red fox in snow' }],
+        parts: ['output'],
+        output: 'diffusion_model',
+        real_kernel: { int8_convrot: true, nvfp4: true },
+        evaluations: sensGroups.length * 2 * 4,
+        duration_s: 640,
+        groups: sensGroups,
+        notes: []
+      },
+      notes: ['Deterministic example report for 9B flux2 architecture (8 double + 24 single blocks).', 'Example model_mse scores and made-up-input layers are invented for this demo.']
+    };
+  }
+
+  function buildExampleVerify() {
+    return {
+      schema: 'mqo/1',
+      kind: 'verify',
+      recipe: {
+        output_name: 'flux-2-klein-9b_mqo_mix.safetensors',
+        mode: 'error_budget'
+      },
+      model_bytes: 6420000000,
+      original_bytes: 18200000000,
+      speed: {
+        baseline_step_ms: 812.0,
+        mixed_step_ms: 505.0,
+        peak_vram_bytes: {
+          bf16: 22800000000,
+          mixed: 14900000000
+        },
+        sampling_vram: {
+          bf16: { peak_bytes: 22800000000, working_bytes: 2300000000, weights_bytes: 18200000000, diffusion_bytes: 20500000000, model_bytes: 18200000000, offloaded_bytes: 0 },
+          mixed: { peak_bytes: 14900000000, working_bytes: 2300000000, weights_bytes: 6400000000, diffusion_bytes: 8700000000, model_bytes: 6420000000, offloaded_bytes: 0 }
+        }
+      },
+      references: [
+        {
+          format: 'int8_convrot',
+          output_name: 'flux-2-klein-9b_mqo_all_int8_convrot.safetensors',
+          model_bytes: 9480000000,
+          layers: { int8_convrot: 224, bf16: 8 },
+          step_ms: 560.0,
+          peak_vram_bytes: 17600000000,
+          sampling_vram: { peak_bytes: 17600000000, working_bytes: 2300000000, weights_bytes: 9200000000, diffusion_bytes: 11500000000, model_bytes: 9480000000, offloaded_bytes: 0 },
+          samples: [
+            { seed: 11, prompt: 'a red fox in snow, crisp morning light, 85mm telephoto', image: 'verify/11_int8_convrot.png', ssim: 0.981, lpips: 0.021 },
+            { seed: 12, prompt: 'cinematic portrait of an astronaut under neon rain', image: 'verify/12_int8_convrot.png', ssim: 0.977, lpips: 0.026 },
+            { seed: 13, prompt: 'intricate clockwork owl perched on brass gears', image: 'verify/13_int8_convrot.png', ssim: 0.974, lpips: 0.031 }
+          ],
+          mean: { ssim: 0.977, lpips: 0.026 }
+        }
+      ],
+      samples: [
+        {
+          seed: 11,
+          prompt: 'a red fox in snow, crisp morning light, 85mm telephoto',
+          baseline: 'verify/11_bf16.png',
+          mixed: 'verify/11_mix.png',
+          ssim: 0.964,
+          lpips: 0.039
+        },
+        {
+          seed: 12,
+          prompt: 'cinematic portrait of an astronaut under neon rain',
+          baseline: 'verify/12_bf16.png',
+          mixed: 'verify/12_mix.png',
+          ssim: 0.958,
+          lpips: 0.045
+        },
+        {
+          seed: 13,
+          prompt: 'intricate clockwork owl perched on brass gears',
+          baseline: 'verify/13_bf16.png',
+          mixed: 'verify/13_mix.png',
+          ssim: 0.953,
+          lpips: 0.052
+        }
+      ],
+      mean: {
+        ssim: 0.958,
+        lpips: 0.045
+      },
+      floor: {
+        seed_offset: 1000,
+        samples: [
+          { seed: 11, floor_seed: 1011, prompt: 'a red fox in snow, crisp morning light, 85mm telephoto', image: 'verify/11_floor.png', ssim: 0.712, lpips: 0.431 },
+          { seed: 12, floor_seed: 1012, prompt: 'cinematic portrait of an astronaut under neon rain', image: 'verify/12_floor.png', ssim: 0.688, lpips: 0.452 },
+          { seed: 13, floor_seed: 1013, prompt: 'intricate clockwork owl perched on brass gears', image: 'verify/13_floor.png', ssim: 0.704, lpips: 0.447 }
+        ],
+        mean: { ssim: 0.701, lpips: 0.443 }
+      }
+    };
+  }
+
+  /* --- Application State --- */
+  const state = {
+    report: null,
+    reportSha256: '',
+    isExample: true,
+    mode: 'error_budget', // 'error_budget' | 'vram_target'
+    budget: 0.45,
+    int8Threshold: 0.0018,
+    // The error score. 'auto' = model_mse when the report has any, else rel_mse. Each score keeps its own
+    // budget and int8 protection threshold (the units differ). metricActive is what the last run resolved to.
+    metric: 'auto',
+    metricActive: 'layer',
+    modelBudget: 0.05,
+    modelInt8Threshold: 0.001,
+    allowSyntheticNvfp4: false,
+    hasModelScore: false,
+    hasSyntheticLayers: false,
+    hasErrorSource: false,
+    noModelScoreCount: 0,
+    syntheticHeldCount: 0,
+    vramTargetGb: 6.50,
+    speedWeight: 0.25,
+    effectiveSpeedWeight: 0,
+    speedNote: '',
+    overrides: {}, // layer.name -> format
+    assignments: {}, // layer.name -> format
+    vramClosestNote: '',
+    budgetNote: '',
+    warnings: [],
+    hmReport: null,
+    hmCells: [],
+    hmMaxErr: 0.01,
+    tableDirty: true,
+    inspected: null,
+    loadSeq: 0,
+    verifyIsExample: false,
+    swipePct: {},
+    verifyPick: {}, // sample index -> { left, right } image keys
+    lastJobName: 'flux2-klein-9b-mix',
+    sortCol: 'index',
+    sortAsc: true,
+    filterSearch: '',
+    filterKind: 'all',
+    filterFormat: 'all',
+    verifyData: null,
+    verifyImages: {}, // basename or relative path -> objectURL / dataURL
+    extraFiles: [
+      {
+        comfy_folder: 'text_encoders',
+        name: 'qwen3_8b.safetensors',
+        source: 'hf:Comfy-Org/flux2-klein/split_files/text_encoders/qwen3_8b.safetensors'
+      },
+      {
+        comfy_folder: 'vae',
+        name: 'flux2-vae.safetensors',
+        source: 'local'
+      }
+    ]
+  };
+
+  /* --- Helpers --- */
+  const $ = function (id) { return document.getElementById(id); };
+
+  const KNOWN_FORMATS = ['bf16', 'int8_convrot', 'nvfp4'];
+
+  // Layers whose width ComfyUI reads to recognise the model (SD / SDXL and CogVideoX). nvfp4 stores the width
+  // halved, and ComfyUI then refuses the file or sets the model up wrong. The same rule as mqo/width_layers.py: change both together.
+  const WIDTH_LAYERS = /(?:^|\.)(?:label_emb\.0\.0|input_blocks\.\d+\.1\.transformer_blocks\.0\.attn2\.to_k|down_blocks\.\d+\.attentions\.\d+\.transformer_blocks\.0\.attn2\.to_k|blocks\.0\.norm1\.linear)$/;
+
+  function loadableFormats(name, allowed) {
+    return allowed.length > 1 && WIDTH_LAYERS.test(name) ? allowed.filter(function (f) { return f !== 'nvfp4'; }) : allowed;
+  }
+
+  function esc(v) {
+    return String(v == null ? '' : v)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function safeFmt(f) {
+    return KNOWN_FORMATS.indexOf(f) !== -1 ? f : 'bf16';
+  }
+
+  function isNum(x) {
+    return typeof x === 'number' && isFinite(x);
+  }
+
+  function fmtGB(bytes) {
+    if (!isNum(bytes)) return '-';
+    return (bytes / 1e9).toFixed(2) + ' GB';
+  }
+
+  function fmtParams(n) {
+    if (!isNum(n)) return '-';
+    if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B';
+    if (n >= 1e6) return (n / 1e6).toFixed(1) + 'M';
+    if (n >= 1e3) return (n / 1e3).toFixed(1) + 'K';
+    return String(n);
+  }
+
+  function fmtDuration(sec) {
+    if (!isNum(sec)) return '-';
+    const total = Math.round(sec);
+    const m = Math.floor(total / 60);
+    const s = total % 60;
+    return m > 0 ? m + 'm ' + s + 's (' + total + 's)' : s + 's';
+  }
+
+  function formatLetter(fmt) {
+    if (fmt === 'bf16') return 'B';
+    if (fmt === 'int8_convrot') return 'I';
+    if (fmt === 'nvfp4') return 'F';
+    return '?';
+  }
+
+  function showError(msg) {
+    const banner = $('error-banner');
+    $('error-banner-text').textContent = msg;
+    banner.hidden = false;
+  }
+
+  function clearError() {
+    $('error-banner').hidden = true;
+  }
+
+  // One score of one format: 'layer' = rel_mse, 'model' = model_mse. bf16 is 0; a missing value counts as 0.
+  function getLayerScore(layer, fmt, metric) {
+    if (fmt === 'bf16') return 0;
+    const field = metric === 'model' ? 'model_mse' : 'rel_mse';
+    return (layer.error && layer.error[fmt] && isNum(layer.error[fmt][field]))
+      ? layer.error[fmt][field]
+      : 0;
+  }
+
+  function hasLayerScore(layer, fmt, metric) {
+    if (fmt === 'bf16') return true;
+    const field = metric === 'model' ? 'model_mse' : 'rel_mse';
+    return !!(layer.error && layer.error[fmt] && isNum(layer.error[fmt][field]));
+  }
+
+  // The score the optimizer, the totals and the heatmap use right now.
+  function getLayerError(layer, fmt) {
+    return getLayerScore(layer, fmt, state.metricActive);
+  }
+
+  function isSynthetic(layer) {
+    return !!layer && layer.error_source === 'synthetic';
+  }
+
+  // Units differ between the scores, so each has its own budget, protection threshold and slider ranges.
+  const METRIC_SETUP = {
+    layer: {
+      budgetKey: 'budget', thrKey: 'int8Threshold',
+      budgetLogMin: -2.3, budgetLogMax: 0.7, budgetFloor: 0.0005, budgetMin: 0.001, budgetMax: 10, budgetStep: 0.005, budgetDecimals: 4, sig: false,
+      thrLogMin: -4, thrLogMax: -1.5, thrFloor: 0.00005, thrMin: 0.0001, thrMax: 0.05, thrStep: 0.0001, thrDecimals: 5,
+      hmFloor: 0.01, field: 'rel_mse',
+      budgetLabel: 'Max Total Error Budget (Σ rel_mse, log scale)',
+      thrLabel: 'int8 → bf16 Protection Threshold (layer int8 rel_mse > threshold)'
+    },
+    model: {
+      budgetKey: 'modelBudget', thrKey: 'modelInt8Threshold',
+      budgetLogMin: -3.3, budgetLogMax: 0, budgetFloor: 0.0001, budgetMin: 0.0001, budgetMax: 10, budgetStep: 0.0005, budgetDecimals: 5, sig: true,
+      thrLogMin: -5, thrLogMax: -2, thrFloor: 0.00001, thrMin: 0.00001, thrMax: 0.01, thrStep: 0.00001, thrDecimals: 5,
+      hmFloor: 0.001, field: 'model_mse',
+      budgetLabel: 'Max Total Error Budget (Σ model_mse, log scale)',
+      thrLabel: 'int8 → bf16 Protection Threshold (layer int8 model_mse > threshold)'
+    }
+  };
+
+  // A value taken from a log slider: the model score keeps 3 significant digits (its values span decades),
+  // the layer score keeps its fixed decimals as before.
+  function roundSlider(cfg, v, decimals) {
+    return cfg.sig ? Number(v.toPrecision(3)) : Number(v.toFixed(decimals));
+  }
+
+  // A total or budget of the given score for display: layer 4 decimals as before, model 3 significant digits.
+  function fmtScore(v, metric) {
+    if (metric !== 'model') return v.toFixed(4);
+    if (v === 0) return '0.00';
+    return v < 0.001 ? v.toExponential(2) : v.toPrecision(3);
+  }
+
+  function metricCfg() {
+    return METRIC_SETUP[state.metricActive === 'model' ? 'model' : 'layer'];
+  }
+
+  function activeBudget() { return state[metricCfg().budgetKey]; }
+  function activeThreshold() { return state[metricCfg().thrKey]; }
+
+  function reportHasModelScore(report) {
+    const layers = report && Array.isArray(report.layers) ? report.layers : [];
+    for (let i = 0; i < layers.length; i++) {
+      const e = layers[i] && layers[i].error;
+      if (!e || typeof e !== 'object') continue;
+      for (const k in e) {
+        if (e[k] && isNum(e[k].model_mse)) return true;
+      }
+    }
+    return false;
+  }
+
+  // Works out which score applies for the loaded report and the user's choice.
+  function resolveMetric() {
+    const layers = state.report && Array.isArray(state.report.layers) ? state.report.layers : [];
+    state.hasModelScore = reportHasModelScore(state.report);
+    state.hasSyntheticLayers = layers.some(isSynthetic);
+    state.hasErrorSource = layers.some(function (l) { return !!l && typeof l.error_source === 'string'; });
+    const c = state.metric;
+    state.metricActive = c === 'model' ? 'model' : c === 'layer' ? 'layer' : (state.hasModelScore ? 'model' : 'layer');
+  }
+
+  // Why the optimizer may not move this layer to nvfp4 (null = it may): 'synthetic' (error measured on
+  // made-up inputs) or 'noscore' (model score missing for nvfp4 or for the starting format).
+  function holdReason(layer, startFmt) {
+    if (isSynthetic(layer) && !state.allowSyntheticNvfp4) return 'synthetic';
+    if (state.metricActive === 'model' &&
+        !(hasLayerScore(layer, 'nvfp4', 'model') && hasLayerScore(layer, startFmt, 'model'))) return 'noscore';
+    return null;
+  }
+
+  function countHold(reason) {
+    if (reason === 'synthetic') state.syntheticHeldCount++;
+    else if (reason === 'noscore') state.noModelScoreCount++;
+  }
+
+  function getLayerBytes(layer, fmt) {
+    return (layer.bytes && isNum(layer.bytes[fmt])) ? layer.bytes[fmt] : 0;
+  }
+
+  /* Validate and normalise a parsed report in place. Returns { error, warnings }. */
+  function normalizeReport(obj) {
+    if (!obj || typeof obj !== 'object' || obj.schema !== 'mqo/1' || obj.kind !== 'report' || !Array.isArray(obj.layers)) {
+      return { error: 'Invalid report.json: expected "schema": "mqo/1", "kind": "report", and a "layers" array.' };
+    }
+    if (obj.layers.length === 0) {
+      return { error: 'Invalid report.json: "layers" is empty.' };
+    }
+    const seen = {};
+    let missingData = 0;
+    let noTime = 0;
+    let synthetic = 0;
+    let widthHeld = 0;
+    for (let i = 0; i < obj.layers.length; i++) {
+      const l = obj.layers[i];
+      if (!l || typeof l !== 'object' || typeof l.name !== 'string' || !l.name) {
+        return { error: 'Invalid report.json: layer #' + (i + 1) + ' has no "name".' };
+      }
+      if (seen[l.name]) {
+        return { error: 'Invalid report.json: duplicate layer name "' + l.name + '".' };
+      }
+      seen[l.name] = true;
+      if (!Array.isArray(l.allowed)) {
+        return { error: 'Invalid report.json: layer "' + l.name + '" has no "allowed" array.' };
+      }
+      let allowed = [];
+      for (let a = 0; a < l.allowed.length; a++) {
+        if (KNOWN_FORMATS.indexOf(l.allowed[a]) !== -1 && allowed.indexOf(l.allowed[a]) === -1) allowed.push(l.allowed[a]);
+      }
+      if (!allowed.length) {
+        return { error: 'Invalid report.json: layer "' + l.name + '" allows no known format.' };
+      }
+      const loadable = loadableFormats(l.name, allowed);
+      if (loadable.length < allowed.length) widthHeld++;
+      allowed = loadable;
+      l.allowed = allowed;
+      l.block = (typeof l.block === 'string' && l.block) ? l.block : 'other';
+      l.kind = (typeof l.kind === 'string' && l.kind) ? l.kind : 'other';
+      if (!isNum(l.params)) l.params = 0;
+      if (!isNum(l.calls_per_step)) l.calls_per_step = 1;
+      if (!Array.isArray(l.shape)) l.shape = null;
+      if (!l.bytes || typeof l.bytes !== 'object') l.bytes = {};
+      if (!l.error || typeof l.error !== 'object') l.error = {};
+      let layerMissing = false;
+      for (let a = 0; a < allowed.length; a++) {
+        const f = allowed[a];
+        if (!isNum(l.bytes[f])) layerMissing = true;
+        if (f !== 'bf16' && !(l.error[f] && isNum(l.error[f].rel_mse))) layerMissing = true;
+      }
+      if (layerMissing) missingData++;
+      if (isSynthetic(l)) synthetic++;
+      const t = l.time_ms;
+      if (!t || typeof t !== 'object' || !isNum(t.bf16)) {
+        noTime++;
+      } else {
+        for (let a = 0; a < allowed.length; a++) {
+          if (!isNum(t[allowed[a]])) { noTime++; break; }
+        }
+      }
+    }
+    const warnings = [];
+    if (synthetic) {
+      warnings.push(synthetic + ' layer(s) were measured on made-up inputs (the workflow never ran them during sampling), so their error is a guess. The optimizer keeps them off nvfp4 unless you allow it.');
+    }
+    if (widthHeld) {
+      warnings.push(widthHeld + ' layer(s) can no longer be nvfp4, although this older report lists it: ComfyUI reads their width to recognise the model, nvfp4 stores it halved, and the file would not load properly.');
+    }
+    if (missingData) {
+      warnings.push(missingData + ' layer(s) lack bytes or rel_mse for an allowed format; missing values count as 0, so size and error estimates are unreliable.');
+    }
+    if (!isNum(obj.baseline_step_ms) || obj.baseline_step_ms <= 0) {
+      warnings.push('No usable baseline_step_ms: step-time estimate is off; layer time is shown instead when timing is available for the current mix.');
+    } else if (noTime) {
+      warnings.push(noTime + ' layer(s) have no complete time_ms: step-time estimate is off.');
+    }
+    if (baselineHasOffload(obj)) {
+      warnings.push('About ' + fmtGB(obj.baseline_offloaded_bytes) + ' of the model was not on the GPU when the baseline step was timed. That time probably includes moving weights between RAM and VRAM, so the step estimate for a mix that fits in VRAM is probably pessimistic.');
+    }
+    return { error: null, warnings: warnings };
+  }
+
+  function baselineHasOffload(report) {
+    const bf16Bytes = (isNum(report.non_quantizable_bytes) ? report.non_quantizable_bytes : 0) +
+      report.layers.reduce(function (sum, l) { return sum + getLayerBytes(l, 'bf16'); }, 0);
+    return isNum(report.baseline_step_ms) && report.baseline_step_ms > 0 &&
+      isNum(report.baseline_offloaded_bytes) && report.baseline_offloaded_bytes > bf16Bytes * 0.01;
+  }
+
+  function scoreCandidates(candidates, mode) {
+    let bytes = 0, error = 0, time = 0, missing = 0;
+    candidates.forEach(function (c) {
+      bytes += c.bytesSaved;
+      error += c.errAdded;
+      const t = c.layer.time_ms;
+      if (!t || !isNum(t[c.startFmt]) || !isNum(t.nvfp4)) {
+        missing++;
+        c.timeSaved = 0;
+      } else {
+        const calls = isNum(c.layer.calls_per_step) ? c.layer.calls_per_step : 1;
+        c.timeSaved = calls * (t[c.startFmt] - t.nvfp4);
+        time += Math.abs(c.timeSaved);
+      }
+    });
+    state.speedWeight = isNum(state.speedWeight) ? Math.max(0, Math.min(0.9, state.speedWeight)) : 0;
+    const weight = missing || !time ? 0 : state.speedWeight;
+    state.effectiveSpeedWeight = weight;
+    state.speedNote = missing && state.speedWeight > 0
+      ? 'Speed was ignored: timing is missing for ' + missing + ' candidate layer(s).' : '';
+    candidates.forEach(function (c) {
+      if (weight === 0) {
+        c.score = mode === 'error_budget' ? c.bytesSaved / Math.max(c.errAdded, 1e-12) : c.errAdded / c.bytesSaved;
+      } else if (mode === 'error_budget') {
+        const benefit = (1 - weight) * (bytes ? c.bytesSaved / bytes : 0) + weight * (time ? c.timeSaved / time : 0);
+        c.score = benefit / Math.max(c.errAdded, 1e-12);
+        c.skip = benefit <= 0;
+      } else {
+        const cost = (1 - weight) * (error ? c.errAdded / error : 0) - weight * (time ? c.timeSaved / time : 0);
+        c.cost = cost;
+        c.score = cost / c.bytesSaved;
+      }
+    });
+    candidates.sort(mode === 'error_budget'
+      ? function (a, b) { return b.score - a.score; }
+      : weight === 0 ? function (a, b) { return a.score - b.score; }
+      : function (a, b) {
+        if ((a.cost <= 0) !== (b.cost <= 0)) return a.cost <= 0 ? -1 : 1;
+        return a.cost <= 0 ? a.cost - b.cost : a.score - b.score;
+      });
+  }
+
+  function getInitialUnpinnedFormat(layer, applyThreshold) {
+    const canInt8 = layer.allowed.indexOf('int8_convrot') !== -1;
+    const canBf16 = layer.allowed.indexOf('bf16') !== -1;
+    let fmt = canInt8 ? 'int8_convrot' : (canBf16 ? 'bf16' : layer.allowed[0]);
+    if (applyThreshold && fmt === 'int8_convrot' && canBf16) {
+      const int8Err = getLayerError(layer, 'int8_convrot');
+      if (int8Err > activeThreshold()) {
+        fmt = 'bf16';
+      }
+    }
+    return fmt;
+  }
+
+  /* --- Core Optimizer Algorithms --- */
+  function runOptimizer() {
+    computeAssignments();
+    updateAllViews();
+  }
+
+  let runPending = false;
+  function scheduleRun() {
+    if (runPending) return;
+    runPending = true;
+    const go = function () {
+      runPending = false;
+      runOptimizer();
+    };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(go);
+    else setTimeout(go, 16);
+  }
+
+  function computeAssignments() {
+    const report = state.report;
+    if (!report || !Array.isArray(report.layers)) return;
+
+    resolveMetric();
+    const cfg = metricCfg();
+    const budget = activeBudget();
+    const layers = report.layers;
+    const assign = {};
+    state.vramClosestNote = '';
+    state.budgetNote = '';
+    state.noModelScoreCount = 0;
+    state.syntheticHeldCount = 0;
+
+    if (state.mode === 'error_budget') {
+      let currentError = 0;
+      const candidates = [];
+
+      for (let i = 0; i < layers.length; i++) {
+        const l = layers[i];
+        const pinned = state.overrides[l.name];
+        if (pinned && l.allowed.indexOf(pinned) !== -1) {
+          assign[l.name] = pinned;
+          currentError += getLayerError(l, pinned);
+          continue;
+        }
+
+        const startFmt = getInitialUnpinnedFormat(l, true);
+        assign[l.name] = startFmt;
+        const startErr = getLayerError(l, startFmt);
+        currentError += startErr;
+
+        // Movable: int8 layers, and layers that sit at bf16 only because int8 is not allowed.
+        // Layers sent to bf16 by the int8 protection threshold stay at bf16 (intended).
+        const movable = startFmt === 'int8_convrot' ||
+          (startFmt === 'bf16' && l.allowed.indexOf('int8_convrot') === -1);
+        if (movable && l.allowed.indexOf('nvfp4') !== -1) {
+          const bytesSaved = getLayerBytes(l, startFmt) - getLayerBytes(l, 'nvfp4');
+          const errAdded = Math.max(0, getLayerError(l, 'nvfp4') - startErr);
+          if (bytesSaved > 0) {
+            const hold = holdReason(l, startFmt);
+            if (hold) {
+              countHold(hold);
+            } else {
+              candidates.push({
+                layer: l,
+                bytesSaved: bytesSaved,
+                errAdded: errAdded,
+                startFmt: startFmt
+              });
+            }
+          }
+        }
+      }
+
+      const startTotal = currentError;
+      if (startTotal > budget + 1e-12) {
+        state.budgetNote =
+          'Budget ' + fmtScore(budget, state.metricActive) + ' is below the minimum achievable error ' + fmtScore(startTotal, state.metricActive) +
+          ' (the starting assignment: int8_convrot, bf16 where int8 is not allowed or above the protection threshold, plus pinned layers). ' +
+          'No layer can move to nvfp4. Raise the budget to at least ' + fmtScore(startTotal, state.metricActive) +
+          ', lower the int8 protection threshold, or release pins.';
+      }
+
+      scoreCandidates(candidates, 'error_budget');
+
+      for (let i = 0; i < candidates.length; i++) {
+        const c = candidates[i];
+        if (c.skip) continue;
+        const nextErr = currentError + c.errAdded;
+        if (nextErr <= budget + 1e-12) {
+          assign[c.layer.name] = 'nvfp4';
+          currentError = nextErr;
+        }
+      }
+    } else {
+      // vram_target mode
+      let currentBytes = report.non_quantizable_bytes || 0;
+      const candidates = [];
+
+      for (let i = 0; i < layers.length; i++) {
+        const l = layers[i];
+        const pinned = state.overrides[l.name];
+        if (pinned && l.allowed.indexOf(pinned) !== -1) {
+          assign[l.name] = pinned;
+          currentBytes += getLayerBytes(l, pinned);
+          continue;
+        }
+
+        const startFmt = getInitialUnpinnedFormat(l, false);
+        assign[l.name] = startFmt;
+        const startBytes = getLayerBytes(l, startFmt);
+        currentBytes += startBytes;
+
+        if (startFmt !== 'nvfp4' && l.allowed.indexOf('nvfp4') !== -1) {
+          const bytesSaved = startBytes - getLayerBytes(l, 'nvfp4');
+          const errAdded = getLayerError(l, 'nvfp4') - getLayerError(l, startFmt);
+          if (bytesSaved > 0) {
+            const hold = holdReason(l, startFmt);
+            if (hold) {
+              countHold(hold);
+            } else {
+              candidates.push({
+                layer: l,
+                bytesSaved: bytesSaved,
+                errAdded: Math.max(0, errAdded),
+                startFmt: startFmt
+              });
+            }
+          }
+        }
+      }
+
+      // Move the best-scoring layers to nvfp4 until size <= target
+      scoreCandidates(candidates, 'vram_target');
+      const targetBytes = state.vramTargetGb * 1e9;
+
+      for (let i = 0; i < candidates.length; i++) {
+        if (currentBytes <= targetBytes) break;
+        const c = candidates[i];
+        assign[c.layer.name] = 'nvfp4';
+        currentBytes -= c.bytesSaved;
+      }
+
+      if (state.effectiveSpeedWeight > 0) {
+        const moved = candidates.filter(function (c) { return assign[c.layer.name] === 'nvfp4'; });
+        moved.sort(function (a, b) { return b.cost - a.cost; });
+        moved.forEach(function (c) {
+          if (c.cost > 0 && currentBytes + c.bytesSaved <= targetBytes) {
+            assign[c.layer.name] = c.startFmt;
+            currentBytes += c.bytesSaved;
+          }
+        });
+      }
+
+      if (currentBytes > targetBytes) {
+        const diffGb = ((currentBytes - targetBytes) / 1e9).toFixed(2);
+        // How much do pins that are not nvfp4 hold above their nvfp4 size?
+        let pinExcess = 0;
+        for (let i = 0; i < layers.length; i++) {
+          const l = layers[i];
+          const p = state.overrides[l.name];
+          if (p && l.allowed.indexOf(p) !== -1 && p !== 'nvfp4' && l.allowed.indexOf('nvfp4') !== -1) {
+            pinExcess += Math.max(0, getLayerBytes(l, p) - getLayerBytes(l, 'nvfp4'));
+          }
+        }
+        if (pinExcess > 0 && currentBytes - pinExcess <= targetBytes) {
+          state.vramClosestNote =
+            'Target ' + state.vramTargetGb.toFixed(2) + ' GB is not reached with the current pins: closest is ' +
+            (currentBytes / 1e9).toFixed(2) + ' GB (+' + diffGb + ' GB over target). Releasing pins would free up to ' +
+            (pinExcess / 1e9).toFixed(2) + ' GB.';
+        } else {
+          state.vramClosestNote =
+            'Target ' + state.vramTargetGb.toFixed(2) + ' GB is below minimum achievable size; closest possible is ' +
+            (currentBytes / 1e9).toFixed(2) + ' GB (+' + diffGb + ' GB over target).';
+        }
+      }
+    }
+
+    state.assignments = assign;
+  }
+
+  // Shows the budget / threshold of the active score (ranges, values, labels) and the score and made-up-input controls.
+  // Only called when the score or the report changes, so dragging a slider is never rewritten under the user.
+  function syncMetricControls() {
+    const cfg = metricCfg();
+    const budget = state[cfg.budgetKey];
+    const thr = state[cfg.thrKey];
+    const bs = $('budget-log-slider'), bn = $('budget-number'), ts = $('int8-thresh-slider'), tn = $('int8-thresh-number');
+    bs.min = String(cfg.budgetLogMin);
+    bs.max = String(cfg.budgetLogMax);
+    bs.value = Math.log10(budget).toFixed(4);
+    bn.min = String(cfg.budgetMin);
+    bn.max = String(cfg.budgetMax);
+    bn.step = String(cfg.budgetStep);
+    bn.value = budget;
+    ts.min = String(cfg.thrLogMin);
+    ts.max = String(cfg.thrLogMax);
+    ts.value = Math.log10(thr).toFixed(4);
+    tn.min = String(cfg.thrMin);
+    tn.max = String(cfg.thrMax);
+    tn.step = String(cfg.thrStep);
+    tn.value = thr;
+    $('budget-label-text').textContent = cfg.budgetLabel;
+    $('int8-thresh-label-text').textContent = cfg.thrLabel;
+    $('metric-row').hidden = !state.hasModelScore;
+    $('metric-select').value = state.metricActive;
+    $('synthetic-row').hidden = !state.hasSyntheticLayers;
+    $('allow-synth-nvfp4').checked = state.allowSyntheticNvfp4;
+    $('tt-th-model').hidden = !state.hasModelScore;
+  }
+
+  // The sort column of the layers table must be one the loaded report shows.
+  function fixSortColumn() {
+    const c = state.sortCol;
+    if (((c === 'nvfp4_model' || c === 'int8_model') && !state.hasModelScore) || (c === 'inputs' && !state.hasErrorSource)) {
+      state.sortCol = 'index';
+      state.sortAsc = true;
+    }
+  }
+
+  /* --- Compute Summary & Recipe per CONTRACTS --- */
+  function computeEstimates() {
+    const report = state.report;
+    const layers = report.layers;
+    const nonQuant = report.non_quantizable_bytes || 0;
+
+    let mixBytes = nonQuant;
+    let bf16Bytes = nonQuant;
+    let sumRelMse = 0;
+    let sumModelMse = 0;
+    let timeSavedMs = 0;
+    let hasTiming = true;
+    let mixLayerMs = 0, bf16LayerMs = 0, slowerLayers = 0;
+    const counts = { bf16: 0, int8_convrot: 0, nvfp4: 0 };
+
+    for (let i = 0; i < layers.length; i++) {
+      const l = layers[i];
+      const fmt = state.assignments[l.name] || l.allowed[0];
+      counts[fmt] = (counts[fmt] || 0) + 1;
+      mixBytes += getLayerBytes(l, fmt);
+      bf16Bytes += getLayerBytes(l, 'bf16');
+      sumRelMse += getLayerScore(l, fmt, 'layer');
+      sumModelMse += getLayerScore(l, fmt, 'model');
+
+      if (fmt === 'nvfp4' && l.time_ms && isNum(l.time_ms.int8_convrot) && isNum(l.time_ms.nvfp4) && l.time_ms.nvfp4 > l.time_ms.int8_convrot) slowerLayers++;
+      if (hasTiming) {
+        if (l.time_ms && isNum(l.time_ms.bf16) && isNum(l.time_ms[fmt])) {
+          const calls = isNum(l.calls_per_step) ? l.calls_per_step : 1;
+          timeSavedMs += calls * (l.time_ms.bf16 - l.time_ms[fmt]);
+          bf16LayerMs += calls * l.time_ms.bf16;
+          mixLayerMs += calls * l.time_ms[fmt];
+        } else {
+          hasTiming = false;
+        }
+      }
+    }
+
+    const hasBaseline = isNum(report.baseline_step_ms) && report.baseline_step_ms > 0;
+    const calculatedStep = hasTiming && hasBaseline ? report.baseline_step_ms - timeSavedMs : null;
+    const stepMs = calculatedStep !== null && calculatedStep > 0 ? calculatedStep : null;
+    return {
+      mixBytes: Math.round(mixBytes),
+      bf16Bytes: Math.round(bf16Bytes),
+      sumRelMse: sumRelMse,
+      sumModelMse: sumModelMse,
+      stepMs: stepMs,
+      layerMs: hasTiming && !hasBaseline ? mixLayerMs : null,
+      bf16LayerMs: hasTiming && !hasBaseline ? bf16LayerMs : null,
+      slowerLayers: slowerLayers,
+      counts: counts
+    };
+  }
+
+  // One plain line about the model-output test of a report ('' when it did not run).
+  function sensitivityLine(sens) {
+    if (!isObj(sens)) return '';
+    const groups = Array.isArray(sens.groups) ? sens.groups : [];
+    let notCalled = 0, failed = 0;
+    groups.forEach(function (g) {
+      if (!isObj(g)) return;
+      if (g.status === 'not_called') notCalled++;
+      else if (g.status === 'failed') failed++;
+    });
+    const steps = Array.isArray(sens.steps) ? sens.steps.length : null;
+    const total = isNum(sens.total_steps) ? sens.total_steps : null;
+    const formats = Array.isArray(sens.formats) ? sens.formats.filter(function (f) { return typeof f === 'string'; }) : [];
+    return 'Model-output test: ' + (typeof sens.granularity === 'string' ? sens.granularity : '?') + ' granularity, ' +
+      (steps === null ? '?' : steps) + ' sampled step(s)' + (total === null ? '' : ' of ' + total) +
+      ', formats ' + (formats.length ? formats.join(', ') : '?') + '; ' +
+      (isObj(sens.noise_floor) && isNum(sens.noise_floor.rel_l2) ? 'noise floor ' + fmtScore(sens.noise_floor.rel_l2, 'model') + '; ' : '') +
+      groups.length + ' group(s): ' + notCalled + ' not_called, ' + failed + ' failed.';
+  }
+
+  function updateHeader() {
+    const r = state.report;
+    if (!r) return;
+    $('hdr-model-name').textContent = (r.model && r.model.name) || '-';
+    $('hdr-arch').textContent = ((r.model && r.model.arch) || '-') + (r.model && r.model.orig_dtype ? ' (' + r.model.orig_dtype + ')' : '');
+    $('hdr-params').textContent = r.model && r.model.total_params ? fmtParams(r.model.total_params) : '-';
+    $('hdr-gpu').textContent = (r.run && r.run.gpu) || '-';
+    $('hdr-cost').textContent = (r.run && typeof r.run.cost_usd === 'number') ? '$' + r.run.cost_usd.toFixed(2) : 'local ($0.00)';
+    $('hdr-duration').textContent = r.run ? fmtDuration(r.run.duration_s) : '-';
+    $('example-banner').hidden = !state.isExample;
+    const sensEl = $('hdr-sensitivity');
+    const sensText = sensitivityLine(r.sensitivity);
+    sensEl.textContent = sensText;
+    sensEl.hidden = !sensText;
+    const w = $('report-warnings');
+    if (state.warnings && state.warnings.length) {
+      w.textContent = 'Report warnings: ' + state.warnings.join(' ');
+      w.hidden = false;
+    } else {
+      w.hidden = true;
+    }
+  }
+
+  function updateSummaryAndRecipe() {
+    const est = computeEstimates();
+    const report = state.report;
+    const pct = est.bf16Bytes > 0 ? ((est.mixBytes / est.bf16Bytes) * 100).toFixed(1) : '0.0';
+
+    $('sum-size-gb').textContent = fmtGB(est.mixBytes);
+    $('sum-size-pct').textContent = '(' + pct + '% of bf16)';
+
+    const layerFallback = est.layerMs !== null;
+    $('sum-time-label').textContent = layerFallback ? 'Layer time (no step time)' : 'Step Time vs Baseline';
+    $('sum-time-note').textContent = layerFallback ? 'Excludes attention and other non-quantized work.' :
+      est.stepMs !== null && baselineHasOffload(report) ? 'Baseline probably includes moving weights between RAM and VRAM; likely pessimistic.' : '';
+    $('sum-slower').textContent = est.slowerLayers + (est.slowerLayers === 1 ? ' nvfp4 layer is' : ' nvfp4 layers are') + ' slower than int8';
+    if (layerFallback) {
+      $('sum-step-ms').textContent = est.layerMs.toFixed(1) + ' ms';
+      $('sum-speedup').textContent = est.layerMs > 0 ? (est.bf16LayerMs / est.layerMs).toFixed(2) + '× vs ' + est.bf16LayerMs.toFixed(0) + ' ms bf16' : 'n/a';
+    } else if (est.stepMs === null) {
+      $('sum-step-ms').textContent = 'n/a';
+      $('sum-speedup').textContent = 'not available';
+    } else {
+      $('sum-step-ms').textContent = est.stepMs.toFixed(1) + ' ms';
+      $('sum-speedup').textContent = est.stepMs > 0
+        ? (report.baseline_step_ms / est.stepMs).toFixed(2) + '× vs ' + report.baseline_step_ms.toFixed(0) + ' ms'
+        : 'vs ' + report.baseline_step_ms.toFixed(0) + ' ms';
+    }
+
+    const modelScore = state.metricActive === 'model';
+    $('sum-error-label').textContent = modelScore ? 'Total Error (Σ model_mse)' : 'Total Error (Σ rel_mse)';
+    $('sum-total-error').textContent = fmtScore(modelScore ? est.sumModelMse : est.sumRelMse, modelScore ? 'model' : 'layer');
+    $('sum-output-change').textContent = modelScore
+      ? '≈ ' + (Math.sqrt(est.sumModelMse) * 100).toFixed(1) + '% output change' : '';
+    $('sum-output-change').hidden = !modelScore;
+    const pinCount = Object.keys(state.overrides).length;
+    $('sum-pinned-badge').textContent = pinCount + ' pinned';
+    $('btn-reset-overrides').textContent = 'Reset overrides (' + pinCount + ')';
+    $('btn-reset-overrides-table').textContent = 'Reset overrides (' + pinCount + ')';
+
+    $('count-bf16').textContent = String(est.counts.bf16 || 0);
+    $('count-int8').textContent = String(est.counts.int8_convrot || 0);
+    $('count-nvfp4').textContent = String(est.counts.nvfp4 || 0);
+
+    const closestEl = $('vram-closest-note');
+    if (state.mode === 'vram_target' && state.vramClosestNote) {
+      closestEl.textContent = state.vramClosestNote;
+      closestEl.hidden = false;
+    } else {
+      closestEl.hidden = true;
+    }
+
+    const budgetEl = $('budget-note');
+    if (state.mode === 'error_budget' && state.budgetNote) {
+      budgetEl.textContent = state.budgetNote;
+      budgetEl.hidden = false;
+    } else {
+      budgetEl.hidden = true;
+    }
+
+    $('speed-note').textContent = state.speedNote;
+    $('speed-note').hidden = !state.speedNote;
+
+    const metricNote = modelScore && state.noModelScoreCount > 0
+      ? state.noModelScoreCount + ' layer(s) have no model score for nvfp4 or for their starting format (the model-output test did not measure them), so the optimizer keeps them at their starting format. Pin them, or switch the error score to Layer output, to move them.'
+      : '';
+    $('metric-note').textContent = metricNote;
+    $('metric-note').hidden = !metricNote;
+    const synthNote = state.syntheticHeldCount > 0
+      ? state.syntheticHeldCount + ' layer(s) were measured on made-up inputs, so the optimizer keeps them off nvfp4. Tick "Allow nvfp4 on layers measured on made-up inputs" to let it move them; a pin always works.'
+      : '';
+    $('synthetic-note').textContent = synthNote;
+    $('synthetic-note').hidden = !synthNote;
+
+    $('recipe-example-warning').hidden = !state.isExample;
+
+    // Build recipe.json per CONTRACTS. default_format is always bf16 and every
+    // quantized layer is listed, so layers the report left out (not offered
+    // quantized formats) stay at original precision, matching the estimate.
+    const defaultFormat = 'bf16';
+    const nonDefaultLayers = {};
+    for (let i = 0; i < report.layers.length; i++) {
+      const l = report.layers[i];
+      const f = state.assignments[l.name];
+      if (f && f !== defaultFormat) {
+        nonDefaultLayers[l.name] = f;
+      }
+    }
+
+    const paramsObj = state.mode === 'error_budget'
+      ? { budget: roundSlider(metricCfg(), activeBudget(), metricCfg().budgetDecimals) }
+      : { target_bytes: Math.round(state.vramTargetGb * 1e9) };
+    paramsObj.speed_weight = Number(state.effectiveSpeedWeight.toFixed(4));
+    paramsObj.metric = modelScore ? 'model' : 'layer';
+    paramsObj.allow_synthetic_nvfp4 = Boolean(state.allowSyntheticNvfp4);
+
+    const recipeModel = { name: (report.model && report.model.name) || '' };
+    if (report.model && typeof report.model.sha256 === 'string' && report.model.sha256 && !state.isExample) {
+      recipeModel.sha256 = report.model.sha256;
+    }
+    const recipe = {
+      schema: 'mqo/1',
+      kind: 'recipe'
+    };
+    if (state.reportSha256 && !state.isExample) recipe.report_sha256 = state.reportSha256;
+    recipe.model = recipeModel;
+    recipe.mode = state.mode;
+    recipe.params = paramsObj;
+    recipe.default_format = defaultFormat;
+    recipe.layers = nonDefaultLayers;
+    recipe.output_name = $('recipe-output-name').value.trim() || 'model_mqo_mix.safetensors';
+    recipe.estimate = {
+      bytes: est.mixBytes,
+      step_ms: est.stepMs !== null ? Number(est.stepMs.toFixed(1)) : null,
+      sum_rel_mse: Number(est.sumRelMse.toFixed(5))
+    };
+    if (modelScore) recipe.estimate.sum_model_mse = Number(est.sumModelMse.toFixed(5));
+
+    $('recipe-json-textarea').value = JSON.stringify(recipe, null, 2);
+  }
+
+  /* --- Render Heatmap --- */
+  function renderHeatmap() {
+    if (state.hmReport === state.report) {
+      updateHeatmapCells();
+      return;
+    }
+    buildHeatmap();
+    updateHeatmapCells();
+  }
+
+  function updateHeatmapCells() {
+    const cells = state.hmCells;
+    // The error bar follows the selected score, so its scale is worked out again on every update.
+    const cfg = metricCfg();
+    let maxErr = cfg.hmFloor;
+    for (let i = 0; i < cells.length; i++) {
+      const e4 = getLayerError(cells[i].layer, 'nvfp4');
+      const e8 = getLayerError(cells[i].layer, 'int8_convrot');
+      if (e4 > maxErr) maxErr = e4;
+      if (e8 > maxErr) maxErr = e8;
+    }
+    state.hmMaxErr = maxErr;
+    $('hm-bar-label').textContent = 'Bottom bar: active error (' + cfg.field + ')';
+    $('hm-synth-legend').hidden = !state.hasSyntheticLayers;
+    for (let i = 0; i < cells.length; i++) {
+      const c = cells[i];
+      const fmt = safeFmt(state.assignments[c.layer.name]);
+      const isPinned = Boolean(state.overrides[c.layer.name]);
+      const isSynth = isSynthetic(c.layer);
+      const activeErr = getLayerError(c.layer, fmt);
+      const errPct = Math.max(0, Math.min(100, Math.round((activeErr / state.hmMaxErr) * 100)));
+      c.btn.className = 'hm-cell ' + fmt + (isPinned ? ' pinned' : '') + (isSynth ? ' synthetic' : '');
+      c.btn.setAttribute('aria-label', c.layer.name + ' format ' + fmt + (isPinned ? ' pinned' : '') +
+        (isSynth ? ' error measured on made-up inputs' : ''));
+      c.letter.textContent = formatLetter(fmt) + (isSynth ? '~' : '') + (isPinned ? '*' : '');
+      c.fill.style.width = errPct + '%';
+    }
+    if (state.inspected) inspectLayer(state.inspected);
+  }
+
+  function buildHeatmap() {
+    const container = $('heatmap-container');
+    const layers = state.report.layers;
+    container.innerHTML = '';
+    state.hmCells = [];
+    state.hmReport = state.report;
+
+    const blocks = [];
+    const blockMap = {};
+    for (let i = 0; i < layers.length; i++) {
+      const l = layers[i];
+      const b = l.block || 'other';
+      if (!blockMap[b]) {
+        blockMap[b] = [];
+        blocks.push(b);
+      }
+      blockMap[b].push(l);
+    }
+
+    for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
+      const bName = blocks[bIdx];
+      const row = document.createElement('div');
+      row.className = 'hm-row';
+
+      const label = document.createElement('div');
+      label.className = 'hm-block-name';
+      label.textContent = bName;
+      label.title = bName;
+      row.appendChild(label);
+
+      const cellsWrap = document.createElement('div');
+      cellsWrap.className = 'hm-cells';
+
+      const bLayers = blockMap[bName];
+      for (let lIdx = 0; lIdx < bLayers.length; lIdx++) {
+        const layer = bLayers[lIdx];
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.id = 'hm-cell-' + bIdx + '-' + lIdx;
+
+        const letter = document.createElement('span');
+        letter.className = 'hm-letter';
+        const kindEl = document.createElement('span');
+        kindEl.className = 'hm-kind';
+        kindEl.textContent = (layer.kind || '').replace('attn_', '').replace('mlp_', 'm_');
+        const track = document.createElement('span');
+        track.className = 'hm-err-track';
+        const fill = document.createElement('span');
+        fill.className = 'hm-err-fill';
+        track.appendChild(fill);
+        btn.appendChild(letter);
+        btn.appendChild(kindEl);
+        btn.appendChild(track);
+
+        btn.addEventListener('mouseenter', function () { inspectLayer(layer); });
+        btn.addEventListener('focus', function () { inspectLayer(layer); });
+        btn.addEventListener('click', function () {
+          state.inspected = layer;
+          cycleLayerOverride(layer);
+        });
+
+        state.hmCells.push({ layer: layer, btn: btn, letter: letter, fill: fill });
+        cellsWrap.appendChild(btn);
+      }
+
+      row.appendChild(cellsWrap);
+      container.appendChild(row);
+    }
+  }
+
+  // rel_l2 of the layer's model-output group for one format: the group entry of the report, else the root of the
+  // sum of its layers' model_mse (which adds up to rel_l2 squared). null when unknown.
+  function groupRelL2(layer, fmt) {
+    const gname = layer.model_group;
+    if (typeof gname !== 'string' || !state.report) return null;
+    const sens = state.report.sensitivity;
+    const groups = isObj(sens) && Array.isArray(sens.groups) ? sens.groups : [];
+    for (let i = 0; i < groups.length; i++) {
+      const g = groups[i];
+      if (isObj(g) && g.name === gname) {
+        if (isObj(g[fmt]) && isNum(g[fmt].rel_l2)) return g[fmt].rel_l2;
+        break;
+      }
+    }
+    let sum = 0;
+    for (let i = 0; i < state.report.layers.length; i++) {
+      const l = state.report.layers[i];
+      if (l.model_group !== gname) continue;
+      if (!hasLayerScore(l, fmt, 'model')) return null;
+      sum += getLayerScore(l, fmt, 'model');
+    }
+    return Math.sqrt(sum);
+  }
+
+  // True when the group's score for fmt is at or below 2 x the noise floor (the model's own run-to-run variation).
+  function withinNoise(layer, fmt) {
+    const sens = state.report && state.report.sensitivity;
+    const nf = isObj(sens) && isObj(sens.noise_floor) ? sens.noise_floor.rel_l2 : null;
+    if (!isNum(nf) || fmt === 'bf16') return false;
+    const g = groupRelL2(layer, fmt);
+    return g !== null && g <= 2 * nf;
+  }
+
+  function inspectLayer(layer) {
+    state.inspected = layer;
+    const fmt = state.assignments[layer.name];
+    const pinned = state.overrides[layer.name];
+    $('tt-layer-name').textContent = layer.name + ' → ' + fmt + (pinned ? ' (PINNED)' : '');
+    $('tt-layer-meta').textContent =
+      'kind: ' + layer.kind + ' | shape: [' + (Array.isArray(layer.shape) ? layer.shape.join(' × ') : '-') + '] | params: ' + fmtParams(layer.params);
+    const notes = [];
+    if (isSynthetic(layer)) {
+      notes.push('Measured on made-up inputs: the workflow never ran this layer during sampling, so its error is a guess.');
+    }
+    if (typeof layer.model_status === 'string' && layer.model_status !== 'measured') {
+      notes.push('Model-output test: this layer\'s group was ' + layer.model_status + ', so it has no model score.');
+    }
+    $('tt-layer-note').textContent = notes.join(' ');
+    $('tt-layer-note').hidden = !notes.length;
+    $('tt-th-model').hidden = !state.hasModelScore;
+
+    const tbody = $('tt-tbody');
+    tbody.innerHTML = '';
+    for (let i = 0; i < layer.allowed.length; i++) {
+      const f = layer.allowed[i];
+      const tr = document.createElement('tr');
+      const b = getLayerBytes(layer, f);
+      const mse = f === 'bf16' ? '0.00000' : getLayerScore(layer, f, 'layer').toFixed(5);
+      const cosV = layer.error && layer.error[f] ? layer.error[f].cosine : null;
+      const cos = f === 'bf16' ? '1.00000' : (isNum(cosV) ? cosV.toFixed(5) : '-');
+      const tms = (layer.time_ms && isNum(layer.time_ms[f])) ? layer.time_ms[f].toFixed(2) : '-';
+      const cells = [f + (f === fmt ? ' (active)' : ''), (b / 1e6).toFixed(2) + ' MB', mse];
+      if (state.hasModelScore) {
+        cells.push(f === 'bf16' ? '0.00000' : (hasLayerScore(layer, f, 'model')
+          ? getLayerScore(layer, f, 'model').toFixed(5) + (withinNoise(layer, f) ? ' (within noise)' : '') : '-'));
+      }
+      cells.push(cos, tms);
+      for (let c = 0; c < cells.length; c++) {
+        const td = document.createElement('td');
+        if (c === 0) {
+          const st = document.createElement('strong');
+          st.textContent = cells[c];
+          td.appendChild(st);
+        } else {
+          td.textContent = cells[c];
+        }
+        tr.appendChild(td);
+      }
+      tbody.appendChild(tr);
+    }
+  }
+
+  function cycleLayerOverride(layer) {
+    const allowed = layer.allowed;
+    const currPinned = state.overrides[layer.name];
+    if (!currPinned) {
+      const curr = state.assignments[layer.name];
+      const nextIdx = (allowed.indexOf(curr) + 1) % allowed.length;
+      state.overrides[layer.name] = allowed[nextIdx];
+    } else {
+      const idx = allowed.indexOf(currPinned);
+      if (idx === allowed.length - 1) {
+        delete state.overrides[layer.name];
+      } else {
+        state.overrides[layer.name] = allowed[idx + 1];
+      }
+    }
+    runOptimizer();
+  }
+
+  /* --- Render Sortable Filterable Fast Table --- */
+  function populateKindFilter() {
+    const sel = $('filter-kind');
+    const seen = {};
+    const kinds = [];
+    for (let i = 0; i < state.report.layers.length; i++) {
+      const k = state.report.layers[i].kind;
+      if (k && !seen[k]) {
+        seen[k] = true;
+        kinds.push(k);
+      }
+    }
+    sel.innerHTML = '<option value="all">All kinds</option>';
+    for (let i = 0; i < kinds.length; i++) {
+      const opt = document.createElement('option');
+      opt.value = kinds[i];
+      opt.textContent = kinds[i];
+      sel.appendChild(opt);
+    }
+  }
+
+  function renderTable() {
+    const layers = state.report.layers;
+    const q = state.filterSearch.toLowerCase().trim();
+    const fk = state.filterKind;
+    const ff = state.filterFormat;
+
+    const rows = [];
+    for (let i = 0; i < layers.length; i++) {
+      const l = layers[i];
+      const fmt = state.assignments[l.name];
+      const isPinned = Boolean(state.overrides[l.name]);
+
+      if (q && l.name.toLowerCase().indexOf(q) === -1 && (l.block || '').toLowerCase().indexOf(q) === -1) continue;
+      if (fk !== 'all' && l.kind !== fk) continue;
+      if (ff === 'pinned' && !isPinned) continue;
+      if (ff !== 'all' && ff !== 'pinned' && fmt !== ff) continue;
+
+      const bf16B = getLayerBytes(l, 'bf16');
+      const curB = getLayerBytes(l, fmt);
+      rows.push({
+        index: i,
+        layer: l,
+        fmt: fmt,
+        isPinned: isPinned,
+        nvfp4_mse: l.allowed.indexOf('nvfp4') !== -1 ? getLayerScore(l, 'nvfp4', 'layer') : -1,
+        int8_mse: l.allowed.indexOf('int8_convrot') !== -1 ? getLayerScore(l, 'int8_convrot', 'layer') : -1,
+        nvfp4_model: l.allowed.indexOf('nvfp4') !== -1 && hasLayerScore(l, 'nvfp4', 'model') ? getLayerScore(l, 'nvfp4', 'model') : -1,
+        int8_model: l.allowed.indexOf('int8_convrot') !== -1 && hasLayerScore(l, 'int8_convrot', 'model') ? getLayerScore(l, 'int8_convrot', 'model') : -1,
+        inputs: isSynthetic(l) ? 'made-up' : 'captured',
+        bytes_saved: bf16B - curB
+      });
+    }
+
+    const col = state.sortCol;
+    const dir = state.sortAsc ? 1 : -1;
+    rows.sort(function (a, b) {
+      let va, vb;
+      if (col === 'name') { va = a.layer.name; vb = b.layer.name; }
+      else if (col === 'block') { va = a.layer.block; vb = b.layer.block; }
+      else if (col === 'kind') { va = a.layer.kind; vb = b.layer.kind; }
+      else if (col === 'params') { va = a.layer.params; vb = b.layer.params; }
+      else if (col === 'format') { va = a.fmt; vb = b.fmt; }
+      else if (col === 'nvfp4_mse') { va = a.nvfp4_mse; vb = b.nvfp4_mse; }
+      else if (col === 'int8_mse') { va = a.int8_mse; vb = b.int8_mse; }
+      else if (col === 'nvfp4_model') { va = a.nvfp4_model; vb = b.nvfp4_model; }
+      else if (col === 'int8_model') { va = a.int8_model; vb = b.int8_model; }
+      else if (col === 'inputs') { va = a.inputs; vb = b.inputs; }
+      else if (col === 'bytes_saved') { va = a.bytes_saved; vb = b.bytes_saved; }
+      else { va = a.index; vb = b.index; }
+      if (va < vb) return -1 * dir;
+      if (va > vb) return 1 * dir;
+      return (a.index - b.index);
+    });
+
+    $('table-count-label').textContent = rows.length + ' / ' + layers.length;
+    const showModel = state.hasModelScore;
+    const showInputs = state.hasErrorSource;
+    $('th-nvfp4-model').hidden = !showModel;
+    $('th-int8-model').hidden = !showModel;
+    $('th-inputs').hidden = !showInputs;
+    const tbody = $('layers-tbody');
+    const frag = document.createDocumentFragment();
+
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      const l = r.layer;
+      const tr = document.createElement('tr');
+
+      const selId = 'layer-fmt-select-' + r.index;
+      let optionsHtml = '<option value="__auto__">' + esc(r.fmt) + (r.isPinned ? '' : ' (auto)') + '</option>';
+      for (let a = 0; a < l.allowed.length; a++) {
+        const af = l.allowed[a];
+        const selected = (r.isPinned && state.overrides[l.name] === af) ? ' selected' : '';
+        optionsHtml += '<option value="' + esc(af) + '"' + selected + '>Pin: ' + esc(af) + '</option>';
+      }
+
+      const nvfp4Str = r.nvfp4_mse >= 0 ? r.nvfp4_mse.toFixed(5) : 'N/A';
+      const int8Str = r.int8_mse >= 0 ? r.int8_mse.toFixed(5) : 'N/A';
+      const savedMb = (r.bytes_saved / 1e6).toFixed(2) + ' MB';
+
+      tr.innerHTML =
+        '<td class="mono">' + esc(l.name) + '</td>' +
+        '<td class="mono">' + esc(l.block) + '</td>' +
+        '<td class="mono">' + esc(l.kind) + '</td>' +
+        '<td class="num">' + esc(fmtParams(l.params)) + '</td>' +
+        '<td>' +
+          '<label for="' + selId + '" class="sr-only">Format override for ' + esc(l.name) + '</label>' +
+          '<select id="' + selId + '" data-layer-idx="' + r.index + '">' + optionsHtml + '</select>' +
+        '</td>' +
+        '<td class="num">' + nvfp4Str + '</td>' +
+        '<td class="num">' + int8Str + '</td>' +
+        (showModel
+          ? '<td class="num">' + (r.nvfp4_model >= 0 ? r.nvfp4_model.toFixed(5) : 'N/A') + '</td>' +
+            '<td class="num">' + (r.int8_model >= 0 ? r.int8_model.toFixed(5) : 'N/A') + '</td>'
+          : '') +
+        (showInputs ? '<td>' + (r.inputs === 'made-up' ? 'made-up' : 'captured') + '</td>' : '') +
+        '<td class="num">' + savedMb + '</td>';
+
+      frag.appendChild(tr);
+    }
+
+    const ae = document.activeElement;
+    const aeId = (ae && ae.id && tbody.contains(ae)) ? ae.id : null;
+    tbody.innerHTML = '';
+    tbody.appendChild(frag);
+    if (aeId) {
+      const again = $(aeId);
+      if (again) again.focus();
+    }
+    state.tableDirty = false;
+  }
+
+  function renderTableIfVisible() {
+    if ($('panel-layers').hidden) {
+      state.tableDirty = true;
+    } else {
+      renderTable();
+    }
+  }
+
+  function updateAllViews() {
+    updateHeader();
+    updateSummaryAndRecipe();
+    renderHeatmap();
+    renderTableIfVisible();
+  }
+
+  /* --- Verify Tab Rendering --- */
+  function basename(path) {
+    return String(path || '').split(/[\\/]/).pop();
+  }
+
+  function resolveVerifyImage(relPath) {
+    if (!relPath) return null;
+    if (state.verifyImages[relPath]) return state.verifyImages[relPath];
+    const base = basename(relPath);
+    return state.verifyImages[base] || null;
+  }
+
+  function renderVerify() {
+    const v = state.verifyData;
+    if (!v) return;
+
+    const rec = isObj(v.recipe) ? v.recipe : {};
+    $('ver-recipe-name').textContent = typeof rec.output_name === 'string' && rec.output_name
+      ? rec.output_name + (typeof rec.mode === 'string' && rec.mode ? ' (' + rec.mode + ')' : '') : '-';
+    const fl = validFloor(v);
+    const flMean = fl && isObj(fl.mean) ? fl.mean : {};
+    $('ver-mean-ssim').textContent = ((v.mean && isNum(v.mean.ssim)) ? v.mean.ssim.toFixed(4) : 'N/A') +
+      (isNum(flMean.ssim) ? ' (floor ' + flMean.ssim.toFixed(4) + ')' : '');
+    $('ver-mean-lpips').textContent = ((v.mean && isNum(v.mean.lpips)) ? v.mean.lpips.toFixed(4) : 'N/A (null)') +
+      (isNum(flMean.lpips) ? ' (floor ' + flMean.lpips.toFixed(4) + ')' : '');
+    $('ver-floor-note').textContent = fl ? FLOOR_HELP : '';
+    $('ver-floor-note').hidden = !fl;
+    $('ver-model-size').textContent = isNum(v.model_bytes) ? fmtGB(v.model_bytes) : '-';
+    $('ver-example-note').hidden = !state.verifyIsExample;
+
+    if (v.speed && isNum(v.speed.baseline_step_ms) && isNum(v.speed.mixed_step_ms) && v.speed.mixed_step_ms > 0) {
+      const sp = (v.speed.baseline_step_ms / v.speed.mixed_step_ms).toFixed(2);
+      $('ver-speed').textContent = v.speed.baseline_step_ms.toFixed(0) + ' → ' + v.speed.mixed_step_ms.toFixed(0) + ' ms (' + sp + '×)';
+    } else {
+      $('ver-speed').textContent = '-';
+    }
+
+    const sp = isObj(v.speed) ? v.speed : {};
+    if (isObj(sp.peak_vram_bytes)) {
+      const p = sp.peak_vram_bytes;
+      $('ver-vram').textContent = fmtGB(p.bf16) + ' → ' + fmtGB(p.mixed);
+    } else {
+      $('ver-vram').textContent = '-';
+    }
+
+    const refs = validReferences(v);
+    const sv = isObj(sp.sampling_vram) ? sp.sampling_vram : null;
+    $('ver-sampling-vram').textContent = sv
+      ? samplingText(true, sv.bf16) + ' → ' + samplingText(true, sv.mixed)
+      : 'Not measured';
+
+    const notes = [];
+    if (sv) {
+      notes.push(offloadLine('Original', sv.bf16));
+      notes.push(offloadLine('Your mix', sv.mixed));
+    }
+    refs.forEach(function (r) { notes.push(offloadLine(REF_LABELS[r.format], r.sampling_vram)); });
+    const shown = notes.filter(Boolean);
+    const noteEl = $('ver-offload-note');
+    noteEl.textContent = shown.join('\n');
+    noteEl.hidden = !shown.length;
+
+    renderCompareTable(v, sp, sv, refs);
+
+    const grid = $('verify-samples-grid');
+    grid.innerHTML = '';
+    const samples = Array.isArray(v.samples) ? v.samples : [];
+
+    for (let i = 0; i < samples.length; i++) {
+      const s = samples[i];
+      if (!isObj(s)) continue;
+      grid.appendChild(buildSampleCard(i, s, sampleOptions(v, refs, s, i)));
+    }
+  }
+
+  const REF_LABELS = { int8_convrot: 'All int8 convrot', nvfp4: 'All nvfp4' };
+  const FLOOR_HELP = 'Floor = what a completely different image from the original model scores. Close to 1.0 = same picture; at or below the floor = as different as a new seed (not by itself worse quality).';
+
+  // The different-seed floor of a verify.json, or null (old files have none).
+  function validFloor(v) {
+    return isObj(v) && isObj(v.floor) ? v.floor : null;
+  }
+
+  function isObj(x) {
+    return !!x && typeof x === 'object' && !Array.isArray(x);
+  }
+
+  // The reference entries that can be shown: objects with a known format, first one per format.
+  function validReferences(v) {
+    const out = [];
+    const seen = {};
+    if (!isObj(v) || !Array.isArray(v.references)) return out;
+    for (let i = 0; i < v.references.length; i++) {
+      const r = v.references[i];
+      if (!isObj(r) || typeof r.format !== 'string' || !Object.prototype.hasOwnProperty.call(REF_LABELS, r.format)) continue;
+      if (seen[r.format]) continue;
+      seen[r.format] = true;
+      out.push(r);
+    }
+    return out;
+  }
+
+  // present: the field exists in the file (old files have none -> "Not measured"); rec null -> "N/A".
+  function samplingText(present, rec) {
+    if (!present) return 'Not measured';
+    if (!isObj(rec) || !isNum(rec.diffusion_bytes)) return 'N/A';
+    return fmtGB(rec.diffusion_bytes);
+  }
+
+  function offloadLine(label, rec) {
+    if (!isObj(rec) || !isNum(rec.offloaded_bytes) || !isNum(rec.model_bytes) || rec.model_bytes <= 0) return null;
+    if (rec.offloaded_bytes <= 0.01 * rec.model_bytes) return null;
+    return label + ': about ' + (rec.offloaded_bytes / 1e9).toFixed(1) +
+      ' GB of this model were not on the GPU (it did not fully fit), so its VRAM and step time are affected.';
+  }
+
+  function scoreText(x) {
+    return isNum(x) ? x.toFixed(4) : 'N/A';
+  }
+
+  function renderCompareTable(v, sp, sv, refs) {
+    const head = $('ver-compare-head');
+    const body = $('ver-compare-body');
+    head.innerHTML = '';
+    body.innerHTML = '';
+    const int8 = refs.filter(function (r) { return r.format === 'int8_convrot'; })[0];
+    const int8ms = int8 && isNum(int8.step_ms) && int8.step_ms > 0 ? int8.step_ms : null;
+    const base = isNum(sp.baseline_step_ms) && sp.baseline_step_ms > 0 ? sp.baseline_step_ms : null;
+    const cols = ['Model', 'File size', 'Step time', 'Speed vs original'];
+    if (int8ms) cols.push('Speed vs all-int8');
+    cols.push('Sampling VRAM (diffusion)', 'Mean SSIM', 'Mean LPIPS');
+    const fl = validFloor(v);
+    cols.forEach(function (c, i) {
+      const th = document.createElement('th');
+      th.textContent = c;
+      if (i > 0) th.className = 'num';
+      head.appendChild(th);
+    });
+
+    const rows = [{
+      name: 'Original', size: isNum(v.original_bytes) ? fmtGB(v.original_bytes) : '-', ms: sp.baseline_step_ms,
+      vs: '-', vsInt8: int8ms && base ? (int8ms / base).toFixed(2) + '×' : 'N/A', vram: samplingText(!!sv, sv ? sv.bf16 : null),
+      ssim: '-', lpips: '-'
+    }];
+    refs.forEach(function (r) {
+      const ms = isNum(r.step_ms) && r.step_ms > 0 ? r.step_ms : null;
+      rows.push({
+        name: REF_LABELS[r.format], size: isNum(r.model_bytes) ? fmtGB(r.model_bytes) : 'N/A', ms: r.step_ms,
+        vs: base && ms ? (base / ms).toFixed(2) + '×' : 'N/A',
+        vsInt8: r.format === 'int8_convrot' ? '-' : (int8ms && ms ? (int8ms / ms).toFixed(2) + '×' : 'N/A'),
+        vram: samplingText(Object.prototype.hasOwnProperty.call(r, 'sampling_vram'), r.sampling_vram),
+        ssim: scoreText(isObj(r.mean) ? r.mean.ssim : null), lpips: scoreText(isObj(r.mean) ? r.mean.lpips : null)
+      });
+    });
+    const mixMs = isNum(sp.mixed_step_ms) && sp.mixed_step_ms > 0 ? sp.mixed_step_ms : null;
+    rows.push({
+      name: 'Your mix', size: isNum(v.model_bytes) ? fmtGB(v.model_bytes) : 'N/A', ms: sp.mixed_step_ms,
+      vs: base && mixMs ? (base / mixMs).toFixed(2) + '×' : 'N/A',
+      vsInt8: int8ms && mixMs ? (int8ms / mixMs).toFixed(2) + '×' : 'N/A',
+      vram: samplingText(!!sv, sv ? sv.mixed : null),
+      ssim: scoreText(isObj(v.mean) ? v.mean.ssim : null), lpips: scoreText(isObj(v.mean) ? v.mean.lpips : null)
+    });
+    if (fl) {
+      rows.push({
+        name: 'Original, other seed (floor)', size: '-', ms: null, dash: true, vs: '-', vsInt8: '-', vram: '-',
+        ssim: scoreText(isObj(fl.mean) ? fl.mean.ssim : null), lpips: scoreText(isObj(fl.mean) ? fl.mean.lpips : null)
+      });
+    }
+    rows.forEach(function (r) {
+      const tr = document.createElement('tr');
+      const cells = [r.name, r.size, isNum(r.ms) ? r.ms.toFixed(0) + ' ms' : (r.dash ? '-' : 'N/A'), r.vs];
+      if (int8ms) cells.push(r.vsInt8);
+      cells.push(r.vram, r.ssim, r.lpips);
+      cells.forEach(function (c, i) {
+        const td = document.createElement('td');
+        td.textContent = c;
+        if (i > 0) td.className = 'num';
+        tr.appendChild(td);
+      });
+      body.appendChild(tr);
+    });
+  }
+
+  // The images a sample card can show: original, each reference, mix (a path is a string or null).
+  function sampleOptions(v, refs, s, i) {
+    const opts = [{ key: 'bf16', label: 'Original (BF16)', path: s.baseline, sample: null }];
+    refs.forEach(function (r) {
+      const rs = Array.isArray(r.samples) ? r.samples : [];
+      let hit = isObj(rs[i]) && rs[i].seed === s.seed ? rs[i] : null;
+      for (let j = 0; !hit && j < rs.length; j++) {
+        if (isObj(rs[j]) && rs[j].seed === s.seed) hit = rs[j];
+      }
+      opts.push({ key: 'ref:' + r.format, label: REF_LABELS[r.format], path: hit ? hit.image : null, sample: hit });
+    });
+    opts.push({ key: 'mix', label: 'Your mix', path: s.mixed, sample: s });
+    const fl = validFloor(v);
+    const fsamples = fl && Array.isArray(fl.samples) ? fl.samples : [];
+    let fhit = fsamples.length && isObj(fsamples[i]) && fsamples[i].seed === s.seed ? fsamples[i] : null;
+    for (let j = 0; fl && !fhit && j < fsamples.length; j++) {
+      if (isObj(fsamples[j]) && fsamples[j].seed === s.seed) fhit = fsamples[j];
+    }
+    if (fhit) {
+      const fseed = isNum(fhit.floor_seed) || typeof fhit.floor_seed === 'string' ? String(fhit.floor_seed) : null;
+      opts.push({ key: 'floor', label: fseed ? 'Original, seed ' + fseed : 'Original, other seed', path: fhit.image, sample: fhit });
+    }
+    return opts.filter(function (o) { return typeof o.path === 'string' && o.path; });
+  }
+
+  function textEl(tag, text, cls) {
+    const e = document.createElement(tag);
+    e.textContent = text;
+    if (cls) e.className = cls;
+    return e;
+  }
+
+  function buildSampleCard(i, s, opts) {
+    const card = document.createElement('div');
+    card.className = 'sample-card';
+    const seedText = isNum(s.seed) || typeof s.seed === 'string' ? String(s.seed) : '?';
+    const keys = opts.map(function (o) { return o.key; });
+    const saved = isObj(state.verifyPick[i]) ? state.verifyPick[i] : {};
+    let left = keys.indexOf(saved.left) !== -1 ? saved.left : (keys.indexOf('bf16') !== -1 ? 'bf16' : keys[0]);
+    const nonFloor = keys.filter(function (k) { return k !== 'floor'; });
+    let right = keys.indexOf(saved.right) !== -1 ? saved.right : (keys.indexOf('mix') !== -1 ? 'mix' : (nonFloor.length ? nonFloor[nonFloor.length - 1] : keys[keys.length - 1]));
+
+    const headRow = document.createElement('div');
+    headRow.style.cssText = 'display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:4px; flex-wrap:wrap;';
+    headRow.appendChild(textEl('strong', 'Seed ' + seedText, 'mono'));
+    const scores = document.createElement('div');
+    scores.className = 'mono';
+    scores.style.cssText = 'font-size:12px; text-align:right;';
+    opts.forEach(function (o) {
+      if (!o.sample) return;
+      scores.appendChild(textEl('div', o.label + ': SSIM ' + scoreText(o.sample.ssim) + ' | LPIPS ' + scoreText(o.sample.lpips)));
+    });
+    headRow.appendChild(scores);
+    card.appendChild(headRow);
+
+    const prompt = textEl('div', typeof s.prompt === 'string' ? s.prompt : '', 'verify-prompt');
+    prompt.style.cssText = 'font-size:12px; color:var(--text-secondary); margin-bottom:6px;';
+    card.appendChild(prompt);
+
+    const pickRow = document.createElement('div');
+    pickRow.style.cssText = 'display:flex; gap:8px; flex-wrap:wrap; margin-bottom:6px;';
+    const slot = document.createElement('div');
+
+    function makeSelect(side, current) {
+      const wrap = document.createElement('div');
+      wrap.className = 'field-row';
+      wrap.style.cssText = 'flex:1 1 120px; margin-bottom:0;';
+      const id = 'verify-' + side + '-' + i;
+      const label = textEl('label', side === 'left' ? 'Left' : 'Right', 'field-label');
+      label.setAttribute('for', id);
+      const sel = document.createElement('select');
+      sel.id = id;
+      opts.forEach(function (o) {
+        const op = document.createElement('option');
+        op.value = o.key;
+        op.textContent = o.label;
+        sel.appendChild(op);
+      });
+      sel.value = current;
+      sel.addEventListener('change', function () {
+        if (side === 'left') left = sel.value; else right = sel.value;
+        state.verifyPick[i] = { left: left, right: right };
+        fillSlot();
+      });
+      wrap.appendChild(label);
+      wrap.appendChild(sel);
+      return wrap;
+    }
+    pickRow.appendChild(makeSelect('left', left));
+    pickRow.appendChild(makeSelect('right', right));
+    card.appendChild(pickRow);
+    card.appendChild(slot);
+
+    function fillSlot() {
+      slot.innerHTML = '';
+      const byKey = {};
+      opts.forEach(function (o) { byKey[o.key] = o; });
+      const lo = byKey[left];
+      const ro = byKey[right];
+      const lUrl = lo ? resolveVerifyImage(lo.path) : null;
+      const rUrl = ro ? resolveVerifyImage(ro.path) : null;
+      if (lo && ro && lUrl && rUrl) {
+        const pct = isNum(state.swipePct[i]) ? state.swipePct[i] : 50;
+        const stage = document.createElement('div');
+        stage.className = 'compare-stage';
+        stage.id = 'stage-' + i;
+        const imgL = document.createElement('img');
+        imgL.src = lUrl;
+        imgL.alt = lo.label + ' seed ' + seedText;
+        const imgR = document.createElement('img');
+        imgR.src = rUrl;
+        imgR.id = 'mix-img-' + i;
+        imgR.alt = ro.label + ' seed ' + seedText;
+        imgR.style.clipPath = 'inset(0 0 0 ' + pct + '%)';
+        const div = document.createElement('div');
+        div.className = 'compare-divider';
+        div.id = 'divider-' + i;
+        div.style.left = pct + '%';
+        stage.appendChild(imgL);
+        stage.appendChild(imgR);
+        stage.appendChild(div);
+        stage.appendChild(textEl('span', lo.label, 'compare-tag left'));
+        stage.appendChild(textEl('span', ro.label, 'compare-tag right'));
+        slot.appendChild(stage);
+        const row = document.createElement('div');
+        row.className = 'field-row';
+        const sliderId = 'verify-swipe-' + i;
+        const lab = textEl('label', 'Swipe Compare (' + lo.label + ' vs ' + ro.label + ')', 'field-label');
+        lab.setAttribute('for', sliderId);
+        const range = document.createElement('input');
+        range.type = 'range';
+        range.id = sliderId;
+        range.setAttribute('data-sample-idx', String(i));
+        range.min = '0';
+        range.max = '100';
+        range.value = String(pct);
+        row.appendChild(lab);
+        row.appendChild(range);
+        slot.appendChild(row);
+      } else {
+        const stage = document.createElement('div');
+        stage.className = 'compare-stage';
+        const msg = document.createElement('div');
+        msg.style.cssText = 'padding: 14px; text-align: center; color: var(--text-muted); font-size: 12px;';
+        const missing = !lUrl && !rUrl ? 'no PNG files attached' : 'one PNG missing';
+        msg.appendChild(textEl('div', 'Scores loaded (' + missing + ')', 'mono'));
+        const want = [lo, ro].filter(Boolean).map(function (o) { return basename(o.path); });
+        msg.appendChild(textEl('div', 'Expected: ' + want.join(' & '), 'mono'));
+        stage.appendChild(msg);
+        slot.appendChild(stage);
+      }
+    }
+    fillSlot();
+    return card;
+  }
+
+  /* --- Job Builder --- */
+  function renderExtraFilesRows() {
+    const container = $('extra-files-container');
+    container.innerHTML = '';
+    for (let i = 0; i < state.extraFiles.length; i++) {
+      const ef = state.extraFiles[i];
+      const row = document.createElement('div');
+      row.className = 'extra-file-row';
+      const idFolder = 'ef-folder-' + i;
+      const idName = 'ef-name-' + i;
+      const idSource = 'ef-source-' + i;
+      const idRemove = 'ef-remove-' + i;
+
+      row.innerHTML =
+        '<div class="field-row">' +
+          '<label for="' + idFolder + '" class="field-label">comfy_folder</label>' +
+          '<input type="text" id="' + idFolder + '" data-ef-idx="' + i + '" data-ef-key="comfy_folder">' +
+        '</div>' +
+        '<div class="field-row">' +
+          '<label for="' + idName + '" class="field-label">name</label>' +
+          '<input type="text" id="' + idName + '" data-ef-idx="' + i + '" data-ef-key="name">' +
+        '</div>' +
+        '<div class="field-row">' +
+          '<label for="' + idSource + '" class="field-label">source</label>' +
+          '<input type="text" id="' + idSource + '" data-ef-idx="' + i + '" data-ef-key="source">' +
+        '</div>' +
+        '<button type="button" id="' + idRemove + '" class="btn btn-sm" data-ef-remove="' + i + '" aria-label="Remove extra file ' + (i + 1) + '">Remove</button>';
+
+      row.querySelector('#' + idFolder).value = ef.comfy_folder;
+      row.querySelector('#' + idName).value = ef.name;
+      row.querySelector('#' + idSource).value = ef.source;
+      container.appendChild(row);
+    }
+  }
+
+  function parseIntList(str) {
+    return String(str || '')
+      .split(',')
+      .map(function (s) { return parseInt(s.trim(), 10); })
+      .filter(function (n) { return !isNaN(n); });
+  }
+
+  // Number from a field; empty or invalid -> fallback. A typed 0 stays 0.
+  function numOr(id, fallback) {
+    const raw = $(id).value.trim();
+    if (raw === '') return fallback;
+    const n = Number(raw);
+    return isFinite(n) ? n : fallback;
+  }
+
+  const SENS_GRANULARITIES = ['group', 'linear', 'block'];
+
+  function buildJobJson() {
+    const prompts = $('job-calib-prompts').value
+      .split('\n')
+      .map(function (s) { return s.trim(); })
+      .filter(Boolean);
+
+    const formats = [];
+    if ($('job-fmt-int8').checked) formats.push('int8_convrot');
+    if ($('job-fmt-nvfp4').checked) formats.push('nvfp4');
+
+    const modelNodeRaw = $('job-model-node').value.trim();
+    const gpus = $('job-vast-gpus').value
+      .split(',')
+      .map(function (s) { return s.trim(); })
+      .filter(Boolean);
+
+    const jobWarnings = [];
+    const calibSeeds = parseIntList($('job-calib-seeds').value);
+    const verifySeeds = parseIntList($('job-verify-seeds').value);
+    if (!$('job-model-source').value.trim()) jobWarnings.push('model.source is empty.');
+    if (!$('job-workflow').value.trim()) jobWarnings.push('workflow path is empty.');
+    if (!prompts.length) jobWarnings.push('No calibration prompts: calibration.prompts is empty.');
+    if (!calibSeeds.length) jobWarnings.push('No calibration seeds: calibration.seeds is empty.');
+    if (!formats.length) jobWarnings.push('No measure formats ticked: measure.formats is empty.');
+    if ($('job-verify-enabled').checked && !verifySeeds.length) jobWarnings.push('Verify is on but there are no verify seeds.');
+    const sensOn = $('job-sens-enabled').checked;
+    const sensSteps = numOr('job-sens-steps', 4);
+    const sensRuns = numOr('job-sens-runs', 1);
+    const calibStepsNow = numOr('job-calib-steps', 8);
+    if (sensOn && sensSteps > calibStepsNow) jobWarnings.push('Model-output test: sampled steps (' + sensSteps + ') are more than the calibration steps (' + calibStepsNow + ').');
+    if (sensOn && (sensSteps < 1 || sensRuns < 1)) jobWarnings.push('Model-output test: steps and runs must be at least 1.');
+    if (sensOn && (!Number.isInteger(sensSteps) || !Number.isInteger(sensRuns))) jobWarnings.push('Model-output test: steps and runs must be whole numbers.');
+    // The engine counts calibration runs as max(prompts, seeds) (mqo.sensitivity.validate_config).
+    const calibRuns = Math.max(prompts.length || 1, calibSeeds.length || 1);
+    if (sensOn && sensRuns > calibRuns) jobWarnings.push('Model-output test: runs (' + sensRuns + ') are more than the calibration runs (' + calibRuns + ', the larger of prompts and seeds).');
+    if ($('job-verify-seed-floor').checked) {
+      const clash = verifySeeds.filter(function (x) { return verifySeeds.indexOf(x + 1000) !== -1; });
+      if (clash.length) jobWarnings.push('Similarity floor: the floor seed (seed + 1000) of verify seed(s) ' + clash.join(', ') + ' is also a verify seed; the engine refuses this before the model loads.');
+    }
+    const jw = $('job-warnings');
+    if (jobWarnings.length) {
+      jw.textContent = 'Check before running: ' + jobWarnings.join(' ');
+      jw.hidden = false;
+    } else {
+      jw.hidden = true;
+    }
+
+    const job = {
+      schema: 'mqo/1',
+      kind: 'job',
+      name: $('job-name').value.trim() || 'flux2-klein-9b-mix',
+      target: $('job-target').value,
+      model: {
+        source: $('job-model-source').value.trim()
+      },
+      workflow: $('job-workflow').value.trim(),
+      extra_files: state.extraFiles.map(function (ef) {
+        return {
+          comfy_folder: ef.comfy_folder.trim(),
+          name: ef.name.trim(),
+          source: ef.source.trim()
+        };
+      }),
+      model_node: modelNodeRaw ? modelNodeRaw : null,
+      calibration: {
+        prompts: prompts,
+        seeds: calibSeeds,
+        steps: numOr('job-calib-steps', 8),
+        max_tokens_per_layer: numOr('job-calib-tokens', 512),
+        timestep_samples: numOr('job-calib-timesteps', 4)
+      },
+      measure: {
+        formats: formats,
+        benchmark: $('job-bench').checked,
+        bench_iters: numOr('job-bench-iters', 20),
+        // Off is written as an explicit {enabled: false} (never left out), so a draft saved while off stays off
+        // if the default of the checkbox ever changes.
+        sensitivity: sensOn
+          ? { enabled: true, granularity: SENS_GRANULARITIES.indexOf($('job-sens-granularity').value) !== -1 ? $('job-sens-granularity').value : 'group', steps: sensSteps, runs: sensRuns }
+          : { enabled: false }
+      },
+      verify: {
+        enabled: $('job-verify-enabled').checked,
+        seeds: verifySeeds,
+        lpips: $('job-verify-lpips').checked,
+        references: $('job-verify-ref-int8').checked ? ['int8_convrot'] : [],
+        seed_floor: $('job-verify-seed-floor').checked
+      },
+      output: {
+        dir: $('job-out-dir').value.trim(),
+        model_dir: $('job-out-model-dir').value.trim()
+      },
+      local: {
+        comfy_root: $('job-local-comfy').value.trim() || 'C:/ai/ComfyUI',
+        cuda_device: numOr('job-local-cuda', 0)
+      },
+      vast: {
+        gpu_names: gpus.length ? gpus : ['RTX 5090'],
+        min_vram_gb: numOr('job-vast-vram', 32),
+        max_dph: numOr('job-vast-dph', 1.2),
+        max_total_usd: numOr('job-vast-total-usd', 6.0),
+        disk_gb: numOr('job-vast-disk', 150),
+        image: null,
+        comfy_repo: $('job-vast-repo').value.trim() || 'https://github.com/speedyrulz/ComfyUI',
+        comfy_ref: $('job-vast-ref').value.trim() || 'master',
+        max_hours: numOr('job-vast-hours', 4)
+      }
+    };
+
+    const jsonText = JSON.stringify(job, null, 2);
+    $('job-json-textarea').value = jsonText;
+
+    try {
+      localStorage.setItem('mqo_job_draft', jsonText);
+    } catch (e) {}
+  }
+
+  function loadJobDraftFromStorage() {
+    try {
+      const raw = localStorage.getItem('mqo_job_draft');
+      if (!raw) return;
+      // Drafts saved before 2026-12-19 name the old WSL install (/home/<user>/ComfyUI), which no longer exists.
+      const old = /^\/home\/[^/]+\/ComfyUI(?=\/|$)/;
+      const job = JSON.parse(raw, function (k, v) {
+        return typeof v === 'string' && old.test(v) ? v.replace(old, 'C:/ai/ComfyUI') : v;
+      });
+      if (!job || job.schema !== 'mqo/1' || job.kind !== 'job') return;
+
+      if (job.name) $('job-name').value = job.name;
+      if (job.target === 'local' || job.target === 'vast') $('job-target').value = job.target;
+      if (job.model && job.model.source) $('job-model-source').value = job.model.source;
+      if (job.workflow) $('job-workflow').value = job.workflow;
+      $('job-model-node').value = job.model_node ? String(job.model_node) : '';
+
+      if (Array.isArray(job.extra_files)) {
+        state.extraFiles = job.extra_files.map(function (x) {
+          return {
+            comfy_folder: String(x.comfy_folder || ''),
+            name: String(x.name || ''),
+            source: String(x.source || '')
+          };
+        });
+      }
+      function setVal(id, v) {
+        if (v !== undefined && v !== null) $(id).value = String(v);
+      }
+      function setChk(id, v) {
+        if (typeof v === 'boolean') $(id).checked = v;
+      }
+      const c = job.calibration;
+      if (c && typeof c === 'object') {
+        if (Array.isArray(c.prompts)) $('job-calib-prompts').value = c.prompts.join('\n');
+        if (Array.isArray(c.seeds)) $('job-calib-seeds').value = c.seeds.join(', ');
+        setVal('job-calib-steps', c.steps);
+        setVal('job-calib-tokens', c.max_tokens_per_layer);
+        setVal('job-calib-timesteps', c.timestep_samples);
+      }
+      const m = job.measure;
+      if (m && typeof m === 'object') {
+        if (Array.isArray(m.formats)) {
+          $('job-fmt-int8').checked = m.formats.indexOf('int8_convrot') !== -1;
+          $('job-fmt-nvfp4').checked = m.formats.indexOf('nvfp4') !== -1;
+        }
+        setChk('job-bench', m.benchmark);
+        setVal('job-bench-iters', m.bench_iters);
+        const sn = m.sensitivity;
+        if (sn && typeof sn === 'object') {
+          setChk('job-sens-enabled', sn.enabled);
+          if (SENS_GRANULARITIES.indexOf(sn.granularity) !== -1) $('job-sens-granularity').value = sn.granularity;
+          setVal('job-sens-steps', sn.steps);
+          setVal('job-sens-runs', sn.runs);
+        }
+      }
+      const v = job.verify;
+      if (v && typeof v === 'object') {
+        setChk('job-verify-enabled', v.enabled);
+        if (Array.isArray(v.seeds)) $('job-verify-seeds').value = v.seeds.join(', ');
+        setChk('job-verify-lpips', v.lpips);
+        if (Array.isArray(v.references)) $('job-verify-ref-int8').checked = v.references.indexOf('int8_convrot') !== -1;
+        setChk('job-verify-seed-floor', v.seed_floor);
+      }
+      if (job.output && typeof job.output === 'object') {
+        setVal('job-out-dir', job.output.dir);
+        setVal('job-out-model-dir', job.output.model_dir);
+      }
+      if (job.local && typeof job.local === 'object') {
+        setVal('job-local-comfy', job.local.comfy_root);
+        setVal('job-local-cuda', job.local.cuda_device);
+      }
+      const va = job.vast;
+      if (va && typeof va === 'object') {
+        if (Array.isArray(va.gpu_names)) $('job-vast-gpus').value = va.gpu_names.join(', ');
+        setVal('job-vast-vram', va.min_vram_gb);
+        setVal('job-vast-dph', va.max_dph);
+        setVal('job-vast-total-usd', va.max_total_usd);
+        setVal('job-vast-hours', va.max_hours);
+        setVal('job-vast-disk', va.disk_gb);
+        setVal('job-vast-repo', va.comfy_repo);
+        setVal('job-vast-ref', va.comfy_ref);
+      }
+    } catch (e) {}
+  }
+
+  /* --- File Loading (report.json & verify.json + PNGs) --- */
+  /* SHA-256 of raw bytes (Uint8Array). crypto.subtle when available, else the JS fallback. */
+  function bytesToBinaryString(bytes) {
+    let s = '';
+    for (let i = 0; i < bytes.length; i += 8192) {
+      s += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+    }
+    return s;
+  }
+
+  function hexOf(buf) {
+    const u = new Uint8Array(buf);
+    let out = '';
+    for (let i = 0; i < u.length; i++) out += (u[i] < 16 ? '0' : '') + u[i].toString(16);
+    return out;
+  }
+
+  function sha256Bytes(bytes) {
+    function fallback() {
+      try { return sha256Ascii(bytesToBinaryString(bytes)); } catch (e) { return ''; }
+    }
+    try {
+      if (window.crypto && window.crypto.subtle && typeof window.crypto.subtle.digest === 'function') {
+        return window.crypto.subtle.digest('SHA-256', bytes).then(hexOf, function () { return fallback(); });
+      }
+    } catch (e) {}
+    return Promise.resolve(fallback());
+  }
+
+  function loadReportObject(obj, sha256, isExample) {
+    const check = normalizeReport(obj);
+    if (check.error) {
+      showError(check.error);
+      return false;
+    }
+    const prev = {
+      report: state.report,
+      overrides: state.overrides,
+      assignments: state.assignments,
+      sha: state.reportSha256,
+      isExample: state.isExample,
+      warnings: state.warnings,
+      hmReport: state.hmReport,
+      metric: state.metric,
+      allowSynthetic: state.allowSyntheticNvfp4
+    };
+    try {
+      state.report = obj;
+      state.isExample = Boolean(isExample);
+      state.overrides = {};
+      state.reportSha256 = isExample ? '' : (sha256 || '');
+      state.warnings = check.warnings;
+      state.hmReport = null;
+      state.inspected = null;
+      state.metric = 'auto';
+      state.allowSyntheticNvfp4 = false;
+
+      // Reset everything keyed to the old report.
+      state.filterSearch = '';
+      state.filterKind = 'all';
+      state.filterFormat = 'all';
+      $('filter-search').value = '';
+      $('filter-format').value = 'all';
+      $('tt-layer-name').textContent = 'Hover or focus any heatmap cell to inspect metrics';
+      $('tt-layer-meta').textContent = '';
+      $('tt-tbody').innerHTML = '<tr><td colspan="5">Select or hover a layer cell above.</td></tr>';
+      $('tt-layer-note').hidden = true;
+
+      if (obj.model && typeof obj.model.name === 'string' && obj.model.name) {
+        const base = obj.model.name.replace(/\.safetensors$/i, '');
+        $('recipe-output-name').value = base + '_mqo_mix.safetensors';
+      }
+
+      populateKindFilter();
+      computeAssignments();
+      syncMetricControls();
+      fixSortColumn();
+      state.tableDirty = true;
+      updateAllViews();
+      clearError();
+      return true;
+    } catch (err) {
+      state.report = prev.report;
+      state.overrides = prev.overrides;
+      state.assignments = prev.assignments;
+      state.reportSha256 = prev.sha;
+      state.isExample = prev.isExample;
+      state.warnings = prev.warnings;
+      state.hmReport = null;
+      state.metric = prev.metric;
+      state.allowSyntheticNvfp4 = prev.allowSynthetic;
+      try {
+        if (state.report) { resolveMetric(); syncMetricControls(); populateKindFilter(); updateAllViews(); }
+      } catch (e2) {}
+      showError('Could not load report.json (kept the previous report): ' + err.message);
+      return false;
+    }
+  }
+
+  function handleReportFile(file) {
+    if (!file) return;
+    const seq = ++state.loadSeq;
+    const reader = new FileReader();
+    reader.onload = function (ev) {
+      try {
+        const bytes = new Uint8Array(ev.target.result);
+        const text = new TextDecoder('utf-8').decode(bytes);
+        const parsed = JSON.parse(text);
+        sha256Bytes(bytes).then(function (hex) {
+          if (seq !== state.loadSeq) return;
+          loadReportObject(parsed, hex, false);
+        });
+      } catch (err) {
+        showError('Failed to parse report.json: ' + err.message);
+      }
+    };
+    reader.onerror = function () {
+      showError('Could not read the selected file.');
+    };
+    reader.readAsArrayBuffer(file);
+  }
+
+  let verifyRenderTimer = null;
+  function scheduleVerifyRender() {
+    if (verifyRenderTimer !== null) return;
+    verifyRenderTimer = setTimeout(function () {
+      verifyRenderTimer = null;
+      renderVerify();
+    }, 60);
+  }
+
+  function handleVerifyFiles(fileList) {
+    if (!fileList || !fileList.length) return;
+    const files = Array.prototype.slice.call(fileList);
+    // A new verify.json starts a fresh set of images, so old PNGs cannot match new scores.
+    let hasJson = false;
+    for (let i = 0; i < files.length; i++) {
+      if (files[i].name.toLowerCase().endsWith('.json')) hasJson = true;
+    }
+    if (hasJson) {
+      state.verifyImages = {};
+      state.swipePct = {};
+      state.verifyPick = {};
+    }
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      if (file.name.toLowerCase().endsWith('.json')) {
+        const reader = new FileReader();
+        reader.onload = function (ev) {
+          try {
+            const parsed = JSON.parse(String(ev.target.result || ''));
+            if (!parsed || parsed.schema !== 'mqo/1' || parsed.kind !== 'verify') {
+              showError('Invalid verify.json: expected "schema": "mqo/1" and "kind": "verify".');
+              return;
+            }
+            clearError();
+            state.verifyData = parsed;
+            state.verifyIsExample = false;
+            scheduleVerifyRender();
+          } catch (err) {
+            showError('Failed to parse verify.json: ' + err.message);
+          }
+        };
+        reader.readAsText(file);
+      } else if (file.name.toLowerCase().endsWith('.png') || file.type === 'image/png') {
+        const imgReader = new FileReader();
+        imgReader.onload = (function (fName) {
+          return function (ev) {
+            state.verifyImages[basename(fName)] = String(ev.target.result || '');
+            scheduleVerifyRender();
+          };
+        })(file.name);
+        imgReader.readAsDataURL(file);
+      }
+    }
+  }
+
+  /* --- Clipboard Copy Handler --- */
+  function copyTextarea(textareaId, btnId, defaultLabel) {
+    const ta = $(textareaId);
+    const btn = $(btnId);
+    const text = ta.value;
+
+    function fallbackSelect() {
+      ta.focus();
+      ta.select();
+      btn.textContent = 'Selected (press Ctrl+C)';
+      setTimeout(function () { btn.textContent = defaultLabel; }, 2200);
+    }
+
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard.writeText(text).then(function () {
+        btn.textContent = 'Copied!';
+        setTimeout(function () { btn.textContent = defaultLabel; }, 1600);
+      }).catch(fallbackSelect);
+    } else {
+      fallbackSelect();
+    }
+  }
+
+  /* --- Tab Routing --- */
+  const VALID_TABS = ['optimize', 'layers', 'verify', 'job'];
+
+  function activateTab(tabName, updateHash) {
+    const t = VALID_TABS.indexOf(tabName) !== -1 ? tabName : 'optimize';
+    for (let i = 0; i < VALID_TABS.length; i++) {
+      const name = VALID_TABS[i];
+      const isSelected = name === t;
+      $('tab-btn-' + name).setAttribute('aria-selected', isSelected ? 'true' : 'false');
+      $('tab-btn-' + name).tabIndex = isSelected ? 0 : -1;
+      $('panel-' + name).hidden = !isSelected;
+    }
+    if (t === 'layers' && state.report && state.tableDirty) renderTable();
+    try {
+      localStorage.setItem('mqo_last_tab', t);
+    } catch (e) {}
+    if (updateHash && window.location.hash !== '#' + t) {
+      window.location.hash = t;
+    }
+  }
+
+  /* --- Event Listeners Setup --- */
+  function initEvents() {
+    // Tabs
+    const tabBtns = document.querySelectorAll('.tab-btn');
+    for (let i = 0; i < tabBtns.length; i++) {
+      tabBtns[i].addEventListener('click', function (ev) {
+        const t = ev.currentTarget.getAttribute('data-tab');
+        activateTab(t, true);
+      });
+    }
+
+    $('tabs-nav-root').addEventListener('keydown', function (ev) {
+      const key = ev.key;
+      if (key !== 'ArrowLeft' && key !== 'ArrowRight' && key !== 'Home' && key !== 'End') return;
+      const cur = VALID_TABS.indexOf(ev.target.getAttribute('data-tab'));
+      if (cur === -1) return;
+      let next = cur;
+      if (key === 'ArrowLeft') next = (cur + VALID_TABS.length - 1) % VALID_TABS.length;
+      else if (key === 'ArrowRight') next = (cur + 1) % VALID_TABS.length;
+      else if (key === 'Home') next = 0;
+      else next = VALID_TABS.length - 1;
+      ev.preventDefault();
+      activateTab(VALID_TABS[next], true);
+      $('tab-btn-' + VALID_TABS[next]).focus();
+    });
+
+    // Dropping a file outside a drop zone must not navigate away from the page.
+    window.addEventListener('dragover', function (ev) { ev.preventDefault(); });
+    window.addEventListener('drop', function (ev) { ev.preventDefault(); });
+
+    window.addEventListener('hashchange', function () {
+      const h = window.location.hash.replace(/^#/, '');
+      if (VALID_TABS.indexOf(h) !== -1) activateTab(h, false);
+    });
+
+    // Theme select
+    $('theme-select').addEventListener('change', function (ev) {
+      const v = ev.target.value;
+      if (v === 'light' || v === 'dark') {
+        document.documentElement.setAttribute('data-theme', v);
+      } else {
+        document.documentElement.removeAttribute('data-theme');
+      }
+    });
+
+    $('btn-dismiss-error').addEventListener('click', clearError);
+
+    // Report load & drag-drop
+    $('report-file-input').addEventListener('change', function (ev) {
+      if (ev.target.files && ev.target.files[0]) handleReportFile(ev.target.files[0]);
+      ev.target.value = '';
+    });
+
+    const repDrop = $('report-drop-zone');
+    repDrop.addEventListener('dragover', function (ev) {
+      ev.preventDefault();
+      repDrop.classList.add('drag-over');
+    });
+    repDrop.addEventListener('dragleave', function () {
+      repDrop.classList.remove('drag-over');
+    });
+    repDrop.addEventListener('drop', function (ev) {
+      ev.preventDefault();
+      repDrop.classList.remove('drag-over');
+      if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0]) {
+        handleReportFile(ev.dataTransfer.files[0]);
+      }
+    });
+
+    $('btn-load-example').addEventListener('click', function () {
+      state.loadSeq++;
+      const ex = buildExampleReport();
+      loadReportObject(ex, '', true);
+    });
+
+    // Mode switch
+    function setMode(m) {
+      state.mode = m;
+      $('mode-error-budget').checked = m === 'error_budget';
+      $('mode-vram-target').checked = m === 'vram_target';
+      $('chip-error-budget').classList.toggle('active', m === 'error_budget');
+      $('chip-vram-target').classList.toggle('active', m === 'vram_target');
+      scheduleRun();
+    }
+
+    $('mode-error-budget').addEventListener('change', function () { setMode('error_budget'); });
+    $('mode-vram-target').addEventListener('change', function () { setMode('vram_target'); });
+
+    function setSpeed(ev, otherId, commit) {
+      const value = parseFloat(ev.target.value);
+      if (!isFinite(value)) {
+        if (commit) ev.target.value = Number((state.speedWeight * 100).toFixed(2));
+        return;
+      }
+      const percent = Math.max(0, Math.min(90, value));
+      state.speedWeight = percent / 100;
+      if (commit) ev.target.value = percent;
+      $(otherId).value = percent;
+      scheduleRun();
+    }
+    $('speed-slider').addEventListener('input', function (ev) { setSpeed(ev, 'speed-number'); });
+    $('speed-number').addEventListener('input', function (ev) { setSpeed(ev, 'speed-slider'); });
+    $('speed-slider').addEventListener('change', function (ev) { setSpeed(ev, 'speed-number', true); });
+    $('speed-number').addEventListener('change', function (ev) { setSpeed(ev, 'speed-slider', true); });
+
+    // Error score (model output / layer output) and the made-up-input switch
+    $('metric-select').addEventListener('change', function (ev) {
+      state.metric = ev.target.value === 'layer' ? 'layer' : 'model';
+      resolveMetric();
+      syncMetricControls();
+      runOptimizer();
+    });
+
+    $('allow-synth-nvfp4').addEventListener('change', function (ev) {
+      state.allowSyntheticNvfp4 = Boolean(ev.target.checked);
+      runOptimizer();
+    });
+
+    // Error budget log slider + number box (the budget of the active score)
+    $('budget-log-slider').addEventListener('input', function (ev) {
+      const cfg = metricCfg();
+      const val = Math.pow(10, parseFloat(ev.target.value));
+      state[cfg.budgetKey] = roundSlider(cfg, val, cfg.budgetDecimals);
+      $('budget-number').value = state[cfg.budgetKey];
+      setMode('error_budget');
+    });
+
+    $('budget-number').addEventListener('input', function (ev) {
+      const cfg = metricCfg();
+      const p = parseFloat(ev.target.value);
+      if (!isFinite(p)) return;
+      const val = Math.max(cfg.budgetFloor, p);
+      state[cfg.budgetKey] = val;
+      $('budget-log-slider').value = Math.log10(val).toFixed(4);
+      setMode('error_budget');
+    });
+
+    // int8 threshold log slider + number box (the threshold of the active score)
+    $('int8-thresh-slider').addEventListener('input', function (ev) {
+      const cfg = metricCfg();
+      const val = Math.pow(10, parseFloat(ev.target.value));
+      state[cfg.thrKey] = roundSlider(cfg, val, cfg.thrDecimals);
+      $('int8-thresh-number').value = state[cfg.thrKey];
+      setMode('error_budget');
+    });
+
+    $('int8-thresh-number').addEventListener('input', function (ev) {
+      const cfg = metricCfg();
+      const p = parseFloat(ev.target.value);
+      if (!isFinite(p)) return;
+      const val = Math.max(cfg.thrFloor, p);
+      state[cfg.thrKey] = val;
+      $('int8-thresh-slider').value = Math.log10(val).toFixed(4);
+      setMode('error_budget');
+    });
+
+    // VRAM target slider + number box
+    $('vram-slider').addEventListener('input', function (ev) {
+      const p = parseFloat(ev.target.value);
+      if (!isFinite(p)) return;
+      const val = p;
+      state.vramTargetGb = val;
+      $('vram-number').value = val.toFixed(2);
+      setMode('vram_target');
+    });
+
+    $('vram-number').addEventListener('input', function (ev) {
+      const p = parseFloat(ev.target.value);
+      if (!isFinite(p)) return;
+      const val = Math.max(0.5, p);
+      state.vramTargetGb = val;
+      $('vram-slider').value = val;
+      setMode('vram_target');
+    });
+
+    // Reset overrides
+    function resetOverrides() {
+      state.overrides = {};
+      runOptimizer();
+    }
+
+    $('btn-reset-overrides').addEventListener('click', resetOverrides);
+    $('btn-reset-overrides-table').addEventListener('click', resetOverrides);
+
+    // Recipe output name & copy
+    $('recipe-output-name').addEventListener('input', updateSummaryAndRecipe);
+    $('btn-copy-recipe').addEventListener('click', function () {
+      copyTextarea('recipe-json-textarea', 'btn-copy-recipe', 'Copy recipe.json');
+    });
+
+    // Table filters & sorting
+    $('filter-search').addEventListener('input', function (ev) {
+      state.filterSearch = ev.target.value;
+      renderTable();
+    });
+    $('filter-kind').addEventListener('change', function (ev) {
+      state.filterKind = ev.target.value;
+      renderTable();
+    });
+    $('filter-format').addEventListener('change', function (ev) {
+      state.filterFormat = ev.target.value;
+      renderTable();
+    });
+
+    const sortBtns = document.querySelectorAll('.sort-btn');
+    for (let i = 0; i < sortBtns.length; i++) {
+      sortBtns[i].addEventListener('click', function (ev) {
+        const col = ev.currentTarget.getAttribute('data-sort');
+        if (state.sortCol === col) {
+          state.sortAsc = !state.sortAsc;
+        } else {
+          state.sortCol = col;
+          state.sortAsc = col === 'name' || col === 'block' || col === 'kind';
+        }
+        renderTable();
+      });
+    }
+
+    $('layers-tbody').addEventListener('change', function (ev) {
+      const sel = ev.target;
+      if (sel && sel.tagName === 'SELECT') {
+        const layerIdx = Number(sel.getAttribute('data-layer-idx'));
+        const layerObj = state.report && state.report.layers[layerIdx];
+        if (!layerObj) return;
+        const layerName = layerObj.name;
+        if (sel.value !== '__auto__' && layerObj.allowed.indexOf(sel.value) === -1) return;
+        if (sel.value === '__auto__') {
+          delete state.overrides[layerName];
+        } else {
+          state.overrides[layerName] = sel.value;
+        }
+        runOptimizer();
+      }
+    });
+
+    // Verify files & swipe slider
+    $('verify-files-input').addEventListener('change', function (ev) {
+      handleVerifyFiles(ev.target.files);
+      ev.target.value = '';
+    });
+
+    const verDrop = $('verify-drop-zone');
+    verDrop.addEventListener('dragover', function (ev) {
+      ev.preventDefault();
+      verDrop.classList.add('drag-over');
+    });
+    verDrop.addEventListener('dragleave', function () {
+      verDrop.classList.remove('drag-over');
+    });
+    verDrop.addEventListener('drop', function (ev) {
+      ev.preventDefault();
+      verDrop.classList.remove('drag-over');
+      if (ev.dataTransfer && ev.dataTransfer.files) {
+        handleVerifyFiles(ev.dataTransfer.files);
+      }
+    });
+
+    $('verify-samples-grid').addEventListener('input', function (ev) {
+      const t = ev.target;
+      if (t && t.type === 'range' && t.hasAttribute('data-sample-idx')) {
+        const idx = t.getAttribute('data-sample-idx');
+        const pct = Number(t.value);
+        state.swipePct[idx] = pct;
+        const mixImg = $('mix-img-' + idx);
+        const div = $('divider-' + idx);
+        if (mixImg) mixImg.style.clipPath = 'inset(0 0 0 ' + pct + '%)';
+        if (div) div.style.left = pct + '%';
+      }
+    });
+
+    // Job Builder events
+    $('panel-job').addEventListener('input', function (ev) {
+      const t = ev.target;
+      if (t && t.id === 'job-name') {
+        const newName = t.value.trim();
+        if ($('job-out-dir').value === 'runs/' + state.lastJobName) {
+          $('job-out-dir').value = 'runs/' + newName;
+        }
+        state.lastJobName = newName;
+      }
+      if (t && t.hasAttribute('data-ef-idx')) {
+        const idx = Number(t.getAttribute('data-ef-idx'));
+        const key = t.getAttribute('data-ef-key');
+        if (state.extraFiles[idx] && key) {
+          state.extraFiles[idx][key] = t.value;
+        }
+      }
+      buildJobJson();
+    });
+
+    $('extra-files-container').addEventListener('click', function (ev) {
+      const btn = ev.target.closest('[data-ef-remove]');
+      if (btn) {
+        const idx = Number(btn.getAttribute('data-ef-remove'));
+        state.extraFiles.splice(idx, 1);
+        renderExtraFilesRows();
+        buildJobJson();
+      }
+    });
+
+    $('btn-add-extra-file').addEventListener('click', function () {
+      state.extraFiles.push({ comfy_folder: 'loras', name: 'detail.safetensors', source: 'local' });
+      renderExtraFilesRows();
+      buildJobJson();
+    });
+
+    $('btn-reset-job').addEventListener('click', function () {
+      try { localStorage.removeItem('mqo_job_draft'); } catch (e) {}
+      $('job-name').value = 'flux2-klein-9b-mix';
+      $('job-target').value = 'local';
+      $('job-model-source').value = 'hf:black-forest-labs/FLUX.2-klein-9B/flux-2-klein-9b.safetensors';
+      $('job-workflow').value = 'workflows/flux2klein_calib.json';
+      $('job-model-node').value = '';
+      $('job-out-dir').value = 'runs/flux2-klein-9b-mix';
+      $('job-verify-ref-int8').checked = true;
+      $('job-verify-seed-floor').checked = true;
+      $('job-sens-enabled').checked = true;
+      $('job-sens-granularity').value = 'group';
+      $('job-sens-steps').value = '4';
+      $('job-sens-runs').value = '1';
+      state.lastJobName = 'flux2-klein-9b-mix';
+      state.extraFiles = [
+        {
+          comfy_folder: 'text_encoders',
+          name: 'qwen3_8b.safetensors',
+          source: 'hf:Comfy-Org/flux2-klein/split_files/text_encoders/qwen3_8b.safetensors'
+        },
+        {
+          comfy_folder: 'vae',
+          name: 'flux2-vae.safetensors',
+          source: 'local'
+        }
+      ];
+      renderExtraFilesRows();
+      buildJobJson();
+    });
+
+    $('btn-copy-job').addEventListener('click', function () {
+      copyTextarea('job-json-textarea', 'btn-copy-job', 'Copy job.json');
+    });
+  }
+
+  /* --- Initialize --- */
+  function init() {
+    initEvents();
+    loadJobDraftFromStorage();
+    renderExtraFilesRows();
+    buildJobJson();
+
+    state.lastJobName = $('job-name').value.trim();
+
+    const exReport = buildExampleReport();
+    loadReportObject(exReport, '', true);
+
+    state.verifyData = buildExampleVerify();
+    state.verifyIsExample = true;
+    renderVerify();
+
+    const hashTab = window.location.hash.replace(/^#/, '');
+    let startTab = 'optimize';
+    if (VALID_TABS.indexOf(hashTab) !== -1) {
+      startTab = hashTab;
+    } else {
+      try {
+        const saved = localStorage.getItem('mqo_last_tab');
+        if (VALID_TABS.indexOf(saved) !== -1) startTab = saved;
+      } catch (e) {}
+    }
+    activateTab(startTab, false);
+  }
+
+  init();
+})();
+</script>

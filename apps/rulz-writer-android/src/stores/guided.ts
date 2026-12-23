@@ -13,7 +13,6 @@ import {
   type GuidedJob,
   type GuidedLength,
   type GuidedOpenTarget,
-  type GuidedPlanJob,
   type GuidedSetup,
   type GuidedSizeKey,
   type GuidedStory,
@@ -29,12 +28,12 @@ import {
   openForm,
   isFormDirty,
   pickLength,
-  sameRange,
+  rebaseOnDisk,
+  rebaseProjectFields,
+  rebaseSetup,
   saveRefusal,
-  sceneProblem,
   setSceneText,
   setSizeText,
-  setupOf,
   styleProjectPov,
   suggestedValues,
   useDefaultScenes,
@@ -42,7 +41,7 @@ import {
   type GuidedForm
 } from '../lib/guidedForm'
 import { canonDirty, canonPatch, canonProblem, canonSaved, canonWaiting, keepCanonMine, openCanon, rebaseCanon, takeCanonTheirs, type CanonForm } from '../lib/guidedCanon'
-import { routeFor } from '../lib/guidedPlan'
+import { JOB_GONE_MESSAGE, routeFor, sameFolder } from '../lib/guidedPlan'
 import { link } from '../lib/remote'
 import { listenForGuidedPlanChanges, useGuidedPlan } from './guidedPlan'
 import { listenForGuidedSceneChanges, setStoryAccess, useGuidedScene } from './guidedScene'
@@ -59,11 +58,8 @@ export const isJobRunning = (job: GuidedJob): boolean => ['queued', 'waiting', '
 /** guide = the chapter guide, ready = Ready to write (guided writing S2); canon and acts = Canon rules and the Act guide (0.59.0). */
 export type GuidedScreen = 'checklist' | 'list' | 'form' | 'guide' | 'ready' | 'canon' | 'acts'
 
-const sameFolder = (a: string, b: string): boolean => a.replace(/\\/g, '/').toLowerCase() === b.replace(/\\/g, '/').toLowerCase()
-
 interface GuidedStore {
   folder: string | null
-  loading: boolean
   loaded: boolean
   /** The computer is too old for guided writing. */
   unsupported: boolean
@@ -253,7 +249,7 @@ export const useGuided = create<GuidedStore>((set, get) => {
   const rebaseProject = async (key: string): Promise<void> => {
     await useProject.getState().reopen()
     const p = projectFields()
-    if (get().form?.key === key) patchForm((f) => ({ ...f, projectBefore: { ...p } }))
+    if (get().form?.key === key) patchForm((f) => rebaseProjectFields(f, p))
   }
 
   /** Another form opens: a finished job shown for the old one goes away (a running one stays, so Stop is reachable). */
@@ -264,13 +260,22 @@ export const useGuided = create<GuidedStore>((set, get) => {
 
   const startJob = async (req: GuidedAssistRequest, formKey: string | null): Promise<GuidedJob | null> => {
     if (get().starting || get().ownJobs.some((id) => get().jobs[id] && isJobRunning(get().jobs[id]))) return null
-    set({ starting: true, lastRequest: req })
+    set({ starting: true })
     // Only this request clears the flag: an answer for an older project that settles late must not clear a newer one's.
     const token = ++startSeq
     try {
       const job = await link.invoke('guided:assist', req)
       if (get().folder !== req.folder) return null
-      set((s) => ({ ownJobs: [...s.ownJobs, job.id], jobForms: { ...s.jobForms, [job.id]: formKey }, shownJobId: job.id, assistOpen: true }))
+      // Retry belongs to the job shown, so its request is kept only once the computer took it. A new interview starts
+      // with empty answers: the old ones belong to other questions.
+      set((s) => ({
+        ownJobs: [...s.ownJobs, job.id],
+        jobForms: { ...s.jobForms, [job.id]: formKey },
+        shownJobId: job.id,
+        assistOpen: true,
+        lastRequest: req,
+        ...(req.kind === 'interview' ? { answers: [] } : {})
+      }))
       get().job(get().jobs[job.id] ?? job)
       return job
     } catch (e) {
@@ -290,13 +295,16 @@ export const useGuided = create<GuidedStore>((set, get) => {
       const mine = ++seq
       const storyMark = storyEvents
       const planMark = useGuidedPlan.getState().planEventMark()
-      set({ folder, loading: true })
+      // The own jobs that run now: one the computer does not list in its answer is gone (it was restarted).
+      const running = get().ownJobs.filter((id) => get().jobs[id] && isJobRunning(get().jobs[id]))
+      const planRunning = useGuidedPlan.getState().runningOwn()
+      set({ folder })
       try {
         const [got, jobs, planJobs] = await Promise.all([
           link.invoke('guided:get', folder),
-          link.invoke('guided:jobs', folder).catch(() => [] as GuidedJob[]),
+          link.invoke('guided:jobs', folder).catch(() => null),
           // An S1 computer refuses the channel: the chapter guide then says to update it.
-          link.invoke('guided:planJobs', folder).catch(() => [] as GuidedPlanJob[])
+          link.invoke('guided:planJobs', folder).catch(() => null)
         ])
         if (mine !== seq) return
         // The plan store (with the capability flags) is set first, so no screen shows "update the computer" before the answer is read.
@@ -305,20 +313,30 @@ export const useGuided = create<GuidedStore>((set, get) => {
         // installed. Only then: without such an event the answer is the truth, even with a lower rev (the story was made anew).
         set((s) => {
           const story = storyEvents !== storyMark && s.story && got.story && got.story.rev < s.story.rev ? s.story : got.story
-          return { story, damaged: got.damaged, docs: got.docs, loaded: true, unsupported: false, error: '', canon: s.canon ? rebaseCanon(s.canon, story) : null }
+          // An open overview form follows settings changed while the connection was away (their guided:changed never came).
+          // Only a newer story: an answer sent before the form's own save must not move the form back.
+          const form = s.form && story && s.form.rev !== null && story.rev > s.form.rev ? rebaseSetup(s.form, story) : s.form
+          return { story, form, damaged: got.damaged, docs: got.docs, loaded: true, unsupported: false, error: '', canon: s.canon ? rebaseCanon(s.canon, story) : null }
         })
-        useGuidedPlan.getState().loadJobs(planJobs)
+        if (planJobs) useGuidedPlan.getState().loadJobs(planJobs, planRunning)
         // S3: the scene rows (step marks, next scene) and the open scene after a reconnect. A 0.53.0 computer refuses the
         // channel; the scene store then says so and everything from S1 and S2 keeps working (11.8).
         const scenes = useGuidedScene.getState()
         void (scenes.openId && scenes.folder && sameFolder(scenes.folder, folder) ? scenes.catchUp() : scenes.loadList(folder))
-        for (const j of jobs) get().job(j)
+        if (jobs) {
+          for (const j of jobs) get().job(j)
+          for (const id of running) {
+            const had = get().jobs[id]
+            if (had && isJobRunning(had) && !jobs.some((j) => j.id === id)) get().job({ ...had, status: 'error', error: JOB_GONE_MESSAGE, endedAt: Date.now() })
+          }
+        }
       } catch (e) {
         if (mine !== seq) return
         const message = guidedError(e)
+        // A failed reload keeps the screen that is loaded (its open sheets hold typed text); the next reconnect loads again.
+        const s = get()
+        if (message !== GUIDED_PHONE_UPDATE_MESSAGE && s.loaded && s.story && !s.error && !s.unsupported) return
         set({ unsupported: message === GUIDED_PHONE_UPDATE_MESSAGE, error: message === GUIDED_PHONE_UPDATE_MESSAGE ? '' : message, loaded: true })
-      } finally {
-        if (mine === seq) set({ loading: false })
       }
     },
 
@@ -533,7 +551,7 @@ export const useGuided = create<GuidedStore>((set, get) => {
           const story = (await link.invoke('guided:get', folder).catch(() => null))?.story ?? null
           if (story && get().folder === folder) {
             set({ story })
-            if (open()) patchForm((f) => ({ ...f, rev: story.rev, setupBefore: setupOf(story) }))
+            if (open()) patchForm((f) => rebaseSetup(f, story))
           }
           if (open()) set({ formError: res.message || GUIDED_STALE_MESSAGE })
           return false
@@ -570,8 +588,8 @@ export const useGuided = create<GuidedStore>((set, get) => {
       if (f.target.kind === 'new') {
         if (!c.entryId) return
         const id = c.entryId
-        patchForm((form) => ({ ...form, target: { kind: 'entry', id, template: form.template }, requestId: null, baseHash: c.diskHash }))
-      } else patchForm((form) => ({ ...form, baseHash: c.diskHash }))
+        patchForm((form) => ({ ...rebaseOnDisk(form, c.diskText, c.diskHash), target: { kind: 'entry', id, template: form.template }, requestId: null }))
+      } else patchForm((form) => rebaseOnDisk(form, c.diskText, c.diskHash))
       set({ conflict: null })
     },
 
@@ -743,21 +761,7 @@ export const useGuided = create<GuidedStore>((set, get) => {
       // S3: a continuity Undo or Edit elsewhere changed saved details: read the scene list and the open scene again.
       if (change.kind === 'scenes') void useGuidedScene.getState().catchUp()
       if (!story) return
-      patchForm((f) => {
-        if (f.rev === null || !f.setup || !f.setupBefore) return f
-        const fresh = setupOf(story)!
-        // Every key the author has not changed follows the other screen; the keys they changed stay theirs.
-        const merged = { ...fresh } as Record<string, unknown>
-        for (const key of Object.keys(fresh) as (keyof typeof fresh)[]) {
-          // The scene range is an object: compare it by value, so a re-typed equal range is not a change.
-          const unchanged = key === 'sceneRange' ? sameRange(f.setup.sceneRange, f.setupBefore.sceneRange) : Object.is(f.setup[key], f.setupBefore[key])
-          if (!unchanged) merged[key as string] = f.setup[key]
-        }
-        // A range typed validly and then left alone by the author follows the other screen: its text is shown from the setup again.
-        const dropText = f.sceneText !== undefined && sameRange(f.setup.sceneRange, f.setupBefore.sceneRange) && sceneProblem(f) === null
-        const { sceneText: _typed, ...rest } = f
-        return { ...(dropText ? rest : f), rev: story.rev, setupBefore: fresh, setup: merged as unknown as typeof f.setup }
-      })
+      patchForm((f) => rebaseSetup(f, story))
     }
   }
 })

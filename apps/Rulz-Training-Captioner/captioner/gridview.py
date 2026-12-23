@@ -5,7 +5,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QListView, QPlainTextEdit, QSt
                                QStyledItemDelegate)
 
 from . import theme
-from .model import BUSY, ERROR, QUEUED, IsVideoRole, ReviewRole, StatusRole
+from .model import BUSY, ERROR, QUEUED, IsVideoRole, ReviewRole, StatusRole, UnsavedRole
 
 PAD = 8
 NAME_H = 18
@@ -27,15 +27,31 @@ class CardDelegate(QStyledItemDelegate):
         super().__init__(view)
         self.view = view
         self.thumb = 180
+        self.new = False
+        self.closeEditor.connect(self._box_closed)
+        self.set_look(False)
+
+    def set_look(self, new):
+        """The card's sizes and corners: the old look's, or the new look's at the page size."""
+        self.new = new
+        if new:
+            from .ui.new import style
+            self.pad, self.name_h, self.caption_h = style.px(12), style.px(26), style.px(104)
+            self.r_card, self.r_box = style.radius("radius-xl"), style.radius("radius-lg")
+        else:
+            self.pad, self.name_h, self.caption_h, self.r_card, self.r_box = PAD, NAME_H, CAPTION_H, 6, 3
+        if self.view.model() is not None:
+            self.view.scheduleDelayedItemsLayout()
+            self.view.viewport().update()
 
     def card_size(self):
-        return QSize(self.thumb + 2 * PAD, self.thumb + 2 * PAD + NAME_H + CAPTION_H + PAD)
+        return QSize(self.thumb + 2 * self.pad, self.thumb + 2 * self.pad + self.name_h + self.caption_h + self.pad)
 
     def sizeHint(self, option, index):
         return self.card_size()
 
     def caption_rect(self, card):
-        return QRect(card.left() + PAD, card.bottom() - PAD - CAPTION_H + 1, card.width() - 2 * PAD, CAPTION_H)
+        return QRect(card.left() + self.pad, card.bottom() - self.pad - self.caption_h + 1, card.width() - 2 * self.pad, self.caption_h)
 
     def paint(self, p, option, index):
         p.save()
@@ -46,17 +62,27 @@ class CardDelegate(QStyledItemDelegate):
         sel = bool(option.state & QStyle.State_Selected)
         hover = bool(option.state & QStyle.State_MouseOver)
         red = pal.highlight().color()
-        p.setPen(QPen(red if sel else (red.darker(160) if hover else pal.mid().color()), 2 if sel else 1))
-        fill = pal.alternateBase().color()
-        if sel:
-            fill = QColor(red.red(), red.green(), red.blue(), 40)
-            p.setBrush(pal.alternateBase())
+        if self.new:  # the new look: a panel card, a stronger edge on hover, the accent edge and tint when selected
+            c = theme.colors()
+            edge = red if sel else QColor(c["BORDER_STRONG"] if hover else c["BORDER"])
+            p.setPen(QPen(edge, 2 if sel else 1))
+            p.setBrush(QColor(c["CARD"]))
+            p.drawRoundedRect(card, self.r_card, self.r_card)
+            if sel:
+                p.setBrush(QColor(red.red(), red.green(), red.blue(), 28))
+                p.drawRoundedRect(card, self.r_card, self.r_card)
+        else:
+            p.setPen(QPen(red if sel else (red.darker(160) if hover else pal.mid().color()), 2 if sel else 1))
+            fill = pal.alternateBase().color()
+            if sel:
+                fill = QColor(red.red(), red.green(), red.blue(), 40)
+                p.setBrush(pal.alternateBase())
+                p.drawRoundedRect(card, 6, 6)
+            p.setBrush(fill)
             p.drawRoundedRect(card, 6, 6)
-        p.setBrush(fill)
-        p.drawRoundedRect(card, 6, 6)
 
         # thumbnail
-        tr = QRect(card.left() + PAD, card.top() + PAD, self.thumb, self.thumb)
+        tr = QRect(card.left() + self.pad, card.top() + self.pad, self.thumb, self.thumb)
         pm = index.data(Qt.DecorationRole)
         if pm is not None and not pm.isNull():
             s = pm.size().scaled(tr.size(), Qt.KeepAspectRatio)
@@ -114,17 +140,18 @@ class CardDelegate(QStyledItemDelegate):
             p.setFont(bf)
 
         # filename
-        nr = QRect(tr.left(), tr.bottom() + 2, self.thumb, NAME_H)
+        nr = QRect(tr.left(), tr.bottom() + 2, self.thumb, self.name_h)
         p.setPen(pal.text().color())
         f = p.font()
-        f.setPointSizeF(max(7.0, f.pointSizeF() - 1))
+        if not self.new:  # the new look has nothing under 14px
+            f.setPointSizeF(max(7.0, f.pointSizeF() - 1))
         p.setFont(f)
         fm = QFontMetrics(f)
         if review:  # why it needs review, at the right of the name where there is room for it
             room = min(fm.horizontalAdvance(review), nr.width() * 3 // 5)
             p.save()
             p.setPen(QColor("#f59e0b" if pal.base().color().lightness() < 128 else "#b45309"))
-            p.drawText(QRect(nr.right() - room + 1, nr.top(), room, NAME_H), Qt.AlignVCenter | Qt.AlignRight,
+            p.drawText(QRect(nr.right() - room + 1, nr.top(), room, self.name_h), Qt.AlignVCenter | Qt.AlignRight,
                        fm.elidedText(review, Qt.ElideRight, room))
             p.restore()
             nr.setWidth(nr.width() - room - 6)
@@ -134,8 +161,8 @@ class CardDelegate(QStyledItemDelegate):
         # caption box
         cr = self.caption_rect(option.rect.adjusted(2, 2, -2, -2))
         p.setPen(pal.mid().color())
-        p.setBrush(pal.base())
-        p.drawRoundedRect(cr, 3, 3)
+        p.setBrush(QColor(theme.colors()["LIGHT_ROLE"]) if self.new else pal.base())
+        p.drawRoundedRect(cr, self.r_box, self.r_box)
         text = index.data(Qt.EditRole)
         inner = cr.adjusted(4, 3, -4, -3)
         if text.strip():
@@ -166,12 +193,22 @@ class CardDelegate(QStyledItemDelegate):
         # Qt calls this again for every change to the row (its thumbnail arriving, its status dot), not
         # only when the editor opens; reloading then wiped whatever was being typed. Load the caption
         # when it is new to the editor, and never over typing.
-        text = index.data(Qt.EditRole)
-        if editor.property("loaded") == text or editor.document().isModified():
+        text, unsaved = index.data(Qt.EditRole), index.data(UnsavedRole)
+        if editor.document().isModified() or (unsaved is None and editor.property("loaded") == text):
             return
         editor.setProperty("loaded", text)
-        editor.setPlainText(text)
+        editor.setPlainText(text if unsaved is None else unsaved)
         editor.moveCursor(QTextCursor.End)
+        if unsaved is not None:  # typed here before, but the save failed: closing the box tries again
+            editor.document().setModified(True)
+
+    def _box_closed(self, editor, hint):
+        if hint == QStyledItemDelegate.RevertModelCache:  # Esc: text kept after a failed save goes too
+            view_model = self.view.model()
+            source = getattr(view_model, "sourceModel", lambda: view_model)()
+            forget, path = getattr(source, "forget_unsaved", None), editor.property("held")
+            if forget and path:
+                forget(path)
 
     def setModelData(self, editor, model, index):
         # Only what was typed is saved. The editor turns CRLF into LF and non-breaking spaces into
@@ -179,10 +216,13 @@ class CardDelegate(QStyledItemDelegate):
         # edit made meanwhile: the new model caption was thrown away.
         if not editor.document().isModified():
             return
+        if hasattr(model, "mapToSource"):  # through the filter, PySide puts its own words before the error's
+            model, index = model.sourceModel(), model.mapToSource(index)
         try:
             model.setData(index, editor.toPlainText(), Qt.EditRole)
         except RuntimeError as e:
-            self.view.error.emit(str(e))
+            kept = "\n\nWhat you typed is kept: click the caption box to save it again, or press Esc in it to drop it."
+            self.view.error.emit(str(e) + (kept if index.data(UnsavedRole) is not None else ""))
 
     def updateEditorGeometry(self, editor, option, index):
         editor.setGeometry(self.caption_rect(option.rect.adjusted(2, 2, -2, -2)))
@@ -207,10 +247,11 @@ class ImageGrid(QListView):
         self.setWordWrap(True)
         self.setMouseTracking(True)
         self.empty_logo = None
+        self.quiet_empty = False  # the new look shows its own empty state over the grid
 
     def paintEvent(self, e):
         super().paintEvent(e)
-        if self.model() is not None and self.model().rowCount() == 0:
+        if self.model() is not None and self.model().rowCount() == 0 and not self.quiet_empty:
             p = QPainter(self.viewport())
             p.setRenderHint(QPainter.SmoothPixmapTransform)
             r = self.viewport().rect()

@@ -28,7 +28,6 @@ from PySide6.QtGui import QDrag, QFontMetrics, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFrame,
-    QHBoxLayout,
     QHeaderView,
     QListView,
     QMenu,
@@ -44,10 +43,19 @@ from PySide6.QtWidgets import (
 from posematch.library.rank import GROUP_ORDER, GROUP_TITLES, RankedEntry, RankResult
 
 from . import theme
-from .widgets import Chip, Label, SectionHeader
+from .widgets import Button, Chip, FlowLayout, IconLabel, Label, SectionHeader
 
-ITEM_W, ITEM_H = 176, 236
+ITEM_W, ITEM_H = 176, 236  # a tile in the old look
 THUMB_W, THUMB_H = 160, 120
+
+
+def tile_size() -> QSize:
+    """A tile's size: the old look's, or the new look's (radius 16, the score at 28 px)."""
+    return QSize(ITEM_W, ITEM_H) if not theme.NEW_LOOK else QSize(theme.px(204), theme.px(286))
+
+
+def thumb_size() -> tuple[int, int]:
+    return (THUMB_W, THUMB_H) if not theme.NEW_LOOK else (theme.px(176), theme.px(132))
 CACHE_LIMIT = 600
 MATCHES_KEY = "matches"
 EntryRole = Qt.ItemDataRole.UserRole
@@ -75,6 +83,11 @@ class ThumbCache:
         while len(self._items) > self._limit:
             self._items.popitem(last=False)
         return value
+
+    def forget_missing(self) -> None:
+        """Try a thumbnail that could not be read again the next time it is drawn."""
+        for path in [p for p, pixmap in self._items.items() if pixmap is None]:
+            del self._items[path]
 
     def __len__(self) -> int:
         return len(self._items)
@@ -107,9 +120,6 @@ class ResultsModel(QAbstractListModel):
     def entries(self) -> list[RankedEntry]:
         return list(self._rows)
 
-    def total_scored(self) -> int:
-        return len(self._all)
-
     def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:  # noqa: N802
         return 0 if parent.isValid() else len(self._rows)
 
@@ -139,7 +149,7 @@ class ResultDelegate(QStyledItemDelegate):
         self._cache = cache
 
     def sizeHint(self, option, index) -> QSize:  # noqa: N802
-        return QSize(ITEM_W, ITEM_H)
+        return tile_size()
 
     def paint(self, painter: QPainter, option, index) -> None:
         entry = index.data(EntryRole)
@@ -149,17 +159,22 @@ class ResultDelegate(QStyledItemDelegate):
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        card = QRectF(option.rect).adjusted(4, 4, -4, -4)
+        new = theme.NEW_LOOK
+        inset = theme.pick(4, 7)  # half the gap between tiles: 8 px, 14 px (space-3.5) in the new look
+        card = QRectF(option.rect).adjusted(inset, inset, -inset, -inset)
+        radius = theme.RADIUS_XL if new else theme.RADIUS_LG
         hover = bool(option.state & QStyle.StateFlag.State_MouseOver)
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(t("hover") if hover else t("panel-2"))
-        painter.drawRoundedRect(card, theme.RADIUS_LG, theme.RADIUS_LG)
+        painter.drawRoundedRect(card, radius, radius)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.setPen(QPen(t("accent") if selected else (t("border-strong") if hover else t("border")), 2.0 if selected else 1.0))
-        painter.drawRoundedRect(card.adjusted(0.5, 0.5, -0.5, -0.5), theme.RADIUS_LG, theme.RADIUS_LG)
+        painter.drawRoundedRect(card.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
 
-        thumb_rect = QRectF(card.left() + 8, card.top() + 8, THUMB_W, THUMB_H)
+        pad = theme.pick(8, 12)
+        thumb_w, thumb_h = thumb_size()
+        thumb_rect = QRectF(card.left() + pad, card.top() + pad, card.width() - 2 * pad if new else thumb_w, thumb_h)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(t("media-bg"))
         painter.drawRoundedRect(thumb_rect, theme.RADIUS_MD, theme.RADIUS_MD)
@@ -173,33 +188,36 @@ class ResultDelegate(QStyledItemDelegate):
             painter.drawPixmap(QPoint(int(thumb_rect.center().x() - 8), int(thumb_rect.center().y() - 8)),
                                theme.icon_pixmap("image", "faint", 16))
 
-        x = card.left() + 8
-        width = card.width() - 16
-        y = thumb_rect.bottom() + 6
+        x = card.left() + pad
+        width = card.width() - 2 * pad
+        y = thumb_rect.bottom() + theme.pick(6, 10)
+        line = theme.pick(16, 20)
         name_font = theme.font("caption")
         painter.setFont(name_font)
         painter.setPen(t("faint"))
         name = QFontMetrics(name_font).elidedText(os.path.basename(entry.path), Qt.TextElideMode.ElideMiddle, int(width))
-        painter.drawText(QRectF(x, y, width, 16), int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft), name)
+        painter.drawText(QRectF(x, y, width, line), int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft), name)
 
-        y += 18
-        score_font = theme.font("page-title", size_px=22)
+        y += theme.pick(18, 24)
+        score_font = theme.font("page-title", size_px=22 if not new else 28)
+        score_h, score_w = theme.pick(30, 38), theme.pick(60, 60)
         painter.setFont(score_font)
         painter.setPen(t("text"))
-        painter.drawText(QRectF(x, y, 60, 30), int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft), f"{round(entry.total)}")
+        painter.drawText(QRectF(x, y, score_w, score_h), int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft), f"{round(entry.total)}")
         if entry.mirrored:
-            self._badge(painter, QRectF(x + 54, y + 4, width - 54, 22))
+            badge_h = theme.pick(22, 28)
+            self._badge(painter, QRectF(x + score_w - theme.pick(6, 0), y + (score_h - badge_h) / 2, width - score_w + theme.pick(6, 0), badge_h))
 
-        y += 32
+        y += theme.pick(32, 42)
         small = theme.font("caption")
         painter.setFont(small)
         painter.setPen(t("muted"))
         facing = "n/a" if entry.facing is None else f"{round(entry.facing)}"
-        painter.drawText(QRectF(x, y, width, 16), int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
+        painter.drawText(QRectF(x, y, width, line), int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
                          f"Pose {round(entry.pose)} · Facing {facing}")
-        y += 17
+        y += theme.pick(17, 22)
         painter.setPen(t("faint"))
-        painter.drawText(QRectF(x, y, width, 16), int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
+        painter.drawText(QRectF(x, y, width, line), int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
                          f"{entry.limbs_compared} limbs")
         painter.restore()
 
@@ -208,16 +226,17 @@ class ResultDelegate(QStyledItemDelegate):
         """A small 'Mirrored' pill with the flip icon, right-aligned in ``area``."""
         font = theme.font("badge")
         text = "Mirrored"
-        w = QFontMetrics(font).horizontalAdvance(text) + 12 + theme.ICON_SM + 4 + 6
+        side, gap = theme.pick(8, 10), theme.pick(4, 6)
+        w = QFontMetrics(font).horizontalAdvance(text) + side + theme.ICON_SM + gap + side + theme.pick(2, 0)
         rect = QRectF(area.right() - w, area.top(), w, area.height())
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(theme.colour("accent-soft"))
         painter.drawRoundedRect(rect, rect.height() / 2, rect.height() / 2)
-        painter.drawPixmap(QPoint(int(rect.left() + 8), int(rect.center().y() - theme.ICON_SM / 2)),
+        painter.drawPixmap(QPoint(int(rect.left() + side), int(rect.center().y() - theme.ICON_SM / 2)),
                            theme.icon_pixmap("flip-horizontal-2", "accent-text", theme.ICON_SM))
         painter.setFont(font)
         painter.setPen(theme.colour("accent-text"))
-        painter.drawText(QRectF(rect.left() + 8 + theme.ICON_SM + 4, rect.top(), rect.width(), rect.height()),
+        painter.drawText(QRectF(rect.left() + side + theme.ICON_SM + gap, rect.top(), rect.width(), rect.height()),
                          int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft), text)
 
 
@@ -235,10 +254,19 @@ class DragGrid(QListView):
             self.drag_wanted.emit(index)
 
 
+class _GivingStack(QStackedWidget):
+    """The pages under the chips. In a low window they give way, so the chips keep their height:
+    without this the wrapped text of the empty page claims half of the space."""
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802
+        return False
+
+
 class ResultsPanel(QFrame):
     """Chips, the grid and the group lists, with an empty state in front of them."""
 
     result_activated = Signal(object)  # RankedEntry: double-click or Enter (the compare view, task 3.2)
+    summary_changed = Signal(str)  # "9 shown of 9 scored · 10 in the library", or "" (the new look's header shows it)
     # Called with (RankedEntry, QMenu) before a context menu is shown; the menu is shown only if
     # a slot added an action (the hand-over actions, task 3.3).
     context_menu_requested = Signal(object, object)
@@ -255,7 +283,7 @@ class ResultsPanel(QFrame):
         self.header.addAction(self.summary)
         col.addWidget(self.header)
 
-        self.chip_row = QHBoxLayout()
+        self.chip_row = FlowLayout()
         self.chip_row.setSpacing(int(theme.SPACE["space-2"]))
         self.chip_widget = QWidget()
         self.chip_widget.setLayout(self.chip_row)
@@ -297,8 +325,27 @@ class ResultsPanel(QFrame):
         self.empty = Label("", "ui", "muted")
         self.empty.setWordWrap(True)
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.stack = QStackedWidget()
-        self.stack.addWidget(self.empty)  # 0
+        # The empty state: the words, and in the new look an icon tile and one button (New library,
+        # Browse) from ``empty_action_provider``.
+        self.empty_action_provider: Callable[[], tuple | None] | None = None
+        self.empty_page = QWidget()
+        empty_col = QVBoxLayout(self.empty_page)
+        empty_col.setContentsMargins(0, 0, 0, 0)
+        empty_col.setSpacing(int(theme.SPACE["space-3"]))
+        self.empty_icon = IconLabel("image", "muted", 24)
+        self.empty_icon.setVisible(False)
+        self.empty_button = Button("", "primary", "md")
+        self.empty_button.setVisible(False)
+        self.empty_button.clicked.connect(self._on_empty_action)
+        self._empty_callback: Callable[[], None] | None = None
+        empty_col.addStretch(1)
+        empty_col.addWidget(self.empty_icon, 0, Qt.AlignmentFlag.AlignHCenter)
+        empty_col.addWidget(self.empty)
+        empty_col.addWidget(self.empty_button, 0, Qt.AlignmentFlag.AlignHCenter)
+        empty_col.addStretch(1)
+        self.stack = _GivingStack()
+        self.stack.setMinimumHeight(60)
+        self.stack.addWidget(self.empty_page)  # 0
         self.stack.addWidget(self.grid)  # 1
         self.stack.addWidget(self.group_table)  # 2
         col.addWidget(self.stack, 1)
@@ -309,7 +356,51 @@ class ResultsPanel(QFrame):
         self._min_score = 0
         self._chips: dict[str, Chip] = {}
         self._filled: tuple[str, list] | None = None  # the group the table shows, to skip a refill
+        self._summary = ""
         self._refresh()
+
+    def apply_look(self, new: bool) -> None:
+        """A card of its own in the old look; in the new look the lower part of the results card
+        (the window's header shows the counts)."""
+        self.setObjectName("resultsArea" if new else "card")
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.setFrameStyle(self.frameStyle())  # the frame width the card's border sets, again
+        self.header.setVisible(not new)
+        pad = 0 if new else 14
+        theme.set_margins(self.layout(), pad, pad, pad, pad, 14 if new else 12)
+        self.grid.setSpacing(0)
+        self.grid.doItemsLayout()
+        self._refresh()
+
+    def summary_text(self) -> str:
+        return self._summary
+
+    def _set_summary(self, text: str) -> None:
+        self.summary.setText(text)
+        if text != self._summary:
+            self._summary = text
+            self.summary_changed.emit(text)
+
+    def _show_empty(self, text: str) -> None:
+        self.empty.setText(text)
+        action = self.empty_action_provider() if (theme.NEW_LOOK and self.empty_action_provider) else None
+        self.empty_icon.setVisible(theme.NEW_LOOK)
+        if action is None:
+            self.empty_button.setVisible(False)
+            self._empty_callback = None
+        else:
+            label, icon, callback = action
+            self.empty_button.setText(label)
+            self.empty_button.setIconName(icon)
+            self.empty_button.updateGeometry()
+            self.empty_button.setVisible(True)
+            self._empty_callback = callback
+        self.stack.setCurrentIndex(0)
+
+    def _on_empty_action(self) -> None:
+        if self._empty_callback is not None:
+            self._empty_callback()
 
     # -- API --------------------------------------------------------------------------------
     def set_filters(self, min_score: int, top_n: int) -> None:
@@ -321,6 +412,7 @@ class ResultsPanel(QFrame):
     def set_result(self, result: RankResult | None) -> None:
         self._result = result
         self._message = None
+        self.cache.forget_missing()
         self._keeping_current(lambda: self.model.set_entries([] if result is None else result.ranked))
         if self._group != MATCHES_KEY and (result is None or not result.groups.get(self._group)):
             self._group = MATCHES_KEY
@@ -332,15 +424,13 @@ class ResultsPanel(QFrame):
         self._result = None
         self._group = MATCHES_KEY
         self._message = message
+        self.cache.forget_missing()
         self.model.set_entries([])
         self._refresh()
 
     def show_message(self, message: str | None) -> None:
         self._message = message
         self._refresh()
-
-    def current_group(self) -> str:
-        return self._group
 
     def group_keys(self) -> list[str]:
         return [k for k in self._chips if k != MATCHES_KEY]
@@ -375,22 +465,22 @@ class ResultsPanel(QFrame):
         self._rebuild_chips()
         result = self._result
         if result is None:
-            self.summary.setText("")
-            self.empty.setText(self._message or "Drop an image to see the matches, best first.")
-            self.stack.setCurrentIndex(0)
+            self._set_summary("")
+            self._show_empty(self._message or "Drop an image to see the matches, best first.")
             return
         shown = self.model.rowCount()
-        self.summary.setText(f"{shown} shown of {result.scored} scored · {result.members} in the library")
+        self._set_summary(f"{shown} shown of {result.scored} scored · {result.members} in the library")
         if self._group != MATCHES_KEY:
             self._fill_group(self._group)
             self.stack.setCurrentIndex(2)
         elif shown == 0:
             if result.scored == 0:
                 text = "Nothing in this library could be scored yet. Analyse the library first, or look at the groups above."
+            elif not result.ranked:
+                text = "Not enough of the body is visible to compare. Look at the groups above."
             else:
                 text = f"No match at or above {self._min_score}"
-            self.empty.setText(self._message or text)
-            self.stack.setCurrentIndex(0)
+            self._show_empty(self._message or text)
         else:
             self.stack.setCurrentIndex(1)
 
@@ -427,7 +517,6 @@ class ResultsPanel(QFrame):
             chip.clicked.connect(lambda _checked=False, k=key: self.select_group(k))
             self.chip_row.addWidget(chip)
             self._chips[key] = chip
-        self.chip_row.addStretch(1)
         self.chip_widget.setVisible(len(entries) > 1)
 
     def _fill_group(self, key: str) -> None:
@@ -474,7 +563,8 @@ class ResultsPanel(QFrame):
         drag.setMimeData(mime)
         pixmap = self.cache.get(entry.thumbnail)
         if pixmap is not None:
-            drag.setPixmap(pixmap.scaled(THUMB_W // 2, THUMB_H // 2, Qt.AspectRatioMode.KeepAspectRatio,
+            thumb_w, thumb_h = thumb_size()
+            drag.setPixmap(pixmap.scaled(thumb_w // 2, thumb_h // 2, Qt.AspectRatioMode.KeepAspectRatio,
                                          Qt.TransformationMode.SmoothTransformation))
         drag.exec(Qt.DropAction.CopyAction)
 

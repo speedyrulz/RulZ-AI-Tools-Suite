@@ -98,9 +98,15 @@ $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ 
 Note ('relaunched, WMI result ' + $r.ReturnValue)
 `
 
-/** Why the launcher can't update now (an app install it would cut off), or null when it can. */
-export function busyReason(names: string[]): string | null {
-  if (!names.length) return null
+/**
+ * Why the launcher can't update now, or null when it can: an app install it would cut off, or a running workflow, whose
+ * runner is the launcher's own program (`workflow`: its name, empty when not known).
+ */
+export function busyReason(names: string[], workflow: string | null = null): string | null {
+  if (!names.length) {
+    if (workflow === null) return null
+    return `${workflow ? `The workflow ${workflow}` : 'A workflow'} is still running. Update the launcher when it is finished, or stop it first.`
+  }
   const many = names.length > 1
   return `${names.join(', ')} ${many ? 'are' : 'is'} still being installed or updated. Update the launcher when ${many ? 'they finish' : 'it finishes'}.`
 }
@@ -108,17 +114,20 @@ export function busyReason(names: string[]): string | null {
 /**
  * Downloads the installer, then hands over to the helper and quits so the files can be replaced. `activeJobs` names
  * the apps being installed: the setup would stop the launcher in the middle of them, so the update waits for them.
+ * `workflow` names the running workflow, which the setup would end too.
  */
 export async function installSelfUpdate(
   u: SelfUpdate,
   onProgress: (fraction: number) => void,
-  activeJobs: () => string[]
+  activeJobs: () => string[],
+  workflow: () => Promise<string | null> = () => Promise.resolve(null)
 ): Promise<void> {
-  const refuse = (): void => {
-    const reason = busyReason(activeJobs())
+  const refuse = async (): Promise<void> => {
+    const running = await workflow()
+    const reason = busyReason(activeJobs(), running)
     if (reason) throw new Error(reason)
   }
-  refuse()
+  await refuse()
   if (!isOwnSetup(u)) throw new Error("That update isn't one of the launcher's own releases.")
   const dl = join(app.getPath('temp'), 'RulZ AI Tools Suite')
   const setup = join(dl, `RulZ-AI-Tools-Suite-Setup-${u.version}.exe`)
@@ -126,7 +135,7 @@ export async function installSelfUpdate(
   const sha256 = u.assetName ? await publishedSha256(u.sumsUrl, u.assetName) : null
   await download(u.url, setup, { expectedSize: u.size, sha256, onProgress: (p) => p.total && onProgress(p.bytes / p.total) })
   // Asked again: an install may have been started while the update downloaded.
-  refuse()
+  await refuse()
   const helper = join(app.getPath('userData'), 'self-update.ps1')
   await mkdir(dirname(helper), { recursive: true })
   // A BOM makes Windows PowerShell 5.1 read the file as UTF-8 (install paths can have non-ASCII characters).

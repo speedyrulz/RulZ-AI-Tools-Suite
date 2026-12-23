@@ -1,7 +1,7 @@
 import { ListChecks, Play, Square } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import type { GpuInfo, OwnServerSettings, PreflightReport, ServerState } from '@shared/types'
+import { STOP_UNCONFIRMED, type GpuInfo, type OwnServerSettings, type PreflightReport, type ServerState } from '@shared/types'
 import { CapabilitiesCard } from '../components/server/CapabilitiesCard'
 import { LogWell } from '../components/server/LogWell'
 import { OwnServerCard } from '../components/server/OwnServerCard'
@@ -29,10 +29,11 @@ function serverChip(state: ServerState | null): { tone: StatusTone; label: strin
   }
 }
 
-/** GPU list, refreshed every 3 s while the page is visible. */
-function useGpus(): GpuInfo[] {
+/** GPU list, refreshed every 3 s while the page is visible and `enabled` (each read starts nvidia-smi). */
+function useGpus(enabled: boolean): GpuInfo[] {
   const [gpus, setGpus] = useState<GpuInfo[]>([])
   useEffect(() => {
+    if (!enabled) return
     let alive = true
     let warned = false
     let timer: number | undefined
@@ -56,7 +57,7 @@ function useGpus(): GpuInfo[] {
       alive = false
       window.clearTimeout(timer)
     }
-  }, [])
+  }, [enabled])
   return gpus
 }
 
@@ -65,7 +66,8 @@ export function ServerPage() {
   const serverState = useApp((s) => s.serverState)
   const patchSettings = useApp((s) => s.patchSettings)
   const refreshStatus = useApp((s) => s.refreshStatus)
-  const gpus = useGpus()
+  // Only the card of the own server shows the GPUs.
+  const gpus = useGpus(settings?.connection.mode === 'own')
 
   const [report, setReport] = useState<PreflightReport | null>(null)
   const [reportAt, setReportAt] = useState(0)
@@ -172,7 +174,7 @@ export function ServerPage() {
           />
           <p className="mt-3 text-[13px] text-muted">
             {mode === 'own'
-              ? 'The app starts its own ComfyUI in WSL, so your other ComfyUI servers and their queues are not touched.'
+              ? 'The app starts its own ComfyUI, so your other ComfyUI servers and their queues are not touched.'
               : 'Send jobs to a ComfyUI that is already running. Jobs share its queue with your other renders.'}
           </p>
         </Card>
@@ -214,6 +216,12 @@ export function ServerPage() {
                   <Button variant="primary" onClick={() => void start()} disabled={busy || checking || startBlocked}>
                     <Play size={16} />
                     Start server
+                  </Button>
+                )}
+                {status === 'error' && serverState?.error?.includes(STOP_UNCONFIRMED) && (
+                  <Button onClick={() => void stop()} disabled={busy}>
+                    <Square size={16} />
+                    Stop server
                   </Button>
                 )}
               </div>

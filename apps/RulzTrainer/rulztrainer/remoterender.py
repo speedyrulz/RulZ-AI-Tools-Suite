@@ -37,7 +37,8 @@ MAX_SAMPLE_ROUNDS = 2  # sample rounds out at once; a third renders on the insta
 POLL_SECONDS = 0.5  # while training waits for a round
 SUBDIRS = ("rounds", "claimed", "done", "failed", "abandoned")
 # the config fields that name files a render loads (the text encoder is not one: the embeds come with the run)
-FILE_FIELDS = ("transformer_file", "vae_file", "turbo_lora", "sample_lora", "sample_model_path")
+FILE_FIELDS = ("transformer_file", "transformer_file_2", "vae_file", "turbo_lora", "turbo_lora_2", "sample_lora",
+               "sample_model_path")  # (the _2: Wan 2.2 A14B's low-noise expert and its Lightning LoRA)
 
 # package-relative files whose bytes decide what a render looks like; the family's own folder is added by
 # render_sources. trainer.py holds _render_round / SampleSlot, dataset.py text_cache_path (where the embeds are read)
@@ -49,14 +50,16 @@ FAMILY_DIRS = {"moss_image": "moss", "fibo2": "fibo", "krea2": "krea2", "qwen_im
                "flux3_klein": "flux3", "flux2_klein": "flux2", "flux2_klein4b": "flux2", "ideogram4": "ideogram4",
                "ideogram46": "ideogram4",
                "minimax_h3": "h3", "p_h3_image": "ph3", "minimax_h3_image": "h3image", "pan2": "pan2",
-               "sdxl": "sdxl", "zimage": "zimage", "wan22_5b": "wan22", "ltx2": "ltx2", "ltx25": "ltx2",
-               "anima": "anima"}
+               "sdxl": "sdxl", "zimage": "zimage", "wan22_5b": "wan22", "wan22_14b": "wan22",
+               "wan22_14b_i2v": "wan22", "ltx2": "ltx2", "ltx25": "ltx2",
+               "anima": "anima", "ostris_mgit": "mgit"}
 # other families' folders whose code a family's renders run as well: Wan 2.2 re-exports PAN 2's VAE (pan2/loading.py,
 # its wan22_vae_config.json) and imports pan2/model.py's timestep embedding; LTX-2.3: pan2/model.py's timestep
 # embedding, moss/single_file.py's readers; H3 Image runs h3/model.py (its attention, sample_int8_attention)
-FAMILY_EXTRA_DIRS = {"wan22_5b": ("pan2",), "ltx2": ("pan2", "moss"), "ltx25": ("pan2", "moss"),
+FAMILY_EXTRA_DIRS = {"wan22_5b": ("pan2",), "wan22_14b": ("pan2",), "wan22_14b_i2v": ("pan2",),
+                     "ltx2": ("pan2", "moss"), "ltx25": ("pan2", "moss"),
                      "anima": ("moss", "krea2"),  # its single-file readers (moss) and the Qwen-Image VAE (krea2)
-                     "minimax_h3_image": ("h3",)}
+                     "minimax_h3_image": ("h3",), "ostris_mgit": ("moss",)}  # (MGIT: moss/single_file.py's loader)
 # the config fields that change a render's pictures (the rest of the config is training, not rendering)
 RECIPE_FIELDS = ("model_arch", "model_source", "model_path", "model_file_quant", "transformer_quant",
                  "sample_model_path", "sample_model_quant", "turbo_lora", "turbo_lora_strength", "sample_lora",
@@ -67,6 +70,9 @@ RECIPE_FIELDS = ("model_arch", "model_source", "model_path", "model_file_quant",
                  "nvfp4_matmul", "nvfp4_backward",
                  "max_token_length", "sample_width", "sample_height", "sample_steps", "sample_cfg", "sample_shift",
                  "sample_skip_layer", "sample_frames", "probe_frames", "probe_size", "probe_steps", "probe_cfg")
+# the draw temperatures of an Ostris MGIT render: part of its recipe, and of no other family's (so that every other
+# recipe keeps the hash it had)
+MGIT_RECIPE_FIELDS = ("mgit_temperature", "mgit_temperature_end")
 
 
 class RemoteRenderError(RuntimeError):
@@ -114,9 +120,16 @@ def recipe_hash(cfg_dict: dict, files: dict) -> str:
         return [v.get("name"), v.get("size")] if isinstance(v, dict) else list(v)[:2]
 
     # (boft_stages only counts for a BOFT adapter, so every other recipe keeps the hash it had)
-    blob = {"cfg": {k: cfg_dict.get(k) for k in RECIPE_FIELDS
-                    if k != "boft_stages" or cfg_dict.get("network_type") == "boft"},
-            "files": {k: pair(v) for k, v in sorted((files or {}).items())}}
+    cfg = {k: cfg_dict.get(k) for k in RECIPE_FIELDS if k != "boft_stages" or cfg_dict.get("network_type") == "boft"}
+    from .config import family_named_in
+
+    arch = cfg_dict.get("model_arch")
+    if arch == "ostris_mgit" or (arch in (None, "", "auto") and family_named_in(
+            f"{cfg_dict.get('model_path') or ''} {cfg_dict.get('transformer_file') or ''}") == "ostris_mgit"):
+        cfg.update({k: cfg_dict.get(k) for k in MGIT_RECIPE_FIELDS})
+    if cfg_dict.get("nvfp4_stabilizer_rank"):  # it changes the nvfp4 base; counted only when set, so that every
+        cfg["nvfp4_stabilizer_rank"] = cfg_dict.get("nvfp4_stabilizer_rank")  # other recipe keeps the hash it had
+    blob = {"cfg": cfg, "files": {k: pair(v) for k, v in sorted((files or {}).items())}}
     return hashlib.sha256(json.dumps(blob, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 

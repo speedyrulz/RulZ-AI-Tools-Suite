@@ -7,7 +7,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Iterable
 from urllib.parse import quote, urlsplit
 
 from playwright.async_api import BrowserContext
@@ -17,10 +17,12 @@ from .urls import (
     best_from_srcsets,
     browser_url,
     css_urls,
+    is_svg_url,
     looks_like_image_file,
     normalize_image_url,
     normalize_page_url,
     original_candidates,
+    parse_srcset,
     remove_dot_segments,
     resolve_url,
     url_origin,
@@ -30,12 +32,13 @@ from .urls import (
 log = logging.getLogger("crawler_app.crawler")
 
 # Scrolls one viewport at a time so lazy loaders fire. At the bottom it gives infinite-scroll pages
-# up to 600 ms to append more; when the page stops growing it stops, then returns to the top.
+# up to 600 ms to append more; when the page stops growing it stops, then returns to the top. 'instant':
+# with the page's own scroll-behavior: smooth each step would be cut short by the next.
 SCROLL_JS = """async (maxSteps) => {
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const height = () => document.documentElement.scrollHeight;
   for (let i = 0; i < maxSteps; i++) {
-    window.scrollBy(0, window.innerHeight);
+    window.scrollBy({top: window.innerHeight, behavior: 'instant'});
     await sleep(150);
     if (window.scrollY + window.innerHeight < height() - 2) continue;
     const before = height();
@@ -46,15 +49,17 @@ SCROLL_JS = """async (maxSteps) => {
     }
     if (!grew) break;
   }
-  window.scrollTo(0, 0);
+  window.scrollTo({top: 0, behavior: 'instant'});
 }"""
 
 # Waits (up to `ms`) until every <img> has loaded or failed, instead of for network idle, which pages
-# with analytics or long polling never reach.
+# with analytics or long polling never reach. (Not document.images: an element named "images" hides it.) A lazy <img>
+# in a closed menu or gallery is never loaded, so such a page takes all of `ms`. Leaving early for it was tried: it loses
+# pictures that scripts add or a gallery shows in that time, and the copy of one hidden while it was loading.
 IMAGES_DONE_JS = """async (ms) => {
   const end = Date.now() + ms;
   while (Date.now() < end) {
-    if ([...document.images].every(i => i.complete)) return true;
+    if ([...document.querySelectorAll('img')].every(i => i.complete)) return true;
     await new Promise(r => setTimeout(r, 100));
   }
   return false;
@@ -62,33 +67,40 @@ IMAGES_DONE_JS = """async (ms) => {
 IMAGES_WAIT_MS = 1500
 PAGE_CLOSE_TIMEOUT_S = 10.0  # the longest page.close() is waited for
 ROBOTS_MAX_BYTES = 500 * 1024  # robots.txt is read up to here
+ROBOTS_AT_ONCE = 8  # how many sites are asked for theirs at the same time
 
 EXTRACT_JS = r"""() => {
-  const imgs = [...document.images].map(i => {
-    const pic = i.parentElement && i.parentElement.tagName === 'PICTURE'
-      ? [...i.parentElement.querySelectorAll('source')]
-          .map(s => s.getAttribute('srcset') || s.getAttribute('data-srcset')).filter(Boolean)
-      : [];
+  // The href of a link inside an <svg> is an object, not a string.
+  const href = a => {
+    try { return typeof a.href === 'string' ? a.href : new URL(a.getAttribute('href'), document.baseURI).href; }
+    catch { return null; }
+  };
+  const imgs = [...document.querySelectorAll('img')].map(i => {
+    const sources = i.parentElement && i.parentElement.tagName === 'PICTURE'
+      ? [...i.parentElement.querySelectorAll('source')] : [];
+    const pic = sources.map(s => s.getAttribute('srcset') || s.getAttribute('data-srcset')).filter(Boolean);
+    const wider = sources.filter(s => /^\s*(?:(?:only\s+)?screen\s+and\s+)?\(\s*min-width\s*:[^()]*\)\s*$/i.test(s.media)
+      && !matchMedia(s.media).matches).map(s => s.getAttribute('srcset')).filter(Boolean);
     return {
       src: i.getAttribute('src'),
       current: i.currentSrc || null,
       srcset: i.getAttribute('srcset'),
-      dsrc: i.getAttribute('data-src') || i.getAttribute('data-lazy-src') || i.getAttribute('data-original')
-            || i.getAttribute('data-lazy') || null,
+      dsrc: ['data-src', 'data-lazy-src', 'data-original', 'data-lazy'].map(n => i.getAttribute(n)).filter(Boolean),
       dsrcset: i.getAttribute('data-srcset') || i.getAttribute('data-lazy-srcset') || null,
-      nw: i.naturalWidth, nh: i.naturalHeight, pic,
-      link: i.closest('a[href]') ? i.closest('a[href]').href : null,
+      nw: i.naturalWidth, nh: i.naturalHeight, pic, wider,
+      lazypic: sources.some(s => !s.getAttribute('srcset') && s.getAttribute('data-srcset')),
+      link: i.closest('a[href]') ? href(i.closest('a[href]')) : null,
     };
   });
-  const bgs = [];
+  const bgs = new Set();  // each once: a page's icons can all share one long inline picture
   for (const el of document.querySelectorAll('body *')) {
     const bg = getComputedStyle(el).backgroundImage;
-    if (bg && bg !== 'none') bgs.push(bg);
+    if (bg && bg !== 'none') bgs.add(bg);
   }
   const og = [...document.querySelectorAll('meta[property="og:image"], meta[name="og:image"]')]
     .map(m => m.getAttribute('content')).filter(Boolean);
-  const links = [...document.querySelectorAll('a[href]')].map(a => a.href);
-  return {base: document.baseURI, imgs, bgs, og, links};
+  const links = [...document.querySelectorAll('a[href]')].map(href).filter(Boolean);
+  return {base: document.baseURI, imgs, bgs: [...bgs], og, links: [...new Set(links)]};
 }"""
 
 
@@ -187,6 +199,9 @@ class ImageCandidate:
     short_edge: int | None = None  # rendered natural size if known, for skipping tiny images early
     fallbacks: tuple[str, ...] = ()  # tried in order if `url` fails
     guesses: int = 0  # how many of `urls`, from the front, are guessed originals the page never used
+    # The picture file the page links the image to, when that is one of its guesses; `url` itself on a linked file
+    # that is a candidate alone (`link_alone`: its image is an icon other links share).
+    linked: str | None = None
 
     @property
     def urls(self) -> tuple[str, ...]:
@@ -198,6 +213,10 @@ class ImageCandidate:
         is left out, since unrelated images can share one (a lazy loader's placeholder)."""
         return self.urls[: self.guesses + 1]
 
+    @property
+    def link_alone(self) -> bool:
+        return not self.guesses and self.linked == self.url
+
 
 @dataclass
 class PageResult:
@@ -206,33 +225,71 @@ class PageResult:
     links: list[str]  # normalized absolute page URLs, not yet filtered for site/robots
 
 
-def is_svg_url(url: str | None) -> bool:
-    """An SVG address (a data: URL or a path ending .svg/.svgz): vector images are never fetched, so they
-    must not count toward the image budget. .ico and .cur are not here: Pillow reads them."""
-    if not url:
-        return False
-    if url[:15].lower() == "data:image/svg+":
-        return True
-    try:
-        path = urlsplit(url).path.lower()
-    except ValueError:
-        return False
-    return path.endswith((".svg", ".svgz"))
+# A lazy-load attribute that is only a switch (data-lazy="true", data-original="1"), not an address.
+_FLAG = re.compile(
+    r"\s*(?:true|false|yes|no|on|off|lazy|lazyload|lazyloaded|loaded|auto|none|null|undefined|\d+)?\s*", re.IGNORECASE
+)
+_W_SET = re.compile(r"\s\d+w\s*(?:,|$)", re.IGNORECASE)  # a srcset with widths
+
+
+def _better_than_shown(i: dict, sets: list[str], shown: str, base: str) -> str | None:
+    """The largest copy of an image the browser really loaded. Widths (`w`) compare across all sources, but `1x` or
+    no descriptor doesn't: a phone's <source> says 1x like the desktop's. So such entries count only when they are in
+    the set the browser picked from, or belong to a wider screen than ours."""
+    wide = [s for s in sets if _W_SET.search(s)]
+    wider = [s for s in i.get("wider", []) if s not in wide][:1]  # what the widest screen would show
+    own: list[str] = []
+    density = 1000.0  # of the shown entry, as parse_srcset scores it
+    for s in sets:
+        for u, score in parse_srcset(s):
+            if normalize_image_url(u, base) == shown:
+                own.append(s)
+                density = score
+                break
+    if any(s in wide for s in own):
+        return best_from_srcsets(wide + wider)
+    if wider:
+        return best_from_srcsets(wider)
+    if not own and i.get("srcset"):  # shown is the plain src, which is the 1x entry of the img's own srcset
+        own = [i["srcset"]]
+    best = max(((s, u) for o in own for u, s in parse_srcset(o) if not is_svg_url(u)), default=(0.0, shown))
+    if best[0] <= density:
+        best = (density, shown)
+    pixels = i["nw"] * best[0] / density  # naturalWidth is already divided by the shown entry's density
+    if any(score > pixels for s in wide for _, score in parse_srcset(s)):
+        return best_from_srcsets(wide)
+    return best[1]
 
 
 def _pick_img(i: dict, base: str) -> tuple[str | None, int | None, str | None]:
     """(url, size hint, backup): the largest srcset candidate, else the lazy-load attribute, else what
-    the browser shows. The natural size is only a reliable hint when the shown image is the one we
-    picked. When it isn't, the shown copy is the backup if the browser really loaded it (bigger than a
-    1x1 placeholder), in case the picked URL turns out to be broken or in a format we can't read."""
+    the browser shows. An image the browser loaded without a lazy loader goes through _better_than_shown.
+    The natural size is only a reliable hint when the shown image is the one we picked. When it isn't, the shown
+    copy is the backup if the browser really loaded it (bigger than a 1x1 placeholder), in case the picked URL
+    turns out to be broken or in a format we can't read."""
     shown = normalize_image_url(i.get("current") or i.get("src") or "", base)
-    sets = [s for s in (i.get("dsrcset"), i.get("srcset"), *i.get("pic", [])) if s]
-    picked = best_from_srcsets(sets) or i.get("dsrc")
+    dsrcs = i.get("dsrc") or []
+    dsrc = next((d for d in ([dsrcs] if isinstance(dsrcs, str) else dsrcs) if not _FLAG.fullmatch(d)), None)
+    dsrcset = i.get("dsrcset")
+    if dsrcset and _FLAG.fullmatch(dsrcset):
+        dsrcset = None
+    sets = [s for s in (dsrcset, i.get("srcset"), *i.get("pic", [])) if s]
+    best = best_from_srcsets(sets)
+    # A data: picture in srcset next to a lazy-load address is the loader's placeholder.
+    picked = dsrc if dsrc and best and best[:5].lower() == "data:" else best or dsrc
     url = normalize_image_url(picked, base) if picked else None
     if not url:
         hint = min(i["nw"], i["nh"]) if i.get("nw") and i.get("nh") else None
         return shown, hint, None
     loaded = (i.get("nw") or 0) > 1 and (i.get("nh") or 0) > 1
+    if (
+        loaded and shown and sets and not (dsrc or dsrcset or i.get("lazypic"))
+        and not shown.startswith("data:") and not is_svg_url(shown)
+    ):
+        better = normalize_image_url(_better_than_shown(i, sets, shown, base) or "", base)
+        if better == shown:
+            return shown, None, url if url != shown and not url.startswith("data:") else None
+        url = better or url
     backup = shown if shown and shown != url and loaded and not shown.startswith("data:") else None
     return url, None, backup
 
@@ -245,29 +302,40 @@ def extract_candidates(
     base = raw.get("base") or page_url
     seen: set[str] = set()
     images: list[ImageCandidate] = []
+    # Links of images that share an address already taken (an icon, a spacer): each still leads to its own picture.
+    # Added last: a thumbnail further down with the same link is the better candidate (it has a copy to fall back on).
+    shared_links: dict[str, None] = {}
 
     def add(url: str | None, hint: int | None = None, link: str | None = None, backup: str | None = None) -> None:
         if backup and is_svg_url(url) and not is_svg_url(backup):
             url, backup = backup, None  # the picked copy is a vector image: use the raster one the browser showed
-        if not url or url in seen or is_svg_url(url):
+        if not url or is_svg_url(url):
             return
         if is_svg_url(backup):
             backup = None
-        if is_svg_url(link):
+        if not prefer_originals or is_svg_url(link) or (link and not looks_like_image_file(link)):
             link = None
+
+        if url in seen:
+            if link:
+                shared_links[link] = None
+            return
         guesses: list[str] = []
         if prefer_originals:
             # Known resize patterns first: a linked ".jpg" can also be a page (e.g. Wikipedia's File: pages).
             guesses = original_candidates(url)
-            if link and link != url and link not in guesses and looks_like_image_file(link):
+            if link and link != url and link not in guesses:
                 guesses.append(link)
         backups = (backup,) if backup and backup != url and backup not in guesses else ()
         if guesses:
             # The displayed size says nothing about the original's, so don't skip on it.
-            cand = ImageCandidate(guesses[0], page_url, None, (*guesses[1:], url, *backups), len(guesses))
+            cand = ImageCandidate(guesses[0], page_url, None, (*guesses[1:], url, *backups), len(guesses),
+                                  link if link in guesses else None)
         else:
             cand = ImageCandidate(url, page_url, hint, backups)
         if cand.url in seen:
+            if link:
+                shared_links[link] = None
             return
         seen.update(cand.ids)
         images.append(cand)
@@ -281,6 +349,11 @@ def extract_candidates(
     for u in raw.get("og", []):
         add(normalize_image_url(u, base))
 
+    for link in shared_links:
+        if link not in seen:
+            seen.add(link)
+            images.append(ImageCandidate(link, page_url, linked=link))
+
     links: list[str] = []
     seen_links: set[str] = set()
     for href in raw.get("links", []):
@@ -289,6 +362,21 @@ def extract_candidates(
             seen_links.add(u)
             links.append(u)
     return images, links
+
+
+_MOVED_ON = "context was destroyed"  # in Playwright's error when the page navigates while a script runs in it
+
+
+async def _address_now(page: Any) -> str:
+    """The address of the page after it moved on. For a few milliseconds the old page can still be the one that
+    answers, with the same error; the caller limits how long this may take."""
+    while True:
+        try:
+            return await page.evaluate("location.href")
+        except PlaywrightError as e:
+            if _MOVED_ON not in str(e):
+                raise
+        await asyncio.sleep(0.1)
 
 
 async def load_page(
@@ -301,8 +389,9 @@ async def load_page(
     on_page: Callable[[Any], Awaitable[None]] | None = None,
 ) -> PageResult:
     """`keep(final_url)` False (a redirect left the crawl): the page is returned empty, without the
-    scrolling and waiting, which are the slow part. `on_page(page)` (a signed-in crawl's request guard) is awaited
-    before the page loads anything; when it raises, the page is closed and not loaded (PageError)."""
+    scrolling and waiting, which are the slow part. `on_page(page)` (a signed-in crawl's
+    request guard) is awaited before the page loads anything; when it raises, the page is closed and not
+    loaded (PageError)."""
     page = await context.new_page()
     try:
         if on_page is not None:
@@ -314,7 +403,10 @@ async def load_page(
         if resp is not None:
             if resp.status >= 400:
                 raise PageError(f"HTTP {resp.status}")
-            ctype = (await resp.all_headers()).get("content-type", "")
+            try:
+                ctype = (await resp.all_headers()).get("content-type", "").lower()
+            except PlaywrightError as e:  # the tab went away
+                raise PageError(f"load failed: {str(e).splitlines()[0]}") from e
             if ctype and "html" not in ctype:
                 raise PageError(f"not a web page ({ctype.split(';')[0]})")
         final = normalize_page_url(page.url) or url
@@ -327,9 +419,22 @@ async def load_page(
         budget = timeout_s + 0.75 * max_scroll_steps + IMAGES_WAIT_MS / 1000
         try:
             async with asyncio.timeout(budget):
-                await page.evaluate(SCROLL_JS, max_scroll_steps)
-                await page.evaluate(IMAGES_DONE_JS, IMAGES_WAIT_MS)
-                raw = await page.evaluate(EXTRACT_JS)
+                for attempt in (1, 2, 3):
+                    try:
+                        if attempt > 1:
+                            # The page moved on by itself (a meta refresh, a delayed script): read the page it went
+                            # to. Its address is asked of the page: page.url may still be the old one here.
+                            final = normalize_page_url(await _address_now(page)) or url
+                            if keep is not None and not keep(final):
+                                return PageResult(final, [], [])
+                            await page.wait_for_load_state("domcontentloaded")
+                        await page.evaluate(SCROLL_JS, max_scroll_steps)
+                        await page.evaluate(IMAGES_DONE_JS, IMAGES_WAIT_MS)
+                        raw = await page.evaluate(EXTRACT_JS)
+                        break
+                    except PlaywrightError as e:
+                        if attempt == 3 or _MOVED_ON not in str(e):
+                            raise
         except TimeoutError as e:
             raise PageError(f"page scripts did not finish within {budget:.0f} s") from e
         except PlaywrightError as e:
@@ -514,6 +619,23 @@ class Robots:
                 parser = None
             self._parsers[origin] = parser
         return self._parsers[origin]
+
+    async def ask_ahead(self, urls: Iterable[str]) -> None:
+        """Reads the robots.txt of every site in `urls` not read yet, several at once: allowed() then answers at once,
+        instead of a page's picture hosts being asked one after another."""
+        ask: dict[str, str] = {}
+        for u in urls:
+            try:
+                ask.setdefault(url_origin(u), u)
+            except ValueError:
+                pass  # an address nobody can read: allowed() deals with it
+        few = asyncio.Semaphore(ROBOTS_AT_ONCE)
+
+        async def one(url: str) -> None:
+            async with few:
+                await self._parser(url)
+
+        await asyncio.gather(*(one(u) for origin, u in ask.items() if origin not in self._parsers))
 
     async def allowed(self, url: str) -> bool:
         parser = await self._parser(url)

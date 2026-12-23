@@ -5,8 +5,8 @@ import threading
 
 from PySide6.QtCore import QEvent, QObject, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QImage, QImageReader, QPainter, QPen, QPixmap, QTextCursor
-from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QSplitter,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QSizePolicy,
+                               QSplitter, QVBoxLayout, QWidget)
 
 from . import backend, video
 from .config import DEFAULT_SETTINGS
@@ -19,6 +19,22 @@ HINT = ("Page Down / Page Up: next / previous image.  Left / Right: the same, wh
 
 class _FrameSignals(QObject):
     done = Signal(str, object, str, int)  # clip path, [QImage] (or None), error text, request number
+
+
+AHEAD_PIXELS = 50_000_000  # a bigger picture is not read ahead: 200 MB for one that may never be shown
+
+
+class _AheadSignals(QObject):
+    done = Signal(str, object, object)  # path, its _stamp before it was read, QImage (null when it was not read)
+
+
+def _stamp(path):
+    """The file's (time written, size), or None: a picture read ahead is shown only when its file is still the same."""
+    try:
+        st = os.stat(path)
+        return st.st_mtime_ns, st.st_size
+    except OSError:
+        return None
 
 
 def frame_grid(n, area):
@@ -117,6 +133,14 @@ class PreviewWindow(QDialog):
         self._clip_cancel = threading.Event()  # stops the frames of the clip being cut when another is shown
         self._frame_sig = _FrameSignals()
         self._frame_sig.done.connect(self._frames_ready)
+        # the next image in the direction last stepped, decoded on a thread while this one is looked at (a 24-megapixel
+        # file takes 0.2 to 0.7 s). One is kept, no more: it can be 100 MB and over.
+        self._ahead = None        # (path, stamp, QImage)
+        self._ahead_want = None   # the path to have ready
+        self._ahead_busy = False  # a thread is reading one
+        self._direction = 1
+        self._ahead_sig = _AheadSignals()
+        self._ahead_sig.done.connect(self._ahead_ready)
         self.path = None       # the image shown; rows are always looked up from it, never kept
         self.last_row = 0      # where it was in the proxy, to find its neighbour when it leaves the list
         self.failed_text = None  # typed text that could not be saved (a second close then asks first)
@@ -186,8 +210,43 @@ class PreviewWindow(QDialog):
         self.splitter.setStretchFactor(0, 65)
         self.splitter.setStretchFactor(1, 35)
         self.splitter.setChildrenCollapsible(False)
+        # the new look's header: the file name, where it is in the list, and the buttons the keys also do
+        self.head = QWidget()
+        head = QHBoxLayout(self.head)
+        head.setContentsMargins(4, 0, 4, 8)
+        titles = QVBoxLayout()
+        titles.setSpacing(0)
+        self.head_title = QLabel()
+        self.head_title.setObjectName("cardTitle")
+        self.head_sub = QLabel()
+        self.head_sub.setObjectName("pageSub")
+        titles.addWidget(self.head_title)
+        titles.addWidget(self.head_sub)
+        head.addLayout(titles)
+        self.head_badge = QLabel("Needs review")
+        self.head_badge.setObjectName("badge")
+        self.head_badge.setVisible(False)
+        head.addWidget(self.head_badge, 0, Qt.AlignVCenter)
+        head.addStretch(1)
+        self.head_prev = QPushButton("Previous")
+        self.head_next = QPushButton("Next")
+        self.head_save_next = QPushButton("Save and next")
+        self.head_save_next.setObjectName("primary")
+        self.head_save_next.setToolTip("Ctrl+Enter")
+        self.head_prev.setToolTip("Page Up")
+        self.head_next.setToolTip("Page Down")
+        for b in (self.head_prev, self.head_next, self.head_save_next):
+            b.setAutoDefault(False)
+            b.setFocusPolicy(Qt.NoFocus)  # the keys keep working on the image and the caption box
+            head.addWidget(b)
+        self.head_prev.clicked.connect(lambda: self.step(-1))
+        self.head_next.clicked.connect(lambda: self.step(1))
+        self.head_save_next.clicked.connect(self.save_and_next)
+        self.head.setVisible(False)
+        self.head.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         lay = QVBoxLayout(self)
-        lay.addWidget(self.splitter)
+        lay.addWidget(self.head)
+        lay.addWidget(self.splitter, 1)
         self.setTabOrder(self.view, self.edit)
 
         self.setMinimumSize(900, 600)
@@ -235,6 +294,24 @@ class PreviewWindow(QDialog):
         self.setWindowTitle(f"Preview: {name} ({row + 1} of {n})" if row >= 0 else f"Preview: {name}")
         self.prev_btn.setEnabled(row > 0)
         self.next_btn.setEnabled(0 <= row < n - 1)
+        self.head_title.setText(name)
+        self.head_sub.setText(f"{row + 1} of {n}" if row >= 0 else "Not in the list the grid shows")
+        self.head_prev.setEnabled(row > 0)
+        self.head_next.setEnabled(0 <= row < n - 1)
+        self.head_save_next.setEnabled(row >= 0)
+        src = self._model_row()
+        issues = self.model.items[src].get("issues") if src is not None else None
+        self.head_badge.setVisible(bool(issues) and not self.head.isHidden())
+        self.head_badge.setToolTip("\n".join(m for _, m in issues) if issues else "")
+
+    def set_look(self, new):
+        """The new look shows the header with Previous, Next and Save and next; the old one the buttons below."""
+        self.head.setVisible(new)
+        self.name.setVisible(not new)  # the header shows the file name
+        self.prev_btn.setVisible(not new)
+        self.next_btn.setVisible(not new)
+        if self.path is not None:
+            self._title()
 
     # -- showing an image
     def _show_row(self, prow):
@@ -252,6 +329,51 @@ class PreviewWindow(QDialog):
         self._load_image(path)
         self._load_text()
         self._title()
+        self._read_ahead()
+
+    # -- reading the next image ahead
+    def _read_ahead(self):
+        row = self._proxy_row()
+        there = row + self._direction
+        path = self._path_at(there) if row >= 0 and 0 <= there < self.proxy.rowCount() else None
+        self._ahead_want = None if path is None or video.is_video(path) else path
+        if self._ahead is not None and self._ahead[0] != self._ahead_want:
+            self._ahead = None
+        if self._ahead_want is not None and self._ahead is None and not self._ahead_busy:
+            self._start_ahead(self._ahead_want)
+
+    def _start_ahead(self, path):
+        self._ahead_busy = True
+        sig = self._ahead_sig
+
+        def work():
+            stamp, img = _stamp(path), QImage()
+            try:
+                reader = QImageReader(path)
+                reader.setAutoTransform(True)
+                size = reader.size()
+                if size.isValid() and size.width() * size.height() <= AHEAD_PIXELS:
+                    img = reader.read()
+            finally:
+                try:
+                    sig.done.emit(path, stamp, img)
+                except RuntimeError:  # the window is gone
+                    pass
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _ahead_ready(self, path, stamp, img):
+        self._ahead_busy = False
+        if path != self._ahead_want:  # stepped on (or closed) meanwhile
+            if self._ahead_want is not None:
+                self._start_ahead(self._ahead_want)
+        elif stamp is not None and not img.isNull():
+            self._ahead = (path, stamp, img)
+
+    def _take_ahead(self, path):
+        """The image of `path` when it was read ahead and its file has not changed since, else None."""
+        ahead, self._ahead = self._ahead, None
+        return ahead[2] if ahead is not None and ahead[0] == path and ahead[1] == _stamp(path) else None
 
     def _stop_clip(self):
         """Stop cutting the frames of the clip shown before."""
@@ -306,6 +428,10 @@ class PreviewWindow(QDialog):
         self.view.set_image(None)
         if video.is_video(path):
             self._load_clip(path)
+            return
+        img = self._take_ahead(path)
+        if img is not None:
+            self.view.set_image(img)
             return
         reader = QImageReader(path)
         reader.setAutoTransform(True)
@@ -398,6 +524,7 @@ class PreviewWindow(QDialog):
             r = self.proxy.mapFromSource(self.model.index(self.model.index_of[target_path]))
             if r.isValid():
                 self.last_row = r.row()
+                self._direction = delta
                 self._show(target_path)
                 return
         self._sync()
@@ -458,7 +585,9 @@ class PreviewWindow(QDialog):
                     "The caption you typed could not be saved. Close without saving it?") != QMessageBox.Yes:
                 return
             self.edit.document().setModified(False)
+            self.model.forget_unsaved(self.path)  # or it would be back in the card's box, and saved from there
         self._stop_clip()
+        self._ahead = self._ahead_want = None
         self._disconnect()
         super().done(result)
 

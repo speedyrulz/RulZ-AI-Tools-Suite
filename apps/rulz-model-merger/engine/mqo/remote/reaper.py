@@ -74,17 +74,24 @@ def destroy_with_retry(instance, key, *, attempts=6, delay=2.0, max_delay=60.0, 
 
 
 def pid_alive(pid):
+    """False only when the process is known to be gone: a wrong False destroys a live rental, while after a
+    wrong True the deadline still ends it."""
     if os.name == "nt":
         import ctypes
-        handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(pid))
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.argtypes, k32.OpenProcess.restype = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD], wintypes.HANDLE
+        k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = k32.OpenProcess(0x1000, False, int(pid))
         if not handle:
-            return False
+            return ctypes.get_last_error() != 87  # ERROR_INVALID_PARAMETER: no such process
         try:
-            code = ctypes.c_ulong()
-            ok = ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
-            return bool(ok) and code.value == 259
+            code = wintypes.DWORD()
+            ok = k32.GetExitCodeProcess(handle, ctypes.byref(code))
+            return not ok or code.value == 259  # STILL_ACTIVE
         finally:
-            ctypes.windll.kernel32.CloseHandle(handle)
+            k32.CloseHandle(handle)
     try:
         os.kill(int(pid), 0)
     except ProcessLookupError:
@@ -92,6 +99,22 @@ def pid_alive(pid):
     except PermissionError:
         return True
     return True
+
+
+def runner_watch(pid):
+    """A function like pid_alive for this one process. On Windows the process is held open from now on: its number then
+    cannot pass to another program, which would look like a runner that is still alive."""
+    if os.name != "nt":
+        return pid_alive
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.argtypes, k32.OpenProcess.restype = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD], wintypes.HANDLE
+    k32.WaitForSingleObject.argtypes, k32.WaitForSingleObject.restype = [wintypes.HANDLE, wintypes.DWORD], wintypes.DWORD
+    handle = k32.OpenProcess(0x00100000, False, int(pid))  # SYNCHRONIZE
+    if not handle:
+        return pid_alive
+    return lambda _pid: k32.WaitForSingleObject(handle, 0) != 0  # 0: it has ended; a failed call counts as alive
 
 
 def _state(marker):
@@ -103,12 +126,13 @@ def _state(marker):
 
 
 def watch(instance, key, pid, marker, deadline, *, poll=5.0, rounds=20, clock=time.time, sleep=time.sleep,
-          alive=pid_alive, destroy=destroy_with_retry, log=print):
+          alive=pid_alive, destroy=destroy_with_retry, log=print, mono=time.monotonic):
     """Wait for the runner; destroy the instance if it dies or the deadline passes. Returns exit code."""
+    latest = mono() + max(0.0, deadline - clock())  # the same moment on a clock nobody can set back
     while True:
         if _state(marker) == "destroyed":
             return 0
-        if clock() >= deadline:
+        if clock() >= deadline or mono() >= latest:
             reason = "deadline passed"
             break
         if not alive(pid):
@@ -146,7 +170,7 @@ def main(argv=None):
     if not args.instance.isdecimal():
         print("Instance id must be numeric", file=sys.stderr)
         return 2
-    return watch(args.instance, key, args.pid, args.marker, args.deadline, poll=args.poll)
+    return watch(args.instance, key, args.pid, args.marker, args.deadline, poll=args.poll, alive=runner_watch(args.pid))
 
 
 if __name__ == "__main__":

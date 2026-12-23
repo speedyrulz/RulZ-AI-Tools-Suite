@@ -4,9 +4,11 @@ Steps
 -----
 1. The API-format workflow (``job["workflow"]``) is patched per run by :func:`patch_workflow`:
 
-   * **Prompt text**: starting from every ``positive`` input (and ``conditioning`` of a
-     ``*Guider`` node), links are followed upstream until a node with a literal string input
-     named ``text`` / ``prompt`` / ``text_g`` / ``text_l`` is found; those strings are replaced.
+   * **Prompt text**: starting from every ``positive`` input (and ``conditioning`` or ``cond1`` of
+     a ``*Guider`` node), links are followed upstream until a node with an input named as in
+     ``TEXT_KEYS`` (``text``, ``prompt``, ``clip_l``, ``t5xxl``, ...) is found; those inputs are
+     replaced, also when another node computes their text. ``negative`` inputs on the way are not
+     followed, and at a node with conditioning inputs only those are (not its mask or image).
      If no sampler-style node exists, every ``*TextEncode*`` node with a literal ``text`` that
      is not reachable from a ``negative`` input is replaced.
    * **Seed**: every literal integer input named ``seed`` or ``noise_seed``.
@@ -45,6 +47,9 @@ Steps
    streams weights between RAM and VRAM, so its step time includes transfer time.
 5. Shards are written to ``<out_dir>/calibration/``: ``shards/NNNN.pt`` (``{"name", "x", "bucket"}``,
    x is ``[rows, in_features]`` bf16) and ``meta.json``.
+6. With ``measure.sensitivity`` on, the model-output test (:mod:`mqo.sensitivity`) runs last, models
+   still loaded, capture hooks removed, ``meta.json`` rewritten with the baseline first. It writes
+   ``calibration/sensitivity.json``; any failure is a note and never loses the calibration.
 """
 
 from __future__ import annotations
@@ -65,7 +70,12 @@ import torch
 from . import comfy_env
 from .inspect_model import natural_key, read_json, utc_now, write_json
 
-TEXT_KEYS = ("text", "prompt", "text_g", "text_l")
+TEXT_KEYS = ("text", "prompt", "text_g", "text_l",  # below: Flux, SD3, HiDream, Kandinsky 5, HunyuanDiT, Lumina 2
+             "clip_l", "clip_g", "t5xxl", "llama", "qwen25_7b", "bert", "mt5xl", "user_prompt")
+# Inputs the walk to the prompt text never follows: they lead to a model file, not to a prompt.
+_NOT_TEXT = ("model", "clip", "vae")
+# Inputs that carry a conditioning: positive, negative_A, conditioning_to, cond1 (but not a switch's ``condition``).
+_COND_KEY = re.compile(r"(positive|negative|cond(?!ition(?!ing)))", re.I)
 SEED_KEYS = ("seed", "noise_seed")
 LOADER_KEYS = ("unet_name", "ckpt_name", "diffusion_model_name", "model_name")
 _LOADER_CLASS = re.compile(r"(unet|checkpoint|diffusion_?model)\w*loader|loader\w*(unet|checkpoint|diffusion)", re.I)
@@ -98,30 +108,71 @@ def find_model_loader(workflow: dict, model_node=None) -> tuple[str, str]:
     raise ValueError("no model loader node found in the workflow; set job.model_node")
 
 
-def _trace_text_inputs(workflow: dict, start_keys, class_filter=None) -> list[tuple[str, str]]:
-    stack, seen, found = [], set(), []
-    for nid, node in workflow.items():
-        ins = node.get("inputs", {})
-        for k in start_keys:
-            if _is_link(ins.get(k)) and (class_filter is None or class_filter(str(node.get("class_type", "")))):
-                stack.append(str(ins[k][0]))
-    while stack:
-        nid = stack.pop()
-        if nid in seen:
-            continue
-        seen.add(nid)
-        node = workflow.get(nid)
-        if not node:
-            continue
-        ins = node.get("inputs", {})
-        texts = [k for k in TEXT_KEYS if isinstance(ins.get(k), str)]
-        if texts:
-            found += [(nid, k) for k in texts]
-            continue
-        for v in ins.values():
-            if _is_link(v):
-                stack.append(str(v[0]))
-    return found
+def _prompt_entry(node: dict):
+    """The positive conditioning link of a sampler or guider, or ``None``."""
+    ins = node.get("inputs", {})
+    if _is_link(ins.get("positive")):
+        return ins["positive"]
+    if "guider" in str(node.get("class_type", "")).lower():
+        for k in ("conditioning", "cond1"):  # cond1: DualCFGGuider, whose cond2 is the reference one
+            if _is_link(ins.get(k)):
+                return ins[k]
+    return None
+
+
+def _walk_inputs(ins: dict, side: str, wide: bool) -> list[str]:
+    """The nodes the prompt walk goes to from a node: only its conditioning inputs when it has any, so a mask or
+    control image made by a text-driven detector is not followed. ``wide`` follows every input. A node that carries
+    both conditionings (ControlNetApplyAdvanced) is left on the side the walk is on, and an input named exactly
+    ``positive`` goes before extra ones (``positive_pose`` of WanAnimate2ToVideo). Same rule as ``walkInputs`` in the
+    Model Merger's grid/template.ts."""
+    links = [(k.lower(), str(v[0])) for k, v in ins.items() if _is_link(v) and k not in _NOT_TEXT]
+    other = "negative"
+    if side == "negative":  # without a negative input the node gives its positive conditioning on both outputs
+        other = "positive" if any(k.startswith("negative") for k, _ in links) else None
+    mine = [(k, n) for k, n in links if other is None or not k.startswith(other)]
+    main = [(k, n) for k, n in mine if k == side]
+    cond = [] if wide else main or [(k, n) for k, n in mine if _COND_KEY.match(k)]
+    return [n for _, n in cond or mine]
+
+
+def _trace_text_inputs(workflow: dict, starts, side="positive") -> list[tuple[str, str]]:
+    """The prompt inputs (a string or a link) of every text encoder upstream of the ``starts`` links, nearest first."""
+    for wide in (False, True):
+        queue, seen, found = [str(link[0]) for link in starts], set(), []
+        while queue:
+            nid = queue.pop(0)
+            node = workflow.get(nid)
+            if nid in seen or not node:
+                continue
+            seen.add(nid)
+            if side == "negative" and node.get("class_type") == "ConditioningZeroOut":
+                continue
+            ins = node.get("inputs", {})
+            texts = [k for k in TEXT_KEYS if isinstance(ins.get(k), str) or _is_link(ins.get(k))]
+            if texts:
+                found += [(nid, k) for k in texts]
+            else:
+                queue += _walk_inputs(ins, side, wide)
+        if found:
+            return found
+    return []
+
+
+def _text_place(workflow: dict, nid: str, key: str) -> tuple[str, str]:
+    """Where the prompt of encoder input ``key`` is written: into a plain text box that only this encoder reads, else
+    into the input itself (a link there is replaced)."""
+    v = workflow[nid]["inputs"][key]
+    if _is_link(v):
+        src = str(v[0])
+        box = workflow.get(src, {}).get("inputs", {})
+        readers = {n for n, node in workflow.items()
+                   for w in node.get("inputs", {}).values() if _is_link(w) and str(w[0]) == src}
+        if len(box) == 1 and readers == {nid}:
+            k, text = next(iter(box.items()))
+            if k in TEXT_KEYS and isinstance(text, str):
+                return src, k
+    return nid, key
 
 
 def patch_workflow(workflow: dict, *, prompt: str | None = None, seed: int | None = None,
@@ -135,10 +186,13 @@ def patch_workflow(workflow: dict, *, prompt: str | None = None, seed: int | Non
         info["model_node"] = nid
         info["model_input"] = key
     if prompt is not None:
-        found = _trace_text_inputs(wf, ("positive",))
-        found += [f for f in _trace_text_inputs(wf, ("conditioning",), lambda c: "guider" in c.lower()) if f not in found]
+        entries = [(node, link) for node in wf.values() if (link := _prompt_entry(node))]
+        # Nodes on the way (ControlNetApplyAdvanced) have a positive input too; a sampler or guider also has a model.
+        samplers = [e for e in entries if _is_link(e[0]["inputs"].get("model"))]
+        found = _trace_text_inputs(wf, [link for _, link in samplers or entries])
         if not found:
-            negative = set(_trace_text_inputs(wf, ("negative",)))
+            starts = [n["inputs"]["negative"] for n in wf.values() if _is_link(n.get("inputs", {}).get("negative"))]
+            negative = set(_trace_text_inputs(wf, starts, "negative"))
             for nid in sorted(wf, key=natural_key):
                 ins = wf[nid].get("inputs", {})
                 if "textencode" in str(wf[nid].get("class_type", "")).lower() and isinstance(ins.get("text"), str):
@@ -148,6 +202,7 @@ def patch_workflow(workflow: dict, *, prompt: str | None = None, seed: int | Non
                 info["notes"].append("no sampler positive input found; replaced every non-negative text encoder")
         if not found:
             raise ValueError("no prompt text input could be located in the workflow")
+        found = list(dict.fromkeys(_text_place(wf, nid, k) for nid, k in found))
         for nid, k in found:
             wf[nid]["inputs"][k] = prompt
         info["text_inputs"] = found
@@ -164,12 +219,29 @@ def patch_workflow(workflow: dict, *, prompt: str | None = None, seed: int | Non
 
 
 def register_job_files(files: dict) -> None:
-    """Make ComfyUI search the folders holding the job's model and extra files."""
+    """Make ComfyUI search the folders holding the job's model and extra files, and find exactly these files.
+
+    ComfyUI takes the first folder that has the name, so a folder moves to the front when another file with the same
+    name would be loaded. ``ValueError`` when no order of the folders finds every file.
+    """
     model = Path(files["model"])
-    comfy_env.register_folder("diffusion_models", model.parent)
-    comfy_env.register_folder("checkpoints", model.parent)
+    wanted = [("diffusion_models", model, model.name), ("checkpoints", model, model.name)]
     for ef in files.get("extra_files", []):
-        comfy_env.register_folder(ef["comfy_folder"], Path(ef["path"]).parent)
+        wanted.append((ef["comfy_folder"], Path(ef["path"]), str(ef.get("name") or Path(ef["path"]).name)))
+    for folder, path, _ in wanted:
+        comfy_env.register_folder(folder, path.parent)
+    for _ in wanted:  # moving one folder can hide a file of another, which then moves in the next round
+        hidden = [(folder, path) for folder, path, _ in wanted if comfy_env.loaded_instead(folder, path.name, path)]
+        if not hidden:
+            return
+        for folder, path in hidden:
+            comfy_env.register_folder(folder, path.parent, first=True)
+    for folder, path, name in wanted:
+        other = comfy_env.loaded_instead(folder, path.name, path)
+        # a name with a sub-folder can still be exact where the bare file name is not
+        if other and (name == path.name or comfy_env.loaded_instead(folder, name, path)):
+            raise ValueError(f"ComfyUI would load {other} instead of {path}: several files have the name "
+                             f"{path.name}. Rename one of them, or move it out of the ComfyUI model folders.")
 
 
 def rejection_message(error, node_errors, custom_nodes_loaded: bool) -> str:
@@ -232,12 +304,15 @@ class WorkflowRunner:
         if not valid:
             raise RuntimeError(rejection_message(error, node_errors, comfy_env.state().get("custom_nodes", False)))
         self._last_prompt = prompt
-        self.executor.execute(prompt, pid, {}, outputs)
-        if not self.executor.success:
-            msgs = [d for (e, d) in self.executor.status_messages if e == "execution_error"]
+        self._last_pid = pid
+        res = self.executor.execute(prompt, pid, {}, outputs)
+        # ComfyUI since 2026-12 returns a PromptRun holding the result; older ones keep it on the executor
+        state = res if hasattr(res, "success") else self.executor
+        if not state.success:
+            msgs = [d for (e, d) in state.status_messages if e == "execution_error"]
             detail = msgs[-1] if msgs else "unknown error"
             raise RuntimeError(f"workflow failed: {detail}")
-        return getattr(self.executor, "history_result", {}).get("outputs", {})
+        return (getattr(state, "history_result", None) or {}).get("outputs", {})
 
     def reset(self) -> None:
         self.executor.reset()
@@ -271,18 +346,34 @@ class WorkflowRunner:
                 if c not in down:
                     down.add(c)
                     stack.append(c)
+        # ComfyUI since 2026-12 binds cache keys per prompt through a context variable that is only
+        # set inside the executor's own event loop; bind it to the last prompt while dropping entries
+        # (the binding stays readable until the next prompt binds). Older ComfyUI has no such variable.
+        token = var = None
+        try:
+            from comfy_execution.utils import current_prompt_id as var
+
+            token = var.set(getattr(self, "_last_pid", None))
+        except Exception:
+            var = None
         dropped = 0
-        for cache in self.executor.caches.all:
-            keys = getattr(cache, "cache_key_set", None)
-            if keys is None or not getattr(cache, "initialized", False):
-                continue
-            for nid in down:
-                try:
-                    key = keys.get_data_key(nid)
-                except Exception:
+        try:
+            for cache in self.executor.caches.all:
+                if not getattr(cache, "initialized", False):
                     continue
-                if cache.cache.pop(key, None) is not None:
-                    dropped += 1
+                keys = getattr(cache, "cache_key_set", None)
+                if keys is None:
+                    continue
+                for nid in down:
+                    try:
+                        key = keys.get_data_key(nid)
+                    except Exception:
+                        continue
+                    if cache.cache.pop(key, None) is not None:
+                        dropped += 1
+        finally:
+            if var is not None and token is not None:
+                var.reset(token)
         return dropped
 
 
@@ -816,9 +907,17 @@ def _vram_after(col, model, device, ok: bool) -> None:
 
 
 class Probe:
-    """Wraps ``BaseModel.apply_model`` so a :class:`Collector` sees every model evaluation."""
+    """Wraps ``BaseModel.apply_model`` so a :class:`Collector` sees every model evaluation.
+
+    With no active collector, ``sensitivity`` (a :class:`mqo.sensitivity.SensitivityTest`) may be
+    set: its ``before`` runs ahead of the normal call (it arms the hook that reads the raw
+    ``diffusion_model`` output of a call it will measure), its ``after`` runs after it with the
+    model, the inputs, the output and the unwrapped ``apply_model``. The normal output is always
+    what is returned.
+    """
 
     active: Collector | None = None
+    sensitivity = None
     _orig = None
 
     @classmethod
@@ -833,7 +932,18 @@ class Probe:
         def apply_model(self, x, t, *args, **kwargs):
             col = Probe.active
             if col is None:
-                return orig(self, x, t, *args, **kwargs)
+                sens = Probe.sensitivity
+                if sens is None:
+                    return orig(self, x, t, *args, **kwargs)
+                ticket = sens.before(self, x, t, args, kwargs)
+                try:
+                    out = orig(self, x, t, *args, **kwargs)
+                finally:
+                    if ticket is not None:
+                        ticket.disarm()
+                if ticket is not None:
+                    sens.after(self, orig, x, t, args, kwargs, out, ticket)
+                return out
             dm = getattr(self, "diffusion_model", None)
             if isinstance(dm, torch.nn.Module):
                 col.maybe_attach(dm)
@@ -873,6 +983,7 @@ class Probe:
         mb.BaseModel.apply_model = cls._orig
         cls._orig = None
         cls.active = None
+        cls.sensitivity = None
 
 
 # --- the calibration run -----------------------------------------------------------------------
@@ -893,10 +1004,16 @@ def run_calibration(job: dict, job_dir, files: dict, out_dir, layers: list[dict]
     prompts = list(cal.get("prompts") or ["a photo"])
     seeds = list(cal.get("seeds") or [1])
     steps = int(cal.get("steps") or 8)
+    from . import sensitivity
+
+    sens_cfg = sensitivity.validate_config(job)  # ValueError before any model loads
     workflow = read_json(Path(job_dir) / job["workflow"])
     out_dir = Path(out_dir)
     cal_dir = out_dir / "calibration"
     cal_dir.mkdir(parents=True, exist_ok=True)
+    stale = cal_dir / sensitivity.FILE_NAME
+    if stale.exists():
+        stale.unlink()  # measure must never merge an earlier run's model-output test
 
     comfy_env.ensure(init_nodes=True)
     register_job_files(files)
@@ -980,6 +1097,31 @@ def run_calibration(job: dict, job_dir, files: dict, out_dir, layers: list[dict]
                 notes.append(msg)
                 print(f"[mqo] warning: {msg}", file=sys.stderr, flush=True)
         off_bytes, model_bytes = collector.baseline_offload() if baseline is not None else (None, None)
+        if sens_cfg is not None and runs and not refused:
+            # The test is long: the baseline from the timing run goes to disk before it starts.
+            write_json(cal_dir / "meta.json", build_meta(baseline, off_bytes, model_bytes))
+            for h in collector.handles:  # layer stats are final; no capture hooks during the test
+                h.remove()
+            collector.handles.clear()
+            collector.hooks_enabled = False
+            Probe.active = None
+            print(f"[mqo] model-output test: {sens_cfg['granularity']} targets, formats {sens_cfg['formats']}, "
+                  f"{sens_cfg['steps']} step(s) x {sens_cfg['runs']} run(s)", flush=True)
+            try:
+                specs = []
+                for i in range(sens_cfg["runs"]):
+                    prompt, seed = prompts[i % len(prompts)], seeds[i % len(seeds)]
+                    wf, info = patch_workflow(workflow, prompt=prompt, seed=seed, steps=steps,
+                                              model_name=Path(files["model"]).name, model_node=job.get("model_node"))
+                    specs.append({"workflow": wf, "model_node": info["model_node"], "seed": seed, "prompt": prompt})
+                matched = [l for l in layers if l["name"] in layer_meta]
+                sensitivity.run_in_calibration(sens_cfg, runner, specs, files["model"], matched, cal_dir, steps)
+            except Exception as e:
+                msg = (f"model-output test failed: {type(e).__name__}: {str(e)[:500]}; "
+                       "the report has no model scores")
+                notes.append(msg)
+                print(f"[mqo] warning: {msg}", file=sys.stderr, flush=True)
+            gc.collect()
     finally:
         # Never strict here: a model left over must not throw the finished calibration away before
         # meta.json is written, and measure reads one layer at a time. It is recorded as a note;

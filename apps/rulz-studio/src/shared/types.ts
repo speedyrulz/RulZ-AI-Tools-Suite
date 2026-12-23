@@ -27,6 +27,9 @@ export interface ServerConfig {
    *  lets Studio read LoRA headers over \\wsl.localhost. Undefined for remote servers. */
   wslComfyRoot?: string
   wslDistro?: string // e.g. 'Ubuntu-24.04'
+  /** Windows folder of the ComfyUI install (e.g. C:\ai\ComfyUI) when the server runs on this PC outside WSL; lets Studio
+   *  read model files and LoRA headers from disk. A server has this or the two WSL fields, never both. */
+  comfyRoot?: string
   /** A rental: the computer it stands on, as a key for what is shared per machine (its address is a tunnel on 127.0.0.1). */
   machineId?: string
 }
@@ -73,6 +76,7 @@ export type ParamKey =
   // M3 edits
   | 'image' // the source picture: an InputRef
   | 'mask' // inpaint mask: an InputRef (white = change, black = keep; read from the red channel)
+  | 'clip' // the clip an extension goes on from: a ClipRef
   | 'denoise' // 0..1, how much of the source is redrawn (image-to-image, inpaint, upscale second pass)
   | 'maskGrow' // pixels the mask is grown by before inpainting
   | 'maskBlend' // pixels the inpainted area is blended into the original over (soft edge)
@@ -84,8 +88,9 @@ export interface RecipeParam {
   key: ParamKey
   label: string
   /** 'image' and 'mask' hold an InputRef; the builder writes inputUploadName(ref) into a LoadImage / LoadImageMask
-   *  literal, and the scheduler uploads the file to the chosen server just before sending (M3). */
-  kind: 'text' | 'int' | 'float' | 'choice' | 'seed' | 'image' | 'mask'
+   *  literal, and the scheduler uploads the file to the chosen server just before sending (M3). 'video' holds a
+   *  ClipRef and works the same way: clipUploadName(ref) goes into a LoadVideo literal. */
+  kind: 'text' | 'int' | 'float' | 'choice' | 'seed' | 'image' | 'mask' | 'video'
   /** Every place the value is written. Each target must be a literal input in `graph` (never a link). */
   targets: NodeInputRef[]
   default: string | number
@@ -114,7 +119,7 @@ export interface RecipeVariant {
   models: Record<string, string>
   /** Parameter defaults for this variant (override RecipeParam.default). */
   defaults: Partial<Record<ParamKey, string | number>>
-  /** Fallback only: WSL RAM a first load takes, GiB, used when the model files' sizes cannot be read (remote
+  /** Fallback only: RAM a first load takes, GiB, used when the model files' sizes cannot be read (remote
    *  server). The scheduler normally sums the chosen files' sizes (measured: Krea 2 Turbo used 16.8 GiB). */
   ramGiB: number
   /** VRAM the variant needs free on a card that does not hold it yet, MiB. */
@@ -167,7 +172,7 @@ export interface Recipe {
 export const PROMPT_STYLE_MAX = 800
 
 /** M3: edits are recipes too, one per family and task. The Create and Test pages list only 'text-to-image'. */
-export type RecipeTask = 'text-to-image' | 'image-to-image' | 'inpaint' | 'upscale' | 'edit' | 'text-to-video' | 'reference-to-video'
+export type RecipeTask = 'text-to-image' | 'image-to-image' | 'inpaint' | 'upscale' | 'edit' | 'text-to-video' | 'reference-to-video' | 'extend-video'
 
 export type Family = 'krea2' | 'qwen-image-2.1' | 'minimax-h3-image' | 'minimax-h3-video' | (string & {})
 
@@ -282,6 +287,9 @@ export interface Job {
   promptId?: string
   pinnedServerId?: string // gpu choice was a single server
   waitReason?: string // shown in the queue while state is 'waiting'
+  /** Only in what the window is sent, never saved: the job waits for RAM while the ComfyUI named here is idle, so the
+   *  pages offer to have it let go of the models it keeps loaded. */
+  canFreeMemory?: string
   createdAt: number
   queuedAt?: number
   startedAt?: number
@@ -338,6 +346,9 @@ export interface LibraryItem {
   kind: 'image' | 'grid' | 'video'
   /** M4: a video's own facts (kind 'video': `file` is the .mp4, width and height are its picture size). */
   video?: VideoInfo
+  /** An extended clip: the frame each added part starts at, oldest first ([124, 226] = a 124-frame clip extended
+   *  twice). `sourceItemId` is the clip it went on from. */
+  clip?: { joins: number[] }
   /** The LoRA test this picture belongs to (a cell or the grid itself). */
   testId?: string
   /** Grids only: the test as it was when the grid was saved (labels stay readable after the test is removed). */
@@ -448,7 +459,10 @@ export interface StudioSettings {
   clientId: string
   manualServers: { name: string; url: string; wslComfyRoot?: string; wslDistro?: string }[]
   disabledServerIds: string[]
-  /** Minimum WSL RAM that must stay free after a model load, GiB (default 12). */
+  /** The ComfyUI folder on this PC the user gave for a server (by server id): it wins over the launcher's profile. Absent
+   *  when none is set. */
+  comfyFolders?: Record<string, string>
+  /** Minimum RAM that must stay free after a model load, GiB (default 12). */
   ramMarginGiB: number
   defaultGpu: GpuChoice // default 'both'
   /** M5: the prompt helper's LLM Suite address and model. */
@@ -552,6 +566,24 @@ export const INPUT_REF_RE = /^input:[0-9a-f]{64}$/
 export function inputUploadName(ref: InputRef): string {
   if (!INPUT_REF_RE.test(ref)) throw new Error(`Not an input reference: ${JSON.stringify(ref)}`)
   return `rulz-studio/${ref.slice('input:'.length)}.png`
+}
+/** A stored clip an extension goes on from: 'clip:<sha256 of the .mp4>', kept beside the pictures in
+ *  '<libraryDir>/Inputs/<sha256>.mp4' (+ '<sha256>.json'). */
+export type ClipRef = string
+export const CLIP_REF_RE = /^clip:[0-9a-f]{64}$/
+/** The name a server's LoadVideo reads: uploaded to its input folder under 'rulz-studio/'. */
+export function clipUploadName(ref: ClipRef): string {
+  if (!CLIP_REF_RE.test(ref)) throw new Error(`Not a clip reference: ${JSON.stringify(ref)}`)
+  return `rulz-studio/${ref.slice('clip:'.length)}.mp4`
+}
+/** Facts of a stored clip. `joins` as in LibraryItem.clip ([] for a clip that was never extended). */
+export interface ClipInfo {
+  ref: ClipRef
+  width: number
+  height: number
+  frames: number
+  joins: number[]
+  bytes: number
 }
 /** Largest width or height of a stored input, px. */
 export const INPUT_MAX_SIDE = 8192

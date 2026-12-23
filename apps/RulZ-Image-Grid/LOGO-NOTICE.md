@@ -9,6 +9,8 @@ logo:
 - `assets/logo.png`
 - `assets/logo-light.png`
 - `assets/logo-source.webp`
+- `assets/mark.png`
+- `assets/mark-light.png`
 - `assets/app.png`
 - `assets/app.ico`
 

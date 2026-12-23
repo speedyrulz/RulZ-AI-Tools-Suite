@@ -22,7 +22,6 @@ NOSE, L_EYE, R_EYE = 0, 2, 5
 L_SHOULDER, R_SHOULDER, L_WRIST, R_WRIST = 11, 12, 15, 16
 L_HIP, R_HIP, L_KNEE, R_KNEE, L_ANKLE, R_ANKLE = 23, 24, 25, 26, 27, 28
 
-POSES = ("standing", "sitting", "lying")  # display names live in attributes.POSE_DISPLAY
 
 # Joint-angle rules (degrees, measured on the 3D landmarks so they don't depend on camera angle).
 SIT_HIP_MAX = 130       # torso-to-thigh angle; ~90 when seated, ~175 when upright
@@ -40,7 +39,7 @@ MAX_FACES = 12          # pose is estimated for at most this many (largest) face
 @dataclass
 class Body:
     head: tuple[float, float]       # pixel position of the nose/eyes (used to match a face)
-    pose: str | None                # one of POSES, or None when the legs/torso aren't visible enough
+    pose: str | None                # a key of attributes.POSE_DISPLAY, or None when the legs/torso aren't visible enough
     arms_up: bool
 
 

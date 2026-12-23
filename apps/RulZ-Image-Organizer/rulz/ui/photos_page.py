@@ -5,17 +5,17 @@ import sqlite3
 from datetime import datetime, timedelta
 from datetime import time as dtime
 
-from PySide6.QtCore import QStringListModel, Qt, QTimer
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import QSize, QStringListModel, Qt, QTimer
+from PySide6.QtGui import QFontMetrics, QGuiApplication, QIcon
 from PySide6.QtWidgets import QCompleter, QHBoxLayout, QLineEdit, QMenu, QPushButton, QVBoxLayout, QWidget
 
-from .. import attributes, places, rulz_sendto
+from .. import attributes, config, places, rulz_sendto
 from .. import search as search_module
 from ..search import search
-from . import theme
+from . import dialogs, theme
 from .bgquery import BackgroundQuery
-from .common import (SelectionBar, button, label, media_count, menu_action, month_sections, open_default, photo_tile,
-                     plural, show_in_explorer)
+from .common import (SelectionBar, button, circle_pixmap, face_image, h_scroll, label, media_count, menu_action,
+                     month_sections, only_tiles, open_default, photo_tile, plural, show_in_explorer, show_menu)
 from .onthisday import OnThisDayRow
 from .tilegrid import TileGrid
 
@@ -34,6 +34,7 @@ POSE_CHIPS = [("Standing", "standing"), ("Sitting", "sitting"), ("Lying down", "
 SEND_TIP = ("Ask the launcher to open these photos in RulZ Image Preparer. "
             "Nothing is moved or copied.")
 COPY_TIP = "Copy or move these photos to a folder on this PC"
+RECYCLE_TIP = "Move these photos to the Recycle Bin"
 XMP_TIP = "Write the names in these photos to .xmp files next to them, for other photo programs"
 
 
@@ -41,14 +42,17 @@ class _TermCompleter(QCompleter):
     """Completes the comma-separated term being typed ("Mom smiling, Da" offers names for "Da") and keeps the
     terms before it when a name is chosen."""
 
+    # The terms before the one being typed. Kept from the typing: when a name is chosen, Qt puts it in the box and
+    # asks for it again, and the box can't tell a comma in that name from one between two terms.
+    _head = ""
+
     def splitPath(self, path: str) -> list[str]:
+        self._head = path.rpartition(",")[0].strip()
         return [path.rsplit(",", 1)[-1].strip()]
 
     def pathFromIndex(self, index) -> str:
         name = super().pathFromIndex(index)
-        box = self.widget()
-        head = box.text().rpartition(",")[0].strip() if box is not None and hasattr(box, "text") else ""
-        return f"{head}, {name}" if head else name
+        return f"{self._head}, {name}" if self._head else name
 
 
 class PhotosPage(QWidget):
@@ -60,9 +64,11 @@ class PhotosPage(QWidget):
         # Photos and their tiles, built once per library data version: a search edit, an AI result or a chip
         # only filters this (building 50,000 tiles took most of a second on the GUI thread, every time).
         self._cache_version = -1
+        self._cache_state = None  # Database.state() when the photos were read
         self._cache_photos: list = []
         self._cache_tiles: dict = {}
         self._cache_all = None  # the unfiltered month sections
+        self._names_from, self._names = None, []  # what the search box offers, and what that was made from
         self._waiting_places = False  # a search is waiting for the background work that works out the places
         # On this day is read on a pool thread; these say what it was last read for and what it found.
         self._otd_key = None
@@ -97,6 +103,7 @@ class PhotosPage(QWidget):
         search_icon = self.search.addAction(theme.icon("search", theme.C["muted"], 16), QLineEdit.LeadingPosition)
         search_icon.setProperty("_rulzThemeIcon", "search|muted|16")
         self.search.setMinimumWidth(380)
+        self.search.setAcceptDrops(False)  # a photo dragged over it would leave its file name there
         self.names = QStringListModel()
         comp = _TermCompleter(self.names, self)
         comp.setCaseSensitivity(Qt.CaseInsensitive)
@@ -152,9 +159,38 @@ class PhotosPage(QWidget):
                 row.addWidget(clear)
             self.chips[title] = group
             fl.addLayout(row)
+        # No people at all, or people to leave out: a chip for each, and clicking it brings their photos back.
+        # The chips scroll sideways when there are many.
+        self._left_out: list[int] = []   # person ids, in the order they were picked
+        self._left_out_shown: list = []  # what the chips were made for
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        lb = label("People", "Muted")
+        lb.setFixedWidth(78)
+        row.addWidget(lb)
+        self.no_people = QPushButton("No people")
+        self.no_people.setObjectName("Chip")
+        self.no_people.setCheckable(True)
+        self.no_people.setCursor(Qt.PointingHandCursor)
+        self.no_people.setToolTip("Only photos in which no face was found")
+        self.no_people.clicked.connect(lambda: self.refresh())
+        row.addWidget(self.no_people)
+        self.leave_out_btn = button("Leave out person…", "add_person", tooltip="Hide every photo this person is in")
+        self.leave_out_btn.clicked.connect(self._pick_left_out)
+        row.addWidget(self.leave_out_btn)
+        host = QWidget()
+        self.left_out_row = QHBoxLayout(host)
+        self.left_out_row.setContentsMargins(0, 0, 0, 0)
+        self.left_out_row.setSpacing(6)
+        self.left_out_row.addStretch(1)
+        self.left_out_area = h_scroll(host, 46)
+        self.left_out_area.hide()
+        row.addWidget(self.left_out_area, 1)
+        row.addStretch(0)
+        fl.addLayout(row)
         hint = label("Filters apply to the people you search for (or anyone, if the search is empty). "
                      "All of these are estimated automatically and won't always be right. Pose needs the "
-                     "person's legs in the photo.",
+                     "person's legs in the photo. People are found by their faces, so someone seen from behind can be missed.",
                      "Muted", wrap=True)
         hint.setStyleSheet("font-size: 12px;")
         fl.addWidget(hint)
@@ -183,6 +219,9 @@ class PhotosPage(QWidget):
         tag.setProperty("tip", "Have the AI tag these photos.")
         tag.clicked.connect(lambda: self._ai("tag"))
         self._ai_buttons = (look, tag)
+        self.recycle_btn = self.sel_bar.add(button("", "delete", danger=True, tooltip=RECYCLE_TIP))
+        self.recycle_btn.setAccessibleName("Move to Recycle Bin")
+        self.recycle_btn.clicked.connect(lambda: self._recycle(self.grid.selected_tiles()))
         bar_wrap = QHBoxLayout()
         bar_wrap.setContentsMargins(24, 0, 24, 6)
         bar_wrap.addWidget(self.sel_bar)
@@ -200,6 +239,7 @@ class PhotosPage(QWidget):
         lay.addWidget(self.otd_box)
 
         self.grid = TileGrid(tile_size=190, spacing=4)
+        self.grid.drag_path = lambda t: t.data.path
         self.grid.activated.connect(self._open)
         self.grid.contextMenuRequested.connect(self._menu)
         self.grid.selectionChanged.connect(self._sel_changed)
@@ -225,7 +265,47 @@ class PhotosPage(QWidget):
         for group in self.chips.values():
             for b in group:
                 b.setChecked(False)
+        self._left_out = []
+        self.no_people.setChecked(False)
         self.refresh()
+
+    def _pick_left_out(self):
+        pid = dialogs.pick_person(self, self.ctx.db, title="Leave out a person", exclude=set(self._left_out),
+                                  allow_new=False, hint="Photos with this person will not be shown.")
+        if pid is not None and pid not in self._left_out:
+            self._left_out.append(pid)
+            self.refresh()
+
+    def _bring_back(self, person_id: int):
+        self._left_out = [i for i in self._left_out if i != person_id]
+        self.refresh()
+
+    def _update_left_out(self):
+        """The chips of the people left out, made again only when something in them changed. Someone who is gone from
+        the library (merged into another person, or their group dissolved) is no longer left out."""
+        people = [p for p in (self.ctx.db.person(i) for i in self._left_out) if p is not None]
+        self._left_out = [p.id for p in people]
+        shown = [(p.id, p.display_name, p.cover_face_id) for p in people]
+        if shown == self._left_out_shown:
+            return
+        self._left_out_shown = shown
+        while self.left_out_row.count() > 1:
+            w = self.left_out_row.takeAt(0).widget()
+            w.hide()
+            w.deleteLater()  # not at once: this may run from the chip's own click
+        for pid, name, cover in shown:
+            b = QPushButton()
+            b.setObjectName("Chip")
+            b.setCursor(Qt.PointingHandCursor)
+            b.setIcon(QIcon(circle_pixmap(face_image(cover), 20)))
+            b.setIconSize(QSize(20, 20))
+            short = QFontMetrics(b.font()).elidedText(name, Qt.ElideRight, 160)
+            b.setText(short.replace("&", "&&") + "  ✕")
+            b.setToolTip(f"Show photos with {name} again")
+            b.setAccessibleName(f"{name} is left out. Show their photos again")
+            b.clicked.connect(lambda _=False, i=pid: self._bring_back(i))
+            self.left_out_row.insertWidget(self.left_out_row.count() - 1, b)
+        self.left_out_area.setVisible(bool(shown))
 
     def _active_phrases(self) -> list[str]:
         return [b.property("phrase") for g in self.chips.values() for b in g if b.isChecked()]
@@ -238,9 +318,13 @@ class PhotosPage(QWidget):
         photos, tiles = self._photos_and_tiles()
         text = self.search.text().strip()
         phrases = self._active_phrases()
-        self.filter_btn.setText(f"Filters ({len(phrases)})" if phrases else "Filters")
+        self._update_left_out()
+        no_people = self.no_people.isChecked()
+        active = len(phrases) + len(self._left_out) + no_people
+        self.filter_btn.setText(f"Filters ({active})" if active else "Filters")
         try:
-            result = search(db, text, [attributes.SEARCH_TERMS[p] for p in phrases], places_limit=places.WINDOW_LIMIT)
+            result = search(db, text, [attributes.SEARCH_TERMS[p] for p in phrases], places_limit=places.WINDOW_LIMIT,
+                            leave_out=self._left_out, no_people=no_people)
         except places.NotReady:
             # A big library whose places are not worked out yet: the background work does it (not this thread), and
             # this search is made again when it is done.
@@ -258,20 +342,23 @@ class PhotosPage(QWidget):
         wanted = result.photo_ids
         self.note.setText(result.note or "")
         self.note.setVisible(bool(result.note))
-        if wanted is not None:
-            photos = [p for p in photos if p.id in wanted]
         # A new search starts at the top; the same search refreshed (AI results coming in) stays where it was.
-        same = (text, phrases) == getattr(self, "_shown_search", None)
-        self._shown_search = (text, phrases)
+        this_search = (text, phrases, list(self._left_out), no_people)
+        same = this_search == getattr(self, "_shown_search", None)
+        self._shown_search = this_search
         if wanted is None:
             if self._cache_all is None:
                 self._cache_all = month_sections(photos, tiles)
             sections = self._cache_all
-        else:
-            sections = month_sections(photos, tiles)
+        elif self._cache_all is not None:
+            sections = only_tiles(self._cache_all, wanted)
+        else:  # (only the tiles this search shows are made)
+            sections = month_sections([p for p in photos if p.id in wanted], tiles)
         self.grid.set_sections(sections, keep_scroll=wanted is None or same)
-        self.count.setText(media_count(len(photos), sum(1 for p in photos if p.is_video)) if photos else "")
-        if not photos:
+        shown = self.grid.flat
+        self._sel_changed()  # the same photos can be selected, but no longer be favourites (undo, the viewer)
+        self.count.setText(media_count(len(shown), sum(t.video for t in shown)) if shown else "")
+        if not shown:
             if result.problem:
                 self.grid.set_empty("No matching photos", f"{result.problem} {result.hint}" if result.hint
                                     else result.problem)
@@ -287,7 +374,7 @@ class PhotosPage(QWidget):
                                     "organize everyone in them automatically.")
             else:
                 self.grid.set_empty("Looking for photos…", "Photos will appear here as soon as they're found.")
-        self._otd_wanted = wanted is None and not text and bool(photos)
+        self._otd_wanted = wanted is None and not text and bool(shown)
         self._update_on_this_day(self._otd_wanted)
 
     def places_ready(self) -> bool:
@@ -315,9 +402,11 @@ class PhotosPage(QWidget):
         """The words the search box offers: people, earlier Look for searches, favourites, albums and the places the
         library has photos from (the window reads those in the background and calls this when they are in)."""
         db = self.ctx.db
-        people = {p.name for p in db.people(include_hidden=True) if p.name}
-        searches = {s["text"] for s in db.ai_searches()}  # earlier Look for searches complete too
-        albums = [a.name for a in db.albums()]
+        words = people, searches, albums = db.search_words()
+        made_from = words, getattr(self.ctx, "place_names", ())
+        if made_from == self._names_from:  # as at every search: only the list itself is given again
+            self.names.setStringList(self._names)
+            return
         names = people | searches | {"favourites", "on this day"} | {_album_term(a) for a in albums}
         # A place named like a person, an album, an expression or a date word is offered as place:Name, which
         # always means the place.
@@ -327,7 +416,8 @@ class PhotosPage(QWidget):
         phrases = [places.norm(n) for n in people | set(albums) | searches]
         for name in getattr(self.ctx, "place_names", ()):
             names.add(search_module.place_suggestion(name, taken, phrases))
-        self.names.setStringList(sorted(names, key=str.lower))
+        self._names_from, self._names = made_from, sorted(names, key=str.lower)
+        self.names.setStringList(self._names)
 
     # ---- on this day ---------------------------------------------------------------
     def _update_on_this_day(self, wanted: bool):
@@ -357,7 +447,8 @@ class PhotosPage(QWidget):
                               on_error=self._otd_failed)
 
     def _on_this_day_loaded(self, today, groups):
-        if self.search.text().strip() or self._active_phrases() or search_module.current_date() != today:
+        if self.search.text().strip() or self._active_phrases() or self._left_out \
+                or self.no_people.isChecked() or search_module.current_date() != today:
             self._otd_key = None
             return  # the page moved on while the photos were being read
         self._otd_groups = groups
@@ -394,26 +485,49 @@ class PhotosPage(QWidget):
         """All photos (newest first) and a tile lookup for them, rebuilt only when the library data changed."""
         version = self.ctx.data_version
         if version != self._cache_version:
-            self._cache_photos = self.ctx.db.photos()
-            self._cache_tiles = {}
-            self._cache_all = None
+            # A scan counts as a change even when it found nothing new (the one at each start mostly does): the photos
+            # are read again only when something in the library file did change.
+            state = self.ctx.db.state()
+            if state is None or state != self._cache_state:
+                self._cache_photos = self.ctx.db.photos()
+                self._cache_tiles = {}
+                self._cache_all = None
+                self._cache_state = state
             self._cache_version = version
         cache = self._cache_tiles
+        thumb = config.thumb_namer()
 
         def tile(ph):
             t = cache.get(ph.id)
             if t is None:
-                t = cache[ph.id] = photo_tile(ph)
+                t = cache[ph.id] = photo_tile(ph, thumb)
             return t
 
         return self._cache_photos, tile
+
+    def keep_photos(self) -> None:
+        """The change just counted in data_version touched no photo row: the photos and tiles stay good. (Not when
+        something else was counted since they were read.)"""
+        if self._cache_version == self.ctx.data_version - 1:
+            self._cache_version += 1
+
+    def mark_favorites(self, photo_ids, on: bool) -> None:
+        """These photos are favourites now (or no longer): shown without reading the whole library again."""
+        ids = set(photo_ids)
+        for ph in self._cache_photos:
+            if ph.id in ids:
+                ph.favorite = on
+                t = self._cache_tiles.get(ph.id)
+                if t is not None:
+                    t.fav = on
 
     def _photo_ids(self) -> list[int]:
         return [t.key for t in self.grid.flat]
 
     def _open(self, tile):
         ids = self._photo_ids()
-        self.ctx.open_viewer(ids, ids.index(tile.key))
+        if tile.key in ids:  # a refresh can have taken it away while its menu was open
+            self.ctx.open_viewer(ids, ids.index(tile.key))
 
     def _menu(self, tile, pos):
         m = QMenu(self)
@@ -434,7 +548,9 @@ class PhotosPage(QWidget):
         m.addAction(theme.icon("search"), "Look for something in this photo…",
                     lambda: self.ctx.ai_dialog("look", current=tile.key))
         m.addAction(theme.icon("tag"), "Tag with AI…", lambda: self.ctx.ai_dialog("tag", current=tile.key))
-        m.exec(pos)
+        m.addSeparator()
+        m.addAction(theme.icon("delete"), "Move to Recycle Bin…", lambda: self._recycle(picked))
+        show_menu(m, pos)
 
     # ---- AI ------------------------------------------------------------------
     def _ai(self, kind: str):
@@ -484,6 +600,10 @@ class PhotosPage(QWidget):
         if ids and self.ctx.copy_photos(ids, {t.key: t.data.path for t in tiles}):
             self.grid.clear_selection()
 
+    def _recycle(self, tiles: list):
+        if tiles and self.ctx.recycle_photos(tiles):
+            self.grid.clear_selection()
+
     def _sidecars(self, tiles: list):
         ids = [t.key for t in tiles]
         if ids:
@@ -502,5 +622,8 @@ class PhotosPage(QWidget):
 
 
 def _album_term(name: str) -> str:
-    """The search words for an album: album:Wedding, or album:"Grandma's 90th" when the name needs quotes."""
-    return f'album:"{name}"' if any(c in name for c in " ,;&+\"") else f"album:{name}"
+    """The search words for an album: album:Wedding, or album:"Grandma's 90th" when the name needs quotes.
+    A name with a quote in it goes in the other kind of quotes."""
+    if '"' in name:
+        return f"album:\u201c{name}\u201d"
+    return f'album:"{name}"' if any(c in name for c in " ,;&+\u201c\u201d") else f"album:{name}"

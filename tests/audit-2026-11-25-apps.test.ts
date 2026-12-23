@@ -26,13 +26,15 @@ vi.mock('@shared/catalog', async (orig) => {
 })
 
 // winget's answer is scripted; every other program is asked for real.
-const winget = vi.hoisted(() => ({ answers: [] as (string | null)[] }))
+const winget = vi.hoisted(() => ({ answers: [] as (string | null)[], hold: null as Promise<void> | null, others: 0 }))
 vi.mock('../src/main/process', async (orig) => {
   const actual = await orig<typeof import('../src/main/process')>()
   return {
     ...actual,
     capture: (cmd: string, args: string[], ...rest: unknown[]) =>
-      cmd === 'winget' ? Promise.resolve(winget.answers.shift() ?? null) : (actual.capture as (...a: unknown[]) => Promise<string | null>)(cmd, args, ...rest)
+      cmd === 'winget'
+        ? (winget.hold ?? Promise.resolve()).then(() => winget.answers.shift() ?? null)
+        : (winget.others++, actual.capture as (...a: unknown[]) => Promise<string | null>)(cmd, args, ...rest)
   }
 })
 
@@ -210,5 +212,21 @@ describe('B6: winget answer', () => {
     winget.answers = [null]
     invalidateRequirements()
     expect((await checkRequirements()).some((r) => r.canInstall)).toBe(true)
+  }, 60_000)
+
+  it('does not hold the other checks up', async () => {
+    // A module of its own: the answer kept by the test before is not asked for again.
+    vi.resetModules()
+    const fresh = await import('../src/main/requirements')
+    let answer = (): void => undefined
+    winget.hold = new Promise((resolve) => (answer = resolve))
+    winget.answers = ['v1.9.0']
+    winget.others = 0
+    const check = fresh.checkRequirements()
+    await new Promise((r) => setTimeout(r, 0))
+    expect(winget.others).toBeGreaterThan(0)
+    answer()
+    winget.hold = null
+    expect((await check).some((r) => r.canInstall)).toBe(true)
   }, 60_000)
 })

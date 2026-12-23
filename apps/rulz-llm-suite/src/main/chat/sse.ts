@@ -1,4 +1,4 @@
-import type { GenerationStats, WireToolCall } from '@shared/types'
+import { TOKEN_ALTS, type GenerationStats, type TokenProb, type WireToolCall } from '@shared/types'
 
 /** Incremental parser for text/event-stream bodies; returns each complete `data:` payload. */
 export class SseParser {
@@ -62,6 +62,38 @@ export interface ChunkInfo {
   /** The code of an error chunk's body (a CloudErrorKind when it came from the OpenRouter side). */
   errorCode?: string
   usage?: ChunkUsage
+  /** The probabilities of this chunk's answer tokens (llama-server with `logprobs`). */
+  probs?: TokenProb[]
+}
+
+interface WireLogprob {
+  token?: unknown
+  logprob?: unknown
+  top_logprobs?: WireLogprob[]
+}
+
+/** A probability from a log probability, to 4 places (0 for -Infinity or junk). */
+export function probOf(logprob: unknown): number {
+  if (typeof logprob !== 'number' || !Number.isFinite(logprob)) return 0
+  return Math.round(Math.min(1, Math.exp(logprob)) * 1e4) / 1e4
+}
+
+/** The tokens of an OpenAI-style `logprobs.content` list, each with up to TOKEN_ALTS other picks (most likely first). */
+export function parseLogprobs(content: unknown): TokenProb[] {
+  if (!Array.isArray(content)) return []
+  const out: TokenProb[] = []
+  for (const raw of content as WireLogprob[]) {
+    if (!raw || typeof raw.token !== 'string') continue
+    const tok: TokenProb = { t: raw.token, p: probOf(raw.logprob) }
+    const alts = (Array.isArray(raw.top_logprobs) ? raw.top_logprobs : [])
+      .filter((a) => a && typeof a.token === 'string' && a.token !== raw.token)
+      .map((a) => ({ t: a.token as string, p: probOf(a.logprob) }))
+      .sort((a, b) => b.p - a.p)
+      .slice(0, TOKEN_ALTS)
+    if (alts.length) tok.alts = alts
+    out.push(tok)
+  }
+  return out
 }
 
 /** Extracts what we need from one /v1/chat/completions stream chunk. */
@@ -74,6 +106,7 @@ export function interpretChunk(json: unknown): ChunkInfo {
         tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string } }[]
       }
       finish_reason?: string | null
+      logprobs?: { content?: unknown } | null
     }[]
     timings?: Timings
     prompt_progress?: { total?: number; processed?: number; cache?: number }
@@ -90,6 +123,11 @@ export function interpretChunk(json: unknown): ChunkInfo {
   const choice = j.choices?.[0]
   if (choice?.delta?.content) out.content = choice.delta.content
   if (choice?.delta?.reasoning_content) out.reasoning = choice.delta.reasoning_content
+  // Only the answer's tokens: a reasoning chunk's probabilities would not line up with the reply's text.
+  if (choice?.delta?.content && !choice.delta.reasoning_content && choice.logprobs?.content) {
+    const probs = parseLogprobs(choice.logprobs.content)
+    if (probs.length) out.probs = probs
+  }
   if (choice?.delta?.tool_calls?.length) {
     out.toolCalls = choice.delta.tool_calls.map((t, i) => ({
       index: t.index ?? i,

@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { cn } from '../../../lib/format'
 import { dirtyDrafts, useGuided, type GuidedMode } from '../../../stores/guided'
 import { editedCardLabels, useGuidedPlan } from '../../../stores/guidedPlan'
+import { rovingKeys } from '../../ui'
 import { ConfirmDialog } from '../common'
 
 /** Guided / Editor switch above the centre column. Leaving guided view with unsaved forms asks first. */
@@ -30,6 +31,7 @@ export function GuidedSwitch() {
       type="button"
       role="tab"
       aria-selected={mode === id}
+      tabIndex={mode === id ? 0 : -1}
       onClick={() => choose(id)}
       className={cn(
         'inline-flex h-7 items-center gap-1.5 rounded-md px-3 text-[13px] font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent',
@@ -41,7 +43,7 @@ export function GuidedSwitch() {
   )
   return (
     <div className="flex items-center gap-2 border-b border-border bg-panel px-4 py-1.5">
-      <div role="tablist" aria-label="View" className="inline-flex gap-0.5 rounded-lg border border-border bg-panel-2 p-0.5">
+      <div role="tablist" aria-label="View" onKeyDown={(e) => rovingKeys(e, ['guided', 'editor'] as GuidedMode[], mode, choose)} className="inline-flex gap-0.5 rounded-lg border border-border bg-panel-2 p-0.5">
         {tab('guided', 'Guided', <BookOpenText size={14} aria-hidden />)}
         {tab('editor', 'Editor', <PenLine size={14} aria-hidden />)}
       </div>

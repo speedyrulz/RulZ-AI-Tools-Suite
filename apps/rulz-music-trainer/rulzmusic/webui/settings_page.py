@@ -5,8 +5,8 @@ from nicegui import run, ui
 
 from .. import notify
 from . import settings as settings_mod
-from . import state, vastui
-from .frame import confirm, frame, notify_error, notify_ok
+from . import state
+from .frame import confirm, frame, notify_error, notify_ok, request_is_local
 from .theme import button
 from .widgets import card, folder_input, page_title
 
@@ -23,20 +23,6 @@ NOTIFY_PRIVACY = "Messages hold run names, steps and instance numbers, never fol
 
 def notify_path():
     return settings_mod.app_dir() / NOTIFY_FILE
-
-
-def request_is_local() -> bool:
-    """Whether the browser that sent this page's request is on this computer (every handler checks again). Same rule
-    as the Monitor's: a test client counts as local."""
-    try:
-        req = ui.context.client.request
-    except (AttributeError, RuntimeError):
-        return False
-    if req is None:
-        return False
-    if getattr(getattr(req, "client", None), "host", "") == "testclient":
-        return True
-    return bool(vastui.is_local_viewer(req))
 
 
 def mask_url(url) -> str:
@@ -213,6 +199,7 @@ def build() -> None:
         def save() -> None:
             # Only the three folder fields are written, onto the file as it is now: this page was built earlier, and
             # another tab may have changed other fields since (the accepted model licence, the look).
+            before = str(st.settings.effective_output_dir())
             try:
                 saved = settings_mod.update(output_dir=(output.value or "").strip(),
                                             dataset_dir=(dataset_dir.value or "").strip(),
@@ -220,7 +207,9 @@ def build() -> None:
             except OSError as e:
                 notify_error(f"Could not save the settings: {e}")
                 return
-            st.form["output_root"] = str(saved.effective_output_dir())  # also back to the default when cleared
+            now = str(saved.effective_output_dir())
+            if now != before:  # also back to the default when cleared; else the Train page keeps a folder of its own
+                st.form["output_root"] = now
             st.dataset_dir = saved.dataset_dir or st.dataset_dir
             notify_ok("Settings saved.")
 

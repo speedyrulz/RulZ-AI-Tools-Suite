@@ -2,6 +2,7 @@ import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { ArrowLeft, CloudOff, Copy } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
+import { copyText } from '../lib/clipboard'
 import { Button, Field, IconButton, Select, Textarea, TopBar } from '../components/ui'
 import {
   captureBack,
@@ -228,18 +229,6 @@ export function CaptureBody() {
   const projectTitle = projects.find((p) => p.folder === folder)?.title ?? ''
   const canAdd = !busy && !!folder && hasText && !gone && entryId !== GONE
 
-  const copy = (): void => {
-    const done = navigator.clipboard?.writeText(text)
-    if (!done) {
-      toast.error('Could not copy.')
-      return
-    }
-    void done.then(
-      () => toast.success('Copied.'),
-      () => toast.error('Could not copy.')
-    )
-  }
-
   const add = async (): Promise<void> => {
     if (submitting.current || !canAdd || !currentId) return
     submitting.current = true
@@ -340,7 +329,7 @@ export function CaptureBody() {
           <Textarea rows={8} value={text} onChange={(e) => setText(e.target.value)} placeholder="Write or paste the note" />
         </Field>
         <p className="rounded-xl border border-border bg-panel p-4 text-[15px]">Add a computer first. Notes are added to the Bible of a project on your computer; copy the text to keep it until then.</p>
-        <Button size="lg" variant="primary" className="w-full" disabled={!hasText} onClick={copy}>
+        <Button size="lg" variant="primary" className="w-full" disabled={!hasText} onClick={() => copyText(text)}>
           <Copy size={17} /> Copy
         </Button>
         <Button className="w-full" onClick={requestClose}>

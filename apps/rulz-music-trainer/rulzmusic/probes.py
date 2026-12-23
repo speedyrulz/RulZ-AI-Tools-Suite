@@ -28,6 +28,8 @@ from typing import Any, Callable
 
 import numpy as np
 
+from .prep.store import atomic_write, dataset_lock
+
 log = logging.getLogger("rulzmusic")
 
 SCORES = ("clap", "memorization", "lyrics", "aesthetics")
@@ -39,6 +41,7 @@ DATASET_FILE = ".rulz_dataset.json"
 HELD_OUT_MODULO = 8  # a song is held out when its hash mod 8 is 0 (1 in 8)
 MIN_SONGS = 6  # a smaller folder holds nothing out
 STATE_VERSION = 1
+CACHE_LOCK_TIMEOUT = 5.0  # seconds to wait for a busy dataset before the reference cache is not written
 
 
 # ---------------------------------------------------------------------------------------------------- settings
@@ -85,14 +88,14 @@ class ProbeSettings:
 
 def _rels(dataset: str | Path) -> list[str]:
     """Relative POSIX paths of the dataset's songs, sorted (hidden files and folders skipped)."""
-    from .train import scan_dataset
+    from .runsettings import scan_dataset
 
     root = Path(dataset)
     return [p.relative_to(root).as_posix() for p in scan_dataset(root)]
 
 
 def _hash(rel: str) -> int:
-    return int(hashlib.sha256(rel.encode("utf-8")).hexdigest(), 16)
+    return int(hashlib.sha256(rel.encode("utf-8", "surrogatepass")).hexdigest(), 16)
 
 
 def _duplicate_songs(dataset: str | Path) -> set[str]:
@@ -170,7 +173,7 @@ def probe_prompts(dataset: str | Path, stage: Any, settings: ProbeSettings, trai
     """The probes of one set, each {"name", "id", "caption", "lyrics", "own"} (`own`: the held-out song's path, else
     None). `id` is what the step-0 baseline is keyed by: the name, but for a held-out probe the song's path, so a
     renumbered `held_out_<n>` never meets another song's baseline. The same list is rendered at every seed."""
-    from .train import read_sidecars
+    from .runsettings import read_sidecars
 
     root = Path(dataset)
     caption_of = getattr(stage, "sample_caption", None)  # the stage may apply the item's custom tag
@@ -190,8 +193,13 @@ def probe_prompts(dataset: str | Path, stage: Any, settings: ProbeSettings, trai
         item = read_sidecars(root / rel)
         prompts.append({"name": f"held_out_{n}", "id": f"held_out:{rel}", "caption": caption(item),
                         "lyrics": INSTRUMENTAL if instrumental else item.get("lyrics", ""), "own": rel})
+    used = {p["name"] for p in prompts}
     for p in custom or []:
-        name = f"custom_{p.get('name') or 'prompt'}"
+        base = name = f"custom_{p.get('name') or 'prompt'}"
+        n = 2
+        while name in used:  # two prompts of one name (or without one) are two probes, each with its own baseline
+            name, n = f"{base}_{n}", n + 1
+        used.add(name)
         prompts.append({"name": name, "id": name, "caption": p.get("caption", ""),
                         "lyrics": INSTRUMENTAL if not supports_lyrics else p.get("lyrics", ""), "own": None})
     if not supports_lyrics:
@@ -332,9 +340,7 @@ def write_state(path: str | Path, state: dict) -> None:
     """Write the state file whole (temporary file, then replace)."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(_plain(state), ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, path)
+    atomic_write(path, json.dumps(_plain(state)).encode("utf-8"))
 
 
 # ---------------------------------------------------------------------------------------------------- the scorer
@@ -391,6 +397,40 @@ def _check_npz(path: Path) -> None:
         raise ValueError(f"refs.npz cannot be read: {e}") from None
 
 
+def _file_stat(path: Path) -> tuple[int, int] | None:
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return stat.st_size, stat.st_mtime_ns
+
+
+class _ReferenceAudio:
+    """One reference song's audio: read when a score first needs it, then shared by the others. `stat` is the file's
+    (size, mtime_ns) from before it was read."""
+
+    def __init__(self, scorer: "Scorer", rel: str) -> None:
+        self._scorer = scorer
+        self._result: tuple[np.ndarray, int] | None = None
+        self._error: Exception | None = None
+        try:
+            self.path = scorer._reference_path(rel)
+        except Exception as e:  # a song outside the dataset has no stem: every read says so
+            self.path, self._error = Path(rel), e
+        self.stat = _file_stat(self.path) if self._error is None else None
+
+    def read(self) -> tuple[np.ndarray, int]:
+        if self._error is not None:
+            raise self._error
+        if self._result is None:
+            try:
+                self._result = self._scorer._audio(self.path)
+            except Exception as e:
+                self._error = e
+                raise
+        return self._result
+
+
 class Scorer:
     """Scores the renders of a probe set. Models load lazily and once, and move to the CPU after every set.
 
@@ -421,6 +461,7 @@ class Scorer:
         self.models: dict[str, Any] = {}
         self.broken: set[str] = set()
         self.refs_ready = False
+        self._cache_writable = True  # until a write into the dataset's cache fails
         self.train_vectors: list[np.ndarray] = []
         self.held_vectors: dict[str, np.ndarray] = {}
         self.tracks: dict[str, np.ndarray] = {}
@@ -489,13 +530,13 @@ class Scorer:
                 self._fail(name, "closing", e)
         self.models.clear()
 
-    def _reference_audio(self, rel: str) -> tuple[np.ndarray, int]:
+    def _reference_path(self, rel: str) -> Path:
         path = self.dataset / rel
         if self.instrumental:
             from .prep.stems import stem_path
 
             path = stem_path(self.dataset, path, "instrumental")
-        return self._audio(path)
+        return path
 
     # ---- the reference songs
     def prepare_references(self) -> None:
@@ -505,40 +546,43 @@ class Scorer:
             return
         self.refs_ready = True
         clap = self._model("clap")
-        if clap is not None:
-            clap_mod = self._clap_module()
-            for rel in [*self.train_rels, *self.held_out]:  # one unreadable song is skipped, not the whole score
-                try:
-                    vector = clap_mod.song_vector(self._cached_windows(rel, clap))
-                except Exception as e:
-                    log.warning("score clap: reference song %s skipped (%s: %s)", rel, type(e).__name__, e)
-                    continue
-                if rel in self.held_out:
-                    self.held_vectors[rel] = vector
-                else:
-                    self.train_vectors.append(vector)
-            if not self.train_vectors:
-                log.warning("score clap: no readable training song, the CLAP scores stay empty")
-                self.broken.add("clap")
-                self.held_vectors = {}
+        clap_mod = self._clap_module() if clap is not None else None
+        mem = None
         if self.wants("memorization"):
             try:
                 mem = self._mem()
             except Exception as e:
                 self._fail("memorization", "loading", e)
                 self.broken.add("memorization")
-                mem = None
-            for rel in self.train_rels if mem is not None else []:
+        # one song at a time, decoded once at most; one unreadable song is skipped, not the whole score
+        for rel, training in [*((r, True) for r in self.train_rels), *((r, False) for r in self.held_out)]:
+            if clap is None and (mem is None or not training):
+                continue
+            audio = _ReferenceAudio(self, rel)
+            if clap is not None:
                 try:
-                    wave, sr = self._reference_audio(rel)
-                    self.tracks[rel] = mem.chroma(wave, sr)
+                    vector = clap_mod.song_vector(self._reference_windows(rel, clap, audio))
+                    if rel in self.held_out:
+                        self.held_vectors[rel] = vector
+                    else:
+                        self.train_vectors.append(vector)
+                except Exception as e:
+                    log.warning("score clap: reference song %s skipped (%s: %s)", rel, type(e).__name__, e)
+            if mem is not None and training:
+                try:
+                    self.tracks[rel] = self._reference_chroma(rel, mem, audio)
                 except Exception as e:
                     log.warning("score memorization: reference song %s skipped (%s: %s)", rel, type(e).__name__, e)
-            if mem is not None and not self.tracks:
+        if clap is not None and not self.train_vectors:
+            log.warning("score clap: no readable training song, the CLAP scores stay empty")
+            self.broken.add("clap")
+            self.held_vectors = {}
+        if mem is not None:
+            if not self.tracks:
                 log.warning("score memorization: no readable training song, the memorization check stays empty")
                 self.broken.add("memorization")
             if self.tracks and not self.instrumental and self.supports_lyrics:
-                from .train import read_sidecars
+                from .runsettings import read_sidecars
 
                 for rel in self.tracks:
                     try:
@@ -546,18 +590,52 @@ class Scorer:
                     except Exception as e:
                         log.warning("score memorization: lyrics of %s skipped (%s)", rel, e)
 
-    def _cached_windows(self, rel: str, clap) -> np.ndarray:
-        if not self.instrumental:  # the duplicate cache is keyed to the original file
-            try:
-                from .prep import duplicates
+    def _reference_windows(self, rel: str, clap, audio: "_ReferenceAudio") -> np.ndarray:
+        if self.instrumental:  # the duplicate check's cache is keyed to the original file
+            return clap.windows(*audio.read())
+        song = self.dataset / rel
+        try:
+            from .prep import duplicates
 
-                cached = duplicates.cached_embedding(self.dataset, self.dataset / rel)
-                if cached is not None:
-                    return cached
-            except Exception as e:
-                log.debug("no cached CLAP embedding for %s: %s", rel, e)
-        wave, sr = self._reference_audio(rel)
-        return clap.windows(wave, sr)
+            cached = duplicates.cached_embedding(self.dataset, song)
+            if cached is not None:
+                return cached
+        except Exception as e:
+            log.debug("no cached CLAP embedding for %s: %s", rel, e)
+        windows = clap.windows(*audio.read())
+        rows = np.asarray(windows)
+        if rows.dtype.kind == "f" and rows.ndim == 2 and np.isfinite(rows).all():
+            self._keep(rel, audio, lambda stat: duplicates.save_embedding(self.dataset, song, rows, source_stat=stat))
+        return windows
+
+    def _reference_chroma(self, rel: str, mem, audio: "_ReferenceAudio") -> np.ndarray:
+        from .prep import chroma_cache
+        from .scores import memorization
+
+        source = "instrumental" if self.instrumental else "mix"
+        cacheable = mem is memorization  # another module's chroma is not what the cache holds
+        if cacheable and audio.stat is not None:
+            cached = chroma_cache.load_chroma(self.dataset, rel, source, audio.stat)
+            if cached is not None:
+                return cached
+        chroma = mem.chroma(*audio.read())
+        if cacheable:
+            self._keep(rel, audio, lambda stat: chroma_cache.save_chroma(self.dataset, rel, source, stat, chroma))
+        return chroma
+
+    def _keep(self, rel: str, audio: "_ReferenceAudio", save: Callable[[tuple[int, int]], None]) -> None:
+        """Save a reference song's part for the next run. The cache only saves time: a failure is logged, and after a
+        folder that cannot be written or stays locked nothing more is tried in this run."""
+        if not self._cache_writable or audio.stat is None or _file_stat(audio.path) != audio.stat:
+            return
+        try:
+            with dataset_lock(self.dataset, timeout=CACHE_LOCK_TIMEOUT):
+                save(audio.stat)
+        except OSError as e:
+            self._cache_writable = False
+            log.info("the reference songs' scores are not cached in the dataset folder (%s)", e)
+        except Exception as e:
+            log.debug("the scores of reference song %s are not cached: %s", rel, e)
 
     # ---- scoring
     def score_set(self, step: int, renders: list[dict]) -> list[dict]:

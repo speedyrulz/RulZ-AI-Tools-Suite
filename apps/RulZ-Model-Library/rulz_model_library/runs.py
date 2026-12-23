@@ -9,6 +9,8 @@ import json
 import logging
 import ntpath
 import os
+import threading
+import time
 from pathlib import Path
 
 from . import wsl
@@ -44,36 +46,74 @@ def history_dirs(trainer_output_dirs: list[str]) -> list[Path]:
     return out
 
 
+# A record holds a whole run's scores (up to some hundred KB) and only a few short fields are used here: what was read is
+# kept per file, so a rescan reads only the records that are new or changed. path -> (stamp, record or None).
+_seen: dict[str, tuple[tuple, dict | None]] = {}
+_seen_lock = threading.Lock()
+SETTLED_NS = 5_000_000_000  # a record written less than this long ago may be written again within one clock tick
+
+
+def _stamp(path: Path) -> tuple:
+    st = os.stat(path)
+    return st.st_mtime_ns, st.st_size, st.st_ino, st.st_dev
+
+
+def _read_record(f: Path) -> dict | None:
+    """The normalized run record in one file, None when it holds none. OSError when it cannot be read."""
+    try:
+        data = json.loads(f.read_text(encoding='utf-8-sig'))
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    run_id = data.get('id') or f.stem
+    job_dir = data.get('job_dir')
+    if not isinstance(run_id, str) or not isinstance(job_dir, str) or not job_dir:
+        return None
+    cfg = data.get('config_all') if isinstance(data.get('config_all'), dict) else {}
+    trigger = cfg.get('trigger_word')
+    started = data.get('started')
+    return {
+        'run_id': run_id,
+        'job': str(data.get('job') or cfg.get('job_name') or ''),
+        'job_dir': job_dir,
+        'started': float(started) if isinstance(started, (int, float)) else 0.0,
+        'arch': str(data.get('arch') or ''),
+        'trigger_word': trigger if isinstance(trigger, str) else '',
+    }
+
+
 def load_runs(dirs: list[Path]) -> list[dict]:
-    """Normalized run records: run_id, job, job_dir, started, arch, trigger_word. Unreadable files are skipped."""
+    """Normalized run records: run_id, job, job_dir, started, arch, trigger_word. Unreadable files are skipped (and
+    tried again next time)."""
     runs: dict[str, dict] = {}
+    with _seen_lock:
+        before = dict(_seen)
+    now: dict[str, tuple[tuple, dict | None]] = {}
     for d in dirs:
         try:
             files = sorted(Path(d).glob('*.json'))
         except OSError:
             continue
         for f in files:
+            key = str(f)
             try:
-                data = json.loads(f.read_text(encoding='utf-8-sig'))
-            except (OSError, ValueError):
+                stamp = _stamp(f)  # before the read: a record written meanwhile has another stamp next time
+                known = before.get(key)
+                if known is not None and known[0] == stamp:
+                    rec = known[1]
+                    now[key] = known
+                else:
+                    rec = _read_record(f)
+                    if time.time_ns() - stamp[0] > SETTLED_NS:
+                        now[key] = (stamp, rec)
+            except OSError:
                 continue
-            if not isinstance(data, dict):
-                continue
-            run_id = data.get('id') or f.stem
-            job_dir = data.get('job_dir')
-            if not isinstance(run_id, str) or not isinstance(job_dir, str) or not job_dir:
-                continue
-            cfg = data.get('config_all') if isinstance(data.get('config_all'), dict) else {}
-            trigger = cfg.get('trigger_word')
-            started = data.get('started')
-            runs[run_id] = {
-                'run_id': run_id,
-                'job': str(data.get('job') or cfg.get('job_name') or ''),
-                'job_dir': job_dir,
-                'started': float(started) if isinstance(started, (int, float)) else 0.0,
-                'arch': str(data.get('arch') or ''),
-                'trigger_word': trigger if isinstance(trigger, str) else '',
-            }
+            if rec is not None:
+                runs[rec['run_id']] = dict(rec)
+    with _seen_lock:  # only the files of this call are kept: a deleted record or another folder is forgotten
+        _seen.clear()
+        _seen.update(now)
     return list(runs.values())
 
 
@@ -83,9 +123,15 @@ def _norm(side: str, path: str) -> str:
     return ntpath.normcase(ntpath.normpath(path)).rstrip('\\')
 
 
-def _under(side: str, path: str, folder: str) -> bool:
+def _nearest(side: str, path: str, folders: dict) -> str:
+    """The deepest of `folders` (normalized paths) that path lies inside, or ''."""
     sep = '/' if side == 'wsl' else '\\'
-    return path.startswith(folder + sep)
+    i = path.rfind(sep)
+    while i > 0:
+        if path[:i] in folders:
+            return path[:i]
+        i = path.rfind(sep, 0, i)
+    return ''
 
 
 def link(files: list[dict], runs: list[dict]) -> dict[str, dict | None]:
@@ -97,17 +143,16 @@ def link(files: list[dict], runs: list[dict]) -> dict[str, dict | None]:
         jd = r.get('job_dir') or ''
         if not jd:
             continue
-        by_dir['win'].setdefault(_norm('win', jd), []).append(r)
+        # the Trainer writes the path as it sees it: run from WSL, C:\\x is /mnt/c/x (which stays /mnt/c/x for this app
+        # on Linux, where the 'win' side is that machine itself)
+        for d in {_norm('win', jd), _norm('win', wsl.mnt_to_win(jd) or jd)}:
+            by_dir['win'].setdefault(d, []).append(r)
         by_dir['wsl'].setdefault(_norm('wsl', wsl.to_wsl_path(jd)), []).append(r)
     result: dict[str, dict | None] = {f['key']: None for f in files}
     by_sha: dict[str, dict] = {}
     for f in files:
         side = f['side']
-        path = _norm(side, f['path'])
-        best = ''
-        for folder in by_dir.get(side, {}):
-            if _under(side, path, folder) and len(folder) > len(best):
-                best = folder
+        best = _nearest(side, _norm(side, f['path']), by_dir.get(side, {}))
         if not best:
             continue
         candidates = sorted(by_dir[side][best], key=lambda r: r['started'])

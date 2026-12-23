@@ -656,7 +656,7 @@ def test_a_whole_run_encodes_trains_renders_and_exports(tmp_path, with_probes):
         assert Path(written[key]).is_file()
     assert written["samples"] and all(Path(p).is_file() for p in written["samples"])
     status = json.loads((job / "status.json").read_text(encoding="utf-8"))
-    assert status["state"] == "done" and set(status["exports"]) == {"lora", "sa3_lora", "notice", "license"}
+    assert status["state"] == "done" and set(status["exports"]) == {"lora", "sa3_lora", "notice", "license", "workflow"}
     cache = next((tmp_path / "songs" / ".rulz_cache").iterdir())
     assert "stableaudio3" in cache.name and list(cache.glob("*.pt"))
     entry = torch.load(next(cache.glob("*.pt")), weights_only=True)

@@ -1,9 +1,10 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
-import { existsSync, realpathSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { get as httpGet } from 'node:http'
 import { isAbsolute, join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import {
+  descendantsOf,
   gpuErrorText,
   insideDir,
   parseActLines,
@@ -17,6 +18,7 @@ import {
   type ActItem,
   type ActOutcome,
   type ProcInfo,
+  type ProcLink,
   type StatusAnswer,
   type TrayNames,
   type TraySignal,
@@ -132,41 +134,72 @@ export function runCommand(run: string[], opts: RunOptions): Promise<number> {
   })
 }
 
-/** Runs a short command and returns its trimmed stdout, or null if it fails or isn't found. */
-export function capture(file: string, args: string[], timeoutMs = 8000, env?: Record<string, string>): Promise<string | null> {
+/**
+ * Runs a short command and returns its trimmed stdout, or null if it fails or isn't found. A command that wrote nothing
+ * there gives its stderr instead (some print their version to it); `stdoutOnly` when an empty answer means something.
+ */
+export function capture(file: string, args: string[], timeoutMs = 8000, env?: Record<string, string>, stdoutOnly = false): Promise<string | null> {
   return new Promise((resolve) => {
     const options = { timeout: timeoutMs, windowsHide: true, ...(env ? { env: { ...process.env, ...env } } : {}) }
     execFile(file, args, options, (err, stdout, stderr) => {
       if (err) resolve(null)
-      else resolve((stdout || stderr).toString().trim())
+      else resolve((stdout || (stdoutOnly ? '' : stderr)).toString().trim())
     })
   })
 }
 
 /**
- * Ends a process tree and waits for taskkill to finish. Resolves true when the process is gone afterwards (checked by
- * asking the system, up to `waitMs`), false when it is still there or taskkill failed.
+ * How long PowerShell may take to list a process tree. A cold PowerShell start on a busy PC (or CI runner) has taken
+ * more than 8 s, and a tree that could not be listed counts as not ended: the Maintenance check then called a Python
+ * probe stuck that had been ended.
  */
-/** The process ids below `pid` (children, grandchildren...), read before the tree is ended; null when they could not be listed. */
-export function descendantPids(pid: number): Promise<number[] | null> {
-  const script =
-    "$all = Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId; $out = @(); $todo = @(" +
-    pid +
-    "); while ($todo.Count) { $next = @(); foreach ($p in $todo) { foreach ($c in ($all | Where-Object { $_.ParentProcessId -eq $p })) { $out += $c.ProcessId; $next += $c.ProcessId } }; $todo = $next }; $out -join ','"
+export const TREE_LIST_TIMEOUT_MS = 20_000
+
+/** Every process of this PC, one "id,parent id,start time" per line. */
+const TREE_LIST_SCRIPT =
+  "$ErrorActionPreference = 'Stop'; foreach ($r in (Get-CimInstance Win32_Process)) { '{0},{1},{2}' -f $r.ProcessId, $r.ParentProcessId, " +
+  "$(if ($r.CreationDate) { $r.CreationDate.ToUniversalTime().ToString('o') } else { '' }) }"
+
+/** The rows of TREE_LIST_SCRIPT's output; null when there are none or a line is not one of ours (then nothing is known). */
+export function parseTreeRows(out: string): ProcLink[] | null {
+  const rows: ProcLink[] = []
+  for (const raw of out.split(/\r?\n/)) {
+    const line = raw.trim()
+    if (!line) continue
+    const m = /^(\d+),(\d+),(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{7}Z)?$/.exec(line)
+    if (!m) return null
+    rows.push({ pid: Number(m[1]), ppid: Number(m[2]), created: m[3] ?? '' })
+  }
+  return rows.length ? rows : null
+}
+
+/** Every process of this PC; null when they could not be listed (also when WMI fails). */
+export function listTreeRows(): Promise<ProcLink[] | null> {
   return new Promise((resolve) => {
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout: 8000 }, (err, stdout) => {
-      if (err) return resolve(null)
-      resolve(
-        String(stdout)
-          .split(',')
-          .map((x) => Number(x.trim()))
-          .filter((n) => Number.isInteger(n) && n > 0 && n !== pid)
-      )
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', TREE_LIST_SCRIPT], { windowsHide: true, timeout: TREE_LIST_TIMEOUT_MS }, (err, stdout) => {
+      resolve(err ? null : parseTreeRows(String(stdout)))
     })
   })
 }
 
-function pidAlive(pid: number): boolean {
+/**
+ * The process ids below `pid` (children, grandchildren...) in a listing made before the tree is ended.
+ *
+ * The parent id alone does not make a child: Windows hands out the id of an ended process again, often at once, and a
+ * program keeps its parent's id after that parent has ended. Going by the id alone, killTreeAndWait now and then waited
+ * for programs that had nothing to do with the tree, and said that a process it had ended was still there. Measured on
+ * GitHub's Windows runners (2026-12-22): 2 of 582 runs, where PING.EXE or its conhost.exe got the id of the ended parent of
+ * the PC's own csrss.exe and winlogon.exe; every real child was gone within 1 ms of taskkill's end. So a program that
+ * started before the one that holds its parent's id is no child (see startedBy); `taskkill /t` leaves it alone too. A start
+ * time that is not known proves nothing: that program counts.
+ */
+export function pidsBelow(rows: ProcLink[], pid: number): number[] {
+  const root = rows.find((r) => r.pid === pid) ?? { pid, ppid: 0, created: '' }
+  return descendantsOf([root], rows).map((r) => r.pid)
+}
+
+/** Whether a process has this id now (it can be a later one than the one meant: Windows uses ids again). */
+export function pidAlive(pid: number): boolean {
   try {
     process.kill(pid, 0)
     return true
@@ -175,11 +208,20 @@ function pidAlive(pid: number): boolean {
   }
 }
 
-export async function killTreeAndWait(pid: number | undefined, waitMs = 2000): Promise<boolean> {
+/**
+ * Ends a process tree and waits for taskkill to finish. Resolves true when the process is gone afterwards (checked by
+ * asking the system, up to `waitMs`), false when it is still there or taskkill failed.
+ */
+export async function killTreeAndWait(
+  pid: number | undefined,
+  waitMs = 2000,
+  list: () => Promise<ProcLink[] | null> = listTreeRows
+): Promise<boolean> {
   if (!pid) return true
   // Read the tree first: afterwards the links between a child and its parent are gone. A tree that can't be listed is not
   // proven gone, so it counts as not ended when anything of it could still be running.
-  const kids = await descendantPids(pid)
+  const rows = await list()
+  const kids = rows && pidsBelow(rows, pid)
   const tree = await killOne(pid, waitMs)
   if (!tree) return false
   if (kids === null) return false
@@ -199,18 +241,10 @@ function killOne(pid: number, waitMs: number): Promise<boolean> {
       const code = (err as (Error & { code?: unknown }) | null)?.code
       const reported = /ERROR/i.test(String(stdout) + String(stderr))
       const failed = (err !== null && code !== 128) || (reported && code !== 128)
-      const alive = (): boolean => {
-        try {
-          process.kill(pid, 0)
-          return true
-        } catch (e) {
-          return (e as NodeJS.ErrnoException).code === 'EPERM'
-        }
-      }
       const start = Date.now()
       const look = (): void => {
         if (failed) return resolve(false)
-        if (!alive()) return resolve(true)
+        if (!pidAlive(pid)) return resolve(true)
         if (Date.now() - start >= waitMs) return resolve(false)
         setTimeout(look, 50)
       }
@@ -293,20 +327,6 @@ export async function refreshPath(): Promise<void> {
     merged.push(e)
   }
   process.env.PATH = merged.join(';')
-}
-
-/**
- * Names of the programs in `listing` (one executable path per line) that live inside `dir`. Pure, for tests.
- */
-export function programsInside(listing: string | null, dir: string): string[] {
-  if (!listing) return []
-  const root = dir.replace(/[\\/]+$/, '').toLowerCase() + '\\'
-  const names = new Set<string>()
-  for (const raw of listing.split(/\r?\n/)) {
-    const path = raw.trim().replace(/\//g, '\\')
-    if (path && path.toLowerCase().startsWith(root)) names.add(path.slice(path.lastIndexOf('\\') + 1))
-  }
-  return [...names].sort()
 }
 
 /**
@@ -501,15 +521,6 @@ export async function signalTray(mutex: string, event: string): Promise<TraySign
   if (r.code === TRAY_EXIT.noEvents) return 'old'
   if (r.code === TRAY_EXIT.signalled) return 'signalled'
   return 'error'
-}
-
-/** The real path of a file or folder (links and junctions followed), or null when it can't be resolved. */
-export function realPathOf(path: string): string | null {
-  try {
-    return realpathSync.native(path)
-  } catch {
-    return null
-  }
 }
 
 /** GET on this PC only: the response's status and the start of its body, or null when nothing answered within `timeoutMs`. */

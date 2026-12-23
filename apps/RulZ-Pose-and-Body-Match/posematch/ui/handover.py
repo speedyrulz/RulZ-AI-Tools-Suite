@@ -31,7 +31,7 @@ from PySide6.QtWidgets import QFileDialog, QMenu, QWidget
 from posematch.imageio import ImageReadError, load_image
 from posematch.library.rank import RankedEntry
 
-from .inputs import _is_link, pid_running
+from .inputs import _is_link, clean_folder
 from .settings import Settings
 
 HANDOVER_NAME = "handover"
@@ -56,37 +56,7 @@ def clean_handover(data_dir: str | Path, *, own_only: bool = False) -> int:
     ``own_only`` (at close): only files of this process. Otherwise (at start): the files whose
     process is not running. Nothing else is deleted; nothing at all when ``handover`` is a link.
     The folder is removed only when it is empty afterwards."""
-    folder = handover_dir(data_dir)
-    if _is_link(folder):
-        return 0
-    try:
-        entries = list(folder.iterdir())
-    except OSError:
-        return 0
-    me = os.getpid()
-    removed = 0
-    for entry in entries:
-        match = _PATTERN.fullmatch(entry.name)
-        if not match:
-            continue
-        pid = int(match.group(1))
-        if own_only:
-            if pid != me:
-                continue
-        elif pid == me or pid_running(pid):
-            continue
-        try:
-            if entry.is_symlink() or not entry.is_file():
-                continue
-            entry.unlink()
-            removed += 1
-        except OSError:
-            pass
-    try:
-        folder.rmdir()  # only succeeds when empty
-    except OSError:
-        pass
-    return removed
+    return clean_folder(handover_dir(data_dir), _PATTERN, own_only=own_only)
 
 
 # -- flipping ---------------------------------------------------------------------------------
@@ -94,15 +64,19 @@ def _is_jpeg_name(path: str | Path) -> bool:
     return Path(path).suffix.lower() in _JPEG_SUFFIXES
 
 
-def _flipped_image(path: str | Path) -> Image.Image:
-    """The picture upright (EXIF applied) and mirrored left-right."""
+def _load(path: str | Path) -> np.ndarray:
+    """``load_image`` with a failure in words fit to show."""
     try:
-        array = load_image(path)
+        return load_image(path)
     except ImageReadError as exc:
         if not Path(path).exists():
             raise HandoverError("The file is no longer there") from exc
         raise HandoverError(f"Could not read {Path(path).name}") from exc
-    return Image.fromarray(np.ascontiguousarray(array[:, ::-1]))
+
+
+def _flipped_image(path: str | Path) -> Image.Image:
+    """The picture upright (EXIF applied) and mirrored left-right."""
+    return Image.fromarray(np.ascontiguousarray(_load(path)[:, ::-1]))
 
 
 def _encode_flipped(image: Image.Image, fileobj, jpeg: bool) -> None:
@@ -348,10 +322,10 @@ def _run_job(work: Callable[[], object], on_done: Callable[[object], None]) -> N
     _Job(work, on_done).start()
 
 
-def _to_qimage(array: np.ndarray) -> QImage:
-    height, width = array.shape[:2]
-    array = np.ascontiguousarray(array)
-    return QImage(array.data, width, height, width * 3, QImage.Format.Format_RGB888).copy()
+def to_qimage(rgb: np.ndarray) -> QImage:
+    h, w = rgb.shape[:2]
+    data = np.ascontiguousarray(rgb[:, :, :3], dtype=np.uint8)
+    return QImage(data.data, w, h, 3 * w, QImage.Format.Format_RGB888).copy()
 
 
 def copy_image(path: str, *, flipped: bool, done: Callable[[bool, str], None] | None = None) -> None:
@@ -360,13 +334,8 @@ def copy_image(path: str, *, flipped: bool, done: Callable[[bool, str], None] | 
     file would dangle once the app closes and deletes it). ``done(ok, message)`` when finished."""
 
     def work() -> QImage:
-        try:
-            array = load_image(path)
-        except ImageReadError as exc:
-            if not Path(path).exists():
-                raise HandoverError("The file is no longer there") from exc
-            raise HandoverError(f"Could not read {Path(path).name}") from exc
-        return _to_qimage(array[:, ::-1] if flipped else array)
+        array = _load(path)
+        return to_qimage(array[:, ::-1] if flipped else array)
 
     serial = _next_clip_serial()
 
@@ -569,19 +538,20 @@ def add_actions(
         menu.addAction(text).triggered.connect(lambda _checked=False: slot())
 
     save_dir = settings.save_to_dir if settings.save_to_dir and os.path.isdir(settings.save_to_dir) else None
+    shown_dir = _folder_label(save_dir).replace("&", "&&") if save_dir else ""  # a single & marks a shortcut
 
     def original_group() -> None:
         add("Copy image", lambda: copy_image(path, flipped=False, done=report))
         add("Copy path", lambda: (copy_path(path), notify("muted", "Copied the path")))
         add("Open folder", open_it)
         if save_dir:
-            add(f"Save copy to {_folder_label(save_dir)}", lambda: save_to(save_dir, False))
+            add(f"Save copy to {shown_dir}", lambda: save_to(save_dir, False))
         add("Save copy to another folder…", lambda: choose_folder(False))
 
     def flipped_group() -> None:
         add("Copy flipped image", lambda: copy_image(path, flipped=True, done=report))
         if save_dir:
-            add(f"Save flipped copy to {_folder_label(save_dir)}", lambda: save_to(save_dir, True))
+            add(f"Save flipped copy to {shown_dir}", lambda: save_to(save_dir, True))
         add("Save flipped copy to another folder…", lambda: choose_folder(True))
 
     if not entry.mirrored:

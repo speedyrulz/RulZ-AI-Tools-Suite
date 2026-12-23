@@ -1,6 +1,6 @@
 // Similarity scores of a sweep (0.23.0): every cell compared with a reference image, SSIM and (when the package and its
 // weights are there) LPIPS. Kept in scores.json next to grid.json; grid.json is never touched by this feature.
-import { gridPageCount, gridRowParts, type GridCellRef, type GridRequest } from './grid'
+import { gridRowParts, type GridCard, type GridCellRef, type GridRequest } from './grid'
 
 export const SCORES_VERSION = 1
 
@@ -24,6 +24,24 @@ export interface LpipsAbsent {
   message: string
 }
 
+/** Whether the lpips package is installed in the app's own folder (the app never installs into ComfyUI's Python). */
+export interface LpipsStatus {
+  installed: boolean
+  /** An install is running now. */
+  busy: boolean
+}
+
+/** What the "Install LPIPS" button did. A failed install is a result (ok false), not an error. */
+export interface LpipsInstallResult {
+  ok: boolean
+  /** A sentence for the user. */
+  message: string
+  /** Packages LPIPS needs that ComfyUI's Python does not have (the app does not install those). */
+  missing: string[]
+  /** The end of pip's output (and of the checks), for the log. */
+  output: string
+}
+
 /** Where a pure A reference was rendered; a note is shown when it differs from the sweep's server. */
 export interface PureARender {
   /** File names `ref-a-p<page>.<ext>`, one per page, in page order. */
@@ -31,6 +49,8 @@ export interface PureARender {
   serverUrl: string
   serverVersion: string | null
   renderedAt: number
+  /** A sweep on two cards: the card that rendered each file, in page order (the card of that page's cells). */
+  cards?: GridCard[]
 }
 
 export interface ScoreEntry {
@@ -62,7 +82,7 @@ export interface GridScores {
   pureA: PureARender | null
   /** scores.json is from a newer app (or could not be written for another reason): scoring is refused, with this text. */
   blocked: string | null
-  /** Scoring cannot run at all: the app's own WSL set-up is missing. */
+  /** Scoring cannot run at all: ComfyUI's Python was not found. */
   setupProblem: string | null
   /** The ComfyUI version the sweep ran on (grid.json), or null when it is not known. */
   sweepServerVersion: string | null
@@ -100,12 +120,15 @@ export function referenceProblem(req: GridRequest, ref: unknown): string | null 
   return 'Choose what to compare with.'
 }
 
-export function sameReference(a: ScoreReference | null | undefined, b: ScoreReference | null | undefined): boolean {
-  return !!a && !!b && referenceKey(a) === referenceKey(b)
+/** Why Model A alone cannot be rendered (again) for a finished sweep, or null. Images that are kept can still be scored. */
+export function referenceRenderProblem(req: GridRequest): string | null {
+  return req.twoGpus
+    ? 'This sweep ran on two cards, and each prompt or seed must be compared with an image from its own card, so Model A alone cannot be rendered afterwards. Run the sweep again with Model A alone included, or compare with a column.'
+    : null
 }
 
-export function pureAPageCount(req: GridRequest): number {
-  return gridPageCount(req)
+export function sameReference(a: ScoreReference | null | undefined, b: ScoreReference | null | undefined): boolean {
+  return !!a && !!b && referenceKey(a) === referenceKey(b)
 }
 
 /** Is this a cell of the reference itself (a column reference: the column's own cells)? */

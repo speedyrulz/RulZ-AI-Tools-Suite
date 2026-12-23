@@ -421,6 +421,21 @@ def register(api, ui, *, json_body, read_json, no_store: dict) -> None:
             found["queue"] = {"can": False, "why": problems[0]}
         return reply({**base, **found})
 
+    @api.get("/train/conflicts")
+    def api_train_conflicts(request: Request) -> Response:
+        """?id=&rev=: which controls and choices of the draft cannot be picked now, and why: {"id", "rev", "conflicts":
+        {<key>: {"kind", "by", "by_label", "text", "why"}}, "option_conflicts": {<key>: [{"value", ...the same}]}}
+        (rulztrainer/app/conflicts.py), with "pending": true and both maps empty while a model layout the checks need is
+        still being built (ask again). Worked out on scratch forms outside the draft's lock, once per settled rev; 409 `rev`
+        with the draft when (id, rev) is not the draft's, 400 for a missing or malformed id or rev. Never a 500: what
+        goes wrong while working it out leaves that item open."""
+        query = request.query_params
+        ident_, rev = query.get("id"), query.get("rev")
+        if not ident_ or rev is None or not (rev.isascii() and rev.isdigit()):  # ("²".isdigit() is True)
+            raise bad("id is the draft's id and rev its rev (a whole number, 0 or more), both in the query.")
+        status, out = ui.draft().conflicts_checked(ident_, int(rev))
+        return reply(out, status)
+
     def run_config(body, sets: bool = False) -> tuple[int, object]:
         """The body's {"id", "rev"} checked under the draft's lock with the config read in the same request: (200,
         (config, the emptied boxes' notice list)) or (409, the rev answer); 400 `invalid` when the form cannot be

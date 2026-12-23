@@ -5,7 +5,7 @@ import type { AppSettings, EngineInfo } from '@shared/types'
 import { errorMessage, invoke, on } from '../lib/api'
 import { once } from '../lib/once'
 
-export type Page = 'chat' | 'writing' | 'adventure' | 're' | 'models' | 'mcp' | 'settings' | 'discover' | 'developer' | 'vast' | 'openrouter'
+export type Page = 'chat' | 'writing' | 'adventure' | 're' | 'models' | 'mcp' | 'settings' | 'discover' | 'developer' | 'vast' | 'openrouter' | 'datasets'
 
 interface AppState {
   page: Page

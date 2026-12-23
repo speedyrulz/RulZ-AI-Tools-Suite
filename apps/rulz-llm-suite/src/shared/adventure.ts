@@ -367,11 +367,26 @@ export const PHONE_ADVENTURE_CHANNELS = [
 // Pure tree helpers (shared so every side reads the tree the same way)
 // ---------------------------------------------------------------------------------------------
 
+const oldestFirst = (a: AdventureNode, b: AdventureNode): number => a.createdAt - b.createdAt || a.id.localeCompare(b.id)
+
 /** A node's children, oldest first. */
 export function childrenOf(adv: Adventure, nodeId: string): AdventureNode[] {
   return Object.values(adv.nodes)
     .filter((n) => n.parentId === nodeId)
-    .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
+    .sort(oldestFirst)
+}
+
+/** Every node's children, oldest first, by parent id: for a walk that would otherwise ask childrenOf for each node. */
+export function childrenByParent(nodes: Adventure['nodes']): Map<string, AdventureNode[]> {
+  const out = new Map<string, AdventureNode[]>()
+  for (const n of Object.values(nodes)) {
+    if (n.parentId === null) continue
+    const list = out.get(n.parentId)
+    if (list) list.push(n)
+    else out.set(n.parentId, [n])
+  }
+  for (const list of out.values()) list.sort(oldestFirst)
+  return out
 }
 
 /** The nodes from the root to `nodeId`, root first. Empty when the node is unknown. Stops on a cycle. */
@@ -398,17 +413,18 @@ export function siblingsOf(adv: Adventure, nodeId: string): AdventureNode[] {
 /** Every node under `nodeId`, not including it, parents before children. */
 export function descendantsOf(adv: Adventure, nodeId: string): string[] {
   const out: string[] = []
-  const queue = [nodeId]
+  const children = childrenByParent(adv.nodes)
   const seen = new Set<string>([nodeId])
-  while (queue.length) {
-    const id = queue.shift() as string
-    for (const c of childrenOf(adv, id)) {
+  const add = (id: string): void => {
+    for (const c of children.get(id) ?? []) {
       if (seen.has(c.id)) continue
       seen.add(c.id)
       out.push(c.id)
-      queue.push(c.id)
     }
   }
+  add(nodeId)
+  // `out` grows while it is walked: level by level, so parents come before their children.
+  for (let i = 0; i < out.length; i++) add(out[i])
   return out
 }
 
@@ -452,20 +468,29 @@ export function applyStateChanges(base: AdventureState, ch: StateChanges): Adven
   return { inventory, stats, flags }
 }
 
-/** The changes that turn `from` into `to` (used to store a hand-edited state as changes). */
+/**
+ * The changes that turn `from` into `to` (used to store a hand-edited state as changes). Spellings are compared
+ * exactly, so "rusty key" to "Rusty Key" is stored as a remove and an add. Removing ignores case, so everything
+ * that shares a removed name is added again.
+ */
 export function diffState(from: AdventureState, to: AdventureState): StateChanges {
-  const has = (list: string[], s: string): boolean => list.some((x) => key(x) === key(s))
-  const fromStats = new Map(Object.entries(from.stats).map(([k, v]) => [key(k), v]))
-  const toKeys = new Set(Object.keys(to.stats).map(key))
+  const diff = (a: string[], b: string[]): { add: string[]; remove: string[] } => {
+    const remove = a.filter((x) => !b.includes(x))
+    const removed = new Set(remove.map(key))
+    return { add: b.filter((x) => !a.includes(x) || removed.has(key(x))), remove }
+  }
+  const items = diff(from.inventory, to.inventory)
+  const flags = diff(from.flags, to.flags)
+  const stats = diff(Object.keys(from.stats), Object.keys(to.stats))
   return {
-    addItems: to.inventory.filter((i) => !has(from.inventory, i)),
-    removeItems: from.inventory.filter((i) => !has(to.inventory, i)),
+    addItems: items.add,
+    removeItems: items.remove,
     setStats: Object.entries(to.stats)
-      .filter(([k, v]) => fromStats.get(key(k)) !== v)
+      .filter(([k, v]) => stats.add.includes(k) || from.stats[k] !== v)
       .map(([name, value]) => ({ name, value })),
-    removeStats: Object.keys(from.stats).filter((k) => !toKeys.has(key(k))),
-    addFlags: to.flags.filter((f) => !has(from.flags, f)),
-    removeFlags: from.flags.filter((f) => !has(to.flags, f))
+    removeStats: stats.remove,
+    addFlags: flags.add,
+    removeFlags: flags.remove
   }
 }
 

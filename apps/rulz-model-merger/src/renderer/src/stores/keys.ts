@@ -66,6 +66,12 @@ export const useKeys = create<KeysStore>((set, get) => ({
     try {
       const before = ownKeys(get().status)
       const status = await invoke('keys:importEnv')
+      if (!status) {
+        // Cancelled: nothing was stored, so nothing is said. The status is read again, since this call may have outrun a load.
+        set({ busy: false })
+        await get().load()
+        return
+      }
       set({ ...fresh(mine, status), busy: false })
       // Names only, never values: the keys now saved in this app that were not before (a key the environment or the PC
       // already gave is stored by an import all the same).

@@ -1,0 +1,605 @@
+{
+  "id": "minimax-h3-video-extend",
+  "version": 1,
+  "family": "minimax-h3-video",
+  "task": "extend-video",
+  "label": "MiniMax H3 video (extend a clip)",
+  "promptStyle": "A prompt for extending a clip says what happens next, in the present tense: how the subject and the camera keep moving over the added part, and what can be heard (the clip has sound). Keep to the same scene and the same people as the clip; describe them as in the clip. The model sees the last 1.6 seconds of the clip again.",
+  "untested": false,
+  "source": "MiniMax H3 ref2va (pruned int8) with the Pika H3 Flex adapter and manual sigmas (6 steps). The last 39 pictures and 1.625 seconds of sound of a clip are given back to the model as a guide at frame 0; it renders the length asked for, the first 39 frames are cut, and the new part is joined behind the old clip in the same job. The graph is the one tested on the server with the extension of a 124-frame clip.",
+  "$comment": "Tested graph: a 124-frame clip (24 fps) plus a 141-frame render gives 226 frames (124 + 141 - 39). The model files are the same as the other two video recipes. EmptyImage color 15124670 (= 230*65536 + 200*256 + 190) and ImageBlend blend_factor 0.01 are a brightness correction: each extension comes out a little darker in the shadows. They stay literals, not params. The width and height params write to the guide node and the EmptyImage node. LoadVideo is given an uploaded file (rulz-studio/<sha>.mp4). ComfyUI lists the input file of LoadVideo as an output of node 20 with type input in its history: only node 15 type output is the result. Needs the WAS node suite (WASPikaH3FlexLoRA, WASPikaH3FlexSampling).",
+  "graph": {
+    "1": {
+      "class_type": "UNETLoader",
+      "inputs": {
+        "unet_name": "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+        "weight_dtype": "default"
+      },
+      "_meta": {
+        "title": "Load Diffusion Model"
+      }
+    },
+    "2": {
+      "class_type": "CLIPLoader",
+      "inputs": {
+        "clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+        "type": "minimax",
+        "device": "default"
+      },
+      "_meta": {
+        "title": "Load CLIP"
+      }
+    },
+    "3": {
+      "class_type": "VAELoader",
+      "inputs": {
+        "vae_name": "minimax_h3_sol_vae_int8_convrot.safetensors"
+      },
+      "_meta": {
+        "title": "Load video VAE"
+      }
+    },
+    "4": {
+      "class_type": "VAELoader",
+      "inputs": {
+        "vae_name": "minimax_h3_audio_vae_fp32.safetensors"
+      },
+      "_meta": {
+        "title": "Load audio VAE"
+      }
+    },
+    "5": {
+      "class_type": "WASPikaH3FlexLoRA",
+      "inputs": {
+        "model": [
+          "1",
+          0
+        ],
+        "lora_name": "h3video/pika_h3_flex_ref2va_v1_bf16.safetensors",
+        "strength": 1,
+        "mode": "bypass",
+        "adaln_fp32": true
+      },
+      "_meta": {
+        "title": "Pika H3 Flex adapter"
+      }
+    },
+    "7": {
+      "class_type": "WASPikaH3FlexSampling",
+      "inputs": {
+        "knots": "1000, 750, 500, 250, 100, 40, 0"
+      },
+      "_meta": {
+        "title": "Pika H3 Flex sampling"
+      }
+    },
+    "8": {
+      "class_type": "RandomNoise",
+      "inputs": {
+        "noise_seed": 0
+      },
+      "_meta": {
+        "title": "Random noise"
+      }
+    },
+    "9": {
+      "class_type": "MiniMaxH3ReferenceToVideo",
+      "inputs": {
+        "clip": [
+          "2",
+          0
+        ],
+        "vae": [
+          "3",
+          0
+        ],
+        "audio_vae": [
+          "4",
+          0
+        ],
+        "prompt": "",
+        "width": 1024,
+        "height": 1024,
+        "length": 141,
+        "ref_image_size": "match"
+      },
+      "_meta": {
+        "title": "MiniMax H3 reference to video"
+      }
+    },
+    "10": {
+      "class_type": "BasicGuider",
+      "inputs": {
+        "model": [
+          "5",
+          0
+        ],
+        "conditioning": [
+          "30",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "Basic guider"
+      }
+    },
+    "11": {
+      "class_type": "SamplerCustomAdvanced",
+      "inputs": {
+        "noise": [
+          "8",
+          0
+        ],
+        "guider": [
+          "10",
+          0
+        ],
+        "sampler": [
+          "7",
+          0
+        ],
+        "sigmas": [
+          "7",
+          1
+        ],
+        "latent_image": [
+          "9",
+          1
+        ]
+      },
+      "_meta": {
+        "title": "Sampler"
+      }
+    },
+    "12": {
+      "class_type": "VAEDecode",
+      "inputs": {
+        "samples": [
+          "11",
+          0
+        ],
+        "vae": [
+          "3",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "VAE decode"
+      }
+    },
+    "13": {
+      "class_type": "VAEDecodeAudio",
+      "inputs": {
+        "samples": [
+          "11",
+          0
+        ],
+        "vae": [
+          "4",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "VAE decode audio"
+      }
+    },
+    "14": {
+      "class_type": "CreateVideo",
+      "inputs": {
+        "images": [
+          "33",
+          0
+        ],
+        "audio": [
+          "34",
+          0
+        ],
+        "fps": 24
+      },
+      "_meta": {
+        "title": "Create video"
+      }
+    },
+    "15": {
+      "class_type": "SaveVideo",
+      "inputs": {
+        "video": [
+          "35",
+          0
+        ],
+        "filename_prefix": "RulZ Studio/preview",
+        "format": "auto",
+        "codec": "auto"
+      },
+      "_meta": {
+        "title": "Save video"
+      }
+    },
+    "16": {
+      "class_type": "Video Slice",
+      "inputs": {
+        "video": [
+          "20",
+          0
+        ],
+        "start_time": -1.875,
+        "duration": 0,
+        "strict_duration": false
+      },
+      "_meta": {
+        "title": "Take the end of the clip"
+      }
+    },
+    "20": {
+      "class_type": "LoadVideo",
+      "inputs": {
+        "file": ""
+      },
+      "_meta": {
+        "title": "Load clip"
+      }
+    },
+    "21": {
+      "class_type": "GetVideoComponents",
+      "inputs": {
+        "video": [
+          "16",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "Clip pictures and sound"
+      }
+    },
+    "22": {
+      "class_type": "ImageFromBatch",
+      "inputs": {
+        "image": [
+          "21",
+          0
+        ],
+        "batch_index": -39,
+        "length": 39
+      },
+      "_meta": {
+        "title": "Last 39 pictures"
+      }
+    },
+    "23": {
+      "class_type": "TrimAudioDuration",
+      "inputs": {
+        "audio": [
+          "21",
+          1
+        ],
+        "start_index": -1.625,
+        "duration": 1.625
+      },
+      "_meta": {
+        "title": "Last 1.625 seconds of sound"
+      }
+    },
+    "30": {
+      "class_type": "MiniMaxH3AddGuide",
+      "inputs": {
+        "positive": [
+          "9",
+          0
+        ],
+        "latent": [
+          "9",
+          1
+        ],
+        "vae": [
+          "3",
+          0
+        ],
+        "audio_vae": [
+          "4",
+          0
+        ],
+        "image": [
+          "22",
+          0
+        ],
+        "audio": [
+          "23",
+          0
+        ],
+        "frame_idx": 0
+      },
+      "_meta": {
+        "title": "Add the old end as a guide"
+      }
+    },
+    "31": {
+      "class_type": "ImageFromBatch",
+      "inputs": {
+        "image": [
+          "12",
+          0
+        ],
+        "batch_index": 39,
+        "length": 4096
+      },
+      "_meta": {
+        "title": "Cut the first 39 pictures"
+      }
+    },
+    "32": {
+      "class_type": "EmptyImage",
+      "inputs": {
+        "width": 1024,
+        "height": 1024,
+        "batch_size": 1,
+        "color": 15124670
+      },
+      "_meta": {
+        "title": "Brightness correction colour"
+      }
+    },
+    "33": {
+      "class_type": "ImageBlend",
+      "inputs": {
+        "image1": [
+          "31",
+          0
+        ],
+        "image2": [
+          "32",
+          0
+        ],
+        "blend_factor": 0.01,
+        "blend_mode": "normal"
+      },
+      "_meta": {
+        "title": "Brightness correction"
+      }
+    },
+    "34": {
+      "class_type": "TrimAudioDuration",
+      "inputs": {
+        "audio": [
+          "13",
+          0
+        ],
+        "start_index": 1.625,
+        "duration": 60.0
+      },
+      "_meta": {
+        "title": "Cut the sound to match"
+      }
+    },
+    "35": {
+      "class_type": "ConcatenateVideo",
+      "inputs": {
+        "videos.video0": [
+          "20",
+          0
+        ],
+        "videos.video1": [
+          "14",
+          0
+        ],
+        "codec": "auto"
+      },
+      "_meta": {
+        "title": "Join old and new clip"
+      }
+    }
+  },
+  "params": [
+    {
+      "key": "prompt",
+      "label": "Prompt",
+      "kind": "text",
+      "targets": [
+        {
+          "node": "9",
+          "input": "prompt"
+        }
+      ],
+      "default": ""
+    },
+    {
+      "key": "seed",
+      "label": "Seed",
+      "kind": "seed",
+      "targets": [
+        {
+          "node": "8",
+          "input": "noise_seed"
+        }
+      ],
+      "default": 0
+    },
+    {
+      "key": "width",
+      "label": "Width",
+      "kind": "int",
+      "targets": [
+        {
+          "node": "9",
+          "input": "width"
+        },
+        {
+          "node": "32",
+          "input": "width"
+        }
+      ],
+      "default": 1024,
+      "min": 256,
+      "max": 1536,
+      "step": 32
+    },
+    {
+      "key": "height",
+      "label": "Height",
+      "kind": "int",
+      "targets": [
+        {
+          "node": "9",
+          "input": "height"
+        },
+        {
+          "node": "32",
+          "input": "height"
+        }
+      ],
+      "default": 1024,
+      "min": 256,
+      "max": 1536,
+      "step": 32
+    },
+    {
+      "key": "length",
+      "label": "Length (frames)",
+      "kind": "int",
+      "targets": [
+        {
+          "node": "9",
+          "input": "length"
+        }
+      ],
+      "default": 141,
+      "min": 56,
+      "max": 362,
+      "step": 17
+    },
+    {
+      "key": "knots",
+      "label": "Sampling knots",
+      "kind": "text",
+      "targets": [
+        {
+          "node": "7",
+          "input": "knots"
+        }
+      ],
+      "default": "1000, 750, 500, 250, 100, 40, 0",
+      "advanced": true
+    },
+    {
+      "key": "clip",
+      "label": "Clip to extend",
+      "kind": "video",
+      "targets": [
+        {
+          "node": "20",
+          "input": "file"
+        }
+      ],
+      "default": ""
+    }
+  ],
+  "modelSlots": [
+    {
+      "slot": "diffusion",
+      "label": "Diffusion model",
+      "target": {
+        "node": "1",
+        "input": "unet_name"
+      },
+      "folder": "diffusion_models",
+      "filter": "^minimax_h3_ref2va"
+    },
+    {
+      "slot": "textEncoder",
+      "label": "Text encoder",
+      "target": {
+        "node": "2",
+        "input": "clip_name"
+      },
+      "folder": "text_encoders",
+      "filter": "^qwen3vl_32b_minimax_h3"
+    },
+    {
+      "slot": "vae",
+      "label": "Video VAE",
+      "target": {
+        "node": "3",
+        "input": "vae_name"
+      },
+      "folder": "vae",
+      "filter": "^minimax_h3_(sol|video)_vae"
+    },
+    {
+      "slot": "audioVae",
+      "label": "Audio VAE",
+      "target": {
+        "node": "4",
+        "input": "vae_name"
+      },
+      "folder": "vae",
+      "filter": "^minimax_h3_audio_vae"
+    },
+    {
+      "slot": "adapter",
+      "label": "Pika H3 Flex adapter",
+      "target": {
+        "node": "5",
+        "input": "lora_name"
+      },
+      "folder": "loras",
+      "filter": "pika_h3_flex_ref2va"
+    }
+  ],
+  "variants": [
+    {
+      "id": "default",
+      "label": "Pruned (int8), RTX 50",
+      "models": {
+        "diffusion": "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+        "textEncoder": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+        "vae": "minimax_h3_sol_vae_int8_convrot.safetensors",
+        "audioVae": "minimax_h3_audio_vae_fp32.safetensors",
+        "adapter": "h3video/pika_h3_flex_ref2va_v1_bf16.safetensors"
+      },
+      "defaults": {},
+      "ramGiB": 40,
+      "vramMiB": 14336,
+      "prefersNvfp4": true,
+      "requiresRtx50": true
+    }
+  ],
+  "loraChain": {
+    "from": [
+      "1",
+      0
+    ],
+    "to": [
+      {
+        "node": "5",
+        "input": "model"
+      }
+    ]
+  },
+  "output": {
+    "node": "15",
+    "input": "filename_prefix",
+    "kind": "video"
+  },
+  "sizes": [
+    [
+      1024,
+      1024
+    ],
+    [
+      1344,
+      768
+    ],
+    [
+      768,
+      1344
+    ],
+    [
+      1152,
+      896
+    ],
+    [
+      896,
+      1152
+    ]
+  ],
+  "previewMethod": "auto"
+}

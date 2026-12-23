@@ -673,6 +673,25 @@ def test_a_download_runs_as_a_job_and_refuses_what_the_fleet_would(env):
     assert gone.status_code == 409 and "gone" in gone.json()["message"]
 
 
+def test_a_run_left_running_by_an_instance_out_of_the_fleet_is_closed_by_the_list_and_removed(env):
+    env.world.machines["2"].run("a")
+    env.world.tick()
+    rec = env.fleet.find_run("a")
+    with env.fleet.edit() as st:  # (as an earlier version's Remove from the Fleet left it)
+        st["instances"].pop("2")
+    assert env.fleet.load_run(rec["key"])["state"] == "running"
+    plan = post(env, "/fleet/runs/remove-plan", {"keys": [rec["key"]]}, key=False).json()
+    assert plan["runs"][0]["skip"] == "still going"  # (a plan changes nothing)
+    [row] = get(env, "/fleet/runs").json()["runs"]
+    assert row["key"] == rec["key"] and row["state"] == "lost"
+    assert get(env, "/fleet/runs?state=running").json()["runs"] == []
+    plan = post(env, "/fleet/runs/remove-plan", {"keys": [rec["key"]]}, key=False).json()
+    assert plan["runs"][0]["skip"] == ""
+    r = post(env, "/fleet/runs/remove", {"keys": [rec["key"]], "plan_hash": plan["plan_hash"], "confirm": True})
+    assert r.status_code == 200 and [x["key"] for x in r.json()["removed"]] == [rec["key"]], r.text
+    assert get(env, "/fleet/runs").json()["runs"] == []
+
+
 def test_a_report_downloads_what_is_missing_then_serves_only_its_own_files(env):
     rec = finished_run(env)
     assert get(env, f"/fleet/runs/{rec['key']}/report/image").status_code == 404  # (none made yet)
@@ -796,3 +815,43 @@ def test_a_folder_that_changed_after_the_confirm_is_never_deleted(env):
     r = post(env, "/fleet/runs/remove", {"keys": [mine["key"]], "confirm": True, "plan_hash": plan["plan_hash"]})
     assert r.status_code == 200 and r.json()["removed"] == [] and "changed" in r.json()["failed"][0]
     assert other_folder.is_dir() and env.binned == []  # (delete_run refused: its own re-read found another folder)
+
+
+def test_many_runs_are_forgotten_at_once_and_a_running_one_is_left(env):
+    """Remove from the list on Runs with vast.ai rows ticked (4.149.0): one call forgets up to 50 records; their
+    downloaded files stay; a run still going and a key not on record are left and said."""
+    done = downloaded_run(env, "old")
+    folder = env.fleet.run_folder(done)
+    env.world.machines["1"].run("live")
+    env.world.tick()
+    live = env.fleet.find_run("live")
+    keys = [done["key"], live["key"], "no-such-run"]
+    assert post(env, "/fleet/runs/forget", {"keys": keys}, key=False).status_code == 400  # (a start key is needed)
+    key = new_key()
+    r = post(env, "/fleet/runs/forget", {"keys": keys}, key=key)
+    assert r.status_code == 200, r.text
+    assert r.json()["forgot"] == [done["key"]] and len(r.json()["failed"]) == 2
+    assert any("still going" in t for t in r.json()["failed"]) and any("not on record" in t for t in r.json()["failed"])
+    assert env.fleet.load_run(done["key"]) is None and folder.is_dir()  # (the files stay)
+    assert env.fleet.load_run(live["key"]) is not None
+    assert post(env, "/fleet/runs/forget", {"keys": keys}, key=key).json()["repeat"] is True
+    assert [a for a, _ in called(env, "forget_run")] == [(done["key"],), (live["key"],)]
+    for bad in ({"keys": []}, {"keys": "a"}, {"keys": [1]}, {"keys": ["../x"]}, {"keys": [str(i) for i in range(51)]}):
+        assert post(env, "/fleet/runs/forget", bad, key=new_key()).status_code == 400, bad
+
+
+def test_one_run_the_fleet_cannot_forget_costs_the_others_nothing(env, monkeypatch):
+    """A lost instance while a record is settled (Unreachable, SystemExit) is that run's failure, not the batch's."""
+    a, b = downloaded_run(env, "one"), downloaded_run(env, "two")
+    real = env.fleet.forget_run
+
+    def flaky(key):
+        if key == a["key"]:
+            raise rulz_fleet.remote.Unreachable("lost")
+        return real(key)
+
+    monkeypatch.setattr(env.fleet, "forget_run", flaky)
+    r = post(env, "/fleet/runs/forget", {"keys": [a["key"], b["key"]]}, key=new_key())
+    assert r.status_code == 200, r.text
+    assert r.json()["forgot"] == [b["key"]] and len(r.json()["failed"]) == 1
+    assert env.fleet.load_run(a["key"]) is not None and env.fleet.load_run(b["key"]) is None

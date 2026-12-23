@@ -1,20 +1,28 @@
 // One component per control kind of the Train page, and the setting (an item of the settings model) that holds them:
 // label, hint, the engine's note, the "yours" mark, and the reasons an answer gave.
-import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import * as I from './icons'
 import { draftStore } from './trainData'
 import { PICK_KEYS } from './pickEvents'
 import {
-  controlKind, controlLabel, followsText, gpuLabel, itemLabel, itemState, numText, parseNumberText, sameValue, shortLabel, toggleDevice,
+  controlKind, controlLabel, followsText, gpuLabel, isStepper, itemLabel, itemState, numText, parseNumberText, sameValue, shortLabel, stepFloor, stepValue,
+  toggleDevice,
   type Item
 } from './trainModel'
 import type { ControlSpec, OptionPair } from './trainTypes'
 import { BufferedBox, KeyText, Switch, TickBox, useTrain, valueOf, type TrainCtx } from './trainCtx'
+import {
+  MAX_LINES, NOT_AVAILABLE, bareName, blockedOptions, conflictOf, splitReason, switchConflict,
+  type Conflict, type OptionConflict
+} from './conflictsModel'
+import { findSetting, performJump } from './settingJump'
 import { LinkBox } from './TrainLink'
 import { BrowseButton } from './PathBrowse'
 import { BlockPicker } from './BlockPicker'
 import { InfoButton } from './InfoButton'
 import { DatasetsBody, MergeBody, RaceBody, TargetsBody } from './TrainComposite'
+import { REFS_KEYS, RefsFromDataset } from './RefsFromDataset'
+import { RampArt, SCHEDULE_ART, ScheduleArt, canDrawSchedule, rampShare } from './SettingArt'
 
 const GPU_KEYS = new Set(['device', 'text_encoder_device'])
 
@@ -45,6 +53,34 @@ function NumberBox({ k, value, spec, disabled, label, describedBy }: { k: string
   return box
 }
 
+/**
+ * A small whole number (trainModel's isStepper): the same box with one step down and one step up beside it. A step is
+ * sent at once, like a switch; typing in the box works as in any number box.
+ */
+function Stepper({ k, value, spec, floor, disabled, label, describedBy }: { k: string; value: unknown; spec?: ControlSpec; floor: number; disabled: boolean; label: string; describedBy?: string }) {
+  const n = typeof value === 'number' ? value : null
+  const down = stepValue(value, -1, spec, floor)
+  const up = stepValue(value, 1, spec, floor)
+  return (
+    <div className="tf-step">
+      <button type="button" className="tf-step__b" aria-label={`One less: ${label}`} disabled={disabled || (n != null && down === n)} onClick={() => draftStore.set(k, down)}><I.Minus className="rz-icon" aria-hidden /></button>
+      <NumberBox k={k} value={value} spec={spec} disabled={disabled} label={label} describedBy={describedBy} />
+      <button type="button" className="tf-step__b" aria-label={`One more: ${label}`} disabled={disabled || (n != null && up === n)} onClick={() => draftStore.set(k, up)}><I.Plus className="rz-icon" aria-hidden /></button>
+    </div>
+  )
+}
+
+/** Warm-up steps with the ramp beside the box: the knee sits where the warm-up ends in the run. */
+function WarmupBox({ k, value, spec, disabled, label, describedBy }: { k: string; value: unknown; spec?: ControlSpec; disabled: boolean; label: string; describedBy?: string }) {
+  const ctx = useTrain()
+  return (
+    <div className="tf-warm">
+      <NumberBox k={k} value={value} spec={spec} disabled={disabled} label={label} describedBy={describedBy} />
+      <RampArt share={rampShare(value, valueOf(ctx, 'steps'))} />
+    </div>
+  )
+}
+
 function TextBox({ k, value, spec, disabled, label, mono, area, describedBy }: { k: string; value: unknown; spec?: ControlSpec; disabled: boolean; label: string; mono?: boolean; area?: boolean; describedBy?: string }) {
   return (
     <BufferedBox
@@ -72,12 +108,16 @@ function optionsOf(ctx: TrainCtx, k: string): OptionPair[] {
   return o
 }
 
-function SelectBox({ k, value, options, disabled, label, describedBy }: { k: string; value: unknown; options: OptionPair[]; disabled: boolean; label: string; describedBy?: string }) {
+function SelectBox({ k, value, options, disabled, label, describedBy, blocked }: { k: string; value: unknown; options: OptionPair[]; disabled: boolean; label: string; describedBy?: string; blocked: OptionConflict[] }) {
   const at = options.findIndex((o) => sameValue(o[0], value))
   return (
-    <select className="rz-select tf-in" aria-label={label} aria-describedby={describedBy} disabled={disabled} value={at < 0 ? -1 : at} onChange={(e) => { const o = options[Number(e.target.value)]; if (o) draftStore.set(k, o[0]) }}>
+    <select className="rz-select tf-in" aria-label={label} aria-describedby={describedBy} disabled={disabled} value={at < 0 ? -1 : at} onChange={(e) => { const o = options[Number(e.target.value)]; if (o && !conflictOf(blocked, o[0])) draftStore.set(k, o[0]) }}>
       {at < 0 && <option value={-1}>{value == null || value === '' ? 'Choose' : String(value)}</option>}
-      {options.map((o, i) => <option key={i} value={i}>{o[1]}</option>)}
+      {options.map((o, i) => {
+        // a choice that cannot be picked now stays in the list, greyed out; the line under the select says why
+        const no = !!conflictOf(blocked, o[0])
+        return <option key={i} value={i} disabled={no}>{o[1]}{no ? NOT_AVAILABLE : ''}</option>
+      })}
     </select>
   )
 }
@@ -100,12 +140,15 @@ function MultiSelect({ k, value, options, disabled, label, describedBy }: { k: s
 }
 
 /** One tab stop (the chosen option, else the first); the arrows move to the next option and choose it. */
-function RadioBox({ k, value, options, disabled, label, describedBy }: { k: string; value: unknown; options: OptionPair[]; disabled: boolean; label: string; describedBy?: string }) {
+function RadioBox({ k, value, options, disabled, label, describedBy, blocked, curves }: { k: string; value: unknown; options: OptionPair[]; disabled: boolean; label: string; describedBy?: string; blocked: OptionConflict[]; /** the choices are learning-rate schedules, each drawn as its curve */ curves?: boolean }) {
   const refs = useRef<(HTMLButtonElement | null)[]>([])
   const at = options.findIndex((o) => sameValue(o[0], value))
-  const stop = at >= 0 ? at : 0
+  // a choice that cannot be picked now is skipped by the arrows and never the tab stop
+  const no = (i: number) => !!options[i] && !!conflictOf(blocked, options[i][0])
+  const firstFree = options.findIndex((_, i) => !no(i))
+  const stop = at >= 0 ? at : Math.max(0, firstFree)
   const go = (to: number) => {
-    if (disabled || !options[to]) return
+    if (disabled || !options[to] || no(to)) return
     refs.current[to]?.focus()
     draftStore.set(k, options[to][0])
   }
@@ -113,23 +156,30 @@ function RadioBox({ k, value, options, disabled, label, describedBy }: { k: stri
     const from = refs.current.findIndex((b) => b === e.target)
     const n = options.length
     if (from < 0 || !n) return
+    const walk = (dir: 1 | -1, start: number): number => {
+      for (let s = 1; s <= n; s++) {
+        const i = (((start + dir * s) % n) + n) % n
+        if (!no(i)) return i
+      }
+      return -1
+    }
     let to = -1
-    if (e.key === 'ArrowDown' || e.key === 'ArrowRight') to = (from + 1) % n
-    else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') to = (from - 1 + n) % n
-    else if (e.key === 'Home') to = 0
-    else if (e.key === 'End') to = n - 1
-    if (to < 0) return
+    if (e.key === 'ArrowDown' || e.key === 'ArrowRight') to = walk(1, from)
+    else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') to = walk(-1, from)
+    else if (e.key === 'Home') to = walk(1, -1)
+    else if (e.key === 'End') to = walk(-1, n)
+    else return
     e.preventDefault()
-    go(to)
+    if (to >= 0) go(to)
   }
   return (
-    <div className="tf-radio" role="radiogroup" aria-label={label} aria-describedby={describedBy} onKeyDown={onKeyDown}>
+    <div className={curves ? 'tf-radio tf-curves' : 'tf-radio'} role="radiogroup" aria-label={label} aria-describedby={describedBy} onKeyDown={onKeyDown}>
       {options.map((o, i) => {
         const on = i === at
         return (
-          <button key={i} ref={(el) => { refs.current[i] = el }} type="button" role="radio" aria-checked={on} tabIndex={i === stop ? 0 : -1} className="tf-radio__opt" disabled={disabled} onClick={() => draftStore.set(k, o[0])}>
-            <span className="tf-radio__dot" aria-hidden />
-            <span>{o[1]}</span>
+          <button key={i} ref={(el) => { refs.current[i] = el }} type="button" role="radio" aria-checked={on} tabIndex={i === stop ? 0 : -1} className="tf-radio__opt" disabled={disabled || no(i)} onClick={() => draftStore.set(k, o[0])}>
+            {curves ? <ScheduleArt value={String(o[0])} /> : <span className="tf-radio__dot" aria-hidden />}
+            <span>{curves ? SCHEDULE_ART[String(o[0])]?.name ?? o[1] : o[1]}{no(i) ? NOT_AVAILABLE : ''}</span>
           </button>
         )
       })}
@@ -153,9 +203,101 @@ function GpuList({ k, value, disabled, gpus, describedBy }: { k: string; value: 
   )
 }
 
+// ---------------------------------------------------------------- what cannot be picked now
+
+/** What the server says cannot be picked for one control now: a switch (`sw`), or choices of a select or radio (`opts`). */
+function blocksOf(ctx: TrainCtx, k: string): { sw: Conflict | null; opts: OptionConflict[] } {
+  const none = { sw: null, opts: [] }
+  if (!ctx.conflicts) return none
+  const kind = controlKind(k, ctx.schema)
+  const value = valueOf(ctx, k)
+  if (kind === 'switch' || kind === 'checkbox') return { sw: switchConflict(ctx.conflicts, k, value), opts: [] }
+  const multi = ctx.schema?.controls?.[k]?.multiple || Array.isArray(value)
+  if (kind === 'radio' || (kind === 'select' && !multi)) return { sw: null, opts: blockedOptions(ctx.conflicts, k, optionsOf(ctx, k), value) }
+  return none
+}
+
+/** The setting that blocks, as a way to it: its name in the reason is a button that opens that setting (a folded group too). */
+function Reason({ c }: { c: Conflict }) {
+  const ctx = useTrain()
+  if (!c.by || !findSetting(ctx.layout, c.by)) return <>{c.text}</>
+  const [before, name, after] = splitReason(c)
+  const shown = name || bareName(c.by_label || c.by)
+  const jump = (
+    <button type="button" className="tf__jump" aria-label={`Go to ${shown}`} title="Go to that setting" onClick={() => void performJump(ctx.layout, ctx.schema, ctx.draft, c.by)}>{shown}</button>
+  )
+  return name ? <>{before}{jump}{after}</> : <>{c.text} {jump}</>
+}
+
+export interface ConflictEntry {
+  k: string
+  /** The control's own name, when the setting has several controls. */
+  prefix: string | null
+  sw: Conflict | null
+  opts: { c: OptionConflict; label: string }[]
+}
+
+/** The blocked controls among `keys`, with what to say about each. Empty while nothing is named (the usual case). */
+export function conflictEntries(ctx: TrainCtx, keys: string[], multi: boolean): ConflictEntry[] {
+  if (!ctx.conflicts) return []
+  return keys.flatMap((k) => {
+    const b = blocksOf(ctx, k)
+    if (!b.sw && !b.opts.length) return []
+    const list = optionsOf(ctx, k)
+    return [{
+      k,
+      prefix: multi ? subLabel(k, ctx) ?? k : null,
+      sw: b.sw,
+      opts: b.opts.map((c) => ({ c, label: list.find((o) => sameValue(o[0], c.value))?.[1] ?? String(c.value) }))
+    }]
+  })
+}
+
+/**
+ * The reasons, always printed (a phone has no hover): one line under a blocked switch; for a select one line per choice
+ * that cannot be picked ("Not available now: <choice> - <reason>"), three at most and then "and N more". The trainer's own
+ * message is the line's tooltip.
+ */
+export function ConflictLines({ id, entries }: { id: string; entries: ConflictEntry[] }) {
+  if (!entries.length) return null
+  const line = (key: string, c: Conflict | null, body: ReactNode) => (
+    <p key={key} className="tf__note tf__why" title={c?.why}>
+      <I.Info className="rz-icon" aria-hidden />
+      <span>{body}</span>
+    </p>
+  )
+  return (
+    <div className="tf__whys" id={id} data-why>
+      {entries.flatMap((e) => {
+        const head = e.prefix ? `${e.prefix}: ` : ''
+        const out: ReactNode[] = []
+        if (e.sw) out.push(line(`${e.k}-sw`, e.sw, <>{head}<Reason c={e.sw} /></>))
+        e.opts.slice(0, MAX_LINES).forEach((o, i) => out.push(line(`${e.k}-o${i}`, o.c, <>{head}Not available now: {o.label} {'\u2014'} <Reason c={o.c} /></>)))
+        if (e.opts.length > MAX_LINES) out.push(line(`${e.k}-more`, null, <>{head}and {e.opts.length - MAX_LINES} more</>))
+        return out
+      })}
+    </div>
+  )
+}
+
+/** A control drawn on its own (Guided's extras): its reason under it. */
+export function ControlConflicts({ k }: { k: string }) {
+  const ctx = useTrain()
+  const id = useId()
+  return <ConflictLines id={id} entries={conflictEntries(ctx, [k], false)} />
+}
+
 // ---------------------------------------------------------------- one control
 
-export function ControlView({ k, label, describedBy }: { k: string; label: string; describedBy?: string }) {
+/** The schedule's choices are drawn as curves: every choice has one, and the value now is one of them. */
+function drawsSchedule(ctx: TrainCtx, k: string): boolean {
+  if (k !== 'lr_scheduler') return false
+  const options = optionsOf(ctx, k)
+  return canDrawSchedule(options.map((o) => o[0])) && options.some((o) => sameValue(o[0], valueOf(ctx, k)))
+}
+
+/** `drawn`: a tile of All settings, where a small whole number has its stepper and the schedules their curves. */
+export function ControlView({ k, label, describedBy, drawn }: { k: string; label: string; describedBy?: string; drawn?: boolean }) {
   const ctx = useTrain()
   const spec = ctx.schema?.controls?.[k]
   const kind = controlKind(k, ctx.schema)
@@ -163,14 +305,27 @@ export function ControlView({ k, label, describedBy }: { k: string; label: strin
   const field = ctx.draft.fields[k]
   const disabled = field?.enabled === false
   const options = optionsOf(ctx, k)
+  // what the server says cannot be picked now (never what is on or chosen): a switch is greyed out, a choice is left out of the picks
+  const block = blocksOf(ctx, k)
   switch (kind) {
     case 'switch':
-      return <Switch on={value === true} onChange={(v) => draftStore.set(k, v)} label={label} describedBy={describedBy} disabled={disabled} />
+      return <Switch on={value === true} onChange={(v) => draftStore.set(k, v)} label={label} describedBy={describedBy} disabled={disabled || !!block.sw} />
     case 'checkbox':
-      return <TickBox on={value === true} onChange={(v) => draftStore.set(k, v)} label={label} describedBy={describedBy} disabled={disabled} />
+      return <TickBox on={value === true} onChange={(v) => draftStore.set(k, v)} label={label} describedBy={describedBy} disabled={disabled || !!block.sw} />
     case 'number':
+      if (drawn && k === 'warmup_steps') return <WarmupBox k={k} value={value} spec={spec} disabled={disabled} label={label} describedBy={describedBy} />
+      if (drawn && isStepper(ctx.layout.byControl.get(k)?.setting, spec)) return <Stepper k={k} value={value} spec={spec} floor={stepFloor(ctx.layout.byControl.get(k)?.setting, spec)} disabled={disabled} label={label} describedBy={describedBy} />
       return <NumberBox k={k} value={value} spec={spec} disabled={disabled} label={label} describedBy={describedBy} />
     case 'textarea':
+      // the reference boxes have "Add a training dataset" and Browse under them (the classic page's two buttons)
+      if (REFS_KEYS.includes(k)) {
+        return (
+          <div className="tf-refsbox">
+            <TextBox k={k} value={value} spec={spec} disabled={disabled} label={label} describedBy={describedBy} area />
+            <RefsFromDataset k={k} disabled={disabled} />
+          </div>
+        )
+      }
       return <TextBox k={k} value={value} spec={spec} disabled={disabled} label={label} describedBy={describedBy} area />
     case 'file':
     case 'folder': {
@@ -184,15 +339,39 @@ export function ControlView({ k, label, describedBy }: { k: string; label: strin
       )
     }
     case 'radio':
-      return <RadioBox k={k} value={value} options={options} disabled={disabled} label={label} describedBy={describedBy} />
+      return <RadioBox k={k} value={value} options={options} disabled={disabled} label={label} describedBy={describedBy} blocked={block.opts} />
     case 'select':
       if (spec?.multiple || Array.isArray(value)) return <MultiSelect k={k} value={Array.isArray(value) ? value : []} options={options} disabled={disabled} label={label} describedBy={describedBy} />
-      return <SelectBox k={k} value={value} options={options} disabled={disabled} label={label} describedBy={describedBy} />
+      if (drawn && drawsSchedule(ctx, k)) {
+        return <RadioBox k={k} value={value} options={options} disabled={disabled} label={label} describedBy={describedBy} blocked={block.opts} curves />
+      }
+      return <SelectBox k={k} value={value} options={options} disabled={disabled} label={label} describedBy={describedBy} blocked={block.opts} />
     default:
       if (k === 'transformer_link') return <LinkBox k={k} label={label} disabled={disabled} describedBy={describedBy} />
       if (k === 'devices' && ctx.options?.gpus.length) return <GpuList k={k} value={value} disabled={disabled} gpus={ctx.options.gpus} describedBy={describedBy} />
       return <TextBox k={k} value={value} spec={spec} disabled={disabled} label={label} describedBy={describedBy} />
   }
+}
+
+// ---------------------------------------------------------------- steps or epochs
+
+/**
+ * The steps-or-epochs choice of an "every N" setting (trainModel's EVERY_UNIT), beside its box: two buttons, the one in
+ * use pressed. A press is sent at once, like a switch.
+ */
+export function UnitToggle({ k, of, disabled }: { k: string; of: string; disabled?: boolean }) {
+  const ctx = useTrain()
+  const value = valueOf(ctx, k) === 'epochs' ? 'epochs' : 'steps'
+  const off = disabled || ctx.draft.fields[k]?.enabled === false || !!ctx.resetting[k]
+  return (
+    <div className="gv-seg tf-unit" role="group" aria-label={`${of}: counted in`} data-key={k}>
+      {(['steps', 'epochs'] as const).map((u) => (
+        <button key={u} type="button" className="gv-seg__b" aria-pressed={value === u} disabled={off} onClick={() => value !== u && draftStore.set(k, u)}>
+          {u === 'steps' ? 'Steps' : 'Epochs'}
+        </button>
+      ))}
+    </div>
+  )
 }
 
 // ---------------------------------------------------------------- the "yours" mark
@@ -233,6 +412,11 @@ export function YoursMark({ keys, label }: { keys: string[]; label: string }) {
 // ---------------------------------------------------------------- a setting
 
 /** The label of one control of a setting that has several: the control's own (schema `controls`), never the setting's. */
+/** The hint of a control that shows alone where its setting's hint describes the hidden one. */
+const LONE_HINT: Record<string, string> = {
+  model_preset: 'The model this run trains on. The last choice in the list takes a Hugging Face repo id or a local folder, for a model that is not in it.'
+}
+
 function subLabel(k: string, ctx: TrainCtx): string | null {
   const l = controlLabel(k, ctx.draft, ctx.schema)
   return l ? shortLabel(l) : null
@@ -266,7 +450,7 @@ function Hint({ id, text, top }: { id: string; text: string; top?: boolean }) {
   )
 }
 
-function Notes({ id, notes, marks }: { id: string; notes: string[]; marks: { kind: string; text: string }[] }) {
+export function Notes({ id, notes, marks }: { id: string; notes: string[]; marks: { kind: string; text: string }[] }) {
   return (
     <>
       {notes.map((n, i) => <p key={n} id={`${id}-n${i}`} className="tf__note"><I.Info className="rz-icon" aria-hidden />{n}</p>)}
@@ -277,7 +461,12 @@ function Notes({ id, notes, marks }: { id: string; notes: string[]; marks: { kin
 
 const ids = (...list: (string | false | undefined)[]): string | undefined => list.filter(Boolean).join(' ') || undefined
 
-function CompositeItem({ item, keys, enabled }: { item: Item; keys: string[]; enabled: boolean }) {
+const EXP_SUFFIX = /\s*\(experimental\)\s*$/i
+
+/** The name to show: on the folding cards without a closing "(experimental)", which the Experimental badge says. */
+export const bareLabel = (label: string, rows?: boolean): string => (rows ? label.replace(EXP_SUFFIX, '') : label)
+
+function CompositeItem({ item, keys, enabled, rows }: { item: Item; keys: string[]; enabled: boolean; rows?: boolean }) {
   const ctx = useTrain()
   const id = useId()
   const first = keys[0]
@@ -288,13 +477,15 @@ function CompositeItem({ item, keys, enabled }: { item: Item; keys: string[]; en
   const on = enabled && !keys.some((k) => ctx.resetting[k])
   const body = item.composite === 'datasets' ? <DatasetsBody enabled={on} /> : item.composite === 'race' ? <RaceBody enabled={on} /> : item.composite === 'merge' ? <MergeBody enabled={on} /> : <TargetsBody keys={keys} enabled={on} />
   const hint = item.setting.hint
+  const shownLabel = label == null ? null : bareLabel(label, rows)
+  const badge = item.experimental || (rows && label != null && shownLabel !== label)
   return (
-    <div className={`tf tf--wide${enabled ? '' : ' tf--off'}`} data-key={first} id={`set-${first}`} role="group" aria-labelledby={`${id}-l`} aria-describedby={ids(!!hint && `${id}-h`, ...notes.map((_, i) => `${id}-n${i}`))}>
+    <div className={`tf tf--wide${rows ? ' tf--row' : ''}${enabled ? '' : ' tf--off'}`} data-key={first} id={`set-${first}`} role="group" aria-labelledby={`${id}-l`} aria-describedby={ids(!!hint && `${id}-h`, ...notes.map((_, i) => `${id}-n${i}`))}>
       <div className="tf__head">
-        <span className="tf__label" id={`${id}-l`}>{label ?? <KeyText k={first} />}</span>
-        {item.experimental && <span className="rz-badge rz-badge--sm tf__exp">Experimental</span>}
-        <InfoButton settingKey={item.setting.key} label={label ?? first} />
-        <YoursMark keys={keys} label={label ?? first} />
+        <span className="tf__label" id={`${id}-l`}>{shownLabel ?? <KeyText k={first} />}</span>
+        {badge && <span className="rz-badge rz-badge--sm tf__exp">Experimental</span>}
+        <InfoButton settingKey={item.setting.key} label={shownLabel ?? first} hint={rows ? hint : undefined} />
+        <YoursMark keys={keys} label={shownLabel ?? first} />
       </div>
       {hint && <Hint id={`${id}-h`} text={hint} top />}
       <div className="tf__ctl">{body}</div>
@@ -303,37 +494,54 @@ function CompositeItem({ item, keys, enabled }: { item: Item; keys: string[]; en
   )
 }
 
-export function ItemView({ item }: { item: Item }) {
+/** `rows`: a tile of All settings (the name without "(experimental)", which a badge says; drawn controls). Guided's cards pass nothing. */
+export function ItemView({ item, rows }: { item: Item; rows?: boolean }) {
   const ctx = useTrain()
   const id = useId()
   const st = itemState(item, ctx.draft, ctx.layout)
   if (!st.shown) return null
-  const keys = item.controls.filter((k) => ctx.draft.fields[k]?.visible !== false && k in ctx.draft.values)
+  // (an "every N" box's own steps-or-epochs choice is one of the item's controls, but drawn beside the box, not as a box)
+  const parts = item.unit ? item.controls.filter((k) => k !== item.unit) : item.controls
+  const keys = parts.filter((k) => ctx.draft.fields[k]?.visible !== false && k in ctx.draft.values)
   const single = keys.length === 1
-  if (item.composite) return <CompositeItem item={item} keys={keys} enabled={st.enabled} />
-  const label = itemLabel(item, ctx.schema, ctx.draft)
+  // its mark, notes and reset are the setting's
+  const unit = single && item.unit && item.unit in ctx.draft.values ? item.unit : null
+  const own = unit ? [...keys, unit] : keys
+  if (item.composite) return <CompositeItem item={item} keys={keys} enabled={st.enabled} rows={rows} />
   const first = keys[0]
+  // one control of several shows and it is not the setting's own (the Model list while the custom path is hidden, a
+  // file's mode while its file box is): the row takes that control's name, not the hidden one's ("Custom path or HF repo id")
+  const lone = single && parts.length > 1 && item.setting.form_key != null && first !== item.setting.form_key ? subLabel(first, ctx) : null
+  const label = lone ?? itemLabel(item, ctx.schema, ctx.draft)
   const kind = controlKind(first, ctx.schema)
   const inline = single && (kind === 'switch' || kind === 'checkbox')
   // the model link takes the whole row: a long address, its Check button and the token box with Save and Remove
   // (the Blocks setting takes the whole row too: its tick boxes follow the text box)
-  const wide = (kind === 'textarea' && single) || item.setting.type === 'list[dict]' || first === 'transformer_link' || (single && first === 'lora_blocks')
+  const curves = !!rows && single && drawsSchedule(ctx, first)
+  const wide = (kind === 'textarea' && single) || item.setting.type === 'list[dict]' || first === 'transformer_link' || (single && first === 'lora_blocks') || curves
   const head = label ?? <KeyText k={first} />
   const plain = typeof head === 'string' ? head : first
-  const marks = keys.flatMap((k) => ctx.marks[k] ?? [])
-  const notes = keys.map((k) => ctx.draft.fields[k]?.note).filter((n, i, a): n is string => !!n && a.indexOf(n) === i)
-  const hint = item.setting.hint
-  // what describes the control: the hint and the notes (a note says why the setting is greyed out)
-  const described = ids(!!hint && `${id}-h`, ...notes.map((_, i) => `${id}-n${i}`))
+  const bare = bareLabel(plain, rows)
+  const badge = item.experimental || (rows && bare !== plain)
+  const marks = own.flatMap((k) => ctx.marks[k] ?? [])
+  const notes = own.map((k) => ctx.draft.fields[k]?.note).filter((n, i, a): n is string => !!n && a.indexOf(n) === i)
+  // (the Model list alone: the setting's hint is the hidden box's, "A custom Hugging Face repo id or local folder...")
+  const hint = lone != null && first in LONE_HINT ? LONE_HINT[first] : item.setting.hint
+  // what cannot be picked now (the server's answer): a switch of its own greys the row out, the reasons print under the controls
+  const blocked = conflictEntries(ctx, keys, !single)
+  const dim = single && blocked.some((e) => e.sw)
+  // what describes the control: the hint and the notes (a note says why the setting is greyed out), and the reasons
+  const described = ids(!!hint && `${id}-h`, ...notes.map((_, i) => `${id}-n${i}`), blocked.length > 0 && `${id}-cx`)
   return (
-    <div className={`tf${wide ? ' tf--wide' : ''}${st.enabled ? '' : ' tf--off'}${inline ? ' tf--inline' : ''}`} data-key={first} id={`set-${first}`} {...(single ? {} : { role: 'group', 'aria-labelledby': `${id}-l`, 'aria-describedby': described })}>
+    <div className={`tf${wide ? ' tf--wide' : ''}${rows ? ' tf--row' : ''}${st.enabled && !dim ? '' : ' tf--off'}${inline ? ' tf--inline' : ''}`} data-key={first} id={`set-${first}`} {...(single ? {} : { role: 'group', 'aria-labelledby': `${id}-l`, 'aria-describedby': described })}>
       <div className="tf__head">
-        <span className="tf__label" id={`${id}-l`}>{head}</span>
-        {item.experimental && <span className="rz-badge rz-badge--sm tf__exp">Experimental</span>}
-        <InfoButton settingKey={item.setting.key} label={plain} />
-        <YoursMark keys={keys} label={plain} />
-        {inline && <span className="tf__inline"><ControlView k={first} label={plain} describedBy={described} /></span>}
+        <span className="tf__label" id={`${id}-l`}>{typeof head === 'string' ? bareLabel(head, rows) : head}</span>
+        {badge && <span className="rz-badge rz-badge--sm tf__exp">Experimental</span>}
+        <InfoButton settingKey={item.setting.key} label={bare} hint={rows ? hint : undefined} />
+        <YoursMark keys={own} label={bare} />
+        {inline && !rows && <span className="tf__inline"><ControlView k={first} label={plain} describedBy={described} /></span>}
       </div>
+      {inline && rows && <div className="tf__ctl tf__ctl--inline"><ControlView k={first} label={bare} describedBy={described} /></div>}
       {!inline && (
         <div className={`tf__ctl${single ? '' : ' tf__ctl--multi'}`}>
           {keys.map((k) => (
@@ -344,7 +552,14 @@ export function ItemView({ item }: { item: Item }) {
                   <InfoButton settingKey={ctx.schema?.settings.find((s) => s.key === k || s.form_key === k)?.key ?? item.setting.key} label={subLabel(k, ctx) ?? k} />
                 </span>
               )}
-              <ControlView k={k} label={single ? plain : subLabel(k, ctx) ?? k} describedBy={single ? described : undefined} />
+              {unit ? (
+                <div className="tf-every">
+                  <ControlView k={k} label={bare} describedBy={described} drawn={rows} />
+                  <UnitToggle k={unit} of={bare} disabled={!st.enabled} />
+                </div>
+              ) : (
+                <ControlView k={k} label={single ? bare : subLabel(k, ctx) ?? k} describedBy={single ? described : undefined} drawn={rows} />
+              )}
             </div>
           ))}
           {single && first === 'lora_blocks' && <BlockPicker k={first} disabled={!st.enabled || ctx.draft.fields[first]?.enabled === false || !!ctx.resetting[first]} />}
@@ -352,6 +567,7 @@ export function ItemView({ item }: { item: Item }) {
       )}
       {hint && <Hint id={`${id}-h`} text={hint} />}
       <Notes id={id} notes={notes} marks={marks} />
+      <ConflictLines id={`${id}-cx`} entries={blocked} />
     </div>
   )
 }

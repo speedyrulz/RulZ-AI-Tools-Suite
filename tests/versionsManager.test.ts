@@ -241,11 +241,33 @@ describe('the App branches workflow', () => {
     expect(tags.sort()).toEqual(sourceApps.map((a) => `${a.tagPrefix}*`).sort())
   })
 
+  it('is started by auto-tag.yml too, for the tags of the source apps only (its tags start no push run)', () => {
+    const auto = readFileSync(join(root, '.github', 'workflows', 'auto-tag.yml'), 'utf8').replace(/\r\n/g, '\n')
+    expect(auto).toContain('grep -qE ":${tag%-v*}-v\\s*$" .github/workflows/app-branches.yml')
+    const loopEnd = auto.indexOf('done < "$RUNNER_TEMP/new.txt"')
+    expect(loopEnd).toBeGreaterThan(0)
+    expect(auto.indexOf('gh workflow run app-branches.yml --ref main')).toBeGreaterThan(loopEnd)
+    // that grep, for a tag of every app in the catalog
+    const found = CATALOG.filter((a) => new RegExp(`:${`${a.tagPrefix}1.2.3`.replace(/-v[^-]*$/, '')}-v\\s*$`, 'm').test(yml))
+    expect(found.map((a) => a.id).sort()).toEqual(sourceApps.map((a) => a.id).sort())
+  })
+
+  it('comes from an auto-tag.yml run no other merge can cancel (its queue is per merge)', () => {
+    const auto = readFileSync(join(root, '.github', 'workflows', 'auto-tag.yml'), 'utf8').replace(/\r\n/g, '\n')
+    expect(auto).toContain('\nconcurrency:\n  group: auto-tag-${{ inputs.after || github.sha }}\n  cancel-in-progress: false\n')
+  })
+
   it('always splits main\'s latest commit, also on a tag run (never the tag\'s own commit)', () => {
     expect(yml).not.toContain('ref_type')
     expect(yml).toContain('git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main')
-    expect(yml).toContain('git subtree split --prefix="apps/$dir" refs/remotes/origin/main')
+    expect(yml).toContain('git subtree split $joins --prefix="apps/$dir" refs/remotes/origin/main')
     expect(yml).not.toMatch(/subtree split[^\n]*HEAD/)
+  })
+
+  it('splits the squashed quantization-optimizer import without following its join, and only that app', () => {
+    // its squash commit names a commit of the private repository, which a split that follows joins can't find
+    expect(yml).toContain('if [ "$id" = quantization-optimizer ]; then joins=--ignore-joins; fi')
+    expect(yml.match(/--ignore-joins/g)).toHaveLength(1)
   })
 
   it('names source tags as the app does: the final v of the prefix becomes src-v', () => {

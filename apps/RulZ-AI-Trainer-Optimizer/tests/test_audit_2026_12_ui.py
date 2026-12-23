@@ -580,9 +580,9 @@ def test_b15_runs_queue_checks_dataset_folders_off_the_event_loop(env):
     threads = []
     original = runs_page.run_datasets
 
-    def spy(cfg):
+    def spy(*args):
         threads.append(threading.get_ident())
-        return original(cfg)
+        return original(*args)
 
     env.monkeypatch.setattr(runs_page, 'run_datasets', spy)
     env.monkeypatch.setattr(bridge, 'queue_vast', lambda *a: (True, 'queued'))

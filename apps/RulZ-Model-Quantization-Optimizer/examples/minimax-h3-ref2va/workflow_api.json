@@ -1,0 +1,21 @@
+{
+  "1": { "class_type": "UNETLoader", "_meta": { "title": "Diffusion model (mqo swaps the file name)" },
+         "inputs": { "unet_name": "minimax_h3_ref2va_pruned_bf16.safetensors", "weight_dtype": "default" } },
+  "2": { "class_type": "CLIPLoader", "_meta": { "title": "Text encoder" },
+         "inputs": { "clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors", "type": "minimax", "device": "default" } },
+  "3": { "class_type": "VAELoader", "_meta": { "title": "Video VAE (encodes the reference image)" },
+         "inputs": { "vae_name": "minimax_h3_sol_vae_int8_convrot.safetensors" } },
+  "4": { "class_type": "LoadImage", "_meta": { "title": "Reference image (job input_files)" },
+         "inputs": { "image": "reference.png" } },
+  "5": { "class_type": "MiniMaxH3ReferenceToVideo", "_meta": { "title": "Prompt (mqo swaps the text)" },
+         "inputs": { "clip": ["2", 0], "vae": ["3", 0], "prompt": "the fox from <Picture 1> looks around", "width": 832, "height": 480,
+                     "length": 124, "ref_image_size": "match", "ref_images.ref_image_0": ["4", 0] } },
+  "6": { "class_type": "BasicGuider", "inputs": { "model": ["1", 0], "conditioning": ["5", 0] } },
+  "7": { "class_type": "KSamplerSelect", "inputs": { "sampler_name": "er_sde" } },
+  "8": { "class_type": "BasicScheduler", "inputs": { "model": ["1", 0], "scheduler": "simple", "steps": 8, "denoise": 1.0 } },
+  "9": { "class_type": "RandomNoise", "inputs": { "noise_seed": 1 } },
+  "10": { "class_type": "SamplerCustomAdvanced",
+          "inputs": { "noise": ["9", 0], "guider": ["6", 0], "sampler": ["7", 0], "sigmas": ["8", 0], "latent_image": ["5", 1] } },
+  "11": { "class_type": "PreviewAny", "_meta": { "title": "Output node only: mqo needs the sampling, not a decoded video" },
+          "inputs": { "source": ["10", 0] } }
+}

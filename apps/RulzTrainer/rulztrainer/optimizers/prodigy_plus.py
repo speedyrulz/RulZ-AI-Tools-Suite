@@ -24,6 +24,7 @@ trainer calls eval() before every save, preview and probe (the average goes into
 (Trainer._averaged; training resumes on y, which the training state holds).
 """
 import logging
+import math
 
 import torch
 from statistics import harmonic_mean
@@ -69,6 +70,9 @@ class CoreOptimiser(torch.optim.Optimizer):
         if kwargs['use_cautious'] and kwargs['use_grams']:
             self.log(f"'use_grams' has been disabled (mutually exclusive with 'use_cautious').")
             kwargs['use_grams'] = False
+
+        if kwargs.get('orthograd_per_row') and not kwargs['use_orthograd']:
+            self.log(f"'orthograd_per_row' does nothing without 'use_orthograd'.")
 
         if kwargs['use_focus']:
             if kwargs['factored']:
@@ -148,9 +152,11 @@ class CoreOptimiser(torch.optim.Optimizer):
         return numerator, denom
 
     # Implementation from: https://github.com/LucasPrietoAl/grokking-at-the-edge-of-numerical-stability/blob/main/orthograd.py
-    def orthograd_(self, p, grad):
-        if p.norm(2) <= 1e-30:
-            return grad
+    # RulZ: no `p.norm(2) <= 1e-30` early return (it made the GPU wait for the CPU on every tensor at every step). A
+    # zero weight still leaves the gradient as it was: its projection is 0 / 1e-30 = 0.
+    def orthograd_(self, p, grad, per_row=False):
+        if per_row and p.ndim >= 2:
+            return self.orthograd_per_row_(p, grad)
 
         G_shape = grad.shape
         w = p.view(-1)
@@ -162,6 +168,22 @@ class CoreOptimiser(torch.optim.Optimizer):
         g_orth_scaled = g_orth.mul_(g_norm / g_orth.norm(2).add(1e-30))
 
         return g_orth_scaled.view(G_shape)
+
+    # RulZ: OrthoGrad one row at a time (adv_optm 2.6.7's per_row_ortho_project, via OneTrainer #1813): each row of the
+    # update is made orthogonal to the same row of the weight and keeps that row's own length. The whole-tensor version
+    # above lets one big row decide the projection for all of them. Its author suggests it for OFT and embeddings.
+    def orthograd_per_row_(self, p, grad):
+        G_shape = grad.shape
+        w = p.reshape(p.shape[0], -1)
+        g = grad.view(grad.shape[0], -1)
+        norm_lb = 1 / math.sqrt(g.shape[1])  # (adv_optm's floor: a row with next to no length is left unscaled)
+
+        target_norm = g.norm(2, dim=1, keepdim=True).clamp_min_(norm_lb)
+        proj = (w * g).sum(dim=1, keepdim=True) / (w * w).sum(dim=1, keepdim=True).add_(1e-30)
+        g.addcmul_(proj, w, value=-1.0)
+        g.mul_(target_norm / g.norm(2, dim=1, keepdim=True).clamp_min_(norm_lb))
+
+        return g.view(G_shape)
 
     # Implementation by Nerogar. From: https://github.com/pytorch/pytorch/issues/120376#issuecomment-1974828905
     def copy_stochastic_(self, target, source):
@@ -730,6 +752,10 @@ class ProdigyPlusScheduleFree(CoreOptimiser):
             weight direction, as described in "Grokking at the Edge of Numerical Stability" (https://arxiv.org/pdf/2501.04697).
             Can help prevent overfitting and improve generalisation.
             (default: False)
+        orthograd_per_row (boolean):
+            RulZ. With use_orthograd, project each row of a weight matrix on its own (adv_optm's 'per_row' mode)
+            instead of the whole tensor at once; a 1D tensor is still done whole.
+            (default: False)
         use_focus (boolean):
             Experimental. Modifies the update step to better handle noise at large step sizes. From 
             "FOCUS: First-Order Concentrated Update Scheme" (https://arxiv.org/abs/2501.12243). This method is
@@ -759,6 +785,7 @@ class ProdigyPlusScheduleFree(CoreOptimiser):
                  use_grams=False,
                  use_adopt=False,
                  use_orthograd=False,
+                 orthograd_per_row=False,
                  use_focus=False):
 
         super().__init__(params=params, lr=lr,
@@ -784,6 +811,7 @@ class ProdigyPlusScheduleFree(CoreOptimiser):
                         use_grams=use_grams,
                         use_adopt=use_adopt,
                         use_orthograd=use_orthograd,
+                        orthograd_per_row=orthograd_per_row,
                         use_focus=use_focus)
 
     @torch.no_grad()
@@ -918,7 +946,7 @@ class ProdigyPlusScheduleFree(CoreOptimiser):
 
         if update is not None:
             if group['use_orthograd']:
-                update = self.orthograd_(y, update)
+                update = self.orthograd_(y, update, group.get('orthograd_per_row', False))
 
             if group['use_stableadamw']:
                 update = self.rms_clip_(update)
@@ -976,7 +1004,7 @@ class ProdigyPlusScheduleFree(CoreOptimiser):
 
         if update is not None:
             if group['use_orthograd']:
-                update = self.orthograd_(z, update)
+                update = self.orthograd_(z, update, group.get('orthograd_per_row', False))
 
             if group['use_stableadamw']:
                 update = self.rms_clip_(update)

@@ -3,7 +3,7 @@
 Run once by the owner: python -m posematch.modelfiles [--models-dir DIR] [--engine ...]
 [--check] [--from DIR] [--yes]. The built app reaches the same code as `posematch.exe
 setup-models`. Standard library only; the engine modules are imported just for their constants
-(they import no torch, onnxruntime or rtmlib at module level).
+and the file hash (they import no torch, onnxruntime or rtmlib at module level).
 
 Files: the NLF-L TorchScript model, the RTMW3D-x pose model, and the person detector, which is
 downloaded as a zip and unpacked (one member, by its exact name). Every file is checked for exact
@@ -21,7 +21,6 @@ import errno
 import hashlib
 import http.client
 import os
-import shutil
 import socket
 import sys
 import time
@@ -31,7 +30,7 @@ import urllib.request
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import BinaryIO, Callable, Optional, Sequence
+from typing import BinaryIO, Optional, Sequence
 
 from posematch.engine import nlf, rtmw3d
 
@@ -119,12 +118,7 @@ def _out(text: str = "") -> None:
 # ---------------------------------------------------------------------------------- checking
 
 
-def _sha256_of(path: Path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        while chunk := f.read(_CHUNK):
-            h.update(chunk)
-    return h.hexdigest()
+_sha256_of = rtmw3d._sha256_file
 
 
 def inspect_file(path: Path, size: int, sha256: str) -> tuple[str, str]:
@@ -287,13 +281,27 @@ def _open_url(url: str):
     return opener.open(req, timeout=_TIMEOUT)
 
 
+class _NetworkReader:
+    """A reply whose read errors are URLErrors, so that a broken connection (a TLS error, no route
+    to the host) is not taken for a disk error of the file being written."""
+
+    def __init__(self, resp) -> None:
+        self._resp = resp
+
+    def read(self, n: int) -> bytes:
+        try:
+            return self._resp.read(n)
+        except OSError as exc:
+            raise urllib.error.URLError(exc) from exc
+
+
 def download_to_part(url: str, part: Path, size: int, sha256: str, label: str) -> None:
     """Download url to part and verify it. A few retries for connection errors; each restarts."""
     last = "unknown error"
     for attempt in range(1, _RETRIES + 1):
         try:
             with _open_url(url) as resp:
-                _stream_to_part(resp, part, size, sha256, label, label)
+                _stream_to_part(_NetworkReader(resp), part, size, sha256, label, label)
             return
         except urllib.error.HTTPError as exc:
             if 400 <= exc.code < 500:
@@ -542,9 +550,7 @@ def _run(models: Path, engine: str, check: bool, from_dir: Optional[Path], yes: 
 def _summary(items: list[Item], models: Path) -> None:
     _out("")
     _out("Summary:")
-    for it in items:
-        state, detail = _inspect_cached(models / it.rel, it.size, it.sha256)
-        _out(f"  {state:8s} {it.rel}" + (f"  ({detail})" if detail else ""))
+    _print_status(items, _check(models, items))
 
 
 def _parser() -> argparse.ArgumentParser:

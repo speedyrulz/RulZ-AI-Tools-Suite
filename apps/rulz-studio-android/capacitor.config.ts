@@ -2,7 +2,7 @@ import type { CapacitorConfig } from '@capacitor/cli'
 
 const config: CapacitorConfig = {
   appId: 'com.rulz.studio.android',
-  appName: 'RulZ Studio',
+  appName: 'RulZ Render',
   webDir: 'dist',
   // The app connects to the computer with ws:// over Tailscale (which encrypts it), so the page itself is
   // served over http to keep that from counting as mixed content.

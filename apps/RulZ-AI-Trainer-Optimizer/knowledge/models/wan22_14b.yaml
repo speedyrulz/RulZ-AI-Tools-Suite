@@ -2,7 +2,7 @@
 id: wan22_14b
 name: Wan 2.2 T2V-A14B
 kind: video
-updated: 2026-12-12
+updated: 2026-12-19
 summary: >-
   Wan 2.2 T2V-A14B is Wan-AI's two-expert 14B text-to-video model (a high-noise expert and a low-noise expert,
   switched at noise level 0.875) supported for LoRAs on stills and clips. It has never been run on the real models
@@ -26,7 +26,7 @@ facts:
   - text: "Wan 2.2 A14B refuses block swap, compile, kept blocks, model split, data parallel, races, remote render, async probes, EMA, fine-tune, region weights/watch/steer/sweeps, held-out photos, identity loss and alignment, attention localization, training maps, Keel face gain, keel_fb/keel3_fb/hull, LoRA Isolation, block audit, activation offload, self-training, region and identity features, reward steps and text-embedder training; Test LoRAs, soup, post-hoc EMA and the noise check do not take A14B LoRAs yet."
     confidence: DOC
     sources: [trainer_wan14b]
-  - text: "Timestep sampling, shift and sigma bounds are ignored for Wan 2.2 A14B (noise levels are drawn uniformly inside each expert's range; the run logs it). Keel and Automagic 4 keep a separate sensitivity reference per expert and each expert's first step only measures (effect on likeness unmeasured); adamw8bit is ai-toolkit's documented choice."
+  - text: "Timestep sampling, shift and sigma bounds are ignored for Wan 2.2 A14B (noise levels are drawn uniformly inside each expert's range; the run logs it). Automagic 5 and Keel5 are allowed: each expert's adapter is in groups of its own, so their adapted rates stay apart (effect on likeness unmeasured; Automagic 4 and the first Keel were removed in 4.159.0); adamw8bit is ai-toolkit's documented choice."
     confidence: DOC
     sources: [ai_toolkit, trainer_wan14b]
   - text: "In files mode give both expert files or neither (the untrained expert still renders its half of each sample). The diffusers experts are fp32 on disk, about 57 GB each. Resume checks each expert's content fingerprint: a state moves between this PC and vast.ai, but another expert file is refused even with resume_force."
@@ -53,12 +53,24 @@ facts:
   - text: "Training loss is meaningless for Wan; use held-out validation. Training on a distilled or merged model removes its distillation. One developer of his own training scripts, not measured here."
     confidence: REP
     sources: [wan_dev_2025_12]
+  - text: "Timesteps: five or more users recommend sigmoid for people on Wan 2.2 (shift gives better motion, sigmoid better likeness); a Wan 2.1 recipe with balanced timesteps gave a caricature on Wan 2.2 until about 8,500 steps, then overfit and bled. RulZ AI Trainer ignores timestep sampling for A14B and draws evenly inside each expert's range, which nobody compared. Community reports, not measured here."
+    confidence: CONF
+    sources: [wan_char_2026_06]
+  - text: "Experts: one user trained about 30 Wan 2.2 LoRAs on the low-noise expert only and all had the right body; another found low-noise-only lost the person's body shape; a third saw a run switched to low-noise only pick up finer face details at once. The low-noise expert carries face and detail, the high-noise one layout and build. Community reports, not measured here."
+    confidence: DISP
+    sources: [wan_char_2026_06]
+  - text: "Rate, rank and size: 1e-4 at rank 32 is the most common; one trainer keeps character rates below 5e-5 and never above 8e-5 for identity quality; ranks 64 and 128 were also used. Likeness learns fast at low resolution, but an identity LoRA trained only at low resolution looked generic at higher render sizes. Caption everything that is not the character. Community reports, not measured here."
+    confidence: REP
+    sources: [wan_char_2026_06]
+  - text: "Full fine-tune: nobody reported one on Wan 2.2 5B or A14B (a question about it in AI Toolkit went unanswered). The author of a Wan 1.3B full fine-tune says it needs a lot of data to avoid collapse, an EMA of the weights is crucial (live checkpoints jump around), and a high-rank LoRA on attention plus MLP comes close; start with a LoRA. Community reports, not measured here."
+    confidence: REP
+    sources: [wan_ft_2026_06]
 base:
   network_type: {value: lora, why: "An untested character LoRA starting point.", confidence: GUESS, sources: [ai_toolkit]}
   lora_rank: {value: 32, why: "ai-toolkit's Wan 2.2 A14B example default; untested for character likeness here.", confidence: DOC, sources: [ai_toolkit]}
   lora_alpha: {value: 32.0, why: "ai-toolkit's Wan 2.2 A14B example default (equals rank); untested here.", confidence: DOC, sources: [ai_toolkit]}
   learning_rate: {value: 1.0e-4, why: "ai-toolkit's Wan 2.2 A14B example default; untested for character likeness here.", confidence: DOC, sources: [ai_toolkit]}
-  optimizer: {value: adamw8bit, why: "ai-toolkit's documented choice for Wan 2.2 A14B. Keel is allowed and keeps a sensitivity reference per expert (each expert's first step only measures), but is untested on A14B.", confidence: GUESS, sources: [ai_toolkit, trainer_wan14b]}
+  optimizer: {value: adamw8bit, why: "ai-toolkit's documented choice for Wan 2.2 A14B. Keel5 is allowed and each expert's adapter is in groups of its own, so its adapted rates stay apart, but it is untested on A14B.", confidence: GUESS, sources: [ai_toolkit, trainer_wan14b]}
   wan_experts: {value: both, why: "Trains a LoRA for both the high-noise and low-noise experts, alternating.", confidence: DOC, sources: [ai_toolkit, trainer_wan14b]}
   expert_switch_every: {value: 10, why: "ai-toolkit's default: 10 optimizer steps on one expert before switching to the other.", confidence: DOC, sources: [ai_toolkit, trainer_wan14b]}
   resolutions: {value: [0.25], why: "512 squared pixels (multiples of 16), matching ai-toolkit's example; untested here.", confidence: DOC, sources: [ai_toolkit, trainer_wan14b]}
@@ -94,6 +106,7 @@ flaws: []
 open_questions:
   - "What rank, learning rate, resolution and total step count (split across both experts) produce good character likeness?"
   - "How does training both experts compare with training only the high-noise or low-noise expert for character identity?"
+  - "Whether the even draw inside each expert's range costs likeness compared with the sigmoid draw users prefer for people."
 sources:
   wan_official:
     kind: official
@@ -136,3 +149,17 @@ sources:
     people: 1
     url: null
     note: "Training loss is meaningless, use held-out validation; training on a distilled or merged model removes the distillation (2025-12 and 2026-02)."
+  wan_char_2026_06:
+    kind: community
+    where: "AI Toolkit Discord #training and banodoco Discord #wan_training"
+    date: "2026-06"
+    people: 9
+    url: null
+    note: "Wan 2.2 A14B characters from 2025-12 to 2026-07: sigmoid timesteps for people (five or more), shift for motion; a balanced-timestep run a caricature until 8,500 steps; 1-3k steps for likeness; low-noise-only training kept face and detail (one, about 30 LoRAs) vs lost body shape (another); identity rates 5e-5 to 8e-5 for one trainer; low-resolution-only identity LoRAs looked generic at high resolution; caption everything that is not the character. No TI2V-5B character posts."
+  wan_ft_2026_06:
+    kind: community
+    where: "banodoco Discord #wan_training and AI Toolkit Discord #training"
+    date: "2026-06"
+    people: 3
+    url: null
+    note: "No Wan 2.2 5B or A14B full fine-tune reported (2025-12 to 2026-08); a Wan 1.3B full fine-tune author: EMA crucial, needs a lot of data, start with a high-rank attention plus MLP LoRA; training on a distilled merge removes the distillation with steps and rate."

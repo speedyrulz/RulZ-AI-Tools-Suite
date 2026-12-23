@@ -1,5 +1,5 @@
 import { Undo2 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { MAX_INSTRUCTION_CHARS as MAX_CHARS } from '@shared/defaults'
 import type { TaskRecord } from '@shared/types'
 import { cn } from '../lib/format'
@@ -13,19 +13,67 @@ const when = (ts: number): string => {
   return d.toDateString() === new Date().toDateString() ? `Today, ${time}` : `${d.toLocaleDateString([], { day: 'numeric', month: 'short' })}, ${time}`
 }
 
+/** For the closed sheet: it stays mounted, and the tasks change with every piece of output. */
+const NO_TASKS: TaskRecord[] = []
+
+/** Memoized: a running command changes its own task many times a second, and the other rows' dates take long to write out. */
+const HistoryRow = memo(function HistoryRow({ task: t, running, onPick, onGoBack }: { task: TaskRecord; running: boolean; onPick: (id: string) => void; onGoBack: (task: TaskRecord) => void }) {
+  const canGoBack = !running && !t.undone && !!t.snapshot && t.outcome !== 'running'
+  return (
+    <div className="border-b border-border px-2 py-3 last:border-0">
+      <button
+        className="w-full text-left"
+        onClick={() => onPick(t.id)}
+      >
+        <span className={cn('block text-[15px]', t.undone && 'text-muted line-through')}>{t.title}</span>
+        <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[12px] text-faint">
+          {when(t.startedAt)}
+          {t.files.length > 0 && <span>· {t.files.length === 1 ? '1 file changed' : `${t.files.length} files changed`}</span>}
+          {t.undone && <Badge>Undone</Badge>}
+          {!t.undone && t.outcome === 'running' && <Badge tone="accent">Working now</Badge>}
+          {!t.undone && t.outcome === 'stopped' && <Badge tone="warn">Stopped</Badge>}
+          {!t.undone && t.outcome === 'error' && <Badge tone="danger">Didn’t finish</Badge>}
+        </span>
+      </button>
+      {!t.undone && (
+        <Button size="sm" className="mt-2" disabled={!canGoBack} onClick={() => onGoBack(t)}>
+          <Undo2 size={14} /> Go back to before this
+        </Button>
+      )}
+    </div>
+  )
+})
+
 /** Every task in the project, newest first, with "Go back to before this" on each. */
 export function HistorySheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
-  const tasks = useWorkspace((s) => s.tasks)
+  const tasks = useWorkspace((s) => (open ? s.tasks : NO_TASKS))
   const running = useWorkspace((s) => s.running)
   const undo = useWorkspace((s) => s.undo)
   const selectTask = useWorkspace((s) => s.selectTask)
   const setTab = useUi((s) => s.setTab)
+  const close = useRef(onOpenChange)
+  close.current = onOpenChange
+  const pick = useMemo(
+    () => (id: string) => {
+      const last = useWorkspace.getState().tasks.at(-1)
+      selectTask(id === last?.id ? null : id)
+      setTab('steps')
+      close.current(false)
+    },
+    [selectTask, setTab]
+  )
   const [confirm, setConfirm] = useState<TaskRecord | null>(null)
   useEffect(() => {
     if (!open) setConfirm(null)
   }, [open])
 
-  if (confirm) {
+  // The task may be undone or gone by now (another project opened on the computer): back to the list then.
+  const stale = !!confirm && !tasks.some((t) => t.id === confirm.id && !t.undone)
+  useEffect(() => {
+    if (stale) setConfirm(null)
+  }, [stale])
+
+  if (confirm && !stale) {
     const undone = tasksUndoneBy(tasks, confirm)
     return (
       <Sheet
@@ -73,36 +121,9 @@ export function HistorySheet({ open, onOpenChange }: { open: boolean; onOpenChan
     <Sheet open={open} onOpenChange={onOpenChange} full title="History" description="Every task in this project, newest first. You can put the project back to how it was before any of them.">
       <div className="px-2 pb-4">
         {tasks.length === 0 && <p className="px-3 py-4 text-sm text-faint">No tasks yet. Each task you give me will show up here.</p>}
-        {[...tasks].reverse().map((t) => {
-          const canGoBack = !running && !t.undone && !!t.snapshot && t.outcome !== 'running'
-          return (
-            <div key={t.id} className="border-b border-border px-2 py-3 last:border-0">
-              <button
-                className="w-full text-left"
-                onClick={() => {
-                  selectTask(t.id === tasks[tasks.length - 1].id ? null : t.id)
-                  setTab('steps')
-                  onOpenChange(false)
-                }}
-              >
-                <span className={cn('block text-[15px]', t.undone && 'text-muted line-through')}>{t.title}</span>
-                <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[12px] text-faint">
-                  {when(t.startedAt)}
-                  {t.files.length > 0 && <span>· {t.files.length === 1 ? '1 file changed' : `${t.files.length} files changed`}</span>}
-                  {t.undone && <Badge>Undone</Badge>}
-                  {!t.undone && t.outcome === 'running' && <Badge tone="accent">Working now</Badge>}
-                  {!t.undone && t.outcome === 'stopped' && <Badge tone="warn">Stopped</Badge>}
-                  {!t.undone && t.outcome === 'error' && <Badge tone="danger">Didn’t finish</Badge>}
-                </span>
-              </button>
-              {!t.undone && (
-                <Button size="sm" className="mt-2" disabled={!canGoBack} onClick={() => setConfirm(t)}>
-                  <Undo2 size={14} /> Go back to before this
-                </Button>
-              )}
-            </div>
-          )
-        })}
+        {[...tasks].reverse().map((t) => (
+          <HistoryRow key={t.id} task={t} running={running} onPick={pick} onGoBack={setConfirm} />
+        ))}
       </div>
     </Sheet>
   )
@@ -116,8 +137,15 @@ export function NotesSheet({ open, onOpenChange }: { open: boolean; onOpenChange
   // Fill the box from the saved notes only when the sheet opens: a change on the computer while typing must not wipe the text.
   const latest = useRef(memory)
   latest.current = memory
+  // The project the box was filled for: the computer can switch to another one while this is open.
+  const path = useWorkspace((s) => s.project?.path)
+  const latestPath = useRef(path)
+  latestPath.current = path
+  const typedFor = useRef(path)
   useEffect(() => {
-    if (open) setText(latest.current)
+    if (!open) return
+    setText(latest.current)
+    typedFor.current = latestPath.current
   }, [open])
 
   return (
@@ -132,7 +160,7 @@ export function NotesSheet({ open, onOpenChange }: { open: boolean; onOpenChange
           <Button
             variant="primary"
             onClick={async () => {
-              if (await setMemory(text)) onOpenChange(false)
+              if (await setMemory(text, typedFor.current)) onOpenChange(false)
             }}
           >
             Save

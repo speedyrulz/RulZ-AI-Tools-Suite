@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 from importlib import import_module
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
-from ..core.stage import Family
+if TYPE_CHECKING:
+    from ..core.stage import Family
 
-FAMILIES: dict[str, Callable[..., Family]] = {}
+FAMILIES: dict[str, "Callable[..., Family]"] = {}
 
 
 def _acestep15(*args: Any, **kwargs: Any) -> Family:
@@ -21,6 +22,20 @@ def _stableaudio3(*args: Any, **kwargs: Any) -> Family:
 
 
 FAMILIES["stableaudio3"] = _stableaudio3
+
+
+def _yue2(*args: Any, **kwargs: Any) -> Family:
+    return import_module(".yue2.family", __name__).YuE2Family(*args, **kwargs)
+
+
+FAMILIES["yue2"] = _yue2
+
+
+def _heartmula(*args: Any, **kwargs: Any) -> Family:
+    return import_module(".heartmula.family", __name__).HeartMuLaFamily(*args, **kwargs)
+
+
+FAMILIES["heartmula"] = _heartmula
 
 
 def family_module(name: str):

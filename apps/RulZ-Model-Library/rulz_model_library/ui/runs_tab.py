@@ -23,7 +23,7 @@ from nicegui import app, background_tasks, run, ui
 
 from .. import previews
 from .actions import BUSY_TEXT, ActionDialogs
-from .common import fmt_date, fmt_size, notify_error
+from .common import fmt_date, fmt_size, in_slot, notify_error
 
 log = logging.getLogger(__name__)
 
@@ -138,13 +138,15 @@ class RunsTab:
         self.extra: dict[str, set[str]] = {}  # run id -> copies found elsewhere the user ticked to move too
         self._known: dict[str, set[str]] = {}  # run id -> keys of its files when the ticks were last merged
         self.busy = False
-        self.loaded = False
         self._box: Any = None
         self._summary: Any = None
         self._buttons: dict[str, Any] = {}
         self._counts: dict[str, Any] = {}
-        self._sig: Any = None
+        self._tips: dict[str, Any] = {}  # run id -> the tooltip of its button
         self._token = 0
+        self._drawn = False
+        self._reading = False
+        self._again: bool | None = None  # asked again during a read (True: with force)
 
     def build(self) -> None:
         with ui.column().classes('w-full gap-3'):
@@ -168,7 +170,22 @@ class RunsTab:
         """Read the runs in the background (runs_view reads the index and the pictures), then draw them."""
         if self._box is None:
             return
-        background_tasks.create(self.refresh_async(force), name='runs-refresh')
+        if self._reading:  # one read at a time: it looks into the run folders
+            self._again = bool(self._again) or force
+            return
+        self._reading = True
+        background_tasks.create(self._read(force), name='runs-refresh')
+
+    async def _read(self, force: bool) -> None:
+        try:
+            while True:
+                self._again = None
+                await self.refresh_async(force)
+                if self._again is None:
+                    return
+                force = self._again
+        finally:
+            self._reading = False
 
     async def refresh_async(self, force: bool = False) -> None:
         self._token += 1
@@ -176,14 +193,14 @@ class RunsTab:
         try:
             runs = await run.io_bound(self.library.runs_view)
         except Exception as exc:
-            notify_error(f'Could not read the runs: {exc}')
+            with in_slot(self._box):
+                notify_error(f'Could not read the runs: {exc}')
             return
         if token != self._token:
             return
         runs = list(runs or [])
         RUN_PICTURES.set_from_runs(runs)
-        self.loaded = True
-        if not force and runs == self.runs:
+        if not force and self._drawn and runs == self.runs:
             return
         self.runs = copy.deepcopy(runs)
         self._merge_ticks()
@@ -214,6 +231,7 @@ class RunsTab:
         if self._summary is not None:
             self._summary.set_text(f'{len(self.runs):,} run{"" if len(self.runs) == 1 else "s"} · '
                                    f'{n_files:,} file{"" if n_files == 1 else "s"}')
+        self._drawn = True
         self._buttons, self._counts = {}, {}
         self._box.clear()
         with self._box:
@@ -249,6 +267,8 @@ class RunsTab:
                 self._buttons[rid] = ui.button('Move the others to Holding', icon='inventory', color=None,
                                                on_click=lambda _=None, run_id=rid: self._move_others(run_id)) \
                     .props('outline dense no-caps')
+                with self._buttons[rid]:
+                    self._tips[rid] = ui.tooltip('')
         self._update_run(rid)
 
     def _render_file(self, rid: str, f: dict[str, Any]) -> None:
@@ -330,7 +350,9 @@ class RunsTab:
                 btn.enable()
             else:
                 btn.disable()
-            btn.tooltip(BUSY_TEXT if self.busy else ('' if keeps_one else NO_RUN_FOLDER_FILE + '.'))
+            why = BUSY_TEXT if self.busy else ('' if keeps_one else NO_RUN_FOLDER_FILE + '.')
+            self._tips[rid].set_text(why)  # one tooltip, changed: Element.tooltip() would add another each time
+            self._tips[rid].set_visibility(bool(why))
 
     def _move_others(self, rid: str) -> None:
         if not self._kept_now(rid):  # the same rule as the button: at least one run-folder file stays

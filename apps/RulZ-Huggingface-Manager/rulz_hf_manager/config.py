@@ -12,6 +12,8 @@ from pathlib import Path
 
 from .platform_utils import IS_WINDOWS, config_dir, default_download_dir
 
+LOOKS = ('old', 'new')  # the values of Settings.ui
+
 
 @dataclass
 class Settings:
@@ -19,6 +21,7 @@ class Settings:
     download_dir: str = ''
     dark_mode: str = 'dark'  # 'dark' | 'light' ('auto', from older versions, follows the system)
     look_chosen: bool = False  # False until the first-start "Choose your look" dialog was answered
+    ui: str = 'old'  # 'old' | 'new': the new look (1.14.0 preview). Left out of the file while it is 'old'
     show_hidden: bool = True
     repo_dates: bool = True  # fill in each repo file's "Updated" date after the list shows (one more listing)
     page_size: int = 100
@@ -32,6 +35,7 @@ class Settings:
     vast_conn: dict = field(default_factory=dict)  # the attached instance (see vast.Conn)
     vast_recent_dests: list[str] = field(default_factory=list)
     vast_layout: str = 'keep'
+    vast_cache_dest: str = ''  # the user's own folder for the cache layout, when the last one went there
 
     def effective_download_dir(self) -> Path:
         return Path(self.download_dir).expanduser() if self.download_dir else default_download_dir()
@@ -85,18 +89,20 @@ def _load() -> Settings:
     if not path.exists():
         return Settings()
     global _unread
-    text = None
+    raw = None
     for attempt in range(3):  # a virus scanner may hold the file for a moment
         try:
-            text = path.read_text(encoding='utf-8-sig')  # -sig: a file once saved by Notepad starts with a BOM
+            raw = path.read_bytes()
             break
         except OSError:
             time.sleep(0.2 * (attempt + 1))
-    if text is None:
+    if raw is None:
         _unread = True  # save() keeps this file aside before writing over it
         return Settings()
     try:
-        data = json.loads(text)
+        # Bytes: json finds out UTF-8 (with or without Notepad's BOM) and UTF-16 (PowerShell) itself. Any other
+        # encoding raises UnicodeDecodeError, a ValueError: a damaged file like any other.
+        data = json.loads(raw)
         if not isinstance(data, dict):
             raise ValueError('not a JSON object')
     except ValueError:
@@ -113,6 +119,8 @@ def _load() -> Settings:
     for k, v in data.items():
         if k in known and isinstance(v, type(getattr(defaults, k))):  # a wrong type falls back to the default
             values[k] = v
+    if values.get('ui') not in (None, *LOOKS):  # an unknown look: the old one
+        del values['ui']
     return Settings(**values)
 
 
@@ -131,7 +139,10 @@ def save() -> None:
                 # the OSError propagates and nothing is written over the original
         _unread = False
         tmp = path.with_suffix('.tmp')
-        text = json.dumps(asdict(settings), indent=2)
+        data = asdict(settings)
+        if data.get('ui') == 'old':  # the default look is not written, so older versions read the file unchanged
+            del data['ui']
+        text = json.dumps(data, indent=2)
         if IS_WINDOWS:
             tmp.write_text(text, encoding='utf-8')
         else:

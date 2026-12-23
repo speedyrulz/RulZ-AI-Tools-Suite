@@ -12,7 +12,7 @@ the watches; so do `vastui.start_loops` (AccountWatch, the sends' beat).
 ## Rules
 
 - **Start keys**: adds and removes (`queue/clear`, `queue/entries/{id}/move|remove`, `queue/add`, `watches`,
-  `watches/{id}/remove`, `runs/{key}/forget|download|report`, `runs/remove`) need `"start_key"` (8 to 80 of
+  `watches/{id}/remove`, `runs/{key}/forget|download|report`, `runs/forget`, `runs/remove`) need `"start_key"` (8 to 80 of
   `A-Za-z0-9_-`, one per press; 400 without). Within 24 hours a repeat gets the first answer plus `"repeat": true`; a
   repeat while the first is on its way is 409 `in_progress`; the same key for something else 409 `start_key_reused`. A
   clean refusal is not kept, so the same key may try again. Pause, resume, accept, render and the downloads rules are
@@ -109,6 +109,9 @@ turned off) and can name a dataset folder of this PC to upload (the inventory is
   "group", "step", "total", "avg_loss", "best", "best_step", "elapsed", "cost", "ended", "preset", "optimizer",
   "learning_rate", "network_type", "lora_rank", "downloaded", "error", "has_files", "downloading"}]}` (no folder path).
 - `POST /fleet/runs/{key}/forget` `{"start_key"}` (`Fleet.forget_run`; the files stay; 409 while it goes).
+- Many at once (since 4.149.0, Remove from the list on Runs with vast.ai rows ticked): `POST /fleet/runs/forget`
+  `{"keys": [<=50 record keys], "start_key"}` -> `{"forgot": [keys], "failed": [text]}` (`Fleet.forget_run` for each;
+  a run still going or not on record is left and named in `failed`; the page sends 50 at a time).
 - Remove with downloaded files: `POST /fleet/runs/remove-plan` `{"keys": [<=50 record keys]}` -> `{"runs": [{"key", "job",
   "instance", "folder", "mb", "skip" ("", "still going", "a download of it is going", "not on record")}], "total_mb",
   "plan_hash"}`; then `POST /fleet/runs/remove` `{"keys", "confirm": true, "plan_hash", "start_key"}`: the plan is read

@@ -7,7 +7,7 @@ export const HELPER_TIMEOUT_MS = 120_000
 export const STATUS_TIMEOUT_MS = 5_000
 export const CANCELLED_MESSAGE = 'Cancelled.'
 
-export const REDIRECT_MESSAGE = 'LLM Suite answered with a redirect to another address. Studio only asks the address in Settings, so change it there.'
+export const REDIRECT_MESSAGE = 'LLM Suite answered with a redirect to another address. RulZ Render only asks the address in Settings, so change it there.'
 export const TIMEOUT_MESSAGE = 'LLM Suite took longer than 2 minutes to answer. Try a shorter prompt or a faster model.'
 
 export type FetchLike = (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal; redirect?: 'manual' | 'error' | 'follow' }) => Promise<{

@@ -16,6 +16,7 @@ from pathlib import Path
 from .config import load_secrets
 
 BUILD_FORMATS = ("int8_convrot", "nvfp4")
+METRICS = ("auto", "layer", "model")  # a vram_target's error score (docs/CONTRACTS.md, optimizer rules)
 _TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 GB = 10 ** 9  # target_gb is decimal gigabytes, like the GPU sizes the vast.ai search uses
 
@@ -73,8 +74,14 @@ def validate_build(job: dict):
             tag = item.get("tag") or default_tag(gb)
             if not isinstance(tag, str) or not _TAG.fullmatch(tag):
                 raise ValueError("build target tag may only use letters, digits, '.', '_' and '-'")
+            metric = item.get("metric", "auto")
+            if metric not in METRICS:
+                raise ValueError(f"build target metric must be one of {list(METRICS)}, not {metric!r}")
+            allow_syn = item.get("allow_synthetic_nvfp4", False)
+            if not isinstance(allow_syn, bool):
+                raise ValueError("build target allow_synthetic_nvfp4 must be true or false")
             target = {"kind": "vram_target", "target_gb": gb, "speed_weight": weight, "tag": tag,
-                      "suffix": f"{tag}_mix"}
+                      "metric": metric, "allow_synthetic_nvfp4": allow_syn, "suffix": f"{tag}_mix"}
         else:
             raise ValueError(f"unknown build target kind {kind!r} (use 'all' or 'vram_target')")
         if target["suffix"].casefold() in seen:

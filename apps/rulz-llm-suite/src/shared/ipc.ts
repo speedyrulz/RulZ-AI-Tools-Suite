@@ -11,9 +11,16 @@ import type { GuidedIpcEvents, GuidedIpcInvoke } from './guided'
 import type { NovelIpcEvents, NovelIpcInvoke } from './novel'
 import type { PdfAttachmentResult } from './pdf'
 import type { PhoneIpcEvents, PhoneIpcInvoke, WritingIpcEvents, WritingIpcInvoke } from './phone'
-import type { BatchTarget, RemoteIpcEvents, RemoteIpcInvoke } from './remote'
+import type { BatchTarget, NinferStats, RemoteIpcEvents, RemoteIpcInvoke } from './remote'
 import type { WritingBenchIpcInvoke } from './writingBench'
 import type { CompareIpcInvoke } from './compare'
+import type { PromptsIpcInvoke } from './prompts'
+import type { DatasetIpcEvents, DatasetIpcInvoke } from './dataset'
+import type { JudgeIpcEvents, JudgeIpcInvoke } from './judge'
+import type { WebIpcInvoke } from './web'
+import type { QuantizeIpcEvents, QuantizeIpcInvoke } from './quantize'
+import type { RagIpcEvents, RagIpcInvoke } from './rag'
+import type { VoiceIpcEvents, VoiceIpcInvoke } from './voice'
 import type {
   AdapterConvertRequest,
   AdapterConvertResult,
@@ -29,7 +36,9 @@ import type {
   ChatTrainingExportResult,
   Conversation,
   ConversationSummary,
+  EngineBuildChoice,
   EngineInfo,
+  EngineOptionSupport,
   HardwareSnapshot,
   InstanceErrorEvent,
   LoadConfig,
@@ -40,6 +49,7 @@ import type {
   McpConfigState,
   McpServerStatus,
   MemoryEstimate,
+  MoeCacheResult,
   ModelEntry,
   Preset,
   PromptCacheStatus,
@@ -100,10 +110,12 @@ export interface AppInfo {
   version: string
   userData: string
   platform: string
+  /** Where the fork's decensor keeps its refusal maps (LLAMA_DECENSOR_CACHE, else %LOCALAPPDATA%\llama-decensor). */
+  decensorDir?: string
 }
 
 /** Request/response channels (ipcRenderer.invoke ↔ ipcMain.handle). */
-export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, CompareIpcInvoke, PhoneIpcInvoke, WritingIpcInvoke, AdventureIpcInvoke, AdventureDesktopInvoke, RemoteIpcInvoke, CloudIpcInvoke, GuidedIpcInvoke, EngineUpdateIpcInvoke, DiscoverIpcInvoke {
+export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, CompareIpcInvoke, PhoneIpcInvoke, WritingIpcInvoke, AdventureIpcInvoke, AdventureDesktopInvoke, RemoteIpcInvoke, CloudIpcInvoke, GuidedIpcInvoke, EngineUpdateIpcInvoke, DiscoverIpcInvoke, PromptsIpcInvoke, DatasetIpcInvoke, JudgeIpcInvoke, WebIpcInvoke, QuantizeIpcInvoke, RagIpcInvoke, VoiceIpcInvoke {
   'app:info': () => AppInfo
   'settings:get': () => AppSettings
   'settings:update': (patch: Partial<AppSettings>) => AppSettings
@@ -117,6 +129,12 @@ export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, Compar
   'shell:openPath': (path: string) => void
 
   'engine:info': (refresh: boolean) => EngineInfo
+  /** Which of the options only some llama.cpp builds have (automatic GPU cache, repeated-text speed-up) the build in use lists. */
+  'engine:options': () => EngineOptionSupport
+  /** The builds a model can be pinned to: the app's engine, the updater's ready builds and the previous one, each asked for its version. */
+  'engine:builds': () => EngineBuildChoice[]
+  /** Asks the llama-server in one folder (no fallback) for its version. */
+  'engine:probeDir': (dir: string) => EngineInfo
 
   'models:list': () => ModelEntry[]
   'models:rescan': () => ModelEntry[]
@@ -163,7 +181,10 @@ export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, Compar
   'instances:ensure': (modelId: string, mode?: AppMode, gateToken?: string, choice?: LoadUnloadChoice, guard?: LoadGuard) => LoadedInstance | LoadNeedsUnload
   'instances:unload': (instanceId: string, gateToken?: string) => void
   'instances:unloadAll': (gateToken?: string) => void
+  /** Gives the GPU cache of a loaded model back ('release') or takes it again ('restore'); rejects with the sentence when it cannot be tried. */
+  'instances:moeCache': (instanceId: string, action: 'release' | 'restore', gateToken?: string) => MoeCacheResult
   'instances:log': (instanceId: string) => string[]
+  'instances:ninferStats': (instanceId: string) => NinferStats | null
 
   'hardware:snapshot': () => HardwareSnapshot
 
@@ -266,7 +287,7 @@ export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, Compar
 }
 
 /** Push channels (webContents.send → ipcRenderer.on). */
-export interface IpcEvents extends NovelIpcEvents, PhoneIpcEvents, WritingIpcEvents, AdventureIpcEvents, RemoteIpcEvents, CloudIpcEvents, GuidedIpcEvents, EngineUpdateIpcEvents, DiscoverIpcEvents {
+export interface IpcEvents extends NovelIpcEvents, PhoneIpcEvents, WritingIpcEvents, AdventureIpcEvents, RemoteIpcEvents, CloudIpcEvents, GuidedIpcEvents, EngineUpdateIpcEvents, DiscoverIpcEvents, DatasetIpcEvents, JudgeIpcEvents, QuantizeIpcEvents, RagIpcEvents, VoiceIpcEvents {
   'models:changed': ModelEntry[]
   'models:modeDefaults': AllModeDefaults
   'models:labels': AllModelLabels

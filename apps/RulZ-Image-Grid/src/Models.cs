@@ -89,17 +89,23 @@ namespace RulZImageGrid
             new FormattedText(text ?? "", CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
                 Face(bold), Math.Max(1, size), brush ?? Brushes.Black, pixelsPerDip);
 
+        /// <summary>One line of text that ends in "…" where it doesn't fit the width.</summary>
+        public static FormattedText Line(string text, double size, bool bold, Brush brush, double width, TextAlignment align, double pixelsPerDip = 1.0)
+        {
+            var ft = Make(text, size, bold, brush, pixelsPerDip);
+            ft.MaxTextWidth = width;
+            ft.MaxLineCount = 1;
+            ft.Trimming = TextTrimming.CharacterEllipsis;
+            ft.TextAlignment = align;
+            return ft;
+        }
+
         /// <summary>Draws a file name under its tile. The export and the editor both use this, so they match.</summary>
         public static void DrawCaption(DrawingContext dc, GridLayout layout, int index, string name, double size,
             Brush brush, double pixelsPerDip = 1.0)
         {
             var cr = layout.CaptionRect(index);
-            var ft = Make(name, size, false, brush, pixelsPerDip);
-            ft.MaxTextWidth = cr.Width;
-            ft.MaxLineCount = 1;
-            ft.Trimming = TextTrimming.CharacterEllipsis;
-            ft.TextAlignment = TextAlignment.Center;
-            dc.DrawText(ft, cr.TopLeft);
+            dc.DrawText(Line(name, size, false, brush, cr.Width, TextAlignment.Center, pixelsPerDip), cr.TopLeft);
         }
 
         public static double LineHeight(double size, bool bold) => Make("Ag", size, bold, null).Height;
@@ -122,6 +128,9 @@ namespace RulZImageGrid
         public static bool IsImage(string path) =>
             Extensions.Contains(System.IO.Path.GetExtension(path).ToLowerInvariant());
 
+        /// <summary>Reads one image for <see cref="ReadInfoMany"/>; a test swaps in a slow stand-in.</summary>
+        internal static Func<string, ImageItem> ReadOne = ReadInfo;
+
         static bool Rotated90(int o) => o >= 5 && o <= 8;
 
         /// <summary>
@@ -138,13 +147,15 @@ namespace RulZImageGrid
             {
                 try
                 {
-                    if (Directory.Exists(p))
-                        files.AddRange(Directory.EnumerateFiles(p).Where(IsImage)
-                            .OrderBy(f => System.IO.Path.GetFileName(f), natural));
-                    else if (File.Exists(p))
+                    // Full paths: one given on the command line can be relative, and a file dialog changes the folder
+                    // it is relative to.
+                    if (File.Exists(p)) // asked first: hundreds of loose files then take one look at the disk each, not two
                     {
-                        if (IsImage(p)) files.Add(p); // other files are skipped quietly
+                        if (IsImage(p)) files.Add(System.IO.Path.GetFullPath(p)); // other files are skipped quietly
                     }
+                    else if (Directory.Exists(p))
+                        files.AddRange(Directory.EnumerateFiles(System.IO.Path.GetFullPath(p)).Where(IsImage)
+                            .OrderBy(f => System.IO.Path.GetFileName(f), natural));
                     else // both say "no" when it's gone, offline or not ours to read
                         failed.Add($"{p}: not found, or no permission to open it");
                 }
@@ -161,7 +172,9 @@ namespace RulZImageGrid
         /// Reads many images on several background threads at once. Results keep the order of <paramref name="files"/>.
         /// <paramref name="progress"/> is called from the worker threads with the number of files done so far.
         /// </summary>
-        public static async Task<(List<ImageItem> ok, List<string> failed)> ReadInfoMany(IList<string> files, Action<int> progress)
+        /// <param name="stop">Asked before each file, on the worker threads: true leaves the rest of the files unread.</param>
+        public static async Task<(List<ImageItem> ok, List<string> failed)> ReadInfoMany(IList<string> files, Action<int> progress,
+            Func<bool> stop = null)
         {
             var results = new ImageItem[files.Count];
             var errors = new string[files.Count];
@@ -173,9 +186,9 @@ namespace RulZImageGrid
                 tasks[w] = Renderer.RunSta(() =>
                 {
                     int i;
-                    while ((i = Interlocked.Increment(ref next)) < files.Count)
+                    while (!(stop?.Invoke() ?? false) && (i = Interlocked.Increment(ref next)) < files.Count)
                     {
-                        try { results[i] = ReadInfo(files[i]); }
+                        try { results[i] = ReadOne(files[i]); }
                         catch (Exception ex) { errors[i] = $"{System.IO.Path.GetFileName(files[i])}: {ex.Message}"; }
                         progress?.Invoke(Interlocked.Increment(ref done));
                     }
@@ -293,6 +306,9 @@ namespace RulZImageGrid
         public double X0, Y0, Width, Height;
         public bool Upscale;
 
+        public static GridLayout Compute(GridSettings s, IList<ImageItem> items) =>
+            Compute(s, items.Select(i => new Size(i.PixelW, i.PixelH)).ToList());
+
         public static GridLayout Compute(GridSettings s, IList<Size> sizes)
         {
             var L = new GridLayout();
@@ -318,7 +334,10 @@ namespace RulZImageGrid
             {
                 double w = 0;
                 for (int r = 0; r < L.Rows; r++)
-                    w = Math.Max(w, TextMetrics.Width(s.RowLabel(r), s.LabelFont, true));
+                {
+                    var text = s.RowLabel(r);
+                    if (text.Length > 0) w = Math.Max(w, TextMetrics.Width(text, s.LabelFont, true));
+                }
                 if (w <= 0) w = TextMetrics.Width("Row 00", s.LabelFont, true); // room for the on-screen placeholder
                 L.RowHeaderW = Math.Ceiling(w) + L.LabelGap;
             }

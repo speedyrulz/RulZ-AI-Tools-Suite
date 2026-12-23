@@ -4,6 +4,7 @@ import { AlertTriangle, Film, ListOrdered, Trash2, X } from 'lucide-react'
 import { memo, useEffect, useState } from 'react'
 import { videoTimeLeft } from '../lib/video'
 import { useCatalog } from '../stores/catalog'
+import { FreeMemoryButton } from '../components/FreeMemoryButton'
 import { sameJob } from '../components/create/PreviewPane'
 import { Badge, Button, Card, ConfirmDialog, EmptyState, PageTitle, ProgressBar, StatusChip } from '../components/ui'
 import { api } from '../lib/api'
@@ -43,7 +44,7 @@ function ServerCard({ server, status }: { server: ServerConfig; status: ServerSt
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <Stat label="RAM free / total" value={`${formatGiB(status.ramFreeGiB)} / ${formatGiB(status.ramTotalGiB)}`} />
             <Stat label="VRAM free" value={formatMiB(status.vramFreeMiB)} />
-            <Stat label="Studio running / pending" value={`${status.studioRunning} / ${status.studioPending}`} />
+            <Stat label="RulZ Render running / pending" value={`${status.studioRunning} / ${status.studioPending}`} />
             <Stat label="GPU" value={status.gpuName ?? '-'} />
           </div>
           {status.otherJobs > 0 && (
@@ -109,10 +110,11 @@ export const JobRow = memo(function JobRow({ job, serverName }: { job: Job; serv
         {isActive(job) && job.state !== 'waiting' && <ProgressBar value={jobFraction(job)} />}
         {job.waitReason && job.state === 'waiting' && (
           <p className="flex items-center gap-1.5 text-xs text-warn-text">
-            <AlertTriangle size={12} />
+            <AlertTriangle size={12} className="shrink-0" />
             {job.waitReason}
           </p>
         )}
+        <FreeMemoryButton job={job} />
         {job.error && <p className="truncate text-xs text-danger-text">{job.error}</p>}
       </div>
       {isActive(job) && (
@@ -145,7 +147,7 @@ export function QueuePage() {
 
   return (
     <div className="mx-auto max-w-5xl space-y-6 p-8">
-      <PageTitle title="Queue">Studio&apos;s own jobs on each server. Jobs from other programs are never touched.</PageTitle>
+      <PageTitle title="Queue">RulZ Render&apos;s own jobs on each server. Jobs from other programs are never touched.</PageTitle>
       <div className="grid gap-4 lg:grid-cols-2">
         {servers
           .filter((s) => s.enabled)
@@ -154,7 +156,7 @@ export function QueuePage() {
           ))}
       </div>
       <div className="flex items-center justify-between gap-3">
-        <h2 className="font-[family-name:var(--font-display)] text-lg font-semibold">Studio&apos;s jobs</h2>
+        <h2 className="font-[family-name:var(--font-display)] text-lg font-semibold">RulZ Render&apos;s jobs</h2>
         <div className="flex gap-2">
           <Button size="sm" disabled={!jobs.some(isFinished)} onClick={() => void clearFinished()}>
             <Trash2 size={14} />
@@ -209,7 +211,7 @@ export function QueuePage() {
         danger
         onConfirm={() => cancelAll()}
       >
-        Every waiting and running job of Studio is cancelled. Jobs of other programs are not touched.
+        Every waiting and running job of RulZ Render is cancelled. Jobs of other programs are not touched.
       </ConfirmDialog>
     </div>
   )

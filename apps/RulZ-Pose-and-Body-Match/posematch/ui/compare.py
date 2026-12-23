@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import QMimeData, QPoint, QRect, Qt, Signal
+from PySide6.QtCore import QMimeData, QPoint, QPointF, QRect, Qt, Signal
 from PySide6.QtGui import QDrag, QFontMetrics, QImage, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -44,14 +44,14 @@ from posematch.scoring import facing_of, score_pair
 
 from . import theme
 from .input_panel import ImageView, _PreviewJobs
-from .widgets import Badge, Label, SectionHeader, Switch
+from .widgets import Badge, Button, ElidedLabel, Label, SectionHeader, Switch
 
 # Words for a limb's score. These thresholds label the breakdown only; the scoring has none.
 LIMB_AGREES_MIN = 75.0  # this score or more: "agrees"
 LIMB_PARTLY_MIN = 50.0  # from here up to LIMB_AGREES_MIN: "partly"; below it: "differs"
 
 WINDOW_MIN_SIZE = (1000, 640)
-SIDE_COLUMN_WIDTH = 340
+SIDE_COLUMN_WIDTH = (340, 400)  # the old look, the new look at 100%
 DRAG_PIXMAP_SIDE = 96
 DEGREE = chr(176)
 DASH = chr(8211)
@@ -129,7 +129,7 @@ class _ReferenceView(ImageView):
         self._raw_selected: int | None = None
         self._flipped = False
         self._flipped_image: QImage | None = None  # the mirrored copy of _raw_image, made once
-        self._press: QPoint | None = None
+        self._press: QPointF | None = None  # where a left press is held that is not a drag yet
 
     # -- content ----------------------------------------------------------------------------
     def show_reference(self, image: QImage | None, size: tuple[int, int] | None) -> None:
@@ -183,15 +183,15 @@ class _ReferenceView(ImageView):
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
             inside = self.to_image_point(event.position()) is not None
-            self._press = event.position().toPoint() if inside else None
-            super().mousePressEvent(event)  # a click inside a person's box picks that person
+            # The person is picked on release: a drag of the image must not change the pick.
+            self._press = event.position() if inside else None
             event.accept()
             return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         if self._press is not None and event.buttons() & Qt.MouseButton.LeftButton:
-            moved = (event.position().toPoint() - self._press).manhattanLength()
+            moved = (event.position() - self._press).toPoint().manhattanLength()
             if moved >= QApplication.startDragDistance():
                 self._press = None
                 self.drag_requested.emit()
@@ -200,7 +200,11 @@ class _ReferenceView(ImageView):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
-        self._press = None
+        pressed, self._press = self._press, None
+        if pressed is not None and event.button() == Qt.MouseButton.LeftButton:
+            self.pick_at(pressed)  # a click inside a person's box picks that person
+            event.accept()
+            return
         super().mouseReleaseEvent(event)
 
 
@@ -244,9 +248,15 @@ class CompareWindow(QDialog):
 
         pad = int(theme.SPACE["space-4"])
         gap = int(theme.SPACE["space-3"])
-        row = QHBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        outer.addWidget(self._build_header())  # the new look only
+        row = QHBoxLayout()
         row.setContentsMargins(pad, pad, pad, pad)
         row.setSpacing(gap)
+        outer.addLayout(row, 1)
+        self._row = row
 
         # Input pane
         self.input_view = ImageView()
@@ -271,8 +281,87 @@ class CompareWindow(QDialog):
         self.reference_view.drag_requested.connect(self._start_drag)
         self.flip_switch.toggled.connect(self._on_flip_toggled)
         self._show_empty("Open a result to compare it with the input.")
+        self.apply_look(theme.NEW_LOOK)
 
     # -- building ---------------------------------------------------------------------------
+    def _build_header(self) -> QWidget:
+        """The new look's header: the file, the score, Mirrored, Show flipped and the hand-over
+        buttons (the same actions as the right-click menu)."""
+        header = QWidget()
+        header.setObjectName("pageHeader")
+        header.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        header.setVisible(False)
+        self.header = header
+        row = QHBoxLayout(header)
+        theme.set_margins(row, 24, 14, 24, 14, 12)
+        self.header_name = ElidedLabel("", "card-title")
+        self.header_score = Label("", "page-title")
+        self.header_badge = Badge("Mirrored", "accent", icon="flip-horizontal-2")
+        self.header_badge.setVisible(False)
+        row.addWidget(self.header_name)
+        row.addWidget(self.header_score)
+        row.addWidget(self.header_badge)
+        row.addStretch(1)
+        self._header_flip = QHBoxLayout()
+        self._header_flip.setSpacing(int(theme.SPACE["space-2"]))
+        row.addLayout(self._header_flip)
+        row.addSpacing(theme.px(8))
+        self.copy_button = Button("Copy image", "secondary", "sm", icon="copy")
+        self.open_button = Button("Open folder", "secondary", "sm", icon="folder-open")
+        self.save_button = Button("Save copy", "secondary", "sm", icon="save")
+        for button, kind in ((self.copy_button, "copy"), (self.open_button, "open"), (self.save_button, "save")):
+            button.clicked.connect(lambda _checked=False, k=kind: self.hand_over(k))
+            row.addWidget(button)
+        return header
+
+    def apply_look(self, new: bool) -> None:
+        """The old look keeps the score and Show flipped in the side card; the new one puts them
+        in the header, with buttons for the hand-over actions."""
+        self.header.setVisible(new)
+        self.side_card.setFixedWidth(theme.pick(*SIDE_COLUMN_WIDTH))
+        target, other = (self._header_flip, self._flip_row) if new else (self._flip_row, self._header_flip)
+        for widget in (self.flip_switch, self.flip_label):
+            if target.indexOf(widget) < 0:
+                other.removeWidget(widget)
+                target.insertWidget(target.count() - (0 if new else 1), widget)
+        self.total_label.setVisible(not new)
+        self._sync_header(self._score)
+
+    def hand_over(self, kind: str) -> bool:
+        """Run a hand-over action of the result shown ("copy", "open" or "save"): the menu's own
+        action, for the flipped picture while Show flipped is on. False when there is none."""
+        entry = self.current_entry()
+        if entry is None:
+            return False
+        flipped = self.is_flipped()
+        wanted = {
+            "copy": ("Copy flipped image",) if flipped else ("Copy image",),
+            "open": ("Open folder",),
+            "save": ("Save flipped copy to",) if flipped else ("Save copy to",),
+        }[kind]
+        menu = QMenu(self)
+        try:
+            self.context_menu_requested.emit(entry, flipped, menu)
+            for action in menu.actions():
+                if action.text().startswith(wanted):
+                    action.trigger()
+                    return True
+            return False
+        finally:
+            menu.deleteLater()
+
+    def _sync_header(self, score: PairScore | None) -> None:
+        entry = self.current_entry() if self._ctx is not None else None
+        name = os.path.basename(entry.path) if entry is not None else "Compare"
+        self.header_name.setText(name)
+        self.header_name.setToolTip(entry.path if entry is not None else "")
+        ok = score is not None and score.status == "ok"
+        self.header_score.setText(f"{round(score.total)}" if ok else (DASH if score is not None else ""))
+        self.header_badge.setVisible(ok and score.mirrored)
+        self.mirrored_badge.setVisible(ok and score.mirrored and not theme.NEW_LOOK)
+        for button in (self.copy_button, self.open_button, self.save_button):
+            button.setEnabled(entry is not None)
+
     @staticmethod
     def _pane(header: SectionHeader, view: QWidget, note: Label) -> QFrame:
         card = QFrame()
@@ -291,7 +380,8 @@ class CompareWindow(QDialog):
     def _build_side(self) -> QFrame:
         card = QFrame()
         card.setObjectName("card")
-        card.setFixedWidth(SIDE_COLUMN_WIDTH)
+        card.setFixedWidth(theme.pick(*SIDE_COLUMN_WIDTH))
+        self.side_card = card
         outer = QVBoxLayout(card)
         pad = int(theme.SPACE["space-3.5"])
         outer.setContentsMargins(pad, pad, 0, pad)
@@ -335,6 +425,7 @@ class CompareWindow(QDialog):
         sb.addWidget(self.parts_label)
         flip_row = QHBoxLayout()
         flip_row.setSpacing(int(theme.SPACE["space-2"]))
+        self._flip_row = flip_row
         self.flip_switch = Switch("Show flipped")
         self.flip_label = Label("Show flipped", "ui", "text")
         flip_row.addWidget(self.flip_switch)
@@ -589,6 +680,7 @@ class CompareWindow(QDialog):
         self.facing_block.setVisible(ok)
         self.limb_block.setVisible(ok)
         self.mirrored_badge.setVisible(ok and score.mirrored)
+        self._sync_header(score)
         if not ok:
             self.total_label.setText(DASH)
             self.parts_label.setText(STATUS_WORDS.get(score.status, f"These two cannot be compared ({score.status})."))
@@ -618,6 +710,7 @@ class CompareWindow(QDialog):
         self.flip_switch.blockSignals(blocked)
         self.reference_view.set_flipped(False)
         self.flipped_shown.emit(False)
+        self._sync_header(None)
 
     def _apply_flip(self) -> None:
         self.reference_view.set_flipped(self.is_flipped())
@@ -642,7 +735,9 @@ class CompareWindow(QDialog):
         if score.facing_angle_deg is None:
             self.facing_diff.setText("")
         else:
-            text = f"The two differ by {round(score.facing_angle_deg)}{DEGREE}."
+            # The angle is the match's own: for a mirrored match, that of the flipped reference.
+            who = "Flipped, the two" if score.mirrored and not self.is_flipped() else "The two"
+            text = f"{who} differ by {round(score.facing_angle_deg)}{DEGREE}."
             if score.facing_uncertain:
                 text += " Front or back is uncertain for at least one of them."
             self.facing_diff.setText(text)

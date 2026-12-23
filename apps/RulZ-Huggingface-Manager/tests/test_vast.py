@@ -6,6 +6,7 @@ import base64
 import json
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 
 import pytest
@@ -145,7 +146,7 @@ def run_agent(payload: dict) -> dict:
 def test_agent_program_carries_payload():
     program = vast.agent_program({'cmd': 'df', 'path': '/x'}).decode()
     encoded = program.split("PAYLOAD = '", 1)[1].split("'", 1)[0]
-    assert json.loads(base64.b64decode(encoded)) == {'cmd': 'df', 'path': '/x'}
+    assert json.loads(zlib.decompress(base64.b64decode(encoded))) == {'cmd': 'df', 'path': '/x'}
     assert vast.runner_source()  # the runner's own copy goes along on start
 
 

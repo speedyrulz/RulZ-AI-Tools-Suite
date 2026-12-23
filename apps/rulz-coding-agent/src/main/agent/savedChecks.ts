@@ -5,10 +5,10 @@ import { createHash, randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { resolve } from 'node:path'
 import type { CheckResultKind, SavedCheckInfo } from '@shared/types'
-import { describePageAction, pageTarget, parsePageActions, type PageAction, type PageReport, type PageTarget } from './pageCheck'
+import { clip, describePageAction, LOCAL_HOST, pageTarget, parsePageActions, splitPagePath, type PageAction, type PageReport, type PageTarget } from './pageCheck'
 import { isInside, resolveInProject } from './pathGuard'
 
-/** Where a check's page is. A server page keeps only its path (with query and #fragment): the host and port can change between runs. */
+/** Where a check's page is. A file keeps its query and #route ("index.html#/cart"; versions before that stored only the file). A server page keeps only its path (with query and #fragment): the host and port can change between runs. */
 export type SavedCheckPage = { kind: 'file'; path: string } | { kind: 'server'; path: string }
 
 export interface SavedCheckResult {
@@ -69,8 +69,6 @@ export const isActive = (c: SavedCheck): boolean => !c.retiredAt
 
 export const newCheckId = (): string => `c${randomBytes(4).toString('hex')}`
 
-const LOCAL_HOST = /^(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)$/i
-
 /** The page as a short text: the server path, or the file. */
 export const pageLabel = (p: SavedCheckPage): string => (p.kind === 'server' ? `${p.path} on your app's server` : p.path)
 
@@ -95,13 +93,15 @@ function textList(input: unknown, param: string, min: number): string[] | { erro
   if (raw === undefined || raw === null || raw === '') raw = []
   else if (typeof raw === 'string') {
     try {
-      raw = JSON.parse(raw)
+      const parsed: unknown = JSON.parse(raw)
+      // "42", "true" and "null" are valid JSON too, but they are meant as the text itself.
+      raw = parsed !== null && (typeof parsed === 'object' || typeof parsed === 'string') ? parsed : [raw]
     } catch {
       // A single text given plainly is taken as a list of one.
       raw = [raw]
     }
   }
-  if (typeof raw === 'string') raw = [raw]
+  if (typeof raw === 'string' || typeof raw === 'number') raw = [raw]
   if (!Array.isArray(raw)) return { error: `"${param}" must be a JSON list of texts, like ["milk", "1 item"].` }
   const out = raw.map((t) => (typeof t === 'number' ? String(t) : typeof t === 'string' ? t.replace(/\s+/g, ' ').trim() : null))
   if (out.some((t) => t === null)) return { error: `"${param}" must be a JSON list of texts, like ["milk", "1 item"].` }
@@ -134,11 +134,13 @@ export async function parseSaveCheck(root: string, args: Record<string, unknown>
     page = { kind: 'server', path: `${url.pathname || '/'}${url.search}${url.hash}` }
     origin = url.origin
   } else {
-    const target = await resolveInProject(root, raw.replace(/[?#].*$/, '')).catch((e: Error) => e)
+    const split = await splitPagePath(root, raw).catch((e: Error) => e)
+    if (split instanceof Error) return { error: split.message }
+    const target = await resolveInProject(root, split.path).catch((e: Error) => e)
     if (target instanceof Error) return { error: target.message }
     const st = await fs.stat(target.abs).catch(() => null)
     if (!st?.isFile()) return { error: `"${target.rel || raw}" is not a file in the project. Give an HTML file like "index.html", or a local address like "http://localhost:5173".` }
-    page = { kind: 'file', path: target.rel.replace(/\\/g, '/') }
+    page = { kind: 'file', path: target.rel.replace(/\\/g, '/') + split.tail }
   }
   const parsed = parsePageActions(args.actions)
   if ('error' in parsed) return { error: parsed.error }
@@ -187,7 +189,6 @@ export function couldNotRunReason(r: PageReport, ctx: JudgeContext = {}): string
 }
 
 const squash = (s: string): string => s.replace(/\s+/g, ' ').trim().toLowerCase()
-const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n)}…` : s)
 
 /**
  * The verdict on one run of a check: "works" when the steps ran, every expected text is there (case and spacing

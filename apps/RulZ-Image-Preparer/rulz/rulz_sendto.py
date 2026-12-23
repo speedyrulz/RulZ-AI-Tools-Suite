@@ -175,6 +175,13 @@ def _is_int(value: object) -> bool:
     return type(value) is int  # not a bool, not a float
 
 
+def background_mode(environ=None) -> bool:
+    """RULZ_BACKGROUND is 1, true, yes or on (any case): a coding agent started this app to test it. What it sends then
+    says so (`background`), and the app that gets it does not come in front of the user's work."""
+    env = os.environ if environ is None else environ
+    return str(env.get("RULZ_BACKGROUND", "")).strip().lower() in ("1", "true", "yes", "on")
+
+
 @dataclass(frozen=True)
 class Request:
     sender: str
@@ -183,6 +190,7 @@ class Request:
     paths: tuple[str, ...]
     at: int
     lora: str | None = None
+    background: bool = False  # sent by an app a coding agent is testing: the receiver must not come forward
 
 
 def parse_request(data: object) -> Request:
@@ -219,7 +227,7 @@ def parse_request(data: object) -> Request:
         why = lora_name_problem(lora)
         if why:
             raise Refused(why)
-    return Request(sender, to, kind, tuple(paths), at, lora)
+    return Request(sender, to, kind, tuple(paths), at, lora, data.get("background") is True)
 
 
 def is_valid_request(data: object) -> bool:
@@ -266,6 +274,8 @@ def send(app_id: str, to: str, kind: str, paths: Iterable[object], lora: str | N
                   "at": at}
     if lora is not None:
         data["lora"] = lora
+    if background_mode():
+        data["background"] = True
     try:
         parse_request(data)
     except Refused as e:
@@ -362,7 +372,7 @@ def _take(inbox: Path, name: str, app_id: str, sender: str) -> Arrival:
         if not present:
             raise Refused("the folder is not there any more" if request.kind == "folder" else "the pictures are not there any more")
         return Arrival(sender, Request(request.sender, request.to, request.kind, tuple(present), request.at,
-                                       request.lora), None, len(request.paths) - len(present))
+                                       request.lora, request.background), None, len(request.paths) - len(present))
     except Refused as e:
         return Arrival(sender, problem=f"{who} sent something that cannot be used: {e}.")
     except Exception:  # noqa: BLE001  (poll never raises)

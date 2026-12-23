@@ -11,10 +11,15 @@ function asRecord(v: unknown): Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {}
 }
 
+// Other prefixes ComfyUI strips (unet_prefix_from_state_dict in comfy/model_detection.py): Cosmos and Anima, audio models,
+// AuraFlow and others. Like there, a few keys that happen to start this way do not count.
+const OTHER_PREFIXES = ['net.', 'model.model.', 'model.']
+const OTHER_PREFIX_MIN_KEYS = 6
+
 function detectPrefix(keys: string[]): string {
   if (keys.some((k) => k.startsWith(CHECKPOINT_PREFIX))) return CHECKPOINT_PREFIX
   if (keys.some((k) => k.startsWith(UNET_PREFIX))) return UNET_PREFIX
-  return ''
+  return OTHER_PREFIXES.find((p) => keys.filter((k) => k.startsWith(p)).length >= OTHER_PREFIX_MIN_KEYS) ?? ''
 }
 
 /** The diffusion model's tensors with the prefix removed. For a full checkpoint only keys under the prefix count. */
@@ -29,12 +34,15 @@ export function normalizeKeys(header: SafetensorsHeader): { prefix: string; keys
   return { prefix, keys }
 }
 
-/** normalizeKeys with the names ComfyUI gives them: for the Flux family it loads (and so saves) `<x>_norm.scale` as
- *  `<x>_norm.weight` (process_unet_state_dict in comfy/supported_models.py). For comparing two files by name, where one
- *  may have been saved by ComfyUI and the other not. */
+/** The name ComfyUI gives a diffusion-model key (without its prefix): for the Flux family it loads (and so saves)
+ *  `<x>_norm.scale` as `<x>_norm.weight` (process_unet_state_dict in comfy/supported_models.py). */
+export const comfyName = (key: string): string => (key.endsWith('_norm.scale') ? `${key.slice(0, -'.scale'.length)}.weight` : key)
+
+/** normalizeKeys with ComfyUI's names. For comparing two files by name, where one may have been saved by ComfyUI and the
+ *  other not. */
 export function comparableKeys(header: SafetensorsHeader): Map<string, SafetensorsTensor> {
   const out = new Map<string, SafetensorsTensor>()
-  for (const [k, t] of normalizeKeys(header).keys) out.set(k.endsWith('_norm.scale') ? `${k.slice(0, -'.scale'.length)}.weight` : k, t)
+  for (const [k, t] of normalizeKeys(header).keys) out.set(comfyName(k), t)
   return out
 }
 
@@ -209,6 +217,12 @@ const LORA_SUFFIXES: Array<{ suffix: string; fmt: LoraFormat | 'DoRA' | null; ra
   { suffix: '.lora_B.weight', fmt: 'LoRA' },
   { suffix: '.lora.down.weight', fmt: 'LoRA', rank: true },
   { suffix: '.lora.up.weight', fmt: 'LoRA' },
+  { suffix: '_lora.down.weight', fmt: 'LoRA', rank: true },
+  { suffix: '_lora.up.weight', fmt: 'LoRA' },
+  { suffix: '.lora_linear_layer.down.weight', fmt: 'LoRA', rank: true },
+  { suffix: '.lora_linear_layer.up.weight', fmt: 'LoRA' },
+  { suffix: '.lora_A', fmt: 'LoRA', rank: true },
+  { suffix: '.lora_B', fmt: 'LoRA' },
   { suffix: '.lora_mid.weight', fmt: 'LoRA' },
   { suffix: '.lokr_w1_a', fmt: 'LoKr' },
   { suffix: '.lokr_w1_b', fmt: 'LoKr' },
@@ -234,8 +248,14 @@ const LORA_SUFFIXES: Array<{ suffix: string; fmt: LoraFormat | 'DoRA' | null; ra
 const COMFY_PREFIXES = ['model.diffusion_model.', 'diffusion_model.']
 const DIFFUSERS_PREFIXES = ['transformer.', 'unet.', BASE_MODEL_PREFIX]
 
-function loraKeyStyle(module: string): LoraFileInfo['keyStyle'] {
+/** kohya names built from the diffusers names of a UNet (SD 1.x and 2.x, some SDXL files). */
+const DIFFUSERS_UNET_NAME = /^lora_unet_(down_blocks|mid_block|up_blocks|conv_in|conv_out|conv_norm_out|time_embedding|add_embedding)(_|$)/
+
+/** `ldmUnet`: model A stores a UNet under its original names (input_blocks...). ComfyUI maps the diffusers names onto those
+ *  per model, so the app cannot match them. */
+function loraKeyStyle(module: string, ldmUnet: boolean): LoraFileInfo['keyStyle'] {
   if (COMFY_PREFIXES.some((p) => module.startsWith(p))) return 'comfy'
+  if (ldmUnet && DIFFUSERS_UNET_NAME.test(module)) return 'diffusers'
   if (module.startsWith('lora_unet_')) return 'kohya'
   if (DIFFUSERS_PREFIXES.some((p) => module.startsWith(p))) return 'diffusers'
   return 'unknown'
@@ -373,9 +393,10 @@ export function describeLoraFile(
     blockedReason = COMBINED_BAKE_BLOCK
   }
 
+  const ldmUnet = !!aHeader && [...normalizeKeys(aHeader).keys.keys()].some((k) => k.startsWith('input_blocks.'))
   const styleCount = new Map<LoraFileInfo['keyStyle'], number>()
   for (const m of diffusionModules) {
-    const st = loraKeyStyle(m)
+    const st = loraKeyStyle(m, ldmUnet)
     styleCount.set(st, (styleCount.get(st) ?? 0) + 1)
   }
   let keyStyle: LoraFileInfo['keyStyle'] = 'unknown'
@@ -469,13 +490,41 @@ const PACKED_DTYPES = new Set(['U8', 'U4', 'F4'])
  *  layer that merely has "scale" in its name (upscale.weight, scale_shift_table). */
 export const QUANT_META_KEY = /(^|\.)(weight_scale(_2)?|input_scale|scale_weight|comfy_quant)$/
 
-/** Shapes that legitimately differ between storage formats, only when the two files are stored differently (checkMerge
- *  allows mixed formats; the result is saved in A's format): quantization scales, and a packed 4-bit weight against a
- *  wider dtype of the same layer (same leading dimensions, last one equal or halved by the packing). */
-function formatDependentShape(key: string, a: SafetensorsTensor, b: SafetensorsTensor, mixed: boolean): boolean {
-  if (!mixed) return false
-  if (QUANT_META_KEY.test(key)) return true
-  if (!key.endsWith('.weight') || a.dtype === b.dtype) return false
+/** QUANT_META_KEY and the other values the formats keep next to a weight (old fp8 names, grouped 3 to 6 bit formats). They
+ *  say how a layer is stored, not which layers a model has. */
+const STORAGE_KEY =
+  /(^|\.)(weight_scale(_2)?|input_scale|scale_weight|scale_input|scaled_fp8|comfy_quant|pre_quant_scale|weight_s_rel|weight_s_channel|weight_codebook)$/
+
+/** Bits per value of the grouped formats, which pack a row into int8 and keep a weight_s_rel next to the weight. */
+const GROUPED_BITS = [3, 4, 5, 6]
+
+/** The row lengths a weight can have once unpacked; null when its dtype is not packed. */
+function groupedWidths(key: string, t: SafetensorsTensor, keys: Map<string, SafetensorsTensor>): number[] | null {
+  if (t.dtype !== 'I8' || t.shape.length !== 2 || !keys.has(key.replace(/\.weight$/, '.weight_s_rel'))) return null
+  return GROUPED_BITS.map((bits) => (t.shape[1] * 8) / bits)
+}
+
+/** Shapes that legitimately differ between storage formats, only when the files can be stored differently (checkMerge
+ *  allows mixed formats; the result is saved in A's format): a packed weight against another dtype or packing of the
+ *  same layer (same leading dimensions, last one equal or shortened by the packing). */
+function formatDependentShape(
+  key: string,
+  a: SafetensorsTensor,
+  b: SafetensorsTensor,
+  mixed: boolean,
+  ka: Map<string, SafetensorsTensor>,
+  kb: Map<string, SafetensorsTensor>
+): boolean {
+  if (!mixed || !key.endsWith('.weight')) return false
+  const ga = groupedWidths(key, a, ka)
+  const gb = groupedWidths(key, b, kb)
+  if (ga || gb) {
+    const widths = (t: SafetensorsTensor, g: number[] | null): number[] =>
+      g ?? (PACKED_DTYPES.has(t.dtype) ? [t.shape[1], t.shape[1] * 2] : [t.shape[1]])
+    const wb = widths(b, gb)
+    return a.shape.length === 2 && b.shape.length === 2 && a.shape[0] === b.shape[0] && widths(a, ga).some((w) => wb.includes(w))
+  }
+  if (a.dtype === b.dtype) return false
   const [packed, wide] = PACKED_DTYPES.has(a.dtype) ? [a, b] : PACKED_DTYPES.has(b.dtype) ? [b, a] : [null, null]
   if (!packed || !wide || packed.shape.length !== wide.shape.length || packed.shape.length === 0) return false
   const last = packed.shape.length - 1
@@ -484,8 +533,11 @@ function formatDependentShape(key: string, a: SafetensorsTensor, b: SafetensorsT
 }
 
 export function comparePair(la: string, a: SafetensorsHeader, lb: string, b: SafetensorsHeader, problems: string[], mixed: boolean): void {
-  const ka = comparableKeys(a)
-  const kb = comparableKeys(b)
+  const layersOf = (all: Map<string, SafetensorsTensor>): Map<string, SafetensorsTensor> => new Map([...all].filter(([k]) => !STORAGE_KEY.test(k)))
+  const allA = comparableKeys(a)
+  const allB = comparableKeys(b)
+  const ka = layersOf(allA)
+  const kb = layersOf(allB)
   const smaller = Math.min(ka.size, kb.size)
   if (smaller === 0) {
     problems.push(`${la} and ${lb} look like different model types (no diffusion-model layers found in one of them).`)
@@ -498,7 +550,7 @@ export function comparePair(la: string, a: SafetensorsHeader, lb: string, b: Saf
     const tb = kb.get(k)
     if (!tb) continue
     shared++
-    if (formatDependentShape(k, ta, tb, mixed)) continue
+    if (formatDependentShape(k, ta, tb, mixed, allA, allB)) continue
     if (ta.shape.length !== tb.shape.length || ta.shape.some((d, i) => d !== tb.shape[i])) {
       badCount++
       if (badShape.length < 3) badShape.push(k)
@@ -558,8 +610,10 @@ export function checkMerge(input: {
     }
   }
 
-  if (!bake && readable(a) && readable(b)) comparePair('A', a.header!, 'B', b.header!, problems, formatName(a.info) !== formatName(b.info))
-  if (needC && readable(b) && readable(c)) comparePair('B', b.header!, 'C', c.header!, problems, formatName(b.info) !== formatName(c.info))
+  // Two files with the same label ("mixed") can still store one layer in different formats.
+  const storedDifferently = (x: Source, y: Source): boolean => formatName(x.info) !== formatName(y.info) || (x.info.quantized && y.info.quantized)
+  if (!bake && readable(a) && readable(b)) comparePair('A', a.header!, 'B', b.header!, problems, storedDifferently(a, b))
+  if (needC && readable(b) && readable(c)) comparePair('B', b.header!, 'C', c.header!, problems, storedDifferently(b, c))
 
   // One warning per quantization label ("A and B are int8"), not one per source.
   const byLabel = new Map<string, string[]>()

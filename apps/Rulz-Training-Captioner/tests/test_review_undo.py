@@ -68,12 +68,14 @@ def test_changes_of_one_group_are_one_step(tmp_path):
     assert m.undo() == ("find and replace", 2, 0)
     assert [it["caption"] for it in m.items] == ["a", "b", "c"]
     assert m.redo() == ("find and replace", 2, 0) and [it["caption"] for it in m.items] == ["x", "x", "c"]
-    # a job goes on writing after an edit made meanwhile: later changes are a step of their own
+    # a job goes on writing after an edit made meanwhile: the run stays one step (README), before that edit
     job = m.history.group("captioning")
     m.set_caption(0, "one", group=job)
     m.set_caption(2, "by hand")
     m.set_caption(1, "two", group=job)
-    assert [s["label"] for s in m.history.undo][-3:] == ["captioning", "edit", "captioning"]
+    assert [s["label"] for s in m.history.undo][-3:] == ["find and replace", "captioning", "edit"]
+    assert m.undo() == ("edit", 1, 0) and m.undo() == ("captioning", 2, 0)
+    assert [it["caption"] for it in m.items] == ["x", "x", "c"]
 
 
 def test_a_new_change_ends_redo(tmp_path):
@@ -412,6 +414,10 @@ def test_a_file_touched_but_not_changed_is_still_undone(tmp_path):
     assert m.undo() == ("edit", 1, 0) and _file(tmp_path, 0) == "old"
     m.redo()
     (tmp_path / "0.txt").write_text("NEW", encoding="utf-8")  # same size, other text
+    # ... written later: an edit within the same clock tick as the app's own write has its time too, and can't be
+    # told by time and size (the known limit, see model._stamp); on Windows that made this test fail now and then
+    t = os.stat(tmp_path / "0.txt").st_mtime + 2
+    os.utime(tmp_path / "0.txt", (t, t))
     assert m.undo() == ("edit", 0, 1) and _file(tmp_path, 0) == "NEW"
 
 

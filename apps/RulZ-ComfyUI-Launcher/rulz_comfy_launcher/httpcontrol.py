@@ -210,6 +210,9 @@ class _HttpConnection(QObject):
         super().__init__(owner)
         self.owner = owner
         self.socket = socket
+        # The connection owns its socket. Left as a child of the server, PySide keeps the socket's Python object
+        # until the server itself goes: one for every command.
+        socket.setParent(self)
         self.buffer = b""
         self.request: Request | None = None
         self.body_start = 0
@@ -399,6 +402,7 @@ class HttpControlService(QObject):
                 break
             if len(self._connections) >= self.max_connections:
                 socket.abort()
+                socket.setParent(None)   # else the server keeps its Python object (see the connection)
                 socket.deleteLater()
                 continue
             socket.setReadBufferSize(READ_BUFFER)

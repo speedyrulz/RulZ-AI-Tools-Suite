@@ -12,7 +12,7 @@ const esc = (x: string): string => x.replace(/[&<>"']/g, (ch) => `&#${ch.charCod
 const truncate = (s: string, n = 18): string => (s.length > n ? `${s.slice(0, n - 1)}...` : s)
 
 /** The height of the dot chart: a band per arm. */
-export const expChartHeight = (arms: number): number => Math.max(130, 52 * arms + 44)
+export const expChartHeight = (arms: number): number => Math.max(150, 60 * arms + 52)
 
 export function experimentOption(r: ExpReport, c: ChartColors): EChartsCoreOption {
   const arms = r.rows
@@ -33,13 +33,13 @@ export function experimentOption(r: ExpReport, c: ChartColors): EChartsCoreOptio
       })
     }
   })
-  const axis = { axisLine: { lineStyle: { color: c.borderStrong } }, axisTick: { show: false }, axisLabel: { color: c.faint, fontSize: 11, fontFamily: c.font } }
+  const axis = { axisLine: { lineStyle: { color: c.borderStrong } }, axisTick: { show: false }, axisLabel: { color: c.muted, fontSize: c.textSize, fontFamily: c.font } }
   return {
     animation: false,
     grid: { left: 8, right: 16, top: 10, bottom: 24, containLabel: true },
     legend: { show: false },
     tooltip: {
-      trigger: 'item', confine: true, backgroundColor: c.panel2, borderColor: c.borderStrong, textStyle: { color: c.text, fontSize: 12, fontFamily: c.font },
+      trigger: 'item', confine: true, backgroundColor: c.panel2, borderColor: c.borderStrong, textStyle: { color: c.text, fontSize: c.textSize, fontFamily: c.font },
       formatter: (p: unknown) => esc(String((p as { data?: { tip?: string } }).data?.tip ?? ''))
     },
     xAxis: { type: 'value', scale: true, ...axis, splitLine: { lineStyle: { color: c.border } } },

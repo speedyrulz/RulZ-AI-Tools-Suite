@@ -114,7 +114,7 @@ export function EditDialog({ nodeId, onClose }: { nodeId: string; onClose: () =>
         </Field>
 
         <div className="space-y-4 rounded-lg border border-border p-4">
-          <div className="text-[11px] font-semibold tracking-wide text-faint uppercase">State after this passage</div>
+          <div className="text-xs font-semibold text-faint">State after this passage</div>
           <StringList label="Inventory" items={state.inventory} placeholder="rusty key" onChange={(inventory) => setState({ ...state, inventory })} />
           <Field label="Stats">
             <div className="space-y-1.5">

@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import stat
 import struct
 
@@ -42,7 +43,10 @@ FOLDER_KINDS = {
     'embeddings': 'embedding',
     'llm': 'llm',
 }
-LORA_MARKERS = ('lora_A', 'lora_B', 'lora_down', 'lora_up', 'lokr_', 'oft_', '.lora.', 'hada_w')
+LORA_MARKERS = ('lora_A', 'lora_B', 'lora_down', 'lora_up', 'lokr_', 'oft_', '.lora.', 'hada_w',
+                '_lora.down.', '_lora.up.')  # the last two: older diffusers files (to_k_lora.down.weight)
+# transformer text encoders (T5, BERT) name their layers so; a VAE has encoder.down_blocks, encoder.mid, ...
+TEXT_ENCODER_NAME = re.compile(r'(?:encoder|decoder)\.(?:block\.\d+\.layer\.|final_layer_norm\.|layer\.\d+\.attention\.)')
 BASE_KEYS = ('ss_base_model_version', 'ss_base_model', 'modelspec.architecture', 'general.name',
              'general.architecture')
 
@@ -107,8 +111,9 @@ def read_safetensors(path) -> dict:
             raise HeaderError('tensor %r has no description' % name)
         tensors[name] = {'dtype': info.get('dtype'), 'shape': info.get('shape')}
         offsets = info.get('data_offsets')
-        if isinstance(offsets, list) and len(offsets) == 2 and all(isinstance(o, int) for o in offsets):
-            end = max(end, offsets[1])
+        if isinstance(offsets, list) and len(offsets) == 2 and isinstance(offsets[0], int) \
+                and isinstance(offsets[1], int) and offsets[1] > end:
+            end = offsets[1]
     if 8 + n + end > size:
         raise HeaderError('file is shorter than its header says (cut off?)')
     return {'metadata': metadata, 'tensors': tensors}
@@ -184,6 +189,7 @@ def _gguf_skip_array(f, etype: int, count: int) -> None:
     raise HeaderError('unsupported GGUF array of type %d' % etype)
 
 
+_LENGTH = struct.Struct('<Q')
 GGUF_BLOCK = 1 << 20  # a string array is walked from blocks of this many bytes held in memory
 
 
@@ -199,16 +205,23 @@ def _gguf_skip_strings(f, count: int) -> None:
     buf = b''
     buf_at = pos
     size = f.size
-    for _ in range(count):
+    length_at = _LENGTH.unpack_from
+    last = -8  # the last offset in buf that holds a whole length field
+    fine = min(size, GGUF_BUDGET, MAX_GGUF_STRING)  # a string that ends by here passes all three checks below
+    for _ in range(count):  # up to a few hundred thousand times per file (a tokenizer's tokens and merges)
         off = pos - buf_at
-        if off + 8 > len(buf):
+        if off > last:
             raw.seek(pos)
             buf = raw.read(GGUF_BLOCK)
             buf_at = pos
             off = 0
-            if len(buf) < 8:
+            last = len(buf) - 8
+            if last < 0:
                 raise HeaderError('GGUF header is cut off')
-        (n,) = struct.unpack_from('<Q', buf, off)
+        (n,) = length_at(buf, off)
+        if pos + 8 + n <= fine:
+            pos += 8 + n
+            continue
         if n > MAX_GGUF_STRING:
             raise HeaderError('GGUF string length is not sane')
         pos += 8 + n
@@ -232,6 +245,8 @@ def read_gguf(path) -> dict:
             if version not in (2, 3):
                 raise HeaderError('unsupported GGUF version %d' % version)
             tensor_count, kv_count = struct.unpack('<QQ', _gguf_read(f, 16))
+            if tensor_count > 1000000:  # damaged; a count over 63 bits would not even fit the index
+                raise HeaderError('GGUF tensor count is not sane')
             if kv_count > 1000000:
                 raise HeaderError('GGUF key count is not sane')
             metadata = {}
@@ -270,11 +285,13 @@ def compact(header: dict, fmt: str) -> dict:
         return {'metadata': meta, 'tensor_count': count, 'tensor_hints': {}, 'sig': sig}
     tensors = header.get('tensors') or {}
     names = list(tensors)
+    joined = '\n'.join(names)  # no marker holds a newline, so a marker found in it is inside one name
     hints = {
-        'lora': any(m in n for n in names for m in LORA_MARKERS),
+        'lora': any(m in joined for m in LORA_MARKERS),
         'encdec_only': bool(names) and all(n.startswith(('decoder.', 'encoder.', 'quant_conv', 'post_quant_conv'))
-                                           for n in names),
-        'diffusion': any(n.startswith('model.diffusion_model.') for n in names),
+                                           for n in names)
+        and not any(TEXT_ENCODER_NAME.match(n) for n in names),
+        'diffusion': 'model.diffusion_model.' in joined and any(n.startswith('model.diffusion_model.') for n in names),
     }
     body = [[n, tensors[n].get('dtype'), tensors[n].get('shape')] for n in sorted(names)]
     sig = hashlib.sha1(json.dumps([meta, body], default=str).encode('utf-8')).hexdigest()
@@ -579,22 +596,6 @@ def tensor_facts(path, fmt: str) -> dict:
     # the same hint classify() uses: an adapter without a known marker (GLoRA, IA3, ...) is not taken for a model
     out['diffusion'] = not out['lora'] and any(n.startswith('model.diffusion_model.') for n in names)
     return out
-
-
-def diffusion_only(path, fmt: str) -> bool:
-    """The file holds a diffusion model and nothing else (no VAE, no text encoder, not a LoRA): a GGUF file, or a
-    safetensors file whose tensor names show none of NOT_DIFFUSION_PREFIXES and no LoRA marker. Never raises."""
-    if fmt == 'gguf':
-        return True
-    if fmt not in ('safetensors', 'sft'):
-        return False
-    try:
-        names = list(read_safetensors(path)['tensors'])
-    except Exception:  # noqa: BLE001
-        return False
-    if not names or any(m in n for n in names for m in LORA_MARKERS):
-        return False
-    return not any(n.startswith(NOT_DIFFUSION_PREFIXES) for n in names)
 
 
 # ------------------------------------------------------------------ classify

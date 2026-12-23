@@ -131,7 +131,7 @@ describe('finding 3: a cancelled load keeps its RAM until the server dropped it'
     const b = h.submit({ count: 1, settings: OTHER }).jobIds[0]
     await h.scheduler.refresh()
     expect(h.job(b).state).toBe('waiting')
-    expect(h.job(b).waitReason).toMatch(/needs 28\.0 GiB free WSL RAM, has 24\.0/)
+    expect(h.job(b).waitReason).toMatch(/needs 28\.0 GiB free RAM, has 24\.0/)
     expect(h.fakes[0].running.map((x) => x.promptId)).toEqual([prompt]) // still loading on the server
     h.fakes[0].failStops = false
     await h.scheduler.refresh() // the retry stops it; this poll's /queue still listed it
@@ -152,7 +152,7 @@ describe('finding 4: affinity must be proven by the server before it is relied o
     const same = h.submit({ count: 1 }).jobIds[0]
     await h.scheduler.refresh()
     expect(h.job(same).state).toBe('waiting')
-    expect(h.job(same).waitReason).toMatch(/needs 28\.0 GiB free WSL RAM, has 5\.0/)
+    expect(h.job(same).waitReason).toMatch(/needs 28\.0 GiB free RAM, has 5\.0/)
     expect(held(h)).toBeUndefined()
   })
 
@@ -183,7 +183,7 @@ describe('finding 4: affinity must be proven by the server before it is relied o
     await h.scheduler.refresh()
     // 'same' will now load its 16 GiB unchecked: 40 - 16 = 24 < 16 + 12 for b on the other card
     expect(h.job(b).state).toBe('waiting')
-    expect(h.job(b).waitReason).toMatch(/slow needs 28\.0 GiB free WSL RAM, has 24\.0/)
+    expect(h.job(b).waitReason).toMatch(/slow needs 28\.0 GiB free RAM, has 24\.0/)
   })
 })
 
@@ -200,7 +200,7 @@ describe('finding 12: LoRA files keep the RAM rule on a server that holds the ba
     const b = h.submit({ count: 1, settings: lora('example_lora.safetensors') }).jobIds[0]
     await h.scheduler.refresh()
     expect(h.job(b).state).toBe('waiting')
-    expect(h.job(b).waitReason).toMatch(/needs 16\.0 GiB free WSL RAM, has 13\.0/)
+    expect(h.job(b).waitReason).toMatch(/needs 16\.0 GiB free RAM, has 13\.0/)
     h.fakes[0].stats.ramFreeGiB = 16
     await h.scheduler.refresh()
     await waitState(h, b, 'queued')
@@ -211,7 +211,7 @@ describe('finding 12: LoRA files keep the RAM rule on a server that holds the ba
     h.fakes[0].stats.ramFreeGiB = 13
     const c = h.submit({ count: 1, settings: lora('unknown_lora.safetensors') }).jobIds[0]
     await h.scheduler.refresh()
-    expect(h.job(c).waitReason).toMatch(/needs 14\.0 GiB free WSL RAM, has 13\.0/)
+    expect(h.job(c).waitReason).toMatch(/needs 14\.0 GiB free RAM, has 13\.0/)
     // without LoRAs a held server needs nothing free
     h.fakes[0].stats.ramFreeGiB = 1
     await h.scheduler.cancel(c)
@@ -314,6 +314,6 @@ describe('findings 5 and 6: the prompt id is Studio\'s and on disk before the PO
     const b = h.submit({ count: 1, settings: OTHER }).jobIds[0]
     await h.scheduler.refresh()
     expect(h.job(b).state).toBe('waiting')
-    expect(h.job(b).waitReason).toMatch(/slow needs 28\.0 GiB free WSL RAM, has 24\.0/)
+    expect(h.job(b).waitReason).toMatch(/slow needs 28\.0 GiB free RAM, has 24\.0/)
   })
 })

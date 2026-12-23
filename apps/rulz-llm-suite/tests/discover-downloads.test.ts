@@ -13,7 +13,8 @@ const REPO = 'acme/model-GGUF'
 const REV = 'a'.repeat(40)
 const dirs: string[] = []
 afterEach(() => {
-  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true })
+  // Windows can still hold a file the manager just closed (ENOTEMPTY): retry the cleanup.
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 })
 
 interface Env {
@@ -496,10 +497,11 @@ describe('review fixes', () => {
 })
 
 describe('the final move', () => {
-  it('without hard links, claims the name first and renames over its own placeholder', async () => {
+  // EISDIR: what Node reports for a hard link on exFAT or FAT32 (Windows' ERROR_INVALID_FUNCTION).
+  it.each(['EPERM', 'EISDIR'])('without hard links (%s), claims the name first and renames over its own placeholder', async (code) => {
     const e = env()
     const data = bytesOf(5000, 61)
-    const spy = vi.spyOn(fsp, 'link').mockRejectedValue(Object.assign(new Error('no links'), { code: 'EPERM' }))
+    const spy = vi.spyOn(fsp, 'link').mockRejectedValue(Object.assign(new Error('no links'), { code }))
     try {
       const m = e.make(fakeHub({ files: { 'm-Q4_K_M.gguf': data } }))
       await m.enqueue([file(data)])

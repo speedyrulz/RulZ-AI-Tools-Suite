@@ -25,7 +25,7 @@ import {
   type CudaVersion
 } from '@shared/maintenance'
 import type { AppView } from '@shared/types'
-import { killTreeAndWait, nvidiaSmiText } from './process'
+import { killTreeAndWait, nvidiaSmiText, TREE_LIST_TIMEOUT_MS } from './process'
 
 // "Check all apps": reads each installed app's folders and its Python environment and says in plain words what is fine
 // and what is not. It starts no app and loads no model: PyTorch's version is read from its package folder, never by
@@ -137,9 +137,9 @@ async function checkApp(view: AppView, deps: HealthDeps, shared: Shared): Promis
   }
   if (venv) {
     const exe = join(dir, venv, 'Scripts', 'python.exe')
-    // The probe owns its own stop (listing 8 s + taskkill 5 s + wait 2 s): this outer limit is longer than all of that, and
-    // running out of it counts as stuck, never as a clean result.
-    const out = await guard(() => deps.python(exe), { stuck: true } as const, PYTHON_TIMEOUT_MS + 25_000)
+    // The probe owns its own stop (listing up to TREE_LIST_TIMEOUT_MS + taskkill 5 s + wait 2 s): this outer limit is longer
+    // than all of that, and running out of it counts as stuck, never as a clean result.
+    const out = await guard(() => deps.python(exe), { stuck: true } as const, PYTHON_TIMEOUT_MS + TREE_LIST_TIMEOUT_MS + 5_000 + 2_000 + 10_000)
     const stuck = !!out && typeof out === 'object'
     const version = typeof out === 'string' ? parsePythonProbe(out) : null
     if (stuck) {
@@ -157,13 +157,13 @@ async function checkApp(view: AppView, deps: HealthDeps, shared: Shared): Promis
     repair = true
   }
 
-  // 3. WSL, for the apps that run in it.
+  // 3. WSL, for the apps that can use it.
   if (WSL_APPS.has(app.id)) {
     const list = await shared.wsl()
     if (list === null) items.push(item('warn', "Couldn't ask WSL (wsl.exe is missing or did not answer). The launcher does not install WSL."))
     else if (hasDistro(list)) items.push(item('ok', `WSL distro ${WSL_DISTRO} found`))
     else if (list.length) items.push(item('warn', `WSL has no ${WSL_DISTRO} distro (only other distros). The app can use another one if you set it in its settings.`))
-    else items.push(item('danger', `WSL has no distro installed. The app needs ${WSL_DISTRO}; the launcher does not install it.`))
+    else items.push(item('warn', 'WSL has no distro installed. The app only needs one for a ComfyUI that runs in WSL; the launcher does not install it.'))
   }
 
   // 4. Free space on the drive the app is installed on.

@@ -56,7 +56,7 @@ def build(state: AppState) -> None:
     with common.section("Folders", "folder", "Where configs are saved and where runs are searched."):
         export_in = ui.input(label="Export folder (empty: the trainer's configs folder, else Documents)",
                              value=cfg.export_dir).props("outlined dense clearable").classes("w-full max-w-3xl")
-        ui.label(f"Currently: {common.export_dir()}").classes("text-xs rulz-muted")
+        export_now = ui.label(f"Currently: {common.export_dir()}").classes("text-xs rulz-muted")
         roots_in = ui.textarea(label="Extra folders to search for runs (one per line)",
                                value="\n".join(cfg.run_roots)).props("outlined autogrow").classes("w-full max-w-3xl")
         ui.label("The Runs tab always searches the trainer's output folder and the pulled vast.ai runs "
@@ -91,6 +91,9 @@ def build(state: AppState) -> None:
             ui.notify(NOT_SAVED, type="negative")
             return
         show_trainer()
+        export_now.set_text(f"Currently: {common.export_dir()}")
+        for listener in state.on_settings_saved:
+            listener()
         ui.notify("Settings saved.", type="positive")
 
     common.primary_button("Save settings", "save", save)

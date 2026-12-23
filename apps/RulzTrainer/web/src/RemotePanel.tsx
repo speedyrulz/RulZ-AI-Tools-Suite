@@ -8,6 +8,7 @@ import { runHref } from './route'
 import { etaText, groupInt, oneDecimal, durationText } from './format'
 import { connectionLine, connectionLook, downloadLine, downloadPercent, queuedLine, remoteNotes, showsInstanceData, stopLine } from './remoteModel'
 import type { RemoteBlock } from './runTypes'
+import { FoldCard } from './FoldCard'
 
 /** The clock in seconds, moved on every `ms` so "last seen 3 min ago" stays true while the page is open. */
 export function useNowSeconds(ms = 10_000): number {
@@ -40,7 +41,15 @@ export function RemotePanel({ remote, since = null }: { remote: RemoteBlock; sin
         {remote.connection !== 'live' && <span className="rz-faint rm-seen">{connectionLine({ connection: remote.connection, stale_since: remote.stale_since, since }, now)}</span>}
       </div>
       {notes.map((n) => <p key={n} className="rm-note" role="note"><I.Info className="rz-icon" aria-hidden /><span>{n}</span></p>)}
-      {wait && <p className="rm-note rz-faint" role="status"><I.Clock className="rz-icon" aria-hidden /><span>{wait}</span></p>}
+      {/* the next look comes and goes every few seconds: its line keeps its place while the instance can be looked at,
+          empty between looks, so the page under it does not jump (one line: a long text ends in ... with the whole in
+          its title) */}
+      {(wait || remote.connection !== 'instance_gone') && (
+        <p className="rm-note rz-faint rm-wait" role="status" data-empty={wait ? undefined : ''} title={wait || undefined}>
+          <I.Clock className="rz-icon" aria-hidden />
+          <span>{wait || '\u00a0'}</span>
+        </p>
+      )}
       {remote.error && remote.connection !== 'live' && <p className="rm-note rm-note--err" role="status"><I.Error className="rz-icon" aria-hidden /><span>{remote.error}</span></p>}
       {stop && <p className={`rm-note${stop.tone === 'err' ? ' rm-note--err' : ''}`} role="status"><I.Stop className="rz-icon" aria-hidden /><span>{stop.text}</span></p>}
       {dl && (
@@ -82,12 +91,11 @@ export function RemoteSummary({ remote }: { remote: RemoteBlock }) {
     ['Best likeness', s.best != null ? `${oneDecimal(s.best)}${s.best_step != null ? ` at step ${groupInt(s.best_step)}` : ''}` : '-']
   ]
   return (
-    <section className="rp-card rm-sum" aria-label="The Fleet's summary of this run">
-      <div className="rp-card__h"><h2>The Fleet's summary</h2><span className="rz-muted rp-small">Taken by the Fleet on this PC</span></div>
+    <FoldCard fold="overview:fleet-summary" title="The Fleet's summary" label="The Fleet's summary of this run" className="rm-sum" head={<span className="rz-muted rp-small">Taken by the Fleet on this PC</span>}>
       <dl className="rm-sum__grid">
         {cells.map(([k, v]) => <div key={k}><dt>{k}</dt><dd className="rz-tnum">{v}</dd></div>)}
       </dl>
       {s.error && <p className="rm-note rm-note--err"><I.Error className="rz-icon" aria-hidden /><span>{s.error}</span></p>}
-    </section>
+    </FoldCard>
   )
 }

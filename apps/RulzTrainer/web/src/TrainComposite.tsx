@@ -11,6 +11,10 @@ import { BufferedBox, KeyText, Switch, TickBox, useHold, useKeepRows, useReset, 
 import type { DatasetInfo, MergeRow } from './trainTypes'
 import { DatasetSidePanel } from './DatasetPage'
 import { BrowseButton } from './PathBrowse'
+import { AppLink } from './components'
+import { DATASETS_HREF } from './route'
+import { HfDialog, type HfAnswer } from './HfDialog'
+import { useLocalViewer } from './useDatasets'
 import { RaceGrid, RaceLength, type GridMode } from './RaceGrid'
 import { buildGrid, summaryBody } from './raceGridModel'
 
@@ -154,6 +158,8 @@ export function DatasetsBody({ enabled }: { enabled: boolean }) {
   const [path, setPath] = useState('')
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [hf, setHf] = useState(false)
+  const local = useLocalViewer()
   /** The dataset whose page is open as a side panel (phase 5). */
   const [opened, setOpened] = useState<string | null>(null)
   const list = useRef<HTMLUListElement>(null)
@@ -191,11 +197,18 @@ export function DatasetsBody({ enabled }: { enabled: boolean }) {
     setErr(e)
     if (!e) setPath('')
   }
+  /** Zips were added from Hugging Face (also when some rows failed): the list is read again and the new datasets are ticked, as the classic page does. */
+  const hfAdded = (a: HfAnswer) => {
+    ds.reload()
+    const ids = new Set((a.added ?? []).map((x) => x.id).filter((x): x is string => !!x))
+    const paths = (a.datasets ?? []).filter((d) => ids.has(d.id) && d.path).map((d) => d.path)
+    if (paths.length) draftStore.set('datasets', paths.reduce((r, p) => tickDataset(r, p, ctx.draft.values.resolutions), valueOf(ctx, 'datasets') as unknown))
+  }
   return (
     <div className="tf-ds">
       {ds.loading && !ds.list && <p className="tf__hint">Looking at your datasets...</p>}
       {ds.unavailable && <p className="tf__note"><I.Info className="rz-icon" aria-hidden />The list of known datasets is not available from this server; the ticked ones are shown.</p>}
-      {!ds.loading && all.length === 0 && <p className="tf__hint">No datasets yet. Add a folder below.</p>}
+      {!ds.loading && all.length === 0 && <p className="tf__hint">No datasets yet. Add a folder that already holds pictures below, or make one on the <AppLink href={DATASETS_HREF} className="rz-link">Datasets page</AppLink> and add pictures to it there.</p>}
       <ul className="tf-ds__list" ref={list}>
         {all.map((d, at) => {
           const row = rows.find((r) => normPath(String(r.path ?? '')) === normPath(d.path))
@@ -229,8 +242,10 @@ export function DatasetsBody({ enabled }: { enabled: boolean }) {
         <BufferedBox label="Folder that holds a dataset" describedBy={err ? `${id}-e` : undefined} placeholder="Add a folder that already holds pictures: D:/datasets/my_set" mono value={path} disabled={!enabled || busy} onEnter={() => void add()} onText={(t) => { setPath(t); setErr(null) }} />
         <BrowseButton kind="dir" label="Folder that holds a dataset" value={path} disabled={!enabled || busy} onPick={(v) => { setPath(v); void add(v) }} />
         <button type="button" className="rz-btn rz-btn--secondary" disabled={!enabled || busy || !path.trim()} onClick={() => void add()}><I.Plus className="rz-icon" aria-hidden />Add folder</button>
+        <button type="button" className="rz-btn rz-btn--secondary" disabled={!enabled || busy} onClick={() => setHf(true)}><I.Cloud className="rz-icon" aria-hidden />Add from Hugging Face zip</button>
       </div>
       {err && <p id={`${id}-e`} className="tf__mark tf__mark--skipped"><I.Warn className="rz-icon" aria-hidden />{err}</p>}
+      {hf && <HfDialog local={local.local} onClose={() => setHf(false)} onAdded={hfAdded} onChanged={ds.reload} onDone={() => { setHf(false); ds.reload() }} />}
       {opened && <DatasetSidePanel key={opened} path={opened} onClose={() => setOpened(null)} />}
     </div>
   )
@@ -350,6 +365,13 @@ export function RaceBody({ enabled }: { enabled: boolean }) {
     if (!spec) return
     editRow(i, { pairs: [...rows[i].pairs, { ...newPair(spec, ctx.draft.values[key]), id: ++nid.current }] }, false)
   }
+  /** The new row's name: c<n> for the n-th row, or the next number no row has (the server refuses a race with a name twice). */
+  const freeName = (): string => {
+    const taken = new Set(rows.map((r, i) => r.name.trim() || `c${i + 1}`))
+    let n = rows.length + 1
+    while (taken.has(`c${n}`)) n++
+    return `c${n}`
+  }
   /** "Fill a grid": the new racers hold the base values; the rows already made stay unless the person chose to replace them. */
   const fillGrid = (count: number, keys: string[], mode: GridMode) => {
     const kept = mode === 'add' ? rows : []
@@ -409,7 +431,7 @@ export function RaceBody({ enabled }: { enabled: boolean }) {
           </div>
         )
       })}
-      <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" data-act="add" disabled={!enabled} onClick={() => commit([...rows, { id: ++nid.current, name: `c${rows.length + 1}`, pairs: [] }], false)}><I.Plus className="rz-icon" aria-hidden />Add configuration</button>
+      <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" data-act="add" disabled={!enabled} onClick={() => commit([...rows, { id: ++nid.current, name: freeName(), pairs: [] }], false)}><I.Plus className="rz-icon" aria-hidden />Add configuration</button>
       <RaceGrid enabled={enabled} offer={offer} specs={specs} existing={rows.length} onCreate={fillGrid} />
       <RaceLength body={lengthBody} />
     </div>

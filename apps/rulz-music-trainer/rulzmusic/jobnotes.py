@@ -19,6 +19,7 @@ LOCK_NAME = "jobnote.lock"
 LOCAL_RESULTS = {"run_finished": "done", "run_failed": "failed"}  # watchers._run_event's kinds; "run_stopped": nothing
 RUN_RESULTS = {"run_done": "done", "run_failed": "failed", "run_lost": "failed"}  # run_ended (unknown): nothing
 RACE_RESULTS = {"done": "done", "error": "failed", "lost": "failed", "failed": "failed"}  # "ended": see race_result
+STATE_WAIT = 2.0  # seconds a race's note waits for the Fleet to write the state its event belongs to
 RUN_DONE = ("done", "finished")
 RUN_FAILED = ("error", "failed", "lost")
 
@@ -130,17 +131,18 @@ class FleetNotes:
 
     def notes_for(self, events: list[dict]) -> int:
         races = None  # state.json's races, read once and only when an event needs them
+        seq = max((e["seq"] for e in events if isinstance(e.get("seq"), int)), default=0)
         written = 0
         for event in events:
             try:
                 kind = str(event.get("kind") or "")
                 at = event.get("time") if isinstance(event.get("time"), (int, float)) else None
                 if kind == "race_ended":
-                    races = self._races() if races is None else races
+                    races = self._races(seq) if races is None else races
                     written += self._race_note(event, races.get(str(event.get("race"))) or {}, at)
                 elif kind in RUN_RESULTS and event.get("run"):
                     rec = self._record(event["run"])
-                    races = self._races() if races is None else races
+                    races = self._races(seq) if races is None else races
                     if rec.get("race") or str(rec.get("group") or "") in races:
                         continue  # a run of a race: the race's note tells it
                     seconds = rec.get("elapsed") if isinstance(rec.get("elapsed"), (int, float)) else None
@@ -170,10 +172,18 @@ class FleetNotes:
             return {}
         return data if isinstance(data, dict) else {}
 
-    def _races(self) -> dict:
-        try:
-            data = json.loads((self.home / "state.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}
+    def _races(self, seq: int = 0) -> dict:
+        """state.json's races. The Fleet appends an event before it writes the state it belongs to: while the file's own
+        event number is below `seq`, it is read again for up to STATE_WAIT seconds."""
+        end = time.monotonic() + STATE_WAIT
+        while True:
+            try:
+                data = json.loads((self.home / "state.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return {}
+            at = data.get("seq") if isinstance(data, dict) else None
+            if not isinstance(at, int) or at >= seq or time.monotonic() >= end:
+                break
+            time.sleep(0.05)
         races = data.get("races") if isinstance(data, dict) else None
         return {k: v for k, v in races.items() if isinstance(v, dict)} if isinstance(races, dict) else {}

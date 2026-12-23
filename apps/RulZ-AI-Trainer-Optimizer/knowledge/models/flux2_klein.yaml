@@ -3,7 +3,7 @@
 id: flux2_klein
 name: FLUX.2 Klein (9B)
 kind: image
-updated: 2026-12-12
+updated: 2026-12-19
 summary: >-
   FLUX.2 Klein 9B Base is the character model of the Klein family and still beat FLUX.3 Klein on the same photos in
   October 2026 (a checkpoint at 200 steps beat FLUX.3 at 7,500). Train on Base and judge on Base: the distilled model looks
@@ -29,9 +29,9 @@ facts:
   - text: "FLUX.2 Klein 9B beat FLUX.3 for identity in two same-settings comparisons in October; the 4B model's four-week finetune got worse and its editing dies after about 20 epochs: stay on 9B. Likeness versus other models is disputed (Klein 85% against Z-Image Base 95-99% for one user; 'plainly superior' to Krea 2 for another)."
     confidence: DISP
     sources: [f2_vs_f3_2026_10, f2_4b_2026_06, atk_klein_compare_2026_07]
-  - text: "Differential guidance 3-4 'makes a difference' for one user, and regularisation on a small set made samples jump so he turned it off; DOP is called 'massively' helpful by one user and 'unusable without' by another, and a regularisation set at 1:1 worked for a third. The older note that guidance causes body horror was not re-found. None of these knobs is settled."
+  - text: "Differential guidance 3-4 'makes a difference' for one user, and regularisation on a small set made samples jump so he turned it off; DOP is called 'massively' helpful by one user and 'unusable without' by another, and a regularisation set at 1:1 worked for a third. Against differential guidance: four users saw body horror, melting or 'nightmare creatures' with it on Klein 9B characters and got people back with it off and a lower rate. None of these knobs is settled; differential guidance is not a RulZ AI Trainer setting."
     confidence: DISP
-    sources: [f2_dop_2026_06, f2_lowlr_2026_01, atk_dop_reg_2026_08]
+    sources: [f2_dop_2026_06, f2_lowlr_2026_01, atk_dop_reg_2026_08, f2_diffg_2026_01]
   - text: "Captions: 'trigger standing, wearing X' with a thin scene taught nothing on Klein and Ideogram (38 images, consistency 'piss poor'). Describe the scene and what changes, and keep the person's own traits out. The vendor's captions are descriptive and end with a trigger phrase."
     confidence: REP
     sources: [f2_caption_2026_06, web_bfl_f2_training_2026_01]
@@ -47,12 +47,41 @@ facts:
   - text: "OneTrainer pull request 1319 (2026-02) cut its Flux2 LoRA presets from 3e-4 to 3e-5 as 'off by an order of magnitude'. The pull request does not say whether that means FLUX.2 dev, Klein or both, and it is at OneTrainer's alpha, so it does not by itself confirm the 5e-5 used here at alpha equal to rank; it only shows the old 3e-4 was too high."
     confidence: DOC
     sources: [onetrainer_pr_1319_2026_02]
+  - text: "OneTrainer users distrusted the vendor's Klein training guide: its conv-layer dimensions do nothing because FLUX.2 has no conv layers, and its 1e-4 was said to 'burn through Klein' (one user answered that the rate depends on alpha). In one OneTrainer test 3e-5 was still improving where 1e-4 was not, and 3e-4 overfit in under 1,000 steps (rates at OneTrainer's alpha). Community reports, not measured here."
+    confidence: CONF
+    sources: [f2_ot_guide_2026_03]
+  - text: "LoKr: one heavy AI Toolkit user's recipe (LoKr factor 4 full rank, AdamW 8-bit at 2.5e-5, weight decay 1e-4, sigmoid, no differential guidance, no EMA, 1024 px only, 100-125 epochs, subject cut out on a mid-grey background captioned as such) reported 99% likeness, and in his own A/B LoKr 4 was 'miles above' LoRA 128 for likeness and tattoos while factor 8 missed a tattoo. Two users said the recipe fixed their runs (one at about 50 epochs); two others got distorted ComfyUI output at 2e-5 or no likeness after 3,000 steps with LoKr. Its 'conv 32' does nothing on FLUX.2. Community reports, not measured here."
+    confidence: DISP
+    sources: [f2_lokr_2026_02]
+  - text: "Face likeness comes easily on Klein 9B but body and head shape often do not: three users saw big heads on small bodies, wrong builds or poor clothes, and one generates on Klein and inpaints the face with Z-Image Base. Community reports, not measured here."
+    confidence: CONF
+    sources: [f2_body_2026_02]
+  - text: "Klein is caption-reactive: stray caption words ('focus', 'always wears a scarf', small mistakes) came back as keywords in outputs (two users). A real-looking name beat a nonsense token for two users because the text encoder is an LLM. Community reports, not measured here."
+    confidence: CONF
+    sources: [f2_caption_name_2026_02]
+  - text: "Overcooking is abrupt and checkpoints jump: one run was good at 800 steps and lost the face at 850; another forgot a tattoo at 1,600-1,900 steps, had it back at 2,200-2,300 and lost it again by the end; two users say Klein collapses when overtrained. Pick the checkpoint by the probes, not the last step. Community reports, not measured here."
+    confidence: CONF
+    sources: [f2_ckpt_2026_02]
+  - text: "Full fine-tune rate: about 1e-6 to 2e-6. A OneTrainer developer says FLUX.2 full fine-tuning learns at 1e-6 and fails at 1e-5; a user's 1e-6 fine-tune of 5 subjects (250 images, batch 2) was not enough at 12,500 steps and 'close' at 25,000; Prodigy settled near 1.5e-6 for a third. RulZ AI Trainer's wizard set 2e-6 for Klein 9B and 4B fine-tunes in 4.148.0. One 'no learning at 1e-5' case may have been an export problem. Community reports, not measured here."
+    confidence: CONF
+    sources: [f2_ft_lr_2026_02]
+  - text: "Full fine-tune against LoRA: a Klein 9B fine-tune beat a LoRA or LoKr on the same data for two users, but extracting a LoRA from a large Klein fine-tune lost a lot even at rank 128 (one user, several tries), while the small base-to-distilled delta extracts fine at rank 256. Fine-tunes are made on Base and can drift from the turbo LoRA. Memory: about 86 GB at batch 2 on a 96 GB card with EMA off and no gradient checkpointing. Community reports, not measured here."
+    confidence: REP
+    sources: [f2_ft_2026_02]
 base:
   network_type:
     value: lora
-    why: "Every Klein 9B character report uses a plain LoRA; the wizard recommends it too."
-    confidence: CONF
-    sources: [f2_lowlr_2026_01, web_bfl_f2_training_2026_01, doc_trainer_3_28]
+    why: "Both sides: the low-rate reports and the vendor use a plain LoRA, and the trainer's wizard keeps it because a LoRA reached likeness much sooner than LoKr in the trainer's own tests so far and loads everywhere. Against it, one heavy user's LoKr factor 4 at 2.5e-5 reported 99% likeness and beat LoRA 128 in his A/B (two users confirmed it helped, two others failed with LoKr)."
+    confidence: DISP
+    sources: [f2_lowlr_2026_01, web_bfl_f2_training_2026_01, doc_trainer_3_28, f2_lokr_2026_02]
+    race_sides:
+      - name: lokr4_lr2.5e-5
+        why: "The LoKr side: factor 4 at the 2.5e-5 its source used (99% likeness reported, 'miles above' LoRA 128 for likeness and tattoos)."
+        sources: [f2_lokr_2026_02]
+        set:
+          network_type: {value: lokr}
+          lokr_factor: {value: 4}
+          learning_rate: {value: 2.5e-5}
   lora_rank:
     value: 16
     why: "Fizgig's 'Old Reliable' Klein rank (and the wizard's), also a web default; a vendor example used 128 for a style and a blog 64. Rank was not the difference in any character report."
@@ -91,9 +120,9 @@ base:
     sources: [doc_trainer_3_28]
   timestep_sampling:
     value: reference
-    why: "Fizgig's flux2_shift for Klein (logit-normal shifted by image size), which is what the wizard sets; the character reports did not state a timestep and one vendor style example used shift."
-    confidence: DOC
-    sources: [doc_trainer_3_28, web_bfl_f2_training_2026_01]
+    why: "Fizgig's flux2_shift for Klein (logit-normal shifted by image size), which is what the wizard sets. OneTrainer users back a shifted curve: one tested shift 1, 1.8 and 3 at 512 px and 3 won almost every time, another's 50 runs at shift 1 never reached likeness until shift 3 did (about 75 steps per image), and a third says 1024 px does not learn without a higher shift. Validation loss favours shift 1 and misleads. AI Toolkit users' sigmoid (the unshifted logit-normal) also worked."
+    confidence: CONF
+    sources: [doc_trainer_3_28, web_bfl_f2_training_2026_01, f2_shift_2026_02]
   batch_size:
     value: 1
     why: "Batch 1 is the wizard's value; AI Toolkit does not scale the LR with batch."
@@ -328,7 +357,8 @@ flaws:
         sources: [doc_trainer_3_28]
 open_questions:
   - "The best learning rate: 1e-5 to 2e-5 (one result, two thumbs-up) against the vendor's and wizard's 1e-4. No A/B exists; 5e-5 is a compromise, not a finding."
-  - "Rank and timestep for a person were never settled; no Klein 9B character report states a timestep."
+  - "Rank for a person was never settled (8, 16 and 32-64 were all used). For the timestep, shift 3 beat shift 1 in OneTrainer, but nobody compared it with the trainer's size-based shift."
+  - "LoKr factor 4 at 2.5e-5 (one user's 99% recipe) against this LoRA: the trainer's own tests found LoRA faster, the community A/B found LoKr better; race them."
   - "Differential guidance, DOP and regularisation are all disputed on Klein; differential guidance is not a RulZ AI Trainer setting."
   - "The trainer's own turbo LoRA (rank 256, 4 steps) has never been tried on real weights; the Base-only sampling used here is slow."
   - "Does Klein's body deformation come from the rate or from Klein 9B itself? Is the 4B model (flux2_klein4b) an alternative? One report says its editing dies after about 20 epochs; unmeasured here."
@@ -410,3 +440,66 @@ sources:
     people: null
     url: https://github.com/Nerogar/OneTrainer/pull/1319
     note: "Cut the Flux2 LoRA presets from 3e-4 to 3e-5, 'off by an order of magnitude'; the text does not say whether it means FLUX.2 dev or Klein."
+  f2_lokr_2026_02:
+    kind: community
+    where: "AI Toolkit Discord #training"
+    date: "2026-02"
+    people: 5
+    url: null
+    note: "LoKr factor 4 full rank, AdamW 8-bit 2.5e-5, weight decay 1e-4, sigmoid, no differential guidance or EMA, 1024 px, 100-125 epochs, grey-background cut-outs: '99% likeness' (2026-01/02); his 2026-09 A/B: LoKr 4 'miles above' LoRA 128, factor 8 missed a tattoo; two users confirmed it helped, two failed with LoKr (ComfyUI distortion at 2e-5; no likeness at 3,000+ steps, 2026-03 and 2026-06)."
+  f2_shift_2026_02:
+    kind: community
+    where: "OneTrainer Discord #training-discussion"
+    date: "2026-02"
+    people: 4
+    url: null
+    note: "Shift 1, 1.8 and 3 at 512 px: 3 won almost every time; about 50 runs at shift 1 never reached likeness, shift 3 did at about 75 steps per image on 20 images; 1024 px does not learn without a higher shift; validation samples one timestep and favours shift 1."
+  f2_diffg_2026_01:
+    kind: community
+    where: "AI Toolkit Discord #training"
+    date: "2026-01"
+    people: 4
+    url: null
+    note: "Differential guidance (with or without EMA) gave body horror or melting on Klein 9B characters; off plus a lower rate fixed it (2026-01 to 2026-03)."
+  f2_ot_guide_2026_03:
+    kind: community
+    where: "OneTrainer Discord #training-discussion"
+    date: "2026-03"
+    people: 5
+    url: null
+    note: "The vendor's Klein guide (rank 64, conv-layer ratios, 1e-4) was distrusted: FLUX.2 has no conv layers, 1e-4 'burns through Klein' (rate depends on alpha, said another); a 1e-4 against 3e-5 test with 3e-5 still improving and 3e-4 overfitting in under 1,000 steps (2026-02)."
+  f2_body_2026_02:
+    kind: community
+    where: "AI Toolkit Discord #training"
+    date: "2026-02"
+    people: 3
+    url: null
+    note: "Good facial likeness, poor body and head shape (big heads, small bodies), poor clothes; one user generates on Klein and inpaints the face with Z-Image Base (2026-01 to 2026-04)."
+  f2_caption_name_2026_02:
+    kind: community
+    where: "OneTrainer Discord #training-discussion and AI Toolkit Discord #training"
+    date: "2026-02"
+    people: 4
+    url: null
+    note: "Stray caption words leak as keywords; a real-looking name beats a nonsense token (the text encoder is an LLM)."
+  f2_ckpt_2026_02:
+    kind: community
+    where: "AI Toolkit Discord #training"
+    date: "2026-02"
+    people: 4
+    url: null
+    note: "Good at 800 steps, face lost at 850; a tattoo forgotten at 1,600-1,900, back at 2,200-2,300, gone by the end; Klein collapses when overtrained (two users, 2026-05 and 2026-06)."
+  f2_ft_lr_2026_02:
+    kind: community
+    where: "OneTrainer Discord #training-discussion and AI Toolkit Discord #training"
+    date: "2026-02"
+    people: 3
+    url: null
+    note: "FLUX.2 full fine-tune learns at 1e-6 and fails at 1e-5 (a OneTrainer developer); a 1e-6 fine-tune of 250 images at batch 2 not enough at 12,500 steps, close at 25,000; Prodigy settled near 1.5e-6."
+  f2_ft_2026_02:
+    kind: community
+    where: "AI Toolkit Discord #training and OneTrainer Discord #general and #training-discussion"
+    date: "2026-02"
+    people: 4
+    url: null
+    note: "Klein 9B fine-tune better than a LoRA or LoKr on the same data (two users); LoRA extraction from a large fine-tune lossy even at rank 128 (one user, several tries); the base-to-distilled delta extracted at rank 256; about 86 GB at batch 2 with EMA off and no gradient checkpointing on a 96 GB card."

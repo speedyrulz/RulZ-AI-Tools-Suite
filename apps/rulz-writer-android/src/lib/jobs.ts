@@ -71,10 +71,6 @@ export function jobsOf(state: JobMap, folder: string): WritingJob[] {
     .sort((a, b) => b.startedAt - a.startedAt)
 }
 
-export function runningJob(state: JobMap, folder: string): WritingJob | null {
-  return jobsOf(state, folder).find(isRunning) ?? null
-}
-
 /** What the job's header says: "Continue · writing 2 of 3", "Rewrite · reading the story 40%". */
 export function jobLine(job: WritingJob): string {
   switch (job.status) {

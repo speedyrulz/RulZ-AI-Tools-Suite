@@ -5,6 +5,7 @@ on a vast.ai instance. Everything runs on fakes (a fake Fleet, plan_queue and ra
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 import time
 from contextlib import asynccontextmanager
@@ -63,7 +64,7 @@ class FakeFleet:
         return list(self._runs)
 
     def runs_signature(self):
-        return [len(self._runs)]
+        return [json.dumps(r, sort_keys=True, default=str) for r in self._runs]  # follows edits, as the files' stamps do
 
     def load_run(self, key):
         return next((r for r in self._runs if r["key"] == key), None)

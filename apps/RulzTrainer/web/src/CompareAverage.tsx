@@ -122,10 +122,12 @@ export function AveragePanel({ runs, onClose, onPick, onTest }: { runs: PanelRun
   const [follow, setFollow] = useState<string | null>(() => followedJob())
   // a running job from the list is followed once per mount (or again after a reply was lost): a finished one never is
   const mayAttach = useRef(true)
+  // after a lost reply the running job is followed also in place of an earlier one that is still on the panel
+  const lostReply = useRef(false)
   useEffect(() => {
-    if (!mayAttach.current || follow) return
+    if (!mayAttach.current || (follow && !lostReply.current)) return
     const running = jobsGot.data?.jobs.find((j) => j.state === 'running')
-    if (running) { mayAttach.current = false; setFollow(running.id); followJob(running.id) }
+    if (running) { mayAttach.current = false; lostReply.current = false; setFollow(running.id); followJob(running.id) }
   }, [jobsGot.data, follow])
   const polled = usePoll<{ job: AvgJob }>(follow ? `/api/v1/compare/average/jobs/${encodeURIComponent(follow)}` : null, (d) => d.job.state !== 'running', 1000)
   const job = polled.data?.job ?? null
@@ -148,7 +150,7 @@ export function AveragePanel({ runs, onClose, onPick, onTest }: { runs: PanelRun
   const keys = opts ? orderedPicks(opts, ticked) : []
   const dest = opts ? soupDestination(opts, keys) : null
 
-  const startedJob = (id: string) => { setFollow(id); followJob(id); setActionError(null); setDialogOpen(false) }
+  const startedJob = (id: string) => { lostReply.current = false; setFollow(id); followJob(id); setActionError(null); setDialogOpen(false) }
   const fail = (e: unknown) => {
     setDialogOpen(false)
     const lost = !(e instanceof ApiError) || (e.status >= 500 && /^\d+$/.test(e.code))
@@ -156,6 +158,7 @@ export function AveragePanel({ runs, onClose, onPick, onTest }: { runs: PanelRun
       // the job may have started: look at the list and follow a running one
       setActionError('The Trainer did not get an answer. The averaging may have started: see the job below if one appears, before you try again.')
       mayAttach.current = true
+      lostReply.current = true
       reloadJobs()
     } else setActionError(e instanceof ApiError && e.status === 409 && e.code === 'busy' ? BUSY_TEXT : errMsg(e))
     reloadOpts()
@@ -263,7 +266,7 @@ export function AveragePanel({ runs, onClose, onPick, onTest }: { runs: PanelRun
 
   return (
     <div className="rz-overlay cp-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) closeGuard() }}>
-      <aside className="cp-panel tl-panel ex-panel" role="dialog" aria-modal="true" aria-label="Average" ref={box}>
+      <section className="cp-panel tl-panel ex-panel" role="dialog" aria-modal="true" aria-label="Average" ref={box}>
         <div className="cp-panel__head">
           <div>
             <h2 className="cp-panel__title">Average</h2>
@@ -289,7 +292,7 @@ export function AveragePanel({ runs, onClose, onPick, onTest }: { runs: PanelRun
           {optsGot.error && !opts && <p className="cp-err" role="alert">The files could not be read: {optsGot.error} <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" onClick={optsGot.reload}>Try again</button></p>}
 
           {busy && !job && <p className="cp-note" role="status"><I.Info className="rz-icon" aria-hidden />{BUSY_TEXT}</p>}
-          <JobBox job={job} error={polled.error} here={jobHere} onPick={onPick} onTest={onTest} onAgain={() => { mayAttach.current = false; setFollow(null); followJob(null); setActionError(null) }} />
+          <JobBox job={job} error={polled.error} here={jobHere} onPick={onPick} onTest={onTest} onAgain={() => { mayAttach.current = false; lostReply.current = false; setFollow(null); followJob(null); setActionError(null) }} />
           {busy && job && isRunning(job) && <p className="cp-hint">Another averaging job cannot start until this one ends.</p>}
           {actionError && <p className="cp-err" role="alert">{actionError}</p>}
 
@@ -400,7 +403,7 @@ export function AveragePanel({ runs, onClose, onPick, onTest }: { runs: PanelRun
             </section>
           )}
         </div>
-      </aside>
+      </section>
       {dialogOpen && opts && tab === 'soup' && confirmSoup()}
       {dialogOpen && opts && tab === 'ema' && confirmEma()}
       {runMode && opts && confirmRun()}

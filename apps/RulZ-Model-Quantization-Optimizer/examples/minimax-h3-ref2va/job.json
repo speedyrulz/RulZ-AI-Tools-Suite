@@ -1,0 +1,66 @@
+{
+  "schema": "mqo/1",
+  "kind": "job",
+  "name": "minimax-h3-ref2va",
+  "target": "vast",
+  "model": {
+    "source": "hf-bucket:speedyrulz/H3-ref2va-Custom/minimax_h3_ref2va_pruned_bf16.safetensors"
+  },
+  "workflow": "workflow_api.json",
+  "extra_files": [
+    {
+      "comfy_folder": "text_encoders",
+      "name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+      "source": "hf:Comfy-Org/MiniMax-H3@4b53a35191437de05370da548e59aeabe2a5a09a/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"
+    },
+    {
+      "comfy_folder": "vae",
+      "name": "minimax_h3_sol_vae_int8_convrot.safetensors",
+      "source": "hf:Comfy-Org/MiniMax-H3@4b53a35191437de05370da548e59aeabe2a5a09a/vae/minimax_h3_sol_vae_int8_convrot.safetensors"
+    }
+  ],
+  "input_files": [
+    { "source": "reference.png", "name": "reference.png" }
+  ],
+  "model_node": "1",
+  "calibration": {
+    "prompts": [
+      "The fox from <Picture 1> trots through fresh snow toward the camera at dawn, its breath visible in the cold air. Soft footsteps and a light wind.",
+      "Close-up of the fox from <Picture 1> turning its head and blinking, shallow depth of field, warm window light. Quiet room tone.",
+      "The fox from <Picture 1> runs across a busy night street with neon signs reflected in puddles, handheld camera. City traffic and rain.",
+      "A hand-drawn animation of the fox from <Picture 1> sitting by a fireplace in a wooden cabin while the camera slowly pulls back. Crackling fire."
+    ],
+    "seeds": [1, 2, 3, 4],
+    "steps": 8,
+    "max_tokens_per_layer": 512,
+    "timestep_samples": 4
+  },
+  "measure": {
+    "formats": ["int8_convrot", "nvfp4"],
+    "benchmark": true,
+    "bench_iters": 20
+  },
+  "verify": { "enabled": false },
+  "build": {
+    "targets": [
+      { "kind": "all", "format": "int8_convrot" },
+      { "kind": "vram_target", "target_gb": 18.0, "speed_weight": 0.25, "tag": "18gb" },
+      { "kind": "vram_target", "target_gb": 15.5, "speed_weight": 0.25, "tag": "15p5gb" }
+    ],
+    "upload": "hf-bucket:speedyrulz/H3-ref2va-Custom"
+  },
+  "output": { "dir": "../../runs/minimax-h3-ref2va" },
+  "vast": {
+    "gpu_names": ["RTX PRO 6000 WS", "RTX PRO 6000 S", "RTX PRO 6000 Max-Q"],
+    "min_vram_gb": 90,
+    "min_ram_gb": 96,
+    "max_dph": 1.75,
+    "max_total_usd": 4.5,
+    "max_hours": 3,
+    "disk_gb": 160,
+    "min_inet_down_mbps": 2000,
+    "fetch_calibration": false,
+    "comfy_repo": "https://github.com/speedyrulz/ComfyUI",
+    "comfy_ref": "master"
+  }
+}

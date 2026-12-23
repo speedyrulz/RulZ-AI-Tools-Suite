@@ -4,14 +4,16 @@ import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotoc
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import type { McpConfigState, McpServerConfig, McpServerStatus, McpToolInfo, ToolResult, WireToolCall } from '@shared/types'
 import { FILE_TOOL_DEFS, FILE_TOOLS_SERVER, runFileTool, type FileToolDeps } from '../files/fileTools'
+import { WEB_TOOL_DEFS } from '../web/tools'
+import { PYTHON_TOOL_DEF } from '../python/sandbox'
 import type { FileToolScope } from '@shared/types'
+import { toolDefinition } from '@shared/tools'
 import type { PdfReader } from '../pdf/reader'
 import { writeTextAtomic } from '../util/jsonFile'
-import { contentToText, EMPTY_CONFIG, parseMcpConfig, qualifyToolName, qualifyToolNames, readMcpConfigFile } from './config'
+import { EMPTY_CONFIG, parseMcpConfig, parseToolArgs, qualifyToolName, qualifyToolNames, readMcpConfigFile, toolResultText, truncateResult } from './config'
 import { killTree, killTreesSync, launcherDirs, McpScope, SCOPED_SERVERS, SCOPES_OPEN_MESSAGE, type ScopedProcess } from './scopes'
 
 const MAX_LOG = 200
-const MAX_RESULT_CHARS = 24000
 const CALL_TIMEOUT_MS = 120_000
 /** How long a stdio server gets to exit by itself once its input is closed. */
 const EXIT_GRACE_MS = 1500
@@ -35,6 +37,8 @@ export class McpManager {
   /** Every server name in mcp.json, so tool names can be kept unique across servers. */
   private serverNames: string[] = []
   private disposed = false
+  /** Counts the times every server was reconnected, so work begun before the last one can tell it is out of date. */
+  private applied = 0
   /** Private server processes held by practice lanes; config changes wait until they are closed. */
   private scopes = new Set<McpScope>()
   /** Built-in read-only file tools, always present and handled in-process. */
@@ -43,7 +47,7 @@ export class McpManager {
       name: FILE_TOOLS_SERVER,
       transport: 'builtin',
       state: 'connected',
-      tools: FILE_TOOL_DEFS.map((t) => ({
+      tools: [...FILE_TOOL_DEFS, ...WEB_TOOL_DEFS, PYTHON_TOOL_DEF].map((t) => ({
         qualifiedName: qualifyToolName(FILE_TOOLS_SERVER, t.name),
         server: FILE_TOOLS_SERVER,
         name: t.name,
@@ -65,7 +69,11 @@ export class McpManager {
     /** Reads PDFs for the built-in read_pdf tool, off the main thread. Without one the tool answers that it is unavailable. */
     private readonly pdf?: PdfReader,
     /** Answers the built-in load_skill tool. */
-    private readonly skills?: FileToolDeps['skills']
+    private readonly skills?: FileToolDeps['skills'],
+    /** Runs the built-in web tools (0.77.0). */
+    private readonly web?: FileToolDeps['web'],
+    /** Runs the built-in run_python tool (0.78.0). */
+    private readonly python?: FileToolDeps['python']
   ) {}
 
   private withAppServers(servers: Record<string, McpServerConfig>): Record<string, McpServerConfig> {
@@ -136,15 +144,20 @@ export class McpManager {
     if (name === null) return this.apply(servers)
     this.serverNames = Object.keys(servers)
     const cfg = servers[name]
+    const applied = this.applied
     await this.disconnect(name)
+    // Reconnected meanwhile by a second restart or a saved config: that connection stays.
+    if (applied !== this.applied || this.connections.has(name)) return
     if (cfg) await this.connect(name, cfg)
     else this.emit()
   }
 
   private async apply(servers: Record<string, McpServerConfig>): Promise<void> {
     this.serverNames = Object.keys(servers)
+    const applied = ++this.applied
     await Promise.all([...this.connections.keys()].map((n) => this.disconnect(n)))
-    this.connections.clear()
+    // A newer config was applied meanwhile and starts the servers itself.
+    if (applied !== this.applied) return
     await Promise.all(Object.entries(servers).map(([name, cfg]) => this.connect(name, cfg)))
   }
 
@@ -157,6 +170,8 @@ export class McpManager {
       log: []
     }
     const conn: Connection = { status }
+    // A restart may have started this server while its old process was closing: close that one, so none is left behind.
+    while (this.connections.has(name)) await this.disconnect(name)
     this.connections.set(name, conn)
     if (name === FILE_TOOLS_SERVER) {
       status.state = 'error'
@@ -401,14 +416,7 @@ export class McpManager {
   ): { type: 'function'; function: { name: string; description: string; parameters: unknown } }[] {
     return this.availableTools(disabled)
       .filter((t) => !only || only.has(t.qualifiedName))
-      .map((t) => ({
-        type: 'function' as const,
-        function: {
-          name: t.qualifiedName,
-          description: t.description ?? `${t.name} (from ${t.server})`,
-          parameters: t.inputSchema ?? { type: 'object', properties: {} }
-        }
-      }))
+      .map(toolDefinition)
   }
 
   /** Runs a tool. Aborting `signal` stops the call and tells the server it was cancelled. */
@@ -417,36 +425,21 @@ export class McpManager {
     if (signal?.aborted) return stopped
     const found = this.findTool(call.name)
     if (found?.conn === this.builtin) {
-      let args: Record<string, unknown> = {}
-      try {
-        args = call.arguments.trim() ? JSON.parse(call.arguments) : {}
-      } catch {
-        return { text: `The tool arguments were not valid JSON: ${call.arguments}`, isError: true }
-      }
-      const res = await runFileTool(found.tool.name, args, signal, files, { pdf: this.pdf, skills: this.skills })
+      const parsed = parseToolArgs(call.arguments)
+      if ('error' in parsed) return parsed.error
+      const res = await runFileTool(found.tool.name, parsed.args, signal, files, { pdf: this.pdf, skills: this.skills, web: this.web, python: this.python })
       if (signal?.aborted) return stopped
-      return res.text.length > MAX_RESULT_CHARS
-        ? { ...res, text: `${res.text.slice(0, MAX_RESULT_CHARS)}\n…[truncated ${res.text.length - MAX_RESULT_CHARS} characters]` }
-        : res
+      return { ...res, text: truncateResult(res.text) }
     }
     if (!found?.conn.client) return { text: `Tool "${call.name}" is not available.`, isError: true }
-    let args: Record<string, unknown> = {}
-    if (call.arguments.trim()) {
-      try {
-        args = JSON.parse(call.arguments)
-      } catch {
-        return { text: `The tool arguments were not valid JSON: ${call.arguments}`, isError: true }
-      }
-    }
+    const parsed = parseToolArgs(call.arguments)
+    if ('error' in parsed) return parsed.error
     try {
-      const res = await found.conn.client.callTool({ name: found.tool.name, arguments: args }, undefined, {
+      const res = await found.conn.client.callTool({ name: found.tool.name, arguments: parsed.args }, undefined, {
         timeout: CALL_TIMEOUT_MS,
         signal
       })
-      let text = contentToText(res.content)
-      if (!text && res.structuredContent) text = JSON.stringify(res.structuredContent)
-      if (text.length > MAX_RESULT_CHARS) text = `${text.slice(0, MAX_RESULT_CHARS)}\n…[truncated ${text.length - MAX_RESULT_CHARS} characters]`
-      return { text, isError: !!res.isError }
+      return { text: toolResultText(res), isError: !!res.isError }
     } catch (err) {
       if (signal?.aborted) return stopped
       return { text: `Tool call failed: ${(err as Error).message}`, isError: true }

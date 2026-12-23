@@ -2,9 +2,8 @@
 // the vote panel's position. The loop is lib/wbenchRunner.ts; this store gives it the models, the chat
 // stream and the saved files.
 import { create } from 'zustand'
+import type { JudgeVerdict } from '@shared/judge'
 import { toast } from 'sonner'
-import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
-import type { LoadConfig, StreamEvent } from '@shared/types'
 import {
   newRun,
   nextOutput,
@@ -15,8 +14,10 @@ import {
   type WritingBenchRun
 } from '@shared/writingBench'
 import { aiBusyReason } from '../lib/aiBusy'
-import { errorMessage, invoke, on } from '../lib/api'
+import { errorMessage, invoke } from '../lib/api'
+import { followChat } from '../lib/chatStream'
 import { uid } from '../lib/format'
+import { savedLoadConfig } from '../lib/loadDefaults'
 import { once } from '../lib/once'
 import { setWbenchRunning } from '../lib/wbenchFlag'
 import { acquireModelLock, heldToken, isCloudModel, type ModelLockHold } from '../lib/modelLock'
@@ -32,7 +33,6 @@ import {
   type BenchReplyResult,
   type WbenchStop
 } from '../lib/wbenchRunner'
-import { useApp } from './app'
 import { readyInstance, useModels } from './models'
 
 export interface NewBenchRun {
@@ -70,6 +70,8 @@ interface WbenchState {
   stop: (mode: WbenchStop) => void
   remove: (id: string) => Promise<void>
   vote: (pairId: string, vote: BenchVote) => void
+  /** Keeps the judge's verdict on a pair (saved shortly after, several verdicts in one write). */
+  setJudge: (runId: string, pairId: string, verdict: JudgeVerdict) => void
   savePrompts: (prompts: BenchPrompt[]) => Promise<boolean>
 }
 
@@ -81,24 +83,19 @@ export function sortEntries(entries: BenchRunEntry[]): BenchRunEntry[] {
 
 export const entryId = (e: BenchRunEntry): string => (e.ok ? e.run.id : e.id)
 
+/** Judge verdicts that come close together are saved in one write. */
+const JUDGE_SAVE_MS = 400
+const judgeSaves = new Map<string, ReturnType<typeof setTimeout>>()
+
 // ---------------------------------------------------------------------------------------------
 // One reply through chat:start, with its finish reason
 // ---------------------------------------------------------------------------------------------
 
 const ABORT_GRACE_MS = 5000
 const FLUSH_MS = 90
-const streams = new Map<string, (e: StreamEvent) => void>()
-let subscribed = false
-
-function ensureSubscribed(): void {
-  if (subscribed) return
-  subscribed = true
-  on('chat:event', (e) => streams.get(e.requestId)?.(e))
-}
 
 /** Starts one benchmark reply: prefitted messages, thinking off, the candidate's sampling with the output's seed. */
 function startBenchReply(input: BenchReplyInput, runId: string): BenchReply {
-  ensureSubscribed()
   const requestId = uid()
   let finish: (r: BenchReplyResult) => void = () => undefined
   const done = new Promise<BenchReplyResult>((resolve) => (finish = resolve))
@@ -108,11 +105,11 @@ function startBenchReply(input: BenchReplyInput, runId: string): BenchReply {
   const end = (r: BenchReplyResult): void => {
     if (ended) return
     ended = true
-    streams.delete(requestId)
+    unfollow()
     input.onText(text)
     finish(r)
   }
-  streams.set(requestId, (e) => {
+  const unfollow = followChat(requestId, (e) => {
     if (e.type === 'delta') {
       if (!e.content) return
       text += e.content
@@ -212,16 +209,6 @@ export const useWbench = create<WbenchState>((set, get) => {
     return next
   }
 
-  /** The model's own saved load settings, else the app default, else the built-in default. */
-  const savedLoadConfig = async (modelId: string): Promise<LoadConfig> => {
-    const fallback = useApp.getState().settings?.defaultLoadConfig ?? DEFAULT_LOAD_CONFIG
-    try {
-      return (await invoke('models:getDefaults', modelId))?.config ?? fallback
-    } catch {
-      return fallback
-    }
-  }
-
   /** Loads the candidate's model with its adapters and load settings if needed; null (after a toast) if it cannot be used. */
   const prepare = async (c: BenchCandidate): Promise<{ adapters: ReturnType<typeof requestAdapters> } | null> => {
     const models = useModels.getState()
@@ -293,6 +280,9 @@ export const useWbench = create<WbenchState>((set, get) => {
     }
   }
 
+  /** The prompts file could not be read: saving would replace it with only what is shown. */
+  let promptsUnread = false
+
   return {
     loaded: false,
     entries: [],
@@ -305,7 +295,14 @@ export const useWbench = create<WbenchState>((set, get) => {
 
     init: once(async () => {
       try {
-        const [list, prompts] = await Promise.all([invoke('wbench:list'), invoke('wbench:prompts')])
+        const [list, prompts] = await Promise.all([
+          invoke('wbench:list'),
+          invoke('wbench:prompts').catch((e) => {
+            promptsUnread = true
+            toast.error(`Could not read your prompts: ${errorMessage(e)}`)
+            return []
+          })
+        ])
         // A run the file says is running was cut off: nothing runs on load.
         set((s) => ({
           entries: sortEntries(list.map((e) => (e.ok && e.run.status === 'running' && e.run.id !== s.activeId ? { ok: true as const, run: { ...e.run, status: 'stopped' as const } } : e))),
@@ -313,6 +310,8 @@ export const useWbench = create<WbenchState>((set, get) => {
           loaded: true
         }))
       } catch (e) {
+        // The prompts were dropped with the list: saving would replace the file with only what is shown.
+        promptsUnread = true
         set({ loaded: true })
         toast.error(`Could not read the writing benchmarks: ${errorMessage(e)}`)
       }
@@ -378,8 +377,25 @@ export const useWbench = create<WbenchState>((set, get) => {
       if (next) void save(next)
     },
 
+    setJudge: (runId, pairId, verdict) => {
+      const next = patchRun(runId, (r) => (r.pairs.some((p) => p.id === pairId) ? { ...r, pairs: r.pairs.map((p) => (p.id === pairId ? { ...p, judge: verdict } : p)) } : r))
+      if (!next || judgeSaves.has(runId)) return
+      judgeSaves.set(
+        runId,
+        setTimeout(() => {
+          judgeSaves.delete(runId)
+          const cur = runOf(runId)
+          if (cur) void save(cur)
+        }, JUDGE_SAVE_MS)
+      )
+    },
+
     savePrompts: async (prompts) => {
       if (!get().loaded) return false
+      if (promptsUnread) {
+        toast.error('Your saved prompts could not be read, so nothing was saved over them. Restart the app to load them.')
+        return false
+      }
       try {
         set({ prompts: await invoke('wbench:savePrompts', prompts) })
         return true

@@ -2,11 +2,12 @@
 id: zimage
 name: Z-Image
 kind: image
-updated: 2026-12-12
+updated: 2026-12-19
 summary: >-
   Z-Image is one model entry with two checkpoints: Base (Tongyi-MAI/Z-Image, the default here) and the 8-step
   distilled Turbo (Tongyi-MAI/Z-Image-Turbo). Train a LoRA on either; on Turbo the trainer keeps a frozen training
   adapter on while the LoRA trains (off in samples, never saved), on Base it uses none. For a full fine-tune use Base.
+  Base learns a face slowly, so it trains at 2e-4 and Turbo at 1e-4 (many community reports; RulZ AI Trainer's values).
   Every setting below is reasoned from three other trainers' published defaults (Fizgig, ai-toolkit, OneTrainer) and
   has not been measured in RulZ AI Trainer: nothing has been run on real Z-Image weights or a GPU here.
 model_preset: Z-Image
@@ -17,6 +18,7 @@ variants:
     model_path: Tongyi-MAI/Z-Image
     base:
       training_adapter: {value: "", why: "Base is not distilled, so it takes no training adapter; unmeasured here.", confidence: GUESS, sources: [fizgig_zimage_2026_11]}
+      learning_rate: {value: 2.0e-4, why: "The top of Fizgig's 1e-4 to 2e-4 range and RulZ AI Trainer's Base value since 4.147.0: at least eight community trainers found a 1e-4 LoRA at batch 1 never locked a face on Base or needed 1.5-3x strength, and every reported fix trained harder (2e-4 to 5e-4, Adafactor, Prodigy or more steps). Community reports, not compared in RulZ AI Trainer.", confidence: REP, sources: [atk_zimage_base_lr_2026_02, fizgig_zimage_2026_11]}
       sample_steps: {value: 30, why: "AI Toolkit's Z-Image Base template samples at 30 steps and CFG 4 (its author), and users run 30 to 40 steps with a LoRA loaded; AI Toolkit's Base samples also under-read next to ComfyUI renders. Raised from 25 (ComfyUI's template, Fizgig's previews; Tongyi's own pipeline runs 28 to 50). Community reports, not measured in RulZ AI Trainer.", confidence: CONF, sources: [atk_zimage_base_2026_01, fizgig_zimage_2026_11, hf_zimage_2026_11]}
       sample_cfg: {value: 4.0, why: "The same template and Fizgig's Base CFG (with a negative prompt); unmeasured here.", confidence: GUESS, sources: [fizgig_zimage_2026_11]}
       probe_steps: {value: 30, why: "Match the Base previews (30 steps, CFG 4: AI Toolkit's Base template); community reports, not measured here.", confidence: CONF, sources: [atk_zimage_base_2026_01, fizgig_zimage_2026_11]}
@@ -26,6 +28,7 @@ variants:
     model_path: Tongyi-MAI/Z-Image-Turbo
     base:
       training_adapter: {value: auto, why: "Turbo is distilled and drifts when a LoRA trains on it bare. auto is Fizgig's Z-Image Turbo adapter; in Fizgig's A/B (170-photo character set, rank 16, 1e-4, 3000 steps) likeness was 54.8 with none, 72.3 with ostris' v2 and 78.1 with Fizgig's. Their numbers, not RulZ's.", confidence: GUESS, sources: [fizgig_zimage_2026_11, atk_zimage_2026_11]}
+      learning_rate: {value: 1.0e-4, why: "Turbo keeps 1e-4 (RulZ AI Trainer's Turbo value): AdamW 8-bit at 1e-4 is the working start most Turbo users report (8e-5 if it burns); the Base raise does not apply. Community reports, not measured here.", confidence: CONF, sources: [atk_zimage_steps_2026_06, atk_zimage_2026_11, fizgig_zimage_2026_11]}
       sample_steps: {value: 8, why: "Turbo is an 8-step distill (ai-toolkit samples 9); unmeasured here.", confidence: GUESS, sources: [fizgig_zimage_2026_11, atk_zimage_2026_11]}
       sample_cfg: {value: 1.0, why: "Turbo samples without guidance; unmeasured here.", confidence: GUESS, sources: [fizgig_zimage_2026_11]}
       probe_steps: {value: 8, why: "Match Turbo previews; unmeasured here.", confidence: GUESS, sources: [fizgig_zimage_2026_11]}
@@ -79,9 +82,36 @@ facts:
   - text: "Dynamic timestep shift on Base is disputed: one A/B in OneTrainer (multi-concept run, same data) said never use it and a constant shift of 5 converged much better; a OneTrainer developer says dynamic shift (about 1.8 at 512 px) works well. RulZ AI Trainer uses a static shift of 3. Community reports, not measured here."
     confidence: DISP
     sources: [ot_zimage_2026_02]
-  - text: "EMA blocked tattoo learning on Z-Image in one report. One user's report, not measured here."
+  - text: "EMA on Z-Image is mixed: some users found it improved Turbo likeness or rescued runs that would not work, others found it reached likeness sooner but overfit before it improved, gave worse samples, or was hit or miss; it blocked tattoo learning in one report. Community reports, not measured here (RulZ AI Trainer's 0.98 rests on Fizgig's measurement on other models)."
+    confidence: DISP
+    sources: [atk_zimage_captions_2026_05, ema_community_2026_02]
+  - text: "Base learns a face slowly on the Turbo recipe: at least eight trainers (AI Toolkit and OneTrainer) found a 1e-4 AdamW 8-bit LoRA at batch 1 never locked a face on Base, or needed 1.5-3x strength, after 5,000-12,000 steps. One user's A/B on the same set: another trainer at 1e-4 with Kahan summation was better at 900 steps and strength 1.0 than 3,000+ steps at 2e-5. Fixes that worked all trained harder: 2e-4 to 5e-4 (one user: 5e-4 much better than 1e-4, even on Turbo at 1.0), Adafactor, Prodigy (settling about 6e-4 to 1.5e-3), or AdamW 5e-4 to 9e-4 at large effective batches. LoKr factor 4 at a low 2.5e-5 to 8e-5 reached about 99% for one user, copied by others. Community reports, not measured here."
+    confidence: CONF
+    sources: [atk_zimage_base_lr_2026_02, atk_zimage_lokr_2026_09]
+  - text: "Resolution: several users found 0.25-0.5 MP (256-512 px) learns a Turbo face faster and as well as 1 MP (one: likeness at about 500 steps at 2e-4), but small marks (moles, tattoos, freckles) learn worse or not at all at low resolution; others trained 1024-1536 for detail. Continuing at a higher size after a long low-size run overcooked for one. Community reports, not measured here."
+    confidence: CONF
+    sources: [atk_zimage_lowres_2026_02]
+  - text: "DOP and regularisation did not help a single person on Z-Image (four users: no effect at 0.5 or less, the subject still on everyone, the trigger stopped working with a mixed-in reg set, LoKr plus DOP broke); one user's LoKr with a 50-image reg set gave 'other people exist' but a later run with the reg set did not converge where the same run without it did. Community reports, not measured here."
+    confidence: CONF
+    sources: [atk_zimage_dop_2026_01]
+  - text: "Training only transformer layers 17-23 (some say 14-25 or 16-29) for likeness: four users found it cleaner, closer to the base model and less oversaturated after many steps; late layers 26-29 carry the over-baked look. RulZ AI Trainer's Wizard trains all layers. Community reports, not measured here."
+    confidence: CONF
+    sources: [atk_zimage_layers_2026_01]
+  - text: "AI Toolkit's Z-Image samples under-read likeness (five or more users): Turbo samples used the wrong CFG formula until a fix in July 2026, and several users saw near-zero likeness in samples while the saved LoRA was near-perfect in ComfyUI. Probe on the real inference path: Turbo at CFG 1 and 8-9 steps with the adapter off, Base at CFG 4 and 30-50 steps, LoRA at 1.0. Community reports, not measured here."
+    confidence: CONF
+    sources: [atk_zimage_probe_2026_07, atk_zimage_base_2026_01]
+  - text: "Z-Image overfits one long caption: several users train two or three caption variants per image (tags, short, long) or short tag-like captions; on Base one user found full captions raised likeness about ten-fold over trigger-only. A name the model half-knows converges faster than a rare token. Community reports, not measured here."
+    confidence: CONF
+    sources: [atk_zimage_captions_2026_05, atk_zimage_base_lr_2026_02]
+  - text: "Base scheduler config: Tongyi's Base pipeline uses a static shift of 6 (Turbo 3) without dynamic shifting; trainers report constant 5 or 6 on Base, and about 1-1.2 at 512 px. RulZ AI Trainer trains both at the reference shift of 3. Community reports, not measured here."
     confidence: REP
-    sources: [atk_zimage_captions_2026_05]
+    sources: [ot_zimage_2026_02, atk_zimage_base_lr_2026_02]
+  - text: "Full fine-tune failures: an AdamW 8-bit fine-tune with bf16 weights learned nothing in 35,000 steps at 6e-6, 1e-5 or 5e-5 (identical images at every checkpoint), and another bf16 fine-tune failed until it restarted on fp32 weights. Adafactor (with stochastic rounding) is OneTrainer's Z-Image fine-tune preset and the AI Toolkit author's advice; one user ran it for 130,000+ steps. Community reports, not measured here."
+    confidence: CONF
+    sources: [zimage_ft_2026_02, ft_precision_2026_02]
+  - text: "Full fine-tune cautions: the norm, modulation and embedder weights are very sensitive (the AI Toolkit author), and a wrong OneTrainer layer filter gave garbage while the full filter trained; a Turbo fine-tune with the training adapter on bakes the adapter in (one user had to subtract it at -1.0) and loses the 8-step behaviour; fine-tunes forgot extreme camera angles; over 100 epochs degraded quality; LoRA extraction from a Base fine-tune was 'terrible' in the one report. Fine-tune about 35-48 GB in AI Toolkit; OneTrainer fits Base in 24 GB with offloading. Community reports, not measured here."
+    confidence: REP
+    sources: [zimage_ft_2026_02]
   - text: "Captions: caption what you do NOT want learned (several users); on Turbo a class word ('woman') together with the trigger beat a bare trigger token in one user's face-recognition check. Community reports, not measured here."
     confidence: CONF
     sources: [atk_zimage_captions_2026_05]
@@ -90,13 +120,13 @@ base:
   lora_rank: {value: 16, why: "Fizgig's and OneTrainer's rank (ai-toolkit uses 32); unmeasured here.", confidence: GUESS, sources: [fizgig_zimage_2026_11, onetrainer_zimage_2026_11]}
   lora_alpha: {value: 16.0, why: "Alpha equal to rank keeps the adapter's scale at 1; OneTrainer's alpha 1 goes with a 3e-4 rate and is not copied. Unmeasured here.", confidence: GUESS, sources: [fizgig_zimage_2026_11]}
   optimizer: {value: adamw8bit, why: "ai-toolkit's optimizer; Fizgig's Muon presets are not reproduced here. Unmeasured on Z-Image.", confidence: GUESS, sources: [atk_zimage_2026_11]}
-  learning_rate: {value: 1.0e-4, why: "The low end of Fizgig's 1e-4 to 2e-4 range for rank 16 and ai-toolkit's rate; OneTrainer uses 3e-4 with alpha 1. Unmeasured here, lower it if samples look burnt.", confidence: GUESS, sources: [fizgig_zimage_2026_11, atk_zimage_2026_11, onetrainer_zimage_2026_11]}
+  learning_rate: {value: 2.0e-4, why: "For Base (the default checkpoint): the top of Fizgig's 1e-4 to 2e-4 range, as RulZ AI Trainer's Wizard since 4.147.0; eight or more trainers found 1e-4 at batch 1 never locked a face on Base. The turbo variant keeps 1e-4. OneTrainer's 3e-4 is at alpha 1. Community reports, not compared here; lower it if samples look burnt.", confidence: REP, sources: [atk_zimage_base_lr_2026_02, fizgig_zimage_2026_11, onetrainer_zimage_2026_11]}
   lr_scheduler: {value: constant, why: "A constant rate, as the compared recipes; unmeasured here.", confidence: GUESS, sources: [atk_zimage_2026_11]}
   timestep_sampling: {value: reference, why: "Logit-normal draws with Z-Image's shift of 3 built in, as Fizgig trains it. timestep_shift stays 1. Unmeasured here.", confidence: GUESS, sources: [fizgig_zimage_2026_11]}
-  batch_size: {value: 1, why: "A conservative memory starting point; unmeasured here.", confidence: GUESS, sources: []}
+  batch_size: {value: 1, why: "Batch above 1 is broken for Z-Image in OneTrainer (a caption-length masking bug) and errors in some AI Toolkit setups; users with batch 2-6 saw no gain in steps. Community reports, not measured here.", confidence: REP, sources: [ot_zimage_2026_02, atk_zimage_base_2026_01]}
   resolutions: {value: [0.5], why: "Fizgig's presets train at 0.5 MP (about 0.9 s a step at 1 MP and less memory below it); ai-toolkit mixes 512, 768 and 1024. Unmeasured here.", confidence: GUESS, sources: [fizgig_zimage_2026_11, atk_zimage_2026_11]}
   caption_dropout: {value: 0.05, why: "ai-toolkit's Z-Image default; unmeasured here.", confidence: GUESS, sources: [atk_zimage_2026_11]}
-  isolation: {value: false, why: "Start without isolation; its benefit on Z-Image is unmeasured here.", confidence: GUESS, sources: []}
+  isolation: {value: false, why: "DOP did not help a single person on Z-Image for four users (no effect, the subject still on everyone, or broken with LoKr). Community reports, not measured here.", confidence: CONF, sources: [atk_zimage_dop_2026_01]}
   turbo_lora: {value: "", why: "No sampling-speed LoRA applies: Turbo is its own checkpoint.", confidence: GUESS, sources: [fizgig_zimage_2026_11]}
   training_adapter: {value: "", why: "Base needs none; the turbo variant sets Fizgig's adapter.", confidence: GUESS, sources: [fizgig_zimage_2026_11]}
   sample_steps: {value: 30, why: "AI Toolkit's Z-Image Base template samples at 30 steps and CFG 4 (its author), and users run 30 to 40 steps with a LoRA loaded; AI Toolkit's Base samples also under-read next to ComfyUI renders. Raised from 25 (ComfyUI's template, Fizgig's previews; Tongyi's own pipeline runs 28 to 50). Community reports, not measured in RulZ AI Trainer.", confidence: CONF, sources: [atk_zimage_base_2026_01, fizgig_zimage_2026_11, hf_zimage_2026_11]}
@@ -105,13 +135,13 @@ base:
   probe_cfg: {value: 4.0, why: "Match Base previews; unmeasured here.", confidence: GUESS, sources: [fizgig_zimage_2026_11]}
   probe_seeds: {value: 4, why: "Several seeds help compare checkpoints; unmeasured here.", confidence: GUESS, sources: []}
 steps:
-  epochs: 30
+  epochs: 45
   min: 1000
   max: 3000
   round_to: 50
-  why: "Fizgig's presets run 30 epochs and ai-toolkit 3000 steps; this is an unmeasured middle between them. Crop augmentation and the minimum can raise the number of passes."
-  confidence: GUESS
-  sources: [fizgig_zimage_2026_11, atk_zimage_2026_11]
+  why: "About 100 steps per photo, the common Turbo target (4 or more users): 45 passes over the photos plus their face and bust crops come to about 3,000 steps for 30 photos, RulZ AI Trainer's Wizard value, and 1,500 for 15. Base at 1e-4 needed 4,000-5,000 steps for 30 photos; at the raised 2e-4 the cap stays 3,000 and the probes pick the checkpoint. Was 30 (Fizgig's preset epochs, which count photos only). Community reports, not measured here."
+  confidence: CONF
+  sources: [atk_zimage_steps_2026_06, atk_zimage_base_lr_2026_02, fizgig_zimage_2026_11, atk_zimage_2026_11]
 adjust:
   - id: tiny_dataset
     when: {images_max: 14}
@@ -144,11 +174,36 @@ flaws:
         why: "Smaller buckets cut activation memory; the effect on Z-Image has not been measured here."
         confidence: GUESS
         sources: [fizgig_zimage_2026_11]
+  - symptom: needs_high_strength
+    causes: ["A Base LoRA trained at 1e-4 with batch 1 (eight or more community reports)", "A Base LoRA used on Turbo (about 1.5-3x strength there)"]
+    fixes:
+      - set: {learning_rate: {op: max, value: 2.0e-4}}
+        why: "Every reported Base fix trained harder; one user found 5e-4 much better than 1e-4. Community reports, not measured here."
+        confidence: CONF
+        sources: [atk_zimage_base_lr_2026_02]
+      - action: "For use on Turbo, train on Turbo with the training adapter (the turbo variant) instead of raising a Base LoRA's strength."
+        why: "The AI Toolkit author and several users: Base LoRAs are only somewhat compatible with Turbo."
+        confidence: CONF
+        sources: [atk_zimage_cross_2026_03]
+  - symptom: slow_likeness
+    causes: ["Base at a Turbo-style rate", "AI Toolkit-style samples under-reading likeness"]
+    fixes:
+      - action: "Check the LoRA in ComfyUI at the real sampler settings (Base CFG 4, 30-50 steps) before training longer: trainer samples have hidden a locked face for several users."
+        why: "Five or more users saw samples under-read a LoRA that was fine in ComfyUI."
+        confidence: CONF
+        sources: [atk_zimage_probe_2026_07]
+      - set: {optimizer: {value: adafactor}}
+        why: "Adafactor made Base LoRAs lock on for several users where AdamW 8-bit did not; one user had no luck with it. Community reports, not measured here."
+        confidence: DISP
+        sources: [atk_zimage_optim_2026_02, atk_zimage_base_lr_2026_02]
 open_questions:
   - "Which rank, learning rate, step budget and optimizer work best for Z-Image character LoRAs in RulZ AI Trainer? None has been measured here."
   - "Does Fizgig's adapter gain (78.1 against 72.3 and 54.8 likeness) repeat on another set and on this port?"
   - "Does a Base LoRA at about 2 to 2.5 strength on Turbo match one trained on Turbo with the adapter? Community reports say it works at that strength; RulZ AI Trainer has not compared the two."
   - "Actual training VRAM and speed on real weights, and the file names of the ComfyUI downloads, are unchecked here."
+  - "Does 2e-4 lock a face on Base in RulZ AI Trainer at batch 1 within 3,000 steps, or does Base need 3e-4 to 5e-4 or Adafactor as some users found? Not compared here."
+  - "Should Base train at its own scheduler shift (6, or a constant 5) rather than Turbo's 3? Users report 5-6 on Base; nobody compared them on one set."
+  - "Would training only layers 17-23 (a community likeness trick) help in RulZ AI Trainer? Not tried here."
 sources:
   hf_zimage_2026_11:
     kind: official
@@ -227,3 +282,45 @@ sources:
     people: 4
     url: null
     note: "Caption what you do not want learned (several users, 2026-02); class word plus trigger beat a bare token on Turbo in one face-recognition check (2026-05); EMA blocked tattoo learning for one user (2026-06)."
+  atk_zimage_base_lr_2026_02:
+    kind: community
+    where: "AI Toolkit Discord #general and #training, banodoco Discord #z-image and OneTrainer Discord #training-discussion"
+    date: "2026-02"
+    people: 10
+    url: null
+    note: "Base LoRAs at 1e-4 / batch 1 never locked or needed 1.5-3x strength (5,000-40,000 steps); one same-set A/B favoured 1e-4 with Kahan summation at 900 steps; fixes: 2e-4 to 5e-4, Adafactor, Prodigy, AdamW 5e-4 to 9e-4 at large effective batches, LoKr 4 at 2.5e-5 to 8e-5; full captions beat trigger-only; Base shift 5-6. Statements from 2026-01 to 2026-05."
+  atk_zimage_lowres_2026_02:
+    kind: community
+    where: "AI Toolkit Discord #training, banodoco Discord #z-image and OneTrainer Discord #training-discussion"
+    date: "2026-02"
+    people: 6
+    url: null
+    note: "256-512 px learns a Turbo face faster (likeness about 500 steps at 2e-4); small marks learn worse at low resolution; 1024-1536 for detail; continuing at a higher size overcooked. Statements from 2025-12 to 2026-05."
+  atk_zimage_dop_2026_01:
+    kind: community
+    where: "AI Toolkit Discord #training and banodoco Discord #z-image"
+    date: "2026-01"
+    people: 4
+    url: null
+    note: "DOP at 0.5 or less did nothing; subject still on everyone with DOP on Turbo; a mixed-in reg set stopped the trigger working; LoKr plus DOP broke; one LoKr with a reg set worked once and failed to converge later. Statements from 2025-12 to 2026-06."
+  atk_zimage_layers_2026_01:
+    kind: community
+    where: "AI Toolkit Discord #training and banodoco Discord #z-image"
+    date: "2026-01"
+    people: 4
+    url: null
+    note: "Training only layers 17-23 (or 14-25, 16-29) for likeness: cleaner and closer to the base; layers 26-29 carry the over-baked look. Statements from 2025-12 to 2026-06."
+  atk_zimage_probe_2026_07:
+    kind: community
+    where: "AI Toolkit Discord #general and #training"
+    date: "2026-07"
+    people: 6
+    url: null
+    note: "AI Toolkit's Turbo sampler used the wrong CFG formula (fixed by a pull request); Z-Image samples under-read likeness against ComfyUI. Statements from 2025-12 to 2026-07."
+  zimage_ft_2026_02:
+    kind: community
+    where: "AI Toolkit Discord #training and #general and OneTrainer Discord #training-discussion (the AI Toolkit author, OneTrainer users)"
+    date: "2026-02"
+    people: 8
+    url: null
+    note: "AdamW 8-bit bf16 fine-tune learned nothing in 35k steps at 6e-6 to 5e-5; a bf16 fine-tune failed until fp32 weights; Adafactor is OneTrainer's preset (130k+ steps for one user); norms, modulation and embedders sensitive; a wrong layer filter gave garbage; Turbo fine-tune bakes the adapter in and loses 8-step behaviour; extraction from a Base fine-tune 'terrible' once; extreme camera angles forgotten. Statements from 2025-12 to 2026-07."

@@ -9,8 +9,8 @@ from pathlib import Path
 
 from nicegui import run, ui
 
-from ..train import AUDIO_EXTS
-from .frame import notify_error
+from ..runsettings import AUDIO_EXTS
+from .frame import ask, notify_error
 from .theme import button
 
 _WIN_HIDDEN = 0x2 | 0x4  # FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM
@@ -118,7 +118,10 @@ async def pick_folder(title: str = "Choose a folder", start: str | Path | None =
         try:
             info = await run.io_bound(list_folder, path.expanduser())
         except Exception as e:  # noqa: BLE001
-            notify_error(e)
+            if not dialog.is_deleted:
+                notify_error(e)
+            return
+        if dialog.is_deleted:  # closed while the folder was read
             return
         cwd["path"] = path.expanduser()
         _last_dir = cwd["path"]
@@ -136,4 +139,4 @@ async def pick_folder(title: str = "Choose a folder", start: str | Path | None =
                         ui.item_label(name)
 
     await go(cwd["path"])
-    return await dialog
+    return await ask(dialog)

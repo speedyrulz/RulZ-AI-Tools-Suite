@@ -485,9 +485,9 @@ class _Net(nn.Module):
         return x
 
 
-OPTIMIZERS = [("adamw", {}), ("adafactor", {}), ("came", {}), ("automagic3", {}), ("automagic4", {}),
-              ("keel", {}), ("keel", dict(keel_consensus=True)), ("keel", dict(keel_lookahead=True)),
-              ("keel3", {}), ("keel3", dict(keel_consensus=True, keel_lookahead=True)), ("keel_fb", {}),
+OPTIMIZERS = [("adamw", {}), ("adafactor", {}), ("came", {}), ("automagic3", {}), ("automagic5", {}),
+              ("keel5", {}), ("keel5", dict(keel_consensus=True)), ("keel5", dict(keel_lookahead=True)),
+              ("keel3", {}), ("keel3", dict(keel_consensus=True, keel_lookahead=True)), ("keel5_fb", {}),
               ("keel3_fb", {}), ("hull", dict(hull_rho=0.01)), ("muon", {}), ("normuon", {}), ("prodigyplus", {})]
 
 

@@ -17,7 +17,7 @@ import { Viewer, type ViewerItem } from './Viewer'
 import { BulkPanel, JobBar, PictureCard, PlanDialog, UploadList } from './DatasetParts'
 import { CheckPanel, LookPanel } from './DatasetPanels'
 import {
-  COLUMN_CHOICES, DEFAULT_COLUMNS, HF_REMOTE_NOTE, NETWORK_NOTE, PAGE_SIZE, PHONE_COLUMNS, SOURCE_LABEL, canOpen, countOf, dsPath, errText, hfPath, imageUrl,
+  COLUMN_CHOICES, DEFAULT_COLUMNS, HF_REMOTE_NOTE, NETWORK_NOTE, PAGE_SIZE, PHONE_COLUMNS, SOURCE_LABEL, canOpen, countOf, dsPath, errText, hfPath, cacheText, imageUrl,
   picturePath, plural, refLineMatches, type DatasetItem, type Plan, type PicturesAnswer
 } from './datasetModel'
 import { pickFolder, useDatasetList, useJob, useLocalViewer, useLook, usePictures, useUploads } from './useDatasets'
@@ -30,6 +30,8 @@ const TOOLS: { id: Tool; label: string }[] = [
 
 /** A job answer: its id, as the server sends `{job: "<id>"}` or `{job: {id}}`. */
 const jobId = (r: { job?: string | { id: string } }): string | null => (typeof r.job === 'string' ? r.job : r.job?.id ?? null)
+
+const SAVE_CACHE_TIP = "After a vast.ai run, upload this dataset's cache (face analysis, region maps, latents, text features) next to its zip, with the same password, so new instances skip that work."
 
 const count = (n: number | null | undefined): number => n ?? 0
 
@@ -346,6 +348,14 @@ export function DatasetPage({ id, panel, onClose }: { id: string; panel?: boolea
     lst.reload()
   }
   const askDownload = () => guard(() => downloadHf())
+  const toggleSaveCache = async () => {
+    if (!item?.hf) return
+    setError(null)
+    try {
+      await sendJson('PUT', hfPath(item.hf.name, '/save_cache'), { on: !item.hf.save_cache })
+      lst.reload()
+    } catch (e) { setError(errText(e)) }
+  }
 
   // ---- not usable
   if (lst.loading && !lst.list) return <div className={`ds ds--${panel ? 'panel' : 'page'}`}><p className="rz-muted" role="status">Loading the dataset.</p></div>
@@ -384,6 +394,12 @@ export function DatasetPage({ id, panel, onClose }: { id: string; panel?: boolea
               {item.source === 'registry' && <button type="button" className="rz-btn rz-btn--secondary" onClick={() => setDialog('remove')}><I.ListX className="rz-icon" aria-hidden />Remove from list</button>}
               {item.deletable && usable && <button type="button" className="rz-btn rz-btn--danger" disabled={!!inUse || busy} onClick={() => { void askDelete() }}><I.Trash className="rz-icon" aria-hidden />Delete dataset</button>}
             </div>
+            {hf && (
+              <div className="ds-cache">
+                <label className="rz-check ds-train" title={SAVE_CACHE_TIP}><CheckBox checked={!!hf.save_cache} onChange={() => { void toggleSaveCache() }} label="Save cache for reuse" /><span className="rz-check__label">Save cache for reuse</span></label>
+                {hf.cache && <p className="rz-muted ds-counts" data-testid="saved-cache">{cacheText(hf.cache)}</p>}
+              </div>
+            )}
           </div>
         ) : null}
       </header>
@@ -497,7 +513,7 @@ export function DatasetSidePanel({ path, onClose }: { path: string; name?: strin
   }, [])
   const askClose = () => { if (!shown || confirmLeave(shown)) onClose() }
   return (
-    <aside ref={ref} tabIndex={-1} className="ds-sheet" role="dialog" aria-modal={phone ? true : undefined} aria-label="Dataset"
+    <section ref={ref} tabIndex={-1} className="ds-sheet" role="dialog" aria-modal={phone ? true : undefined} aria-label="Dataset"
       onKeyDown={(e) => { if (e.key === 'Escape' && !e.defaultPrevented && !(e.target as HTMLElement).closest?.('[role="dialog"][aria-modal="true"]:not(.ds-sheet)')) { e.stopPropagation(); askClose() } }}>
       {shown ? <DatasetPage key={shown} id={shown} panel onClose={onClose} /> : (
         <div className="ds ds--panel">
@@ -514,7 +530,7 @@ export function DatasetSidePanel({ path, onClose }: { path: string; name?: strin
           )}
         </div>
       )}
-    </aside>
+    </section>
   )
 }
 

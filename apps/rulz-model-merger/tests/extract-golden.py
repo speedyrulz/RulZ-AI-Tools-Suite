@@ -1,6 +1,6 @@
 """Golden test of src/main/extract/extract_lora.py on small tensors, with ComfyUI's own LoRA code as the judge.
-Run by hand in WSL with the ComfyUI Python (CPU only, loads no model file):
-    PYTHONDONTWRITEBYTECODE=1 <ComfyUI>/venv/bin/python tests/extract-golden.py <ComfyUI folder>
+Run by hand on Windows with the ComfyUI Python (CPU only, loads no model file):
+    set CUDA_VISIBLE_DEVICES=-1 & set PYTHONDONTWRITEBYTECODE=1 & <ComfyUI>/venv/Scripts/python.exe tests/extract-golden.py <ComfyUI folder>
 """
 import importlib.util
 import logging

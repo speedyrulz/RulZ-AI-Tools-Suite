@@ -8,7 +8,7 @@ import { wordDiff } from '../lib/wordDiff'
 import { useApp } from '../stores/app'
 import type { EditorStore } from '../stores/editor'
 import { cn } from '../lib/format'
-import { copyText } from './WaitingTexts'
+import { copyText } from '../lib/clipboard'
 import { Badge, Button, Sheet, Spinner, Textarea } from './ui'
 
 /** Saved / Saving / Not saved yet, next to the title. */

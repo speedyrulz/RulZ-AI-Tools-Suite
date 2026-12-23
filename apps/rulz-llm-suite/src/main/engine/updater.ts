@@ -543,6 +543,8 @@ export interface UpdaterDeps {
   checkoutLock: CheckoutLock
   /** Sends a folder to the Recycle Bin (Electron's shell.trashItem). */
   trash: (path: string) => Promise<void>
+  /** Build folders that models are pinned to (0.73.0): Clean up never offers them. */
+  pinnedDirs?: () => string[]
   onStatus: (status: EngineUpdateStatus) => void
   onLog: (entry: EngineLogLine) => void
   /** After a switch (or its undo) changed the engine in use. */
@@ -1333,7 +1335,7 @@ export class EngineUpdater {
   /** The folders that must never be trashed: the engine setting's, the one in use and the previous one. */
   private protectedDirs(): string[] {
     const s = this.deps.settings.get()
-    const out = [this.currentExeDir, s.previousEngineDir, s.enginePath.trim()].filter((d): d is string => !!d)
+    const out = [this.currentExeDir, s.previousEngineDir, s.enginePath.trim(), ...(this.deps.pinnedDirs?.() ?? [])].filter((d): d is string => !!d)
     // A setting naming the exe itself protects its folder.
     return out.map((d) => (/\.exe$/i.test(d) ? dirname(d) : d))
   }
@@ -1371,11 +1373,16 @@ export class EngineUpdater {
     return out
   }
 
-  private async listCleanable(): Promise<EngineCleanupItem[]> {
+  /** The records Clean up offers. */
+  private async cleanable(): Promise<EngineBuildRecord[]> {
     await this.readEngine()
+    return this.deps.settings.get().engineBuilds.filter((b) => this.eligible(b))
+  }
+
+  /** The same with their sizes, for the window; a build folder is large, so measuring takes a while. */
+  private async listCleanable(): Promise<EngineCleanupItem[]> {
     const items: EngineCleanupItem[] = []
-    for (const b of this.deps.settings.get().engineBuilds) {
-      if (!this.eligible(b)) continue
+    for (const b of await this.cleanable()) {
       const exists = this.fs.exists(b.dir)
       items.push({ dir: b.dir, build: b.build, state: b.state, exists, bytes: exists ? await this.fs.dirSize(b.dir) : 0 })
     }
@@ -1412,7 +1419,7 @@ export class EngineUpdater {
       await this.settleEnginePathWrites()
       const dirs: string[] = []
       for (const d of rawDirs as string[]) if (!dirs.some((x) => samePath(x, d))) dirs.push(d)
-      const offered = await this.listCleanable()
+      const offered = await this.cleanable()
       for (const d of dirs) {
         const item = offered.find((o) => samePath(o.dir, d))
         if (!item) {

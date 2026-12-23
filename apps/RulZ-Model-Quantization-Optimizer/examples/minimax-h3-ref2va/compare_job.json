@@ -1,0 +1,88 @@
+{
+  "schema": "mqo/1",
+  "kind": "job",
+  "name": "minimax-h3-ref2va-compare",
+  "target": "vast",
+  "workflow": "compare_workflow_api.json",
+  "model_node": "1",
+  "extra_files": [
+    {
+      "comfy_folder": "text_encoders",
+      "name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+      "source": "hf:Comfy-Org/MiniMax-H3@4b53a35191437de05370da548e59aeabe2a5a09a/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"
+    },
+    {
+      "comfy_folder": "vae",
+      "name": "minimax_h3_sol_vae_int8_convrot.safetensors",
+      "source": "hf:Comfy-Org/MiniMax-H3@4b53a35191437de05370da548e59aeabe2a5a09a/vae/minimax_h3_sol_vae_int8_convrot.safetensors"
+    },
+    {
+      "comfy_folder": "vae",
+      "name": "minimax_h3_audio_vae_fp32.safetensors",
+      "source": "hf:Comfy-Org/MiniMax-H3@4b53a35191437de05370da548e59aeabe2a5a09a/vae/minimax_h3_audio_vae_fp32.safetensors"
+    }
+  ],
+  "input_files": [
+    { "source": "reference.png", "name": "reference.png" },
+    { "source": "portrait.png", "name": "portrait.png" },
+    { "source": "market.png", "name": "market.png" }
+  ],
+  "verify": { "enabled": false, "lpips": true },
+  "compare": {
+    "steps": 50,
+    "seed": 11,
+    "trial_steps": 2,
+    "repeat_baseline_scene": "fox",
+    "floor_scene": "fox",
+    "lpips_every": 4,
+    "models": [
+      { "tag": "bf16", "label": "Stock bf16", "required": true,
+        "source": "hf-bucket:speedyrulz/H3-ref2va-Custom/minimax_h3_ref2va_pruned_bf16.safetensors",
+        "sha256": "37c0da793e20ca735272ec2be655f08a2e10f97a3ec8fdfb40f5b39a736ed6fe" },
+      { "tag": "our_int8", "label": "Our all int8", "required": true,
+        "source": "hf-bucket:speedyrulz/H3-ref2va-Custom/minimax_h3_ref2va_pruned_bf16_mqo_all_int8_convrot.safetensors",
+        "sha256": "66e9d03ce7c075444359c9674a616dd2325a21824ef2d0a6d7cfb44c77556558" },
+      { "tag": "official_int8", "label": "Official int8", "required": false,
+        "source": "hf:Comfy-Org/MiniMax-H3@4b53a35191437de05370da548e59aeabe2a5a09a/diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+        "sha256": "9255f52b6677845ad238f20dfaafa94727053694127ab7f255c048f0f9365779" },
+      { "tag": "our_18gb", "label": "Our 18 GB mix", "required": true,
+        "source": "hf-bucket:speedyrulz/H3-ref2va-Custom/minimax_h3_ref2va_pruned_bf16_mqo_18gb_mix.safetensors",
+        "sha256": "0d3a044907985cff37de962b5118a02adae1b10270a2556e92a6d4459158ce75" },
+      { "tag": "official_w6a8", "label": "Official w6a8", "required": false,
+        "source": "hf:Comfy-Org/MiniMax-H3@4b53a35191437de05370da548e59aeabe2a5a09a/diffusion_models/minimax_h3_ref2va_pruned_w6a8.safetensors",
+        "sha256": "ece96bbbce76670ec782de84acc888fd9d9b210bd2ab97c1957b39896734f9f1" },
+      { "tag": "our_15p5gb", "label": "Our 15.5 GB mix", "required": true,
+        "source": "hf-bucket:speedyrulz/H3-ref2va-Custom/minimax_h3_ref2va_pruned_bf16_mqo_15p5gb_mix.safetensors",
+        "sha256": "64b239db04de45e04c2abceb25d83732e314a82b4daeaf2a3a612e9cd9a3a0b1" }
+    ],
+    "scenes": [
+      { "id": "fox",
+        "prompt": "The fox from <Picture 1> shakes loose snow off its fur in slow motion, every hair moving, backlit by low sun. Soft rustling of fur and a distant crow call.",
+        "set": { "4": { "image": "reference.png" } } },
+      { "id": "portrait",
+        "prompt": "The fisherman from <Picture 1> looks into the camera and says slowly, \"The sea was calm this morning, but I did not trust it.\" He smiles at the end, window light on his weathered face. Quiet room tone and distant gulls.",
+        "set": { "4": { "image": "portrait.png" } } },
+      { "id": "market",
+        "prompt": "The camera glides forward through the night market from <Picture 1>, past food stalls and bright neon signs reflected in puddles while people walk by. Sizzling food, chatter and footsteps.",
+        "set": { "4": { "image": "market.png" } } },
+      { "id": "action",
+        "prompt": "A skateboarder races through the night market from <Picture 1> toward the camera, jumps over the large puddle and lands with a splash, fast handheld tracking shot. Wheels rattling, a loud splash, people cheering.",
+        "set": { "4": { "image": "market.png" } } }
+    ]
+  },
+  "output": { "dir": "../../runs/minimax-h3-ref2va-compare" },
+  "vast": {
+    "gpu_names": ["RTX PRO 6000 WS", "RTX PRO 6000 S", "RTX PRO 6000 Max-Q"],
+    "min_vram_gb": 90,
+    "min_ram_gb": 96,
+    "max_dph": 1.75,
+    "max_total_usd": 4.0,
+    "max_hours": 2.5,
+    "disk_gb": 220,
+    "max_inet_per_gb": 0.005,
+    "min_inet_down_mbps": 2000,
+    "send_tokens": false,
+    "comfy_repo": "https://github.com/speedyrulz/ComfyUI",
+    "comfy_ref": "master"
+  }
+}

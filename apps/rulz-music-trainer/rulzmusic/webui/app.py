@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import socket
 import sys
 from pathlib import Path
@@ -18,7 +19,6 @@ from .vastui import is_local_viewer
 
 DEFAULT_PORT = 7880
 PING_PATH = "/api/rulz-ping"
-_LoopsStarted = False
 
 
 def _kit_card(title: str = "", icon: str = "", hint: str = "", classes: str = ""):
@@ -185,7 +185,7 @@ def rulz_status() -> dict:
     try:
         st = state.get()
         for job, label in ((st.jobs, "A training run"), (st.race, "A race"), (st.prep, "A dataset preparation"),
-                           (st.encoder, "An encode")):
+                           (st.encoder, "An encode"), (st.tryit, "A Try it render")):
             if _own_process_alive(job):
                 what.append(label)
     except Exception:  # noqa: BLE001
@@ -227,8 +227,8 @@ def register_pages() -> None:
     from starlette.responses import RedirectResponse
 
     from . import (compare_page, dataset_page, fleet_page, monitor_page, player, rent_page, settings_page, train_page,
-                   wizard_page)
-    from .jobs import list_runs
+                   tryit_page, wizard_page)
+    from .jobs import has_runs
 
     if not hasattr(app.config, "reconnect_timeout"):
         app.config.reconnect_timeout = 3.0
@@ -239,7 +239,7 @@ def register_pages() -> None:
     @ui.page("/")
     def index():
         st = state.get()
-        if st.jobs.is_running() or list_runs(st.output_root()):
+        if st.jobs.is_running() or has_runs(st.output_root()):
             return RedirectResponse("/monitor")
         return RedirectResponse("/wizard")
 
@@ -248,6 +248,7 @@ def register_pages() -> None:
     ui.page("/train")(train_page.build)
     ui.page("/monitor")(monitor_page.build)
     ui.page("/compare")(compare_page.build)
+    ui.page("/tryit")(tryit_page.build)
     ui.page("/rent")(rent_page.build)
     ui.page("/fleet")(fleet_page.build)  # MT 0.9.0: nothing of it on a vast.ai instance (fleet_page.build checks)
     ui.page("/settings")(settings_page.build)
@@ -286,6 +287,12 @@ def _port_free(host: str, port: int) -> bool:
             return True
         except OSError:
             return False
+
+
+def background_mode(environ=None) -> bool:
+    """RULZ_BACKGROUND is 1, true, yes or on (any case): a coding agent is testing the app, so --open opens no browser."""
+    env = os.environ if environ is None else environ
+    return str(env.get("RULZ_BACKGROUND", "")).strip().lower() in ("1", "true", "yes", "on")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -328,7 +335,7 @@ def main(argv: list[str] | None = None) -> None:
         print("  WARNING: listening on the network. Anyone who can reach this port can start training runs on this "
               "computer and read its audio folders.\n")
     ui.run(host=args.host, port=args.port, title=APP_NAME, favicon=favicon(), dark=theme.saved_dark(), reload=False,
-           show=args.open, show_welcome_message=False, reconnect_timeout=10.0)
+           show=args.open and not background_mode(), show_welcome_message=False, reconnect_timeout=10.0)
 
 
 if __name__ == "__main__":

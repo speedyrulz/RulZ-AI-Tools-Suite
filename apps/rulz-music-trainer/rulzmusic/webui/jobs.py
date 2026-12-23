@@ -14,6 +14,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -37,7 +39,6 @@ LOG_FILE = "train.log"
 STATUS_FILE = "status.json"
 STOP_FILE = "STOP"
 ACTIVE_STATES = ("starting", "downloading", "encoding", "training", "sampling", "scoring", "exporting")
-FINAL_STATES = ("done", "stopped", "failed")
 RACE_FILE = "race.json"
 REMOTE_RACE_FILE = "remote_race.json"  # MT 0.9.0: the PC's copy of a race on vast.ai (never race.json: nothing local may run it)
 ENCODE_RECORD_FILE = ".webui_encode_job.json"  # the encode's own job record (pid, job_dir, started, create_time)
@@ -68,7 +69,7 @@ def job_name_error(name: str) -> str | None:
 def job_taken(output_root: str | Path, name: str) -> bool:
     """Whether `<output root>/<name>` is already in use: anything in it (a finished run, or what a crashed one left:
     config, log, checkpoints, exports) or a file of that name. An empty or missing folder is free."""
-    path = Path(output_root) / name
+    path = Path(os.path.expanduser(output_root)) / name
     if path.is_dir():
         try:
             return any(path.iterdir())
@@ -78,14 +79,19 @@ def job_taken(output_root: str | Path, name: str) -> bool:
 
 
 def suggest_free_name(output_root: str | Path, name: str) -> str:
-    """`name` itself if it is free, else `name-2`, `name-3`, ..."""
+    """`name` itself if it is free, else `name-2`, `name-3`, ... (a long name is cut so the result stays a valid one)"""
     if not job_taken(output_root, name):
         return name
     base = re.sub(r"-\d+$", "", name)
+
+    def numbered(n: int) -> str:
+        end = f"-{n}"
+        return (base if len(base) + len(end) <= 64 else base[:64 - len(end)].rstrip(".-_")) + end
+
     n = 2
-    while job_taken(output_root, f"{base}-{n}"):
+    while job_taken(output_root, numbered(n)):
         n += 1
-    return f"{base}-{n}"
+    return numbered(n)
 
 
 def read_status(job_dir: str | Path) -> dict | None:
@@ -114,32 +120,61 @@ def display_state(status: dict | None, running: bool) -> str:
     return state or "none"
 
 
+def _may_be_run(d: Path) -> bool:
+    return d.is_dir() and not d.name.startswith(".") and not (d / RACE_FILE).exists() \
+        and not (d / REMOTE_RACE_FILE).exists()  # a race folder is not a run  # MT: a remote race neither
+
+
+# A status.json holds up to 2000 loss points and all scores, and the Monitor lists the runs every few seconds: what
+# list_runs needs of it is kept per file stamp. {output root: {folder name: (stamp, summary)}}; a scan puts a whole new
+# inner dict in place (so deleted runs drop out, and scans in two threads cannot mix).
+_run_summaries: dict[str, dict[str, tuple[tuple, dict]]] = {}
+STAMP_SETTLE_NS = 200_000_000  # a younger file may change again within the file system's clock tick: not kept
+
+
 def list_runs(output_root: str | Path) -> list[dict]:
     """The run folders under `output_root` that have a status.json, newest first."""
     root = Path(output_root)
+    known = _run_summaries.get(str(root), {})
+    kept: dict[str, tuple[tuple, dict]] = {}
     runs = []
     try:
         entries = sorted(root.iterdir())
     except OSError:
+        _run_summaries.pop(str(root), None)
         return []
     for d in entries:
-        if not d.is_dir() or d.name.startswith(".") or (d / RACE_FILE).exists() \
-                or (d / REMOTE_RACE_FILE).exists():  # a race folder is not a run  # MT: a remote race neither
-            continue
-        status = read_status(d)
-        if status is None:
+        if not _may_be_run(d):
             continue
         try:
-            mtime = (d / STATUS_FILE).stat().st_mtime
+            st = os.stat(d / STATUS_FILE)  # before the read: a change after it shows as another stamp
         except OSError:
-            mtime = 0.0
-        runs.append({
-            "name": d.name, "path": str(d), "state": str(status.get("state") or ""),
-            "step": status.get("step") or 0, "steps": status.get("steps") or 0,
-            "updated": status.get("updated") or mtime, "started": status.get("started") or 0.0,
-        })
+            continue
+        stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
+        entry = known.get(d.name)
+        if entry is None or entry[0] != stamp:
+            status = read_status(d)
+            if status is None:
+                continue
+            entry = (stamp, {
+                "name": d.name, "path": str(d), "state": str(status.get("state") or ""),
+                "step": status.get("step") or 0, "steps": status.get("steps") or 0,
+                "updated": status.get("updated") or st.st_mtime, "started": status.get("started") or 0.0,
+            })
+        if time.time_ns() - st.st_mtime_ns > STAMP_SETTLE_NS:
+            kept[d.name] = entry
+        runs.append(dict(entry[1]))  # a copy: the callers add keys
+    _run_summaries[str(root)] = kept
     runs.sort(key=lambda r: r["updated"], reverse=True)
     return runs
+
+
+def has_runs(output_root: str | Path) -> bool:
+    """Whether list_runs would find any run; it stops at the first one."""
+    try:
+        return any(_may_be_run(d) and read_status(d) is not None for d in Path(output_root).iterdir())
+    except OSError:
+        return False
 
 
 def list_races(output_root: str | Path) -> list[dict]:
@@ -512,6 +547,9 @@ class EncodeJob:
         self.proc: subprocess.Popen | None = None
         self.log_path: Path | None = None
         self.siblings: list = []  # the other kinds of job: only one GPU job runs at a time
+        self.tmp_dirs: list[str] = []  # temp folders of the encodes (config, log), removed by finish()
+        self.last_log = ""  # the end of the last ended encode's log
+        self._logged: subprocess.Popen | None = None  # the encode last_log was read for
 
     kind = "encode"
     record_name = ENCODE_RECORD_FILE
@@ -555,13 +593,21 @@ class EncodeJob:
             self.proc = _popen(self.command(config), self.cwd, log, self.env)
         self._write_record(config, self.proc)
 
+    def _recorded(self) -> dict | None:
+        """The record while its process lives: an encode of an earlier WebUI (or of another one) still counts."""
+        try:
+            rec = json.loads(self.record_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        alive = isinstance(rec, dict) and process_alive(rec.get("pid"), rec.get("create_time"))
+        return rec if alive else None
+
     def is_running(self) -> bool:
-        if self.proc is None:
-            return False
-        if self.proc.poll() is None:
-            return True
-        self._clear_record(self.proc.pid)  # ended: its record goes
-        return False
+        if self.proc is not None:
+            if self.proc.poll() is None:
+                return True
+            self._clear_record(self.proc.pid)  # ended: its record goes
+        return self._recorded() is not None
 
     @property
     def returncode(self) -> int | None:
@@ -570,9 +616,32 @@ class EncodeJob:
     def tail(self, lines: int = 200) -> str:
         return tail_lines(self.log_path, lines) if self.log_path else ""
 
+    def finish(self) -> None:
+        """Once this WebUI's encode ended: keep the end of its log (read once), then remove its temp folder. It is kept
+        here and not on the page, which may have been reloaded meanwhile. Cheap to call again."""
+        if self.proc is None or self.proc.poll() is None:
+            return
+        if self._logged is not self.proc:
+            self.last_log = self.tail() or self.last_log
+            self._logged = self.proc
+        for folder in self.tmp_dirs:
+            shutil.rmtree(folder, ignore_errors=True)
+        self.tmp_dirs = [d for d in self.tmp_dirs if os.path.isdir(d)]  # still open (Windows): the next call tries again
+
     def cancel(self) -> None:
-        if self.is_running():
-            self.proc.terminate()  # type: ignore[union-attr]
+        if self.proc is not None and self.proc.poll() is None:
+            self.proc.terminate()
+            return
+        rec = self._recorded()
+        if rec is None:
+            return
+        if psutil is None:  # pragma: no cover - psutil is a requirement
+            os.kill(rec["pid"], signal.SIGTERM)
+            return
+        try:
+            psutil.Process(rec["pid"]).terminate()
+        except psutil.Error:  # it ended meanwhile
+            pass
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -582,7 +651,8 @@ class EncodeJob:
 PREP_RECORD_FILE = ".webui_prep_job.json"
 PREP_LOG_FILE = "prepare.log"
 PREP_DIR = "_prepare"
-PREP_ACTIVE_STATES = ("starting", "downloading", "analysing", "separating", "transcribing", "captioning", "comparing")
+PREP_ACTIVE_STATES = ("starting", "downloading", "analysing", "separating", "transcribing", "timing", "captioning",
+                      "comparing")
 
 
 def prepare_command(dataset: str | Path, job_dir: str | Path, options: Sequence[str] = ()) -> list[str]:
@@ -620,6 +690,47 @@ class PrepJob(JobManager):
 
     def start(self, job_dir: str | Path, dataset: str | Path, options: Sequence[str] = ()) -> dict:  # type: ignore[override]
         return self._launch(job_dir, None, lambda _config, jd: self.command(dataset, jd, list(options)))
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# Try it (rulzmusic.tryit)
+# ----------------------------------------------------------------------------------------------------------------
+
+TRYIT_RECORD_FILE = ".webui_tryit_job.json"
+TRYIT_LOG_FILE = "tryit.log"
+TRYIT_DIR = "tryit"
+
+
+def tryit_command(job_dir: str | Path) -> list[str]:
+    return [sys.executable, "-m", "rulzmusic.tryit", str(job_dir)]
+
+
+def tryit_job_dir(run_dir: str | Path, stamp: str) -> Path:
+    """`<run folder>/tryit/<UTC timestamp>`: the renders stay with the run they came from."""
+    return Path(run_dir) / TRYIT_DIR / stamp
+
+
+class TryJob(JobManager):
+    """`python -m rulzmusic.tryit <job dir>`: renders the request.json the Try it page wrote. Its own job record, the
+    same start lock, and one GPU job at a time with the others. `command(job_dir)` builds the command line."""
+
+    kind = "Try it render"
+    record_name = TRYIT_RECORD_FILE
+    log_name = TRYIT_LOG_FILE
+
+    def __init__(self, folder: Path | None = None, command: Callable[[Path], Sequence[str]] = tryit_command,
+                 cwd: Path | None = None, env: dict | None = None) -> None:
+        super().__init__(folder=folder, command=command, cwd=cwd, env=env)
+
+    def start(self, job_dir: str | Path, request: dict) -> dict:  # type: ignore[override]
+        job_dir = Path(job_dir)
+        text = json.dumps(request, indent=1)
+
+        def build(_config: Path, jd: Path) -> Sequence[str]:
+            (jd / "request.json").write_text(text, encoding="utf-8")
+            return self.command(jd)
+
+        return self._launch(job_dir, None, build)
 
 
 # ----------------------------------------------------------------------------------------------------------------

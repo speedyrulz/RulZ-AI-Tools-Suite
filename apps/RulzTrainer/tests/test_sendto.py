@@ -1,5 +1,5 @@
 """Send to in RulZ AI Trainer (rulztrainer/sendto.py, docs/send-to-contract.md): the in-memory inbox and its poller, the
-atomic accept, the name ComfyUI lists a copied LoRA by, and what is refused before a LoRA goes to RulZ Studio.
+atomic accept, the name ComfyUI lists a copied LoRA by, and what is refused before a LoRA goes to RulZ Render.
 
 Every send folder is a temporary one (RULZ_SEND_DIR; tests/conftest.py blanks it for the rest of the run and makes
 explorer.exe impossible to start), the launcher is never started (a send gets a `start` of its own), and no GPU is used."""
@@ -183,7 +183,7 @@ def test_the_families_comfyui_cannot_load_as_saved_use_the_existing_notes(tmp_pa
 
     f = save(tmp_path / "job.safetensors", LORA_KEYS, {"rulztrainer_version": "0.1.0"})
     fibo = sendto.studio_refusal([f], "fibo2")
-    assert fibo.startswith("Not sent to RulZ Studio. ") and comfycopy.family_note("fibo2") in fibo
+    assert fibo.startswith("Not sent to RulZ Render. ") and comfycopy.family_note("fibo2") in fibo
     assert "diffusers" in fibo
     pan = sendto.studio_refusal([f], "pan2")
     assert comfycopy.family_note("pan2") in pan and pan.endswith("Use Copy to ComfyUI and load it in a ComfyUI build "
@@ -611,6 +611,6 @@ def test_a_run_folder_the_contract_cannot_name_is_found_before_the_copy(folder):
 
 
 def test_the_words_both_uis_show():
-    assert sendto.ASKED == "Asked the launcher to open this in RulZ Studio"
+    assert sendto.ASKED == "Asked the launcher to open this in RulZ Render"
     assert sendto.added_text("datasets\\cats").startswith("Added datasets\\cats to the datasets ticked for the next run.")
     assert "other datasets and settings are unchanged" in sendto.added_text("x")

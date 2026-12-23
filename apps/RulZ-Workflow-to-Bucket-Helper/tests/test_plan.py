@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 import subprocess
 
@@ -17,6 +18,19 @@ def make(comfy, **k):
     return analyze(ui_workflow(), "My Flow", str(comfy), resolver=rs, offline=True, **k)
 
 
+def real_bash():
+    """A bash that runs scripts. On Windows that is Git's bash: System32\\bash.exe only starts WSL, which may have no
+    Linux installed (GitHub's Windows runners have none)."""
+    if os.name != "nt":
+        return shutil.which("bash")
+    windows = os.path.normcase(os.environ.get("SystemRoot", "C:\\Windows"))
+    git_bash = os.path.join(os.environ.get("ProgramFiles", "C:\\Program Files"), "Git", "bin", "bash.exe")
+    for p in (shutil.which("bash"), git_bash):
+        if p and os.path.isfile(p) and not os.path.normcase(p).startswith(windows):
+            return p
+    return None
+
+
 def test_install_script_pinned_and_unpinned():
     packs = [{"name": "A", "repo": "https://github.com/o/A", "commit": "abc1234", "local_only": False},
              {"name": "B b", "repo": "https://github.com/o/B", "commit": None, "local_only": False},
@@ -30,9 +44,11 @@ def test_install_script_pinned_and_unpinned():
     assert 'if [ -d "$dir" ]; then echo "[skip]' in s          # idempotent
     assert 'git -C "$dir" checkout "$commit"' in s and "requirements.txt" in s
     assert "abc1234" not in install_script(packs, pin=False)
-    if shutil.which("bash"):
-        r = subprocess.run(["bash", "-n"], input=s, text=True, capture_output=True)
-        assert r.returncode == 0, r.stderr
+    bash = real_bash()
+    if bash:
+        # bytes, not text: on Windows text mode would turn every \n into \r\n on the way in
+        r = subprocess.run([bash, "-n"], input=s.encode("utf-8"), capture_output=True)
+        assert r.returncode == 0, r.stderr.decode("utf-8", "replace")
 
 
 def test_analyze_and_default_selection(comfy):

@@ -64,9 +64,8 @@ TOKENS: dict[str, tuple[str, str]] = {
     "shadow": ("rgba(0, 0, 0, 0.9)", "rgba(0, 0, 0, 0.18)"),
 }
 
-# Sizes from the guide (px): fixed control heights, radii.
-CONTROL_SM, CONTROL_MD, CONTROL_LG = 32, 36, 44
-RADIUS_SM, RADIUS_MD, RADIUS_LG, RADIUS_XL = 4, 6, 8, 12
+# Sizes from the guide (px): fixed control heights.
+CONTROL_SM, CONTROL_MD = 32, 36
 DISABLED_OPACITY = 0.45
 
 # What an instance is doing, as a tone (not a colour) so the colour always comes from the
@@ -158,10 +157,6 @@ def tone_colour(tone: str) -> QColor:
     return colour(_TONE_TOKEN[tone])
 
 
-def tone_text_colour(tone: str) -> QColor:
-    return colour(_TONE_TEXT_TOKEN[tone])
-
-
 def tone_icon(tone: str) -> str:
     return _TONE_ICON[tone]
 
@@ -189,10 +184,6 @@ def mono_font(size: float = 9) -> QFont:
     font.setPointSizeF(size)
     font.setStyleHint(QFont.StyleHint.Monospace)
     return font
-
-
-def mono_family() -> str:
-    return mono_font().family()
 
 
 # -- Lucide icons ---------------------------------------------------------------
@@ -399,6 +390,10 @@ def apply_theme(app: QApplication, mode_name: str | None = None) -> None:
     font.setPointSizeF(10.5)
     app.setFont(font)
     app.setPalette(make_palette())
+    if app.styleSheet():
+        # Replacing one style sheet by another makes Qt restyle every widget about 10 times; taking the old one
+        # off first, about twice. Nothing is painted in between.
+        app.setStyleSheet("")
     app.setStyleSheet(stylesheet())
     for widget in app.topLevelWidgets():
         retheme(widget)
@@ -450,10 +445,8 @@ QLabel#sideTitle { color: %(muted)s; font-size: 9.75pt; font-weight: 600; }
 QLabel#cardTitle { font-family: "%(display)s"; font-size: 11.25pt; font-weight: 600; }
 QLabel#pageTitle { font-family: "%(display)s"; font-size: 21pt; font-weight: 700; letter-spacing: -0.5px; }
 QLabel#rowName { font-family: "%(display)s"; font-size: 11.25pt; font-weight: 600; }
-QLabel#muted, QLabel[muted="true"] { color: %(muted)s; }
+QLabel#muted { color: %(muted)s; }
 QLabel#hint { color: %(faint)s; font-size: 9pt; }
-QLabel#error { color: %(danger_text)s; }
-QLabel#warning { color: %(warn_text)s; }
 QLabel#notice { color: %(warn_text)s; font-size: 9.75pt; }
 
 /* ---- status pill (a word, a shape and a colour) ------------------------------ */
@@ -464,7 +457,7 @@ QFrame#pill[tone="busy"] QLabel#pillText, QFrame#pill[tone="external"] QLabel#pi
 QFrame#pill[tone="ok"] QLabel#pillText { color: %(ok)s; }
 QFrame#pill[tone="failed"] QLabel#pillText { color: %(danger_text)s; }
 
-/* ---- buttons: 36 px, radius 8; small 32 px, radius 6; large 44 px ------------ */
+/* ---- buttons: 36 px, radius 8; small 32 px, radius 6 --------------------------- */
 QPushButton { background: %(panel_2)s; color: %(text)s; border: 1px solid %(border)s; border-radius: 8px;
               padding: 0 16px; min-height: 34px; font-size: 10.5pt; font-weight: 500; }
 QPushButton:hover { background: %(hover)s; border-color: %(border_strong)s; }
@@ -473,8 +466,6 @@ QPushButton:focus { border: 2px solid %(accent)s; padding: 0 15px; min-height: 3
 QPushButton:disabled { background: %(off_panel2)s; color: %(off_text)s; border-color: %(off_border)s; }
 QPushButton[controlSize="sm"] { border-radius: 6px; padding: 0 12px; min-height: 30px; font-size: 9.75pt; }
 QPushButton[controlSize="sm"]:focus { padding: 0 11px; min-height: 28px; }
-QPushButton[controlSize="lg"] { padding: 0 24px; min-height: 42px; font-size: 11.25pt; font-weight: 600; }
-QPushButton[controlSize="lg"]:focus { padding: 0 23px; min-height: 40px; }
 
 QPushButton[primary="true"] { background: %(accent)s; border-color: %(accent)s; color: %(accent_fg)s; font-weight: 600; }
 QPushButton[primary="true"]:hover, QPushButton[primary="true"]:pressed { background: %(accent_hover)s; border-color: %(accent_hover)s; }
@@ -513,7 +504,6 @@ QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {
     border: 2px solid %(accent)s; padding: 0 9px; min-height: 32px; }
 QLineEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QComboBox:disabled {
     color: %(off_text)s; background: %(panel)s; border-color: %(off_border)s; }
-QLineEdit[invalid="true"] { border-color: %(danger)s; }
 QTableWidget QLineEdit, QComboBox QLineEdit, QSpinBox QLineEdit, QDoubleSpinBox QLineEdit {
     background: transparent; border: none; border-radius: 0; padding: 0; min-height: 0; }
 QComboBox { padding-right: 4px; }

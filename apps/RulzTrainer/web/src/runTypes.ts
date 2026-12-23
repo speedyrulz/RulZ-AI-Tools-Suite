@@ -106,6 +106,8 @@ export interface QueueRow {
 
 export interface AfterInfo {
   action: 'nothing' | 'sleep' | 'hibernate' | 'shutdown' | 'command'
+  /** The saved command (kept with every action). */
+  command?: string
   counting: boolean
   seconds_left: number | null
   notice: string
@@ -236,6 +238,13 @@ export interface RaceState {
   [k: string]: unknown
 }
 
+export interface LrPools {
+  labels: string[]
+  /** Each rate's share of the trained weights. */
+  shares?: (number | null)[]
+  rows: number[][]
+}
+
 export interface RunStatusData {
   stage?: string | null
   stage_since?: number | null
@@ -247,11 +256,15 @@ export interface RunStatusData {
   avg_loss?: number | null
   lr?: number | null
   lr_working?: number | null
+  /** The rates a self-tuning optimizer adapts, over the run: a row is [step, one rate per label]. */
+  lr_pools?: LrPools | null
   braked_share?: number | null
   eta?: number | null
   error?: string | null
   done?: boolean
   resume_notice?: string | null
+  likeness_notice?: string | null
+  merge_notice?: string | null
   slowdown?: { message?: string; level?: string } | null
   timestep_stage?: { stage?: number; count?: number; sampling?: string; since?: number; starts?: number[]; source?: string } | null
   losses?: (number | null)[]
@@ -364,6 +377,8 @@ export interface PictureStep {
 
 export interface Pictures {
   rev: string
+  /** The `run.images` topic's rev as it was just before this answer was read. */
+  images_rev?: string
   source: 'folder' | 'kept' | 'none' | 'remote'
   probes: PictureStep[]
   samples: PictureStep[]
@@ -402,6 +417,8 @@ export interface SavedFile {
   step: number | null
   kind: string
   likeness: number | null
+  /** What a best file's score is of when it is not the combined likeness: "face", "body", "held-out". */
+  likeness_of?: string | null
   best: boolean
   cached?: boolean
 }
@@ -411,7 +428,7 @@ export interface SavedAnswer {
   states: { name: string; size: number }[]
   zips: { loras: string | null; logs: string | null; probes: string | null; samples: string | null }
   comfyui: boolean
-  /** Send to RulZ Studio is offered: this page is on this PC, and the launcher is set up (docs/send-to-contract.md). */
+  /** Send to RulZ Render is offered: this page is on this PC, and the launcher is set up (docs/send-to-contract.md). */
   send_studio?: boolean
   /** The files are on a vast.ai instance (a fleet run). */
   remote?: boolean

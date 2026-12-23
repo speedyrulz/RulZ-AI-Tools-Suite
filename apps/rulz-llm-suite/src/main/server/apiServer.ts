@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { stat } from 'node:fs/promises'
 import http, { type IncomingMessage, type ServerResponse } from 'node:http'
 import { isAbsolute } from 'node:path'
-import type { AdapterEntry, ApiReSession, ReOverview, RePracticeInfo, ApiRequestLog, ApiServerSettings, ApiServerStatus, GpuStat, LoadConfig, LoadedInstance, MemoryEstimate, ModelEntry } from '@shared/types'
+import type { AdapterEntry, ApiReSession, ReOverview, RePracticeInfo, ApiRequestLog, ApiServerSettings, ApiServerStatus, GpuStat, LoadConfig, LoadedInstance, MemoryEstimate, ModelEntry, MoeCacheResult } from '@shared/types'
 import { isCloudModelId, isLocalInstance } from '@shared/cloud'
 import { fileName } from '@shared/draft'
 import { modeLoad, modePromptExtra, reloadFor, type AppMode, type ModelModeDefaults } from '@shared/modes'
@@ -11,6 +11,10 @@ import { SKILL_NAME, unknownSkillText, type Skill } from '@shared/skills'
 import { samplingRequestFields, type RecordedRound } from '../chat/service'
 import { BatchApiError, type ReBatchApi } from '../re/batchApi'
 import { LoadNeedsUnloadError, type InstanceManager } from '../engine/instances'
+import type { PdfReader } from '../pdf/reader'
+import { DOCUMENT_PATHS, DocumentCache, DocumentProblem, documentNote, expandDocuments, hasDocuments } from './documents'
+import { fitNinferRequest } from '../remote/ninferApi'
+import { ToolOrders, fixRequest } from './requestFixes'
 import {
   adapterChoiceList,
   adaptersFromRemote,
@@ -24,7 +28,9 @@ import {
   parseRemoteLoadPatch,
   pickModel,
   publicModelId,
+  publicModelIds,
   remoteLoadView,
+  requestIdOf,
   resolveModel,
   type RemoteLoadPatch,
   SAMPLING_PATHS,
@@ -67,6 +73,8 @@ const NO_PROMPT_POST = new Set(['/tokenize', '/detokenize', '/apply-template', '
 const LOAD_CONFIG_SUFFIX = '/load-config'
 /** POST /v1/models/{id}/unload stops every running instance of a model. */
 const UNLOAD_SUFFIX = '/unload'
+/** GET /v1/moe-cache reads, POST gives back or takes again the GPU cache of loaded models. */
+const MOE_CACHE_PATH = '/v1/moe-cache'
 /** GET or POST /v1/re/sessions/{id} reads or describes and grades an RE session another app runs. */
 const RE_SESSIONS_PREFIX = '/v1/re/sessions/'
 /** GET /v1/re/overview: every RE session, the practice tasks and the prompt templates. */
@@ -159,6 +167,11 @@ export interface ApiServerDeps {
     /** Takes the model gate; the release function, or the sentence saying who holds it. */
     takeGate?: (holder: string) => (() => void) | string
   }
+  /**
+   * Reads the PDFs and Office files other apps send inside a request (documents.ts). Without it only text documents
+   * are read, and a request with another kind is refused.
+   */
+  documentReader?: PdfReader
   /** RE sessions other apps run through the server (ids as the app sent them). */
   re?: {
     enabled: () => boolean
@@ -188,10 +201,16 @@ export class ApiServer {
   private log: ApiRequestLog[] = []
   /** Instances the server loaded itself (and so may unload when idle) → when it last used them. */
   private jit = new Map<string, number>()
+  /** Server-loaded instances a reload is about to replace: tracked again when the reload fails and they still run. */
+  private replacing = new Set<string>()
   private idleTimer: NodeJS.Timeout | null = null
   private loading = new Map<string, Promise<LoadedInstance>>()
   /** Model id → until when a request with X-RulZ-Mode keeps its model leased. */
   private leases = new Map<string, number>()
+  /** Documents already read, by their bytes: a client resends a document on every turn of its conversation. */
+  private readonly documents = new DocumentCache()
+  /** The orders other programs sent their tools in, so the same tools in another order do not change the prompt's start. */
+  private readonly toolOrders = new ToolOrders()
 
   constructor(private readonly deps: ApiServerDeps) {}
 
@@ -262,6 +281,7 @@ export class ApiServer {
 
   /** Called when the user ejects a model from the UI so it is no longer tracked as server-loaded. */
   forget(instanceId: string): void {
+    this.replacing.delete(instanceId)
     if (this.jit.delete(instanceId)) this.emit()
   }
 
@@ -304,6 +324,10 @@ export class ApiServer {
     const fail = (status: number, message: string, type?: string, code?: string): void => {
       res.writeHead(status, { 'Content-Type': 'application/json' }).end(errorBody(message, type, code))
       finish(status, message)
+    }
+    /** What the server changed in the request before sending it on, for the request log. */
+    const note = (text: string): void => {
+      entry.notes = [...(entry.notes ?? []), text]
     }
     /** The body as a JSON object; on anything else the request has been answered and this gives null. */
     const jsonBody = async (): Promise<Record<string, unknown> | null> => {
@@ -459,6 +483,55 @@ export class ApiServer {
           }
         }
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(this.loadConfigEntry(model, preview)))
+        return finish(200)
+      }
+      if (path === MOE_CACHE_PATH && (method === 'GET' || method === 'POST')) {
+        let action: 'release' | 'restore' | null = null
+        let asked: unknown = url.searchParams.get('model') ?? undefined
+        if (method === 'POST') {
+          const json = await jsonBody()
+          if (!json) return
+          if (json.action !== 'release' && json.action !== 'restore') return fail(400, 'action must be "release" or "restore".', 'invalid_request_error')
+          if (json.model !== undefined && (typeof json.model !== 'string' || !json.model.trim())) return fail(400, 'model must be a model id.', 'invalid_request_error')
+          action = json.action
+          asked = json.model
+        }
+        let only: ModelEntry | undefined
+        if (typeof asked === 'string' && asked.trim()) {
+          only = this.resolveApi(asked.trim())
+          if (!only) return fail(404, 'Model not found.', 'not_found_error')
+          if (only.remote) return fail(409, remoteRefusal(only, 'change its GPU cache'), 'invalid_request_error')
+          if (only.cloud) return fail(409, cloudRefusal(only, 'change its GPU cache'), 'invalid_request_error')
+        }
+        const targets = this.deps.instances.list().filter((i) => isLocalInstance(i) && i.status === 'ready' && i.moeCache && (!only || i.modelId === only.id))
+        if (only && !targets.length) {
+          return fail(409, `${only.name} has no GPU cache loaded: it is not loaded, or the model has no experts, or the llama.cpp build or the settings do not give it one.`, 'invalid_request_error')
+        }
+        const row = (i: LoadedInstance, extra: object = {}): object => {
+          const m = this.deps.getModels().find((x) => x.id === i.modelId)
+          return { id: m ? publicModelId(m, this.deps.getModels()) : i.modelId, state: i.moeCache!.state, configured_mib: i.moeCache!.configuredMiB, reclaimed_mib: i.moeCache!.reclaimedMiB, ...extra }
+        }
+        if (method === 'GET') {
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ object: 'moe_cache', models: targets.map((i) => row(i)) }))
+          return finish(200)
+        }
+        let results: PromiseSettledResult<MoeCacheResult>[] = []
+        try {
+          // Through the model gate, like an unload: refused (the holder's sentence) while a job holds it. One failing model
+          // does not hide the others' results.
+          const run = () => Promise.allSettled(targets.map((i) => this.deps.instances.setMoeCache(i.instanceId, action!)))
+          results = targets.length ? (this.deps.loadGate ? await this.deps.loadGate.guard(run) : await run()) : []
+        } catch (err) {
+          return fail(503, (err as Error).message, 'server_error')
+        }
+        const models = targets.map((i, n) => {
+          const r = results[n]
+          const now = this.deps.instances.get(i.instanceId) ?? i
+          if (r.status === 'rejected') return row(now, { ok: false, error: (r.reason as Error).message })
+          return row({ ...now, moeCache: r.value.moeCache }, { ok: r.value.ok, ...(r.value.ok ? {} : { error: r.value.error }) })
+        })
+        const all = models.every((m) => (m as { ok: boolean }).ok)
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ object: 'moe_cache', ok: all, models }))
         return finish(200)
       }
       if (method === 'POST' && path.startsWith('/v1/models/') && path.endsWith(UNLOAD_SUFFIX)) {
@@ -713,9 +786,56 @@ export class ApiServer {
         return fail(409, `${model.name} runs on the rental ${inst.host.label}, and this request says it must not use a rental.`, 'invalid_request_error')
       }
 
+      // Documents become text and pictures here, once it is known whether the model that answers reads images. An
+      // OpenRouter model gets the request as it was sent.
+      if (json && !model.cloud && DOCUMENT_PATHS.has(path) && hasDocuments(path, json)) {
+        const stop = new AbortController()
+        onClientGone = () => stop.abort()
+        try {
+          const read = await expandDocuments(path, json, { reader: this.deps.documentReader, vision: !!inst.hasVision, signal: stop.signal, cache: this.documents })
+          if (clientGone) return
+          if (read) {
+            json = read.json
+            rewritten = true
+            note(documentNote(read.stats))
+          }
+        } catch (err) {
+          if (clientGone) return
+          if (err instanceof DocumentProblem) return fail(400, err.message, 'invalid_request_error')
+          throw err
+        } finally {
+          onClientGone = null
+        }
+      }
+      // Small fixes that keep the model server's saved prompt usable and a reply from ending without an answer.
+      if (json && !model.cloud && method === 'POST') {
+        const fixed = fixRequest(path, json, {
+          toolOrders: this.toolOrders,
+          answerRoom: settings.answerRoom !== false,
+          thinkingOff: inst.config.thinking === 'off',
+          serverBudget: inst.config.thinkingBudget,
+          effort: inst.effort,
+          ...(inst.remoteEngine ? { engine: inst.remoteEngine } : {})
+        })
+        if (fixed) {
+          json = fixed.json
+          rewritten = true
+          for (const line of fixed.notes) note(line)
+        }
+      }
       if (json && inst.config.sampling.override && SAMPLING_PATHS.has(path)) {
         json = overrideSampling(json, inst.config.sampling)
         rewritten = true
+      }
+      // NInfer refuses sampling values outside its ranges and samplers it does not have; NinferApi fits the request
+      // anyway, this only puts what it changes into the request log.
+      if (json && inst.remoteEngine === 'ninfer' && method === 'POST') {
+        const fitted = fitNinferRequest(path, json)
+        if (fitted) {
+          json = fitted.json
+          rewritten = true
+          for (const line of fitted.notes) note(line)
+        }
       }
       if (json && path === '/v1/chat/completions' && !model.cloud) {
         const fixed = withThinkingOffEffort(json)
@@ -893,6 +1013,8 @@ export class ApiServer {
           // Which model answered, and whether that is a rented computer (the caller may not want its text to go there).
           if (publicId) out['x-rulz-model'] = headerSafe(publicId)
           if (inst.host) out['x-rulz-rental'] = '1'
+          const upstreamId = requestIdOf(ures.headers['x-request-id'])
+          if (upstreamId) entry.upstreamRequestId = upstreamId
           res.writeHead(ures.statusCode ?? 502, out)
           // What the model server sent decides how usage is read: an error to a streamed request is plain JSON.
           const sse = /text\/event-stream/i.test(String(ures.headers['content-type'] ?? ''))
@@ -985,6 +1107,7 @@ export class ApiServer {
     if (!prev || prev.host || prev.cloud) return
     // Keep auto-unloading a model only if the server loaded it in the first place.
     const wasJit = this.jit.delete(prev.instanceId)
+    if (wasJit) this.replacing.add(prev.instanceId)
     // Through the model gate: a job that took it after the request was answered keeps its model (the reload is dropped).
     const load = () => this.deps.instances.load(modelId, null)
     const p = (this.deps.loadGate ? this.deps.loadGate.guard(load) : load())
@@ -993,9 +1116,20 @@ export class ApiServer {
         this.emit()
         return inst
       })
-      .finally(() => this.loading.delete(modelId))
+      .finally(() => {
+        this.afterReload(prev.instanceId)
+        this.loading.delete(modelId)
+      })
     p.catch(() => undefined)
     this.loading.set(modelId, p)
+  }
+
+  /** After a reload, done or refused: an instance the server loaded that still runs stays one it may unload when idle. */
+  private afterReload(instanceId: string): void {
+    if (!this.replacing.delete(instanceId) || this.jit.has(instanceId)) return
+    if (!this.deps.instances.list().some((i) => i.instanceId === instanceId && i.status !== 'stopping')) return
+    this.jit.set(instanceId, this.deps.now?.() ?? Date.now())
+    this.emit()
   }
 
   /** Leaves (or extends) the lease of a model: until LEASE_MS after now. */
@@ -1037,12 +1171,14 @@ export class ApiServer {
     if (typeof gate === 'string') return { status: 'blocked', why: gate }
     // The gate stays taken until the load has ended or failed.
     const wasJit = this.jit.delete(inst.instanceId)
+    if (wasJit) this.replacing.add(inst.instanceId)
     let p: Promise<LoadedInstance>
     try {
       // Asked again when the load's turn comes: a load queued before it can leave time for a request to start.
       p = this.deps.instances.load(model.id, wanted, undefined, () => modes.reloadBlock?.(inst.instanceId, holder) ?? also?.() ?? null)
     } catch (err) {
       gate?.()
+      this.afterReload(inst.instanceId)
       return { status: 'blocked', why: err instanceof Error ? err.message : String(err) }
     }
     p = p
@@ -1053,6 +1189,7 @@ export class ApiServer {
       })
       .finally(() => {
         gate?.()
+        this.afterReload(inst.instanceId)
         this.loading.delete(model.id)
       })
     p.catch(() => undefined)
@@ -1123,8 +1260,8 @@ export class ApiServer {
   }
 
   /** The models a client can use: the library's, a rental's only while it is loaded on one, and OpenRouter's only when ticked for other apps. */
-  private visibleModels(): ModelEntry[] {
-    return this.deps.getModels().filter((m) => (m.cloud ? !!this.deps.cloudAllowed?.(m.id) : !m.remote || !!this.deps.instances.readyFor(m.id)))
+  private visibleModels(all = this.deps.getModels()): ModelEntry[] {
+    return all.filter((m) => (m.cloud ? !!this.deps.cloudAllowed?.(m.id) : !m.remote || !!this.deps.instances.readyFor(m.id)))
   }
 
   /** A model by the name a client sent; an OpenRouter one only by its exact id, and only while other apps may use it. */
@@ -1134,10 +1271,12 @@ export class ApiServer {
   }
 
   private listModels(): unknown {
-    return { object: 'list', data: this.visibleModels().map((m) => this.modelEntry(m)) }
+    const all = this.deps.getModels()
+    const ids = publicModelIds(all)
+    return { object: 'list', data: this.visibleModels(all).map((m) => this.modelEntry(m, ids.get(m))) }
   }
 
-  private modelEntry(m: ModelEntry): unknown {
+  private modelEntry(m: ModelEntry, publicId?: string): unknown {
     if (m.cloud) {
       return {
         id: m.id,
@@ -1154,7 +1293,7 @@ export class ApiServer {
     }
     const inst = this.deps.instances.readyFor(m.id)
     return {
-      id: publicModelId(m, this.deps.getModels()),
+      id: publicId ?? publicModelId(m, this.deps.getModels()),
       object: 'model',
       created: Math.floor(m.modifiedAt / 1000),
       owned_by: 'rulz',

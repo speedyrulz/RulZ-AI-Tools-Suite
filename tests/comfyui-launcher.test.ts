@@ -24,8 +24,8 @@ describe('RulZ ComfyUI Launcher', () => {
     expect(app.tagline.length).toBeLessThanOrEqual(72)
   })
 
-  it('has its category, listed last, shared with the other ComfyUI apps', () => {
-    expect(CATEGORIES[CATEGORIES.length - 1].name).toBe('ComfyUI')
+  it('has its category, listed before Files, shared with the other ComfyUI apps', () => {
+    expect(CATEGORIES[CATEGORIES.length - 2].name).toBe('ComfyUI')
     expect(app.category).toBe('ComfyUI')
     expect(CATALOG.filter((a) => a.category === 'ComfyUI').map((a) => a.id)).toEqual(['comfyui-launcher', 'model-merger', 'rulz-studio', 'workflow-to-bucket'])
     // Every app's category is one the home page lists.

@@ -3,7 +3,7 @@
 // the "Folder sent from <app>" line with Use as dataset and Dismiss (shown to a page on this PC only, no primary button),
 // Use as dataset ADDS the folder to the ticked datasets and changes no other setting, the app's own refusal keeps the line,
 // a folder another window took first is said, a failed check is a dismissable message; and the Files list's Send to
-// RulZ Studio button (one file, this PC only, the same replace question and folder dialog as Copy to ComfyUI).
+// RulZ Render button (one file, this PC only, the same replace question and folder dialog as Copy to ComfyUI).
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -49,7 +49,7 @@ class Server {
       return { status: 200, body: draftFixture({ rev: this.rev, values: this.values }) }
     }
     if (path.endsWith('/saved')) return { status: 200, body: this.saved }
-    if (path.endsWith('/send-to-studio')) return this.studio.shift() ?? { status: 200, body: { sent: true, result: 'copied', copied: ['C:\\loras\\a.safetensors'], message: 'Asked the launcher to open this in RulZ Studio' } }
+    if (path.endsWith('/send-to-studio')) return this.studio.shift() ?? { status: 200, body: { sent: true, result: 'copied', copied: ['C:\\loras\\a.safetensors'], message: 'Asked the launcher to open this in RulZ Render' } }
     return { status: 404, body: { error: 'not_found', message: 'not found' } }
   }
   count(re: RegExp): number { return this.calls.filter((c) => re.test(c.path)).length }
@@ -285,9 +285,9 @@ describe('the line for a folder another RulZ app sent', () => {
 const file = (name: string) => ({ name, url: `/dl/${name}`, size: 1024, modified: null, step: 100, kind: 'lora', likeness: null, best: false })
 const answer = (): StatusAnswer => ({ id: 'history:a', canonical: 'history:a', kind: 'run', state: 'finished', interrupted: false, where: 'pc', files: true, status: null, record: null, activity: null, notes: {} } as unknown as StatusAnswer)
 const filesView = () => createElement('div', null, createElement(FilesView, { answer: answer(), isLive: false }), createElement(Toaster))
-const studioButtons = () => [...host!.querySelectorAll('button')].filter((b) => (b.textContent ?? '').includes('Send to RulZ Studio')) as HTMLButtonElement[]
+const studioButtons = () => [...host!.querySelectorAll('button')].filter((b) => (b.textContent ?? '').includes('Send to RulZ Render')) as HTMLButtonElement[]
 
-describe('Send to RulZ Studio in the Files list', () => {
+describe('Send to RulZ Render in the Files list', () => {
   it('is a secondary button beside Copy to ComfyUI, on this PC with a launcher only', async () => {
     const s = new Server(); install(s)
     s.saved.groups = [{ title: 'LoRA files', files: [file('a.safetensors')] }]
@@ -321,7 +321,7 @@ describe('Send to RulZ Studio in the Files list', () => {
     expect(s.last(/send-to-studio$/)!.body).toEqual({ name: 'a.safetensors' })
     expect(s.count(/\/comfyui$/)).toBe(0) // (the one request does the copy too)
     await until(said('Asked the launcher'), 'the notices')
-    expect(toasts()).toContain('Asked the launcher to open this in RulZ Studio')
+    expect(toasts()).toContain('Asked the launcher to open this in RulZ Render')
     expect(toasts().join(' ')).toContain('Copied a.safetensors')
   })
 
@@ -343,11 +343,11 @@ describe('Send to RulZ Studio in the Files list', () => {
   it('shows the refusal in the app\'s words and nothing was copied', async () => {
     const s = new Server(); install(s)
     s.saved.groups = [{ title: 'LoRA files', files: [file('a.safetensors')] }]
-    s.studio = [{ status: 409, body: { error: 'refused', message: 'Not sent to RulZ Studio. a.safetensors is a fine-tune delta file. Extract a LoRA from it first.' } }]
+    s.studio = [{ status: 409, body: { error: 'refused', message: 'Not sent to RulZ Render. a.safetensors is a fine-tune delta file. Extract a LoRA from it first.' } }]
     await mount(filesView())
     await until(() => studioButtons().length === 1, 'the button')
     await click(studioButtons()[0])
-    await until(said('Not sent to RulZ Studio.'), 'the refusal')
+    await until(said('Not sent to RulZ Render.'), 'the refusal')
     expect(newest().error).toBe(true)
   })
 
@@ -356,7 +356,7 @@ describe('Send to RulZ Studio in the Files list', () => {
     s.saved.groups = [{ title: 'LoRA files', files: [file('a.safetensors')] }]
     s.studio = [
       { status: 409, body: { error: 'exists', message: 'a.safetensors is already in the ComfyUI folder and is a different file.' } },
-      { status: 409, body: { error: 'send_to', message: 'a_2.safetensors was copied to ComfyUI, but it was not sent to RulZ Studio. Could not open the launcher.' } }
+      { status: 409, body: { error: 'send_to', message: 'a_2.safetensors was copied to ComfyUI, but it was not sent to RulZ Render. Could not open the launcher.' } }
     ]
     await mount(filesView())
     await until(() => studioButtons().length === 1, 'the button')
@@ -369,7 +369,7 @@ describe('Send to RulZ Studio in the Files list', () => {
     expect(s.count(/send-to-studio$/)).toBe(2)
   })
 
-  it('keeps every Send to RulZ Studio button of single files on, next to a real pair that is off', async () => {
+  it('keeps every Send to RulZ Render button of single files on, next to a real pair that is off', async () => {
     const s = new Server(); install(s)
     s.saved.groups = [
       { title: 'Final', files: [file('a.safetensors')] },
@@ -380,7 +380,7 @@ describe('Send to RulZ Studio in the Files list', () => {
     await mount(filesView())
     await until(() => text().includes('j_high_noise'), 'the files')
     const rows = [...host!.querySelectorAll('tbody tr')].filter((r) => r.querySelector('td'))
-    const studioOf = (name: string) => [...rows.find((r) => (r.textContent ?? '').includes(name))!.querySelectorAll('button')].find((b) => (b.textContent ?? '').includes('Send to RulZ Studio')) as HTMLButtonElement
+    const studioOf = (name: string) => [...rows.find((r) => (r.textContent ?? '').includes(name))!.querySelectorAll('button')].find((b) => (b.textContent ?? '').includes('Send to RulZ Render')) as HTMLButtonElement
     for (const n of ['a.safetensors', 'b.safetensors', 'c.safetensors']) {
       expect(studioOf(n).disabled).toBe(false)
       expect(studioOf(n).title).not.toBe(STUDIO_PAIR_REASON)

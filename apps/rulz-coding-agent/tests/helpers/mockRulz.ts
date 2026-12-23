@@ -73,6 +73,8 @@ export interface MockOptions {
     draft_n?: number
     draft_n_accepted?: number
   }
+  /** Leave `fillLimitGb` out of the load settings, like a RulZ LLM Suite before 0.83.0. */
+  noFill?: boolean
   /** Answer GET/POST /v1/models/{id}/load-config like newer RulZ LLM Suite versions. */
   loadConfig?: boolean
   /**
@@ -108,7 +110,7 @@ export async function startMockRulz(opts: MockOptions = {}) {
   const models = opts.models ?? [{ id: 'Qwen3-Coder-30B-A3B-Instruct-Q5_K_M', state: 'loaded', loaded_context_length: opts.nCtx ?? 65536 }]
   let turnIndex = 0
   let completeIndex = 0
-  const loadConfig = {
+  const loadConfig: Record<string, unknown> & { contextLength: number | null; splitMode: string; mainGpu: number; tensorSplit: string; fillLimitGb?: number | null } = {
     contextLength: 65536,
     gpuLayers: 'auto',
     flashAttention: 'auto',
@@ -118,6 +120,7 @@ export async function startMockRulz(opts: MockOptions = {}) {
     splitMode: 'auto',
     mainGpu: 0,
     tensorSplit: '',
+    ...(opts.noFill ? {} : { fillLimitGb: null }),
     useDraft: true,
     draftTokens: 2,
     draftMinTokens: null,
@@ -249,6 +252,19 @@ export async function startMockRulz(opts: MockOptions = {}) {
         }
       }
       const gpuBytes = 18 * GiB + (config.contextLength ?? 0) * 64 * 1024
+      // "Fill GPU n first": 40 of the 49 layers fit on the chosen GPU, fewer with a limit.
+      const onMain = config.fillLimitGb ? 20 : 40
+      const fill = {
+        mainGpu: config.mainGpu,
+        gpus: gpus.map((g) => ({ index: g.index, name: g.name, layers: g.index === config.mainGpu ? onMain : 49 - onMain })),
+        cpuLayers: 0,
+        layers: 49,
+        contextLength: config.contextLength,
+        autoContext: false,
+        limitBytes: 0,
+        limitGb: config.fillLimitGb ?? null,
+        spill: 'none'
+      }
       const shares = config.splitMode === 'custom' && config.tensorSplit ? config.tensorSplit.split(',').map(Number) : [50, 50]
       const total = shares.reduce((a, b) => a + b, 0) || 1
       const perGpu = gpus.map((g, i) => ({ index: g.index, name: g.name, share: shares[i] / total, bytes: (gpuBytes * shares[i]) / total, freeBytes: (g.memTotalMiB - g.memUsedMiB) * 1024 * 1024, totalBytes: g.memTotalMiB * 1024 * 1024 }))
@@ -261,7 +277,7 @@ export async function startMockRulz(opts: MockOptions = {}) {
         has_draft: true,
         moe_layers: 48,
         gpus,
-        estimate: { gpuBytes, totalBytes: gpuBytes, verdict: 'fits', perGpu }
+        estimate: { gpuBytes, totalBytes: gpuBytes, verdict: 'fits', perGpu, ...(config.splitMode === 'fill' ? { fill } : {}) }
       })
     }
     if (url.pathname === '/v1/re/overview' && !opts.lmStudio) {

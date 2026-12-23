@@ -2,7 +2,7 @@ import { useEffect, useSyncExternalStore } from 'react'
 import { AppState, EMPTY_STATE } from './types'
 import { LiveClient, SocketLike, liveUrl } from './live'
 import { reloadOnce } from './reloadGuard'
-import { emitTopic, unionWants, Want } from './liveBus'
+import { BASE_TOPICS, emitTopic, unionWants, Want } from './liveBus'
 
 export interface Snapshot {
   state: AppState | null
@@ -68,9 +68,39 @@ export function mergeLoaded(loaded: AppState, live: AppState | null, topics: Set
 let client: LiveClient | null = null
 const wants = new Map<symbol, Want>()
 
+/** How long the tab stays hidden before its live topics are dropped: a short flip to another tab costs nothing. */
+export const HIDDEN_AFTER_MS = 10_000
+/** The tab has been hidden for HIDDEN_AFTER_MS: only the frame's own topics (the pill, the title and the machine chip read them) are asked for. */
+let paused = false
+let pauseTimer: ReturnType<typeof setTimeout> | null = null
+
 function pushSubscription(): void {
   const u = unionWants(wants.values())
-  client?.setSubscription(u.topics, u.run)
+  // run.log is lines that were appended, and every subscribe sends it again as the server's last 400 (the page holds up to
+  // 600): while a page follows it, the subscription is never narrowed. The other topics are values: a fresh subscribe sends each in full.
+  if (paused && !u.topics.includes('run.log')) client?.setSubscription([...BASE_TOPICS].sort(), undefined)
+  else client?.setSubscription(u.topics, u.run)
+}
+
+/** A tab that is hidden stops getting the live topics once it has stayed hidden a while, and gets them all again at once when shown. */
+function onVisibility(): void {
+  if (document.hidden) {
+    if (!paused && pauseTimer == null) {
+      pauseTimer = setTimeout(() => {
+        pauseTimer = null
+        if (!document.hidden) return
+        paused = true
+        pushSubscription()
+      }, HIDDEN_AFTER_MS)
+    }
+    return
+  }
+  if (pauseTimer != null) clearTimeout(pauseTimer)
+  pauseTimer = null
+  if (paused) {
+    paused = false
+    pushSubscription()
+  }
 }
 
 /** Ask for live topics while the calling page is open (the run id is for the run topics). Hidden parts ask for nothing. */
@@ -158,6 +188,8 @@ export function startData(): void {
   })
   pushSubscription()
   client.start()
+  document.addEventListener('visibilitychange', onVisibility)
+  onVisibility()
 }
 
 /** Read the machine chip's numbers now (after a deletion freed disk) instead of waiting for the next live push. */

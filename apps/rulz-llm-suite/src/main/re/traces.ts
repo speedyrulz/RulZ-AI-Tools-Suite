@@ -3,6 +3,7 @@
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 import type { ApiReSession, ReExportOptions, ReExportResult, ReKind, ReSession, ReTraceInfo, WireMessage } from '@shared/types'
+import { describedTools } from '@shared/tools'
 import type { RecordedRound } from '../chat/service'
 import { LineSink } from '../novel/records'
 import { writeTextAtomic } from '../util/jsonFile'
@@ -45,6 +46,8 @@ const toolName = (t: unknown): string => (t as ToolDef)?.function?.name ?? ''
 const TRACE_FILES = ['request.json', 'responses.jsonl', 'tools.json', 'session.json'] as const
 /** Conversations whose recording state is kept in memory; each holds its tool definitions. */
 const STATE_LIMIT = 64
+/** Conversations looked at together for the list. */
+const LIST_AT_ONCE = 8
 
 /** What record() needs from the rounds before, kept so it doesn't re-read request.json every round. */
 interface RecordState {
@@ -135,7 +138,8 @@ export class TraceStore {
       }
       const tools = { ...st.tools }
       let toolsChanged = false
-      for (const t of round.tools) {
+      // Tools described in the chat are not in the prompt's list, but tools.json keeps every definition the model was offered.
+      for (const t of [...round.tools, ...(round.offered ?? [])]) {
         const n = toolName(t)
         if (n && JSON.stringify(tools[n]) !== JSON.stringify(t)) {
           tools[n] = t
@@ -225,11 +229,11 @@ export class TraceStore {
 
   async list(): Promise<ReTraceInfo[]> {
     const names = await fs.readdir(this.dir).catch(() => [] as string[])
+    const ids = names.filter((n) => ID_RE.test(n))
     const out: ReTraceInfo[] = []
-    for (const n of names) {
-      if (!ID_RE.test(n)) continue
-      const i = await this.info(n).catch(() => null)
-      if (i) out.push(i)
+    for (let i = 0; i < ids.length; i += LIST_AT_ONCE) {
+      const found = await Promise.all(ids.slice(i, i + LIST_AT_ONCE).map((n) => this.info(n).catch(() => null)))
+      out.push(...found.filter((x) => x !== null))
     }
     return out
   }
@@ -336,9 +340,10 @@ export function buildSample(
   })
   messages.push({ role: 'assistant', content: final.content, ...(final.reasoning ? { reasoning_content: final.reasoning } : {}) })
 
-  // The tools offered at the end, plus any the session called that were unloaded before then.
+  // The tools offered at the end, plus any the session called that were unloaded before then. A tool the chat described
+  // in a load result is not added: the model saw it there, not in the list at the start.
   const tools = [...request.tools]
-  const have = new Set(tools.map(toolName))
+  const have = new Set([...tools.map(toolName), ...describedTools(request.messages)])
   const called = new Set(messages.flatMap((m) => m.tool_calls?.map((c) => c.function.name) ?? []))
   for (const n of called) {
     if (!have.has(n) && toolsSeen[n]) {

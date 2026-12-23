@@ -1,5 +1,5 @@
 /* Intruder reduction in the Test LoRAs panel (parity release, slice A): the guide's tokens only, beside tests.css. */
-.it-sec summary { cursor: pointer; font: var(--text-card-title); }
+.it-sec summary { cursor: pointer; font: var(--text-comfortable-label); }
 .it-body { display: flex; flex-direction: column; gap: var(--space-3); padding-top: var(--space-2); min-width: 0; }
 .it-body p { margin: 0; }
 .it-nums { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: var(--space-3); }

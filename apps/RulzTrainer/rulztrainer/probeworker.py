@@ -422,6 +422,8 @@ class Renderer:
         cfg = TrainConfig.from_dict({**cfg_dict, "device": device})  # the VAE and the base load onto this GPU
         Q.set_int8_defaults(cfg.int8_matmul, cfg.int8_backward)
         Q.set_nvfp4_default(cfg.nvfp4_matmul, cfg.nvfp4_backward)
+        # the same base as training; only with nvfp4_matmul, as the UI shows it
+        Q.set_nvfp4_stabilizer(cfg.nvfp4_stabilizer_rank if cfg.nvfp4_matmul else 0)
         mdir = Path(model_dir) if model_dir else None
         tr = Trainer.__new__(Trainer)  # a shell for its sampling helpers; nothing trains here
         tr.cfg, tr.race_union_names, tr.compiled, tr.sample_graphs, tr.status = cfg, None, False, set(), _Quiet()
@@ -438,6 +440,7 @@ class Renderer:
         self.sweep_pictures: dict[str, dict] = {}
         self.sweep_sigmas: tuple | None = None  # the noise levels the trainer's sweep reads at (None: the three)
         self.maps = None
+        self.reader = None  # how the family's model is read (readings.py; set with the analysis model)
         t0 = time.time()
         if probes:
             # (merge_loras is merged into a separate sampling model too, as into the trainer's: a file that fits none
@@ -484,14 +487,14 @@ class Renderer:
 
     def _load_analysis(self, analysis: dict) -> None:
         """The training model (or the shared one with the training adapter on it) and the sweeps' and maps' pictures."""
-        from safetensors.torch import load_file
-
         from . import lora as lora_mod
         from . import lora_merge
         from . import quant as Q
-        from . import trainmaps
+        from . import regionsweep, trainmaps
+        from .readings import reader_of
 
         tr, cfg = self.tr, self.tr.cfg
+        self.reader = reader_of(tr.arch)
         if self.shared:
             m, inj = self.slot.model, self.injected
         else:
@@ -511,18 +514,15 @@ class Renderer:
         arch = tr.arch
 
         def sweep_probe(d: dict) -> dict:
-            def load(d=d):
-                latents = load_file(d["latent_path"])["latent"][None].float()
-                embeds, mask = arch.pad_embeds([load_file(d["text_path"])["embeds"]])
-                return latents, embeds, mask
-
-            return {"key": d["key"], "held": d["held"], "parts": d["parts"], "load": load}
+            return {"key": d["key"], "held": d["held"], "parts": d["parts"],
+                    "load": lambda: regionsweep.load_picture(arch, d["latent_path"], d["text_path"])}
 
         self.sweep_pictures = {d["key"]: sweep_probe(d) for d in (analysis.get("sweep") or [])}
         self.sweep_sigmas = tuple(float(x) for x in analysis["sweep_sigmas"]) if analysis.get("sweep_sigmas") else None
         mp = analysis.get("maps")
         if mp:
-            self.maps = trainmaps.TrainingMaps(".", mp["probes"], 1, sigmas=mp["sigmas"], seed=mp["seed"])
+            self.maps = trainmaps.TrainingMaps(".", mp["probes"], 1, sigmas=mp["sigmas"], seed=mp["seed"],
+                                               reader=self.reader)
         self.model, self.train_injected = m, inj
 
     def _set_extras(self, on: bool) -> None:
@@ -579,7 +579,8 @@ class Renderer:
             self.model.eval()  # mirror_lora may have handed it a new dropout module
             if kind == "sweep":
                 result = regionsweep.forward_readings(self.model, self.device, [self.sweep_pictures[k] for k in arg],
-                                                      sigmas=getattr(self, "sweep_sigmas", None) or regionsweep.SIGMAS)
+                                                      sigmas=getattr(self, "sweep_sigmas", None) or regionsweep.SIGMAS,
+                                                      reader=getattr(self, "reader", None))
             else:
                 result = self.maps._run(self.model, self.train_injected, self.device, None, bool(arg))
         except torch.cuda.OutOfMemoryError:
@@ -629,7 +630,8 @@ def _sweep_picture(r, picture) -> dict:
     from . import regionsweep
 
     return regionsweep.forward_readings(r.model, r.device, [picture],
-                                        sigmas=getattr(r, "sweep_sigmas", None) or regionsweep.SIGMAS)
+                                        sigmas=getattr(r, "sweep_sigmas", None) or regionsweep.SIGMAS,
+                                        reader=getattr(r, "reader", None))
 
 
 def _serve(conn, r) -> None:

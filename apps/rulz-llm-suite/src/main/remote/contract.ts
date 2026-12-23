@@ -30,6 +30,8 @@ export interface ProbeResult {
   watchdog: { armed: boolean; error?: string }
   /** Model ids whose files are complete there. */
   models: string[]
+  /** This start of the container: an id that is the same at every look until it starts again. null = could not be read. */
+  boot?: { id: string; ageSeconds: number } | null
 }
 
 export interface TransferProgress {
@@ -52,13 +54,12 @@ export interface RentalOps {
   removeModelFiles(rentalId: number, modelId: string): Promise<void>
   /** Bytes a setup of this model still has to fetch; null = unknown (a Hugging Face size that was not reported). */
   missingBytes(rentalId: number, def: RemoteModelDef): Promise<number | null>
-  /** Refreshes keepalive once, now. */
+  /** Refreshes keepalive once, now; does nothing while the held connection of setInUse is doing that. */
   touch(rentalId: number): Promise<void>
   /** While true, keepalive is refreshed every 60 s over one held connection, re-made when it drops. */
   setInUse(rentalId: number, inUse: boolean): void
   /** Drops every connection to the rental (stopped, destroyed, detached, app closing). Synchronous. */
   disconnect(rentalId: number): void
-  log(rentalId: number): string[]
 }
 
 /** The rental manager, as the ssh side and InstanceManager's wiring use it. */

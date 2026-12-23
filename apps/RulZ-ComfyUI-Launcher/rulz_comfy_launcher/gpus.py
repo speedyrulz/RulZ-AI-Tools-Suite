@@ -17,6 +17,14 @@ from PySide6.QtCore import QObject, QProcess, QTimer, Signal
 _QUERY = "index,uuid,name,pci.bus_id,memory.used,memory.total,utilization.gpu,temperature.gpu"
 
 
+def without_vendor(name: str) -> str:
+    """"NVIDIA GeForce RTX 4090" as "RTX 4090"."""
+    for prefix in ("NVIDIA GeForce ", "NVIDIA "):
+        if name.startswith(prefix):
+            return name[len(prefix):]
+    return name
+
+
 @dataclass(frozen=True)
 class GpuInfo:
     index: int            # nvidia-smi index (PCI bus order)
@@ -30,11 +38,7 @@ class GpuInfo:
 
     @property
     def short_name(self) -> str:
-        name = self.name
-        for prefix in ("NVIDIA GeForce ", "NVIDIA "):
-            if name.startswith(prefix):
-                return name[len(prefix):]
-        return name
+        return without_vendor(self.name)
 
     @property
     def memory_text(self) -> str:
@@ -136,6 +140,7 @@ class GpuMonitor(QObject):
         self._exe = find_nvidia_smi()
         self._gpus: dict[str, GpuInfo] = {}
         self._buffer = b""
+        self._reading: list[GpuInfo] = []   # the cards of the reading that is coming in
         self._proc: QProcess | None = None
         self._wanted = False
         self._restart = QTimer(self)
@@ -179,6 +184,7 @@ class GpuMonitor(QObject):
             proc.started.connect(lambda p=proc: self._job.assign(p.processId()))
         self._proc = proc
         self._buffer = b""
+        self._reading = []
         proc.start(self._exe, [f"--query-gpu={_QUERY}", "--format=csv,noheader,nounits",
                                f"--loop={self._interval}"])
 
@@ -190,7 +196,18 @@ class GpuMonitor(QObject):
         changed = False
         for raw in lines:
             info = parse_gpu_line(raw.decode("utf-8", errors="replace"))
-            if info is not None and self._gpus.get(info.uuid) != info:
+            if info is None:
+                continue
+            # One line per card, in index order: a line that does not go up starts the next reading, and a
+            # card that was not in the finished one is gone.
+            if self._reading and info.index <= self._reading[-1].index:
+                listed = {g.uuid for g in self._reading}
+                self._reading = []
+                for uuid in [u for u in self._gpus if u not in listed and u != info.uuid]:
+                    del self._gpus[uuid]
+                    changed = True
+            self._reading.append(info)
+            if self._gpus.get(info.uuid) != info:
                 self._gpus[info.uuid] = info
                 changed = True
         if changed:

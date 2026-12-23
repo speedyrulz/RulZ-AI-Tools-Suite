@@ -15,7 +15,7 @@ async function start(): Promise<void> {
     // ?rental=ready|installing|ask|stopped|unresolved|none ... puts the rental page in that state
     const asked = new URLSearchParams(location.search).get('rental')
     const rental = RENTAL_SCENARIOS.find((s) => s === asked)
-    const fake = createFakeStudio({ withVideo: true, ...(rental ? { rental } : {}) })
+    const fake = createFakeStudio({ withVideo: true, withExtended: true, ...(rental ? { rental } : {}) })
     fake.fake.startAuto(1500)
     window.studio = fake
   }

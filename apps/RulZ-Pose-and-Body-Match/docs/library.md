@@ -147,9 +147,16 @@ For each source of the library:
 - A file source is that one file, if it exists and has a supported extension.
 - A source that does not exist is reported as missing. A source that hit any listing error is
   reported as not listed completely. Both keep their `source_files` as they were.
-- A source listed completely gets its `source_files` replaced by what was found.
-- Every file found is stat-ed and its `files` row is added or updated (`path`, `size`,
-  `mtime_ns`).
+- A source listed completely gets its `source_files` made equal to what was found; only the
+  difference is written.
+- Every file found is stat-ed and its `files` row is added, or updated if it differs (`path`, `size`,
+  `mtime_ns`; a damaged modified time outside the range of a signed 64-bit number is held at the
+  end of that range).
+- A file that is already known but cannot be stat-ed now keeps its row and its saved analysis;
+  without a valid analysis it is counted as "not listed". If the source itself is gone by then (a drive
+  that dropped), the source is reported as missing and nothing of it changes.
+- A file whose name cannot be saved (half a UTF-16 pair, which Windows allows) is skipped and
+  reported.
 
 The scan deletes nothing else. A file removed from a folder that was listed completely leaves
 the library at the next scan; its `files` row, analysis, people and thumbnail stay until `prune`.
@@ -201,7 +208,8 @@ The command line uses an `EngineWorker` by default, which runs the engine in a s
    `engine_error`) that also has `.people` (the count) and `.error` attributes.
 
 The returned `IndexSummary` has: `members`, `already_valid`, `analysed` (a count per status),
-`not_listed`, `missing_sources`, `incomplete_sources` (path and first problem), `to_do`,
+`not_listed`, `missing_sources`, `incomplete_sources` (path and first problem), `unusable_names`
+(files skipped because their name cannot be saved), `to_do`,
 `stopped`, `seconds` and `model_load_s` (None if the model was never loaded).
 
 ## 7. Thumbnails
@@ -285,6 +293,8 @@ the saved first person of each scorable file, and the references' facing) and re
 `ReferenceSet`; `rank_references(refset, query, *, weights, allow_mirror)` scores it and builds
 the `RankResult`. The set keeps no database connection and its arrays are read-only;
 `rank_references` never changes it, so one set can be scored again and again, from any thread.
+With `last=LastComparison()` (one per thread, kept by the caller) a call that changes only the
+weights reuses the comparison of the call before, with the same result.
 Reload the set when the library, its files or the engine change. `RankedEntry.file_id` is the
 `files` row; it is not part of `to_dict()` or the JSON file.
 

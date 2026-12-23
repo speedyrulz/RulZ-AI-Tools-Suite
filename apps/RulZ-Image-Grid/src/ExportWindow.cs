@@ -49,23 +49,25 @@ namespace RulZImageGrid
         {
             S = settings;
             this.items = items;
-            layout = GridLayout.Compute(S, items.Select(i => new Size(i.PixelW, i.PixelH)).ToList());
+            layout = GridLayout.Compute(S, items);
 
             Owner = owner;
             Title = "Export Image";
             Icon = owner.Icon;
-            Width = 960;
-            Height = 620;
+            bool newLook = Theme.NewLook;
+            Width = newLook ? 1080 : 960;
+            Height = newLook ? 720 : 620;
             MinWidth = 760;
             MinHeight = 480;
             WindowStartupLocation = WindowStartupLocation.CenterOwner;
             ShowInTaskbar = false;
             Theme.Attach(this);
+            Theme.LimitToScreen(this, owner);
 
             var root = new DockPanel();
 
             // ── left: options ──
-            var opts = new StackPanel { Width = 320, Margin = new Thickness(18, 4, 18, 18) };
+            var opts = new StackPanel { Width = newLook ? 380 : 320, Margin = new Thickness(newLook ? 24 : 18, 4, newLook ? 24 : 18, 18) };
 
             opts.Children.Add(Ui.Section("Size"));
             opts.Children.Add(Ui.Dim(new TextBlock
@@ -80,8 +82,8 @@ namespace RulZImageGrid
             scaleBox.TextChanged += (s, e) =>
             {
                 if (syncing) return;
-                if (double.TryParse(scaleBox.Text, NumberStyles.Float, CultureInfo.CurrentCulture, out var v) && v >= 1 && v <= 200)
-                    SetPercent(v, fromBox: true);
+                if (double.TryParse(scaleBox.Text, NumberStyles.Float, CultureInfo.CurrentCulture, out var v) && !double.IsNaN(v))
+                    SetPercent(v, fromBox: true); // limited to 1-200%; the box is put right when it loses the focus
             };
             scaleBox.LostFocus += (s, e) => SyncBox();
             var pctLabel = new TextBlock { Text = " %", VerticalAlignment = VerticalAlignment.Center };
@@ -125,9 +127,9 @@ namespace RulZImageGrid
             resBox.SetResourceReference(Border.BackgroundProperty, "Control");
             resBox.SetResourceReference(Border.BorderBrushProperty, "Accent");
             var resStack = new StackPanel();
-            resStack.Children.Add(Ui.Dim(new TextBlock { Text = "Output resolution", FontSize = 12 }));
-            resText = new TextBlock { FontSize = 22, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 2, 0, 2) };
-            detailText = Ui.Dim(new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap }); // big sizes need two lines
+            resStack.Children.Add(Ui.Dim(new TextBlock { Text = "Output resolution", FontSize = Ui.SmallText }));
+            resText = new TextBlock { FontSize = newLook ? 28 : 22, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 2, 0, 2) };
+            detailText = Ui.Dim(new TextBlock { FontSize = Ui.SmallText, TextWrapping = TextWrapping.Wrap }); // big sizes need two lines
             resStack.Children.Add(resText);
             resStack.Children.Add(detailText);
             resBox.Child = resStack;
@@ -179,13 +181,13 @@ namespace RulZImageGrid
             DockPanel.SetDock(bottom, Dock.Bottom);
             root.Children.Add(bottom);
 
-            var optsScroll = new ScrollViewer { Content = opts, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Width = 356 };
+            var optsScroll = new ScrollViewer { Content = opts, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Width = newLook ? 428 : 356 };
             DockPanel.SetDock(optsScroll, Dock.Left);
             root.Children.Add(optsScroll);
 
             // ── right: preview ──
             var previewPanel = new DockPanel { Margin = new Thickness(0, 18, 18, 0) };
-            previewNote = Ui.Dim(new TextBlock { FontSize = 12, Margin = new Thickness(0, 6, 0, 0) });
+            previewNote = Ui.Dim(new TextBlock { FontSize = Ui.SmallText, Margin = new Thickness(0, 6, 0, 0) });
             DockPanel.SetDock(previewNote, Dock.Bottom);
             previewPanel.Children.Add(previewNote);
             previewImg = new Image { Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly };
@@ -203,7 +205,6 @@ namespace RulZImageGrid
             previewTimer.Tick += (s, e) => { previewTimer.Stop(); RenderPreview(); };
 
             FormatChanged();
-            UpdateResolution();
             Loaded += (s, e) => RenderPreview();
             // Closing mid-save would leave the save running with nowhere to report back to: ask it to stop instead, and
             // the window stays open until it has.
@@ -239,16 +240,14 @@ namespace RulZImageGrid
 
         void FormatChanged()
         {
-            if (qualityRow == null) return;
             qualityRow.Visibility = IsJpg ? Visibility.Visible : Visibility.Collapsed;
             UpdateResolution();
-            previewTimer?.Stop();
-            previewTimer?.Start();
+            previewTimer.Stop();
+            previewTimer.Start();
         }
 
         void UpdateResolution()
         {
-            if (resText == null) return;
             int w = OutW, h = OutH;
             double mp = (double)w * h / 1e6;
             resText.Text = $"{w:N0} × {h:N0} px";
@@ -326,6 +325,7 @@ namespace RulZImageGrid
         async void Save()
         {
             if (busy || checking) return;
+            SyncBox(); // Enter saves with the focus still in the box: show the scale that is used
             // Say up front which images are gone, rather than failing partway through a long save. Checked off the UI
             // thread: on a slow or unavailable network drive each check can take a while.
             var paths = items.Select(i => i.Path).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
@@ -343,12 +343,12 @@ namespace RulZImageGrid
             if (!IsVisible) return; // the window was closed while checking
             if (missing.Count > 0)
             {
-                MessageBox.Show(this,
+                Dialogs.Show(this, "Some images can't be found",
                     "These images can't be found, so the grid can't be saved. They were moved, renamed or deleted " +
                     "after they were added, or they're on a drive that isn't available right now:\n\n" +
                     string.Join("\n", missing.Take(15)) + (missing.Count > 15 ? $"\n…and {missing.Count - 15} more" : "") +
                     "\n\nPut them back (or reconnect the drive), or remove them from the grid, and try again.",
-                    "Export", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    MessageBoxButton.OK, MessageBoxImage.Warning, oldTitle: "Export");
                 return;
             }
 
@@ -369,9 +369,9 @@ namespace RulZImageGrid
             string path = dlg.FileName;
             if (IsSourceImage(path, items))
             {
-                MessageBox.Show(this,
+                Dialogs.Show(this, "Choose another name",
                     "That file is one of the grid's images, so saving over it would replace the photo. Choose another name.",
-                    "Export", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    MessageBoxButton.OK, MessageBoxImage.Warning, oldTitle: "Export");
                 return;
             }
             // The name decides the format, so typing "grid.png" while JPG is picked saves a real PNG. Any other ending
@@ -379,10 +379,10 @@ namespace RulZImageGrid
             bool? named = FormatOf(path);
             if (named == null)
             {
-                MessageBox.Show(this,
+                Dialogs.Show(this, "PNG or JPG only",
                     $"RulZ Image Grid saves PNG and JPG images only, so it can't save \"{Path.GetFileName(path)}\".\n\n" +
                     "End the file name with .png or .jpg and try again.",
-                    "Export", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    MessageBoxButton.OK, MessageBoxImage.Warning, oldTitle: "Export");
                 return;
             }
             if (named.Value != jpg)
@@ -390,7 +390,7 @@ namespace RulZImageGrid
                 (named.Value ? jpgRadio : pngRadio).IsChecked = true; // shows what's saved and re-checks the size limits
                 if (!saveBtn.IsEnabled)
                 {
-                    MessageBox.Show(this, warnText.Text, "Export", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    Dialogs.Show(this, "Can't save at this size", warnText.Text, MessageBoxButton.OK, MessageBoxImage.Warning, oldTitle: "Export");
                     return;
                 }
                 jpg = named.Value;
@@ -404,17 +404,8 @@ namespace RulZImageGrid
             SetBusy(true);
             try
             {
-                await Renderer.RunSta(() =>
-                {
-                    // The temporary file first: a folder that can't be written to fails now, not after the render.
-                    using (var pending = Renderer.Prepare(path))
-                    {
-                        var bmp = Renderer.Render(S, items, scale, jpg, msg => { if (!cancel.IsCancellationRequested) Report(msg); }, cancel: cancel);
-                        if (!cancel.IsCancellationRequested) Report("Encoding and writing file…");
-                        pending.Complete(bmp, jpg, quality, keepAlpha, cancel);
-                    }
-                    return true;
-                });
+                await Renderer.Export(S, items, path, scale, jpg, quality, keepAlpha,
+                    msg => { if (!cancel.IsCancellationRequested) Report(msg); }, cancel);
                 SavedPath = path;
                 SavedSize = size;
                 busy = false; // let the window close
@@ -431,9 +422,9 @@ namespace RulZImageGrid
                 SetBusy(false);
                 statusText.Text = "";
                 bool memory = ex is OutOfMemoryException || ex.InnerException is OutOfMemoryException;
-                MessageBox.Show(this,
+                Dialogs.Show(this, "Couldn't save the image",
                     "Couldn't save the image:\n\n" + ex.Message + (memory ? "\n\nTry a lower scale." : ""),
-                    "Export failed", MessageBoxButton.OK, MessageBoxImage.Error);
+                    MessageBoxButton.OK, MessageBoxImage.Error, oldTitle: "Export failed");
             }
         }
 

@@ -22,16 +22,19 @@
 """
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import torch
+from safetensors import SafetensorError
 from torch import nn
 
+from rulzllm.source import META_PATTERNS, LoadError, Source, resolve_source  # noqa: F401
+
 from . import prepared
-from .prepared import Source
 from .quantize import MIN_DIM, configure_loaded, quant_format, quantize_decoder
 from .seam import assert_plain, find_decoder, tied_embeddings
 
@@ -41,11 +44,6 @@ _log = logging.getLogger("rulzllm")
 # class) and whose text weights sit under model.language_model.* (M0 seam.md "Read first: loading")
 TEXT_CLASSES = {"gemma4": "Gemma4ForCausalLM", "gemma4_unified": "Gemma4UnifiedForCausalLM"}
 GEMMA_KEY_MAPPING = {r"^model\.language_model\.": "model."}
-META_PATTERNS = ["*.json", "*.txt", "*.model", "*.jinja", "*.tiktoken", "tokenizer*"]
-
-
-class LoadError(RuntimeError):
-    """A base model the trainer refuses to train on (missing weights, kernels swapped in, ...)."""
 
 
 @dataclass
@@ -70,27 +68,6 @@ class Loaded:
 
 
 # ---------------------------------------------------------------------------------------------------- the source
-def resolve_source(path: str, *, weights: bool, revision: str | None = None) -> Source:
-    """A local folder (config.json inside) or a Hugging Face repo id, resolved to its cache snapshot. With `weights`
-    the safetensors shards are fetched too (only needed when no usable prepared base exists). `revision`
-    (model.revision: a branch, tag or commit) pins the repo's snapshot; None is the repo's main branch. Source.revision
-    is the commit the snapshot resolved to, whatever was asked. A local folder has no revisions: `revision` is
-    ignored there (load logs it)."""
-    p = Path(path)
-    if p.is_dir():
-        if not (p / "config.json").is_file():
-            raise LoadError(f"{p} has no config.json: not a model folder")
-        return Source(p.resolve())
-    if p.exists():
-        raise LoadError(f"model.path {path} is a file; give the model folder or a Hugging Face repo id")
-    from huggingface_hub import snapshot_download
-
-    patterns = META_PATTERNS + (["*.safetensors"] if weights else [])
-    kw = {"revision": str(revision)} if revision else {}
-    snap = Path(snapshot_download(repo_id=str(path), allow_patterns=patterns, **kw))
-    return Source(snap, repo_id=str(path), revision=snap.name, cache_root=snap.parents[1])
-
-
 def text_model_class(config) -> tuple[Any, dict | None]:
     """(model class with .from_pretrained, key_mapping or None) for a checkpoint's config."""
     import transformers
@@ -130,6 +107,25 @@ def from_pretrained_checked(src: Source, dtype: torch.dtype, *, log=None) -> nn.
         log.info("Ignored %d checkpoint tensors the text model does not use (e.g. %s)", len(unexpected),
                  ", ".join(unexpected[:3]))
     return model
+
+
+def restore_generation_config(model: nn.Module, src: Source, *, log=None) -> None:
+    """Give a model built from the prepared base the generation config from_pretrained gives it: the source's
+    generation_config.json, else the one of its config.json. The prepared base holds only the model's own (text)
+    config, and Gemma 4 names its end of turn token in neither that nor the tokenizer: probe answers would run past
+    it."""
+    from transformers import GenerationConfig
+
+    try:
+        try:
+            gen = GenerationConfig.from_pretrained(src.path)
+        except OSError:  # missing or not JSON: what from_pretrained falls back to
+            gen = GenerationConfig.from_model_config(
+                json.loads((src.path / "config.json").read_text(encoding="utf-8")))
+    except (OSError, ValueError, TypeError, AttributeError) as e:
+        (log or _log).warning("Could not read the generation config of %s (%s); using the model config's", src.path, e)
+        return
+    model.generation_config = gen
 
 
 # ------------------------------------------------------------------------------------------------------ placement
@@ -296,13 +292,16 @@ def load(cfg_model, cfg_memory, device: torch.device, *, log=None, dtype: torch.
     model, prepared_path, folder = None, None, None
     if fmt != "none":
         folder = Path(cfg_model.prepared_dir) if cfg_model.prepared_dir else prepared.default_dir(src, base_format)
+        prepared.remove_leftovers(folder, log=log)
         manifest = prepared.read_manifest(folder)
         want = prepared.wanted(src, base_format=base_format, dtype=dtype, min_dim=min_dim)
         why = "none there" if manifest is None else prepared.mismatch(manifest, want)
         if why is None:
             model = prepared.load(folder, manifest, dtype, log=log)  # refuses a shard that fails its sha256
+            restore_generation_config(model, src, log=log)
             prepared_path = str(folder)
         else:
+            prepared.check_replaceable(folder, src.path)  # before the long part
             log.info("No usable prepared base at %s (%s): quantizing on the CPU", folder, why)
 
     if model is None:
@@ -320,7 +319,9 @@ def load(cfg_model, cfg_memory, device: torch.device, *, log=None, dtype: torch.
             try:
                 prepared.save(model, folder, header, log=log)
                 prepared_path = str(folder)
-            except OSError as e:  # a cache: training goes on without it, quantizing again next time
+            # a cache: training goes on without it, quantizing again next time (safetensors reports a full disk as
+            # its own SafetensorError, which is not an OSError)
+            except (OSError, SafetensorError) as e:
                 log.warning("Could not save the prepared base to %s (%s); it will be quantized again next time",
                             folder, e)
 

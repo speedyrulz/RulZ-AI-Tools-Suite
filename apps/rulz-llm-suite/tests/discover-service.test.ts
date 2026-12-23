@@ -15,7 +15,8 @@ const GiB = 1024 ** 3
 const REPO = 'acme/model-GGUF'
 const dirs: string[] = []
 afterEach(() => {
-  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true })
+  // Windows can still hold a file the service just closed (ENOTEMPTY): retry the cleanup.
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 })
 
 function setup(hubOpts: Parameters<typeof fakeHub>[0], over: Partial<DiscoverDeps> = {}): { svc: DiscoverService; hub: ReturnType<typeof fakeHub>; models: string; scans: number[]; list: () => DiscoverDownload[] } {

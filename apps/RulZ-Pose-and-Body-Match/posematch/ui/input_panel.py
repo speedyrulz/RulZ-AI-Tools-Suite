@@ -8,17 +8,16 @@ import os
 import threading
 from pathlib import Path
 
-import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, QUrl, Signal
 from PySide6.QtGui import QGuiApplication, QImage, QKeySequence, QPainter, QPen, QShortcut
-from PySide6.QtWidgets import QFileDialog, QFrame, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFileDialog, QFrame, QSizePolicy, QVBoxLayout, QWidget
 
 from posematch.contract import CONF_THRESHOLD, JOINT_INDEX, Person
 from posematch.imageio import SUPPORTED_EXTENSIONS, load_image
 from posematch.library.store import is_supported
 
 from . import inputs, theme
-from .handover import handover_dir
+from .handover import handover_dir, to_qimage
 from .widgets import Button, DropZone, Label, SectionHeader
 
 # Which joints a line joins (drawing only; the joint names come from the shared contract).
@@ -32,12 +31,6 @@ _EDGE_NAMES = (
 )
 EDGES = tuple((JOINT_INDEX[a], JOINT_INDEX[b]) for a, b in _EDGE_NAMES)
 PREVIEW_MAX = 2048  # the preview's longer side, at most, in pixels
-
-
-def to_qimage(rgb: np.ndarray) -> QImage:
-    h, w = rgb.shape[:2]
-    data = np.ascontiguousarray(rgb[:, :, :3], dtype=np.uint8)
-    return QImage(data.data, w, h, 3 * w, QImage.Format.Format_RGB888).copy()
 
 
 def _same_file(a: str, b: str) -> bool:
@@ -104,25 +97,31 @@ class _PreviewJobs:
             self._cond.notify_all()
 
     def _run(self) -> None:
-        while True:
-            with self._cond:
-                while self._job is None and not self._closed:
-                    self._cond.wait()
-                if self._closed:
-                    return
-                token, path = self._job
-                self._job = None
-            try:
-                image, width, height = decode_preview(path)
-                result = (token, image, width, height)
-            except Exception:  # noqa: BLE001 - the engine host reports an unreadable image properly
-                result = (token, None, 0, 0)
-            try:
-                self._emit(*result)
-            except (RuntimeError, TypeError):
-                # The panel was deleted while this ran (PySide raises either, depending on how far
-                # the teardown got: "Internal C++ object already deleted" or "only accepts 0 argument(s)").
-                return
+        while self._run_one():
+            pass
+
+    def _run_one(self) -> bool:
+        """Wait for one preview and make it. False when the thread is to end. A call per preview, so
+        the waiting thread does not keep the last picture in its variables."""
+        with self._cond:
+            while self._job is None and not self._closed:
+                self._cond.wait()
+            if self._closed:
+                return False
+            token, path = self._job
+            self._job = None
+        try:
+            image, width, height = decode_preview(path)
+            result = (token, image, width, height)
+        except Exception:  # noqa: BLE001 - the engine host reports an unreadable image properly
+            result = (token, None, 0, 0)
+        try:
+            self._emit(*result)
+        except (RuntimeError, TypeError):
+            # The panel was deleted while this ran (PySide raises either, depending on how far
+            # the teardown got: "Internal C++ object already deleted" or "only accepts 0 argument(s)").
+            return False
+        return True
 
 
 class ImageView(QWidget):
@@ -197,15 +196,19 @@ class ImageView(QWidget):
         return (pos.x() - rect.left()) / scale, (pos.y() - rect.top()) / scale
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
-        if event.button() == Qt.MouseButton.LeftButton and self._people:
-            point = self.to_image_point(event.position())
-            if point is not None:
-                index = pick_person(self._people, *point)
-                if index is not None:
-                    self.person_clicked.emit(index)
-                    event.accept()
-                    return
+        if event.button() == Qt.MouseButton.LeftButton and self.pick_at(event.position()):
+            event.accept()
+            return
         super().mousePressEvent(event)
+
+    def pick_at(self, pos: QPointF) -> bool:
+        """Report a click on the person at ``pos``. False when nobody is there."""
+        point = self.to_image_point(pos) if self._people else None
+        index = None if point is None else pick_person(self._people, *point)
+        if index is None:
+            return False
+        self.person_clicked.emit(index)
+        return True
 
     def paintEvent(self, event) -> None:  # noqa: N802
         p = QPainter(self)
@@ -301,6 +304,12 @@ class InputPanel(QFrame):
         self._decoded.connect(self._on_decoded, Qt.ConnectionType.QueuedConnection)
         self._paste_shortcut = QShortcut(QKeySequence.StandardKey.Paste, self)
         self._paste_shortcut.activated.connect(self.paste)
+
+    def apply_look(self, new: bool) -> None:
+        """The card's padding and the drop zone's height in the old or the new look."""
+        pad = 20 if new else 14  # space-5 in the new look, space-3.5 in the old
+        theme.set_margins(self.layout(), pad, pad, pad, pad, 16 if new else 12)
+        self.drop_zone.setMinimumHeight(theme.pick(230, 220))
 
     # -- choosing ---------------------------------------------------------------------------
     def browse(self) -> None:

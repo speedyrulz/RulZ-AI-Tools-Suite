@@ -17,7 +17,10 @@ namespace RulZ.ImageTournament
         public bool IsLight;
         public Color Back, Panel, Control, Hover, Border, BorderStrong, Text, Dim;
         public Color Accent, AccentText, AccentFill, AccentFillHover, AccentPressed, OnAccent, Overlay, ErrorText;
-        public string LogoResource;
+        // Only the new look's palettes (NewUi/NewPalettes.cs) set these.
+        public Color Rail, Body, Faint, AccentSoft, AccentDisabledBg, AccentDisabledFg, Ok, Warn, WarnText,
+            DangerBg, DangerText, DangerBorder, DangerHover;
+        public string LogoResource, MarkResource;
 
         public static readonly Palette Dark = new Palette
         {
@@ -102,13 +105,54 @@ namespace RulZ.ImageTournament
         public static Font Font(float points) { return new Font(UiFamily, points); }
         public static Font Font(float points, FontStyle style) { return new Font(UiFamily, points, style); }
 
+        // Semibold (600) for labels and buttons, and the display face for titles and numbers. GDI+ reaches the
+        // weights of Segoe UI Variable through their own family names; where those are missing, Segoe UI Semibold,
+        // and bold as the last resort.
+        static readonly string SemiboldFamily = FindFamily(UiFamily == "Segoe UI" ? null : "Segoe UI Variable Text Semibold", "Segoe UI Semibold");
+        static readonly string DisplayFamily = FindFamily("Segoe UI Variable Display", "Segoe UI");
+        static readonly string DisplaySemiboldFamily = FindFamily("Segoe UI Variable Display Semibold", SemiboldFamily);
+
+        static string FindFamily(params string[] names)
+        {
+            foreach (var name in names)
+            {
+                if (name == null) continue;
+                try
+                {
+                    using (var f = new Font(name, 10f))
+                        if (string.Equals(f.Name, name, StringComparison.OrdinalIgnoreCase)) return f.Name;
+                }
+                catch (ArgumentException) { }
+            }
+            return null;
+        }
+
+        public static Font Semibold(float points)
+        {
+            return SemiboldFamily != null ? new Font(SemiboldFamily, points) : new Font(UiFamily, points, FontStyle.Bold);
+        }
+
+        public static Font Display(float points, bool semibold)
+        {
+            if (semibold) return DisplaySemiboldFamily != null ? new Font(DisplaySemiboldFamily, points) : new Font(UiFamily, points, FontStyle.Bold);
+            return new Font(DisplayFamily ?? UiFamily, points);
+        }
+
+        // The R mark for the new look's rail (no mark for the old palettes).
+        public static Bitmap LoadMark(Palette palette)
+        {
+            return palette.MarkResource == null ? null : LoadBitmap(palette.MarkResource);
+        }
+
         // The translucent box behind text drawn over images.
         public static Color Overlay(int alpha) { return Color.FromArgb(alpha, Current.Overlay); }
 
         // The wordmark, embedded in the .exe by build.ps1: white lettering for dark, the original black for light.
-        public static Bitmap LoadLogo(Palette palette)
+        public static Bitmap LoadLogo(Palette palette) { return LoadBitmap(palette.LogoResource); }
+
+        static Bitmap LoadBitmap(string resource)
         {
-            using (var s = typeof(Theme).Assembly.GetManifestResourceStream(palette.LogoResource))
+            using (var s = typeof(Theme).Assembly.GetManifestResourceStream(resource))
             {
                 if (s == null) return null;
                 using (var img = Image.FromStream(s)) return new Bitmap(img);
@@ -145,6 +189,38 @@ namespace RulZ.ImageTournament
         }
     }
 
+    // Windows allows a name with half an emoji in it (a lone surrogate: some downloaders cut long titles there), which UTF-8
+    // can't hold: writing one threw, or read back as another name. In the app's files such a half is written as |uD83D|;
+    // "|" can't be in a Windows path. Every other text is written as it is.
+    static class PathText
+    {
+        public static string Escape(string s)
+        {
+            if (s == null) return null;
+            StringBuilder b = null; // made at the first lone surrogate
+            for (int i = 0; i < s.Length; i++)
+            {
+                bool pair = char.IsHighSurrogate(s[i]) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1]);
+                if (!pair && char.IsSurrogate(s[i]))
+                {
+                    if (b == null) b = new StringBuilder(s, 0, i, s.Length + 16);
+                    b.Append("|u").Append(((int)s[i]).ToString("X4", CultureInfo.InvariantCulture)).Append('|');
+                    continue;
+                }
+                if (b != null) b.Append(s[i]);
+                if (pair) { i++; if (b != null) b.Append(s[i]); }
+            }
+            return b == null ? s : b.ToString();
+        }
+
+        public static string Unescape(string s)
+        {
+            if (s == null || s.IndexOf("|u", StringComparison.Ordinal) < 0) return s;
+            return System.Text.RegularExpressions.Regex.Replace(s, @"\|u(D[89A-F][0-9A-F]{2})\|",
+                m => ((char)int.Parse(m.Groups[1].Value, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture)).ToString());
+        }
+    }
+
     // Simple key=value settings stored in %APPDATA%\RulZ Image Tournament.
     // If the RULZ_TOURNAMENT_DATA environment variable names a folder, <that folder>\RulZ Image Tournament is
     // used instead (for testing or a portable copy), and the normal settings and saved tournament are left alone.
@@ -167,30 +243,48 @@ namespace RulZ.ImageTournament
         static string FilePath { get { return Path.Combine(Folder, "settings.ini"); } }
 
         readonly Dictionary<string, string> _values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        bool _changed; // a value differs from what was loaded or last saved
 
         public static Settings Load()
         {
-            var s = new Settings();
-            try
+            return LoadFrom(FilePath, 2000);
+        }
+
+        // A file another program holds for a moment (a backup or sync tool) is tried again for up to waitMs: starting with
+        // no settings would ask for the look again and then write the defaults over the user's choices.
+        internal static Settings LoadFrom(string path, int waitMs)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            while (true)
             {
-                if (File.Exists(FilePath))
-                    foreach (var line in File.ReadAllLines(FilePath))
-                    {
-                        int eq = line.IndexOf('=');
-                        if (eq > 0) s._values[line.Substring(0, eq).Trim()] = line.Substring(eq + 1);
-                    }
+                var s = new Settings();
+                try
+                {
+                    using (var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    using (var r = new StreamReader(f))
+                        for (string line; (line = r.ReadLine()) != null; )
+                        {
+                            int eq = line.IndexOf('=');
+                            if (eq > 0) s._values[line.Substring(0, eq).Trim()] = PathText.Unescape(line.Substring(eq + 1));
+                        }
+                    return s;
+                }
+                catch (FileNotFoundException) { return s; }
+                catch (DirectoryNotFoundException) { return s; }
+                catch (UnauthorizedAccessException) { return s; }
+                catch (IOException) { if (clock.ElapsedMilliseconds >= waitMs) return s; }
+                System.Threading.Thread.Sleep(100);
             }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
-            return s;
         }
 
         // Written to a temporary file that then replaces the old one, so a crash mid-write (settings are now
         // saved whenever an option changes) can't leave a half-written file. False if it couldn't be written
         // (the folder is read-only, or another program has the file open); SaveError then says why.
+        // Nothing is written when no value changed since the last time (the Losers folder box saves whenever it is left).
         public bool Save()
         {
-            return SaveTo(FilePath);
+            if (_changed || !File.Exists(FilePath)) _changed = !SaveTo(FilePath);
+            return !_changed;
         }
 
         public string SaveError { get; private set; }
@@ -201,9 +295,8 @@ namespace RulZ.ImageTournament
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(path));
                 string tmp = path + ".tmp";
-                File.WriteAllLines(tmp, _values.Select(kv => kv.Key + "=" + kv.Value));
-                if (File.Exists(path)) File.Replace(tmp, path, null);
-                else File.Move(tmp, path);
+                File.WriteAllLines(tmp, _values.Select(kv => kv.Key + "=" + PathText.Escape(kv.Value)));
+                JournalFile.Replace(tmp, path);
                 SaveError = null;
                 return true;
             }
@@ -234,8 +327,13 @@ namespace RulZ.ImageTournament
 
         public void Set(string key, object value)
         {
-            _values[key] = Convert.ToString(value, CultureInfo.InvariantCulture);
+            string text = Convert.ToString(value, CultureInfo.InvariantCulture), old;
+            if (_values.TryGetValue(key, out old) && old == text) return;
+            _values[key] = text;
+            _changed = true;
         }
+
+        public void Remove(string key) { if (_values.Remove(key)) _changed = true; }
     }
 
     // Counts failed saves of one file in a row. A single failure is usually a backup or sync tool holding the
@@ -394,6 +492,12 @@ namespace RulZ.ImageTournament
                 fs.Write(bytes, 0, bytes.Length);
                 fs.Flush(true);
             }
+            Replace(tmp, path);
+        }
+
+        // Puts a finished temporary file in the place of path, whether or not that exists yet.
+        public static void Replace(string tmp, string path)
+        {
             if (File.Exists(path)) File.Replace(tmp, path, null);
             else File.Move(tmp, path);
         }
@@ -409,7 +513,7 @@ namespace RulZ.ImageTournament
         // False if they couldn't be written (the launch is still answered: this is a safety net).
         public static bool Append(string path, IEnumerable<string> paths)
         {
-            var lines = paths.Where(IsUsable).ToList();
+            var lines = paths.Where(IsUsable).Select(PathText.Escape).ToList();
             if (lines.Count == 0) return true;
             try { JournalFile.AppendLine(path, string.Join("\r\n", lines)); return true; }
             catch (IOException) { return false; }
@@ -421,7 +525,7 @@ namespace RulZ.ImageTournament
         public static string[] Read(string path)
         {
             List<string> lines = JournalFile.ReadLines(path);
-            return lines == null ? null : lines.Where(IsUsable).ToArray();
+            return lines == null ? null : lines.Select(PathText.Unescape).Where(IsUsable).ToArray();
         }
 
         public static bool Delete(string path)
@@ -469,7 +573,7 @@ namespace RulZ.ImageTournament
         public static string Format(PickEntry e)
         {
             if (e == null || !IsField(e.Left) || !IsField(e.Right) || e.Played < 0) return null;
-            return e.Tournament.ToString(CultureInfo.InvariantCulture) + "\t" + e.Played.ToString(CultureInfo.InvariantCulture) + "\t" + (e.KeepLeft ? "1" : "0") + "\t" + e.Left + "\t" + e.Right + "\t.";
+            return e.Tournament.ToString(CultureInfo.InvariantCulture) + "\t" + e.Played.ToString(CultureInfo.InvariantCulture) + "\t" + (e.KeepLeft ? "1" : "0") + "\t" + PathText.Escape(e.Left) + "\t" + PathText.Escape(e.Right) + "\t.";
         }
 
         static bool IsField(string s)
@@ -502,7 +606,7 @@ namespace RulZ.ImageTournament
                 || !int.TryParse(f[0], NumberStyles.None, CultureInfo.InvariantCulture, out id)
                 || !int.TryParse(f[1], NumberStyles.None, CultureInfo.InvariantCulture, out played))
                 return null;
-            return new PickEntry { Tournament = id, Played = played, KeepLeft = f[2] == "1", Left = f[3], Right = f[4] };
+            return new PickEntry { Tournament = id, Played = played, KeepLeft = f[2] == "1", Left = PathText.Unescape(f[3]), Right = PathText.Unescape(f[4]) };
         }
 
         // Written and flushed before the pick touches its loser. False if it couldn't be (the pick goes ahead).
@@ -534,15 +638,20 @@ namespace RulZ.ImageTournament
         // timer can write one pick while the next one's file work runs). Never throws: a failed prune only leaves
         // lines that resuming skips (their pick numbers no longer match).
         // Lines of another tournament (one replaced or abandoned) go too.
-        public static void Prune(string path, int tournament, int played)
+        public static void Prune(string path, int tournament, int played) { Prune(path, tournament, played, null); }
+
+        // current is asked while no line can be written: false if a pick was undone since `played` was read. The match may
+        // have been decided again by now, and that pick's line has a lower number than `played`; the next save prunes.
+        public static void Prune(string path, int tournament, int played, Func<bool> current)
         {
-            // Runs on the UI thread (from a save). A worker writing its line holds the gate (on a slow drive, for
+            // Runs on the UI thread too (from the save when closing). A worker writing its line holds the gate (on a slow drive, for
             // a while): then this prune is skipped rather than freezing the window; the next save prunes.
             if (!System.Threading.Monitor.TryEnter(Gate)) return;
             try
             {
                 try
                 {
+                    if (current != null && !current()) return;
                     if (!File.Exists(path)) return;
                     List<string> lines = JournalFile.ReadLines(path);
                     if (lines == null) return;
@@ -605,6 +714,19 @@ namespace RulZ.ImageTournament
         {
             try { return exists(path) ? 1 : 0; }
             catch (Exception) { return -1; }
+        }
+    }
+
+    // RULZ_BACKGROUND: set by a coding agent that launches the app to test it, so the window opens minimized on the
+    // taskbar without taking focus. Off unless it is 1, true, yes or on.
+    static class BackgroundMode
+    {
+        public static bool IsOn() { return Parse(Environment.GetEnvironmentVariable("RULZ_BACKGROUND")); }
+
+        public static bool Parse(string value)
+        {
+            string v = (value ?? "").Trim().ToLowerInvariant();
+            return v == "1" || v == "true" || v == "yes" || v == "on";
         }
     }
 
@@ -751,6 +873,29 @@ namespace RulZ.ImageTournament
             catch (DllNotFoundException) { }
             catch (EntryPointNotFoundException) { }
         }
+
+        // Rounded corners on Windows 11 (DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND); ignored elsewhere.
+        public static void RoundCorners(IntPtr hwnd)
+        {
+            int round = 2;
+            try { DwmSetWindowAttribute(hwnd, 33, ref round, sizeof(int)); }
+            catch (DllNotFoundException) { }
+            catch (EntryPointNotFoundException) { }
+        }
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        public static extern int SHCreateItemFromParsingName(string path, IntPtr pbc, ref Guid riid, out IShellItem item);
+    }
+
+    // The shell's object for a file or folder (FolderPicker and RecycleBin use it). The order of the methods is COM's.
+    [ComImport, Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IShellItem
+    {
+        void BindToHandler(IntPtr pbc, ref Guid bhid, ref Guid riid, out IntPtr ppv);
+        void GetParent(out IShellItem parent);
+        void GetDisplayName(uint sigdn, out IntPtr name);
+        void GetAttributes(uint mask, out uint attributes);
+        void Compare(IShellItem other, uint hint, out int order);
     }
 
     // The modern Explorer-style folder picker (FolderBrowserDialog in .NET Framework is the old tree view).
@@ -775,18 +920,25 @@ namespace RulZ.ImageTournament
                 {
                     IShellItem item;
                     Guid iid = typeof(IShellItem).GUID;
-                    if (SHCreateItemFromParsingName(initialFolder, IntPtr.Zero, ref iid, out item) == 0)
+                    if (NativeMethods.SHCreateItemFromParsingName(initialFolder, IntPtr.Zero, ref iid, out item) == 0)
+                    {
                         dialog.SetFolder(item);
+                        Marshal.ReleaseComObject(item);
+                    }
                 }
                 int hr = dialog.Show(owner == null ? IntPtr.Zero : owner.Handle);
                 if (hr == ERROR_CANCELLED) return null;
                 if (hr != 0) Marshal.ThrowExceptionForHR(hr);
                 IShellItem result;
                 dialog.GetResult(out result);
-                IntPtr name;
-                result.GetDisplayName(SIGDN_FILESYSPATH, out name);
-                try { return Marshal.PtrToStringUni(name); }
-                finally { Marshal.FreeCoTaskMem(name); }
+                try
+                {
+                    IntPtr name;
+                    result.GetDisplayName(SIGDN_FILESYSPATH, out name);
+                    try { return Marshal.PtrToStringUni(name); }
+                    finally { Marshal.FreeCoTaskMem(name); }
+                }
+                finally { Marshal.ReleaseComObject(result); }
             }
             finally { Marshal.ReleaseComObject(dialog); }
         }
@@ -796,9 +948,6 @@ namespace RulZ.ImageTournament
             using (var d = new FolderBrowserDialog { Description = title, SelectedPath = initialFolder ?? "" })
                 return d.ShowDialog(owner) == DialogResult.OK ? d.SelectedPath : null;
         }
-
-        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
-        static extern int SHCreateItemFromParsingName(string path, IntPtr pbc, ref Guid riid, out IShellItem item);
 
         [ComImport, Guid("DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7")]
         class FileOpenDialogRCW { }
@@ -830,16 +979,6 @@ namespace RulZ.ImageTournament
             void SetClientGuid(ref Guid guid);
             void ClearClientData();
             void SetFilter(IntPtr filter);
-        }
-
-        [ComImport, Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        interface IShellItem
-        {
-            void BindToHandler(IntPtr pbc, ref Guid bhid, ref Guid riid, out IntPtr ppv);
-            void GetParent(out IShellItem parent);
-            void GetDisplayName(uint sigdn, out IntPtr name);
-            void GetAttributes(uint mask, out uint attributes);
-            void Compare(IShellItem other, uint hint, out int order);
         }
     }
 }

@@ -427,12 +427,12 @@ def _set_cfg(job, **kw):
 
 
 def test_settings_and_base_model_fall_back_to_config(job):
-    _set_cfg(job, network_type="lora", lora_rank=32, lora_alpha=16, optimizer="keel", learning_rate=0.0003,
+    _set_cfg(job, network_type="lora", lora_rank=32, lora_alpha=16, optimizer="keel5", learning_rate=0.0003,
              lr_scheduler="cosine", steps=4000, batch_size=2, gradient_accumulation=4, resolution=768, seed=7,
              lora_ema=0.98, model_source="hf", model_path="PrunaAI/P-H3-Image")
     _best_lora(job / "best.safetensors")
     text, front = _readme(modelcard.write_card(job, _opts(job, source_lora="best.safetensors")))
-    for needle in ("| Rank / factor | 32 |", "| Alpha | 8 |", "| Optimizer | keel |", "| Learning rate | 0.0003 |",
+    for needle in ("| Rank / factor | 32 |", "| Alpha | 8 |", "| Optimizer | keel5 |", "| Learning rate | 0.0003 |",
                    "| Scheduler | cosine |", "| Max steps | 4000 |", "| Batch size | 2 |",
                    "| Gradient accumulation | 4 |", "| Seed | 7 |", "(768, 768)", "| Weight average (EMA) | 0.98 |"):
         assert needle in text, needle

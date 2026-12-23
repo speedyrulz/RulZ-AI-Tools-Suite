@@ -275,7 +275,7 @@ export function Video() {
 
   let body
   if (!loaded) body = <LoadingNote text="Reading the recipes and models…" error={catalogError} />
-  else if (!have) body = <EmptyState icon={<Clapperboard size={28} />} title="No video recipe installed">The MiniMax H3 video recipes are not in the RulZ Studio on the computer.</EmptyState>
+  else if (!have) body = <EmptyState icon={<Clapperboard size={28} />} title="No video recipe installed">The MiniMax H3 video recipes are not in the RulZ Render on the computer.</EmptyState>
   else if (!ready || !form) body = <LoadingNote text="Getting the form ready…" />
   else
     body = (

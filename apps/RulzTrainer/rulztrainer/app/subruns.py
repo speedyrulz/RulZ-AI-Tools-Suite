@@ -315,9 +315,11 @@ def race_configs_answer(parent: Run, facts: RaceFacts) -> dict:
 
 
 def _train_config(data: dict):
-    """A TrainConfig from a recorded config, leniently (webui.config_from_dict): unknown keys dropped."""
+    """A TrainConfig from a recorded config, leniently (webui.config_from_dict): an older version's keys brought over,
+    unknown keys dropped."""
     from rulztrainer.config import TrainConfig
 
+    data = TrainConfig.upgrade(data)
     known = {f.name for f in dataclasses.fields(TrainConfig)}
     return TrainConfig(**TrainConfig.numbers({k: v for k, v in data.items() if k in known}))
 
@@ -473,10 +475,6 @@ class RaceConfigRun(Run):
             return bool(self.facts.race.get("follow"))
         cfg = (self.facts.record or {}).get("config_all")
         return bool(cfg.get("race_follow")) if isinstance(cfg, dict) else False
-
-    def owns_picture(self, filename: str) -> bool:
-        """A picture of the run's probes/ or samples/ (by its file name) that is this configuration's."""
-        return self.owned(image_owner(filename, self.facts.names))
 
     def owns_probe(self, rec: dict) -> bool:
         """A probe record (status["probes"] or a likeness.jsonl row: its "images") that is this configuration's."""

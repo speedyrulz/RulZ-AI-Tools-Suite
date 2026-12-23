@@ -44,7 +44,7 @@ export function valueProblem(f: WorkflowField, value: unknown, choices: (string 
     case 'image':
     case 'choice':
       if (f.kind === 'image' && isInputRefValue(value)) {
-        return hasInput(value) ? undefined : `The picture for ${named(f)} is gone from Studio's input folder. Choose it again.`
+        return hasInput(value) ? undefined : `The picture for ${named(f)} is gone from RulZ Render's input folder. Choose it again.`
       }
       if (typeof value !== 'string' && typeof value !== 'number') return `${named(f)} must be one of its choices.`
       return choices === undefined || choices.includes(value) ? undefined : `${named(f)}: the server no longer offers this choice. Pick another one.`
@@ -65,7 +65,7 @@ export function checkValues(
     if (!f) throw new Error('This form has changed since the page opened it. Open the workflow again.')
     // the key check comes first: nothing else is said about a key
     if (value !== f.value && (holdsKey(value) || f.targets.some((t) => isKey(t.input, value)))) {
-      throw new Error(`${named(f)} looks like it holds an API key or a password. Studio never stores or sends keys: remove it.`)
+      throw new Error(`${named(f)} looks like it holds an API key or a password. RulZ Render never stores or sends keys: remove it.`)
     }
     const problem = valueProblem(f, value, choicesFor(f), hasInput)
     if (problem) throw new Error(problem)

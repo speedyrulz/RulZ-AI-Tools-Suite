@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QLabel,
-                               QLineEdit, QMessageBox, QProgressBar, QPushButton, QRadioButton, QSpinBox,
+                               QLineEdit, QProgressBar, QPushButton, QRadioButton, QSpinBox,
                                QTableWidget, QTableWidgetItem, QVBoxLayout)
 
 from . import export, rulz_sendto
@@ -20,7 +20,8 @@ FOLDER_REPEATS_REMINDER = ("Turn on Folder repeats in RulZ Trainer to use the N_
 
 
 def show_in_explorer(path):
-    subprocess.Popen(["explorer", os.path.normpath(str(path))])
+    # one string, quoted here: a list leaves a path with a comma and no space unquoted, and Explorer cuts it there
+    subprocess.Popen(f'explorer "{os.path.normpath(str(path))}"')
 
 
 class ExportWorker(QThread):
@@ -58,10 +59,12 @@ class ExportDialog(QDialog):
 
     Send to (docs/send-to-contract.md): the window sets `send_to(folder)`, which asks the launcher to open the exported
     folder in RulZ AI Trainer and returns what to tell the user (or None when it could not), and `live()`, which says
-    (captioning is running now, images that failed to caption). Without `send_to` there is no button."""
+    (captioning is running now, images that failed to caption). Without `send_to` there is no button.
+    `fresh()`, also set by the window, returns the items as they are now: asked when Export is pressed."""
 
     send_to = None
     live = None
+    fresh = None
 
     def __init__(self, items, selected, trainer_dir="", state=None, save_state=None, save_trainer=None,
                  selected_only=False, busy=False, app_dir=None, parent=None):
@@ -112,9 +115,7 @@ class ExportDialog(QDialog):
 
         self.r_all = QRadioButton()
         self.r_selected = QRadioButton()
-        self.r_all.setText(f"All {len(self.items):,} listed image(s)")
-        self.r_selected.setText(f"Only the {len(self.selected):,} selected image(s)")
-        self.r_selected.setEnabled(bool(self.selected))
+        self._scope_texts()
         (self.r_selected if selected_only and self.selected else self.r_all).setChecked(True)
         self.flagged_box = QCheckBox()
         self.flagged_box.setChecked(bool(self.state.get("leave_out_flagged")))
@@ -188,8 +189,8 @@ class ExportDialog(QDialog):
             lay.addWidget(w)
         lay.addLayout(buttons)
 
-        self.name_box.textChanged.connect(lambda _: self.refresh())
-        self.parent_box.textChanged.connect(lambda _: self.refresh())
+        self.name_box.textChanged.connect(lambda _: self._check())  # the plan does not depend on these two
+        self.parent_box.textChanged.connect(lambda _: self._check())
         for w in (self.r_all, self.r_selected, self.flagged_box):
             w.toggled.connect(lambda _: self.refresh())
         self._controls = (self.name_box, self.parent_box, self.browse_btn, self.use_trainer_btn, self.find_btn,
@@ -213,6 +214,23 @@ class ExportDialog(QDialog):
         return str(export.datasets_dir(self.trainer)) if self.trainer else ""
 
     # ------------------------------------------------------------------ what is shown
+    def _scope_texts(self):
+        self.r_all.setText(f"All {len(self.items):,} listed image(s)")
+        self.r_selected.setText(f"Only the {len(self.selected):,} selected image(s)")
+        self.r_selected.setEnabled(bool(self.selected))
+
+    def set_items(self, items, selected=None, selected_only=False):
+        """Take over the list as it is now (and the selection, when given). What was filled in stays."""
+        self.items = list(items)
+        if selected is not None:
+            self.selected = set(selected)
+        self._scope_texts()
+        if not self.selected:
+            self.r_all.setChecked(True)
+        elif selected_only:
+            self.r_selected.setChecked(True)
+        self.refresh()
+
     def scope_items(self):
         if self.r_selected.isChecked():
             return [it for it in self.items if it[0] in self.selected]
@@ -253,6 +271,10 @@ class ExportDialog(QDialog):
             self.trainer_label.setText("RulZ Trainer was not found: choose a folder.")
             self.find_btn.setVisible(True)
         self.use_trainer_btn.setVisible(self.trainer is not None)
+        self._check()
+
+    def _check(self):
+        """Say what is in the way of the export, if anything, and switch Export on or off."""
         err = self._error()
         self.error.setText(f"Cannot export yet: {err}" if err else "")
         self.export_btn.setEnabled(not err and not self._running() and self.finished_path is None)
@@ -278,6 +300,7 @@ class ExportDialog(QDialog):
                 self.rows.append((key, spin))
         else:
             for r, (key, shown, count, name) in enumerate(plan.folders):
+                self.table.item(r, 1).setText(f"{count:,}")
                 self.table.item(r, 3).setText(name)
 
     def _repeat_changed(self, key, value):
@@ -296,8 +319,11 @@ class ExportDialog(QDialog):
         parent = self.parent_dir()
         if not parent:
             return "choose the folder the dataset goes in."
-        if Path(parent).is_file():
-            return f"{parent} is a file, not a folder."
+        try:
+            if Path(parent).is_file():
+                return f"{parent} is a file, not a folder."
+        except OSError as e:  # as in export.name_error
+            return f"{parent} can't be opened ({e.strerror or e}). Choose another folder."
         return export.name_error(self.dataset_name(), parent) or export.target_error(
             self.plan, parent, self.dataset_name())
 
@@ -331,7 +357,12 @@ class ExportDialog(QDialog):
         return True
 
     def start(self):
-        if self._error() or self._running():
+        if self._running():
+            return
+        if self.fresh:  # captions changed since the dialog was opened are exported as they are now
+            self.set_items(self.fresh())
+            self._busy_at_open = self._live_state()[0]
+        if self._error():
             return
         parent, name = self.parent_dir(), self.dataset_name()
         if self.save_state:

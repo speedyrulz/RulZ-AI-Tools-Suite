@@ -1,5 +1,5 @@
 import { ArrowLeft, ChevronDown, FolderOpen } from 'lucide-react'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { MAX_INSTRUCTION_CHARS } from '@shared/defaults'
 import type { Theme, ToolServersInfo } from '@shared/types'
 import { ApprovalChooser, ModelSelect, RentalGoneNote } from '../components/common'
@@ -34,13 +34,61 @@ function Section({ title, hint, children }: { title: string; hint?: string; chil
   )
 }
 
+/**
+ * A box saved when it is left. It is filled again when the value changes on the computer, but not while the owner is
+ * in it, nor when what they typed could not be saved. `children` gets the value it was filled with and `leave`, for
+ * the value it is left with: only one that differs from what was filled in or last sent was edited here, so an old
+ * value is never written back over a newer one.
+ */
+function SavedBox<T extends string | number>({ saved, save, children }: { saved: T; save: (v: T) => Promise<boolean>; children: (filled: T, leave: (v: T) => void) => ReactNode }) {
+  const [filled, setFilled] = useState(saved)
+  const box = useRef<HTMLDivElement>(null)
+  const last = useRef(saved)
+  const fill = (): void => {
+    last.current = saved
+    setFilled(saved)
+  }
+  useEffect(() => {
+    if (!box.current?.contains(document.activeElement)) fill()
+  }, [saved])
+  const leave = (v: T): void => {
+    if (v === last.current) return fill()
+    const before = last.current
+    last.current = v
+    void save(v).then((ok) => {
+      // Not saved: the text stays, and leaving the box again tries once more.
+      if (!ok && last.current === v) last.current = before
+    })
+  }
+  return (
+    <div ref={box} key={filled} className="contents">
+      {children(filled, leave)}
+    </div>
+  )
+}
+
 function ExtraTools() {
   const [info, setInfo] = useState<ToolServersInfo | null>(null)
   const [starting, setStarting] = useState(false)
+  const [error, setError] = useState('')
+  const connected = useLink((s) => s.state.kind === 'connected')
   useEffect(() => {
-    void invoke('tools:status').then(setInfo, () => undefined)
-    return on('tools:changed', setInfo)
-  }, [])
+    // Asked again after every reconnect; an answer from before it is dropped.
+    if (!connected) return
+    let current = true
+    const show = (i: ToolServersInfo): void => {
+      if (!current) return
+      setInfo(i)
+      setError('')
+    }
+    const off = on('tools:changed', show)
+    void invoke('tools:status').then(show, (e) => current && setError(errorMessage(e)))
+    return () => {
+      current = false
+      off()
+    }
+  }, [connected])
+  if (!info && error && connected) return <p className="text-[14px] text-danger-text">{error}</p>
   if (!info) return <p className="text-[14px] text-faint">Loading…</p>
   if (info.error) return <p className="text-[14px] text-danger-text">{info.error}</p>
   if (!info.configured.length) return <p className="text-[14px] text-muted">None yet. Tool servers set up in RulZ LLM Suite on the computer (like REA) appear here.</p>
@@ -165,6 +213,8 @@ export function Settings() {
   const modelSettingsOpen = useUi((s) => s.modelSettingsOpen)
   const setModelSettingsOpen = useUi((s) => s.setModelSettingsOpen)
   const modelId = activeModelId(settings, connection)
+  const refreshSettings = useApp((s) => s.refreshSettings)
+  useEffect(() => void refreshSettings(), [refreshSettings])
 
   return (
     <div className="flex h-full flex-col">
@@ -204,14 +254,18 @@ export function Settings() {
               <ApprovalChooser value={settings.approval} onChange={(approval) => void update({ approval })} />
             </Field>
             <Field label="Instructions for every project" hint="Added to my built-in instructions in all your projects">
-              <Textarea
-                rows={4}
-                maxLength={MAX_INSTRUCTION_CHARS}
-                aria-label="Instructions for every project"
-                placeholder={'For example:\nAlways use big, easy-to-read text.\nPrefer Python apps over websites.'}
-                defaultValue={settings.instructions}
-                onBlur={(e) => e.target.value.trim() !== settings.instructions && void update({ instructions: e.target.value })}
-              />
+              <SavedBox saved={settings.instructions} save={(instructions) => update({ instructions })}>
+                {(filled, leave) => (
+                  <Textarea
+                    rows={4}
+                    maxLength={MAX_INSTRUCTION_CHARS}
+                    aria-label="Instructions for every project"
+                    placeholder={'For example:\nAlways use big, easy-to-read text.\nPrefer Python apps over websites.'}
+                    defaultValue={filled}
+                    onBlur={(e) => leave(e.target.value.trim())}
+                  />
+                )}
+              </SavedBox>
             </Field>
             <Field label="Extra tools" hint="Tool servers set up in RulZ LLM Suite, such as REA">
               <ExtraTools />
@@ -231,34 +285,42 @@ export function Settings() {
                     </div>
                   </Field>
                   <Field label="Most steps per task" hint="I pause and ask after this many. 5 to 500." inline>
-                    <Input
-                      type="number"
-                      inputMode="numeric"
-                      className="w-24 text-right"
-                      defaultValue={settings.maxSteps}
-                      onBlur={(e) => {
-                        const v = Math.round(Number(e.target.value))
-                        if (!inIntRange(v, 5, 500)) {
-                          e.target.value = String(settings.maxSteps)
-                          toast.error('Most steps per task is 5 to 500.')
-                        } else if (v !== settings.maxSteps) void update({ maxSteps: v })
-                      }}
-                    />
+                    <SavedBox saved={settings.maxSteps} save={(maxSteps) => update({ maxSteps })}>
+                      {(filled, leave) => (
+                        <Input
+                          type="number"
+                          inputMode="numeric"
+                          className="w-24 text-right"
+                          defaultValue={filled}
+                          onBlur={(e) => {
+                            const v = Math.round(Number(e.target.value))
+                            if (!inIntRange(v, 5, 500)) {
+                              e.target.value = String(settings.maxSteps)
+                              toast.error('Most steps per task is 5 to 500.')
+                            } else leave(v)
+                          }}
+                        />
+                      )}
+                    </SavedBox>
                   </Field>
                   <Field label="Time limit for one command (minutes)" hint="1 to 120." inline>
-                    <Input
-                      type="number"
-                      inputMode="numeric"
-                      className="w-24 text-right"
-                      defaultValue={settings.commandTimeoutMin}
-                      onBlur={(e) => {
-                        const v = Math.round(Number(e.target.value))
-                        if (!inIntRange(v, 1, 120)) {
-                          e.target.value = String(settings.commandTimeoutMin)
-                          toast.error('The time limit is 1 to 120 minutes.')
-                        } else if (v !== settings.commandTimeoutMin) void update({ commandTimeoutMin: v })
-                      }}
-                    />
+                    <SavedBox saved={settings.commandTimeoutMin} save={(commandTimeoutMin) => update({ commandTimeoutMin })}>
+                      {(filled, leave) => (
+                        <Input
+                          type="number"
+                          inputMode="numeric"
+                          className="w-24 text-right"
+                          defaultValue={filled}
+                          onBlur={(e) => {
+                            const v = Math.round(Number(e.target.value))
+                            if (!inIntRange(v, 1, 120)) {
+                              e.target.value = String(settings.commandTimeoutMin)
+                              toast.error('The time limit is 1 to 120 minutes.')
+                            } else leave(v)
+                          }}
+                        />
+                      )}
+                    </SavedBox>
                   </Field>
                   <p className="text-[12px] text-faint">
                     RulZ LLM Suite address and API key can only be changed on the computer. RulZ Coding Agent {info?.version} on the computer.

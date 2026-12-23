@@ -1,6 +1,7 @@
-/* Copied from the RulZ design guide export of 2026-12-06 (the copy the owner chose). Do not edit by hand: change the guide, then copy again.
+/* Copied from components/bundle.css of the RulZ design guide (SOURCE.md says when). Do not edit by hand: change the guide, then copy again.
    This file is exempt from the "no raw colour values" test; nothing else in web/src is. */
-/* Parts used by the frame and the Runs pages: base, Button, IconButton, Badge, ProgressBar, Checkbox, Chip, SearchField, Dialog, Menu. */
+/* Parts used by the frame and the Runs pages: base, Button, IconButton, Badge, ProgressBar, Checkbox, Chip, SearchField, Dialog, Menu;
+   then, unchanged from the guide, SectionIcon and the comfortable density (applied only under data-density="comfortable"). */
 
 body {
   margin: 0;
@@ -117,3 +118,59 @@ body {
 .rz-dialog__desc { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
 .rz-dialog__body { padding: var(--space-4) var(--space-5); }
 .rz-dialog__foot { display: flex; justify-content: flex-end; gap: var(--space-2); padding: var(--space-3) var(--space-5); border-top: 1px solid var(--border); }
+
+/* SectionIcon: the tinted tile that names a section. A tint colours the tile only. */
+.rz-tint { display: inline-grid; place-items: center; flex: none; width: var(--control-md); height: var(--control-md); border-radius: var(--radius-lg); background: var(--tint-neutral-bg); color: var(--tint-neutral-fg); }
+.rz-tint .rz-icon { width: var(--icon-lg); height: var(--icon-lg); }
+.rz-tint--round { width: var(--control-lg); height: var(--control-lg); border-radius: var(--radius-full); }
+.rz-tint--blue { background: var(--tint-blue-bg); color: var(--tint-blue-fg); }
+.rz-tint--amber { background: var(--tint-amber-bg); color: var(--tint-amber-fg); }
+.rz-tint--orange { background: var(--tint-orange-bg); color: var(--tint-orange-fg); }
+.rz-tint--violet { background: var(--tint-violet-bg); color: var(--tint-violet-fg); }
+.rz-tint--teal { background: var(--tint-teal-bg); color: var(--tint-teal-fg); }
+.rz-tint--pink { background: var(--tint-pink-bg); color: var(--tint-pink-fg); }
+
+/* Comfortable density: set data-density="comfortable" on <html> (or on a wrapper). The usual names then point at the
+   comfortable tokens, so every rule above and every app rule that reads a token follows; the sizes typed into the
+   components above get their larger values below. Without the attribute nothing here applies. */
+:root[data-density="comfortable"], [data-density="comfortable"] {
+  --bg: var(--comfortable-bg); --panel: var(--comfortable-panel); --panel-2: var(--comfortable-panel-2); --hover: var(--comfortable-hover);
+  --border: var(--comfortable-border); --border-strong: var(--comfortable-border-strong);
+  --text: var(--comfortable-text); --body: var(--comfortable-body); --muted: var(--comfortable-muted); --faint: var(--comfortable-faint);
+  --control-sm: var(--comfortable-control-sm); --control-md: var(--comfortable-control-md); --control-lg: var(--comfortable-control-lg);
+  --icon-sm: var(--comfortable-icon-sm); --icon-md: var(--comfortable-icon-md); --icon-lg: var(--comfortable-icon-lg);
+  --radius-sm: var(--comfortable-radius-sm); --radius-md: var(--comfortable-radius-md); --radius-lg: var(--comfortable-radius-lg);
+  --radius-xl: var(--comfortable-radius-xl); --radius-2xl: var(--comfortable-radius-2xl);
+  --text-page-title: var(--text-comfortable-page-title); --text-dialog-title: var(--text-comfortable-dialog-title);
+  --text-card-title: var(--text-comfortable-card-title); --text-brand-label: var(--text-comfortable-brand-label);
+  --text-body: var(--text-comfortable-body); --text-readme: var(--text-comfortable-readme); --text-ui: var(--text-comfortable-hint);
+  --text-button: var(--text-comfortable-button); --text-caption: var(--text-comfortable-caption); --text-badge: var(--text-comfortable-badge);
+  --text-code: var(--text-comfortable-code); --text-kbd: var(--text-comfortable-kbd);
+}
+:root[data-density="comfortable"] body, [data-density="comfortable"]:not(:root) { font: var(--text-body); color: var(--text); }
+[data-density="comfortable"] .rz-btn { padding: 0 var(--space-5); font-size: 16px; font-weight: 600; gap: var(--space-2\.5); }
+[data-density="comfortable"] .rz-btn--sm { padding: 0 var(--space-4); font-size: 15px; gap: var(--space-2); }
+[data-density="comfortable"] .rz-btn--lg { padding: 0 var(--space-8); font-size: 18px; }
+[data-density="comfortable"] .rz-badge { height: 28px; padding: 0 var(--space-3); font-size: 14px; font-weight: 600; gap: var(--space-1\.5); }
+[data-density="comfortable"] .rz-dot { width: 8px; height: 8px; }
+[data-density="comfortable"] .rz-progress { height: 8px; }
+[data-density="comfortable"] .rz-chip { padding: 0 var(--space-3) 0 var(--space-4); font-size: 15px; }
+[data-density="comfortable"] .rz-chip__count { min-width: 24px; font-size: 14px; line-height: 24px; }
+[data-density="comfortable"] .rz-search input { padding: 0 76px 0 44px; font-size: 16px; }
+[data-density="comfortable"] .rz-search .rz-icon { left: var(--space-3\.5); }
+[data-density="comfortable"] .rz-kbd { padding: 0 var(--space-2); font-size: 13px; line-height: 22px; }
+[data-density="comfortable"] .rz-menu { min-width: 260px; padding: var(--space-1\.5); }
+[data-density="comfortable"] .rz-menu__item { gap: var(--space-3); padding: var(--space-3); font-size: 16px; }
+[data-density="comfortable"] .rz-check__box { width: 22px; height: 22px; }
+[data-density="comfortable"] .rz-check__box .rz-icon { width: 16px; height: 16px; }
+[data-density="comfortable"] .rz-check__label { font-size: 16px; }
+[data-density="comfortable"] .rz-check__hint { font-size: 14px; color: var(--muted); }
+[data-density="comfortable"] .rz-switch { width: 44px; height: 24px; }
+[data-density="comfortable"] .rz-switch::after { width: 20px; height: 20px; }
+[data-density="comfortable"] .rz-switch[aria-checked="true"]::after { transform: translateX(20px); }
+[data-density="comfortable"] .rz-dialog { width: 600px; }
+[data-density="comfortable"] .rz-dialog__head { padding: var(--space-5) var(--space-6) var(--space-4); }
+[data-density="comfortable"] .rz-dialog__title { font-size: 22px; line-height: 30px; }
+[data-density="comfortable"] .rz-dialog__desc { margin-top: var(--space-1); font-size: 15px; }
+[data-density="comfortable"] .rz-dialog__body { padding: var(--space-5) var(--space-6); }
+[data-density="comfortable"] .rz-dialog__foot { gap: var(--space-3); padding: var(--space-4) var(--space-6); }

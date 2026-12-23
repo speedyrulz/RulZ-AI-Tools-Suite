@@ -102,9 +102,14 @@ class OverlayTest(unittest.TestCase):
             strokes.append(_stroke(rnd, erase=True))
             v.set_shadow(ShadowEdit(tuple(strokes)))
             self.assertEqual(drawn, [20, 1], "one more stroke must draw one stroke")
-            strokes.pop()  # undo: a full rebuild
+            strokes.pop()  # undo: the mask kept from before the stroke, with nothing drawn again
             v.set_shadow(ShadowEdit(tuple(strokes)))
-            self.assertEqual(drawn[-1], 20)
+            self.assertEqual(drawn, [20, 1])
+            self.assertTrue(np.array_equal(_reference(strokes, 6000, 4000), _pixels(v._overlay)))
+            strokes.pop()  # further back than was kept: a full rebuild
+            v.set_shadow(ShadowEdit(tuple(strokes)))
+            self.assertEqual(drawn, [20, 1, 19])
+            self.assertTrue(np.array_equal(_reference(strokes, 6000, 4000), _pixels(v._overlay)))
         finally:
             cv._draw = real
 

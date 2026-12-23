@@ -112,7 +112,7 @@ export const LabelEditor = forwardRef<HTMLInputElement, { model: ModelEntry }>(f
   return (
     <section aria-labelledby={`label-${model.id}`}>
       <div className="mb-2 flex items-center justify-between">
-        <h3 id={`label-${model.id}`} className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wide text-faint uppercase">
+        <h3 id={`label-${model.id}`} className="flex items-center gap-1.5 text-xs font-semibold text-faint">
           <Tag size={12} /> Label
         </h3>
         {!labelEmpty(saved) && <Badge tone="accent">Labelled</Badge>}
@@ -173,7 +173,7 @@ export const LabelEditor = forwardRef<HTMLInputElement, { model: ModelEntry }>(f
               Remove
             </Button>
           )}
-          <Button size="sm" variant="primary" disabled={!changed || busy} onClick={() => void save(draft)}>
+          <Button size="sm" variant="secondary" disabled={!changed || busy} onClick={() => void save(draft)}>
             Save label
           </Button>
         </div>

@@ -9,7 +9,7 @@ namespace RulZ.ImageTournament
     // primary states, and a 2px accent ring for keyboard focus instead of the dotted rectangle. They keep the
     // standard Button/CheckBox behaviour (clicks, Checked, Enabled, access keys); only the painting is theirs.
     // Colors come from the same properties the stock controls use (BackColor, ForeColor, FlatAppearance), which
-    // MainForm.ApplyTheme sets, plus HoverForeColor and HoverBorderColor below.
+    // OldLayout.ApplyTheme sets, plus HoverForeColor and HoverBorderColor below.
     static class RoundPaint
     {
         public static GraphicsPath Path(RectangleF r, float radius)
@@ -75,17 +75,6 @@ namespace RulZ.ImageTournament
         public Color HoverForeColor = Color.Empty;
         /// <summary>Outline color while the mouse is over the button; Empty keeps the normal outline.</summary>
         public Color HoverBorderColor = Color.Empty;
-
-        /// <summary>Side padding in 96-DPI pixels when the button sizes itself to its text (small button: 12).</summary>
-        public int SidePadding = 12;
-
-        // Text width plus 12px each side, at least 32px high: the spec's small button.
-        public override Size GetPreferredSize(Size proposedSize)
-        {
-            float k = DeviceDpi / 96f;
-            Size t = TextRenderer.MeasureText(Text, Font, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
-            return new Size(t.Width + (int)Math.Ceiling(2 * SidePadding * k), Math.Max(t.Height + (int)(8 * k), (int)Math.Ceiling(32 * k)));
-        }
 
         public RoundButton()
         {

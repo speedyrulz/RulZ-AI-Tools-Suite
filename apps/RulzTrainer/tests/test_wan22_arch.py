@@ -438,7 +438,7 @@ def test_capabilities_are_pan2s_with_the_text_length_ignored():
     supported = dict(block_swap=12, multi_gpu="model_split", transformer_quant="nvfp4", sample_model_quant="int8",
                      text_encoder_quant="int8_convrot", network_type="lokr", dora=True, finetune=True,
                      train_text_embedder=True, attn_localize=True, id_align=True, body_align=True,
-                     training_maps=True, optimizer="keel_fb", keel_face_gain=0.5, id_loss_weight=0.2,
+                     training_maps=True, optimizer="keel5_fb", keel_face_gain=0.5, id_loss_weight=0.2,
                      activation_offload=True, checkpoint_keep_blocks=4, resolution_shift=True, loss_type="mse",
                      train_frames=49, sample_frames=49, probe_frames=17, compile_model=True)
     assert set(supported) <= set(TrainConfig.__dataclass_fields__)

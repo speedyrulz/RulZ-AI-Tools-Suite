@@ -1,0 +1,80 @@
+"""The Trainer's job command: `dataset-check`, `train` and `lora-test` as steps of a workflow of the RulZ AI Tools Suite
+(docs/job-contract.md and docs/workflow-steps.md in the suite repository). This PC only.
+
+    <venv python> -m rulztrainer.jobs options --kind KIND
+    <venv python> -m rulztrainer.jobs check   --kind KIND --request REQ.json
+    <venv python> -m rulztrainer.jobs run     --kind KIND --request REQ.json --out DIR --watch-stdin
+
+Light to import: each kind's module (jobs_data, jobs_train, jobs_test) is imported inside the methods, after main has
+put the card into the environment."""
+from __future__ import annotations
+
+from . import __version__
+from . import rulz_job as rj
+
+
+class DatasetCheck(rj.Step):
+    kind = "dataset-check"
+
+    def check(self, request, source):
+        from . import jobs_data
+
+        return jobs_data.check(request, source)
+
+    def run(self, job):
+        from . import jobs_data
+
+        return jobs_data.run(job)
+
+
+class Train(rj.Step):
+    kind = "train"
+
+    def needs_card(self, request):
+        return True
+
+    def options(self):
+        from . import jobs_train
+
+        return jobs_train.options()
+
+    def check(self, request, source):
+        from . import jobs_train
+
+        return jobs_train.check(request, source)
+
+    def run(self, job):
+        from . import jobs_train
+
+        return jobs_train.Train(job).run()
+
+    def end(self, job):
+        from . import jobs_train
+
+        jobs_train.Train(job).end()
+
+
+class LoraTest(rj.Step):
+    kind = "lora-test"
+
+    def needs_card(self, request):
+        return True
+
+    def options(self):
+        from . import jobs_test
+
+        return jobs_test.options()
+
+    def check(self, request, source):
+        from . import jobs_test
+
+        return jobs_test.check(request, source)
+
+    def run(self, job):
+        from . import jobs_test
+
+        return jobs_test.Test(job).run()
+
+
+if __name__ == "__main__":
+    rj.main([DatasetCheck, Train, LoraTest], __version__)

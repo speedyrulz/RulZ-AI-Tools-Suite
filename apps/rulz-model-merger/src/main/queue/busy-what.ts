@@ -5,6 +5,7 @@ export interface HeavyServices {
   merge: { isBusy(): boolean }
   lora: { isBusy(): boolean; isTableRunning(): boolean }
   extract: { readonly isBusy: boolean }
+  combine: { readonly isBusy: boolean }
   diff: { readonly isBusy: boolean }
   quant: { isBusy(): boolean }
   grids: { isBusy(): boolean }
@@ -17,6 +18,7 @@ export function heavyBusyWhat(s: HeavyServices): string | null {
   if (s.lora.isBusy()) return 'a LoRA merge'
   if (s.lora.isTableRunning()) return 'the rank table'
   if (s.extract.isBusy) return 'an extract'
+  if (s.combine.isBusy) return 'a merge of fine-tunes'
   if (s.diff.isBusy) return 'a comparison'
   if (s.quant.isBusy()) return 'a quantize run'
   if (s.grids.isBusy()) return 'a sweep'

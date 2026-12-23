@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup, QDi
                                QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QPlainTextEdit, QProgressBar,
                                QPushButton, QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
 
-from .. import config, rulz_sendto, search
+from .. import config, duplicates, recycle, remove, rulz_sendto, search
 from .. import places as place_data
 from ..ai import settings as ai_settings
 from ..ai.jobs import AIController, Job
@@ -22,7 +22,7 @@ from . import common, dialogs, theme
 from .ai_panel import AIJobDialog
 from .albums_page import AlbumsPage
 from .bgquery import BackgroundQuery
-from .common import item_count, media_count, plural
+from .common import item_count, media_count, plural, show_menu
 from .duplicates_page import DuplicatesPage
 from .library_page import LibraryPage
 from .people_page import PeoplePage
@@ -285,6 +285,8 @@ class MainWindow(QMainWindow):
             return "Undo is paused while a folder is removed."
         if t is not None and t.job == "duplicates":
             return "Undo is paused while duplicates are removed."
+        if t is not None and t.job == "recycle":
+            return "Undo is paused while photos are moved to the Recycle Bin."
         return None
 
     def _update_undo_button(self):
@@ -328,7 +330,7 @@ class MainWindow(QMainWindow):
             a.setToolTip(label)
             # The steps this entry undoes, as the menu shows them: undone only if the history is still that.
             a.triggered.connect(lambda _=False, s=step_id, ids=[st[0] for st in steps[:i + 1]]: self.undo(s, ids))
-        m.exec(self.undo_menu_btn.mapToGlobal(self.undo_menu_btn.rect().topRight()))
+        show_menu(m, self.undo_menu_btn.mapToGlobal(self.undo_menu_btn.rect().topRight()))
 
     def _undo_key(self):
         fw = QApplication.focusWidget()
@@ -505,6 +507,8 @@ class MainWindow(QMainWindow):
         self.root.setCurrentIndex(0)
         page = self.pages.currentWidget()
         if page.dirty:
+            if not self.scanner.running:  # the sidebar shows the scan's progress then
+                self._refresh_status()  # corrections made in the viewer can change the number of people
             page.refresh()
 
     def open_person(self, person_id: int):
@@ -579,7 +583,8 @@ class MainWindow(QMainWindow):
             on, n = self.db.toggle_favorites_counted(photo_ids)
             what = self.count_of(n, photo_ids)
             step.label = f"Add {what} to favourites" if on else f"Remove {what} from favourites"
-        self.data_changed(quiet=quiet)
+        self.photos.mark_favorites(photo_ids, on)
+        self.data_changed(quiet=quiet, photos=False)
         return on
 
     def add_to_album(self, photo_ids: list[int]) -> bool:
@@ -609,7 +614,7 @@ class MainWindow(QMainWindow):
         else:
             self._note = f"{self.count_of(len(ids), ids)} already in “{album.name}”."
         self._note_timer.start()
-        self.data_changed(quiet=self.root.currentWidget() is self.viewer)
+        self.data_changed(quiet=self.root.currentWidget() is self.viewer, photos=False)
         if not self.scanner.running:
             self._refresh_status()
         return True
@@ -629,6 +634,32 @@ class MainWindow(QMainWindow):
         dest, keep = chosen
         self.viewer.release_video()  # a video that is still open could not be moved
         self.scanner.transfer(photo_ids, dest, keep, paths)
+        return True
+
+    def recycle_photos(self, tiles: list) -> bool:
+        """Ask, then send the photos of these tiles to the Recycle Bin in the background. False when nothing was
+        started."""
+        title = "Move to Recycle Bin"
+        off = recycle.available()
+        if off:
+            dialogs.info(self, title, off)
+            return False
+        doomed = remove.requests(self.db, {t.key: t.data.path for t in tiles})
+        if not doomed:
+            return False
+        n = len(doomed)
+        what = self.count_of(n, [d.photo_id for d in doomed])
+        size = duplicates.size_text(sum(d.version[0] or 0 for d in doomed))
+        them, their = ("it", "its") if n == 1 else ("them", "their")
+        if not dialogs.confirm(
+                self, title,
+                f"Move {what} ({size}) to the Recycle Bin? RulZ also forgets {their} names, favourites and albums.\n\n"
+                "Undo in RulZ doesn't cover this, and the steps before it can't be undone any more. Until you empty "
+                f"the Recycle Bin you can restore {them} from there.",
+                ok_text=title, danger=True):
+            return False
+        self.viewer.release_video()  # a video that is still open could not be moved
+        self.scanner.recycle_photos(doomed)
         return True
 
     def _transferred(self, summary: str, problems: list):
@@ -909,6 +940,7 @@ class MainWindow(QMainWindow):
 
     def _ai_saved(self):
         self.data_version += 1
+        self.photos.keep_photos()
         for p in self.all_pages:
             p.dirty = True
         if not self._ai_timer.isActive():
@@ -942,9 +974,12 @@ class MainWindow(QMainWindow):
         self.show_search(search.quote(job.queries[0]))
 
     # ---- refresh -------------------------------------------------------------
-    def data_changed(self, quiet: bool = False):
-        """Called after the user edits something. ``quiet`` defers refresh (e.g. while in the viewer)."""
+    def data_changed(self, quiet: bool = False, photos: bool = True):
+        """Called after the user edits something. ``quiet`` defers refresh (e.g. while in the viewer).
+        ``photos=False``: no photo row changed (or PhotosPage knows how), so it needn't read them all again."""
         self.data_version += 1
+        if not photos:
+            self.photos.keep_photos()
         for p in self.all_pages:
             p.dirty = True
         if not quiet:
@@ -960,7 +995,7 @@ class MainWindow(QMainWindow):
     def _schedule_refresh(self):
         self.data_version += 1  # the scanner changed something
         self._update_undo_button()  # a regroup or folder removal there clears the undo history
-        ThumbLoader.instance().failed.clear()  # thumbnails that didn't exist yet may exist now
+        ThumbLoader.instance().retry_failed()  # thumbnails that didn't exist yet may exist now
         # Rebuilding the timeline is O(photos): while a scan runs, do it every few seconds at most.
         # The first refresh of a scan stays quick so newly found photos show up right away.
         interval = SCAN_REFRESH_MS if self.scanner.running and self._scan_stats is not None else REFRESH_MS

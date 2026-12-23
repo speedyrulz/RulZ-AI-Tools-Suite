@@ -36,11 +36,13 @@ def _no_real_engine(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _dark_theme(qapp):
-    """Every test starts and ends on the dark theme, the app's default."""
+    """Every test starts and ends on the dark theme and the old look at 90%, the app's defaults."""
     from posematch.ui import theme
 
+    theme.set_look(False, theme.PAGE_DEFAULT)
     theme.apply(qapp, theme.DARK)
     yield
+    theme.set_look(False, theme.PAGE_DEFAULT)
     theme.apply(qapp, theme.DARK)
 
 

@@ -181,15 +181,61 @@ export const LABEL_COLOR_HEX: Record<LabelColor, string> = {
   pink: '#d6409f'
 }
 
-/** The filters of each list, kept while the app runs so they survive switching pages or closing the picker. */
+export const FILTERS_STORAGE_KEY = 'rulz.llm.modelFilters'
+
+/** One saved list read defensively: anything that is not a string for a known key is "no filter". */
+function parseOne(raw: unknown): ModelFilters {
+  const out = { ...NO_FILTERS }
+  if (!raw || typeof raw !== 'object') return out
+  for (const k of FILTER_KEYS) {
+    const v = (raw as Record<string, unknown>)[k]
+    if (typeof v === 'string') out[k] = v
+  }
+  return out
+}
+
+/** Both saved lists from the stored text; missing, broken or unknown JSON gives no filters. */
+export function parseSavedFilters(text: string | null | undefined): { page: ModelFilters; picker: ModelFilters } {
+  let raw: unknown = null
+  try {
+    raw = text ? JSON.parse(text) : null
+  } catch {
+    raw = null
+  }
+  const o = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+  return { page: parseOne(o.page), picker: parseOne(o.picker) }
+}
+
+function readSaved(): { page: ModelFilters; picker: ModelFilters } {
+  try {
+    return parseSavedFilters(localStorage.getItem(FILTERS_STORAGE_KEY))
+  } catch {
+    return parseSavedFilters(null)
+  }
+}
+
+function writeSaved(page: ModelFilters, picker: ModelFilters): void {
+  try {
+    localStorage.setItem(FILTERS_STORAGE_KEY, JSON.stringify({ page, picker }))
+  } catch {
+    // Not kept: the filters still work until the app closes.
+  }
+}
+
+/** The filters of each list. They stay set until the user changes them, also after the app restarts (localStorage). */
 export const useModelFilters = create<{
   page: ModelFilters
   picker: ModelFilters
   set: (list: 'page' | 'picker', key: FilterKey, value: string) => void
   clear: (list: 'page' | 'picker') => void
-}>((set) => ({
-  page: NO_FILTERS,
-  picker: NO_FILTERS,
-  set: (list, key, value) => set((s) => ({ [list]: { ...s[list], [key]: value } })),
-  clear: (list) => set({ [list]: NO_FILTERS })
+}>((set, get) => ({
+  ...readSaved(),
+  set: (list, key, value) => {
+    set((s) => ({ [list]: { ...s[list], [key]: value } }))
+    writeSaved(get().page, get().picker)
+  },
+  clear: (list) => {
+    set({ [list]: NO_FILTERS })
+    writeSaved(get().page, get().picker)
+  }
 }))

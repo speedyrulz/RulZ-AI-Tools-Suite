@@ -104,7 +104,29 @@ export function urlOnComputer(url: string, host: string): string {
   }
 }
 
-/** The same computer paired again (a new QR code) replaces the old entry. */
-export function sameComputer(a: Pick<Computer, 'host' | 'port'>, b: Pick<Computer, 'host' | 'port'>): boolean {
-  return a.host.toLowerCase() === b.host.toLowerCase() && a.port === b.port
+type Address = Pick<Computer, 'host' | 'dns' | 'port'>
+
+/** An address as compared: any case, and a name with or without the dot that may end it. */
+const plainHost = (host: string): string => host.toLowerCase().replace(/\.$/, '')
+
+/**
+ * The same computer paired again (a new QR code) replaces the old entry. Either address counts: one typed in by
+ * its Tailscale name has that as its host, and the QR code has it as `dns`.
+ */
+export function sameComputer(a: Address, b: Address): boolean {
+  if (a.port !== b.port) return false
+  const theirs = [b.host, b.dns].filter((h) => !!h).map((h) => plainHost(h!))
+  return [a.host, a.dns].some((h) => !!h && theirs.includes(plainHost(h)))
+}
+
+/** The saved entry that pairing `next` replaces: the one with the same main address first, then the one on screen. */
+export function savedEntry(computers: Computer[], next: Address, currentId: string | null): Computer | undefined {
+  const same = computers.filter((c) => sameComputer(c, next))
+  return same.find((c) => plainHost(c.host) === plainHost(next.host)) ?? same.find((c) => c.id === currentId) ?? same[0]
+}
+
+/** The name of a computer typed in by hand: the typed one, the name it is already saved under, or its address (only a name is cut at its first dot). */
+export function typedName(name: string, address: Address, computers: Computer[], currentId: string | null): string {
+  const h = address.host
+  return name.trim() || savedEntry(computers, address, currentId)?.name || (/^\d+(\.\d+){3}$/.test(h) || h.includes(':') ? h : h.split('.')[0])
 }

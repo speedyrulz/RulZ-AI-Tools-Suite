@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QHBoxLayout, QMenu, QPushButton, QStackedWidget, Q
 from .. import config, places
 from . import theme
 from .bgquery import BackgroundQuery
-from .common import SelectionBar, button, ctx_items, label, menu_action, month_sections, plural
+from .common import SelectionBar, button, ctx_items, label, menu_action, month_sections, plural, show_menu
 from .tilegrid import Section, Tile, TileGrid
 
 MISSING = ("RulZ can't tell where a photo was taken without its place list (assets/places.tsv.gz in the app folder). "
@@ -143,7 +143,7 @@ class PlacesOverview(QWidget):
     def _menu(self, tile, pos):
         m = QMenu(self)
         menu_action(m, "show", "Open", lambda: self.owner.open_place(tile.key))
-        m.exec(pos)
+        show_menu(m, pos)
 
 
 class PlaceDetail(QWidget):
@@ -195,6 +195,7 @@ class PlaceDetail(QWidget):
         lay.addLayout(wrap)
 
         self.grid = TileGrid(tile_size=190, spacing=4)
+        self.grid.drag_path = lambda t: t.data.path
         self.grid.activated.connect(self._open)
         self.grid.contextMenuRequested.connect(self._menu)
         self.grid.selectionChanged.connect(self._sel_changed)
@@ -290,4 +291,4 @@ class PlaceDetail(QWidget):
                     lambda: self._favorite(picked))
         menu_action(m, "album", "Add to album…", lambda: self._add_to_album(picked))
         menu_action(m, "open_folder", "Copy to folder…", lambda: self._transfer(picked))
-        m.exec(pos)
+        show_menu(m, pos)

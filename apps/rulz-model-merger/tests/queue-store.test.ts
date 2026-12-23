@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { DEFAULT_EXTRACT_RECIPE } from '@shared/extract'
 import { DEFAULT_LORA_MERGE_RECIPE } from '@shared/loraMerge'
 import { DEFAULT_RECIPE } from '@shared/merge'
+import { QUEUE_VERSION } from '@shared/queue'
 import { freeOwnServerIfIdle } from '../src/main/queue/free'
 import { NEWER_QUEUE_TEXT, QueueStore } from '../src/main/queue/store'
 import {
@@ -15,8 +16,8 @@ import {
   validateMergeRecipe,
   validateMixBuildRequest,
   validateQuickQuantRecipe,
-  validateTarget,
-  validateWsl
+  validatePlace,
+  validateTarget
 } from '../src/main/queue/validate'
 
 const dir = (): string => mkdtempSync(join(tmpdir(), 'rulz-queue-'))
@@ -35,7 +36,8 @@ describe('queue file', () => {
     void s.save({ stopOnFailure: false, entries: [{ id: 'a' }, { id: 'b' }] })
     await s.whenIdle()
     const r = await new QueueStore(file).load()
-    expect(r.file).toMatchObject({ version: 1, stopOnFailure: false })
+    expect(r.file).toMatchObject({ version: QUEUE_VERSION, stopOnFailure: false })
+    expect(QUEUE_VERSION).toBe(2)
     expect(r.file?.entries).toHaveLength(2)
     expect(readdirSync(d).filter((n) => n.endsWith('.tmp'))).toEqual([])
   })
@@ -64,7 +66,7 @@ describe('queue file', () => {
   it('a newer version is not read and not overwritten', async () => {
     const d = dir()
     const file = join(d, 'queue.json')
-    const text = JSON.stringify({ version: 2, entries: [{ future: true }] })
+    const text = JSON.stringify({ version: QUEUE_VERSION + 1, entries: [{ future: true }] })
     writeFileSync(file, text)
     const s = new QueueStore(file)
     const r = await s.load()
@@ -76,10 +78,30 @@ describe('queue file', () => {
   it('a newer version with another shape is newer, not damaged', async () => {
     const d = dir()
     const file = join(d, 'queue.json')
-    const text = JSON.stringify({ version: 2, jobs: {} })
+    const text = JSON.stringify({ version: QUEUE_VERSION + 1, jobs: {} })
     writeFileSync(file, text)
     expect((await new QueueStore(file).load()).locked).toBe(NEWER_QUEUE_TEXT)
     expect(readFileSync(file, 'utf8')).toBe(text)
+  })
+
+  it('a file of version 1 (the WSL days) is read as it is, for the service to migrate', async () => {
+    const d = dir()
+    const file = join(d, 'queue.json')
+    writeFileSync(file, JSON.stringify({ version: 1, stopOnFailure: false, entries: [{ id: 'x', wsl: { distro: 'U', comfyDir: '~/ComfyUI', modelsDir: '' } }] }))
+    const r = await new QueueStore(file).load()
+    expect(r.locked).toBeNull()
+    expect(r.file).toMatchObject({ version: 1, stopOnFailure: false })
+    expect(r.file?.entries).toHaveLength(1)
+  })
+
+  it('a write replaces the old file in one step and leaves no temporary file', async () => {
+    const d = dir()
+    const file = join(d, 'queue.json')
+    writeFileSync(file, 'old')
+    const s = new QueueStore(file)
+    await s.save({ stopOnFailure: true, entries: [] })
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({ version: QUEUE_VERSION, app: 'RulZ Model Merger', entries: [] })
+    expect(readdirSync(d)).toEqual(['queue.json'])
   })
 
   it('a write that cannot happen rejects (the queue then goes on in memory)', async () => {
@@ -215,14 +237,18 @@ describe('shape checks with hostile data', () => {
     expect(() => validateGridRequest({ ...grid, axisY: 'x' })).toThrow()
   })
 
-  it('target and WSL settings', () => {
+  it('target and folder settings', () => {
     expect(validateTarget(null)).toBeNull()
     expect(validateTarget({ mode: 'own', url: 'x' })).toEqual({ mode: 'own' })
     expect(validateTarget({ mode: 'url', url: 'http://h:8188' })).toEqual({ mode: 'url', url: 'http://h:8188' })
     expect(() => validateTarget({ mode: 'url' })).toThrow()
     expect(() => validateTarget({ mode: 'ftp' })).toThrow()
-    expect(validateWsl({ distro: 'U', comfyDir: '~', modelsDir: '', extra: 1 })).toEqual({ distro: 'U', comfyDir: '~', modelsDir: '' })
-    expect(() => validateWsl({ distro: 1 })).toThrow()
+    expect(validatePlace(null)).toBeNull()
+    expect(validatePlace({ comfyDir: 'C:\\ai\\ComfyUI', modelsDir: '', extra: 1 })).toEqual({ comfyDir: 'C:\\ai\\ComfyUI', modelsDir: '' })
+    // a distro of an old file is not copied
+    expect(validatePlace({ distro: 'U', comfyDir: '~', modelsDir: '' })).toEqual({ comfyDir: '~', modelsDir: '' })
+    expect(() => validatePlace({ comfyDir: 1, modelsDir: '' })).toThrow()
+    expect(() => validatePlace({ comfyDir: 'C:\\x' })).toThrow()
   })
 
   it('stable JSON does not depend on key order', () => {

@@ -31,7 +31,7 @@ describe('numbers', () => {
   })
 })
 
-import { durationText, fourDecimals, oneDecimal, percentOf, sciText, whenText } from './format'
+import { durationText, fourDecimals, oneDecimal, percentOf, sciText, wholePercent, whenText } from './format'
 
 describe('run page text', () => {
   it('learning rate like the classic .2e', () => {
@@ -52,6 +52,14 @@ describe('run page text', () => {
     expect(percentOf(1200, 3000)).toBe(40)
     expect(percentOf(5, 0)).toBeNull()
     expect(percentOf(9000, 3000)).toBe(100)
+    // 100 only when the whole is reached: the last steps of a run are not "done"
+    expect(percentOf(399, 400)).toBe(99)
+    expect(percentOf(400, 400)).toBe(100)
+    expect(percentOf(1, 400)).toBe(0)
+    expect(wholePercent(0.996)).toBe(99)
+    expect(wholePercent(1)).toBe(100)
+    expect(wholePercent(-1)).toBe(0)
+    expect(wholePercent(Number.NaN)).toBe(0)
     expect(whenText(null)).toBe('')
     expect(whenText(1_800_000_000)).toMatch(/\d/)
   })

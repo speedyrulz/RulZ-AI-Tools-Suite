@@ -68,7 +68,7 @@ describe('the limits', () => {
     await w.ready(short)
     expect((await w.rental()).selfStopArmed).toBe(false)
     await w.run(11 * MINUTE)
-    expect((await w.rental()).error).toMatch(/cannot stop itself.*only while Studio runs/)
+    expect((await w.rental()).error).toMatch(/cannot stop itself.*only while the app runs/)
     await w.run(17 * MINUTE)
     expect(await phase()).toBe('ready')
     expect(w.vast.count('stop')).toBe(0)
@@ -182,7 +182,7 @@ describe('what vast.ai says', () => {
     await w.ready()
     w.vast.only().status = 'exited'
     await w.run(MINUTE)
-    expect(await w.rental()).toMatchObject({ phase: 'stopped', error: expect.stringContaining('not by Studio') })
+    expect(await w.rental()).toMatchObject({ phase: 'stopped', error: expect.stringContaining('not by RulZ Render') })
     expect(w.tunnels[0].stopped).toBe(true)
   })
 
@@ -396,8 +396,8 @@ describe('stop, start and destroy', () => {
     const i = w.vast.only()
     const { label } = i
     i.label = 'my training'
-    await expect(w.svc.destroy(label, true)).rejects.toThrow('not the one Studio gave it')
-    await expect(w.svc.stop(true)).rejects.toThrow('not the one Studio gave it')
+    await expect(w.svc.destroy(label, true)).rejects.toThrow('not the one RulZ Render gave it')
+    await expect(w.svc.stop(true)).rejects.toThrow('not the one RulZ Render gave it')
     w.vast.down = true
     await expect(w.svc.destroy(label, true)).rejects.toThrow('nothing was changed')
     w.vast.down = false

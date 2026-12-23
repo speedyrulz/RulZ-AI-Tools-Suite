@@ -63,6 +63,8 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from .procs import process_created
+
 ROOT = Path(__file__).resolve().parents[1]
 MODELS_DIR = ROOT / "models"
 LOCK_FILE = ROOT / "output" / "_model_cleanup.lock"
@@ -102,11 +104,12 @@ NOT_MODEL_PREFIXES = ("tokenizer__", "strangers__", ".")
 #   Qwen/Qwen3-VL-4B-Instruct: the Krea 2 / FIBO 2.0 / FLUX.3 single-file tokenizer (krea2/single_file.py)
 #   google/umt5-xxl: Wan 2.2's tokenizer fallback (wan22/loading.py)
 #   circlestone-labs/Anima-Base-v1.0-Diffusers: Anima's tokenizer / config helper (anima/loading.py HELPER_REPO)
+#   google/siglip2-base-patch16-naflex: the SigLIP 2 features of Ostris MGIT's decoded-picture loss (mgit/losses.py)
 # InsightFace lives in ~/.insightface, outside every folder looked at here.
 HELPER_REPOS = frozenset(r.lower() for r in (
     "facebook/sam3", "facebook/dinov2-base", "google/siglip2-base-patch16-384",
     "minchul/cvlface_adaface_vit_base_webface4m", "Qwen/Qwen3-8B", "Qwen/Qwen3-4B", "Qwen/Qwen3-VL-4B-Instruct",
-    "google/umt5-xxl", "circlestone-labs/Anima-Base-v1.0-Diffusers"))
+    "google/umt5-xxl", "circlestone-labs/Anima-Base-v1.0-Diffusers", "google/siglip2-base-patch16-naflex"))
 # processes that may hold any model: while one runs, nothing is deleted (`python -m <module>`)
 MODEL_PROCESS_MODULES = ("rulztrainer.train", "rulztrainer.loratest", "rulztrainer.probeworker",
                          "rulztrainer.renderhelper", "rulztrainer.intruders")
@@ -903,7 +906,7 @@ def cleanup_lock(models_dir=None, *, wait: float = 0.0, lock_file=None):
     a small state file beside the lock says a deletion runs (cleanup_running reads it, never the lock)."""
     with _hold(lock_file, wait):
         state = _state_file(lock_file)
-        _write_json(state, {"pid": os.getpid(), "create_time": _create_time(os.getpid()), "started": time.time()})
+        _write_json(state, {"pid": os.getpid(), "create_time": process_created(os.getpid()), "started": time.time()})
         try:
             yield
         finally:
@@ -982,15 +985,6 @@ def cleanup_running(lock_file=None) -> bool:
     return isinstance(data, dict) and data.get("pid") is not None and _pid_alive(data["pid"], data.get("create_time"))
 
 
-def _create_time(pid):
-    try:
-        import psutil
-
-        return psutil.Process(pid).create_time()
-    except Exception:  # noqa: BLE001
-        return None
-
-
 def _write_json(path: Path, data) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
@@ -1016,7 +1010,7 @@ def activity(what: str, *, wait: float = INTERACTIVE_WAIT, lock_file=None, root=
         n = _activity_count[0]
     path = folder / f"{os.getpid()}-{threading.get_ident()}-{n}.json"
     with (_start_hold(lock_file, wait) if patient else _bounded_hold(lock_file, wait)):
-        _write_json(path, {"pid": os.getpid(), "create_time": _create_time(os.getpid()), "what": str(what),
+        _write_json(path, {"pid": os.getpid(), "create_time": process_created(os.getpid()), "what": str(what),
                            "started": time.time()})
     try:
         yield

@@ -2,7 +2,7 @@ import { Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { HistoryRow } from '../components/history/HistoryRow'
 import { Button, Card, Dialog, Input, PageTitle, Segmented } from '../components/ui'
-import { HISTORY_FILTERS, entryId, entryStatus, filterEntries } from '../lib/history'
+import { HISTORY_FILTERS, entryRowKeys, entryStatus, filterEntries } from '../lib/history'
 import { useGrid } from '../stores/grid'
 import { useHistory } from '../stores/history'
 
@@ -20,11 +20,12 @@ export function HistoryPage() {
   }, [])
 
   const shown = useMemo(() => filterEntries(entries, filter, query), [entries, filter, query])
+  const rowKeys = useMemo(() => entryRowKeys(shown), [shown])
 
   return (
     <div className="space-y-6">
       <PageTitle title="History">
-        Every merge, bake, LoRA merge, LoRA extract, quantize run and grid, kept after the app closes. Reopen fills its page with the recipe; Re-run reopens it and presses its start
+        Every merge, bake, combine of fine-tunes, LoRA merge, LoRA extract, quantize run and grid, kept after the app closes. Reopen fills its page with the recipe; Re-run reopens it and presses its start
         button.
       </PageTitle>
       <Card>
@@ -41,7 +42,7 @@ export function HistoryPage() {
         ) : (
           <div className="space-y-2">
             {shown.map((e, i) => (
-              <ul key={`${entryId(e)}#${i}`} className={e.kind === 'quantMeasure' && entryStatus(e).tone === 'danger' ? '[&>li>p:first-of-type]:text-danger-text' : undefined}>
+              <ul key={rowKeys[i]} className={e.kind === 'quantMeasure' && entryStatus(e).tone === 'danger' ? '[&>li>p:first-of-type]:text-danger-text' : undefined}>
                 <HistoryRow entry={e} onDeleteGrid={setConfirm} />
               </ul>
             ))}

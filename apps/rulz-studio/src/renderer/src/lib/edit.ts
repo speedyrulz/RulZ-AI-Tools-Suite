@@ -36,7 +36,7 @@ export const TAB_ACTIONS: Record<EditTab, string> = {
 
 export const EMPTY_MASK_MESSAGE = 'Paint where the picture should change'
 export const NO_SOURCE_MESSAGE = 'Open a picture first'
-export const SOURCE_GONE_MESSAGE = "The picture this edit started from is no longer in Studio's input folder"
+export const SOURCE_GONE_MESSAGE = "The picture this edit started from is no longer in RulZ Render's input folder"
 
 export const MASK_GROW = { min: 0, max: 64, default: 8 }
 export const MASK_BLEND = { min: 0, max: 128, default: 32 }

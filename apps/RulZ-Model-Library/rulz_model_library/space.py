@@ -2,7 +2,8 @@
 and the holding entries held() lists: no disk access, no index writes.
 
 Every real file is counted once, by one representative row: a link (symlink, junction) to another indexed file adds no
-bytes, and two links to one file are one file (the same rule as totals() and duplicates()). Hard links are separate real
+bytes, and two links to one file are one file (the same rule as totals() and duplicates()); D:\\x seen from WSL as
+/mnt/d/x is that one file too (the record's 'real_id'). Hard links are separate real
 paths and count as copies: a known limit. A file is in one source, one kind and one base model, so the entries of one
 list never overlap and add up to the total."""
 from __future__ import annotations
@@ -15,12 +16,17 @@ def _size(rec: dict) -> int:
     return int(rec.get('size') or 0)
 
 
+def real_id(rec: dict) -> tuple:
+    """What is the same for every row of one real file."""
+    return rec.get('real_id') or (rec.get('side'), rec.get('real_path'))
+
+
 def representatives(records: list[dict]) -> list[dict]:
-    """One row for each real file, (side, real_path): a row that is not a link when there is one (else the first link
+    """One row for each real file (real_id): a row that is not a link when there is one (else the first link
     row), ties by key. A link to another indexed file is only a second name of that file."""
     best: dict[tuple, dict] = {}
     for r in records:
-        real = (r.get('side'), r.get('real_path'))
+        real = real_id(r)
         cur = best.get(real)
         if cur is None:
             best[real] = r
@@ -95,7 +101,7 @@ def space(records: list[dict], held: list[dict] | None = None) -> dict:
             by_sha.setdefault(r['sha256'], []).append(r)
     groups = []
     for sha, members in by_sha.items():
-        real = {(m.get('side'), m.get('real_path')) for m in members}
+        real = {real_id(m) for m in members}
         if len(real) < 2:
             continue
         size = _size(members[0])

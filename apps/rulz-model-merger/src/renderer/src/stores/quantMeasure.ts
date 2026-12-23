@@ -4,6 +4,7 @@ import type { GridTemplateInfo } from '@shared/grid'
 import { MEASURE_MAX_PROMPTS, type QuantMeasureCheck, type QuantMeasureJob, type QuantMeasureRequest, type QuantRentalState, type QuantVastOffer } from '@shared/quant'
 import type { GpuInfo } from '@shared/types'
 import { call, errText, invoke } from '../lib/api'
+import { snapshotChanged, snapshotOf } from '../lib/history'
 import { engineBlockReason, quantJobIsActive, sourceBlockReason } from '../lib/quant'
 import {
   buildMeasureRequest,
@@ -72,7 +73,8 @@ interface MeasureStore {
   startReason: () => string | null
   /** Runs the check after a short pause (at once when delay is 0); clears it when the inputs are incomplete. */
   scheduleCheck: (delay?: number) => void
-  runCheck: () => Promise<void>
+  /** `fresh`: the user asked for it, so the custom node packs are read again too. */
+  runCheck: (fresh?: boolean) => Promise<void>
   start: () => Promise<void>
   /** Asks vast.ai what this request would cost. Rents nothing. */
   checkPrice: () => Promise<void>
@@ -234,10 +236,8 @@ export const useMeasure = create<MeasureStore>((set, get) => ({
       encryptionAvailable: keys.status ? keys.status.encryptionAvailable : null,
       vastKey: keys.status?.set.VAST_API_KEY ?? false,
       hfToken: keys.status?.set.HF_TOKEN ?? false,
-      civitaiToken: keys.status?.set.CIVITAI_TOKEN ?? false,
       sshKey: keys.status?.sshKey.exists ?? false,
       needsHf: m.form.buildOn,
-      needsCivitai: false,
       price: priceState({ busy: m.offerBusy, error: currentOfferError(m.offerError, m.offerErrorKey, currentKey), offerKey: m.offerKey, currentKey, hasOffer: m.offer !== null }),
       priceError: currentOfferError(m.offerError, m.offerErrorKey, currentKey),
       capConfirmed: currentKey !== '' && m.confirmedFor === currentKey && m.confirmedCapUsd === m.form.vast.maxTotalUsd
@@ -262,7 +262,7 @@ export const useMeasure = create<MeasureStore>((set, get) => ({
     else checkTimer = window.setTimeout(() => void get().runCheck(), delay)
   },
 
-  runCheck: async () => {
+  runCheck: async (fresh = false) => {
     window.clearTimeout(checkTimer)
     const req = buildMeasureRequest(useQuant.getState().source, get().form, [], { sources: false })
     if (!req || get().checkInputsReason()) {
@@ -274,7 +274,7 @@ export const useMeasure = create<MeasureStore>((set, get) => ({
     const key = checkKey(req)
     set({ checking: true, checkError: null, confirmed: key === checkedKey ? get().confirmed : [] })
     try {
-      const check = await invoke('quant:checkMeasure', { ...req, confirmed: [] })
+      const check = await (fresh ? invoke('quant:checkMeasure', { ...req, confirmed: [] }, true) : invoke('quant:checkMeasure', { ...req, confirmed: [] }))
       if (seq !== checkSeq) return
       // The inputs moved while the check was out: its answer describes another request.
       if (checkKey(buildMeasureRequest(useQuant.getState().source, get().form, [], { sources: false })) !== key) return
@@ -404,10 +404,19 @@ export const useMeasure = create<MeasureStore>((set, get) => ({
   },
 
   rerun: async (req) => {
-    await get().replaceRequest(req)
+    // The check itself fills in the extra files, so those are left out.
+    const held = (): unknown => ({ source: useQuant.getState().source, form: { ...get().form, extraFiles: null } })
+    const reopening = get().replaceRequest(req)
+    // The form is filled at once; an edit made during the waits below must not start another run.
+    const snap = snapshotOf(held())
+    await reopening
     await useQuant.getState().ensureReady()
     get().scheduleCheck(0)
     await waitForCheck()
+    if (snapshotChanged(snap, held())) {
+      toast.error('Re-run stopped: the form was changed.')
+      return
+    }
     // A rented run always needs a new price check and a new cap tick. Re-run never starts one by itself.
     if ((req.target ?? 'local') === 'vast' || get().form.target === 'vast') {
       toast.error('Re-run did not start a rental. Check the price and confirm the spend cap.')
@@ -451,7 +460,10 @@ function applyWorkflow(info: GridTemplateInfo, prefill = true): void {
   const blank = form.prompts.every((p) => p.trim() === '')
   const prompts = prefill && blank && info.defaultPrompt ? [info.defaultPrompt] : form.prompts
   const changed = form.workflowPath !== info.path
-  useMeasure.setState({ workflow: info, ...(changed ? { extraFiles: [], confirmedCapUsd: null, confirmedFor: null } : {}), form: { ...form, workflowPath: info.path, prompts, ...(changed ? { extraFiles: [], extraMode: {}, extraRemote: {} } : {}) } })
+  // The same path can hold a corrected file: the old check, and the price and the tick made for it, no longer count.
+  checkedKey = ''
+  offerSeq++
+  useMeasure.setState({ workflow: info, offer: null, offerKey: null, offerBusy: false, offerError: null, confirmedCapUsd: null, confirmedFor: null, ...(changed ? { extraFiles: [] } : {}), form: { ...form, workflowPath: info.path, prompts, ...(changed ? { extraFiles: [], extraMode: {}, extraRemote: {} } : {}) } })
   useMeasure.getState().scheduleCheck()
 }
 

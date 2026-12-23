@@ -68,11 +68,15 @@ export interface CleanupDeps {
   now?: () => number
   /** The limit of one look at the disk (tests make it short). */
   stepMs?: number
+  /** Why a running workflow keeps this app's folders as they are (flow.ts `blocks`), or null. */
+  blocks?: (appId: string) => Promise<string | null>
 }
 
 interface Record_ {
   path: string
   key: string
+  /** The app the folder belongs to; null for the pip cache, which is no app's. */
+  appId: string | null
 }
 
 /**
@@ -140,7 +144,7 @@ export class CleanupSession {
           bytes: await folderSize(c.path)
         }
         items.push(item)
-        records.set(item.id, { path: c.path, key: id.key })
+        records.set(item.id, { path: c.path, key: id.key, appId: install.appId })
       }
     }
     const pip = cacheFolders(env, home).find((c) => c.id === 'pip')
@@ -156,7 +160,7 @@ export class CleanupSession {
           bytes: await folderSize(pip.path)
         }
         items.push(item)
-        records.set(item.id, { path: pip.path, key: id.key })
+        records.set(item.id, { path: pip.path, key: id.key, appId: null })
       }
     }
     let confirmId: string | null = null
@@ -232,6 +236,12 @@ export class CleanupSession {
         }
         if (now.key !== rec.key) {
           result.failed.push({ path: rec.path, reason: 'It is not the same folder that was listed' })
+          continue
+        }
+        // Last before the move, while the cleanup lock keeps a workflow from starting (flow.ts isHeld).
+        const blocked = rec.appId && this.deps.blocks ? await within(this.deps.blocks(rec.appId), this.ms()) : null
+        if (blocked) {
+          result.failed.push({ path: rec.path, reason: blocked })
           continue
         }
       } catch (e) {

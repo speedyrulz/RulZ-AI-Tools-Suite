@@ -1,5 +1,5 @@
 import { AppState, Run } from './types'
-import { creditText, etaText, gbText, groupInt } from './format'
+import { creditText, etaText, gbText, groupInt, wholePercent } from './format'
 
 export type DotKind = 'running' | 'failed' | 'neutral'
 
@@ -103,7 +103,7 @@ export function pillLabel(m: PillModel, stale: boolean, loading: boolean): strin
   if (loading) return 'Runs. Connecting'
   const parts = ['Runs', m.stateLabel, m.name]
   if (m.stepText) parts.push(m.setup ? `setup, ${m.stepText}` : `step ${m.stepText}`)
-  if (m.bar != null && typeof m.bar === 'number') parts.push(`${Math.round(m.bar * 100)} percent`)
+  if (m.bar != null && typeof m.bar === 'number') parts.push(`${wholePercent(m.bar)} percent`)
   if (m.etaText) parts.push(`${m.etaText} left`)
   if (m.queuedText) parts.push(m.queuedText)
   if (stale) parts.push('reconnecting')

@@ -2,7 +2,7 @@
 id: anima
 name: Anima
 kind: image
-updated: 2026-12-12
+updated: 2026-12-19
 summary: >-
   Anima is CircleStone Labs' 2 billion parameter anime and illustration model (Cosmos-Predict2 DiT with an LLM
   adapter, Qwen3 0.6B text features, Qwen-Image VAE). Train a LoRA on Anima Base (the model card says so); previews
@@ -72,6 +72,15 @@ facts:
   - text: "Resolution: 1024 works best and a 768 LoRA looked blurry (one user), and training at a single aspect ratio locks the LoRA to that ratio at inference, so vary the aspect ratios in the set. One or two users' reports, not measured here."
     confidence: REP
     sources: [anima_community_2026_07]
+  - text: "Characters are easy on Anima (one user: not a single character run failed; styles are harder). One trainer's repeated character recipe: AdamW 8-bit at 2e-4 held for about 200 steps and then cosine, batch 4 for 600-800 steps (double the steps at batch 2, again at batch 1), dim 20 (lower missed colours), 15-25 images of mixed sizes; at batch 1 they train to about 2,000 steps, save every 500 and compare the last three. Another trainer finds lower rates better on Anima 1.0 (1.5e-4 at high batch for styles; diffusion-pipe users train at 2e-5) and calls Anima prone to forgetting. Prodigy is 'almost broken' (keeps raising its rate) for one user and works for another. Nobody reports Muon on Anima. Community reports, not measured here."
+    confidence: DISP
+    sources: [anima_char_2026_11]
+  - text: "Real people on Anima work when every photo is tagged 'photo' or 'realistic' (two users): you get the face and body shape but not real skin, and a high rank bleeds the photo style into anime renders. Head close-ups (about 30% of one set) taught small markings without captioning them. Two-character LoRAs use position words ('on the left') in short accurate captions. DOP on Anima is unconfirmed (one unanswered report of bleed onto other characters with it). Community reports, not measured here."
+    confidence: REP
+    sources: [anima_char_2026_11]
+  - text: "Full fine-tune: OneTrainer's preview (mid 2026) fine-tunes Anima; one user's run changed style within 2 epochs, did not fry over a long unattended run and improved 'a lot' once text and image caching were off (fresh caption shuffle and dropout each step), beating two weeks of SDXL fine-tuning; another found Anima learned photo content fast with far less effort than Z-Image Base. No settings or rates were posted. Community reports, not measured here."
+    confidence: REP
+    sources: [anima_ft_2026_07]
 base:
   network_type: {value: lora, why: "A plain LoRA is the starting point of Fizgig's Anima presets; no other adapter type has been tried here.", confidence: GUESS, sources: [fizgig_anima_2026_12]}
   lora_rank: {value: 16, why: "Fizgig's Anima Character and Style presets; unmeasured here.", confidence: GUESS, sources: [fizgig_anima_2026_12]}
@@ -124,6 +133,7 @@ evaluate:
   notes:
     - "A LoRA trained on Base also works on Aesthetic and Turbo (Fizgig); one trained on Anima 2.9B is for 2.9B and its merges."
     - "Test a new prompt, a full-body shot and another character."
+    - "One regular trainer runs to about 2,000 steps at batch 1, saves every 500 and compares the last three checkpoints (community report, not measured here)."
 flaws:
   - symptom: out_of_memory
     causes: ["Weights plus activations exceed the card; Fizgig's peaks (bf16 8.9 GB, int8 7.3 GB, 4-bit 6.6 GB at 1 MP, rank 16) are not measured on this port."]
@@ -135,6 +145,7 @@ flaws:
 open_questions:
   - "Which rank, learning rate, step budget and optimizer work best for Anima character and style LoRAs in RulZ AI Trainer? None has been measured here (Fizgig's Style preset uses CAME, which the Wizard's recipe does not use)."
   - "Does a Base LoRA preview the same on Turbo as on Base, and does Turbo's different LLM adapter matter for likeness?"
+  - "Muon (Fizgig's preset) or AdamW 8-bit for an Anima character? Every community report uses AdamW-class optimizers; nobody has compared them on Anima."
   - "Actual training VRAM and speed on real weights, the file names of the downloads, and the LoRA keys in ComfyUI are unchecked here."
 sources:
   hf_anima_2026_12:
@@ -158,3 +169,17 @@ sources:
     people: 5
     url: null
     note: "Booru tags then 2 to 3 sentences; triggers weak; 2.9B possibly tag-only (one developer, unverified); AdamW-class rates from 2e-5 (styles) to 5e-4 (characters), LoKr about 5e-4; 1024 best and single-ratio training locks the aspect ratio. Reports from 2026-03 to 2026-11."
+  anima_char_2026_11:
+    kind: community
+    where: "AI Toolkit Discord #general and #training and OneTrainer Discord #general and #training-discussion"
+    date: "2026-11"
+    people: 7
+    url: null
+    note: "Characters easy; a repeated recipe of 2e-4 held then cosine, batch 4, 600-800 steps, dim 20, or 2,000 steps at batch 1 comparing the last three checkpoints; lower rates better on 1.0 for another (styles); Prodigy split; real people via 'photo' / 'realistic' tags, high rank bleeds style; head close-ups taught markings; position words for two characters; DOP unconfirmed. Statements from 2026-02 to 2026-11."
+  anima_ft_2026_07:
+    kind: community
+    where: "OneTrainer Discord #general and #training-results and AI Toolkit Discord #training"
+    date: "2026-07"
+    people: 2
+    url: null
+    note: "OneTrainer preview fine-tune: style shift in 2 epochs, no frying, much better with caching off; a photo fine-tune learned fast with little effort. No settings posted."

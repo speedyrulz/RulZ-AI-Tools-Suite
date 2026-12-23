@@ -3,6 +3,7 @@ import base64
 import gzip
 import http.client
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -14,7 +15,7 @@ import urllib.request
 import pytest
 from PySide6.QtGui import QColor, QImage
 
-from captioner import backend, vast, vast_reaper, vast_runner, vast_watchdog
+from captioner import backend, vast, vast_engine, vast_reaper, vast_runner, vast_watchdog
 from captioner.config import DEFAULT_SETTINGS
 from captioner.vast_engine import VastEngine
 
@@ -46,8 +47,29 @@ def no_network(monkeypatch):
     vast.runs_file().unlink(missing_ok=True)
 
 
+def find_bash():
+    """A bash that really runs, or None. On Windows "bash" on PATH can be WSL's launcher (System32\\bash.exe), which
+    fails when no Linux is installed, as on GitHub's Windows machines: Git for Windows' own bash is used there."""
+    found = [shutil.which("bash")]
+    if os.name == "nt":
+        found = [p for p in found if p and "system32" not in p.lower()]
+        for v in ("ProgramFiles", "ProgramW6432"):
+            found += [os.path.join(os.environ.get(v, ""), "Git", *sub, "bash.exe") for sub in (("bin",), ("usr", "bin"))]
+    for p in found:
+        if p and os.path.isfile(p):
+            try:
+                if subprocess.run([p, "-c", "exit 0"], capture_output=True, timeout=30).returncode == 0:
+                    return p
+            except (OSError, subprocess.SubprocessError):
+                pass
+    return None
+
+
+BASH = find_bash()
+
+
 def bash_ok():
-    return shutil.which("bash") is not None
+    return BASH is not None
 
 
 # --------------------------------------------------------------------------- fit
@@ -189,10 +211,10 @@ def test_status_done_is_never_overwritten(tmp_path):
     st = next(line for line in vast.bootstrap(60).splitlines() if line.startswith("st()"))
     (tmp_path / "status").write_text("done\n")
     (tmp_path / "t.sh").write_bytes((st + "\nst failed oops\n").encode())
-    assert subprocess.Popen(["bash", "t.sh"], cwd=str(tmp_path)).wait(timeout=60) == 0
+    assert subprocess.Popen([BASH, "t.sh"], cwd=str(tmp_path)).wait(timeout=60) == 0
     assert (tmp_path / "status").read_text() == "done\n"
     (tmp_path / "status").write_text("running\n")
-    subprocess.Popen(["bash", "t.sh"], cwd=str(tmp_path)).wait(timeout=60)
+    subprocess.Popen([BASH, "t.sh"], cwd=str(tmp_path)).wait(timeout=60)
     assert (tmp_path / "status").read_text() == "failed\n"
 
 
@@ -202,7 +224,7 @@ def test_scripts_are_valid_bash(tmp_path):
                        ("setup.sh", vast.setup_script(M122_4, 2, 2, 4096, DEFAULT_SETTINGS))):
         f = tmp_path / name
         f.write_bytes(vast._lf(text).encode())
-        assert subprocess.Popen(["bash", "-n", str(f)]).wait(timeout=60) == 0, name  # run() is blocked here
+        assert subprocess.Popen([BASH, "-n", str(f)]).wait(timeout=60) == 0, name  # run() is blocked here
 
 
 def test_setup_script_has_the_checked_values():
@@ -212,7 +234,7 @@ def test_setup_script_has_the_checked_values():
     assert f"-c 8192 --parallel 2 --host 127.0.0.1 --port {vast.PORT} --reasoning-budget 256 --split-mode layer" in s
     assert "-ngl 999" in s and "$(ev HF_TOKEN)" in s and "--config -" in s
     one = vast.setup_script(M9, 1, 4, 4096, DEFAULT_SETTINGS)
-    assert "--reasoning off>" in one and "split-mode" not in one
+    assert "--reasoning off >server.log" in one and "split-mode" not in one
 
 
 def test_payload_never_carries_the_vast_key_and_rejects_a_bad_token():
@@ -747,9 +769,12 @@ def test_a_run_that_failed_before_any_result_is_destroyed(tmp_path):
 
 
 def test_heartbeat_is_touched_during_a_long_encode(tmp_path, monkeypatch):
-    paths = [_image(tmp_path / f"{n}.png") for n in "abc"]
+    # one encoding thread, two images ahead: the fake clock is moved by one thread, and never more than two images' time
+    # ahead of the upload, so ten images always bring at least three heartbeats besides those of the other steps
+    monkeypatch.setattr(vast_engine, "ENCODE_WORKERS", 1)
+    paths = [_image(tmp_path / f"{n}.png") for n in "abcdefghij"]
     api = FakeApi()
-    remote = FakeRemote(results_for(["000000", "000001", "000002"]))
+    remote = FakeRemote(results_for([f"{n:06d}" for n in range(10)]))
     e = make_engine(api, remote)
     collect(e)
     real = backend.encode_image
@@ -1061,7 +1086,6 @@ def _no_upload(remote):
 
 
 def test_a_reaper_that_never_starts_stops_the_run_before_any_upload(tmp_path, monkeypatch):
-    from captioner import vast_engine
     monkeypatch.setattr(vast_engine, "REAPER_START_S", 0.3)
 
     class Silent:
@@ -1089,7 +1113,6 @@ def test_a_failed_armed_write_fails_closed(tmp_path, monkeypatch):
 
 
 def test_a_reaper_already_destroying_stops_the_run(tmp_path, monkeypatch):
-    from captioner import vast_engine
     monkeypatch.setattr(vast_engine, "REAPER_DISARM_S", 2)
 
     class Racing:

@@ -40,6 +40,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import datetime
+import http.client
 import json
 import os
 import re
@@ -64,7 +65,15 @@ CREATE_NO_WINDOW = 0x08000000
 MB_YESNO, MB_ICONWARNING, MB_ICONERROR, MB_TOPMOST, MB_SETFOREGROUND = 0x4, 0x30, 0x10, 0x40000, 0x10000
 IDYES = 6
 TASKKILL_NOT_FOUND = 128  # taskkill's exit code for "no such process": the server is gone already
+WM_CANCELMODE = 0x1F  # closes a menu its window has open
 TAIL_LINES = 15
+BACKGROUND_ENV = "RULZ_BACKGROUND"  # set by a coding agent that launches the app to test it
+
+
+def background_mode(environ=None) -> bool:
+    """RULZ_BACKGROUND is 1, true, yes or on (any case): nothing may open a browser or come to the front by itself."""
+    env = os.environ if environ is None else environ
+    return str(env.get(BACKGROUND_ENV, "")).strip().lower() in ("1", "true", "yes", "on")
 
 
 # ------------------------------------------------------------------ pure parts (tested without a display)
@@ -193,13 +202,19 @@ def local_url(port: int, path: str = "/") -> str:
     return f"http://127.0.0.1:{int(port)}{path}"
 
 
+def _open_local(url: str, timeout: float):
+    """urlopen for this computer's own addresses, never through a proxy: with HTTP_PROXY set the proxy's error page for
+    a port nobody listens on read as "another program uses the port", and the app never started."""
+    return urllib.request.build_opener(urllib.request.ProxyHandler({})).open(url, timeout=timeout)
+
+
 def http_answers(url: str, timeout: float = 2.0) -> bool:
-    """True when something answers HTTP at `url`; any status counts (a 404 is an answer), a refused or timed-out
-    connection does not."""
+    """True when something answers at `url`; any status counts (a 404 is an answer), and so does an answer that is not
+    HTTP (another kind of server has the port). A refused or timed-out connection does not."""
     try:
-        with urllib.request.urlopen(url, timeout=timeout):
+        with _open_local(url, timeout):
             return True
-    except urllib.error.HTTPError:
+    except (urllib.error.HTTPError, http.client.HTTPException):
         return True
     except (OSError, ValueError):  # URLError, refused, timeout, reset
         return False
@@ -209,7 +224,7 @@ def is_our_app(port: int, timeout: float = 1.5) -> bool:
     """True only when GET /_rulz/status answers 200 with a JSON object, as every RulZ app does. Another web server (a
     404, an HTML page) or an old version of the app without the route is not "our copy"."""
     try:
-        with urllib.request.urlopen(local_url(port, STATUS_PATH), timeout=timeout) as r:
+        with _open_local(local_url(port, STATUS_PATH), timeout) as r:
             if r.status != 200:
                 return False
             return isinstance(json.loads(r.read(65536).decode("utf-8", errors="replace")), dict)
@@ -221,7 +236,7 @@ def fetch_status(port: int, timeout: float = 2.0) -> dict:
     """GET /_rulz/status for its "urls" (any error or a 404 reads as "not busy", no urls). Never used to decide that
     the app is idle: Quit asks check_busy."""
     try:
-        with urllib.request.urlopen(local_url(port, STATUS_PATH), timeout=timeout) as r:
+        with _open_local(local_url(port, STATUS_PATH), timeout) as r:
             return parse_status(r.read(65536).decode("utf-8", errors="replace"))
     except Exception:  # noqa: BLE001  (HTTP error, refused, timeout: not busy)
         return parse_status(None)
@@ -361,6 +376,7 @@ class ProcessTree:
         self.root = root
         self.handles: dict[int, int] = {}  # pid -> handle (the server's own is kept apart: it is never ended here)
         self.started: dict[int, int] = {}  # pid -> start time (FILETIME ticks)
+        self.parents: dict[int, int] = {}  # held pid -> its parent's pid (an ended process is in no later list)
         self.root_handle = None
         if sys.platform == "win32":
             try:
@@ -379,7 +395,9 @@ class ProcessTree:
         try:
             k = _kernel32()
             listed_at = _now_filetime(k)  # read before the list: a process started later is not in it
-            parents = process_parents()
+            # with the held ones that have ended since: a venv's python.exe only starts the real server, and what that
+            # one starts while it shuts down hangs below it (a held pid is not reused, so its parent stays right)
+            parents = {**process_parents(), **self.parents}
             access = PROCESS_TERMINATE | SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
             for pid in descendants(self.root, parents):
                 ppid = parents.get(pid)
@@ -394,6 +412,7 @@ class ProcessTree:
                     continue
                 self.started[pid] = t
                 self.handles[pid] = h
+                self.parents[pid] = ppid
         except Exception:  # noqa: BLE001
             pass
 
@@ -423,6 +442,7 @@ class ProcessTree:
         except Exception:  # noqa: BLE001
             pass
         self.handles.clear()
+        self.parents.clear()
         self.root_handle = None
 
 
@@ -432,6 +452,16 @@ def message_box(text: str, title: str, flags: int) -> int:
         return int(ctypes.windll.user32.MessageBoxW(0, text, title, flags | MB_TOPMOST | MB_SETFOREGROUND))
     except Exception:  # noqa: BLE001  (not Windows)
         return 0
+
+
+def close_icon_menu(icon) -> None:
+    """Close the icon's right-click menu if it is open. Never raises."""
+    hwnd = getattr(icon, "_menu_hwnd", None)
+    if hwnd:
+        try:
+            ctypes.windll.user32.PostMessageW(ctypes.c_void_p(hwnd), WM_CANCELMODE, 0, 0)
+        except Exception:  # noqa: BLE001  (not Windows)
+            pass
 
 
 def take_mutex(name: str):
@@ -520,6 +550,7 @@ class Tray:
         # an error): a request that comes while one is under way is dropped, never queued behind it.
         self.quit_guard = threading.Lock()
         self.icon_stop_wanted = False  # stop_icon() was called: an icon not running yet stops as soon as it is up
+        self.icon_stop = threading.Event()  # set with it: make_icon_stop (started by run) starts its work then
 
     # -- logging (pythonw has no stdout/stderr: everything goes to the log file)
     def log(self, text: str) -> None:
@@ -686,8 +717,32 @@ class Tray:
         """End the icon's loop. pystray ignores stop() on an icon that is not running yet, so on_icon_ready stops it
         then."""
         self.icon_stop_wanted = True
+        self.icon_stop.set()
         if self.icon is not None:
             self.icon.stop()
+
+    def make_icon_stop(self, every: float = 0.5, give_up: float = 10.0, leave=os._exit) -> None:
+        """A thread of its own, from run(): after stop_icon(), see to it that the icon's loop really ends. Windows drops
+        pystray's one stop message when the icon's right-click menu is open at that moment, and the tray then stayed for
+        good with its server gone (the launcher said "still running", and every Quit was ignored). So the menu
+        is closed and the message sent again every `every` seconds, and after `give_up` seconds the icon is taken away and the process ends. The
+        server has ended already whenever stop_icon() is called."""
+        self.icon_stop.wait()
+        deadline = time.monotonic() + give_up
+        while not self.ended.wait(every):
+            if time.monotonic() >= deadline:
+                self.log(f"the icon did not close within {give_up:g} s: ending the tray")
+                try:
+                    self.icon.visible = False
+                except Exception:  # noqa: BLE001
+                    pass
+                leave(0)
+                return
+            close_icon_menu(self.icon)  # (while it is open it takes every stop message)
+            try:
+                self.icon._stop()  # (pystray's stop() sends the message only the first time)
+            except Exception:  # noqa: BLE001  (its window is gone: the loop is ending)
+                pass
 
     def on_icon_ready(self, icon) -> None:
         """pystray's setup callback (its own thread, once the icon's loop runs): show the icon, then start watching the
@@ -824,8 +879,11 @@ class Tray:
                 while not self.quitting.wait(self.a.selftest_quit_ask):
                     self.quit(ask=True)
             threading.Thread(target=again, name="rulz-tray-selftest", daemon=True).start()
-        self.icon.run(setup=self.on_icon_ready)  # (the quit event is watched from on_icon_ready on)
-        self.ended.set()
+        threading.Thread(target=self.make_icon_stop, name="rulz-tray-stop", daemon=True).start()
+        try:
+            self.icon.run(setup=self.on_icon_ready)  # (the quit event is watched from on_icon_ready on)
+        finally:
+            self.ended.set()  # (also when it raised: make_icon_stop must not end the process under main()'s error box)
         if not self.stop_failed:
             self.stop_server()  # (a no-op unless the icon ended some other way)
         return 0
@@ -838,7 +896,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         handle, already = take_mutex(mutex_name(args.name, args.port))
         if already:
-            webbrowser.open(local_url(args.port))
+            if not background_mode():  # RULZ_BACKGROUND: a second launch must not pop a browser tab up
+                webbrowser.open(local_url(args.port))
             return 0
         # Right after the mutex (never in a second copy: the event belongs to the tray that runs), so another program
         # that sees the mutex finds the event too.
@@ -846,7 +905,8 @@ def main(argv: list[str] | None = None) -> int:
         if not tray.quit_event:
             tray.log("the quit event could not be created: only the icon's Quit can end this tray")
         if is_our_app(args.port):  # a copy runs already (console mode, an old tray)
-            webbrowser.open(local_url(args.port))
+            if not background_mode():
+                webbrowser.open(local_url(args.port))
             return 0
         if http_answers(local_url(args.port, STATUS_PATH), 1.5):  # something else answers on our port
             tray.fail(f"{args.name} can't start: port {args.port} is already in use by another program. Close it, "

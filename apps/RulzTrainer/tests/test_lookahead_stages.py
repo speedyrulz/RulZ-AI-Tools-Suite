@@ -20,7 +20,7 @@ from rulztrainer import capabilities, regionsweep as RS  # noqa: E402
 from rulztrainer.app import rules  # noqa: E402
 from rulztrainer.config import TrainConfig  # noqa: E402
 from rulztrainer.likeness import LikenessController  # noqa: E402
-from rulztrainer.optimizers.keel import Keel  # noqa: E402
+from rulztrainer.optimizers.keel import Keel5  # noqa: E402
 from rulztrainer.trainer import Trainer, draw_sigmas, make_strata  # noqa: E402
 from test_regionsweep import Toy, _probes  # noqa: E402
 
@@ -31,7 +31,7 @@ def _stepped(**kw):
     torch.manual_seed(31)
     p = torch.nn.Parameter(torch.randn(4, 4))
     q = torch.nn.Parameter(torch.randn(3))
-    opt = Keel([p, q], lr=5e-4, min_lr=1e-5, max_lr=1e-3, fused=False, bands=1, consensus=0.0, lookahead=True,
+    opt = Keel5([p, q], lr=5e-4, min_lr=1e-5, max_lr=1e-3, fused=False, bands=1, consensus=0.0, lookahead=True,
                lookahead_pullback=0.5, lookahead_lr=0.7, **{"lookahead_grace": 2, **kw})
     for _ in range(2):
         opt.zero_grad()
@@ -97,7 +97,7 @@ def test_dropping_the_anchor_starts_the_scale_over_and_a_loaded_state_has_no_mar
 
 # ---------------------------------------------------------------- the config
 def _cfg(**kw):
-    return TrainConfig(**{**dict(optimizer="keel", keel_lookahead=True, learning_rate=1e-4, steps=100,
+    return TrainConfig(**{**dict(optimizer="keel5", keel_lookahead=True, learning_rate=1e-4, steps=100,
                                  holdout_images=2), **kw})
 
 
@@ -170,7 +170,7 @@ def test_the_families_that_cannot_are_in_the_capabilities_table_and_only_while_t
 
 # ---------------------------------------------------------------- the page's visibility rules
 def test_the_timestep_settings_show_for_a_switch_target_too():
-    base = {"timestep_sampling": "logit_normal", "optimizer": "keel", "keel_lookahead": True,
+    base = {"timestep_sampling": "logit_normal", "optimizer": "keel5", "keel_lookahead": True,
             "keel_lookahead_switch1": "", "keel_lookahead_switch2": ""}
     assert rules.ts_params_shown(base) == {"logsnr_mean": False, "logsnr_std": False, "content_power": False,
                                            "sigmoid_scale": False, "logit_mean": True, "logit_std": True}
@@ -184,7 +184,7 @@ def test_the_timestep_settings_show_for_a_switch_target_too():
         assert shown["sigmoid_scale"] is False and shown["content_power"] is True and shown["logsnr_mean"] is False
     for key in ("keel_lookahead_holdout", "keel_lookahead_switch1", "keel_lookahead_switch1_lr",
                 "keel_lookahead_switch2", "keel_lookahead_switch2_lr"):
-        assert rules.visible(key, {"optimizer": "keel"}) and not rules.visible(key, {"optimizer": "adamw"})
+        assert rules.visible(key, {"optimizer": "keel5"}) and not rules.visible(key, {"optimizer": "adamw"})
 
 
 # ---------------------------------------------------------------- the trainer on a stub
@@ -505,7 +505,7 @@ def test_the_limit_refusals_name_the_setting(change, word):
 
 def test_the_limits_show_with_the_other_lookahead_settings():
     for key in LIMITS:
-        assert rules.visible(key, {"optimizer": "keel"}) and not rules.visible(key, {"optimizer": "adamw"})
+        assert rules.visible(key, {"optimizer": "keel5"}) and not rules.visible(key, {"optimizer": "adamw"})
 
 
 # ---------------------------------------------------------------- the optimizer
@@ -544,7 +544,7 @@ def test_pull_back_pulls_like_a_pull_and_without_an_anchor_only_sets_the_rate():
     assert torch.allclose(p.detach(), (moved + anchor) / 2, atol=1e-6)  # halfway back, as a pull does
     assert float(opt.state[p]["lr"]) == pytest.approx(max(1e-5, lr0 * 0.7)) and opt._misses == 0 and opt.mark is None
     # a pull with no state at all (before the first step) is harmless
-    fresh = Keel([torch.nn.Parameter(torch.randn(2, 2))], lr=5e-4, min_lr=1e-5, max_lr=1e-3, fused=False,
+    fresh = Keel5([torch.nn.Parameter(torch.randn(2, 2))], lr=5e-4, min_lr=1e-5, max_lr=1e-3, fused=False,
                  lookahead=True)
     assert fresh.pull_back(None, 1e-4) is False
 

@@ -19,6 +19,8 @@ import { errorMessage, invoke, on } from '../lib/api'
 const MAX_LIVE_OUTPUT = 40_000
 /** Streamed text and command output are applied at most this often: each update re-renders the reply's Markdown. */
 const FLUSH_MS = 80
+/** A long reply takes longer to re-render than that, so its text comes in larger pieces, at most this far apart. */
+const MAX_FLUSH_MS = 400
 
 interface WorkspaceState {
   project: ProjectInfo | null
@@ -34,6 +36,8 @@ interface WorkspaceState {
   memory: string
   context: ContextUsage | null
   run: RunState | null
+  /** Counts the presses of "Run my app": each one shows the Run panel again, also when the result is the same as before. */
+  runStarts: number
   /** Task whose steps and files the side panel shows; null = the latest. */
   selectedTaskId: string | null
 
@@ -153,8 +157,13 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         : s.tasks
     }))
   }
-  const later = (): void => {
-    flushTimer ??= setTimeout(flush, FLUSH_MS)
+  const later = (ms = FLUSH_MS): void => {
+    flushTimer ??= setTimeout(flush, ms)
+  }
+  /** How long streamed text may wait: 80 ms up to 6,400 characters, 400 ms from 32,000. */
+  const textDelay = (itemId: string): number => {
+    const item = get().timeline.findLast((x) => x.id === itemId)
+    return item?.kind === 'assistant' ? Math.min(MAX_FLUSH_MS, Math.max(FLUSH_MS, item.text.length / 80)) : FLUSH_MS
   }
   /** Drops what was batched for a project that is no longer shown. */
   const dropPending = (): void => {
@@ -186,7 +195,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       if (e.type === 'delta') p.text += e.text
       else p.reasoning += e.text
       pendingText.set(e.itemId, p)
-      return later()
+      // Thoughts are plain text, shown in pieces (see lib/conversation.ts), so only the last piece is laid out again.
+      if (!flushTimer) later(e.type === 'delta' ? textDelay(e.itemId) : FLUSH_MS)
+      return
     }
     if (e.type === 'output') {
       pendingOutput.set(e.stepId, (pendingOutput.get(e.stepId) ?? '') + e.chunk)
@@ -296,6 +307,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     memory: '',
     context: null,
     run: null,
+    runStarts: 0,
     selectedTaskId: null,
 
     open: async (path) => {
@@ -431,6 +443,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         set({ run: await invoke('run:start', project.path) })
       } catch (e) {
         toast.error(errorMessage(e))
+      } finally {
+        // Also after a refused start: its message tells the owner to type the right command in the panel.
+        set((s) => ({ runStarts: s.runStarts + 1 }))
       }
     },
 

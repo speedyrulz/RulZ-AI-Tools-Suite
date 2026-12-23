@@ -3,7 +3,7 @@
 id: minimax_h3_image
 name: MiniMax-H3-Image
 kind: image
-updated: 2026-11-16
+updated: 2026-12-19
 summary: >-
   A new model (released about 2026-11-10) with thin evidence: single-user runs reach about 80% identity from about 30
   images, and it learns and burns fast (useful epochs 10-20 of 30, overcooked by about 1,000-1,250 steps with AdamW),
@@ -52,6 +52,15 @@ facts:
   - text: "Two other recipes exist: AcademiaSD's defaults (1,500 steps, LR 4e-4, rank 16 / alpha 32, previews every 40 steps at 1024; a face test used 14 images at 768 px) and the Fizgig trainer's likeness preset (clean-end share by epoch, automagic v4 at 2.5e-4, 0.25 MP, 30 epochs, peak about epoch 15). Neither is measured here beyond the even-vs-40 tie."
     confidence: REP
     sources: [web_academiasd_2026_11, web_fizgig_2026_11]
+  - text: "Later reports are mixed: one user says it starts to converge at about 2,000-3,000 steps on 20-30 images (above this recipe's 1,500 cap), while defaults on 43 images for 4,300 steps gave no likeness for another, and a third found the likeness poor in the Fizgig trainer on a set that worked on other models. Another found AI Toolkit's default goes from meh to fried in about 100 steps and got good results with automagic v4 started low (1e-5, max 1e-4, min 1e-6, weight decay 0). Community reports, not measured here."
+    confidence: DISP
+    sources: [h3i_2026_12]
+  - text: "Training resolution: one user found 512 px-only training gave distorted faces and a big likeness drop when rendering at 4K; training the first half to three quarters of the steps at 512 and the rest at 2K or more restored it. Another found 0.3 MP and 3 MP not very different, a third trained 512 plus 768 and sampled fine at 6 MP, and the Fizgig adapter was called decent at 512 alone. Community reports, not measured here."
+    confidence: DISP
+    sources: [h3i_2026_12]
+  - text: "Full fine-tune: no H3-Image fine-tune was reported in the community logs reviewed; the trainer's fine-tune default (Adafactor 5e-5) rests on the Fizgig author's pod test only."
+    confidence: REP
+    sources: [h3i_2026_12]
   - text: "Licence: the MiniMax-H3-Image Community License differs from H3's (it excludes some regions without MiniMax's authorization and needs one above 1M USD revenue or for hosted services). Check it before use."
     confidence: DOC
     sources: [off_h3i_license]
@@ -83,15 +92,15 @@ base:
     sources: [atk_ostris_h3i_2026_11, web_fizgig_2026_11, meas_h3image_2026_11]
   optimizer:
     value: adamw
-    why: "Both sides: AdamW at 1e-4 is what the measured run used (and what two other users ran for 800-1,000 steps), while one user got about 80% identity with automagic v3 at 3,000 steps and the Fizgig preset uses automagic v4 at 2.5e-4. Automagic v4 fried the sibling P-H3-Image model, so stay on v3 if you choose automagic."
+    why: "Both sides: AdamW at 1e-4 is what the measured run used (and what two other users ran for 800-1,000 steps), while one user got about 80% identity with automagic v3 at 3,000 steps and the Fizgig preset uses automagic v4 at 2.5e-4 (removed from RulZ AI Trainer in 4.159.0). Automagic v4 fried the sibling P-H3-Image model, so stay on v3 if you choose automagic."
     confidence: DISP
     sources: [meas_h3image_2026_11, atk_h3i_burn_2026_11, bano_h3i_2026_11, web_fizgig_2026_11]
     race_sides:
       - name: fizgig
-        why: "The Fizgig likeness preset: automagic v4 at 2.5e-4 with the max LR capped at 2.5e-4 (its 0.25 MP and clean-end schedule are not part of this row). Automagic v4 fried the sibling P-H3-Image model."
+        why: "The Fizgig likeness preset: automagic v4 at 2.5e-4 with the max LR capped at 2.5e-4 (its 0.25 MP and clean-end schedule are not part of this row). RulZ AI Trainer removed automagic v4 in 4.159.0, so this row runs its replacement, automagic v5, as the Trainer's Fizgig button does. Unmeasured: Automagic 5 has never run on a real model. Automagic v4 fried the sibling P-H3-Image model."
         sources: [web_fizgig_2026_11]
         set:
-          optimizer: {value: automagic4}
+          optimizer: {value: automagic5}
           learning_rate: {value: 2.5e-4}
           automagic_max_lr: {value: 2.5e-4}
   learning_rate:
@@ -219,7 +228,7 @@ adjust:
     set:
       clean_share: {value: "16.67,75,33.33,75,50,75,75", why: "The Fizgig trainer's H3-Image likeness recipe: the share of steps on the cleanest noise level by epoch (16.67 climbing to 75); its author reports top-end likeness on three datasets. RulZ AI Trainer's own comparison (even vs 40%) was a tie, so this is untested here.", confidence: REP, sources: [web_fizgig_2026_11, meas_h3image_2026_11]}
       probe_seeds: {value: 6, why: "More probe seeds make the best checkpoint reliable.", confidence: MEAS, sources: [meas_krea_race_2026_11]}
-    note: "The Fizgig preset also uses automagic v4 at 2.5e-4 and 0.25 MP, which RulZ AI Trainer does not copy because automagic v4 fried a sibling model."
+    note: "The Fizgig preset also uses automagic v4 at 2.5e-4 and 0.25 MP, which RulZ AI Trainer removed in 4.159.0 because v4 fried a sibling model; the fizgig race row uses its replacement, Automagic 5, unmeasured."
   - id: focus_face
     when: {focus: face}
     set:
@@ -299,7 +308,7 @@ flaws:
     causes:
       - "overtraining (the model burns fast)"
       - "the sampler: effective evaluations above 6 overcook a 6-step model"
-      - "automagic v4 (fried the sibling P-H3-Image run)"
+      - "automagic v4 (fried the sibling P-H3-Image run; removed in 4.159.0, its Automagic 5 replacement is unmeasured)"
     fixes:
       - action: "First compare the checkpoint at fixed seeds with LCM at 4 vs 6 steps and er_sde with simple at 4-6, and try the custom 5-step sigmas; the crispy look at 6 steps is often the sampler, not the training."
         why: "Several users saw crispy skin and hair at nominal 6 steps with some samplers; one ran er_sde at 12."
@@ -364,7 +373,7 @@ flaws:
         sources: [atk_h3i_oom_2026_11]
   - symptom: nan_or_diverged
     causes:
-      - "automagic v4 (LR climbs, then noise)"
+      - "automagic v4 (LR climbs, then noise; removed in 4.159.0, its Automagic 5 replacement is unmeasured)"
     fixes:
       - set: {optimizer: {value: adamw}}
         why: "Automagic v4 fried a sibling model's run; use AdamW or automagic3."
@@ -386,6 +395,7 @@ open_questions:
   - "Whether Fizgig's likeness-optimization schedule beats the even draw (our even-vs-40 comparison was a tie)."
   - "Whether 512 px probes read the face low compared with 1,024 px."
   - "Whether an H3 video LoRA is a useful warm start."
+  - "Whether a 512 px stage followed by a 2K tail beats a single 1 MP bucket for likeness at 4 MP renders."
 sources:
   bano_h3i_2026_11:
     kind: community
@@ -450,6 +460,13 @@ sources:
     people: null
     url: null
     note: "Excludes some regions without MiniMax's authorization; needed above 1M USD revenue or for hosted services."
+  h3i_2026_12:
+    kind: community
+    where: "AI Toolkit Discord #minimax_h3 and #training, banodoco Discord #minimax_h3_training"
+    date: "2026-12"
+    people: 6
+    url: null
+    note: "Reports from 2026-11 to 2026-12: converges at 2,000-3,000 steps on 20-30 images (one); defaults on 43 images at 4,300 steps without likeness (one); AI Toolkit default fried in about 100 steps, automagic v4 from 1e-5 (max 1e-4) worked (one); training only on the six fixed sigmas confirmed in AI Toolkit and diffusion-pipe (two); 512 px then a 2K tail for 4K renders (one); no fine-tune reports."
   meas_h3image_2026_11:
     kind: measured
     where: "RulZ AI Trainer own runs on rented RTX 5090 and 48 GB cards (MiniMax-H3-Image int8 and w4a8, a small fictional test set)"

@@ -69,6 +69,29 @@ window (`--console`) the app takes the next free port and the console says which
 Each start checks that the installed libraries are the versions `requirements.txt` asks for, and installs the
 right ones when they are not.
 
+## The new look (preview)
+
+1.14.0 brings a preview of the new RulZ look. Click **Try the new UI** at the top right to switch, and
+**Settings > Back to the old UI** to go back. Nothing else changes: the same pages, data and settings.
+
+![My Hub in the new look](docs/screenshots/02-new-look.png)
+
+- **A rail on the left** with the two places, **My Hub** and **vast.ai**, and Settings at its foot. A repo's page
+  keeps My Hub marked.
+- **Pinned**: your favourite repos, then up to five you opened recently, one click away.
+- **The Activity card** shows what is running (one job, or how many) with its progress. Click it for the
+  Activity panel; it no longer opens by itself. Esc closes it.
+- **One disk meter**: the free space of the download folder's drive, read once a minute.
+- **Open a repo or URL** sits in the rail (Ctrl+K).
+- **My Hub** shows the totals under its title, and the types as chips with their counts.
+- **A repo's page**: Rename, Move, Copy, Copy to and Delete show only while files are ticked, after "N ticked".
+- **vast.ai** has three views, **Send**, **Command prompt** and **Connection**, with the attached instance in the
+  header.
+- **Page size** (75 to 110 %, 90 % at first) in Settings, kept per browser.
+- Switching asks first if it would stop a command running in the command prompt.
+
+The new look's icons are from [Lucide](https://lucide.dev) (ISC license, see `THIRD_PARTY_NOTICES.md`).
+
 ## First steps
 
 1. Create a token at <https://huggingface.co/settings/tokens>. Pick **Write** access (or a fine-grained token
@@ -237,6 +260,8 @@ rulz_hf_manager/
   hostcheck.py       refuses requests addressed to any name but this computer's (DNS rebinding)
   ui/                NiceGUI pages: dashboard, browser, vast.ai, settings, pickers, dialogs
   ui/theme.py        the RulZ look (colors, dark / light, "Choose your look")
+  ui/new/            the new look (1.14.0 preview): frame (rail, Activity), style, Lucide icons
+  ui/design/         the design guide's tokens.json
   static/            the RulZ logo (dark and light) and the browser-tab icon
 assets/              app icon (.png, .ico) for shortcuts
 tests/               pytest tests (no network, token or instance needed)
@@ -246,4 +271,5 @@ start-linux.sh       Ubuntu / WSL launcher
 
 ## License
 
-MIT (see `LICENSE`), except the RulZ name and logo: see `LOGO-NOTICE.md`.
+MIT (see `LICENSE`), except the RulZ name and logo: see `LOGO-NOTICE.md`. The new look's icons are Lucide's (ISC):
+see `THIRD_PARTY_NOTICES.md`.

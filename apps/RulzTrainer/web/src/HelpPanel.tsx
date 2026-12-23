@@ -112,12 +112,12 @@ function SettingView({ keyName, title }: { keyName: string; title: RefCallback<H
     <>
       <h3 className="hp-title" ref={title} tabIndex={-1}>{label}</h3>
       <p className="hp-kicker rz-faint"><code className="hp-code">{keyName}</code>{meta ? ` · ${meta.section}` : ''}</p>
+      {meta?.hint && <p className="hp-hint">{meta.hint}</p>}
       {s.state === 'loading' && <Note>Loading.</Note>}
       {s.state === 'error' && <Note retry={s.retry}>{`The text could not be read: ${s.message}`}</Note>}
       {s.state === 'none' && (
         <>
           <Note>There is no full explanation for this setting yet.</Note>
-          {meta?.hint && <p>{meta.hint}</p>}
         </>
       )}
       {s.state === 'ready' && (

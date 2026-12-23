@@ -61,7 +61,7 @@ Server: `rulztrainer/app/vastroutes.py` (routes) and `rulztrainer/app/vastmodel.
  "instances": [{
    "id", "label", "status", "actual_status", "intended_status", "gpu_name", "num_gpus", "dph_total",
    "storage_per_hour", "disk_gb", "billing", "per_hour", "started", "geolocation", "min_bid", "is_rulz", "ours",
-   "machine_id", "host_id", "up", "stopped", "on_account",
+   "machine_id", "host_id", "up", "stopped", "on_account", "left_account",
    "in_fleet", "fleet": null | {"state", "accept", "error", "age",
                                 "run": null | {"job", "stage", "step", "total", "running", "eta"},
                                 "trainer": {"version", "commit"}, "newer": null | {"version", "behind"},
@@ -73,6 +73,10 @@ Server: `rulztrainer/app/vastroutes.py` (routes) and `rulztrainer/app/vastmodel.
 ```
 Rows come from the account watch (billing first), joined with `Fleet.overview()`; Fleet instances no longer on the
 account are listed with `on_account: false`. `actions.start`/`destroy` are already false for a remote browser.
+`left_account` (4.142.0) is true only for such a row when the account's list can be believed on it: the watch has a
+key and a whole read with no error, made `LEFT_AFTER` (120) seconds or more after the instance joined the Fleet
+(`added` on the Fleet's overview line). With no key, before the first read, after a failed read (the old list is kept)
+or just after a rental it is false, and the instance may well be alive.
 
 - `POST /vast/instances/{iid}/stop {"confirm": true}` (any device): `Market.stop` (re-reads, stops that id), then the
   stop is followed (SendManager.follow_stop, else the account watch's follow; loud alert after 10 min).
@@ -90,7 +94,19 @@ account are listed with `on_account: false`. `actions.start`/`destroy` are alrea
   progress in the instance's `update_job` and the Fleet's `updating`. A second one while going: 409 `in_progress`.
   An instance not in the Fleet: 404 `not_in_fleet` (checked before anything is started).
 - `POST /vast/instances/{iid}/fleet-remove {"confirm": true, "start_key"}`: `Fleet.remove_instance` (its runs stay on record,
-  nothing on vast.ai changes).
+  nothing on vast.ai changes). Since 4.142.0 a run on record as running there is closed as `lost`
+  (`Fleet.settle_orphans`, no event): nothing looks at it any more, and Forget and Remove refuse a run that is still
+  going. A record left running by an earlier version is closed the same way by the next look, by the Runs list
+  (`Relay.overview`), by `GET /fleet/runs` (the one write that read makes), and by Forget and Remove themselves. It
+  applies to an instance that is not in the Fleet's state, and to one marked gone whose record says running all the
+  same; an instance that is off, out of reach or rebooting is left to the Fleet's own rules, and nothing is closed
+  while the state file cannot be read.
+  In the page (4.142.0): the entry is in the card's menu, named *Remove from this list* for a card whose instance is
+  not on the account (`leftover` in `gpusModel.ts`: `on_account` false, `left_account`, `in_fleet`,
+  `actions.remove_from_fleet`; without `left_account` the card keeps the plain *Remove from the Fleet*); such
+  a card also says why it is listed and has that button on it, and its dialog says that nothing changes on vast.ai.
+  Before 4.142.0 the menu never drew this entry or *Favorite this machine*: `PopMenu` drew an entry marked `sep`
+  as its dividing line alone. `menuRows` in `ui.tsx` now draws the line and then the item.
 - Destroy, two steps (local only):
   1. `POST /vast/instances/{iid}/destroy/check` reads the instance from vast.ai now ->
      `{"instance": {"id", "label", "machine_id", "gpu_name", "num_gpus", "status", "per_hour", "ours", "disk_gb"},

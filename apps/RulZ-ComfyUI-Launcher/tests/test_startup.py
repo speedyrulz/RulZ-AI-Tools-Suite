@@ -15,6 +15,11 @@ DEFAULT = Path(r"C:\Users\x\AppData\Roaming\RulZ\config.json")
 OTHER = Path(r"C:\Data\My Configs\second.json")
 
 
+@pytest.fixture(autouse=True)
+def nothing_read_yet(monkeypatch):
+    monkeypatch.setattr(startup, "_last_read", None)
+
+
 def test_name_default():
     assert startup.shortcut_name(DEFAULT, DEFAULT) == "RulZ ComfyUI Launcher.lnk"
 

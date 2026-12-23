@@ -24,9 +24,10 @@ import {
 import type { AgentEvent, CodingIdentity, CodingItem, CodingKit, CodingKitTask, CodingRun, CodingSelection, CodingState, ModelModes, SamplingSettings, TaskRecord } from '@shared/types'
 import { insideRoot, type PracticeKey } from '../project/practiceCleanup'
 import { projectKey } from '../project/store'
-import { readJson, writeJsonAtomic } from '../util/jsonFile'
+import { writeJsonAtomic } from '../util/jsonFile'
 import { lastProblem, toolRounds } from './batch'
 import { gradeFolder, loadCodingKit, prepareFolder, type CheckPageFn } from './codingKit'
+import { MISSING, RunStore } from './runStore'
 import type { ProjectSession } from './session'
 
 export const CODING_ACTIVE_MESSAGE = 'A coding practice run is going. Stop it first.'
@@ -145,73 +146,35 @@ const samePath = (a: string, b: string): boolean => (process.platform === 'win32
 const sha = (s: string): string => createHash('sha1').update(s).digest('hex')
 
 /** The saved coding runs, newest first, in `{ v: 1, runs }`. A file of any other version is never written over. */
-export class CodingStore {
-  private runs: CodingRun[] = []
-  private loaded: Promise<void> | null = null
-  private queue: Promise<unknown> = Promise.resolve()
+export class CodingStore extends RunStore<CodingRun> {
   /** Set when the file is not one this app knows (another `v`, or no `v`): shown as empty and left as it is. */
   foreign = false
 
-  constructor(
-    private readonly path: string,
-    private readonly maxRuns = MAX_CODING_RUNS
-  ) {}
+  constructor(path: string, maxRuns = MAX_CODING_RUNS) {
+    super(path, maxRuns)
+  }
 
   /** For the start dialog: why runs can't be started, when the file is foreign. */
   get notice(): string | undefined {
     return this.foreign ? CODING_FOREIGN_FILE_NOTICE : undefined
   }
 
-  /** Reads the file once (a missing file is empty; one that can't be parsed is moved aside by readJson). */
-  load(): Promise<void> {
-    const MISSING = Symbol('missing')
-    this.loaded ??= readJson<unknown>(this.path, MISSING).then(
-      (raw) => {
-        if (raw === MISSING) {
-          this.runs = []
-          return
-        }
-        const o = raw as { v?: unknown; runs?: unknown } | null
-        if (!o || typeof o !== 'object' || Array.isArray(o) || o.v !== 1 || !Array.isArray(o.runs)) {
-          this.foreign = true
-          this.runs = []
-          console.error('[coding] coding-runs.json is not a file of this version; it is left as it is.')
-          return
-        }
-        // Nothing runs when the file is first read: a run still marked running was cut off.
-        this.runs = o.runs
-          .map(cleanCodingRun)
-          .filter((r): r is CodingRun => r !== null)
-          .map(settleCodingRun)
-          .sort((a, b) => b.createdAt - a.createdAt)
-      },
-      (err: unknown) => {
-        this.loaded = null
-        throw err
-      }
-    )
-    return this.loaded
+  protected parse(raw: unknown): CodingRun[] {
+    if (raw === MISSING) return []
+    const o = raw as { v?: unknown; runs?: unknown } | null
+    if (!o || typeof o !== 'object' || Array.isArray(o) || o.v !== 1 || !Array.isArray(o.runs)) {
+      this.foreign = true
+      console.error('[coding] coding-runs.json is not a file of this version; it is left as it is.')
+      return []
+    }
+    return o.runs
+      .map(cleanCodingRun)
+      .filter((r): r is CodingRun => r !== null)
+      .map(settleCodingRun)
   }
 
-  list(): CodingRun[] {
-    return this.runs
-  }
-
-  get(id: string): CodingRun | undefined {
-    return this.runs.find((r) => r.id === id)
-  }
-
-  put(run: CodingRun): Promise<void> {
-    const runs = this.runs.filter((r) => r.id !== run.id)
-    runs.push(run)
-    runs.sort((a, b) => b.createdAt - a.createdAt)
-    this.runs = runs.slice(0, this.maxRuns)
-    return this.write()
-  }
-
-  remove(id: string): Promise<void> {
-    this.runs = this.runs.filter((r) => r.id !== id)
-    return this.write()
+  protected content(): unknown {
+    return { v: 1, runs: this.runs }
   }
 
   /** The 30-day clean-up deleted these runs' folders: their items say so (Open folder goes away). */
@@ -221,18 +184,8 @@ export class CodingStore {
     return this.write()
   }
 
-  private write(): Promise<void> {
-    if (this.foreign) return Promise.reject(new Error(CODING_FOREIGN_FILE_NOTICE))
-    const next = this.queue.catch(() => undefined).then(() => writeJsonAtomic(this.path, { v: 1, runs: this.runs }))
-    this.queue = next
-    return next
-  }
-
-  flush(): Promise<void> {
-    return this.queue.then(
-      () => undefined,
-      () => undefined
-    )
+  protected override write(): Promise<void> {
+    return this.foreign ? Promise.reject(new Error(CODING_FOREIGN_FILE_NOTICE)) : super.write()
   }
 }
 
@@ -620,7 +573,13 @@ export class CodingRunner {
       await writeJsonAtomic(this.deps.returnFile, { v: 1, runId: run.id, path: back } satisfies ReturnFile)
       await this.deps.store.put(run)
     } catch (e) {
+      // No run started: it leaves the list again (put() lists it before writing), and the return file goes back to what it was.
+      await this.deps.store.remove(run.id).catch(() => undefined)
+      await (pending ? writeJsonAtomic(this.deps.returnFile, pending) : fs.rm(this.deps.returnFile, { force: true })).catch((err) =>
+        console.error('[coding] could not put the return file back:', err)
+      )
       this.activeId = null
+      this.changed()
       throw e
     }
     const state = this.changed()
@@ -865,7 +824,7 @@ export class CodingRunner {
       this.halt = `${why}, so the run was stopped.`
       return void this.patchItem(index, { status: 'error', error: `${why}.`, ms, ...(timedOut ? { timedOut: true } : {}), ...modelUsed })
     }
-    const rounds = toolRounds(session, t)
+    const rounds = toolRounds(session)
     if (this.stopNowAsked() && !timedOut) return void this.patchItem(index, { status: 'stopped', ms, toolRounds: rounds, ...modelUsed })
     // The model could not be used (a rental said no, OpenRouter refused, the model changed): every later task would fail the same way.
     if (t.outcome === 'error' && session.modelRefusal) {

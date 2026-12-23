@@ -7,6 +7,7 @@ import {
   cleanAutoStop,
   dlperfPerDollar,
   minVramForModel,
+  offerFilterForModel,
   money,
   offerVramGb,
   readRentPrefs,
@@ -62,9 +63,8 @@ export function RentDialog({ state, onClose }: { state: RemoteState; onClose: ()
 
   const def = state.models.find((m) => m.id === forModel)
   const modelBytes = def ? remoteModelSize(def, library) : null
-  const needVram = minVramForModel(modelBytes)
-  // The model raises the minimum, never lowers what was typed.
-  const effective: OfferFilter = { ...filter, minVramGb: Math.max(filter.minVramGb, needVram ?? 0) }
+  const effective: OfferFilter = offerFilterForModel(filter, def, modelBytes)
+  const needVram = effective.ninfer ? null : minVramForModel(modelBytes)
   const set = <K extends keyof OfferFilter>(k: K, v: OfferFilter[K]): void => setFilter((f) => ({ ...f, [k]: v }))
   const sort = { key: filter.sort, dir }
   // Favorites stay on top whatever the column sort; the sort applies inside each group.
@@ -248,7 +248,7 @@ export function RentDialog({ state, onClose }: { state: RemoteState; onClose: ()
         }}
       >
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-          <Field label="For model" hint={needVram ? `needs about ${needVram} GB` : undefined}>
+          <Field label="For model" hint={effective.ninfer ? `NInfer: one ${effective.ninfer.gpuName}, CUDA ${effective.ninfer.minCuda} driver or newer` : needVram ? `needs about ${needVram} GB` : undefined}>
             <Select value={forModel} onChange={(e) => setForModel(e.target.value)} aria-label="For model">
               <option value="">Any (no model chosen)</option>
               {state.models.map((m) => (
@@ -259,13 +259,13 @@ export function RentDialog({ state, onClose }: { state: RemoteState; onClose: ()
             </Select>
           </Field>
           <Field label="Min video memory, GB">
-            <NumberInput className="w-full" value={effective.minVramGb} min={1} onChange={(v) => set('minVramGb', Math.max(1, Math.round(v ?? 1)))} />
+            <NumberInput className="w-full" value={effective.minVramGb} min={1} disabled={!!effective.ninfer} onChange={(v) => set('minVramGb', Math.max(1, Math.round(v ?? 1)))} />
           </Field>
           <Field label="GPU name" hint="empty = any">
-            <Input value={filter.gpuName} placeholder="e.g. RTX 4090" onChange={(e) => set('gpuName', e.target.value)} />
+            <Input value={effective.ninfer ? effective.gpuName : filter.gpuName} placeholder="e.g. RTX 4090" disabled={!!effective.ninfer} onChange={(e) => set('gpuName', e.target.value)} />
           </Field>
           <Field label="Most GPUs">
-            <NumberInput className="w-full" value={filter.maxGpus} min={1} max={8} onChange={(v) => set('maxGpus', Math.max(1, Math.round(v ?? 1)))} />
+            <NumberInput className="w-full" value={effective.maxGpus} min={1} max={8} disabled={!!effective.ninfer} onChange={(v) => set('maxGpus', Math.max(1, Math.round(v ?? 1)))} />
           </Field>
           <Field label="Max price, $/hour" hint="empty = no limit">
             <NumberInput className="w-full" value={filter.maxDollarsPerHour} placeholder="No limit" min={0} step={0.05} onChange={(v) => set('maxDollarsPerHour', v === null ? null : Math.max(0, v))} />

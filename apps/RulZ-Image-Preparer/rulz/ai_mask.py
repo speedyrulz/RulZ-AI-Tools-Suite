@@ -7,8 +7,7 @@ the app on first use, like Best quality mode's FBCNN.
 """
 from __future__ import annotations
 
-import gc
-import hashlib
+import importlib.util
 import sys
 import threading
 from pathlib import Path
@@ -17,7 +16,7 @@ import cv2
 import numpy as np
 
 from . import config, imageio
-from .ai_jpeg import package_installed
+from .ai_jpeg import free_gpu_memory, package_installed, pick_device, sha256_of
 
 REPO = "unsloth/sam3.1"
 REVISION = "cd3538905f98152ba184d2791fc5aa5d06e2ae45"
@@ -33,7 +32,6 @@ FILES = [
     ("LICENSE", 7352, ""),
     ("model.safetensors", 1680935372, "28cd71c60e3034fc05ab67aa6b960d5340087fc72e456f2989b50294dd6b4dc9"),
 ]
-DOWNLOAD_SIZE = sum(size for _, size, _ in FILES)
 # SAM works at 1008 px, so bigger pictures are shrunk to that before masking (a bigger mask would only be
 # upsampled, at a high memory cost); the mask's box is scaled back to the picture for the crop.
 MASK_MAX_SIDE = 1008
@@ -61,8 +59,34 @@ def libs_installed() -> bool:
 
 
 def missing_files() -> list[tuple[str, int, str]]:
-    d = model_dir()
+    model_dir()  # made here: the download writes into it
+    return files_left()
+
+
+def files_left() -> list[tuple[str, int, str]]:
+    """missing_files() without making the folders: for a check, which writes nothing."""
+    d = config.data_path() / "models" / "sam3.1"
     return [f for f in FILES if not ((d / f[0]).is_file() and (d / f[0]).stat().st_size == f[1])]
+
+
+def cuda_build() -> bool | None:
+    """Whether the installed PyTorch can use a graphics card, told from its files without importing it (a few
+    seconds); None when that cannot be told."""
+    if sys.platform != "win32":
+        return None
+    try:
+        spec = importlib.util.find_spec("torch")
+    except (ImportError, ValueError):
+        return None
+    folders = list(spec.submodule_search_locations or []) if spec else []
+    return any((Path(f) / "lib" / "torch_cuda.dll").is_file() for f in folders) if folders else None
+
+
+def cuda_ready() -> bool:
+    """True when PyTorch (imported here) finds a card to run on."""
+    import torch
+
+    return bool(torch.cuda.is_available())
 
 
 def status() -> str:
@@ -78,13 +102,7 @@ def status() -> str:
 def verify_download(path: Path, size: int, sha256: str) -> bool:
     if not path.is_file() or path.stat().st_size != size:
         return False
-    if not sha256:
-        return True
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest() == sha256
+    return not sha256 or sha256_of(path) == sha256
 
 
 # ---- model ----------------------------------------------------------------------
@@ -100,11 +118,7 @@ def _load():
         import torch
         from transformers import Sam3Model, Sam3Processor
 
-        dev = torch.device("cpu")
-        if torch.cuda.is_available():  # newest architecture first, then most memory
-            best = max(range(torch.cuda.device_count()), key=lambda i: (
-                torch.cuda.get_device_capability(i), torch.cuda.get_device_properties(i).total_memory))
-            dev = torch.device(f"cuda:{best}")
+        dev = pick_device(torch)
         dtype = torch.bfloat16 if dev.type == "cuda" else torch.float32
         net = Sam3Model.from_pretrained(str(model_dir()), dtype=dtype).to(dev).eval()
         proc = Sam3Processor.from_pretrained(str(model_dir()))
@@ -112,31 +126,22 @@ def _load():
     return _model
 
 
+def load() -> None:
+    """Load SAM now (find() does it by itself when needed), so that a failure to load is not taken for a picture's."""
+    with _lock:
+        _load()
+
+
 def loaded() -> bool:
     """True while SAM is in memory, so a search starts straight away."""
     return _model is not None
-
-
-def device_name() -> str:
-    import torch
-
-    dev = _load()[2]
-    return torch.cuda.get_device_name(dev) if dev.type == "cuda" else "CPU (slow - no supported NVIDIA GPU found)"
 
 
 def _drop() -> None:
     """Forget the model and hand its GPU memory back (call with _lock held)."""
     global _model, _release_pending
     _model, _release_pending = None, False
-    gc.collect()
-    # A release() while a warm-up is in its first `import torch` finds the module only half set up (no `cuda`
-    # yet): nothing has reached the GPU then, so there is nothing to hand back.
-    cuda = getattr(sys.modules.get("torch"), "cuda", None)
-    try:
-        if cuda is not None and cuda.is_available() and cuda.is_initialized():
-            cuda.empty_cache()
-    except AttributeError:
-        pass
+    free_gpu_memory()
 
 
 def release() -> None:

@@ -1,17 +1,32 @@
-// Quantize: runs the bundled Model Quantization Optimizer (mqo) in WSL with the ComfyUI venv, on the CPU only.
-// One run at a time. A run builds in its own folder `~/.rulz-model-merger/quant/<jobId>/` and moves the result into
-// `<models>/diffusion_models/quantized/` with `mv -n` (never overwrites). The service only ever deletes its own run's
-// `<stem>.safetensors.partial` and built `<stem>.safetensors`; it never touches the models folder except for the move.
-// It never talks to a ComfyUI server.
+// Quantize: runs the bundled Model Quantization Optimizer (mqo) with the ComfyUI venv's Python.
+//
+// Quick quantize and mix builds run on Windows, on the CPU only, one run at a time, through the engine layer of
+// winEngine.ts (engine/win/mqo_run.py in the process host, the engine's memory guard, Ctrl+C / job close / tree kill).
+// A run builds in its own folder `<base folder>\quant\<jobId>\` and publishes the result into
+// `<models>\diffusion_models\quantized\` with moveNoOverwrite (a free name, x-2..., the recipe file along; never
+// overwrites). The service only ever deletes its own run's `<stem>.safetensors.partial`, built `<stem>.safetensors` and
+// its `<stem>.safetensors.recipe.json`, and only once the engine's process tree has ended; it never touches the models folder except for the move. It never
+// talks to a ComfyUI server.
+//
+// Measuring and verifying run through the same layer, on the CPU or on a chosen GPU (checked by name and UUID; never the
+// card the ComfyUI server on port 8188 uses).
+//
+// Measuring on a rented vast.ai GPU: the engine (mqo run, target "vast") rents, runs, copies the results back and always
+// destroys the machine. It runs as a rental process (win/processHost.ts), which this service can only ask to stop. Every
+// started rental has a record in <userData>\quant\rentals (rentals.ts), written before the engine starts and open until
+// vast.ai itself shows that the machine is gone; open records are checked after every rental run, at app start and when
+// Windows wakes up, and shown on the page (rentals()).
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { readFileSync } from 'node:fs'
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { dirname, join, resolve } from 'node:path'
-import { StringDecoder } from 'node:string_decoder'
+import { execFile } from 'node:child_process'
+import { readFileSync, type Stats } from 'node:fs'
+import { chmod, link, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { tmpdir, totalmem } from 'node:os'
+import { dirname, join, resolve, win32 } from 'node:path'
 import type { GridTemplateInfo } from '@shared/grid'
+import type { LpipsInstallResult } from '@shared/scores'
 import type { GpuInfo, OwnServerSettings } from '@shared/types'
-import { DEFAULT_MEASURE, QUANT_KEY_NAMES } from '@shared/quant'
+import { QUANT_KEY_NAMES } from '@shared/quant'
 import type {
   QuantFormat,
   QuantInspect,
@@ -19,7 +34,11 @@ import type {
   QuantKeyName,
   QuantKeySource,
   QuantKeysStatus,
+  QuantOpenRental,
   QuantRentalCheck,
+  QuantRentalDestroy,
+  QuantRentals,
+  QuantRentalStranger,
   QuantVastOffer,
   QuantLogEvent,
   QuantLpipsStatus,
@@ -43,51 +62,65 @@ import type {
 } from '@shared/quant'
 import type { MixAssignment, MixEstimate } from '@shared/quantOptimizer'
 import * as realOptimizer from '@shared/quantOptimizer'
+import { matchGpuIndexes, parseSystemStats } from '../comfy/parse'
+import { minKnown } from '../extract/scripts'
 import { buildMeasureWorkflow, inspectTemplate } from '../grid/template'
-import { moveNoOverwrite, resolveModelsDir, sourcePath, toUncPath } from '../merge/wslFiles'
+import {
+  moveNoOverwrite as moveWin,
+  resolveModelsDir as resolveModelsWin,
+  sidecarKeptNote,
+  sourcePath as sourcePathWin
+} from '../merge/modelFiles'
+import { stopChild, type ChildContext, type ChildState } from '../proc/childRun'
+import { lpipsInstalledIn } from '../lpips/lpips'
 import { BusyError } from '../queue/busy'
-import { shellQuote, toWslPath, type WslOptions, type WslRunner } from '../server/wsl'
-import { readMachines } from './ignoredMachines'
+import { baseDirOf, comfyDirOf, pythonOf } from '../server/launch'
+import { pythonEnv } from '../win/env'
+import { startRentalProcess, type RentalProcess, type RentalSpec } from '../win/processHost'
+import { Leftovers, withNote } from '../win/leftovers'
+import { namePartProblem } from '../win/paths'
+import { rmdirWithRetry, unlinkWithRetry, writeFileAtomic } from '../win/retry'
+import { freeMemoryBytes, freeSpaceBytes } from '../win/system'
+import { compareNames, walkFileNames, walkFiles, type WalkName } from '../win/walk'
+import { ignoredFilePath, readMachines } from './ignoredMachines'
 import {
   addSshKeyToVast,
+  vastAccountId,
   vastHasSshKey,
-  buildFileSizesScript,
-  buildOpenRentalsScript,
-  buildRentalCheckScript,
-  buildSshKeyScript,
-  buildVastCheckScript,
-  buildVastScript,
   emptyRental,
   makeMasker,
   mapUploads,
-  maskRentalFields,
   normalizeVastRequest,
-  parseFileSizes,
-  parseOpenRentals,
-  parseRentalCheck,
-  parseSshKey,
-  parseVastCheck,
   parseVastLine,
   parseVastOffer,
-  rentalCheckComplete,
-  rentalEnv,
+  parseVastTools,
   maskJsonText,
-  rentalVerdict,
   UPLOAD_WARN_BYTES,
+  VAST_TOOLS_PY,
   vastSourceName,
   type HttpFn
 } from './vast'
 import {
+  keepAlive,
+  newRentalLabel,
+  parseDestroy,
+  parseRentals,
+  RENTAL_CHECK,
+  RENTAL_NAMESPACE,
+  RentalLedger,
+  rentalText,
+  rentalVerdict,
+  VAST_CONSOLE,
+  type RentalAnswer,
+  type RentalEntry,
+  type RentalVerdict
+} from './rentals'
+import { probeAnswerIsGood, probeKey } from './probeCache'
+import { opensshDir, type AppSshKeys } from './sshKey'
+import {
   baseName,
-  buildCaptureSizeScript,
-  buildCheckEnvScript,
-  buildDeleteCapturesScript,
-  buildFindFilesScript,
-  buildFindInputFilesScript,
+  CAPTURE_DIR,
   buildJobJson,
-  buildMeasureScript,
-  buildNodePacksScript,
-  buildSourceCheckScript,
   deviceIssues,
   flattenLoaderNames,
   flattenInputNames,
@@ -100,34 +133,23 @@ import {
   measureWorkflowProblem,
   nameClashes,
   NODE_PACKS_MAX_BYTES,
-  parseCaptureSize,
-  parseCheckEnv,
-  parseFoundFiles,
-  parseFoundInputFiles,
   parseMeasureLine,
   parseNodePacks,
   parseSourceCheck,
   safeModelName,
+  shadowedFiles,
   validateMeasureRequest,
   workflowFiles,
   workflowInputFiles,
   type CustomNodePackSpec,
+  type NodePacksResult,
   type SourceCheckEntry,
   type WorkflowFile
 } from './measure'
 import {
-  buildDeleteVerifyFilesScript,
-  buildLinkScript,
-  buildListSidecarsScript,
-  buildLpipsInstallScript,
-  buildRefSizeScript,
-  buildUpToDateScript,
-  buildVerifyCleanupScript,
   buildVerifyJobJson,
   mapVerifyJson,
-  parseRefSize,
   parseSidecar,
-  parseSidecarList,
   parseUpToDate,
   parseVerifyLine,
   MISMATCH_MESSAGE,
@@ -143,40 +165,49 @@ import {
 import {
   analyzeSource,
   buildMqoRecipe,
-  exitMessage,
   isQuickFormat,
   LineSplitter,
   outputStem,
   parseBuildSummary,
   parseInspect,
   parseProbe,
-  parseProgressLine,
-  quickFailure
+  parseProgressLine
 } from './logic'
 import {
-  buildCleanupScript,
-  buildHashScript,
-  buildInstallScript,
-  buildListModelsScript,
-  buildMqoScript,
-  buildProbeScript,
-  buildQuantStopScript,
-  buildResolveComfyScript,
-  buildRunDirScript,
-  buildStatScript,
-  isRunDir,
-  parseComfyRoot,
-  parseHash,
-  parseInstall,
-  parseListModels,
+  isWinRunDir,
+  manifestDigest,
   parseManifest,
-  parseRunDir,
-  parseStat,
+  WIN_PROBE_PY,
+  WIN_QUANT_FOLDER,
+  winRunDir,
   type EngineManifest
 } from './scripts'
+import {
+  checkEngineHelpers,
+  engineExitMessage,
+  engineQuickFailure,
+  engineSpec,
+  fileIdentity,
+  EXIT_ENGINE_CHANGED,
+  gpuDevice,
+  onlineSpec,
+  parseGpuUuids,
+  runEngine,
+  sameIdentity,
+  sha256File,
+  SHA_CACHE_FILE,
+  shaCacheText,
+  verifyEngineFiles,
+  VERIFY_REUSE,
+  type EngineDevice,
+  type EngineOutcome,
+  type FileIdentity,
+  type KeyValues
+} from './winEngine'
 
 export const LOG_MAX_LINES = 2000
 const LOGS_KEPT = 20
+
 
 /** The ignored and favorite vast.ai machine ids (one read); `error` is set when the list file could not be read. */
 export interface MachineLists {
@@ -185,21 +216,94 @@ export interface MachineLists {
   error: string | null
 }
 
+/** What a short Python call (the probe) printed. `code` is null when it could not start or ran out of time. */
+export interface PythonRunOptions {
+  cwd?: string
+  env: NodeJS.ProcessEnv
+  timeoutMs: number
+}
+
+export interface PythonResult {
+  code: number | null
+  stdout: string
+  stderr: string
+  /** The process was stopped but may still be running: keep its files. */
+  lost?: boolean
+}
+
 export interface QuantServiceDeps {
-  wsl: WslRunner
   settings: () => OwnServerSettings
   appVersion: string
   /** Windows folder that holds `mqo/` and `MQO_VERSION.json`. */
   engineDir: () => string
+  /** engine/win: mqo_run.py, winhost.py and ctrlc.py (default `<engineDir>\win`). */
+  helpersDir?: string
+  /** The folder of the rental records (<userData>\quant\rentals); without it no rental can start. */
+  rentalsDir?: string
+  /** The app's SSH key for rented machines (<userData>\ssh). */
+  sshKeys?: Pick<AppSshKeys, 'file' | 'status' | 'create' | 'problem'>
+  /** Starts a rental run (default: startRentalProcess). There is no hook to end one by force, as there is no way to. */
+  startRental?: (spec: RentalSpec) => RentalProcess
+  /** Test hook: writes one rental record so that it is on the disk when this resolves (default: rentals.ts writeFlushed). */
+  writeRental?: (path: string, text: string) => Promise<void>
+  /** Keeps Windows from going to sleep by itself while a rental runs and is checked afterwards (powerSaveBlocker). */
+  keepAwake?: (on: boolean) => void
+  /** Where the short-lived request files of the rental check go (default: the temp folder of this PC). */
+  tempDir?: string
+  /** Folder with Windows' own ssh.exe and scp.exe (default: opensshDir()). */
+  opensshDir?: string
+  /** Checks that engine/win/rental_check.py is there before a rental starts (default: a stat). */
+  hasRentalCheck?: (path: string) => Promise<boolean>
+  /** Windows test hooks: starts an engine process (default: the process host), and the rest of the Windows layer. */
+  start?: ChildContext['start']
+  /** Checks the bundled engine files against the manifest (default verifyEngineFiles + checkEngineHelpers). */
+  verifyEngine?: (engineDir: string, manifest: EngineManifest, helpersDir: string) => Promise<void>
+  /** sha256 of a file (default: read in Node; stops when the signal fires). */
+  hashFile?: (path: string, signal?: AbortSignal) => Promise<string>
+  /**
+   * Runs `python <args>` hidden and waits (the probe, the reuse check). Default: through the process host (a job object),
+   * tracked so a cancel and dispose() stop it and dispose() waits for it.
+   */
+  runPython?: (python: string, args: string[], opts: { cwd?: string; env: NodeJS.ProcessEnv; timeoutMs: number }) => Promise<PythonResult>
+  moveFile?: typeof moveWin
+  /** Free bytes of the drive holding a folder. */
+  freeSpace?: (dir: string) => Promise<number | null>
+  /** Memory free for new programs, in bytes. */
+  freeMemory?: () => number | null
+  /** This PC's physical memory in bytes (default: os.totalmem()); a memory cap never raises the guard's limit above 70 % of it. */
+  totalMemory?: () => number | null
+  /** Deletes one of a run's own files (default: unlink, retried while locked; a missing file counts as deleted). */
+  unlinkFile?: (path: string) => Promise<void>
+  /** Makes a hard link `newPath` to `existing` (default fs.link): a verification's view of the quantized file. */
+  linkFile?: (existing: string, newPath: string) => Promise<void>
+  /**
+   * What the ComfyUI server on 127.0.0.1:8188 reports (GET /system_stats, short timeout): the indexes of the cards it
+   * uses, matched by name. null only when nothing listens there (connection refused); throws when the server is there
+   * but its card is unknown (timeout, a reply that is not OK or not ComfyUI's). Default: askComfyServerStats. A GPU run
+   * on such a card, or while the card is unknown, is refused.
+   */
+  comfyServerStats?: (gpus: GpuInfo[]) => Promise<{ gpuIndexes: number[] } | null>
+  /** The folder the app installs lpips into (lpipsDirOf(userData)); verifications put it at the end of PYTHONPATH. */
+  lpipsDir?: string
+  /** Installs lpips into lpipsDir (the app's LpipsService.install); never into ComfyUI's venv. */
+  installLpips?: () => Promise<LpipsInstallResult>
+  /**
+   * True while the app's lpips installer works on lpipsDir for another page (LpipsService.status().busy): a verification,
+   * which puts that folder on PYTHONPATH, does not start then.
+   */
+  lpipsBusy?: () => boolean
+  /** Where notes about files a run could not remove go (default: the run's log). */
+  log?: (text: string) => void
   /** The ignored and favorite vast.ai machine ids for job.json from ONE read (default: the shared list file). */
   machineLists?: () => MachineLists
   /** Test hooks. */
   readManifest?: (engineDir: string) => string
   newId?: () => string
   now?: () => number
-  toUnc?: (distro: string, absWslPath: string) => string
-  writeText?: (uncPath: string, text: string) => Promise<void>
-  /** Milliseconds between SIGINT and SIGKILL. Default 10000. */
+  /**
+   * How long each step of a stop waits before the next one: Ctrl+C, closing the job, ending the host (default 5000). Never
+   * used for a rental.
+   */
   killMs?: number
   /** Milliseconds between batched log events. Default 250. */
   logMs?: number
@@ -213,8 +317,15 @@ export interface QuantServiceDeps {
   listGpus?: () => Promise<GpuInfo[]>
   /** Compute capability per GPU index; missing = unknown. */
   computeCaps?: () => Promise<Record<number, number>>
+  /**
+   * The UUID of each NVIDIA card by index (`nvidia-smi --query-gpu=index,uuid`, read-only; default: that query, {} when
+   * it fails). A GPU run passes the chosen card's UUID to the wrapper, which tells two cards of the same model apart.
+   */
+  gpuUuids?: () => Promise<Record<number, string>>
   /** Index of the GPU the app's own ComfyUI server is starting or running on, or null. */
   ownServerGpu?: () => number | null
+  /** Index of the GPU held by the second server of a sweep on two cards (also while it starts or stops), or null. */
+  secondServerGpu?: () => number | null
   /** Reads a Windows file as text; throws a plain Error when it is too large or unreadable. */
   readFileText?: (path: string, maxBytes: number) => Promise<string>
   /** Windows file dialogs (null = cancelled). */
@@ -222,14 +333,10 @@ export interface QuantServiceDeps {
   pickSave?: (defaultName: string) => Promise<string | null>
   /** Writes a Windows file (utf8). */
   writeLocal?: (path: string, text: string) => Promise<void>
-  /** Reads a WSL file as text (the finished report). Default: through the UNC path, then `cat` in WSL. */
-  readText?: (uncPath: string) => Promise<string>
   /** Windows folder of the stored verifications (<userData>/quant/verify); calls that need it fail when it is missing. */
   verifyDir?: string
-  /** Reads a WSL file as bytes (a verification's images), through the UNC path by default. */
-  readBinary?: (uncPath: string) => Promise<Buffer>
-  /** Milliseconds before the lpips install is stopped. Default 15 minutes. */
-  lpipsTimeoutMs?: number
+  /** Reads a verification's image as bytes (default readFile). */
+  readBinary?: (path: string) => Promise<Buffer>
   /** Q5: the encrypted key store (src/main/keys.ts). Values stay in the main process. */
   keys?: QuantKeysApi
   /** Q5: HTTPS for the vast.ai account calls (adding the app SSH key). Default: fetch. */
@@ -238,10 +345,12 @@ export interface QuantServiceDeps {
   spendMs?: number
   /** Q5: how long quitting waits for a vast run to stop and destroy its machine (never killed). Default 10 minutes. */
   disposeWaitMs?: number
-  /** Q5: how long a cancel waits for mqo's create call to answer before it interrupts anyway. Default 120000. */
+  /** Q5: how long a cancel waits for mqo's create call to answer before it asks for the stop anyway. Default 120000. */
   createWaitMs?: number
-  /** Q5: pause between retries of the app-start rental folder list. Default 20000. */
-  openRetryMs?: number
+  /** Q5: the growing pauses (ms) between looks at a rental that is not known to be gone yet. Default RENTAL_RETRY_MS. */
+  rentalRetryMs?: number[]
+  /** Q5: the pauses (ms) between the looks after a rental was dismissed. Default DISMISSED_RETRY_MS. */
+  dismissedRetryMs?: number[]
   /** Q5: a measurement stored in history.json (for rentals of earlier sessions); null when not there. */
   historyJob?: (id: string) => Promise<QuantMeasureJob | null>
 }
@@ -310,20 +419,42 @@ const defaultHttp: HttpFn = async (method, url, headers, body) => {
 
 /** Order of a rental's stages; a vast run only ever moves forward (mqo reprints old progress lines). */
 const VAST_STAGES = ['install', 'rent', 'upload', 'prepare', 'calibrate', 'measure', 'build', 'fetch', 'destroy']
-const VAST_CONSOLE = 'https://cloud.vast.ai/instances/'
+/** rental_check.py ends by itself within about two minutes; a destroy within about ten. */
+const RENTAL_CHECK_MS = 4 * 60_000
+const RENTAL_DESTROY_MS = 13 * 60_000
+/** mqo_run.py's marks around the engine's one request that rents. Only on stderr: stdout carries text of the machine.
+ *  A mark can follow a piece of a line that was not finished. */
+const RENT_MARK = /^(.*?)RULZ_RENT_(ASKED|REFUSED|ID (\d{1,15}))\s*$/
+/** Exit codes of the engine's command line and its launcher: the program ended by itself and all it printed was passed on. */
+const OWN_EXITS: ReadonlySet<number | null> = new Set([0, 2, 130, EXIT_ENGINE_CHANGED])
+/** Pauses between looks at an open rental after its run, at app start and after waking up: about eight minutes in all. */
+const RENTAL_RETRY_MS = [15_000, 30_000, 60_000, 120_000, 240_000]
+/** After "I checked the vast.ai console": one look at once, then after about 5 and 30 minutes. */
+const DISMISSED_RETRY_MS = [5 * 60_000, 25 * 60_000]
+/** Windows' exit code of a console program ended by Ctrl+C (0xC000013A, also signed): a stop in Python's first instants. */
+const CTRL_C_EXITS: ReadonlySet<number> = new Set([3221225786, -1073741510])
+/** winhost says that it had to leave a part of the output out: a line this service reads for may be missing. */
+const OUTPUT_LEFT_OUT = /^\[winhost: \d+ bytes of output were left out here\]/
+const NO_VAST_KEY = 'Set the vast.ai API key first.'
+const NO_RECORDS = 'The records of rented machines are not available, so nothing can be rented.'
 
 /** A running vast measurement: its keys (main process only), and what mqo's lines told so far. */
 interface VastRun {
-  opts: WslOptions
-  pendingWrite: Promise<void> | null
-  offerSeen: boolean
-  /** The create call answered (created or unclear line) or the process ended: a SIGINT can no longer orphan a rental. */
+  keys: KeyValues
+  /** The exact label of its machine, as the rental record has it. */
+  label: string
+  /** The engine's process; null before it started. */
+  host: RentalProcess | null
+  /** The request that rents is out or was made (the mark RULZ_RENT_ASKED). */
+  asked: boolean
+  /** The create call answered (created or unclear line) or the process ended: a stop can no longer orphan a rental. */
   createAnswered: boolean
-  /** mqo printed "Vast instance … created" or the "unclear" lookup line: the rental has a label this app knows. */
-  createLineSeen: boolean
-  /** mqo's create answer was unclear ("looking for instance labelled" / "no instance labelled … was found"). */
-  unclear: boolean
-  intSent: boolean
+  /** mqo printed "Vast instance ... created". What comes after it can hold text of the rented machine. */
+  created: boolean
+  /** The Ctrl+C was delivered (or is being delivered). */
+  stopSent: boolean
+  /** The rental record's changes, one after another. */
+  saves: Promise<void>
   deferTimer: ReturnType<typeof setTimeout> | null
   deferExpired: boolean
   spendTimer: ReturnType<typeof setInterval> | null
@@ -350,9 +481,17 @@ export interface QuantOptimizerApi {
 
 const WORKFLOW_MAX_BYTES = 5 * 1024 * 1024
 const REPORT_MAX_BYTES = 64 * 1024 * 1024
-const ENV_CACHE_MS = 60000
 const SOURCE_OK_MS = 10 * 60000
 const SOURCE_BAD_MS = 45000
+/** Model files whose `mqo inspect` answer is kept. */
+const INSPECTS_KEPT = 8
+/** Source files whose checksum is kept. */
+const HASHES_KEPT = 8
+/** A file changed less than this ago gets no kept checksum: a coarse clock could give the next write the same time. */
+const HASH_SETTLED_MS = 2000
+/** How long a check of the form may use a node pack list again; a price check and a start always read the packs. */
+const NODE_PACKS_MS = 60000
+const NODE_PACKS_KEPT = 8
 
 type AnyJob = QuantJob | QuantMeasureJob | QuantVerifyJob
 
@@ -370,15 +509,60 @@ async function writeTextAtomic(path: string, text: string): Promise<void> {
     throw e
   }
 }
-const LPIPS_INSTALL_MS = 15 * 60 * 1000
 const LPIPS_JOB_ID = 'lpips-install'
+/** The ComfyUI server a GPU run must not share a card with. */
+const COMFY_SERVER_URL = 'http://127.0.0.1:8188'
+const COMFY_SERVER_SAME_CARD = 'Your ComfyUI server on port 8188 uses this card. Choose another card or the CPU.'
+const COMFY_SERVER_UNKNOWN =
+  'Your ComfyUI server on port 8188 did not answer in time, so the card it uses is unknown. Try again, or choose another card or the CPU.'
 
-interface Proc {
-  pid: number | null
-  start: string | null
-  killTimer: ReturnType<typeof setTimeout> | null
-  exited: boolean
+/** True when a fetch failed because nothing listens on the port (ECONNREFUSED, also inside undici's cause or an AggregateError). */
+function connectionRefused(e: unknown, depth = 0): boolean {
+  if (!e || typeof e !== 'object' || depth > 4) return false
+  const x = e as { code?: unknown; cause?: unknown; errors?: unknown }
+  if (x.code === 'ECONNREFUSED') return true
+  if (Array.isArray(x.errors) && x.errors.length > 0 && x.errors.every((y) => connectionRefused(y, depth + 1))) return true
+  return connectionRefused(x.cause, depth + 1)
 }
+
+/**
+ * What the ComfyUI server at `url` reports (GET /system_stats): the indexes of the cards it uses. null ONLY when nothing
+ * listens on the port (the connection was refused). Throws for everything else that leaves the card unknown: a timeout,
+ * a reply that is not OK, a reply that is not ComfyUI's system_stats, a device that is neither a CPU nor a listed card.
+ */
+export async function askComfyServerStats(
+  url: string,
+  gpus: GpuInfo[],
+  opts: { fetch?: typeof fetch; timeoutMs?: number } = {}
+): Promise<{ gpuIndexes: number[] } | null> {
+  const f = opts.fetch ?? ((input: Parameters<typeof fetch>[0], init?: RequestInit) => fetch(input, init))
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? 1500)
+  let raw: unknown
+  try {
+    let res: Response
+    try {
+      res = await f(`${url.replace(/\/+$/, '')}/system_stats`, { signal: ctrl.signal })
+    } catch (e) {
+      if (connectionRefused(e)) return null
+      throw e
+    }
+    if (!res.ok) throw new Error(`system_stats answered HTTP ${res.status}`)
+    raw = await res.json()
+  } finally {
+    clearTimeout(timer)
+  }
+  const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+  if (!r.system || typeof r.system !== 'object' || !Array.isArray(r.devices)) throw new Error('system_stats is not a ComfyUI reply')
+  // Every device it reports must be known: a CPU, or a card of this PC's list. Anything else leaves its card unknown.
+  const names = parseSystemStats(raw).devices
+  const known = (d: string): boolean => /^\s*cpu\b/i.test(d) || matchGpuIndexes([d], gpus).length > 0
+  if (names.length === 0 || names.length !== r.devices.length || !names.every(known)) throw new Error('system_stats names a device that is not in the list of cards')
+  return { gpuIndexes: matchGpuIndexes(names, gpus) }
+}
+const LPIPS_BUSY = 'lpips is being installed. Wait for it to finish.'
+/** fs.link errors that mean "no hard link here": another drive, or a drive without hard links (FAT, exFAT, some shares). */
+const NO_HARD_LINK = new Set(['EXDEV', 'EPERM', 'ENOSYS', 'ENOTSUP', 'UNKNOWN', 'EINVAL', 'EISDIR'])
 
 /** What a measurement needs after its start checks. */
 interface MeasurePrep {
@@ -392,7 +576,6 @@ interface MeasurePrep {
   inputFiles: Array<{ source: string; name: string }>
   /** target "vast" only: local custom node packs to upload and install on the rental. */
   customNodePacks?: CustomNodePackSpec[]
-  systemdRun: boolean
   /** target "vast": bytes of the local files mqo uploads. */
   uploadBytes?: number | null
 }
@@ -411,7 +594,6 @@ interface VerifyPrep {
   workflow: Record<string, unknown>
   extraFiles: Array<{ comfy_folder: string; name: string; source: string }>
   inputFiles: Array<{ source: string; name: string }>
-  systemdRun: boolean
   lpips: boolean
 }
 
@@ -424,13 +606,17 @@ interface Active {
   insp: QuantInspect | null
   /** A saved mix: its mqo recipe and the checksum the source file must have. */
   mixPlan: { recipe: Record<string, unknown>; modelSha256: string } | null
-  /** A measurement: the settings of its script. */
-  measure: { req: QuantMeasureRequest; systemdRun: boolean; installDir: string; vast: VastRun | null } | null
+  /** A measurement: its request, the device of a local run (Windows) and, for a rental, its state. */
+  measure: { req: QuantMeasureRequest; vast: VastRun | null; device: EngineDevice | null } | null
   /** Hides every line that holds a key; applied to each output line before it is kept or logged. */
   mask: (text: string) => string
-  /** A verification: its request, the sidecar facts and the settings of its script. */
-  verify: { req: QuantVerifyRequest; prep: VerifyPrep; installDir: string; images: number } | null
-  proc: Proc | null
+  /**
+   * A verification: its request, the sidecar facts, its device and the hard link to the quantized file in the run
+   * folder (with the file's identity, so only that very file's link is ever removed).
+   */
+  verify: { req: QuantVerifyRequest; prep: VerifyPrep; images: number; device: EngineDevice; link: VerifyLink | null } | null
+  /** Every run but a rental: its engine process and the stop of its checksum. */
+  win: WinRun | null
   cancelled: boolean
   /** Set once the move into the models folder has begun (a cancel then no longer applies). */
   moving: boolean
@@ -444,10 +630,12 @@ interface Active {
 /** Starts the note on a job's error that its rental's destroy is not confirmed; always the last part of the error, so a
  *  later confirmed check can take it away again. */
 const NOT_DESTROYED = 'Rental not confirmed destroyed:'
+/** Starts the note that takes its place when the owner closed the rental after looking at the vast.ai console. */
+const OWNER_CHECKED = 'Rental closed by you:'
 const withoutDestroyNote = (e: string | null): string | null => {
   if (!e) return e
-  const i = e.indexOf(NOT_DESTROYED)
-  return i < 0 ? e : e.slice(0, i).trim() || null
+  const at = [NOT_DESTROYED, OWNER_CHECKED].map((n) => e.indexOf(n)).filter((i) => i >= 0)
+  return at.length ? e.slice(0, Math.min(...at)).trim() || null : e
 }
 const withDestroyNote = (e: string | null, note: string): string => {
   const base = withoutDestroyNote(e)
@@ -466,6 +654,67 @@ class Cancelled extends Error {
   }
 }
 
+/** The hard link a verification made: its path and the identity (volume and file id) of the quantized file. */
+interface VerifyLink {
+  path: string
+  dev: bigint
+  ino: bigint
+  /** The quantized file's own path (realpath: a symbolic link or junction to it resolved), another name of the same file. */
+  target?: string
+  /** The file was read-only when it was linked (the attribute is the file's, so all its names share it). */
+  readOnly?: boolean
+}
+
+/** A file mqo left under the link's name in the run folder: not the quantized file (another file id). */
+interface LinkLeftover {
+  path: string
+  bytes: number
+  dev: bigint
+  ino: bigint
+}
+
+const leftoverNote = (l: LinkLeftover): string =>
+  `The engine left a new file under the link's name: ${l.path} (${l.bytes} bytes). It is not the quantized file; Delete files removes it.`
+
+/** The same file (volume serial and file id from a bigint stat); never decided by name. */
+async function sameFile(path: string, id: { dev: bigint; ino: bigint }): Promise<boolean> {
+  const st = await lstat(path, { bigint: true }).catch(() => null)
+  return !!st && st.isFile() && st.dev === id.dev && st.ino === id.ino && st.ino !== 0n
+}
+
+/** A Windows run's engine process (childRun's state, so stopChild can end it) and the stop of its checksum. */
+interface WinRun extends ChildState {
+  abort: AbortController
+}
+
+/** The engine did not answer the stop steps, so it is not known whether it ended: its files stay. */
+class StopUnconfirmedError extends Error {
+  constructor() {
+    super('The run was stopped, but Windows did not confirm that the engine process ended. It may go on using the processor and memory for a while; nothing will be saved.')
+  }
+}
+
+/** The ComfyUI folder that the probe checks ("comfy" inside it). */
+async function isComfyFolder(dir: string): Promise<boolean> {
+  return (await stat(win32.join(dir, 'comfy')).catch(() => null))?.isDirectory() ?? false
+}
+
+/** The UUID of each NVIDIA card by index, read with nvidia-smi (no work on the GPU); {} when it cannot be read. */
+const defaultGpuUuids = (): Promise<Record<number, string>> =>
+  new Promise((resolve) => {
+    execFile('nvidia-smi.exe', ['--query-gpu=index,uuid', '--format=csv,noheader'], { windowsHide: true, timeout: 10000 }, (err, stdout) => {
+      resolve(err ? {} : parseGpuUuids(String(stdout ?? '')))
+    })
+  })
+
+/** A relative name below `dir` with "/" separators (as ComfyUI lists models), or null when `p` is not inside it. */
+export function relName(dir: string, p: string): string | null {
+  const rel = win32.relative(dir, p)
+  // Only a ".." part leads out: "..x.safetensors" is a name inside the folder.
+  const out = rel === '..' || rel.startsWith('..\\') || rel.startsWith('../')
+  return rel && !out && !win32.isAbsolute(rel) ? rel.split('\\').join('/') : null
+}
+
 export class QuantService extends EventEmitter {
   private readonly jobs_: AnyJob[] = []
   private readonly logs = new Map<string, string[]>()
@@ -479,11 +728,27 @@ export class QuantService extends EventEmitter {
   }
 
   private installingLpips = false
+  /** startVerify is between its checks and launch (the run is not `active` yet). */
+  private verifyStarting = false
 
   /** A quantize, mix build, measurement, verification or lpips install is starting or running. The flag is cleared after the
    *  last job event, so an event is not proof that the service is free. */
   isBusy(): boolean {
     return this.busy
+  }
+
+  /** The GPU index a measurement or verification on this PC is using, or null (a sweep on two cards does not take it). */
+  gpuInUse(): number | null {
+    const device = this.active?.measure?.device ?? this.active?.verify?.device
+    return device?.kind === 'gpu' ? device.index : null
+  }
+
+  /**
+   * A verification is starting or running: it reads the app's lpips folder, so the app's lpips installer must not replace
+   * that folder now (LpipsService's isBusy in index.ts). This service's own lpips install is not counted.
+   */
+  usesLpipsFolder(): boolean {
+    return this.busy && !this.installingLpips && (this.verifyStarting || this.active?.job.kind === 'verify')
   }
 
   private busyText(): string {
@@ -494,15 +759,6 @@ export class QuantService extends EventEmitter {
 
   private now(): number {
     return (this.d.now ?? Date.now)()
-  }
-
-  private unc(distro: string, p: string): string {
-    return (this.d.toUnc ?? toUncPath)(distro, p)
-  }
-
-  private writeText(distro: string, absWslPath: string, text: string): Promise<void> {
-    const unc = this.unc(distro, absWslPath)
-    return (this.d.writeText ?? ((p, t) => writeFile(p, t, 'utf8')))(unc, text)
   }
 
   jobs(): QuantJob[] {
@@ -531,47 +787,173 @@ export class QuantService extends EventEmitter {
     return parseManifest(text)
   }
 
-  /** One in-flight install per distro. */
-  private installing = new Map<string, Promise<{ dir: string; manifest: EngineManifest }>>()
+  // ---- the engine on Windows ----
 
-  /** Installs the bundled engine in WSL when it is missing or differs; returns the absolute install folder. Calls for
-   *  the same distro that overlap (the page probes and inspects at once) share one install, so two copies never replace
-   *  each other; another distro gets its own. */
-  private ensureInstalled(distro: string): Promise<{ dir: string; manifest: EngineManifest }> {
-    let p = this.installing.get(distro)
+  private helpersDir(): string {
+    return this.d.helpersDir ?? win32.join(this.d.engineDir(), 'win')
+  }
+
+  /** One in-flight check per engine folder and manifest; a check that passed is not repeated. */
+  private engineChecks = new Map<string, Promise<{ dir: string; manifest: EngineManifest }>>()
+
+  /**
+   * The bundled engine, checked in place: every file of MQO_VERSION.json matches its hash and the Windows helpers
+   * (mqo_run.py, winhost.py, ctrlc.py) are there. No copy is made: mqo_run.py imports the engine from the app's own
+   * engine folder. Calls that overlap (the page probes and inspects at once) share one check; a failed check is tried
+   * again next time.
+   */
+  private ensureEngine(): Promise<{ dir: string; manifest: EngineManifest }> {
+    let manifest: EngineManifest
+    try {
+      manifest = this.manifest()
+    } catch (e) {
+      return Promise.reject(e)
+    }
+    const dir = this.d.engineDir()
+    const helpers = this.helpersDir()
+    const key = `${win32.resolve(dir).toLowerCase()}|${win32.resolve(helpers).toLowerCase()}|${manifestDigest(manifest)}`
+    let p = this.engineChecks.get(key)
     if (!p) {
-      const mine: Promise<{ dir: string; manifest: EngineManifest }> = this.installOnce(distro).finally(() => {
-        if (this.installing.get(distro) === mine) this.installing.delete(distro)
+      const verify = this.d.verifyEngine ?? (async (d: string, m: EngineManifest, h: string) => {
+        await verifyEngineFiles(d, m)
+        await checkEngineHelpers(h)
       })
+      const mine: Promise<{ dir: string; manifest: EngineManifest }> = verify(dir, manifest, helpers).then(
+        () => ({ dir, manifest }),
+        (e) => {
+          if (this.engineChecks.get(key) === mine) this.engineChecks.delete(key)
+          throw e
+        }
+      )
       p = mine
-      this.installing.set(distro, p)
+      this.engineChecks.set(key, p)
     }
     return p
   }
 
-  private async installOnce(distro: string): Promise<{ dir: string; manifest: EngineManifest }> {
-    const manifest = this.manifest()
-    const src = toWslPath(join(this.d.engineDir(), 'mqo'))
-    const r = await this.d.wsl.run(distro, buildInstallScript(manifest, src), { timeoutMs: 180000 })
-    const parsed = parseInstall(r.stdout)
-    if ('error' in parsed) throw new Error(parsed.error)
-    if (r.code !== 0) throw new Error(`The engine install failed: ${r.stderr.trim() || 'WSL did not answer'}`)
-    return { dir: parsed.dir, manifest }
+  /** Short Python children that are no job's process (the probe, `mqo inspect`, the reuse check), for dispose(). */
+  private readonly side = new Set<{ state: ChildState; done: Promise<void>; finishFirst: boolean }>()
+
+  /** Runs `work` (one process with `state`) tracked; after dispose() it starts nothing (the state is cancelled first). */
+  private async tracked<T>(state: ChildState, work: () => Promise<T>, finishFirst = false): Promise<T> {
+    if (this.disposed) state.cancelled = true
+    const p = work()
+    const entry = { state, done: p.then(() => undefined, () => undefined), finishFirst }
+    this.side.add(entry)
+    try {
+      return await p
+    } finally {
+      this.side.delete(entry)
+    }
   }
 
-  /** The installed engine folder in WSL (the one that holds `mqo/`), installing the bundled copy first when needed. Used by
-   *  the sweep scorer, which imports the engine's image metrics. */
-  async engineInstallDir(distro: string): Promise<string> {
-    return (await this.ensureInstalled(distro)).dir
+  /**
+   * Runs `python <args>` through the process host (hidden, in a job object, so its whole tree ends with a stop), tracked
+   * for dispose(); `state` lets a run's cancel stop it too. Never throws: a run that did not end or answer has code null.
+   */
+  private async hostedPython(python: string, args: string[], o: PythonRunOptions, state: ChildState = { proc: null, cancelled: false }): Promise<PythonResult> {
+    return this.tracked(state, async () => {
+      try {
+        const r = await runEngine(state, this.winCtx(), { python, args, cwd: o.cwd, env: o.env }, { command: 'python', timeoutMs: o.timeoutMs })
+        if (r.lost) return { code: null, stdout: r.stdout, stderr: 'The process did not end when it was stopped.', lost: true }
+        if (r.timedOut) return { code: null, stdout: r.stdout, stderr: 'It did not answer in time.' }
+        return { code: r.code, stdout: r.stdout, stderr: r.lines.join('\n') }
+      } catch (e) {
+        return { code: null, stdout: '', stderr: (e as Error).message }
+      }
+    })
   }
 
-  async probe(): Promise<QuantProbe> {
-    const s = this.d.settings()
+  private winCtx(): ChildContext {
+    return { helpersDir: this.helpersDir(), killMs: this.d.killMs ?? 5000, start: this.d.start }
+  }
+
+  /** `<base folder>\quant`, where the run folders are. A base folder that is not set is refused (it would be the app's folder). */
+  private quantRoot(s: OwnServerSettings): string {
+    if (!s.baseDir?.trim()) throw new Error('The base folder is not set. Set it on the Server page first.')
+    return win32.join(baseDirOf(s), WIN_QUANT_FOLDER)
+  }
+
+  /** Makes `<base folder>\quant\<id>` (it must not exist yet) and returns it. */
+  private async makeRunDirWin(s: OwnServerSettings, id: string): Promise<string> {
+    // A start that is still being checked when the app closes makes no files.
+    if (this.disposed) throw new Error('The app is closing.')
+    const root = this.quantRoot(s)
+    const dir = winRunDir(root, id)
+    try {
+      await mkdir(root, { recursive: true })
+      await mkdir(dir)
+    } catch (e) {
+      throw new Error(`The run folder ${dir} was not made: ${(e as Error).message}`)
+    }
+    return dir
+  }
+
+  /** The smaller free space of the models folder's drive and the run folders' drive (a build is staged, then moved). */
+  private async diskFree(modelsAbs: string | null, s: OwnServerSettings): Promise<number | null> {
+    const free = this.d.freeSpace ?? freeSpaceBytes
+    let root: string | null = null
+    try {
+      root = this.quantRoot(s)
+    } catch {
+      root = null
+    }
+    return minKnown(await Promise.all([modelsAbs ? free(modelsAbs) : null, root ? free(root) : null]))
+  }
+
+  private totalMemory(): number | null {
+    try {
+      const n = (this.d.totalMemory ?? totalmem)()
+      return typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : null
+    } catch {
+      return null
+    }
+  }
+
+  private memoryFree(): number | null {
+    const n = (this.d.freeMemory ?? freeMemoryBytes)()
+    return typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : null
+  }
+
+  /** The last good answer of the probe's Python, and what it depends on. In memory only. */
+  private probed: { key: string; out: string } | null = null
+  private probeRuns = 0
+
+  /** After a failed engine run: the next probe asks Python again (also when one is running now). */
+  private forgetProbe(): void {
+    this.probed = null
+    this.probeRuns++
+  }
+
+  /** What WIN_PROBE_PY prints; the last good answer while nothing it depends on changed (see probeKey), unless `fresh`. */
+  private async probePython(s: OwnServerSettings, comfyDir: string | null, fresh: boolean): Promise<string> {
+    const python = pythonOf(s)
+    const key = await probeKey(python, comfyDir)
+    if (!fresh && key && this.probed?.key === key) return this.probed.out
+    this.forgetProbe()
+    const mine = this.probeRuns
+    const run = this.d.runPython ?? ((py: string, args: string[], o: PythonRunOptions) => this.hostedPython(py, args, o))
+    const r = await run(python, ['-c', WIN_PROBE_PY], {
+      cwd: comfyDir ?? undefined,
+      env: pythonEnv({ CUDA_VISIBLE_DEVICES: '-1' }),
+      timeoutMs: 100000
+    }).catch((e: unknown): PythonResult => ({ code: null, stdout: '', stderr: (e as Error).message }))
+    const same = key !== null && probeAnswerIsGood(r) && (await probeKey(python, comfyDir)) === key
+    if (same && mine === this.probeRuns) this.probed = { key, out: r.stdout }
+    return r.stdout
+  }
+
+  /**
+   * Checks the engine, ComfyUI's Python (no GPU), the ComfyUI folder, the GPUs, free disk and free memory. Read-only.
+   * `fresh` (the Check button): ask Python now, never use its last answer.
+   */
+  async probe(fresh = false): Promise<QuantProbe> {
+    const s = structuredClone(this.d.settings())
     let manifest: EngineManifest | null = null
     let installed = false
     let installError: string | null = null
     try {
-      const r = await this.ensureInstalled(s.distro)
+      const r = await this.ensureEngine()
       manifest = r.manifest
       installed = true
     } catch (e) {
@@ -582,60 +964,143 @@ export class QuantService extends EventEmitter {
         manifest = null
       }
     }
-    const r = await this.d.wsl.run(s.distro, buildProbeScript(s), { timeoutMs: 150000 })
-    return parseProbe(r.stdout, {
+    const comfy = comfyDirOf(s)
+    const comfyDir = await isComfyFolder(comfy)
+    const gpuNames = async (): Promise<string[] | null> => {
+      try {
+        return (await (this.d.listGpus ?? (async () => []))()).map((g) => g.name)
+      } catch {
+        return null
+      }
+    }
+    const [out, gpus] = await Promise.all([this.probePython(s, comfyDir ? comfy : null, fresh), gpuNames()])
+    let modelsAbs: string | null = null
+    try {
+      modelsAbs = await resolveModelsWin(s)
+    } catch {
+      modelsAbs = null
+    }
+    return parseProbe(out, {
       engineVersion: manifest?.version ?? null,
       engineCommit: manifest?.commit ?? null,
       installed,
-      installError
+      installError,
+      comfyDir,
+      gpus,
+      freeDiskBytes: await this.diskFree(modelsAbs, s),
+      freeRamBytes: this.memoryFree(),
+      // Verify uses lpips from the app's own folder, not ComfyUI's Python.
+      lpips: await this.lpipsVersion()
     })
   }
 
   // ---- files ----
 
+  /**
+   * Every `.safetensors` file below `<models>\diffusion_models` (junctions and links followed, loops skipped), relative
+   * to that folder with "/" separators, sorted.
+   */
   async list(): Promise<string[]> {
     const s = this.d.settings()
-    const modelsAbs = await resolveModelsDir(this.d.wsl, s.distro, s)
-    const r = await this.d.wsl.run(s.distro, buildListModelsScript(modelsAbs), { timeoutMs: 30000 })
-    if (r.code !== 0) throw new Error(`Could not list the diffusion models folder: ${r.stderr.trim() || 'WSL did not answer'}`)
-    return parseListModels(r.stdout)
+    const modelsAbs = await resolveModelsWin(s)
+    const files = await walkFileNames(win32.join(modelsAbs, 'diffusion_models'), { include: (_rel, name) => /\.safetensors$/i.test(name) })
+    const out = new Set<string>()
+    for (const f of files) {
+      // eslint-disable-next-line no-control-regex
+      if (/[\x00-\x1f]/.test(f.rel)) continue
+      out.add(f.rel.split('\\').join('/'))
+    }
+    return [...out].sort(compareNames)
   }
 
   async inspect(name: string): Promise<QuantSourceInfo> {
-    return (await this.inspectFull(name, this.d.settings())).info
+    return (await this.inspectWin(name, structuredClone(this.d.settings()))).info
   }
 
-  private async inspectFull(
-    name: string,
-    s: OwnServerSettings
-  ): Promise<{ info: QuantSourceInfo; insp: QuantInspect | null; modelsAbs: string; file: string }> {
-    const modelsAbs = await resolveModelsDir(this.d.wsl, s.distro, s)
-    const file = sourcePath(modelsAbs, 'diffusion', name)
-    const rel = file.slice(`${modelsAbs.replace(/\/+$/, '')}/diffusion_models/`.length)
-    const stat = parseStat((await this.d.wsl.run(s.distro, buildStatScript(file, modelsAbs), { timeoutMs: 20000 })).stdout)
-    if (stat.sizeBytes === null) {
-      return { info: analyzeSource(rel, null, null, 'The file was not found in the diffusion models folder.', stat.freeBytes), insp: null, modelsAbs, file }
+  /**
+   * The source check on Windows: the file in `<models>\diffusion_models`, its size, the free disk, and `mqo inspect
+   * --json` (no GPU, at most 3 minutes; the answer for an unchanged file is used again, see inspectFile). A name outside
+   * the folder throws; a missing file or a failed inspect is a problem of the result.
+   */
+  private async inspectWin(name: string, s: OwnServerSettings): Promise<{ info: QuantSourceInfo; insp: QuantInspect | null; modelsAbs: string; file: string }> {
+    const modelsAbs = await resolveModelsWin(s)
+    const diffusion = win32.join(modelsAbs, 'diffusion_models')
+    const file = sourcePathWin(modelsAbs, 'diffusion', name)
+    const rel = relName(diffusion, file) ?? name
+    const [st, freeBytes] = await Promise.all([stat(file).catch(() => null), this.diskFree(modelsAbs, s)])
+    if (!st?.isFile()) {
+      return { info: analyzeSource(rel, null, null, 'The file was not found in the diffusion models folder.', freeBytes), insp: null, modelsAbs, file }
     }
-    let installDir: string
+    let manifest: EngineManifest
     try {
-      installDir = (await this.ensureInstalled(s.distro)).dir
+      manifest = (await this.ensureEngine()).manifest
     } catch (e) {
-      return { info: analyzeSource(rel, stat.sizeBytes, null, `The engine could not be installed in WSL: ${(e as Error).message}`, stat.freeBytes), insp: null, modelsAbs, file }
+      return { info: analyzeSource(rel, st.size, null, `The engine cannot be used: ${(e as Error).message}`, freeBytes), insp: null, modelsAbs, file }
     }
-    const script = buildMqoScript(s, { cwd: installDir, installDir, args: ['inspect', file, '--json'], identity: false })
-    const r = await this.d.wsl.run(s.distro, script, { timeoutMs: 180000 })
+    // The check runs in the run folders' parent (it writes nothing there): it needs the base folder too.
+    let root: string
+    try {
+      root = this.quantRoot(s)
+      await mkdir(root, { recursive: true })
+    } catch (e) {
+      return { info: analyzeSource(rel, st.size, null, (e as Error).message, freeBytes), insp: null, modelsAbs, file }
+    }
+    const { insp, error } = await this.inspectFile(s, file, st, root, manifest)
+    return { info: analyzeSource(rel, st.size, insp, error, freeBytes), insp, modelsAbs, file }
+  }
+
+  /** `mqo inspect` answers and runs still going, by file, size, times, Python, ComfyUI folder and engine; oldest first. */
+  private readonly inspects = new Map<string, Promise<{ insp: QuantInspect | null; error: string | null }>>()
+
+  /**
+   * One `mqo inspect` per unchanged file: calls that overlap share the run, later ones its answer (treat it as read-only).
+   * Only a good answer is kept, and only when the file did not change meanwhile. A build also needs the checksum of the
+   * whole file, which is read once per unchanged file and session (see hashSource).
+   */
+  private async inspectFile(s: OwnServerSettings, file: string, st: Stats, root: string, manifest: EngineManifest): Promise<{ insp: QuantInspect | null; error: string | null }> {
+    if (this.disposed) return { insp: null, error: 'The app is closing.' }
+    const keyOf = (x: Stats): string =>
+      JSON.stringify([win32.resolve(file), x.size, x.mtimeMs, x.ctimeMs, x.ino, pythonOf(s), comfyDirOf(s), manifestDigest(manifest)])
+    const key = keyOf(st)
+    let run = this.inspects.get(key)
+    if (!run) {
+      const mine = this.runInspect(s, file, root).then(async (r) => {
+        const after = r.insp ? await stat(file).catch(() => null) : null
+        if (this.inspects.get(key) === mine && (!after || keyOf(after) !== key)) this.inspects.delete(key)
+        return r
+      })
+      run = mine
+    }
+    // Put (back) at the end, so the one that was not used for longest goes first.
+    this.inspects.delete(key)
+    this.inspects.set(key, run)
+    for (const k of this.inspects.keys()) {
+      if (this.inspects.size <= INSPECTS_KEPT) break
+      this.inspects.delete(k)
+    }
+    return run
+  }
+
+  /** Runs `mqo inspect --json` once. Never throws. */
+  private async runInspect(s: OwnServerSettings, file: string, root: string): Promise<{ insp: QuantInspect | null; error: string | null }> {
     let insp: QuantInspect | null = null
     let error: string | null = null
-    if (r.code === 0) {
-      try {
-        insp = parseInspect(r.stdout)
-      } catch (e) {
-        error = (e as Error).message
-      }
-    } else {
-      error = quickFailure(r.code, r.stderr, r.stdout)
+    try {
+      const spec = engineSpec(s, { helpersDir: this.helpersDir(), cwd: root, args: ['inspect', file, '--json'], device: { kind: 'cpu' } })
+      // Tracked: dispose() stops it and waits for it (it is no job's process).
+      const state: ChildState = { proc: null, cancelled: false }
+      const r = await this.tracked(state, () => runEngine(state, this.winCtx(), spec, { command: 'inspect', timeoutMs: 180000 }))
+      if (state.cancelled && this.disposed) error = 'The app is closing.'
+      else if (r.lost) error = 'The engine did not end after its check, so the file was not checked.'
+      else if (r.guardFailure) error = r.guardFailure
+      else if (r.timedOut) error = 'The engine did not answer within 3 minutes.'
+      else if (r.code === 0) insp = parseInspect(r.stdout)
+      else error = engineQuickFailure(r.code, r.lines)
+    } catch (e) {
+      error = (e as Error).message
     }
-    return { info: analyzeSource(rel, stat.sizeBytes, insp, error, stat.freeBytes), insp, modelsAbs, file }
+    if (error) this.forgetProbe()
+    return { insp, error }
   }
 
   // ---- run ----
@@ -652,6 +1117,11 @@ export class QuantService extends EventEmitter {
     }
     this.emitJob(a)
     a.finished = exec(a).finally(() => {
+      // Something is wrong with the engine, its Python or the model: look at them again instead of trusting what is kept.
+      if (a.job.status === 'error') {
+        this.forgetProbe()
+        this.hashes.clear()
+      }
       this.active = null
       this.busy = false
     })
@@ -668,7 +1138,7 @@ export class QuantService extends EventEmitter {
       measure: null,
       mask: (t) => t,
       verify: null,
-      proc: null,
+      win: null,
       cancelled: false,
       moving: false,
       logLines: [],
@@ -683,26 +1153,40 @@ export class QuantService extends EventEmitter {
     return (this.d.newId ?? (() => `q-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`))()
   }
 
-  private async makeRunDir(s: OwnServerSettings, id: string): Promise<string> {
-    const rd = await this.d.wsl.run(s.distro, buildRunDirScript(id), { timeoutMs: 15000 })
-    const runDir = parseRunDir(rd.stdout)
-    if (!runDir) throw new Error(`The run folder was not made: ${/RULZ_ERR=([^\r\n]*)/.exec(rd.stdout)?.[1] ?? (rd.stderr.trim() || 'WSL did not answer')}`)
-    return runDir
+  /** A name such as "con" is a device on Windows, whatever comes after it: refused before anything starts. */
+  private checkStemName(stem: string): void {
+    const problem = namePartProblem(`${stem}.safetensors`)
+    if (problem) throw new Error(`The name "${stem}" cannot be used as a file name on Windows: ${problem}.`)
+  }
+
+  /** A local start that failed after its run folder was made: removes the files it wrote there, then the empty folder. */
+  private async dropRunDirWin(dir: string | null, names: string[]): Promise<void> {
+    if (!dir) return
+    for (const n of names) await unlinkWithRetry(win32.join(dir, n)).catch(() => undefined)
+    await this.dropEmptyRunDir(dir)
+  }
+
+  /** A start that failed after its (still empty) run folder was made removes that folder again. */
+  private async dropEmptyRunDir(dir: string | null): Promise<void> {
+    if (dir) await rmdirWithRetry(dir).catch(() => undefined)
   }
 
   async start(recipe: QuickQuantRecipe): Promise<QuantJob> {
     if (this.busy) throw new BusyError(this.busyText())
     this.busy = true
     let a: Active
+    let runDir: string | null = null
     try {
       if (!recipe || typeof recipe !== 'object') throw new Error('No recipe was given.')
       if (!isQuickFormat(recipe.format)) throw new Error('Choose int8_convrot or nvfp4.')
       const stem = outputStem(String(recipe.outputName ?? ''))
+      this.checkStemName(stem)
       const s = structuredClone(this.d.settings())
-      const checked = await this.inspectFull(String(recipe.source ?? ''), s)
+      const checked = await this.inspectWin(String(recipe.source ?? ''), s)
       if (checked.info.problems.length || !checked.insp) throw new Error(checked.info.problems.join(' ') || 'The source file cannot be quantized.')
       const id = this.newJobId()
-      const runDir = await this.makeRunDir(s, id)
+      if (this.disposed) throw new Error('The app is closing.')
+      runDir = await this.makeRunDirWin(s, id)
       const job: QuantJob = {
         id,
         kind: 'quick',
@@ -717,13 +1201,15 @@ export class QuantService extends EventEmitter {
         runDir
       }
       a = this.newActive(job, s, checked.modelsAbs, stem, checked.insp)
+      a.win = { proc: null, cancelled: false, abort: new AbortController() }
       // The app began to quit while the checks above ran: start nothing that would outlive it.
       if (this.disposed) throw new Error('The app is closing.')
     } catch (e) {
+      await this.dropEmptyRunDir(runDir)
       this.busy = false
       throw e
     }
-    this.launch(a, (x) => this.execute(x))
+    this.launch(a, (x) => this.executeWin(x))
     return { ...(a.job as QuantJob) }
   }
 
@@ -732,6 +1218,7 @@ export class QuantService extends EventEmitter {
     if (this.busy) throw new BusyError(this.busyText())
     this.busy = true
     let a: Active
+    let runDir: string | null = null
     try {
       if (!req || typeof req !== 'object') throw new Error('No mix was given.')
       const { meta, report, mixes } = await this.storedReport(String(req.reportId ?? ''))
@@ -745,11 +1232,13 @@ export class QuantService extends EventEmitter {
       const mqoRecipe = opt.makeRecipe(report, meta.reportSha256, mix.settings, assignment, stem)
       const layers = (mqoRecipe.layers ?? {}) as Record<string, string>
       if (Object.keys(layers).length === 0) throw new Error('This mix leaves every layer as stored, so there is nothing to build.')
+      this.checkStemName(stem)
       const s = structuredClone(this.d.settings())
-      const checked = await this.inspectFull(meta.source, s)
+      const checked = await this.inspectWin(meta.source, s)
       if (checked.info.problems.length || !checked.insp) throw new Error(checked.info.problems.join(' ') || 'The source file cannot be quantized.')
       const id = this.newJobId()
-      const runDir = await this.makeRunDir(s, id)
+      if (this.disposed) throw new Error('The app is closing.')
+      runDir = await this.makeRunDirWin(s, id)
       const job: QuantJob = {
         id,
         kind: 'mix',
@@ -766,12 +1255,14 @@ export class QuantService extends EventEmitter {
       }
       a = this.newActive(job, s, checked.modelsAbs, stem, checked.insp)
       a.mixPlan = { recipe: mqoRecipe, modelSha256: meta.modelSha256.toLowerCase() }
+      a.win = { proc: null, cancelled: false, abort: new AbortController() }
       if (this.disposed) throw new Error('The app is closing.')
     } catch (e) {
+      await this.dropEmptyRunDir(runDir)
       this.busy = false
       throw e
     }
-    this.launch(a, (x) => this.execute(x))
+    this.launch(a, (x) => this.executeWin(x))
     return { ...(a.job as QuantJob) }
   }
 
@@ -830,20 +1321,109 @@ export class QuantService extends EventEmitter {
     return info
   }
 
-  private envCache: { key: string; at: number; value: { systemdRun: boolean; lpips: string | null } } | null = null
-
-  private async envFacts(s: OwnServerSettings): Promise<{ systemdRun: boolean; lpips: string | null }> {
-    const key = `${s.distro}|${s.comfyDir}|${s.python}`
-    if (this.envCache && this.envCache.key === key && this.now() - this.envCache.at < ENV_CACHE_MS) return this.envCache.value
-    let value = { systemdRun: false, lpips: null as string | null }
+  /**
+   * The lpips package in the app's own folder (lpipsDir, where the Engine card and the Sweep page install it): its
+   * version from the dist-info folder pip leaves, "installed" when only the package is there, null when it is not.
+   * Read each time (a folder listing): an install from the Sweep page is seen at once. ComfyUI's venv is never looked at.
+   */
+  private async lpipsVersion(): Promise<string | null> {
+    const dir = this.d.lpipsDir
+    if (!dir || !lpipsInstalledIn(dir)) return null
     try {
-      const r = await this.d.wsl.run(s.distro, buildCheckEnvScript(s), { timeoutMs: 30000 })
-      value = parseCheckEnv(r.stdout)
+      for (const name of await readdir(dir)) {
+        const m = /^lpips-([0-9][A-Za-z0-9.+_-]*)\.dist-info$/i.exec(name)
+        if (m) return m[1]
+      }
     } catch {
-      // WSL did not answer: treat the tools as missing.
+      // The package is there; its version is only informational.
     }
-    this.envCache = { key, at: this.now(), value }
-    return value
+    return 'installed'
+  }
+
+  /**
+   * A GPU run must not share its card with the ComfyUI server on port 8188 (GET /system_stats, short timeout): a block
+   * when that server reports the chosen card, and a block when it is there but did not tell which card it uses (a
+   * timeout, a reply that is not OK or not ComfyUI's). Only a refused connection (nothing listening) means no server.
+   * A CPU run never asks.
+   */
+  private async comfyServerIssue(device: { kind?: string; index?: number } | null | undefined, gpus: GpuInfo[]): Promise<QuantMeasureIssue | null> {
+    if (device?.kind !== 'gpu' || typeof device.index !== 'number') return null
+    const ask = this.d.comfyServerStats ?? ((g: GpuInfo[]) => askComfyServerStats(COMFY_SERVER_URL, g, { timeoutMs: 1500 }))
+    let stats: { gpuIndexes: number[] } | null = null
+    try {
+      stats = await ask(gpus)
+    } catch {
+      return { level: 'block', code: 'gpu-comfy-server', message: COMFY_SERVER_UNKNOWN }
+    }
+    return stats?.gpuIndexes.includes(device.index) ? { level: 'block', code: 'gpu-comfy-server', message: COMFY_SERVER_SAME_CARD } : null
+  }
+
+  /** The NVIDIA cards; [] when they cannot be read. Its callers ask nvidia-smi their second question at the same time. */
+  private async gpusOrNone(): Promise<GpuInfo[]> {
+    try {
+      return await (this.d.listGpus ?? (async () => []))()
+    } catch {
+      return []
+    }
+  }
+
+  /** The device a local run uses: the CPU, or the chosen card with the exact name the engine must report (fails closed). */
+  private async runDevice(device: { kind?: string; index?: number } | null | undefined): Promise<EngineDevice> {
+    if (device?.kind !== 'gpu') return { kind: 'cpu' }
+    const uuidsOrNone = async (): Promise<Record<number, string>> => {
+      try {
+        return await (this.d.gpuUuids ?? defaultGpuUuids)()
+      } catch {
+        return {}
+      }
+    }
+    const [gpus, uuids] = await Promise.all([this.gpusOrNone(), uuidsOrNone()])
+    return gpuDevice(device.index as number, gpus, uuids)
+  }
+
+  /** A text file of a local run or the models folder, at most `maxBytes` (looked at before it is read). */
+  private async readLocalText(path: string, maxBytes: number): Promise<string> {
+    const st = await stat(path)
+    if (!st.isFile()) throw new Error(`${path} is not a file.`)
+    if (st.size > maxBytes) throw new Error(`${path} is too large.`)
+    const text = await readFile(path, 'utf8')
+    return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
+  }
+
+  /** Model files a workflow loads, found below the models folder (Windows): candidate index -> absolute path. */
+  private async findModelFilesWin(modelsAbs: string, wanted: string[][]): Promise<Map<number, string>> {
+    const out = new Map<number, string>()
+    for (let i = 0; i < wanted.length; i++) {
+      for (const c of wanted[i]) {
+        const p = win32.join(modelsAbs, ...c.split(/[\\/]+/))
+        if (relName(modelsAbs, p) === null) continue
+        if ((await stat(p).catch(() => null))?.isFile()) {
+          out.set(i, p)
+          break
+        }
+      }
+    }
+    return out
+  }
+
+  /**
+   * Input files a workflow reads from ComfyUI's folders (Windows). A file counts only when its real path (links and
+   * junctions followed) stays inside its real ComfyUI folder, so a link in ComfyUI\input never sends a file from elsewhere.
+   * The real path is reported.
+   */
+  private async findInputFilesWin(files: Array<{ path: string; base: string }>): Promise<Map<number, string>> {
+    const out = new Map<number, string>()
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i]
+      try {
+        if (!(await stat(f.path)).isFile()) continue
+        const [real, realBase] = await Promise.all([realpath(f.path), realpath(f.base)])
+        if (relName(realBase, real) !== null) out.set(i, real)
+      } catch {
+        // Not there or not readable: not found.
+      }
+    }
+    return out
   }
 
   /** The workflow of a measurement or verification: read, pruned, and the model files it loads looked up in the models folder. */
@@ -889,12 +1469,18 @@ export class QuantService extends EventEmitter {
         for (const name of found.unknown) {
           add('info', 'unknown-loader', `The workflow uses ${name}, which this app does not know. The model files it loads are not checked or copied.`)
         }
+        for (const name of found.pairedVaes) {
+          // Made from files whose names this app cannot know, so they cannot be sent to a rental: it would fail there after it was paid for.
+          if (remoteSources) add('block', 'vae-approx', `The workflow's VAE ${name} is made from two files in models\\vae_approx, which are not copied to a rented machine. Choose a VAE file instead.`)
+          else add('info', 'vae-approx', `The workflow's VAE ${name} is made from two files in models\\vae_approx. This app does not check that they are there.`)
+        }
         const badName = found.files.find((f) => !safeModelName(f.name))
         const clashes = nameClashes(found.files)
         if (badName) add('block', 'file-name', `The workflow names a model file ("${badName.name}") that is not inside the models folder.`)
         else if (clashes.length) add('block', 'name-clash', `The workflow loads two different files named ${clashes.join(', ')}. Give them different names.`)
         else {
-          const locations = found.files.length && modelsAbs ? parseFoundFiles((await this.d.wsl.run(s.distro, buildFindFilesScript(modelsAbs, found.files.map((f) => f.candidates)), { timeoutMs: 30000 })).stdout) : new Map<number, string>()
+          const wanted = found.files.map((f) => f.candidates)
+          const locations = !found.files.length || !modelsAbs ? new Map<number, string>() : await this.findModelFilesWin(modelsAbs, wanted)
           found.files.forEach((f: WorkflowFile, i) => {
             const at = locations.get(i)
             const remote = remoteSources?.[`${f.comfyFolder}/${f.name}`]
@@ -903,18 +1489,24 @@ export class QuantService extends EventEmitter {
             else if (at) resolved.push({ comfy_folder: f.comfyFolder, name: baseName(f.name), source: at })
             else add('block', 'file-missing', `The workflow loads ${f.name} (${f.comfyFolder}), which was not found in the models folder.`)
           })
+          // A rental gets its files in one folder per kind, so only this PC's folders can hide a chosen file.
+          if (!remoteSources) {
+            for (const h of await shadowedFiles(resolved, async (p) => !!(await stat(p).catch(() => null))?.isFile())) {
+              add('block', 'file-shadowed', `The workflow loads ${h.name}, but ComfyUI would take another file with that name (${h.other}), because the workflow also uses a file from that folder. Rename one of the two.`)
+            }
+          }
           workflow = flattenLoaderNames(pruned, found.files)
           const inputs = workflowInputFiles(pruned as never)
           const badInput = inputs.find((f) => !safeModelName(f.relativePath) || /[\x00-\x1f]/.test(f.relativePath))
           if (badInput) add('block', 'input-name', `The workflow names an input file ("${badInput.relativePath}") that is not inside a ComfyUI folder.`)
           else if (inputs.length) {
-            const root = parseComfyRoot((await this.d.wsl.run(s.distro, buildResolveComfyScript(s), { timeoutMs: 15000 })).stdout)
-            if (!root) throw new Error('The ComfyUI folder was not found in WSL.')
+            const root = comfyDirOf(s)
+            if (!(await isComfyFolder(root))) throw new Error(`The ComfyUI folder was not found at ${root}. Set it on the Server page.`)
             const paths = inputs.map((f) => {
-              const base = `${root.replace(/\/+$/, '')}/${f.folder}`
-              return { base, path: `${base}/${f.relativePath.replace(/\\/g, '/')}` }
+              const base = win32.join(root, f.folder)
+              return { base, path: win32.join(base, ...f.relativePath.split(/[\\/]+/)) }
             })
-            const locations = parseFoundInputFiles((await this.d.wsl.run(s.distro, buildFindInputFilesScript(paths), { timeoutMs: 30000 })).stdout)
+            const locations = await this.findInputFilesWin(paths)
             inputs.forEach((f, i) => {
               const source = locations.get(i)
               if (source) inputFiles.push({ source, name: f.name })
@@ -933,25 +1525,23 @@ export class QuantService extends EventEmitter {
 
   /** The NVIDIA cards and their compute capabilities when a GPU is chosen. */
   private async deviceFacts(device: { kind?: string } | null | undefined): Promise<{ gpus: GpuInfo[]; caps: Record<number, number> }> {
-    let gpus: GpuInfo[] = []
-    let caps: Record<number, number> = {}
-    if (device?.kind === 'gpu') {
+    if (device?.kind !== 'gpu') return { gpus: [], caps: {} }
+    const capsOrNone = async (): Promise<Record<number, number>> => {
       try {
-        gpus = await (this.d.listGpus ?? (async () => []))()
+        return (await this.d.computeCaps?.()) ?? {}
       } catch {
-        gpus = []
-      }
-      try {
-        caps = (await this.d.computeCaps?.()) ?? {}
-      } catch {
-        caps = {}
+        return {}
       }
     }
+    const [gpus, caps] = await Promise.all([this.gpusOrNone(), capsOrNone()])
     return { gpus, caps }
   }
 
-  /** The checks of quant:checkMeasure; `prep` is set when nothing blocks. */
-  private async checkInternal(req: QuantMeasureRequest, ignoreBusy: boolean): Promise<{ check: QuantMeasureCheck; prep: MeasurePrep | null }> {
+  /**
+   * The checks of quant:checkMeasure; `prep` is set when nothing blocks. `fresh`: read the custom node packs now (a price
+   * check and a start), never from an earlier check.
+   */
+  private async checkInternal(req: QuantMeasureRequest, ignoreBusy: boolean, fresh: boolean): Promise<{ check: QuantMeasureCheck; prep: MeasurePrep | null }> {
     const issues: QuantMeasureIssue[] = []
     const add = (level: QuantMeasureIssue['level'], code: string, message: string): void => {
       issues.push({ level, code, message })
@@ -964,7 +1554,9 @@ export class QuantService extends EventEmitter {
     let workflowWarnings: string[] = []
     if (!ignoreBusy && this.busy) add('block', 'busy', this.busyText())
     if (!valid) return { check: { issues, extraFiles, workflowWarnings, runs }, prep: null }
-    if (req.target === 'vast') return this.checkVast(req, issues, add, runs, problems.length > 0)
+    if (req.target === 'vast') {
+      return this.checkVast(req, issues, add, runs, problems.length > 0, fresh)
+    }
 
     const s = structuredClone(this.d.settings())
     // source
@@ -972,7 +1564,7 @@ export class QuantService extends EventEmitter {
     let modelPath: string | null = null
     if (typeof req.source === 'string' && req.source.trim() !== '') {
       try {
-        const checked = await this.inspectFull(req.source, s)
+        const checked = await this.inspectWin(req.source, s)
         modelsAbs = checked.modelsAbs
         modelPath = checked.file
         for (const m of checked.info.problems) add('block', 'source', m)
@@ -983,7 +1575,7 @@ export class QuantService extends EventEmitter {
     }
     if (!modelsAbs) {
       try {
-        modelsAbs = await resolveModelsDir(this.d.wsl, s.distro, s)
+        modelsAbs = await resolveModelsWin(s)
       } catch {
         modelsAbs = null
       }
@@ -997,31 +1589,35 @@ export class QuantService extends EventEmitter {
 
     // device, memory, tools
     const { gpus, caps } = await this.deviceFacts(req.device)
-    const env = await this.envFacts(s)
-    for (const i of deviceIssues(req, { gpus, computeCaps: caps, ownServerGpu: this.d.ownServerGpu?.() ?? null, systemdRun: env.systemdRun, lpips: env.lpips })) {
+    const lpips = await this.lpipsVersion()
+    for (const i of deviceIssues(req, { gpus, computeCaps: caps, ownServerGpu: this.d.ownServerGpu?.() ?? null, secondServerGpu: this.d.secondServerGpu?.() ?? null, lpips })) {
       issues.push(i)
     }
+    const server = await this.comfyServerIssue(req.device, gpus)
+    if (server) issues.push(server)
 
     const blocked = issues.some((i) => i.level === 'block')
     const prep: MeasurePrep | null =
       blocked || !modelsAbs || !modelPath || !workflow || !modelNode
         ? null
-        : { settings: s, modelsAbs, modelPath, modelNode, workflow, extraFiles: resolved, inputFiles: wf.inputFiles, systemdRun: env.systemdRun }
+        : { settings: s, modelsAbs, modelPath, modelNode, workflow, extraFiles: resolved, inputFiles: wf.inputFiles }
     return { check: { issues, extraFiles, workflowWarnings, runs }, prep }
   }
 
-  async checkMeasure(req: QuantMeasureRequest): Promise<QuantMeasureCheck> {
-    return (await this.checkInternal(normalized(req), false)).check
+  async checkMeasure(req: QuantMeasureRequest, fresh = false): Promise<QuantMeasureCheck> {
+    return (await this.checkInternal(normalized(req), false, fresh)).check
   }
 
   // ---- vast.ai (Q5) ----
   //
   // Issue codes of a vast check (quant:checkMeasure with target "vast"):
-  //   block  invalid-request, busy, model-source-missing (neither remoteSource nor local source given), source, workflow,
+  //   block  invalid-request, busy, machine-list-unreadable (the shared list of ignored machines),
+  //          model-source-missing (neither remoteSource nor local source given), source, workflow,
   //          file-name, name-clash, file-missing (as for a local run; extra files with a remote source are not looked
   //          for), keys-unreadable (the key store cannot be read),
-  //          vast-key-missing, ssh-key-missing (the app SSH key is not made), ssh-missing (ssh, scp, ssh-agent or
-  //          ssh-add missing in WSL), python-requests (requests missing in the ComfyUI venv), hf-hub-missing
+  //          vast-key-missing, ssh-key-missing (the app SSH key is not made), ssh-missing (Windows' own ssh or scp is
+  //          missing), key-in-source (a key typed into a source or name), python-tools (ComfyUI's Python did not answer),
+  //          python-requests (requests missing in the ComfyUI venv), hf-hub-missing
   //          (huggingface_hub missing while a bucket is used), hf-token-missing (builds upload with it), node-missing
   //          (workflow uses a node not installed locally), pack-problem (a node pack cannot be sent), packs-too-large
   //          (node packs exceed 800 MB), node-packs-failed (custom node pack check failed),
@@ -1029,8 +1625,7 @@ export class QuantService extends EventEmitter {
   //          downloaded), source-invalid (mqo cannot read the source text)
   //   confirm  vast-tokens-sent:hf=<source>,civitai=<source> (HF_TOKEN / CIVITAI_TOKEN go to the rented machine; the code names where each comes from), node-packs (custom node packs that
   //          will be uploaded and installed on the rental)
-  //   info   source-unchecked (a source could not be looked up now, or WSL could not run the lookup; mqo checks it again
-  //          before renting), upload-large (over 2 GiB of local files to upload; traffic is billed apart from the cap),
+  //   info   source-unchecked (a source could not be looked up now; mqo checks it again before renting), upload-large (over 2 GiB of local files to upload; traffic is billed apart from the cap),
   //          hf-hub-old (no bucket support on this PC: mqo skips its bucket check before renting), hf-token-unset, civitai-token-unset
 
   private keysApi(): QuantKeysApi {
@@ -1038,7 +1633,7 @@ export class QuantService extends EventEmitter {
     return this.d.keys
   }
 
-  /** Masker for any currently stored cloud keys (used when surfacing WSL output/errors). */
+  /** Masker for any currently stored cloud keys (used when showing the engine's output or errors). */
   private storedKeysMasker(): (text: string) => string {
     return makeMasker(this.readSecrets())
   }
@@ -1066,7 +1661,7 @@ export class QuantService extends EventEmitter {
     const k = this.keysApi()
     const r = { VAST_API_KEY: k.read('VAST_API_KEY'), HF_TOKEN: k.read('HF_TOKEN'), CIVITAI_TOKEN: k.read('CIVITAI_TOKEN') }
     const keys = { VAST_API_KEY: r.VAST_API_KEY.value, HF_TOKEN: r.HF_TOKEN.value, CIVITAI_TOKEN: r.CIVITAI_TOKEN.value }
-    if (!keys.VAST_API_KEY) throw new Error('Set the vast.ai API key first.')
+    if (!keys.VAST_API_KEY) throw new Error(NO_VAST_KEY)
     const source = (x: (typeof r)['HF_TOKEN']): TokenSources['HF_TOKEN'] => (x.value && x.from ? { from: x.from, envVar: x.envVar } : null)
     return { keys, tokens: { HF_TOKEN: source(r.HF_TOKEN), CIVITAI_TOKEN: source(r.CIVITAI_TOKEN) } }
   }
@@ -1087,8 +1682,41 @@ export class QuantService extends EventEmitter {
   }
 
   /**
-   * Looks the sources up with `mqo check-sources` in WSL (anonymous unless `tokens`; then HF_TOKEN / CIVITAI_TOKEN go in
-   * the environment only). Throws with an exit code only (no stderr) when WSL cannot answer.
+   * A short engine call that goes online (source and node-pack check, price check, rental check): through the ordinary
+   * process host, tracked for dispose(). It rents nothing, so unlike a rental it is ended when it takes too long.
+   */
+  private async online(
+    s: OwnServerSettings,
+    o: { command: string; args: string[]; cwd: string; keys: KeyValues; timeoutMs: number; script?: string; whileClosing?: boolean; finishFirst?: boolean }
+  ): Promise<EngineOutcome> {
+    const state: ChildState = { proc: null, cancelled: false }
+    const spec = onlineSpec(s, { helpersDir: this.helpersDir(), engineDir: o.script ? this.d.engineDir() : undefined, cwd: o.cwd, args: o.args, script: o.script, keys: o.keys })
+    // rental_check.py's answer is one JSON line that is only parsed, never kept or logged: hiding the whole line because
+    // some label in it holds a key would lose the answer. Its text fields are masked where they are used.
+    const mask = o.script === RENTAL_CHECK ? undefined : makeMasker([...Object.values(o.keys), ...this.readSecrets()])
+    const run = (): Promise<EngineOutcome> => runEngine(state, this.winCtx(), spec, { command: o.command, timeoutMs: o.timeoutMs, mask })
+    // The check after a rental also runs while the app closes: dispose() waits for that run as a whole. A destroy on the
+    // user's click is let finish first (bounded).
+    return o.whileClosing ? run() : this.tracked(state, run, !!o.finishFirst)
+  }
+
+  /** `<base folder>\quant`, made when it is missing: the working folder of the short checks. */
+  private async quantRootMade(s: OwnServerSettings): Promise<string> {
+    const root = this.quantRoot(s)
+    await mkdir(root, { recursive: true })
+    return root
+  }
+
+  /** Removes a folder a check made for itself (`<base>\quant\<id>`), with what ComfyUI put into it. */
+  private async dropOwnFolder(s: OwnServerSettings, dir: string | null): Promise<void> {
+    if (!dir || !isWinRunDir(dir, this.quantRoot(s))) return
+    // rm does not follow links or junctions inside the folder.
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => undefined)
+  }
+
+  /**
+   * Looks the sources up with `mqo check-sources` (anonymous unless `tokens`; then HF_TOKEN / CIVITAI_TOKEN go in the
+   * environment only). Throws with an exit code only (no output) when the engine cannot answer.
    */
   private async lookUpSources(s: OwnServerSettings, sources: string[], tokens: boolean): Promise<{ found: Map<string, SourceCheckEntry>; mask: (text: string) => string }> {
     const found = new Map<string, SourceCheckEntry>()
@@ -1126,9 +1754,14 @@ export class QuantService extends EventEmitter {
       let flight = this.sourceInflight.get(flightKey)
       if (!flight) {
         flight = (async () => {
-          const { dir: installDir } = await this.ensureInstalled(s.distro)
-          const env: WslOptions = tokens ? rentalEnv({ HF_TOKEN: hf, CIVITAI_TOKEN: civitai }) : {}
-          const r = await this.d.wsl.run(s.distro, buildSourceCheckScript(s, { installDir, sources: todo, tokens }), { ...env, timeoutMs: 45000 })
+          await this.ensureEngine()
+          const r = await this.online(s, {
+            command: 'check-sources',
+            args: ['check-sources', ...(tokens ? ['--tokens'] : []), ...todo],
+            cwd: await this.quantRootMade(s),
+            keys: { HF_TOKEN: hf, CIVITAI_TOKEN: civitai },
+            timeoutMs: 45000
+          })
           if (r.code !== 0) throw new Error(`mqo check-sources stopped with exit code ${r.code ?? 'unknown (it did not answer in time)'}.`)
           const entries = parseSourceCheck(r.stdout)
           const at = this.now()
@@ -1149,7 +1782,8 @@ export class QuantService extends EventEmitter {
     issues: QuantMeasureIssue[],
     add: (level: QuantMeasureIssue['level'], code: string, message: string) => void,
     runs: number,
-    invalid: boolean
+    invalid: boolean,
+    fresh: boolean
   ): Promise<{ check: QuantMeasureCheck; prep: MeasurePrep | null }> {
     const s = structuredClone(this.d.settings())
     const remoteModel = typeof req.remoteSource === 'string' && req.remoteSource !== ''
@@ -1161,6 +1795,9 @@ export class QuantService extends EventEmitter {
     const usesBucket = sources.some((x) => x.startsWith('hf-bucket:'))
     const usesHf = sources.some((x) => x.startsWith('hf:') || x.startsWith('hf-bucket:'))
     const usesCivitai = sources.some((x) => x.startsWith('civitai:'))
+
+    const lists = this.listProblem(this.machineLists())
+    if (lists) add('block', 'machine-list-unreadable', lists)
 
     // keys (set or not; the values are not read here)
     let keys: QuantKeysStatus | null = null
@@ -1203,7 +1840,7 @@ export class QuantService extends EventEmitter {
     const localModel = typeof req.source === 'string' && req.source.trim() !== ''
     if (!remoteModel && localModel) {
       try {
-        const checked = await this.inspectFull(req.source, s)
+        const checked = await this.inspectWin(req.source, s)
         modelsAbs = checked.modelsAbs
         modelPath = checked.file
         modelBytes = checked.info.sizeBytes ?? 0
@@ -1222,7 +1859,7 @@ export class QuantService extends EventEmitter {
     }
     if (!modelsAbs) {
       try {
-        modelsAbs = await resolveModelsDir(this.d.wsl, s.distro, s)
+        modelsAbs = await resolveModelsWin(s)
       } catch {
         modelsAbs = null
       }
@@ -1235,45 +1872,33 @@ export class QuantService extends EventEmitter {
 
     // local files that go up to the machine
     let uploadBytes = remoteModel ? 0 : modelBytes
-    const localExtras = [...resolved.filter((f) => f.source.startsWith('/')), ...wf.inputFiles]
-    if (localExtras.length) {
-      try {
-        const r = await this.d.wsl.run(s.distro, buildFileSizesScript(localExtras.map((f) => f.source)), { timeoutMs: 30000 })
-        for (const n of parseFileSizes(r.stdout).values()) uploadBytes += n
-      } catch {
-        // Sizes are a note only.
-      }
-    }
+    const localExtras = [...resolved.filter((f) => win32.isAbsolute(f.source)), ...wf.inputFiles]
+    for (const f of localExtras) uploadBytes += (await stat(f.source).catch(() => null))?.size ?? 0
 
-    // tools in WSL
-    try {
-      const f = parseVastCheck((await this.d.wsl.run(s.distro, buildVastCheckScript(s), { timeoutMs: 30000 })).stdout)
-      if (!f.ssh || !f.scp || !f.agent) add('block', 'ssh-missing', 'ssh, scp, ssh-agent and ssh-add are needed in WSL (sudo apt install openssh-client).')
-      if (!f.sshKey) add('block', 'ssh-key-missing', 'Make the app SSH key and add it to your vast.ai account first.')
+    // Windows' own ssh and scp, the app's SSH key, and the packages of ComfyUI's Python
+    const sshDir = this.d.opensshDir ?? opensshDir()
+    const tools = await Promise.all(['ssh.exe', 'scp.exe'].map(async (n) => (await stat(win32.join(sshDir, n)).catch(() => null))?.isFile() ?? false))
+    if (!tools.every(Boolean)) add('block', 'ssh-missing', `Windows' own ssh and scp were not found (${sshDir}). Add "OpenSSH Client" under Windows Settings, System, Optional features.`)
+    if (!(await this.sshKey()).exists) add('block', 'ssh-key-missing', 'Make the app SSH key and add it to your vast.ai account first.')
+    const run = this.d.runPython ?? ((py: string, args: string[], o: PythonRunOptions) => this.hostedPython(py, args, o))
+    const py = await run(pythonOf(s), ['-c', VAST_TOOLS_PY], { env: pythonEnv({ CUDA_VISIBLE_DEVICES: '-1' }), timeoutMs: 60000 }).catch(() => null)
+    const f = py && py.code === 0 ? parseVastTools(py.stdout) : null
+    if (!f) add('block', 'python-tools', "ComfyUI's Python did not answer, so the packages a rental needs could not be checked. Check the ComfyUI folder and Python on the Server page.")
+    else {
       if (!f.requests) add('block', 'python-requests', 'The Python package requests is missing in the ComfyUI venv.')
       if (usesBucket && !f.hub) add('block', 'hf-hub-missing', 'The Python package huggingface_hub is missing in the ComfyUI venv; it is needed for Hugging Face buckets.')
       else if (usesBucket && !f.hubBuckets) add('info', 'hf-hub-old', 'The huggingface_hub of this PC has no bucket support, so mqo cannot check the bucket before renting; the rented machine installs a newer one.')
-    } catch (e) {
-      add('block', 'ssh-missing', `WSL could not be checked: ${(e as Error).message}`)
     }
 
     // custom node packs used by the pruned workflow (only when prep would otherwise be non-null)
     let customNodePacks: CustomNodePackSpec[] = []
     const readyForPacks = !invalid && !issues.some((i) => i.level === 'block') && !!workflow && !!modelNode && (remoteModel || !!modelPath)
     if (readyForPacks) {
-      let scratchDir: string | null = null
       try {
-        const rc = await this.d.wsl.run(s.distro, buildResolveComfyScript(s), { timeoutMs: 15000 })
-        const comfyRoot = parseComfyRoot(rc.stdout)
-        if (!comfyRoot) throw new Error('The ComfyUI folder was not found in WSL.')
-        const { dir: installDir } = await this.ensureInstalled(s.distro)
-        scratchDir = await this.makeRunDir(s, `packs-${this.newJobId()}`.slice(0, 64))
-        const wfWslPath = `${scratchDir}/workflow.json`
-        await this.writeText(s.distro, wfWslPath, `${JSON.stringify(workflow, null, 2)}\n`)
-        const r = await this.d.wsl.run(s.distro, buildNodePacksScript(s, { comfyRoot, workflowPath: wfWslPath, installDir }), { timeoutMs: 120000 })
-        // Not stderr: a custom node's own error text could hold its own API key, which no masker knows.
-        if (r.code !== 0) throw new Error(`mqo node-packs stopped with exit code ${r.code ?? 'unknown'} while loading your custom nodes in WSL.`)
-        const foundPacks = parseNodePacks(r.stdout)
+        const comfyRoot = comfyDirOf(s)
+        if (!(await isComfyFolder(comfyRoot))) throw new Error(`The ComfyUI folder was not found at ${comfyRoot}.`)
+        const { manifest } = await this.ensureEngine()
+        const foundPacks = await this.nodePacksOf(s, comfyRoot, workflow, manifest, fresh)
         if (foundPacks.missing.length > 0) {
           const cls = foundPacks.missing.join(', ')
           const verb = foundPacks.missing.length === 1 ? 'is' : 'are'
@@ -1294,14 +1919,8 @@ export class QuantService extends EventEmitter {
         }
       } catch (e) {
         const mask = this.storedKeysMasker()
-        const reason = mask((e as Error).message || 'WSL did not answer.').replace(/\s+/g, ' ').trim().slice(0, 300)
+        const reason = mask((e as Error).message || 'The engine did not answer.').replace(/\s+/g, ' ').trim().slice(0, 300)
         add('block', 'node-packs-failed', `Could not check custom node packs: ${reason}`)
-      } finally {
-        if (scratchDir && isRunDir(scratchDir)) {
-          await this.d.wsl
-            .run(s.distro, `rm -f -- ${shellQuote(`${scratchDir}/workflow.json`)} && rmdir -- ${shellQuote(scratchDir)} 2>/dev/null || true\n`, { timeoutMs: 10000 })
-            .catch(() => undefined)
-        }
       }
     }
 
@@ -1310,7 +1929,11 @@ export class QuantService extends EventEmitter {
       const labelled: Array<{ label: string; source: string }> = []
       if (remoteModel) labelled.push({ label: 'the model', source: req.remoteSource as string })
       for (const [name, src] of Object.entries(remoteExtras)) labelled.push({ label: name, source: src })
-      const remote = labelled.filter((x) => typeof x.source === 'string' && (x.source.startsWith('hf:') || x.source.startsWith('civitai:')))
+      // A source that holds a key is blocked above and never looked up: it would be an argument of the lookup.
+      const secrets = this.readSecrets()
+      const remote = labelled.filter(
+        (x) => typeof x.source === 'string' && (x.source.startsWith('hf:') || x.source.startsWith('civitai:')) && !requestHoldsKey(x.source, secrets)
+      )
       if (remote.length) {
         const stored = this.storedKeysMasker()
         // Once the lookup has run, its own credentials are hidden too (the exact values it was given).
@@ -1342,7 +1965,7 @@ export class QuantService extends EventEmitter {
             }
           }
         } catch (e) {
-          // Exit code only: stderr is never shown.
+          // Exit code only: its output is never shown.
           addClean('info', 'source-unchecked', `The Hugging Face and Civitai sources could not be checked now (${one((e as Error).message)}); they are checked again before renting.`)
         }
       }
@@ -1365,10 +1988,66 @@ export class QuantService extends EventEmitter {
             extraFiles: resolved,
             inputFiles: wf.inputFiles,
             ...(customNodePacks.length ? { customNodePacks } : {}),
-            systemdRun: false,
             uploadBytes
           }
     return { check: { issues, extraFiles: wf.extraFiles, workflowWarnings: wf.workflowWarnings, runs, uploadBytes }, prep }
+  }
+
+  /** Node pack lists of the form's checks, and runs still going (`at` null); see nodePacksOf. */
+  private readonly nodePacks = new Map<string, { at: number | null; run: Promise<NodePacksResult> }>()
+
+  /**
+   * The custom node packs this workflow uses. A run loads all of the user's custom nodes and depends only on the node
+   * types, so the checks of the form share a run and use a good answer again for a minute. `fresh` always runs, and its
+   * answer replaces the kept one: the next check then shows the packs (and their confirm code) as they are now. An
+   * answer that blocks the rental (a failure, a missing node, a bad or too large pack) is not kept: a repair shows at once.
+   */
+  private nodePacksOf(s: OwnServerSettings, comfyRoot: string, workflow: Record<string, unknown>, manifest: EngineManifest, fresh: boolean): Promise<NodePacksResult> {
+    const types = [...new Set(Object.values(workflow).map((n) => String((n as { class_type?: unknown } | null)?.class_type)))].sort()
+    const key = JSON.stringify([win32.resolve(comfyRoot), pythonOf(s), types, manifestDigest(manifest)])
+    const hit = fresh ? undefined : this.nodePacks.get(key)
+    if (hit) {
+      const age = hit.at === null ? 0 : this.now() - hit.at
+      if (age >= 0 && age < NODE_PACKS_MS) return hit.run
+    }
+    const entry: { at: number | null; run: Promise<NodePacksResult> } = { at: null, run: this.runNodePacks(s, comfyRoot, workflow) }
+    this.nodePacks.delete(key)
+    this.nodePacks.set(key, entry)
+    for (const k of this.nodePacks.keys()) {
+      if (this.nodePacks.size <= NODE_PACKS_KEPT) break
+      this.nodePacks.delete(k)
+    }
+    const drop = (): void => {
+      if (this.nodePacks.get(key) === entry) this.nodePacks.delete(key)
+    }
+    entry.run.then((r) => {
+      entry.at = this.now()
+      if (r.missing.length || r.packs.some((p) => p.problem) || r.packs.reduce((sum, p) => sum + p.bytes, 0) > NODE_PACKS_MAX_BYTES) drop()
+    }, drop)
+    return entry.run
+  }
+
+  /** Runs `mqo node-packs` once, in a folder of its own that is removed again. */
+  private async runNodePacks(s: OwnServerSettings, comfyRoot: string, workflow: Record<string, unknown>): Promise<NodePacksResult> {
+    const scratchDir = await this.makeRunDirWin(s, `packs-${this.newJobId()}`.slice(0, 64))
+    try {
+      const workflowFile = win32.join(scratchDir, 'workflow.json')
+      await writeFileAtomic(workflowFile, `${JSON.stringify(workflow, null, 2)}\n`)
+      // No key goes along: this loads the user's own custom nodes.
+      const r = await this.online(s, { command: 'node-packs', args: ['node-packs', '--comfy-root', comfyRoot, '--workflow', workflowFile], cwd: scratchDir, keys: {}, timeoutMs: 120000 })
+      // Not its output: a custom node's own error text could hold its own API key, which no masker knows.
+      if (r.code !== 0) throw new Error(`mqo node-packs stopped with exit code ${r.code ?? 'unknown (it did not answer in time)'} while loading your custom nodes.`)
+      return parseNodePacks(r.stdout)
+    } finally {
+      await this.dropOwnFolder(s, scratchDir)
+    }
+  }
+
+  /** Why nothing may be rented or priced now: without the list of ignored machines one of them could be picked. */
+  private listProblem(lists: MachineLists): string | null {
+    if (!lists.error) return null
+    const why = lists.error.replace(/^The vast\.ai machine list could not be read:\s*/, '').replace(/\.$/, '')
+    return `The list of ignored machines could not be read, so nothing was rented (an ignored machine could be picked). Repair or remove the file ${ignoredFilePath()} and try again. (${why})`
   }
 
   /** Ignored and favorite vast.ai machine ids from one fresh read (the lists are shared with the other RulZ apps). */
@@ -1380,16 +2059,16 @@ export class QuantService extends EventEmitter {
   }
 
   /** Reads the keys once and checks the app SSH key against the vast.ai key just read; returns those keys. */
-  private async keysForRental(req: QuantMeasureRequest, s: OwnServerSettings): Promise<Record<QuantKeyName, string | null>> {
+  private async keysForRental(req: QuantMeasureRequest): Promise<Record<QuantKeyName, string | null>> {
     let read: ReturnType<QuantService['rentalRead']> | null = null
     try {
       read = this.rentalRead()
     } catch (e) {
-      if ((e as Error).message !== 'Set the vast.ai API key first.') throw e
+      if ((e as Error).message !== NO_VAST_KEY) throw e
     }
     if (!read) throw new Error(NO_KEY_OR_SSH)
     this.assertNoKeyInRequest(req, Object.values(read.keys))
-    await this.assertSshKeyOnVast(read.keys.VAST_API_KEY as string, s)
+    await this.assertSshKeyOnVast(read.keys.VAST_API_KEY as string)
     return read.keys
   }
 
@@ -1398,10 +2077,13 @@ export class QuantService extends EventEmitter {
     if (requestHoldsKey(req, secrets)) throw new Error(KEY_IN_REQUEST)
   }
 
-  /** A rental that cannot log in over SSH only spends money: the app key must be on the account of this vast.ai key. */
-  private async assertSshKeyOnVast(vastKey: string, s: OwnServerSettings): Promise<void> {
-    const appSsh = await this.sshKey(false, s)
-    if (!vastKey || !appSsh.exists || !appSsh.publicKey) throw new Error(NO_KEY_OR_SSH)
+  /** A rental that cannot log in over SSH only spends money: Windows' ssh must accept the app key, and it must be on the
+   *  account of this vast.ai key. */
+  private async assertSshKeyOnVast(vastKey: string): Promise<void> {
+    const appSsh = await this.sshKey()
+    if (!vastKey || !this.d.sshKeys || !appSsh.exists || !appSsh.publicKey) throw new Error(NO_KEY_OR_SSH)
+    const problem = await this.d.sshKeys.problem()
+    if (problem) throw new Error(problem)
     if (!(await vastHasSshKey(appSsh.publicKey, vastKey, this.d.http ?? defaultHttp))) {
       throw new Error('The app SSH key is not on your vast.ai account yet, so a rented machine could not be reached. Add it in Settings, Cloud keys, then check the price again.')
     }
@@ -1412,20 +2094,44 @@ export class QuantService extends EventEmitter {
     if (!raw || typeof raw !== 'object' || raw.target !== 'vast') throw new Error('The dry run is for a measurement on vast.ai.')
     const req = normalized(raw)
     if (this.disposed) throw new Error('The app is closing.')
-    const { check, prep } = await this.checkInternal(req, true)
+    const { check, prep } = await this.checkInternal(req, true, true)
     const blocks = check.issues.filter((i) => i.level === 'block')
     if (blocks.length) throw new Error(blocks.map((i) => i.message).join(' '))
     if (!prep) throw new Error('The measurement cannot be planned.')
     // A rental that cannot log in over SSH only spends money: the app key must be on the vast.ai account first.
     // One read of the keys serves the SSH check and the run below: the key that was checked is the key that is used.
-    // The same settings snapshot serves the SSH check and the run (the distribution cannot change in between).
     const s = structuredClone(prep.settings)
-    const keys = await this.keysForRental(req, s)
+    const keys = await this.keysForRental(req)
     const mask = makeMasker(Object.values(keys))
-    const { dir: installDir } = await this.ensureInstalled(s.distro)
-    const runDir = await this.makeRunDir(s, `dry-${this.newJobId()}`.slice(0, 64))
+    await this.ensureEngine()
     const lists = this.machineLists()
-    const jobJson = buildJobJson(
+    const unlisted = this.listProblem(lists)
+    if (unlisted) throw new Error(unlisted)
+    const runDir = await this.makeRunDirWin(s, `dry-${this.newJobId()}`.slice(0, 64))
+    let r: EngineOutcome
+    try {
+      const jobJson = this.vastJobJson(req, prep, s, runDir, lists, null)
+      await writeFileAtomic(win32.join(runDir, 'workflow.json'), `${JSON.stringify(prep.workflow, null, 2)}\n`)
+      await writeFileAtomic(win32.join(runDir, 'job.json'), `${JSON.stringify(jobJson, null, 2)}\n`)
+      // "dry-run", not "run": it loads no model here, so no memory guard is expected.
+      r = await this.online(s, { command: 'dry-run', args: ['run', 'job.json', '--dry-run'], cwd: runDir, keys, timeoutMs: 180000 })
+    } finally {
+      await this.dropOwnFolder(s, runDir)
+    }
+    for (const line of r.stdout.split(/\r?\n/)) {
+      const offer = line.startsWith('Offer ') ? parseVastOffer(line) : null
+      if (offer) return offer
+    }
+    const said = r.lines.join('\n')
+    if (/No matching Vast offer/.test(said)) throw new Error('No vast.ai offer matches these settings now (GPU, price, memory, disk, countries). Change them or try again later.')
+    const allIgnored = /Every matching Vast offer \((\d+)\) is on a machine on your ignored list/.exec(said)
+    if (allIgnored) throw new Error(`Every vast.ai offer that matches these settings (${allIgnored[1]}) is on a machine on your ignored list. Un-ignore a machine in Settings, Ignored vast.ai machines, or change the settings.`)
+    throw new Error(mask(`No offer was found: ${engineQuickFailure(r.code, r.lines)}`))
+  }
+
+  /** job.json of a price check (no label) or a rental (its label). */
+  private vastJobJson(req: QuantMeasureRequest, prep: MeasurePrep, s: OwnServerSettings, runDir: string, lists: MachineLists, label: string | null): Record<string, unknown> {
+    return buildJobJson(
       req,
       {
         name: measureJobName(vastSourceName(req)),
@@ -1434,6 +2140,7 @@ export class QuantService extends EventEmitter {
         extraFiles: prep.extraFiles,
         inputFiles: prep.inputFiles,
         customNodePacks: prep.customNodePacks,
+        vastLabel: label,
         runDir,
         comfyRoot: ''
       },
@@ -1441,241 +2148,549 @@ export class QuantService extends EventEmitter {
       lists.ignored,
       lists.favorites
     )
-    await this.writeText(s.distro, `${runDir}/workflow.json`, `${JSON.stringify(prep.workflow, null, 2)}\n`)
-    await this.writeText(s.distro, `${runDir}/job.json`, `${JSON.stringify(jobJson, null, 2)}\n`)
-    const r = await this.d.wsl.run(s.distro, buildVastScript(s, { cwd: runDir, installDir, dryRun: true }), { ...rentalEnv(keys), timeoutMs: 180000 })
-    const stdout = mask(r.stdout)
-    const stderr = mask(r.stderr)
-    // The machine-list read error is not lost when the price check finds nothing: it goes into the message too.
-    const listNote = lists.error ? ` ${lists.error.replace(/\.$/, '')}. This check ignored your favorite and ignored machines.` : ''
-    for (const line of stdout.split(/\r?\n/)) {
-      const offer = line.startsWith('Offer ') ? parseVastOffer(line) : null
-      if (offer) return lists.error ? { ...offer, machineListError: lists.error } : offer
-    }
-    if (/No matching Vast offer/.test(stderr)) throw new Error('No vast.ai offer matches these settings now (GPU, price, memory, disk, countries). Change them or try again later.' + listNote)
-    const allIgnored = /Every matching Vast offer \((\d+)\) is on a machine on your ignored list/.exec(stderr)
-    if (allIgnored) throw new Error(`Every vast.ai offer that matches these settings (${allIgnored[1]}) is on a machine on your ignored list. Un-ignore a machine in Settings, Ignored vast.ai machines, or change the settings.`)
-    const err = /RULZ_ERR=([^\r\n]*)/.exec(stdout)?.[1]
-    throw new Error(mask(err ?? `No offer was found: ${quickFailure(r.code, stderr, stdout)}`) + listNote)
   }
 
   // ---- keys and the app SSH key ----
 
-  private async sshKey(create: boolean, s: OwnServerSettings = this.d.settings()): Promise<QuantKeysStatus['sshKey']> {
-    const r = await this.d.wsl.run(s.distro, buildSshKeyScript(create), { timeoutMs: 60000 })
-    const k = parseSshKey(r.stdout)
-    if (create && (k.error || !k.exists)) throw new Error(k.error ?? `The SSH key was not made: ${r.stderr.trim() || 'WSL did not answer'}`)
-    return { exists: k.exists, publicKey: k.publicKey, fingerprint: k.fingerprint }
+  private async sshKey(): Promise<QuantKeysStatus['sshKey']> {
+    const none = { exists: false, publicKey: null, fingerprint: null }
+    return this.d.sshKeys ? this.d.sshKeys.status().catch(() => none) : none
   }
 
   /** Which keys are set (never their values) and the app SSH key. */
   async keysStatus(): Promise<QuantKeysStatus> {
-    const st = this.keysApi().status()
-    try {
-      st.sshKey = await this.sshKey(false)
-    } catch {
-      st.sshKey = { exists: false, publicKey: null, fingerprint: null }
-    }
-    return st
+    return { ...this.keysApi().status(), sshKey: await this.sshKey() }
   }
 
+  /** Makes the app SSH key (on the user's click); an existing one stays as it is. */
   async createSshKey(): Promise<QuantKeysStatus> {
-    const sshKey = await this.sshKey(true)
+    if (!this.d.sshKeys) throw new Error('The app SSH key is not available.')
+    const sshKey = await this.d.sshKeys.create()
     return { ...this.keysApi().status(), sshKey }
   }
 
   /** Adds the app SSH public key to the vast.ai account (on the user's click); nothing when it is listed already. */
   async addSshKeyToVast(): Promise<QuantKeysStatus> {
     const apiKey = this.keysApi().get('VAST_API_KEY')
-    if (!apiKey) throw new Error('Set the vast.ai API key first.')
-    const sshKey = await this.sshKey(false)
+    if (!apiKey) throw new Error(NO_VAST_KEY)
+    const sshKey = await this.sshKey()
     if (!sshKey.exists || !sshKey.publicKey) throw new Error('Make the app SSH key first.')
     await addSshKeyToVast(sshKey.publicKey, apiKey, this.d.http ?? defaultHttp)
     return { ...this.keysApi().status(), sshKey }
   }
 
-  // ---- rental checks ----
+  // ---- rental records and checks (rentals.ts) ----
 
-  /** Runs mqo's own label lookup for run folders and labels; rows per marker / label. */
-  private async askRentals(q: { dirs: string[]; labels: string[]; always: boolean }, runKey?: string): Promise<ReturnType<typeof parseRentalCheck>> {
-    const s = this.d.settings()
-    // A run asks with the key it rented with (the stored one may have changed meanwhile).
-    const key = runKey || this.rentalKeys().VAST_API_KEY
-    if (!key) throw new Error('Set the vast.ai API key first.')
-    // Label and error text can come from files the remote run wrote. Hide every stored key, not only the vast key
-    // this call used (a changed key, or HF_TOKEN echoed in an error, must not land in the job).
-    const mask = makeMasker([key, ...this.readSecrets()])
-    const { dir } = await this.ensureInstalled(s.distro)
-    const r = await this.d.wsl.run(s.distro, buildRentalCheckScript(s, dir, q), { ...rentalEnv({ VAST_API_KEY: key }), timeoutMs: 300000 })
-    // Mask text fields after parsing. Masking the whole line first would drop a row that merely quoted a key.
-    // A check that ended early (a cut-off ssh, a killed script) shows only some rows: that is not an answer.
-    if (!rentalCheckComplete(r.stdout)) {
-      throw new Error(mask(`vast.ai could not be asked fully (${r.stderr.trim().split(/\r?\n/).pop() || `exit code ${r.code}`}).`))
-    }
-    const rows = parseRentalCheck(r.stdout).map((row) => maskRentalFields(row, mask))
-    if (!rows.length && r.code !== 0) throw new Error(mask(`vast.ai could not be asked: ${r.stderr.trim().split(/\r?\n/).slice(-3).join(' ') || 'WSL did not answer'}`))
-    return rows
+  private ledger: RentalLedger | null = null
+  /** What vast.ai said in this session about each open rental. */
+  private readonly verdicts = new Map<string, { v: RentalVerdict; at: number }>()
+  private strangers: QuantRentalStranger[] = []
+  /** The rental whose run is starting or going now: its machine is the engine's business, never this service's. */
+  private currentRental: string | null = null
+  /** Why the last check got no (whole) answer. */
+  private checkError: string | null = null
+  /** Records whose last change could not be saved (by id), as sentences for the page; tried again at the next check. */
+  private readonly unsaved = new Map<string, string>()
+  private checkedAt: number | null = null
+  private checking = 0
+  private checkChain: Promise<unknown> = Promise.resolve()
+  private openCheck: Promise<void> | null = null
+  private awake = false
+  /** Rentals whose run, or the checks right after it, are going: Windows is kept awake for these only. */
+  private readonly watched = new Set<string>()
+  private readonly destroying = new Set<string>()
+
+  /** The records, read from disk once. Throws when there is no folder for them or it cannot be read. */
+  private async records(): Promise<RentalLedger> {
+    if (!this.d.rentalsDir) throw new Error(NO_RECORDS)
+    this.ledger ??= new RentalLedger(this.d.rentalsDir, this.d.writeRental)
+    await this.ledger.load()
+    this.syncAwake()
+    return this.ledger
   }
 
-  private rentalMessage(destroyed: boolean | null, label: string | null, alive: number[] | null): string {
-    if (destroyed === true) return 'vast.ai lists no machine of this run any more: the rental is destroyed.'
-    if (destroyed === null) return 'Nothing was rented for this run.'
-    if (alive && alive.length) return `vast.ai still lists instance ${alive.join(', ')}${label ? ` (${label})` : ''}. Destroy it in the vast.ai console now: ${VAST_CONSOLE}`
-    return `The destroy could not be confirmed${label ? ` for ${label}` : ''}. Check the vast.ai console now: ${VAST_CONSOLE}`
+  private syncAwake(): void {
+    const on = [...this.watched].some((id) => this.rentalRunning(id) || this.ledger?.get(id)?.state === 'open')
+    if (on === this.awake) return
+    this.awake = on
+    try {
+      this.d.keepAwake?.(on)
+    } catch {
+      // Staying awake is a help, not a condition.
+    }
+  }
+
+  private rentalsChanged(): void {
+    this.syncAwake()
+    this.emit('rentals', this.rentalsNow())
+  }
+
+  /** Changes a record; the change counts in this session also when the disk refuses it, and the page then says so.
+   *  `trouble`: what to say instead of the usual sentence. */
+  private async saveRental(id: string, patch: Parameters<RentalLedger['update']>[1], trouble?: string): Promise<boolean> {
+    try {
+      await this.ledger?.update(id, patch)
+      this.unsaved.delete(id)
+      return true
+    } catch (e) {
+      const why = (e as Error).message
+      if (trouble || !this.unsaved.has(id)) {
+        this.unsaved.set(id, `${trouble ?? 'A change to the record of a rented machine could not be saved'} (${why}). It is tried again at the next check. If the app closes before that, look at the vast.ai console: ${VAST_CONSOLE}`)
+      }
+      return false
+    } finally {
+      this.rentalsChanged()
+    }
+  }
+
+  /** Refuses a start whose machine could not be recorded or looked for afterwards. */
+  private async assertRentalsWork(): Promise<void> {
+    await this.records()
+    const script = win32.join(this.helpersDir(), RENTAL_CHECK)
+    const there = await (this.d.hasRentalCheck ?? (async (p: string) => (await stat(p).catch(() => null))?.isFile() ?? false))(script)
+    if (!there) throw new Error(`The engine's Windows helper ${RENTAL_CHECK} is missing from this app (${script}), so nothing was rented. Reinstall the app.`)
+  }
+
+  /** Writes the record of a run that is about to start. Resolves only when it is on the disk; a failure refuses the start. */
+  private async recordStart(a: Active, req: QuantMeasureRequest, account: string | null): Promise<void> {
+    const v = a.measure?.vast as VastRun
+    const ledger = await this.records()
+    this.currentRental = a.job.id
+    try {
+      await ledger.create({
+        version: 1,
+        id: a.job.id,
+        label: v.label,
+        startedAt: this.now(),
+        runDir: a.job.runDir as string,
+        name: a.mask(baseName(vastSourceName(req))),
+        capUsd: req.vast?.maxTotalUsd ?? 0,
+        maxHours: req.vast?.maxHours ?? 0,
+        offer: null,
+        account,
+        instances: [],
+        state: 'open',
+        closedAt: null,
+        seenAlive: null
+      })
+    } catch (e) {
+      throw new Error(`The record of this rental could not be written (${(e as Error).message}), so nothing was rented: without it a machine could be left running unseen.`)
+    }
+    this.watched.add(a.job.id)
+    this.syncAwake()
+  }
+
+  /** The run and the checks after it are over: whatever is still open is on the page, and Windows may sleep. */
+  private unwatch(id: string): void {
+    this.watched.delete(id)
+    this.syncAwake()
+  }
+
+  private rentalRunning(id: string): boolean {
+    return this.currentRental === id
+  }
+
+  /** Every open rental and unknown machine, as this app knows them now (quant:rentals). Asks nobody. */
+  async rentals(): Promise<QuantRentals> {
+    if (this.d.rentalsDir) await this.records().catch(() => undefined)
+    return this.rentalsNow()
+  }
+
+  private rentalsNow(): QuantRentals {
+    const entries = this.ledger?.all() ?? []
+    const labels = new Set(entries.map((e) => e.label))
+    const problems = this.ledger?.problems().map((p) => `${p} Check the vast.ai console: ${VAST_CONSOLE}`) ?? []
+    problems.push(...this.unsaved.values(), ...(this.checkError ? [this.checkError] : []))
+    return {
+      open: entries
+        .filter((e) => e.state === 'open')
+        .sort((x, y) => y.startedAt - x.startedAt)
+        .map((e) => this.openRental(e)),
+      strangers: this.strangers.filter((s) => !labels.has(s.label)).map((s) => ({ ...s })),
+      problems,
+      checking: this.checking > 0,
+      checkedAt: this.checkedAt
+    }
+  }
+
+  private openRental(e: RentalEntry): QuantOpenRental {
+    const running = this.rentalRunning(e.id)
+    const found = running ? undefined : this.verdicts.get(e.id)
+    let seen: { v: Exclude<RentalVerdict, { state: 'gone' }>; at: number | null } | null = found && found.v.state !== 'gone' ? { v: found.v, at: found.at } : null
+    // Not asked in this session yet, but it was seen alive in an earlier one.
+    if (!seen && !running && e.seenAlive) seen = { v: { state: 'alive', machines: e.seenAlive.machines, lastSeen: e.seenAlive.at }, at: null }
+    const state = running ? 'running' : (seen?.v.state ?? 'unchecked')
+    const dph = e.offer?.dph ?? null
+    let text = `It has not been checked in this session whether this machine is gone (${e.label}). Check it now, or look at the vast.ai console: ${VAST_CONSOLE}`
+    if (seen) text = rentalText(seen.v, e.label, seen.at !== null)
+    if (running) {
+      text = this.active?.cancelled
+        ? 'The run is being stopped. Its machine is destroyed before the run ends.'
+        : 'Rented for the measurement that is going now. The machine is destroyed when the run ends.'
+    }
+    return {
+      id: e.id,
+      label: e.label,
+      name: e.name,
+      startedAt: e.startedAt,
+      state,
+      text,
+      machines: seen?.v.state === 'alive' ? seen.v.machines.map((m) => ({ ...m, dph: m.dph ?? dph })) : e.instances.map((id) => ({ id, status: null, dph })),
+      gpuName: e.offer?.gpuName ?? null,
+      dph,
+      capUsd: e.capUsd,
+      maxHours: e.maxHours,
+      checkedAt: seen?.at ?? null,
+      canDestroy: state === 'alive' && !this.destroying.has(e.id),
+      canDismiss: state === 'unknown'
+    }
+  }
+
+  /** What the engine wrote about a finished rental into its run folder (remote_run.json), when it is about this label. */
+  private async remoteRun(runDir: string, label: string): Promise<{ instance: number | null; cost: number | null } | null> {
+    try {
+      const o = JSON.parse(await this.readLocalText(win32.join(runDir, 'remote_run.json'), 1024 * 1024)) as { label?: unknown; instance_id?: unknown; cost_usd?: unknown } | null
+      if (!o || o.label !== label) return null
+      return {
+        instance: typeof o.instance_id === 'number' && Number.isSafeInteger(o.instance_id) && o.instance_id > 0 ? o.instance_id : null,
+        cost: typeof o.cost_usd === 'number' && Number.isFinite(o.cost_usd) ? o.cost_usd : null
+      }
+    } catch {
+      return null
+    }
+  }
+
+  /** Runs rental_check.py --request. Throws a plain sentence (never its output) when it gave no readable answer. */
+  private async askRentals(key: string, entries: Array<Pick<RentalEntry, 'id' | 'label' | 'instances'>>, whileClosing: boolean): Promise<RentalAnswer> {
+    await this.ensureEngine()
+    // Labels and numbers only. In a temp folder of its own: a check must also work when the ledger cannot be written.
+    const dir = await mkdtemp(win32.join(this.d.tempDir ?? tmpdir(), 'rulz-rental-check-'))
+    const file = win32.join(dir, 'request.json')
+    try {
+      await writeFile(file, `${JSON.stringify({ entries: entries.map(({ id, label, instances }) => ({ id, label, instances })), namespace: RENTAL_NAMESPACE })}\n`, 'utf8')
+      const r = await this.online(this.d.settings(), {
+        command: 'rental-check',
+        script: RENTAL_CHECK,
+        args: ['--request', file],
+        cwd: dir,
+        keys: { VAST_API_KEY: key },
+        timeoutMs: RENTAL_CHECK_MS,
+        whileClosing
+      })
+      const answer = r.code === 0 ? parseRentals(r.stdout) : null
+      if (!answer) throw new Error(r.timedOut || r.code === null ? 'the check did not end in time' : `the check stopped with exit code ${r.code} or gave no readable answer`)
+      return answer
+    } finally {
+      await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => undefined)
+    }
+  }
+
+  /**
+   * Asks vast.ai about every open rental that is not running, and looks for machines of closed and unknown ones. Checks run
+   * one after another. `key`: the key a run rented with (the stored one may have changed since); `own`: that run, which
+   * is asked about with its own key; `also`: a dismissed rental to look up again; `closing`: goes on
+   * while the app closes (the look right after a run, which dispose() waits for); `quiet`: a look nobody waits for while
+   * nothing is open, so one without an answer is no problem to show.
+   */
+  private checkRentalsNow(o: { key?: string; own?: string; also?: string; closing?: boolean; quiet?: boolean } = {}): Promise<void> {
+    const p = this.checkChain.then(() => this.checkOnce(o))
+    this.checkChain = p.catch(() => undefined)
+    return p
+  }
+
+  private async checkOnce(o: { key?: string; own?: string; also?: string; closing?: boolean; quiet?: boolean }): Promise<void> {
+    const ledger = await this.records()
+    this.checking++
+    this.rentalsChanged()
+    try {
+      for (const id of await ledger.saveAgain()) this.unsaved.delete(id)
+      const wanted = (e: RentalEntry): boolean => !this.rentalRunning(e.id) && (e.state === 'open' || (e.state === 'dismissed' && e.id === o.also))
+      for (const e of ledger.all().filter(wanted)) {
+        const id = (await this.remoteRun(e.runDir, e.label))?.instance
+        if (id) await this.saveRental(e.id, { addInstances: [id] })
+      }
+      const entries = ledger.all()
+      const asked = new Set(entries.filter(wanted).map((e) => e.id))
+      let answer: RentalAnswer | null = null
+      let error: string | null = null
+      const mask = makeMasker([o.key ?? null, ...this.readSecrets()])
+      try {
+        const key = o.key || this.rentalKeys().VAST_API_KEY
+        if (!key) throw new Error(NO_VAST_KEY)
+        // Closed rentals go along by label only: a machine of one that turns up again must be seen.
+        answer = await this.askRentals(key, entries.map((e) => (asked.has(e.id) ? e : { ...e, instances: [] })), !!o.closing)
+        if (!answer.complete) error = answer.error ?? 'vast.ai did not send the whole list of machines'
+      } catch (e) {
+        error = (e as Error).message
+      }
+      const short = error?.replace(/\s+/g, ' ').replace(/\.$/, '').slice(0, 300)
+      const unseen = o.quiet && !ledger.problems().length && !ledger.all().some((e) => e.state === 'open')
+      this.checkError = error === null || unseen ? null : mask(`Open rentals could not be checked fully (${short}). Check again, or look at the vast.ai console: ${VAST_CONSOLE}`)
+      const at = this.now()
+      if (answer) {
+        this.checkedAt = at
+        // A partial list may leave out a machine seen before: it stays named until a whole list says otherwise.
+        const seen = answer.strangers.map((s) => ({ ...s, label: mask(s.label), status: s.status === null ? null : mask(s.status) }))
+        this.strangers = answer.complete ? seen : [...seen, ...this.strangers.filter((s) => !seen.some((x) => x.id === s.id))]
+      }
+      for (const { id, state } of entries) {
+        if (this.rentalRunning(id)) continue
+        const listed = answer?.entries.get(id)?.listed.map((m) => m.id) ?? []
+        if (!asked.has(id) && !listed.length) continue
+        const own = id === o.own
+        if (own && ledger.get(id)?.account === null && answer?.account) await this.saveRental(id, { account: answer.account })
+        const now = ledger.get(id)
+        if (!now || now.state !== state) continue // closed while the question was out
+        const raw = rentalVerdict(now, answer, own)
+        if (raw.state === 'alive') raw.machines = raw.machines.map((m) => ({ ...m, status: m.status === null ? null : mask(m.status) }))
+        const v = keepAlive(now, raw, answer, own)
+        // The key of one run may be of another account than the other rentals: what it cannot tell about them is no news.
+        if (o.own && !own && raw.state === 'unknown') continue
+        if (state === 'dismissed' && v.state === 'unknown') continue // the owner's word stands until vast.ai says more
+        this.verdicts.set(id, { v, at })
+        if (v.state === 'gone') await this.saveRental(id, { state: 'gone', closedAt: at, seenAlive: null })
+        else {
+          const seenAlive = v.state === 'alive' ? { at: v.lastSeen ?? at, machines: v.machines } : null
+          const back = state !== 'open' ? `A machine of a rental that was closed is there again (${now.label}), and its record could not be opened again` : undefined
+          await this.saveRental(id, { state: 'open', closedAt: null, addInstances: listed, seenAlive }, back)
+        }
+        if (!own) await this.noteOnJob(id, v)
+      }
+    } finally {
+      this.checking--
+      this.rentalsChanged()
+    }
+  }
+
+  /** Puts a verdict on the measurement it belongs to. */
+  private noteOnJob(id: string, v: RentalVerdict): Promise<void> {
+    return this.settleJob(id, (job, label) => {
+      const error = v.state === 'gone' ? withoutDestroyNote(job.error) : withDestroyNote(job.error, `${NOT_DESTROYED} ${rentalText(v, label)}`)
+      return { destroyed: v.state === 'gone', error: !error && job.status === 'error' ? 'The rented machine is confirmed destroyed now.' : error }
+    })
+  }
+
+  /** Changes what a measurement (one of this session, or a stored one in History) says about its rental, and tells the page
+   *  and History when that is news. The machine's number, its label and the cost stay. */
+  private async settleJob(id: string, change: (job: QuantMeasureJob, label: string | null) => { destroyed: boolean | null; error: string | null }): Promise<void> {
+    const session = this.jobs_.find((j): j is QuantMeasureJob => j.kind === 'measure' && j.id === id) ?? null
+    const job = session ?? (await this.d.historyJob?.(id).catch(() => null)) ?? null
+    if (!job || job.status === 'running' || job.request?.target !== 'vast') return
+    const entry = this.ledger?.get(id)
+    const rental = { ...emptyRental(), ...(job.rental ?? {}) }
+    rental.label = rental.label ?? entry?.label ?? null
+    rental.instanceId = rental.instanceId ?? entry?.instances[0] ?? null
+    const { destroyed, error } = change(job, rental.label)
+    rental.destroyed = destroyed
+    if (error === job.error && JSON.stringify(rental) === JSON.stringify(job.rental ?? null)) return
+    if (session) Object.assign(session, { rental, error })
+    this.emit('measureJob', structuredClone({ ...job, rental, error }))
+  }
+
+  /** Asks vast.ai about every open rental now (quant:checkRentals). */
+  async checkRentals(): Promise<QuantRentals> {
+    await this.checkRentalsNow()
+    return this.rentalsNow()
   }
 
   /** Asks vast.ai whether the rental of a measurement (this or an earlier session) is gone; updates the job. */
   async checkRental(jobId: string): Promise<QuantRentalCheck> {
     if (typeof jobId !== 'string' || !ID_RULE.test(jobId)) throw new Error('That measurement is not known.')
-    let job: QuantMeasureJob | null = this.jobs_.find((j): j is QuantMeasureJob => j.kind === 'measure' && j.id === jobId) ?? null
-    const own = !!job
-    if (job && job.status === 'running') throw new Error('The measurement is still running; its rental is watched until it ends.')
-    if (!job) job = (await this.d.historyJob?.(jobId)) ?? null
-    if (!job || job.request?.target !== 'vast') throw new Error('That measurement has no rental of this app.')
-    if (!job.runDir || !isRunDir(job.runDir)) {
-      throw new Error(`This measurement has no run folder, so its rental cannot be checked here. Check the vast.ai console now: ${VAST_CONSOLE}`)
+    const ledger = await this.records()
+    if (this.rentalRunning(jobId)) throw new Error('The measurement is still running; its rental is watched until it ends.')
+    if (!ledger.get(jobId)) {
+      const job = this.jobs_.find((j) => j.kind === 'measure' && j.id === jobId) ?? (await this.d.historyJob?.(jobId)) ?? null
+      if (!job || job.kind !== 'measure' || job.request?.target !== 'vast') throw new Error('That measurement has no rental of this app.')
+      throw new Error(`The app has no record of this rental (it ran with an earlier version), so it cannot be checked here. Check the vast.ai console now: ${VAST_CONSOLE}`)
     }
-    const rental = { ...emptyRental(), ...(job.rental ?? {}) }
-    let rows: ReturnType<typeof parseRentalCheck>
-    try {
-      rows = await this.askRentals({ dirs: [job.runDir], labels: rental.label ? [rental.label] : [], always: true })
-    } catch (e) {
-      return { jobId, label: rental.label, instances: null, destroyed: rental.destroyed, message: (e as Error).message }
+    await this.checkRentalsNow({ also: jobId })
+    const entry = ledger.get(jobId) as RentalEntry
+    const result = (destroyed: boolean | null, instances: number[] | null, message: string): QuantRentalCheck => ({ jobId, label: entry.label, instances, destroyed, message })
+    if (entry.state === 'gone') {
+      return entry.instances.length ? result(true, [], rentalText({ state: 'gone' }, entry.label)) : result(null, [], 'Nothing was rented for this run.')
     }
-    const v = rentalVerdict(rows, rental.instanceId !== null || rental.label !== null || rows.some((r) => r.run !== null || r.state === 'pending'))
-    rental.destroyed = v.destroyed
-    rental.label = rental.label ?? rows.find((r) => r.label)?.label ?? null
-    rental.instanceId = rental.instanceId ?? rows.find((r) => r.instance !== null)?.instance ?? null
-    const message = this.rentalMessage(v.destroyed, rental.label, v.alive)
-    let error = v.destroyed === false ? withDestroyNote(job.error, `${NOT_DESTROYED} ${message}`) : withoutDestroyNote(job.error)
-    if (!error && job.status === 'error') error = 'The rented machine is confirmed destroyed now.'
-    const updated: QuantMeasureJob = { ...job, rental, error }
-    if (own) Object.assign(job, { rental, error })
-    this.emit('measureJob', structuredClone(updated))
-    return { jobId, label: rental.label, instances: v.alive, destroyed: v.destroyed, message }
+    const seen = this.verdicts.get(jobId)?.v
+    if (entry.state === 'dismissed' || !seen || seen.state === 'gone') {
+      return result(null, null, `It is still not known whether the machine of this run is gone. You closed it after looking at the vast.ai console: ${VAST_CONSOLE}`)
+    }
+    const why = seen.state === 'unknown' && this.checkError ? ` ${this.checkError}` : ''
+    return result(false, seen.state === 'alive' ? seen.machines.map((m) => m.id) : null, `${rentalText(seen, entry.label)}${why}`)
   }
 
   /**
-   * App start: every run folder whose mqo marker does not say "destroyed" (and which this app has not already confirmed
-   * gone) is checked through the API. A rental that is confirmed gone updates its stored history entry. One that is
-   * not confirmed gone is listed in quant:measureJobs (its history entry, or a minimal job rebuilt from the folder)
-   * with rental.destroyed false, so the page can show it and ask again with quant:checkRental.
-   * A failed folder list is retried; it is never treated as "no open rentals".
+   * App start and after Windows woke up: checks the rentals that are still open. When vast.ai does not answer fully (the
+   * network is often not back yet) it is tried again with growing pauses; what is still not known then stays open and on
+   * the page. With no open one it looks once, for machines of closed records and ones without a record, but only for
+   * somebody who has rented with this app before and has a key. Everybody else is asked nothing, and no call is made.
    */
-  async checkEarlierRentals(): Promise<void> {
-    const listed = await this.listOpenRentalDirs()
-    // A failed scan still checks the folders it did list (one bad folder must not hide the others), and warns.
-    if (listed.failed !== null) this.warnRentalsUnchecked(listed.failed)
-    const running = this.active?.job.runDir ?? null
-    const dirs = listed.dirs.filter((d) => isRunDir(d) && d !== running)
-    if (!dirs.length) return
-    let rows: ReturnType<typeof parseRentalCheck> = []
-    let failure: string | null = null
-    try {
-      rows = await this.askRentals({ dirs, labels: [], always: false })
-    } catch (e) {
-      failure = (e as Error).message
-    }
-    for (const dir of dirs) {
-      const id = dir.split('/').pop() as string
-      const mine = rows.filter((x) => x.dir === dir)
-      const v = failure ? { destroyed: false, alive: null } : rentalVerdict(mine, true)
-      const known = this.jobs_.find((j): j is QuantMeasureJob => j.kind === 'measure' && j.id === id) ?? null
-      const stored = known ? null : ((await this.d.historyJob?.(id).catch(() => null)) ?? null)
-      const label = mine.find((x) => x.label)?.label ?? null
-      if (v.destroyed === true && !known && !stored) continue
-      const base: QuantMeasureJob = known ?? stored ?? {
-        id,
-        kind: 'measure',
-        request: { ...structuredClone(DEFAULT_MEASURE), source: '', workflowPath: '', device: { kind: 'cpu' }, target: 'vast', vast: null },
-        status: 'error',
-        stage: 'destroy',
-        createdAt: this.now(),
-        finishedAt: this.now(),
-        progress: null,
-        error: 'A vast.ai rental of an earlier session.',
-        runDir: dir,
-        captureBytes: null,
-        reportId: null
-      }
-      const rental = { ...emptyRental(), ...(base.rental ?? {}) }
-      rental.destroyed = v.destroyed
-      rental.label = rental.label ?? label
-      rental.instanceId = rental.instanceId ?? mine.find((x) => x.instance !== null)?.instance ?? null
-      const job: QuantMeasureJob = { ...base, rental }
-      if (v.destroyed !== true) {
-        const note = failure ? `its destroy could not be checked: ${failure}` : this.rentalMessage(v.destroyed, rental.label, v.alive)
-        job.error = withDestroyNote(job.error, `${NOT_DESTROYED} ${note}`)
-        if (!known) this.jobs_.push(job)
-      } else {
-        job.error = withoutDestroyNote(job.error)
-        if (!job.error && job.status === 'error') job.error = 'The rented machine is confirmed destroyed now.'
-      }
-      if (known) Object.assign(known, job)
-      this.emit('measureJob', structuredClone(job))
-    }
+  checkOpenRentals(): Promise<void> {
+    this.openCheck ??= this.checkOpenOnce().finally(() => {
+      this.openCheck = null
+    })
+    return this.openCheck
   }
 
-  /** The run folders the open-rentals script listed. Retries a throw, a non-zero exit, or an empty answer with a
-   *  non-zero exit. Only a zero exit is "this is the list" (an empty list included). */
-  private async listOpenRentalDirs(): Promise<{ dirs: string[]; failed: string | null }> {
-    const s = this.d.settings()
-    const wait = this.d.openRetryMs ?? 20000
-    let reason = 'WSL did not answer'
-    const partial = new Set<string>()
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      try {
-        const r = await this.d.wsl.run(s.distro, buildOpenRentalsScript(), { timeoutMs: 60000 })
-        if (r.code === 0) return { dirs: parseOpenRentals(r.stdout), failed: null }
-        for (const d of parseOpenRentals(r.stdout)) partial.add(d)
-        const err = `${r.stderr}\n${r.stdout.split(/\r?\n/).filter((line) => line.startsWith('RULZ_SCANERR|')).join(' ')}`.trim().split(/\r?\n/).filter(Boolean).slice(-3).join(' ')
-        reason = err || (r.code === null ? 'WSL did not answer' : `the check stopped (code ${r.code})`)
-      } catch (e) {
-        reason = (e as Error).message || 'WSL did not answer'
-      }
-      if (attempt < 3 && wait > 0) await new Promise((resolve) => setTimeout(resolve, wait))
-    }
-    return { dirs: [...partial], failed: reason }
-  }
-
-  /** One error job when app start could not list earlier rentals. No run folder: checkRental refuses it. */
-  private warnRentalsUnchecked(detail: string): void {
-    let text = 'WSL did not answer'
+  private async checkOpenOnce(): Promise<void> {
+    let ledger: RentalLedger
     try {
-      text = makeMasker(this.readSecrets())(detail).slice(0, 240)
+      ledger = await this.records()
     } catch {
-      text = 'WSL did not answer'
+      this.rentalsChanged() // the page shows why the records cannot be read
+      return
     }
-    const stamp = Math.trunc(this.now())
-    let id = `rental-check-${stamp}`
-    if (this.jobs_.some((j) => j.id === id)) id = `rental-check-${stamp}-b`
-    if (!ID_RULE.test(id)) id = `rental-check-${stamp.toString(36)}`.slice(0, 64)
-    const job: QuantMeasureJob = {
-      id,
-      kind: 'measure',
-      request: { ...structuredClone(DEFAULT_MEASURE), source: '', workflowPath: '', device: { kind: 'cpu' }, target: 'vast', vast: null },
-      status: 'error',
-      stage: 'destroy',
-      createdAt: this.now(),
-      finishedAt: this.now(),
-      progress: null,
-      error: `Earlier vast.ai rentals could not be checked (${text}). Check the vast.ai console now: ${VAST_CONSOLE}`,
-      runDir: null,
-      captureBytes: null,
-      reportId: null,
-      rental: { ...emptyRental(), destroyed: false }
+    if (ledger.problems().length) this.rentalsChanged()
+    const waiting = (): boolean => ledger.all().some((e) => e.state === 'open' && !this.rentalRunning(e.id))
+    if (!waiting()) {
+      if ((ledger.all().length || ledger.problems().length) && this.hasVastKey()) await this.checkRentalsNow({ quiet: true })
+      return
     }
-    this.jobs_.push(job)
-    this.emit('measureJob', structuredClone(job))
+    for (const pause of [0, ...(this.d.rentalRetryMs ?? RENTAL_RETRY_MS)]) {
+      if (pause) await this.pause(pause)
+      if (this.disposed || !waiting()) return
+      await this.checkRentalsNow()
+      if (this.checkError === null || !this.hasVastKey()) return
+    }
+  }
+
+  /** The owner closed a rental: looks at once and twice more in this session whether a machine of it turns up after all. */
+  private async lookAfterDismissal(id: string): Promise<void> {
+    for (const pause of [0, ...(this.d.dismissedRetryMs ?? DISMISSED_RETRY_MS)]) {
+      if (pause) await this.pause(pause)
+      if (this.disposed || this.ledger?.get(id)?.state !== 'dismissed' || !this.hasVastKey()) return
+      await this.checkRentalsNow({ also: id, quiet: true }).catch(() => undefined)
+    }
+  }
+
+  /** Pauses still running; dispose() ends them, so nothing holds the app. */
+  private readonly pauses = new Map<ReturnType<typeof setTimeout>, () => void>()
+
+  private pause(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.pauses.delete(timer)
+        resolve()
+      }, ms)
+      this.pauses.set(timer, resolve)
+    })
+  }
+
+  /**
+   * After a rental run whose machine is not known to be gone: looks again with growing pauses, with the key it rented with.
+   * The engine's backup may still be destroying it, vast.ai may answer only later, and a machine of a request without a
+   * clear answer can turn up late. Ends when the rental is closed; if it never is, it stays open and on the page.
+   */
+  private async followUp(id: string, key: string | undefined): Promise<void> {
+    try {
+      for (const pause of this.d.rentalRetryMs ?? RENTAL_RETRY_MS) {
+        await this.pause(pause)
+        if (this.disposed || this.ledger?.get(id)?.state !== 'open') return
+        await this.checkRentalsNow({ key, own: id }).catch(() => undefined)
+        const v = this.verdicts.get(id)?.v
+        if (v && !this.rentalRunning(id) && this.ledger?.get(id)?.state !== 'dismissed') await this.noteOnJob(id, v)
+      }
+    } finally {
+      this.unwatch(id)
+    }
+  }
+
+  private hasVastKey(): boolean {
+    try {
+      return !!this.rentalKeys().VAST_API_KEY
+    } catch {
+      return false
+    }
+  }
+
+  /** An open rental whose run is over, for a button of the page. */
+  private async settledRental(id: unknown): Promise<{ ledger: RentalLedger; entry: RentalEntry }> {
+    const ledger = await this.records()
+    const entry = typeof id === 'string' ? ledger.get(id) : null
+    if (!entry || entry.state !== 'open') throw new Error('That rental is not open any more.')
+    if (this.rentalRunning(entry.id)) throw new Error('The run of this rental is still going. Cancel the run: it destroys the machine itself.')
+    return { ledger, entry }
+  }
+
+  /** "Destroy it now" for one machine of one open rental, on the user's confirmed click (quant:destroyRental). */
+  async destroyRental(rentalId: string, instanceId: number): Promise<QuantRentalDestroy> {
+    const { ledger, entry } = await this.settledRental(rentalId)
+    if (typeof instanceId !== 'number' || !entry.instances.includes(instanceId)) throw new Error('That machine is not in the record of this rental, so the app does not destroy it.')
+    if (this.destroying.has(entry.id)) throw new Error('A machine of this rental is being destroyed already.')
+    const key = this.rentalKeys().VAST_API_KEY as string
+    const mask = makeMasker([key, ...this.readSecrets()])
+    this.destroying.add(entry.id)
+    this.checking++
+    this.rentalsChanged()
+    let error: string | null = null
+    try {
+      await this.ensureEngine()
+      // rental_check.py reads the machine first and goes on only when it has exactly this label.
+      const r = await this.online(this.d.settings(), {
+        command: 'rental-destroy',
+        script: RENTAL_CHECK,
+        args: ['--destroy', String(instanceId), '--label', entry.label],
+        cwd: this.d.tempDir ?? tmpdir(),
+        keys: { VAST_API_KEY: key },
+        timeoutMs: RENTAL_DESTROY_MS,
+        finishFirst: true
+      })
+      const said = r.code === 0 ? parseDestroy(r.stdout) : null
+      if (!said) error = 'the destroy request did not end in time or gave no readable answer'
+      else if (!said.ok) error = said.error ?? 'vast.ai did not confirm it'
+      else {
+        // vast.ai itself confirmed it for this very machine and label: an answer that ends "alive" for it.
+        const left = ledger.get(entry.id)?.seenAlive ?? null
+        const machines = left?.machines.filter((m) => m.id !== instanceId) ?? []
+        this.verdicts.delete(entry.id)
+        await this.saveRental(entry.id, { seenAlive: left && machines.length ? { at: left.at, machines } : null })
+      }
+    } catch (e) {
+      error = (e as Error).message
+    } finally {
+      this.checking--
+      this.destroying.delete(entry.id)
+      this.rentalsChanged()
+    }
+    // Whatever was answered: only a fresh look at the account says what is still there. While the app closes there is no
+    // time for one: vast.ai's confirmation to the script stands, and the record stays open for the next start.
+    const looked = !this.disposed
+    if (looked) await this.checkRentalsNow()
+    const gone = ledger.get(entry.id)?.state === 'gone'
+    const seen = this.verdicts.get(entry.id)?.v
+    const still = looked && seen?.state === 'alive' && seen.machines.some((m) => m.id === instanceId)
+    const ok = gone || (error === null && !still)
+    let message = `Instance ${instanceId} is destroyed.`
+    if (ok && looked && !gone && seen && seen.state !== 'gone') message += ` ${rentalText(seen, entry.label)}`
+    if (!ok) message = `Instance ${instanceId} is not confirmed destroyed${error ? ` (${error.replace(/\.$/, '')})` : ''}. Destroy it in the vast.ai console now: ${VAST_CONSOLE}`
+    return { ok, message: mask(message), rentals: this.rentalsNow() }
+  }
+
+  /** "I checked the vast.ai console": closes a rental whose state is unknown, never one whose machine is still
+   *  listed, and settles its measurement: not "not confirmed" any more, but checked by the owner. */
+  async dismissRental(rentalId: string): Promise<QuantRentals> {
+    const { entry } = await this.settledRental(rentalId)
+    const seen = this.verdicts.get(entry.id)?.v
+    if (seen?.state === 'alive' || entry.seenAlive) {
+      const now = seen?.state === 'alive' && seen.lastSeen === undefined
+      throw new Error(`vast.ai ${now ? 'still lists the machine of this rental' : 'still listed the machine of this rental when it last answered'}. Destroy it first.`)
+    }
+    if (seen?.state !== 'unknown') throw new Error('Check this rental first.')
+    const at = this.now()
+    await this.saveRental(entry.id, { state: 'dismissed', closedAt: at })
+    const d = new Date(at)
+    const day = [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, '0')).join('-')
+    await this.settleJob(entry.id, (job) => ({ destroyed: null, error: withDestroyNote(job.error, `${OWNER_CHECKED} you checked the vast.ai console yourself on ${day}.`) }))
+    void this.lookAfterDismissal(entry.id)
+    return this.rentalsNow()
   }
 
   async startMeasure(raw: QuantMeasureRequest): Promise<QuantMeasureJob> {
     if (this.busy) throw new BusyError(this.busyText())
     this.busy = true
     let a: Active
+    let madeRunDir: string | null = null
     try {
       const req = normalized(raw)
-      const { check, prep } = await this.checkInternal(req, true)
+      const { check, prep } = await this.checkInternal(req, true, true)
       const blocks = check.issues.filter((i) => i.level === 'block')
       if (blocks.length) throw new Error(blocks.map((i) => i.message).join(' '))
       const confirmed = Array.isArray(req.confirmed) ? req.confirmed : []
@@ -1696,7 +2711,7 @@ export class QuantService extends EventEmitter {
         // The same SSH check as the dry run, with this very vast.ai key, before anything is rented.
         // A key value typed into a source path would be written to job.json and sent on: refuse it (the read used for the rental).
         this.assertNoKeyInRequest(req, Object.values(read.keys))
-        await this.assertSshKeyOnVast(read.keys.VAST_API_KEY as string, s)
+        await this.assertSshKeyOnVast(read.keys.VAST_API_KEY as string)
         // The tokens that go to the machine are the ones read just now, not the ones the check saw: one that appeared (or
         // came from another source) since then needs its own confirm.
         if (req.vast?.sendTokens) {
@@ -1705,32 +2720,40 @@ export class QuantService extends EventEmitter {
         }
       }
       const id = this.newJobId()
-      const runDir = await this.makeRunDir(s, id)
-      const lists: MachineLists = vast ? this.machineLists() : { ignored: [], favorites: [], error: null }
+      // A local run: its device (a card is checked by its exact name before the run starts) and ComfyUI's folder.
+      const device = vast ? null : await this.runDevice(req.device)
       let comfyRoot = ''
       if (!vast) {
-        const rc = await this.d.wsl.run(s.distro, buildResolveComfyScript(s), { timeoutMs: 15000 })
-        comfyRoot = parseComfyRoot(rc.stdout) ?? ''
-        if (!comfyRoot) throw new Error('The ComfyUI folder was not found in WSL.')
+        comfyRoot = comfyDirOf(s)
+        if (!(await isComfyFolder(comfyRoot))) throw new Error(`The ComfyUI folder was not found at ${comfyRoot}. Set it on the Server page.`)
       }
-      const jobJson = buildJobJson(
-        req,
-        {
-          name: measureJobName(vast ? vastSourceName(req) : req.source),
-          modelPath: prep.modelPath,
-          modelNode: prep.modelNode,
-          extraFiles: prep.extraFiles,
-          inputFiles: prep.inputFiles,
-          customNodePacks: prep.customNodePacks,
-          runDir,
-          comfyRoot
-        },
-        s.loadCustomNodes,
-        lists.ignored,
-        lists.favorites
-      )
-      await this.writeText(s.distro, `${runDir}/workflow.json`, `${JSON.stringify(prep.workflow, null, 2)}\n`)
-      await this.writeText(s.distro, `${runDir}/job.json`, `${JSON.stringify(jobJson, null, 2)}\n`)
+      const lists: MachineLists = vast ? this.machineLists() : { ignored: [], favorites: [], error: null }
+      const unlisted = this.listProblem(lists)
+      if (unlisted) throw new Error(unlisted)
+      if (vast) await this.assertRentalsWork()
+      // Known before the run, so a later check can tell whether it asks the same account.
+      const account = keys ? await vastAccountId(keys.VAST_API_KEY as string, this.d.http ?? defaultHttp) : null
+      const label = vast ? newRentalLabel(id) : null
+      const runDir = await this.makeRunDirWin(s, id)
+      madeRunDir = runDir
+      const jobJson = vast
+        ? this.vastJobJson(req, prep, s, runDir, lists, label)
+        : buildJobJson(
+            req,
+            {
+              name: measureJobName(req.source),
+              modelPath: prep.modelPath,
+              modelNode: prep.modelNode,
+              extraFiles: prep.extraFiles,
+              inputFiles: prep.inputFiles,
+              runDir,
+              comfyRoot,
+              totalRamBytes: this.totalMemory()
+            },
+            s.loadCustomNodes
+          )
+      await writeFileAtomic(win32.join(runDir, 'workflow.json'), `${JSON.stringify(prep.workflow, null, 2)}\n`)
+      await writeFileAtomic(win32.join(runDir, 'job.json'), `${JSON.stringify(jobJson, null, 2)}\n`)
       const job: QuantMeasureJob = {
         id,
         kind: 'measure',
@@ -1747,18 +2770,19 @@ export class QuantService extends EventEmitter {
         ...(vast ? { rental: emptyRental() } : {})
       }
       a = this.newActive(job, s, prep.modelsAbs, '', null)
-      if (lists.error) this.addLog(a, `${lists.error}. This run ignores the ignored and favorite machine lists.`)
-      a.measure = { req: job.request, systemdRun: prep.systemdRun, installDir: '', vast: null }
+      a.measure = { req: job.request, vast: null, device }
+      if (!vast) a.win = { proc: null, cancelled: false, abort: new AbortController() }
       if (keys) {
         a.mask = makeMasker(Object.values(keys))
         a.measure.vast = {
-          opts: rentalEnv(keys),
-          pendingWrite: null,
-          offerSeen: false,
+          keys,
+          label: label as string,
+          host: null,
+          asked: false,
           createAnswered: false,
-          createLineSeen: false,
-          unclear: false,
-          intSent: false,
+          created: false,
+          stopSent: false,
+          saves: Promise.resolve(),
           deferTimer: null,
           deferExpired: false,
           spendTimer: null,
@@ -1768,7 +2792,20 @@ export class QuantService extends EventEmitter {
         }
       }
       if (this.disposed) throw new Error('The app is closing.')
+      if (keys) {
+        // The last step before the engine: from here on this machine can be found again. No record, no rental.
+        await this.recordStart(a, req, account)
+        if (this.disposed) {
+          await this.saveRental(id, { state: 'gone', closedAt: this.now() })
+          throw new Error('The app is closing.')
+        }
+      }
     } catch (e) {
+      // A refused start: the next check reads the node packs again, so a tick is always asked for what is there now.
+      this.nodePacks.clear()
+      if (this.currentRental) this.unwatch(this.currentRental)
+      this.currentRental = null
+      await this.dropRunDirWin(madeRunDir, ['workflow.json', 'job.json'])
       this.busy = false
       throw e
     }
@@ -1788,60 +2825,85 @@ export class QuantService extends EventEmitter {
     const job = this.jobs_.find((j): j is QuantMeasureJob => j.kind === 'measure' && j.id === jobId)
     if (!job) throw new Error('That measurement is not known.')
     if (job.status === 'running') throw new Error('The measurement is still running.')
-    if (!job.runDir || !isRunDir(job.runDir)) throw new Error('This measurement has no run folder of this app.')
     const s = this.d.settings()
-    const r = await this.d.wsl.run(s.distro, buildDeleteCapturesScript(job.runDir), { timeoutMs: 300000 })
-    const err = /RULZ_ERR=([^\r\n]*)/.exec(r.stdout)
-    if (err) throw new Error(err[1])
-    if (r.code !== 0 || !/RULZ_DELETED=1/.test(r.stdout)) throw new Error(`The captures were not deleted: ${r.stderr.trim() || 'WSL did not answer'}`)
+    const runDir = await this.ownRunDirWin(job.runDir, s)
+    if (!runDir) throw new Error('This measurement has no run folder of this app.')
+    const dir = win32.join(runDir, CAPTURE_DIR)
+    const st = await lstat(dir).catch(() => null)
+    if (st?.isSymbolicLink()) throw new Error('The captures folder is a link and was left alone.')
+    if (st?.isDirectory()) {
+      try {
+        // rm does not follow links or junctions inside the folder: only this run's own capture files go.
+        await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+      } catch (e) {
+        throw new Error(`The captures could not be deleted: ${(e as Error).message}`)
+      }
+    }
     job.captureBytes = 0
     this.emit('measureJob', { ...job })
     return { ...job }
   }
 
-  // ---- verifying ----
-
-  /** A WSL file as text: through the UNC path, else `cat` in WSL. */
-  private async readWslText(s: OwnServerSettings, path: string): Promise<string> {
-    const unc = this.unc(s.distro, path)
-    let tooLarge = false
+  /**
+   * A run folder of this app on Windows (`<base>\quant\<id>`), reached as it is: refused when it is a WSL path of an
+   * earlier version, outside the run folders, or reached through a link or junction (its real path differs). Null then.
+   */
+  private async ownRunDirWin(runDir: string | null, s: OwnServerSettings): Promise<string | null> {
+    if (!runDir || !win32.isAbsolute(runDir) || !/^[A-Za-z]:\\/.test(runDir)) return null
+    let root: string
     try {
-      // Look at the size first: the whole file is never read into memory when it is over the cap.
-      if (!this.d.readText && (await stat(unc)).size > SIDECAR_MAX_BYTES) {
-        tooLarge = true
-        throw new Error('too large')
-      }
-      const text = this.d.readText ? await this.d.readText(unc) : await readFile(unc, 'utf8')
-      if (text.length > SIDECAR_MAX_BYTES) {
-        tooLarge = true
-        throw new Error('too large')
-      }
-      return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
+      root = this.quantRoot(s)
     } catch {
-      if (tooLarge) throw new Error(`${path} is too large.`)
-      const r = await this.d.wsl.run(s.distro, `cat -- ${shellQuote(path)}\n`, { timeoutMs: 60000 })
-      if (r.code !== 0) throw new Error(`${path} could not be read: ${r.stderr.trim() || `exit code ${r.code}`}`)
-      if (r.stdout.length > SIDECAR_MAX_BYTES) throw new Error(`${path} is too large.`)
-      return r.stdout
+      return null
+    }
+    if (!isWinRunDir(runDir, root)) return null
+    try {
+      const real = await realpath(runDir)
+      if (win32.resolve(real).toLowerCase() !== win32.resolve(runDir).toLowerCase()) return null
+    } catch {
+      return null
+    }
+    return runDir
+  }
+
+  /** Bytes of a run's layer captures (`<run>\calibration`); 0 when there are none, null when they cannot be counted. */
+  private async captureBytesWin(runDir: string): Promise<number | null> {
+    const dir = win32.join(runDir, CAPTURE_DIR)
+    const st = await lstat(dir).catch(() => null)
+    if (!st) return 0
+    if (!st.isDirectory()) return null
+    try {
+      return (await walkFiles(dir)).reduce((n, f) => n + f.sizeBytes, 0)
+    } catch {
+      return null
     }
   }
+
+  // ---- verifying ----
 
   /** Quantized files this app built (a valid sidecar next to them), relative to diffusion_models, sorted. */
   async verifiableFiles(): Promise<string[]> {
     const s = this.d.settings()
-    const modelsAbs = await resolveModelsDir(this.d.wsl, s.distro, s)
-    const r = await this.d.wsl.run(s.distro, buildListSidecarsScript(modelsAbs), { timeoutMs: 30000 })
-    if (r.code !== 0) throw new Error(`Could not list the diffusion models folder: ${r.stderr.trim() || 'WSL did not answer'}`)
-    const out: string[] = []
-    for (const name of parseSidecarList(r.stdout)) {
+    const modelsAbs = await resolveModelsWin(s)
+    const diffusion = win32.join(modelsAbs, 'diffusion_models')
+    let files: WalkName[]
+    try {
+      files = await walkFileNames(diffusion, { include: (_rel, name) => /\.safetensors$/i.test(name) })
+    } catch (e) {
+      throw new Error(`Could not list the diffusion models folder: ${(e as Error).message}`)
+    }
+    const out = new Set<string>()
+    for (const f of files) {
+      // eslint-disable-next-line no-control-regex
+      if (/[\x00-\x1f]/.test(f.rel)) continue
       try {
-        const text = await this.readWslText(s, `${modelsAbs.replace(/\/+$/, '')}/diffusion_models/${name}.recipe.json`)
-        if (!('error' in parseSidecar(text))) out.push(name)
+        const text = await this.readLocalText(`${f.path}.recipe.json`, SIDECAR_MAX_BYTES)
+        if (!('error' in parseSidecar(text))) out.add(f.rel.split('\\').join('/'))
       } catch {
         // No readable sidecar: not verifiable.
       }
     }
-    return out
+    return [...out].sort()
   }
 
   /** The checks of quant:checkVerify; `prep` is set when nothing blocks. */
@@ -1862,12 +2924,13 @@ export class QuantService extends EventEmitter {
       prep
     })
     if (!ignoreBusy && this.busy) add('block', 'busy', this.busyText())
+    else if (this.d.lpipsBusy?.()) add('block', 'busy', LPIPS_BUSY)
     if (!valid) return done(null)
 
     const s = structuredClone(this.d.settings())
     let modelsAbs: string | null = null
     try {
-      modelsAbs = await resolveModelsDir(this.d.wsl, s.distro, s)
+      modelsAbs = await resolveModelsWin(s)
     } catch (e) {
       add('block', 'models-folder', (e as Error).message)
     }
@@ -1878,15 +2941,14 @@ export class QuantService extends EventEmitter {
     let sourceAbs: string | null = null
     if (modelsAbs && typeof req.target === 'string' && /\.safetensors$/i.test(req.target.trim())) {
       try {
-        const tp = sourcePath(modelsAbs, 'diffusion', req.target)
-        const st = parseStat((await this.d.wsl.run(s.distro, buildStatScript(tp, modelsAbs), { timeoutMs: 20000 })).stdout)
-        if (st.sizeBytes === null) add('block', 'target-missing', 'The quantized file was not found in the diffusion models folder.')
+        const tp = sourcePathWin(modelsAbs, 'diffusion', req.target)
+        if (!(await stat(tp).catch(() => null))?.isFile()) add('block', 'target-missing', 'The quantized file was not found in the diffusion models folder.')
         else {
           targetPath = tp
           const name = baseName(req.target)
           let text: string | null = null
           try {
-            text = await this.readWslText(s, `${tp}.recipe.json`)
+            text = await this.readLocalText(`${tp}.recipe.json`, SIDECAR_MAX_BYTES)
           } catch {
             text = null
           }
@@ -1906,9 +2968,8 @@ export class QuantService extends EventEmitter {
       targetLabel = facts.label
       if (modelsAbs) {
         try {
-          sourceAbs = sourcePath(modelsAbs, 'diffusion', facts.source)
-          const st = parseStat((await this.d.wsl.run(s.distro, buildStatScript(sourceAbs, modelsAbs), { timeoutMs: 20000 })).stdout)
-          if (st.sizeBytes === null) {
+          sourceAbs = sourcePathWin(modelsAbs, 'diffusion', facts.source)
+          if (!(await stat(sourceAbs).catch(() => null))?.isFile()) {
             add('block', 'source-missing', `The original model (${facts.source}) was not found in the diffusion models folder. It is needed to compare against.`)
             sourceAbs = null
           }
@@ -1926,19 +2987,21 @@ export class QuantService extends EventEmitter {
 
     // device, memory, tools
     const { gpus, caps } = await this.deviceFacts(req.device)
-    const env = await this.envFacts(s)
-    const facts_ = { gpus, computeCaps: caps, ownServerGpu: this.d.ownServerGpu?.() ?? null, systemdRun: env.systemdRun, lpips: env.lpips }
+    const lpips = await this.lpipsVersion()
+    const facts_ = { gpus, computeCaps: caps, ownServerGpu: this.d.ownServerGpu?.() ?? null, secondServerGpu: this.d.secondServerGpu?.() ?? null, lpips }
     for (const i of deviceIssues({ device: req.device, memCapGb: req.memCapGb, benchmark: false } as never, facts_)) {
       if (i.code === 'lpips-missing') continue
       issues.push({ ...i, message: i.message.replace('Measuring on the CPU takes hours and gives no speed numbers.', 'Verifying on the CPU takes hours and gives no speed numbers.').replace('the measurement may run out of memory', 'the verification may run out of memory').replace('The measurement may run out of memory.', 'The verification may run out of memory.') })
     }
-    if (!env.lpips) add('info', 'lpips-missing', 'LPIPS will be empty: install lpips on the Engine card.')
+    const server = await this.comfyServerIssue(req.device, gpus)
+    if (server) issues.push(server)
+    if (!lpips) add('info', 'lpips-missing', 'LPIPS will be empty: install lpips on the Engine card.')
 
     const blocked = issues.some((i) => i.level === 'block')
     const prep: VerifyPrep | null =
       blocked || !modelsAbs || !targetPath || !sourceAbs || !facts || !wf.workflow || !wf.modelNode
         ? null
-        : { settings: s, modelsAbs, targetPath, sourcePath: sourceAbs, facts, modelNode: wf.modelNode, workflow: wf.workflow, extraFiles: wf.resolved, inputFiles: wf.inputFiles, systemdRun: env.systemdRun, lpips: !!env.lpips }
+        : { settings: s, modelsAbs, targetPath, sourcePath: sourceAbs, facts, modelNode: wf.modelNode, workflow: wf.workflow, extraFiles: wf.resolved, inputFiles: wf.inputFiles, lpips: !!lpips }
     return done(prep)
   }
 
@@ -1946,10 +3009,85 @@ export class QuantService extends EventEmitter {
     return (await this.checkVerifyInternal(req, false)).check
   }
 
+  /**
+   * Makes the quantized file visible in the run folder under its output name, as mqo verify expects: a HARD link (same
+   * file, no copy, no symlink rights needed), so it must be on the same drive as the run folder. Returns the link with
+   * the file's identity. Refuses with a plain message when the drive cannot hold a hard link to it.
+   */
+  private async linkTarget(target: string, runDir: string, name: string): Promise<VerifyLink> {
+    if (!safeLinkName(name)) throw new Error('The output name in the recipe file is not a plain file name.')
+    const path = win32.join(runDir, name)
+    // A model reached through a symbolic link or junction: link the file itself (a hard link to a symbolic link would be
+    // a second symbolic link, not the file).
+    const real = await realpath(target)
+    const id = await stat(real, { bigint: true })
+    if (this.disposed) throw new Error('The app is closing.')
+    // Without a file id the link could not be told from another file later, so it could not be removed safely.
+    if (id.ino === 0n) throw new Error('The drive of the quantized file gives files no ID, so it cannot be linked safely. Move the models folder to an NTFS drive and try again.')
+    try {
+      await (this.d.linkFile ?? link)(real, path)
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code ?? ''
+      if (NO_HARD_LINK.has(code)) {
+        throw new Error(
+          `The quantized file cannot be linked into the run folder (${code}): it is on another drive than the base folder, or its drive does not support hard links. Set the base folder on the drive of the models folder and try again.`
+        )
+      }
+      throw new Error(`The quantized file could not be linked into the run folder: ${(e as Error).message}`)
+    }
+    const made: VerifyLink = { path, dev: id.dev, ino: id.ino, target: real, readOnly: (Number(id.mode) & 0o200) === 0 }
+    if (!(await sameFile(path, made))) {
+      // The run must not use it. The name did not exist before (a link never replaces a name), so the entry there is the
+      // one just made: remove it, so no stray link stays and the run folder can go. Never the target itself.
+      const st = await lstat(path, { bigint: true }).catch(() => null)
+      const isTarget = !!st && st.dev === id.dev && st.ino === id.ino
+      if (st && !st.isDirectory() && !isTarget && win32.resolve(path).toLowerCase() !== win32.resolve(real).toLowerCase()) {
+        await (this.d.unlinkFile ?? unlinkWithRetry)(path).catch(() => undefined)
+      }
+      throw new Error('The link in the run folder is not the quantized file, so the verification was not started.')
+    }
+    return made
+  }
+
+  /**
+   * Removes a verification's hard link, only when it is still the very file it was made to (identity, never the name).
+   * When the name holds another plain file now (mqo built the target again and replaced the name), that file is returned
+   * as a leftover with its size; it stays here (Delete files removes it). A read-only quantized file stays read-only:
+   * measured with Node 24 / Electron 44 (libuv 1.52.1), unlinking one name of a read-only file leaves the attribute on
+   * the other names, so this only puts it back if a runtime ever clears it.
+   */
+  private async unlinkOwnLink(l: VerifyLink, note: (text: string) => void): Promise<LinkLeftover | null> {
+    if (!(await sameFile(l.path, l))) {
+      const st = await lstat(l.path, { bigint: true }).catch(() => null)
+      if (!st) return null
+      note(`${win32.basename(l.path)} in the run folder is not the quantized file any more, so it was left there.`)
+      return st.isFile() && !st.isSymbolicLink() ? { path: l.path, bytes: Number(st.size), dev: st.dev, ino: st.ino } : null
+    }
+    try {
+      await (this.d.unlinkFile ?? unlinkWithRetry)(l.path)
+    } catch (e) {
+      note(`The link ${l.path} could not be removed (${(e as Error).message}). It is a second name of the quantized file, not a copy: delete it by hand.`)
+      return null
+    }
+    if (l.readOnly && l.target) {
+      try {
+        const t = await stat(l.target, { bigint: true })
+        if (t.dev === l.dev && t.ino === l.ino && (Number(t.mode) & 0o200) !== 0) await chmod(l.target, 0o444)
+      } catch {
+        // The attribute is the user's; nothing else to do when the file cannot be read.
+      }
+    }
+    return null
+  }
+
   async startVerify(req: QuantVerifyRequest): Promise<QuantVerifyJob> {
     if (this.busy) throw new BusyError(this.busyText())
+    if (this.d.lpipsBusy?.()) throw new BusyError(LPIPS_BUSY)
     this.busy = true
+    this.verifyStarting = true
     let a: Active
+    let madeRunDir: string | null = null
+    let made: VerifyLink | null = null
     try {
       const { check, prep } = await this.checkVerifyInternal(req, true)
       const blocks = check.issues.filter((i) => i.level === 'block')
@@ -1959,24 +3097,22 @@ export class QuantService extends EventEmitter {
       if (unconfirmed.length) throw new Error(`Confirm first: ${unconfirmed.map((i) => i.message).join(' ')}`)
       if (!prep) throw new Error('The verification cannot start.')
       const s = structuredClone(prep.settings)
+      const device = await this.runDevice(req.device)
+      const comfyRoot = comfyDirOf(s)
+      if (!(await isComfyFolder(comfyRoot))) throw new Error(`The ComfyUI folder was not found at ${comfyRoot}. Set it on the Server page.`)
       const id = this.newJobId()
-      const runDir = await this.makeRunDir(s, id)
-      const rc = await this.d.wsl.run(s.distro, buildResolveComfyScript(s), { timeoutMs: 15000 })
-      const comfyRoot = parseComfyRoot(rc.stdout)
-      if (!comfyRoot) throw new Error('The ComfyUI folder was not found in WSL.')
+      const runDir = await this.makeRunDirWin(s, id)
+      madeRunDir = runDir
       const jobJson = buildVerifyJobJson(
         req,
-        { name: verifyJobName(req.target), modelPath: prep.sourcePath, modelNode: prep.modelNode, extraFiles: prep.extraFiles, inputFiles: prep.inputFiles, runDir, comfyRoot, lpips: prep.lpips },
+        { name: verifyJobName(req.target), modelPath: prep.sourcePath, modelNode: prep.modelNode, extraFiles: prep.extraFiles, inputFiles: prep.inputFiles, runDir, comfyRoot, lpips: prep.lpips, totalRamBytes: this.totalMemory() },
         s.loadCustomNodes
       )
-      await this.writeText(s.distro, `${runDir}/workflow.json`, `${JSON.stringify(prep.workflow, null, 2)}\n`)
-      await this.writeText(s.distro, `${runDir}/job.json`, `${JSON.stringify(jobJson, null, 2)}\n`)
+      await writeFileAtomic(win32.join(runDir, 'workflow.json'), `${JSON.stringify(prep.workflow, null, 2)}\n`)
+      await writeFileAtomic(win32.join(runDir, 'job.json'), `${JSON.stringify(jobJson, null, 2)}\n`)
       // The sidecar's mqo recipe as it is: its canonical hash (mqo's recipe_sha256) is what the target's header holds.
-      await this.writeText(s.distro, `${runDir}/recipe.json`, `${JSON.stringify(prep.facts.record.mqoRecipe, null, 2)}\n`)
-      const ln = await this.d.wsl.run(s.distro, buildLinkScript(runDir, prep.facts.outputName, prep.targetPath), { timeoutMs: 20000 })
-      const lnErr = /RULZ_ERR=([^\r\n]*)/.exec(ln.stdout)
-      if (lnErr) throw new Error(lnErr[1])
-      if (ln.code !== 0 || !/RULZ_LINKED=1/.test(ln.stdout)) throw new Error(`The quantized file could not be linked into the run folder: ${ln.stderr.trim() || 'WSL did not answer'}`)
+      await writeFileAtomic(win32.join(runDir, 'recipe.json'), `${JSON.stringify(prep.facts.record.mqoRecipe, null, 2)}\n`)
+      made = await this.linkTarget(prep.targetPath, runDir, prep.facts.outputName)
       const job: QuantVerifyJob = {
         id,
         kind: 'verify',
@@ -1994,12 +3130,18 @@ export class QuantService extends EventEmitter {
         result: null
       }
       a = this.newActive(job, s, prep.modelsAbs, '', null)
-      a.verify = { req: job.request, prep, installDir: '', images: check.images }
+      a.verify = { req: job.request, prep, images: check.images, device, link: made }
+      a.win = { proc: null, cancelled: false, abort: new AbortController() }
       if (this.disposed) throw new Error('The app is closing.')
     } catch (e) {
+      // Nothing ran: the link (only if it is still the quantized file) and the files written go, then the empty folder.
+      if (made) await this.unlinkOwnLink(made, () => undefined)
+      await this.dropRunDirWin(madeRunDir, ['workflow.json', 'job.json', 'recipe.json'])
+      this.verifyStarting = false
       this.busy = false
       throw e
     }
+    this.verifyStarting = false
     this.launch(a, (x) => this.executeVerify(x))
     return { ...(a.job as QuantVerifyJob) }
   }
@@ -2101,28 +3243,63 @@ export class QuantService extends EventEmitter {
   }
 
   /**
-   * Deletes the all-int8 reference file a verification left in its run folder, and the link to the quantized file
-   * (the link only). The results stay.
+   * Deletes the all-int8 reference file a verification left in its run folder (plain files only), and the hard link to
+   * the quantized file when one is still there: only when it is that very file now (same volume and file id). A name that
+   * holds anything else is deleted only when it is the file this run saw the engine write (job.engineFile). The quantized
+   * file itself and the results stay.
    */
   async deleteVerifyFiles(jobId: string): Promise<QuantVerifyJob> {
     if (typeof jobId !== 'string' || !ID_RULE.test(jobId)) throw new Error('That verification is not known.')
     const job = await this.findVerifyJob(jobId)
     if (!job) throw new Error('That verification is not known.')
     if (job.status === 'running') throw new Error('The verification is still running.')
-    if (!job.runDir || !isRunDir(job.runDir)) throw new Error('This verification has no run folder of this app.')
-    if (!job.source) throw new Error('This verification does not say which model it was made from.')
     const s = this.d.settings()
+    const runDir = await this.ownRunDirWin(job.runDir, s)
+    if (!runDir) throw new Error('This verification has no run folder of this app.')
+    if (!job.source) throw new Error('This verification does not say which model it was made from.')
+    const refName = referenceFileName(job.source)
+    for (const name of [refName, `${refName}.partial`]) {
+      const p = win32.join(runDir, name)
+      const st = await lstat(p).catch(() => null)
+      if (!st) continue
+      if (st.isSymbolicLink() || !st.isFile()) {
+        if (name === refName) throw new Error('The reference file is a link and was left alone.')
+        continue
+      }
+      try {
+        await (this.d.unlinkFile ?? unlinkWithRetry)(p)
+      } catch (e) {
+        throw new Error(`The reference file could not be deleted: ${(e as Error).message}`)
+      }
+    }
     let linkName: string | null = null
     try {
-      const rec = JSON.parse(await this.readWslText(s, `${job.runDir}/recipe.json`)) as { output_name?: unknown }
+      const rec = JSON.parse(await this.readLocalText(win32.join(runDir, 'recipe.json'), SIDECAR_MAX_BYTES)) as { output_name?: unknown }
       if (safeLinkName(rec.output_name)) linkName = rec.output_name
     } catch {
       linkName = null
     }
-    const r = await this.d.wsl.run(s.distro, buildDeleteVerifyFilesScript(job.runDir, referenceFileName(job.source), linkName), { timeoutMs: 300000 })
-    const err = /RULZ_ERR=([^\r\n]*)/.exec(r.stdout)
-    if (err) throw new Error(err[1])
-    if (r.code !== 0 || !/RULZ_DELETED=1/.test(r.stdout)) throw new Error(`The files were not deleted: ${r.stderr.trim() || 'WSL did not answer'}`)
+    if (linkName && typeof job.request?.target === 'string') {
+      try {
+        const target = await realpath(sourcePathWin(await resolveModelsWin(s), 'diffusion', job.request.target))
+        const id = await stat(target, { bigint: true })
+        const l: VerifyLink = { path: win32.join(runDir, linkName), dev: id.dev, ino: id.ino, target, readOnly: (Number(id.mode) & 0o200) === 0 }
+        const leftover = await this.unlinkOwnLink(l, () => undefined)
+        // Deleted only when it is the very file this run saw the engine write (its identity is in the job). Without that it
+        // can be the link of a run that crashed, and the last copy of a model the user has replaced since: it stays.
+        const wrote = job.engineFile
+        if (leftover && wrote) {
+          const st = await lstat(leftover.path, { bigint: true })
+          const same = String(st.dev) === wrote.dev && String(st.ino) === wrote.ino && st.ino !== 0n
+          if (same && st.isFile() && !st.isSymbolicLink() && !(st.dev === id.dev && st.ino === id.ino) && win32.dirname(leftover.path) === runDir) {
+            await (this.d.unlinkFile ?? unlinkWithRetry)(leftover.path)
+            job.engineFile = null
+          }
+        }
+      } catch {
+        // The quantized file is not there to compare with: whatever has that name stays (it may be the only copy).
+      }
+    }
     job.referenceBytes = null
     // Keep the stored copy in step (only when the verification is stored: a run that did not finish has no folder).
     if (this.d.verifyDir) {
@@ -2141,18 +3318,22 @@ export class QuantService extends EventEmitter {
   // ---- lpips ----
 
   async lpipsStatus(): Promise<QuantLpipsStatus> {
-    const env = await this.envFacts(structuredClone(this.d.settings()))
-    return { installed: !!env.lpips, version: env.lpips }
+    const version = await this.lpipsVersion()
+    return { installed: !!version, version }
   }
 
   /**
-   * Runs `<python> -m pip install lpips` in the ComfyUI folder, only on this explicit call and never while a quantize
-   * run goes. Streams pip's lines to the log of 'lpips-install'. Resolves with the new status; rejects with pip's last
-   * lines on failure. Installs nothing else.
+   * Installs lpips into the app's own folder (lpipsDir) with the app's installer (the one the Sweep page's scores use:
+   * `pip install --target`, never into ComfyUI's venv). Only on this explicit call and never while a quantize run goes;
+   * no run starts while it installs. The installer's output goes to the log of 'lpips-install'. Resolves with the new
+   * status; rejects with the installer's message and the last lines of its output on failure. The installer has its
+   * own time limit and stops pip itself.
    */
   async installLpips(): Promise<QuantLpipsStatus> {
     if (this.busy) throw new BusyError(this.busyText())
     if (this.disposed) throw new Error('The app is closing.')
+    const install = this.d.installLpips
+    if (!install || !this.d.lpipsDir) throw new Error('The lpips installer is not available.')
     this.busy = true
     this.installingLpips = true
     const s = structuredClone(this.d.settings())
@@ -2181,24 +3362,20 @@ export class QuantService extends EventEmitter {
     a.finished = new Promise<void>((r) => {
       release = r
     })
-    let timedOut = false
-    const timer = setTimeout(() => {
-      timedOut = true
-      a.cancelled = true
-      void this.terminate(a)
-    }, this.d.lpipsTimeoutMs ?? LPIPS_INSTALL_MS)
     try {
-      const r = await this.runTracked(a, buildLpipsInstallScript(s), () => undefined)
+      let r: LpipsInstallResult
+      try {
+        r = await install()
+      } catch (e) {
+        r = { ok: false, message: (e as Error).message, missing: [], output: '' }
+      }
+      for (const line of r.output.split(/\r?\n/)) if (line.trim()) this.addLog(a, line)
       const tail = (): string => a.logLines.slice(-20).join('\n')
-      if (timedOut) throw new Error('pip did not finish within 15 minutes and was stopped.')
-      if (a.cancelled) throw new Error('The install was stopped.')
-      if (r.code !== 0) throw new Error(`pip could not install lpips (exit code ${r.code ?? 'none'}).${tail() ? `\n${tail()}` : ''}`)
-      this.envCache = null
-      const env = await this.envFacts(s)
-      if (!env.lpips) throw new Error(`pip finished but lpips still cannot be found in the ComfyUI Python.${tail() ? `\n${tail()}` : ''}`)
-      return { installed: true, version: env.lpips }
+      if (!r.ok) throw new Error(`${r.message}${tail() ? `\n${tail()}` : ''}`)
+      const version = await this.lpipsVersion()
+      if (!version) throw new Error(`The install finished but lpips still cannot be found in the app's lpips folder.${tail() ? `\n${tail()}` : ''}`)
+      return { installed: true, version }
     } finally {
-      clearTimeout(timer)
       this.flushLog(a)
       this.active = null
       this.busy = false
@@ -2259,15 +3436,21 @@ export class QuantService extends EventEmitter {
     const store = this.reportStore()
     const { meta } = await store.get(reportId)
     const s = structuredClone(this.d.settings())
-    const modelsAbs = await resolveModelsDir(this.d.wsl, s.distro, s)
-    const file = sourcePath(modelsAbs, 'diffusion', String(source ?? ''))
-    const rel = file.slice(`${modelsAbs.replace(/\/+$/, '')}/diffusion_models/`.length)
-    const st = parseStat((await this.d.wsl.run(s.distro, buildStatScript(file, modelsAbs), { timeoutMs: 20000 })).stdout)
-    if (st.sizeBytes === null) throw new Error('The file was not found in the diffusion models folder.')
-    const h = await this.d.wsl.run(s.distro, buildHashScript(file), { timeoutMs: 3600000 })
-    const sha = parseHash(h.stdout)
-    if (h.code !== 0 || !sha) throw new Error(`The file could not be read for its checksum: ${h.stderr.trim() || `exit code ${h.code}`}`)
+    const modelsAbs = await resolveModelsWin(s)
+    const diffusion = win32.join(modelsAbs, 'diffusion_models')
+    const file = sourcePathWin(modelsAbs, 'diffusion', String(source ?? ''))
+    const rel = relName(diffusion, file)
+    if (!rel) throw new Error('The file is not inside the diffusion models folder.')
+    const st = await stat(file).catch(() => null)
+    if (!st?.isFile()) throw new Error('The file was not found in the diffusion models folder.')
+    let sha: string
+    try {
+      ;({ sha } = await this.hashSource(file))
+    } catch (e) {
+      throw new Error(`The file could not be read for its checksum: ${(e as Error).message}`)
+    }
     if (sha.toLowerCase() !== meta.modelSha256.toLowerCase()) {
+      this.hashes.delete(win32.resolve(file)) // a second try reads the file again
       throw new Error('That file is not the one this report was measured on: its checksum differs.')
     }
     const next = await store.setSource(reportId, rel)
@@ -2334,8 +3517,33 @@ export class QuantService extends EventEmitter {
   /** Cancels the running quantize or measurement (if any) and waits until it has cleaned up. */
   async dispose(): Promise<void> {
     this.disposed = true
+    // The short children that are no job's process (probe, inspect, reuse check): stopped now, waited for at the end. A
+    // machine that is being destroyed on the user's click is waited for (bounded) before its helper is stopped. Pauses
+    // before another look at a rental end now: its record is open, so the next start looks.
+    for (const [timer, resolve] of this.pauses) {
+      clearTimeout(timer)
+      resolve()
+    }
+    this.pauses.clear()
+    const side = Promise.all(
+      [...this.side].map(async (x) => {
+        if (x.finishFirst) await this.within(x.done, this.d.disposeWaitMs ?? 10 * 60 * 1000)
+        x.state.cancelled = true
+        await stopChild(x.state, this.winCtx())
+        await x.done
+      })
+    )
+    try {
+      await this.disposeActive()
+    } finally {
+      await side
+    }
+  }
+
+  private async disposeActive(): Promise<void> {
     const a = this.active
     if (!a) return
+    const end = Date.now() + (this.d.disposeWaitMs ?? 10 * 60 * 1000)
     if (!a.moving) {
       a.cancelled = true
       await this.terminate(a)
@@ -2345,39 +3553,45 @@ export class QuantService extends EventEmitter {
       await a.finished.catch(() => undefined)
       return
     }
-    // One more try when WSL did not take the first stop signal.
-    if (!a.moving && !v.intSent) await this.terminate(a)
-    // A rental is never killed: mqo destroys the machine on SIGINT. Wait for that, bounded; then leave it running.
-    let timer: ReturnType<typeof setTimeout> | null = null
-    const gaveUp = await Promise.race([
-      a.finished.then(
-        () => false,
-        () => false
-      ),
-      new Promise<boolean>((resolve) => {
-        timer = setTimeout(() => resolve(true), this.d.disposeWaitMs ?? 10 * 60 * 1000)
-      })
-    ])
-    if (timer) clearTimeout(timer)
-    if (gaveUp && a.job.status === 'running') {
+    // A rental is never ended by force: the engine destroys the machine after the Ctrl+C. Wait for that, bounded; then let
+    // go of it: winhost and the engine go on without the app, and the record stays open for the next start.
+    if (!(await this.within(a.finished, Math.max(0, end - Date.now()))) && a.job.status === 'running') {
       const job = a.job as QuantMeasureJob
       job.status = 'error'
       job.finishedAt = this.now()
       if (job.rental) job.rental.destroyed = false
-      job.error = `${NOT_DESTROYED} the app closed while mqo was still stopping the rental; mqo and its reaper go on in WSL. Check the vast.ai console now: ${VAST_CONSOLE}`
+      const why = this.rentalRunning(job.id)
+        ? 'the app closed while the engine was still stopping the rental. The engine and its backup go on without the app, and the app checks again when it starts.'
+        : 'the run had ended, and the app closed while it was still asking vast.ai whether the rented machine is gone. It checks again when it starts.'
+      job.error = `${NOT_DESTROYED} ${why} Check the vast.ai console now: ${VAST_CONSOLE}`
       this.addLog(a, job.error)
       this.flushLog(a)
       this.emitJob(a)
+      v.host?.letGo()
+      // What was learned about the machine must be on the disk before the app is gone.
+      await this.within(v.saves, 5000)
     }
   }
 
-  /** SIGINT to a vast run, once. While mqo's create call is out (an offer was printed, no instance line yet) it waits
-   *  for the answer (at most createWaitMs): an interrupt then could leave a machine that no label lookup finds. Never
-   *  SIGKILL: mqo's handler destroys the machine. */
+  /** Whether `p` settled within `ms`. */
+  private within(p: Promise<unknown>, ms: number): Promise<boolean> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(false), ms)
+      const settled = (): void => {
+        clearTimeout(timer)
+        resolve(true)
+      }
+      p.then(settled, settled)
+    })
+  }
+
+  /** Asks a rental run to stop, once. While mqo's create call is out (RULZ_RENT_ASKED, no instance line yet) it waits
+   *  for the answer (at most createWaitMs): a stop then could leave a machine whose number nobody learned. The engine
+   *  destroys the machine on that one Ctrl+C; there is no second one and no other way to end it. */
   private async terminateVast(a: Active, v: VastRun): Promise<void> {
-    const p = a.proc
-    if (!p || p.exited || p.pid === null || p.start === null || v.intSent) return
-    if (v.offerSeen && !v.createAnswered && !v.deferExpired) {
+    const host = v.host
+    if (!host || host.hasExited() || v.stopSent) return
+    if (v.asked && !v.createAnswered && !v.deferExpired) {
       if (!v.deferTimer) {
         this.addLog(a, 'Cancel: waiting for vast.ai to answer the rental request, then the machine is destroyed.')
         v.deferTimer = setTimeout(() => {
@@ -2389,43 +3603,32 @@ export class QuantService extends EventEmitter {
     }
     if (v.deferTimer) clearTimeout(v.deferTimer)
     v.deferTimer = null
-    v.intSent = true
-    let delivered = false
-    try {
-      const r = await this.d.wsl.run(a.s.distro, buildQuantStopScript(p.pid, 'INT', p.start), { timeoutMs: 15000 })
-      // The script used to end in `true`, so a failed kill still exited 0. Only these lines mean it arrived.
-      delivered = /^RULZ_SENT\r?$/m.test(r.stdout) || /^RULZ_GONE\r?$/m.test(r.stdout)
-    } catch {
-      delivered = false
+    v.stopSent = true
+    this.rentalsChanged()
+    const r = await host.requestStop().catch(() => ({ delivered: false, ended: host.hasExited() }))
+    if (r.delivered || r.ended || host.hasExited()) return
+    v.stopSent = false
+    if (this.disposed) {
+      // Nobody is left to press Cancel again: once let go, winhost keeps trying to deliver it by itself.
+      this.addLog(a, 'The stop could not be delivered to the engine yet. The process host goes on trying without the app.')
+      host.letGo()
+    } else {
+      this.addLog(a, 'The stop could not be delivered to the engine. Press Cancel again.')
+      // Tells the page to make its Cancel button usable again.
+      const rental = (a.job as QuantMeasureJob).rental
+      if (rental) rental.stopFailed = (rental.stopFailed ?? 0) + 1
+      this.emitJob(a)
     }
-    if (!delivered && !p.exited) {
-      // WSL did not answer: the stop may not have arrived. Allow another try (Cancel again); never a kill.
-      v.intSent = false
-      this.addLog(a, 'The stop signal could not be delivered to mqo (WSL did not answer). Press Cancel again.')
-    }
-    // No SIGTERM fallback: after a SIGINT mqo is almost always inside _destroy, which survives only one interruption,
-    // so a second signal could cut the DELETE short. If mqo hangs, its detached reaper destroys the machine at the
-    // deadline (max hours).
   }
 
   private async terminate(a: Active): Promise<void> {
     const v = a.measure?.vast
     if (v) return this.terminateVast(a, v)
-    const p = a.proc
-    if (!p || p.exited || p.pid === null || p.start === null) return
-    if (p.killTimer) return
-    try {
-      await this.d.wsl.run(a.s.distro, buildQuantStopScript(p.pid, 'INT', p.start), { timeoutMs: 15000 })
-    } catch {
-      // The process may be gone already.
-    }
-    if (p.exited || p.killTimer) return
-    const pid = p.pid
-    const start = p.start
-    p.killTimer = setTimeout(() => {
-      if (p.exited) return
-      void this.d.wsl.run(a.s.distro, buildQuantStopScript(pid, 'KILL', start), { timeoutMs: 15000 }).catch(() => undefined)
-    }, this.d.killMs ?? 10000)
+    if (!a.win) return
+    // Stop the checksum, then Ctrl+C, closing the job, ending the host (each after killMs).
+    a.win.cancelled = true
+    a.win.abort.abort()
+    return stopChild(a.win, this.winCtx())
   }
 
   private emitJob(a: Active): void {
@@ -2466,103 +3669,101 @@ export class QuantService extends EventEmitter {
     }
   }
 
-  /** Spawns a script, keeps its pid + start time (for cancel), logs every line and returns what it printed. */
-  private runTracked(
-    a: Active,
-    script: string,
-    onLine: (line: string, stream: 'out' | 'err') => void,
-    opts?: WslOptions
-  ): Promise<{ code: number | null; stdout: string; stderr: string }> {
-    return new Promise((resolve) => {
-      const proc: Proc = { pid: null, start: null, killTimer: null, exited: false }
-      a.proc = proc
-      let stdout = ''
-      let stderr = ''
-      let done = false
-      // One decoder per stream: a multi-byte character split across two chunks stays whole.
-      const outDec = new StringDecoder('utf8')
-      const errDec = new StringDecoder('utf8')
-      const finish = (code: number | null): void => {
-        if (done) return
-        done = true
-        proc.exited = true
-        if (proc.killTimer) clearTimeout(proc.killTimer)
-        for (const l of outS.push(outDec.end())) handle(l.replace(/\0/g, ''), 'out')
-        for (const l of errS.push(errDec.end())) handle(l.replace(/\0/g, ''), 'err')
-        for (const l of outS.flush()) handle(l, 'out')
-        for (const l of errS.flush()) handle(l, 'err')
-        if (a.proc === proc) a.proc = null
-        resolve({ code, stdout, stderr })
+  /** Checksums of source files by path; the one not used for longest goes first. In memory only, never on disk. */
+  private readonly hashes = new Map<string, { id: FileIdentity; sha: string }>()
+
+  /**
+   * sha256 of a whole file, and which file that was: null when it changed (or could not be looked at) meanwhile. A file
+   * read before in this session is not read again while its number, size and both times are the same. So damage on the
+   * disk between two runs, which changes no time, is not seen; every write is.
+   */
+  private async hashSource(path: string, signal?: AbortSignal): Promise<{ sha: string; id: FileIdentity | null }> {
+    const key = win32.resolve(path)
+    const startedAt = Date.now()
+    const before = await fileIdentity(path)
+    const kept = this.hashes.get(key)
+    this.hashes.delete(key)
+    if (kept && before && sameIdentity(before, kept.id)) {
+      this.hashes.set(key, kept)
+      return { sha: kept.sha, id: before }
+    }
+    const sha = await (this.d.hashFile ?? sha256File)(path, signal)
+    const after = await fileIdentity(path)
+    const id = before && after && sameIdentity(before, after) ? after : null
+    if (id && (await this.mayKeepHash(path, id, startedAt))) {
+      this.hashes.set(key, { id, sha })
+      for (const k of this.hashes.keys()) {
+        if (this.hashes.size <= HASHES_KEPT) break
+        this.hashes.delete(k)
       }
-      const outS = new LineSplitter()
-      const errS = new LineSplitter()
-      const handle = (raw: string, stream: 'out' | 'err'): void => {
-        // Keys are hidden before a line is parsed, kept, logged or shown.
-        const line = a.mask(raw)
-        if (stream === 'out') {
-          const pid = /^RULZ_PID=(\d+)$/.exec(line)
-          if (pid) {
-            proc.pid = Number(pid[1])
-            if (a.cancelled) void this.terminate(a)
-            return
-          }
-          const st = /^RULZ_START=(\d*)$/.exec(line)
-          if (st) {
-            proc.start = st[1] || null
-            if (a.cancelled) void this.terminate(a)
-            return
-          }
-          stdout += `${line}\n`
-        } else stderr += `${line}\n`
-        this.addLog(a, line)
-        onLine(line, stream)
-      }
-      let child: ReturnType<WslRunner['spawn']>
-      try {
-        // Never detached: a detached wsl.exe delivered no output at all on this PC (2026-12-01 harness), so the app
-        // could neither read RULZ_PID nor cancel. If quitting the app ends wsl.exe, mqo's guard turns SIGHUP into
-        // SystemExit (destroy), and its detached reaper destroys at the deadline.
-        child = opts ? this.d.wsl.spawn(a.s.distro, script, opts) : this.d.wsl.spawn(a.s.distro, script)
-      } catch (e) {
-        stderr = a.mask((e as Error).message)
-        this.addLog(a, stderr)
-        finish(null)
-        return
-      }
-      child.stdout?.on('data', (c: Buffer | string) => {
-        for (const l of outS.push(typeof c === 'string' ? c : outDec.write(c))) handle(l.replace(/\0/g, ''), 'out')
-      })
-      child.stderr?.on('data', (c: Buffer | string) => {
-        for (const l of errS.push(typeof c === 'string' ? c : errDec.write(c))) handle(l.replace(/\0/g, ''), 'err')
-      })
-      child.on('error', (e) => {
-        stderr += `${a.mask(e.message)}\n`
-        finish(null)
-      })
-      child.on('close', (code) => finish(code))
-    })
+    }
+    return { sha, id }
   }
 
-  private async execute(a: Active): Promise<void> {
+  /** Whether a later write to this file is sure to show in its identity. Not on a network drive (its clock may be coarse). */
+  private async mayKeepHash(path: string, id: FileIdentity, readAt: number): Promise<boolean> {
+    if (id.ino === 0n || id.ctimeNs === 0n) return false
+    const changedAt = Number((id.ctimeNs > id.mtimeNs ? id.ctimeNs : id.mtimeNs) / 1_000_000n)
+    if (readAt - changedAt < HASH_SETTLED_MS) return false
+    // A mapped drive, or a link to a share, shows it in its real path.
+    const isNetwork = (p: string): boolean => /^[\\/]{2}/.test(p)
+    if (isNetwork(path)) return false
+    const real = await realpath(path).catch(() => null)
+    return real !== null && !isNetwork(real)
+  }
+
+  /**
+   * Leaves the checksum just made in the run folder for the engine, which would read the whole file again otherwise. The
+   * engine compares path, size and modification time and hashes by itself when one differs. Returns the file, or null
+   * when none was written (then the engine hashes as well).
+   */
+  private async saveSourceHash(runDir: string, source: string, sha: string, id: FileIdentity | null): Promise<string | null> {
+    const text = id ? shaCacheText(source, id, sha) : null
+    if (!text) return null
+    const file = win32.join(runDir, SHA_CACHE_FILE)
+    try {
+      await writeFileAtomic(file, text)
+      return file
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * A quick quantize or mix build on Windows: check the engine, checksum the source (in Node), write the recipe, run
+   * `mqo build` (CPU, memory guard), write the recipe file next to the result, and publish it with moveNoOverwrite.
+   * A run that failed or was cancelled removes only its own partial and built files, and only once the engine's process
+   * tree has ended; when Windows did not confirm that, every file stays.
+   */
+  private async executeWin(a: Active): Promise<void> {
     const job = a.job as QuantJob
     const { s } = a
     const insp = a.insp as QuantInspect
+    const win = a.win as WinRun
+    const runDir = job.runDir as string
     const ensureNotCancelled = (): void => {
       if (a.cancelled) throw new Cancelled()
     }
     let failedInMove = false
+    let lost = false
+    const builtPath = win32.join(runDir, `${a.stem}.safetensors`)
     try {
-      // install
-      const { dir: installDir, manifest } = await this.ensureInstalled(s.distro)
+      // install: the bundled engine, checked in place
+      const { manifest } = await this.ensureEngine()
       ensureNotCancelled()
 
       // hash
       this.setStage(a, 'hash')
-      const source = sourcePath(a.modelsAbs, 'diffusion', job.recipe.source)
-      const h = await this.runTracked(a, buildHashScript(source), () => undefined)
+      const source = sourcePathWin(a.modelsAbs, 'diffusion', job.recipe.source)
+      let sha: string
+      let hashed: FileIdentity | null
+      try {
+        ;({ sha, id: hashed } = await this.hashSource(source, win.abort.signal))
+      } catch (e) {
+        ensureNotCancelled()
+        throw new Error(`The source file could not be read for its checksum: ${(e as Error).message}`)
+      }
       ensureNotCancelled()
-      const sha = parseHash(h.stdout)
-      if (h.code !== 0 || !sha) throw new Error(`The source file could not be read for its checksum: ${h.stderr.trim() || `exit code ${h.code}`}`)
       if (a.mixPlan && sha.toLowerCase() !== a.mixPlan.modelSha256) {
         throw new Error('The source file is not the one this report was measured on: its checksum differs. Pick the right file for the report.')
       }
@@ -2574,29 +3775,43 @@ export class QuantService extends EventEmitter {
         if (!isQuickFormat(job.recipe.format)) throw new Error('Choose int8_convrot or nvfp4.')
         mqoRecipe = buildMqoRecipe(insp, job.recipe.source, sha, job.recipe.format, a.stem)
       }
-      const recipePath = `${job.runDir}/recipe.json`
-      await this.writeText(s.distro, recipePath, `${JSON.stringify(mqoRecipe, null, 2)}\n`)
-      const total = Object.keys(mqoRecipe.layers as Record<string, string>).length
+      const total = Object.keys((mqoRecipe.layers ?? {}) as Record<string, string>).length
       if (total === 0) throw new Error('No layer of this file accepts that format.')
+      const recipePath = win32.join(runDir, 'recipe.json')
+      await writeFileAtomic(recipePath, `${JSON.stringify(mqoRecipe, null, 2)}\n`)
 
-      // build
+      const shaCache = await this.saveSourceHash(runDir, source, sha, hashed)
+
+      // build (CPU only: quick quantize and mix builds never use a GPU)
       this.setStage(a, 'build')
       job.progress = { done: 0, total }
       this.emitJob(a)
-      const builtPath = `${job.runDir}/${a.stem}.safetensors`
-      const script = buildMqoScript(s, {
-        cwd: job.runDir as string,
-        installDir: `${installDir}`,
-        args: ['build', recipePath, '--model', source, '--out', builtPath],
-        identity: true
-      })
-      const b = await this.runTracked(a, script, (line, stream) => {
-        if (stream !== 'err') return
-        const p = parseProgressLine(line)
-        if (p) this.onProgress(a, p.done, total)
-      })
+      const spec = engineSpec(s, { helpersDir: this.helpersDir(), cwd: runDir, args: ['build', recipePath, '--model', source, '--out', builtPath], device: { kind: 'cpu' }, shaCache })
+      let b: EngineOutcome
+      try {
+        b = await runEngine(win, this.winCtx(), spec, {
+          command: 'build',
+          mask: a.mask,
+          isProgress: (line) => parseProgressLine(line) !== null,
+          onLine: (line, stream) => {
+            this.addLog(a, line)
+            if (stream !== 'err') return
+            const p = parseProgressLine(line)
+            if (p) this.onProgress(a, p.done, total)
+          }
+        })
+      } catch (e) {
+        ensureNotCancelled()
+        throw e
+      }
+      if (b.lost) {
+        lost = true
+        throw new StopUnconfirmedError()
+      }
       ensureNotCancelled()
-      if (b.code !== 0) throw new Error(exitMessage(b.code, `${b.stderr}${b.stdout}`))
+      if (b.guardFailure) throw new Error(b.guardFailure)
+      if (b.code !== 0) throw new Error(engineExitMessage(b.code, b.lines, b.guardLine))
+      if (!(await stat(builtPath).catch(() => null))?.isFile()) throw new Error('mqo ended without writing the quantized file.')
       job.progress = { done: total, total }
       this.emitJob(a)
       const summary = parseBuildSummary(b.stdout)
@@ -2613,124 +3828,144 @@ export class QuantService extends EventEmitter {
         sourceSha256: sha,
         mqoRecipe
       }
-      await this.writeText(s.distro, `${builtPath}.recipe.json`, `${JSON.stringify(record, null, 2)}\n`)
+      await writeFileAtomic(`${builtPath}.recipe.json`, `${JSON.stringify(record, null, 2)}\n`)
 
-      // move
+      // move: never overwrites (x, x-2, ...); the recipe file goes along
       ensureNotCancelled()
       a.moving = true
       this.setStage(a, 'move')
       failedInMove = true
-      const diffusionDir = `${a.modelsAbs.replace(/\/+$/, '')}/diffusion_models`
-      const moved = await moveNoOverwrite(this.d.wsl, s.distro, builtPath, `${diffusionDir}/quantized`)
+      const diffusionDir = win32.join(a.modelsAbs, 'diffusion_models')
+      const moved = await (this.d.moveFile ?? moveWin)(builtPath, win32.join(diffusionDir, 'quantized'))
       failedInMove = false
+      for (const note of [moved.sourceKept, moved.leftover, sidecarKeptNote(moved)]) if (note) this.addLog(a, note)
       let sizeBytes = summary?.bytes ?? 0
-      if (!sizeBytes) sizeBytes = parseStat((await this.d.wsl.run(s.distro, buildStatScript(moved.path, a.modelsAbs), { timeoutMs: 20000 })).stdout).sizeBytes ?? 0
+      if (!sizeBytes) sizeBytes = (await stat(moved.path).catch(() => null))?.size ?? 0
       job.output = {
         wslPath: moved.path,
-        modelName: moved.path.startsWith(`${diffusionDir}/`) ? moved.path.slice(diffusionDir.length + 1) : `quantized/${moved.path.split('/').pop()}`,
+        modelName: relName(diffusionDir, moved.path) ?? `quantized/${win32.basename(moved.path)}`,
         sizeBytes,
         layers: summary?.layers ?? {},
         sidecarPath: moved.sidecar
       }
       job.status = 'done'
     } catch (e) {
-      if (e instanceof Cancelled) {
+      if (e instanceof StopUnconfirmedError) {
+        // The engine may still be running and holding these files: nothing is deleted.
+        job.status = 'error'
+        job.error = withNote(e.message, `The job files were kept in ${runDir} because the process may still be running. Delete that folder by hand once it has ended.`)
+      } else if (e instanceof Cancelled) {
         job.status = 'cancelled'
         job.error = null
       } else {
         job.status = 'error'
         job.error = (e as Error).message
-        // A move that ran out of time (MoveUnfinishedError) leaves the built file in place: it is kept like any failed move.
-        if (failedInMove) job.error += ` The built file was kept in ${job.runDir}.`
+        // A move that failed or ran out of time (MoveUnfinishedError) leaves the built file in place: it is kept.
+        if (failedInMove) job.error += ` The built file was kept in ${runDir}.`
       }
     }
-    // Cleanup: only this run's own partial and built files (the built file stays when it could not be moved).
-    if (job.status !== 'done') {
-      try {
-        const r = await this.d.wsl.run(s.distro, buildCleanupScript(job.runDir as string, a.stem, !failedInMove), { timeoutMs: 60000 })
-        if (r.code !== 0) this.addLog(a, `Could not remove the partial files: ${r.stderr.trim() || `exit code ${r.code}`}`)
-      } catch (e) {
-        this.addLog(a, `Could not remove the partial files: ${(e as Error).message}`)
+    // Cleanup: only this run's own partial and built files (the built file stays when it could not be moved), and only
+    // after the engine's process tree has ended (runEngine returned without `lost`).
+    let ownRunDir = false
+    try {
+      ownRunDir = isWinRunDir(runDir, this.quantRoot(s))
+    } catch {
+      ownRunDir = false
+    }
+    if (job.status !== 'done' && !lost && ownRunDir) {
+      const left = new Leftovers(this.d.log ?? ((t) => this.addLog(a, t)))
+      const files = [`${builtPath}.partial`, ...(failedInMove ? [] : [builtPath, `${builtPath}.recipe.json`])]
+      for (const f of files) await left.attempt(f, () => (this.d.unlinkFile ?? unlinkWithRetry)(f))
+      const note = left.sentence()
+      if (note) {
+        this.addLog(a, note)
+        if (job.status === 'error') job.error = withNote(job.error ?? '', note)
+        else if (job.status === 'cancelled') job.error = note
       }
     }
     job.finishedAt = this.now()
     this.flushLog(a)
     try {
-      await this.writeText(s.distro, `${job.runDir}/run.log`, `${a.logLines.join('\n')}\n`)
+      await writeFileAtomic(win32.join(runDir, 'run.log'), `${a.logLines.join('\n')}\n`)
     } catch {
       // The log file is a convenience.
     }
     this.emitJob(a)
   }
 
-  /** The finished report as text: through the UNC path, else `cat` in WSL. */
-  private async readReport(a: Active, runDir: string): Promise<string> {
-    const path = `${runDir}/report.json`
-    const unc = this.unc(a.s.distro, path)
-    try {
-      const text = this.d.readText ? await this.d.readText(unc) : await readFile(unc, 'utf8')
-      return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
-    } catch {
-      const r = await this.d.wsl.run(a.s.distro, `cat -- ${shellQuote(path)}\n`, { timeoutMs: 60000 })
-      if (r.code !== 0) throw new Error(`report.json could not be read: ${r.stderr.trim() || `exit code ${r.code}`}`)
-      return r.stdout
-    }
-  }
-
+  /**
+   * A local measurement on Windows: check the engine, run `mqo run job.json` in the run folder (CPU or the chosen card,
+   * memory guard), follow its stages, store report.json in the report store, count the captures and write run.log.
+   * The run folder stays (captures are deleted on the user's click); nothing outside it is written.
+   */
   private async executeMeasure(a: Active): Promise<void> {
     const job = a.job as QuantMeasureJob
     const m = a.measure as NonNullable<Active['measure']>
     if (m.vast) return this.executeMeasureVast(a, m.vast)
     const { s } = a
+    const win = a.win as WinRun
     const runDir = job.runDir as string
     const ensureNotCancelled = (): void => {
       if (a.cancelled) throw new Cancelled()
     }
+    let lost = false
     try {
-      const { dir: installDir } = await this.ensureInstalled(s.distro)
-      m.installDir = installDir
+      await this.ensureEngine()
       ensureNotCancelled()
 
       this.setStage(a, 'prepare')
-      const script = buildMeasureScript(s, {
-        cwd: runDir,
-        installDir,
-        device: m.req.device,
-        memCapGb: m.req.memCapGb,
-        systemdRun: m.systemdRun,
-        args: ['run', 'job.json']
-      })
-      const r = await this.runTracked(a, script, (line) => {
-        const p = parseMeasureLine(line)
-        if (!p) return
-        if (job.stage !== p.stage) {
-          job.progress = null
-          this.setStage(a, p.stage)
-        }
-        this.onProgress(a, p.done, p.total)
-      })
+      const spec = engineSpec(s, { helpersDir: this.helpersDir(), cwd: runDir, args: ['run', 'job.json'], device: m.device ?? { kind: 'cpu' } })
+      let r: EngineOutcome
+      try {
+        r = await runEngine(win, this.winCtx(), spec, {
+          command: 'run',
+          mask: a.mask,
+          isProgress: (line) => parseMeasureLine(line) !== null,
+          onLine: (line) => {
+            this.addLog(a, line)
+            const p = parseMeasureLine(line)
+            if (!p) return
+            if (job.stage !== p.stage) {
+              job.progress = null
+              this.setStage(a, p.stage)
+            }
+            this.onProgress(a, p.done, p.total)
+          }
+        })
+      } catch (e) {
+        ensureNotCancelled()
+        throw e
+      }
+      if (r.lost) {
+        lost = true
+        throw new StopUnconfirmedError()
+      }
       ensureNotCancelled()
-      if (r.code !== 0) throw new Error(exitMessage(r.code, `${r.stderr}${r.stdout}`))
+      if (r.guardFailure) throw new Error(r.guardFailure)
+      if (r.code !== 0) throw new Error(engineExitMessage(r.code, r.lines, r.guardLine))
 
       // The engine is done: from here the run only stores its report, so a cancel no longer applies (as for a move).
       a.moving = true
-
+      const reportPath = win32.join(runDir, 'report.json')
       let text: string
       try {
-        text = await this.readReport(a, runDir)
+        text = await this.readLocalText(reportPath, REPORT_MAX_BYTES)
       } catch (e) {
-        throw new Error(`The measurement finished but its report could not be read: ${(e as Error).message} It is in ${runDir}/report.json.`)
+        throw new Error(`The measurement finished but its report could not be read: ${(e as Error).message} It is in ${reportPath}.`)
       }
       try {
         const meta = await this.reportStore().add(text, { origin: 'measured', source: m.req.source, measureJobId: job.id })
         job.reportId = meta.id
         this.emit('reportsChanged')
       } catch (e) {
-        throw new Error(`The measurement finished but its report could not be stored: ${(e as Error).message} It is in ${runDir}/report.json.`)
+        throw new Error(`The measurement finished but its report could not be stored: ${(e as Error).message} It is in ${reportPath}.`)
       }
       job.status = 'done'
     } catch (e) {
-      if (e instanceof Cancelled) {
+      if (e instanceof StopUnconfirmedError) {
+        job.status = 'error'
+        job.error = withNote(e.message, `The run folder ${runDir} was kept because the process may still be running.`)
+      } else if (e instanceof Cancelled) {
         job.status = 'cancelled'
         job.error = null
       } else {
@@ -2739,15 +3974,10 @@ export class QuantService extends EventEmitter {
       }
     }
     job.finishedAt = this.now()
-    try {
-      const r = await this.d.wsl.run(s.distro, buildCaptureSizeScript(runDir), { timeoutMs: 120000 })
-      job.captureBytes = parseCaptureSize(r.stdout)
-    } catch {
-      job.captureBytes = null
-    }
+    job.captureBytes = lost ? null : await this.captureBytesWin(runDir)
     this.flushLog(a)
     try {
-      await this.writeText(s.distro, `${runDir}/run.log`, `${a.logLines.join('\n')}\n`)
+      await writeFileAtomic(win32.join(runDir, 'run.log'), `${a.logLines.join('\n')}\n`)
     } catch {
       // The log file is a convenience.
     }
@@ -2782,6 +4012,13 @@ export class QuantService extends EventEmitter {
     this.updateSpend(a)
   }
 
+  /** Changes this run's rental record, one change after another. */
+  private noteRental(a: Active, v: VastRun, patch: Parameters<RentalLedger['update']>[1]): void {
+    v.saves = v.saves.then(async () => {
+      if (!(await this.saveRental(a.job.id, patch))) this.addLog(a, `The record of this rental could not be saved. If the app closes, check the vast.ai console: ${VAST_CONSOLE}`)
+    })
+  }
+
   private onVastLine(a: Active, v: VastRun, line: string): void {
     const job = a.job as QuantMeasureJob
     const rental = job.rental as NonNullable<QuantMeasureJob['rental']>
@@ -2795,18 +4032,21 @@ export class QuantService extends EventEmitter {
     }
     const e = parseVastLine(line)
     if (!e) return
+    // Once the machine exists, the engine also prints the machine's own log: a line there must not change what is rented.
+    if (v.created && (e.kind === 'offer' || e.kind === 'created' || e.kind === 'unclear' || e.kind === 'found')) return
     const builds = measureOf(a).req.build?.targets.length ?? 0
     switch (e.kind) {
       case 'offer':
-        v.offerSeen = true
         rental.offer = e.offer
+        this.noteRental(a, v, { offer: { gpuName: e.offer.gpuName, dph: e.offer.dph } })
         this.emitJob(a)
         break
       case 'created':
         v.createAnswered = true
-        v.createLineSeen = true
+        v.created = true
         rental.instanceId = e.instanceId
         rental.label = e.label
+        this.noteRental(a, v, { addInstances: [e.instanceId] })
         rental.rentedAt = this.now()
         rental.rate = rental.rate ?? rental.offer?.dph ?? null
         rental.spentUsd = 0
@@ -2821,20 +4061,16 @@ export class QuantService extends EventEmitter {
         break
       case 'unclear':
         v.createAnswered = true
-        v.createLineSeen = true
-        v.unclear = true
         rental.label = e.label
-        if (!v.pendingWrite && job.runDir && /^mqo-[A-Za-z0-9._-]+$/.test(e.label)) {
-          const pending = `${job.runDir}/.rulz-rental-pending`
-          const script = `rm -f -- ${shellQuote(`${pending}-confirmed`)} && printf %s ${shellQuote(e.label)} > ${shellQuote(pending)}\n`
-          v.pendingWrite = this.d.wsl.run(a.s.distro, script, { timeoutMs: 15000 }).then((r) => {
-            if (r.code !== 0) throw new Error('Could not save the pending rental check.')
-          }).catch(() => {
-            this.addLog(a, `Could not save the pending rental check. Check the vast.ai console now: ${VAST_CONSOLE}`)
-          })
-        }
         this.emitJob(a)
         if (a.cancelled) void this.terminate(a)
+        break
+      case 'found':
+        // The engine looked its label up after a request without a clear answer: now the numbers are known.
+        rental.instanceId = rental.instanceId ?? e.instanceIds[0] ?? null
+        rental.label = rental.label ?? v.label
+        this.noteRental(a, v, { addInstances: e.instanceIds })
+        this.emitJob(a)
         break
       case 'rate':
         rental.rate = e.rate
@@ -2863,56 +4099,110 @@ export class QuantService extends EventEmitter {
     }
   }
 
-  /** After a vast run ended: mqo's marker and the API (mqo's own label lookup) say whether the machine is gone. */
-  private async confirmRental(a: Active, v: VastRun): Promise<string | null> {
-    await v.pendingWrite
+  /** After a rental run ended: whether its machine is gone, from vast.ai itself. Returns the note for the job's error. */
+  private async confirmRental(a: Active, v: VastRun, nothingRented: boolean): Promise<string | null> {
+    await v.saves
     const job = a.job as QuantMeasureJob
     const rental = job.rental as NonNullable<QuantMeasureJob['rental']>
-    const createAttempted = rental.instanceId !== null || rental.label !== null
-    if (!v.offerSeen && !createAttempted) {
+    if (nothingRented) {
       rental.destroyed = null
+      await this.saveRental(job.id, { state: 'gone', closedAt: this.now() })
       return null
     }
     this.advanceVast(a, 'destroy')
-    let rows: ReturnType<typeof parseRentalCheck> | null = null
-    let failure: string | null = null
-    try {
-      rows = await this.askRentals({ dirs: [job.runDir as string], labels: rental.label ? [rental.label] : [], always: true }, v.opts.env?.VAST_API_KEY)
-    } catch (e) {
-      failure = (e as Error).message
-    }
-    const verdict = rows ? rentalVerdict(rows, createAttempted || rows.some((r) => r.run !== null)) : { destroyed: createAttempted ? false : null, alive: null }
-    let msg = failure ? `${failure} ${this.rentalMessage(verdict.destroyed, rental.label, null)}` : this.rentalMessage(verdict.destroyed, rental.label, verdict.alive)
-    // mqo's create answer was unclear. An empty label lookup is not proof the machine is gone.
-    if (v.unclear && verdict.destroyed !== true && !(verdict.alive && verdict.alive.length)) {
-      verdict.destroyed = false
-      msg = `The rental request's answer was unclear, so a machine may still exist${rental.label ? ` (${rental.label})` : ''}. Check the vast.ai console now: ${VAST_CONSOLE}`
-    } else if (verdict.destroyed === null && v.intSent && v.offerSeen && !v.createLineSeen) {
-      verdict.destroyed = false
-      msg = `The run was stopped while vast.ai was answering the rental request, so a machine may exist without a label this app knows. Check the vast.ai console now: ${VAST_CONSOLE}`
-    }
-    rental.destroyed = verdict.destroyed
-    const cost = rows?.find((r) => r.cost !== null)?.cost
+    // With the very key it rented with, also when another one is stored by now.
+    await this.checkRentalsNow({ key: v.keys.VAST_API_KEY ?? undefined, own: job.id, closing: true }).catch(() => undefined)
+    const entry = this.ledger?.get(job.id) ?? null
+    const verdict: RentalVerdict = entry?.state === 'gone' ? { state: 'gone' } : (this.verdicts.get(job.id)?.v ?? { state: 'unknown', why: 'no-answer' })
+    rental.destroyed = verdict.state === 'gone'
+    rental.label = rental.label ?? v.label
+    rental.instanceId = rental.instanceId ?? entry?.instances[0] ?? null
+    const cost = (await this.remoteRun(job.runDir as string, v.label))?.cost
     if (typeof cost === 'number') rental.spentUsd = Math.round(cost * 10000) / 10000
-    if (rental.instanceId === null) rental.instanceId = rows?.find((r) => r.instance !== null)?.instance ?? null
-    this.addLog(a, msg)
-    return verdict.destroyed === false ? `${NOT_DESTROYED} ${msg}` : null
+    const msg = rentalText(verdict, rental.label) + (verdict.state === 'unknown' && this.checkError ? ` ${this.checkError}` : '')
+    this.addLog(a, a.mask(msg))
+    return verdict.state === 'gone' ? null : `${NOT_DESTROYED} ${msg}`
   }
 
   private async storeMeasuredReport(a: Active): Promise<string> {
     const job = a.job as QuantMeasureJob
     const req = measureOf(a).req
-    const runDir = job.runDir as string
-    let text = await this.readReport(a, runDir)
-    if (req.target === 'vast') {
-      const secrets = Object.values(measureOf(a).vast?.opts.env ?? {}).filter((s): s is string => typeof s === 'string' && s.length >= 4)
-      text = maskJsonText(text, secrets)
-    }
+    let text = await this.readLocalText(win32.join(job.runDir as string, 'report.json'), REPORT_MAX_BYTES)
+    // The rented machine wrote it, and it may have had the tokens.
+    text = maskJsonText(text, Object.values(measureOf(a).vast?.keys ?? {}))
     // A model from a remote source has no local file yet: the user picks it later (its sha256 is checked then).
-    const source = req.target === 'vast' && req.remoteSource ? null : req.source
+    const source = req.remoteSource ? null : req.source
     const meta = await this.reportStore().add(text, { origin: 'measured', source, measureJobId: job.id })
     this.emit('reportsChanged')
     return meta.id
+  }
+
+  /**
+   * Runs `mqo run job.json` for a rental to its end. `nothingRented`: it is certain that this run has no machine: the
+   * program never ran; vast.ai definitely refused; or the program ended by itself, all its output was read, and the mark
+   * of the request that rents (RULZ_RENT_ASKED) is not in it. A run that vanished, or whose output is not whole, may have
+   * asked.
+   */
+  private async runRental(a: Active, v: VastRun, spec: RentalSpec): Promise<{ code: number | null; lines: string[]; startError: string | null; nothingRented: boolean }> {
+    const lines: string[] = []
+    let ownWord = false
+    let refused = false
+    let complete = true
+    let host: RentalProcess
+    try {
+      host = (this.d.startRental ?? startRentalProcess)(spec)
+    } catch (e) {
+      return { code: null, lines, startError: `The engine could not be started: ${a.mask((e as Error).message)}`, nothingRented: true }
+    }
+    v.host = host
+    let numbered = false
+    const handle = (raw: string, stream: 'out' | 'err'): void => {
+      const mark = stream === 'err' ? RENT_MARK.exec(raw) : null
+      // "Refused" closes the record, so it must be a line of its own, as the launcher writes it: behind other text it could
+      // be anybody's. Missing it is safe (the rental then stays "not known").
+      if (mark && !(mark[2] === 'REFUSED' && mark[1] !== '')) {
+        if (mark[1].trim()) handle(mark[1], stream)
+        // For this service only: never logged. The number is kept at once, before the engine's own line about it. An
+        // answer counts only after the request.
+        if (mark[2] === 'ASKED') v.asked = true
+        else if (!v.asked) return
+        else if (mark[2] === 'REFUSED') refused = true
+        else {
+          numbered = true
+          this.noteRental(a, v, { addInstances: [Number(mark[3])] })
+        }
+        return
+      }
+      // Keys are hidden before a line is parsed, kept, logged or shown.
+      const line = a.mask(raw.replace(/\0/g, ''))
+      if (/^mqo: error: |^Traceback \(most recent call last\):/.test(line)) ownWord = true
+      if (OUTPUT_LEFT_OUT.test(line)) complete = false
+      lines.push(line)
+      if (lines.length > 400) lines.splice(0, lines.length - 400)
+      this.addLog(a, line)
+      try {
+        this.onVastLine(a, v, line)
+      } catch (e) {
+        // A listener that fails must not cut the reading of a rental's output short.
+        console.error('A line of the rental run could not be handled:', a.mask((e as Error).message))
+      }
+    }
+    const out = new LineSplitter()
+    const err = new LineSplitter()
+    // Attached in the same tick as the start: nothing is buffered before a listener exists.
+    host.on('stdout', (text: string) => out.push(text).forEach((l) => handle(l, 'out')))
+    host.on('stderr', (text: string) => err.push(text).forEach((l) => handle(l, 'err')))
+    const exit = await host.done
+    out.flush().forEach((l) => handle(l, 'out'))
+    err.flush().forEach((l) => handle(l, 'err'))
+    const startError = await host.started.then(
+      () => null,
+      (e: unknown) => a.mask((e as Error).message)
+    )
+    const code = exit.code !== null && CTRL_C_EXITS.has(exit.code) ? 130 : exit.code
+    const endedItself = startError === null && complete && (OWN_EXITS.has(code) || ownWord)
+    const nothingRented = host.neverStarted() || (!numbered && !v.createAnswered && (v.asked ? refused : endedItself))
+    return { code, lines, startError, nothingRented }
   }
 
   private async executeMeasureVast(a: Active, v: VastRun): Promise<void> {
@@ -2923,25 +4213,26 @@ export class QuantService extends EventEmitter {
     const rental = job.rental as NonNullable<QuantMeasureJob['rental']>
     let status: QuantMeasureJob['status'] = 'error'
     let error: string | null = null
+    let nothingRented = true // until the engine is started
+    this.rentalsChanged()
     try {
-      const { dir: installDir } = await this.ensureInstalled(s.distro)
-      mm.installDir = installDir
+      await this.ensureEngine()
       if (a.cancelled) throw new Cancelled()
       this.advanceVast(a, 'rent')
-      const script = buildVastScript(s, { cwd: runDir, installDir, dryRun: false })
-      const r = await this.runTracked(a, script, (line) => this.onVastLine(a, v, line), v.opts)
-      v.createAnswered = true
+      const spec = onlineSpec(s, { helpersDir: this.helpersDir(), cwd: runDir, args: ['run', 'job.json'], keys: v.keys, sshKeyFile: this.d.sshKeys?.file })
+      nothingRented = false
+      const r = await this.runRental(a, v, { python: spec.python, helpersDir: this.helpersDir(), target: [spec.python, ...spec.args], cwd: spec.cwd, env: spec.env })
+      nothingRented = r.nothingRented
       this.stopVastTimers(a, v)
       if (a.cancelled) throw new Cancelled()
-      const rulzErr = /^RULZ_ERR=(.*)$/m.exec(r.stdout)?.[1]
-      if (rulzErr) throw new Error(rulzErr)
-      if (r.code !== 0) throw new Error(exitMessage(r.code, `${r.stderr}${r.stdout}`))
+      if (r.startError) throw new Error(r.startError)
+      if (r.code !== 0) throw new Error(engineExitMessage(r.code, r.lines, null))
       if (v.capped) throw new Error('The rental reached its time or spend cap and was stopped before the measurement finished.')
       a.moving = true
       try {
         job.reportId = await this.storeMeasuredReport(a)
       } catch (e) {
-        throw new Error(`The measurement finished but its report could not be kept: ${(e as Error).message} It is in ${runDir}/report.json.`)
+        throw new Error(`The measurement finished but its report could not be kept: ${(e as Error).message} It is in ${win32.join(runDir, 'report.json')}.`)
       }
       status = 'done'
     } catch (e) {
@@ -2949,10 +4240,12 @@ export class QuantService extends EventEmitter {
       else error = (e as Error).message
     }
     v.createAnswered = true
+    // The engine has ended: from here on this service may look its machine up, and the user may destroy it.
+    this.currentRental = null
     this.stopVastTimers(a, v)
 
     // Always: is the machine gone?
-    const destroyNote = await this.confirmRental(a, v)
+    const destroyNote = await this.confirmRental(a, v, nothingRented)
 
     // A failed, capped or cancelled run may still have brought report.json back (mqo copies it as soon as it exists).
     if (status !== 'done' && !job.reportId) {
@@ -2967,51 +4260,43 @@ export class QuantService extends EventEmitter {
     }
     if (mm.req.build) {
       try {
-        rental.uploads = mapUploads(JSON.parse(await this.readWslText(s, `${runDir}/uploads.json`)), a.mask)
+        rental.uploads = mapUploads(JSON.parse(await this.readLocalText(win32.join(runDir, 'uploads.json'), SIDECAR_MAX_BYTES)), a.mask)
       } catch {
         rental.uploads = []
       }
     }
-    try {
-      const r = await this.d.wsl.run(s.distro, buildCaptureSizeScript(runDir), { timeoutMs: 120000 })
-      job.captureBytes = parseCaptureSize(r.stdout)
-    } catch {
-      job.captureBytes = null
-    }
+    job.captureBytes = await this.captureBytesWin(runDir)
     if (destroyNote) error = error ? `${error} ${destroyNote}` : destroyNote
     job.status = status
     job.error = error === null ? null : a.mask(error)
     job.finishedAt = this.now()
-    v.opts = { env: {}, wslenv: [] }
+    const key = v.keys.VAST_API_KEY ?? undefined
+    v.keys = {}
     this.flushLog(a)
     try {
-      await this.writeText(s.distro, `${runDir}/run.log`, `${a.logLines.join('\n')}\n`)
+      await writeFileAtomic(win32.join(runDir, 'run.log'), `${a.logLines.join('\n')}\n`)
     } catch {
       // The log file is a convenience.
     }
     this.emitJob(a)
+    if (destroyNote && !this.disposed) void this.followUp(job.id, key)
+    else this.unwatch(job.id)
   }
 
-  /** Bytes of the all-int8 reference file in the run folder; null when none is there or WSL did not answer. */
-  private async referenceBytes(s: OwnServerSettings, runDir: string, refName: string): Promise<number | null> {
-    try {
-      const r = await this.d.wsl.run(s.distro, buildRefSizeScript(runDir, refName), { timeoutMs: 30000 })
-      const n = parseRefSize(r.stdout)
-      return n && n > 0 ? n : null
-    } catch {
-      return null
-    }
+  /** Bytes of the all-int8 reference file in the run folder (a plain file only); null when none is there. */
+  private async referenceBytes(runDir: string, refName: string): Promise<number | null> {
+    const st = await lstat(win32.join(runDir, refName)).catch(() => null)
+    return st && st.isFile() && st.size > 0 ? st.size : null
   }
 
   /** Copies the images a result names into <verifyDir>/<id>/ and writes the final job.json last (atomically). */
-  private async storeVerification(s: OwnServerSettings, final: QuantVerifyJob): Promise<void> {
+  private async storeVerification(final: QuantVerifyJob): Promise<void> {
     const dir = this.verifyFolder(final.id)
     const result = final.result as NonNullable<QuantVerifyJob['result']>
     await mkdir(dir, { recursive: true })
     try {
       for (const name of resultImages(result)) {
-        const unc = this.unc(s.distro, `${final.runDir}/verify/${name}`)
-        const bytes = await (this.d.readBinary ?? ((p) => readFile(p)))(unc)
+        const bytes = await (this.d.readBinary ?? ((p) => readFile(p)))(win32.join(final.runDir as string, 'verify', name))
         await writeFile(join(dir, name), bytes)
       }
       await this.writeJsonAtomic(join(dir, 'job.json'), final)
@@ -3021,40 +4306,72 @@ export class QuantService extends EventEmitter {
     }
   }
 
+  /**
+   * Asks the engine (engine/win/verify_reuse.py: mqo's own _up_to_date) whether `mqo verify` will use the linked file as
+   * it is. true only on a clear yes; false when the file does not match its recipe; null when it could not be answered.
+   */
+  private async reuseCheck(s: OwnServerSettings, runDir: string, linkName: string, modelSha: string, state: ChildState): Promise<boolean | null> {
+    // The run's own state: a cancel (terminate -> stopChild) stops the check, and a run cancelled before it starts nothing.
+    const run = this.d.runPython ?? ((py: string, args: string[], o: PythonRunOptions) => this.hostedPython(py, args, o, state))
+    try {
+      const r = await run(pythonOf(s), [win32.join(this.helpersDir(), VERIFY_REUSE), runDir, linkName, modelSha, 'recipe.json'], {
+        cwd: runDir,
+        env: pythonEnv({ CUDA_VISIBLE_DEVICES: '-1', HF_HUB_OFFLINE: '1', RULZ_EXPECT_GPU: undefined, RULZ_EXPECT_GPU_UUID: undefined }),
+        timeoutMs: 180000
+      })
+      if (r.lost) throw new StopUnconfirmedError()
+      return r.code === 0 ? parseUpToDate(r.stdout) : null
+    } catch (e) {
+      if (e instanceof StopUnconfirmedError) throw e
+      return null
+    }
+  }
+
+  /**
+   * A verification on Windows: check the engine, checksum the original (it must be the file the target was made from),
+   * ask the engine whether it reuses the linked target (fail closed), run `mqo verify` (CPU or the chosen card, memory
+   * guard, the app's lpips folder at the end of PYTHONPATH), map verify.json and store the images. Afterwards, once the
+   * engine's process tree has ended, the hard link to the target is removed (only while it is still that very file),
+   * and a run that did not finish removes mqo's `.partial` files. The quantized file and the original are only read.
+   */
   private async executeVerify(a: Active): Promise<void> {
     const job = a.job as QuantVerifyJob
     const v = a.verify as NonNullable<Active['verify']>
     const { s } = a
+    const win = a.win as WinRun
     const runDir = job.runDir as string
     const { facts } = v.prep
     const refName = referenceFileName(facts.source)
     const ensureNotCancelled = (): void => {
       if (a.cancelled) throw new Cancelled()
     }
+    const sameName = (p: string, name: string): boolean => {
+      const n = p.trim().replace(/\\/g, '/').toLowerCase()
+      return n === win32.join(runDir, name).replace(/\\/g, '/').toLowerCase() || n.endsWith(`/${name.toLowerCase()}`) || n === name.toLowerCase()
+    }
     let rebuilt = false
-    let refChecked = false
+    let lost = false
     try {
-      const { dir: installDir } = await this.ensureInstalled(s.distro)
-      v.installDir = installDir
+      await this.ensureEngine()
       ensureNotCancelled()
 
       this.setStage(a, 'prepare')
       // The original must be the file the target was made from (the sidecar holds its checksum).
-      const h = await this.runTracked(a, buildHashScript(v.prep.sourcePath), () => undefined)
+      let sha: string
+      let hashed: FileIdentity | null
+      try {
+        ;({ sha, id: hashed } = await this.hashSource(v.prep.sourcePath, win.abort.signal))
+      } catch (e) {
+        ensureNotCancelled()
+        throw new Error(`The original model could not be read for its checksum: ${(e as Error).message}`)
+      }
       ensureNotCancelled()
-      const sha = parseHash(h.stdout)
-      if (h.code !== 0 || !sha) throw new Error(`The original model could not be read for its checksum: ${h.stderr.trim() || `exit code ${h.code}`}`)
       if (sha.toLowerCase() !== facts.sourceSha256) {
         throw new Error(`The original model (${facts.source}) is not the file this one was made from: its checksum differs from the one in the recipe file.`)
       }
+      await this.saveSourceHash(runDir, v.prep.sourcePath, sha, hashed)
       // mqo's own check, so a target that does not match its recipe is found before anything is built.
-      let upToDate: boolean | null = null
-      try {
-        const u = await this.d.wsl.run(s.distro, buildUpToDateScript(s, { runDir, installDir, linkName: facts.outputName, modelSha: sha.toLowerCase() }), { timeoutMs: 180000 })
-        upToDate = parseUpToDate(u.stdout)
-      } catch {
-        upToDate = null
-      }
+      const upToDate = await this.reuseCheck(s, runDir, facts.outputName, sha.toLowerCase(), win)
       ensureNotCancelled()
       if (upToDate === false) throw new Error(MISMATCH_MESSAGE)
       // Fail closed: without a clear "up to date" mqo could start building the target again (minutes, GBs), so a check
@@ -3064,53 +4381,74 @@ export class QuantService extends EventEmitter {
       }
 
       let rendered = 0
-      const script = buildMeasureScript(s, {
+      const spec = engineSpec(s, {
+        helpersDir: this.helpersDir(),
         cwd: runDir,
-        installDir,
-        device: v.req.device,
-        memCapGb: v.req.memCapGb,
-        systemdRun: v.prep.systemdRun,
-        args: ['verify', 'job.json', '--recipe', 'recipe.json']
+        args: ['verify', 'job.json', '--recipe', 'recipe.json'],
+        device: v.device,
+        extraPythonPath: v.prep.lpips && this.d.lpipsDir ? this.d.lpipsDir : null
       })
-      const r = await this.runTracked(a, script, (line) => {
-        const p = parseVerifyLine(line)
-        if (!p) return
-        if (p.stage === 'reference') {
-          if (job.stage !== 'reference') {
-            job.progress = null
-            this.setStage(a, 'reference')
+      let r: EngineOutcome
+      try {
+        r = await runEngine(win, this.winCtx(), spec, {
+          command: 'verify',
+          mask: a.mask,
+          isProgress: (line) => {
+            const p = parseVerifyLine(line)
+            return !!p && p.stage !== 'wrote'
+          },
+          onLine: (line) => {
+            this.addLog(a, line)
+            const p = parseVerifyLine(line)
+            if (!p) return
+            if (p.stage === 'reference') {
+              if (job.stage !== 'reference') {
+                job.progress = null
+                this.setStage(a, 'reference')
+              }
+              this.onProgress(a, p.done, p.total)
+            } else if (p.stage === 'render') {
+              rendered++
+              if (job.stage !== 'render') {
+                job.progress = { done: 0, total: v.images }
+                this.setStage(a, 'render')
+              }
+              // A line means that image has just begun, so the ones before it are done.
+              this.onProgress(a, Math.min(Math.max(0, rendered - 1), v.images), v.images)
+            } else if (!rebuilt && sameName(p.path, facts.outputName)) {
+              // mqo wrote the target itself: it did not count the linked file as built from this recipe. It writes a
+              // temp file and replaces the link's name, never the file behind it, but the run is not a verification of
+              // that file.
+              rebuilt = true
+              a.cancelled = true
+              void this.terminate(a)
+            }
           }
-          this.onProgress(a, p.done, p.total)
-        } else if (p.stage === 'render') {
-          rendered++
-          if (job.stage !== 'render') {
-            job.progress = { done: 0, total: v.images }
-            this.setStage(a, 'render')
-          }
-          // A line means that image has just begun, so the ones before it are done.
-          this.onProgress(a, Math.min(Math.max(0, rendered - 1), v.images), v.images)
-        } else if (p.path === `${runDir}/${facts.outputName}` || p.path.endsWith(`/${facts.outputName}`)) {
-          // mqo wrote the target itself: it did not count the linked file as built from this recipe. It writes a
-          // temp file and replaces the link, never the file behind it, but the run is not a verification of that file.
-          rebuilt = true
-          a.cancelled = true
-          void this.terminate(a)
-        }
-      })
-      job.referenceBytes = await this.referenceBytes(s, runDir, refName)
-      refChecked = true
+        })
+      } catch (e) {
+        if (rebuilt) throw new Error(REBUILT_MESSAGE)
+        ensureNotCancelled()
+        throw e
+      }
+      if (r.lost) {
+        lost = true
+        throw new StopUnconfirmedError()
+      }
+      job.referenceBytes = await this.referenceBytes(runDir, refName)
       if (rebuilt) throw new Error(REBUILT_MESSAGE)
       ensureNotCancelled()
-      if (r.code !== 0) throw new Error(exitMessage(r.code, `${r.stderr}${r.stdout}`))
+      if (r.guardFailure) throw new Error(r.guardFailure)
+      if (r.code !== 0) throw new Error(engineExitMessage(r.code, r.lines, r.guardLine))
 
       // The engine is done: from here the run only stores its result, so a cancel no longer applies (as for a move).
       a.moving = true
       this.setStage(a, 'score')
       job.progress = { done: v.images, total: v.images }
       this.emitJob(a)
+      const verifyJson = win32.join(runDir, 'verify.json')
       let text: string
       try {
-        text = await this.readWslText(s, `${runDir}/verify.json`)
+        text = await this.readLocalText(verifyJson, SIDECAR_MAX_BYTES)
       } catch (e) {
         throw new Error(`The verification finished but verify.json could not be read: ${(e as Error).message}`)
       }
@@ -3118,18 +4456,22 @@ export class QuantService extends EventEmitter {
       try {
         result = mapVerifyJson(text, { original: 'Original', target: job.targetLabel || baseName(v.req.target) })
       } catch (e) {
-        throw new Error(`The verification finished but ${(e as Error).message} It is in ${runDir}/verify.json.`)
+        throw new Error(`The verification finished but ${(e as Error).message} It is in ${verifyJson}.`)
       }
       job.finishedAt = this.now()
       try {
-        await this.storeVerification(s, { ...job, status: 'done', progress: null, error: null, result })
+        await this.storeVerification({ ...job, status: 'done', progress: null, error: null, result })
       } catch (e) {
-        throw new Error(`The verification finished but its results could not be stored: ${(e as Error).message} They are in ${runDir}/verify.json.`)
+        throw new Error(`The verification finished but its results could not be stored: ${(e as Error).message} They are in ${verifyJson}.`)
       }
       job.result = result
       job.status = 'done'
     } catch (e) {
-      if (e instanceof Cancelled) {
+      if (e instanceof StopUnconfirmedError) {
+        lost = true // also from the reuse check: its process may still read the link
+        job.status = 'error'
+        job.error = withNote(e.message, `The run folder ${runDir} was kept, with the link to the quantized file, because the process may still be running. Delete that folder by hand once it has ended.`)
+      } else if (e instanceof Cancelled) {
         job.status = 'cancelled'
         job.error = null
       } else {
@@ -3137,21 +4479,36 @@ export class QuantService extends EventEmitter {
         job.error = (e as Error).message
       }
     }
-    if (!refChecked) job.referenceBytes = await this.referenceBytes(s, runDir, refName)
-    // Cleanup: only mqo's unfinished `.partial` files in this run's folder (a finished reference file stays for re-use).
-    if (job.status !== 'done') {
-      try {
-        const r = await this.d.wsl.run(s.distro, buildVerifyCleanupScript(runDir, [facts.outputName, refName]), { timeoutMs: 60000 })
-        if (r.code !== 0) this.addLog(a, `Could not remove the partial files: ${r.stderr.trim() || `exit code ${r.code}`}`)
-      } catch (e) {
-        this.addLog(a, `Could not remove the partial files: ${(e as Error).message}`)
+    // Only once the engine's process tree has ended (runEngine returned without `lost`): nothing may still read the link.
+    if (!lost) {
+      if (job.referenceBytes === null) job.referenceBytes = await this.referenceBytes(runDir, refName)
+      const notes: string[] = []
+      const leftover = v.link ? await this.unlinkOwnLink(v.link, (t) => notes.push(t)) : null
+      if (leftover) {
+        job.engineFile = { dev: String(leftover.dev), ino: String(leftover.ino) }
+        notes.push(leftoverNote(leftover))
+        if (job.status !== 'done') job.error = withNote(job.error ?? '', leftoverNote(leftover)).trim()
       }
+      // A run that did not finish: only mqo's unfinished `.partial` files (a finished reference file stays for re-use).
+      if (job.status !== 'done') {
+        for (const name of [facts.outputName, refName]) {
+          const p = win32.join(runDir, `${name}.partial`)
+          const st = await lstat(p).catch(() => null)
+          if (!st?.isFile()) continue
+          try {
+            await (this.d.unlinkFile ?? unlinkWithRetry)(p)
+          } catch (e) {
+            notes.push(`Could not remove the partial file ${p}: ${(e as Error).message}`)
+          }
+        }
+      }
+      for (const n of notes) this.addLog(a, n)
     }
     if (job.finishedAt === null) job.finishedAt = this.now()
     job.progress = job.status === 'done' ? null : job.progress
     this.flushLog(a)
     try {
-      await this.writeText(s.distro, `${runDir}/run.log`, `${a.logLines.join('\n')}\n`)
+      await writeFileAtomic(win32.join(runDir, 'run.log'), `${a.logLines.join('\n')}\n`)
     } catch {
       // The log file is a convenience.
     }

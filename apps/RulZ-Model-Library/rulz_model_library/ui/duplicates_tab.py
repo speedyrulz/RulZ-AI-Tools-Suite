@@ -24,6 +24,8 @@ class DuplicatesTab:
         self._summary: Any = None
         self._keep_btn: Any = None
         self._list_box: Any = None
+        self.lazy = False  # True (the page): nothing is drawn before the tab is opened, which refreshes it
+        self._del_btns: list[tuple[Any, Any]] = []  # the drawn delete buttons only `busy` turns off, with their tooltip
         self._drawn_sig: Any = None  # what the cards show now: they are only rebuilt when this changes
 
     def build(self) -> None:
@@ -44,7 +46,8 @@ class DuplicatesTab:
                                            'and can be restored one at a time.')
             self._list_box = ui.column().classes('w-full gap-3')
 
-        self.refresh()
+        if not self.lazy:
+            self.refresh()
 
     def set_busy(self, busy: bool) -> None:
         if busy != self.busy:
@@ -54,13 +57,15 @@ class DuplicatesTab:
                     self._keep_btn.disable()
                 else:
                     self._keep_btn.enable()
-            self.refresh()
+            for btn, tip in self._del_btns:  # the cards stay: only the buttons change
+                btn.set_enabled(not busy)
+                tip.set_visibility(busy)
 
     def refresh(self) -> None:
         if self._list_box is None:
             return
         groups = self.library.duplicates() or []
-        sig = (groups, self.busy,
+        sig = (groups,
                [action_block_reason(self.library, rec) for g in groups if len(g.get('files') or []) > 1
                 for rec in g.get('files') or []])
         total_wasted = sum(int(g.get('wasted') or 0) for g in groups)
@@ -77,6 +82,7 @@ class DuplicatesTab:
         if sig == self._drawn_sig:
             return  # nothing changed (the page's poll comes every second): the cards stay as they are
         self._drawn_sig = copy.deepcopy(sig)
+        self._del_btns = []
         self._list_box.clear()
         with self._list_box:
             if not groups:
@@ -128,7 +134,7 @@ class DuplicatesTab:
                                           on_click=lambda k=key: copy_path(self.library, k)) \
                                     .props('flat dense no-caps size=sm')
                                 if len(files) > 1:  # never offered on the last remaining copy of a group
-                                    reason = action_block_reason(self.library, rec) or (BUSY_TEXT if self.busy else '')
+                                    reason = action_block_reason(self.library, rec)
                                     del_btn = ui.button('Delete this copy', icon='delete_outline',
                                                         on_click=lambda k=key: self.actions.open_delete(k),
                                                         color=None) \
@@ -136,3 +142,9 @@ class DuplicatesTab:
                                     if reason:
                                         del_btn.disable()
                                         del_btn.tooltip(reason)
+                                    else:
+                                        with del_btn:
+                                            tip = ui.tooltip(BUSY_TEXT)
+                                        tip.set_visibility(self.busy)
+                                        del_btn.set_enabled(not self.busy)
+                                        self._del_btns.append((del_btn, tip))

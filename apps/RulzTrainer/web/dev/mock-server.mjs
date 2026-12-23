@@ -2,6 +2,8 @@
 //   node dev/mock-server.mjs [live-run] [port]
 //   live-run: normal (default) | race | worst | idle: which fixture run is the live job (the others are finished records).
 //   GET /mock/live?id=normal|race|worst|idle switches it while the server runs (the page reloads to see it).
+//   GET /mock/phase?p=train|setup|setup0|count sets what the live job is doing: training (default), setting up with a
+//   share, setting up with none, or counting its own work (caching pictures). The run page's band shows each differently.
 // Speaks just enough WebSocket (hello, subscribe with a run id, event, ping) to drive the pill, the list and the run
 // page: run.status as a full answer then diffs, runs, queue, run.images, gpus. Pictures are served from the phase 0
 // mocks' img/ folder when it is there (set MOCK_IMG), else as plain tinted squares.
@@ -101,6 +103,8 @@ function statusOf(d) {
   }
   if (live && d.worst) {
     st.resume_notice = 'Resumed from step 12,000 of an earlier run: the optimizer state was not kept, so the first steps use a fresh Adam estimate and the loss may jump for a few hundred steps.'
+    st.likeness_notice = 'No face scores in this run: the face model could not be loaded (the download failed). Training goes on. To get likeness scores, stop the run and start it again: the download is tried again at the start.'
+    st.merge_notice = 'Merge LoRA 1 (film-look.safetensors): 12 of its 240 entries match no layer of Krea 2 (diffusion model) and are not merged (e.g. img_in, txt_in, final_layer). Merge LoRA 2 (soft-light.safetensors): strength 0 merges nothing.'
     st.slowdown = { level: 'warn', message: 'Steps are 2.4 times slower than at the start: another program may be using the GPU, or the card is throttling (temperature 87 C).' }
     st.error = null
   }
@@ -195,10 +199,14 @@ const queueInfo = () => ({ paused: queuePaused, waiting: scenario === 'idle' ? [
 let listRev = 1
 const listBody = () => ({ rev: String(listRev), runs: DEFS.map(rowOf), queue: queueInfo(), history: { folder: 'E:/runs/_history', missing: false, moving: false } })
 
+let phase = 'train'
 function currentRun() {
   if (liveKey === 'idle') return { id: null, job: '', state: 'idle', stage: null, step: null, total: null, frac: null, eta_seconds: null, setup: false, setup_frac: null, activity: null }
   const d = byKey[liveKey]
   const st = sim[liveKey] ?? (sim[liveKey] = { step: d.step })
+  const act = (text, line) => ({ text, line, stale: false })
+  if (phase === 'setup' || phase === 'setup0') return { id: d.id, job: d.job, state: 'running', stage: 'Loading the model', step: 0, total: d.total, frac: 0, eta_seconds: null, setup: true, setup_frac: phase === 'setup' ? 0.35 : null, activity: act('setting up 2 min · status 1 s ago', 'loading transformer') }
+  if (phase === 'count') return { id: d.id, job: d.job, state: 'running', stage: 'caching latents', step: 3, total: 62, frac: 3 / 62, eta_seconds: null, setup: false, setup_frac: null, activity: act('caching 1 min · status 1 s ago', 'cached 3 of 62 pictures') }
   return { id: d.id, job: d.job, state: 'running', stage: 'training', step: st.step, total: d.total, frac: st.step / d.total, eta_seconds: Math.round((d.total - st.step) * 4.1), setup: false, setup_frac: null, activity: { text: 'training 21 min · 41% CPU · status 2 s ago', line: `step ${st.step} loss 0.081`, stale: false } }
 }
 const appState = () => ({
@@ -340,6 +348,7 @@ const server = createServer((req, res) => {
   const url = new URL(req.url, 'http://x')
   const p = url.pathname
   if (p === '/api/v1/state') return json(res, appState())
+  if (p === '/mock/phase') { phase = url.searchParams.get('p') || 'train'; listRev += 1; broadcastAll(); return json(res, { phase }) }
   if (p === '/mock/live') { liveKey = url.searchParams.get('id') || 'normal'; listRev += 1; broadcastAll(); return json(res, { live: liveKey }) }
   if (p === '/api/v1/runs') return json(res, listBody())
   let m = /^\/api\/v1\/runs\/([^/]+)\/(status|pictures|log|config|saved|maps)$/.exec(p)

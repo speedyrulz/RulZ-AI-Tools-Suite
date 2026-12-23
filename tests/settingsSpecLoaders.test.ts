@@ -299,6 +299,15 @@ def run_image_organizer():
     s = settings.load()
     result['ai'] = pull('ai', lambda p: s.get(p[0]))
 
+def run_quantization_optimizer():
+    d = os.path.join(HERE, 'cfg')  # MQO_APP_DATA in the app; the manager is given the folder directly
+    put('cfg/settings.json', files['settings'])
+    appdir('RulZ-Model-Quantization-Optimizer')
+    from pathlib import Path
+    from mqo.app.jobs import JobManager
+    m = JobManager(Path(d))
+    result['settings'] = pull('settings', lambda p: m.settings.get(p[0]))
+
 def run_comfy():
     cp = put('cfg/config.json', files['config'])
     appdir('RulZ-ComfyUI-Launcher')
@@ -313,7 +322,7 @@ RUNNERS = {
     'hf-manager': run_hf, 'training-captioner': run_captioner, 'trainer-optimizer': run_optimizer,
     'llm-trainer': run_llm_trainer, 'music-trainer': run_music, 'rulz-trainer': run_trainer,
     'model-library': run_model_library, 'pose-match': run_pose, 'image-organizer': run_image_organizer,
-    'comfyui-launcher': run_comfy,
+    'comfyui-launcher': run_comfy, 'quantization-optimizer': run_quantization_optimizer,
 }
 RUNNERS[APP]()
 print('RESULT-START')
@@ -323,7 +332,7 @@ print(json.dumps(result))
 /** The apps whose loader is read here (the others need Qt, a registry, Electron or heavy packages, see the report). */
 const PYTHON_APPS = [
   'hf-manager', 'training-captioner', 'trainer-optimizer', 'llm-trainer', 'music-trainer', 'rulz-trainer', 'model-library',
-  'pose-match', 'image-organizer', 'comfyui-launcher'
+  'pose-match', 'image-organizer', 'comfyui-launcher', 'quantization-optimizer'
 ]
 
 /** The stores of an app that the child reads. */

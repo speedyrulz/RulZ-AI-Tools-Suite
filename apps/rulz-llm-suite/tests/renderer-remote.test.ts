@@ -28,6 +28,12 @@ import {
   maxSessions,
   minVramForModel,
   money,
+  ninferArtifactOfEntry,
+  ninferCapacityNote,
+  ninferQualityLine,
+  ninferRoomLine,
+  ninferStatsLine,
+  qualityWords,
   perHour,
   ramHint,
   remoteModelSize,
@@ -547,5 +553,83 @@ describe('several models in one run', () => {
     expect(sameGpuWarning([{ name: 'A', cfg: { ...DEFAULT_LOAD_CONFIG, splitMode: 'auto' } }])).toBeNull()
     expect(sameGpuWarning([{ name: 'A', cfg: single(0) }, { name: 'B', cfg: null }])).toBeNull()
     expect(sameGpuWarning([{ name: 'A', cfg: single(1) }, { name: 'B', cfg: single(1) }])).toBe('A and B are both set to GPU 1. They share its memory, which may not fit.')
+  })
+})
+
+describe('NInfer counters on the rental card', () => {
+  const stats = { draftTokens: 900, draftAccepted: 630, promptTokens: 4000, cachedPromptTokens: 2600, completedRequests: 7 }
+  it('says how much of the draft was accepted and how much of the prompt came from the cache', () => {
+    expect(ninferStatsLine(stats)).toBe('Draft: 70% of 900 drafted tokens accepted · prompt cache: 65% of 4,000 prompt tokens reused (since it loaded)')
+    expect(ninferStatsLine({ ...stats, draftTokens: 0, draftAccepted: 0 })).toBe('Draft: nothing drafted yet · prompt cache: 65% of 4,000 prompt tokens reused (since it loaded)')
+  })
+  it('shows nothing before the model has answered, or when the counters were not read', () => {
+    expect(ninferStatsLine(null)).toBeNull()
+    expect(ninferStatsLine({ draftTokens: 0, draftAccepted: 0, promptTokens: 0, cachedPromptTokens: 0, completedRequests: 0 })).toBeNull()
+  })
+})
+
+describe('NInfer room for context and quality check', () => {
+  const rec = { gpu: 'RTX 5090', kv: 'fp8', vision: true, draft: true, parallel: 1, maxContext: 131072, tokens: 507904, at: 5 }
+  const qwen4 = { maxContext: 262144, vision: true }
+  const cfg = (over: Partial<LoadConfig> = {}): LoadConfig => ({ ...DEFAULT_LOAD_CONFIG, cacheTypeK: 'q8_0', cacheTypeV: 'q8_0', useDraft: true, useMmproj: true, contextLength: null, parallel: 1, ...over })
+
+  it('shows the room of the last load with the same memory settings, and warns when the chosen context does not fit', () => {
+    const fits = ninferCapacityNote([rec], cfg(), qwen4)
+    expect(fits).toEqual({ warn: false, text: 'At the last load with these settings on RTX 5090, NInfer had room for about 507,904 tokens of context (all conversations and its prompt cache together).' })
+    // 2 × 262,144 is more than the room of a load with 2 at once.
+    const two = ninferCapacityNote([{ ...rec, parallel: 2, tokens: 480000 }, rec], cfg({ parallel: 2, contextLength: 262144 }), qwen4)
+    expect(two?.warn).toBe(true)
+    expect(two?.text).toContain('2 conversations of 262,144 tokens need 524,288, so the longest ones may not fit.')
+    // A context above the model's limit counts as the limit (NInfer gets the limit).
+    expect(ninferCapacityNote([{ ...rec, tokens: 200000 }], cfg({ contextLength: 1_000_000 }), qwen4)?.text).toContain('A conversation of 262,144 tokens needs more')
+  })
+
+  it('says nothing without a record for these settings, or for a KV type NInfer does not have', () => {
+    expect(ninferCapacityNote(undefined, cfg(), qwen4)).toBeNull()
+    expect(ninferCapacityNote([rec], cfg({ useDraft: false }), qwen4)).toBeNull()
+    expect(ninferCapacityNote([rec], cfg({ cacheTypeK: 'f16', cacheTypeV: 'f16' }), qwen4)).toBeNull()
+    expect(ninferCapacityNote([rec], cfg({ cacheTypeK: 'q4_0', cacheTypeV: 'q4_0' }), qwen4)).toBeNull()
+    // Vision off in the settings of a vision model, or a model without vision, is the vision-off record.
+    expect(ninferCapacityNote([{ ...rec, vision: false }], cfg({ useMmproj: false }), qwen4)).not.toBeNull()
+    expect(ninferCapacityNote([{ ...rec, vision: false }], cfg(), { maxContext: 262144, vision: false })).not.toBeNull()
+  })
+
+  it('words the room of a loaded model', () => {
+    expect(ninferRoomLine(507904, 131072)).toBe('Room for about 507,904 tokens of context (3.9 × its 131,072-token context)')
+    expect(ninferRoomLine(507904, null)).toBe('Room for about 507,904 tokens of context')
+    expect(ninferRoomLine(null, 131072)).toBeNull()
+  })
+
+  it('compares a quality check with Phase 0, within 2%', () => {
+    const ref = { ninfer: 9.12339, gguf: 8.7842, ggufName: 'Q4_K_XL GGUF' }
+    const at = Date.UTC(2026, 11, 21, 12)
+    const ok = qualityWords({ gpu: 'RTX 5090', perplexity: 9.1302, scoredTokens: 120534, seconds: 70, at }, ref)
+    expect(ok.tone).toBe('ok')
+    expect(ok.text).toBe('Quality check (Dec 21, RTX 5090): perplexity 9.130 over 120,534 tokens, as expected (Phase 0 measured 9.123 for this file, and 8.784 for the Q4_K_XL GGUF on llama.cpp; lower is better).')
+    const off = qualityWords({ gpu: 'RTX 5090', perplexity: 9.6, scoredTokens: 120534, seconds: 70, at }, ref)
+    expect(off.tone).toBe('warn')
+    expect(off.text).toContain('5.2% higher than expected')
+    expect(off.text).toContain('The file or the NInfer build may not be the one measured.')
+    expect(qualityWords({ gpu: 'RTX 5090', perplexity: 9.6, scoredTokens: 1, seconds: 1, at }, undefined).text).toMatch(/perplexity 9\.600 over 1 tokens\. Lower is better\.$/)
+  })
+
+  it("picks the check of the rental's GPU, else the newest, and finds the NInfer model of a list entry", () => {
+    const def: RemoteModelDef = {
+      id: 'vast/q',
+      name: 'Q',
+      createdAt: 1,
+      engine: 'ninfer',
+      source: { kind: 'hf', repo: 'neroued/Qwen4-35B-A3B-NInfer', bucket: false, revision: 'main', file: 'qwen4_35b_a3b.ninfer', mmproj: '' },
+      ninferQuality: [
+        { gpu: 'RTX 4090', perplexity: 9.5, scoredTokens: 1, seconds: 1, at: 3 },
+        { gpu: 'RTX 5090', perplexity: 9.12, scoredTokens: 1, seconds: 1, at: 2 }
+      ]
+    }
+    expect(ninferQualityLine(def, 'RTX 5090')?.text).toContain('RTX 5090): perplexity 9.120')
+    expect(ninferQualityLine(def, 'H100')?.text).toContain('RTX 4090')
+    expect(ninferQualityLine({ ...def, ninferQuality: undefined }, 'RTX 5090')).toBeNull()
+    expect(ninferArtifactOfEntry({ remoteEngine: 'ninfer', path: 'hf:neroued/Qwen4-35B-A3B-NInfer/qwen4_35b_a3b.ninfer' })?.maxContext).toBe(262144)
+    expect(ninferArtifactOfEntry({ remoteEngine: undefined, path: 'hf:neroued/Qwen4-35B-A3B-NInfer/qwen4_35b_a3b.ninfer' })).toBeUndefined()
+    expect(ninferArtifactOfEntry({ remoteEngine: 'ninfer', path: 'hf:x' })).toBeUndefined()
   })
 })

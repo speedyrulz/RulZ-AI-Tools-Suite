@@ -168,3 +168,13 @@ def qapp():
     from PySide6.QtWidgets import QApplication
 
     return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture(autouse=True)
+def _not_background():
+    """Claude's shell sets RULZ_BACKGROUND=1; the app's window tests expect the normal show/raise. (No
+    monkeypatch here: its undo would have to run in an order the window clean-up above depends on.)"""
+    saved = os.environ.pop("RULZ_BACKGROUND", None)
+    yield
+    if saved is not None:
+        os.environ["RULZ_BACKGROUND"] = saved

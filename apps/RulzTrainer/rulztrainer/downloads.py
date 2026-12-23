@@ -5,10 +5,15 @@ size is unknown or the step is not a download (e.g. "loading weights").
 """
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import os
 import shutil
+import subprocess
+import threading
+import time
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -18,6 +23,10 @@ log = logging.getLogger("rulztrainer")
 ProgressFn = Callable[[str, "float | None"], None]
 READ_TIMEOUT = 60.0  # seconds a download waits for the next bytes
 BLOCK_SIZE = 8192  # as urlretrieve reads
+RETRY_WAITS = (2.0, 5.0, 10.0)  # seconds before each further attempt; its length + 1 = the attempts
+_RETRY_HTTP = frozenset((408, 425, 429))  # (and every 5xx) worth another try; 404, 403 and the rest are not
+CURL_POLL = 1.0  # seconds between looks at the .part file while curl runs
+CURL_REPORT_EVERY = 3.0  # seconds between its size lines
 
 
 def _report(progress: ProgressFn | None, text: str, frac: float | None = None) -> None:
@@ -29,10 +38,52 @@ def _report(progress: ProgressFn | None, text: str, frac: float | None = None) -
     log.info("%s%s", text, "" if frac is None else f" ({frac * 100:.0f}%)")
 
 
-def download_url(url: str, dest: Path, label: str, progress: ProgressFn | None = None) -> Path:
-    """Download `url` to `dest` with percentage progress (via urllib's report hook)."""
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_suffix(dest.suffix + ".part")
+class _LocalFileError(Exception):
+    """An error of opening or writing the .part file: the disk or the folder, not the network. Never retried."""
+
+    def __init__(self, orig: OSError) -> None:
+        super().__init__(str(orig))
+        self.orig = orig
+
+
+class _ShortBody(OSError):
+    """A body that ended before its Content-Length: the connection broke, so another try may work."""
+
+
+def _short_reason(exc: BaseException) -> str:
+    """One readable line for an error (an SSL error's text is long and repeats the URL's host)."""
+    if isinstance(exc, urllib.error.HTTPError):
+        text = f"HTTP {exc.code} {exc.reason}"
+    elif isinstance(exc, urllib.error.URLError):
+        text = str(exc.reason)
+    else:
+        text = str(exc) or type(exc).__name__
+    text = " ".join(text.split())
+    return text if len(text) <= 160 else text[:157] + "..."
+
+
+def _retry_reason(exc: BaseException) -> str | None:
+    """Why a failed attempt is worth another try (a short reason), or None when it is not: other HTTP errors (404,
+    403), a bad URL, and the errors of the local file."""
+    if not isinstance(exc, Exception) or isinstance(exc, (_LocalFileError, ValueError)):
+        return None
+    if isinstance(exc, urllib.error.HTTPError):  # first: an HTTPError is also a URLError
+        return _short_reason(exc) if exc.code in _RETRY_HTTP or exc.code >= 500 else None
+    # URLError, timeouts, ssl and connection errors, a short body
+    if isinstance(exc, (OSError, http.client.HTTPException)):
+        return _short_reason(exc)
+    return None
+
+
+class _CurlFailed(Exception):
+    """curl ended with an error: `retry` says whether another attempt can help."""
+
+    def __init__(self, text: str, retry: bool) -> None:
+        super().__init__(text)
+        self.retry = retry
+
+
+def _urllib_fetch(url: str, tmp: Path, label: str, progress: ProgressFn | None) -> None:
     last = {"pct": -1}
 
     def hook(blocks: int, block_size: int, total: int) -> None:
@@ -45,29 +96,135 @@ def download_url(url: str, dest: Path, label: str, progress: ProgressFn | None =
         elif blocks % 200 == 0:
             _report(progress, f"Downloading {label}: {blocks * block_size / 1e6:.0f} MB", None)
 
-    _report(progress, f"Downloading {label}...", 0.0)
-    try:
-        # a read timeout (not for the whole file): a server that goes quiet must not hold the download for ever
-        with urllib.request.urlopen(url, timeout=READ_TIMEOUT) as response, open(tmp, "wb") as out:
-            try:
-                total = int(response.headers.get("Content-Length") or 0)
-            except ValueError:
-                total = 0
+    # a read timeout (not for the whole file): a server that goes quiet must not hold the download for ever
+    with urllib.request.urlopen(url, timeout=READ_TIMEOUT) as response:
+        try:
+            total = int(response.headers.get("Content-Length") or 0)
+        except ValueError:
+            total = 0
+        try:
+            out = open(tmp, "wb")
+        except OSError as e:
+            raise _LocalFileError(e) from e
+        try:
             blocks = 0
             received = 0
             while True:
                 block = response.read(BLOCK_SIZE)
                 if not block:
                     break
-                out.write(block)
+                try:
+                    out.write(block)
+                except OSError as e:
+                    raise _LocalFileError(e) from e
                 received += len(block)
                 blocks += 1
                 hook(blocks, BLOCK_SIZE, total)
-        if total and received != total:  # a body that came short must not take a good earlier file's place
-            raise OSError(f"Download of {label} ended after {received} of {total} bytes")
-    except BaseException:
-        tmp.unlink(missing_ok=True)
+        except BaseException:
+            try:
+                out.close()
+            except OSError:
+                pass
+            raise
+        try:
+            out.close()
+        except OSError as e:
+            raise _LocalFileError(e) from e
+    if total and received != total:  # a body that came short must not take a good earlier file's place
+        raise _ShortBody(f"Download of {label} ended after {received} of {total} bytes")
+
+
+def _curl_fetch(curl: str, url: str, tmp: Path, label: str, progress: ProgressFn | None) -> None:
+    """The same download through curl (its own TLS stack and connection code): an argv list, never a shell. The
+    progress is the .part file's size, polled."""
+    argv = [curl, "-q", "-f", "-sS", "-L", "--proto", "=https,http", "--proto-redir", "=https,http",
+            "--connect-timeout", "30", "--speed-limit", "1", "--speed-time", str(max(1, int(READ_TIMEOUT))),
+            "-w", "%{http_code}", "-o", str(tmp), "--url", url]
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    try:
+        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                creationflags=flags)
+    except OSError as e:  # curl cannot be started: this attempt failed
+        raise _CurlFailed(f"curl could not be started ({e})", True) from e
+    box: dict = {}
+
+    def collect() -> None:  # reads both pipes to the end, so a full stderr pipe cannot stop curl
+        try:
+            box["out"], box["err"] = proc.communicate()
+        except Exception as e:  # noqa: BLE001
+            box["error"] = e
+
+    reader = threading.Thread(target=collect, daemon=True)
+    reader.start()
+    try:
+        shown, shown_at = -1, time.monotonic()
+        while reader.is_alive():
+            reader.join(CURL_POLL)
+            try:
+                mb = int(tmp.stat().st_size / 1e6)
+            except OSError:
+                continue
+            if mb != shown and time.monotonic() - shown_at >= CURL_REPORT_EVERY:
+                shown, shown_at = mb, time.monotonic()
+                _report(progress, f"Downloading {label}: {mb} MB", None)
+    except BaseException:  # an interrupt, a cancel: no curl left running
+        proc.kill()
+        proc.wait()
+        reader.join(5.0)
         raise
+    if "error" in box:
+        raise _CurlFailed(f"curl could not be read ({box['error']})", True)
+    code = proc.returncode
+    if code == 0:
+        return
+    http = (box.get("out") or b"").decode("ascii", "replace").strip()
+    said = " ".join((box.get("err") or b"").decode("utf-8", "replace").split())[:160]
+    if code == 23:  # curl's own write error: the disk or the folder
+        raise _LocalFileError(OSError(said or "curl could not write the file"))
+    if http.isdigit() and int(http) >= 400:
+        status = int(http)
+        raise _CurlFailed(f"HTTP {status}", status in _RETRY_HTTP or status >= 500)
+    raise _CurlFailed(f"curl exit {code}: {said}" if said else f"curl exit {code}", code not in (1, 3))  # 1/3: bad URL
+
+
+def download_url(url: str, dest: Path, label: str, progress: ProgressFn | None = None) -> Path:
+    """Download `url` to `dest` with progress. A bad connection is tried again, up to len(RETRY_WAITS) + 1 attempts,
+    urllib and curl alternating (a connection urllib cannot make is sometimes one curl can); other HTTP errors and
+    local file errors are not retried. A failed attempt leaves no .part file and never touches a good earlier dest."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    curl = shutil.which("curl")
+    attempts = len(RETRY_WAITS) + 1
+    _report(progress, f"Downloading {label}...", 0.0)
+    why, err = "", None
+    for n in range(attempts):
+        if n:
+            note = f"Downloading {label}: attempt {n + 1} of {attempts} ({why})"
+            log.warning("%s", note)
+            _report(progress, note, None)  # the Stage tile must not look hung while this waits
+            time.sleep(RETRY_WAITS[n - 1])
+        try:
+            if curl and n % 2 == 1:
+                _curl_fetch(curl, url, tmp, label, progress)
+            else:
+                _urllib_fetch(url, tmp, label, progress)
+            break
+        except BaseException as e:
+            tmp.unlink(missing_ok=True)
+            if isinstance(e, _LocalFileError):
+                raise e.orig from None
+            if isinstance(e, _CurlFailed):
+                if not e.retry:
+                    raise OSError(f"{label} could not be downloaded: {e}") from e
+                why = str(e)
+            else:
+                why = _retry_reason(e)
+                if why is None:
+                    raise
+            err = e
+    else:
+        times = f"{attempts} attempts" if attempts != 1 else "1 attempt"
+        raise OSError(f"{label} could not be downloaded after {times}: {why}") from err
     tmp.replace(dest)  # (a whole download whose rename fails, a locked file on Windows, stays as .part)
     _report(progress, f"Downloaded {label}", 1.0)
     return dest

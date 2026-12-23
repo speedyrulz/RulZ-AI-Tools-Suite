@@ -7,6 +7,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statS
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core'
+import { firstWindow, windowArgs } from '../helpers/e2eWindow'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { RulzApi } from '@shared/ipc'
 import type { ProjectState, RunState, TaskRecord } from '@shared/types'
@@ -155,8 +156,8 @@ beforeAll(async () => {
   const electronPath = (await import('electron')).default as unknown as string
   const env: NodeJS.ProcessEnv = { ...process.env, RULZ_AGENT_USER_DATA: userData, ELECTRON_RENDERER_URL: '' }
   delete env.RULZ_AGENT_CANDIDATES
-  app = await electron.launch({ executablePath: electronPath, args: [appRoot], env: env as Record<string, string> })
-  page = await app.firstWindow()
+  app = await electron.launch({ executablePath: electronPath, args: [...windowArgs(), appRoot], env: env as Record<string, string> })
+  page = await firstWindow(app)
   page.setDefaultTimeout(60_000)
 })
 

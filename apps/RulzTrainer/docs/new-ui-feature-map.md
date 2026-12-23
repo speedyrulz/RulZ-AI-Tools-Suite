@@ -2,7 +2,8 @@
 
 The Trainer's web UI is being rewritten as a React front end (served at `/app/`) beside the classic NiceGUI UI (served
 at `/`). This map lists every feature of the classic UI, where it goes in the new one, and the phase that brings it.
-Every row must be done before the new UI becomes the default (phase 8).
+Every row must be done before the new UI becomes the default (phase 8), and so must every row under
+"Overhaul (before 5.0.0)" below.
 
 **Keep it current:** every Trainer change that adds or moves a feature of the classic UI adds or edits its row here,
 in the same pull request. A new setting needs no row: it goes into the settings list (`settings_schema`, from phase 1
@@ -13,8 +14,8 @@ new UI.
 
 | Old place | Feature | New place | Phase | Status |
 | --- | --- | --- | --- | --- |
-| Header W:20745 | Disk chip, credit chip V:1669, theme | Top bar machine chip, theme | 1 | done |
-| Run strip W:20782 | State, progress, ETA, live line | Run pill; the full line on the run page | 1 | done (run page line: phase 2) |
+| Header W:20745 | Disk chip, credit chip V:1669, theme | The rail's Disk and Credit lines (the top bar's machine chip before 4.130.0), theme | 1 | done |
+| Run strip W:20782 | State, progress, ETA, live line | The rail's running card (the run pill before 4.130.0, and still on a phone); the full line on the run page | 1 | done (run page line: phase 2) |
 | Footer W:25626 | Run on, Add to queue, Start/Send, Stop, Kill | Train summary (Start, Queue, Send); run page (Stop, Kill) | 2-3 | done (Start, Add to queue 4.84.0; Send 4.104.0) |
 | Monitor W:24506 | Stat tiles, machine tiles | Run page Overview; GPUs > This PC | 2 | done (GPUs place 4.104.0) |
 | Monitor | Loss, gradient norm, identity, likeness probes and controller chips | Run page Overview and Charts | 2 | done |
@@ -26,7 +27,7 @@ new UI.
 | Monitor | Queue, Notifications, when the queue is empty | Runs > Queued; first Settings page | 2 | done |
 | Monitor | Saved files (`JobFiles` W:5569), Copy to ComfyUI and its folder, Log | Run page Files, Log; Settings > ComfyUI | 2 | done |
 | Page top (Send to) | "Folder sent from <app>" with Use as dataset and Dismiss (`build_sent_folders`) | Shell: every page, `SentFolders` | Send to | done (both UIs) |
-| Monitor, Previous Runs | Send to RulZ Studio beside Copy to ComfyUI (`JobFiles.send_to_studio`) | Run page Files: Send to RulZ Studio | Send to | done (both UIs) |
+| Monitor, Previous Runs | Send to RulZ Render beside Copy to ComfyUI (`JobFiles.send_to_studio`) | Run page Files: Send to RulZ Render | Send to | done (both UIs) |
 | Samples tab W:9243 | Newest 120 samples, videos, columns | Run page Pictures (any run, no folder box) | 2 | done |
 | Training maps tab W:9377 | Map viewer, play | Run page Training maps | 2 | done |
 | Previous Runs W:16754 | Run table, rename, remove, change save folder | Runs list; Settings (save folder) | 2 | done |
@@ -77,6 +78,23 @@ new UI.
 | Help W:25923 | Manual (45 sections) | Help panel topics, Ctrl+K | 7 | done (4.102.0) |
 | First visit W:25798 | Choose your look | First-run guide | 7 | done (4.102.0) |
 | Settings | Hugging Face token, Civitai token, vast.ai key | Settings > Keys | 7 | done (4.102.0) |
+
+## Overhaul (before 5.0.0)
+
+The owner chose the "Rail" look on 2026-12-18 (`new-ui-overhaul-plan.md`): a left rail, larger text and controls, a
+colour and an icon per section. One row per phase of that plan; the new UI does not become the default before all are
+done and the owner has looked at them.
+
+| Phase | What | Status |
+| --- | --- | --- |
+| 0 | The design guide gains the comfortable density, section tints and state fills; copied to `web/src/guide/` | done (4.129.2) |
+| 1 | The frame: left rail in place of the top bar and the GPU strip, the comfortable density switched on | done (4.130.0) |
+| 2 | Train, Guided: the path of steps, picture tiles, recommendation cards, the "Your run" ticket | done (4.131.0) |
+| 3 | Train, All settings: the section strip, groups as tabs, setting tiles, drawn controls, "Find a setting" | done (4.132.0) |
+| 4 | The run page (a band with a progress ring and key-number tiles, views as pills, newest pictures, charts side by side) and the Runs list (card rows, a ring for a running run) | done (4.133.0) |
+| 5 | The other pages (Compare, Datasets, GPUs, Settings, Help, Search) at the new scale, same layout | Compare, Blind compare, Your votes and Test LoRAs done (4.134.0); Datasets, GPUs and vast.ai, Send and the folder browser done (4.135.0); Settings, the dialogs, toasts, help, search, first run and the viewer done (4.136.0) |
+| 6 | Light theme and polish | Done: the light theme pass (4.143.0), the keyboard and screen-reader pass (4.144.0), the first-time pass over Guided (4.145.0), and the four new-UI pictures retaken at the 90% page size (no version of its own) |
+| 7 | 5.0.0: the new UI becomes the default | |
 
 ## Routes and stored keys that must keep working
 

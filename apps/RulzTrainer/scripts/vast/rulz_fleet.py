@@ -29,6 +29,7 @@ Output is JSON. Exit status: 0 fine, 1 refused, 2 wait timed out, 3 nothing reac
 from __future__ import annotations
 
 import argparse
+import bisect
 import copy
 import fnmatch
 import hashlib
@@ -93,6 +94,8 @@ PROBE_METRICS = ("face", "body", "combined", "face_ema", "body_ema", "combined_e
                  "body_clarity")
 MACHINE_METRICS = ("disk_free_gb", "gpu_temp", "gpu_util", "gpu_mem_mb")
 METRICS = RUN_METRICS + PROBE_METRICS + MACHINE_METRICS
+# the error of a run closed because its instance left the fleet while the run was on record as running (settle_orphans)
+ORPHAN_NOTE = "its instance is no longer in the fleet: the run was not watched to its end"
 # the events a wait ends on unless told otherwise: the ones somebody has to look at
 WAIT_KINDS = ("watch", "run_done", "run_failed", "run_ended", "run_lost", "dispatch_failed", "instance_down",
               "instance_gone", "download_failed", "queue_empty", "update_failed", "send_failed", "send_alert")
@@ -621,6 +624,63 @@ class Lane:
                 self.jobs.task_done()
 
 
+EVENTS_TAIL = 64  # bytes of the last line read that are compared again before the file is read on (see _EventIndex)
+EVENTS_RACY_NS = 200_000_000  # an events.jsonl changed in the last 0.2 s is looked at again, whatever its stamp says
+
+
+class _EventIndex:
+    """events.jsonl as far as it has been read: each complete line's text with its seq and kind, and where the next read
+    starts. The file only grows; one that was replaced or cut is read again from its start. `plain` is False when a line
+    is not what events() expects (not an object, a seq that is not a whole number, a kind that is not text): such a
+    file is read whole, as it always was, so that its answers (and errors) stay the same."""
+
+    def __init__(self):
+        self.ident = None  # (st_ino, st_dev) of the file read
+        self.stamp = None  # (mtime_ns, size, ino, dev) of the last look
+        self.racy = True
+        self.offset = 0  # the end of the last complete line
+        self.tail = b""  # the bytes just before it
+        self.lines: list[str] = []
+        self.seqs: list[int] = []
+        self.kinds: list[str | None] = []
+        self.ordered = True  # seqs never go down: a bisect finds the first line after a seq
+        self.plain = True
+
+    def add(self, text: str) -> bool:
+        """Keep one line; False when it is not a line events() can answer from the index (then `plain` is off)."""
+        try:
+            entry = json.loads(text)
+        except ValueError:
+            return True  # (not an event: left out, as it always was)
+        seq = entry.get("seq", 0) if isinstance(entry, dict) else None
+        kind = entry.get("kind") if isinstance(entry, dict) else None
+        if type(seq) is not int or not (kind is None or isinstance(kind, str)):
+            self.plain = False
+            return False
+        if self.seqs and seq < self.seqs[-1]:
+            self.ordered = False
+        self.lines.append(text)
+        self.seqs.append(seq)
+        self.kinds.append(sys.intern(kind) if kind is not None else None)
+        return True
+
+    def pick(self, after, kinds, last: int, extra=()) -> list[str]:
+        """The texts of the lines with a seq above `after` and (when `kinds` is given) one of the kinds, the last `last`
+        of them when that is above 0. `extra`: (text, seq, kind) of the lines after the last newline (not kept)."""
+        seqs, kind_of = self.seqs, self.kinds
+        first = bisect.bisect_right(seqs, after) if self.ordered else 0
+        hit = []
+        for i in range(len(seqs) - 1, first - 1, -1):
+            if seqs[i] > after and (not kinds or kind_of[i] in kinds):
+                hit.append(i)
+                if 0 < last == len(hit):
+                    break
+        hit.reverse()
+        out = [self.lines[i] for i in hit]
+        out += [text for text, seq, kind in extra if seq > after and (not kinds or kind in kinds)]
+        return out[-last:] if last > 0 else out
+
+
 class Fleet:
     def __init__(self, home: Path | None = None, pulls: Path | None = None, key: str | None = None,
                  folder: str = remote.REMOTE_DIR, connect=None, list_instances=None, fetch=None, send=None,
@@ -646,8 +706,11 @@ class Fleet:
         self.downloads_file = self.home / "downloads.json"
         self.downloads_lock = QueueLock(self.home / "downloads.lock")
         self.events_file = self.home / "events.jsonl"
+        self._events_index: _EventIndex | None = None  # what events() has read of the file (see events)
+        self._events_lock = threading.Lock()
         self.snaps_file = self.home / "snapshots.json"
         self.runs_dir = self.home / "runs"
+        self._run_facts: dict[str, tuple] = {}  # run file name -> (its stamp, what runs() filters on); see _left_out
         self.ticker = None  # the open lock file while this object does the looking
         self.remotes: dict[str, object] = {}
         self.lanes: dict[tuple[str, str], Lane] = {}
@@ -715,6 +778,17 @@ class Fleet:
             except (OSError, ValueError):
                 continue
         return None
+
+    def resolved_roots(self) -> list[Path]:
+        """pull_roots(), each resolved now; one that cannot be resolved (an offline share) is left out. For run_folder
+        over many runs (one lookup, not one per run): hold it for one request, never longer."""
+        out: list[Path] = []
+        for root in self.pull_roots():
+            try:
+                out.append(root.resolve())
+            except (OSError, ValueError):
+                continue
+        return out
 
     def pull_folder(self, rec: dict) -> Path:
         """Where a download of this run goes: the run's own folder when it exists inside a trusted root (current,
@@ -902,6 +976,83 @@ class Fleet:
         return entry
 
     def events(self, after: int = 0, kinds=None, last: int = 0) -> list[dict]:
+        """The events with a seq above `after` (of these kinds, the last `last` of them), oldest first, each one a new
+        dict. Only what was added to events.jsonl since the last call is read (_events_sync); a half-written last line
+        is skipped until it is whole, as it was when the whole file was read each time."""
+        texts = self._event_texts(after, kinds, last)
+        if texts is None:
+            return self._events_whole(after, kinds, last)
+        return [json.loads(text) for text in texts]
+
+    def count_events(self, after: int = 0, kinds=None) -> int:
+        """len(events(after, kinds)), without making the dicts."""
+        texts = self._event_texts(after, kinds, 0)
+        return len(self._events_whole(after, kinds, 0)) if texts is None else len(texts)
+
+    def _event_texts(self, after, kinds, last: int) -> list[str] | None:
+        """The lines events() answers with; None when the file has to be read whole (an odd line, see _EventIndex).
+        An unreadable file answers no lines."""
+        try:
+            with self._events_lock:
+                ix, extra = self._events_sync()
+                return ix.pick(after, kinds, last, extra) if ix.plain else None
+        except OSError:
+            return []
+
+    def _events_sync(self) -> tuple[_EventIndex, list[tuple]]:
+        """The index brought up to the end of events.jsonl, and the lines after its last newline (a half-written one,
+        parsed here for this answer only: it is read again, whole, once its newline is there). The index starts again
+        from the file's start when the file is another one (its file index), is shorter than what was read, or no longer
+        has the bytes that were its end. Raises OSError when the file cannot be read (FileNotFoundError forgets it)."""
+        at = time.time_ns()
+        try:
+            st = os.stat(self.events_file)
+        except FileNotFoundError:
+            self._events_index = None
+            raise
+        ident = (st.st_ino, st.st_dev) if st.st_ino else None
+        stamp = (st.st_mtime_ns, st.st_size, st.st_ino, st.st_dev)
+        ix = self._events_index
+        if ix is not None and ix.ident == ident and st.st_size >= ix.offset:
+            if not ix.plain or (ix.stamp == stamp and not ix.racy and st.st_size == ix.offset):
+                return ix, []
+        with open(self.events_file, "rb") as f:
+            if ix is not None and ix.ident == ident and st.st_size >= ix.offset:
+                back = len(ix.tail)
+                f.seek(ix.offset - back)
+                data = f.read()
+                if data[:back] == ix.tail:
+                    data = data[back:]
+                else:
+                    ix = None
+            else:
+                ix = None
+            if ix is None:
+                f.seek(0)
+                data = f.read()
+        cut = data.rfind(b"\n") + 1
+        done, rest = data[:cut].decode("utf-8"), data[cut:].decode("utf-8")  # (bad bytes raise, as read_text did)
+        fresh = ix is None
+        if fresh:
+            ix = _EventIndex()
+            ix.ident = ident
+        for line in done.splitlines():
+            if not ix.add(line):
+                break
+        ix.offset += cut
+        ix.tail = (ix.tail + data[:cut])[-EVENTS_TAIL:]
+        ix.stamp, ix.racy = stamp, at - stamp[0] < EVENTS_RACY_NS
+        self._events_index = ix
+        extra = []
+        for line in rest.splitlines() if ix.plain else ():
+            probe = _EventIndex()
+            if not probe.add(line):
+                ix.plain = False
+            elif probe.seqs:
+                extra.append((line, probe.seqs[0], probe.kinds[0]))
+        return ix, extra
+
+    def _events_whole(self, after: int, kinds, last: int) -> list[dict]:
         out = []
         try:
             lines = self.events_file.read_text(encoding="utf-8").splitlines()
@@ -939,16 +1090,41 @@ class Fleet:
             self.save_run(rec)
             return rec
 
-    def runs(self, instance=None, state=None, job: str | None = None, group: str | None = None) -> list[dict]:
-        """Every run on record, newest first."""
+    def _run_stamp(self, path: Path):
+        """What tells one version of a run file from another (every write puts a new file in place). None: it cannot be
+        told, or it was written in the last 2 s, when a coarse clock could hide a second write."""
+        try:
+            st = path.stat()
+        except OSError:
+            return None
+        return (st.st_mtime_ns, st.st_size, st.st_ino) if time.time() - st.st_mtime > 2 else None
+
+    def runs(self, instance=None, state=None, job: str | None = None, group: str | None = None,
+             lost: bool = False) -> list[dict]:
+        """Every run on record, newest first. lost: only those lost while vast.ai meant their instance to run. A record
+        that does not match is not read again while its file is unchanged: a look asks this several times per instance,
+        and the history only grows."""
         out = []
+        filtered = instance is not None or state or lost
         for path in self.runs_dir.glob("*.json") if self.runs_dir.is_dir() else []:
+            stamp = self._run_stamp(path) if filtered else None  # (before the read: a file replaced meanwhile only
+            facts = self._run_facts.get(path.name) if stamp else None  # makes the next call read it again)
+            if facts and facts[0] == stamp:
+                _, its_instance, its_state, its_lost = facts
+                if (instance is not None and its_instance != str(instance)) or (state and its_state != state) \
+                        or (lost and not its_lost):
+                    continue
             rec = self._read_json(path)
             if not isinstance(rec, dict) or "key" not in rec:
                 continue
+            is_lost = bool(rec.get("lost_at")) and rec.get("lost_intended") == "running"
+            if stamp:
+                self._run_facts[path.name] = (stamp, str(rec.get("instance")), rec.get("state"), is_lost)
             if instance is not None and str(rec.get("instance")) != str(instance):
                 continue
             if state and rec.get("state") != state:
+                continue
+            if lost and not is_lost:
                 continue
             if job and not fnmatch.fnmatch(rec.get("job") or "", job):
                 continue
@@ -976,21 +1152,27 @@ class Fleet:
     def forget_run(self, key: str) -> None:
         """Drop a run from the history. Its downloaded files stay."""
         rec = self.find_run(key)
+        if rec.get("state") == "running" and self.settle_orphans(rec["key"]):
+            rec = self.find_run(rec["key"])  # (its instance left the fleet: nothing looks at it any more)
         if rec.get("state") == "running":
             raise Refused("That run is still going.")
         self.run_path(rec["key"]).unlink(missing_ok=True)
 
-    def run_folder(self, rec: dict) -> Path | None:
+    def run_folder(self, rec: dict, roots: list[Path] | None = None) -> Path | None:
         """The run's downloaded folder when it lies strictly inside one of the downloads roots (the current one,
         remote.PULLS, a marked folder left behind by a "start fresh"), else None (a record can only point at files
-        this fleet downloaded)."""
+        this fleet downloaded). `roots`: resolved_roots(), when many runs are asked about in turn."""
         folder = rec.get("folder")
         if not folder:
             return None
         try:
-            return Path(folder).resolve() if self.root_of(folder) is not None else None
+            target = Path(folder).resolve()
         except (OSError, ValueError):
             return None
+        for base in self.resolved_roots() if roots is None else roots:
+            if target != base and target.is_relative_to(base):
+                return target
+        return None
 
     def downloading(self, key: str) -> bool:
         """Whether a download of this run is going now (here or in another program)."""
@@ -1008,6 +1190,8 @@ class Fleet:
         there is no Recycle Bin the folder is deleted outright ("binned" False); on a network share Windows deletes
         for good even into the bin. An instance folder left empty is removed too."""
         rec = self.find_run(key)
+        if rec.get("state") == "running" and self.settle_orphans(rec["key"]):
+            rec = self.find_run(rec["key"])
         if rec.get("state") == "running":
             raise Refused(f"{rec.get('job')}: that run is still going.")
         if self.downloading(rec["key"]):
@@ -1091,6 +1275,37 @@ class Fleet:
             st["ignored"] = sorted(set(st["ignored"]) | {iid})
         with self.guard:
             self.remotes.pop(iid, None)
+        self.settle_orphans()  # (a run still going there is no longer looked at: it must not stay "running")
+
+    def settle_orphans(self, only: str | None = None) -> list[str]:
+        """Close the runs still on record as running that no look reaches any more: their instance is not in the
+        fleet (it was taken out with remove_instance, or the fleet's state was started afresh), or it is marked gone
+        (discover closes a gone instance's runs itself, with an event; this is for a record that says running all the
+        same). Such a run would say "running" for good and could never be forgotten or removed. It becomes "lost"
+        with the reason as its error, without an event: nothing new happened to the run. Should its instance join the
+        fleet again, or come back, the next look takes the run up as it is then (observe). An instance that is in the
+        fleet and off, out of reach or rebooting is not this case. Nothing is closed while the state file cannot be
+        read. `only`: that record alone. Returns the keys closed."""
+        closed: list[str] = []
+        with self.lock:
+            st = self._read()
+            if self.state_problem or self.state_from_bak:
+                return closed
+            found = [self.load_run(only)] if only else self.runs(state="running")
+            for rec in found:
+                if not isinstance(rec, dict) or rec.get("state") != "running":
+                    continue
+                inst = st["instances"].get(str(rec.get("instance")))
+                if inst is not None and not inst.get("gone"):
+                    continue
+                for field in ("auto_continued_at", "auto_continue_note", "auto_continue_tries", "seen_ended_at"):
+                    rec.pop(field, None)
+                why = ORPHAN_NOTE if inst is None else f"the instance is {inst.get('status') or 'gone'}"
+                rec.update(state="lost", ended=self.now(), lost_at=self.now(), lost_intended=None, final_pull=False,
+                           error=rec.get("error") or why)
+                self.save_run(rec)
+                closed.append(rec["key"])
+        return closed
 
     def set_instance(self, iid, **fields) -> dict:
         with self.edit() as st:
@@ -1291,6 +1506,8 @@ class Fleet:
                 current_id = (snap.get("job") or {}).get("run_id")
                 if current_id != rec.get("run_id"):
                     continue
+                if rec.get("error") == ORPHAN_NOTE:  # (its instance is back in the fleet and the run still goes)
+                    rec.pop("error")
             rec["state"] = state
             if state == "running":
                 running_key = key
@@ -2030,6 +2247,7 @@ class Fleet:
             args += ["--preset", entry["preset"]]
         for item in entry.get("set") or []:
             args += ["--set", item]
+        args += unit_overrides(entry.get("config"))
         if entry.get("race_rows"):
             args += ["--race-rows", ",".join(entry["race_rows"])]
         if entry.get("overwrite"):
@@ -2986,6 +3204,7 @@ class Fleet:
         """One look at every instance. act=False only reads and records (runs, events, watches); with act the queue
         moves on and due files are downloaded."""
         self.check_state()  # a damaged state file is "nothing known", never "nothing queued": no look, no ssh
+        self.settle_orphans()  # (a run on record as running whose instance left the fleet: no look reaches it)
         st = self.read()
         settings = st["settings"]
         if act and settings.get("auto_discover") and self.now() - st.get("discovered", 0) >= settings["discover_every"]:
@@ -3015,7 +3234,7 @@ class Fleet:
 
     def auto_continue(self, snaps: dict) -> None:
         st = self.read()
-        for rec in self.runs():
+        for rec in self.runs(lost=True):
             iid = str(rec.get("instance"))
             inst, snap = st["instances"].get(iid) or {}, snaps.get(iid) or {}
             if (not rec.get("lost_at") or rec.get("lost_intended") != "running" or
@@ -3130,7 +3349,7 @@ class Fleet:
             line = {"id": int(iid), "label": inst.get("label"), "gpu": inst.get("gpu"), "dph": inst.get("dph"),
                     "state": state, "status": inst.get("status"), "error": inst.get("error"),
                     "accept": inst.get("accept", True), "reserved": inst.get("reserved"),
-                    "webui_running": snap.get("webui_running"),
+                    "added": inst.get("added"), "webui_running": snap.get("webui_running"),
                     "disk_free_gb": snap.get("disk_free_gb"), "disk_total_gb": snap.get("disk_total_gb"),
                     "gpus": snap.get("gpus"), "datasets": snap.get("datasets"),
                     "age": round(now - snap["polled"]) if snap.get("polled") else None,
@@ -3151,7 +3370,7 @@ class Fleet:
         return {"looking": self.someone_looks(), "looked": round(now - st["ticked"]) if st.get("ticked") else None,
                 "discover_error": st.get("discover_error"), "instances": instances, "queue": self.queue_view(st),
                 "watches": [{k: v for k, v in w.items() if k != "seen" and v is not None} for w in st["watches"]],
-                "settings": st["settings"], "unread_events": len(self.events(after=cursor, kinds=WAIT_KINDS))}
+                "settings": st["settings"], "unread_events": self.count_events(after=cursor, kinds=WAIT_KINDS)}
 
     def run_line(self, rec: dict) -> dict:
         """A run in a listing."""
@@ -3256,44 +3475,168 @@ def _unconfirmed_zips(entry: dict, why: str) -> None:
                       "with Send to vast.ai, or Download it here first and send its folder.")
 
 
-def check_entries(fleet: Fleet, entries: list[dict]) -> list[dict]:
+NAME_TRIES = 30  # how many job names check_entries asks an instance about before it gives the refusal back
+
+
+def free_name_hint(message: str) -> str | None:
+    """The free job name an instance's refusal names ("('run_001' is free)"), or None."""
+    m = re.search(r"\((['\"])([^'\"]+)\1 is free\)", message or "")
+    return m.group(2) if m else None
+
+
+def name_taken_refusal(message: str) -> bool:
+    """Is this refusal of an instance's start about the job name: a run of that name runs or waits there, or its
+    folder holds an earlier run's files (rulz_agent.py cmd_start's texts, old installs' included)?"""
+    return "is already running or queued" in message or bool(re.search(r"already exists(?::| and holds)", message))
+
+
+def may_be_renamed(entry: dict) -> bool:
+    """May check_entries give this run another job name when its own is taken? Not a run sent with --overwrite (the
+    earlier run's folder is moved aside instead), a part of a split race (its name joins it to the other parts), or
+    a run that carries on from a training state (it may be the run of that name)."""
+    config = entry.get("config") if isinstance(entry.get("config"), dict) else {}
+    return not (entry.get("overwrite") or entry.get("group") or entry.get("split")
+                or str(config.get("resume_state") or "").strip())
+
+
+def rename_entry(entry: dict, new: str) -> None:
+    """The entry under another job name: its job, its settings' job_name, and the name it came with (renamed_from,
+    kept from the first rename)."""
+    entry.setdefault("renamed_from", entry["job"])
+    entry["job"] = new
+    if isinstance(entry.get("config"), dict) and "job_name" in entry["config"]:
+        entry["config"] = dict(entry["config"], job_name=new)
+
+
+# each interval's own steps-or-epochs setting (since 4.149.0) and what a Trainer before it counts that interval in
+UNIT_DEFAULTS = {"save_every_unit": "steps", "save_state_every_unit": "steps", "sample_every_unit": "steps",
+                 "probe_every_unit": "steps", "training_maps_every_unit": "steps", "region_sweep_every_unit": "epochs"}
+UNITS_SINCE = "4.149.0"
+
+
+def unit_overrides(config) -> list[str]:
+    """--set for each interval the run counts otherwise than a Trainer before 4.149.0 would: such a Trainer drops
+    the unknown names of a sent config (load_report) and would count the interval in its old unit without a word; an
+    explicit --set it refuses instead ("A setting is invalid"), which check_entries turns into "update it first".
+    A Trainer from 4.149.0 on takes the same value either way."""
+    if not isinstance(config, dict):
+        return []
+    out = []
+    for key, old in UNIT_DEFAULTS.items():
+        value = config.get(key)
+        if isinstance(value, str) and value != old:
+            out += ["--set", f"{key}={value}"]
+    return out
+
+
+def units_refusal(message: str, job: str, iid) -> str:
+    """The words for a dry run an older Trainer refused over a unit it does not know, else ""."""
+    named = [k for k in UNIT_DEFAULTS if k in message]
+    if not named or "invalid" not in message.lower():
+        return ""
+    return (f"{job} counts an interval in its own unit ({', '.join(named)}), which the Trainer on instance {iid} is "
+            f"too old to read (before {UNITS_SINCE}): update it first (GPUs, Update), or count that interval in "
+            f"{'epochs' if named == ['region_sweep_every_unit'] else 'steps'}.")
+
+
+def check_entries(fleet: Fleet, entries: list[dict], taken=()) -> list[dict]:
     """The trainer's own checks on a reachable instance before anything is queued (start --dry-run). An entry that
     reads a Hugging Face zip dataset from the instance's datasets folder (hf_zip) is refused unless the dry run
-    passed (the instance has it)."""
+    passed (the instance has it).
+
+    Since 4.140.0 a job name that is taken is not refused: the entry is given the next free name (the trainer's own
+    numbering, runplan.numbered: run_001, run_002 ...), IN PLACE, before anything is queued, and its plan says so
+    ("renamed_from", and a "note" the pages show). Taken: a run of that name waits in the Fleet queue (or is
+    an earlier entry of this call), or the one instance the run can go to says a run of that name runs or waits there or its folder holds an
+    earlier run's files; the instance is asked again about each new name (NAME_TRIES at most). Not renamed: what
+    may_be_renamed names, and a run that several instances could take (another may have the name free, as before).
+    taken: more names no new name may be (the sends under way, which are not in the Fleet queue yet)."""
     st = fleet.read()
+    held = st.get("queue") or {}
+    ours = {e.get("id") for e in entries}
+    # (told apart as this PC's folders are told apart on Windows: a run's files are downloaded into one by its name)
+    more = {str(n).casefold() for n in taken}
+    taken = {str(e.get("job") or "").casefold() for e in (held.get("waiting") or []) + (held.get("active") or [])
+             if e.get("id") not in ours}
     plans = []
     for entry in entries:
-        pool = [i for iid, i in st["instances"].items() if i.get("enabled", True) and not i.get("gone")
-                and not i.get("down") and entry.get("instance") in (None, int(iid))]
-        if not pool:
-            _unconfirmed_zips(entry, "no instance in reach to check it on")
-            plans.append({"job": entry["job"], "checked": False, "note": "no instance in reach to check it on"})
-            continue
-        inst = pool[0]
+        may = may_be_renamed(entry)
+        came = {k: entry[k] for k in ("job", "config", "renamed_from") if k in entry}
+        try:
+            plans.append(_checked(fleet, st, entry, taken, may, more))
+        except BaseException:  # refused (or the look failed): the entry keeps the name it came with
+            entry.pop("renamed_from", None)
+            entry.update(came)
+            raise
+        taken.add(entry["job"].casefold())
+    return plans
+
+
+def _checked(fleet: Fleet, st: dict, entry: dict, taken: set, may: bool, more: set = frozenset()) -> dict:
+    """check_entries for one entry: its plan. taken: the names in the Fleet queue and of the entries before it, which
+    the entry's own name may not be; more: names a NEW name may not be either (check_entries' taken)."""
+    from rulztrainer import runplan
+
+    why = ""
+    if entry["job"].casefold() in taken and may:
+        why = f"a run called {entry['job']} is already in the Fleet queue"
+        rename_entry(entry, next(c for c in runplan.numbered(entry["job"]) if c.casefold() not in taken | more))
+    taken = taken | more  # (from here on only new names are picked)
+    pool = [i for iid, i in st["instances"].items() if i.get("enabled", True) and not i.get("gone")
+            and not i.get("down") and entry.get("instance") in (None, int(iid))]
+
+    def said(plan: dict) -> dict:
+        """The plan with what happened to the name."""
+        if entry.get("renamed_from") and why:
+            plan = dict(plan, renamed_from=entry["renamed_from"])
+            text = f"named {entry['job']}: {why}"
+            plan["note"] = f"{text}. {plan['note']}" if plan.get("note") else text
+        return plan
+
+    if not pool:
+        _unconfirmed_zips(entry, "no instance in reach to check it on")
+        return said({"job": entry["job"], "checked": False, "note": "no instance in reach to check it on"})
+    inst = pool[0]
+    tries = 0
+    while True:
         done = fleet.remote_for(inst).agent(*fleet.start_args(entry, dry_run=True),
                                             config=config_bytes(entry["config"]))
         if done.returncode == 0:
             plan = json.loads(done.stdout)
-            plans.append({"job": entry["job"], "checked": inst["id"], "arch": plan.get("arch"),
-                          "steps": plan.get("steps"), "datasets": plan.get("datasets"), "changed": plan.get("changed")})
-            continue
+            return said({"job": entry["job"], "checked": inst["id"], "arch": plan.get("arch"),
+                         "steps": plan.get("steps"), "datasets": plan.get("datasets"),
+                         "changed": plan.get("changed")})
         message = (done.stderr or b"").decode("utf-8", "replace").strip()
         lacking = [n for n in entry.get("hf_zip") or [] if "Dataset folder not found" in message
                    and re.search(rf"datasets[/\\]{re.escape(n)}(?:[/\\,]|$|\s)", message)]
         if lacking:  # a Hugging Face zip dataset the instance does not have: no push of this computer brings it
             raise Refused(f"{entry['job']} on instance {inst['id']}: " + " ".join(
-                f"{n} is a Hugging Face zip dataset that instance does not have: send this run with Send to vast.ai, "
-                "or Download it here first and send its folder." for n in lacking))
+                f"{n} is a Hugging Face zip dataset that instance does not have: send this run with Send to "
+                "vast.ai, or Download it here first and send its folder." for n in lacking))
+        # the job name is taken on the one instance this run can go to: the next free name, and the instance is
+        # asked again (its own free name when it follows the numbering, which skips every taken folder at once)
+        if (may and len(pool) == 1 and tries < NAME_TRIES and done.returncode != remote.SSH_FAILED
+                and name_taken_refusal(message)):
+            tries += 1
+            first = entry.get("renamed_from") or entry["job"]
+            hint = free_name_hint(message)
+            if not (hint and runplan.is_numbered_from(entry["job"], hint) and hint.casefold() not in taken):
+                hint = next(c for c in runplan.numbered(entry["job"]) if c.casefold() not in taken)
+            why = why or (f"a run called {first} is already running or queued on instance {inst['id']}"
+                          if "is already running or queued" in message
+                          else f"{first} already has an earlier run's files on instance {inst['id']}")
+            rename_entry(entry, hint)
+            continue
         # not a reason to refuse: the dataset is pushed at the start, another instance may have the name free, or
         # this one just dropped out of reach
         fine_later = (entry.get("push") and ("Dataset folder not found" in message
                                              or "Regularisation folder not found" in message)) \
             or ("already exists" in message and len(pool) > 1) or done.returncode == remote.SSH_FAILED
         if not fine_later:
-            raise Refused(f"{entry['job']} on instance {inst['id']}: {message}")
+            raise Refused(units_refusal(message, entry["job"], inst["id"])
+                          or f"{entry['job']} on instance {inst['id']}: {message}")
         _unconfirmed_zips(entry, f"instance {inst['id']}: {message[:200]}")
-        plans.append({"job": entry["job"], "checked": inst["id"], "note": message})
-    return plans
+        return said({"job": entry["job"], "checked": inst["id"], "note": message})
 
 
 def cmd_status(fleet: Fleet, args) -> int:

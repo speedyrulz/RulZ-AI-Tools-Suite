@@ -1,4 +1,6 @@
-"""The main window: the top bar and the four panels, and the search flow between them.
+"""The main window: the four panels and the search flow between them. The frame around the
+panels (the old look's top bar, or the new look's rail and page header) comes from a layout
+(``layout.py``); ``switch_look`` builds the other one around the same panels, live.
 
 Flow (every request has a fresh token and nothing shown comes from an older input, library or
 engine; the host also drops replies that are no longer current):
@@ -24,8 +26,9 @@ from pathlib import Path
 
 from PySide6.QtCore import QMimeData, Qt, QTimer, Signal
 from PySide6.QtGui import QFontMetrics
-from PySide6.QtWidgets import QApplication, QHBoxLayout, QMainWindow, QMenu, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QMainWindow, QMenu, QWidget
 
+from posematch import gpu
 from posematch.library import LibraryError, LockHeldError, clear_analyses
 from posematch.library.rank import RankedEntry
 
@@ -34,7 +37,15 @@ from . import settings as settings_module
 from . import theme
 from .compare import CompareContext, CompareWindow
 from .controls import ControlsPanel
-from .dialogs import ConfirmDialog, MessageDialog, SettingsDialog, VramDialog, device_for, engine_cpu_only
+from .dialogs import (
+    CARD_ENGINES,
+    ConfirmDialog,
+    MessageDialog,
+    SettingsDialog,
+    VramDialog,
+    device_for,
+    engine_cpu_only,
+)
 from .engine_host import EngineHost
 from .errors import HostError
 from .input_panel import InputPanel
@@ -42,18 +53,19 @@ from .library_panel import LibraryPanel
 from .names import device_label, engine_label
 from .results import ResultsPanel
 from .settings import Settings
-from .widgets import Badge, BrandMark, IconButton, Label
+from .layout import UiLayout
 
 WINDOW_TITLE = "RulZ Pose and Body Match"
-APP_NAME = "Pose and Body Match"  # the user confirmed this top bar title (2026-12-07)
 MIN_SIZE = (1100, 700)
-LEFT_COLUMN_WIDTH = 400
-NOTE_WIDTH = 420  # the top bar's note for hand-over results
+NOTE_WIDTH = 420  # the note for hand-over results (the top bar's, or the new look's toast)
 NOTE_SECONDS = 10  # how long a note stays
 CLEAR_BUSY_NOTE = "An analysis is running, so nothing was cleared. Try again when it ends."
 CLEARING_NOTE = "Clearing saved results ..."
 CLEARING_BUSY_NOTE = "Saved results are being cleared. Try again when that ends."
 COMPARE_CLEARED = "The input, the library or the engine changed. Open a result again to compare it."
+ANALYSING_INPUT = "Analysing the input image…"
+NO_PERSON = "No person found in the input image, so there is nothing to match."
+INPUT_FAILED = "The input image could not be analysed."
 FLIP_NOT_READY = "The flipped copy is still being made. Drag again in a moment."
 
 _BUSY = ("starting", "loading", "analysing")
@@ -88,6 +100,8 @@ class MainWindow(QMainWindow):
                 self.warnings.append(
                     f"--device {device!r} ignored: {self.engine} runs on the CPU only, so it uses 'cpu'")
             self.device = "cpu"
+        if not device:
+            self._leave_cpu()
         self.save_error: str | None = None
         self._card_lister = card_lister
         self._tokens = itertools.count(1)
@@ -105,6 +119,8 @@ class MainWindow(QMainWindow):
         except ValueError:  # an engine name this version does not know (a newer app's settings)
             self.warnings.append(f"unknown engine {self.engine!r}; using {Settings().engine!r}")
             self.engine = Settings().engine
+            if not device:
+                self._leave_cpu()
             self.host = EngineHost(self.data_dir, self.engine, self.device, self.idle_minutes,
                                    factory=runner_factory, parent=self)
 
@@ -115,6 +131,7 @@ class MainWindow(QMainWindow):
         self._refset = None
         self._refs_pending = False
         self._searching = False
+        self._input_failed = False  # the last search of the input ended in an error
         # The token each kind of reply must carry to be shown. The host only drops a reply that
         # a newer request of the same kind replaced; a change of context (new input, library or
         # engine) can leave the old reply the newest of its kind, so the window keeps its own.
@@ -132,14 +149,20 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(*MIN_SIZE)
         self.resize(1280, 800)
 
-        root = QWidget()
-        root.setObjectName("page")
-        outer = QVBoxLayout(root)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
-        outer.addWidget(self._build_top_bar())
-        outer.addWidget(self._build_body(), 1)
-        self.setCentralWidget(root)
+        # The look this window opens in (settings.json "ui"), set before anything is built so every
+        # size is made at the right scale.
+        new = settings.ui == "new"
+        if theme.NEW_LOOK != new or (new and theme.PAGE != settings.page_size):
+            theme.set_look(new, settings.page_size)
+            theme.apply(QApplication.instance(), self.mode)
+
+        self._note_timer = QTimer(self)
+        self._note_timer.setSingleShot(True)
+        self._note_timer.timeout.connect(self._clear_note)
+        self._index_state: tuple = (False, 0, 0, "")  # running, done, total, library: for a new frame
+        self._build_panels()
+        self.ui: UiLayout | None = None
+        self._install_layout(new)
 
         self._connect()
         self._sync_theme_button()
@@ -147,69 +170,85 @@ class MainWindow(QMainWindow):
         self.results.set_filters(self.controls.min_score(), self.controls.top_n())
 
     # -- building -------------------------------------------------------------------------
-    def _build_top_bar(self) -> QWidget:
-        bar = QWidget()
-        bar.setObjectName("topBar")
-        bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        bar.setFixedHeight(theme.TOPBAR_HEIGHT)
-        row = QHBoxLayout(bar)
-        row.setContentsMargins(int(theme.SPACE["space-4"]), 0, int(theme.SPACE["space-4"]), 0)
-        row.setSpacing(int(theme.SPACE["space-4"]))
-
-        self.mark = BrandMark(24)
-        self.title_label = Label(APP_NAME, "card-title")
-        row.addWidget(self.mark)
-        row.addSpacing(int(theme.SPACE["space-2.5"]) - int(theme.SPACE["space-4"]))
-        row.addWidget(self.title_label)
-        row.addStretch(1)
-
-        self.note = Label("", "caption", "muted")  # what a hand-over action did
-        self.note.setMaximumWidth(NOTE_WIDTH)
-        self._note_timer = QTimer(self)
-        self._note_timer.setSingleShot(True)
-        self._note_timer.timeout.connect(lambda: self.note.setText(""))
-        row.addWidget(self.note)
-
-        self.engine_badge = Badge(self._engine_text(), "neutral", "cpu")
-        self.unload_button = IconButton("power", "Unload now")
-        self.theme_button = IconButton("sun", "Switch theme")
-        self.settings_button = IconButton("settings", "Settings")
-        self.unload_button.setEnabled(False)  # enabled while the engine is loaded
-        for widget in (self.engine_badge, self.unload_button, self.theme_button, self.settings_button):
-            row.addWidget(widget)
-        return bar
-
-    def _build_body(self) -> QWidget:
-        body = QWidget()
-        row = QHBoxLayout(body)
-        pad = int(theme.SPACE["space-4"])
-        row.setContentsMargins(pad, pad, pad, pad)
-        row.setSpacing(pad)
-
-        left = QWidget()
-        left.setFixedWidth(LEFT_COLUMN_WIDTH)
-        left_col = QVBoxLayout(left)
-        left_col.setContentsMargins(0, 0, 0, 0)
-        left_col.setSpacing(pad)
+    def _build_panels(self) -> None:
         self.input_panel = InputPanel(self.data_dir)
         self.library_panel = LibraryPanel(self.data_dir, self.settings, self.host.engine_id, self.engine)
-        left_col.addWidget(self.input_panel, 3)
-        left_col.addWidget(self.library_panel, 2)
-
-        main = QWidget()
-        main_col = QVBoxLayout(main)
-        main_col.setContentsMargins(0, 0, 0, 0)
-        main_col.setSpacing(pad)
         self.controls = ControlsPanel(self.settings, self._save_settings)
         self.results = ResultsPanel()
-        main_col.addWidget(self.controls)
-        main_col.addWidget(self.results, 1)
-
-        row.addWidget(left)
-        row.addWidget(main, 1)
+        self.results.empty_action_provider = self._empty_action
         # a name that matches the old attribute, kept for the panels' own drop zone
         self.drop_zone = self.input_panel.drop_zone
-        return body
+
+    def _install_layout(self, new: bool) -> None:
+        """Build the frame of a look around the panels and show it (the old frame is deleted)."""
+        from .new.layout import NewLayout
+        from .old.layout import OldLayout
+
+        if self.ui is not None:
+            self.ui.close_side()
+            self.ui.teardown()
+        self.ui = NewLayout(self) if new else OldLayout(self)
+        root = self.ui.build()
+        self.setCentralWidget(root)
+        root.show()  # at once: a frame set on a shown window would otherwise show at the next event loop pass
+        for panel in self.ui.panels():
+            panel.apply_look(new)
+        theme.adopt(self)  # the frame's margins and spacing, so a page-size switch can set them again
+        self.ui.index_changed(*self._index_state)
+        self.ui.header_changed()
+
+    def _leave_cpu(self) -> None:
+        """A saved "cpu" (an older version wrote it when RTMW3D-x was chosen) with an engine that
+        needs a card: use the automatic card, or every search would fail."""
+        if self.engine in CARD_ENGINES and self.device.lower() == "cpu":
+            self.device = gpu.AUTO_DEVICE
+
+    def switch_look(self, new: bool, *, save: bool = True) -> None:
+        """Switch between the old and the new look, live: the panels, the input, the library, the
+        results, a running analysis and the loaded engine all stay. ``save`` remembers the choice."""
+        if save:
+            self.settings.ui = "new" if new else "old"
+        if new == theme.NEW_LOOK and self.ui is not None and self.ui.new_look == new:
+            if save:
+                self._save_settings()
+            return
+        theme.set_look(new, self.settings.page_size)
+        theme.apply(QApplication.instance(), self.mode)
+        self._install_layout(new)
+        self._restyle_all()
+        if save:
+            self._save_settings()  # last: a failed save is noted in the frame just built
+
+    def set_page_size(self, percent: int) -> None:
+        """The new look's page size (75% to 110% in 5% steps). Saved only when it is not 90%."""
+        percent = theme.clean_page_size(percent)
+        if percent != self.settings.page_size:
+            self.settings.page_size = percent
+            self._save_settings()
+        if theme.NEW_LOOK and percent != theme.PAGE:
+            theme.set_look(True, percent)
+            theme.apply(QApplication.instance(), self.mode)
+            self._restyle_all()
+
+    def _restyle_all(self) -> None:
+        if self.compare is not None:
+            self.compare.apply_look(theme.NEW_LOOK)
+        theme.restyle(self)  # the compare window too: it is a child of this one
+        self._sync_theme_button()
+        self._update_badge()
+        self.ui.header_changed()
+
+    def _empty_action(self):
+        """The button the results show when there is nothing to show yet (new look only)."""
+        if not self.library_panel.current_library():
+            return "New library", "folder-plus", self.library_panel.open_new_dialog
+        if not self._input_path:
+            return "Browse for an image", "folder-open", self.input_panel.browse
+        return None
+
+    def _clear_note(self) -> None:
+        self.note.setText("")
+        self.ui.note_changed("")
 
     def _connect(self) -> None:
         h = self.host
@@ -235,16 +274,13 @@ class MainWindow(QMainWindow):
         self.controls.filters_changed.connect(
             lambda: self.results.set_filters(self.controls.min_score(), self.controls.top_n()))
 
+        self.results.summary_changed.connect(lambda _text: self.ui.header_changed())
         self.results.result_activated.connect(self.open_compare)
         self.results.context_menu_requested.connect(
             lambda entry, menu: self._fill_menu(menu, entry, False, self, self.show_note))
         self.results.drag_mime_provider = lambda entry: handover.mime_for(entry.path)
         self.flipped_copies.ready.connect(self._on_flipped_ready)
         self.flipped_copies.failed.connect(self._on_flipped_failed)
-
-        self.unload_button.clicked.connect(h.unload_now)
-        self.theme_button.clicked.connect(self.toggle_theme)
-        self.settings_button.clicked.connect(self.open_settings)
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self.controls.flush_pending()
@@ -272,8 +308,10 @@ class MainWindow(QMainWindow):
     def show_note(self, tone: str, text: str) -> None:
         """A hand-over result or error in the top bar ("muted" or "error"); it goes after a while."""
         self.note.setToolTip(text)
-        self.note.setText(QFontMetrics(self.note.font()).elidedText(text, Qt.TextElideMode.ElideMiddle, NOTE_WIDTH))
+        width = NOTE_WIDTH if not theme.NEW_LOOK else self.note.maximumWidth()
+        self.note.setText(QFontMetrics(self.note.font()).elidedText(text, Qt.TextElideMode.ElideMiddle, width))
         self.note.setToken("danger-text" if tone == "error" else "muted")
+        self.ui.note_changed(text)
         self._note_timer.start(NOTE_SECONDS * 1000)
 
     # -- the compare view and the hand-over -----------------------------------------------
@@ -285,6 +323,7 @@ class MainWindow(QMainWindow):
                     menu, entry, flipped, compare, self._compare_notifier(compare, entry.path)))
             compare.drag_mime_provider = self._compare_drag_mime
             compare.flipped_shown.connect(self._on_compare_flipped)
+            theme.adopt(compare)  # its margins, so a page-size switch sets them again
             self.compare = compare
         return self.compare
 
@@ -335,8 +374,8 @@ class MainWindow(QMainWindow):
         """A slider, the mirror switch or the matched input person changed: the compare view
         scores its reference again with them."""
         compare = self.compare
-        if compare is None or compare.current_entry() is None:
-            return
+        if compare is None or not compare.isVisible() or compare.current_entry() is None:
+            return  # (a closed one is filled again by open_compare)
         if self._analysis is None or self._person is None:
             return
         compare.update_scoring(list(self._analysis.people), self._person,
@@ -437,6 +476,7 @@ class MainWindow(QMainWindow):
 
     def _reset_query(self) -> None:
         self._analysis, self._person = None, None
+        self._input_failed = False
         self.input_panel.clear_people()
 
     def _start_search(self, path: str) -> None:
@@ -448,7 +488,8 @@ class MainWindow(QMainWindow):
         self._reset_query()
         self._searching = True
         self.input_panel.set_status("Analysing…")
-        self.results.clear("Analysing the input image…")
+        self.results.clear(ANALYSING_INPUT)
+        self.ui.header_changed()
         self.host.search(self._next("input"), self._input_path)
         self._request_references(message=False)
 
@@ -471,7 +512,7 @@ class MainWindow(QMainWindow):
             self._person = None
             self.input_panel.show_people([], None)
             self.input_panel.set_status("No person found in this image")
-            self.results.clear("No person found in the input image, so there is nothing to match.")
+            self.results.clear(NO_PERSON)
             return
         self._person = 0  # the most prominent
         self.input_panel.show_people(people, 0, (analysis.width, analysis.height))
@@ -489,7 +530,8 @@ class MainWindow(QMainWindow):
             self.input_panel.set_status(
                 "The engine was unloaded before the search finished. Choose the image again to search.")
             return
-        self.results.clear("The input image could not be analysed.")
+        self._input_failed = True
+        self.results.clear(INPUT_FAILED)
         self.input_panel.set_status(f"{error.title}. {error.message}", "error")
         if error.kind == "not_enough_vram":
             self._show_vram(error)
@@ -543,8 +585,19 @@ class MainWindow(QMainWindow):
         """The library was chosen, edited, removed or analysed: whatever was asked about the old
         one is dropped, the saved results are read again, then scored again."""
         self._invalidate()
-        self.results.clear()
+        self.results.clear(self._no_match_reason())
+        self.ui.header_changed()
         self._request_score()
+
+    def _no_match_reason(self) -> str | None:
+        """What the empty results say when it is not the library that is missing."""
+        if self._searching:
+            return ANALYSING_INPUT
+        if self._analysis is not None and not self._analysis.people:
+            return NO_PERSON
+        if self._input_failed:
+            return INPUT_FAILED
+        return None
 
     def _on_library_selected(self, name: str) -> None:
         self.settings.last_library = name or None
@@ -552,30 +605,40 @@ class MainWindow(QMainWindow):
         self._reload_and_rescore()
 
     # -- indexing -------------------------------------------------------------------------
+    def _set_running(self, running: bool, library: str = "") -> None:
+        self.library_panel.set_running(running)
+        if self.settings_dialog is not None:
+            self.settings_dialog.set_clear_enabled(not running)
+        self._index_state = (running, 0, 0, library)
+        self.ui.index_changed(*self._index_state)
+
     def _start_index(self, library: str) -> None:
         if self.clearing:
             self.show_note("error", CLEARING_BUSY_NOTE)
             return
         self._invalidate()  # the saved results are about to change
-        self.library_panel.set_running(True)
+        self._set_running(True, library)
         self.host.start_index(self._next("index"), library)
 
     def _on_index_progress(self, token, done: int, total: int, path: str, status) -> None:
         if self._current("index", token):
             self.library_panel.show_progress(done, total, path)
+            self._index_state = (True, done, total, self._index_state[3])
+            self.ui.index_changed(*self._index_state)
 
     def _on_index_finished(self, token, summary) -> None:
         if not self._current("index", token):
             return
-        self.library_panel.set_running(False)
+        self._set_running(False)
         self.library_panel.show_summary(summary)
         self._reload_and_rescore()
 
     def _on_index_failed(self, token, error: HostError) -> None:
         if not self._current("index", token):
             return
-        self.library_panel.set_running(False)
+        self._set_running(False)
         self.library_panel.show_error(error)
+        self._reload_and_rescore()  # images saved before the failure count, as after Stop
         if error.kind == "not_enough_vram":
             self._show_vram(error, retry_library=self.library_panel.current_library())
         elif error.kind in ("load_failed", "engine_error", "other"):
@@ -593,9 +656,11 @@ class MainWindow(QMainWindow):
         self._expect["index"] = None  # a run of the old engine ends; its replies are dropped
         self._reset_query()
         self.results.clear()
-        self.library_panel.set_running(False)
-        self.library_panel.set_engine(self.host.engine_id, engine)
+        self._set_running(False)
+        library_changed = self.library_panel.set_engine(self.host.engine_id, engine)
         self._update_badge()
+        if library_changed:
+            self._on_library_selected(self.library_panel.current_library() or "")
         if self._input_path:
             self._start_search(self._input_path)
 
@@ -612,6 +677,8 @@ class MainWindow(QMainWindow):
         dialog.finished.connect(release)
 
     def open_settings(self) -> None:
+        if self.ui.open_side("settings"):
+            return  # the new look's settings panel
         running = {"engine": self.engine, "device": self.device,
                    "idle_minutes": self.idle_minutes, "theme": self.mode}
         dialog = SettingsDialog(self.settings, self._card_lister, self, running,
@@ -703,16 +770,23 @@ class MainWindow(QMainWindow):
     def _on_settings_applied(self, changed: dict) -> None:
         """``changed`` holds only the fields the user changed in the dialog. Only those are written
         to the settings (a command-line value stays out of the file unless its field was changed)
-        and only a changed engine, card or idle time restarts the engine."""
+        and only a changed engine or card restarts the engine: a new idle time goes to the one
+        that is running, so its loaded model, a running analysis and the results stay."""
         s = self.settings
         for key in ("engine", "device", "idle_minutes", "theme"):
             if key in changed:
+                if key == "device" and engine_cpu_only(changed.get("engine", self.engine)):
+                    continue  # "cpu" comes with the engine; the chosen card stays remembered
                 setattr(s, key, changed[key])
         if "theme" in changed and changed["theme"] != self.mode:
             self.set_theme(changed["theme"], save=False)
         if changed:
             self._save_settings()
-        if any(k in changed for k in ("engine", "device", "idle_minutes")):
+        if "engine" not in changed and "device" not in changed:
+            if "idle_minutes" in changed:
+                self.idle_minutes = changed["idle_minutes"]
+                self.host.set_idle_minutes(self.idle_minutes)
+        else:
             self._apply_engine(
                 changed.get("engine", self.engine), changed.get("device", self.device),
                 changed.get("idle_minutes", self.idle_minutes),

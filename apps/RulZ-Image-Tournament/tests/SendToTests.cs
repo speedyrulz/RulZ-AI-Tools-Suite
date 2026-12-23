@@ -140,6 +140,8 @@ static class SendToTests
 
         // ---- sending, in a folder of its own ----
         string tmp = Temp();
+        string oldBackground = Environment.GetEnvironmentVariable("RULZ_BACKGROUND");
+        Environment.SetEnvironmentVariable("RULZ_BACKGROUND", null);  // an agent's shell sets it; these check a normal send
         try
         {
             string folder = Path.Combine(tmp, "send");
@@ -189,6 +191,15 @@ static class SendToTests
             check(((IEnumerable)body2["paths"]).Cast<string>().Single() == odd, "odd characters and non-ASCII text come back as they went");
             check(second != name, "a second request has a name of its own");
 
+            // sent while a coding agent tests this app (RULZ_BACKGROUND): the request says so, so the Preparer stays behind
+            Environment.SetEnvironmentVariable("RULZ_BACKGROUND", "1");
+            string third;
+            try { third = SendTo.Send(folder, SendTo.ReceiverId, "pictures", new[] { picture }, clock, hex, fakeStart); }
+            finally { Environment.SetEnvironmentVariable("RULZ_BACKGROUND", null); }
+            var body3 = (IDictionary)new JavaScriptSerializer().DeserializeObject(new UTF8Encoding(false, true).GetString(File.ReadAllBytes(Path.Combine(requests, third))));
+            check(body3.Count == 7 && body3["background"] is bool && (bool)body3["background"], "a background send says background: true");
+            check(!body2.Contains("background"), "a normal send does not");
+
             // a path that breaks the rules: no file, no start
             int before = Directory.GetFiles(requests).Length, startedBefore = started.Count;
             foreach (string bad in new[] { @"\\server\share\a.jpg", "F:/a.jpg", @"F:\a.txt", @"F:\..\a.jpg", @"F:\a.jpg:s", "a.jpg", "" })
@@ -219,6 +230,7 @@ static class SendToTests
         }
         finally
         {
+            Environment.SetEnvironmentVariable("RULZ_BACKGROUND", oldBackground);
             try { Directory.Delete(tmp, true); }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }

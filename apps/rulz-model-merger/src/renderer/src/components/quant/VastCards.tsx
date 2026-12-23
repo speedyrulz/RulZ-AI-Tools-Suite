@@ -10,6 +10,7 @@ import {
   defaultSizeTag,
   formatHours,
   formatUsd,
+  RENTAL_END_NOTE,
   remoteSourceError,
   rentalEndNotice,
   spendSoFarText,
@@ -41,7 +42,7 @@ export function WhereCard() {
       description={
         target === 'vast'
           ? 'Rents a GPU on vast.ai, runs the measurement there, and destroys the machine when the run ends. Traffic is billed apart from the spend cap.'
-          : 'The measurement runs on this PC, in WSL.'
+          : 'The measurement runs on this PC.'
       }
     >
       <Segmented
@@ -366,11 +367,11 @@ function PriceBlock() {
             About {formatHours(offer.estimateHours)} hours, about ${formatUsd(offer.estimateUsd)}. Cap ${formatUsd(offer.capUsd)}.
           </p>
           <p className="text-xs text-faint">The real run searches again. The cap is what stops it. Traffic is billed apart.</p>
-          {offer.machineListError && <p className="text-xs break-words text-danger-text">{offer.machineListError}. This price ignores your favorite and ignored machines.</p>}
           {offer.machineId ? <IgnoreMachineButton machineId={offer.machineId} gpu={offer.gpuName} dph={offer.dph} /> : null}
         </div>
       )}
       {!showOffer && !offerBusy && !offerError && <p className="text-[13px] text-muted">Check the price for these options. Nothing is rented yet.</p>}
+      <p className="text-xs text-faint">{RENTAL_END_NOTE}</p>
       <Checkbox checked={currentKey !== '' && confirmedFor === currentKey && confirmedCapUsd === cap} onChange={setCapTick}>
         <span>{capConfirmLabel(cap, sendTokens)}</span>
       </Checkbox>

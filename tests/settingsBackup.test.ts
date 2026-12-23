@@ -407,11 +407,13 @@ describe('rows to tick', () => {
     expect(await read(LIVE())).toBe('{"bind": "localhost", "apiKey": ""}')
   })
   it('never shows a login or a key that is there now', async () => {
-    await put(LIVE(), '{"server": "http://jeff:hunter22@nas/x?token=qq", "apiKey": "my-long-password", "inbox": "C:\\\\my-long-password"}')
+    // Long and distinctive on purpose: the preview holds paths under a random temp folder (mkdtemp), and a short secret
+    // such as "qq" turned up in one of those names ("rulz-settings-9OZQqq") and failed the check below by chance.
+    await put(LIVE(), '{"server": "http://jeff:hunter22@nas/x?token=tok-SECRET-7731", "apiKey": "my-long-password", "inbox": "C:\\\\my-long-password"}')
     const p = await open(engine(), backupOf({ alpha: { settings: { fields: { server: 'http://nas.local', inbox: at('models') } } } }))
     expect(row(p, 'server').current).toBe('http://***@nas/x?***')
     expect(row(p, 'inbox').current).toMatch(/hidden/)
-    expect(JSON.stringify(p)).not.toMatch(/hunter22|my-long-password|qq/)
+    expect(JSON.stringify(p)).not.toMatch(/hunter22|my-long-password|tok-SECRET-7731/)
   })
   it('marks a row by its exact values, also when the hidden part is all that changed', async () => {
     const e = engine()

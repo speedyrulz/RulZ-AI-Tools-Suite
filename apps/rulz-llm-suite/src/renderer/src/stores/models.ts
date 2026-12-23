@@ -4,6 +4,8 @@ import type { AllModelLabels, ModelLabel } from '@shared/modelLabels'
 import type { AllModeDefaults, AppMode, ModelModeDefaults } from '@shared/modes'
 import type { AdapterEntry, HardwareSnapshot, LoadConfig, LoadedInstance, LoadNeedsUnload, LoadUnloadChoice, ModelEntry } from '@shared/types'
 import { errorMessage, invoke, on } from '../lib/api'
+import { moeCacheToast } from '../lib/engineOptions'
+import { saveLastModelId } from '../lib/lastModel'
 import { pickActive } from '../lib/activeModel'
 import { modesFor } from '../lib/modes'
 import { once } from '../lib/once'
@@ -42,6 +44,10 @@ interface ModelsState {
   setLabel: (modelId: string, label: ModelLabel | null) => Promise<boolean>
   unload: (instanceId: string) => Promise<void>
   unloadAll: () => Promise<void>
+  /** Instances whose GPU cache is being given back or taken again (Free VRAM, Take VRAM back). */
+  moeBusy: string[]
+  /** Gives the GPU cache of a loaded model back, or takes it again; says in a toast how it went. */
+  setMoeCache: (instanceId: string, action: 'release' | 'restore') => Promise<void>
   setActive: (modelId: string) => void
 }
 
@@ -105,7 +111,9 @@ export const useModels = create<ModelsState>((set, get) => {
     modelId: string,
     run: (choice?: LoadUnloadChoice) => Promise<LoadedInstance | LoadNeedsUnload>,
     askFirst = false,
-    { quiet = false, signal }: LoadCallOptions = {}
+    { quiet = false, signal }: LoadCallOptions = {},
+    // A job holding the gate loads its own models; those never count as the model the user used last.
+    remember = true
   ): Promise<LoadedInstance | null> => {
     set({ activeModelId: modelId })
     const token = {}
@@ -116,7 +124,10 @@ export const useModels = create<ModelsState>((set, get) => {
       for (;;) {
         if (signal?.aborted) return null
         const r = await run(choice)
-        if (!isNeedsUnload(r)) return r
+        if (!isNeedsUnload(r)) {
+          if (remember) saveLastModelId(modelId)
+          return r
+        }
         if (signal?.aborted) return null
         const answer = await ask(r, signal)
         if (answer === 'cancel') return null
@@ -205,13 +216,14 @@ export const useModels = create<ModelsState>((set, get) => {
         modelId,
         (choice) => (guard ? invoke('instances:load', modelId, config, gateToken, choice, guard) : choice ? invoke('instances:load', modelId, config, gateToken, choice) : invoke('instances:load', modelId, config, gateToken)),
         askToUnload,
-        opts
+        opts,
+        !gateToken
       )
     },
 
     // Never asks to unload (a chat's or a job's own load goes as it always did), so no choice is passed.
     ensure: (modelId, mode, gateToken, opts) =>
-      loadWith(modelId, () => (opts?.refuseReloadInUse ? invoke('instances:ensure', modelId, mode, gateToken, undefined, { refuseReloadInUse: true }) : invoke('instances:ensure', modelId, mode, gateToken)), false, opts),
+      loadWith(modelId, () => (opts?.refuseReloadInUse ? invoke('instances:ensure', modelId, mode, gateToken, undefined, { refuseReloadInUse: true }) : invoke('instances:ensure', modelId, mode, gateToken)), false, opts, !gateToken),
 
     unloadPrompt: null,
 
@@ -252,7 +264,28 @@ export const useModels = create<ModelsState>((set, get) => {
       await invoke('instances:unloadAll').catch((e) => toast.error(errorMessage(e)))
     },
 
-    setActive: (activeModelId) => set({ activeModelId })
+    moeBusy: [],
+    setMoeCache: async (instanceId, action) => {
+      if (wbenchRunning()) return void toast(WBENCH_BUSY)
+      if (get().moeBusy.includes(instanceId)) return
+      set({ moeBusy: [...get().moeBusy, instanceId] })
+      const name = get().instances.find((i) => i.instanceId === instanceId)?.modelName ?? 'The model'
+      try {
+        const r = await invoke('instances:moeCache', instanceId, action)
+        const t = moeCacheToast(action, name, r)
+        if (t.ok) toast.success(t.text)
+        else toast.error(t.text)
+      } catch (e) {
+        toast.error(errorMessage(e))
+      } finally {
+        set({ moeBusy: get().moeBusy.filter((id) => id !== instanceId) })
+      }
+    },
+
+    setActive: (activeModelId) => {
+      set({ activeModelId })
+      saveLastModelId(activeModelId)
+    }
   }
 })
 

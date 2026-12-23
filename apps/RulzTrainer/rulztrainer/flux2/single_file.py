@@ -32,7 +32,6 @@ MARKER = "double_stream_modulation_img.lin.weight"  # Flux 1 has no such key; FL
 DIFFUSERS_MARKER = "double_stream_modulation_img.linear.weight"
 TEXT_DIM_9B = 12288  # Qwen3-8B's three stacked layers; FLUX.2 dev reads Mistral (15360), Klein 4B Qwen3-4B (7680)
 TEXT_DIM_4B = 7680  # Qwen3-4B's three stacked layers (3 x 2560)
-SIZES = ("9b", "4b")
 # the model entry (arch name) and label of each size: what an error names when a file is the other size
 SIZE_ENTRY = {"9b": ("flux2_klein", "FLUX.2 Klein 9B"), "4b": ("flux2_klein4b", "FLUX.2 Klein 4B")}
 
@@ -172,11 +171,6 @@ def is_distilled_name(name: str) -> bool:
     return "klein" in stem and "base" not in stem
 
 
-def is_flux2_state(keys) -> bool:
-    keys = set(keys)
-    return MARKER in keys or DIFFUSERS_MARKER in keys
-
-
 def load_transformer_file(path: str | Path, device, quant: str = "auto", dtype=torch.bfloat16,
                           quant_devices=None, size: str | None = "9b") -> Flux2KleinTransformer:
     """quant "auto" keeps a quantized file's format; a float file (bf16, or fp8 read up to bf16) is quantized for the
@@ -251,7 +245,7 @@ def load_text_encoder_file(path: str | Path, device: str = "auto", quant: str = 
     from ..fibo.loading import place_text_encoder
     from .loading import resolve_text_quant
 
-    fmt = resolve_text_quant(quant)
+    fmt = resolve_text_quant(quant, size)
     state = sf.read_state(path, torch.bfloat16)
     if not any(k.endswith("layers.0.self_attn.q_proj.weight") for k in state):
         raise ValueError(f"{Path(path).name} is not a Qwen3 text encoder")

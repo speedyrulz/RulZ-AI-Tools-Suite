@@ -46,7 +46,7 @@ import {
   type GuidedTrackedChange
 } from '@shared/guidedScene'
 import { errorMessage } from './format'
-import { sameFolder } from './guidedPlan'
+import { missingNames, sameFolder } from './guidedPlan'
 
 // The pure part of the phone's scene loop (guided writing S3, design section 11.7): marks, stream rules, typed texts
 // that survive a conflict, request building, the paragraph selection, tracked changes and the continuity panel. The
@@ -60,8 +60,6 @@ export function sceneError(e: unknown): string {
   const message = errorMessage(e)
   return isGuidedRefusal(message) ? GUIDED_PHONE_UPDATE_MESSAGE : message
 }
-
-export const isSceneRefusal = (message: string): boolean => message === GUIDED_PHONE_UPDATE_MESSAGE || isGuidedRefusal(message)
 
 // ---------------------------------------------------------------------------------------------
 // Step marks and the next scene
@@ -152,11 +150,22 @@ export function viewRevs(view: GuidedSceneView | null): { rev: number; continuit
 /** A view that is older than the one shown is dropped; an equal one is taken (a stale answer's fresh view is equal or newer). */
 export function viewNotOlder(have: GuidedSceneView | null, incoming: GuidedSceneView): boolean {
   if (!have || have.sceneId !== incoming.sceneId) return true
+  // A damaged index has no rev to compare, and the author has to see it.
+  if (incoming.damaged) return true
   const a = viewRevs(have)
   const b = viewRevs(incoming)
   // Not started (-1) and approved scenes can both be reloaded: a lower rev than shown is the only thing refused.
   if (b.rev !== a.rev) return b.rev > a.rev
   return b.continuityRev >= a.continuityRev
+}
+
+/**
+ * The scene's guided files are gone since the shown view: no index any more, or no continuity record at the same index
+ * rev. Only a fresh read may say so (viewNotOlder refuses it, as an old answer looks the same).
+ */
+export function viewLostFile(have: GuidedSceneView | null, incoming: GuidedSceneView): boolean {
+  if (!have?.index) return false
+  return incoming.index === null || (incoming.index.rev === have.index.rev && have.continuity !== null && incoming.continuity === null)
 }
 
 /** Whether an event or a result for this scene and folder is the one the screen shows (S2's late-answer rule). */
@@ -252,6 +261,8 @@ export interface SceneDraft {
   conflict: boolean
   /** "Your answer to question 2", for the Not sent note. */
   label: string
+  /** A Fix note the author has not changed: the finding's own suggestion, which needs no Not sent note. */
+  suggested?: boolean
 }
 
 export interface NotSent {
@@ -269,10 +280,11 @@ export interface SettingsDraft extends SceneSettings {
   /** The questions-per-round box as typed. */
   count: string
 }
-export const draftOfSettings = (text: string): SettingsDraft | null => {
+/** Only the settings the author touched: the others follow the story, so a save never puts back what another screen changed. */
+export const draftOfSettings = (text: string): Partial<SettingsDraft> | null => {
   try {
-    const v = JSON.parse(text) as SettingsDraft
-    return typeof v === 'object' && v !== null && typeof v.count === 'string' ? v : null
+    const v = JSON.parse(text) as Partial<SettingsDraft>
+    return typeof v === 'object' && v !== null && (v.count === undefined || typeof v.count === 'string') ? v : null
   } catch {
     return null
   }
@@ -289,8 +301,11 @@ export function activeRound(view: GuidedSceneView | null): GuidedRound | null {
 
 let notSentCounter = 1
 
-/** The id the field belongs to now, or null when the step no longer has such a box. */
-export function ownerNow(view: GuidedSceneView, field: DraftField): string | null {
+/** The owner id a Fix note is typed for: the version and the finding (a new check can put another finding in the same place). */
+const fixOwnerId = (versionId: string, findingKey: string): string => `${versionId}:${findingKey}`
+
+/** The id the field belongs to now, or null when the step no longer has such a box. `index` counts for a Fix note only. */
+export function ownerNow(view: GuidedSceneView, field: DraftField, index = 0): string | null {
   const ix = view.index
   if (!ix) return null
   switch (field) {
@@ -301,10 +316,13 @@ export function ownerNow(view: GuidedSceneView, field: DraftField): string | nul
     case 'planEdit':
       return ix.step === 'plan' ? ix.activePlan : null
     case 'changeNote':
-    case 'fixNote':
     case 'againNote':
     case 'versionEdit':
       return ix.step === 'review' ? ix.activeVersion : null
+    case 'fixNote': {
+      const finding = checkOf(view)?.findings[index]
+      return ix.step === 'review' && ix.activeVersion && finding ? fixOwnerId(ix.activeVersion, finding.key) : null
+    }
     case 'bookAuthor':
     case 'bookLanguage':
     case 'settingsDraft':
@@ -350,6 +368,16 @@ export function settleDrafts(
       continue
     }
     if (d.text === '' && !d.youDecide) continue
+    if (d.field === 'fixNote') {
+      // The note follows its finding: a new check can list it in another place, or not at all.
+      const index = fixDraftKeyIndex(view, d.ownerId.slice(d.ownerId.indexOf(':') + 1))
+      const owner = index < 0 ? null : ownerNow(view, 'fixNote', index)
+      // A suggestion the author left as it was goes when it no longer fits: Fix then fills in the one the finding has now.
+      if (d.suggested && (owner !== d.ownerId || d.text !== fixNote(checkOf(view)!.findings[index]))) continue
+      if (owner !== null) next[`${prefix}fixNote|${index}`] = { ...d, index, conflict: d.conflict || owner !== d.ownerId }
+      else notSent.push({ id: `${key}:${notSentCounter++}`, label: d.label, text: draftDisplay(d) })
+      continue
+    }
     const now = d.field === 'itemEdit' ? ownerNowForItem(view, d) : ownerNow(view, d.field)
     const answerKind = d.field === 'answer' || d.field === 'extra'
     if (now === null || (answerKind && now !== d.ownerId)) {
@@ -486,14 +514,7 @@ export function outlineShown(scene: Pick<NovelScene, 'beats' | 'pov' | 'present'
 }
 
 /** Names the model used that match no entry, each once (Add character). */
-export function missingInPlan(plan: Pick<GuidedScenePlan, 'missingPov' | 'missingPresent'>): string[] {
-  const out: string[] = []
-  for (const name of [plan.missingPov, ...plan.missingPresent]) {
-    const n = (name ?? '').trim()
-    if (n && !out.includes(n)) out.push(n)
-  }
-  return out
-}
+export { missingNames as missingInPlan }
 
 // ---------------------------------------------------------------------------------------------
 // The selected part: one contiguous range of paragraphs (the phone has no text selection)
@@ -652,8 +673,6 @@ export const askKey = (folder: string, sceneId: string, roundId: string): string
 // ---------------------------------------------------------------------------------------------
 // S4 (design 12): Check before approve
 // ---------------------------------------------------------------------------------------------
-
-export const CHECK_UPDATE_NOTE = 'Check needs a newer RulZ LLM Suite on the computer.'
 
 /** The last check of the scene when it is a valid one (a bad value in the file reads as none). */
 export const checkOf = (view: GuidedSceneView | null): GuidedCheck | null => (view?.index ? sceneCheckOf(view.index) : null)

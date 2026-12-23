@@ -5,6 +5,7 @@ import type { HistoryEntry } from '../src/shared/history'
 import type { GridTemplateInfo } from '../src/shared/grid'
 import type { QuantJob, QuantKeysStatus, QuantMeasureCheck, QuantMeasureJob, QuantMix, QuantProbe, QuantReport, QuantReportMeta, QuantSourceInfo, QuantVastOffer, QuantVerifyCheck, QuantVerifyJob } from '../src/shared/quant'
 import { DEFAULT_VAST } from '../src/shared/quant'
+import { quantBlockReason } from '../src/renderer/src/lib/quant'
 
 // Every test re-imports the renderer stores (vi.resetModules); the first import of the file transforms them all, which
 // takes longer than vitest's 5 s default when the whole suite runs in parallel (about 2 s alone).
@@ -21,7 +22,6 @@ const probe = (over: Partial<QuantProbe> = {}): QuantProbe => ({
   comfyKitchen: '0.2',
   safetensors: '0.6',
   lpips: null,
-  systemdRun: false,
   problems: [],
   warnings: [],
   ...over
@@ -90,7 +90,7 @@ async function freshStore() {
     setTimeout: trackedSetTimeout,
     clearTimeout: trackedClearTimeout
   }
-  const { useQuant } = await import('../src/renderer/src/stores/quant')
+  const { useQuant, blockState } = await import('../src/renderer/src/stores/quant')
   const { useApp } = await import('../src/renderer/src/stores/app')
   const { useHistory } = await import('../src/renderer/src/stores/history')
   const { useMeasure } = await import('../src/renderer/src/stores/quantMeasure')
@@ -99,7 +99,7 @@ async function freshStore() {
   const { useVerify } = await import('../src/renderer/src/stores/quantVerify')
   const { useResults } = await import('../src/renderer/src/stores/results')
   const { useGrid } = await import('../src/renderer/src/stores/grid')
-  return { useQuant, useApp, useHistory, useMeasure, useMix, useVerify, useResults, useGrid, useKeys }
+  return { useQuant, blockState, useApp, useHistory, useMeasure, useMix, useVerify, useResults, useGrid, useKeys }
 }
 
 const flush = () => new Promise((r) => setTimeout(r, 0))
@@ -149,13 +149,13 @@ describe('quant store', () => {
   })
 
   it('a failed inspect shows its message and blocks the button', async () => {
-    const { useQuant } = await freshStore()
+    const { useQuant, blockState } = await freshStore()
     invoke.mockRejectedValue(new Error("Error invoking remote method 'quant:inspect': Error: not a safetensors file"))
     useQuant.getState().setSource('a.safetensors')
     await flush()
     expect(useQuant.getState().inspectError).toBe('not a safetensors file')
     useQuant.setState({ probe: probe() })
-    expect(useQuant.getState().blockReason()).toContain('not a safetensors file')
+    expect(quantBlockReason(blockState(useQuant.getState()))).toContain('not a safetensors file')
   })
 
   it('a late answer for an earlier source is ignored', async () => {
@@ -223,7 +223,7 @@ describe('quant store', () => {
   })
 
   it('Re-run stops with the reason when a check fails', async () => {
-    const { useQuant, useHistory } = await freshStore()
+    const { useQuant, useHistory, blockState } = await freshStore()
     const entry: HistoryEntry = { kind: 'quantize', job: job('h', 'done', 1, { recipe: { source: 'm/x.safetensors', format: 'nvfp4', outputName: 'x_custom' } }) }
     invoke.mockImplementation(async (ch: string) => {
       if (ch === 'quant:inspect') return info({ name: 'm/x.safetensors', problems: ['already quantized'] })
@@ -232,7 +232,7 @@ describe('quant store', () => {
     })
     await useHistory.getState().rerun(entry)
     expect(invoke).not.toHaveBeenCalledWith('quant:start', expect.anything())
-    expect(useQuant.getState().blockReason()).toContain('problems with the source')
+    expect(quantBlockReason(blockState(useQuant.getState()))).toContain('problems with the source')
   })
 
   it('Remove calls history:remove with the quantize kind', async () => {
@@ -337,6 +337,9 @@ describe('measure store', () => {
   it('checks once the inputs are complete, then Measure is allowed', async () => {
     const { useMeasure } = await ready()
     expect(invoke).toHaveBeenCalledWith('quant:checkMeasure', expect.objectContaining({ source: 'm/x.safetensors', device: { kind: 'gpu', index: 1 }, confirmed: [] }))
+    // The Check button asks for the custom node packs as they are now; typing does not.
+    await useMeasure.getState().runCheck(true)
+    expect(invoke).toHaveBeenLastCalledWith('quant:checkMeasure', expect.objectContaining({ source: 'm/x.safetensors' }), true)
     expect(useMeasure.getState().check?.runs).toBe(1)
     expect(useMeasure.getState().startReason()).toBeNull()
   })
@@ -1486,5 +1489,139 @@ describe('verify store', () => {
     await useQuant.getState().installLpips()
     expect(useQuant.getState().lpipsError).toBe('no network')
     expect(useQuant.getState().lpipsInstalling).toBe(false)
+  })
+})
+
+// ---- Quantize on Windows: what the page says and what it holds back ----
+
+describe('Quantize page on Windows', () => {
+  const html = async (name: 'where' | 'rental' | 'device' | 'issues' | 'note'): Promise<string> => {
+    await freshStore()
+    const { createElement } = await import('react')
+    const { renderToStaticMarkup } = await import('react-dom/server')
+    const vast = await import('../src/renderer/src/components/quant/VastCards')
+    const measure = await import('../src/renderer/src/components/quant/MeasureCards')
+    const note = await import('../src/renderer/src/components/quant/EarlierRentalsNote')
+    const noop = () => undefined
+    if (name === 'where') return renderToStaticMarkup(createElement(vast.WhereCard))
+    if (name === 'rental') return renderToStaticMarkup(createElement(vast.RentalCard))
+    if (name === 'note') return renderToStaticMarkup(createElement(note.EarlierRentalsNote))
+    if (name === 'issues') {
+      const issues = [
+        { level: 'block' as const, code: 'gpu-comfy-server', message: 'The ComfyUI server on port 8188 uses this card. Pick another card or stop that server first.' },
+        { level: 'block' as const, code: 'busy', message: 'LPIPS is being installed. Verify when it is done.' }
+      ]
+      return renderToStaticMarkup(createElement(measure.CheckIssues, { issues, confirmed: [], setConfirmed: noop }))
+    }
+    return renderToStaticMarkup(
+      createElement(measure.DeviceCardView, {
+        form: { device: { kind: 'cpu' as const }, maxRamGb: null, minFreeRamGb: null, memCapGb: null },
+        gpus: [],
+        loading: false,
+        error: null,
+        patchForm: noop,
+        loadGpus: noop,
+        description: 'd',
+        pickHint: 'p'
+      })
+    )
+  }
+
+  it('the memory cap says what it does now: the engine’s memory guard, only lowering its limit, with the 70 % rule', async () => {
+    const out = await html('device')
+    expect(out).toContain('Memory cap (GiB)')
+    expect(out).toContain('Goes to the engine’s memory guard and only lowers its limit.')
+    expect(out).toContain('Without Max RAM it counts only when it is below 70% of this PC’s memory; with Max RAM the smaller of the two is used.')
+    // Old: "Not available: systemd-run does not work in your WSL, so no cap is set." / "Kernel limit for the run. Empty means no cap."
+    expect(out).not.toMatch(/systemd|WSL|Kernel limit/i)
+    const { MEMORY_CAP_HINT } = await import('../src/renderer/src/lib/quantMeasure')
+    expect(MEMORY_CAP_HINT).not.toContain('Kernel')
+  })
+
+  it('a block issue from the main process (the ComfyUI server uses the card, LPIPS is being installed) shows like any other block issue', async () => {
+    const out = await html('issues')
+    expect(out).toContain('The ComfyUI server on port 8188 uses this card.')
+    expect(out).toContain('LPIPS is being installed. Verify when it is done.')
+    expect((out.match(/text-danger-text/g) ?? []).length).toBeGreaterThanOrEqual(2)
+    expect(out).not.toContain('type="checkbox"')
+    // and it stops the start in both sections
+    const { measureStartReason } = await import('../src/renderer/src/lib/quantMeasure')
+    const { verifyStartReason } = await import('../src/renderer/src/lib/quantVerify')
+    const check = { issues: [{ level: 'block' as const, code: 'gpu-comfy-server', message: 'The ComfyUI server uses this card.' }] }
+    expect(measureStartReason({ inputs: null, engine: null, busy: false, starting: false, checking: false, checkError: null, check: { ...check, extraFiles: [], workflowChanges: [], uploadBytes: null } as never, confirmed: [] })).toBe('The ComfyUI server uses this card.')
+    expect(verifyStartReason({ inputs: null, engine: null, busy: false, starting: false, checking: false, checkError: null, check: check as never, confirmed: [] } as never)).toBe('The ComfyUI server uses this card.')
+  })
+
+  // Old: "the rental controls are there but off, with the plain text, and vast.ai cannot be picked" (VAST_RENTALS_ON false,
+  // VAST_OFF_TEXT, a disabled "Rented GPU" option, a <fieldset disabled>, vastOffReason). The rental is on now.
+  it('the rental controls are on: vast.ai can be picked, the Rental card is not disabled, and no text says rentals are unavailable', async () => {
+    const where = await html('where')
+    expect(where).toContain('Rented GPU (vast.ai)')
+    expect(where).not.toContain('aria-disabled')
+    expect(where).toContain('The measurement runs on this PC.')
+    expect(where).not.toMatch(/WSL|not available|Windows yet/)
+    const rental = await html('rental')
+    expect(rental).not.toContain('<fieldset')
+    expect(rental).not.toMatch(/not available|Windows yet/)
+    expect(rental).toContain('Check price')
+    expect(rental).toContain('Spend cap (USD)')
+    // the switch and its start-button reason are gone
+    const lib = (await import('../src/renderer/src/lib/quantVast')) as Record<string, unknown>
+    for (const name of ['VAST_RENTALS_ON', 'VAST_OFF_TEXT', 'vastOffReason']) expect(lib[name], name).toBeUndefined()
+  })
+
+  it('a radio option that is off ignores a click and the arrow keys', async () => {
+    const { createElement } = await import('react')
+    const { renderToStaticMarkup } = await import('react-dom/server')
+    const { Segmented } = await import('../src/renderer/src/components/ui')
+    const chosen: string[] = []
+    const el = createElement(Segmented<'a' | 'b'>, { label: 'x', value: 'a', onChange: (v) => chosen.push(v), options: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B', disabled: true, title: 'why' }] })
+    const out = renderToStaticMarkup(el)
+    expect(out).toContain('aria-disabled="true"')
+    expect(out).toContain('title="why"')
+    expect(out).toContain('opacity-40')
+    const props = (el.props as { options: Array<{ disabled?: boolean }> }).options
+    expect(props[1].disabled).toBe(true)
+    expect(chosen).toEqual([])
+  })
+
+  describe('the one-time note about rentals of earlier versions', () => {
+    const store = new Map<string, string>()
+    beforeEach(() => {
+      store.clear()
+      ;(globalThis as unknown as { localStorage: unknown }).localStorage = {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => void store.set(k, v),
+        removeItem: (k: string) => void store.delete(k)
+      }
+    })
+
+    it('shows with the exact text until it is dismissed, then never again', async () => {
+      // Old: "Rentals started by earlier versions (under WSL) are not checked by this version. ..."
+      const text = 'Rentals started by versions before 0.27.0 (under WSL) are not known to this version. Look at your vast.ai console once and destroy any you no longer need.'
+      const first = await html('note')
+      expect(first).toContain(text)
+      expect(first).toContain('Dismiss')
+      const { dismissEarlierRentalsNote, earlierRentalsNoteDismissed, EARLIER_RENTALS_NOTE } = await import('../src/renderer/src/lib/quantNotes')
+      expect(EARLIER_RENTALS_NOTE).toBe(text)
+      expect(earlierRentalsNoteDismissed()).toBe(false)
+      dismissEarlierRentalsNote()
+      expect(earlierRentalsNoteDismissed()).toBe(true)
+      expect(await html('note')).toBe('')
+    })
+
+    it('a storage that cannot be used shows the note again and never throws', async () => {
+      ;(globalThis as unknown as { localStorage: unknown }).localStorage = {
+        getItem: () => {
+          throw new Error('no storage')
+        },
+        setItem: () => {
+          throw new Error('no storage')
+        }
+      }
+      const { dismissEarlierRentalsNote, earlierRentalsNoteDismissed } = await import('../src/renderer/src/lib/quantNotes')
+      expect(() => dismissEarlierRentalsNote()).not.toThrow()
+      expect(earlierRentalsNoteDismissed()).toBe(false)
+    })
   })
 })

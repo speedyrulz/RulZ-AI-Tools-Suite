@@ -35,6 +35,8 @@ import torch
 from .. import quant as Q
 from ..config import TrainConfig
 from ..downloads import component_ready
+from ..familycommon import auto_quant, pad_rows
+from ..familycommon import gpu_gb as _gpu_gb  # (the other families and the tests reach it here)
 from ..fibo.loading import place_text_encoder
 from ..moss import loading as moss_loading
 from ..moss import single_file as sf
@@ -64,16 +66,6 @@ GATE_HELP = ("{what} is gated on Hugging Face{license}: open https://huggingface
              "HF_TOKEN environment variable)")
 
 
-def is_flux3_dir(model_dir: Path) -> bool:
-    cfg = model_dir / "transformer" / "config.json"
-    if not cfg.is_file():
-        return False
-    try:
-        return json.loads(cfg.read_text(encoding="utf-8")).get("_class_name") in TRANSFORMER_CLASSES
-    except (OSError, ValueError):
-        return False
-
-
 def bfl_config(model_dir: Path) -> dict:
     """The repo's root config.json (BFL's recipe: dit, text_encoder, sampler)."""
     try:
@@ -82,27 +74,11 @@ def bfl_config(model_dir: Path) -> dict:
         return {}
 
 
-def _gpu_gb(device) -> float:
-    dev = torch.device(device)
-    return torch.cuda.get_device_properties(dev.index or 0).total_memory / 2**30
-
-
 def resolve_quant(quant: str, devices) -> str:
     """`auto`: bf16 with 15 GB+, int8 from 9.5 GB, else nvfp4, counting the memory of every GPU the model is split
     over. A model loaded on the CPU (a sampling model) is sized for the smallest GPU, where it will run."""
-    if quant != "auto" or not torch.cuda.is_available():
-        return "none" if quant == "auto" else quant
-    devices = [devices] if isinstance(devices, (str, torch.device)) else list(devices)
-    gpus = [d for d in devices if torch.device(d).type == "cuda"]
-    if gpus:
-        total, where = sum(_gpu_gb(d) for d in gpus), "+".join(str(d) for d in gpus)
-    else:
-        total = min(_gpu_gb(f"cuda:{i}") for i in range(torch.cuda.device_count()))
-        where = "the smallest GPU"
-    fmt = "none" if total >= AUTO_BF16_FROM_GB else "int8_convrot" if total >= AUTO_INT8_FROM_GB else "nvfp4"
-    if fmt != "none":
-        log.info("FLUX 3 Klein transformer: auto quantization -> %s for %.0f GB (%s)", fmt, total, where)
-    return fmt
+    return auto_quant(quant, devices, AUTO_BF16_FROM_GB, AUTO_INT8_FROM_GB, "int8_convrot", "FLUX 3 Klein transformer",
+                      _gpu_gb)
 
 
 def gated_error(repo: str, err: Exception) -> Exception:
@@ -138,7 +114,8 @@ def resolve_model_dir(model_path: str, models_dir: str = "models", patterns: lis
     if p.is_dir():
         return p.resolve()
     local = Path(models_dir) / model_path.replace("/", "__")
-    if component_ready(local / "transformer") and (patterns or component_ready(local / "text_encoder")):
+    if component_ready(local / "transformer") and (patterns or all(component_ready(local / c)
+                                                                for c in ("text_encoder", "vae"))):
         return local.resolve()  # (an interrupted download, or a sampling model's transformer alone: fetched below)
     from huggingface_hub import snapshot_download
 
@@ -273,13 +250,7 @@ def prompt_tokens(tokenizer, prompt: str, max_length: int = MAX_TOKENS) -> tuple
 def pad_embeds(rows: list[torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
     """[S_i, 20480] rows -> [B, S, 20480] (right-padded with zeros) and a [B, S] bool mask of each sample's rows (its
     whole window: the model attends to the window's padding, not to the batch's)."""
-    length = max(r.shape[0] for r in rows)
-    embeds = rows[0].new_zeros(len(rows), length, rows[0].shape[-1])
-    mask = torch.zeros(len(rows), length, dtype=torch.bool)
-    for i, r in enumerate(rows):
-        embeds[i, : r.shape[0]] = r
-        mask[i, : r.shape[0]] = True
-    return embeds, mask
+    return pad_rows(rows)
 
 
 # ---------------------------------------------------------------- config-driven entry points

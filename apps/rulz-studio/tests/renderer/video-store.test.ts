@@ -24,13 +24,14 @@ const REF: InputInfo = { ref: fakeRef('ref-picture'), kind: 'image', width: 832,
 describe('video logic', () => {
   it('Create, Edit and the Test page never list the video recipes', () => {
     const recipes = useCatalog.getState().recipes
-    expect(recipes.filter((r) => r.family === 'minimax-h3-video')).toHaveLength(2)
+    expect(recipes.filter((r) => r.family === 'minimax-h3-video')).toHaveLength(3)
     expect(groupRecipes(recipes).map((g) => g.family)).not.toContain('minimax-h3-video')
     expect(useCreate.getState().recipeId).not.toMatch(/video/)
     for (const tab of ['image-to-image', 'inpaint', 'upscale', 'edit'] as const) {
       expect(recipesForTab(recipes, tab).some((r) => r.id.includes('video'))).toBe(false)
     }
     expect(visibleTabs(recipes)).not.toContain('text-to-video')
+    expect(visibleTabs(recipes)).not.toContain('extend-video')
   })
 
   it('offers only video LoRAs and never the adapter file', () => {

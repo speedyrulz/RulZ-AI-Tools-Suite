@@ -1,17 +1,22 @@
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, powerMonitor, powerSaveBlocker, safeStorage, shell } from 'electron'
+import type { CombineJob } from '@shared/combine'
 import type { DiffJob } from '@shared/diffmap'
 import type { ExtractJob } from '@shared/extract'
-import type { GridJob } from '@shared/grid'
+import type { GridJob, GridTwoGpuState } from '@shared/grid'
 import type { ScoreJobState } from '@shared/scores'
 import type { HistoryEntry } from '@shared/history'
 import type { LoraMergeJob, LoraRankTableProgress } from '@shared/loraMerge'
 import type { MergeJob } from '@shared/merge'
-import { QUANT_KEY_NAMES, type QuantJob, type QuantKeyName, type QuantKeysStatus, type QuantLogEvent, type QuantMeasureJob, type QuantVerifyJob } from '@shared/quant'
+import { QUANT_KEY_NAMES, type QuantJob, type QuantKeyName, type QuantKeysStatus, type QuantLogEvent, type QuantMeasureJob, type QuantRentals, type QuantVerifyJob } from '@shared/quant'
 import type { ConnectionStatus, OwnServerSettings, PreflightReport, ServerState, Theme } from '@shared/types'
 import { ComfyClient, probeServer } from './comfy/client'
-import { normalizeServerUrl } from './comfy/parse'
+import { CombineService } from './combine/service'
+import combineWorkerPath from './combine/worker?modulePath'
+import { backgroundLockData, isBackgroundMode, sentInBackground } from './backgroundMode'
+import { ObjectInfoCache } from './comfy/objectInfoCache'
+import { normalizeServerUrl, parseCapabilities } from './comfy/parse'
 import { DiffService } from './diffmap/service'
 import { DiffStore } from './diffmap/store'
 import { ExtractService } from './extract/service'
@@ -22,41 +27,56 @@ import { HistoryStore } from './history/store'
 import { broadcast, handle } from './ipc'
 import { KeyStore } from './keys'
 import { LoraMergeService } from './loras/service'
+import { LpipsService, lpipsDirOf } from './lpips/lpips'
 import loraWorkerPath from './loras/worker?modulePath'
 import { listComputeCaps, listGpus } from './server/gpus'
 import { MergeRunner } from './merge/runner'
 import { QuantReportStore } from './quant/reports'
 import { addFavorite, addIgnored, readMachines, removeFavorite, removeIgnored } from './quant/ignoredMachines'
 import { QuantService } from './quant/service'
+import { AppSshKeys } from './quant/sshKey'
 import { UnloadSaves } from './quant/unloadSave'
-import { OwnServer } from './server/ownServer'
+import { quitGuard } from './quit'
+import { OwnServer, type OwnServerDeps } from './server/ownServer'
+import { SecondServer } from './server/secondServer'
 import { buildAdapters } from './queue/adapters'
 import { heavyBusyWhat } from './queue/busy-what'
 import { freeOwnServerIfIdle } from './queue/free'
 import { QueueService, type QueueHost } from './queue/service'
 import { QueueStore } from './queue/store'
+import { pythonOf } from './server/launch'
 import { runPreflight } from './server/preflight'
-import { cleanupOldTempScripts, createWslRunner } from './server/wsl'
 import { SettingsStore } from './settings'
+import { pythonEnv } from './win/env'
+import { killProcessTree, sendCtrlC, startHostedProcess } from './win/processHost'
+import { queryProcess } from './win/processInfo'
 
 const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
 
-const isPrimaryInstance = app.requestSingleInstanceLock()
+const isPrimaryInstance = app.requestSingleInstanceLock(backgroundLockData())
 if (!isPrimaryInstance) app.quit()
 
 let mainWindow: BrowserWindow | null = null
-let quitting = false
 
-const wsl = createWslRunner()
+/** Set while Windows is kept from going to sleep by itself because of a rental run (powerSaveBlocker's id). */
+let awakeBlocker: number | null = null
+/** The engine folder (helpers and the quantizer), unpacked next to app.asar in a build. */
+const engineDir = (): string => (app.isPackaged ? join(process.resourcesPath, 'engine') : join(app.getAppPath(), 'engine'))
+/** winhost.py and ctrlc.py (engine/win). */
+const helpersDir = (): string => join(engineDir(), 'win')
 let settings!: SettingsStore
 let ownServer!: OwnServer
+/** The server on the other card, which only a sweep on two cards starts and stops. */
+let secondServer!: SecondServer
 let mergeRunner!: MergeRunner
 let loraMerge!: LoraMergeService
 let extract!: ExtractService
+let combine!: CombineService
 let diff!: DiffService
 let quant!: QuantService
 let grids!: GridService
 let scores!: ScoreService
+let lpips!: LpipsService
 let history!: HistoryStore
 /** The job queue (queue.json): runs the jobs added with "Add to queue" one after another, through the services above. */
 let queue!: QueueService
@@ -71,6 +91,8 @@ const unloadSaves = new UnloadSaves({
 })
 /** Servers the app did not start whose queue the user agreed to share, this session only. */
 const acceptedSharedQueues = new Set<string>()
+/** The server's node lists, shared by the pages' capabilities, the merges and the sweeps. */
+const objectInfoCache = new ObjectInfoCache()
 
 function windowBackground(theme: Theme): string {
   return theme === 'dark' ? '#050505' : '#ffffff'
@@ -131,15 +153,16 @@ async function refreshStatus(): Promise<ConnectionStatus> {
 }
 
 async function preflight(snapshot: OwnServerSettings = settings.get().ownServer): Promise<PreflightReport> {
-  const gpus = await listGpus()
+  // Not waited for here: the search for other servers goes on while nvidia-smi answers.
+  const gpus = listGpus()
   const st = ownServer.state()
   return runPreflight({
-    wsl,
     settings: snapshot,
-    listGpus: async () => gpus,
+    listGpus: () => gpus,
     probe: (url) => probeServer(url, gpus, { timeoutMs: 1000 }),
     ownRunning: st.status !== 'stopped' && st.status !== 'error',
-    ownPort: st.port
+    ownPort: st.port,
+    reservedPorts: secondServer.reservedPorts()
   })
 }
 
@@ -163,14 +186,14 @@ async function setKey(name: QuantKeyName, value: string): Promise<QuantKeysStatu
   return quant.keysStatus()
 }
 
-/** Reads VAST_API_KEY / HF_TOKEN / CIVITAI_TOKEN lines from a .env file (a dialog when no path is given). The file's
- *  text is never logged or returned. */
-async function importEnvKeys(path?: string): Promise<QuantKeysStatus> {
+/** Reads VAST_API_KEY / HF_TOKEN / CIVITAI_TOKEN lines from a .env file (a dialog when no path is given; null when
+ *  it is cancelled). The file's text is never logged or returned. */
+async function importEnvKeys(path?: string): Promise<QuantKeysStatus | null> {
   let file = path
   if (file === undefined || file === null || file === '') {
     const opts = { title: 'Choose a .env file with the keys', properties: ['openFile' as const, 'showHiddenFiles' as const] }
     const r = mainWindow ? await dialog.showOpenDialog(mainWindow, opts) : await dialog.showOpenDialog(opts)
-    if (r.canceled || r.filePaths.length === 0) return quant.keysStatus()
+    if (r.canceled || r.filePaths.length === 0) return null
     file = r.filePaths[0]
   }
   if (typeof file !== 'string') throw new Error('Choose a .env file.')
@@ -192,7 +215,7 @@ async function importEnvKeys(path?: string): Promise<QuantKeysStatus> {
 /** What the queue needs from the app: what is busy, where jobs would go now, and /free for the own idle server. */
 function queueHost(): QueueHost {
   return {
-    busyWhat: () => heavyBusyWhat({ merge: mergeRunner, lora: loraMerge, extract, diff, quant, grids, scores }),
+    busyWhat: () => heavyBusyWhat({ merge: mergeRunner, lora: loraMerge, extract, combine, diff, quant, grids, scores }),
     target: async () => {
       const c = await connectionStatus()
       if (!c.url || !c.reachable) return { ok: false, reason: c.error ?? 'No ComfyUI server is reachable. Start the own server or check the connection.' }
@@ -248,7 +271,8 @@ function registerIpc(): void {
   handle('comfy:capabilities', async () => {
     const { url } = currentUrl()
     if (!url) throw new Error('No ComfyUI server is connected.')
-    return new ComfyClient(url).capabilities()
+    // Always asked anew; the answer then also serves the merge check and a sweep.
+    return parseCapabilities(await objectInfoCache.get(url, new ComfyClient(url), true))
   })
   handle('merge:inspect', (req) => mergeRunner.inspect(req))
   handle('merge:start', (recipe) => mergeRunner.start(recipe))
@@ -267,11 +291,15 @@ function registerIpc(): void {
   handle('extract:start', (recipe) => extract.start(recipe))
   handle('extract:cancel', (id) => extract.cancel(id))
   handle('extract:jobs', () => extract.jobs())
+  handle('combine:inspect', (req) => combine.inspect(req))
+  handle('combine:start', (recipe) => combine.start(recipe))
+  handle('combine:cancel', (id) => combine.cancel(id))
+  handle('combine:jobs', () => combine.jobs())
   handle('diff:inspect', (req) => diff.inspect(req))
   handle('diff:start', (recipe) => diff.start(recipe))
   handle('diff:cancel', (id) => diff.cancel(id))
   handle('diff:state', () => diff.state())
-  handle('quant:probe', () => quant.probe())
+  handle('quant:probe', (fresh) => quant.probe(fresh === true))
   handle('quant:listModels', () => quant.list())
   handle('quant:inspect', (name) => quant.inspect(name))
   handle('quant:start', (recipe) => quant.start(recipe))
@@ -279,7 +307,7 @@ function registerIpc(): void {
   handle('quant:jobs', () => quant.jobs())
   handle('quant:log', (id) => quant.log(id))
   handle('quant:loadWorkflow', (path) => quant.loadWorkflow(path))
-  handle('quant:checkMeasure', (req) => quant.checkMeasure(req))
+  handle('quant:checkMeasure', (req, fresh) => quant.checkMeasure(req, fresh === true))
   handle('quant:startMeasure', (req) => quant.startMeasure(req))
   handle('quant:cancelMeasure', (id) => quant.cancelMeasure(id))
   handle('quant:measureJobs', () => quant.measureJobs())
@@ -311,6 +339,10 @@ function registerIpc(): void {
   handle('quant:installLpips', () => quant.installLpips())
   handle('quant:vastDryRun', (req) => quant.vastDryRun(req))
   handle('quant:checkRental', (id) => quant.checkRental(id))
+  handle('quant:rentals', () => quant.rentals())
+  handle('quant:checkRentals', () => quant.checkRentals())
+  handle('quant:destroyRental', (rentalId, instanceId) => quant.destroyRental(rentalId, instanceId))
+  handle('quant:dismissRental', (rentalId) => quant.dismissRental(rentalId))
   handle('machines:list', () => readMachines())
   handle('machines:ignore', (id, note, gpu) => addIgnored({ machineId: id, note, gpu }))
   handle('machines:unignore', (id) => removeIgnored(id))
@@ -324,6 +356,11 @@ function registerIpc(): void {
   handle('grid:loadTemplate', (path) => grids.loadTemplate(path))
   handle('grid:start', (req) => grids.start(req))
   handle('grid:cancel', (id) => grids.cancel(id))
+  handle('grid:checkTwoGpus', (req, secondIndex) => grids.checkTwoGpus(req, secondIndex))
+  handle('grid:cancelStart', () => grids.cancelStart())
+  handle('grid:twoGpuState', () => grids.twoGpuState())
+  handle('server2:state', () => secondServer.state())
+  handle('server2:log', () => secondServer.logTail())
   handle('grid:list', () => grids.list())
   handle('grid:image', (id, file) => grids.image(id, file))
   handle('grid:saveImage', (dataUrl, name) => grids.saveImage(dataUrl, name))
@@ -335,6 +372,8 @@ function registerIpc(): void {
   handle('grid:scoreStart', (id, reference, rerender) => scores.start(id, reference, rerender))
   handle('grid:scoreCancel', (id) => scores.cancel(id))
   handle('grid:scoreState', () => scores.state())
+  handle('lpips:status', () => lpips.status())
+  handle('lpips:install', () => lpips.install())
   handle('queue:get', () => queue.get())
   handle('queue:add', (req) => queue.add(req))
   handle('queue:start', () => queue.start())
@@ -351,15 +390,12 @@ function registerIpc(): void {
     return entries.sort((a, b) => b.job.createdAt - a.job.createdAt)
   })
   handle('history:remove', async (kind, id) => {
-    if (kind !== 'merge' && kind !== 'loraMerge' && kind !== 'extract' && kind !== 'quantize' && kind !== 'quantMeasure' && kind !== 'quantVerify') {
-      throw new Error('Only merges, LoRA merges, extracted LoRAs, quantize runs, measurements and verifications can be removed here.')
+    if (kind !== 'merge' && kind !== 'loraMerge' && kind !== 'extract' && kind !== 'combine' && kind !== 'quantize' && kind !== 'quantMeasure' && kind !== 'quantVerify') {
+      throw new Error('Only merges, LoRA merges, extracted LoRAs, merges of fine-tunes, quantize runs, measurements and verifications can be removed here.')
     }
     if (typeof id !== 'string' || id === '') throw new Error('That entry is not known.')
     await history.remove(kind, id)
     broadcast('history:changed', null)
-  })
-  handle('shell:openExternal', async (url) => {
-    if (/^https?:\/\//i.test(url)) await shell.openExternal(url)
   })
 }
 
@@ -385,7 +421,8 @@ function createWindow(): void {
   })
   mainWindow = win
   win.setMenuBarVisibility(false)
-  win.once('ready-to-show', () => win.show())
+  // RULZ_BACKGROUND (an agent testing the app): on the taskbar, minimized, not in front of the user's work.
+  win.once('ready-to-show', () => (isBackgroundMode() ? win.minimize() : win.show()))
   win.on('closed', () => {
     if (mainWindow === win) mainWindow = null
   })
@@ -415,23 +452,39 @@ function createWindow(): void {
 
 async function main(): Promise<void> {
   await app.whenReady()
-  cleanupOldTempScripts()
-  settings = new SettingsStore(join(app.getPath('userData'), 'settings.json'))
+  settings = new SettingsStore(join(app.getPath('userData'), 'settings.json'), { userData: app.getPath('userData') })
   await settings.load()
+  const migrated = settings.migratedBackup()
+  if (migrated) console.log(`Settings from the WSL version were reset to Windows paths; the old file is kept as ${migrated}.`)
+  const newerSettings = settings.newerVersionNotice()
+  if (newerSettings) console.warn(newerSettings)
   applyTheme(settings.get().theme)
 
-  ownServer = new OwnServer({
-    wsl,
-    settings: () => settings.get().ownServer,
+  /** What both servers of the app are built with; only their settings and folders differ. */
+  const serverDeps = (own: () => OwnServerSettings): OwnServerDeps => ({
+    settings: own,
     probe: async (url) => {
       try {
         const stats = await new ComfyClient(url, { timeoutMs: 1500 }).systemStats()
-        return { argv: stats.argv }
+        return { argv: stats.argv, devices: stats.devices }
       } catch {
         return null
       }
-    }
+    },
+    // ComfyUI runs inside winhost's job object (ended with the app, also on a crash), with no memory limit.
+    startProcess: (launch) =>
+      startHostedProcess({
+        python: launch.python,
+        helpersDir: helpersDir(),
+        target: [launch.python, ...launch.args],
+        cwd: launch.cwd,
+        env: launch.env
+      }),
+    queryProcess: (pid) => queryProcess(pid),
+    sendCtrlC: (pid, created) => sendCtrlC(pythonOf(settings.get().ownServer), helpersDir(), pid, pythonEnv(), created),
+    killTree: (pid) => killProcessTree(pid)
   })
+  ownServer = new OwnServer(serverDeps(() => settings.get().ownServer))
   ownServer.on('state', (st: ServerState) => {
     broadcast('server:state', st)
     if (st.status === 'running' || st.status === 'stopped') {
@@ -442,10 +495,22 @@ async function main(): Promise<void> {
     if (st.status === 'running' || st.status === 'stopped' || st.status === 'error') void refreshStatus()
   })
   ownServer.on('log', (text: string) => broadcast('server:log', { text }))
+  secondServer = new SecondServer({
+    first: ownServer,
+    make: (own, inputDirectory) => new OwnServer({ ...serverDeps(own), inputDirectory }),
+    listGpus: () => listGpus(),
+    computeCaps: () => listComputeCaps(),
+    probe: (url, gpus, timeoutMs) => probeServer(url, gpus, { timeoutMs }),
+    gpuHeldByApp: (index) => (quant.gpuInUse() === index ? 'A Quantize measurement or verification' : null)
+  })
+  secondServer.on('state', (st: ServerState) => broadcast('server2:state', st))
+  secondServer.on('log', (text: string) => broadcast('server2:log', { text }))
+  // One left behind by an earlier session (its job object ends it even after a crash, so this is only a safety net).
+  void secondServer.cleanStale(settings.get().ownServer)
+  ownServer.on('exited', (url: string) => mergeRunner.ownServerExited(url))
 
   mergeRunner = new MergeRunner({
     client: (url) => new ComfyClient(url),
-    wsl,
     getConnection: () => connectionStatus(),
     getOwnRecord: () => ownServer.record(),
     ownSettings: () => settings.get().ownServer,
@@ -455,7 +520,8 @@ async function main(): Promise<void> {
         ownServer.off('log', listener)
       }
     },
-    appVersion: app.getVersion()
+    appVersion: app.getVersion(),
+    objectInfoCache
   })
   history = new HistoryStore({ dir: app.getPath('userData') })
   const FINAL = ['done', 'error', 'cancelled']
@@ -468,6 +534,7 @@ async function main(): Promise<void> {
       | { kind: 'merge'; job: MergeJob }
       | { kind: 'loraMerge'; job: LoraMergeJob }
       | { kind: 'extract'; job: ExtractJob }
+      | { kind: 'combine'; job: CombineJob }
       | { kind: 'quantize'; job: QuantJob }
       | { kind: 'quantMeasure'; job: QuantMeasureJob }
       | { kind: 'quantVerify'; job: QuantVerifyJob }
@@ -489,7 +556,6 @@ async function main(): Promise<void> {
   })
 
   loraMerge = new LoraMergeService({
-    wsl,
     settings: () => settings.get().ownServer,
     appVersion: app.getVersion(),
     workerPath: loraWorkerPath
@@ -500,39 +566,73 @@ async function main(): Promise<void> {
   })
   loraMerge.on('tableProgress', (p: LoraRankTableProgress) => broadcast('loraMerge:tableProgress', p))
 
-  extract = new ExtractService({ wsl, settings: () => settings.get().ownServer, appVersion: app.getVersion(), otherRunning: () => diff.isBusy })
-  diff = new DiffService({
-    wsl,
+  // Extract, Compare models and Combine each read whole models on the CPU: only one of the three runs at a time.
+  extract = new ExtractService({
     settings: () => settings.get().ownServer,
     appVersion: app.getVersion(),
+    helpersDir: helpersDir(),
+    otherRunning: () => diff.isBusy,
+    combineRunning: () => combine.isBusy
+  })
+  diff = new DiffService({
+    settings: () => settings.get().ownServer,
+    appVersion: app.getVersion(),
+    helpersDir: helpersDir(),
     results: new DiffStore(join(app.getPath('userData'), 'diffs')),
-    otherRunning: () => extract.isBusy
+    otherRunning: () => extract.isBusy,
+    combineRunning: () => combine.isBusy
+  })
+  combine = new CombineService({
+    settings: () => settings.get().ownServer,
+    appVersion: app.getVersion(),
+    helpersDir: helpersDir(),
+    workerPath: combineWorkerPath,
+    otherRunning: () => (extract.isBusy ? 'An extract' : diff.isBusy ? 'A comparison' : null)
   })
   diff.on('job', (job: DiffJob) => broadcast('diff:job', job))
   extract.on('job', (job: ExtractJob) => {
     broadcast('extract:job', job)
     recordFinal({ kind: 'extract', job })
   })
+  combine.on('job', (job: CombineJob) => {
+    broadcast('combine:job', job)
+    recordFinal({ kind: 'combine', job })
+  })
 
   keyStore = new KeyStore(app.getPath('userData'), safeStorage)
   quant = new QuantService({
-    wsl,
     keys: keyStore,
+    // Records of rented machines, apart from the run folders: a machine can be found again whatever happened to its run.
+    rentalsDir: join(app.getPath('userData'), 'quant', 'rentals'),
+    sshKeys: new AppSshKeys(join(app.getPath('userData'), 'ssh')),
+    keepAwake: (on) => {
+      if (on && awakeBlocker === null) awakeBlocker = powerSaveBlocker.start('prevent-app-suspension')
+      else if (!on && awakeBlocker !== null) {
+        powerSaveBlocker.stop(awakeBlocker)
+        awakeBlocker = null
+      }
+    },
     historyJob: async (id) => {
       const entry = (await history.list()).find((e) => e.kind === 'quantMeasure' && e.job.id === id)
       return entry ? (entry.job as QuantMeasureJob) : null
     },
     settings: () => settings.get().ownServer,
     appVersion: app.getVersion(),
-    engineDir: () => (app.isPackaged ? join(process.resourcesPath, 'engine') : join(app.getAppPath(), 'engine')),
+    engineDir,
     reports: new QuantReportStore({ dir: join(app.getPath('userData'), 'quant', 'reports') }),
     verifyDir: join(app.getPath('userData'), 'quant', 'verify'),
+    // lpips is built after quant: lazy closures. Its busy flag is not quant.isBusy() (installLpips sets that before it
+    // installs, so the installer would refuse itself); the installer's own flag keeps a verification from starting.
+    lpipsDir: lpipsDirOf(app.getPath('userData')),
+    installLpips: () => lpips.install(),
+    lpipsBusy: () => lpips.status().busy,
     listGpus: () => listGpus(),
     computeCaps: () => listComputeCaps(),
     ownServerGpu: () => {
       const st = ownServer.state()
       return (st.status === 'starting' || st.status === 'running') && st.device?.kind === 'gpu' ? st.device.index : null
     },
+    secondServerGpu: () => secondServer.gpu(),
     pickOpen: async (what) => {
       const opts =
         what === 'workflow'
@@ -560,6 +660,7 @@ async function main(): Promise<void> {
     recordFinal({ kind: 'quantVerify', job })
   })
   quant.on('reportsChanged', () => broadcast('quant:reportsChanged', null))
+  quant.on('rentals', (r: QuantRentals) => broadcast('quant:rentalsChanged', r))
   quant.on('log', (ev: QuantLogEvent) => broadcast('quant:log', ev))
 
   grids = new GridService({
@@ -568,6 +669,7 @@ async function main(): Promise<void> {
     appVersion: app.getVersion(),
     gridsDir: join(app.getPath('userData'), 'grids'),
     listModelFiles: () => quant.list(),
+    objectInfoCache,
     pickFile: async () => {
       const opts = { title: 'Choose a ComfyUI workflow (API format)', properties: ['openFile' as const], filters: [{ name: 'Workflow JSON', extensions: ['json'] }] }
       const r = mainWindow ? await dialog.showOpenDialog(mainWindow, opts) : await dialog.showOpenDialog(opts)
@@ -584,24 +686,44 @@ async function main(): Promise<void> {
     openPath: async (path) => {
       const err = await shell.openPath(path)
       if (err) throw new Error(err)
-    }
+    },
+    second: secondServer
   })
   grids.on('job', (job: GridJob) => broadcast('grid:job', job))
+  grids.on('twoGpuState', (state: GridTwoGpuState | null) => broadcast('grid:twoGpuState', state))
   scores = new ScoreService({
-    wsl,
     settings: () => settings.get().ownServer,
     appVersion: app.getVersion(),
     gridsDir: join(app.getPath('userData'), 'grids'),
     grids,
     client: (url) => new ComfyClient(url),
     getConnection: () => connectionStatus(),
-    engineDir: (distro) => quant.engineInstallDir(distro)
+    engineDir,
+    helpersDir: helpersDir(),
+    lpipsDir: lpipsDirOf(app.getPath('userData'))
   })
   scores.on('state', (state: ScoreJobState) => broadcast('grid:score', state))
+  // LPIPS is installed on a button press into the app's own folder, never into ComfyUI's Python.
+  lpips = new LpipsService({
+    settings: () => settings.get().ownServer,
+    dir: lpipsDirOf(app.getPath('userData')),
+    helpersDir: helpersDir(),
+    isBusy: () => scores.isBusy() || quant.usesLpipsFolder(),
+    busyWhat: () => (scores.isBusy() ? 'Scores are being made' : quant.usesLpipsFolder() ? 'A Quantize verification is running' : null)
+  })
 
   queue = new QueueService({
     store: new QueueStore(join(app.getPath('userData'), 'queue.json')),
-    adapters: buildAdapters({ merge: mergeRunner, lora: loraMerge, extract, quant, grids, wsl, settings: () => settings.get().ownServer, ownRecord: () => ownServer.record() }),
+    adapters: buildAdapters({
+      merge: mergeRunner,
+      lora: loraMerge,
+      extract,
+      combine,
+      quant,
+      grids,
+      settings: () => settings.get().ownServer,
+      ownRecord: () => ownServer.record()
+    }),
     host: queueHost(),
     onState: (state) => broadcast('queue:state', state)
   })
@@ -609,35 +731,55 @@ async function main(): Promise<void> {
 
   registerIpc()
   createWindow()
-  // vast.ai rentals of earlier sessions whose destroy mqo did not confirm: asked through the API, listed when not gone.
-  void quant.checkEarlierRentals().catch((e) => console.error('Could not check earlier vast.ai rentals:', (e as Error).message))
+  // Rented machines whose destroy is not confirmed yet (an earlier session, or one the PC slept through): vast.ai is
+  // asked, and the Quantize page shows what is still open. Asks nothing when no rental is open.
+  const checkOpenRentals = (): void => {
+    void quant.checkOpenRentals().catch((e) => console.error('Could not check the open vast.ai rentals:', (e as Error).message))
+  }
+  checkOpenRentals()
+  powerMonitor.on('resume', checkOpenRentals)
 
-  app.on('second-instance', () => {
-    if (!mainWindow) return
+  app.on('second-instance', (_e, _argv, _cwd, data) => {
+    // A second copy started with RULZ_BACKGROUND (an agent testing the app) must not bring the window to the front.
+    if (!mainWindow || sentInBackground(data)) return
     if (mainWindow.isMinimized()) mainWindow.restore()
     mainWindow.show()
     mainWindow.focus()
   })
   app.on('window-all-closed', () => app.quit())
-  // Stop the own ComfyUI before exiting, so no server is left running in WSL.
-  app.on('before-quit', (e) => {
-    if (quitting) return
-    e.preventDefault()
-    quitting = true
-    // A run stopped by the quit records its final status; wait for those history writes before leaving.
-    // A running LoRA merge or extract is cancelled so its partial file in the staging folder is removed (a move is waited for).
-    // The queue goes first: no new job starts after this (also not one that is being checked), and the job the quit stops is
-    // saved as interrupted. Its last write is awaited with the history writes below.
-    const queueSaved = queue.dispose()
-    // A merge or sweep whose checks are still running must not reach a server after this either.
-    mergeRunner.close()
-    grids.close()
-    void Promise.all([ownServer.dispose(), quant.dispose(), loraMerge.dispose(), extract.dispose(), diff.dispose(), scores.dispose()])
-      .catch(() => undefined)
-      .then(() => Promise.all([...pendingHistoryWrites, unloadSaves.whenIdle(), queueSaved]))
-      .catch(() => undefined)
-      .finally(() => app.quit())
+  // Stop the own ComfyUI before exiting (Ctrl+C first, so it can finish cleanly; its job object ends it in any case).
+  const onQuit = quitGuard({
+    quit: () => app.quit(),
+    askQuitNow: async (signal) => {
+      const r = await dialog.showMessageBox({
+        type: 'question',
+        title: 'RulZ Model Merger',
+        message: 'The app is still stopping its work.',
+        detail: 'It closes by itself when partial files are removed, the history is saved and a rented machine is dealt with. Quitting now can leave these undone.',
+        buttons: ['Keep waiting', 'Quit now'],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+        signal
+      })
+      return r.response === 1
+    }
   })
+  app.on('before-quit', (e) =>
+    onQuit(e, async () => {
+      // A run stopped by the quit records its final status; wait for those history writes before leaving.
+      // A running LoRA merge, extract or combine is cancelled so its partial file in the staging folder is removed (a move is waited for).
+      // The queue goes first: no new job starts after this (also not one that is being checked), and the job the quit stops is
+      // saved as interrupted. Its last write is awaited with the history writes below.
+      const queueSaved = queue.dispose()
+      // A merge or sweep whose checks are still running must not reach a server after this either.
+      mergeRunner.close()
+      grids.close()
+      // Every service that runs a child process stops it through its host first (LPIPS too: a pip install is stopped, its staging folder removed).
+      await Promise.all([ownServer.dispose(), secondServer.dispose(), quant.dispose(), loraMerge.dispose(), extract.dispose(), combine.dispose(), diff.dispose(), scores.dispose(), lpips.dispose()]).catch(() => undefined)
+      await Promise.all([...pendingHistoryWrites, unloadSaves.whenIdle(), queueSaved])
+    })
+  )
   // When the quit starts in the app (menu Exit), the windows close only after before-quit has run, so a hand-over made
   // while a window unloads starts after that wait. will-quit comes once every window is closed: hold it for those writes.
   app.on('will-quit', (e) => {

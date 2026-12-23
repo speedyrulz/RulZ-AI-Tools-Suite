@@ -70,7 +70,9 @@ def test_weight_decay_and_lr_scale_match():
 
 
 def test_bf16_weights_step_in_fp32_and_write_back():
-    p = nn.Parameter(torch.randn(16, 8).to(torch.bfloat16))
+    # Seeded as the others: an unseeded draw took whatever the earlier tests left, and about 1 in 80 has a weight past 4,
+    # where bf16's rounding alone is over the 1e-2 allowed here.
+    p = nn.Parameter(torch.randn(16, 8, generator=torch.Generator().manual_seed(0)).to(torch.bfloat16))
     ref = nn.Parameter(p.detach().float().clone())
     opt, sopt = BackwardAdafactor([p], lr=1e-2), _stock([ref])
     for o, w in ((opt, p), (sopt, ref)):

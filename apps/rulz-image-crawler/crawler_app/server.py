@@ -29,18 +29,18 @@ from .checklists import ChecklistError, ChecklistStore
 from .config import AppSettings
 from .folder import pick_folder
 from .review import (
-    CAPPED_MESSAGE, LabelError, LabelStore, export_labels, iter_export_zip, near_miss_path, public_near_miss, scan_root_of,
-    read_near_misses, wrong_examples,
+    CAPPED_MESSAGE, NEAR_MISSES_FILE, REVIEW_DIR, LabelError, LabelStore, export_labels, iter_export_zip, near_miss_path,
+    public_near_miss, read_near_misses, scan_root_of, wrong_examples,
 )
 from .runs import FINAL_STATUSES, MAX_TAGS, Run, RunManager, RunOptions, close_quietly
 from .search_queue import QueueError, QueueNotNow, QueueRunner, QueueStore
 from .seen import SEEN_FILE
-from .storage import RUN_FOLDER_RE, RunStorage, is_visible, json_bytes, run_tags, sweep_zips
+from .storage import RUN_FOLDER_RE, RunStorage, is_visible, joined, json_bytes, run_tags, sweep_zips
 from .urls import normalize_page_url
 from . import rulz_sendto
 from .dataset_export import register_export_routes, select_items
 from .signin import LOCAL_ONLY_MESSAGE as SIGNIN_LOCAL_ONLY
-from .signin import register_signin_routes
+from .signin import has_scheme, register_signin_routes
 
 log = logging.getLogger("crawler_app.server")
 
@@ -152,7 +152,7 @@ class RunIn(BaseModel):
     def _note_guessed_scheme(cls, data: Any) -> Any:
         if isinstance(data, dict):
             raw = data.get("url")
-            data = {**data, "scheme_guessed": isinstance(raw, str) and bool(raw.strip()) and "://" not in raw}
+            data = {**data, "scheme_guessed": isinstance(raw, str) and bool(raw.strip()) and not has_scheme(raw)}
         return data
 
     @field_validator("url")
@@ -161,7 +161,7 @@ class RunIn(BaseModel):
         if v is None or not v.strip():
             return None
         v = v.strip()
-        if "://" not in v:
+        if not has_scheme(v):
             v = "https://" + v
         url = normalize_page_url(v)
         if not url:
@@ -343,6 +343,10 @@ def _stamp(manifest: Path) -> tuple[int, int]:
     return st.st_mtime_ns, st.st_size
 
 
+NearMisses = tuple[list[dict[str, Any]], bool, dict[str, dict[str, Any]]]
+KEEP_NEAR = 4  # past searches whose near-misses are kept in memory (at most 1,000 each)
+
+
 class HistoryIndex:
     """The run folders under output_dir, read from disk and cached until their matches.json changes:
     a past search with thousands of matches is parsed once, not once per thumbnail, and the history
@@ -354,6 +358,7 @@ class HistoryIndex:
         self._lock = threading.Lock()
         self._runs: OrderedDict[str, tuple[tuple[int, int], RunStorage]] = OrderedDict()
         self._summaries: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
+        self._near: OrderedDict[str, tuple[tuple[int, int], NearMisses]] = OrderedDict()
 
     def storage(self, name: str) -> RunStorage:
         """Raises FileNotFoundError if the folder has no matches.json, ValueError if it is unreadable."""
@@ -372,7 +377,33 @@ class HistoryIndex:
                 self._runs.popitem(last=False)
         return st
 
-    def summaries(self, limit: int = 300) -> list[dict[str, Any]]:
+    def near_misses(self, name: str) -> NearMisses:
+        """(the near-misses, capped?, sha256 -> near-miss) of a run folder (see read_near_misses), read again only when
+        its near_misses.json changed: the Review tab asks for one picture at a time. Shared: never change them."""
+        folder = self.output_dir / name
+        try:
+            stamp = _stamp(folder / REVIEW_DIR / NEAR_MISSES_FILE)  # before reading, as in storage()
+        except OSError:
+            return [], False, {}
+        with self._lock:
+            hit = self._near.get(name)
+            if hit is not None and hit[0] == stamp:
+                self._near.move_to_end(name)
+                return hit[1]
+        near, capped = read_near_misses(folder)
+        by_sha: dict[str, dict[str, Any]] = {}
+        for n in near:
+            by_sha.setdefault(n["sha256"], n)
+        found = (near, capped, by_sha)
+        if near:  # one that could not be read just now is looked at again
+            with self._lock:
+                self._near[name] = (stamp, found)
+                self._near.move_to_end(name)
+                while len(self._near) > KEEP_NEAR:
+                    self._near.popitem(last=False)
+        return found
+
+    def summaries(self) -> list[dict[str, Any]]:
         """One summary per run folder (those with a matches.json), newest first."""
         items: list[dict[str, Any]] = []
         found: set[str] = set()
@@ -382,6 +413,9 @@ class HistoryIndex:
                 try:
                     stamp = _stamp(manifest)
                 except OSError:
+                    continue
+                if not _FOLDER_RE.fullmatch(folder.name):  # no history route would open it (a very long name, say)
+                    log.warning("history: skipping %r: rename the folder to open it here", folder.name)
                     continue
                 found.add(folder.name)
                 with self._lock:
@@ -407,7 +441,7 @@ class HistoryIndex:
             for gone in set(self._summaries) - found:
                 del self._summaries[gone]
         items.sort(key=lambda i: (i["started"] or "", i["id"]), reverse=True)
-        return items[:limit]
+        return items
 
 
 def _host_name(host_header: str) -> str:
@@ -470,8 +504,12 @@ def create_app(
             relaunch = launch_chromium
             b = await relaunch()
         app.state.manager = RunManager(settings, svc, b, relaunch=relaunch)
+
+        async def model_up() -> bool:
+            return (await app.state.manager.svc.health())["server"] == "up"
+
         runner = QueueRunner(
-            queue_store, start_queue_item, lambda: app.state.manager.runs, tick_s=settings.queue_tick_s
+            queue_store, start_queue_item, lambda: app.state.manager.runs, tick_s=settings.queue_tick_s, ready=model_up
         )
         app.state.queue_runner = runner
         runner.start_task()
@@ -675,7 +713,7 @@ def create_app(
 
     @app.get("/api/runs/{run_id}")
     async def get_run(run_id: str, request: Request):
-        return _run(request, run_id).snapshot()
+        return SafeJSONResponse(_run(request, run_id).snapshot())  # see history_run
 
     @app.get("/api/runs/{run_id}/events")
     async def events(run_id: str, request: Request):
@@ -746,7 +784,7 @@ def create_app(
         if tag is not None and (not TAG_ID_RE.fullmatch(tag) or tag not in st.tag_ids()):
             raise HTTPException(422, "that search has no description with this tag name")
         return StreamingResponse(
-            st.iter_zip(min_confidence, tag),
+            joined(st.iter_zip(min_confidence, tag)),
             media_type="application/zip",
             headers={"Content-Disposition": _attachment(f"{st.folder.name}{'' if tag is None else '_' + tag}.zip")},
         )
@@ -793,9 +831,14 @@ def create_app(
 
     @app.get("/api/history/{name}")
     async def history_run(name: str):
-        st = await asyncio.to_thread(_history_storage, name)
-        # format-1 runs read as one description; hidden matches (replaced_by) are listed, the page skips them
-        return {**st.view(), "id": name, "folder": str(st.folder)}
+        def work():
+            st = _history_storage(name)
+            # format-1 runs read as one description; hidden matches (replaced_by) are listed, the page skips them.
+            # The response itself, not a dict: it is plain JSON already, and FastAPI would copy every value of it on
+            # the event loop first (0.3 s for 10,000 matches, while a search waits).
+            return SafeJSONResponse({**st.view(), "id": name, "folder": str(st.folder)})
+
+        return await asyncio.to_thread(work)
 
     @app.get("/api/history/{name}/files/{file}")
     async def history_file(name: str, file: str):
@@ -889,13 +932,13 @@ def create_app(
     async def review_data(name: str):
         def work():
             st = _history_storage(name)
-            near, capped = read_near_misses(st.folder)
-            return {
+            near, capped, _ = history.near_misses(name)
+            return SafeJSONResponse({  # see history_run
                 "near_misses": [public_near_miss(n) for n in near],
                 "near_misses_capped": capped,
                 "capped_message": CAPPED_MESSAGE,
                 "labels": labels_store.read(st.folder),
-            }
+            })
 
         return await _in_thread(work)
 
@@ -903,8 +946,7 @@ def create_app(
     async def near_miss_file(name: str, sha256: str):
         def work():
             st = _history_storage(name)
-            near, _ = read_near_misses(st.folder)
-            entry = next((n for n in near if n["sha256"] == sha256), None)  # only hashes listed in near_misses.json
+            entry = history.near_misses(name)[2].get(sha256)  # only hashes listed in near_misses.json
             path = near_miss_path(st.folder, entry, scan_root_of(st.meta)) if entry is not None else None
             if path is None or not path.is_file():
                 raise HTTPException(404, "no such file")
@@ -917,7 +959,7 @@ def create_app(
         def work():
             st = _history_storage(name)
             _tag_of(st, body.tag_id)
-            near, _ = read_near_misses(st.folder)
+            near = history.near_misses(name)[0]
             keys = {e["file"] for e in st.entries_copy()} | {n["key"] for n in near}
             if body.key not in keys:  # also keeps any made-up key (a path, say) out of labels.json
                 raise HTTPException(422, "that picture is not part of this search")
@@ -933,7 +975,7 @@ def create_app(
         def prepare():
             st = _history_storage(name)
             tag = _tag_of(st, body.tag_id)
-            near, _ = read_near_misses(st.folder)
+            near = history.near_misses(name)[0]
             wrong = wrong_examples(body.tag_id, labels_store.read(st.folder), st.meta, st.entries_copy(), near)
             return tag, wrong
 
@@ -1000,7 +1042,7 @@ def create_app(
         def work():
             st = _history_storage(name)
             _tag_of(st, tag)
-            near, _ = read_near_misses(st.folder)
+            near = history.near_misses(name)[0]
             spec, files = export_labels(st.folder, st.meta, tag, labels_store.read(st.folder), st.entries_copy(), near)
             if not spec["images"]:
                 raise HTTPException(400, "Nothing is marked for this description yet: mark some pictures Right or Wrong first.")
@@ -1008,7 +1050,7 @@ def create_app(
 
         st, spec, files = await _in_thread(work)
         return StreamingResponse(
-            iter_export_zip(spec, files),
+            joined(iter_export_zip(spec, files)),
             media_type="application/zip",
             headers={"Content-Disposition": _attachment(f"{st.folder.name}_{tag}_labels.zip")},
         )

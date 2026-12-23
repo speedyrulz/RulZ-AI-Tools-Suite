@@ -165,8 +165,6 @@ export function voteKey(id: string, a: StatusAnswer | null): string | null {
   return typeof rid === 'string' ? rid : null
 }
 
-export const AFTER_RACE_NOTE = 'After the race: not split per configuration'
-
 /** The race entry replaced by its configurations' ids, in their order, each in the lowest free slot. Ids already on the page stay as they are; whatever does not fit in 12 columns is counted in `notAdded`. */
 export function expandRace(entries: Entry[], raceId: string, configIds: string[]): { entries: Entry[]; notAdded: number } {
   // the configurations take the race's own slot and then the free ones after it (then any below it): the runs already on the

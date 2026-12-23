@@ -10,14 +10,14 @@ from pathlib import Path
 from typing import Callable
 
 from posematch.contract import PoseEngine
-from posematch.engine.errors import EngineAnalyseError
+from posematch.engine.errors import EngineAnalyseError, WorkerCrashed
 from posematch.engine.prominence import sort_by_prominence
 from posematch.engine.runner import InProcessRunner
 from posematch.imageio import ImageReadError
 
 from .lock import DataLock
 from .scan import ScanResult, scan_library
-from .store import STATUSES, connect, get_library_id, library_members, save_analysis
+from .store import STATUSES, connect, get_library_id, library_members, save_analysis, storable_mtime
 from .thumbs import write_thumbnail_bytes
 
 MAX_CONSECUTIVE_ENGINE_ERRORS = 5
@@ -45,6 +45,7 @@ class IndexSummary:
     not_listed: int = 0  # members without a valid analysis whose source was not listed this run
     missing_sources: list[str] = field(default_factory=list)
     incomplete_sources: list[tuple[str, str]] = field(default_factory=list)
+    unusable_names: list[str] = field(default_factory=list)  # files skipped: the name cannot be saved
     to_do: int = 0  # images this run set out to analyse
     stopped: bool = False  # ended early on should_stop(); run index again to resume
     seconds: float = 0.0
@@ -105,6 +106,7 @@ def index_library(
                 scan = scan_library(conn, library_id)
                 summary.missing_sources = scan.missing
                 summary.incomplete_sources = scan.incomplete
+                summary.unusable_names = scan.unusable_names
                 todo = _plan(conn, library_id, runner.engine_id, scan, summary)
                 summary.to_do = len(todo)
                 _run(conn, Path(data_dir), runner, todo, summary, should_stop, on_progress)
@@ -126,7 +128,11 @@ def _plan(
     summary.members = len(members)
     analyses = {
         r["file_id"]: r
-        for r in conn.execute("SELECT * FROM analyses WHERE engine_id = ?", (engine_id,))
+        for r in conn.execute(
+            "SELECT file_id, size, mtime_ns, status FROM analyses WHERE engine_id = ? AND file_id IN ("
+            "SELECT sf.file_id FROM source_files sf JOIN sources s ON s.id = sf.source_id "
+            "WHERE s.library_id = ?)", (engine_id, library_id),
+        )
     }
     todo = []
     for m in members:
@@ -152,7 +158,8 @@ def _run(
             summary.stopped = True
             return
         status, n_people, error, failures, exc = _analyse_one(
-            conn, data_dir, runner, m, failures
+            conn, data_dir, runner, m, failures, todo[done]["path"] if done < total else None,
+            should_stop,
         )
         summary.analysed[status] += 1
         if on_progress is not None:
@@ -165,12 +172,15 @@ def _run(
 
 def _analyse_one(
     conn: sqlite3.Connection, data_dir: Path, runner, m: sqlite3.Row, failures: int,
+    next_path: str | None = None, should_stop: Callable[[], bool] | None = None,
 ) -> tuple[str, int, str | None, int, BaseException | None]:
     """Analyse and save one file. Returns (status, people found, error text, new consecutive
     failure count, the exception if the status is engine_error).
 
     The runner reads the image, makes the thumbnail and runs the engine. Load errors and
-    NotEnoughVramError propagate: nothing is recorded for the image."""
+    NotEnoughVramError propagate: nothing is recorded for the image. `next_path` is the file that
+    comes after this one, for the runner to read ahead. When that may be what broke this image (the
+    worker ended, or memory ran out), it is tried once more on its own, unless the run is to stop."""
     t0 = time.perf_counter()
     file_id, key, path = m["id"], m["key"], m["path"]
 
@@ -187,9 +197,22 @@ def _analyse_one(
     except OSError as exc:
         return (*save("unreadable", f"cannot stat file: {exc}", None, None, None, None,
                       time.perf_counter() - t0, []), failures, None)
-    size, mtime_ns = st.st_size, st.st_mtime_ns
+    size, mtime_ns = st.st_size, storable_mtime(st.st_mtime_ns)
     try:
-        result = runner.analyse_file(path, thumbnail=True)
+        result = None
+        try:
+            result = runner.analyse_file(path, thumbnail=True, next_path=next_path)
+        except EngineAnalyseError as exc:
+            if (
+                next_path is None
+                # (a thumbnail is made before the next image is read, so that is not the cause)
+                or not (isinstance(exc, WorkerCrashed)
+                        or (exc.type_name == "MemoryError" and exc.stage == "engine"))
+                or (should_stop is not None and should_stop())
+            ):
+                raise
+        if result is None:  # outside the except block, which would keep the failed try's image
+            result = runner.analyse_file(path, thumbnail=True)
     except ImageReadError as exc:
         return (*save("unreadable", str(exc), size, mtime_ns, None, None,
                       time.perf_counter() - t0, []), failures, None)

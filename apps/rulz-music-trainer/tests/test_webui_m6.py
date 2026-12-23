@@ -106,6 +106,7 @@ def fake_sa3(monkeypatch):
     pkg = types.ModuleType("rulzmusic.families.stableaudio3")
     fam_mod = types.ModuleType("rulzmusic.families.stableaudio3.family")
     stage_mod = types.ModuleType("rulzmusic.families.stableaudio3.stage")
+    settings_mod = types.ModuleType("rulzmusic.families.stableaudio3.settings")  # what the WebUI reads (no torch)
 
     fam_mod.LICENSE_NAME = "Stability AI Community License"
     fam_mod.LICENSE_URL = "https://stability.ai/license"
@@ -166,7 +167,13 @@ def fake_sa3(monkeypatch):
     monkeypatch.setitem(sys.modules, "rulzmusic.families.stableaudio3", pkg)
     monkeypatch.setitem(sys.modules, "rulzmusic.families.stableaudio3.family", fam_mod)
     monkeypatch.setitem(sys.modules, "rulzmusic.families.stableaudio3.stage", stage_mod)
-    return {"pkg": pkg, "family": fam_mod, "stage": stage_mod}
+    for mod in (fam_mod, stage_mod):
+        for name, value in vars(mod).items():
+            if not name.startswith("__"):
+                setattr(settings_mod, name, value)
+    pkg.settings = settings_mod
+    monkeypatch.setitem(sys.modules, "rulzmusic.families.stableaudio3.settings", settings_mod)
+    return {"pkg": pkg, "family": fam_mod, "stage": stage_mod, "settings": settings_mod}
 
 
 @pytest.fixture(autouse=True)
@@ -223,7 +230,7 @@ def test_settings_sa3_license_accepted_and_date_persistence(env):
     assert bad.sa3_license_accepted_at == ""
 
 
-def test_license_info_reads_lazily_from_stableaudio3_family(fake_sa3):
+def test_license_info_reads_lazily_from_stableaudio3_settings(fake_sa3):
     info = license_dialog.license_info()
     assert info["name"] == "Stability AI Community License"
     assert info["license_url"] == "https://stability.ai/license"
@@ -231,7 +238,7 @@ def test_license_info_reads_lazily_from_stableaudio3_family(fake_sa3):
     assert info["gemma_url"] == "https://ai.google.dev/gemma/terms"
     assert "Powered by Stability AI" in info["notice_text"]
 
-    fake_sa3["family"].LICENSE_URL = "https://example.test/sa3-license"
+    fake_sa3["settings"].LICENSE_URL = "https://example.test/sa3-license"
     assert license_dialog.license_info()["license_url"] == "https://example.test/sa3-license"
 
 
@@ -618,3 +625,81 @@ async def test_monitor_and_compare_list_sa3_exports_and_keep_results(env, monkey
         for expected in ("sa3-a-chosen.safetensors", "sa3-a-chosen_sa3.safetensors",
                          "sa3-a-chosen.NOTICE.txt", "sa3-a-chosen.LICENSE.md"):
             assert expected in note.text
+
+
+# ---- 5. YuE2 in the WebUI --------------------------------------------------------------------------------------
+
+def test_runconfig_yue2_model_block_and_validation(env):
+    form = dict(rc.form_defaults(), family="yue2", dataset=str(env["ds"]), output_root=str(env["app"] / "out"),
+                name="yue2-run", license_accepted=True, timestep_mode="reference", **rc.YUE2_DEFAULTS)
+    cfg = rc.to_config(form)
+    assert cfg["family"] == "yue2"
+    assert cfg["model"] == {"rank": 16, "alpha": 16.0, "max_seconds": 60.0,
+                            "gradient_checkpointing": bool(form.get("gradient_checkpointing")),
+                            "audio_source": form.get("audio_source") or "mix", "license_accepted": True}
+    assert cfg["train"]["timestep_mode"] == "logit_normal"
+    assert rc.validate_config(cfg) == []
+    bad = dict(cfg, model=dict(cfg["model"], experts="all"))
+    assert any("experts" in e for e in rc.validate_config(bad))
+    with pytest.raises(ValueError, match="license_accepted"):
+        rc.to_config(dict(form, license_accepted="yes"))
+
+
+async def test_train_page_yue2_notice_cancel_and_accept(env):
+    st = env["state"]
+    st.form.update(dataset=str(env["ds"]), output_root=str(env["app"] / "output"), name="yue2-run")
+
+    async with simulate() as user:
+        await user.open("/train")
+        family_toggle = next(iter(user.find(marker="family").elements))
+        assert family_toggle.value == "acestep15"
+
+        family_toggle.set_value("yue2")
+        await user.should_see("YuE2 is non-commercial", retries=30)
+        user.find(marker="yue2-cancel").click()
+        assert await wait_until(lambda: family_toggle.value == "acestep15")
+        assert st.form["family"] == "acestep15"
+
+        family_toggle.set_value("yue2")
+        await user.should_see("YuE2 is non-commercial", retries=30)
+        user.find(marker="yue2-accept").click()
+        assert await wait_until(lambda: st.form["family"] == "yue2")
+        assert st.form["license_accepted"] is True
+        assert st.form["variant"] == "3b" and st.form["adapter"] == "lora"
+        assert st.form["rank"] == 16 and st.form["max_seconds"] == 60.0
+        await user.should_see(marker="yue2-hint")
+
+        # Back to ACE-Step 1.5 drops the YuE2 acceptance and its variant.
+        family_toggle.set_value("acestep15")
+        assert await wait_until(lambda: st.form["family"] == "acestep15")
+        assert st.form["license_accepted"] is False
+        assert st.form["variant"] == "base"
+
+
+def test_runconfig_heartmula_model_block(env):
+    form = dict(rc.form_defaults(), family="heartmula", dataset=str(env["ds"]), output_root=str(env["app"] / "out"),
+                name="heart-run", **rc.HEARTMULA_DEFAULTS)
+    cfg = rc.to_config(form)
+    assert cfg["family"] == "heartmula"
+    assert cfg["model"] == {"rank": 16, "alpha": 16.0, "max_seconds": 120.0,
+                            "gradient_checkpointing": bool(form.get("gradient_checkpointing")),
+                            "audio_source": form.get("audio_source") or "mix"}
+    assert cfg["train"]["caption_dropout"] == 0.1
+    assert rc.validate_config(cfg) == []
+    assert any("parts" in e for e in rc.validate_config(dict(cfg, model=dict(cfg["model"], parts="all"))))
+
+
+async def test_train_page_heartmula_choice(env):
+    st = env["state"]
+    st.form.update(dataset=str(env["ds"]), output_root=str(env["app"] / "output"), name="heart-run")
+
+    async with simulate() as user:
+        await user.open("/train")
+        family_toggle = next(iter(user.find(marker="family").elements))
+        family_toggle.set_value("heartmula")
+        assert await wait_until(lambda: st.form["family"] == "heartmula")
+        assert st.form["variant"] == "3b" and st.form["adapter"] == "lora" and st.form["max_seconds"] == 120.0
+        await user.should_see(marker="heartmula-hint")
+        family_toggle.set_value("acestep15")
+        assert await wait_until(lambda: st.form["family"] == "acestep15")
+        assert st.form["variant"] == "base"

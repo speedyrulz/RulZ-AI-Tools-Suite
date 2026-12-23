@@ -17,7 +17,7 @@
     --accent: #ed000d; --accent-hover: #ff2633; --accent-fg: #ffffff; --accent-text: #ff6b72; --accent-soft: rgba(237, 0, 13, .13);
     --link: #ff5961; --good: #4ade80; --warn: #fbbf24;
     --warn-bg: #2a1a0c; --warn-border: #8a5a1f; --bad: #ff8a8e; --chip: #141417;
-    --header: #050505; --shadow: none; color-scheme: dark;
+    --shadow: none; color-scheme: dark;
   }
   :root[data-theme="light"] {
     --bg: #ffffff; --panel: #f5f5f7; --panel-2: #ebebef; --hover: #e2e2e7;
@@ -25,7 +25,7 @@
     --accent: #ed000d; --accent-hover: #c8000b; --accent-fg: #ffffff; --accent-text: #c8000b; --accent-soft: rgba(237, 0, 13, .08);
     --link: #d0000b; --good: #15803d; --warn: #a16207;
     --warn-bg: #fff4d6; --warn-border: #e8c15a; --bad: #b4000a; --chip: #ebebef;
-    --header: #ffffff; --shadow: 0 1px 2px rgba(0,0,0,.06); color-scheme: light;
+    --shadow: 0 1px 2px rgba(0,0,0,.06); color-scheme: light;
   }
   * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
   ::selection { background: rgba(237, 0, 13, .4); }
@@ -82,7 +82,7 @@
   button.primary, .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg);
                                  box-shadow: 0 6px 20px -8px rgba(237, 0, 13, .8); }
   button.primary:disabled, .btn.primary:disabled { box-shadow: none; }
-  #themeBtn, #historyRefresh, #pauseBtn, #resumeBtn, #cancelBtn, #newBtn, #backToRun, .hrow > button {
+  #themeBtn, #historyRefresh, #pauseBtn, #resumeBtn, #cancelBtn, #newBtn, #backToRun {
     height: 32px; padding: 0 12px; border-radius: 6px; font-size: 13px; }
   button:disabled { opacity: .45; cursor: not-allowed; }
   .hint { font-size: 13px; color: var(--muted); }
@@ -106,7 +106,8 @@
   .slider input { flex: 1; min-width: 160px; }
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
   .card { border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: var(--bg);
-          display: flex; flex-direction: column; }
+          display: flex; flex-direction: column;
+          content-visibility: auto; contain-intrinsic-size: auto 325px; } /* thousands of cards: only those near the screen are laid out */
   .card .thumb { aspect-ratio: 4 / 3; background: var(--chip); display: block; }
   .card img { width: 100%; height: 100%; object-fit: contain; display: block; }
   .card .meta { padding: 8px 10px; font-size: 13px; display: flex; flex-direction: column; gap: 4px; flex: 1; }
@@ -146,7 +147,6 @@
     background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); }
   .matched { font-size: 12px; color: var(--muted); }
   button svg { width: 16px; height: 16px; margin-right: 6px; flex: none; }
-  button.icon-only svg { margin-right: 0; }
   .tabs { display: flex; gap: 8px; margin-bottom: 12px; border-bottom: 1px solid var(--border); }
   .tabs button { background: transparent; border-color: transparent; border-radius: 6px 6px 0 0; height: 34px; margin-bottom: -1px; }
   .tabs button:hover:not(:disabled) { background: var(--hover); border-color: transparent; }
@@ -156,6 +156,8 @@
   @media (max-width: 720px) { .review-cols, .side-by-side { grid-template-columns: 1fr; } }
   .review-cols h3, .rule-block h3 { font-size: 14px; font-weight: 600; margin: 0 0 8px; }
   .grid.small { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+  .grid.small .card { contain-intrinsic-size: auto 310px; } /* the usual heights, so that the page is as long as it will be */
+  #rvNear .card { contain-intrinsic-size: auto 255px; }
   .mark-row { display: flex; gap: 6px; margin-top: auto; padding-top: 6px; }
   .mark-row button { height: 30px; padding: 0 6px; font-size: 13px; border-radius: 6px; flex: 1 1 0; min-width: 0; gap: 4px; white-space: nowrap; }
   .mark-row button.mark-right[aria-pressed="true"], .mark-row button.mark-right[aria-pressed="true"]:hover:not(:disabled) {
@@ -238,7 +240,6 @@
     <div id="descRows" class="desc-rows"></div>
     <div class="actions add-row">
       <button id="addRowBtn" type="button">Add another description</button>
-      <span id="addRowNote" class="hint" role="status"></span>
     </div>
     <div id="savedBox" class="saved hidden">
       <div class="saved-row">
@@ -753,7 +754,6 @@
     rows.push(r);
     $("descRows").append(wrap);
     $("ruleBlocks").append(block);
-    $("addRowNote").textContent = "";
     renumberRows();
     return r;
   }
@@ -986,7 +986,19 @@
         restoredUse = !!opts.use_signin;
         delete $("signinUse").dataset.url;
         $("useSignin").checked = !!opts.use_signin;
+        const put = (id, v) => { if (v !== undefined && v !== null) $(id).value = v; };
+        const tick = (id, v) => { if (v !== undefined && v !== null) $(id).checked = !!v; };
+        put("maxPages", opts.max_pages);
+        put("maxDepth", opts.max_depth);
+        put("delay", opts.page_delay_s);
+        tick("originals", opts.prefer_originals);
+        tick("stayInPath", opts.stay_in_path);
+        tick("robots", opts.respect_robots);
+        $("followInclude").value = (opts.follow_include || []).join("\n");
+        $("followExclude").value = (opts.follow_exclude || []).join("\n");
       }
+      $("maxImages").value = opts.max_images ?? $("maxImages").value;
+      $("minMp").value = opts.min_megapixels ?? $("minMp").value;
     }
     applySourceMode();
     renumberRows();
@@ -1026,13 +1038,27 @@
     if (folderMode && !folder) { setError($("startError"), "Choose a folder to scan."); return null; }
     const tags = collectTags();
     if (typeof tags === "string") { setError($("startError"), tags); return null; }
+    // An empty box is Number("") = 0 here too: say which box is wrong, never send 0 for it. (Not checkValidity():
+    // that also refuses 0.3 because of the box's step.)
+    const whole = ["maxPages", "maxDepth", "maxImages"];
+    for (const id of folderMode ? ["maxImages", "minMp"] : ["maxPages", "maxDepth", "maxImages", "delay", "minMp"]) {
+      const box = $(id), raw = box.value.trim(), n = Number(raw);
+      if (id === "minMp" && raw === "" && !box.validity.badInput) continue;  // empty: 0 = any size
+      if (raw === "" || !(n >= Number(box.min) && n <= Number(box.max)) || (whole.includes(id) && !Number.isInteger(n))) {
+        const name = box.labels[0].textContent.replace(/\s*\(.*$/, "");
+        setError($("startError"), `'${name}' must be a ${whole.includes(id) ? "whole " : ""}number from ${box.min} to ${box.max}.`);
+        return null;
+      }
+    }
     const num = (id) => Number($(id).value);
     const body = {
       ...(folderMode ? { folder, recursive: $("recursive").checked } : { url }),
       tags, mode: document.querySelector('input[name="mode"]:checked').value,
       near_duplicates: $("nearDups").value,
-      threshold: tags[0].threshold, max_pages: num("maxPages"), max_depth: num("maxDepth"),
-      max_images: num("maxImages"), page_delay_s: num("delay"), respect_robots: $("robots").checked,
+      threshold: tags[0].threshold,
+      // boxes a folder scan does not show: the server's defaults
+      ...(folderMode ? {} : { max_pages: num("maxPages"), max_depth: num("maxDepth"), page_delay_s: num("delay") }),
+      max_images: num("maxImages"), respect_robots: $("robots").checked,
       stay_in_path: $("stayInPath").checked,
       prefer_originals: $("originals").checked, min_megapixels: num("minMp"),
       use_signin: useSigninFlag(),
@@ -1098,9 +1124,11 @@
 
   // A search still running after the page was reloaded (or the tab closed and reopened): show it with
   // its Pause / Resume / Cancel controls again, instead of leaving it running out of reach.
-  async function resumeWatching(id) {
+  // `wanted`: asked once the answer is there; when it says no (the user opened something else), nothing changes: null.
+  async function resumeWatching(id, wanted = () => true) {
     try {
       const run = await api(`/api/runs/${id}`);
+      if (!wanted()) return null;
       if (FINAL.has(run.status)) return false;
       restoreForm(run.options);  // every description, as the search was started
       // a re-check reads files like a folder scan does
@@ -1112,10 +1140,11 @@
     }
   }
   async function attachToLiveRun() {
+    const seq = viewSeq;  // View clicked on a past search meanwhile: that one stays
     try {
       const runs = await api("/api/runs");
       const live = runs.filter(r => !FINAL.has(r.status)).pop();  // the newest one still going
-      if (live && runId === null) await resumeWatching(live.id);
+      if (live && runId === null && seq === viewSeq) await resumeWatching(live.id, () => seq === viewSeq);
     } catch { /* the app is starting or gone; the health line says so */ }
   }
 
@@ -1259,6 +1288,7 @@
   // The grid shows either the current search (live) or a past one from the history list. With several
   // descriptions, chips choose one (chip = its tag id) or "All" (chip = null).
   let view = { live: true, base: null, count: 0, shown: 0, tags: [], mode: "any", chip: null };
+  let viewSeq = 0;  // goes up whenever another search is chosen or shown: a slow answer for an earlier choice is dropped
   let sendReady = false;  // Send to: this page is on this PC and the suite launcher is there (/api/health says so)
 
   // A search's descriptions as [{id, prompt, threshold}], from run options or a past run's matches.json
@@ -1358,9 +1388,11 @@
   }
 
   function showView(v, list, tags, mode, title, folder, note) {
+    viewSeq++;
     const shownList = list.filter(visible);
     view = { ...v, count: shownList.length, shown: 0, tags, mode, chip: null };
     review = null;  // another search: its review is read again when the tab is opened
+    setError($("reviewError"), "");
     sendSay("");  // what was said about sending another search's pictures
     selectTab("matches", false);
     $("patternsNote").textContent = note || "";
@@ -1499,7 +1531,7 @@
 
   const NEAR_MIN = 0.2;  // a near-miss: the model's chance of "yes" was at least this
   let tab = "matches";
-  let review = null;  // the open review: {name, near, labels, capped, capMsg, tag, newRubric, busy, shown}
+  let review = null;  // the open review: {name, near, labels, capped, capMsg, tag, newRubric, busy, suggesting, shown, drawn}
 
   function folderName(path) { return (path || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop(); }
   // The model's chance of "yes" for one description's result (its confidence is for its own answer).
@@ -1526,20 +1558,42 @@
   $("tabMatches").addEventListener("click", () => selectTab("matches"));
   $("tabReview").addEventListener("click", () => selectTab("review"));
 
+  // Until this search's review is read (or when it can't be), nothing of the one shown before may stay on screen.
+  function clearReview() {
+    if (review) review.drawn = null;
+    for (const id of ["reviewChips", "rvMatches", "rvNear"]) $(id).replaceChildren();
+    for (const id of ["reviewNote", "teachCount", "suggestNote"]) $(id).textContent = "";
+    $("rvMatchesTitle").textContent = "Matches";
+    $("rvNearTitle").textContent = "Near-misses";
+    $("teachTitle").textContent = "Teach it";
+    for (const id of ["reviewChips", "rvMatchesEmpty", "rvNearEmpty", "exportBtn"]) show($(id), false);
+    $("oldRubric").value = $("newRubric").value = "";
+    $("suggestBtn").textContent = "Suggest a tighter checklist";
+    $("suggestBtn").disabled = $("recheckBtn").disabled = true;
+  }
+
   async function openReview() {
     const name = view.name;
     if (!name) return;
-    if (review && review.name === name) { renderReview(); return; }
     setError($("reviewError"), "");
+    if (review && review.name === name) { renderReview(); return; }
+    clearReview();
     try {
       const d = await api(`/api/history/${encodeURIComponent(name)}/review`);
       if (name !== view.name) return;  // another search is shown now
       review = { name, near: d.near_misses, labels: d.labels, capped: d.near_misses_capped, capMsg: d.capped_message,
-                 tag: view.tags.length ? view.tags[0].id : null, newRubric: {}, busy: false, shown: { matches: [], near: [] } };
+                 tag: view.tags.length ? view.tags[0].id : null, newRubric: {}, busy: false, suggesting: false, shown: { matches: [], near: [] } };
       renderReview();
     } catch (e) {
-      setError($("reviewError"), `Couldn't open the review: ${e.message}`);
+      if (name === view.name) setError($("reviewError"), `Couldn't open the review: ${e.message}`);
     }
+  }
+
+  // An action of review `r` failed. When another search is shown by now, its review is not the place to say so.
+  function reviewFailed(r, here, away) {
+    if (review === r) { setError($("reviewError"), here); return; }
+    $("historyError").textContent = away;
+    show($("historyError"), true);
   }
 
   function renderReview() {
@@ -1564,10 +1618,16 @@
     $("rvNearTitle").textContent = `Near-misses (${nearList.length})`;
     show($("rvMatchesEmpty"), matchList.length === 0);
     show($("rvNearEmpty"), nearList.length === 0);
-    $("rvMatches").replaceChildren(...matchList.map(m =>
-      reviewCard("match", m.file, `${base}/files/${encodeURIComponent(m.file)}`, m.tags[tag.id], m)));
-    $("rvNear").replaceChildren(...nearList.map(n =>
-      reviewCard("near", n.key, `${base}/near-miss/${n.sha256}`, n.tags[tag.id], n)));
+    // Back on the tab with nothing changed: its cards are still there, marks and all.
+    const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+    const d = review.drawn;
+    if (!d || d.tag !== tag.id || !same(d.matches, matchList) || !same(d.near, nearList)) {
+      $("rvMatches").replaceChildren(...matchList.map(m =>
+        reviewCard("match", m.file, `${base}/files/${encodeURIComponent(m.file)}`, m.tags[tag.id], m)));
+      $("rvNear").replaceChildren(...nearList.map(n =>
+        reviewCard("near", n.key, `${base}/near-miss/${n.sha256}`, n.tags[tag.id], n)));
+      review.drawn = { tag: tag.id, matches: matchList, near: nearList };
+    }
     updateTeach();
   }
 
@@ -1619,8 +1679,15 @@
                 { method: "POST", body: JSON.stringify({ tag_id: tagId, key, value }) });
     } catch (e) {
       put(prev);
-      if (review === r) { paint(); updateTeach(); }
-      setError($("reviewError"), `Couldn't save the mark: ${e.message}`);
+      if (review === r) {
+        paint();
+        updateTeach();
+        if (!row.isConnected) {  // its card was drawn again meanwhile, with the mark that is now taken back
+          r.drawn = null;
+          if (tab === "review") renderReview();
+        }
+      }
+      reviewFailed(r, `Couldn't save the mark: ${e.message}`, `Couldn't save a mark in ${r.name}: ${e.message}`);
     } finally {
       buttons.forEach(b => b.disabled = false);
     }
@@ -1637,6 +1704,7 @@
       ? `${wrong} marked wrong: ${fp} wrongly kept, ${missed} missed.`
       : "Mark a match Wrong, or a near-miss Right, to get a suggestion.";
     $("suggestBtn").disabled = wrong === 0 || review.busy;
+    $("suggestBtn").textContent = review.suggesting ? "Suggesting…" : "Suggest a tighter checklist";
     $("recheckBtn").disabled = review.busy;
     const ex = $("exportBtn");
     show(ex, marked > 0);
@@ -1651,7 +1719,7 @@
   $("suggestBtn").addEventListener("click", async () => {
     const r = review, tag = reviewTag();
     setError($("reviewError"), "");
-    r.busy = true;
+    r.busy = r.suggesting = true;
     $("suggestBtn").disabled = true;
     $("suggestBtn").textContent = "Suggesting…";
     try {
@@ -1665,10 +1733,9 @@
           `(${res.false_positives} wrongly kept, ${res.missed} missed). Edit it if you like, then re-check.`;
       }
     } catch (e) {
-      setError($("reviewError"), e.message);
+      if (review === r) setError($("reviewError"), e.message);
     } finally {
-      r.busy = false;
-      $("suggestBtn").textContent = "Suggest a tighter checklist";
+      r.busy = r.suggesting = false;
       if (review === r) { const note = $("suggestNote").textContent; updateTeach(); $("suggestNote").textContent = note; }
     }
   });
@@ -1689,7 +1756,7 @@
       const res = await api(`/api/history/${encodeURIComponent(r.name)}/recheck`, { method: "POST", body: JSON.stringify({ tags }) });
       await watchRun(res.run_id);
     } catch (e) {
-      setError($("reviewError"), e.message);
+      reviewFailed(r, e.message, `Couldn't re-check ${r.name}: ${e.message}`);
     } finally {
       r.busy = false;
       if (review === r) updateTeach();
@@ -2039,17 +2106,7 @@
   $("exClose").addEventListener("click", () => $("exportDialog").close());
   $("exDone").addEventListener("click", () => $("exportDialog").close());
   $("exPromptReset").addEventListener("click", () => { $("exPrompt").value = defaultPrompt; });
-  $("exBrowse").addEventListener("click", async () => {
-    $("exBrowse").disabled = true;
-    try {
-      const r = await api("/api/pick-folder", { method: "POST" });
-      if (r.folder) $("exTarget").value = r.folder;
-    } catch (e) {
-      setError($("exError"), `${e.message} Type or paste the folder path instead.`);
-    } finally {
-      $("exBrowse").disabled = false;
-    }
-  });
+  wirePicker("exBrowse", "exTarget", "exError");
 
   function exPaint(j) {
     const total = j.total || 0;
@@ -2200,17 +2257,21 @@
     return ids.length > 1 && it.mode === "all" ? `${text} (all must match)` : text;
   }
 
-  $("browseBtn").addEventListener("click", async () => {
-    $("browseBtn").disabled = true;
-    try {
-      const r = await api("/api/pick-folder", { method: "POST" });
-      if (r.folder) $("folderPath").value = r.folder;
-    } catch (e) {
-      setError($("startError"), `${e.message} Type or paste the folder path instead.`);
-    } finally {
-      $("browseBtn").disabled = false;
-    }
-  });
+  // A Browse button: the PC's own folder picker, into a text box.
+  function wirePicker(buttonId, inputId, errorId) {
+    $(buttonId).addEventListener("click", async () => {
+      $(buttonId).disabled = true;
+      try {
+        const r = await api("/api/pick-folder", { method: "POST" });
+        if (r.folder) $(inputId).value = r.folder;
+      } catch (e) {
+        setError($(errorId), `${e.message} Type or paste the folder path instead.`);
+      } finally {
+        $(buttonId).disabled = false;
+      }
+    });
+  }
+  wirePicker("browseBtn", "folderPath", "startError");
 
   let historyItems = [];
   const NO_SEEN_NOTE = "This search was made before 1.12.0, so pictures are downloaded again; ones the model already checked are instant.";
@@ -2244,17 +2305,26 @@
   }
 
   async function openHistory(it) {
+    const seq = ++viewSeq;
+    const wanted = () => seq === viewSeq;  // no other search was chosen or shown meanwhile
+    let resumed = false;
     if (it.run_id && it.run_id === runId) {
       showLive();
-    } else if (it.run_id && !FINAL.has(it.status) && await resumeWatching(it.run_id)) {
+      resumed = true;
+    } else if (it.run_id && !FINAL.has(it.status)) {
       // a search still running that this page wasn't showing: it is the current search again
-    } else {
+      resumed = await resumeWatching(it.run_id, wanted);
+      if (resumed === null) return;
+    }
+    if (!resumed) {
       try {
         const doc = await api(`/api/history/${encodeURIComponent(it.id)}`);
+        if (!wanted()) return;
         showView({ live: false, base: `/api/history/${encodeURIComponent(it.id)}`, name: it.id }, doc.matches,
                  tagsOf(doc), doc.mode === "all" ? "all" : "any", `Past search: ${whatText(it)} in ${where(it)}`,
                  doc.folder, patternsText(doc.options));
       } catch (e) {
+        if (!wanted()) return;
         alert(`Couldn't open that search: ${e.message}`);
         return;
       }

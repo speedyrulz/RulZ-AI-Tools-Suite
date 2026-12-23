@@ -466,7 +466,7 @@ def test_face_crops_removed_with_faces(db, tmp_path):
     db.delete_faces([f1])
     assert not config.face_crop_path(f1).exists()
     assert db.one("SELECT COUNT(*) FROM faces WHERE id=?", (f1,))[0] == 0
-    db.clear_photo_faces(p2)
+    db.delete_faces([f2])
     assert not config.face_crop_path(f2).exists()
     # Re-analysing a photo replaces its crop files rather than leaving the old ones behind.
     db.x("UPDATE photos SET faces_done=0")

@@ -1,12 +1,13 @@
-import { describe, expect, it } from 'vitest'
+import { join } from 'node:path'
+import { afterAll, describe, expect, it } from 'vitest'
 import type { LoraRankTable } from '../src/shared/loraMerge'
-import { DEFAULT_SETTINGS } from '../src/shared/types'
 import { LoraMergeService, type WorkerHandle } from '../src/main/loras/service'
 import type { RankTableWorkerMessage, RankTableWorkerRequest } from '../src/main/loras/workerTypes'
 import type { SafetensorsHeader } from '../src/main/models/safetensors'
-import type { WslRunner } from '../src/main/server/wsl'
+import { makeLoraEnv } from './lora-env'
 
-const MODELS = '/home/jeff/ComfyUI/models'
+const env = makeLoraEnv()
+afterAll(() => env.cleanup())
 
 function loraHeader(): SafetensorsHeader {
   return {
@@ -31,17 +32,9 @@ function setup() {
     terminated: 0,
     progress: [] as Array<{ id: string; done: number; total: number }>
   }
-  const wsl: WslRunner = {
-    run: async () => ({ code: 0, stdout: `${MODELS}\n`, stderr: '' }),
-    spawn: () => {
-      throw new Error('no spawn')
-    }
-  }
   const svc = new LoraMergeService({
-    wsl,
-    settings: () => DEFAULT_SETTINGS.ownServer,
+    settings: env.settings,
     appVersion: '9.9.9',
-    toUnc: (_d, p) => `UNC:${p}`,
     progressMs: 0,
     readHeader: async (p) => {
       if (p.includes('broken')) throw new Error('cannot read it')
@@ -81,8 +74,8 @@ describe('rank table service', () => {
       kind: 'rankTable',
       rank: 32,
       inputs: [
-        { name: 'a.safetensors', uncPath: `UNC:${MODELS}/loras/a.safetensors`, weight: 1 },
-        { name: 'sub/b.safetensors', uncPath: `UNC:${MODELS}/loras/sub/b.safetensors`, weight: -0.5 }
+        { name: 'a.safetensors', path: join(env.loras, 'a.safetensors'), weight: 1 },
+        { name: 'sub/b.safetensors', path: join(env.loras, 'sub', 'b.safetensors'), weight: -0.5 }
       ]
     })
     f.onMessage({ type: 'progress', done: 1, total: 2 })

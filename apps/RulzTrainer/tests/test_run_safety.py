@@ -396,7 +396,7 @@ def test_a_state_folder_without_its_last_file_is_not_a_state(tmp_path):
 # ------------------------------------------------------------ Keel's lookahead: the timestep switches in a whole run
 def _switching(cfg):
     """A short Keel run that starts on style and has two timestep switches to make."""
-    cfg.optimizer, cfg.steps, cfg.timestep_buckets = "keel", 10, 4
+    cfg.optimizer, cfg.steps, cfg.timestep_buckets = "keel5", 10, 4
     cfg.automagic_min_lr, cfg.automagic_max_lr = 1e-6, 1e-2
     cfg.keel_lookahead, cfg.keel_lookahead_grace = True, 0
     cfg.timestep_sampling = "style"

@@ -19,6 +19,32 @@ Install it from the RulZ AI Tools Suite launcher, or download `RulZ-Image-Grid-v
 - **Dark or light look**: black and red (the default) or white and red, matching the other RulZ apps. You choose on first launch; switch any time with the *Light mode* checkbox at the right end of the toolbar. The choice is saved in `%APPDATA%\RulZ Image Grid\settings.ini`.
 - **Export** (Ctrl+E): set a scale from 1–200% of full resolution and see the exact output size in pixels before saving. Save as PNG or JPG (with a quality setting); the file name you type decides which, so `grid.png` is always a real PNG. There's a live preview. Images are drawn in one at a time, so saving needs memory for the finished picture plus a few source images, not all of them. If an image was moved or deleted after you added it, the export lists it instead of failing partway. A long save can be stopped with *Stop* (or Esc); nothing is written and any existing file is left as it was. A folder you can't write to is reported before the image is drawn, and the grid won't save over one of its own source images.
 
+## The new look (preview)
+
+The app is moving to the new RulZ look, one app at a time. Until it becomes the default, the old look opens and
+**Try the new UI** at the right end of its status bar switches to the new one, at once: the images, their order, the
+labels, every layout option, the selection and the zoom stay as they are. **Back to the old UI** in the new look's
+**Settings** switches back. The choice is remembered.
+
+![The new look](docs/screenshots/05-new-look-preview.jpg)
+
+In the new look:
+
+- A narrow bar on the left holds the RulZ mark, a turning ring while images load, and **Help**, the theme and
+  **Settings** at its foot.
+- The header names the grid ("12 images in a 4 × 3 grid") and says how big the tiles and the saved image are.
+  **Add images**, **Sort A–Z**, **Remove**, **Clear all** and **Export image** sit at its right; in a narrow window
+  they show only their icons, with tooltips.
+- The **Layout** panel at the right holds the grid, file-name and label options, each with a line saying what it
+  does. The number boxes have − and + buttons.
+- The zoom slider, **Fit** and **100%** are in a bar under the grid, with the status line. 100% still shows one image
+  pixel per screen pixel, whatever the page size.
+- **Settings** opens a panel with *Light mode*, a **page size** slider (75% to 110% in 5% steps, 90% until you choose
+  another) and **Back to the old UI**. **Help** lists the mouse actions and the keys. Esc closes either panel.
+- Questions and messages (clearing the grid, images that could not be opened, export problems) open in the app's own
+  dialogs instead of Windows message boxes. The Export window takes the new look's controls and text sizes.
+- Keyboard focus shows as a red outline when you move with the keyboard, not after a click.
+
 Sizes (padding, text) are in output pixels at 100%, so what you see on screen is a scaled-down version of the export. Tiles are as wide as the widest image and as tall as the tallest, so a 100% export never shrinks a picture: the largest keep their original resolution, and smaller ones are enlarged to fit their tile while **Enlarge smaller images to fill tiles** is on.
 
 ## Build
@@ -33,17 +59,21 @@ Needs Visual Studio 2022 or Build Tools for Visual Studio (for the Roslyn `csc.e
 
 | File | Purpose |
 |---|---|
-| `src/MainWindow.cs` | Main window, settings panel, drag/drop, editing |
+| `src/MainWindow.cs` | Main window: the grid, zoom, drag/drop, editing, loading; makes the setting controls |
+| `src/UiLayout.cs` | What each look provides around the grid, and each look's dialogs |
+| `src/OldUi/OldLayout.cs` | The old look: toolbar, settings panel and status bar, with **Try the new UI** |
+| `src/NewUi/` | The new look (preview): colours (`NewPalettes.cs`), control styles (`NewTheme.xaml`), Lucide icons (`Icons.cs`), dialog (`NewDialog.cs`), and the side bar, header, Layout panel and side panels (`NewLayout.cs`) |
 | `src/ExportWindow.cs` | Export dialog: scale, resolution preview, format |
 | `src/Models.cs` | Settings, image loading (with EXIF rotation), the shared layout maths |
 | `src/Renderer.cs` | Draws the full-resolution output and encodes PNG/JPG |
-| `src/Theme.cs` | Dark/light palettes, saved settings, logo loading, dark title bar |
-| `src/Theme.xaml` | Control styles (buttons, inputs, sliders, scroll bars, menus) for both looks |
+| `src/Theme.cs` | Dark/light palettes, the old or new look and its page size, saved settings, logo loading, dark title bar |
+| `src/Theme.xaml` | The old look's control styles (buttons, inputs, sliders, scroll bars, menus), dark and light |
 | `src/ChooseLook.cs` | First-run "Choose your look" dialog |
 | `src/Ui.cs` | Small UI helpers (number box, input dialog, section headings) |
-| `tests/ImageGridTests.cs` | Tests run by `build.ps1 -Test` |
+| `tests/ImageGridTests.cs`, `tests/WindowTests.cs` | Tests run by `build.ps1 -Test` (the window tests also switch between the looks) |
+| `docs/new-ui-plan.md` | The plan for the new look and its releases |
 
-`build.ps1` embeds the logos, icon and `Theme.xaml` in the .exe, so it runs as a single file.
+`build.ps1` embeds the logos, the R mark, the icon and both style sheets in the .exe, so it runs as a single file.
 
 ## License
 
@@ -51,5 +81,19 @@ Open source under the [MIT License](LICENSE).
 
 The RulZ name and logo are excluded from the MIT License; all rights reserved. If you fork or redistribute this
 project, remove or replace the RulZ branding. See [LOGO-NOTICE.md](LOGO-NOTICE.md).
+
+The new look's icons are from [Lucide](https://lucide.dev) 0.544.0, drawn from their path data:
+
+> ISC License. Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as part of Feather (MIT). All
+> other copyright (c) for Lucide are held by Lucide Contributors 2022.
+>
+> Permission to use, copy, modify, and/or distribute this software for any purpose with or without fee is hereby
+> granted, provided that the above copyright notice and this permission notice appear in all copies.
+>
+> THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING
+> ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL,
+> DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+> WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE
+> USE OR PERFORMANCE OF THIS SOFTWARE.
 
 `assets/logo-source.webp` is the original artwork; `tools/make_logo.py` (needs Pillow) regenerates the transparent wordmarks and the icon from it.

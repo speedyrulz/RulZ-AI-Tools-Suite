@@ -30,7 +30,7 @@ Set **Sample steps** (`sample_steps`) to match the LoRA's step count.
 | --- | --- |
 | MOSS-Image | 12 |
 | Krea 2, Qwen-Image 2.1, MiniMax H3, SDXL, Ideogram 4 | 8 |
-| FIBO 2.0, FLUX.2 Klein 9B | 4 |
+| FIBO 2.0 | 4 |
 | Wan 2.2 A14B (T2V and I2V; Lightning LoRAs, one per expert) | 4 |
 | LTX-2.3, LTX-2.5 (distilled LoRAs) | 8 |
 

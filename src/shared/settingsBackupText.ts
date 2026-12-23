@@ -3,7 +3,6 @@
 import type {
   BackupAnswer,
   ConfirmRow,
-  PreviewAnswer,
   RestoreAppView,
   RestoreChoice,
   RestorePreview,
@@ -432,9 +431,4 @@ export function undoneLine(app: UndoResult['apps'][number]): { tone: StateTone; 
   }
   const text = `${name}: ${n} ${plural(n, 'setting', 'settings')} put back.${note}${kept}`
   return app.message || app.kept.length > 0 ? { tone: 'warn', word: 'Done, with a note', text } : { tone: 'ok', word: 'Done', text }
-}
-
-/** A preview answer that did not work, as a line for the page; null when the owner only closed the file window. */
-export function previewFailure(a: Extract<PreviewAnswer, { ok: false }>): string | null {
-  return failedMessage(a)
 }

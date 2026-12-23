@@ -19,7 +19,7 @@ from dataclasses import dataclass
 
 import numpy as np
 from PySide6.QtCore import Qt, Signal, QRectF, QPointF
-from PySide6.QtGui import QImage, QImageReader, QPainter, QColor, QColorSpace, QPen, QPixmap
+from PySide6.QtGui import QImage, QImageReader, QPainter, QColorSpace, QPen, QPixmap
 try:
     import cv2
 except ImportError:  # OpenCV is optional (an old source-install .venv); apply_tables uses numpy then
@@ -135,19 +135,18 @@ def pixels_at(rgb: np.ndarray, sel) -> np.ndarray:
     return rgb[region].reshape(-1, 3)[idx]
 
 
-def sample_stats(rgb: np.ndarray, box: QRectF | None, use_skin: bool, sel=None) -> SkinStats | None:
-    if sel is None:
-        sel, used = select_pixels(rgb, box, use_skin)
-        if sel is None:
-            return None
-    else:
-        used = True
+def mean_rgb(px: np.ndarray) -> tuple[int, int, int]:
+    return tuple(int(v) for v in px.mean(axis=0))
+
+
+def sample_stats(rgb: np.ndarray, sel, used: bool) -> SkinStats:
+    """Stats of the pixels select_pixels() chose."""
     px = pixels_at(rgb, sel)
     lin = _SRGB2LIN[px]                                   # (n, 3)
     logs = np.log(lin + EPS)
     lum = 0.2126 * lin[:, 0] + 0.7152 * lin[:, 1] + 0.0722 * lin[:, 2]
     return SkinStats(logs.mean(axis=0), float(np.log(lum + EPS).std()), len(px),
-                     tuple(int(v) for v in px.mean(axis=0)), used)
+                     mean_rgb(px), used)
 
 
 @dataclass
@@ -198,7 +197,8 @@ def write_cube_1d(tables: np.ndarray) -> str:
     """Write the tables as a 1D .cube LUT in the temp folder; returns the path."""
     lines = ["TITLE \"RulZ skin match\"", "LUT_1D_SIZE 256", "DOMAIN_MIN 0 0 0", "DOMAIN_MAX 1 1 1"]
     for i in range(256):
-        lines.append(f"{tables[0][i] / 255:.6f} {tables[1][i] / 255:.6f} {tables[2][i] / 255:.6f}")
+        # (a quarter level up: lut1d cuts the fraction off, so v/255 rounded down here came out as v - 1)
+        lines.append(" ".join(f"{min((int(v) + 0.25) / 255, 1.0) if v else 0.0:.6f}" for v in tables[:, i]))
     content = "\n".join(lines) + "\n"
     data = content.encode("ascii")
     d = temp_dir()
@@ -246,6 +246,9 @@ def ffmpeg_lut_filter(path: str) -> str:
 def load_image(path: str) -> QImage | None:
     """Load a photo honouring EXIF rotation and its ICC profile (converted to sRGB, see to_srgb);
     fall back to ffmpeg for formats Qt lacks (HEIC)."""
+    # Qt refuses pictures over 256 MB in memory (a 108 MP phone photo is 412). In MB, for the whole
+    # process, and also for the PNG read below.
+    QImageReader.setAllocationLimit(2048)
     reader = QImageReader(path)
     reader.setAutoTransform(True)
     img = reader.read()
@@ -254,8 +257,9 @@ def load_image(path: str) -> QImage | None:
     tmp = os.path.join(temp_dir(), "ref_" + hashlib.md5(path.encode("utf-8")).hexdigest()[:12] + ".png")
     try:
         os.makedirs(os.path.dirname(tmp), exist_ok=True)
+        # (no text=True: the output isn't used, and a path in it may not decode in Windows' code page)
         r = subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", path, "-frames:v", "1", tmp],
-                           capture_output=True, text=True, creationflags=0x08000000, timeout=60)
+                           capture_output=True, creationflags=0x08000000, timeout=60)
     except (OSError, subprocess.TimeoutExpired):   # no ffmpeg, or it hung: "could not read"
         return None
     if r.returncode != 0:
@@ -439,6 +443,29 @@ class ResultView(QWidget):
 
 
 # ------------------------------------------------------------------ dialog
+_last_photo: tuple[tuple, np.ndarray] | None = None   # (path, size, date) and the pixels _reference() gave
+
+
+def _reference(path: str) -> np.ndarray | None:
+    """The reference photo's pixels, scaled down for the analysis; None when it can't be read. The last
+    one is kept: the dialog loads it again each time it opens, and a large photo takes most of a second."""
+    global _last_photo
+    try:
+        st = os.stat(path)
+        key = (path, st.st_size, st.st_mtime_ns)
+    except OSError:
+        key = None
+    if key is not None and _last_photo is not None and _last_photo[0] == key:
+        return _last_photo[1]
+    img = load_image(path)
+    if img is None:
+        return None
+    rgb = qimage_to_rgb(downscale(img))
+    if key is not None:
+        _last_photo = (key, rgb)
+    return rgb
+
+
 class ColorMatchDialog(QDialog):
     """Pick skin samples on the frame and a reference photo; returns the fitted tables."""
 
@@ -450,6 +477,7 @@ class ColorMatchDialog(QDialog):
         self.ref_rgb: np.ndarray | None = None
         self.correction: Correction | None = None
         self.tables: np.ndarray | None = None
+        self._measured: dict = {}   # view -> (what it was measured on, selection, stats)
 
         self.v_view = SampleView("Video frame: drag a box over the person's skin")
         self.r_view = SampleView("Reference photo: drag a box over the same person's skin")
@@ -523,11 +551,11 @@ class ColorMatchDialog(QDialog):
             self._load_photo(p)
 
     def _load_photo(self, path: str):
-        img = load_image(path)
-        if img is None:
+        rgb = _reference(path)
+        if rgb is None:
             QMessageBox.warning(self, "Reference photo", f"Could not read:\n{path}")
             return
-        self.ref_rgb = qimage_to_rgb(downscale(img))
+        self.ref_rgb = rgb
         self.r_view.set_image(self.ref_rgb)
         self.photo_label.setText(path)
         _settings().setValue("ref_photo", path)
@@ -539,6 +567,19 @@ class ColorMatchDialog(QDialog):
         self._recompute()
 
     # --- fit
+    def _measure(self, view: SampleView, use_skin: bool):
+        """(selected pixels, their stats) of the view's image, or None when the box is too small.
+        Kept until its image, box or the skin option changes: the strength and contrast controls
+        leave them alone, and a strength drag comes here on every step."""
+        box = view.box
+        key = (view.rgb, None if box is None else box.getRect(), use_skin)
+        old = self._measured.get(view)
+        if old is None or old[0][0] is not key[0] or old[0][1:] != key[1:]:
+            sel, used = select_pixels(view.rgb, box, use_skin)
+            stats = None if sel is None else sample_stats(view.rgb, sel, used)
+            old = self._measured[view] = (key, sel, stats)
+        return old[1], old[2]
+
     def _recompute(self, *_):
         self.strength_label.setText(f"{self.strength.value()}%")
         self.correction = self.tables = None
@@ -547,9 +588,8 @@ class ColorMatchDialog(QDialog):
             self.ok_btn.setEnabled(False)
             return
         use_skin = self.cb_skin.isChecked()
-        vsel, _ = select_pixels(self.frame_rgb, self.v_view.box, use_skin)
-        vs = sample_stats(self.frame_rgb, self.v_view.box, use_skin)
-        rs = sample_stats(self.ref_rgb, self.r_view.box, use_skin)
+        vsel, vs = self._measure(self.v_view, use_skin)
+        _, rs = self._measure(self.r_view, use_skin)
         if vs is None or rs is None:
             self.stats_label.setText("Sample box too small.")
             self.out_view.set_rgb(None)
@@ -559,14 +599,14 @@ class ColorMatchDialog(QDialog):
         self.tables = build_tables(self.correction)
         corrected = apply_tables(self.frame_rgb, self.tables)
         self.out_view.set_rgb(corrected)
-        after = sample_stats(corrected, None, False, sel=vsel)
-        def px(s):
-            return f"RGB({s.mean_rgb[0]}, {s.mean_rgb[1]}, {s.mean_rgb[2]})"
+        after = mean_rgb(pixels_at(corrected, vsel))
+        def px(m):
+            return f"RGB({m[0]}, {m[1]}, {m[2]})"
         warn = ""
-        if not vs.used_skin_filter or not rs.used_skin_filter:
+        if use_skin and (not vs.used_skin_filter or not rs.used_skin_filter):
             warn = "  ⚠ too few skin-coloured pixels in a box, used every pixel in it."
         self.stats_label.setText(
-            f"Video skin {px(vs)} ({vs.count} px)   →   reference skin {px(rs)} ({rs.count} px)   |   "
+            f"Video skin {px(vs.mean_rgb)} ({vs.count} px)   →   reference skin {px(rs.mean_rgb)} ({rs.count} px)   |   "
             f"{self.correction.describe()}   |   same skin pixels after correction {px(after)}{warn}")
         self.ok_btn.setEnabled(True)
 

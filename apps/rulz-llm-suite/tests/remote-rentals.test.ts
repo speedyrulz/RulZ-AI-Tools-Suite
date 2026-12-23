@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_AUTO_STOP, DEFAULT_OFFER_FILTER, type OfferFilter, type RemoteModelDef, type RemoteOffer, type RentRequest } from '@shared/remote'
+import { DEFAULT_AUTO_STOP, DEFAULT_OFFER_FILTER, NINFER_ARTIFACTS, NINFER_TAG, type OfferFilter, type RemoteModelDef, type RemoteOffer, type RentRequest } from '@shared/remote'
 import type { ProbeResult, RentalOps, Secrets } from '../src/main/remote/contract'
 import { remoteHandlers } from '../src/main/remote/ipc'
 import { RentalManager, type RentalManagerDeps } from '../src/main/remote/rentals'
@@ -149,8 +149,7 @@ class Harness {
     missingBytes: async () => this.missing,
     touch: async () => undefined,
     setInUse: (_id, v) => void this.inUseCalls.push(v),
-    disconnect: () => undefined,
-    log: () => ['ops line secretkey-1234']
+    disconnect: () => undefined
   }
 
   secrets: Secrets = {
@@ -830,6 +829,33 @@ describe('attach and setup', () => {
     await expect(h.m.setup(id, 'vast/nope')).rejects.toThrow(/not saved/)
   })
 
+  it('a NInfer model installs the NInfer build, with progress on its own line, and leaves the llama.cpp engine alone', async () => {
+    const Q = NINFER_ARTIFACTS[0]
+    const nmodel: RemoteModelDef = { id: 'vast/q4', name: 'Qwen4', createdAt: 0, engine: 'ninfer', source: { kind: 'hf', repo: Q.repo, bucket: false, revision: 'main', file: Q.file, mmproj: '' } }
+    const h = new Harness({ models: { list: () => [model, nmodel] } })
+    const id = await h.running()
+    const tags: string[] = []
+    let stageDuring = ''
+    h.ops.installEngine = async (_i, tag, onProgress) => {
+      tags.push(tag)
+      onProgress({ stage: 'Downloading NInfer', bytesDone: 1, bytesTotal: 2 })
+      stageDuring = rental(h, id).models.find((m) => m.modelId === 'vast/q4')?.stage ?? ''
+    }
+    await h.m.setup(id, 'vast/q4')
+    await h.m.idle()
+    expect(tags).toEqual([NINFER_TAG])
+    expect(stageDuring).toBe('Downloading NInfer')
+    expect(rental(h, id).engine).toMatchObject({ tag: 'b12407' })
+    expect(rental(h, id).engine.state).not.toBe('working')
+    expect(rental(h, id).models.find((m) => m.modelId === 'vast/q4')?.state).toBe('ready')
+    // Installed already: only the files.
+    h.probeResult = { ...h.probeResult, engines: ['b12407', NINFER_TAG] }
+    tags.length = 0
+    await h.m.setup(id, 'vast/q4')
+    await h.m.idle()
+    expect(tags).toEqual([])
+  })
+
   it('cancels a setup through its AbortController', async () => {
     const h = new Harness()
     const id = await h.running()
@@ -896,7 +922,7 @@ describe('money: only four methods bill', () => {
     const h = new Harness()
     const table = remoteHandlers(h.m)
     expect(Object.keys(table)).toEqual(expect.arrayContaining(['remote:rent', 'remote:start', 'remote:stop', 'remote:destroy']))
-    for (const gone of ['remote:load', 'remote:estimate', 'remote:saveModel', 'remote:deleteModel']) expect(table).not.toHaveProperty(gone)
+    for (const gone of ['remote:load', 'remote:estimate', 'remote:saveModel', 'remote:deleteModel', 'remote:ninferQuality']) expect(table).not.toHaveProperty(gone)
     // The read channels cannot bill.
     for (const ch of ['remote:state', 'remote:refresh', 'remote:instances', 'remote:log'] as const) {
       await (table[ch] as (...a: unknown[]) => unknown)(1)
@@ -950,7 +976,7 @@ describe('quit', () => {
 })
 
 describe('logs and secrets', () => {
-  it('merges ops lines with its own notes, scrubbed and capped at 500', async () => {
+  it('keeps its notes, scrubbed and capped at 500', async () => {
     const h = new Harness()
     const id = await h.running()
     for (let i = 0; i < 600; i++) h.m.note(id, `line ${i} secretkey-1234`)
@@ -1228,5 +1254,185 @@ describe('review fixes', () => {
     for (let i = 0; i < 15; i++) await h.step(MIN)
     expect(h.state().intents[0].state).toBe('checking')
     await expect(h.m.dismissIntent(label)).rejects.toThrow(/still checking/)
+  })
+
+  describe('a rental restarted without the app seeing it', () => {
+    const boot = (id: string, ageSeconds: number) => ({ id, ageSeconds })
+    const lastArm = (h: Harness): number => (h.armed[h.armed.length - 1] as { capAt: number }).capAt
+    /** A running rental whose start the app has recorded. */
+    const started = async (h: Harness): Promise<number> => {
+      h.probeResult = { ...h.probeResult, boot: boot('a:1', 0) }
+      return h.running()
+    }
+    const reopen = async (h: Harness): Promise<void> => {
+      h.restart()
+      await h.m.load()
+    }
+    const steps = async (h: Harness, n: number, ms: number): Promise<void> => {
+      for (let i = 0; i < n; i++) await h.step(ms)
+    }
+
+    it('restarted after its limit while the app was closed: gets a fresh limit and is not stopped', async () => {
+      const h = new Harness()
+      const id = await started(h)
+      h.t += 13 * HOUR
+      h.probeResult = { ...h.probeResult, boot: boot('b:2', 300) }
+      const bootAt = h.t - 5 * MIN
+      await reopen(h)
+      await steps(h, 18, 10_000)
+      expect(h.calls).not.toContain('stop')
+      expect(Math.abs(rental(h, id).capAt! - (bootAt + 12 * HOUR))).toBeLessThan(MIN)
+      expect(lastArm(h)).toBe(rental(h, id).capAt)
+      expect(rental(h, id).countdown).toBeNull()
+      expect(rental(h, id).spent).toBeLessThan(0.1)
+    })
+
+    it('the same start, still running past its limit: is stopped', async () => {
+      const h = new Harness()
+      await started(h)
+      h.t += 13 * HOUR
+      h.probeResult = { ...h.probeResult, boot: boot('a:1', 13 * 3600) }
+      await reopen(h)
+      await steps(h, 18, 10_000)
+      expect(h.calls).toContain('stop')
+    })
+
+    it('restarted before its limit while the app was closed: the fresh limit is not cut short', async () => {
+      const h = new Harness()
+      const id = await started(h)
+      h.t += 10 * HOUR
+      h.probeResult = { ...h.probeResult, boot: boot('b:2', 60) }
+      await reopen(h)
+      await steps(h, 3, 10_000)
+      expect(rental(h, id).capAt!).toBeGreaterThan(h.t + 11.9 * HOUR)
+      expect(lastArm(h)).toBe(rental(h, id).capAt)
+    })
+
+    it('restarted within ten minutes of stopping itself, with the app open: is not stopped again', async () => {
+      const h = new Harness()
+      const id = await started(h)
+      await h.m.setAutoStop(id, { enabled: false })
+      await h.step(rental(h, id).capAt! - h.t - MIN)
+      h.instances.get(id)!.status = 'exited'
+      await steps(h, 3, MIN)
+      expect(rental(h, id).rentalStatus).toBe('stopped')
+      h.instances.get(id)!.status = 'running'
+      h.probeResult = { ...h.probeResult, boot: boot('b:2', 30) }
+      await steps(h, 30, 10_000)
+      expect(h.calls).not.toContain('stop')
+      expect(rental(h, id).capAt!).toBeGreaterThan(h.t + 11 * HOUR)
+      expect(lastArm(h)).toBe(rental(h, id).capAt)
+    })
+
+    it('restarted within ten minutes of the stop the app sent: gets a fresh limit, also when its start cannot be read', async () => {
+      const h = new Harness()
+      const id = await h.running()
+      await h.m.setAutoStop(id, { enabled: false })
+      await h.step(rental(h, id).capAt! - h.t)
+      await h.step(MIN)
+      expect(h.calls.filter((c) => c === 'stop')).toHaveLength(1)
+      await steps(h, 2, MIN)
+      expect(rental(h, id).rentalStatus).toBe('stopped')
+      h.instances.get(id)!.status = 'running'
+      await steps(h, 30, 10_000)
+      expect(h.calls.filter((c) => c === 'stop')).toHaveLength(1)
+      expect(rental(h, id).capAt!).toBeGreaterThan(h.t + 11 * HOUR)
+    })
+
+    it('a restart nobody saw while connected begins a new period and arms again', async () => {
+      const h = new Harness()
+      const id = await started(h)
+      await h.m.setAutoStop(id, { enabled: false })
+      await h.step(2 * HOUR)
+      const n = h.armed.length
+      h.probeResult = { ...h.probeResult, boot: boot('b:2', 20) }
+      await steps(h, 2, MIN)
+      expect(h.armed.length).toBe(n + 1)
+      expect(lastArm(h)).toBeGreaterThan(h.t + 11.9 * HOUR)
+      expect(rental(h, id).watchdog.state).toBe('armed')
+    })
+
+    it('hours added with Extend are kept over a restart', async () => {
+      const h = new Harness()
+      const id = await started(h)
+      await h.m.extendCap(id, 24)
+      const cap = rental(h, id).capAt
+      h.probeResult = { ...h.probeResult, boot: boot('b:2', 20) }
+      await steps(h, 2, MIN)
+      expect(rental(h, id).capAt).toBe(cap)
+    })
+
+    it('a changed identity without a later start is not a restart', async () => {
+      const h = new Harness()
+      const id = await started(h)
+      const cap = rental(h, id).capAt
+      for (let i = 1; i < 6; i++) {
+        h.probeResult = { ...h.probeResult, boot: boot(`x:${i}`, i * 60) }
+        await h.step(MIN)
+      }
+      expect(rental(h, id).capAt).toBe(cap)
+    })
+
+    it('state saved before starts were recorded: a start after the limit is a restart, an earlier one is not', async () => {
+      for (const [age, stops] of [[300, false], [13 * 3600, true]] as const) {
+        const h = new Harness()
+        await h.running()
+        expect(JSON.parse(readFileSync(h.statePath, 'utf8')).rentals[0].boot ?? null).toBeNull()
+        h.t += 13 * HOUR
+        h.probeResult = { ...h.probeResult, boot: boot('b:2', age) }
+        await reopen(h)
+        await steps(h, 18, 10_000)
+        expect(h.calls.includes('stop')).toBe(stops)
+      }
+    })
+
+    it('state saved before starts were recorded: a start after the app last saw it running is a restart', async () => {
+      const h = new Harness()
+      const id = await h.running()
+      h.t += 10 * HOUR
+      h.probeResult = { ...h.probeResult, boot: boot('b:2', 60) }
+      await reopen(h)
+      await steps(h, 3, 10_000)
+      expect(rental(h, id).capAt!).toBeGreaterThan(h.t + 11.9 * HOUR)
+    })
+
+    it('an instance that keeps reporting restarts is believed once, then stopped at its limit', async () => {
+      const h = new Harness()
+      const id = await started(h)
+      await h.m.setAutoStop(id, { enabled: false, capHours: 1 })
+      for (let i = 1; i <= 3 * 60 && !h.calls.includes('stop'); i++) {
+        h.probeResult = { ...h.probeResult, boot: boot(`x:${i}`, 0) }
+        await h.step(MIN)
+      }
+      expect(h.calls).toContain('stop')
+    })
+
+    it('a status that flaps does not restart the wait for the first look', async () => {
+      const h = new Harness()
+      const id = await started(h)
+      h.t += 13 * HOUR
+      h.probeFails = true
+      await reopen(h)
+      for (let i = 0; i < 5 && !h.calls.includes('stop'); i++) {
+        h.instances.get(id)!.status = 'exited'
+        await h.step(MIN)
+        if (h.calls.includes('stop')) break
+        h.instances.get(id)!.status = 'running'
+        await steps(h, 3, MIN)
+      }
+      expect(h.calls).toContain('stop')
+    })
+
+    it('an old limit waits five minutes for the first look at the rental, then stops it all the same', async () => {
+      const h = new Harness()
+      await started(h)
+      h.t += 13 * HOUR
+      h.probeFails = true
+      await reopen(h)
+      await steps(h, 4, MIN)
+      expect(h.calls).not.toContain('stop')
+      await steps(h, 4, MIN)
+      expect(h.calls).toContain('stop')
+    })
   })
 })

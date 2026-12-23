@@ -133,7 +133,10 @@ def _num(value) -> float | None:
 
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    f = float(value)
+    try:
+        f = float(value)
+    except OverflowError:  # (a whole number no float holds)
+        return None
     return f if math.isfinite(f) else None
 
 

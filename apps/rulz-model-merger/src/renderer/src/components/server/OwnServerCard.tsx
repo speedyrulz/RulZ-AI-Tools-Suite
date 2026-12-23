@@ -22,23 +22,20 @@ export function OwnServerCard({
       description={locked ? 'Stop the server to change these settings.' : 'The app starts ComfyUI with these settings.'}
     >
       <div className="grid gap-4 md:grid-cols-2">
-        <Field label="WSL distro">
-          <DebouncedInput value={own.distro} onCommit={(v) => onChange({ distro: v })} disabled={locked} />
-        </Field>
-        <Field label="ComfyUI folder" hint="A path inside WSL. ~ means your home folder there.">
+        <Field label="ComfyUI folder" hint="A full Windows path, such as C:\ai\ComfyUI.">
           <DebouncedInput mono value={own.comfyDir} onCommit={(v) => onChange({ comfyDir: v })} disabled={locked} />
         </Field>
-        <Field label="Python" hint="Relative to the ComfyUI folder, or an absolute path.">
+        <Field label="Python" hint="Relative to the ComfyUI folder (venv\Scripts\python.exe), or a full path.">
           <DebouncedInput mono value={own.python} onCommit={(v) => onChange({ python: v })} disabled={locked} />
         </Field>
-        <Field label="Base folder" hint="Where the own server keeps its output, input, user and custom_nodes folders.">
+        <Field label="Base folder" hint="Where the own server keeps its output, input, user and custom_nodes folders. Must be outside the ComfyUI folder.">
           <DebouncedInput mono value={own.baseDir} onCommit={(v) => onChange({ baseDir: v })} disabled={locked} />
         </Field>
         <Field label="Models folder" hint="Leave empty to use the models folder inside the ComfyUI folder.">
           <DebouncedInput
             mono
             value={own.modelsDir}
-            placeholder="<ComfyUI folder>/models"
+            placeholder="<ComfyUI folder>\models"
             onCommit={(v) => onChange({ modelsDir: v })}
             disabled={locked}
           />

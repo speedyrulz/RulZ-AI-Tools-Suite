@@ -56,7 +56,7 @@ def test_one_gpu_says_so_and_none_says_nothing():
 
 # ---- W3: "auto" counts as a turbo LoRA only for a family that has one
 
-@pytest.mark.parametrize("model", [ZIMAGE, KLEIN4])
+@pytest.mark.parametrize("model", [ZIMAGE, KLEIN4, KLEIN9])
 def test_probes_keep_the_preview_cfg_where_auto_attaches_no_turbo_lora(model):
     cfg = TrainConfig(model_path=model)
     assert cfg.turbo_lora == "auto" and not webui.turbo_lora_applies(cfg)
@@ -66,7 +66,7 @@ def test_probes_keep_the_preview_cfg_where_auto_attaches_no_turbo_lora(model):
     assert "turbo" not in r["probe_steps"][1].split("without a turbo LoRA")[0]
 
 
-@pytest.mark.parametrize("model", [MOSS, KREA, KLEIN9])
+@pytest.mark.parametrize("model", [MOSS, KREA])
 def test_a_family_with_a_turbo_lora_still_probes_at_cfg_1(model):
     cfg = TrainConfig(model_path=model)
     assert webui.turbo_lora_applies(cfg)
@@ -87,6 +87,7 @@ def test_the_unfinished_probe_check_follows_the_real_turbo_lora():
         cfg = TrainConfig(model_path=model, probe_steps=8, probe_every=25, face_refs=["a"], body_refs=["b"], **kw)
         return [t for lvl, t in webui.review_issues(cfg, "character", None, 1) if "unfinished" in t]
 
+    assert issues(KLEIN9)  # a setup saved while Klein 9B still had a turbo LoRA (before 4.170.3)
     assert issues(ZIMAGE)  # "auto" attaches nothing on Z-Image: 8-step probes come out unfinished
     assert not issues(MOSS)  # MOSS-Image's turbo LoRA makes 8 steps right
     assert not issues(ZIMAGE, turbo_lora="x.safetensors")
@@ -101,18 +102,22 @@ def test_the_unfinished_probe_check_runs_after_the_reference_notices():
 # ---- W5: the steps reason names the epochs the steps really are
 
 def test_clamped_steps_state_the_real_epochs(tmp_path):
+    # an object keeps the usual 1000-4000 (a MOSS style has its own 1000-2000 range since 4.146.0, checked below)
     cfg = TrainConfig(model_path=MOSS, datasets=[{"path": str(tmp_path)}])
     counts = {str(tmp_path): 100}
-    r = webui.wizard_recommendations(cfg, "style", [], {"images": 100, "counts": counts})
+    r = webui.wizard_recommendations(cfg, "object", [], {"images": 100, "counts": counts})
     steps, why = r["steps"]
     assert steps == 4000 and "capped at 4000" in why and "about 40 epochs" in why
     counts = {str(tmp_path): 5}
-    r = webui.wizard_recommendations(cfg, "style", [], {"images": 5, "counts": counts})
+    r = webui.wizard_recommendations(cfg, "object", [], {"images": 5, "counts": counts})
     steps, why = r["steps"]
     assert steps == 1000 and "at least 1000" in why and "about 200 epochs" in why
     counts = {str(tmp_path): 20}
-    steps, why = webui.wizard_recommendations(cfg, "style", [], {"images": 20, "counts": counts})["steps"]
+    steps, why = webui.wizard_recommendations(cfg, "object", [], {"images": 20, "counts": counts})["steps"]
     assert steps == 2000 and "about 100 epochs" in why and "capped" not in why and "at least" not in why
+    counts = {str(tmp_path): 100}
+    steps, why = webui.wizard_recommendations(cfg, "style", [], {"images": 100, "counts": counts})["steps"]
+    assert steps == 2000 and "capped at 2000" in why and "about 20 epochs" in why
 
 
 def test_epochs_reason_directly():

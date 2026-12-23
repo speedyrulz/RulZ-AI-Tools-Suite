@@ -628,3 +628,34 @@ describe('a send (--rulz-send)', () => {
     expect(w.f.calls).toEqual([])
   })
 })
+
+describe('a plain open from a copy started with RULZ_BACKGROUND (quiet)', () => {
+  it('does not bring the window forward, and a normal one still does', async () => {
+    const f = fake()
+    const r = new LaunchRequests()
+    r.start(f.deps, null)
+    r.request(null, true)
+    expect(f.calls).toEqual(['openWindow'])
+    r.request(null, false)
+    r.request(null)
+    expect(f.calls).toEqual(['openWindow', 'showWindow', 'showWindow'])
+  })
+
+  it('is held quiet from before the start, and opens no window in the tray', async () => {
+    const f = fake()
+    const r = new LaunchRequests()
+    r.request(null, true)
+    r.start(f.deps, null, true)
+    expect(f.calls).toEqual([])
+    expect(r.state).toBe('resident')
+  })
+
+  it('still starts the app it asks for', async () => {
+    const f = fake()
+    const r = new LaunchRequests()
+    r.start(f.deps, null)
+    r.request('app-a', true)
+    await tick()
+    expect(f.calls).toEqual(['openWindow', 'launch app-a'])
+  })
+})

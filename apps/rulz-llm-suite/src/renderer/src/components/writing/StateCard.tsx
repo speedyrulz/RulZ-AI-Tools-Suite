@@ -15,7 +15,7 @@ export function StateCard() {
   return (
     <section className="space-y-3 border-b border-border bg-panel-2 px-4 py-4" aria-label={p.title}>
       <div>
-        <h3 className="text-[11px] font-semibold tracking-wide text-faint uppercase">Proposal</h3>
+        <h3 className="text-xs font-semibold text-faint">Proposal</h3>
         <div className="mt-0.5 text-[13px] font-medium">{p.title}</div>
       </div>
 

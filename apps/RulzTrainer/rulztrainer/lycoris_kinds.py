@@ -39,10 +39,6 @@ ALL_PARTS = tuple(p for kind in KINDS for p in PARTS[kind])
 FILE_MARKERS = (".hada_w1_a", ".a1.weight")  # a stem's marker key for each kind (file_module_names)
 
 
-def is_kind(kind: str) -> bool:
-    return kind in KINDS
-
-
 def shapes(kind: str, out_features: int, in_features: int, rank: int) -> dict[str, tuple]:
     """The tensor shapes of a kind on a layer of [out, in]."""
     r = int(rank)

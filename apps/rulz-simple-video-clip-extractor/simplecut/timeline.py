@@ -35,6 +35,8 @@ class Timeline(QWidget):
         self._dragging = False
         self._ticks: list[QLineF] = []
         self._ticks_key = None
+        self._scene_ticks: list[QLineF] = []
+        self._scene_key = None
 
     def set_range(self, start: float, end: float):
         self.start, self.end = start, max(end, start + 1e-6)
@@ -69,6 +71,7 @@ class Timeline(QWidget):
         cuts = list(cuts)
         if cuts != self.scene_cuts:
             self.scene_cuts = cuts
+            self._scene_key = None
             self.update()
 
     # --- geometry ---------------------------------------------------------
@@ -96,6 +99,19 @@ class Timeline(QWidget):
                 lines.append(QLineF(x, bar_top, x, bar_top + 8))
             self._ticks, self._ticks_key = lines, key
         return self._ticks
+
+    def _scene_lines(self, bar_top: float, bar_bot: float) -> list[QLineF]:
+        """Scene cut lines, at most one per 2 px; kept like _tick_lines()."""
+        key = (self.start, self.end, self.width(), bar_top, bar_bot)
+        if self._scene_key != key:
+            lines, last_x = [], -10.0
+            for c in self.scene_cuts:
+                x = self._x(c)
+                if x - last_x >= 2:
+                    lines.append(QLineF(x, bar_top + 1, x, bar_bot - 1))
+                    last_x = x
+            self._scene_ticks, self._scene_key = lines, key
+        return self._scene_ticks
 
     @property
     def scrubbing(self) -> bool:
@@ -205,14 +221,8 @@ class Timeline(QWidget):
 
         # scene cuts: a line across the bar at the first frame of each new scene (one per 2 px)
         if self.scene_cuts:
-            lines, last_x = [], -10.0
-            for c in self.scene_cuts:
-                x = self._x(c)
-                if x - last_x >= 2:
-                    lines.append(QLineF(x, bar_top + 1, x, bar_bot - 1))
-                    last_x = x
             p.setPen(QPen(theme.Q_TL_SCENE, 2))
-            p.drawLines(lines)
+            p.drawLines(self._scene_lines(bar_top, bar_bot))
 
         # in/out markers (hidden in fixed-length mode)
         if not self.selection:

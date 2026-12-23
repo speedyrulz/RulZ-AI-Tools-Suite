@@ -25,7 +25,7 @@ export const TOOL_DEFS = [
   ),
   tool(
     'find_files',
-    'Find files or folders in the project by name. The pattern is a wildcard like "*.js" or plain text found anywhere in the name. Case-insensitive.',
+    'Find files or folders in the project by name. The pattern is a wildcard like "*.js" or plain text found anywhere in the name; one with a "/" (like "src/*.js") is compared with the whole path. Case-insensitive.',
     {
       pattern: { type: 'string', description: 'Name pattern, e.g. "*.py", "main", "*.test.js".' },
       path: { type: 'string', description: 'Folder to search in. Leave out for the whole project.' }

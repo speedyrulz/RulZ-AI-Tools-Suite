@@ -1,0 +1,107 @@
+/* The dashboard (dashboard/index.html) inside the app: the RulZ AI Tools design tokens in place of its own, and
+   only the part of it that the app page shows (data-mqo-page: mix, verify or job). tools-bridge.js sets the
+   attributes; the server adds this file to the page. The format colors (bf16, int8, nvfp4) stay the dashboard's. */
+
+:root[data-mqo] {
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-head: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Cascadia Code", "Cascadia Mono", Consolas, ui-monospace, monospace;
+}
+
+/* dark: the comfortable-density tokens */
+:root[data-mqo][data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #111114;
+  --surface: #1a1a1e;
+  --surface-subtle: #242429;
+  --surface-hover: #2e2e35;
+  --surface-sticky: rgba(26, 26, 30, 0.94);
+  --text: #f5f5f6;
+  --text-secondary: #d6d6dc;
+  --text-muted: #bcbcc4;
+  --border: #33333b;
+  --border-strong: #6e6e79;
+  --shadow: 0 2px 10px rgba(0, 0, 0, 0.4);
+  --shadow-lg: 0 16px 40px -10px rgba(0, 0, 0, 0.9);
+
+  --accent: #ed000d;
+  --accent-hover: #ff2633;
+  --accent-bg: rgba(237, 0, 13, 0.13);
+  --accent-border: #6b1418;
+  --accent-contrast: #ffffff;
+  --focus-ring: #ff6b72;
+
+  --good: #4ade80;
+  --good-bg: #143a24;
+  --good-border: #24663f;
+  --warn: #fbbf24;
+  --warn-bg: #3a2a05;
+  --warn-border: #7a5a10;
+  --bad: #ff5a5f;
+  --bad-bg: #3a0c0f;
+  --bad-border: #6b1418;
+  --err-bar: #ff8a8e;
+}
+
+:root[data-mqo][data-theme="light"] {
+  color-scheme: light;
+  --bg: #ffffff;
+  --surface: #f5f5f7;
+  --surface-subtle: #ebebef;
+  --surface-hover: #e2e2e7;
+  --surface-sticky: rgba(245, 245, 247, 0.94);
+  --text: #111114;
+  --text-secondary: #2a2a30;
+  --text-muted: #5f6068;
+  --border: #d9d9de;
+  --border-strong: #c4c4cb;
+
+  --accent: #ed000d;
+  --accent-hover: #c8000b;
+  --accent-bg: rgba(237, 0, 13, 0.08);
+  --accent-border: #f5b8bb;
+  --accent-contrast: #ffffff;
+  --focus-ring: #c8000b;
+
+  --good: #15803d;
+  --good-bg: #dcf5e4;
+  --good-border: #86d1a3;
+  --warn: #a16207;
+  --warn-bg: #fdf1d0;
+  --warn-border: #e2c16f;
+  --bad: #d4161c;
+  --bad-bg: #fdecec;
+  --bad-border: #f5b8bb;
+  --err-bar: #b4000a;
+}
+
+/* The app has its own title, theme switch and page list. */
+:root[data-mqo] .brand-title,
+:root[data-mqo] label[for="theme-select"],
+:root[data-mqo] #theme-select { display: none !important; }
+:root[data-mqo] .header-bar { justify-content: flex-end; }
+
+/* Mix: the report, the summary and the Optimize and Layers tabs. */
+:root[data-mqo-page="mix"] #tab-btn-verify,
+:root[data-mqo-page="mix"] #tab-btn-job { display: none !important; }
+
+/* Verify and Job builder: just their panel. */
+:root[data-mqo-page="verify"] #example-banner,
+:root[data-mqo-page="verify"] #report-warnings,
+:root[data-mqo-page="verify"] .top-header,
+:root[data-mqo-page="verify"] .sticky-summary,
+:root[data-mqo-page="verify"] #tabs-nav-root,
+:root[data-mqo-page="job"] #example-banner,
+:root[data-mqo-page="job"] #report-warnings,
+:root[data-mqo-page="job"] .top-header,
+:root[data-mqo-page="job"] .sticky-summary,
+:root[data-mqo-page="job"] #tabs-nav-root { display: none !important; }
+
+/* What the bridge adds. */
+.mqo-host-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+.mqo-host-note { font-size: 12px; color: var(--text-muted); }
+.mqo-host-note.bad { color: var(--bad); }
+.mqo-host-note.good { color: var(--good); }
+
+/* The app runs the job itself (Save job.json, then Run this job). */
+:root[data-mqo] .cli-box { display: none !important; }

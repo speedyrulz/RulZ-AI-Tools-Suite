@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
-  canDestroy, changedCount, DESTROY_START, destroyBody, destroyReducer, destroyWhyNot, errorText, eventText, fitBadge, groupFilters, instanceMenu, isLocalOnlyError,
+  canDestroy, changedCount, DESTROY_START, destroyBody, destroyReducer, destroyWhyNot, errorText, eventText, fitBadge, groupFilters, instanceMenu, isLocalOnlyError, leftover, removeLabel,
   isRunGoing, LOCAL_REASON, localGate, marginMark, mergeEvents, needsText, newStartKey, orderOffers, overlayFleet, PressKeys, pressNote, pressOutcome, rebootAsk,
   applyOverrides, chainedPoll, releasedRemoved, removedExpired, REMOVED_HOLD_MS, REMOVED_MAX, placeholderInstance, settledPending, STARTING_GIVE_UP_MS, rentGate, rentLockAfter, isRentOpen, RENT_SENDING, RENT_UNSETTLED, runIdFor, runLine, spendNotes, START_KEY_RE, stateLook, updateLines, updateNeedsDiscard, watchText, downloadRows
 } from './gpusModel'
@@ -64,6 +64,31 @@ describe('local-only', () => {
     expect(m.find((x) => x.id === 'reboot')).toMatchObject({ disabled: true, note: 'It is not in the Fleet.' })
     expect(m.find((x) => x.id === 'start')).toMatchObject({ disabled: true, note: 'Only a stopped instance can start.' })
     expect(m.map((x) => x.id)).toEqual(['stop', 'start', 'reboot', 'update', 'render', 'favorite', 'ignore', 'fleet_remove', 'destroy'])
+  })
+
+  it('calls taking a card the account no longer has off the Fleet "Remove from this list"', () => {
+    const gone = inst({ on_account: false, left_account: true, up: false, status: 'not on the account', actions: { ...inst().actions, stop: false, destroy: false } })
+    expect(leftover(gone)).toBe(true)
+    expect(removeLabel(gone)).toBe('Remove from this list')
+    expect(instanceMenu(gone, true, null).find((x) => x.id === 'fleet_remove')).toMatchObject({ label: 'Remove from this list', disabled: false })
+    // on the account, not in the Fleet, or the server does not allow it: the usual name, and no leftover card
+    expect(leftover(inst())).toBe(false)
+    expect(instanceMenu(inst(), true, null).find((x) => x.id === 'fleet_remove')).toMatchObject({ label: 'Remove from the Fleet', disabled: false })
+    expect(leftover(inst({ on_account: false, in_fleet: false, fleet: null }))).toBe(false)
+    expect(leftover(inst({ on_account: false, actions: { ...inst().actions, remove_from_fleet: false } }))).toBe(false)
+    expect(leftover(inst({ on_account: false, left_account: true, placeholder: true }))).toBe(false)
+    expect(leftover(inst({ on_account: false, left_account: true, in_fleet: false, fleet: null }))).toBe(false)
+    expect(leftover(inst({ on_account: false, left_account: true, actions: { ...inst().actions, remove_from_fleet: false } }))).toBe(false)
+  })
+
+  it('keeps the usual name while the account list cannot be believed (no key, no read yet, a failed read, a new rental)', () => {
+    // missing from the list, but the server does not say it has left: it may be alive, so no "nothing changes there"
+    for (const left of [false, undefined]) {
+      const unsure = inst({ on_account: false, left_account: left, up: false, status: 'not on the account', actions: { ...inst().actions, stop: false, destroy: false } })
+      expect(leftover(unsure)).toBe(false)
+      expect(removeLabel(unsure)).toBe('Remove from the Fleet')
+      expect(instanceMenu(unsure, true, null).find((x) => x.id === 'fleet_remove')).toMatchObject({ label: 'Remove from the Fleet', disabled: false })
+    }
   })
 
   it('greys the update entry while an update goes', () => {

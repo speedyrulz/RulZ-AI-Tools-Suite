@@ -11,7 +11,7 @@ from PySide6.QtCore import QLockFile, QTimer
 from PySide6.QtNetwork import QLocalSocket
 from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 
-from . import APP_NAME, __version__, control, pipename
+from . import APP_NAME, __version__, background_mode, control, pipename
 from .ipc import ControlServer
 from .model import ConfigStore
 from .winjob import JobObject
@@ -174,7 +174,8 @@ def main(argv: list[str] | None = None) -> int:
         pass
     lock = QLockFile(str(config_path.with_name(config_path.name + ".lock")))
     lock.setStaleLockTime(0)
-    if not _take_lock(lock, server_name, quiet=quiet, log_folder=config_path.parent):
+    # A second launcher started by an agent (background mode) never asks the running one to show itself.
+    if not _take_lock(lock, server_name, quiet=quiet or background_mode(), log_folder=config_path.parent):
         return 0
 
     _install_crash_log(config_path.parent)
@@ -200,6 +201,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.minimized:
         _start_minimized(window)
+    elif background_mode():
+        window.showMinimized()   # on the taskbar, nothing in front of the user's work
     else:
         window.show()
         QTimer.singleShot(0, window.raise_)

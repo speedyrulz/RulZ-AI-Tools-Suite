@@ -282,7 +282,7 @@ export function Segmented<T extends string>({
   label
 }: {
   value: T
-  options: { value: T; label: string; icon?: ReactNode }[]
+  options: { value: T; label: string; icon?: ReactNode; disabled?: boolean; title?: string }[]
   onChange: (v: T) => void
   label: string
 }) {
@@ -291,7 +291,11 @@ export function Segmented<T extends string>({
       role="radiogroup"
       aria-label={label}
       className="inline-flex gap-1 rounded-lg border border-border bg-panel p-1"
-      onKeyDown={(e) => radioGroupKeys(e, (i) => onChange(options[i].value))}
+      onKeyDown={(e) =>
+        radioGroupKeys(e, (i) => {
+          if (!options[i].disabled) onChange(options[i].value)
+        })
+      }
     >
       {options.map((o, i) => (
         <button
@@ -299,14 +303,19 @@ export function Segmented<T extends string>({
           type="button"
           role="radio"
           aria-checked={value === o.value}
+          aria-disabled={o.disabled || undefined}
+          title={o.title}
           tabIndex={radioTabIndex(
             options.map((x) => x.value === value),
             i
           )}
-          onClick={() => onChange(o.value)}
+          onClick={() => {
+            if (!o.disabled) onChange(o.value)
+          }}
           className={cn(
             'inline-flex h-8 items-center gap-1.5 rounded-md px-4 text-[13px] font-medium transition-colors',
-            value === o.value ? 'bg-panel-2 text-text shadow-[inset_0_0_0_1px_var(--border-strong)]' : 'text-muted hover:text-text'
+            value === o.value ? 'bg-panel-2 text-text shadow-[inset_0_0_0_1px_var(--border-strong)]' : 'text-muted hover:text-text',
+            o.disabled && 'cursor-not-allowed opacity-40 hover:text-muted'
           )}
         >
           {o.icon}
@@ -318,20 +327,23 @@ export function Segmented<T extends string>({
 }
 
 /** Cancel button of a running job. After the first press it shows "Cancelling" and stays off until the job leaves its running
- *  state (the button is then removed by its parent) or the request fails (`onCancel` resolves false). */
-export function CancelButton({ onCancel }: { onCancel: () => Promise<boolean> }) {
-  const [cancelling, setCancelling] = useState(false)
+ *  state (the button is then removed by its parent), the request fails (`onCancel` resolves false), or `failures` (how many
+ *  accepted cancels did not reach the job) goes up. */
+export function CancelButton({ onCancel, failures = 0 }: { onCancel: () => Promise<boolean>; failures?: number }) {
+  /** The value of `failures` at the last press; null: not pressed. */
+  const [pressedAt, setPressedAt] = useState<number | null>(null)
+  const cancelling = pressedAt === failures
   return (
     <Button
       size="sm"
       variant="danger"
       disabled={cancelling}
       onClick={() => {
-        setCancelling(true)
+        setPressedAt(failures)
         // A failed request has already shown its error; the button is usable again.
         void onCancel().then(
-          (ok) => !ok && setCancelling(false),
-          () => setCancelling(false)
+          (ok) => !ok && setPressedAt(null),
+          () => setPressedAt(null)
         )
       }}
     >
@@ -415,6 +427,10 @@ export function Badge({
     </span>
   )
 }
+
+/** The look of a plain <select>. */
+export const SELECT_CLASS =
+  'h-9 w-full rounded-lg border border-border bg-panel px-3 text-[13px] focus:border-accent disabled:cursor-not-allowed disabled:opacity-45'
 
 export type StatusTone = 'ok' | 'warn' | 'danger' | 'idle'
 

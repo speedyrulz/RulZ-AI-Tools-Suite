@@ -1,0 +1,345 @@
+# Ideogram 4.6: character LoRA starting recipe (thin evidence: the model came out on 2026-12-09).
+# Public file: no handles, no personal details, no dataset names. Shared sources are in general.yaml.
+id: ideogram46
+name: Ideogram 4.6
+kind: image
+updated: 2026-12-19
+summary: >-
+  Ideogram 4.6 is the Ideogram 4 backbone with a reference-picture path, more distilled than 4.0. Its character
+  recipe is not Ideogram 4's: the best community real-person runs trained a rank-128 LoRA with plain AdamW at 1e-5 at
+  1024 px only and were "dead on" at 5,000-7,000 steps without overbaking, as Ideogram's own LoRA guide suggests, while
+  AdamW8bit at the usual 1e-4 burnt and distorted a face quickly and 512 px was called terrible. Tattoos and marks may
+  need prompting even when the face is right. These are a few days of community reports, not measured in RulZ AI
+  Trainer.
+model_preset: Ideogram-4.6
+model_path: ideogram-ai/Ideogram-4.6-dev
+facts:
+  - text: "Rank 128 is what the working character runs used: two real-person runs (rank 128, plain AdamW 1e-5, 1024 px) were 'dead on' at 6,500-7,000 steps, and a synthetic character reached a 100% face match on rank 128. Ideogram's own guide trains rank 128-256. Rank 32-64 (with other settings changed too) gave about 40% likeness for one user. A rank-128 file is about 0.8 GB. Community reports, not measured here."
+    confidence: CONF
+    sources: [atk_ideo46_char_2026_12, bano_ideo46_2026_12, web_ideo46_recipe_2026_12]
+  - text: "Learning rate: AdamW8bit at the usual LoRA rate of 1e-4 was 'way too brutal' and burnt or distorted the character very quickly; plain AdamW at 1e-5 trained the best real-person LoRA with no overbaking at 5,000-7,000 steps. The run changed rank, optimizer, rate, EMA, weight decay, dropout and resolution at once, so the exact rate is provisional. Community report, not measured here."
+    confidence: REP
+    sources: [atk_ideo46_char_2026_12, web_ideo46_recipe_2026_12]
+  - text: "Automagic v3 also finished faces: started at 1e-4 with sigmoid or weighted timesteps it gave fantastic likeness with no overbake at 5,000 steps for one user, and a synthetic character reached 80% or more face matches on held-out prompts at 1,000-2,000 steps (automagic v3 at a high start, minimum rate 1e-4, rank 128, mixed 512/768/1024). A concept LoRA on automagic v3 with mixed buckets overbaked past 11,000 steps. Community reports, not measured here."
+    confidence: REP
+    sources: [atk_ideo46_char_2026_12]
+  - text: "Resolution: 1024 px. 512 px was 'terrible' and only decent at 1024 for one user ('falls apart like crackers' at low resolution), the two 'dead on' real-person runs trained 1024 only, and mixed 512/768/1024 still reached 80%+ face matches on a clean synthetic set. One LoKr character at 512 worked in another trainer. Community reports, not measured here."
+    confidence: CONF
+    sources: [atk_ideo46_char_2026_12, bano_ideo46_2026_12]
+  - text: "Ideogram's LoRA guide (as relayed in the community, December 2026) for a character: AdamW (not 8-bit), 1e-5, rank 128-256, logit-normal timesteps, EMA 0.99, weight decay 0, caption dropout 0.1, 1024 px; for a concept or action automagic at 1e-4. RulZ AI Trainer's 'reference' timesteps are that logit-normal (mean 1 shifted by picture size, std 1); AI Toolkit has no logit-normal, so community runs used weighted/balanced, shift or linear instead. RulZ AI Trainer keeps its own EMA 0.98 and weight decay."
+    confidence: DOC
+    sources: [web_ideo46_recipe_2026_12, doc_trainer_ideo46_2026_12, atk_ideo46_char_2026_12]
+  - text: "Tattoos: Ideogram 4.0 baked an uncaptioned tattoo in at 100%; on 4.6 the best real-person LoRA showed it only about half the time unprompted (near-perfect when prompted), and still had not baked it in at 7,000 steps. Prompt for marks, or try more steps. Community report, not measured here."
+    confidence: REP
+    sources: [atk_ideo46_char_2026_12]
+  - text: "Several users failed at first: the default AI Toolkit 4.6 config 'barely moved' likeness at 2,000 steps; rank 32/64, LoKr 4, AdamW and high-rate automagic all stayed near 40% for one user; heads came out badly distorted for another until automagic at a very low rate; a 1,000-step run looked washed out. Real, messy photo sets trained worse than a clean synthetic set. Community reports, not measured here."
+    confidence: CONF
+    sources: [atk_ideo46_char_2026_12, bano_ideo46_2026_12]
+  - text: "Training adapter: RulZ AI Trainer trains with Fizgig's Ideogram 4.6 adapter by default (on while training, off for samples and probes, never in the saved LoRA). Fizgig's test on 24 photos of one person: close-up likeness 81.8 with it against 71.4 without at epoch 20, skin keeping its texture; the two met by epoch 70. AI Toolkit trains with ostris' adapter; one user notes Ideogram's own script trains without one (it trains with CFG and more steps). Not compared in RulZ AI Trainer."
+    confidence: DOC
+    sources: [doc_trainer_ideo46_2026_12, web_fizgig_ideo46_2026_12, bano_ideo46_2026_12]
+  - text: "Captions: 4.6 reads plain prompts, so RulZ AI Trainer sends a plain .txt caption as written (not wrapped in JSON as for Ideogram 4); a same-name .json caption wins. Ideogram's guide says JSON captions train best; one user wondered whether JSON would have baked the tattoos in. Not compared here."
+    confidence: DOC
+    sources: [doc_trainer_ideo46_2026_12, atk_ideo46_char_2026_12]
+  - text: "Memory: int8 ConvRot (9.6 GB) is the default and trains on one 16 GB card; bf16 is 18.6 GB; the trainer picks bf16 from 30 GB, int8 from 15 GB, else NVFP4. The text encoder is Ideogram 4's Qwen3-VL-8B (int8 9.4 GB, bf16 17.5 GB). Plain AdamW keeps two full-precision states for a rank-128 LoRA, so the wizard uses AdamW8bit under 22 GB."
+    confidence: DOC
+    sources: [doc_trainer_ideo46_2026_12]
+  - text: "Full fine-tune: one 4.6 full fine-tune ran on a 32 GB card in bf16 with AI Toolkit's Adafactor, which silently left the bf16 weights unchanged without stochastic rounding (fixed by the AI Toolkit author the same day); no result was posted. RulZ AI Trainer's 4.6 full fine-tune is untested and keeps the training adapter on. One user called 4.6 'hella distilled, surprised it trains at all'. Community reports, not measured here."
+    confidence: REP
+    sources: [atk_ideo46_ft_2026_12, doc_trainer_ideo46_2026_12]
+base:
+  network_type:
+    value: lora
+    why: "Every working 4.6 character run posted used a LoRA (rank 128); one LoKr character at 512 worked in another trainer, and LoKr 4 stayed near 40% for one user."
+    confidence: REP
+    sources: [atk_ideo46_char_2026_12, bano_ideo46_2026_12]
+  lora_rank:
+    value: 128
+    why: "Three trainers' characters used rank 128 (two 'dead on' real-person runs at 6,500-7,000 steps, one synthetic 100% face match); Ideogram's guide trains 128-256; rank 32-64 got about 40% for one user with other changes. The trainer's wizard (4.147.0) sets 128. A file of about 0.8 GB."
+    confidence: CONF
+    sources: [atk_ideo46_char_2026_12, bano_ideo46_2026_12, web_ideo46_recipe_2026_12, doc_trainer_ideo46_2026_12]
+  lora_alpha:
+    value: 128.0
+    why: "Alpha equals rank, as the wizard sets (the scale stays at 1)."
+    confidence: DOC
+    sources: [doc_trainer_ideo46_2026_12]
+  optimizer:
+    value: adamw
+    why: "Plain AdamW (not 8-bit) as Ideogram's character recipe and the best real-person run; the wizard uses AdamW8bit on a card under 22 GB. Automagic v3 at a 1e-4 start also finished faces for two users."
+    confidence: REP
+    sources: [atk_ideo46_char_2026_12, web_ideo46_recipe_2026_12, doc_trainer_ideo46_2026_12]
+  learning_rate:
+    value: 1.0e-5
+    why: "AdamW8bit at 1e-4 burnt and distorted a character very quickly; AdamW at 1e-5 trained the best real-person LoRA with no overbaking at 5,000-7,000 steps, as Ideogram's guide. Provisional: that run changed several settings at once."
+    confidence: REP
+    sources: [atk_ideo46_char_2026_12, web_ideo46_recipe_2026_12, doc_trainer_ideo46_2026_12]
+  lr_scheduler:
+    value: constant
+    why: "Constant is the trainer's default; no schedule was compared on 4.6."
+    confidence: DOC
+    sources: [doc_trainer_ideo46_2026_12]
+  timestep_sampling:
+    value: reference
+    why: "Ideogram's official 4.6 distribution (logit-normal, mean 1 shifted by picture size, std 1), the wizard's pick. Community runs used weighted/balanced, shift or linear because AI Toolkit lacks logit-normal; none was compared."
+    confidence: DOC
+    sources: [doc_trainer_ideo46_2026_12, web_ideo46_recipe_2026_12, atk_ideo46_char_2026_12]
+  batch_size:
+    value: 1
+    why: "Batch 1 is the wizard's value and every community 4.6 run's; Ideogram's own recipe uses batch 48 on 8 GPUs, which one card cannot do."
+    confidence: DOC
+    sources: [doc_trainer_ideo46_2026_12]
+  resolutions:
+    value: [1.0]
+    why: "1024 px only, as the two 'dead on' real-person runs and Ideogram's guide; 512 was called terrible. Mixed 512/768/1024 also reached 80%+ face matches on a clean synthetic set."
+    confidence: CONF
+    sources: [atk_ideo46_char_2026_12, bano_ideo46_2026_12, web_ideo46_recipe_2026_12]
+  training_adapter:
+    value: auto
+    why: "Fizgig's 4.6 adapter (the trainer's default since 4.83.0): 81.8 against 71.4 close-up likeness at epoch 20 in Fizgig's test, meeting by epoch 70; on while training, never in the saved LoRA. Not compared in RulZ AI Trainer."
+    confidence: DOC
+    sources: [doc_trainer_ideo46_2026_12, web_fizgig_ideo46_2026_12]
+  lora_ema:
+    value: 0.98
+    why: "Both sides: the trainer's 0.98 was measured by Fizgig (5 likeness points over no average, half the swing between checkpoints) on other models; Ideogram's guide and the best real-person 4.6 run used 0.99."
+    confidence: DISP
+    sources: [doc_trainer_3_28, web_ideo46_recipe_2026_12, atk_ideo46_char_2026_12]
+    race_sides:
+      - name: ema0.99
+        why: "Ideogram's guide and the best real-person 4.6 run used EMA 0.99."
+        sources: [web_ideo46_recipe_2026_12, atk_ideo46_char_2026_12]
+        set:
+          lora_ema: {value: 0.99}
+  isolation:
+    value: false
+    why: "No 4.6 report used DOP; on Ideogram 4 it was disputed and costs about twice the time."
+    confidence: GUESS
+    sources: [atk_dop_reg_2026_08]
+  turbo_lora:
+    value: ""
+    why: "There is no turbo LoRA for 4.6."
+    confidence: DOC
+    sources: [doc_trainer_ideo46_2026_12]
+  sample_steps:
+    value: 12
+    why: "Previews render 12 steps at CFG 1, how Ideogram samples 4.6 (its V4_6_TURBO_12 preset)."
+    confidence: DOC
+    sources: [doc_trainer_ideo46_2026_12]
+  sample_cfg:
+    value: 1.0
+    why: "CFG 1: one pass per step, no unconditional model."
+    confidence: DOC
+    sources: [doc_trainer_ideo46_2026_12]
+  probe_steps:
+    value: 12
+    why: "Probes sample as the previews do."
+    confidence: DOC
+    sources: [doc_trainer_ideo46_2026_12]
+  probe_cfg:
+    value: 1.0
+    why: "As the samples."
+    confidence: DOC
+    sources: [doc_trainer_ideo46_2026_12]
+  probe_seeds:
+    value: 4
+    why: "A single probe swings about 10 points between seeds; four seeds give a curve you can read."
+    confidence: MEAS
+    sources: [meas_region_2026_11, meas_krea_race_2026_11]
+  likeness_framing:
+    value: true
+    why: "Counts a body render with no body as zero so best-checkpoint tracking is not fooled by lost framing."
+    confidence: MEAS
+    sources: [meas_region_2026_11]
+  copy_check:
+    value: "on"
+    why: "Logs the copy score with the probes so a memorised checkpoint shows."
+    confidence: MEAS
+    sources: [meas_krea_race_2026_11]
+steps:
+  epochs: 150
+  min: 4000
+  max: 7000
+  round_to: 50
+  why: "The wizard's about 150 epochs, clamped to 4,000-7,000: the real-person runs were 'dead on' at 6,500-7,000 steps with no overbaking at 5,000, while a clean synthetic set hit at 1,000-2,000 and the likeness probes can stop a run early. Crops count as images here, so a 30-photo set with face crops reaches the 7,000 cap."
+  confidence: CONF
+  sources: [atk_ideo46_char_2026_12, bano_ideo46_2026_12, doc_trainer_ideo46_2026_12]
+adjust:
+  - id: vram_under_22
+    when: {vram_max_gb: 21.9}
+    set:
+      optimizer: {value: adamw8bit, why: "Plain AdamW's two full-precision states for a rank-128 LoRA do not fit beside the model under 22 GB; the wizard switches to AdamW8bit at the same 1e-5 (8-bit at 1e-4 was what burnt, not 8-bit itself).", confidence: DOC, sources: [doc_trainer_ideo46_2026_12]}
+    note: "int8 ConvRot is the default and trains on one 16 GB card; the trainer makes NVFP4 on load below 15 GB."
+  - id: small_dataset
+    when: {images_min: 15, images_max: 40}
+    set:
+      holdout_images: {value: 3, why: "Three held-out photos let the sweeps show where the subject stops being learned (measured on a Qwen-Image 2.1 fine-tune; never run on Ideogram 4.6).", confidence: MEAS, sources: [meas_region_2026_11]}
+      region_sweep_every: {value: 4, why: "A sweep every 4 epochs costs little on a small set.", confidence: MEAS, sources: [meas_region_2026_11]}
+  - id: large_dataset
+    when: {images_min: 80}
+    set:
+      holdout_images: {value: 8, why: "Up to a fifth of the set may be held out; eight photos give a steadier held-out curve.", confidence: MEAS, sources: [meas_region_2026_11]}
+      region_sweep_every: {value: 4, why: "As for the small set.", confidence: MEAS, sources: [meas_region_2026_11]}
+    note: "The 7,000-step cap gives under 90 steps per image above 80 images; one 60-photo character showed strong likeness at 1,800-2,000 steps."
+  - id: goal_quick
+    when: {goal: quick}
+    set:
+      probe_seeds: {value: 2, why: "A first test needs a rough read only.", confidence: GUESS, sources: []}
+    note: "At 1e-5 a quick test shows little: a default 2,000-step run 'barely moved' for one user. Judge the direction, not the likeness."
+  - id: goal_likeness
+    when: {goal: likeness}
+    set:
+      probe_seeds: {value: 6, why: "More probe seeds make the best checkpoint reliable.", confidence: MEAS, sources: [meas_krea_race_2026_11]}
+  - id: focus_face
+    when: {focus: face}
+    set:
+      crop_augment: {value: face, why: "Close-ups teach the face's detail; bust crops would mostly teach the build.", confidence: DOC, sources: [doc_trainer_3_28]}
+      face_weight: {value: 1.0, why: "A face-only run scores the face alone.", confidence: DOC, sources: [doc_trainer_3_28]}
+      body_weight: {value: 0.0, why: "A face-only run scores the face alone.", confidence: DOC, sources: [doc_trainer_3_28]}
+  - id: focus_face_body
+    when: {focus: face_body}
+    set:
+      crop_augment: {value: face+bust, why: "Close-ups for the face and head-and-shoulders crops between them and the whole photos.", confidence: DOC, sources: [doc_trainer_3_28]}
+  - id: low_median_mp
+    when: {median_mp_max: 0.4}
+    set:
+      resolutions: {value: [0.25, 0.5], why: "The photos are under 0.4 MP: training at 1024 only upscales them. 512 alone was called terrible on 4.6, so upscale the photos to about 1 MP first if you can.", confidence: REP, sources: [bano_ideo46_2026_12, doc_trainer_3_28]}
+  - id: no_captions
+    when: {has_captions: false}
+    set:
+      caption_dropout: {value: 0.0, why: "Most images have no caption file, so there is nothing to drop.", confidence: GUESS, sources: []}
+    note: "Caption what varies (clothes, background, light) and leave out permanent traits; 4.6 reads plain captions as written."
+evaluate:
+  strength: "1.0"
+  sampler: "Judge exported checkpoints in ComfyUI (with Ideogram 4.6 support); AI Toolkit's own samples were weaker than ComfyUI's for one user."
+  steps: "12 at CFG 1 (Ideogram's 12-step preset) for previews; Ideogram's inference script defaults to 48 steps at CFG 3 for a final look."
+  cfg: "1 with the 12-step preset; about 3 with 48 steps."
+  notes:
+    - "Check tattoos and marks with and without naming them in the prompt: 4.6 may know them but not show them unprompted."
+    - "Test a messy real photo set on its own merits: a clean synthetic set trained much faster in the reports."
+    - "Compare several checkpoints from 4,000 steps on; the real-person runs were judged between 5,000 and 7,000."
+flaws:
+  - symptom: burned
+    causes:
+      - "the usual LoRA rate: AdamW8bit at 1e-4 burnt and distorted a character very quickly"
+      - "mixed buckets with automagic overbaked a concept LoRA past 11,000 steps"
+    fixes:
+      - set: {learning_rate: {value: 1.0e-5}, optimizer: {value: adamw}}
+        why: "Plain AdamW at 1e-5 had no overbaking at 5,000-7,000 steps in the best real-person run (AdamW8bit at the same rate under 22 GB)."
+        confidence: REP
+        sources: [atk_ideo46_char_2026_12]
+      - set: {learning_rate: {op: mul, value: 0.5}}
+        why: "If it still burns at 1e-5, a lower rate delays it; not tried on 4.6."
+        confidence: GUESS
+        sources: []
+  - symptom: no_likeness
+    causes:
+      - "low rank (32-64) or LoKr 4: about 40% likeness for one user"
+      - "512 px training"
+      - "a run judged too early at 1e-5"
+    fixes:
+      - set: {lora_rank: {value: 128}, lora_alpha: {value: 128.0}, resolutions: {value: [1.0]}}
+        why: "The working 4.6 characters trained rank 128 at 1024 px."
+        confidence: CONF
+        sources: [atk_ideo46_char_2026_12, bano_ideo46_2026_12]
+      - action: "Keep going to 5,000-7,000 steps if the probes are still rising; a default 2,000-step run 'barely moved' for one user."
+        why: "The 'dead on' real-person runs were judged at 6,500-7,000 steps."
+        confidence: REP
+        sources: [atk_ideo46_char_2026_12, bano_ideo46_2026_12]
+      - set: {optimizer: {value: automagic3}, learning_rate: {value: 1.0e-4}}
+        why: "Automagic v3 at a 1e-4 start also gave fantastic likeness at 5,000 steps for one user and 80%+ face matches at 1,000-2,000 on a clean set for another; it adapts its own rate."
+        confidence: REP
+        sources: [atk_ideo46_char_2026_12]
+  - symptom: deformed_bodies
+    causes:
+      - "first heads came out badly distorted at a higher rate"
+    fixes:
+      - set: {learning_rate: {value: 1.0e-5}}
+        why: "A very low rate fixed the distorted heads 'quite a bit' for one user (on automagic); AdamW at 1e-5 is the base recipe."
+        confidence: REP
+        sources: [atk_ideo46_char_2026_12]
+  - symptom: slow_likeness
+    causes:
+      - "tattoos and marks are not baked in: 4.6 showed an uncaptioned tattoo only about half the time unprompted at 7,000 steps"
+    fixes:
+      - action: "Prompt for the tattoo or mark (it rendered near-perfectly when named), or let the run go on to the 7,000-step cap and compare later checkpoints."
+        why: "One real-person run; 4.0 had baked the same tattoo in at 100%."
+        confidence: REP
+        sources: [atk_ideo46_char_2026_12]
+  - symptom: soft_blurry
+    causes:
+      - "low-resolution buckets: 4.6 'falls apart' at 512 px"
+    fixes:
+      - set: {resolutions: {value: [1.0]}}
+        why: "512 was terrible and 1024 decent for one user; the best runs trained 1024 only."
+        confidence: CONF
+        sources: [bano_ideo46_2026_12, atk_ideo46_char_2026_12]
+  - symptom: washed_colors
+    causes:
+      - "an early checkpoint: a 1,000-step character looked washed out"
+    fixes:
+      - action: "Train longer before judging; 4.6 text-to-image can look washed out or 'AI' on its own, so compare with the base model at the same seed."
+        why: "One washed-out 1,000-step run; several users rate 4.6's own photo look below other models."
+        confidence: REP
+        sources: [atk_ideo46_char_2026_12]
+  - symptom: out_of_memory
+    causes:
+      - "plain AdamW's full-precision states for a rank-128 LoRA, or bf16 (18.6 GB) on a card under 30 GB"
+    fixes:
+      - set: {optimizer: {value: adamw8bit}}
+        why: "AdamW8bit at the same 1e-5 is the wizard's pick under 22 GB."
+        confidence: DOC
+        sources: [doc_trainer_ideo46_2026_12]
+      - set: {transformer_quant: {value: int8_convrot}, text_encoder_quant: {value: int8}}
+        why: "int8 is 9.6 GB for the transformer and 9.4 GB for the text encoder; one 16 GB card trains with it."
+        confidence: DOC
+        sources: [doc_trainer_ideo46_2026_12]
+open_questions:
+  - "Is the 1e-5 rate or the rank-128 / 1024-only change what made the best run work? That run changed seven settings at once."
+  - "Plain AdamW at 1e-5 against automagic v3 from 1e-4: both finished faces, never on one set."
+  - "Does 'reference' (Ideogram's logit-normal) beat the weighted/balanced, shift or sigmoid timesteps the community had to use in AI Toolkit?"
+  - "Do JSON captions bake tattoos and marks in where plain captions did not?"
+  - "Fizgig's adapter against ostris' adapter against none for a character; Fizgig's test was 24 photos and met without it by epoch 70."
+  - "Rank 64 as a lighter fallback, and rank 256 (Ideogram's upper end): neither has a character result."
+  - "How these community settings transfer to RulZ AI Trainer: nothing has been run on Ideogram 4.6 here."
+sources:
+  atk_ideo46_char_2026_12:
+    kind: community
+    where: "AI Toolkit Discord #ideogram"
+    date: "2026-12"
+    people: 6
+    url: null
+    note: "Character LoRAs on Ideogram 4.6 in its first days: rank 128, plain AdamW 1e-5, 1024 px only, 'dead on' at 7,000 with no overbaking; AdamW8bit 1e-4 'way too brutal'; automagic v3 from 1e-4 also good; a synthetic set at 80-100% face match after 1,000-2,000 steps; tattoos only when prompted; several failed first runs."
+  bano_ideo46_2026_12:
+    kind: community
+    where: "banodoco Discord #ideogram"
+    date: "2026-12"
+    people: 4
+    url: null
+    note: "6,500 steps, rank 128, AdamW, 1024: 'dead on'; 512 terrible and 4.6 falls apart at low resolution; a LoKr character at 512 worked in another trainer; the official script trains with CFG and 48 steps, so an adapter is not strictly needed; a Fizgig 4.6 adapter exists."
+  atk_ideo46_ft_2026_12:
+    kind: community
+    where: "AI Toolkit Discord #ideogram and banodoco Discord #ideogram"
+    date: "2026-12"
+    people: 2
+    url: null
+    note: "A full 4.6 fine-tune on a 32 GB card in bf16: AI Toolkit's Adafactor did not update bf16 weights without stochastic rounding (fixed the same day); no result. 4.6 called heavily distilled."
+  web_ideo46_recipe_2026_12:
+    kind: official
+    where: "Ideogram 4.6 repository LoRA training example, as relayed in AI Toolkit Discord #ideogram"
+    date: "2026-12"
+    people: null
+    url: https://github.com/ideogram-oss/ideogram4.6/tree/main/examples/lora_training
+    note: "Character: AdamW (not 8-bit), 1e-5, rank 128-256, logit-normal, EMA 0.99, weight decay 0, caption dropout 0.1, 1024 px; concept: automagic 1e-4. Read through community summaries, not checked here."
+  web_fizgig_ideo46_2026_12:
+    kind: web
+    where: "Fizgig (shootthesound/Fizgig) Ideogram 4.6 training adapter"
+    date: "2026-12"
+    people: 1
+    url: https://huggingface.co/ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter
+    note: "85 MB adapter; 24 photos of one person: close-up likeness 81.8 with it against 71.4 without at epoch 20, met by epoch 70."
+  doc_trainer_ideo46_2026_12:
+    kind: official
+    where: "RulZ AI Trainer Ideogram 4.6 help page and character wizard (4.147.0)"
+    date: "2026-12"
+    people: null
+    url: null
+    note: "Character set-up: rank 128 / alpha 128, plain AdamW 1e-5 (AdamW8bit under 22 GB), reference timesteps, 1024 px, batch 1, 4,000-7,000 steps (about 150 epochs), training adapter auto; previews 12 steps at CFG 1; memory figures and caption handling."

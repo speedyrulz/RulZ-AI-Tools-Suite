@@ -195,6 +195,8 @@ export async function searchRepos(deps: HubDeps, raw: unknown): Promise<Discover
 export interface RepoInfo {
   /** The commit the newest revision points at; null when the Hub did not say. */
   sha: string | null
+  /** ISO date of the last change, when the Hub said. */
+  lastModified: string | null
   gated: boolean
   private: boolean
 }
@@ -204,7 +206,8 @@ const encodePath = (p: string): string => p.split('/').map(encodeURIComponent).j
 export async function repoInfo(deps: HubDeps, repo: string): Promise<RepoInfo> {
   const { body } = await hubJson<Record<string, unknown>>(deps, `${HF_ORIGIN}/api/models/${encodePath(repo)}`)
   const sha = typeof body.sha === 'string' && /^[0-9a-f]{40}$/.test(body.sha) ? body.sha : null
-  return { sha, gated: !!body.gated, private: body.private === true }
+  const lastModified = typeof body.lastModified === 'string' && body.lastModified.length <= 40 ? body.lastModified : null
+  return { sha, lastModified, gated: !!body.gated, private: body.private === true }
 }
 
 export interface RepoFile {

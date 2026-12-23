@@ -22,6 +22,18 @@ extraResources:
   # pdf.js character maps: read from disk when a PDF needs them (Chinese, Japanese and Korean text).
   - from: node_modules/pdfjs-dist/cmaps
     to: pdfjs-cmaps
+  # Python tool (0.78.0): the sandbox runner and Pyodide (Python compiled to WebAssembly, MPL-2.0).
+  - from: resources/python-sandbox
+    to: python-sandbox
+  - from: node_modules/pyodide
+    to: python-sandbox/pyodide
+    filter:
+      - pyodide.js
+      - pyodide.asm.mjs
+      - pyodide.asm.wasm
+      - python_stdlib.zip
+      - pyodide-lock.json
+      - package.json
 win:
   icon: build/icon.ico
   target:

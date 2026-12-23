@@ -28,21 +28,26 @@ static class ImageGridTests
         try
         {
             ExportLabelSpace();
+            BackgroundSwitch();
             var files = MakeImages(dir, 7, 600, 400);
             Loading(dir, files);
             Saving(dir, files);
             Previews(files);
             BackgroundThreads(files);
             FindingImages(dir, files);
+            RelativePaths(dir, files);
+            IconFiles(dir);
             SavingKeepsOtherFiles(dir, files);
             MissingFiles(dir, files);
             Compositing(dir);
+            LoadingAhead(dir, files);
             Formats();
             Framework();
             StoppingASave(dir, files);
             PreparingASave(dir, files);
             SourceImageAsTarget(dir, files);
             SettingsFile(dir);
+            MemoryAfterASave(dir, files);
             WindowTests.Run(dir, files, Check); // last: it creates the WPF Application
         }
         finally
@@ -51,6 +56,15 @@ static class ImageGridTests
         }
         Console.WriteLine(failures == 0 ? "All Image Grid tests passed." : failures + " Image Grid test(s) failed.");
         return failures == 0 ? 0 : 1;
+    }
+
+    // RULZ_BACKGROUND is on for 1, true, yes and on (any case, spaces ignored) and off for everything else.
+    static void BackgroundSwitch()
+    {
+        foreach (var on in new[] { "1", "true", "TRUE", " yes ", "On" })
+            Check(BackgroundMode.Parse(on), "RULZ_BACKGROUND '" + on + "' is on");
+        foreach (var off in new[] { null, "", "0", "false", "no", "off", "2", "maybe" })
+            Check(!BackgroundMode.Parse(off), "RULZ_BACKGROUND '" + off + "' is off");
     }
 
     static List<string> MakeImages(string dir, int n, int w, int h)
@@ -169,6 +183,18 @@ static class ImageGridTests
         Check(fromThumbs.PixelWidth == fromDisk.PixelWidth && fromThumbs.PixelHeight == fromDisk.PixelHeight,
             "a preview drawn from the in-memory previews has the same size");
 
+        // An image no bigger than its in-memory preview is never read again for the preview, even where it is enlarged.
+        string small = Solid(Path.GetDirectoryName(files[0]), "small.png", 100, 100, Colors.Red);
+        string large = Solid(Path.GetDirectoryName(files[0]), "large.png", 400, 400, Colors.Green);
+        var two = new[] { small, large }.Select(ImageLoader.ReadInfo).ToList();
+        Solid(Path.GetDirectoryName(files[0]), "small.png", 100, 100, Colors.Blue); // shows whether the file is read again
+        var px = new byte[4];
+        Renderer.Render(new GridSettings { Columns = 2, Padding = 0, ShowColLabels = false, ShowRowLabels = false }, two, 1, false, null, useThumbs: true)
+            .CopyPixels(new Int32Rect(200, 200, 1, 1), px, 4, 0);
+        Check(px[2] == 255 && px[0] == 0, "an enlarged small image in the preview comes from memory, not from its file");
+        File.Delete(small);
+        File.Delete(large);
+
         var cts = new CancellationTokenSource();
         cts.Cancel();
         bool cancelled = false;
@@ -215,6 +241,66 @@ static class ImageGridTests
             "a folder adds its own images in name order, then the loose files: " + string.Join(", ", names));
         Check(found.failed.Count == 1 && found.failed[0].Contains("gone.jpg"), "a path that can't be found is reported, the rest still added");
         Directory.Delete(folder, true);
+    }
+
+    // Paths given on the command line can be relative. A file dialog changes the working folder, so they are kept in full:
+    // otherwise the export can't find the image, or doesn't notice it is about to be saved over.
+    static void RelativePaths(string dir, List<string> files)
+    {
+        string folder = Path.Combine(dir, "relative"), old = Environment.CurrentDirectory;
+        Directory.CreateDirectory(folder);
+        File.Copy(files[0], Path.Combine(folder, "r.jpg"));
+        try
+        {
+            Environment.CurrentDirectory = dir;
+            var found = ImageLoader.FindImages(new[] { Path.Combine("relative", "r.jpg"), "relative" }).files;
+            Check(found.Count == 2 && found.All(f => string.Equals(f, Path.Combine(folder, "r.jpg"), StringComparison.OrdinalIgnoreCase)),
+                "relative files and folders are added by their full path: " + string.Join(", ", found));
+        }
+        finally { Environment.CurrentDirectory = old; }
+        Directory.Delete(folder, true);
+    }
+
+    // An icon file holds one picture in several sizes, often the smallest first: the largest is the one to show.
+    static void IconFiles(string dir)
+    {
+        // One size, the classic way: a bitmap header (twice the height, for the mask), 32-bit pixels, an empty mask.
+        byte[] Entry(int side, Color c)
+        {
+            using (var ms = new MemoryStream())
+            using (var w = new BinaryWriter(ms))
+            {
+                w.Write(40); w.Write(side); w.Write(side * 2); w.Write((short)1); w.Write((short)32);
+                for (int i = 0; i < 6; i++) w.Write(0);
+                for (int i = 0; i < side * side; i++) { w.Write(c.B); w.Write(c.G); w.Write(c.R); w.Write((byte)255); }
+                w.Write(new byte[(side + 31) / 32 * 4 * side]);
+                w.Flush();
+                return ms.ToArray();
+            }
+        }
+        byte[] small = Entry(16, Colors.Red), large = Entry(64, Colors.Blue);
+        string path = Path.Combine(dir, "two.ico");
+        using (var w = new BinaryWriter(File.Create(path)))
+        {
+            w.Write((short)0); w.Write((short)1); w.Write((short)2);
+            int offset = 6 + 2 * 16;
+            foreach (var (side, data) in new[] { (16, small), (64, large) })
+            {
+                w.Write((byte)side); w.Write((byte)side); w.Write((short)0); w.Write((short)1); w.Write((short)32);
+                w.Write(data.Length); w.Write(offset);
+                offset += data.Length;
+            }
+            w.Write(small); w.Write(large);
+        }
+        var it = ImageLoader.ReadInfo(path);
+        Check(it.PixelW == 64 && it.PixelH == 64, $"an icon file is added at its largest size ({it.PixelW} x {it.PixelH})");
+        foreach (var bmp in new[] { it.Thumb, ImageLoader.Load(path, 1, 0), ImageLoader.Load(path, 1, 20) })
+        {
+            var px = new byte[4];
+            new FormatConvertedBitmap(bmp, PixelFormats.Bgra32, null, 0).CopyPixels(new Int32Rect(5, 5, 1, 1), px, 4, 0);
+            Check(px[0] == 255 && px[2] == 0 && bmp.IsFrozen, "and its largest picture is the one loaded");
+        }
+        File.Delete(path);
     }
 
     // The temporary file a save writes first can't clash with the user's own files, and nothing is left behind.
@@ -312,6 +398,109 @@ static class ImageGridTests
         }
         Check(Dark(layout.ColHeaderRect(0)), "the column label is drawn");
         Check(Dark(layout.CaptionRect(0)), "the file name is drawn");
+    }
+
+    // A render loads its images on a few threads: in order, only a little ahead, and stopping with the render.
+    static void LoadingAhead(string dir, List<string> files)
+    {
+        var item = ImageLoader.ReadInfo(files[0]);
+        var bmp = item.Thumb;
+        List<Renderer.LoadAhead.Job> Jobs(int n, int width = 100) =>
+            Enumerable.Range(0, n).Select(i => new Renderer.LoadAhead.Job(i, item, width)).ToList();
+        bool Within(Action a) { var t = new Thread(() => a()) { IsBackground = true }; t.Start(); return t.Join(20000); }
+
+        int started = 0, running = 0, most = 0, furthest = 0, taken = 0;
+        var results = new BitmapSource[30];
+        var given = new BitmapSource[30];
+        for (int i = 0; i < 30; i++) { given[i] = BitmapSource.Create(1, 1, 96, 96, PixelFormats.Gray8, null, new byte[] { (byte)i }, 1); given[i].Freeze(); }
+        var gate = new object();
+        bool done = Within(() =>
+        {
+            using (var a = new Renderer.LoadAhead(Jobs(30), j =>
+            {
+                lock (gate) { started++; most = Math.Max(most, ++running); furthest = Math.Max(furthest, j.Index - taken); }
+                Thread.Sleep((j.Index * 7) % 11); // finish out of order
+                lock (gate) running--;
+                return given[j.Index];
+            }, default))
+                for (int i = 0; i < 30; i++) { results[i] = a.Take(i); lock (gate) taken = i + 1; }
+        });
+        Check(done && results.SequenceEqual(given) && started == 30, "images loaded ahead arrive in order, each loaded once");
+        Check(most <= 4 && (most > 1 || Environment.ProcessorCount == 1), $"on a few threads at once ({most})");
+        Check(furthest <= 6, $"and never far ahead of the drawing ({furthest})");
+
+        // Images too big to keep several of: one at a time, but it never waits for ever.
+        var huge = new ImageItem { Path = item.Path, PixelW = 12000, PixelH = 12000 }; // 549 MB each
+        most = running = 0;
+        done = Within(() =>
+        {
+            using (var a = new Renderer.LoadAhead(Enumerable.Range(0, 5).Select(i => new Renderer.LoadAhead.Job(i, huge, 0)).ToList(), j =>
+            {
+                lock (gate) most = Math.Max(most, ++running);
+                Thread.Sleep(20);
+                return bmp;
+            }, default))
+                for (int i = 0; i < 5; i++) { a.Take(i); lock (gate) running--; }
+        });
+        Check(done && most <= 2, $"images over the memory limit are not loaded ahead of each other ({most} at once)");
+
+        // An error comes out at its own image, as itself, and nothing past it is started for long.
+        string error = null;
+        started = 0;
+        int before = 0;
+        done = Within(() =>
+        {
+            using (var a = new Renderer.LoadAhead(Jobs(200), j =>
+            {
+                Interlocked.Increment(ref started);
+                if (j.Index >= 5) throw new IOException("image " + j.Index);
+                return bmp;
+            }, default))
+                try { for (int i = 0; i < 200; i++) { a.Take(i); before++; } }
+                catch (IOException ex) { error = ex.Message; }
+        });
+        Check(done && error == "image 5" && before == 5 && started < 20, $"the first image that can't be read stops the render ({error}, {before} before it, {started} started)");
+
+        // A stop wakes a render that is waiting, and Dispose waits for the load under way.
+        var cts = new CancellationTokenSource();
+        bool stopped = false;
+        int inside = 0, left = -1;
+        done = Within(() =>
+        {
+            try
+            {
+                using (var a = new Renderer.LoadAhead(Jobs(10), j =>
+                {
+                    Interlocked.Increment(ref inside);
+                    Thread.Sleep(200);
+                    cts.Cancel();
+                    Thread.Sleep(200);
+                    Interlocked.Decrement(ref inside);
+                    return bmp;
+                }, cts.Token))
+                    for (int i = 0; i < 10; i++) a.Take(i);
+            }
+            catch (OperationCanceledException) { stopped = true; }
+            left = Volatile.Read(ref inside);
+        });
+        Check(done && stopped && left == 0, $"a stopped render ends with no load still running ({left})");
+
+        // Many different images: every tile is the one that belongs there.
+        var solid = Enumerable.Range(0, 12).Select(i => Solid(dir, "tile" + i + ".png", 60 + i, 40, Color.FromRgb((byte)(i * 20), 10, 200))).ToList();
+        var tiles = solid.Select(ImageLoader.ReadInfo).ToList();
+        var s = new GridSettings { Columns = 5, ShowCaptions = false };
+        var grid = Renderer.Render(s, tiles, 1, false, null);
+        var layout = GridLayout.Compute(s, tiles);
+        bool right = true;
+        for (int i = 0; i < tiles.Count; i++)
+        {
+            var r = layout.ImageRect(i, tiles[i].PixelW, tiles[i].PixelH);
+            var px = new byte[4];
+            grid.CopyPixels(new Int32Rect((int)(r.X + r.Width / 2), (int)(r.Y + r.Height / 2), 1, 1), px, 4, 0);
+            right &= px[2] == i * 20;
+        }
+        Check(right, "every tile of a render shows its own image");
+        foreach (var f in solid) File.Delete(f); // fails if a render left one open
     }
 
     static string Solid(string dir, string name, int w, int h, Color c)
@@ -427,6 +616,27 @@ static class ImageGridTests
         Check(!ExportWindow.IsSourceImage(Path.Combine(folder, "other.png"), items), "a file next to a source image is not a match");
         Check(!ExportWindow.IsSourceImage(files[5], items), "an image that is not in the grid is not a match");
         Check(!ExportWindow.IsSourceImage("a|b<c>.png", items), "an invalid path is not a match");
+    }
+
+    // The finished picture's memory is given back after a save, not whenever the idle app next collects garbage.
+    static void MemoryAfterASave(string dir, List<string> files)
+    {
+        long Now() { var p = Process.GetCurrentProcess(); p.Refresh(); return p.PrivateMemorySize64 >> 20; }
+        var items = files.Take(4).Select(ImageLoader.ReadInfo).ToList();
+        var s = new GridSettings { Columns = 2 }.ForExport(items.Count);
+        string target = Path.Combine(dir, "memory.jpg");
+        Renderer.Export(s, items, target, 0.2, true, 90, false, null).Wait(); // warm up
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        long before = Now(), left = 0;
+        for (int round = 0; round < 3; round++)
+        {
+            Renderer.Export(s, items, target, 6, true, 90, false, null).Wait(); // a picture of about 150 MB
+            for (int i = 0; i < 40 && (left = Now() - before) > 60; i++) Thread.Sleep(50);
+            Check(left <= 60, $"save {round + 1} gives its picture's memory back ({left} MB kept)");
+        }
+        Check(Decode(target).PixelWidth == (int)Math.Round(GridLayout.Compute(s, items).Width * 6), "and the picture is saved");
+        File.Delete(target);
     }
 
     // settings.ini is replaced as a whole file, never written in place.

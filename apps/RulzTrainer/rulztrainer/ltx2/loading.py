@@ -41,6 +41,7 @@ from torch import nn
 
 from .. import quant as Q
 from ..config import TrainConfig
+from ..familycommon import auto_quant, flux3_gpu_gb, pad_rows
 from ..moss import single_file as sf
 from . import audio as A
 from . import single_file as lsf
@@ -51,7 +52,7 @@ log = logging.getLogger("rulztrainer")
 
 REPO = "Lightricks/LTX-2.3"
 DEV_FILE = "ltx-2.3-22b-dev.safetensors"
-FP8_REPO, FP8_FILE = "Lightricks/LTX-2.3-fp8", "ltx-2.3-22b-dev-fp8.safetensors"
+FP8_FILE = "ltx-2.3-22b-dev-fp8.safetensors"
 DISTILLED_LORA = "ltx-2.3-22b-distilled-lora-384.safetensors"
 GEMMA_REPO = "Comfy-Org/ltx-2"
 GEMMA_FILES = {"bf16": "split_files/text_encoders/gemma_3_12B_it.safetensors",
@@ -61,7 +62,6 @@ MAX_TEXT_TOKENS = 1024
 ENCODE_CHUNK = 2  # prompts per Gemma forward in encode_prompts
 VIDEO_TEXT_DIM, AUDIO_TEXT_DIM = 4096, 2048
 AUDIO_CHANNELS = 128  # the packed audio latent: 8 channels x 16 latent mel bins
-AUDIO_OUT_RATE = 48000  # the vocoder's bandwidth extension
 # Quantize the 48 blocks' linears only; the AdaLNs, patchify / proj_out stay in the compute dtype
 QUANT_FILTER = lambda name: name.startswith("transformer_blocks.")  # noqa: E731
 # Estimates (not measured): 22B transformer bf16 about 42 GB, int8 about 22 GB, nvfp4 about 12 GB
@@ -106,25 +106,10 @@ BASE_META: dict[str, str] = {}
 # ---------------------------------------------------------------- quantization selection
 
 
-def _gpu_total(devices) -> tuple[float, str]:
-    from ..flux3.loading import _gpu_gb
-
-    devices = [devices] if isinstance(devices, (str, torch.device)) else list(devices)
-    gpus = [d for d in devices if torch.device(d).type == "cuda"]
-    if gpus:
-        return sum(_gpu_gb(d) for d in gpus), "+".join(str(d) for d in gpus)
-    return min(_gpu_gb(f"cuda:{i}") for i in range(torch.cuda.device_count())), "the smallest GPU"
-
-
 def resolve_quant(quant: str, devices) -> str:
     """`auto`: bf16 from 64 GB, int8_convrot from 32 GB, else nvfp4 (estimates for the 22B), all split GPUs counted."""
-    if quant != "auto" or not torch.cuda.is_available():
-        return "none" if quant == "auto" else quant
-    total, where = _gpu_total(devices)
-    fmt = "none" if total >= AUTO_BF16_FROM_GB else "int8_convrot" if total >= AUTO_INT8_FROM_GB else "nvfp4"
-    if fmt != "none":
-        log.info("LTX-2 transformer: auto quantization -> %s for %.0f GB (%s)", fmt, total, where)
-    return fmt
+    return auto_quant(quant, devices, AUTO_BF16_FROM_GB, AUTO_INT8_FROM_GB, "int8_convrot", "LTX-2 transformer",
+                      flux3_gpu_gb)
 
 
 def resolve_text_quant(quant: str) -> str:
@@ -287,6 +272,9 @@ def _all_in_one(cfg: TrainConfig, model_dir: Path | None, field: str = "transfor
             if not Path(value).is_file():
                 raise FileNotFoundError(f"{f} does not exist: {value!r}")
             return Path(value)
+    own = Path(cfg.model_path or "").expanduser()
+    if own.is_file():  # model_path names the file itself: not another LTX-2.3 file beside it
+        return own
     if model_dir is None:
         raise FileNotFoundError("LTX-2.3: no transformer_file is set and no model folder was resolved")
     return _in_dir(Path(model_dir))
@@ -849,13 +837,7 @@ def encode_prompt(text_encoder, tokenizer, prompt: str, max_length: int = MAX_TE
 def pad_embeds(rows: list[torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
     """The cached [S, 6144] rows stacked (all 1024 long; a shorter one zero-padded) with their mask (True where a row
     has a feature)."""
-    length = max(r.shape[0] for r in rows)
-    embeds = rows[0].new_zeros(len(rows), length, rows[0].shape[-1])
-    mask = torch.zeros(len(rows), length, dtype=torch.bool)
-    for i, r in enumerate(rows):
-        embeds[i, : r.shape[0]] = r
-        mask[i, : r.shape[0]] = True
-    return embeds, mask
+    return pad_rows(rows)
 
 
 def prompt_tokens(tokenizer, prompt: str, max_length: int = MAX_TEXT_TOKENS) -> tuple[str, list, int, int]:
@@ -871,10 +853,3 @@ def prompt_tokens(tokenizer, prompt: str, max_length: int = MAX_TEXT_TOKENS) -> 
 def split_embeds(embeds: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """The cached concatenation [..., 6144] -> (video [..., 4096], audio [..., 2048])."""
     return embeds.split([VIDEO_TEXT_DIM, AUDIO_TEXT_DIM], dim=-1)
-
-
-def gemma_gb(quant: str) -> float:
-    """About how much Gemma 3 12B's weights take (estimates)."""
-    return {"none": 24.0, "bf16": 24.0, "fp8_scaled": 13.2, "int8": 12.5, "int8_convrot": 12.5,
-            "fp4_mixed": 9.4, "nvfp4": 7.5}.get(quant, 24.0)
-

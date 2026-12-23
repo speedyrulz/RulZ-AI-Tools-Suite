@@ -9,6 +9,8 @@ separately), so it is checked here and left out of the `RunConfig` that is built
 from __future__ import annotations
 
 import dataclasses
+import math
+import os
 import re
 import stat
 from pathlib import Path
@@ -17,17 +19,18 @@ from typing import Any
 import yaml
 
 from ..core.config import FINETUNE_DEFAULT_LR, FINETUNE_OPTIMIZERS, SCHEDULERS, LoopConfig
-from ..families.acestep15.stage import ADAPTERS, BASE_PRECISIONS, TRAIN_VARIANTS, VARIANTS, AceStepSettings
-from ..train import FILE_KEYS, RunConfig, check_finetune_config, check_loop_for_family
+from ..families.acestep15.settings import ADAPTERS, BASE_PRECISIONS, TRAIN_VARIANTS, VARIANTS, AceStepSettings
+from ..runsettings import FILE_KEYS, RunConfig, check_finetune_config, check_loop_for_family
 from .jobs import job_name_error
 
-FAMILIES = ("acestep15", "stableaudio3")
-FAMILY_LABELS = {"acestep15": "ACE-Step 1.5", "stableaudio3": "Stable Audio 3"}
+FAMILIES = ("acestep15", "stableaudio3", "yue2", "heartmula")
+FAMILY_LABELS = {"acestep15": "ACE-Step 1.5", "stableaudio3": "Stable Audio 3", "yue2": "YuE2",
+                 "heartmula": "HeartMuLa"}
+YUE2_DEFAULTS = {"rank": 16, "alpha": 16.0, "max_seconds": 60.0, "caption_dropout": 0.0, "lr": 1e-4}
+HEARTMULA_DEFAULTS = {"rank": 16, "alpha": 16.0, "max_seconds": 120.0, "caption_dropout": 0.1, "lr": 1e-4}
 TRAIN_VARIANT_LABELS = {v: (f"XL {v[3:]}" if v.startswith("xl-") else v) for v in TRAIN_VARIANTS}
 ADAPTER_LABELS = {"lora": "LoRA", "lokr": "LoKr"}
-BASE_PRECISION_LABELS = {p: p for p in BASE_PRECISIONS}
 SA3_VARIANTS = ("small-music-base", "small-sfx-base", "medium-base")
-SA3_TRAIN_VARIANTS = SA3_VARIANTS
 SA3_VARIANT_LABELS = {
     "small-music-base": "Small (music)",
     "small-sfx-base": "Small (sound effects)",
@@ -53,7 +56,6 @@ SCORE_LABELS = {
     "aesthetics": "Audiobox aesthetics",
 }
 PROBE_DEVICES = ("auto", "cpu")
-DEFAULT_PROBE_SEEDS = (42, 7, 1234, 99)
 SEED_POOL = (42, 7, 1234, 99, 2024, 314, 777, 101, 512, 888, 1337, 9001, 17, 63, 256, 4096)
 DEFAULT_NEUTRAL_CAPTION = "acoustic folk song with a solo singer and guitar"
 PROMPT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -72,7 +74,7 @@ def _load_sa3_stage() -> Any | None:
     try:
         import importlib
 
-        return importlib.import_module("rulzmusic.families.stableaudio3.stage")
+        return importlib.import_module("rulzmusic.families.stableaudio3.settings")
     except Exception:  # noqa: BLE001
         return None
 
@@ -134,9 +136,9 @@ def form_defaults(output_root: str = "", dataset: str = "") -> dict[str, Any]:
         "name": "my-style", "dataset": dataset, "output_root": output_root,
         "variant": "base", "adapter": "lora", "dora": False, "lokr_factor": 8, "base_precision": "bf16",
         "rank": 8, "alpha": 16.0, "max_seconds": 30.0, "gradient_checkpointing": True,
-        "audio_source": "mix", "loudness_lufs": None,
+        "audio_source": "mix", "loudness_lufs": None, "section_crops": False,
         "steps": 300, "lr": 1e-4, "lr_scheduler": "cosine", "warmup_steps": 15, "grad_accum": 4,
-        "caption_dropout": 0.1, "seed": 0, "save_every": 75, "timestep_mode": "reference",
+        "caption_dropout": 0.1, "seed": 0, "save_every": 75, "timestep_mode": "reference", "ema_decay": 0.0,
         "samples_every": 75, "samples_at_start": True, "samples_seconds": 30.0, "samples_steps": 50,
         "samples_guidance": 7.0, "samples_seed": 42,
         "prompts": [],
@@ -158,6 +160,7 @@ def apply_finetune_switch(form: dict, enabled: bool) -> None:
         form["lr"] = FINETUNE_DEFAULT_LR
         form["adapter"] = "lora"
         form["dora"] = False
+        form["ema_decay"] = 0.0  # a fine-tune has no weight average
         form.setdefault("ft_optimizer", "adafactor")
     elif form.get("lr") == FINETUNE_DEFAULT_LR:
         form["lr"] = 1e-4
@@ -178,7 +181,7 @@ def ranks_of(form: dict) -> list[int]:
             number = float(item)
         except (TypeError, ValueError):
             raise ValueError("extract ranks must be whole numbers, like 64 or 32, 64") from None
-        if isinstance(item, bool) or number != int(number):
+        if isinstance(item, bool) or not math.isfinite(number) or number != int(number):
             raise ValueError("extract ranks must be whole numbers, like 64 or 32, 64")
         ranks.append(int(number))
     return ranks
@@ -197,7 +200,7 @@ def finetune_of(form: dict) -> dict[str, Any] | None:
 
 def list_deltas(output_root: str | Path) -> dict[str, str]:
     """{path: label} of the fine-tune delta files in the run folders of `output_root`, newest first."""
-    root = Path(str(output_root or ""))
+    root = Path(os.path.expanduser(str(output_root or "")))
     found: list[tuple[float, Path, int]] = []
     try:
         entries = list(root.iterdir()) if root.is_dir() else []
@@ -262,7 +265,7 @@ def _int(form: dict, key: str) -> int:
         number = float(value)
     except (TypeError, ValueError):
         raise ValueError(f"{key.replace('_', ' ')} must be a whole number") from None
-    if number != int(number):
+    if not math.isfinite(number) or number != int(number):
         raise ValueError(f"{key.replace('_', ' ')} must be a whole number")
     return int(number)
 
@@ -289,8 +292,13 @@ def _optional_float(form: dict, key: str) -> float | None:
         raise ValueError(f"{key.replace('_', ' ')} must be a number") from None
 
 
+def output_root_of(form: dict) -> Path:
+    """The form's output folder, with a leading ~ as the home folder (like the Settings page's)."""
+    return Path(os.path.expanduser(str(form.get("output_root") or "")))
+
+
 def job_dir_of(form: dict) -> Path:
-    return Path(str(form.get("output_root") or "")) / str(form.get("name") or "")
+    return output_root_of(form) / str(form.get("name") or "")
 
 
 def prompts_of(form: dict) -> list[dict[str, str]]:
@@ -305,7 +313,7 @@ def _parse_seed_item(value: Any) -> int:
         number = float(value)
     except (TypeError, ValueError):
         raise ValueError("probes.seeds must be a non-empty list of different whole numbers") from None
-    if number != int(number):
+    if not math.isfinite(number) or number != int(number):
         raise ValueError("probes.seeds must be a non-empty list of different whole numbers")
     return int(number)
 
@@ -352,7 +360,21 @@ def to_config(form: dict, hf_cache_dir: str = "") -> dict[str, Any]:
         family = "acestep15"
     audio_source = str(form["audio_source"]) if "audio_source" in form and form["audio_source"] is not None else "mix"
     adapter = str(form["adapter"]) if "adapter" in form and form["adapter"] is not None else "lora"
-    if family == "stableaudio3":
+    if family == "yue2":
+        raw_lic = form.get("license_accepted", None)
+        if raw_lic not in (None, True, False):
+            raise ValueError(f"license_accepted must be true or false, not {raw_lic!r}")
+        model = {
+            "rank": _int(form, "rank"), "alpha": _float(form, "alpha"), "max_seconds": _float(form, "max_seconds"),
+            "gradient_checkpointing": bool(form.get("gradient_checkpointing")), "audio_source": audio_source,
+            "license_accepted": bool(raw_lic),
+        }
+    elif family == "heartmula":
+        model = {
+            "rank": _int(form, "rank"), "alpha": _float(form, "alpha"), "max_seconds": _float(form, "max_seconds"),
+            "gradient_checkpointing": bool(form.get("gradient_checkpointing")), "audio_source": audio_source,
+        }
+    elif family == "stableaudio3":
         variant = (str(form["variant"])
                    if "variant" in form and form["variant"] is not None else "small-music-base")
         raw_lic = form.get("license_accepted", None)
@@ -386,6 +408,8 @@ def to_config(form: dict, hf_cache_dir: str = "") -> dict[str, Any]:
             "gradient_checkpointing": bool(form.get("gradient_checkpointing")),
             "audio_source": audio_source, "loudness_lufs": _optional_float(form, "loudness_lufs"),
         }
+        if form.get("section_crops"):  # left out when off, so a config stays readable by an older instance
+            model["section_crops"] = True
     if hf_cache_dir.strip():
         model["hf_cache_dir"] = hf_cache_dir.strip()
     train = {
@@ -395,6 +419,11 @@ def to_config(form: dict, hf_cache_dir: str = "") -> dict[str, Any]:
         "caption_dropout": _float(form, "caption_dropout"), "save_every": _int(form, "save_every"),
         "seed": _int(form, "seed"),
     }
+    if family == "yue2" and train["timestep_mode"] == "reference":
+        train["timestep_mode"] = "logit_normal"  # YuE2 has no reference sampler: ai-toolkit's sigmoid default
+    ema = _optional_float(form, "ema_decay")
+    if ema:  # left out when off, so a config stays readable by an instance with an older version
+        train["ema_decay"] = ema
     samples = {
         "every": _int(form, "samples_every"), "at_start": bool(form.get("samples_at_start")),
         "seconds": _float(form, "samples_seconds"), "steps": _int(form, "samples_steps"),
@@ -504,6 +533,14 @@ def validate_config(cfg: dict) -> list[str]:
             raise ValueError(f"unknown family {family!r}; expected one of {', '.join(FAMILIES)}")
         if family == "stableaudio3":
             _validate_sa3_model(model)
+        elif family == "yue2":
+            from ..families.yue2 import settings_from_model as yue2_settings
+
+            yue2_settings(model)
+        elif family == "heartmula":
+            from ..families.heartmula import settings_from_model as heartmula_settings
+
+            heartmula_settings(model)
         else:
             fields = {f.name for f in dataclasses.fields(AceStepSettings)}
             unknown = sorted(set(model) - fields - set(FILE_KEYS))
@@ -634,9 +671,9 @@ def race_refusal(cfg: dict | None) -> str:
     return ""
 
 
-__all__ = ["ADAPTERS", "ADAPTER_LABELS", "AUDIO_SOURCES", "BASE_PRECISIONS", "BASE_PRECISION_LABELS",
-           "DEFAULT_NEUTRAL_CAPTION", "DEFAULT_PROBE_SEEDS", "FAMILIES", "FAMILY_LABELS", "PROBE_DEVICES",
-           "PROBE_SCORES", "SA3_ADAPTERS", "SA3_ADAPTER_LABELS", "SA3_MAX_SECONDS", "SA3_TRAIN_VARIANTS",
+__all__ = ["ADAPTERS", "ADAPTER_LABELS", "AUDIO_SOURCES", "BASE_PRECISIONS",
+           "DEFAULT_NEUTRAL_CAPTION", "FAMILIES", "FAMILY_LABELS", "PROBE_DEVICES",
+           "PROBE_SCORES", "SA3_ADAPTERS", "SA3_ADAPTER_LABELS", "SA3_MAX_SECONDS",
            "SA3_VARIANTS", "SA3_VARIANT_LABELS", "SCHEDULERS", "SCORE_LABELS", "SMALL_GPU_GB",
            "TRAIN_VARIANTS", "TRAIN_VARIANT_LABELS", "VARIANTS", "DELTA_NAME", "FINETUNE_EXPLAIN",
            "FINETUNE_OPTIMIZERS", "FINETUNE_OPTIMIZER_LABELS", "apply_finetune_switch", "finetune_of", "list_deltas",

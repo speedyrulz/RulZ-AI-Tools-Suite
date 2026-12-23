@@ -44,6 +44,17 @@ def hf_info(root: Root, rel: str, real_path: str) -> dict | None:
     return {'repo': repo, 'file': '/'.join(parts[3:]), 'expected_sha256': expected}
 
 
+def _storable(text: str) -> str:
+    """Text the index can store: a lone surrogate (a broken escape in a header) becomes '?'."""
+    return text.encode('utf-8', 'replace').decode('utf-8')
+
+
+def _tensor_count(header: dict | None) -> int | None:
+    """The header's tensor count; None when there is none or it does not fit the index (a damaged file)."""
+    n = (header or {}).get('tensor_count')
+    return n if isinstance(n, int) and 0 <= n < 2 ** 63 else None
+
+
 def build_record(root: Root, path: str, size: int, mtime: float, fmt: str, is_link: bool, real_path: str,
                  header: dict | None, error: str) -> dict:
     if root.side == 'wsl':
@@ -57,9 +68,9 @@ def build_record(root: Root, path: str, size: int, mtime: float, fmt: str, is_li
     return {
         'key': '%s:%s' % (root.side, path), 'side': root.side, 'path': path, 'name': name, 'folder': folder,
         'root_id': root.id, 'root_label': root.label, 'rel': rel, 'size': size, 'mtime': mtime,
-        'format': fmt, 'kind': kind, 'base_model': base, 'meta': meta,
-        'tensors': (header or {}).get('tensor_count') if header else None,
-        'header_ok': not error, 'error': error or '', 'is_link': bool(is_link), 'real_path': real_path or path,
+        'format': fmt, 'kind': kind, 'base_model': _storable(base or ''), 'meta': meta,
+        'tensors': _tensor_count(header),
+        'header_ok': not error, 'error': _storable(error or ''), 'is_link': bool(is_link), 'real_path': real_path or path,
         'sig': (header or {}).get('sig') if header else None,
         'hf': hf_info(root, rel, real_path or path),
     }
@@ -173,7 +184,7 @@ def _scan_ready(root: Root, only: dict, emit, note, cancel, known) -> bool:
                             item['real_path'])
         else:
             header, error = headers.inspect_file(item['path'], item['fmt'], item['size'])
-            if not error:
+            if not error and item['fmt'] not in ('safetensors', 'sft'):  # inspect_file has just proved these whole
                 # inbox files only: curl and wget write the final name with no partial file, so a file is
                 # finished only when its format proves the whole payload is there
                 error = headers.inbox_unfinished(item['path'], item['fmt'])

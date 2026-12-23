@@ -31,6 +31,7 @@ import torch
 from . import SCHEMA, __version__, comfy_env, formats
 from .inspect_model import (DTYPE_BYTES, file_sha256, list_layers, natural_key, read_header, read_json,
                             tensor_infos)
+from .width_layers import reads_width
 
 _DTYPE_STR = {
     torch.bfloat16: "BF16", torch.float16: "F16", torch.float32: "F32", torch.int8: "I8",
@@ -43,7 +44,22 @@ def load_recipe(path_or_dict) -> dict:
     r = path_or_dict if isinstance(path_or_dict, dict) else read_json(path_or_dict)
     if r.get("kind") != "recipe":
         raise ValueError("not a recipe.json (kind != 'recipe')")
+    _refuse_unrecognisable(r.get("layers") or {})
     return r
+
+
+def _refuse_unrecognisable(assign: dict) -> None:
+    """``ValueError``, naming every layer, when nvfp4 would stop ComfyUI from recognising the model.
+
+    Recipes made before 0.4.1 can hold such layers (see :mod:`mqo.width_layers`).
+    """
+    bad = sorted((n for n, f in assign.items() if f == formats.NVFP4 and reads_width(n)), key=natural_key)
+    if bad:
+        raise ValueError(
+            f"nvfp4 is not allowed for {', '.join(bad)}: ComfyUI reads the width of "
+            f"{'this layer' if len(bad) == 1 else 'these layers'} to recognise the model and nvfp4 stores it halved, "
+            "so the file would not load properly. Make the recipe again from its report.json, or set "
+            f"{'the layer' if len(bad) == 1 else 'the layers'} to int8_convrot or bf16 in the recipe")
 
 
 def recipe_sha256(recipe: dict) -> str:
@@ -62,6 +78,8 @@ def resolve_assignments(recipe: dict, insp: dict) -> tuple[dict, dict]:
     default = recipe.get("default_format", formats.BF16)
     if default not in formats.ALL_FORMATS:
         raise ValueError(f"unknown default_format {default!r}")
+    _refuse_unrecognisable({n: explicit.get(n, default) for n, l in layers.items()
+                            if n in explicit or len(l["allowed"]) > 1})
     out = {}
     for name, fmt in explicit.items():
         if name not in layers:

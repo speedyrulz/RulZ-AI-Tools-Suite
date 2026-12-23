@@ -52,7 +52,7 @@ describe('2: a server switched off keeps its reservations counted', () => {
     const b = h.submit({ count: 1, settings: OTHER }).jobIds[0]
     await h.scheduler.refresh()
     expect(h.job(b).state).toBe('waiting')
-    expect(h.job(b).waitReason).toMatch(/slow needs 28\.0 GiB free WSL RAM, has 24\.0/)
+    expect(h.job(b).waitReason).toMatch(/slow needs 28\.0 GiB free RAM, has 24\.0/)
     expect(h.job(b).waitReason).toMatch(/16\.0 GiB is still set aside for fast, which is switched off or removed/)
   })
 })
@@ -73,7 +73,7 @@ describe('3: the measured reservation survives a restart', () => {
     const b = h2.submit({ count: 1, settings: OTHER }).jobIds[0]
     await h2.scheduler.refresh()
     expect(h2.job(b).state).toBe('waiting')
-    expect(h2.job(b).waitReason).toMatch(/slow needs 28\.0 GiB free WSL RAM, has 20\.0/)
+    expect(h2.job(b).waitReason).toMatch(/slow needs 28\.0 GiB free RAM, has 20\.0/)
   })
 })
 

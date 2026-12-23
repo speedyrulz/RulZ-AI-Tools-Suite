@@ -14,6 +14,15 @@ import numpy as np
 from .cliplist import STALE_DAYS, _file_stamp, _remove, store_dir, video_key
 
 
+class Cancelled(Exception):
+    """A background read was stopped."""
+
+
+def _stored(a: np.ndarray) -> np.ndarray:
+    """a rounded the way it is stored (float16)."""
+    return a.astype(np.float16).astype(np.float32)
+
+
 def cache_dir(name: str) -> str:
     """A folder beside the clip lists."""
     return os.path.join(os.path.dirname(store_dir()), name)

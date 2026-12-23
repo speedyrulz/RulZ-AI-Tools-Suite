@@ -433,7 +433,7 @@ def st(tmp_path, monkeypatch):
 
 def test_state_wires_the_race_into_the_siblings(st):
     assert st.race in st.jobs.siblings and st.race in st.prep.siblings
-    assert set(st.race.siblings) == {st.jobs, st.prep, st.encoder}
+    assert set(st.race.siblings) == {st.jobs, st.prep, st.encoder, st.tryit}  # every GPU job waits for the others
 
 
 def test_active_run_with_nothing(st):

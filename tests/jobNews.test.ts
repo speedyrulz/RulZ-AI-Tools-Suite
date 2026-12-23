@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from '
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DAY_MS, FRESH_MS, KEEP_MS, noticeFor, type JobNewsState, type JobNote, type JobNoticeSettings, type Notice } from '../src/shared/jobNews'
 import { JobNews, jobNewsFile, jobNotesFolder } from '../src/main/jobNews'
 
@@ -45,6 +45,21 @@ function news(over: { folder?: string | null; newsFile?: string; remove?: (path:
   return n
 }
 
+/** Waits until `count` looks have ended: the timer for the next look is set when one ends. */
+async function looksEnded(count: number): Promise<void> {
+  await vi.waitFor(() => expect(timers.length).toBeGreaterThanOrEqual(count), { timeout: 4000, interval: 1 })
+}
+
+/**
+ * Starts it and waits until the look that start() begins, but does not wait for, is over. While that look is under way
+ * look() returns at once, so a test that writes a note and looks for it would find nothing. Needs a folder.
+ */
+async function started(n: JobNews): Promise<void> {
+  const before = timers.length
+  await n.start()
+  await looksEnded(before + 1)
+}
+
 /** Writes a note the way a writer does (the final name), and returns its path. */
 async function note(over: Partial<{ app: string; at: number; key: string; result: string; title: string; where: string; extra: object; name: string; body: string }> = {}): Promise<string> {
   const app = over.app ?? 'rulz-trainer'
@@ -80,7 +95,7 @@ afterEach(async () => {
 describe('JobNews: finding notes', () => {
   it('makes the folder, lists a note, tells the window, notifies once and deletes the file', async () => {
     const n = news()
-    await n.start()
+    await started(n)
     expect(existsSync(folder)).toBe(true)
     const path = await note({ title: 'my-character-v3', key: 'a'.repeat(32), extra: { seconds: 5400, done: 12, failed: 1 } })
     await n.look()
@@ -97,14 +112,14 @@ describe('JobNews: finding notes', () => {
 
   it('saves the news file before the note goes, and a new launcher reads the list again', async () => {
     const n = news()
-    await n.start()
+    await started(n)
     await note({ key: 'b'.repeat(32) })
     await n.look()
     const saved = JSON.parse(await readFile(newsFile, 'utf8')) as { items: Array<{ id: string }>; seen: Array<{ id: string }> }
     expect(saved.items.map((i) => i.id)).toEqual([`rulz-trainer:${'b'.repeat(32)}`])
     expect(saved.seen.map((i) => i.id)).toContain(`rulz-trainer:${'b'.repeat(32)}`)
     const again = news()
-    await again.start()
+    await started(again)
     expect(again.state().items).toHaveLength(1)
     // The same note comes again (a writer's copy): it is dropped, not listed or announced a second time.
     notices = []
@@ -117,7 +132,7 @@ describe('JobNews: finding notes', () => {
 
   it('makes one notification of several fresh notes, and none for an old one', async () => {
     const n = news()
-    await n.start()
+    await started(n)
     await note({ app: 'rulz-trainer', result: 'done' })
     await note({ app: 'rulz-studio', result: 'failed' })
     await note({ app: 'music-trainer', at: clock - FRESH_MS - 1000 })
@@ -134,7 +149,7 @@ describe('JobNews: finding notes', () => {
 
   it('counts a time in the future as now, and drops a note older than 7 days', async () => {
     const n = news()
-    await n.start()
+    await started(n)
     const future = await note({ at: clock + 3600_000 })
     const ancient = await note({ at: clock - KEEP_MS - 5000 })
     await n.look()
@@ -147,7 +162,7 @@ describe('JobNews: finding notes', () => {
 
   it('compares the file name when a note has no usable key', async () => {
     const n = news()
-    await n.start()
+    await started(n)
     await note({ key: 'C:\\runs\\a', name: `${clock - 1000}-rulz-trainer-0a1b2c3d.json` })
     await n.look()
     expect(n.state().items[0].id).toBe(`file:${clock - 1000}-rulz-trainer-0a1b2c3d.json`)
@@ -158,7 +173,7 @@ describe('JobNews: finding notes', () => {
 
   it('looks at 200 files at most in one look', async () => {
     const n = news()
-    await n.start()
+    await started(n)
     await Promise.all(Array.from({ length: 205 }, (_, i) => note({ at: clock - 1000 - i })))
     await n.look()
     expect((await readdir(folder)).length).toBe(5)
@@ -173,7 +188,7 @@ describe('JobNews: finding notes', () => {
 describe('JobNews: duplicates, Clear and muting', () => {
   it('drops a second note with the same app and key, also after Clear', async () => {
     const n = news()
-    await n.start()
+    await started(n)
     const key = hex(32)
     await note({ key })
     await note({ key })
@@ -195,7 +210,7 @@ describe('JobNews: duplicates, Clear and muting', () => {
   it('deletes the notes of a muted app unseen, and remembers their keys', async () => {
     settings = { jobNotificationsOff: ['rulz-studio'] }
     const n = news()
-    await n.start()
+    await started(n)
     const key = hex(32)
     const path = await note({ app: 'rulz-studio', key })
     await n.look()
@@ -211,7 +226,7 @@ describe('JobNews: duplicates, Clear and muting', () => {
   it('deletes everything unseen while the whole setting is off', async () => {
     settings = { jobNotifications: false }
     const n = news()
-    await n.start()
+    await started(n)
     const path = await note()
     await n.look()
     expect(existsSync(path)).toBe(false)
@@ -221,7 +236,7 @@ describe('JobNews: duplicates, Clear and muting', () => {
 
   it('marks everything read and tells the window', async () => {
     const n = news()
-    await n.start()
+    await started(n)
     await note()
     await note()
     await n.look()
@@ -241,7 +256,7 @@ describe('JobNews: duplicates, Clear and muting', () => {
 
   it('keeps the list to 7 days: an item that ages out goes at the next look', async () => {
     const n = news()
-    await n.start()
+    await started(n)
     await note()
     await n.look()
     expect(n.state().items).toHaveLength(1)
@@ -252,7 +267,7 @@ describe('JobNews: duplicates, Clear and muting', () => {
 
   it('forgets a key after 7 days', async () => {
     const n = news()
-    await n.start()
+    await started(n)
     const key = hex(32)
     await note({ key })
     await n.look()
@@ -267,7 +282,7 @@ describe('JobNews: duplicates, Clear and muting', () => {
 describe('JobNews: when something goes wrong', () => {
   it('leaves the note where it is when the news file cannot be saved', async () => {
     const n = news({ newsFile: join(root, 'no-such-folder', 'job-news.json') })
-    await n.start()
+    await started(n)
     const path = await note()
     await n.look()
     expect(existsSync(path)).toBe(true)
@@ -277,7 +292,7 @@ describe('JobNews: when something goes wrong', () => {
 
   it('does not list or announce a note again when it could not be deleted', async () => {
     const n = news({ remove: () => Promise.reject(new Error('EPERM')) })
-    await n.start()
+    await started(n)
     const path = await note()
     await n.look()
     expect(existsSync(path)).toBe(true)
@@ -294,7 +309,7 @@ describe('JobNews: when something goes wrong', () => {
     await mkdir(root, { recursive: true })
     await writeFile(newsFile, '{"version":1,"items":[', 'utf8')
     const n = news()
-    await n.start()
+    await started(n)
     expect(n.state().items).toEqual([])
     await note()
     await n.look()
@@ -313,7 +328,7 @@ describe('JobNews: when something goes wrong', () => {
 
   it('deletes notes that cannot be read, and .tmp leftovers, only after a day', async () => {
     const n = news()
-    await n.start()
+    await started(n)
     const rubbish = await note({ body: '{"version":1,' })
     const tmp = await note({ name: `${clock - 1000}-rulz-trainer-0a1b2c3d.json.tmp` })
     const big = await note({ body: JSON.stringify({ filler: 'x'.repeat(5000) }) })
@@ -336,7 +351,7 @@ describe('JobNews: when something goes wrong', () => {
 
   it('leaves a note of an unknown app or another app than its name says for a day', async () => {
     const n = news()
-    await n.start()
+    await started(n)
     const evil = await note({ app: 'evil-app' })
     const other = await note({ name: `${clock - 1000}-music-trainer-0a1b2c3d.json`, body: JSON.stringify({ version: 1, app: 'rulz-trainer', key: hex(32), result: 'done', title: '', where: 'pc', at: clock - 1000 }) })
     await n.look()
@@ -350,12 +365,12 @@ describe('JobNews: when something goes wrong', () => {
 describe('JobNews: timers and a run that writes nothing', () => {
   it('looks at once and then every 5 seconds, one look after the other, and stops at dispose', async () => {
     const n = news()
-    await n.start()
-    await Promise.resolve()
+    await started(n)
     await new Promise((r) => setTimeout(r, 20))
     expect(timers.map((t) => t.ms)).toEqual([5000])
     await note()
     timers[0].fn()
+    await looksEnded(2)
     await new Promise((r) => setTimeout(r, 100))
     expect(n.state().items).toHaveLength(1)
     expect(timers.map((t) => t.ms)).toEqual([5000, 5000])
@@ -368,7 +383,7 @@ describe('JobNews: timers and a run that writes nothing', () => {
 
   it('a look that is under way is not joined by another', async () => {
     const n = news()
-    await n.start()
+    await started(n)
     await note()
     await Promise.all([n.look(), n.look(), n.look()])
     expect(n.state().items).toHaveLength(1)

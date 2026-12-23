@@ -8,8 +8,8 @@ from nicegui import run, ui
 
 from .. import __version__, config, hub
 from ..platform_utils import open_folder, platform_label, to_local_path
-from .common import frame, masked_hint, notify_error, notify_ok
-from .pickers import pick_local
+from .common import frame, masked_hint, notify_error, notify_ok, switch_look
+from .pickers import LatestOnly, pick_local
 
 TOKEN_SOURCES = {
     'app': ('key', 'positive', 'Using the token saved in this app.'),
@@ -36,7 +36,10 @@ async def settings_page() -> None:
     s = config.get()
 
     with frame('settings') as look:
-        ui.label('Settings').classes('rz-page-title')
+        if look.new:
+            look.frame.head('Settings', 'Your Hugging Face token, the download folder, the look and the server')
+        else:
+            ui.label('Settings').classes('rz-page-title')
 
         # ------------------------------------------------------------------ token
         with ui.card().classes('rulz-card w-full p-5 gap-3'):
@@ -74,7 +77,10 @@ async def settings_page() -> None:
                 ui.label(text)
             import_btn.set_visibility(src in {'env', 'cli'} or (bool(hub.external_token()) and not s.token))
 
+        testing = LatestOnly()  # the page's first test can end after the one of a token saved meanwhile
+
         async def test_token() -> None:
+            ticket = testing.start()
             result.clear()
             with result:
                 ui.spinner()
@@ -82,10 +88,14 @@ async def settings_page() -> None:
             try:
                 ident = await run.io_bound(hub.whoami, True)
             except Exception as e:  # noqa: BLE001
+                if not testing.is_current(ticket):
+                    return
                 result.clear()
                 with result, ui.row().classes('items-center gap-2 rz-err'):
                     ui.icon('error')
                     ui.label(hub.friendly_error(e))
+                return
+            if not testing.is_current(ticket):
                 return
             result.clear()
             with result:
@@ -190,7 +200,7 @@ async def settings_page() -> None:
                 except OSError as e:
                     notify_error(e)
                     return
-                if not open_folder(d):
+                if not await run.io_bound(open_folder, d):
                     ui.notify(f'Folder: {d}')
 
         # ------------------------------------------------------------------ appearance & behaviour
@@ -203,7 +213,8 @@ async def settings_page() -> None:
                 look_toggle = ui.toggle({'dark': 'Dark', 'light': 'Light'}, value='light' if look.light else 'dark',
                                         on_change=lambda e: e.value and look.set(e.value == 'light')) \
                     .props('no-caps unelevated toggle-color=primary')
-                ui.label('Also with the sun / moon button at the top right.').classes('text-xs rulz-muted')
+                ui.label('Also with the sun / moon button at the bottom of the rail.' if look.new else
+                         'Also with the sun / moon button at the top right.').classes('text-xs rulz-muted')
             look.on_change(lambda light: look_toggle.set_value('light' if light else 'dark'))
 
             def set_flag(name: str, value) -> None:
@@ -218,6 +229,8 @@ async def settings_page() -> None:
                 ui.select([50, 100, 250, 0], value=s.page_size if s.page_size in (50, 100, 250, 0) else 100,
                           on_change=lambda e: set_flag('page_size', e.value)).props('outlined dense') \
                     .classes('w-28').tooltip('0 = all')
+            if look.new:  # the page size and the way back to the old look
+                look.frame.appearance_extra(switch_look)
 
         # ------------------------------------------------------------------ server
         with ui.card().classes('rulz-card w-full p-5 gap-3'):

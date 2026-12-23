@@ -5,6 +5,7 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using System.Windows.Media.Imaging;
 
 namespace RulZ.ImageTournament
@@ -23,12 +24,17 @@ namespace RulZ.ImageTournament
         const int SmallestMip = 1024;
 
         readonly List<Bitmap> _mips = new List<Bitmap>();
+        readonly List<Size> _sizes = new List<Size>();
 
         public string Path { get; private set; }
         public long FileSize { get; private set; }
         public string Error { get; private set; }
         public Bitmap Bitmap { get { return _mips.Count > 0 ? _mips[0] : null; } }
         public IList<Bitmap> Mips { get { return _mips; } }
+        // The sizes of Mips. GDI+ refuses even to say how big a bitmap is while another thread draws it ("Object is
+        // currently in use elsewhere"), and CompareView draws the next pair on a worker thread, so the window asks here.
+        public IList<Size> Sizes { get { return _sizes; } }
+        public Size Size { get { return _sizes.Count > 0 ? _sizes[0] : Size.Empty; } }
         public string FileName { get { return System.IO.Path.GetFileName(Path); } }
 
         public static bool IsImageFile(string path)
@@ -61,6 +67,7 @@ namespace RulZ.ImageTournament
                     bmp = Half(bmp);
                     image._mips.Add(bmp);
                 }
+                foreach (var m in image._mips) image._sizes.Add(m.Size);
             }
             catch (Exception ex)
             {
@@ -77,6 +84,7 @@ namespace RulZ.ImageTournament
         {
             foreach (var m in _mips) m.Dispose();
             _mips.Clear();
+            _sizes.Clear();
         }
 
         static Bitmap DecodeGdi(byte[] data)
@@ -113,6 +121,8 @@ namespace RulZ.ImageTournament
                 BitmapFrame frame = decoder.Frames[0];
                 var src = new FormatConvertedBitmap(frame, System.Windows.Media.PixelFormats.Pbgra32, null, 0);
                 int w = src.PixelWidth, h = src.PixelHeight;
+                // GDI+ holds at most 2 GB in a bitmap and reports more as "Parameter is not valid."
+                if ((long)w * h * 4 > int.MaxValue) throw new OverflowException();
                 var bmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
                 try
                 {
@@ -153,6 +163,34 @@ namespace RulZ.ImageTournament
         static Bitmap ToPArgb(Image img)
         {
             var bmp = new Bitmap(img.Width, img.Height, PixelFormat.Format32bppPArgb);
+            try
+            {
+                if (!CopyPixels(img as Bitmap, bmp)) DrawPixels(img, bmp);
+                return bmp;
+            }
+            catch { bmp.Dispose(); throw; }
+        }
+
+        // Has GDI+ convert the pixels straight into bmp: the same bytes as drawing them, in up to a fifth less
+        // decoding time (measured). False if it can't for this image.
+        static bool CopyPixels(Bitmap img, Bitmap bmp)
+        {
+            if (img == null) return false; // a metafile
+            var all = new Rectangle(0, 0, bmp.Width, bmp.Height);
+            var bits = bmp.LockBits(all, ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
+            try
+            {
+                img.LockBits(all, ImageLockMode.ReadOnly | ImageLockMode.UserInputBuffer, PixelFormat.Format32bppPArgb, bits);
+                img.UnlockBits(bits);
+                return true;
+            }
+            catch (ArgumentException) { return false; }
+            catch (ExternalException) { return false; }
+            finally { bmp.UnlockBits(bits); }
+        }
+
+        static void DrawPixels(Image img, Bitmap bmp)
+        {
             using (var g = Graphics.FromImage(bmp))
             {
                 g.CompositingMode = CompositingMode.SourceCopy;
@@ -160,7 +198,6 @@ namespace RulZ.ImageTournament
                 g.PixelOffsetMode = PixelOffsetMode.Half;
                 g.DrawImage(img, new Rectangle(0, 0, img.Width, img.Height), 0, 0, img.Width, img.Height, GraphicsUnit.Pixel);
             }
-            return bmp;
         }
 
         // Halves with a 2x2 box average on the premultiplied pixels (about 10x faster than GDI+, within 1 per
@@ -189,21 +226,29 @@ namespace RulZ.ImageTournament
             catch { bmp.Dispose(); throw; }
         }
 
-        static unsafe void BoxRows(BitmapData s, BitmapData d, int w, int h)
+        // Rows are shared out over the processors once there are enough of them to be worth it.
+        static void BoxRows(BitmapData s, BitmapData d, int w, int h)
         {
-            byte* sp = (byte*)s.Scan0, dp = (byte*)d.Scan0;
+            IntPtr from = s.Scan0, to = d.Scan0;
             int ss = s.Stride, ds = d.Stride;
-            for (int y = 0; y < h; y++)
+            int parts = (long)w * h < 500000 ? 1 : Math.Min(4, Environment.ProcessorCount);
+            if (parts == 1) { BoxRows(from, ss, to, ds, w, 0, h); return; }
+            Parallel.For(0, parts, i => BoxRows(from, ss, to, ds, w, (int)((long)h * i / parts), (int)((long)h * (i + 1) / parts)));
+        }
+
+        // Two channels at a time: each has 16 bits of the sum, and four bytes and the rounding need only 10.
+        static unsafe void BoxRows(IntPtr from, int ss, IntPtr to, int ds, int w, int y0, int y1)
+        {
+            const uint Two = 0x00FF00FF, Half = 0x00020002;
+            for (int y = y0; y < y1; y++)
             {
-                byte* r0 = sp + (long)(2 * y) * ss, r1 = r0 + ss, o = dp + (long)y * ds;
-                for (int x = 0; x < w; x++)
+                uint* a = (uint*)((byte*)from + 2L * y * ss), b = (uint*)((byte*)a + ss), o = (uint*)((byte*)to + (long)y * ds), end = o + w;
+                for (; o < end; o++, a += 2, b += 2)
                 {
-                    byte* a = r0 + x * 8, b = r1 + x * 8;
-                    o[0] = (byte)((a[0] + a[4] + b[0] + b[4] + 2) >> 2);
-                    o[1] = (byte)((a[1] + a[5] + b[1] + b[5] + 2) >> 2);
-                    o[2] = (byte)((a[2] + a[6] + b[2] + b[6] + 2) >> 2);
-                    o[3] = (byte)((a[3] + a[7] + b[3] + b[7] + 2) >> 2);
-                    o += 4;
+                    uint p = a[0], q = a[1], r = b[0], t = b[1];
+                    uint rb = (p & Two) + (q & Two) + (r & Two) + (t & Two) + Half;
+                    uint ag = ((p >> 8) & Two) + ((q >> 8) & Two) + ((r >> 8) & Two) + ((t >> 8) & Two) + Half;
+                    *o = ((rb >> 2) & Two) | ((ag << 6) & ~Two);
                 }
             }
         }

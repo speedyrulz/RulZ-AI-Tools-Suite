@@ -104,11 +104,6 @@ class _TakenSet(set):
         return name in self
 
 
-def register_routes() -> None:
-    """Hook for app.py if called during route registration."""
-    return None
-
-
 def prefill_add(config: dict | None = None, job: str = "", race: dict | None = None,
                 split: bool = False, source: str = "form") -> None:
     """Prefill the Fleet tab's Add a run form (used when jumping from the Train page)."""
@@ -981,6 +976,7 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
         "runs_sig": None,
         "mgr_instances": {},
         "render_wait": set(),
+        "rules_open": set(),  # the runs whose Per-run download rules are open: a redraw keeps them open
     }
 
     # GPU check 0.9.0: the instance cards and Past runs are redrawn every few seconds while a run trains. A click
@@ -1092,6 +1088,7 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
             result = await run.io_bound(func, *args, **kw)
         except Exception as e:  # noqa: BLE001
             ui.notify(vastui.sentence(e), type="warning", multi_line=True)
+            page_state["seen"] = {}  # nothing was saved: the next refresh puts every control back to the saved value
             return None
         if ok:
             notify_ok(ok)
@@ -1174,14 +1171,20 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
         f"No instances in the fleet yet. Rent one from your {APP} template on the Rent GPUs page, then click Find instances."
     ).classes("rz-hint").mark("fleet-no-instances")
 
-    async def stop_instance_run(iid: int, job_name: str, entry_id: str = "", is_race: bool = False) -> None:
+    async def stop_instance_run(iid: int, job_name: str, entry_id: str = "") -> None:
         label = job_name or "the current run"
-        if not await _confirm(
-            kit,
-            f"Stop {label} on instance {iid}?",
-            "The trainer saves after the current step, then ends. The queue's next run for this instance starts after it.",
-            ok_label="Stop the run",
-        ):
+        races = fl.races() if entry_id and callable(getattr(fl, "races", None)) else []
+        race = next((r for r in races if not r.get("split") and r.get("entry") == entry_id), None)
+        if race is not None:  # stop_entry stops a whole race, not only the run that trains now
+            label = f"The race {race['name']}"
+            title, ok_label = f"Stop the whole race {race['name']} on instance {iid}?", "Stop the race"
+            text = ("The current run saves after its current step, then ends; the race's remaining runs are not started. "
+                    "The queue's next run for this instance starts after it.")
+        else:
+            title, ok_label = f"Stop {label} on instance {iid}?", "Stop the run"
+            text = ("The trainer saves after the current step, then ends. The queue's next run for this instance starts "
+                    "after it.")
+        if not await _confirm(kit, title, text, ok_label=ok_label):
             return
         if entry_id and callable(getattr(fl, "stop_entry", None)):  # by entry: the agent's stop always names the job
             await act(fl.stop_entry, entry_id, ok=f"{label} is stopping")
@@ -1574,9 +1577,8 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
 
         mine = fleet_card_run(page_state.get("runs") or [], iid)
         entry_id = str(job.get("entry") or (mine or {}).get("entry") or "")
-        is_race = bool(job.get("kind") == "race" or (mine or {}).get("kind") == "race")
         w["stop"].set_visibility(running)
-        w["stop_target"] = (iid, str(job.get("job") or ""), entry_id, is_race)
+        w["stop_target"] = (iid, str(job.get("job") or ""), entry_id)
 
         w["download_key"] = mine["key"] if mine else None
         w["download"].set_visibility(mine is not None)
@@ -1662,6 +1664,9 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
     # ----------------------------------------------------------------------------------------------------
     st_obj = state.get()
     prefill = dict(getattr(st_obj, "fleet_prefill", None) or PREFILL or {})
+    # taken once, for this page view: later the Train page's own form counts again
+    st_obj.fleet_prefill = None
+    PREFILL.clear()
     form_dict = getattr(st_obj, "form", None) or {}
     race_settings = getattr(_resolve_race_plan(kit, services), "RACE_SETTINGS", None) or {
         "rank": {"label": "LoRA rank"},
@@ -1818,6 +1823,14 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
         if not isinstance(rec, dict) or not isinstance(rec.get("config"), dict) or not rec["config"]:
             raise ValueError("Pick a past run whose settings are on record.")
         cfg = copy.deepcopy(rec["config"])
+        # the settings on record are the instance's: their dataset is the copy that was sent there (datasets/<name>)
+        there = str(cfg.get("dataset") or "")
+        if there.startswith("datasets/") and not (Path(kit.root) / there).is_dir():
+            here = str(q_push.value or "").strip()
+            if not here:
+                raise ValueError(f"This run's dataset is on record as the instance's copy ({there}). Choose its folder "
+                                 "on this computer under Dataset folder to send first, then add the run again.")
+            cfg["dataset"] = here
         return cfg, str(rec.get("job") or cfg.get("name") or ""), cfg.get("race")
 
     async def queue_add() -> None:
@@ -1831,6 +1844,7 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
             ui.notify("Enter a job name.", type="warning")
             return
         raw_config["name"] = job
+        raw_config["output_dir"] = str(output_root_path() / job)  # the instance names the run after this folder
 
         race_vals_text = str(q_race_values.value or "").strip()
         race_setting = str(q_race_setting.value or default_race_setting)
@@ -1881,7 +1895,7 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
             instance_config.pop("race", None)  # plan_queue carries the race beside the base settings: the base has none
             push_list = [str(p) for p in (planned.get("push") or []) if p]
             extra_push = str(q_push.value or "").strip()
-            if extra_push and extra_push not in push_list:
+            if extra_push and Path(extra_push).resolve() not in [Path(p).resolve() for p in push_list]:
                 push_list.append(extra_push)
 
             race_spec_data: dict | None = None
@@ -2111,16 +2125,35 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
     def compare_run(rec: dict) -> None:
         st_cur = state.get()
         st_cur.compare_run = rec.get("job")  # type: ignore[attr-defined]
-        if rec.get("group") and callable(getattr(fl, "group", None)):
-            try:
-                st_cur.compare_group = fl.group(rec["group"])  # type: ignore[attr-defined]
-            except Exception:  # noqa: BLE001
-                pass
+        st_cur.compare_group = rec.get("group") or None  # the race's name
         goto_fn = getattr(kit, "goto", None)
         if callable(goto_fn):
             goto_fn("Compare")
         else:
             ui.navigate.to("/compare")
+
+    # whether the fleet's group() takes the records the page already has (then no run file is read for a race's line)
+    try:
+        group_takes_runs = {"runs", "st"} <= set(inspect.signature(fl.group).parameters)
+    except (AttributeError, TypeError, ValueError):
+        group_takes_runs = False
+
+    def race_line_text(name: str, runs: list[dict]) -> str:
+        """The line under each run of a race: every run of it with its state ("" when there is nothing to say).
+        runs: every run on record, not the filtered ones."""
+        if not callable(getattr(fl, "group", None)):
+            return ""
+        try:
+            grp = fl.group(name, runs=runs, st=fl.read()) if group_takes_runs else fl.group(name)
+            parts = []
+            for p in grp.get("runs") or grp.get("parts") or []:
+                p_name = p.get("job") or p.get("name") or "?"
+                p_st = p.get("state") or ""
+                p_pr = fleet_probe_text(p.get("last_probe") or p.get("probe_summary"))
+                parts.append(" ".join(x for x in (str(p_name), f"({p_st})" if p_st else "", p_pr) if x))
+        except Exception:  # noqa: BLE001
+            return ""
+        return f"Race {name}: " + " | ".join(parts) if parts else ""
 
     def draw_runs() -> None:
         runs = current_runs()
@@ -2137,13 +2170,28 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
                 for f in ("job", "instance", "state", "group", "gpu")
             )
         ]
-        runs_box.clear()
+        roots = cached_roots()
+        race_lines: dict[Any, str] = {}  # one look per race in this draw, not one per row
+        # A look at a training run changes that run's record only: the other rows stay as they are. run_rows:
+        # (key, n) -> (what the row shows and its buttons use, its holder); n counts records with one key (a copied file). It lives in "seen", so whatever empties that (a
+        # click, a save that failed) draws every row anew.
+        rows = page_state["seen"].setdefault("run_rows", {})
+        copies: dict[str, int] = {}
+        row_ids = []
+        for r in filtered:
+            copies[str(r["key"])] = n = copies.get(str(r["key"]), -1) + 1
+            row_ids.append((str(r["key"]), n))
+        whole = not filtered or set(rows) != set(row_ids)  # other runs than before
+        moved = not whole and list(rows) != row_ids  # the same runs in another order
+        if whole:
+            rows.clear()
+            runs_box.clear()
         with runs_box:
             if not filtered:
                 ui.label("No past runs on record yet.").classes("rz-hint").mark("fleet-no-runs")
                 return
-            for rec in filtered:
-                key = str(rec["key"])
+            for row_id, rec in zip(row_ids, filtered):
+                key = row_id[0]
                 job_name = str(rec.get("job") or key)
                 st_str = str(rec.get("state") or "ended")
                 badge_state = (
@@ -2168,10 +2216,22 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
                 if dl_kinds or dl_mb:
                     facts.append(f"downloaded {fleet_num(dl_mb or 0.0)} MB" + (f" ({dl_kinds})" if dl_kinds else ""))
                 probe_summary = fleet_probe_text(rec.get("last_probe") or rec.get("probe_summary") or rec.get("probes"))
-                folder = fleet_folder(rec, cached_roots()) or (Path(rec["folder"]) if rec.get("folder") else None)
+                folder = fleet_folder(rec, roots) or (Path(rec["folder"]) if rec.get("folder") else None)
                 net_path = is_network_path(rec.get("folder") or folder)
+                if rec.get("group") and rec["group"] not in race_lines:
+                    race_lines[rec["group"]] = race_line_text(rec["group"], runs)
 
-                with ui.column().classes("rz-step-card gap-2").mark(f"fleet-run-{key}"):
+                shown = json.dumps([{k: v for k, v in rec.items() if k not in ("losses", "probes", "config")},
+                                    str(folder), net_path, probe_summary, race_lines.get(rec.get("group")),
+                                    page_state["dl"]], sort_keys=True, default=str)
+                before, holder = rows.get(row_id, (None, None))
+                if before == shown:
+                    continue
+                if holder is None:
+                    holder = ui.column().classes("w-full gap-0")
+                holder.clear()
+                rows[row_id] = (None, holder)  # an error below leaves a row that the next draw makes again
+                with holder, ui.column().classes("rz-step-card gap-2").mark(f"fleet-run-{key}"):
                     with ui.row().classes("w-full items-center gap-3 flex-wrap"):
                         ui.label(job_name).classes("text-sm font-semibold rulz-mono")
                         StatusBadge(badge_state)
@@ -2180,20 +2240,8 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
                             ui.label(f"Race: {rec['group']}").classes("q-badge rz-badge")
                     if probe_summary:
                         ui.label(f"Last probe, {probe_summary}").classes("rz-hint rz-num")
-                    if rec.get("group") and callable(getattr(fl, "group", None)):
-                        try:
-                            grp = fl.group(rec["group"])
-                            g_runs = grp.get("runs") or grp.get("parts") or []
-                            if g_runs:
-                                g_parts = []
-                                for p in g_runs:
-                                    p_name = p.get("job") or p.get("name") or "?"
-                                    p_st = p.get("state") or ""
-                                    p_pr = fleet_probe_text(p.get("last_probe") or p.get("probe_summary"))
-                                    g_parts.append(" ".join(x for x in (str(p_name), f"({p_st})" if p_st else "", p_pr) if x))
-                                ui.label(f"Race {rec['group']}: " + " | ".join(g_parts)).classes("rz-hint")
-                        except Exception:  # noqa: BLE001
-                            pass
+                    if rec.get("group") and race_lines[rec["group"]]:
+                        ui.label(race_lines[rec["group"]]).classes("rz-hint")
                     if folder:
                         ui.label(f"Folder: {folder}").classes("rz-hint rulz-mono")
                     with ui.row().classes("w-full items-center gap-2 flex-wrap"):
@@ -2236,18 +2284,28 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
                                 ui.label("Network path: Recycle Bin unavailable (use Forget)").classes("rz-hint rz-warn")
 
                     if callable(getattr(fl, "set_download", None)):
-                        with ui.expansion("Per-run download rules", icon="tune").props("dense").classes("w-full"):
+                        with ui.expansion(
+                            "Per-run download rules", icon="tune", value=key in page_state["rules_open"],
+                            on_value_change=lambda e, k=key: (page_state["rules_open"].add if e.value
+                                                              else page_state["rules_open"].discard)(k),
+                        ).props("dense").classes("w-full"):
                             own_dl = rec.get("download") or {}
                             with ui.row().classes("w-full items-center gap-3 flex-wrap p-2"):
                                 for d_kind, d_label in download_kinds.items():
                                     ui.select(
                                         download_modes,
                                         label=d_label,
-                                        value=own_dl.get(d_kind, "off"),
+                                        value=own_dl.get(d_kind, page_state["dl"].get(d_kind, "off")),
                                         on_change=lambda e, dk=d_kind, rk=key: act(
                                             fl.set_download, {dk: e.value}, run=rk
                                         ),
                                     ).props("outlined dense").classes("w-48").mark(f"fleet-run-dl-{key}-{d_kind}")
+                rows[row_id] = (shown, holder)
+        if moved:
+            for i, row_id in enumerate(row_ids):
+                if runs_box.default_slot.children[i] is not rows[row_id][1]:
+                    rows[row_id][1].move(runs_box, i)
+            page_state["seen"]["run_rows"] = {k: rows[k] for k in row_ids}
 
     run_filter.on_value_change(lambda _: draw_runs())
 
@@ -2283,12 +2341,18 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
                 min=30,
                 step=30,
                 precision=0,
-                on_change=lambda e: (
-                    act(fl.set_download, {}, every=int(e.value))
-                    if e.value and int(e.value) != page_state["dl"].get("every")
-                    else None
-                ),
             ).props("outlined dense").classes("w-72").mark("fleet-dl-every")
+
+            async def save_every() -> None:
+                """When the typing is done (Enter, or the field is left): each digit is not a value of its own."""
+                saved = page_state["dl"].get("every")
+                if not dl_every.value:
+                    dl_every.value = saved
+                elif int(dl_every.value) != saved:
+                    await act(fl.set_download, {}, every=int(dl_every.value))
+
+            dl_every.on("blur", save_every)
+            dl_every.on("keydown.enter", save_every)
         ui.label(
             "A run keeps many checkpoints: downloading checkpoints while it runs fills this computer's disk quickly. "
             "Exported LoRA is the final adapter files. A full fine-tune's delta is the whole weight change "
@@ -2465,7 +2529,12 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
         draw_watches(view)  # MT 0.11 (it redraws only what changed)
         if changed("pulls", pull_entries()):
             draw_pulls()
-        draw_runs()
+        # drawn from the run records, the races, the rules for every run and the folders downloads may be in
+        # (the records by their files' stamps: their losses and probes are long, and this runs at every beat)
+        runs = current_runs()
+        runs_key = runs if page_state["runs_sig"] is None else [len(runs), page_state["runs_sig"]]
+        if changed("runs", [runs_key, view.get("races"), page_state["dl"], [str(r) for r in cached_roots()]]):
+            draw_runs()
 
     refresh(force=True)
     while_conn = getattr(kit, "while_connected", None)
@@ -2516,6 +2585,5 @@ __all__ = [
     "watch_row",
     "watches_looking_note",
     "queue_entry_description",
-    "register_routes",
     "run_report_generate",
 ]

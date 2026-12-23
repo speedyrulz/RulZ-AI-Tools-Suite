@@ -18,6 +18,7 @@ from their job folders' status.json."""
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -40,11 +41,12 @@ CONFIG_KEYS = ("job_name", "preset", "network_type", "lora_rank", "lokr_factor",
                "attn_localize", "id_align", "learning_rate", "optimizer", "lr_scheduler", "lr_min_factor",
                "adam_beta2", "steps", "batch_size", "lora_ema", "weight_noise", "weight_noise_mode",
                "weight_noise_bound_norm", "module_dropout", "automagic_lr_reset", "automagic_lr_reset_to",
+               "automagic_taper", "automagic_taper_to", "automagic_depth_rates", "automagic_momentum",
                "face_weight", "body_weight", "face_loss_weight", "body_loss_weight", "crop_augment", "isolation",
                "finetune", "race", "timestep_sampling", "resolution_shift", "likeness_curriculum", "face_scale_span", "face_scale_curve",
                "body_scale_span", "body_scale_curve", "probe_face_prompt", "probe_body_prompt", "probe_seed",
                "probe_seeds", "probe_size", "probe_steps", "probe_cfg", "sample_downscale", "sample_sampler",
-               "sample_lcm_noise", "sample_lcm_noise_end", "turbo_lora",
+               "sample_lcm_noise", "sample_lcm_noise_end", "mgit_temperature", "mgit_temperature_end", "turbo_lora",
                "resolutions",
                "reward_steps", "body_align", "selftrain", "probe_ema", "body_score", "face_model", "lora_plus_ratio", "race_follow",
                "race_patience_rising", "race_pick", "seed", "experiment", "experiment_arm")
@@ -210,8 +212,8 @@ def keep_probe_images(run_id: str, status: dict, root: Path | None = None, base:
 
 def probe_raw(status: dict) -> dict:
     """The raw probe scores, enough to rebuild the likeness spreadsheet with any scale after the job folder is gone:
-    {"names": the race's configurations, "records": [{"step", "face", "body", "racer" (a race), "scale" (the logged
-    scale, where it changes)}]}. A probe logged twice (the step-0 probe) is kept once, the later copy."""
+    {"names": the race's configurations, "records": [{"step", "face", "body", "gold" (where the gold face judged the run),
+    "racer" (a race), "scale" (the logged scale, where it changes)}]}. A probe logged twice (the step-0 probe) is kept once, the later copy."""
     names = race_names(status)
     out: list[dict] = []
     last_scale: dict[str, dict] = {}
@@ -221,6 +223,10 @@ def probe_raw(status: dict) -> dict:
         for key in ("face_clarity", "body_clarity", "clarity_seeds", "clarity_detail"):  # clarity.py (when measured)
             if rec.get(key) is not None:
                 e[key] = rec[key]
+        if rec.get("gold_select") and rec.get("gold") is not None:  # the face the run judged by (face_gold_select)
+            e.update(gold=rec["gold"], gold_select=True)
+            if rec.get("gold_name"):
+                e["gold_name"] = rec["gold_name"]
         if names:
             e["racer"] = racer
         scale = rec.get("scale")
@@ -252,29 +258,37 @@ def rescore(record: dict, face_span: float, face_curve: float, body_span: float,
     anchored = (record.get("config") or {}).get("body_score") == "anchored"
     if anchored:  # the anchored body score's scale is fixed: 0 to the references' mean, linear
         body_span = body_curve = 1.0
-    shape = {"face": (face_span, face_curve), "body": (body_span, body_curve)}
+    shape = {"face": (face_span, face_curve), "body": (body_span, body_curve), "gold": (face_span, face_curve)}
 
     def tops(rows: list[dict]) -> dict:
         out = {}
-        for kind, (floor, ref) in _reference_levels(rows, None).items():
+        levels = _reference_levels(rows, None)
+        if judged_by_gold(rows):
+            levels["gold"] = _reference_levels(rows, None, "gold")["face"]
+        for kind, (floor, ref) in levels.items():
             least = max(MIN_SPAN[kind], MIN_ROOM_SHARE[kind] * (100.0 - floor))
             out[kind] = (floor, floor + (max(ref, floor + least) - floor) * shape[kind][0])
         if anchored:
             out["body"] = ANCHORED_BODY_SCALE
         return out
 
+    def judged_by_gold(rows: list[dict]) -> bool:
+        return any(r.get("gold_select") and r.get("gold") is not None for r in rows)
+
     def points(rows: list[dict]) -> list[tuple]:
-        """(step, face, body, combined) per probe, smoothed within these rows."""
-        scale, ema, out = tops(rows), {"face": None, "body": None}, []
+        """(step, face, body, combined) per probe, smoothed within these rows. Combined takes the face that judged the
+        run: the gold recognizer's where the records keep it."""
+        scale, ema, out = tops(rows), {"face": None, "body": None, "gold": None}, []
+        judge = "gold" if judged_by_gold(rows) else "face"
         for r in rows:
             norm = {}
-            for kind in ("face", "body"):
+            for kind in {"face": 0, "body": 0, judge: 0}:
                 v = r.get(kind)
                 if v is not None:
                     ema[kind] = v if ema[kind] is None else a * ema[kind] + (1 - a) * v
                 norm[kind] = normalize(ema[kind], *scale[kind], shape[kind][1])
             out.append((r["step"], norm["face"], norm["body"],
-                        combine(norm["face"], norm["body"], face_weight, body_weight)))
+                        combine(norm[judge], norm["body"], face_weight, body_weight)))
         return out
 
     def series(pts: list[tuple]) -> dict:
@@ -439,9 +453,9 @@ def full_config(record: dict, job_dir=None, all_keys=None) -> tuple[dict, list[s
     if job_dir is not None:
         path = Path(job_dir) / "config.yaml"
         try:
-            import yaml
+            from .config import quick_yaml
 
-            loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+            loaded = quick_yaml(path.read_text(encoding="utf-8"))
         except Exception:  # noqa: BLE001 - missing or unreadable: the subset
             loaded = None
         if isinstance(loaded, dict) and loaded:
@@ -744,8 +758,15 @@ def signature(root: Path | None = None) -> tuple:
     root = history_dir() if root is None else root
     if not root.is_dir():
         return ()
-    return tuple((p.name, st.st_mtime_ns, st.st_size) for p, st in ((p, p.stat()) for p in sorted(root.glob("*.json"))
-                                                  if not p.name.startswith("_")))
+    # one directory listing: on Windows its entries carry the size and time, so there is no stat per file. A record is
+    # written whole into a temporary file and moved into place (_write), so an entry never shows a half-written one.
+    try:
+        with os.scandir(root) as it:
+            entries = [(os.path.normcase(e.name), e) for e in it if not e.name.startswith("_")]
+    except OSError:  # (the folder went or cannot be listed: nothing in it, as a glob finds)
+        return ()
+    entries = sorted((ke for ke in entries if ke[0].endswith(".json")), key=lambda ke: ke[0])  # (as paths sort)
+    return tuple((e.name, st.st_mtime_ns, st.st_size) for e, st in ((e, e.stat()) for _, e in entries))
 
 
 def set_label(run_id: str, label: str, root: Path | None = None) -> bool:
@@ -770,6 +791,105 @@ def hidden_vast(root: Path | None = None) -> set[str]:
         return {str(x) for x in data} if isinstance(data, list) else set()
     except (OSError, ValueError):
         return set()
+
+
+HIDDEN_FOLDERS = "_hidden_folders.json"  # beside _hidden_vast.json: the job folders removed from the runs list
+
+
+def folder_key(folder) -> str:
+    """The name a job folder goes by in the hidden list: the same text as the new UI's `local:` id
+    (rulztrainer/app/runs.local_token), so the list holds no path."""
+    key = os.path.normcase(str(Path(folder).resolve()))
+    return hashlib.sha256(key.encode("utf-8", "surrogatepass")).hexdigest()[:24]
+
+
+def folder_mark(folder, status: dict | None = None) -> str:
+    """Which run a job folder holds now: its status.json's run_id (runs since v2.29.0), else the time its config.yaml
+    was written. A folder is hidden only while its mark is the one it was hidden with, so a new run in the same
+    folder shows again."""
+    folder = Path(folder)
+    if status is None:
+        try:
+            status = json.loads((folder / "status.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            status = None
+    rid = status.get("run_id") if isinstance(status, dict) else None
+    if rid:
+        return f"run:{rid}"
+    try:
+        return f"cfg:{(folder / 'config.yaml').stat().st_mtime_ns}"
+    except OSError:
+        return "old"
+
+
+def hidden_folders(root: Path | None = None) -> dict[str, str]:
+    """{folder_key: folder_mark} of the job folders the user removed from the runs list (the files are all there)."""
+    root = history_dir() if root is None else root
+    try:
+        data = json.loads((root / HIDDEN_FOLDERS).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, str)}
+
+
+def folder_hidden(folder, hidden: dict[str, str], status: dict | None = None) -> bool:
+    """Is this job folder on the hidden list, still holding the run it was hidden with?"""
+    if not hidden:
+        return False
+    try:
+        mark = hidden.get(folder_key(folder))
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return mark is not None and mark == folder_mark(folder, status)
+
+
+def hide_folders(folders, root: Path | None = None) -> int:
+    """Put job folders on the hidden list: the new UI's runs list leaves them out and import_jobs makes no run of
+    them, until a new run is trained in them or Import old runs is pressed (unhide_folders). Nothing in the folders
+    is touched. Returns how many were added; 0 when the history folder cannot be written."""
+    root = history_dir() if root is None else root
+    if not _can_write(root):
+        return 0
+    hidden = hidden_folders(root)
+    n = 0
+    for folder in folders:
+        try:
+            key, mark = folder_key(folder), folder_mark(folder)
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if hidden.get(key) != mark:
+            hidden[key] = mark
+            n += 1
+    if n:
+        _write(root / HIDDEN_FOLDERS, dict(sorted(hidden.items())))
+    return n
+
+
+def unhide_folders(root: Path | None = None) -> int:
+    """Empty the hidden list (Import old runs: every job folder on disk counts again). Returns how many it held."""
+    root = history_dir() if root is None else root
+    n = len(hidden_folders(root))
+    if n and _can_write(root):
+        with contextlib.suppress(OSError):
+            (root / HIDDEN_FOLDERS).unlink()
+        return n
+    return 0
+
+
+def imported_from(rec: dict) -> Path | None:
+    """The job folder Import old runs made this record from (an id ending in -imported), while it is still a job
+    folder on this computer. Removing such a record hides that folder too, or the next import would make the record
+    again."""
+    d = rec.get("job_dir")
+    if not d or not str(rec.get("id") or "").endswith("-imported"):
+        return None
+    try:
+        folder = Path(d)
+        return folder if (folder / "status.json").is_file() else None
+    except (OSError, ValueError):
+        return None
 
 
 def delete_runs(run_ids: list[str], root: Path | None = None) -> int:
@@ -817,7 +937,8 @@ def import_jobs(output: Path | None = None, root: Path | None = None) -> int:
     job has no history yet and whose status.json holds likeness scores. A race run saved before the history kept each
     configuration's probes apart gets them from its folder, and a run saved before the history kept probe images or
     raw probe scores (probe_raw, for its spreadsheet) gets them when its folder still holds that same run (the same
-    probe scores). Returns how many runs were added or updated."""
+    probe scores). A folder the user removed from the runs list (hidden_folders) gets no run. Returns how many runs
+    were added or updated."""
     root = history_dir() if root is None else root
     import yaml
 
@@ -826,7 +947,8 @@ def import_jobs(output: Path | None = None, root: Path | None = None) -> int:
     output = output or ROOT / "output"
     runs = list_runs(root)
     have = {r["job"] for r in runs}
-    unsplit = {r["job"]: r for r in runs if (r.get("config") or {}).get("race") and "racers" not in r["probes"]}
+    hidden = hidden_folders(root)
+    unsplit = [r for r in runs if (r.get("config") or {}).get("race") and "racers" not in r["probes"]]
     incomplete: dict[str, list[dict]] = {}  # without probe images or raw scores; a job name can have several runs
     for r in runs:
         if ("probe_images" not in r or "probe_raw" not in r or "sweeps" not in r or "maps" not in r
@@ -846,8 +968,11 @@ def import_jobs(output: Path | None = None, root: Path | None = None) -> int:
         job = cfg.get("job_name") or job_dir.name
         changed = False
         series = probe_series(status.get("probes") or [], race_names(status))
-        if job in unsplit and race_names(status):
-            rec = unsplit.pop(job)
+        split = [r for r in unsplit if r["job"] == job and race_names(status)
+                 and r["probes"].get("combined") == series.get("combined")]  # (the folder may hold a later run)
+        if split:
+            rec = split[0]
+            unsplit.remove(rec)
             rec["probes"] = series
             changed = True
         same = [r for r in incomplete.get(job, []) if series.get("combined")
@@ -880,6 +1005,8 @@ def import_jobs(output: Path | None = None, root: Path | None = None) -> int:
             continue
         if job in have:
             continue
+        if folder_hidden(job_dir, hidden, status):
+            continue  # removed from the runs list by the user: no run is made of it again (unhide_folders)
         try:
             from .config import TrainConfig
 

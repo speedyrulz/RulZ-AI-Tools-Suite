@@ -1,6 +1,8 @@
 // @vitest-environment happy-dom
 // Phase 6 web through the real components: a picture that answers 202 until the relay has it, the Stop run and Clear
 // confirms, and the connection words on the run page.
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -85,6 +87,21 @@ describe('the run page panel', () => {
     expect(host.textContent).toContain('the instance refused: no such job')
     await render(createElement(RemotePanel, { remote: remote({ history: 'history:h1' }) }))
     expect(host.querySelector('a[href="/app/runs/history%3Ah1"]')).not.toBeNull()
+  })
+  it('keeps the next look\'s line in place between looks, so the page under it does not jump; none once the instance is gone', async () => {
+    await render(createElement(RemotePanel, { remote: remote({ queued: true }) }))
+    const line = () => host.querySelector('.rm-wait')
+    expect(line()?.textContent).toContain('The next look at the instance is queued.')
+    expect(line()?.hasAttribute('data-empty')).toBe(false)
+    await render(createElement(RemotePanel, { remote: remote({ queued: false }) }))
+    expect(line()).not.toBeNull()
+    expect(line()?.hasAttribute('data-empty')).toBe(true)
+    expect(line()?.textContent?.trim()).toBe('')
+    await render(createElement(RemotePanel, { remote: remote({ queued: false, connection: 'instance_gone' }) }))
+    expect(line()).toBeNull()
+    const css = readFileSync(join(__dirname, 'runs.css'), 'utf8')
+    expect(css).toMatch(/\.rm-wait\[data-empty\] \{ visibility: hidden; \}/)
+    expect(css).toMatch(/\.rm-wait > span \{[^}]*white-space: nowrap/)
   })
 })
 
@@ -189,6 +206,42 @@ describe('review fixes', () => {
     expect(document.body.textContent).toContain('Fetching it from the instance')
     await wait(700)
     expect(document.querySelector('.rp-view img')).not.toBeNull()
+  })
+
+  it('the viewer is a modal like the others: Tab stays in it, the page behind is inert, Escape closes it once', async () => {
+    const behind = document.createElement('button')
+    behind.textContent = 'behind'
+    document.body.prepend(behind)
+    behind.focus()
+    let closed = 0
+    const items = [{ url: '/api/v1/runs/a/files/samples/a.png', caption: 'one' }, { url: '/api/v1/runs/a/files/samples/b.png', caption: 'two' }]
+    await render(createElement(Viewer, { items, index: 0, onIndex: () => undefined, onClose: () => { closed++ } }))
+    const close = document.querySelector<HTMLElement>('[aria-label="Close the viewer"]')!
+    expect(document.activeElement).toBe(close)
+    expect(behind.hasAttribute('inert')).toBe(true)
+    // from the last control, Tab goes round to the first; until 4.136.0 it left for the page under the viewer
+    document.querySelector<HTMLElement>('[aria-label="Next picture"]')!.focus()
+    const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    await act(async () => { document.dispatchEvent(tab) })
+    expect(tab.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(close)
+    await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+    expect(closed).toBe(1)
+    await act(async () => { root.render(createElement('div')) })
+    expect(behind.hasAttribute('inert')).toBe(false)
+    expect(document.activeElement).toBe(behind)
+    behind.remove()
+  })
+
+  it('the viewer leaves Tab alone on the way to a video\'s player: the player is a stop, also when it is the last one', async () => {
+    await render(createElement(Viewer, { items: [{ url: '/api/v1/runs/a/files/samples/a.mp4', media: 'video' as const, caption: 'one' }], index: 0, onIndex: () => undefined, onClose: () => undefined }))
+    const close = document.querySelector<HTMLElement>('[aria-label="Close the viewer"]')!
+    expect(document.querySelector('.rp-view video[controls]')).not.toBeNull()
+    expect(document.activeElement).toBe(close)
+    // Close is the first stop and the player the last: Tab from Close is the browser's to do, it must not be turned round
+    const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    await act(async () => { document.dispatchEvent(tab) })
+    expect(tab.defaultPrevented).toBe(false)
   })
 })
 

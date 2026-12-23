@@ -11,6 +11,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 import webbrowser
@@ -33,6 +34,8 @@ DEFAULT_PORT = 8785
 PORT_SPAN = 30  # the port in the settings and the next 29
 MAX_PORT = 65535
 RUNNING_WAIT = 10.0  # how long a second copy looks for the first one, which may still be starting
+RESCAN_DELAY = 2.0  # seconds after the server is up that the rescan of every start begins
+RESCAN_RETRY = 5.0  # it is tried again this many seconds later while a file action or another scan runs
 ROUND_TIME = 2.0  # one round of that search: the settings port, then as many others as fit
 
 
@@ -88,10 +91,17 @@ def _port_free(host: str, port: int) -> bool:
 
 def _already_running(port: int) -> bool:
     try:
-        with urllib.request.urlopen(f'http://127.0.0.1:{port}{PING_PATH}', timeout=1.5) as r:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # this PC: never through a proxy
+        with opener.open(f'http://127.0.0.1:{port}{PING_PATH}', timeout=1.5) as r:
             return json.loads(r.read().decode()).get('app') == APP_NAME
     except Exception:
         return False
+
+
+def background_mode(environ=None) -> bool:
+    """RULZ_BACKGROUND is 1, true, yes or on (any case): a coding agent is testing the app, so it opens no browser."""
+    env = os.environ if environ is None else environ
+    return str(env.get('RULZ_BACKGROUND', '')).strip().lower() in ('1', 'true', 'yes', 'on')
 
 
 def strict_port_message(port: int, environ=None) -> str | None:
@@ -214,6 +224,28 @@ def rulz_status(library) -> dict:
     return {'busy': bool(what), 'what': ' and '.join(what), 'urls': []}
 
 
+def start_rescan(library, delay: float = RESCAN_DELAY) -> threading.Timer:
+    """The rescan of every start, `delay` seconds from now: a scan at the same moment as the first page makes that page
+    wait (both need the CPU). While a file action or another scan runs (that one may be of one folder only), it is tried
+    again later."""
+
+    def rescan() -> None:
+        if library.closed or library.settings_status().get('problem'):  # nothing is scanned with settings not read
+            return
+        try:
+            started = library.rescan()
+        except ValueError as e:  # a file action runs
+            log.info('the rescan at start waits: %s', e)
+            started = False
+        if not started:
+            start_rescan(library, RESCAN_RETRY)
+
+    timer = threading.Timer(delay, rescan)
+    timer.daemon = True
+    timer.start()
+    return timer
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog='rulz-model-library', description=APP_NAME)
     parser.add_argument('--host', default=None, help=f'Interface to listen on (default: {DEFAULT_HOST})')
@@ -221,6 +253,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument('--no-browser', action='store_true', help='Do not open a browser window on start')
     parser.add_argument('--version', action='version', version=f'{APP_NAME} {__version__}')
     args = parser.parse_args(argv)
+    args.no_browser = args.no_browser or background_mode()  # RULZ_BACKGROUND acts as --no-browser
 
     logging.basicConfig(level=logging.INFO, format='%(levelname)s %(name)s: %(message)s')
     for noisy in ('httpx', 'httpx2', 'httpcore', 'httpcore2'):
@@ -269,10 +302,6 @@ def main(argv: list[str] | None = None) -> None:
     # Only the process that holds the instance lock acts on a "Rebuild index" request (at this start, before the index
     # is opened); a run without a lock leaves the request for a start that has one.
     library = Library(allow_index_rebuild=lock is not None)
-    if library.roots():
-        # Bring the index up to date on every start (only new or changed files are read again). On a first start
-        # with no folders yet, Library detects them and scans by itself.
-        library.rescan()
     closed = {'done': False}
 
     def close_library() -> None:
@@ -306,6 +335,10 @@ def main(argv: list[str] | None = None) -> None:
             return rulz_quit_answer(request, lambda: _quit_server())  # close_library runs on shutdown
 
         app.on_shutdown(close_library)
+        if library.roots():
+            # Bring the index up to date on every start (only new or changed files are read again), once the server is
+            # up. On a first start with no folders yet, Library detects them and scans by itself.
+            app.on_startup(lambda: start_rescan(library))
 
         print(f'\n  {APP_NAME} {__version__} on {_platform_label()}')
         print(f'  Open {url} in your browser  (Ctrl+C to stop)\n')

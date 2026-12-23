@@ -92,7 +92,7 @@ def step_path(job, step: int) -> Path:
 def read_pairs(path) -> tuple[list[Pair], Counter]:
     """The pairs of a pairs.jsonl (or a JSON array), and the refused rows by reason. Raises PairsError when the file
     is missing or unreadable."""
-    from rulzllm.data.formats import fix_tool_calls, iter_json_rows
+    from rulzllm.data.formats import REFUSE_SURROGATE, content_hash, fix_tool_calls, iter_json_rows, plain_messages
 
     p = Path(path)
     if not p.is_file():
@@ -112,7 +112,14 @@ def read_pairs(path) -> tuple[list[Pair], Counter]:
                     or any(not isinstance(m, dict) or not isinstance(m.get("role"), str) for m in prompt)):
                 refused[REFUSE_FIELDS] += 1
                 continue
-            fixed = fix_tool_calls(prompt)
+            try:
+                content_hash(obj)
+            except UnicodeEncodeError:
+                refused[REFUSE_SURROGATE] += 1
+                continue
+            fixed = plain_messages(prompt)  # as the training rows, so split_by_training can match the two
+            if not isinstance(fixed, str):
+                fixed = fix_tool_calls(fixed)
             if isinstance(fixed, str):
                 refused[fixed] += 1
                 continue
@@ -129,26 +136,50 @@ def read_pairs(path) -> tuple[list[Pair], Counter]:
     return pairs, refused
 
 
-def _text_key(prompt: list[dict], answer: str) -> str:
-    return json.dumps([prompt, answer], sort_keys=True, ensure_ascii=False, default=str)
+def _add(h, obj):
+    """The sha256 `h` with one more JSON value in it (a NUL ends it: JSON text never holds one)."""
+    h.update(json.dumps(obj, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8") + b"\x00")
+    return h
 
 
-def _prompt_key(prompt: list[dict], tools) -> str:
-    return json.dumps([prompt, tools or None], sort_keys=True, ensure_ascii=False, default=str)
+def _prompt_hash(prompt: list[dict]):
+    """The sha256 object of a prompt's messages, one after the other: the next message only adds to it, so every
+    prefix of a long session is hashed in one pass (training_index)."""
+    h = hashlib.sha256()
+    for m in prompt:
+        _add(h, m)
+    return h
+
+
+def _key(h, last) -> str:
+    """The key of a prompt (its _prompt_hash, left as it is) with an answer's text or with the tools."""
+    return _add(h.copy(), last).hexdigest()
+
+
+def _trained_spans(labels) -> int:
+    """How many separate stretches of a sample's tokens are trained: one per trained answer."""
+    return sum(1 for i, x in enumerate(labels) if x != IGNORE and (i == 0 or labels[i - 1] == IGNORE))
 
 
 def training_index(cfg, build) -> tuple[dict[str, set], dict[str, set], dict[str, set]]:
     """What the run's own split did with every request of its data sources: ({meta.id: {"train" | "held"}}, {prompt
-    messages + answer text: {...}}, {prompt messages + tools, without the answer: {...}}). A source row is a request's training sample when its id (the data layer's sample
+    messages + answer text: {...}}, {prompt messages + tools, without the answer: {...}}); the keys are _key's.
+    A source row is a request's training sample when its id (the data layer's sample
     id: file name, line, content) is in `build.train` ("train") or `build.held_out` ("held"); rows that were refused or
     dropped are in neither and are not listed. The rows carry `meta.id` (LLM Suite's request id, the same one its
     pairs carry); the second table answers for rows without it (the prompt messages and the answer's text), and the third catches a
     request trained on with another answer than the pair's chosen one (an edited or regenerated answer in train.jsonl):
-    the same prompt (and tools) means the model has seen this request."""
+    the same prompt (and tools) means the model has seen this request.
+
+    A row's earlier answers count too when the run trains them: with more than one trained span in the sample, a
+    sample that does not end with a trained answer, or a cut one (its last answer need not be the row's), every
+    assistant message is listed with the messages before it. That may list an earlier answer the template
+    rule left untrained: a pair too few, never a trained one scored. One span is the last answer alone (Qwen3 on plain
+    chat)."""
     from rulzllm.data import formats, sample_id
 
-    train = {s.sample_id for s in build.train}
-    held = {s.sample_id for s in build.held_out}
+    train = {s.sample_id: s for s in build.train}
+    held = {s.sample_id: s for s in build.held_out}
     by_id: dict[str, set] = {}
     by_text: dict[str, set] = {}
     by_prompt: dict[str, set] = {}
@@ -164,11 +195,15 @@ def training_index(cfg, build) -> tuple[dict[str, set], dict[str, set], dict[str
             rid = row.meta.get("id") if isinstance(row.meta, dict) else None
             if rid not in (None, ""):
                 by_id.setdefault(str(rid), set()).add(st)
-            last = row.messages[-1]
-            if last.get("role") == "assistant":
-                by_prompt.setdefault(_prompt_key(row.messages[:-1], row.tools), set()).add(st)
-                if isinstance(last.get("content"), str):
-                    by_text.setdefault(_text_key(row.messages[:-1], last["content"]), set()).add(st)
+            sample = train.get(sid) or held[sid]
+            earlier = (sample.cut is not None or sample.labels[-1] == IGNORE or _trained_spans(sample.labels) > 1)
+            h = _prompt_hash([])
+            for i, m in enumerate(row.messages):
+                if m.get("role") == "assistant" and (earlier or i == len(row.messages) - 1):
+                    by_prompt.setdefault(_key(h, row.tools or None), set()).add(st)
+                    if isinstance(m.get("content"), str):
+                        by_text.setdefault(_key(h, m["content"]), set()).add(st)
+                _add(h, m)
     return by_id, by_text, by_prompt
 
 
@@ -184,8 +219,9 @@ def split_by_training(pairs: list[Pair], cfg, build) -> tuple[list[Pair], dict]:
     by_id, by_text, by_prompt = training_index(cfg, build)
     scored, counts = [], {"trained": 0, "held_out": 0, "unmatched": 0}
     for p in pairs:
-        st = (set(by_id.get(p.id, ())) | set(by_text.get(_text_key(p.prompt, p.chosen), ()))
-              | set(by_prompt.get(_prompt_key(p.prompt, p.tools), ())))
+        h = _prompt_hash(p.prompt)
+        st = (set(by_id.get(p.id, ())) | set(by_text.get(_key(h, p.chosen), ()))
+              | set(by_prompt.get(_key(h, p.tools or None), ())))
         if "train" in st:
             counts["trained"] += 1
         else:
@@ -221,35 +257,39 @@ def sha256_files(paths) -> str:
 
 
 # ------------------------------------------------------------------------------------------------ encoding
-def _encode_side(tokenizer, prompt: list[dict], tools, text: str, max_tokens: int):
+def _encode_side(tokenizer, prompt: list[dict], tools, text: str, max_tokens: int, pieces=None):
     """(ids, labels) of the prompt + one assistant answer with only the answer's tokens labelled, or a reason."""
-    from rulzllm.data.template import Renderer, TemplateError
+    from rulzllm.data.template import Renderer, TemplateError, answer_start
 
     messages = [*prompt, {"role": "assistant", "content": text}]
-    r = Renderer(tokenizer, messages, tools)
+    r = Renderer(tokenizer, messages, tools, pieces=pieces)
     try:
         a = r.render(len(messages) - 1, True)
         full = r.render(len(messages), False)
+        found = answer_start(r, len(messages) - 1, full)
     except TemplateError:
         return REFUSE_TEMPLATE
-    if len(full) <= len(a):
-        return REFUSE_EMPTY
-    if full[:len(a)] != a:
-        return REFUSE_UNSTABLE
-    if len(full) > int(max_tokens):
+    if found is None:
+        return REFUSE_EMPTY if len(full) <= len(a) else REFUSE_UNSTABLE
+    start, block = found
+    ids = list(full[:start] + block + full[start:])  # (block: what the prompt has and the message lacks, Gemma 4)
+    if len(ids) > int(max_tokens):
         return REFUSE_LONG
-    ids = list(full)
-    labels = [IGNORE] * len(a) + ids[len(a):]
-    return ids, labels
+    start += len(block)
+    return ids, [IGNORE] * start + ids[start:]
 
 
 def encode_pairs(tokenizer, pairs: list[Pair], *, max_tokens: int) -> tuple[list[Encoded], Counter]:
     """Token ids and answer-only labels of both answers of every pair; the pairs the template or the length refuse
     are left out and counted by reason."""
+    from rulzllm.data.template import Pieces
+
     out: list[Encoded] = []
     refused: Counter = Counter()
+    pieces = Pieces(tokenizer)
     for p in pairs:
-        sides = [_encode_side(tokenizer, p.prompt, p.tools, t, max_tokens) for t in (p.chosen, p.rejected)]
+        pieces.forget()  # (the two answers share the prompt's)
+        sides = [_encode_side(tokenizer, p.prompt, p.tools, t, max_tokens, pieces) for t in (p.chosen, p.rejected)]
         bad = next((s for s in sides if isinstance(s, str)), None)
         if bad is not None:
             refused[bad] += 1

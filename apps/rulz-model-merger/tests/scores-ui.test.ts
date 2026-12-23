@@ -14,6 +14,7 @@ import {
   PURE_A_NOTE,
   layoutSeries,
   lineSegments,
+  LPIPS_INSTALL_HELP,
   lpipsAbsentText,
   pageSeries,
   referenceOptions,
@@ -120,8 +121,12 @@ describe('numbers under a cell', () => {
   })
 
   it('names the reason LPIPS is missing', () => {
-    expect(lpipsAbsentText({ code: 'notInstalled', message: 'x' })).toContain('Install lpips')
+    expect(lpipsAbsentText({ code: 'notInstalled', message: 'x' })).toContain('not installed')
+    expect(lpipsAbsentText({ code: 'notInstalled', message: 'x' })).not.toMatch(/quantize/i)
     expect(lpipsAbsentText({ code: 'noWeights', message: 'x' })).toContain('233 MB')
+    expect(lpipsAbsentText({ code: 'noWeights', message: 'x' })).not.toMatch(/quantize/i)
+    expect(LPIPS_INSTALL_HELP).toContain('own folder')
+    expect(LPIPS_INSTALL_HELP).toContain('233 MB')
     expect(lpipsAbsentText({ code: 'other', message: 'boom' })).toContain('boom')
     expect(lpipsAbsentText(null)).toBeNull()
   })
@@ -171,7 +176,7 @@ describe('the button', () => {
     expect(scoreAction(base(j, { sweepRunning: true, reference: { kind: 'pureA' }, connected: true })).disabled).toContain('sweep is running')
     expect(scoreAction(base(j, { busy: true })).disabled).toContain('Wait for them')
     expect(scoreAction(base(j, { scores: { entries: [], pureA: null, blocked: 'newer', setupProblem: null, sweepServerVersion: null } })).disabled).toBe('newer')
-    expect(scoreAction(base(j, { scores: { entries: [], pureA: null, blocked: null, setupProblem: 'no wsl', sweepServerVersion: null } })).disabled).toBe('no wsl')
+    expect(scoreAction(base(j, { scores: { entries: [], pureA: null, blocked: null, setupProblem: 'no python', sweepServerVersion: null } })).disabled).toBe('no python')
     expect(scoreAction(base(j, { scores: undefined })).disabled).toBe('Loading.')
   })
 
@@ -279,8 +284,9 @@ describe('chart geometry', () => {
 
 describe('what the script prints', () => {
   it('reads its lines', () => {
-    expect(parseScoreLine('RULZ_PID=42', 3)).toEqual({ type: 'pid', pid: 42 })
-    expect(parseScoreLine('RULZ_START=777', 3)).toEqual({ type: 'start', start: '777' })
+    // the process markers of the WSL days are not lines of the script any more
+    expect(parseScoreLine('RULZ_PID=42', 3)).toBeNull()
+    expect(parseScoreLine('RULZ_START=777', 3)).toBeNull()
     expect(parseScoreLine('RULZ_PROGRESS=2/3', 3)).toEqual({ type: 'progress', done: 2, total: 3 })
     expect(parseScoreLine('RULZ_ERR=boom', 3)).toEqual({ type: 'error', message: 'boom' })
     expect(parseScoreLine('FutureWarning: pynvml', 3)).toBeNull()

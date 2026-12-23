@@ -1,7 +1,7 @@
 import { ArrowLeft, Download, Eye, MoreHorizontal, PanelRightClose, PanelRightOpen, Pencil, Shuffle, Signpost, Square } from 'lucide-react'
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { childForChoice, pathTo, type Adventure, type AdventureNode } from '@shared/adventure'
-import { isRunning, jobStatusText, liveView, stepLine } from '../../lib/adventure'
+import { isRunning, jobStatusText, liveView, siblingIndex, stepLine } from '../../lib/adventure'
 import { cn } from '../../lib/format'
 import { useAdventure } from '../../stores/adventure'
 import { useModels } from '../../stores/models'
@@ -10,6 +10,7 @@ import { Markdown } from '../chat/Markdown'
 import { Button, DropdownMenu, IconButton, Kbd, ProgressBar, Textarea } from '../ui'
 import { ConfirmDialog } from '../writing/common'
 import { EditDialog } from './EditDialog'
+import { MicButton } from '../voice/MicButton'
 import { PassageBlock, type PassageActions } from './PassageBlock'
 import { FOCUS } from './parts'
 import { AdventureSidePanel } from './SidePanel'
@@ -90,7 +91,10 @@ export function PlayView() {
     const text = typed.trim()
     if (!text || running || !node) return
     setTyped('')
-    void store.play({ kind: 'action', text })
+    // Refused: the text comes back, unless something new was typed meanwhile.
+    void store.play({ kind: 'action', text }).then((started) => {
+      if (!started) setTyped((cur) => (cur === '' ? text : cur))
+    })
   }
 
   const stepFor = (next: AdventureNode | undefined): string => (next ? stepLine(next.input) : '')
@@ -104,7 +108,7 @@ export function PlayView() {
         <h1 className="min-w-0 flex-1 truncate font-[family-name:var(--font-display)] text-[15px] font-semibold">{adv.setup.title}</h1>
         {running && job && <span className="text-xs text-muted">{jobStatusText(job)}</span>}
         {running && (
-          <Button size="sm" onClick={() => store.abort()}>
+          <Button size="sm" title="Stop (Esc)" onClick={() => store.abort()}>
             <Square size={13} aria-hidden /> Stop
           </Button>
         )}
@@ -138,12 +142,15 @@ export function PlayView() {
               </div>
             )}
 
-            {path.map((n, i) => (
-              <Fragment key={n.id}>
-                <PassageBlock adv={adv} node={n} isPosition={n.id === position} busy={running} actions={actions} />
-                {i < path.length - 1 && <StepLine text={stepFor(path[i + 1])} />}
-              </Fragment>
-            ))}
+            {path.map((n, i) => {
+              const sib = siblingIndex(adv, n.id)
+              return (
+                <Fragment key={n.id}>
+                  <PassageBlock node={n} sibIndex={sib.index} sibCount={sib.count} sibPrev={sib.prev} sibNext={sib.next} isPosition={n.id === position} actions={actions} />
+                  {i < path.length - 1 && <StepLine text={stepFor(path[i + 1])} />}
+                </Fragment>
+              )
+            })}
 
             {live.kind === 'passage' && (
               <>
@@ -175,7 +182,7 @@ export function PlayView() {
                     </Button>
                   </div>
                 ) : (
-                  <ol className="space-y-2">
+                  <ol className="space-y-2" aria-describedby="choice-keys">
                     {node.choices.map((c, i) => {
                       const visited = !!childForChoice(adv, node.id, c.id)
                       return (
@@ -191,7 +198,7 @@ export function PlayView() {
                             <Kbd>{i + 1}</Kbd>
                             <span className="min-w-0 flex-1">{c.text}</span>
                             {visited && (
-                              <span className="flex shrink-0 items-center gap-1 text-[11.5px] text-faint" title="You have been here. Shift+click writes it again.">
+                              <span className="flex shrink-0 items-center gap-1 text-[11.5px] text-faint" title="You have been here: choosing it goes back to that path. Shift+click writes it again.">
                                 <Eye size={12} aria-hidden /> visited
                               </span>
                             )}
@@ -211,6 +218,11 @@ export function PlayView() {
                     })}
                   </ol>
                 )}
+                {node.choices.length > 0 && !node.ended && live.kind !== 'choices' && (
+                  <p id="choice-keys" className="text-xs text-faint">
+                    Press {node.choices.length === 1 ? '1' : `1 to ${node.choices.length}`} to choose. A visited choice goes back to that path; Shift writes it again.
+                  </p>
+                )}
 
                 {live.kind !== 'choices' && (
                   <div className="flex items-end gap-2 pt-2">
@@ -229,6 +241,7 @@ export function PlayView() {
                         }
                       }}
                     />
+                    <MicButton disabled={running} onText={(w) => setTyped((t) => (t && !/\s$/.test(t) ? `${t} ${w}` : `${t}${w}`))} />
                     <Button variant="primary" disabled={running || !typed.trim()} onClick={submitTyped}>
                       Do it
                     </Button>

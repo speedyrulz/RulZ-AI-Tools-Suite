@@ -8,7 +8,7 @@ Fleet tab and for an AI assistant with a shell alike.
 
     python scripts/vast/rulz_fleet.py instances --refresh       # find the running instances, list them
     python scripts/vast/rulz_fleet.py status                    # every instance, its run, the queue, the watches
-    python scripts/vast/rulz_fleet.py queue add --job t1 --from my_lora --set steps=300
+    python scripts/vast/rulz_fleet.py queue add --job t1 --from my_lora --set train.steps=300
     python scripts/vast/rulz_fleet.py queue add --config base.yaml --race race.json --split   # MT: one run per instance
     python scripts/vast/rulz_fleet.py download probes=during loras=end --every 300
     python scripts/vast/rulz_fleet.py watch add avg_loss above 0.5 --note "diverging?"
@@ -42,6 +42,7 @@ run folder to the Recycle Bin (send2trash) only after delete_run's checks."""
 from __future__ import annotations
 
 import argparse
+import bisect
 import copy
 import fnmatch
 import inspect
@@ -114,7 +115,6 @@ FILLS_PER_TICK = 3  # runs whose settings and probes are fetched per instance an
 PULL_RETRIES = 5
 STALE_DOWNLOAD = 60.0  # a download entry not updated for this long (seconds) has stopped answering
 DISPATCH_STALE = 900.0  # a dispatch that has not reported for this long is taken for dead
-SERIES_KEPT = 400
 # a rebooting instance may be out of reach, or not "running" on vast.ai, this long before that counts as usual
 REBOOT_GRACE = 900.0
 POLL_DEADLINE = 300.0  # seconds one poll_all waits for its looks (a snapshot call times out at 120 s, twice with a retry)
@@ -265,7 +265,8 @@ RACE_FINAL = ("done", "ended", "error", "lost", "removed", "failed")  # MT: a ra
 # MT: a whole race that a look shows over with runs still to go (its runner not seen) is settled only when that holds
 # this long (a look between two spawns, or one that missed the runner, is no end)
 RACE_SETTLE = 300.0
-
+# what vast.ai says of an instance it has lost sight of: the machine may still run (and bill), so its runs are not lost
+UNSURE_STATUS = ("offline", "unknown", "", None)
 
 
 def folder_mb(path) -> float:
@@ -331,27 +332,18 @@ def metrics_of(snap: dict, dollars_per_hour=None) -> dict:
     return {k: v for k, v in out.items() if v is not None}
 
 
+def may_still_run(raw: dict | None) -> bool:
+    """MT: whether an instance vast.ai lists as not running may be running all the same: its host is out of vast.ai's
+    reach (offline, unless a stop was asked for) or its state is not known. One that is not listed is destroyed."""
+    if raw is None or raw.get("actual_status") not in UNSURE_STATUS:
+        return False
+    return not (raw.get("actual_status") == "offline" and raw.get("intended_status") == "stopped")
+
+
 def run_key(instance, line: dict) -> str:
     """A run's name in the history: its instance and the trainer's run id (job name and start time), so a job
     name used again is a new run."""
     return re.sub(r"[^A-Za-z0-9._-]+", "_", f"{instance}-{line.get('run_id') or line.get('job') or 'job'}")
-
-
-def race_parts(config: dict, parts: int) -> list[list[str]]:
-    """A race's configuration names dealt into `parts` hands, one hand per instance."""
-    rows = config.get("race_configs") or []
-    if not config.get("race") or len(rows) < 2:
-        raise Refused("Only a configuration race (race: true, two or more race_configs) can be split.")
-    if config.get("race_follow"):
-        raise Refused("A relay (race_follow) continues every configuration from each round's winner: it can't be "
-                      "split over instances.")
-    names = [str(row.get("name") or f"c{i + 1}") for i, row in enumerate(rows)]
-    if len(set(names)) != len(names):
-        raise Refused(f"The race's configuration names repeat: {', '.join(names)}")
-    parts = max(1, min(int(parts), len(names)))
-    if parts < 2:
-        raise Refused("A split needs two or more instances (or --split N).")
-    return [names[i::parts] for i in range(parts)]
 
 
 def portal_url(scheme, ip, port, path, token) -> str:
@@ -455,6 +447,64 @@ class Lane:
                 self.jobs.task_done()
 
 
+RUN_RACY_NS = 200_000_000  # a run file changed in the last 0.2 s is read again next time (see _run_rows)
+EVENTS_TAIL = 64  # bytes of the last line read that are compared again before the file is read on (see _EventIndex)
+EVENTS_RACY_NS = 200_000_000  # an events.jsonl changed in the last 0.2 s is looked at again, whatever its stamp says
+
+
+class _EventIndex:
+    """events.jsonl as far as it has been read: each complete line's text with its seq and kind, and where the next read
+    starts. The file only grows; one that was replaced or cut is read again from its start. `plain` is False when a line
+    is not what events() expects (not an object, a seq that is not a whole number, a kind that is not text): such a
+    file is read whole, as it always was, so that its answers (and errors) stay the same."""
+
+    def __init__(self):
+        self.ident = None  # (st_ino, st_dev) of the file read
+        self.stamp = None  # (mtime_ns, size, ino, dev) of the last look
+        self.racy = True
+        self.offset = 0  # the end of the last complete line
+        self.tail = b""  # the bytes just before it
+        self.lines: list[str] = []
+        self.seqs: list[int] = []
+        self.kinds: list[str | None] = []
+        self.ordered = True  # seqs never go down: a bisect finds the first line after a seq
+        self.plain = True
+
+    def add(self, text: str) -> bool:
+        """Keep one line; False when it is not a line events() can answer from the index (then `plain` is off)."""
+        try:
+            entry = json.loads(text)
+        except ValueError:
+            return True  # (not an event: left out, as it always was)
+        seq = entry.get("seq", 0) if isinstance(entry, dict) else None
+        kind = entry.get("kind") if isinstance(entry, dict) else None
+        if type(seq) is not int or not (kind is None or isinstance(kind, str)):
+            self.plain = False
+            return False
+        if self.seqs and seq < self.seqs[-1]:
+            self.ordered = False
+        self.lines.append(text)
+        self.seqs.append(seq)
+        self.kinds.append(sys.intern(kind) if kind is not None else None)
+        return True
+
+    def pick(self, after, kinds, last: int, extra=()) -> list[str]:
+        """The texts of the lines with a seq above `after` and (when `kinds` is given) one of the kinds, the last `last`
+        of them when that is above 0. `extra`: (text, seq, kind) of the lines after the last newline (not kept)."""
+        seqs, kind_of = self.seqs, self.kinds
+        first = bisect.bisect_right(seqs, after) if self.ordered else 0
+        hit = []
+        for i in range(len(seqs) - 1, first - 1, -1):
+            if seqs[i] > after and (not kinds or kind_of[i] in kinds):
+                hit.append(i)
+                if 0 < last == len(hit):
+                    break
+        hit.reverse()
+        out = [self.lines[i] for i in hit]
+        out += [text for text, seq, kind in extra if seq > after and (not kinds or kind in kinds)]
+        return out[-last:] if last > 0 else out
+
+
 class Fleet:
     def __init__(self, home: Path | None = None, pulls: Path | None = None, key: str | None = None,
                  folder: str = remote.REMOTE_DIR, connect=None, list_instances=None, fetch=None, send=None,
@@ -481,6 +531,9 @@ class Fleet:
         self.events_file = self.home / "events.jsonl"
         self.snaps_file = self.home / "snapshots.json"
         self.runs_dir = self.home / "runs"
+        self._events_index: _EventIndex | None = None  # what events() has read of the file (see events)
+        self._events_lock = threading.Lock()
+        self._run_files: dict[str, tuple[tuple, str, dict]] = {}  # the run files as last read (see _run_rows)
         self.ticker = None  # the open lock file while this object does the looking
         self.remotes: dict[str, object] = {}
         self.lanes: dict[tuple[str, str], Lane] = {}
@@ -791,6 +844,83 @@ class Fleet:
         return entry
 
     def events(self, after: int = 0, kinds=None, last: int = 0) -> list[dict]:
+        """The events with a seq above `after` (of these kinds, the last `last` of them), oldest first, each one a new
+        dict. Only what was added to events.jsonl since the last call is read (_events_sync); a half-written last line
+        is skipped until it is whole, as it was when the whole file was read each time."""
+        texts = self._event_texts(after, kinds, last)
+        if texts is None:
+            return self._events_whole(after, kinds, last)
+        return [json.loads(text) for text in texts]
+
+    def count_events(self, after: int = 0, kinds=None) -> int:
+        """len(events(after, kinds)), without making the dicts."""
+        texts = self._event_texts(after, kinds, 0)
+        return len(self._events_whole(after, kinds, 0)) if texts is None else len(texts)
+
+    def _event_texts(self, after, kinds, last: int) -> list[str] | None:
+        """The lines events() answers with; None when the file has to be read whole (an odd line, see _EventIndex).
+        An unreadable file answers no lines."""
+        try:
+            with self._events_lock:
+                ix, extra = self._events_sync()
+                return ix.pick(after, kinds, last, extra) if ix.plain else None
+        except OSError:
+            return []
+
+    def _events_sync(self) -> tuple[_EventIndex, list[tuple]]:
+        """The index brought up to the end of events.jsonl, and the lines after its last newline (a half-written one,
+        parsed here for this answer only: it is read again, whole, once its newline is there). The index starts again
+        from the file's start when the file is another one (its file index), is shorter than what was read, or no longer
+        has the bytes that were its end. Raises OSError when the file cannot be read (FileNotFoundError forgets it)."""
+        at = time.time_ns()
+        try:
+            st = os.stat(self.events_file)
+        except FileNotFoundError:
+            self._events_index = None
+            raise
+        ident = (st.st_ino, st.st_dev) if st.st_ino else None
+        stamp = (st.st_mtime_ns, st.st_size, st.st_ino, st.st_dev)
+        ix = self._events_index
+        if ix is not None and ix.ident == ident and st.st_size >= ix.offset:
+            if not ix.plain or (ix.stamp == stamp and not ix.racy and st.st_size == ix.offset):
+                return ix, []
+        with open(self.events_file, "rb") as f:
+            if ix is not None and ix.ident == ident and st.st_size >= ix.offset:
+                back = len(ix.tail)
+                f.seek(ix.offset - back)
+                data = f.read()
+                if data[:back] == ix.tail:
+                    data = data[back:]
+                else:
+                    ix = None
+            else:
+                ix = None
+            if ix is None:
+                f.seek(0)
+                data = f.read()
+        cut = data.rfind(b"\n") + 1
+        done, rest = data[:cut].decode("utf-8"), data[cut:].decode("utf-8")  # (bad bytes raise, as read_text did)
+        fresh = ix is None
+        if fresh:
+            ix = _EventIndex()
+            ix.ident = ident
+        for line in done.splitlines():
+            if not ix.add(line):
+                break
+        ix.offset += cut
+        ix.tail = (ix.tail + data[:cut])[-EVENTS_TAIL:]
+        ix.stamp, ix.racy = stamp, at - stamp[0] < EVENTS_RACY_NS
+        self._events_index = ix
+        extra = []
+        for line in rest.splitlines() if ix.plain else ():
+            probe = _EventIndex()
+            if not probe.add(line):
+                ix.plain = False
+            elif probe.seqs:
+                extra.append((line, probe.seqs[0], probe.kinds[0]))
+        return ix, extra
+
+    def _events_whole(self, after: int, kinds, last: int) -> list[dict]:
         out = []
         try:
             lines = self.events_file.read_text(encoding="utf-8").splitlines()
@@ -828,30 +958,81 @@ class Fleet:
             self.save_run(rec)
             return rec
 
-    def runs(self, instance=None, state=None, job: str | None = None, group: str | None = None) -> list[dict]:
-        """Every run on record, newest first."""
-        out = []
+    def _run_rows(self) -> list[tuple[dict, str, dict | None]]:
+        """Every run file as (the fields runs() picks and sorts by, its text, the record when it was parsed just now).
+        A file is opened again only when its stamp differs (every write puts a new file in place) or when it was very
+        new at the last read, in case a coarse clock hides a second write. A damaged file is never kept."""
+        kept, now_kept, out = self._run_files, {}, []  # (swapped whole at the end: threads need no lock)
         for path in self.runs_dir.glob("*.json") if self.runs_dir.is_dir() else []:
-            rec = self._read_json(path)
+            at = time.time_ns()
+            try:
+                st = os.stat(path)  # (before the read; not a scandir entry's, which has no file index on Windows)
+                stamp = (st.st_mtime_ns, st.st_size, st.st_ino, st.st_dev)
+            except FileNotFoundError:
+                continue
+            except OSError:  # (locked for a moment: the read below has its retries, and a run is never left out for it)
+                stamp = None
+            row = kept.get(path.name)
+            if stamp is not None and row is not None and row[0] == stamp:
+                now_kept[path.name] = row
+                out.append((row[2], row[1], None))
+                continue
+            text, rec = self._read_run(path)
             if not isinstance(rec, dict) or "key" not in rec:
                 continue
-            if instance is not None and str(rec.get("instance")) != str(instance):
+            head = {k: rec.get(k) for k in ("instance", "state", "job", "group")}
+            head["when"] = rec.get("ended") or rec.get("modified") or rec.get("first_seen") or 0
+            if stamp is not None and stamp[2] and at - stamp[0] >= RUN_RACY_NS:
+                now_kept[path.name] = (stamp, text, head)
+            out.append((head, text, rec))
+        self._run_files = now_kept
+        return out
+
+    @staticmethod
+    def _read_run(path: Path) -> tuple[str, object]:
+        """(text, parsed) of a run file, tried as often as _read_json does; ("", None) when it cannot be read."""
+        for _ in range(3):
+            try:
+                text = path.read_text(encoding="utf-8")
+                return text, json.loads(text)
+            except FileNotFoundError:
+                break
+            except (OSError, ValueError):
+                time.sleep(0.05)
+        return "", None
+
+    def runs(self, instance=None, state=None, job: str | None = None, group: str | None = None) -> list[dict]:
+        """Every run on record, newest first. Each record is a new dict the caller may change."""
+        out = []
+        for head, text, rec in self._run_rows():
+            if instance is not None and str(head["instance"]) != str(instance):
                 continue
-            if state and rec.get("state") != state:
+            if state and head["state"] != state:
                 continue
-            if job and not fnmatch.fnmatch(rec.get("job") or "", job):
+            if job and not fnmatch.fnmatch(head["job"] or "", job):
                 continue
-            if group and rec.get("group") != group:
+            if group and head["group"] != group:
                 continue
-            out.append(rec)
-        return sorted(out, key=lambda r: r.get("ended") or r.get("modified") or r.get("first_seen") or 0, reverse=True)
+            out.append((head["when"], json.loads(text) if rec is None else rec))
+        return [rec for _, rec in sorted(out, key=lambda r: r[0], reverse=True)]
 
     def runs_signature(self) -> list:
-        """The record files' names and change times: differs whenever runs() would, without reading a run."""
+        """The record files' names and stamps: differs whenever runs() would, without reading a run."""
         try:
-            return sorted((e.name, e.stat().st_mtime_ns) for e in os.scandir(self.runs_dir) if e.name.endswith(".json"))
+            names = [n for n in os.listdir(self.runs_dir) if n.endswith(".json")]
         except OSError:
             return []
+        out = []
+        for name in sorted(names):
+            try:
+                st = os.stat(self.runs_dir / name)
+            except FileNotFoundError:  # (gone since the listing)
+                continue
+            except OSError:
+                out.append((name, None))
+                continue
+            out.append((name, st.st_mtime_ns, st.st_size, st.st_ino))
+        return out
 
     def find_run(self, name: str) -> dict:
         """A run by its key, or the newest one with that job name."""
@@ -864,12 +1045,24 @@ class Fleet:
 
     def forget_run(self, key: str) -> None:
         """Drop a run from the history. Its downloaded files stay."""
-        rec = self.find_run(key)
+        rec = self._settle_orphan(self.find_run(key))  # MT
         if rec.get("state") == "running":
             raise Refused("That run is still going.")
         self._forget_hold(rec)  # MT
         self.run_path(rec["key"]).unlink(missing_ok=True)  # MT: never a file of it, here or on the instance
         self._mark_fetched(rec)
+
+    def _settle_orphan(self, rec: dict) -> dict:
+        """MT: a run on record as running whose instance is not in the fleet: nothing looks at it any more, so vast.ai
+        is asked (discover closes it when the instance does not run). One that still runs is refused: it may train."""
+        if rec.get("state") != "running" or str(rec.get("instance")) in self.read()["instances"]:
+            return rec
+        self.discover()
+        rec = self.load_run(rec["key"]) or rec
+        if rec.get("state") == "running":
+            raise Refused(f"{rec.get('job')}: instance {rec.get('instance')} is not in the fleet, and as far as vast.ai "
+                          "says the run may still be going there. Add the instance again to follow or stop it.")
+        return rec
 
     def _forget_hold(self, rec: dict) -> None:
         """MT (amendment 1): a run's record stays while its final download is due or going, and while its race is
@@ -944,13 +1137,12 @@ class Fleet:
         except OSError as e:
             raise Refused(f"{job}: its folder {folder} could not be checked ({type(e).__name__}), so {only_forget}") from e
         try:
-            linked = False
             real, base = path.resolve(strict=True), root.resolve(strict=True)
         except (OSError, ValueError, RuntimeError) as e:
             raise Refused(f"{job}: its folder {folder} could not be checked ({type(e).__name__}), so {only_forget}") from e
         if network_path(real):
             raise Refused(f"{job}: its folder {folder} leads to a network drive, so {only_forget}")
-        if linked or not plain_name(job) or os.path.normcase(str(real)) != os.path.normcase(str(base / job)):
+        if not plain_name(job) or os.path.normcase(str(real)) != os.path.normcase(str(base / job)):
             raise Refused(f"{job}: its folder {folder} is not {base / job} in the output folder, so {only_forget}")
         try:
             mark = json.loads((real / RUN_FILE).read_text(encoding="utf-8"))
@@ -969,7 +1161,7 @@ class Fleet:
         MT (amendment 8): only after delete_check's checks (refused, the record kept, otherwise). Refused when
         Send2Trash is missing or the bin move fails (the record stays then). A record without a folder, or whose folder
         is gone, just drops the record ("folder" None). Nothing else is removed (no empty parent folder either)."""
-        rec = self.find_run(key)
+        rec = self._settle_orphan(self.find_run(key))  # MT
         if rec.get("state") != "running":
             self._forget_hold(rec)  # MT (amendment 1): a race not over, or a last download due, keeps the record
         folder = self.delete_check(rec)
@@ -1045,14 +1237,90 @@ class Fleet:
             return dict(inst)
 
     def remove_instance(self, iid) -> None:
-        """Take an instance out of the fleet (its runs stay on record). Discovery leaves it out from then on."""
-        iid = str(iid)
+        """Take an instance out of the fleet (its runs stay on record). Discovery leaves it out from then on.
+        MT: refused while something there still needs the looks: a run or race going (it trains and bills, and its end
+        would never be seen), one being sent, one whose start was not answered, or a last download due. vast.ai is
+        asked first whether the instance still runs, and the instance itself when no tick would settle it. On an
+        instance that is gone a due download is given up (asked for again if it ever comes back)."""
+        iid, unasked = str(iid), ""
+        if self._needs_looks(self.read(), iid):
+            unasked = self.discover()
+            self._look_before_leaving(iid)
         with self.edit() as st:
-            if st["instances"].pop(iid, None) is None:
+            inst = st["instances"].get(iid)
+            if inst is None:
                 raise Refused(f"Instance {iid} is not in the fleet.")
+            why = self._needs_looks(st, iid)
+            if why:
+                raise Refused(f"Instance {iid} stays in the fleet: {why}."
+                              + (f" (vast.ai could not be asked about it: {unasked})" if unasked else ""))
+            self._lose_runs(st, iid, "no longer in the fleet", for_good=True)
+            st["instances"].pop(iid)
             st["ignored"] = sorted(set(st["ignored"]) | {iid})
         with self.guard:
             self.remotes.pop(iid, None)
+
+    def _look_before_leaving(self, iid: str) -> None:
+        """MT: one look at an instance about to leave the fleet: no tick looks at one that is switched off, and an
+        unanswered start is settled by it (found there, or not there: the run is then free for any instance)."""
+        st = self.read()
+        inst = st["instances"].get(iid)
+        if inst is None or inst.get("gone") or not (self._held_by(st, iid) or not inst.get("enabled", True)):
+            return
+        snap = self.poll_all([inst])[iid]
+        with self.edit() as st:
+            if iid not in st["instances"]:
+                return
+            self.settle_uncertain(st, {iid: snap})
+            self.observe(st, st["instances"][iid], snap)
+            if snap.get("ok") and snap["polled"] >= st["instances"][iid].get("settled", 0):  # no start since the look
+                for entry in self._held_by(st, iid):
+                    entry.pop("uncertain", None)
+                    entry.pop("uncertain_at", None)
+
+    @staticmethod
+    def _held_by(st: dict, iid: str) -> list[dict]:
+        """MT: the waiting runs whose start on this instance was not answered: they may be going there."""
+        return [e for e in st["queue"]["waiting"] if e.get("uncertain") == iid]
+
+    @staticmethod
+    def _surely_gone(inst: dict) -> bool:
+        """MT: whether nothing can be going on an instance: vast.ai says it is stopped or destroyed. Not when it only
+        lost sight of it ("unsure", see may_still_run)."""
+        return bool(inst.get("gone")) and not inst.get("unsure")
+
+    def _needs_looks(self, st: dict, iid: str) -> str:
+        """MT: why an instance cannot leave the fleet now, and what to do about it ("" when it can)."""
+        inst = st["instances"].get(iid) or {}
+        recs = self.runs(instance=iid)
+        races = [r for r in st["races"].values() if not r.get("split") and str(r.get("instance")) == iid]
+        silent = "the instance does not answer. Wait until it does, or stop or destroy it on vast.ai" \
+            if inst.get("gone") or inst.get("down") else ""
+        going = [r["name"] for r in races if r.get("state") == "running"] + \
+            [r["job"] for r in recs if r.get("state") == "running"] + list(self._unseen(st, iid, recs))
+        if going:
+            return f"{going[0]} is still going there" + (
+                f" as far as is known, and {silent}" if silent else ". Stop it first, or wait for its end")
+        held = self._held_by(st, iid)
+        if held and not self._surely_gone(inst):
+            return (f"the start of {held[0]['job']} there was not answered, so it may be going there. Wait until the "
+                    "instance answers, stop or destroy it on vast.ai, or take the run out of the queue first")
+        sending = inst.get("dispatching")
+        if sending and self.now() - sending.get("since", 0) < DISPATCH_STALE:
+            return "a queued run is being sent to it right now, try again when it has started"
+        active = next((e for e in st["queue"]["active"] if str(e.get("sent_to")) == iid), None)
+        if active and not self._surely_gone(inst):  # a long upload; recover() settles one whose looker died
+            return f"{active['job']} is being sent to it, try again when it has started"
+        due = [r.get("job") or r.get("name") for r in recs + races if r.get("final_pull")]
+        if due and not inst.get("gone"):
+            why = f"the last download of {due[0]} is still due"
+            if silent:
+                return f"{why}, and {silent}"
+            if not inst.get("enabled", True):
+                return (f"{why}, and the instance is switched off. Switch it on again for the download "
+                        f"(rulz_fleet.py enable {iid}), or stop or destroy it on vast.ai")
+            return why
+        return ""
 
     def set_instance(self, iid, **fields) -> dict:
         with self.edit() as st:
@@ -1064,7 +1332,8 @@ class Fleet:
 
     def discover(self) -> str:
         """Ask vast.ai which instances are running: new RulzTrainer ones join the fleet, ones that stopped or were
-        destroyed are marked gone (and their runs lost). Returns "" or why vast could not be asked."""
+        destroyed are marked gone (and their runs lost; MT: not while vast.ai only lost sight of the instance, see
+        may_still_run). Returns "" or why vast could not be asked."""
         try:
             listed = {str(i.get("id")): i for i in self.list_instances()}
         except remote.Unreachable as e:
@@ -1092,14 +1361,26 @@ class Fleet:
                 inst["status"] = status
                 if status == "running":
                     inst.pop("gone", None)
+                    inst.pop("unsure", None)  # MT
                 elif self._rebooting(inst):
                     pass  # stopping and starting again: not gone
-                elif not inst.get("gone"):
-                    inst["gone"] = self.now()
-                    self.event(st, "instance_gone", instance=int(iid), status=status)
-                    self._lose_runs(st, iid, status)
-                    with self.guard:
-                        self.remotes.pop(iid, None)
+                else:
+                    if not inst.get("gone"):
+                        inst["gone"] = self.now()
+                        self.event(st, "instance_gone", instance=int(iid), status=status)
+                        with self.guard:
+                            self.remotes.pop(iid, None)
+                    inst["unsure"] = may_still_run(raw)  # MT: at each look (an offline one may turn out destroyed)
+                    if not inst["unsure"]:
+                        self._lose_runs(st, iid, status, for_good=raw is None)
+            # MT: runs and races left open on instances that are not in the fleet
+            left = {str(r.get("instance")) for r in self.runs() if r.get("state") == "running" or r.get("final_pull")}
+            left |= {str(r.get("instance")) for r in st["races"].values() if not r.get("split")
+                     and r.get("instance") is not None and (r.get("state") == "running" or r.get("final_pull"))}
+            for iid in sorted(left - set(st["instances"])):
+                raw = listed.get(iid)
+                if (raw or {}).get("actual_status") != "running" and not may_still_run(raw):
+                    self._lose_runs(st, iid, raw.get("actual_status") if raw else "destroyed", for_good=True)
         return ""
 
     def held_back_labels(self) -> set[str]:
@@ -1128,20 +1409,51 @@ class Fleet:
         label = raw.get("label")
         return bool(label) and str(label) in self.held_back_labels()
 
-    def _lose_runs(self, st: dict, iid: str, status: str) -> None:
-        for rec in self.runs(instance=iid, state="running"):
-            rec.update(state="lost", ended=self.now(), final_pull=False,
-                       error=rec.get("error") or f"the instance is {status}")
-            self.save_run(rec)
-            self.event(st, "run_lost", instance=int(iid), job=rec["job"], run=rec["key"], step=rec.get("step"))
-        for race in st["races"].values():  # MT: a whole race on that instance is lost with it
-            if not race.get("split") and str(race.get("instance")) == str(iid) and race.get("state") == "running":
+    def _unseen(self, st: dict, iid: str, recs: list[dict]) -> dict[str, dict]:
+        """MT: the runs started on an instance that no look has shown yet (its "pending" rows without a record), by job
+        name. Not a whole race's: its own record says what became of them."""
+        have = {(r.get("job"), r.get("entry")) for r in recs}
+        rows = (st["instances"].get(iid) or {}).get("pending") or {}
+        return {job: row for job, row in rows.items() if (job, row.get("entry")) not in have
+                and (st["races"].get(row.get("race") or "") or {"split": True}).get("split")}
+
+    def _lose_runs(self, st: dict, iid: str, status: str, for_good: bool = False) -> None:
+        """Close what was going on an instance that does not run any more. MT: with for_good (destroyed, or taken out
+        of the fleet) its last downloads still due are given up too: a stopped instance may come back, and keeps them
+        due. "pull_lost" has observe() ask for them again should the instance show the run after all."""
+        inst, recs = st["instances"].get(iid) or {}, self.runs(instance=iid)
+        for job, row in self._unseen(st, iid, recs).items():  # MT: started, and gone before a look showed it
+            rec = {"key": run_key(iid, {"run_id": f"{job}-{row.get('entry')}"}), "instance": int(iid), "job": job,
+                   "run_id": None, "gpu": inst.get("gpu"), "dph": inst.get("dph"), "first_seen": self.now(),
+                   "state": "running", **row}
+            inst["pending"].pop(job)
+            recs.append(rec)
+        given_up = f"the instance is {status}: the last download could not be made"
+        for rec in recs:
+            if rec.get("state") == "running":
+                rec.update(state="lost", ended=self.now(), final_pull=False,
+                           error=rec.get("error") or f"the instance is {status}")
+                self.save_run(rec)
+                self.event(st, "run_lost", instance=int(iid), job=rec["job"], run=rec["key"], step=rec.get("step"))
+            elif for_good and rec.get("final_pull"):  # MT
+                rec.update(final_pull=False, pull_lost=True, pull_error=given_up)
+                self.save_run(rec)
+        for race in st["races"].values():
+            if race.get("split"):  # MT: its runs there are lost with their records; it ends when none is left to run
+                if any(str(r.get("instance")) == str(iid) for r in race["runs"]) and race.get("state") not in RACE_FINAL:
+                    self._split_states(st, race)
+                    self._race_file(race)
+            elif str(race.get("instance")) != str(iid):
+                continue
+            elif race.get("state") == "running":  # MT: a whole race on that instance is lost with it
                 race.update(state="lost", ended=self.now(), final_pull=False, error=f"the instance is {status}")
                 for run in race["runs"]:
                     if run.get("state") in ("pending", "running", None):
                         run["state"] = "lost"
                 self.event(st, "race_ended", instance=int(iid), race=race["name"], state="lost")
                 self._race_file(race)
+            elif for_good and race.get("final_pull"):
+                race.update(final_pull=False, pull_lost=True, pull_error=given_up)
 
     # ---------------------------------------------------------------- looking
 
@@ -1180,6 +1492,21 @@ class Fleet:
             snaps.setdefault(str(inst["id"]), {"ok": False, "instance": int(inst["id"]), "polled": self.now(),
                                                "error": f"no answer within {POLL_DEADLINE:g} s"})
         return dict(snaps)
+
+    @staticmethod
+    def _record_of(known: dict[str, dict], iid: str, line: dict) -> tuple[str, dict | None]:
+        """MT: (key, record or None) of a job line. The trainer writes its run id some seconds after the start (its
+        status.json; the line shows the run by its remote_entry.json until then), so a record made before that keeps
+        its key and is found again by its run id, or by its queue entry while one of the two has no run id."""
+        key, job, rid, entry = run_key(iid, line), line.get("job"), line.get("run_id"), line.get("entry")
+        same = [r for r in known.values() if r.get("job") == job]
+        rec = next((r for r in same if rid and r.get("run_id") == rid), None) or next(
+            (r for r in same if entry and r.get("entry") == entry and not (rid and r.get("run_id"))), None)
+        if rec is None and key in known:
+            rec = known[key]
+            if entry and rec.get("entry") and rec["entry"] != entry:  # an earlier run of that name took the key
+                key, rec = run_key(iid, {"run_id": f"{job}-{entry}"}), None
+        return (rec["key"] if rec is not None else key), rec
 
     def observe(self, st: dict, inst: dict, snap: dict) -> None:
         """Take one look into the record: the instance's reach, its runs' states (a run that ended is closed, its
@@ -1231,11 +1558,11 @@ class Fleet:
                 continue  # not a plain folder name: never a run of ours (its files would land outside its folder)
             if job_name in race_names:
                 continue  # MT: a race folder is no run (its runs are their own jobs)
-            key = run_key(iid, line)
+            key, rec = self._record_of(known, iid, line)  # MT
             if key in seen:
                 continue
             seen.add(key)
-            rec, state = known.get(key), line.get("state") or "ended"
+            state = line.get("state") or "ended"
             if rec is None:  # MT: a race's run recorded from its reserved name before a look showed it as a job
                 rec = next((r for r in known.values() if r.get("synthetic") and r.get("job") == job_name), None)
                 if rec is not None:
@@ -1243,6 +1570,14 @@ class Fleet:
                     seen.add(key)
                     rec["run_id"] = rec.get("run_id") or line.get("run_id")
             before = json.dumps(rec, sort_keys=True, default=str) if rec else ""
+            if rec is not None:  # MT
+                if line.get("run_id") and not rec.get("run_id"):
+                    rec.update(run_id=line["run_id"], fill=True)
+                if rec.pop("pull_lost", None):  # its last download was given up: the instance is here after all
+                    rec.update(final_pull=self.ours(rec), pull_fails=0)
+                waiting = (inst.get("pending") or {}).get(job_name)
+                if waiting and waiting.get("entry") == rec.get("entry"):  # on record already
+                    inst["pending"].pop(job_name)
             if rec is None:
                 # a finished run nobody saw running: there before this instance was first looked at (taken into the
                 # history as it is), or started and ended between two looks (a run like any other: it is closed)
@@ -1261,6 +1596,11 @@ class Fleet:
                             rec.update(self.pending_rows(queued).get(line.get("job")) or {})
                     self.event(st, "run_started", instance=int(iid), job=rec["job"], run=key, group=rec.get("group"))
                 if state != "running" and ours:
+                    self._close(st, rec, state, line)
+            elif rec.get("state") == "lost":  # MT: the instance came back: its end, or it goes on
+                rec.pop("ended", None)
+                rec.pop("error", None)
+                if state != "running":
                     self._close(st, rec, state, line)
             elif rec.get("state") == "running" and state != "running":
                 self._close(st, rec, state, line)
@@ -1361,6 +1701,19 @@ class Fleet:
         race.update(state=final, ended=self.now())
         self.event(st, "race_ended", race=race["name"], state=final)
 
+    def _split_states(self, st: dict, race: dict) -> None:
+        """MT: a split race's runs take their states from their run records, and the race its own from them. One that
+        was over with a lost run is taken up again when that run's instance came back."""
+        recs = {r.get("job"): r for r in self.runs(group=race["name"]) if r.get("entry") in race.get("entries", [])}
+        for run in race["runs"]:
+            rec = recs.get(run["name"])
+            if rec is not None and run.get("state") not in ("removed", "failed"):
+                if race.get("state") in RACE_FINAL and rec.get("state") != run.get("state"):
+                    race["state"] = "running"
+                    race.pop("ended", None)
+                run.update(state=rec.get("state"), instance=rec.get("instance"))
+        self._settle_split(st, race)
+
     def _observe_races(self, st: dict, iid: str, snap: dict) -> None:
         """MT: a look's `races` (the agent's race.json of each race folder) into the race records: a whole race on
         this instance takes its runs' states and its own state from it (race_state_of); a split race's runs take
@@ -1368,16 +1721,20 @@ class Fleet:
         lines = {str(r.get("name")): r for r in snap.get("races") or [] if isinstance(r, dict)}
         words = {"failed": "error", "stopped": "ended"}
         for name, race in st["races"].items():
-            if race.get("state") in RACE_FINAL:
-                continue
             before = json.dumps(race, sort_keys=True, default=str)
+            if not race.get("split") and str(race.get("instance")) == iid and race.get("entry") \
+                    and (lines.get(name) or {}).get("entry") == race["entry"]:  # the instance is here after all
+                if race.get("state") == "lost":
+                    race["state"] = "running"
+                    for field in ("ended", "error"):
+                        race.pop(field, None)
+                if race.pop("pull_lost", None):
+                    race.update(final_pull=self.ours(race), pull_fails=0)
+            if race.get("state") in RACE_FINAL and not (
+                    race.get("split") and any(r.get("state") == "lost" for r in race["runs"])):
+                continue
             if race.get("split"):
-                recs = {r.get("job"): r for r in self.runs(group=name) if r.get("entry") in race.get("entries", [])}
-                for run in race["runs"]:
-                    rec = recs.get(run["name"])
-                    if rec is not None and run.get("state") not in ("removed", "failed"):
-                        run.update(state=rec.get("state"), instance=rec.get("instance"))
-                self._settle_split(st, race)
+                self._split_states(st, race)
             elif str(race.get("instance")) == iid and race.get("state") == "running":
                 line = lines.get(name)
                 if line is not None and line.get("entry") and race.get("entry") and line["entry"] != race["entry"]:
@@ -1495,10 +1852,10 @@ class Fleet:
                 for path in paths:
                     src = stage / path
                     if src.is_file():  # copied beside its place first (the stage may be on another drive), then put
-                        final = folder / (RACE_FILE_INSTANCE if wanted[path] == "race.json" else wanted[path])
-                        tmp = folder / f".{final.name}.{os.getpid()}.tmp"
+                        place = folder / (RACE_FILE_INSTANCE if wanted[path] == "race.json" else wanted[path])
+                        tmp = folder / f".{place.name}.{os.getpid()}.tmp"
                         shutil.copyfile(src, tmp)
-                        os.replace(tmp, final)
+                        os.replace(tmp, place)
                         got += 1
         except (SystemExit, remote.Unreachable, ValueError, KeyError, OSError, subprocess.SubprocessError,
                 tarfile.TarError) as e:
@@ -1900,10 +2257,17 @@ class Fleet:
                     race["state"] = "removed" if all(r.get("state") == "removed" for r in race["runs"]) else \
                         race.get("state")
                 self._race_file(race)
-            if entry.get("own") and not entry.get("send"):
-                self.unreserve(self.entry_folders(entry))
-                if race is not None and race.get("split") and all(r.get("state") == "removed" for r in race["runs"]):
-                    self.unreserve([race.get("folder")])
+            self._names_back(st, entry)
+
+    def _names_back(self, st: dict, entry: dict) -> None:
+        """MT: free the folders an entry queued on the Fleet tab reserved, when it never started (a send's folder is
+        the send's to free); a split race's own folder too once none of its runs started."""
+        if not entry.get("own") or entry.get("send"):
+            return
+        self.unreserve(self.entry_folders(entry))
+        race = self._race_of(st, entry)
+        if race is not None and race.get("split") and all(r.get("state") in ("removed", "failed") for r in race["runs"]):
+            self.unreserve([race.get("folder")])
 
     def queue_view(self, st: dict | None = None) -> dict:
         q = (st or self.read())["queue"]
@@ -1912,7 +2276,8 @@ class Fleet:
             cfg = e.get("config") or {}
             return {k: v for k, v in {
                 "id": e["id"], "job": e["job"], "instance": e.get("instance"), "group": e.get("group"),
-                "race_rows": e.get("race_rows") or None, "steps": cfg.get("steps"), "preset": cfg.get("preset"),
+                "race_rows": e.get("race_rows") or None, "preset": cfg.get("preset"),
+                "steps": cfg.get("steps") or (cfg.get("train") or {}).get("steps"),  # MT: train.steps
                 "set": e.get("set") or None, "push": e.get("push") or None, "label": e.get("label") or None,
                 "refused_by": e.get("refused_by") or None, "sent_to": e.get("sent_to"),
                 "uncertain_on": e.get("uncertain"), "send": e.get("send"), "kind": e.get("kind"),  # MT
@@ -1943,12 +2308,13 @@ class Fleet:
     @staticmethod
     def _may_take(st: dict, entry: dict, iid: str) -> bool:
         """A run whose start on another instance went unanswered stays that instance's while it may be there, unless
-        that instance is gone or switched off (the run then goes to the next free one)."""
+        that instance is surely gone (MT: not only out of vast.ai's reach) or switched off (the run then goes to the
+        next free one)."""
         held = entry.get("uncertain")
         if held in (None, iid):
             return True
         other = st["instances"].get(held)
-        return other is None or other.get("gone") or not other.get("enabled", True)
+        return other is None or Fleet._surely_gone(other) or not other.get("enabled", True)
 
     def settle_uncertain(self, st: dict, snaps: dict[str, dict]) -> None:
         """Runs whose start went unanswered (entry "uncertain"), found on their instance by this look: settled as
@@ -1970,6 +2336,7 @@ class Fleet:
             if live is not None:  # observe() makes the run's record from it in this tick, an ended one's too
                 live.setdefault("pending", {}).update(self.pending_rows(entry))  # MT: folder, own, a race's runs
             self._race_sent(st, entry, held)  # MT
+            self._stamp_instance(entry, held)  # MT
             note = "the connection dropped after it was sent"
             q["recent"] = ([{"id": entry["id"], "job": entry["job"], "instance": int(held), "group": entry.get("group"),
                              "time": now, "state": state, "note": note}] + q["recent"])[:RECENT_KEPT]
@@ -2301,6 +2668,7 @@ class Fleet:
                     self.event(st, "dispatch_failed", instance=int(iid), job=entry["job"], entry=entry["id"],
                                group=entry.get("group"), error=message or "refused")
                     self._race_failed(st, entry, message or "refused")  # MT
+                    self._names_back(st, entry)  # MT: so that it can be queued again under its name
                     return
             q["waiting"].insert(0, entry)  # out of reach, or another instance may take it
 
@@ -3088,8 +3456,8 @@ class Fleet:
             if job and state in ("running", "starting", "idle", "updating"):
                 line["job"] = {k: job.get(k) for k in ("job", "stage", "step", "total", "loss", "avg_loss", "lr",
                                                        "eta", "elapsed", "error", "done", "step_time", "steps",
-                                                       "eta_seconds", "peak_vram_gb")
-                              if job.get(k) is not None}  # MT: MT's numbers, no probes
+                                                       "eta_seconds", "peak_vram_gb", "last_probe")
+                              if job.get(k) is not None}  # MT: MT's numbers, the last probe set's summary
                 line["job"]["running"] = bool(snap.get("job_running"))
                 line["metrics"] = metrics_of(snap, inst.get("dph")) if snap.get("job_running") else None
                 line["series"] = snap.get("series")
@@ -3100,7 +3468,7 @@ class Fleet:
                 "races": [self.race_line(r) for r in sorted(st["races"].values(), key=lambda r: r.get("created") or 0,
                                                             reverse=True)],  # MT
                 "watches": [{k: v for k, v in w.items() if k != "seen" and v is not None} for w in st["watches"]],
-                "settings": st["settings"], "unread_events": len(self.events(after=cursor, kinds=WAIT_KINDS))}
+                "settings": st["settings"], "unread_events": self.count_events(after=cursor, kinds=WAIT_KINDS)}
 
     def run_line(self, rec: dict) -> dict:
         """A run in a listing."""
@@ -3134,14 +3502,15 @@ class Fleet:
         return [self.race_line(r) for r in sorted(self.read()["races"].values(),
                                                   key=lambda r: r.get("created") or 0, reverse=True)]
 
-    def group(self, name: str) -> dict:
+    def group(self, name: str, runs: list[dict] | None = None, st: dict | None = None) -> dict:
         """A race's runs side by side (MT: whole or split, in the race's own order) with each run's state and its
         latest probe summary (style drift, held-out similarity, PQ, memorization flags as the trainer wrote them).
         MT: no winner and no "best" (the owner's 0.4.0 decision: no automatic best marker). A race's run not on
-        record yet is listed with its state from the race (pending, failed, removed)."""
-        st = self.read()
+        record yet is listed with its state from the race (pending, failed, removed).
+        runs, st: runs() (all of them) and read(), when the caller has them (a page that shows many races)."""
+        st = self.read() if st is None else st
         race = st["races"].get(name)
-        recs = self.runs(group=name)
+        recs = self.runs(group=name) if runs is None else [r for r in runs if r.get("group") == name]
         if race is not None:
             recs = [r for r in recs if r.get("entry") in race.get("entries", [])] or recs
         by_job: dict[str, dict] = {}
@@ -3162,7 +3531,7 @@ class Fleet:
             probes = [p for p in rec.get("probes") or [] if isinstance(p, dict)]
             probe = probes[-1] if probes else rec.get("last_probe")
             if isinstance(probe, dict):
-                line["probe"] = probe
+                line["probe"] = line["last_probe"] = probe  # last_probe: the name the Fleet tab reads
             parts.append(line)
         if not parts:
             raise Refused(f"No runs of a race {name!r} on record yet.")
@@ -3308,6 +3677,40 @@ def cmd_instance_edit(fleet: Fleet, args) -> int:
     return 0
 
 
+def own_settings(config: dict, job: str, sets) -> dict:
+    """MT: a copy of an earlier config for a new run: the KEY=VALUE changes made (train.steps=300; the value read as
+    YAML), its name and run folder the new job's. The agent's start takes the config as it is, no --set and no --job."""
+    config = copy.deepcopy(config)
+    for item in sets:
+        key, sep, text = item.partition("=")
+        parts = key.strip().split(".")
+        if not sep or not all(parts):
+            raise Refused(f"Not KEY=VALUE: {item!r}")
+        try:
+            value = json.loads(text)
+        except ValueError:
+            try:
+                import yaml
+            except ImportError:
+                value = text
+            else:
+                try:
+                    value = yaml.safe_load(text)
+                except yaml.YAMLError as e:
+                    raise Refused(f"Not a value: {item!r}") from e
+        place = config
+        for part in parts[:-1]:
+            if place.get(part) is None:
+                place[part] = {}
+            place = place[part]
+            if not isinstance(place, dict):
+                raise Refused(f"{key}: {part} is one value, not a section of settings.")
+        place[parts[-1]] = value
+    if job:
+        config.update(name=job, output_dir=f"output/{job}")
+    return config
+
+
 def cmd_queue(fleet: Fleet, args) -> int:
     action = args.action or "show"
     if action == "add":
@@ -3317,10 +3720,14 @@ def cmd_queue(fleet: Fleet, args) -> int:
         race = load_config(args.race) if args.race else None  # MT: race_plan's plain data, as a JSON/YAML file
         if args.split and race is None:
             raise Refused("--split needs --race FILE (a race made by the WebUI's race planner).")
+        if race is None:  # MT
+            config = own_settings(config, args.job, args.set)
+        elif args.set:
+            raise Refused("--set does not go with --race: change the race's own settings.")
         download = dict(item.split("=", 1) for item in args.download if "=" in item)
         wanted = {"job": args.job or (race or {}).get("name") or "", "config": config, "sets": args.set,
-                  "preset": args.preset, "instance": args.instance, "push": args.push, "download": download,
-                  "overwrite": args.overwrite, "split": bool(args.split), "label": args.label, "race": race,
+                  "instance": args.instance, "push": args.push, "download": download,
+                  "split": bool(args.split), "label": args.label, "race": race,
                   "output_root": args.output_root or None}  # MT
         entries = fleet.plan(**wanted)
         plans = None if args.no_check else check_entries(fleet, entries)
@@ -3529,8 +3936,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--job", default="", help="add: the new run's job name")
     p.add_argument("--config", help="add: a local config file (YAML or JSON)")
     p.add_argument("--from", dest="base", metavar="JOB[@INSTANCE]", help="add: an earlier run's settings")
-    p.add_argument("--preset", default="")
-    p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
+    p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
+                   help="add: change a setting, e.g. train.steps=300")  # MT: no --preset (MT has none)
     p.add_argument("--instance", type=int, help="add: only this instance may take it")
     p.add_argument("--push", action="append", default=[], metavar="FOLDER",
                    help="add: a local dataset folder to copy to the instance's datasets/ first when it is not there")
@@ -3540,7 +3947,6 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--split", action="store_true",
                    help="add: the race's runs at the same time, one per idle instance (else one after another on one)")
     p.add_argument("--output-root", default="", help="add: the WebUI's output folder (the run folders go there)")
-    p.add_argument("--overwrite", action="store_true", help="add: replace an earlier run's folder of that name")
     p.add_argument("--label", default="")
     p.add_argument("--no-check", action="store_true", help="add: skip the trainer's checks on an instance")
     p = command("runs", cmd_runs, "every run on record, newest first")

@@ -29,6 +29,7 @@ Dialogs are never opened with ``exec()`` anywhere in this package.
 from __future__ import annotations
 
 import threading
+import time
 from collections import Counter
 from pathlib import Path
 from typing import Any, Callable
@@ -40,13 +41,13 @@ from posematch.engine.prominence import sort_by_prominence
 from posematch.engine.registry import create_engine
 from posematch.engine.worker_client import EngineWorker
 from posematch.library import IndexSummary, InputAnalysis, index_library, load_reference_set, rank_references
+from posematch.library.rank import LastComparison
 
 from .errors import HostError
 
 RunnerFactory = Callable[[str, str, "float | None"], Any]
 
 STATUSES = ("starting", "loading", "loaded", "not loaded", "analysing")
-_KINDS = ("input", "index", "refs", "rank")
 
 
 def default_runner_factory(engine_name: str, device: str, idle_unload_s: float | None):
@@ -136,6 +137,7 @@ class EngineHost(QObject):
         self._score_cond = threading.Condition()
         self._load_slot: tuple[Any, str, int, str, bool] | None = None
         self._score_slot: tuple[Any, ...] | None = None
+        self._last_comparison = LastComparison()  # used by the scoring thread only
         # UI-thread state
         self._current: dict[str, Any] = {}
         self._status = "not loaded"
@@ -266,6 +268,14 @@ class EngineHost(QObject):
             self._close_quietly(direct)
         self._set_status("not loaded")
 
+    def set_idle_minutes(self, idle_minutes: float) -> None:
+        """Change only the idle time: the runner, its loaded model and any work go on."""
+        with self._cond:
+            self._idle_minutes = idle_minutes
+            change = getattr(self._runner, "set_idle_unload", None)  # the InProcessRunner has no timer
+            if change is not None:
+                change(idle_minutes * 60.0)
+
     # -- public: scoring thread requests ----------------------------------------------------
     def load_references(self, token: Any, library: str) -> None:
         """Load a library's saved analyses for the current engine. Emits references_ready."""
@@ -326,6 +336,10 @@ class EngineHost(QObject):
         if self._current.get(kind) != token:
             return  # a newer request replaced this one
         getattr(self, signal).emit(token, *args)
+
+    def _post_event(self, generation: int, name: str) -> None:
+        """A runner's load event as the status. The work goes on after "loaded"."""
+        self._post_status(generation, "analysing" if name == "loaded" else name)
 
     def _set_status(self, status: str) -> None:
         if status != self._status:
@@ -420,9 +434,7 @@ class EngineHost(QObject):
             if runner is None:
                 return  # the engine changed after the request
             self._post_status(generation, "analysing" if runner.is_loaded else "starting")
-            found = runner.analyse_file(
-                path, on_event=lambda name: self._post_status(generation, name)
-            )
+            found = runner.analyse_file(path, on_event=lambda name: self._post_event(generation, name))
             result = InputAnalysis(
                 sort_by_prominence(found.people, found.width, found.height), found.width, found.height
             )
@@ -443,6 +455,7 @@ class EngineHost(QObject):
         runner = None
         seen: Counter = Counter()
         total = 0
+        started = time.perf_counter()
 
         def on_progress(done: int, total_: int, path: str, status: str) -> None:
             nonlocal total
@@ -459,14 +472,14 @@ class EngineHost(QObject):
             if runner is None:
                 return
             self._post_status(generation, "analysing")
-            observed = _Observed(runner, lambda name: self._post_status(generation, name))
+            observed = _Observed(runner, lambda name: self._post_event(generation, name))
             summary = index_library(
                 self._data_dir, run.library, runner=observed, should_stop=should_stop, on_progress=on_progress
             )
             self._post("index", token, generation, "index_finished", summary)
         except WorkerStopped:
             # Unload now, an engine change or shutdown ended the run mid-image: stopped, not failed.
-            partial = IndexSummary(stopped=True, to_do=total)
+            partial = IndexSummary(stopped=True, to_do=total, seconds=time.perf_counter() - started)
             for status, count in seen.items():
                 if status in partial.analysed:
                     partial.analysed[status] = count
@@ -478,33 +491,42 @@ class EngineHost(QObject):
             with self._cond:
                 if self._active_run is run:
                     self._active_run = None
-            if not self._shutdown:
-                self._serve_search(runner, generation)  # whatever was asked while the run ended
+            # Whatever was asked while the run ended; but not on a runner that was just closed (its
+            # load failed): the engine loop then serves the search with a new one.
+            if not self._shutdown and runner is not None and self._runner is runner:
+                self._serve_search(runner, generation)
             self._post_status(generation, self._resting_status(self._runner))
 
     # -- the scoring thread -------------------------------------------------------------------
     def _score_loop(self) -> None:
-        while True:
-            with self._score_cond:
-                while not (self._shutdown or self._load_slot or self._score_slot):
-                    self._score_cond.wait()
-                if self._shutdown:
-                    return
-                load, self._load_slot = self._load_slot, None
-                score = None if load is not None else self._score_slot
-                if score is not None:
-                    self._score_slot = None
-            if load is not None:
-                token, library, generation, engine_id, has_conf = load
-                try:
-                    refset = load_reference_set(self._data_dir, library, engine_id, has_conf)
-                    self._post("refs", token, generation, "references_ready", refset)
-                except Exception as exc:  # noqa: BLE001
-                    self._post("refs", token, generation, "references_failed", HostError.from_exception(exc))
-            elif score is not None:
-                token, refset, query, weights, allow_mirror, generation = score
-                try:
-                    result = rank_references(refset, query, weights=weights, allow_mirror=allow_mirror)
-                    self._post("rank", token, generation, "ranked", result)
-                except Exception as exc:  # noqa: BLE001
-                    self._post("rank", token, generation, "rank_failed", HostError.from_exception(exc))
+        while self._score_once():
+            pass
+
+    def _score_once(self) -> bool:
+        """Wait for one request and answer it. False at shutdown. A call per request, so the
+        waiting thread keeps no reference set or result of the last one in its variables."""
+        with self._score_cond:
+            while not (self._shutdown or self._load_slot or self._score_slot):
+                self._score_cond.wait()
+            if self._shutdown:
+                return False
+            load, self._load_slot = self._load_slot, None
+            score = None if load is not None else self._score_slot
+            if score is not None:
+                self._score_slot = None
+        if load is not None:
+            token, library, generation, engine_id, has_conf = load
+            try:
+                refset = load_reference_set(self._data_dir, library, engine_id, has_conf)
+                self._post("refs", token, generation, "references_ready", refset)
+            except Exception as exc:  # noqa: BLE001
+                self._post("refs", token, generation, "references_failed", HostError.from_exception(exc))
+        elif score is not None:
+            token, refset, query, weights, allow_mirror, generation = score
+            try:
+                result = rank_references(
+                    refset, query, weights=weights, allow_mirror=allow_mirror, last=self._last_comparison)
+                self._post("rank", token, generation, "ranked", result)
+            except Exception as exc:  # noqa: BLE001
+                self._post("rank", token, generation, "rank_failed", HostError.from_exception(exc))
+        return True

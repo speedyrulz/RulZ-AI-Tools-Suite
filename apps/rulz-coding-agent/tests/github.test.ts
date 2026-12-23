@@ -9,7 +9,7 @@ import { afterAll, describe, expect, it } from 'vitest'
 import type { GithubPlan, GithubRepoInfo, TaskRecord } from '@shared/types'
 import { findProgram } from '../src/main/agent/syntaxCheck'
 import { appGitDir, cleanRepoName, commitMessage, GithubSaver, MAX_LEFT_OUT, REMOTE_CHANGED, rootProblem, SAVING_MESSAGE, validRepo, type SaveTarget } from '../src/main/github/save'
-import { decodeText, fixedExcludeOf, knownBinaryKind, leftOutBy, MAX_HITS_PER_FILE, SCAN_TOO_LONG, scanBlob, scanText, textEncoding } from '../src/main/github/secrets'
+import { fixedExcludeOf, knownBinaryKind, leftOutBy, MAX_HITS_PER_FILE, SCAN_TOO_LONG, scanBlob, scanText, textEncoding } from '../src/main/github/secrets'
 import { credentialHelper, ghConfigDir, ghEnv, gitEnv, gitVersionOk, ProcessRunner, type RunOptions, type RunResult, type Runner } from '../src/main/github/tools'
 import { isComputerOnly } from '../src/main/remote/server'
 
@@ -581,12 +581,15 @@ describe('Save to GitHub: secret patterns', () => {
     expect(scanText(`a\nb\nkey = "sk-${'aB3dE5fG7h'.repeat(3)}"`, 'x.js')).toEqual([{ file: 'x.js', line: 3, kind: 'OpenAI API key', masked: 'sk-a…', column: 7 }])
   })
 
-  it('decodes UTF-16 with a BOM and skips binaries', () => {
-    expect(decodeText(Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('héllo', 'utf16le')]))).toBe('héllo')
-    const be = Buffer.from('hi', 'utf16le').swap16()
-    expect(decodeText(Buffer.concat([Buffer.from([0xfe, 0xff]), be]))).toBe('hi')
-    expect(decodeText(Buffer.from([0xef, 0xbb, 0xbf, 0x61]))).toBe('a')
-    expect(decodeText(Buffer.from([0x89, 0x50, 0x00, 0x01]))).toBeNull()
+  it('reads UTF-16 with a BOM (a key in it is found) and skips binaries', async () => {
+    const text = Buffer.from(`héllo\nconst k = "ghp_${'aB3dE6gH9jK2mN5pQ8sT1vW4xY7zA0cD3fG6'}"\n`, 'utf16le')
+    const le = Buffer.concat([Buffer.from([0xff, 0xfe]), text])
+    const be = Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(text).swap16()])
+    expect(textEncoding(le)).toEqual({ enc: 'utf16le', skip: 2 })
+    expect(textEncoding(be)).toEqual({ enc: 'utf16be', skip: 2 })
+    for (const b of [le, be]) expect((await scanBlob(b, 'a.txt')).hits).toMatchObject([{ line: 2, masked: 'ghp_…' }])
+    expect(textEncoding(Buffer.from([0xef, 0xbb, 0xbf, 0x61]))).toEqual({ enc: 'utf8', skip: 3 })
+    expect(textEncoding(Buffer.from([0x89, 0x50, 0x00, 0x01]))).toBeNull()
   })
 
   it('matches the fixed list per path segment, case-insensitively, like git', () => {

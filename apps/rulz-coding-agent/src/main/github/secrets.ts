@@ -101,14 +101,23 @@ export function fixedExcludeOf(path: string): string | null {
 }
 
 /** A path the owner left out (`Leave this file out`), or a file inside a folder they left out; case-insensitive. */
-export function leftOutBy(path: string, leftOut: readonly string[]): string | null {
-  const p = segments(path).join('/').toLowerCase()
-  for (const entry of leftOut) {
-    const e = segments(entry).join('/').toLowerCase()
-    if (!e) continue
-    if (p === e || p.startsWith(`${e}/`)) return entry
+export const leftOutBy = (path: string, leftOut: readonly string[]): string | null => leftOutMatcher(leftOut)(path)
+
+/** leftOutBy for many paths: the list is read once. Of several entries that match, the first in the list is the answer. */
+export function leftOutMatcher(leftOut: readonly string[]): (path: string) => string | null {
+  const plain = (path: string): string => segments(path).join('/').toLowerCase()
+  const at = new Map<string, number>()
+  leftOut.forEach((entry, i) => {
+    const e = plain(entry)
+    if (e && !at.has(e)) at.set(e, i)
+  })
+  return (path) => {
+    if (!at.size) return null
+    const p = plain(path)
+    let first = at.get(p) ?? Infinity
+    for (let i = p.indexOf('/'); i >= 0; i = p.indexOf('/', i + 1)) first = Math.min(first, at.get(p.slice(0, i)) ?? Infinity)
+    return first === Infinity ? null : leftOut[first]
   }
-  return null
 }
 
 /** An info/exclude line that matches exactly this path from the project's top folder. */
@@ -170,6 +179,8 @@ const realUrlPassword = (v: string): boolean =>
 interface Pattern {
   kind: string
   re: RegExp
+  /** Used instead of `re` in source code (see CODE_FILE). */
+  codeRe?: RegExp
   /** The part of the match that is the secret (a capture group), default the whole match. */
   group?: number
   check?: (value: string) => boolean
@@ -180,6 +191,22 @@ interface Pattern {
 // Left boundaries: a key never starts in the middle of a word (`task-list-…` is not `sk-…`).
 const B = '(?<![A-Za-z0-9_-])'
 const hasDigitAndLetter = (v: string): boolean => /[0-9]/.test(v) && /[A-Za-z]/.test(v)
+
+/**
+ * Files where a value without quotes is an expression, so `token = makeToken(32)` is no key. Not the kinds where an
+ * unquoted value is the value itself (.env, YAML, INI, shell scripts, plain text): there everything is looked at.
+ */
+const CODE_FILE = /\.(?:[cm]?[jt]sx?|vue|svelte|astro|html?|pyw?|ipynb|ps[md]?1|cs|vb|java|kts?|scala|groovy|dart|swift|go|rs|rb|php|lua|c|cc|cpp|cxx|h|hh|hpp|m|mm|ex|exs|r|jl)$/i
+
+/**
+ * The start of a function call: `crypto.randomBytes(`, `list[0].take2<T>(`, PowerShell's `[Convert]::ToBase64String(`.
+ * Not when a letter, digit or sign comes right after a closing bracket (`abc9(fK2m)vL4x`), nor when the text around it
+ * ends inside or right after the brackets (`"…;Password=abc9(fK2mQ7vL4x;…"`, `"…?token=abc9(fK2m)"`): that is no code,
+ * but a value inside a string or comment.
+ */
+const CALL = '(?:\\[[\\w.]+\\]::)?[A-Za-z_$][\\w$]*(?:(?:\\?\\.|\\.|::|->)[A-Za-z_$][\\w$]*|\\[\\w+\\])*(?:<[\\w.[\\]]+>)?\\((?![^\\s"\'`,;]{0,200}\\)(?:[\\w$#@%^~]|!?["\'])|[\\w$#@%^~!&*+./=-]{2,200}\\w(?:["\';]|$))'
+const NAMED = '(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)["\']?\\s*[:=]\\s*'
+const VALUE = '([^\\s"\'`,;]{16,})'
 
 const PATTERNS: Pattern[] = [
   { kind: 'private key', re: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/g, token: true },
@@ -201,7 +228,9 @@ const PATTERNS: Pattern[] = [
   { kind: 'password in a web address', re: /(?<![A-Za-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/[^:/\s@"'<>]+:([^@\s/"'<>]{3,})@/gi, group: 1, check: realUrlPassword, token: true },
   {
     kind: 'password or key',
-    re: /(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)["']?\s*[:=]\s*["']?([^\s"'`,;]{16,})/gi,
+    re: new RegExp(`${NAMED}["']?${VALUE}`, 'gi'),
+    // The call is skipped by not matching at all, so a key given to it (`login({ password: "…" })`) is still looked at.
+    codeRe: new RegExp(`${NAMED}(?:["']|(?!${CALL}))${VALUE}`, 'gi'),
     group: 1,
     check: looksRandom,
     token: false
@@ -260,6 +289,7 @@ export function scanText(text: string, file: string, opts: ScanTextOptions = {})
   const limit = opts.limit ?? MAX_HITS_PER_FILE + 1
   const lines = text.split(/\r\n|\n|\r/)
   const patterns = opts.tokensOnly ? PATTERNS.filter((p) => p.token) : PATTERNS
+  const code = CODE_FILE.test(file)
   // A service account key id counts where the same file has its private key.
   const serviceAccount = opts.serviceAccount ?? text.includes('"private_key"')
   // Whole lines, however long (a key in one-line JSON or a bundle counts): the patterns are linear.
@@ -268,8 +298,9 @@ export function scanText(text: string, file: string, opts: ScanTextOptions = {})
     const taken = new Taken()
     for (const p of patterns) {
       if (p.kind === 'Google service account key' && !serviceAccount) continue
-      p.re.lastIndex = 0
-      for (const m of line.matchAll(p.re)) {
+      const re = (code && p.codeRe) || p.re
+      re.lastIndex = 0
+      for (const m of line.matchAll(re)) {
         const value = p.group ? m[p.group] : m[0]
         if (!value) continue
         const start = m.index + (p.group ? m[0].lastIndexOf(value) : 0)
@@ -329,18 +360,6 @@ export function textEncoding(bytes: Buffer): { enc: Encoding; skip: number } | n
   return u16 ? { enc: u16, skip: 0 } : null
 }
 
-/** A file's bytes as text (see textEncoding), or null for binary. */
-export function decodeText(bytes: Buffer): string | null {
-  const t = textEncoding(bytes)
-  if (!t) return null
-  const body = bytes.subarray(t.skip)
-  if (t.enc === 'utf8') return body.toString('utf8')
-  if (t.enc === 'utf16le') return body.toString('utf16le')
-  const swapped = Buffer.from(body.subarray(0, body.length & ~1))
-  swapped.swap16()
-  return swapped.toString('utf16le')
-}
-
 /** Binary formats that may be sent once their strings were checked: pictures, PDFs, archives, fonts, WebAssembly, sound and video. */
 export function knownBinaryKind(b: Buffer): string | null {
   const at = (i: number, ...bytes: number[]): boolean => bytes.every((x, k) => b[i + k] === x)
@@ -385,8 +404,9 @@ async function breathe(deadline: number | undefined): Promise<void> {
 /**
  * Looks through a whole file's bytes, a chunk at a time, yielding between chunks.
  * - Text (valid UTF-8, or UTF-16): every line with every pattern, with line numbers.
- * - Every file, text or not: its readable runs (ASCII, and UTF-16LE) of 8+ characters with the recognised key formats,
- *   so a key can't hide in a mixed file (an ASCII header, then UTF-16 text).
+ * - Every file that is not UTF-8 through and through: its readable runs (ASCII, and UTF-16LE) of 8+ characters with the recognised key formats,
+ *   so a key can't hide in a mixed file (an ASCII header, then UTF-16 text). In a UTF-8 file those runs are only pieces
+ *   of the lines already checked with every pattern (it has no zero byte, so no UTF-16 either).
  */
 export async function scanBlob(bytes: Buffer, file: string, deadline?: number): Promise<BlobScan> {
   const hits: SecretHit[] = []
@@ -444,8 +464,13 @@ export async function scanBlob(bytes: Buffer, file: string, deadline?: number): 
       await breathe(deadline)
     }
     if (!more) scan(carry + decoder.end())
+    if (t.enc === 'utf8') {
+      // A small file never got to the pause in the loop.
+      await breathe(deadline)
+      return { hits, more, binary: null }
+    }
   }
-  // The readable runs of every file.
+  // The readable runs of any other file.
   for (let at = 0; at < bytes.length && !more; at += CHUNK) {
     const raw = bytes.subarray(Math.max(0, at - OVERLAP), Math.min(bytes.length, at + CHUNK)).toString('latin1')
     const runs = [...(raw.match(/[\x20-\x7e]{8,}/g) ?? []), ...(raw.match(/(?:[\x20-\x7e]\x00){8,}/g) ?? []).map((r) => r.replace(/\x00/g, ''))]

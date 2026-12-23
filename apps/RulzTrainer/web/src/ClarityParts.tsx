@@ -63,7 +63,10 @@ export function ClarityPanel({ answer, state, mode, reload, empty }: { answer: S
   const st = answer.status
   const record = answer.record
   const src = (st ?? record ?? {}) as Record<string, unknown>
-  const chart = useMemo(() => clarityChart(st, record), [st?.probes, st?.race?.names, st?.clock, st?.clock_racers, record]) // eslint-disable-line react-hooks/exhaustive-deps
+  // the clock changes at every step: only a chart drawn by time is built again for it
+  const clock = mode === 'time' ? st?.clock : null
+  const racerClocks = mode === 'time' ? st?.clock_racers : null
+  const chart = useMemo(() => clarityChart(st, record), [st?.probes, st?.race?.names, clock, racerClocks, record]) // eslint-disable-line react-hooks/exhaustive-deps
   const specs = useMemo(() => placeSpecs(chart.specs, mode, src, {} as Left), [chart, mode]) // eslint-disable-line react-hooks/exhaustive-deps
   const has = hasClarity(st, record)
   const drawn = specs.some((s) => s.data.length > 0)
@@ -106,9 +109,9 @@ export function ClarityCard({ answer }: { answer: StatusAnswer }) {
   const now = clarityNow(answer.status, answer.record)
   return (
     <div className="rp-num rp-num--clarity" title="Clarity: how crisp the probe pictures are, higher is crisper. Logged only; it decides nothing.">
-      <dt>Clarity face / body</dt>
+      <dt><span className="rz-tint rz-tint--amber" aria-hidden><I.Eye className="rz-icon" /></span>Clarity face / body</dt>
       <dd>{clarityText(now.face)} <small>/</small> {clarityText(now.body)}</dd>
-      {now.step != null && <p className="rp-plain">at step {groupInt(now.step)}</p>}
+      {now.step != null && <dd className="rp-plain">at step {groupInt(now.step)}</dd>}
     </div>
   )
 }

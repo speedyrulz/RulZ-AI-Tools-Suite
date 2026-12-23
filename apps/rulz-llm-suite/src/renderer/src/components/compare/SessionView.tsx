@@ -4,7 +4,9 @@ import { allRevealed, columnsOf, shownError, turnRevealed, voteAsColumn, type Co
 import type { BenchVote } from '@shared/writingBench'
 import { cn } from '../../lib/format'
 import { useCompare } from '../../stores/compare'
+import { compareJudgeItems } from '../../lib/judgeItems'
 import { Markdown } from '../chat/Markdown'
+import { JudgeBar, JudgeVerdictLine } from '../judge/JudgeBar'
 import { Badge, Button, Kbd, Textarea } from '../ui'
 
 const VOTE_WORDS: Record<BenchVote, string> = { a: 'You chose A.', b: 'You chose B.', tie: 'You called it a tie.', skip: 'You skipped this turn.' }
@@ -119,6 +121,12 @@ function TurnView({ session, turn, last, notes }: { session: CompareSession; tur
         </div>
       )}
       {turn.vote !== null && <p className="text-[13px] text-muted">{VOTE_WORDS[asked ?? 'skip']}</p>}
+      {turn.judge &&
+        (revealed ? (
+          <JudgeVerdictLine verdict={turn.judge} winnerLabel={turn.judge.winner === 'tie' ? 'a tie' : `${turn.judge.winner === cols.A ? 'A' : 'B'} is better`} />
+        ) : (
+          <p className="text-[12px] text-faint">The judge has decided this turn; you see its verdict after you vote.</p>
+        ))}
     </div>
   )
 }
@@ -150,7 +158,10 @@ export function SessionView({ session }: { session: CompareSession }) {
   }
   return (
     <div className="space-y-5">
-      {session.blind && <Badge tone="accent">Blind: sides shuffled each turn</Badge>}
+      <div className="flex flex-wrap items-center gap-3">
+        {session.blind && <Badge tone="accent">Blind: sides shuffled each turn</Badge>}
+        <JudgeBar source="compare" sourceId={session.id} items={(again) => compareJudgeItems(session, again)} pairs={session.turns} />
+      </div>
       {session.turns.map((t, i) => (
         <TurnView key={t.id} session={session} turn={t} last={i === session.turns.length - 1} notes={i === session.turns.length - 1 ? notes : {}} />
       ))}

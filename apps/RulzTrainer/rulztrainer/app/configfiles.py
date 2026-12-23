@@ -22,8 +22,6 @@ APP_ROOT = Path(__file__).resolve().parents[2]  # apps/RulzTrainer (webui.ROOT)
 # under "engine" in the draft's
 ENGINE_KEYS = ("preset_snapshot", "prodigyplus_held", "save_path_typed", "last_save_path", "hf_source_by_family",
                "turbo_none_by_family", "explicit_arch")
-# what the classic file keeps of the page around the form, which the draft has none of: kept from the file there
-CLASSIC_PAGE_KEYS = ("advanced", "wizard_set_up", "wizard_goal")
 EXAMPLE_REFUSAL = "configs/example.yaml ships with RulZ AI Trainer; save under another name."
 SAVE_EXTENSION_REFUSAL = "Save a config as a .yaml or .yml file."
 APPEND_EXTENSION_REFUSAL = "Only a .yaml or .yml file gets the newer options added."

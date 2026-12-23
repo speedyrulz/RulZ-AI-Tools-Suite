@@ -368,6 +368,40 @@ def test_offer_answers_carry_no_addresses_and_instances_no_ssh(world):
     assert world.client.get("/api/v1/vast/instances").json()["instances"][0]["actions"]["destroy"] is True
 
 
+def test_an_instance_missing_from_the_account_has_left_it_only_after_a_whole_read_made_well_after_it_joined(world):
+    """4.142.0: the GPUs page says "not on your account any more" and offers "Remove from this list" on a card only
+    when `left_account` is true. The account's list is no evidence with no key, before the first read, after a
+    failed read (the old list is kept) or for an instance that joined the Fleet after or just before the read."""
+    from rulztrainer.app import vastroutes
+
+    world.vast.instances = {9: inst_row(9)}
+    account = world.watch.market.account()
+    world.fleet.lines = [{"id": 9, "state": "idle", "added": 100.0},  # on the account
+                         {"id": 7, "state": "gone", "added": 100.0},  # long in the Fleet, not listed
+                         {"id": 8, "state": "idle", "added": 5000.0 - vastroutes.LEFT_AFTER + 1},  # joined just before
+                         {"id": 6, "state": "idle"}]  # an old state file with no time: long in the Fleet
+
+    def left(data):
+        world.watch.data = data
+        rows = world.client.get("/api/v1/vast/instances").json()["instances"]
+        assert {r["id"]: r["on_account"] for r in rows if r["id"] != 9} == {6: False, 7: False, 8: False}
+        return {r["id"]: r["left_account"] for r in rows}
+
+    good = {"account": account, "error": "", "at": 5000.0, "key": True}
+    assert left(good) == {9: False, 7: True, 8: False, 6: True}
+    assert left({**good, "at": 5000.0 + vastroutes.LEFT_AFTER}) == {9: False, 7: True, 8: True, 6: True}
+    # no evidence: every card keeps the plain "Remove from the Fleet"
+    assert left({**good, "error": "vast.ai did not answer."}) == {9: False, 7: False, 8: False, 6: False}  # old list kept
+    for data in ({"account": None, "error": "", "at": 5000.0, "key": False},  # no key
+                 {"account": None, "error": "", "at": 0.0, "key": True},  # no read yet
+                 {"account": None, "error": "vast.ai did not answer.", "at": 5000.0, "key": True},
+                 {**good, "at": 0.0}, {**good, "key": False}):
+        world.watch.data = data
+        rows = world.client.get("/api/v1/vast/instances").json()["instances"]
+        assert rows and not any(r["left_account"] for r in rows), data
+        assert all(r["actions"]["remove_from_fleet"] for r in rows if r["id"] != 9)  # it can still be taken out
+
+
 def test_fresh_instances_read_the_account_now_but_at_most_once_per_gap(world, monkeypatch):
     from rulztrainer.app import vastroutes
     now = [1000.0]

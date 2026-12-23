@@ -1,13 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { usePath } from './nav'
 import { placeFromPath, PLACES } from './router'
 import { useSnapshot } from './store'
 import { chipModel, isStale, pillModel } from './pill'
 import { applyTheme, otherTheme, readTheme, writeTheme, Theme } from './theme'
-import { AppLink, BottomBar, Brand, MachineChip, Pill, SettingsMenu, Tabs } from './components'
+import { BottomBar } from './components'
+import { Rail } from './Rail'
 import { HelpPanel } from './HelpPanel'
 import { installHelpAddress, toggleHelp, useHelp } from './helpStore'
-import { SearchLauncher, SearchPalette, SearchPhoneButton, useSearchKey } from './Search'
+import { SearchPalette, useSearchKey } from './Search'
 import { FirstRun } from './FirstRun'
 import { openFirstRun, shouldShowFirstRun, useFirstRunOpen } from './firstRunModel'
 import { useTrainEpoch } from './settingJump'
@@ -21,11 +22,20 @@ import { Toasts } from './Toasts'
 import { SettingsPage } from './SettingsPage'
 import { TrainPage } from './TrainPage'
 import { DatasetsRoute } from './DatasetsPage'
-import { parseRoute, SETTINGS_HREF } from './route'
+import { parseRoute } from './route'
 import { ModelCleanupHost } from './ModelsPanel'
 import { SentFolders } from './SentFolders'
-import * as I from './icons'
-import { GpuBar } from './GpuBar'
+
+// The frame draws again on every live `current` push (the pill, the chip): a page draws again only when its own props change
+// (what it reads itself it still follows).
+const Runs = memo(RunsPage)
+const Run = memo(RunPage)
+const Settings = memo(SettingsPage)
+const Compare = memo(ComparePage)
+const Test = memo(TestPage)
+const Train = memo(TrainPage)
+const Gpus = memo(GpusPage)
+const Datasets = memo(DatasetsRoute)
 
 export function App() {
   const path = usePath()
@@ -46,7 +56,7 @@ export function App() {
 
   const onSettings = route.page === 'settings'
   const onTrain = route.page === 'place' && place === 'train'
-  // The Settings page belongs to no place: the top bar highlights none of them.
+  // The Settings page belongs to no place: the rail highlights none of them.
   const shownPlace = onSettings ? null : place
   useEffect(() => {
     document.title = `${onSettings ? 'Settings' : PLACES.find((p) => p.id === place)?.label ?? 'Train'} - RulZ AI Trainer`
@@ -67,37 +77,21 @@ export function App() {
 
   return (
     <>
-      <div className="rz-head">
-      <header className="rz-top" role="banner">
-        <Brand theme={theme} />
-        <Tabs place={shownPlace} />
-        <span className="grow" />
-        <SearchLauncher />
-        <Pill m={pill} stale={stale} loading={loading} />
-        <div className="rz-top__right">
-          {chip && <MachineChip c={chip} rows={rows} stale={stale} />}
-          {chip?.cloud && (
-            <AppLink href={SETTINGS_HREF} className="rz-iconbtn" title="Downloaded models: free disk space" label="Downloaded models: free disk space">
-              <I.HardDrive className="rz-icon" aria-hidden />
-            </AppLink>
-          )}
-          <SearchPhoneButton />
-          <button ref={helpBtn} className="rz-iconbtn rz-help" aria-label="Help" aria-expanded={help} onClick={toggleHelp}>
-            <I.Help className="rz-icon" aria-hidden />
-          </button>
-          <button className="rz-iconbtn rz-phone-only" aria-label="Help topics" aria-expanded={help} onClick={toggleHelp}>
-            <I.Help className="rz-icon" aria-hidden />
-          </button>
-          <button className="rz-iconbtn" aria-label={theme === 'dark' ? 'Switch to the light theme' : 'Switch to the dark theme'} onClick={toggleTheme}>
-            {theme === 'dark' ? <I.Sun className="rz-icon" aria-hidden /> : <I.Moon className="rz-icon" aria-hidden />}
-          </button>
-          <SettingsMenu />
-        </div>
-      </header>
-      {/* the GPUs and memory on every page, under the top bar (the header and the bar share the grid's first row) */}
-      <GpuBar />
-      </div>
-      <main id="rz-main" className={route.page === 'runs' || route.page === 'run' || route.page === 'compare' || onTrain ? 'rz-main--work' : undefined}>
+      <a className="rz-skip" href="#rz-main" onClick={(e) => { e.preventDefault(); document.getElementById('rz-main')?.focus() }}>Skip to the page</a>
+      <Rail
+        theme={theme}
+        place={shownPlace}
+        pill={pill}
+        chip={chip}
+        rows={rows}
+        stale={stale}
+        loading={loading}
+        help={help}
+        helpBtn={helpBtn}
+        onHelp={toggleHelp}
+        onTheme={toggleTheme}
+      />
+      <main id="rz-main" tabIndex={-1} className={route.page === 'runs' || route.page === 'run' || route.page === 'compare' || onTrain ? 'rz-main--work' : undefined}>
         {snap.fatal && (
           <div className="rz-lost" role="alert">
             <span>Lost the connection. Reload the page.</span>
@@ -105,15 +99,15 @@ export function App() {
           </div>
         )}
         <SentFolders />
-        {route.page === 'runs' && <RunsPage />}
-        {route.page === 'run' && <RunPage key={route.id} id={route.id} view={route.view} />}
-        {route.page === 'settings' && <SettingsPage />}
-        {route.page === 'compare' && !route.test && !route.badTest && <ComparePage />}
+        {route.page === 'runs' && <Runs />}
+        {route.page === 'run' && <Run key={route.id} id={route.id} view={route.view} />}
+        {route.page === 'settings' && <Settings />}
+        {route.page === 'compare' && !route.test && !route.badTest && <Compare />}
         {route.page === 'compare' && route.badTest && <NoSuchTest />}
-        {route.page === 'compare' && route.test && <TestPage key={`${route.test.where}/${route.test.id}`} where={route.test.where} id={route.test.id} />}
-        {onTrain && <TrainPage key={trainEpoch} />}
-        {route.page === 'place' && place === 'gpus' && <GpusPage />}
-        {route.page === 'place' && place === 'datasets' && <DatasetsRoute path={path} />}
+        {route.page === 'compare' && route.test && <Test key={`${route.test.where}/${route.test.id}`} where={route.test.where} id={route.test.id} />}
+        {onTrain && <Train key={trainEpoch} />}
+        {route.page === 'place' && place === 'gpus' && <Gpus />}
+        {route.page === 'place' && place === 'datasets' && <Datasets path={path} />}
         {route.page === 'place' && !onTrain && place !== 'gpus' && place !== 'datasets' && <PlacePage place={place} pill={pill} showRun={false} stale={stale} loading={loading} />}
       </main>
       {help && <HelpPanel returnFocus={helpBtn} />}

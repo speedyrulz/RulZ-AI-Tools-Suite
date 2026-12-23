@@ -10,7 +10,7 @@ from dataclasses import dataclass
 import os
 
 from PySide6.QtCore import QRectF, QSettings, Qt
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QKeySequence, QPainter, QPainterPath, QPen, QShortcut
 from PySide6.QtWidgets import (
     QDialog, QDialogButtonBox, QVBoxLayout, QHBoxLayout, QFormLayout, QGroupBox,
     QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit, QRadioButton, QPushButton,
@@ -187,28 +187,15 @@ def save_ui_defaults(ui: UiDefaults):
     st.setValue("defaults/fixed_unit", ui.fixed_unit)
 
 
-def save_defaults(exp: ExportSettings, ui: UiDefaults):
-    """Back-compat helper: export encode settings + crop/clip defaults."""
-    _save_encode("defaults", exp)
-    save_ui_defaults(ui)
-
-
-def clear_defaults():
-    st = settings()
-    for group in ("defaults", "quick"):
-        st.beginGroup(group)
-        st.remove("")
-        st.endGroup()
-
-
 # ------------------------------------------------------------------ widgets
 class EncodeForm(QWidget):
     """Codec / CQ / preset / audio / frame rate editor, shared by both export tabs."""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, margins: bool = False):
         super().__init__(parent)
         form = QFormLayout(self)
-        form.setContentsMargins(0, 0, 0, 0)
+        if not margins:
+            form.setContentsMargins(0, 0, 0, 0)
         self.codec = QComboBox()
         self.codec.addItems(list(NVENC_CODECS.keys()))
         self.cq = QSpinBox()
@@ -383,17 +370,24 @@ class PreferencesDialog(QDialog):
         lay.addWidget(btns)
 
         self._load_all()
+        self.tabs.currentChanged.connect(self._tab_changed)
         self.tabs.setCurrentIndex(start_tab)
         self.resize(640, self.sizeHint().height())
 
     # --- helpers
     def _same_toggled(self, on: bool):
         self.quick_form.setEnabled(not on)
-        if on:
-            try:
-                self.quick_form.load(self.exp_form.read())
-            except ValueError:
-                pass
+        self._copy_export_to_quick()   # (unticked too: the form then starts from Export's current values)
+
+    def _tab_changed(self, _):
+        if self.cb_same.isChecked():   # the greyed form shows what Export holds now
+            self._copy_export_to_quick()
+
+    def _copy_export_to_quick(self):
+        try:
+            self.quick_form.load(self.exp_form.read())
+        except ValueError:
+            pass
 
     def _browse(self):
         d = QFileDialog.getExistingDirectory(self, "Output folder", self.folder.text())
@@ -481,9 +475,6 @@ class PreferencesDialog(QDialog):
             st.remove("output_dir")
         save_theme(theme.LIGHT if self.rb_light.isChecked() else theme.DARK)
         self.accept()
-
-
-DefaultsDialog = PreferencesDialog   # old name
 
 
 # ------------------------------------------------------------- first run
@@ -601,6 +592,9 @@ class ChooseLookDialog(QDialog):
         self.b_continue.clicked.connect(self.accept)
         btns.addWidget(self.b_continue)
         lay.addLayout(btns)
+        # (shortcuts: the Continue button has the focus and keeps arrow keys to itself)
+        for key in (Qt.Key_Left, Qt.Key_Right):
+            QShortcut(QKeySequence(key), self, activated=self._switch)
         self._pick(theme.DARK)
 
     def _pick(self, mode: str):
@@ -610,11 +604,8 @@ class ChooseLookDialog(QDialog):
         if theme.mode() != mode:
             theme.apply_mode(self.app, mode)
 
-    def keyPressEvent(self, e):
-        if e.key() in (Qt.Key_Left, Qt.Key_Right):
-            self._pick(theme.LIGHT if self.choice == theme.DARK else theme.DARK)
-            return
-        super().keyPressEvent(e)
+    def _switch(self):
+        self._pick(theme.LIGHT if self.choice == theme.DARK else theme.DARK)
 
     def reject(self):
         # closed without Continue: Dark
@@ -622,9 +613,18 @@ class ChooseLookDialog(QDialog):
         super().reject()
 
 
+def background_mode() -> bool:
+    """RULZ_BACKGROUND=1 (also true/yes/on): an agent is testing the app, so its window opens minimized on
+    the taskbar and nothing raises or activates it. Unset, or any other value: off."""
+    return os.environ.get("RULZ_BACKGROUND", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def ensure_theme_chosen(app) -> str:
-    """The stored theme; on first run (none stored) ask with ChooseLookDialog and save the answer."""
+    """The stored theme; on first run (none stored) ask with ChooseLookDialog and save the answer. In
+    background mode (an agent testing) nothing is asked or saved: Dark for this run."""
     m = stored_theme()
+    if m is None and background_mode():
+        return theme.DARK
     if m is None:
         dlg = ChooseLookDialog(app)
         dlg.exec()

@@ -12,6 +12,7 @@ import {
   chapterGuideActs,
   chapterInfos,
   chapterRangeView,
+  draftedIds,
   PLAN_UPDATE_MESSAGE,
   planDefaults,
   remainingChapters,
@@ -61,8 +62,8 @@ export function ChapterGuideScreen() {
   const [ask, setAsk] = useState<PlanAsk | null>(null)
   const [editChapter, setEditChapter] = useState<string | null>(null)
   const [editScene, setEditScene] = useState<string | null>(null)
-  const draftedList = useGuidedScene((s) => s.list)
-  const drafted = useMemo(() => new Set(Object.values(draftedList?.scenes ?? {}).filter((s) => s.drafted).map((s) => s.sceneId)), [draftedList])
+  const sceneList = useGuidedScene((s) => s.list)
+  const drafted = useMemo(() => draftedIds(sceneList), [sceneList])
   const infos = useMemo(() => chapterInfos(state, plan, drafted), [state, plan, drafted])
   const remaining = remainingChapters(infos)
   const size = planDefaults(story)
@@ -74,7 +75,7 @@ export function ChapterGuideScreen() {
   const actsCanon = useGuidedPlan((s) => s.actsCanon)
   const guide = useMemo(() => (actsCanon && !damaged ? actGuideOf(plan) : null), [actsCanon, damaged, plan])
   // The act counts treat a scene with a version, a submitted round or an approval as started, as the computer does.
-  const started = useMemo(() => startedIds(draftedList), [draftedList])
+  const started = useMemo(() => startedIds(sceneList), [sceneList])
   const grouped = useMemo(() => (guide ? chapterGuideActs(guide, state.outline, state.words, started) : null), [guide, state.outline, state.words, started])
   /** A chapter's scene range: its own, else the story's; null on a computer without scene ranges. */
   const rangeOf = (chapterId: string): ReturnType<typeof chapterSceneRange> | null => chapterRangeView(sceneRanges, plan, damaged, story, chapterId)
@@ -85,7 +86,6 @@ export function ChapterGuideScreen() {
   }
   const noChapters = infos.every((i) => i.state === 'blank')
   // S3: an approved scene whose continuity is blocked, failed or only partly saved holds nothing back; it shows as a line with a link (11.7).
-  const sceneList = useGuidedScene((s) => s.list)
   const sceneLoop = useGuidedScene((s) => s.supported) && sceneList !== null
   const openScene = useGuidedScene((s) => s.open)
   const setSettingsOpen = useGuidedScene((s) => s.setSettingsOpen)
@@ -94,8 +94,9 @@ export function ChapterGuideScreen() {
       sceneLoop && sceneList
         ? Object.values(sceneList.scenes).flatMap((s) => {
             const m = continuityMark(s)
+            if (!m || m.tone === 'neutral' || m.tone === 'accent') return []
             const where = sceneWhere(state.outline, s.sceneId)
-            return m && m.tone !== 'neutral' && m.tone !== 'accent' && where ? [{ sceneId: s.sceneId, where, label: m.label }] : []
+            return where ? [{ sceneId: s.sceneId, where, label: m.label }] : []
           })
         : [],
     [sceneLoop, sceneList, state.outline]

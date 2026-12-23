@@ -686,10 +686,31 @@ export function createStudioPhoneHost(d: PhoneHostDeps): StudioPhoneHost {
     if (!c) throw new Error('That server is not in the list.')
     return c.id
   }
+  /** An extension goes on from a clip stored on this computer: the phone neither sees that recipe nor queues it (the
+   *  window's own list says which recipes extend a clip). */
+  const NO_EXTEND = 'A clip can only be extended on the computer.'
+  const extendIds = (): Set<string> => {
+    try {
+      const list = d.handlers['recipes.list']?.()
+      return new Set(Array.isArray(list) ? list.filter((r) => isRecord(r) && r.task === 'extend-video' && typeof r.id === 'string').map((r) => (r as { id: string }).id) : [])
+    } catch {
+      return new Set()
+    }
+  }
+  /** Settings the phone may not queue: those of an extension, or any that carry a clip. */
+  const refuseExtend = (settings: unknown): void => {
+    if (!isRecord(settings)) return
+    if (typeof settings.recipeId === 'string' && extendIds().has(settings.recipeId)) throw new Error(NO_EXTEND)
+    if (isRecord(settings.values) && settings.values.clip !== undefined && settings.values.clip !== '') throw new Error(NO_EXTEND)
+  }
   /** The arguments of a window handler, with the phone's server ids made real. */
   const realArgs = (channel: string, args: unknown[]): unknown[] => {
     const a = [...args]
-    if (channel === 'queue.submit' && isRecord(a[0])) a[0] = { ...a[0], gpu: realServerId(a[0].gpu) }
+    if (channel === 'queue.submit' && isRecord(a[0])) {
+      refuseExtend(a[0].settings)
+      a[0] = { ...a[0], gpu: realServerId(a[0].gpu) }
+    }
+    if (channel === 'recipes.check' && typeof a[0] === 'string' && extendIds().has(a[0])) throw new Error(NO_EXTEND)
     if (channel === 'models.list' && a[1] !== undefined) a[1] = realServerId(a[1])
     if (channel === 'models.loras' && a[0] !== undefined) a[0] = realServerId(a[0])
     return a
@@ -747,6 +768,7 @@ export function createStudioPhoneHost(d: PhoneHostDeps): StudioPhoneHost {
       return Array.isArray(value) ? withoutRental(value as ServerStatus[], (s) => s.id).map((s) => scrubStatus(s, v)) : value
     }
     if (channel === 'recipes.check') return scrubChecks(value, view())
+    if (channel === 'recipes.list') return Array.isArray(value) ? value.filter((r) => !(isRecord(r) && r.task === 'extend-video')) : value
     return value
   }
 

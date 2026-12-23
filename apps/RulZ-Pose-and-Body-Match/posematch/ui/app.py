@@ -28,7 +28,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def resolve_data_dir(arg: Path | None) -> Path:
     if arg is not None:
-        return arg
+        return Path(os.path.abspath(arg))  # file links need a full path
     from posematch.library.datadir import default_data_dir
 
     return default_data_dir()
@@ -142,12 +142,18 @@ def install_error_hooks(data_dir: Path, window=None) -> None:
     threading.excepthook = thread_hook
 
 
+def background_mode() -> bool:
+    """RULZ_BACKGROUND=1 (also true/yes/on): an agent is testing the app, so its window opens minimized on
+    the taskbar and nothing raises or activates it. Unset, or any other value: off."""
+    return os.environ.get("RULZ_BACKGROUND", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     window = create_window(args)
     install_error_hooks(window.data_dir, window)
     for line in window.warnings:
         print(f"settings: {line}", file=sys.stderr)
-    window.show()
+    window.showMinimized() if background_mode() else window.show()
     show_startup_warnings(window)
     return QApplication.instance().exec()

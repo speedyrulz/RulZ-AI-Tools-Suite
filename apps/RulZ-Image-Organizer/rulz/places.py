@@ -447,6 +447,10 @@ def words(text: str) -> list[tuple[int, int, str]]:
 def norm(text: str) -> str:
     """Words of a name, lower case, without accents or punctuation: "São Paulo" is "sao paulo", "Saint-Denis" is
     "saint denis" and "Coeur d'Alene" is "coeur dalene"."""
+    if text.isascii():  # most names are plain letters, spaces and hyphens: nothing to look at one by one
+        parts = text.replace("-", " ").split(" ")
+        if "".join(parts).isalpha():
+            return " ".join(p for p in parts if p).lower()
     return " ".join(w[2] for w in words(text))
 
 
@@ -567,9 +571,6 @@ class LibraryPlaces:
     @property
     def placed(self) -> int:
         return len(self._rows) - self.unplaced
-
-    def place_of(self, row: tuple) -> "Place | None":
-        return self._places.get((row[1], row[2]))
 
     def ids(self, place: Place) -> list[int]:
         """The photos filed exactly under this place."""
@@ -888,17 +889,24 @@ def place_photos(db, place: Place, stop=None):
     check()
     cur = db.conn.cursor()
     cur.row_factory = None
+    points = cur.execute("SELECT DISTINCT lat, lon FROM photos WHERE lat IS NOT NULL AND lon IS NOT NULL").fetchall()
+    check()
+    here = {p for p, at in zip(points, resolve_many(points, stop)) if at == place}
+    if not here:
+        return []
+    check()
+    # Only the photos of the box around those positions are read whole, not those of the whole library.
+    lats, lons = [p[0] for p in here], [p[1] for p in here]
     rows = cur.execute("SELECT id, path, taken_at, width, height, size, favorite, lat, lon, kind, "
                        "duration_ms FROM photos "
-                       "WHERE lat IS NOT NULL AND lon IS NOT NULL ORDER BY taken_at DESC, id DESC").fetchall()
+                       "WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ? ORDER BY taken_at DESC, id DESC",
+                       (min(lats), max(lats), min(lons), max(lons))).fetchall()
     check()
-    points = list({(r[7], r[8]) for r in rows})
-    places = dict(zip(points, resolve_many(points, stop)))
     out = []
     for i, r in enumerate(rows):
         if i % 4000 == 0:  # also when every position came from the cache
             check()
-        if places.get((r[7], r[8])) == place:
+        if (r[7], r[8]) in here:
             out.append(Photo(r[0], r[1], r[2] or 0, r[3] or 0, r[4] or 0, r[5] or 0, bool(r[6]), r[9], r[10]))
     check()
     return out

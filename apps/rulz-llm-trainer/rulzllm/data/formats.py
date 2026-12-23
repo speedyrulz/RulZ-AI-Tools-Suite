@@ -10,7 +10,9 @@ Formats (M1 contract section 4.1, plan section 5.7):
 - `writing`: LLM Suite's Writing export folder (or its `train.jsonl`), rows `{messages, meta}`. `pairs.jsonl` and
   `manifest.json` beside it are counted, not trained (DPO is M6).
 - `chat`: OpenAI `{"messages": [...]}` with optional `tools`; `sharegpt`: `{"conversations": [{"from", "value"}]}`;
-  `alpaca`: `{instruction, input, output}`. A `.json` file holding one JSON array of rows works too.
+  `alpaca`: `{instruction, input, output}`. `chat` set as the kind takes all three, row by row. A `.json` file holding
+  one JSON array of rows works too. A message's content may be a string or a list of text parts (joined into one
+  string); a row with any other part (an image, audio) is refused.
 - `text`: a `.txt` / `.md` file, or a folder of them (sorted by relative path, hidden files and folders skipped).
 
 `kind: auto` decides from the first rows: ShareGPT and Alpaca by their keys; `messages` rows are `re` when `meta.task`
@@ -43,6 +45,8 @@ REFUSE_NOT_OBJECT = "not a JSON object"
 REFUSE_NO_MESSAGES = "no messages list"
 REFUSE_BAD_MESSAGE = "a message is not an object with a role"
 REFUSE_BAD_TOOLS = "tools is not a list"
+REFUSE_PARTS = "a message has content that is not text (an image, audio or another part)"
+REFUSE_SURROGATE = "text with a broken character (half of an emoji: a lone surrogate)"
 REFUSE_BAD_ARGS = "a tool call's arguments are not a JSON object"  # the RE kit's wording
 REFUSE_SHAREGPT = "not a ShareGPT row (conversations of {from, value})"
 REFUSE_SHAREGPT_ROLE = "unknown ShareGPT role"
@@ -265,7 +269,8 @@ def _json_lines(text: str):
 
 
 def content_hash(obj) -> str:
-    """sha256 of an object's canonical JSON: the same row hashes the same whatever its key order or spacing."""
+    """sha256 of an object's canonical JSON: the same row hashes the same whatever its key order or spacing.
+    Raises UnicodeEncodeError for text with a lone surrogate (JSON can hold "\\ud83d"; no tokenizer takes it)."""
     data = json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
     return hashlib.sha256(data.encode("utf-8")).hexdigest()
 
@@ -278,7 +283,7 @@ def read_source(path: str | Path, kind: str = "auto") -> SourceRead:
     if resolved == "text":
         return _read_text(p, file, detected=kind == "auto")
     src = SourceRead(path=p, file=file, name=file.name, kind=resolved, detected=kind == "auto")
-    convert = {"sharegpt": sharegpt_row, "alpaca": alpaca_row}.get(resolved, chat_row)
+    convert = {"sharegpt": sharegpt_row, "alpaca": alpaca_row, "chat": any_chat_row}.get(resolved, chat_row)
     for index, obj, err in iter_json_rows(file):
         src.read += 1
         if err:
@@ -296,9 +301,14 @@ def read_source(path: str | Path, kind: str = "auto") -> SourceRead:
         if isinstance(fixed, str):
             src.refused[fixed] += 1
             continue
+        try:
+            row_hash = content_hash(obj)
+        except UnicodeEncodeError:
+            src.refused[REFUSE_SURROGATE] += 1
+            continue
         task = meta.get("task") if resolved == "re" else None
         src.rows.append(Row(index=index, messages=fixed, tools=tools, meta=meta,
-                            task_id=None if task in (None, "") else str(task), content_hash=content_hash(obj)))
+                            task_id=None if task in (None, "") else str(task), content_hash=row_hash))
     if resolved == "writing":
         src.extra = writing_extras(file.parent)
     return src
@@ -347,9 +357,43 @@ def _tools(row: dict) -> list | None | str:
     return tools if isinstance(tools, list) else REFUSE_BAD_TOOLS
 
 
+def plain_messages(messages: list[dict]) -> list[dict] | str:
+    """Messages in the one form every chat template renders, or the refusal reason. Content given as a list of text
+    parts is joined into one string, because Qwen3's template renders anything but a string as nothing (the row would
+    train an empty answer); a list with any other part is refused. A `developer` message that opens a conversation
+    without a system message becomes the system message: it is the newer OpenAI name for it, which most templates drop
+    or refuse. The input is not modified; probes and preference pairs go through here too."""
+    out = []
+    for m in messages:
+        content = m.get("content")
+        if isinstance(content, list):
+            if any(not isinstance(p, dict) or p.get("type") != "text" or not isinstance(p.get("text"), str)
+                   for p in content):
+                return REFUSE_PARTS
+            m = {**m, "content": "".join(p["text"] for p in content)}
+        out.append(m)
+    if out and out[0].get("role") == "developer" and not any(m.get("role") == "system" for m in out):
+        out[0] = {**out[0], "role": "system"}
+    return out
+
+
+def any_chat_row(row: dict) -> tuple[list[dict], list | None, dict] | str:
+    """A row of kind `chat`: OpenAI messages, else ShareGPT or Alpaca by the row's own keys (each row decides, so a
+    merged file works)."""
+    if not isinstance(row.get("messages"), list):
+        if isinstance(row.get("conversations"), list):
+            return sharegpt_row(row)
+        if isinstance(row.get("instruction"), str) and isinstance(row.get("output"), str):
+            return alpaca_row(row)
+    return chat_row(row)
+
+
 def chat_row(row: dict) -> tuple[list[dict], list | None, dict] | str:
     """(messages, tools, meta) of an OpenAI chat row (re, writing, chat), or the refusal reason."""
     messages = _check_messages(row.get("messages"))
+    if isinstance(messages, str):
+        return messages
+    messages = plain_messages(messages)
     if isinstance(messages, str):
         return messages
     tools = _tools(row)

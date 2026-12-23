@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import type { NovelOutline, NovelSaveResult, NovelTextFile } from '@shared/novel'
 import { isDirty } from '../lib/autosave'
 import { errorMessage } from '../lib/format'
-import { loadPref, savePref } from '../lib/native'
+import { loadPref, removePref, savePref } from '../lib/native'
 import { flatScenes, scenePath } from '../lib/outlineOps'
 import { link } from '../lib/remote'
 import { computerText, findMatches, planReplace, snippet, type ReplacePlan, type SearchOptions, type Snippet } from '../lib/search'
@@ -14,7 +14,7 @@ import { useUi } from './ui'
 // Search the project, and find and replace.
 //
 // Search reads every scene in outline order: the open scene as the editor holds it (unsaved typing included), the
-// others with novel:readFile, three at a time, cached by folder and path with their hash. A change event for a file
+// others with novel:readFile, six at a time, cached by folder and path with their hash. A change event for a file
 // drops its cached copy; every change of the link's state (a reconnect misses events) and every project switch drops
 // them all.
 //
@@ -43,7 +43,7 @@ import { useUi } from './ui'
 //   interrupted and offers Undo. A replace is never resumed by itself.
 
 /** How many scene files are read at once. */
-const READ_AT_ONCE = 3
+const READ_AT_ONCE = 6
 const HEADS_KEY = 'searchReplace'
 const textsKey = (id: string, n: number): string => `searchReplace.${id}.${n}`
 const recordKey = (computerId: string, folder: string): string => `${computerId}\n${folder}`
@@ -68,6 +68,8 @@ export const MESSAGES = {
   notChanged: 'The replace had not changed it.',
   alreadyUndone: 'It already held the text from before the replace.',
   lostText: 'The phone no longer has its text from before the replace.',
+  unreadText: 'The phone could not read its text from before the replace. Try Undo again.',
+  recordsUnread: 'The phone could not read its undo records, so nothing was changed. Try again.',
   undoChanged: 'The computer did not confirm that it was put back, and it has changed since, so it was left as it is.',
   undoUnconfirmed: 'The computer did not confirm that it was put back. Try Undo again.',
   replaceLeft: 'The replace stopped because another project or computer was opened. Open its project on its computer again to see it or undo it here.',
@@ -81,9 +83,24 @@ export interface SceneRef {
   sceneTitle: string
 }
 
+/**
+ * One match. The sheet shows a few of each scene, and a search for a short word finds hundreds of thousands, so its
+ * snippet is only made when it is asked for (from the text that was searched, which the places are of).
+ */
+export class Hit {
+  constructor(
+    private readonly text: string,
+    readonly from: number,
+    readonly to: number
+  ) {}
+  get snippet(): Snippet {
+    return snippet(this.text, this.from, this.to)
+  }
+}
+
 export interface SceneHits extends SceneRef {
   count: number
-  hits: { from: number; to: number; snippet: Snippet }[]
+  hits: Hit[]
 }
 
 export interface SearchResult {
@@ -347,10 +364,19 @@ let headsLoading: Promise<Record<string, ReplaceRecord>> | null = null
 /** Every Preferences write of this module, one after the other, so an older one never lands last. */
 let writing: Promise<unknown> = Promise.resolve()
 
+/**
+ * Rejects when the phone's storage could not be read. Going on without the records would write only the next replace's
+ * over the key, and every other project's undo would be lost; so nothing is kept here and the next call reads again.
+ */
 function loadHeads(): Promise<Record<string, ReplaceRecord>> {
   if (heads) return Promise.resolve(heads)
-  headsLoading ??= loadPref<Record<string, ReplaceRecord>>(HEADS_KEY, {}).then((h) => {
+  let failed = false
+  headsLoading ??= loadPref<Record<string, ReplaceRecord>>(HEADS_KEY, {}, (why) => (failed = why === 'failed')).then((h) => {
     if (heads) return heads
+    if (failed) {
+      headsLoading = null
+      throw new Error(MESSAGES.recordsUnread)
+    }
     heads = h && typeof h === 'object' ? h : {}
     // A record stranded behind one with nothing left to undo (a kill between two writes of an older version).
     let moved = false
@@ -390,14 +416,15 @@ async function writeHeads(): Promise<boolean> {
   const keys = stale
   stale = []
   const ok = await queueWrite(HEADS_KEY, heads)
-  if (ok) for (const key of keys) void queueWrite(key, null)
+  if (ok) for (const key of keys) void queue(() => removePref(key))
   else stale.push(...keys)
   return ok
 }
 
 /** Queues a Preferences write; resolves false when it was not kept (only an explicit false is a failure). */
-function queueWrite(key: string, value: unknown): Promise<boolean> {
-  const run = writing.then(() => savePref(key, value)).then(
+const queueWrite = (key: string, value: unknown): Promise<boolean> => queue(() => savePref(key, value))
+function queue(write: () => Promise<boolean>): Promise<boolean> {
+  const run = writing.then(write).then(
     (ok) => ok !== false,
     () => false
   )
@@ -452,6 +479,8 @@ export const useSearch = create<SearchStore>((set, get) => {
   }
   const patchEntry = (rec: ReplaceRecord, head: EntryHead, patch: Partial<EntryHead>): void => {
     Object.assign(head, patch)
+    // Undo is done with this scene, so nothing reads its texts again.
+    if (patch.state === 'undone' || patch.state === 'kept') stale.push(textsKey(rec.id, head.n))
     void commit(rec)
   }
   /** The replace changed this scene: from now on Undo is of this replace, and the one before it is forgotten. */
@@ -957,7 +986,7 @@ export const useSearch = create<SearchStore>((set, get) => {
         const ms = findMatches(text, query, options)
         if (!ms.length) continue
         total += ms.length
-        scenes.push({ ...ref, count: ms.length, hits: ms.map((m) => ({ from: m.from, to: m.to, snippet: snippet(text, m.from, m.to) })) })
+        scenes.push({ ...ref, count: ms.length, hits: ms.map((m) => new Hit(text, m.from, m.to)) })
       }
       const order = new Map(refs.map((r, i) => [r.path, i]))
       unread.sort((x, y) => (order.get(x.ref.path) ?? 0) - (order.get(y.ref.path) ?? 0))
@@ -1043,9 +1072,11 @@ export const useSearch = create<SearchStore>((set, get) => {
     loadRecord: async () => {
       const folder = useProject.getState().state?.folder
       const computerId = currentComputer()?.id
-      const all = await loadHeads()
+      const all = await loadHeads().catch(() => null)
       // Answered for the project and computer of now.
       if (folder !== useProject.getState().state?.folder || computerId !== currentComputer()?.id) return
+      if (!all) return set({ record: null, error: MESSAGES.recordsUnread })
+      if (get().error === MESSAGES.recordsUnread) set({ error: '' })
       publish(folder && computerId ? (all[recordKey(computerId, folder)] ?? null) : null)
       if (!folder || !computerId) set({ record: null })
     },
@@ -1061,11 +1092,16 @@ export const useSearch = create<SearchStore>((set, get) => {
       const me = { kind: 'replace' as const, stop: false }
       active = me
       set({ run: { kind: 'replace', done: 0, total: ticked.length, current: null, stopping: false }, outcomes: null, error: '' })
+      const all = await loadHeads().catch(() => null)
+      if (!all) {
+        // Nothing was sent yet; the preview stays, so Replace can be tapped again.
+        if (active === me) active = null
+        return set({ run: null, error: MESSAGES.recordsUnread })
+      }
       const list: Outcome[] = []
       let note: string | null = null
       let recordId: string | null = null
       try {
-        const all = await loadHeads()
         // The project's record stays the last replace's until this one has a scene to send (addEntry attaches it).
         const rec: ReplaceRecord = {
           id: crypto.randomUUID(),
@@ -1128,7 +1164,11 @@ export const useSearch = create<SearchStore>((set, get) => {
       if (!lease || lease.computerId !== shown.computerId) return set({ error: 'Your computer isn’t connected, so nothing can be undone now.' })
       const me = { kind: 'undo' as const, stop: false }
       active = me
-      const all = await loadHeads().catch(() => ({}) as Record<string, ReplaceRecord>)
+      const all = await loadHeads().catch(() => null)
+      if (!all) {
+        if (active === me) active = null
+        return set({ error: MESSAGES.recordsUnread })
+      }
       const top = all[recordKey(shown.computerId, shown.folder)]
       const rec = undoOffer(top ?? null)?.record
       const list: Outcome[] = []
@@ -1195,7 +1235,13 @@ export const useSearch = create<SearchStore>((set, get) => {
             list.push(notUndone(head, MESSAGES.missing))
             continue
           }
-          const texts = await loadPref<EntryTexts | null>(textsKey(rec.id, head.n), null)
+          let unread = false
+          const texts = await loadPref<EntryTexts | null>(textsKey(rec.id, head.n), null, (why) => (unread = why === 'failed'))
+          if (unread) {
+            // The text may still be there: the scene stays to be undone.
+            list.push(notUndone(head, MESSAGES.unreadText))
+            continue
+          }
           if (!texts || typeof texts.textBefore !== 'string' || typeof texts.textAfter !== 'string') {
             patchEntry(rec, head, { state: 'kept' })
             list.push(notUndone(head, MESSAGES.lostText))

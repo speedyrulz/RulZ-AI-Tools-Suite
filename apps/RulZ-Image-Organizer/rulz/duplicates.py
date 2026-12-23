@@ -169,6 +169,9 @@ class _Finder:
         phash = np.array([r["phash"] for r in rows], dtype=np.int64).view(np.uint64)
         dhash = np.array([r["dhash"] for r in rows], dtype=np.int64).view(np.uint64)
         shape = np.log(np.array([r["width"] / r["height"] for r in rows], dtype=np.float64))
+        pairs = _close_pairs(phash, dhash, shape, self.check_stop)
+        if pairs is not None:
+            return self._alike_from(rows, *pairs)
         free = np.ones(n, dtype=bool)
         differs = np.empty((_ROWS, _COLS), dtype=np.uint64)  # one block, used again and again
         out = []
@@ -190,21 +193,37 @@ class _Finder:
                 js = js[np.abs(shape[js] - shape[i]) <= np.log1p(SHAPE)]
                 if not len(js):
                     continue
-                self.check_stop()
-                if not self.ok(rows[i]):
-                    free[i] = False
-                    continue
-                members, taken = [rows[i]], [i]
-                for j in js.tolist():
-                    if not self.ok(rows[j]):
-                        free[j] = False
-                    elif self.may_join(rows[j], members):
-                        members.append(rows[j])
-                        taken.append(j)
-                if len(members) > 1:
-                    out.append(self.group(ALIKE, members))
-                    free[taken] = False
+                self._alike_to(rows, i, js, free, out)
         return out
+
+    def _alike_from(self, rows: list, first: np.ndarray, second: np.ndarray) -> list[Group]:
+        free = np.ones(len(rows), dtype=bool)
+        out: list[Group] = []
+        starts = np.flatnonzero(np.diff(first, prepend=-1))
+        for a, b in zip(starts.tolist(), [*starts[1:].tolist(), len(first)]):
+            i, js = int(first[a]), second[a:b]
+            if free[i]:
+                js = js[free[js]]
+                if len(js):
+                    self._alike_to(rows, i, js, free, out)
+        return out
+
+    def _alike_to(self, rows: list, i: int, js: np.ndarray, free: np.ndarray, out: list[Group]) -> None:
+        """Make a group of photo ``i`` and the later ones ``js`` that look like it; ``free`` is who has none yet."""
+        self.check_stop()
+        if not self.ok(rows[i]):
+            free[i] = False
+            return
+        members, taken = [rows[i]], [i]
+        for j in js.tolist():
+            if not self.ok(rows[j]):
+                free[j] = False
+            elif self.may_join(rows[j], members):
+                members.append(rows[j])
+                taken.append(j)
+        if len(members) > 1:
+            out.append(self.group(ALIKE, members))
+            free[taken] = False
 
     def ok(self, row) -> bool:
         """Is the file there and still the one the library knows?"""
@@ -250,6 +269,51 @@ def _bits_by_table(a: np.ndarray) -> np.ndarray:
 
 
 _bits = getattr(np, "bitwise_count", _bits_by_table)  # how many bits are set; numpy 1.x has no function for it
+
+
+MAX_PAIRS = 20_000_000  # more pairs than this with an equal band: compare everything, in blocks of a fixed size
+
+
+def _close_pairs(phash: np.ndarray, dhash: np.ndarray, shape: np.ndarray, check_stop: Callable[[], None]
+                 ) -> tuple[np.ndarray, np.ndarray] | None:
+    """Every two photos (i, j), i < j, that look alike, sorted; None when so many have the same bits that comparing
+    all of them is the better way.
+
+    The 64 bits are cut into one band more than may differ, so two hashes that are close enough are equal in at least
+    one band: only photos with an equal band are compared."""
+    n, bands = len(phash), PHASH_BITS + 1
+    edges = [64 * b // bands for b in range(bands + 1)]
+    if max(b - a for a, b in zip(edges, edges[1:])) > 16:
+        return None
+    keys = [((phash >> np.uint64(a)) & np.uint64((1 << (b - a)) - 1)).astype(np.uint16)
+            for a, b in zip(edges, edges[1:])]
+    work = 0
+    for key in keys:
+        same = np.bincount(key).astype(np.int64)
+        work += int((same * (same - 1) // 2).sum())
+    if work > min(max(1000, n * n // 40), MAX_PAIRS):
+        return None
+    found = [np.empty(0, dtype=np.int64)]
+    for band, key in enumerate(keys):
+        order = np.argsort(key, kind="stable")  # stable: equal keys stay in order, so i < j below
+        sorted_key = key[order]
+        at, step = np.arange(n), 1
+        while True:
+            check_stop()
+            at = at[at + step < n]
+            at = at[sorted_key[at] == sorted_key[at + step]]
+            if not at.size:
+                break
+            i, j = order[at], order[at + step]
+            ok = _bits(phash[i] ^ phash[j]) <= PHASH_BITS
+            i, j = i[ok], j[ok]
+            ok = (_bits(dhash[i] ^ dhash[j]) <= DHASH_BITS) & (np.abs(shape[i] - shape[j]) <= np.log1p(SHAPE))
+            for earlier in keys[:band]:  # found there already
+                ok &= earlier[i] != earlier[j]
+            found.append(i[ok] * n + j[ok])
+            step += 1
+    pairs = np.sort(np.concatenate(found))
+    return pairs // n, pairs % n
 
 
 def _dismissed(db: Database, a: int, b: int) -> bool:
@@ -323,9 +387,20 @@ def remove_duplicates(db: Database, requests: list[Request], progress: Progress 
     """Send each photo to the Recycle Bin and move the user's work on it to its keeper. A photo that can't be removed
     safely is skipped and listed; the job ends early when ``recycle`` says so. ``bins``: a new one unless a test gives
     one (the room in each Recycle Bin is read again for each job)."""
+    stop = should_stop or (lambda: False)
+    return send_all(db, requests, lambda req, bins, twins, deleted: _remove_one(db, req, bins, twins, stop, deleted),
+                    "Removing duplicates…", _batch_problem(requests), progress, stop, bins)
+
+
+def send_all(db: Database, requests: list, one: Callable, doing: str, refused: str | None,
+             progress: Progress | None, should_stop: Callable[[], bool] | None,
+             bins: recycle.Bins | None) -> RemoveResult:
+    """The job around each photo that goes to the Recycle Bin, for duplicates and for rulz/remove.py: progress,
+    cancelling, what is skipped and when to stop. ``one(request, bins, twins, deleted)`` sends one photo and adds what
+    ``delete_photos`` returned to ``deleted``. ``refused``: why the whole batch is not done, if it isn't."""
     should_stop = should_stop or (lambda: False)
     res = RemoveResult(total=len(requests))
-    why = recycle.available() or _batch_problem(requests)
+    why = recycle.available() or refused
     if why:
         res.skipped = len(requests)
         res.problems.append(("", f"Nothing was removed: {why}"))
@@ -345,10 +420,10 @@ def remove_duplicates(db: Database, requests: list[Request], progress: Progress 
             res.skipped += len(requests) - n
             break
         if progress is not None:
-            progress(n, len(requests), f"Removing duplicates… {n + 1:,} of {len(requests):,}")
+            progress(n, len(requests), f"{doing} {n + 1:,} of {len(requests):,}")
         deleted: list[tuple[list[int], list[int]]] = []
         try:
-            got = _remove_one(db, req, bins, twins, should_stop, deleted)
+            got = one(req, bins, twins, deleted)
         except Exception as e:  # noqa: BLE001 - the library or a drive failed: not a moment to go on deleting
             got = recycle.Recycled(recycle.STOPPED, f"it could not be removed ({recycle.transfer._why(e)})")
         if got.status == recycle.DONE:
@@ -366,7 +441,7 @@ def remove_duplicates(db: Database, requests: list[Request], progress: Progress 
             break
         res.skipped += 1
     if progress is not None and not res.stopped:
-        progress(len(requests), len(requests), f"Removing duplicates… {len(requests):,} of {len(requests):,}")
+        progress(len(requests), len(requests), f"{doing} {len(requests):,} of {len(requests):,}")
     if res.removed:
         try:
             db.cleanup_people()
@@ -375,7 +450,7 @@ def remove_duplicates(db: Database, requests: list[Request], progress: Progress 
     return res
 
 
-def _twins(db: Database, requests: list[Request]) -> dict[int, list[tuple[int, str]]]:
+def _twins(db: Database, requests: list) -> dict[int, list[tuple[int, str]]]:
     """For each photo to remove: the other library photos with its size and fingerprint. One of them can be the very
     same file, seen through a linked folder, and would go with it."""
     wanted = {r.photo_id for r in requests}
@@ -389,7 +464,7 @@ def _twins(db: Database, requests: list[Request]) -> dict[int, list[tuple[int, s
     return {i: [t for t in classes[key] if t[0] != i] for i, key in key_of.items()}
 
 
-def _skip(reason: str) -> recycle.Recycled:
+def skip(reason: str) -> recycle.Recycled:
     return recycle.Recycled(recycle.SKIPPED, reason)
 
 
@@ -407,41 +482,41 @@ def _remove_one(db: Database, req: Request, bins, twins, should_stop, deleted: l
     sql = "SELECT id, path, size, mtime, fp, faces_done, error, kind FROM photos WHERE id=?"
     row, keep = db.one(sql, (req.photo_id,)), db.one(sql, (req.keeper_id,))
     if row is None or row["path"] != req.path or _version(row) != tuple(req.version):
-        return _skip(CHANGED)
+        return skip(CHANGED)
     if keep is None or keep["path"] != req.keeper_path or _version(keep) != tuple(req.keeper_version):
-        return _skip(KEEPER_CHANGED)
+        return skip(KEEPER_CHANGED)
     if row["kind"] or keep["kind"]:
-        return _skip(VIDEO)
+        return skip(VIDEO)
     if _dismissed(db, row["id"], keep["id"]):
-        return _skip(DISMISSED)
+        return skip(DISMISSED)
     unreliable = f"the photo to keep ({os.path.basename(keep['path'])}) can't be relied on: "
     held = {r[0] for r in db.q(recycle.HELD)}  # each time: an earlier photo of this job can have become one
     if row["id"] in held:
-        return _skip(HELD)
+        return skip(HELD)
     if keep["id"] in held:
-        return _skip(unreliable + HELD)
+        return skip(unreliable + HELD)
     why = checks.row_reason(row)
     if why is not None:
-        return _skip(why[1])
+        return skip(why[1])
     why = checks.row_reason(keep)
     if why is not None:
-        return _skip(unreliable + why[1])
+        return skip(unreliable + why[1])
     for _, other in twins.get(row["id"], ()):
         if recycle._same(row["path"], other):
-            return _skip("it is the same file as another photo in your library, seen through a linked folder")
+            return skip("it is the same file as another photo in your library, seen through a linked folder")
     if recycle._same(row["path"], keep["path"]):
-        return _skip("it is the same file as the photo to keep")
+        return skip("it is the same file as the photo to keep")
     if req.kind == IDENTICAL and _faces_disagree(db, row["id"], keep["id"]):
-        return _skip(CONFLICT)
+        return skip(CONFLICT)
     try:
         # Open until the photo is in the bin: Windows doesn't let anyone delete or rename an open file.
         kept = open(keep["path"], "rb")
     except OSError as e:
-        return _skip(f"the photo to keep can't be read ({recycle.transfer._why(e)})")
+        return skip(f"the photo to keep can't be read ({recycle.transfer._why(e)})")
     with kept:
         state = os.fstat(kept.fileno())
         if state.st_size != keep["size"]:
-            return _skip("the photo to keep just changed")
+            return skip("the photo to keep just changed")
         kind = req.kind
 
         def verify(photo) -> str | None:

@@ -299,7 +299,8 @@ function NotStarted() {
           </Button>
         </>
       )}
-      {!skipAll && (
+      {/* With text in the file the button above starts with questions, so the way to the plan stays also when questions are skipped. */}
+      {(!skipAll || hasText) && (
         <Button className="w-full" variant={hasText ? 'ghost' : 'secondary'} disabled={!can('skipQuestions')} onClick={() => void skipQuestions()}>
           Skip questions
         </Button>
@@ -415,8 +416,9 @@ function ApproveConflictSheet() {
               variant="danger"
               disabled={busy}
               onClick={() => {
+                const { versionId, textHash } = conflict
                 clear()
-                void approve(true)
+                void approve(true, { versionId, textHash })
               }}
             >
               Use this version
@@ -461,9 +463,9 @@ function OutlineConflictSheet() {
             variant="primary"
             disabled={busy}
             onClick={() => {
-              const theirs = conflict?.theirs
+              const shown = conflict
               clear()
-              if (theirs) void write(theirs)
+              if (shown) void write(shown.theirs, shown.planId)
             }}
           >
             Use the plan

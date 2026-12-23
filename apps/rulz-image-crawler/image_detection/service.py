@@ -6,7 +6,8 @@ import asyncio
 import hashlib
 import logging
 import time
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Sequence, TypeVar
 
 import httpx
@@ -59,6 +60,10 @@ class ImageInput:
     mime: str | None = None  # informational; the decoder sniffs the real format
     data: bytes | None = None  # raw bytes, for in-process callers (skips the base64 round trip)
     sha256: str | None = None  # SHA-256 hex of `data` if the caller already has it (saves hashing it again)
+    # A dict the caller makes for one picture it sends in several calls (one per description, a caption and a box):
+    # the prepared picture is kept in it, so the picture is decoded and re-encoded once. It lives as long as the input.
+    shared: dict[Any, Any] | None = field(default=None, compare=False, repr=False)
+    go: asyncio.Event | None = field(default=None, compare=False, repr=False)  # no model call starts while it is cleared
 
 
 @dataclass(frozen=True)
@@ -78,9 +83,16 @@ def _chunks(seq: Sequence, n: int) -> list[Sequence]:
     return [seq[i : i + n] for i in range(0, len(seq), n)]
 
 
+@dataclass(eq=False)
+class _Waiting:
+    key: str | None
+    exclude: set[int]
+    slot: asyncio.Future
+
+
 class LlamaPool:
     """Spreads model calls over one or more llama-servers (e.g. one per GPU), `parallel` at a time
-    on each, least busy first. A server that stops answering is skipped for a while and the call is
+    on each, least busy first, the calls for one picture on one slot where possible. A server that stops answering is skipped for a while and the call is
     retried on another; only when every server is down does the caller see ModelServerDown. A server
     that takes the request but times out is treated the same while another is left to try; after the
     last one it stays a ModelTimeout, which fails only that image."""
@@ -92,35 +104,106 @@ class LlamaPool:
         self.parallel = max(1, parallel)
         self.busy = [0] * len(self.clients)
         self._down_until = [0.0] * len(self.clients)
-        self._changed = asyncio.Event()
         self._next = 0
+        self._waiting: list[_Waiting] = []
+        self._keyless = 0  # how many of them have no picture key
+        self._keyless_last = False  # the last slot went to one of those
+        self._running: Counter[str] = Counter()  # picture -> calls at work on it
+        self._holds: list[list[str]] = [[] for _ in self.clients]  # per server: the pictures its free slots hold, oldest first
 
-    def _usable(self, exclude: set[int]) -> list[int]:
-        now = time.monotonic()
+    def _free(self, exclude: set[int], now: float) -> list[int]:
+        """The servers a call may use that have a free slot."""
         left = [i for i in range(len(self.clients)) if i not in exclude]
         live = [i for i in left if self._down_until[i] <= now]
-        return live or left  # every one recently down: try anyway, it may be back
+        # every one recently down: try anyway, it may be back
+        return [i for i in live or left if self.busy[i] < self.parallel]
 
-    async def _acquire(self, exclude: set[int]) -> int:
-        while True:
-            free = [i for i in self._usable(exclude) if self.busy[i] < self.parallel]
-            if free:
-                n = len(self.clients)  # least busy; ties go round-robin so idle servers share the work
-                i = min(free, key=lambda k: (self.busy[k], (k - self._next) % n))
-                self._next = (i + 1) % n
-                self.busy[i] += 1
-                return i
-            self._changed.clear()
-            await self._changed.wait()
+    def _pick(self) -> tuple[int, list[int]] | None:
+        """The waiting call that is next (its place in line) and the servers it may go to, best ones only."""
+        now = time.monotonic()  # read once: a server's down mark must not run out halfway
+        anywhere = self._free(set(), now)
+        best: tuple[int, int, list[int]] | None = None  # (how good, place in line, servers)
+        for n, w in enumerate(self._waiting):
+            free = self._free(w.exclude, now) if w.exclude else anywhere
+            if not free:
+                continue
+            if w.key is None:
+                rank = 3 if self._keyless_last else 0
+            elif holding := [i for i in free if w.key in self._holds[i]]:
+                rank, free = 1, holding
+            else:
+                rank = 2 if w.key not in self._running else 4
+            if best is None or rank < best[0]:
+                best = (rank, n, free)
+                if rank == 0 or (rank == 1 and (self._keyless_last or not self._keyless)):
+                    break  # nothing further back can be better
+        return best and best[1:]
 
-    def _release(self, i: int) -> None:
+    def _hand_out(self) -> None:
+        """Gives the free slots to the waiting calls. A slot goes first to a call for the picture it still holds: the
+        server then keeps its work on that picture and reads only the new question. Else to a call for a picture that
+        no slot is working on (another question for one that is waits for its slot), else to the first in line. No slot
+        stays free while a call waits. Calls without a picture key (a checklist being written, a caption) take turns
+        with these, so a search with many descriptions doesn't hold them up."""
+        if all(b >= self.parallel for b in self.busy):
+            return
+        # A cancelled call is still in line until its task runs: a slot given to it would be lost.
+        self._waiting = [w for w in self._waiting if not w.slot.done()]
+        self._keyless = sum(w.key is None for w in self._waiting)
+        while self._waiting and (found := self._pick()):
+            place, free = found
+            w = self._waiting.pop(place)
+            self._keyless_last = w.key is None
+            self._keyless -= w.key is None
+            n = len(self.clients)  # least busy; ties go round-robin so idle servers share the work
+            i = min(free, key=lambda k: (self.busy[k], (k - self._next) % n))
+            self._next = (i + 1) % n
+            self.busy[i] += 1
+            # llama-server takes the free slot whose text starts most like the new one, else the one used longest ago.
+            held = self._holds[i]
+            if w.key in held:
+                held.remove(w.key)
+            elif len(held) > self.parallel - self.busy[i]:
+                held.pop(0)
+            if w.key is not None:
+                self._running[w.key] += 1
+            w.slot.set_result(i)
+
+    async def _acquire(self, exclude: set[int], key: str | None) -> int:
+        w = _Waiting(key, exclude, asyncio.get_running_loop().create_future())
+        self._waiting.append(w)
+        self._hand_out()
+        try:
+            return await w.slot
+        except asyncio.CancelledError:
+            if w.slot.done() and not w.slot.cancelled():
+                self._release(w.slot.result(), key)  # given in the same moment
+            else:
+                self._waiting = [x for x in self._waiting if x is not w]
+            raise
+
+    def _release(self, i: int, key: str | None) -> None:
         self.busy[i] -= 1
-        self._changed.set()
+        if key is not None:
+            self._running[key] -= 1
+            if not self._running[key]:
+                del self._running[key]
+            self._holds[i].append(key)
+        self._hand_out()
 
-    async def call(self, fn: Callable[[LlamaClient], Awaitable[T]]) -> T:
+    async def call(
+        self, fn: Callable[[LlamaClient], Awaitable[T]], key: str | None = None, go: asyncio.Event | None = None
+    ) -> T:
+        """`key`: what the call's prompt starts with (the picture), see _hand_out. `go`: no call starts while it is
+        cleared (a paused run); one that gets its turn then gives it back and waits."""
         tried: set[int] = set()
         while True:
-            i = await self._acquire(tried)
+            i = await self._acquire(tried, key)
+            if go is not None and not go.is_set():
+                self._release(i, key)
+                await go.wait()
+                tried.clear()  # a server that was down before the pause may be back
+                continue
             try:
                 return await fn(self.clients[i])
             except ModelServerDown:
@@ -139,7 +222,7 @@ class LlamaPool:
                 self._down_until[i] = time.monotonic() + self.DOWN_FOR_S
                 log.warning("model server %s did not answer in time; retrying on another", self.clients[i].url)
             finally:
-                self._release(i)
+                self._release(i, key)
 
 
 class DetectionService:
@@ -165,7 +248,6 @@ class DetectionService:
         self._fetch = fetch_client or httpx.AsyncClient()
         self._owns_fetch = fetch_client is None
         self._fetch_slots = asyncio.Semaphore(self.s.fetch_concurrency)
-        self._busy = 0
 
     async def aclose(self) -> None:
         for c in self.llamas:
@@ -248,8 +330,20 @@ class DetectionService:
         here: the caller (the training export) has its own."""
         if isinstance(image, PreparedImage):
             return image
-        data = await self._raw(image)
-        return await asyncio.to_thread(prepare_image, data, self.s.max_edge, 1, self.s.jpeg_quality)
+        return await self._prepare(image, await self._raw(image), 1)
+
+    async def _prepare(self, img: ImageInput, data: bytes, min_short_edge: int) -> PreparedImage:
+        """prepare_image in a worker thread; once per picture and settings when the input has a `shared` dict. Every
+        call of that input gets the result, or the same error."""
+        args = (self.s.max_edge, min_short_edge, self.s.jpeg_quality)
+        if img.shared is None:
+            return await asyncio.to_thread(prepare_image, data, *args)
+        task = img.shared.get(args)
+        if task is None:
+            task = img.shared[args] = asyncio.create_task(asyncio.to_thread(prepare_image, data, *args))
+            # Looked at here too: with every caller cancelled, asyncio would warn about an error nobody retrieved.
+            task.add_done_callback(lambda t: t.cancelled() or t.exception())
+        return await asyncio.shield(task)  # shield: one call being cancelled must not take it from the others
 
     async def caption(self, image: ImageInput | PreparedImage, prompt: str) -> str:
         """A caption for one picture (the training export): one model call through the same slot gate as
@@ -317,9 +411,10 @@ class DetectionService:
     # ---- internals -------------------------------------------------------------------
 
     async def _model_id(self) -> str:
-        """All servers run the same model; ask the first one that answers."""
+        """All servers run the same model; ask the first one that answers. Those whose id is known go first (else in
+        order), so a stalled first server doesn't hold up every call until its request times out."""
         err: ModelServerDown | None = None
-        for c in self.llamas:
+        for c in sorted(self.llamas, key=lambda c: not c._model_id):
             try:
                 return await c.model_id()
             except ModelServerDown as e:
@@ -363,7 +458,9 @@ class DetectionService:
             return None, {}
         return prepared_hash, self.cache.get_many(prepared_hash, hashes.values(), model_id)
 
-    async def _run_chunk(self, prepared: PreparedImage, chunk: Sequence[Tag], model_id: str) -> dict[str, TagResult]:
+    async def _run_chunk(
+        self, prepared: PreparedImage, chunk: Sequence[Tag], model_id: str, go: asyncio.Event | None = None
+    ) -> dict[str, TagResult]:
         pairs = [(t.id, t.rubric) for t in chunk]
         async def call(c: LlamaClient) -> tuple[tuple[dict[str, TagResult], set[str]], str | None]:
             out = await c.classify(prepared, pairs)
@@ -372,11 +469,7 @@ class DetectionService:
             except Exception:  # noqa: BLE001 - a good answer is never thrown away (or the server marked down) for this
                 return out, None
 
-        self._busy += 1
-        try:
-            (results, missing), answered_by = await self.pool.call(call)
-        finally:
-            self._busy -= 1
+        (results, missing), answered_by = await self.pool.call(call, prepared.sha256, go)
         # The servers may run different models (one was already running on its port when the app
         # started), so the verdicts are stored under the model that gave them, not under the first
         # server's. Lookups still use the first server's id: a miss only costs a call, never a wrong answer.
@@ -420,9 +513,7 @@ class DetectionService:
         known, hits = self._known_results(raw_hash, hashes, model_id)
         if known is None or len(hits) < len(set(hashes.values())):
             try:
-                prepared = await asyncio.to_thread(
-                    prepare_image, data, self.s.max_edge, self.s.min_short_edge, self.s.jpeg_quality
-                )
+                prepared = await self._prepare(img, data, self.s.min_short_edge)
             except ImageTooSmall as e:
                 return {"status": "skipped", "cached": False, "message": str(e)}
             except ImageError as e:
@@ -439,7 +530,7 @@ class DetectionService:
         if todo:
             chunks = _chunks(todo, self.s.max_tags_per_call)
             outcomes = await asyncio.gather(
-                *(self._run_chunk(prepared, c, model_id) for c in chunks), return_exceptions=True
+                *(self._run_chunk(prepared, c, model_id, img.go) for c in chunks), return_exceptions=True
             )
             errors: list[str] = []
             for outcome in outcomes:

@@ -7,7 +7,7 @@ from typing import Any
 
 from nicegui import background_tasks, run, ui
 
-from .common import fmt_date, fmt_size, notify_error, notify_ok
+from .common import fmt_date, fmt_size, in_slot, notify_error, notify_ok, page_slot
 from .theme import PageLook
 
 
@@ -27,6 +27,7 @@ class SettingsTab:
         self.library = library
         self.look = look
         self.on_roots_changed = on_roots_changed
+        self.appearance_extra: Callable[[], None] | None = None  # set by the new look's frame (0.12.0)
 
         self._roots_box: Any = None
         self._side_select: Any = None
@@ -76,6 +77,7 @@ class SettingsTab:
         self._verify_status_label: Any = None
         self._civitai_button: Any = None
         self._civitai_status: Any = None
+        self._status_timers: list[Any] = []  # the three status lines' timers: they run only while the tab is open
         self._inbox_input: Any = None  # Downloads inbox (0.10.0): the folder
         self._inbox_downloads_button: Any = None
         self._inbox_save_button: Any = None
@@ -246,7 +248,7 @@ class SettingsTab:
                     ).props('outline dense no-caps size=sm')
                 self._updates_status = ui.label('').classes('text-xs rulz-muted')
                 self._updates_status.set_visibility(False)
-                ui.timer(1.0, self._poll_updates)
+                self._status_timers.append(ui.timer(1.0, self._poll_updates, active=False))
 
                 self._auto_rescan_input = ui.number(
                     label='Rescan automatically every N minutes (0 = never)',
@@ -278,7 +280,7 @@ class SettingsTab:
                 # the count while a run goes, the reason after a run that stopped (the page's own timer refreshes it)
                 self._civitai_status = ui.label('').classes('text-xs rulz-muted')
                 self._civitai_status.set_visibility(False)
-                ui.timer(1.0, self._poll_civitai)
+                self._status_timers.append(ui.timer(1.0, self._poll_civitai, active=False))
 
             # Downloads inbox (0.10.0)
             if callable(getattr(self.library, 'inbox_settings', None)):
@@ -354,7 +356,7 @@ class SettingsTab:
                         self._verify_now_button.disable()
                 self._verify_status_label = ui.label('').classes('text-xs rulz-muted')
                 self._verify_status_label.set_visibility(False)
-                ui.timer(1.0, self._poll_verify)
+                self._status_timers.append(ui.timer(1.0, self._poll_verify, active=False))
 
             # Index
             with ui.card().classes('w-full rulz-card p-4 gap-3'):
@@ -380,6 +382,8 @@ class SettingsTab:
                     on_change=lambda e: self._on_theme_toggle(e.value),
                 ).props('unelevated no-caps')
                 self.look.on_change(self._on_look_changed)
+                if self.appearance_extra is not None:  # 0.12.0: the new look adds the page size and the way back
+                    self.appearance_extra()
 
         if locked:
             for control in (self._detect_button, self._side_select, self._path_input, self._label_input,
@@ -499,7 +503,7 @@ class SettingsTab:
             'index.sqlite.before-rebuild-<date>.',
             'It happens when you restart the app; until then nothing changes. Your files on disk are never touched.',
         ]
-        with ui.dialog() as dialog, ui.card().classes('rulz-card p-4 gap-3 max-w-[560px]'):
+        with page_slot(), ui.dialog() as dialog, ui.card().classes('rulz-card p-4 gap-3 max-w-[560px]'):
             ui.label('Rebuild the index when the app starts again?').classes('rz-title')
             for line in lines:
                 ui.label(line).classes('text-sm')
@@ -569,7 +573,15 @@ class SettingsTab:
                 self._distro_timer.cancel()
                 self._distro_timer = None
 
+    def set_active(self, active: bool) -> None:
+        """The Settings tab was opened or left."""
+        for timer in self._status_timers:
+            timer.active = active
+
     def refresh(self) -> None:
+        self._poll_updates()
+        self._poll_civitai()
+        self._poll_verify()
         self._show_notes()
         self._show_index_state()
         self._sync_values()
@@ -1329,9 +1341,11 @@ class SettingsTab:
                 try:
                     await run.io_bound(self.library.set_inbox_target, wanted)
                 except ValueError as exc:
-                    notify_error(str(exc))
+                    with in_slot(self._inbox_input):
+                        notify_error(str(exc))
                 except Exception as exc:
-                    notify_error(f'Could not save: {exc}')
+                    with in_slot(self._inbox_input):
+                        notify_error(f'Could not save: {exc}')
         finally:
             self._target_saving = False
         self._sync_inbox()  # shows what is saved (a refused choice goes back)
@@ -1492,7 +1506,7 @@ class SettingsTab:
         text = (f'{count:,} picture{"" if count == 1 else "s"} ({fmt_size(size)}) from Civitai will be deleted '
                 "from the app's data folder. Your model files and the pictures next to them are not touched.")
         if self._remove_dialog is None:  # made once and reused: a new dialog on every click would pile up on the page
-            with ui.dialog() as dialog, ui.card().classes('rulz-card p-4 gap-3 max-w-[560px]'):
+            with page_slot(), ui.dialog() as dialog, ui.card().classes('rulz-card p-4 gap-3 max-w-[560px]'):
                 ui.label('Remove the downloaded previews?').classes('rz-title')
                 self._remove_dialog_text = ui.label(text).classes('text-sm')
                 with ui.row().classes('w-full justify-end gap-2'):

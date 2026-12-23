@@ -35,6 +35,16 @@ function manualList(v: unknown): StudioSettings['manualServers'] {
   return out
 }
 
+/** The ComfyUI folders by server id: text to text, nothing else (the folder itself is checked when it is set). */
+function comfyFoldersOf(v: unknown): Record<string, string> {
+  const out: Record<string, string> = {}
+  if (!isRecord(v)) return out
+  for (const [id, folder] of Object.entries(v).slice(0, 200)) {
+    if (id && id.length <= 400 && typeof folder === 'string' && folder.trim() && folder.length <= 1000) out[id] = folder
+  }
+  return out
+}
+
 function lastOf(v: unknown): StudioSettings['last'] {
   if (!isRecord(v)) return undefined
   try {
@@ -77,6 +87,8 @@ export function normalizeSettings(raw: unknown, deps: SettingsDeps): StudioSetti
     defaultGpu: 'both',
     promptHelper: helperOf(r.promptHelper)
   }
+  const folders = comfyFoldersOf(r.comfyFolders)
+  if (Object.keys(folders).length > 0) out.comfyFolders = folders
   try {
     out.defaultGpu = parseGpu(r.defaultGpu ?? 'both')
   } catch {

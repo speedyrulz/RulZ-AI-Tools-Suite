@@ -14,7 +14,7 @@ export interface TextItemLike {
 /** Why a read failed, so the caller can say it plainly. */
 export class PdfProblem extends Error {
   constructor(
-    readonly code: 'password' | 'damaged' | 'range' | 'timeout' | 'crash' | 'stopped' | 'busy' | 'unavailable',
+    readonly code: 'password' | 'damaged' | 'range' | 'timeout' | 'crash' | 'stopped',
     message: string
   ) {
     super(message)
@@ -103,8 +103,16 @@ const clean = (s: string): string => s.replace(/\u0000/g, '').replace(/[\u00a0\u
  * text comes in the order the file draws it.
  */
 export function itemsToText(items: TextItemLike[]): string {
+  // The finished part is kept apart (`head`): the checks below look only at the end of `out`, and running them over the
+  // whole page for every item took time with the square of the page's length. `out` keeps its last two characters (a
+  // paragraph break); a move happens only where it ends a line, so no spaces to strip are left behind in `head`.
+  let head = ''
   let out = ''
-  let prev: { y: number; end: number; size: number } | null = null
+  const flush = (): void => {
+    head += out.slice(0, -2)
+    out = out.slice(-2)
+  }
+  let prev: { y: number; start: number; end: number; size: number } | null = null
   const endsWithBreak = (): boolean => out === '' || out.endsWith('\n')
   for (const it of items) {
     if (typeof it.str !== 'string') continue
@@ -120,18 +128,22 @@ export function itemsToText(items: TextItemLike[]): string {
         out = out.replace(/ +$/, '')
         if (!endsWithBreak()) out += dy > Math.max(prev.size, size) * 1.9 ? '\n\n' : '\n'
         else if (dy > Math.max(prev.size, size) * 1.9 && !out.endsWith('\n\n')) out += '\n'
-      } else if (!endsWithBreak() && !/\s$/.test(out) && !/^\s/.test(str) && x - prev.end > Math.max(prev.size, size) * 0.15) {
-        out += ' '
+        flush()
+      } else if (!endsWithBreak() && !/\s$/.test(out) && !/^\s/.test(str)) {
+        // The gap is after the previous item, or before it when the file draws the line's cells right to left.
+        const gap = Math.max(x - prev.end, prev.start - (x + (it.width || 0)))
+        if (gap > Math.max(prev.size, size) * 0.15) out += ' '
       }
     }
     out += str
-    if (str.length && x !== null && y !== null) prev = { y, end: x + (it.width || 0), size }
+    if (str.length && x !== null && y !== null) prev = { y, start: x, end: x + (it.width || 0), size }
     if (it.hasEOL) {
       out = out.replace(/ +$/, '')
       if (!endsWithBreak()) out += '\n'
+      flush()
     }
   }
-  return out
+  return (head + out)
     .split('\n')
     .map((l) => l.replace(/[ \t]+$/, ''))
     .join('\n')
@@ -193,7 +205,6 @@ export interface RenderedPages {
   /** The call that continues where this result stopped, or null when everything asked for is shown. */
   next: { pages: string; offset?: number } | null
   /** Every page that was read has no text at all. */
-  noText: boolean
 }
 
 /**
@@ -205,14 +216,13 @@ export interface RenderedPages {
 export function renderPages(info: PdfInfo, asked: number[], pages: PageText[], opts: { offset?: number; budget?: number } = {}): RenderedPages {
   const budget = opts.budget ?? RESULT_BUDGET
   const head = header(info)
-  if (!pages.length) return { text: `${head}\nNo pages were read.`, next: null, noText: false }
+  if (!pages.length) return { text: `${head}\nNo pages were read.`, next: null }
   if (pages.every((p) => !p.failed && !p.text.trim())) {
     const range = pages.length === 1 ? `page ${pages[0].page}` : `${pages.length} pages (${formatPageList(pages.map((p) => p.page))})`
     const rest = asked.filter((a) => a > pages[pages.length - 1].page)
     return {
       text: `${head}\nNo readable text on ${range}: it looks like scanned images. This tool reads text only, with no OCR.`,
       next: rest.length ? { pages: formatPageList(rest) } : null,
-      noText: !rest.length
     }
   }
   const parts: string[] = [head]
@@ -237,7 +247,7 @@ export function renderPages(info: PdfInfo, asked: number[], pages: PageText[], o
       if (cut < body.length) {
         const left = formatPageList(asked.filter((a) => a >= p.page))
         parts.push(`\n\n(Page ${p.page} continues: characters ${n(start)}-${n(cut)} of ${n(body.length)} shown. Call again with pages "${left}" and offset ${cut}.)`)
-        return { text: parts.join(''), next: { pages: left, offset: cut }, noText: false }
+        return { text: parts.join(''), next: { pages: left, offset: cut } }
       }
       used += label.length + body.length - start
       shown++
@@ -252,7 +262,7 @@ export function renderPages(info: PdfInfo, asked: number[], pages: PageText[], o
     if (rest.length) next = { pages: formatPageList(rest) }
   }
   if (next) parts.push(`\n\n(More pages follow. Call again with pages "${next.pages}".)`)
-  return { text: parts.join(''), next, noText: false }
+  return { text: parts.join(''), next }
 }
 
 /** Ends a slice at a line or word break near `end`, so a cut does not split a word. */

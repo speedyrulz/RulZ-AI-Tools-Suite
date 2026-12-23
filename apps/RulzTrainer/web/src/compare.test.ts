@@ -332,7 +332,7 @@ describe('Compare lines are the run page\'s lines', () => {
 
 describe('the Compare chart', () => {
   const colors = {
-    text: 'T', muted: 'M', faint: 'F', border: 'B', borderStrong: 'BS', ok: 'O', warn: 'W', panel: 'P', panel2: 'P2', font: 'x',
+    text: 'T', muted: 'M', faint: 'F', border: 'B', borderStrong: 'BS', ok: 'O', warn: 'W', panel: 'P', panel2: 'P2', font: 'x', textSize: 14,
     chart: ['c1', 'c2', 'c3', 'c4', 'c5', 'c6']
   }
   const lines = [

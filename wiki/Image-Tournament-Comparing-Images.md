@@ -1,0 +1,36 @@
+# Comparing Images
+
+## Two ways to view a match
+
+| Side by Side | Split |
+|---|---|
+| ![Side by side](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/RulZ-Image-Tournament/docs/screenshots/01-dark.png) | ![Split view](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/RulZ-Image-Tournament/docs/screenshots/03-split-view.png) |
+| The two images next to each other. | The images are laid over each other, with a divider between them. |
+
+Switch with the **Side by Side** / **Split** buttons, or press `V` (or `S`). The app remembers which one you used last.
+
+### Split view
+
+The left image shows on the left of the divider, and the right image on the right. **Drag the red divider** left or right to reveal more of either image. This makes small differences, such as sharpness, noise or color, easy to spot, because the same spot in both images is lined up under the divider.
+
+## Zoom and pan
+
+- **Mouse wheel** zooms in and out. It zooms toward the cursor, so the spot you're pointing at stays put. `+` and `-` keep the spot in the middle of each pane where it is.
+- Zoom goes from the fitted view (you can't zoom out further) up to 400 times that.
+- **Click and drag** pans.
+- **Double-click**, the **Fit** button, or `F` (also `0` or `Home`) resets the view.
+- From 300% zoom up, the true pixels are shown without smoothing, so you can judge fine detail honestly.
+
+![Both images zoomed to the same spot](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/RulZ-Image-Tournament/docs/screenshots/04-synced-zoom.png)
+
+### Both images move together
+
+Zooming and panning are **synced**. Each image is first fitted to its own space, and then both are zoomed by the same amount around the same point. The point is measured as a fraction of the image's width and height, so you always look at the same relative spot in both, even if the images have different sizes or shapes. For example, if you zoom in on the left eye of a portrait in one image, you're looking at the left eye in the other.
+
+### Keep zoom between matches
+
+Turn on **Keep zoom** to keep your zoom and position when moving to the next match. It's useful when you're choosing between a burst of similar shots and always want to inspect the same detail.
+
+## The info labels
+
+Each image has a label showing its file name, its size in pixels, its file size, and the current zoom level. The labels read **LEFT** and **RIGHT** so you can match them to the **Keep Left** and **Keep Right** buttons.

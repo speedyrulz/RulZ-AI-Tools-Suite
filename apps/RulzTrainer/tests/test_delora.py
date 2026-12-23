@@ -309,14 +309,14 @@ def test_a_resume_equals_an_uninterrupted_run_ema_included(tmp_path):
 
 # ---------------------------------------------------------------- optimizers, validation and the trainer's own paths
 
-OPTIMIZERS = ["adamw", "adafactor", "muon", "normuon", "came", "automagic3", "automagic4", "keel", "keel_fb", "keel3",
+OPTIMIZERS = ["adamw", "adafactor", "muon", "normuon", "came", "automagic3", "automagic5", "keel5", "keel5_fb", "keel3",
               "keel3_fb"]  # (adamw8bit needs a CUDA device for bitsandbytes: not run here)
 
 
 @pytest.mark.parametrize("name", OPTIMIZERS)
 def test_every_optimizer_moves_all_three_parts_and_stays_finite(name):
     """B alone has a gradient on step 1 (B = 0 makes the change zero whatever A and lambda are), so A and lambda move
-    from the second step on; Keel's first step only measures its reference."""
+    from the second step on; Keel5's first step only measures its reference."""
     from rulztrainer.config import TrainConfig
     from rulztrainer.trainer import build_optimizer
 
@@ -376,7 +376,7 @@ def test_validation_accepts_delora_and_refuses_what_cannot_work():
     _cfg().validate_delora()  # defaults pass
     for kw, why in (({"delora_lambda": 0.0}, "delora_lambda"), ({"dora": True}, "dora"), ({"finetune": True}, "fine-tune"),
                     ({"lora_plus_ratio": 16.0}, "lora_plus_ratio"),
-                    ({"optimizer": "keel", "keel_face_gain": 1.0, "learning_rate": 1e-4}, "keel_face_gain"),
+                    ({"optimizer": "keel5", "keel_face_gain": 1.0, "learning_rate": 1e-4}, "keel_face_gain"),
                     ({"optimizer": "hull", "hull_rho": 0.01}, "hull")):
         with pytest.raises(ValueError, match=why):
             cfg = _cfg(**kw)

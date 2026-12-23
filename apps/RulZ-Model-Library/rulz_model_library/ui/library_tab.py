@@ -130,8 +130,10 @@ class LibraryTab:
         self._lookups: set[str] = set()  # files whose Civitai lookup is running
         # set by the page: empties the top bar search box (the page owns that input)
         self.clear_search_box: Callable[[], None] | None = None
+        self.new_look = False  # 0.12.0: drawn in the new look (its page header holds the totals and the actions)
 
-    def build(self) -> None:
+    def build(self, new_look: bool = False) -> None:
+        self.new_look = new_look
         with ui.column().classes('w-full gap-3'):
             self._chips_box = ui.column().classes('w-full gap-2')
             with self._chips_box:
@@ -140,8 +142,9 @@ class LibraryTab:
                     self._base_box = ui.row().classes('items-center gap-2')
                     self._tag_box = ui.row().classes('items-center gap-2')
                     self._flags_box = ui.row().classes('items-center flex-wrap gap-2')
-            with ui.row().classes('w-full items-center justify-between gap-2 flex-wrap'):
-                self._totals_label = ui.label('').classes('text-xs rulz-muted')
+            with ui.row().classes('w-full items-center justify-between gap-2 flex-wrap') as totals_row:
+                if not new_look:
+                    self._totals_label = ui.label('').classes('text-xs rulz-muted')
                 if callable(getattr(self.library, 'check_workflow', None)):
                     ui.button('Check a workflow', icon='fact_check', on_click=self._open_check, color=None) \
                         .props('outline dense no-caps size=sm').classes('ml-auto') \
@@ -150,8 +153,12 @@ class LibraryTab:
                 self._export_btn = ui.button('Export CSV', icon='download', on_click=self._export_csv, color=None) \
                     .props('outline dense no-caps size=sm')
                 self._export_btn.tooltip('Download the list as it is filtered now, as a spreadsheet file (CSV)')
+            if new_look:  # the page header has the totals; Check a workflow and Export CSV are in its More menu
+                totals_row.delete()
+                self._export_btn = None
 
-            with ui.element('div').classes('w-full grid grid-cols-1 lg:grid-cols-12 gap-4 items-start'):
+            with ui.element('div').classes('w-full grid grid-cols-1 lg:grid-cols-12 gap-4 items-start'
+                                           + (' rz-lib-grid' if new_look else '')):
                 with ui.column().classes('lg:col-span-8 w-full min-w-0'):
                     self._table = ui.table(
                         columns=TABLE_COLUMNS,
@@ -188,7 +195,8 @@ class LibraryTab:
                     )
                     self._table.on('rowClick', self._on_row_click)
 
-                with ui.card().classes('lg:col-span-4 w-full rulz-card p-4 gap-3') as detail_card:
+                with ui.card().classes('lg:col-span-4 w-full rulz-card p-4 gap-3'
+                                       + (' rz-detail' if new_look else '')) as detail_card:
                     self._detail_box = detail_card
 
             self._big_parent = ui.context.slot.parent  # the large-picture dialog is made here when first needed
@@ -278,6 +286,12 @@ class LibraryTab:
         self._render_chips(force)
         self.refresh_table(force)
         self.refresh_detail(force)
+
+    def refresh_opened(self) -> None:
+        """The tab was opened: as refresh(), but the table (all rows, a big message) is only sent when it differs."""
+        self._render_chips(True)
+        self.refresh_table(force=False)
+        self.refresh_detail()
 
     def refresh_changed(self) -> None:
         self.refresh(force=False)
@@ -536,7 +550,9 @@ class LibraryTab:
         reason = (action_block_reason(self.library, rec) or (BUSY_TEXT if self.busy else '')) if rec else ''
         pics = self._cached_pics(key) if rec else []
         hint = (self._lib('preview_hint', key, default={}) or {}) if rec else {}
-        notes = (self._lib('notes_status', default={}) or {}) if rec else {}
+        # only what the panel shows of it: the first note makes notes.json (state 'missing' -> 'ok'), and that alone must
+        # not redraw the panel under the user
+        notes = {'read_only': bool((self._lib('notes_status', default={}) or {}).get('read_only'))} if rec else {}
         return rec, reason, pics, hint, notes
 
     def _pics_token(self, key: str, rec: dict[str, Any]) -> Any:
@@ -614,7 +630,15 @@ class LibraryTab:
         self._detail_sig = copy.deepcopy(sig)  # a copy: the Library may edit its own
         self._detail_gen += 1
         self._detail_box.clear()
+        if self.new_look:  # under 1240px wide the panel is a sheet from the right, open while a file is selected
+            if self.selected_key:
+                self._detail_box.classes(add='rz-open')
+            else:
+                self._detail_box.classes(remove='rz-open')
         with self._detail_box:
+            if self.new_look and self.selected_key:
+                ui.button('Close', icon='close', on_click=self._close_detail, color=None) \
+                    .props('flat dense no-caps').classes('rz-detail-close self-end')
             if not self.selected_key:
                 with ui.column().classes('w-full items-center py-10 gap-2 rulz-muted'):
                     ui.icon('description', size='lg')
@@ -803,16 +827,30 @@ class LibraryTab:
             # Metadata
             ui.separator()
             meta = rec.get('meta') or {}
+            if self.new_look and meta:  # folded: the keys can fill several screens
+                with ui.expansion(f'Header metadata ({len(meta)})', caption='The keys the file\'s header holds') \
+                        .classes('w-full rz-fold'):
+                    self._meta_lines(meta)
+                return
             ui.label(f'Header metadata ({len(meta)})').classes('text-xs font-semibold rulz-muted uppercase')
             if meta:
-                with ui.scroll_area().classes('w-full max-h-64 rz-box p-2'):
-                    with ui.column().classes('w-full gap-1'):
-                        for mk in sorted(meta.keys()):
-                            with ui.column().classes('w-full gap-0 pb-1'):
-                                ui.label(str(mk)).classes('rz-meta-key rulz-mono')
-                                ui.label(str(meta[mk])).classes('rz-meta-val rulz-mono')
+                self._meta_lines(meta)
             else:
                 ui.label('No metadata keys in header.').classes('text-xs rulz-muted')
+
+    @staticmethod
+    def _meta_lines(meta: dict[str, Any]) -> None:
+        with ui.scroll_area().classes('w-full max-h-64 rz-box p-2'):
+            with ui.column().classes('w-full gap-1'):
+                for mk in sorted(meta.keys()):
+                    with ui.column().classes('w-full gap-0 pb-1'):
+                        ui.label(str(mk)).classes('rz-meta-key rulz-mono')
+                        ui.label(str(meta[mk])).classes('rz-meta-val rulz-mono')
+
+    def _close_detail(self) -> None:
+        """The sheet's Close (new look, narrow window): no file is selected any more."""
+        self.selected_key = None
+        self.refresh_detail()
 
     @staticmethod
     def _update_lines(update: Any) -> None:
@@ -1147,7 +1185,7 @@ class LibraryTab:
         if on_ok is not None:
             on_ok()
         self._redraw_detail()
-        self.refresh_table()
+        self.refresh_table(force=False)  # a note search may gain or lose the file
         self._render_chips()
         return True
 
@@ -1227,7 +1265,7 @@ class LibraryTab:
                 new = (self.selected_key, *self._detail_state(self.selected_key), self.selected_key in self._revealed)
                 if self._same_but_note(new, self._detail_sig):
                     self._detail_sig = copy.deepcopy(new)
-            self.refresh_table()
+            self.refresh_table(force=False)
             if loud:
                 notify_ok('Note saved.')
         finally:
@@ -1251,7 +1289,7 @@ class LibraryTab:
             else:
                 notify_ok('No match found on Civitai.')
             self._redraw_detail()
-            self.refresh_table()
+            self.refresh_table(force=False)
         except Exception as exc:
             notify_error(f'Civitai lookup failed: {exc}')
         finally:

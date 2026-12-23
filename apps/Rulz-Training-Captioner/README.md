@@ -92,6 +92,38 @@ Windows desktop app for captioning image datasets with a local vision LLM.
   **Delete…** change that tag or word in every caption that has it: each lists before and after first, and is
   one undo step.
 
+## The new look (preview)
+
+2.4.0 brings a preview of the new RulZ look. Click **Try the new UI** at the right end of the toolbar to switch,
+and **Settings > Back to the old UI** to go back. The switch is live: your list, the selection, the filter, the
+prompt, a caption you are typing, a running job and the servers all stay. Nothing else changes: the same captions,
+prompts and settings.
+
+![The caption grid in the new look](docs/screenshots/06-new-look.png)
+
+- **One screen with a rail** on the left: the running ring at the top, then **Tags and words**, **Log**, **Help**,
+  light or dark, and **Settings** at its foot. Each opens a side panel over the right of the window; Esc closes it.
+- **No menu bar.** Its commands are in the header (**Add**, **Export**, **vast.ai**), the **Edit** menu at the end
+  of the command bar (Find and replace, Add text, Remove banned words, Folder settings, Compare prompts, Clear list)
+  and the selection bar. Every shortcut works as before.
+- **Caption all** is the one red button. Its arrow has **Caption selected** and **Re-caption flagged**. While a job
+  runs it becomes **Stop** (Esc).
+- **The filter is chips with counts**: All, Missing, Captioned, Review, Failed. The totals sit under the title.
+- **A selection bar** shows while images are selected: Caption selected, Compare prompts, Export selected, Mark as
+  checked, Clear captions, Remove. The right-click menu is still there.
+- **The prompt panel** is fixed on the left and folds to a strip. **Save as** and **Delete** are in its **⋯** menu,
+  and **Skip captioned images** and **Revise captions** are switches.
+- **Activity** (click the ring): the job's progress, the latest message, failures and warnings, Stop; the local
+  servers with Start and Stop; and open vast.ai runs. The ring shows a dot while servers are loaded, and the Log
+  button a dot when a job has written to the log.
+- **Settings** is a side panel: the six tabs as sections with **Apply**, then **Look** (Light mode, **Page size**
+  75 to 110 %, 90 % at first, and Back to the old UI), applied at once. Ctrl+, opens it.
+- **Preview** gets a header with the file name, "7 of 12", a **Needs review** badge and **Previous**, **Next** and
+  **Save and next** buttons. The keys are the same.
+- **F6** moves between the prompt panel, the command bar and the grid.
+
+The new look's icons are from [Lucide](https://lucide.dev) (ISC license, see `THIRD_PARTY_NOTICES.md`).
+
 ## Run
 
 Double-click `run.bat` (creates a venv and installs PySide6 + requests on first run). It needs Python 3.10+ on
@@ -214,7 +246,9 @@ app could not write (a read-only or locked caption file): it is offered again by
 
 Open runs are kept in `%APPDATA%\RulzCaptioner\vast_runs.json`, written before the rental is made. When the app
 starts with an open run (or from **Server ▸ vast.ai runs…**) it offers to **Download remaining captions now**
-(starting the instance if it was stopped), **Destroy** it, or **Leave it**. Captions that arrive this way are
+(starting the instance if it was stopped and still has captions to fetch), **Destroy** it, or **Leave it**, which
+goes on to the next open run. A run another open window of the app is using is not offered; the log says so. Captions
+that arrive this way are
 written only where the caption file is still as it was when the run started; changed ones are kept and listed in
 the log, and so are captions whose text in the window was changed but not saved yet. Images no longer in the
 list are still written by path when their caption file is unchanged, and listed in the log. Each caption the
@@ -245,6 +279,14 @@ download and load time from the offer's speed, plus a seconds-per-image figure p
 - Undo only covers caption changes made in the app. If another program changed a caption file since, undo
   leaves that file alone and the status bar says so. Undo and redo are off while captioning runs.
 - "Skip images that already have a caption" applies to *Caption All*; *Caption Selected* always overwrites.
+- **Revise existing captions** (2.6.0, under the skip option; a switch in the new look): the model is shown each
+  image's caption along with the image and corrects it. What is wrong for the image is changed; what is right stays
+  in the same words, names and style words included. Use it when the old captions name things the model can't tell
+  apart by itself. The caption prefix and suffix are taken off before it is handed over and put back on the reply.
+  A trigger word in the prefix or suffix goes with them; any other stays in the caption, and the model is told to
+  keep it. An image with no caption yet is captioned from scratch, and *Caption All* then takes every image
+  (Skip is off), except a caption file that couldn't be read. It works the same on vast.ai. Undo brings the old
+  captions back.
 - Big folders are added in the background, so the window stays usable while they load. Images in subfolders
   stay grouped by folder.
 - A caption is saved as a new file that then replaces the old one, so a full disk, a dropped network drive or
@@ -254,8 +296,8 @@ download and load time from the offer's speed, plus a seconds-per-image figure p
   kept and the log says so. A caption file that can't be read is shown in red, skipped by *Caption All* when
   "skip existing" is on, and never replaced by a caption you haven't seen.
 - Images you remove (or clear) during a run are skipped instead of captioned for nothing.
-- If `settings.json` or `prompts.json` is broken (not valid JSON, a value of the wrong type, an entry that
-  isn't a prompt), it is moved or copied aside as `settings.bad-<time>.json` / `prompts.bad-<time>.json` (so a
+- If `settings.json` or `prompts.json` is broken (not valid JSON, a value of the wrong type or a number far too large, an
+  entry that isn't a prompt), it is moved or copied aside as `settings.bad-<time>.json` / `prompts.bad-<time>.json` (so a
   hand edit gone wrong can be repaired) and the defaults, or the parts that were fine, are used. A file that
   can't be opened at all (another program has it locked) is left alone: the app doesn't save over it while it
   runs, and says so when you press OK in Settings or save a prompt.

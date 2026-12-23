@@ -13,7 +13,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import APP_NAME
+from .configdir import default_config_dir
 
 CONFIG_VERSION = 1
 
@@ -23,14 +23,15 @@ GPU_CPU = "cpu"        # pass --cpu
 GPU_LEAST = "least"    # the window picks the least used allowed card at start (Profile.gpus = allowed)
 GPU_MODES = (GPU_AUTO, GPU_SELECT, GPU_CPU, GPU_LEAST)
 
+BACKEND_WSL = "wsl"            # ComfyUI inside WSL, started through wsl.exe
+BACKEND_WINDOWS = "windows"    # ComfyUI installed on Windows itself (a folder with a venv, or the portable build)
+BACKENDS = (BACKEND_WSL, BACKEND_WINDOWS)
+WSL_DEFAULT_DIR = "~/ComfyUI"
+WSL_DEFAULT_PYTHON = "venv/bin/python"
+
 THEME_DARK = "dark"
 THEME_LIGHT = "light"
 THEMES = (THEME_DARK, THEME_LIGHT)
-
-
-def default_config_dir() -> Path:
-    base = os.environ.get("APPDATA") or str(Path.home())
-    return Path(base) / APP_NAME
 
 
 def _new_id() -> str:
@@ -120,6 +121,13 @@ class Profile:
     log_to_file: bool = False         # also write the server output to a log file
     idle_stop_minutes: int = 0        # stop the server after this many idle minutes (0 = off, 1..1440)
     keep_running: bool = False        # the server keeps running when the launcher closes (detached.py)
+    # Where ComfyUI runs. "windows": comfy_dir is a Windows folder and python is "" (found automatically) or a
+    # path (full, or inside comfy_dir); distro, user, pre_commands and keep_running are not used then.
+    backend: str = BACKEND_WSL
+
+    @property
+    def is_windows(self) -> bool:
+        return self.backend == BACKEND_WINDOWS
 
     def to_dict(self) -> dict:
         return {
@@ -147,6 +155,7 @@ class Profile:
             "log_to_file": self.log_to_file,
             "idle_stop_minutes": self.idle_stop_minutes,
             "keep_running": self.keep_running,
+            "backend": self.backend,
         }
 
     @staticmethod
@@ -156,10 +165,17 @@ class Profile:
             return p
         p.id = str(data.get("id") or _new_id())
         p.name = str(data.get("name") or "ComfyUI")
+        backend = data.get("backend", BACKEND_WSL)
+        p.backend = backend if backend in BACKENDS else BACKEND_WSL
         p.distro = str(data.get("distro") or "")
         p.user = str(data.get("user") or "")
-        p.comfy_dir = str(data.get("comfy_dir") or "~/ComfyUI")
-        p.python = str(data.get("python") or "venv/bin/python")
+        if p.is_windows:
+            # No WSL defaults here: an empty python means "find it", an empty folder is reported by validate.
+            p.comfy_dir = "" if data.get("comfy_dir") is None else str(data.get("comfy_dir"))
+            p.python = "" if data.get("python") is None else str(data.get("python"))
+        else:
+            p.comfy_dir = str(data.get("comfy_dir") or WSL_DEFAULT_DIR)
+            p.python = str(data.get("python") or WSL_DEFAULT_PYTHON)
         try:
             p.port = int(data.get("port", 8188))
         except (TypeError, ValueError, OverflowError):
@@ -312,7 +328,7 @@ class ConfigStore:
             self.profiles.append(Profile())
             return
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
+            data = json.loads(self.path.read_text(encoding="utf-8-sig"))   # with or without a BOM
             if not isinstance(data, dict):
                 raise ValueError("the file does not hold a JSON object")
             if "profiles" in data and not isinstance(data["profiles"], list):

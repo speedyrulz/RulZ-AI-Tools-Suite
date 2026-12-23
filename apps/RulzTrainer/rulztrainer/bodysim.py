@@ -339,11 +339,9 @@ class BodyScorer:
     @staticmethod
     def _image(path: str | Path):
         """The image as RGB, EXIF-rotated, longest side at most 1536 (the size landmarks are found on)."""
-        from PIL import Image, ImageOps
-        from .pictures import to_rgb
+        from .pictures import upright
 
-        with Image.open(path) as im:
-            im = to_rgb(ImageOps.exif_transpose(im))
+        im = upright(path)
         if max(im.size) > 1536:
             im.thumbnail((1536, 1536))
         return im
@@ -376,6 +374,20 @@ class BodyScorer:
         """Returns (pts [33,2] pixels, vis [33]) or None if no person found."""
         found = self._detect(self._image(path))
         return None if found is None else (found[0], found[1])
+
+    def landmarks_in(self, image):
+        """landmarks() of an upright picture in memory (left as it is), the points in that picture's own pixels."""
+        from .pictures import to_rgb
+
+        im = to_rgb(image)
+        if max(im.size) > 1536:  # found at the size _image() reads a file at
+            im = im.copy()
+            im.thumbnail((1536, 1536))
+        found = self._detect(im)
+        if found is None:
+            return None
+        scale = np.array([image.width / im.width, image.height / im.height], dtype=np.float32)
+        return found[0] * scale, found[1]
 
     def pose_and_mask(self, path: str | Path):
         """(image, pts, vis, person mask) at the landmark size; pts, vis and mask None without a person. The mask

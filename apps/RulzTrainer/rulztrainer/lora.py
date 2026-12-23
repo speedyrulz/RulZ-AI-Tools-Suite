@@ -631,6 +631,8 @@ class LoRALinear(nn.Module):
         # gains skip it, whatever its token count (a count can equal the image tokens')
         self.rz_text_input = False
         self.fused_lora = False  # fold a plain LoRA into the frozen layer's int8 W8A8 kernels (configure_fused_lora)
+        # the same over a native-FP4 nvfp4 layer: its FP4 path, with the stabilizer (configure_nvfp4_fused_lora)
+        self.nvfp4_fused_lora = False
 
     # ---- the adapter API (both kinds)
     def adapter_params(self) -> dict[str, nn.Parameter]:
@@ -1053,18 +1055,31 @@ class LoRALinear(nn.Module):
                 and getattr(self.base, "fmt", None) in ("int8", "int8_convrot")
                 and bool(getattr(self.base, "int8_matmul", False)))
 
+    def fusable_nvfp4(self) -> bool:
+        """nvfp4_fused_lora can apply here: a plain LoRA (no DoRA) over an nvfp4 layer with native FP4 matmul on.
+        (Whether a call takes it also depends on its input and the GPU: see _fused.)"""
+        return (self.kind == "lora" and not self.dora and hasattr(self.base, "forward_lora_nvfp4")
+                and getattr(self.base, "fmt", None) == "nvfp4" and bool(getattr(self.base, "nvfp4_matmul", False)))
+
     def _fused(self, x, m: float | None = None):
-        """forward's base + LoRA sum with the LoRA folded into the frozen layer's W8A8 kernels (fused_lora), or None
-        where the plain path must run: anything but a plain LoRA, a layer not running W8A8 on this input (CPU,
-        nvfp4 / bf16 weights, int8 matmul off, a shape it refuses), an input that is not bf16 / fp16, and while
-        the sampling extras, Hull's gains or Keel's face tap read the LoRA's own tensors."""
-        if not (self.fusable() and self.lora_down.weight.shape[0] > 0 and x.dtype in (torch.bfloat16, torch.float16)
-                and not self.extras_enabled and self.hull_arm is None and self.face_sink is None
-                and self.base.uses_w8a8(x)):
+        """forward's base + LoRA sum with the LoRA folded into the frozen layer's W8A8 kernels (fused_lora) or its
+        native FP4 path (nvfp4_fused_lora), or None where the plain path must run: anything but a plain LoRA, a layer
+        not running W8A8 / native FP4 on this input (CPU, a GPU without FP4 tensor cores, bf16 weights, its matmul
+        off, a shape it refuses), an input that is not bf16 / fp16, and while the sampling extras, Hull's gains or
+        Keel's face tap read the LoRA's own tensors; for nvfp4 also LoRA dropout while it trains (only the int8
+        functions take the dropped input)."""
+        if not (self.lora_down.weight.shape[0] > 0 and x.dtype in (torch.bfloat16, torch.float16)
+                and not self.extras_enabled and self.hull_arm is None and self.face_sink is None):
             return None
-        h = self.dropout(x) if isinstance(self.dropout, nn.Dropout) and self.dropout.training else None
-        return self.base.forward_lora(x, h, self.lora_down.weight, self.lora_up.weight,
-                                      self.scale * (self.multiplier * self.drop_scale if m is None else m))
+        scale = self.scale * (self.multiplier * self.drop_scale if m is None else m)
+        dropping = isinstance(self.dropout, nn.Dropout) and self.dropout.training
+        if self.fused_lora and self.fusable() and self.base.uses_w8a8(x):
+            h = self.dropout(x) if dropping else None
+            return self.base.forward_lora(x, h, self.lora_down.weight, self.lora_up.weight, scale)
+        if (self.nvfp4_fused_lora and not (dropping and self.dropout.p > 0) and self.fusable_nvfp4()
+                and self.base.uses_native_fp4(x)):
+            return self.base.forward_lora_nvfp4(x, self.lora_down.weight, self.lora_up.weight, scale)
+        return None
 
     def forward(self, x):
         m = self.multiplier * self.drop_scale  # the strength of this forward (module dropout folds into it)
@@ -1095,7 +1110,7 @@ class LoRALinear(nn.Module):
                 plain = self.base(x)
                 out = plain + (out - plain) * m
         elif self.kind in ("lora", "lokr", "loha", "delora", "psoft"):  # (GLoRA without DoRA took its own branch above)
-            out = self._fused(x, m) if self.fused_lora else None
+            out = self._fused(x, m) if self.fused_lora or self.nvfp4_fused_lora else None
             if out is None:
                 out = self.base(x)
                 added = self._added(x)
@@ -1270,7 +1285,9 @@ def inject_lora(model: nn.Module, rank: int, alpha: float, targets: Iterable[str
 @torch.no_grad()
 def mirror_lora(src: dict, dst: dict) -> None:
     """Copy LoRA state from one model's wrappers onto another's with the same module names (a data-parallel replica,
-    the sampling model): weights (resized when the rank differs), alpha / scale / rank, on/off and dropout."""
+    the sampling model): weights (resized when the rank differs), alpha / scale / rank, on/off and dropout. A state read
+    straight from a LoRA file may carry that file's names (named_as_in_file)."""
+    dst = named_as_in_file(dst, src)
     for name, s in src.items():
         d = dst[name]
         dora, block = getattr(s, "dora", False), getattr(s, "block", d.block)
@@ -1504,6 +1521,18 @@ def configure_fused_lora(model: nn.Module, on: bool) -> int:
         if isinstance(m, LoRALinear):
             m.fused_lora = bool(on)
             n += m.fusable()
+    return n
+
+
+def configure_nvfp4_fused_lora(model: nn.Module, on: bool) -> int:
+    """nvfp4_fused_lora on or off on every LoRALinear in `model`. Returns how many of them it can apply to (fusable:
+    a plain LoRA over an nvfp4 layer with native FP4 matmul on; on a GPU without FP4 tensor cores none takes it),
+    counted whether it is on or off."""
+    n = 0
+    for m in model.modules():
+        if isinstance(m, LoRALinear):
+            m.nvfp4_fused_lora = bool(on)
+            n += m.fusable_nvfp4()
     return n
 
 
@@ -1937,6 +1966,21 @@ def read_folded_alpha(path) -> dict | None:
     return {k.removeprefix(COMFY_PREFIX): float(v) for k, v in json.loads(raw).items()}
 
 
+LM_PREFIX = "language_model."  # Ostris MGIT's blocks in a LoRA file (Arch.lora_file_view): language_model.layers.N...
+
+
+def named_as_in_file(injected: dict[str, LoRALinear], keys: Iterable[str]) -> dict[str, LoRALinear]:
+    """The modules under the names a LoRA file gives them. Only a file whose every key sits under language_model.
+    (Ostris MGIT's: the model itself calls those blocks layers.N...) is read through renamed keys, so whoever loads one
+    (the trainer, a check run, the LoRA test) needs to know nothing about it; any other file gets the modules as they
+    are."""
+    keys = list(keys)
+    if (not keys or not all(LM_PREFIX in k or "lora_unet_language_model_" in k for k in keys)
+            or any(LM_PREFIX in n for n in injected)):
+        return injected
+    return {LM_PREFIX + n: m for n, m in injected.items()}
+
+
 def load_lora_weights(injected: dict[str, LoRALinear], path) -> int:
     """Load a previously exported LoRA (either format) into injected modules. Returns number of modules loaded. A combined
     file (OFT + LoRA, OFT + LoKr, LoRA + LoKr or OFT + LoRA + LoKr: its keys under rz_ / rz2_ prefixes) goes only into
@@ -1949,6 +1993,7 @@ def load_lora_weights(injected: dict[str, LoRALinear], path) -> int:
                          "parameters. A run continues from a training state folder (resume_state), and a render builds "
                          "plain LoRA layers (lora.plain_kind)")
     state = load_file(str(path))
+    injected = named_as_in_file(injected, state)
     got = split_combined(state, path, read_metadata_or_none(path))
     name = Path(str(path)).name
     layer_kinds = sorted({m.kind for m in injected.values() if CB.is_combined(m.kind)})
@@ -2055,13 +2100,21 @@ def _load_modules(injected: dict[str, LoRALinear], state: dict, path, role: str 
             if alpha is not None:
                 m.alpha = float(alpha)
                 m.scale = m.alpha / m.rank
+            else:  # none recorded: the file's change is at scale 1 (LoHa: one factor of the product; GLoRA: both terms)
+                with torch.no_grad():
+                    for p in ("loha_w1_a",) if m.kind == "loha" else ("glora_a1", "glora_b1"):
+                        have[p].mul_(1.0 / m.scale)
             loaded.append(name)
             continue
         if kind == "lokr":
             key = next((p + name for p in (COMFY_PREFIX, PEFT_PREFIX, "") if f"{p}{name}.lokr_w1" in state), None)
             if key is None:
                 continue
-            w1, w2 = state[f"{key}.lokr_w1"], state[f"{key}.lokr_w2"]
+            w1, w2 = state[f"{key}.lokr_w1"], state.get(f"{key}.lokr_w2")
+            if w2 is None:
+                raise ValueError(f"{Path(str(path)).name}: {name} has no full lokr_w2 (LyCORIS stores it as a low-rank "
+                                 "pair, lokr_w2_a / lokr_w2_b, unless full_matrix is set); this trainer continues only "
+                                 "LoKr files with full factors")
             if w1.shape != m.lokr_w1.shape or w2.shape != m.lokr_w2.shape:
                 raise ValueError(f"LoKr shape mismatch for {name}: file has w1 {tuple(w1.shape)} w2 {tuple(w2.shape)}, "
                                  f"factor {m.factor} gives {tuple(m.lokr_w1.shape)} {tuple(m.lokr_w2.shape)}")
@@ -2095,18 +2148,16 @@ def _load_modules(injected: dict[str, LoRALinear], state: dict, path, role: str 
             m.lora_up.weight.copy_(up.float())
         if folded is not None:
             m.alpha = alpha
-        elif peft and key.startswith(COMFY_PREFIX):
-            alpha = state.get(f"{key}.alpha")
-            if alpha is None:  # comfy_ab: the file's delta is lora_B @ lora_A at scale 1; keep the module's alpha
-                with torch.no_grad():
-                    m.lora_up.weight.mul_(1.0 / m.scale)
-        elif peft:
+        elif peft and not key.startswith(COMFY_PREFIX):
             alpha = (peft_meta.get("alpha_pattern") or {}).get(name, peft_meta.get("lora_alpha"))
         else:
             alpha = state.get(f"{key}.alpha")
         if alpha is not None:
             m.alpha = float(alpha)
             m.scale = m.alpha / m.rank
+        else:  # comfy_ab, or a file that records none: its delta is up @ down at scale 1; keep the module's alpha
+            with torch.no_grad():
+                m.lora_up.weight.mul_(1.0 / m.scale)
         loaded.append(name)
     with torch.no_grad():
         for m in dora_fresh:  # m = ||W + delta|| per input column: the loaded LoRA's effect unchanged (scale 1)
@@ -2150,7 +2201,7 @@ def fit_ranks_to_file(injected: dict[str, LoRALinear], path) -> int:
         kohya = any(k.startswith("lora_unet_") and k.endswith((".lora_down.weight", ".lora_up.weight", ".alpha"))
                     for k in keys)
         unet = any(n.startswith("unet.") for n in injected)
-        for name, m in injected.items():
+        for name, m in named_as_in_file(injected, keys).items():
             if m.kind != "lora" or not getattr(m, "trainable", True):
                 continue
             stems = ["lora_unet_" + name.removeprefix("unet.").replace(".", "_")] if kohya and (
@@ -2478,8 +2529,14 @@ def attach_extra_lora(model: nn.Module, path: str, strength: float = 1.0,
                     if a * c != module.out_features or b * d != module.in_features:
                         missed.append(name)
                         continue
+                elif first.shape[1] != module.in_features or second.shape[0] != module.out_features:
+                    missed.append(name)  # (the same layer names on a model of another width)
+                    continue
                 module.extras.append((ekind, first, second, scale * strength))
             else:
+                if value.numel() != module.out_features:
+                    missed.append(name)
+                    continue
                 module.extra_biases.append((value, strength))
             matched.add(target)
     if missed:

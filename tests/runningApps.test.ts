@@ -13,7 +13,7 @@ import {
   type StatusAnswer,
   type TrayNames
 } from '@shared/running'
-import type { AppView, InstalledInfo } from '@shared/types'
+import type { AppView, InstalledInfo, StopResult } from '@shared/types'
 import { Store } from '../src/main/store'
 
 vi.mock('electron', () => ({ shell: { openExternal: vi.fn() }, app: { getPath: () => tmpdir() } }))
@@ -78,6 +78,10 @@ let onList: ((call: number) => void) | null
 let closeWorks: boolean
 /** Programs that ignore both a close and a kill. */
 let immortal: Set<number>
+/** Whether a program's id is still in use (null: the tools cannot tell, and a clean Stop waits its full second). */
+let alive: ((pid: number) => boolean) | null
+/** Called after each wait (to change the PC while a stop waits). */
+let onSleep: (() => void) | null
 let sleeping: number
 let maxSleeping: number
 
@@ -177,9 +181,11 @@ function tools(): Tools {
       sleeping++
       maxSleeping = Math.max(maxSleeping, sleeping)
       clock += ms
+      onSleep?.()
       await Promise.resolve()
       sleeping--
-    }
+    },
+    ...(alive ? { alive } : {})
   }
 }
 
@@ -277,6 +283,8 @@ beforeEach(async () => {
   readable = true
   onList = null
   closeWorks = true
+  alive = null
+  onSleep = null
   immortal = new Set()
   sleeping = 0
   maxSleeping = 0
@@ -589,6 +597,8 @@ describe('Open in browser', () => {
     await m.pollRunning()
     expect(view(m, LIB).browserUrl).toBe('http://127.0.0.1:8800/')
     fakeTrays = [tray('RulZ Model Library', 8785)]
+    // (the same programs on the same candidate ports: a found tray is believed for a minute)
+    clock += 60_000
     await m.pollRunning()
     expect(view(m, LIB).browserUrl).toBe('http://127.0.0.1:8785/')
   })
@@ -620,6 +630,8 @@ describe('Open in browser', () => {
     await m.pollRunning()
     expect(view(m, WEB).browserUrl).not.toBeNull()
     trayFails = true
+    // (nothing changed: the tray is probed again after a minute)
+    clock += 60_000
     await m.pollRunning()
     expect(view(m, WEB).browserUrl).toBeNull()
     expect(view(m, WEB).running).toBe(true)
@@ -915,6 +927,50 @@ describe('Stop of a window app', () => {
     expect(kills).toEqual([])
     expect(result).toEqual({ stopped: true, remaining: [], canForce: false, leftRunning: [] })
     expect(view(m, WIN).running).toBe(false)
+  })
+
+  describe('the wait before the listing that decides', () => {
+    const running = (pid: number): boolean => pcs.some((p) => p.pid === pid)
+    /** Stops the app whose programs end by themselves at these times after the request; how long it took. */
+    const timed = async (ends: Record<number, number>): Promise<{ ms: number; lists: number; result: StopResult }> => {
+      const m = await manager()
+      closeWorks = false
+      await m.stopInfo(WIN)
+      const start = clock
+      const lists = listCalls
+      onSleep = () => {
+        pcs = pcs.filter((p) => !(p.pid in ends) || clock - start < ends[p.pid])
+      }
+      const result = await m.stop(WIN)
+      return { ms: clock - start, lists: listCalls - lists, result }
+    }
+
+    it('ends as soon as all the programs are gone', async () => {
+      alive = running
+      pcs = [grid(10)]
+      const r = await timed({ 10: 150 })
+      expect(r.result).toMatchObject({ stopped: true, leftRunning: [] })
+      expect(r.ms).toBe(200)
+    })
+
+    it('waits for a helper that ends a little later, and does not name it', async () => {
+      alive = running
+      pcs = gridSet()
+      const r = await timed({ 10: 100, 11: 100, 12: 700 })
+      expect(r.result).toMatchObject({ stopped: true, leftRunning: [] })
+      expect(r.ms).toBe(700)
+    })
+
+    it('never takes longer than without the question: an id that stays in use costs the same second', async () => {
+      alive = () => true
+      pcs = [grid(10)]
+      const a = await timed({ 10: 100 })
+      alive = null
+      pcs = [grid(10)]
+      const b = await timed({ 10: 100 })
+      expect(a).toEqual(b)
+      expect(a.ms).toBe(1000)
+    })
   })
 
   it('ignores the close: Force stop after CLOSE_WAIT_MS ends exactly the .exe\'s processes, and names the rest', async () => {
@@ -1391,7 +1447,8 @@ describe('a look that a Stop overtook', () => {
     listGate = new Promise<void>((r) => (release = r))
     gateCall = 1
     const poll = m.pollRunning()
-    await Promise.resolve()
+    // The look first asks for the real paths of the installs (a few turns), then lists.
+    for (let i = 0; i < 20; i++) await Promise.resolve()
     expect(listCalls).toBe(1)
     // The Stop runs meanwhile and ends.
     expect((await m.stop(WEB)).stopped).toBe(true)

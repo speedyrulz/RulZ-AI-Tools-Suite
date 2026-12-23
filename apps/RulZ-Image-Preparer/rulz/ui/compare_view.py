@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPainterPathStroker, QPen, QPixmap
 from PySide6.QtWidgets import QWidget
 
 from ..shadows import ShadowEdit, Stroke, _draw
@@ -18,6 +18,7 @@ PAINT, ERASE = "paint", "erase"
 GAP = 6
 MIN_ZOOM, MAX_ZOOM = 0.02, 32.0
 OVERLAY_MAX_SIDE = 1024
+UNDO_MASKS = 8  # strokes that Undo takes back without drawing all the others again (at most 1 MB each)
 
 
 class CompareView(QWidget):
@@ -45,6 +46,7 @@ class CompareView(QWidget):
         self._overlay: QPixmap | None = None
         self._overlay_key = None  # (strokes, picture size) the overlay was drawn for
         self._overlay_mask: np.ndarray | None = None  # that overlay's painted area (uint8), kept to add strokes to
+        self._overlay_before: list[tuple] = []  # (key, mask) before each of the last strokes, for Undo
         # Fractions of the picture's width and height, not pixels: the full-size picture can replace the
         # thumbnail in the middle of a stroke, which put the points painted before it in the top-left corner.
         self._stroke: list[QPointF] = []
@@ -120,8 +122,13 @@ class CompareView(QWidget):
                 # The same picture with strokes added at the end (the usual case: one more stroke): draw only
                 # those onto the mask kept from last time. Redrawing every stroke took 0.5 s with 300 of them.
                 m = old_mask
+                self._overlay_before.append((old_key, m.copy()))
+                del self._overlay_before[:-UNDO_MASKS]
                 _draw(m, edit.strokes[n:])
+            elif self._overlay_before and self._overlay_before[-1][0] == key:
+                m = self._overlay_before.pop()[1]  # Undo: the mask from before that stroke
             else:
+                self._overlay_before.clear()
                 # Drawn at the overlay size, as render_mask(feather=False) does (its own limit is larger).
                 m = np.zeros((oh, ow), np.uint8)
                 _draw(m, edit.strokes)
@@ -131,6 +138,8 @@ class CompareView(QWidget):
             rgba[..., 3] = ((m.astype(np.float32) / 255.0) * 110).astype(np.uint8)
             q = QImage(rgba.data, ow, oh, rgba.strides[0], QImage.Format_RGBA8888)
             self._overlay = QPixmap.fromImage(q.copy())
+        else:
+            self._overlay_before.clear()
         self.update()
 
     def _stroke_target(self) -> QRectF:
@@ -148,8 +157,29 @@ class CompareView(QWidget):
         """Brush radius in picture pixels."""
         return self.brush * max(self._orig.width(), self._orig.height())
 
+    def cancel_stroke(self):
+        """Forget a stroke still being painted: another picture is opened, and it isn't that one's."""
+        self._stroke = []
+        if self._drag == "paint":
+            self._drag = None
+        self.update()
+
+    def _missed(self) -> bool:
+        """The brush never touched the picture. Moved to the picture's edge as other points outside are, such a
+        stroke painted there all the same."""
+        r, w, h = self._brush_px(), self._orig.width(), self._orig.height()
+        pts = [QPointF(p.x() * w, p.y() * h) for p in self._stroke]
+        area = QPainterPath()
+        area.addEllipse(pts[0], r, r)
+        if len(pts) > 1:
+            line = QPainterPath(pts[0])
+            for p in pts[1:]:
+                line.lineTo(p)
+            area = QPainterPathStroker(QPen(Qt.black, 2 * r, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)).createStroke(line)
+        return not area.intersects(QRectF(0, 0, w, h))
+
     def _finish_stroke(self):
-        if self._stroke and self._orig is not None:
+        if self._stroke and self._orig is not None and not self._missed():
             pts = tuple((min(1.0, max(0.0, p.x())), min(1.0, max(0.0, p.y()))) for p in self._stroke)
             self.stroked.emit(Stroke(pts, self.brush, self.tool == ERASE))
         self._stroke = []
@@ -336,6 +366,8 @@ class CompareView(QWidget):
 
     def mousePressEvent(self, e):
         pos = e.position()
+        if self._drag == "paint" and e.button() != Qt.LeftButton:
+            return  # another button in the middle of a stroke: it goes on (it was lost, its tint left behind)
         if e.button() == Qt.LeftButton and self.tool and self._orig is not None:
             self._drag = "paint"
             self._stroke_pane = self._panes().index(self._pane_at(pos))
@@ -348,19 +380,38 @@ class CompareView(QWidget):
             self.setCursor(Qt.ClosedHandCursor)
         self._last = pos
 
+    def _update_brush(self, *points: QPointF | None):
+        """Repaint only around these points, as far as the brush reaches. A mouse move with the brush changes no more
+        than that, and a repaint of the whole view took 10-60 ms, longer the longer the stroke."""
+        r = self._brush_px() * self.scale() + 4  # its outline's width, and rounding at fractional screen scaling
+        area = QRectF()
+        for q in points:
+            if q is not None:
+                area = area.united(QRectF(q.x() - r, q.y() - r, 2 * r, 2 * r))
+        self.update(area.toAlignedRect())
+
     def mouseMoveEvent(self, e):
         pos = e.position()
-        self._mouse = pos
+        old, self._mouse = self._mouse, pos
         if self._drag == "paint":
             q = self._to_picture(pos)
             # keep points a few screen pixels apart so long strokes stay light
             t, last = self._stroke_target(), self._stroke[-1]
             if abs(q.x() - last.x()) * t.width() + abs(q.y() - last.y()) * t.height() >= 3:
                 self._stroke.append(q)
-            self.update()
+                # the tint is painted over the original, in the first pane, whichever pane the stroke is made in
+                t = self._target(self._panes()[0])
+                self._update_brush(old, pos, *(QPointF(t.left() + s.x() * t.width(), t.top() + s.y() * t.height())
+                                               for s in (last, q)))
+            else:
+                self._update_brush(old, pos)
         elif self._drag == "split":
+            before = self._split_x()
             self._split = max(0.0, min(1.0, pos.x() / max(1, self.width())))
-            self.update()
+            x0, x1 = sorted((before, self._split_x()))  # only what the divider and its handle passed over
+            self.update(QRectF(x0 - 20, 0, x1 - x0 + 40, self.height()).toAlignedRect())
+            if self.tool:  # picked with its key during the drag: its circle is drawn at the mouse too
+                self._update_brush(old, pos)
         elif self._drag == "pan" and self._orig is not None:
             if self._zoom is None:  # start panning from the fitted view
                 self._zoom = self._fit_scale()
@@ -370,12 +421,15 @@ class CompareView(QWidget):
             self.update()
         elif self.tool:
             self.setCursor(Qt.BlankCursor)
-            self.update()
+            if self._orig is not None:
+                self._update_brush(old, pos)
         else:
             self.setCursor(Qt.SplitHCursor if self._near_split(pos) else Qt.OpenHandCursor)
         self._last = pos
 
     def mouseReleaseEvent(self, e):
+        if self._drag == "paint" and e.button() != Qt.LeftButton:
+            return  # the stroke ends with the button that paints it
         if self._drag == "paint":
             self._finish_stroke()
         self._drag = None

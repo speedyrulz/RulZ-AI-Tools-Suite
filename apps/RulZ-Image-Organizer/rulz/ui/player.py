@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import os
 import threading
-import time
 from dataclasses import dataclass
 
 import cv2
@@ -203,12 +202,9 @@ class _Converter(threading.Thread):
         self.last = None          # the frame on screen: converted again when the size on screen changes
         self.fit: tuple[int, int] | None = None
         self.stopped = False
-        self.dropped = 0
 
     def offer(self, frame) -> None:
         with self.cond:
-            if self.latest is not None:
-                self.dropped += 1
             self.latest = self.last = frame
             self.cond.notify()
 
@@ -234,7 +230,6 @@ class _Converter(threading.Thread):
                     return
                 frame, fit = self.latest, self.fit
                 self.latest = None
-            began = time.perf_counter()
             try:
                 img = frame_image(frame, fit)
                 ms = max(0, int(frame.startTime() // 1000))
@@ -242,7 +237,7 @@ class _Converter(threading.Thread):
                 img = None
             frame = None  # let go of the decoder's buffer
             if img is not None and not self.stopped:
-                self.owner._converted(self.sid, img, ms, time.perf_counter() - began)
+                self.owner._converted(self.sid, img, ms)
 
 
 class _Session:
@@ -253,7 +248,6 @@ class _Session:
         self.sid = sid
         self.media = self.sink = self.audio = None
         self.converter: _Converter | None = None
-        self.ended = False
         self.seek_to: int | None = None   # a position to go to once the video is loaded
 
 
@@ -287,8 +281,6 @@ class Player(QObject):
         self._waiting = False            # a wake-up for the window's thread is on its way
         self._ready.connect(self._deliver)
         self.frames_in = self.frames_out = 0
-        self.convert_seconds = 0.0
-        self._gone: list = []            # objects of earlier videos, deleted when the event loop is next free
 
     # ---- loading and letting go ------------------------------------------------------------------
     def load(self, path: str, load: int, start_ms: int = 0) -> None:
@@ -345,18 +337,11 @@ class Player(QObject):
     def play(self) -> None:
         s = self._s
         if s is not None:
-            s.ended = False
             s.media.play()  # at the end of the video this starts over
 
     def pause(self) -> None:
         if self._s is not None:
             self._s.media.pause()
-
-    def toggle(self) -> None:
-        if self.playing():
-            self.pause()
-        else:
-            self.play()
 
     def seek(self, ms: int) -> None:
         """Go to a time and show the frame there. A video that was playing goes on playing."""
@@ -367,9 +352,10 @@ class Player(QObject):
         top = max(0, s.media.duration() - 1)
         ms = max(0, min(int(ms), top)) if top else max(0, int(ms))
         if s.media.playbackState() == mm.QMediaPlayer.PlaybackState.StoppedState:
-            s.ended = False
             s.media.pause()  # a stopped player shows no frame after a jump
-        if s.seek_to is not None:  # still loading: this is where to go now, not where it was to start
+        status = mm.QMediaPlayer.MediaStatus
+        # Still loading: this is where to go once it is loaded (Qt ignores a position it is given before that).
+        if s.seek_to is not None or s.media.mediaStatus() in (status.NoMedia, status.LoadingMedia):
             s.seek_to = ms
         s.media.setPosition(ms)
 
@@ -442,7 +428,6 @@ class Player(QObject):
             return
         name = status.name
         if name == "EndOfMedia":
-            s.ended = True
             self.position_changed.emit(self._load, self.duration())
             self.state_changed.emit(self._load, "ended")
         elif name in ("LoadedMedia", "BufferedMedia") and s.seek_to is not None:
@@ -456,12 +441,11 @@ class Player(QObject):
             self.failed.emit(self._load, message or err.name)
 
     # ---- from the converter's thread -------------------------------------------------------------
-    def _converted(self, sid: int, img: QImage, ms: int, seconds: float) -> None:
+    def _converted(self, sid: int, img: QImage, ms: int) -> None:
         with self._lock:
             if sid != self._sid:
                 return
             self._out = (sid, img, ms)
-            self.convert_seconds += seconds
             wake, self._waiting = not self._waiting, True
         if wake:
             self._ready.emit()  # queued to the window's thread

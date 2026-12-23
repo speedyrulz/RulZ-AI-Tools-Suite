@@ -54,7 +54,7 @@ LTX-2.3 has 32 px latent cells and no attention token layout, so these are not a
 
 - region weights / region watch / steer / sweeps, held-out images
 - identity loss and alignment, attention localization, training maps
-- Keel face gain and `keel_fb` / `keel3_fb` / Hull
+- Keel face gain and `keel5_fb` / `keel3_fb` / Hull
 - reward steps, text-embedder training
 
 ## Licence

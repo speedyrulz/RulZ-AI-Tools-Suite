@@ -4,7 +4,7 @@
 import { CSSProperties, useMemo, useState } from 'react'
 import { ApiError, sendJson } from './api'
 import { useKept } from './kept'
-import { BlindView, Started } from './BlindCompare'
+import { BlindView, Started, useCancelledStart } from './BlindCompare'
 import { YourVotes } from './YourVotes'
 import { parseRuns } from './compareModel'
 import * as I from './icons'
@@ -18,7 +18,7 @@ import {
   shortPrompt, strengthText, testPath, whenText, whereLabel, winnerLine
 } from './testsModel'
 import { useTestView } from './useTests'
-import { Dialog } from './ui'
+import { Dialog, ScrollBox } from './ui'
 import { toast } from './toast'
 import { Viewer, ViewerItem } from './Viewer'
 import { slotLook } from './compareModel'
@@ -87,12 +87,14 @@ function BlindColumns({ where, id, columns, onClose, onStart }: { where: string;
       </select>
     </label>
   )
+  const cancelled = useCancelledStart()
   const go = async () => {
     if (!x || !y || problem || busy) return
     setBusy(true)
     setError(null)
     try {
-      onStart(await sendJson<Started>('POST', blindPath(where, id), { x, y }))
+      const a = await sendJson<Started>('POST', blindPath(where, id), { x, y })
+      if (!cancelled(`/api/v1/compare/blind/${encodeURIComponent(a.session)}`)) onStart(a)
     } catch (e) {
       setError(msg(e))
       setBusy(false)
@@ -211,8 +213,10 @@ export function TestPage({ where, id }: { where: string; id: string }) {
   return (
     <div className="cp tr">
       <div className="rn-bar cp-bar">
-        <AppLink href={back} className="rz-btn rz-btn--ghost rz-btn--sm" label="Back to Compare"><I.ArrowLeft className="rz-icon" aria-hidden />Compare</AppLink>
-        <h1 className="tr-title">{v?.name ?? 'LoRA test'}</h1>
+        <div className="rp-titlebox">
+          <AppLink href={back} className="rz-iconbtn rp-back" label="Back to Compare" title="Back to Compare"><I.ArrowLeft className="rz-icon" aria-hidden /></AppLink>
+          <h1 className="tr-title">{v?.name ?? 'LoRA test'}</h1>
+        </div>
         {v && <StateBadge state={v.state} text={v.state_text} />}
         <span className="rz-faint rp-small">{whereLabel(where)}{v?.created ? ` · ${whenText(v.created)}` : ''}</span>
         <span className="grow" />
@@ -334,9 +338,9 @@ export function TestPage({ where, id }: { where: string; id: string }) {
             {v.results && columns.length > 0 && (
               <section className="rp-card tr-scores" aria-label="Scores">
                 <div className="rp-card__h"><h2>Scores</h2></div>
-                <div className="cv-tablewrap">
+                <ScrollBox className="cv-tablewrap" label="Scores, table">
                   <table className="cv-table cp-vtable" aria-label="Scores per LoRA and strength">
-                    <thead><tr><th className="cv-left">LoRA</th><th>Strength</th><th>Face</th><th>Body</th><th>Gold</th><th>Combined</th><th>n</th><th className="cv-left" /></tr></thead>
+                    <thead><tr><th className="cv-left">LoRA</th><th>Strength</th><th>Face</th><th>Body</th><th>Gold</th><th>Combined</th><th>n</th><th className="cv-left"><span className="rz-sr">Result</span></th></tr></thead>
                     <tbody>
                       {ordered.map((o) => {
                         const c = o.col
@@ -356,7 +360,7 @@ export function TestPage({ where, id }: { where: string; id: string }) {
                       })}
                     </tbody>
                   </table>
-                </div>
+                </ScrollBox>
                 <p className="cp-hint tr-hint">Face, body, gold and combined are the scorers' averages over the pictures of the column (n pictures).{v.results.render ? ` Rendered at ${v.results.render.width ?? '?'}x${v.results.render.height ?? '?'}, ${v.results.render.steps ?? '?'} steps.` : ''}</p>
               </section>
             )}

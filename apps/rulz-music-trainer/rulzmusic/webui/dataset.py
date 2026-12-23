@@ -1,6 +1,6 @@
 """Dataset folder helpers for the WebUI: the song table, sidecar editing, the rights file, the cache size estimate.
 
-Sidecars are read by `rulzmusic.train.read_sidecars`; the files written here are the ones it reads (see the contract):
+Sidecars are read by `rulzmusic.runsettings.read_sidecars`; the files written here are the ones it reads (see the contract):
 `<name>.caption.txt` and `<name>.lyrics.txt`, UTF-8 without a byte order mark, LF line endings, next to the audio.
 Nothing is written unless a caller asks for it (the Dataset page's Save button).
 """
@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from ..prep.store import atomic_write, dataset_lock
-from ..train import AUDIO_EXTS, _read_text, read_sidecars, scan_dataset
+from ..runsettings import AUDIO_EXTS, _read_text, read_sidecars, scan_dataset
 from . import prep
 from .audio import duration_seconds
 
@@ -102,6 +103,16 @@ def _write_text_atomic(path: Path, text: str) -> None:
     atomic_write(path, normalize_text(text).encode("utf-8") + (b"\n" if normalize_text(text) else b""))
 
 
+def _song_inside(audio: str | Path, root: str | Path) -> tuple[Path, Path]:
+    """The song and its dataset folder as absolute paths; ValueError for a song outside the folder. A song that is a
+    symbolic link keeps its own place: its texts go next to the link, where the trainer reads them."""
+    song, folder = Path(os.path.abspath(audio)), Path(os.path.abspath(root))
+    if not song.is_relative_to(folder):  # the same folder written in two ways
+        song, folder = song.resolve(), folder.resolve()
+        song.relative_to(folder)
+    return song, folder
+
+
 def save_sidecars(audio: str | Path, root: str | Path, caption: str, lyrics: str,
                   only: Iterable[str] | None = None) -> list[Path]:
     """Write the caption and lyrics files of one song, only the ones whose text changed, and only inside `root`.
@@ -111,9 +122,7 @@ def save_sidecars(audio: str | Path, root: str | Path, caption: str, lyrics: str
 
     Limit of the trainer's reader: an empty caption file is ignored and the JSON sidecar's caption is used instead,
     so clearing a caption that also sits in `<name>.json` does not stick. An empty lyrics file does win."""
-    audio = Path(audio).resolve()
-    root = Path(root).resolve()
-    audio.relative_to(root)  # ValueError for a file outside the dataset folder
+    audio, root = _song_inside(audio, root)
     if audio.suffix.lower() not in AUDIO_EXTS or not audio.is_file():
         raise FileNotFoundError(str(audio))
     written = []
@@ -193,18 +202,21 @@ def save_lrclib(folder: str | Path, enabled: bool) -> Path:
     return _update_dataset_file(folder, lambda d: d.__setitem__("lrclib", bool(enabled)), "try again")
 
 
-def read_held_out(folder: str | Path) -> tuple[list[str], bool]:
+def read_held_out(folder: str | Path, songs: Iterable[str] | None = None) -> tuple[list[str], bool]:
     """`(held_out, automatic)`: the dataset's held-out songs (relative POSIX paths). When `.rulz_dataset.json` has a
     `"held_out"` list, those songs (ignoring paths that no longer exist) are returned with `automatic=False`;
-    otherwise `rulzmusic.probes.choose_held_out` is used (`automatic=True`) and nothing is written."""
+    otherwise `rulzmusic.probes.choose_held_out` is used (`automatic=True`) and nothing is written.
+    `songs`: the folder's songs (relative POSIX paths) when the caller has just listed them."""
     root = Path(folder)
-    existing = {p.relative_to(root).as_posix() for p in scan_dataset(root)} if root.is_dir() else set()
     try:
         data = json.loads((root / RIGHTS_FILE).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         data = None
     raw = data.get("held_out") if isinstance(data, dict) else None
     if isinstance(raw, list) and all(isinstance(p, str) for p in raw):
+        if songs is None:
+            songs = [p.relative_to(root).as_posix() for p in scan_dataset(root)] if root.is_dir() else []
+        existing = set(songs)
         cleaned = [p.replace("\\", "/").strip() for p in raw if p.strip()]
         return [p for p in dict.fromkeys(cleaned) if p in existing], False
     try:
@@ -212,7 +224,7 @@ def read_held_out(folder: str | Path) -> tuple[list[str], bool]:
         picked = [str(p).replace("\\", "/").strip() for p in mod.choose_held_out(root)]
     except Exception:  # noqa: BLE001
         picked = []
-    return [p for p in dict.fromkeys(picked) if not existing or p in existing], True
+    return list(dict.fromkeys(picked)), True
 
 
 def write_held_out(folder: str | Path, held_out: Iterable[str]) -> Path:
@@ -221,6 +233,16 @@ def write_held_out(folder: str | Path, held_out: Iterable[str]) -> Path:
         raise ValueError("held_out must be a list of relative song paths")
     items = list(dict.fromkeys(str(p).replace("\\", "/").strip() for p in held_out if str(p).strip()))
     return _update_dataset_file(folder, lambda d: d.__setitem__("held_out", items), "try again")
+
+
+def health_long_seconds(form: dict | None) -> float:
+    """How much of a song the chosen family encodes, for the health check's "long" note: ACE-Step 1.5 encodes the
+    first 240 s; Stable Audio 3 crops from the whole song (0: no note)."""
+    family = str((form or {}).get("family") or "acestep15")
+    if family == "acestep15":
+        from ..families.acestep15.settings import AceStepSettings
+        return float(AceStepSettings.cache_max_seconds)
+    return 0.0
 
 
 def meta_path(audio: Path) -> Path:
@@ -246,9 +268,7 @@ def save_meta(audio: str | Path, root: str | Path, bpm: Any, keyscale: str,
     """Write BPM and key into `<name>.json`, keeping every other key; only keys whose value changed are touched. An
     empty value removes the key. A JSON file that is not an object is refused. Returns the keys written. `only` names
     the keys to touch (`"bpm"`, `"keyscale"`): the page passes the ones the user edited."""
-    audio = Path(audio).resolve()
-    root = Path(root).resolve()
-    audio.relative_to(root)
+    audio, root = _song_inside(audio, root)
     if audio.suffix.lower() not in AUDIO_EXTS or not audio.is_file():
         raise FileNotFoundError(str(audio))
     wanted = {"bpm": parse_bpm(bpm), "keyscale": (keyscale or "").strip() or None}

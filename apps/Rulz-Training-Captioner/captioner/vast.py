@@ -6,6 +6,7 @@ its reaper.py (destroy with confirmation), rulz-llm-suite src/main/remote/script
 CONTAINER_* lookup) and rulz-music-trainer's rulz_agent.py (an instance stopping itself with CONTAINER_API_KEY).
 """
 import base64
+import errno
 import gzip
 import hashlib
 import json
@@ -20,9 +21,8 @@ import uuid
 from collections import namedtuple
 from pathlib import Path
 
-import requests
-
 from . import config, vast_ignore, winjob
+from .lazy_requests import requests
 
 BASE = "https://console.vast.ai/api/v0/"
 # vast.ai's own base image (it has python3), as rulz-llm-suite uses it. llama.cpp comes from a pinned release.
@@ -186,13 +186,13 @@ class VastError(RuntimeError):
 class VastApi:
     """The account API. The key goes in a header only; no message carries it."""
 
-    def __init__(self, key, http=requests.request, sleep=time.sleep):
-        self.key, self.http, self.sleep = key, http, sleep
+    def __init__(self, key, http=None, sleep=time.sleep):
+        self.key, self.http, self.sleep = key, http, sleep  # http None: requests.request, looked up when it is called
 
     def call(self, method, path, timeout=30, **kw):
         status = None
         try:
-            r = self.http(method, BASE + path, headers={"Authorization": "Bearer " + self.key}, timeout=timeout, **kw)
+            r = (self.http or requests.request)(method, BASE + path, headers={"Authorization": "Bearer " + self.key}, timeout=timeout, **kw)
             status = r.status_code
             if status >= 400:
                 raise VastError(f"vast.ai answered HTTP {status} to {method} {path}", status)
@@ -317,13 +317,14 @@ class VastApi:
         return self.set_state(ident, "running")
 
 
-def hf_size(repo, path, token="", http=requests.request):
+def hf_size(repo, path, token="", http=None):
     """The file's size in bytes from a HEAD of its resolve URL (x-linked-size, else Content-Length)."""
     if not valid_repo_path(repo, path):
         raise ValueError(f"Not a valid Hugging Face repo and file: {repo} / {path}")
     headers = {"Authorization": "Bearer " + token} if token else {}
     url = hf_url(repo, path)
     try:
+        http = http or requests.request
         r = http("HEAD", url, headers=headers, allow_redirects=False, timeout=30)
         size = r.headers.get("x-linked-size") or r.headers.get("X-Linked-Size")
         if not size and 300 <= r.status_code < 400:
@@ -521,7 +522,7 @@ dl(){ local i n
 dl '@MODEL_URL@' @MODEL_SIZE@ model.gguf
 dl '@MMPROJ_URL@' @MMPROJ_SIZE@ mmproj.gguf
 st loading "Loading the model"
-setsid nohup $S -m model.gguf --mmproj mmproj.gguf -ngl 999 -fit off -lv 4 -c @CTX_TOTAL@ --parallel @SLOTS@ --host 127.0.0.1 --port @PORT@ @ARGS@>server.log 2>&1 </dev/null & echo $!>server.pid
+setsid nohup $S -m model.gguf --mmproj mmproj.gguf -ngl 999 -fit off -lv 4 -c @CTX_TOTAL@ --parallel @SLOTS@ --host 127.0.0.1 --port @PORT@ @ARGS@ >server.log 2>&1 </dev/null & echo $!>server.pid
 st waiting "Waiting for the images"
 while [ ! -f ready ];do sleep 5;done
 st running "Captioning"
@@ -755,16 +756,6 @@ def records(data):
     return out
 
 
-def result_ids(data):
-    ids = set()
-    for line in data.splitlines():
-        try:
-            ids.add(str(json.loads(line)["id"]))
-        except (ValueError, KeyError, TypeError):
-            pass
-    return ids
-
-
 # --------------------------------------------------------------------------- run state (vast_runs.json)
 def runs_file():
     return config.APP_DIR / "vast_runs.json"
@@ -806,14 +797,17 @@ def load_runs():
 
 def save_run(run, tries=5, wait=0.3):
     """Add or replace the run (by run_id) in vast_runs.json: written to a file of its own name, then swapped in.
-    Retried while the file is locked; raises OSError when that does not pass."""
+    Retried while the file is locked; raises OSError when that does not pass. The other runs that are over for good
+    lose their image lists: nothing reads those again, and 20 runs of 5,000 images made a file of 20 MB that was
+    read at every start."""
     path = runs_file()
     path.parent.mkdir(parents=True, exist_ok=True)
     with _runs_lock:
         for attempt in range(tries):
             tmp = path.with_name(f"vast_runs.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
             try:
-                runs = [r for r in _read_runs() if r["run_id"] != run["run_id"]] + [run]
+                runs = [dict(r, ids={}, manifest=[]) if r.get("state") in ("closed", "forgotten") else r
+                        for r in _read_runs() if r["run_id"] != run["run_id"]] + [run]
                 with open(tmp, "w", encoding="utf-8") as f:
                     json.dump({"runs": runs}, f, indent=1, ensure_ascii=False)
                     f.flush()
@@ -840,6 +834,60 @@ def open_runs():
     return [r for r in load_runs() if r.get("state") not in ("closed", "kept", "forgotten")]
 
 
+class RunInUse(Exception):
+    """Another open window (or a second start) of this app is working on the run."""
+
+
+def lock_run(run_id):
+    """Hold vast_runs/<run>/run.lock while a window works on the run; the system frees it when the app ends or
+    crashes. Returns what unlock_run takes; None when no lock can be made here (that must never block a recovery).
+    Raises RunInUse only when it is really held."""
+    fd = None
+    try:
+        path = run_dir(run_id) / "run.lock"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT)
+    except OSError:  # a denied file is not a held lock
+        return None
+    try:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fd
+    except OSError as e:
+        os.close(fd)
+        if e.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK):
+            raise RunInUse(run_id) from None
+        return None
+
+
+def unlock_run(fd):
+    if fd is None:
+        return
+    try:
+        if os.name == "nt":  # at once: after a bare close Windows may take a moment
+            import msvcrt
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    except OSError:
+        pass
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+
+
+def run_in_use(run_id):
+    """True when another window works on this run right now (ask only for a run this window isn't working on)."""
+    try:
+        unlock_run(lock_run(run_id))
+    except RunInUse:
+        return True
+    return False
+
+
 def text_hash(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -850,11 +898,3 @@ def caption_fingerprint(img_path):
     from .model import read_caption
     text, exists = read_caption(img_path)
     return text_hash(text) if exists else None
-
-
-def caption_unchanged(img_path, stored):
-    """True when the caption file is still as it was when the run started."""
-    try:
-        return caption_fingerprint(img_path) == stored
-    except OSError:
-        return False

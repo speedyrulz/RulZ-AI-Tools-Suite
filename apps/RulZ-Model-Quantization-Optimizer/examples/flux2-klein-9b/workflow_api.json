@@ -1,0 +1,20 @@
+{
+  "1": { "class_type": "UNETLoader", "_meta": { "title": "Diffusion model (mqo swaps the file name)" },
+         "inputs": { "unet_name": "flux2klein/flux-2-klein-9b.safetensors", "weight_dtype": "default" } },
+  "2": { "class_type": "CLIPLoader", "_meta": { "title": "Text encoder" },
+         "inputs": { "clip_name": "qwen3-8b-heretic-v1.4_klein9b_int8_convrot.safetensors", "type": "flux2", "device": "default" } },
+  "3": { "class_type": "VAELoader", "_meta": { "title": "VAE" },
+         "inputs": { "vae_name": "flux2-vae_small.safetensors" } },
+  "4": { "class_type": "CLIPTextEncode", "_meta": { "title": "Prompt (mqo swaps the text)" },
+         "inputs": { "text": "a red fox in snow", "clip": ["2", 0] } },
+  "5": { "class_type": "ConditioningZeroOut", "inputs": { "conditioning": ["4", 0] } },
+  "6": { "class_type": "CFGGuider", "inputs": { "model": ["1", 0], "positive": ["4", 0], "negative": ["5", 0], "cfg": 1.0 } },
+  "7": { "class_type": "KSamplerSelect", "inputs": { "sampler_name": "euler" } },
+  "8": { "class_type": "BasicScheduler", "inputs": { "model": ["1", 0], "scheduler": "simple", "steps": 4, "denoise": 1.0 } },
+  "9": { "class_type": "RandomNoise", "inputs": { "noise_seed": 1 } },
+  "10": { "class_type": "EmptySD3LatentImage", "inputs": { "width": 1024, "height": 1024, "batch_size": 1 } },
+  "11": { "class_type": "SamplerCustomAdvanced",
+          "inputs": { "noise": ["9", 0], "guider": ["6", 0], "sampler": ["7", 0], "sigmas": ["8", 0], "latent_image": ["10", 0] } },
+  "12": { "class_type": "VAEDecode", "inputs": { "samples": ["11", 0], "vae": ["3", 0] } },
+  "13": { "class_type": "SaveImage", "inputs": { "images": ["12", 0], "filename_prefix": "mqo_klein" } }
+}

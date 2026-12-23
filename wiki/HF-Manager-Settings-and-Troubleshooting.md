@@ -1,0 +1,70 @@
+# Settings and Troubleshooting
+
+## Settings
+
+Your Hugging Face token and the app's other settings.
+
+<details>
+<summary>More details</summary>
+
+Click **Settings** at the top.
+
+| Section | What's there |
+| --- | --- |
+| Hugging Face access token | Paste a token and **Save & test**, **Test current token**, **Import from "hf auth login" / HF_TOKEN** (shown when such a token is found), **Remove saved token**. Shows where the token in use comes from, who you're signed in as, the token's permission and your organizations. Once saved, the token itself is never shown again: the box shows `Saved: hf_...abcd`. Paste a new one to replace it; **Save & test** with the box empty keeps the saved token and tests it. |
+| Downloads | The folder **To my download folder** saves into (default `Downloads\HuggingFace`), with buttons to pick it and to open it. Files go in `<folder>\<type>s\<owner>\<name>\…`. |
+| Appearance & behaviour | **Look**: Dark or Light (same as the sun / moon button). **Show hidden files** (names starting with `.`; on by default). **Show when repo files were last updated** (on by default; the dates appear a moment after the list, a few seconds for a big folder). **Rows per page** in the file list: 50, 100 (default), 250 or 0 for all. |
+| vast.ai | Not here: the vast.ai API key, your ssh key file and the attached instance are on the **vast.ai** page (see [Sending to vast.ai](HF-Manager-Sending-to-vast.ai)). They are saved in the same settings file. |
+| Server | **Port** (8765; 1024 to 65535) and **Listen on** (who can reach the app), then **Save**. Changes apply the next time you start it. Below are the app version and the settings file's location. |
+
+**Keep "Listen on" at "This computer only".** "Whole network" lets anyone on your network use the app, and with it
+your token.
+
+</details>
+
+## Where things are kept
+
+| What | Where |
+| --- | --- |
+| Settings and token (Windows) | `%APPDATA%\RulZ-HF-Manager\settings.json` |
+| Settings and token (WSL / Linux) | `~/.config/rulz-hf-manager/settings.json`, readable only by you |
+| ssh known-hosts files for vast.ai instances | `ssh` folder next to the settings file, one file per instance |
+| The program (launcher install) | `%LOCALAPPDATA%\Programs\RulZ AI Tools\RulZ Huggingface Manager` |
+
+To keep the settings somewhere else, set the environment variable `RULZ_HF_CONFIG_DIR` to a folder before starting the
+app. Windows and WSL keep separate settings, so add the token once in each. Downloads into the download folder include a
+small `.cache\huggingface` folder that lets the next download skip unchanged files.
+
+## Troubleshooting
+
+What the common error messages mean and what to do about them.
+
+<details>
+<summary>Show the problems and fixes</summary>
+
+| Problem | What to do |
+| --- | --- |
+| "Your token was rejected (401)" | The token was deleted or mistyped. Make a new one and **Save & test**. |
+| "Permission denied (403)" | The token is read-only, or has no access to that organization. Use a **Write** token. |
+| Signed in, but it stopped working after a few weeks | You were using the temporary login from `hf auth login`. Save a regular access token in Settings. |
+| "This repository is gated" | Accept the repo's terms on huggingface.co first. |
+| "Repository not found, or your token cannot access it" | Check the `owner/name`. For a private repo, the token must belong to an account that can see it. |
+| "… is too large to preview" | Previews stop at 5 MB. Download the file instead. |
+| "Rate limited by the Hub (429)" | Wait a minute and try again. |
+| A private repo isn't in My Hub | Check **Namespace** (your account or the organization), and that the token can see it. |
+| A vast.ai problem | See [Sending to vast.ai ▸ Troubleshooting](HF-Manager-Sending-to-vast.ai#troubleshooting). |
+| "This address is not allowed" | The app answers only to this computer's own names: open it as <http://localhost:8765> or <http://127.0.0.1:8765>. To use another name (a hosts-file alias, a reverse proxy, `tailscale serve`), start it with the environment variable `RULZ_HF_ALLOWED_HOSTS=name1,name2` (`*` turns the check off). With **Listen on: Whole network** there is no check. |
+| The token and settings are gone, and there is a `settings.json.broken-…` (or `settings.json.unread-…`) file | The settings file was damaged (or couldn't be read when the app started, for example while a virus scanner held it), so the app started with defaults and kept the old file under that name. Copy what you need back, or paste the token again. |
+| The browser didn't open | Open <http://localhost:8765> yourself. If port 8765 was taken by another program, the tray app does not start and an error box names the port: free it, or start the app with `--console`, which moves to the next free port and shows it in the console ("Port 8765 is busy, using … instead"). Starting the app again while it runs opens the running copy, on whichever of the next 30 ports it is (since 1.8.2). |
+| A listing, the history or the repo details stop with a "timed out" message | The Hub did not answer for 30 seconds (since 1.8.2; with the library's retries a listing can take up to about 3.5 minutes before it gives up). Check your connection and <https://status.huggingface.co>, then try again. Uploads and commits are never cut off this way. |
+| "N file(s) of M were not downloaded (first: …)" | Some files did not arrive or arrived with the wrong size. Download again; files that arrived complete are skipped. |
+| "Nothing was downloaded: N file(s) of M have names Windows cannot store" | A file name ends in a dot or a space, or contains `< > : " \| ? *`. Tick the other files and download those, or download the repo under WSL. |
+| The log says it is installing the libraries again at start | Since 1.8.2 each start checks the installed versions against `requirements.txt` and installs the right ones when an installed version is outside the bounds (for example an old NiceGUI). This happens once. |
+| Nothing happens in the page | The app was quit from its tray icon (or, in a console window, the window was closed). Launch it again. To see what happened, right-click the tray icon and choose **Open log** (the file is `logs\hf-manager.log` in the app's folder). For a live view, turn on **Show console window** in the launcher, or start the app with `start-windows.bat --console`. |
+| A huge upload through the browser is slow or fails | Use **Upload ▸ Files or folders from this computer**: it reads from disk instead. |
+| Under WSL, a Windows path isn't found | Paste it as is (`C:\Users\…`): it's converted to `/mnt/c/…` automatically. |
+
+Still stuck? [Open an issue](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/issues) with what you did and the
+message you got.
+
+</details>

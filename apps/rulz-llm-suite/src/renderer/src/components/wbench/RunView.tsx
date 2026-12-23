@@ -4,6 +4,8 @@ import { nextOutput, type BenchVote, type WritingBenchRun } from '@shared/writin
 import { pairToShow, pairView, runProgress } from '../../lib/wbenchRunner'
 import { useWbench } from '../../stores/wbench'
 import { Badge, Button, ProgressBar } from '../ui'
+import { wbenchJudgeItems } from '../../lib/judgeItems'
+import { JudgeBar } from '../judge/JudgeBar'
 import { Scoreboard } from './Scoreboard'
 import { VotePanel } from './VotePanel'
 
@@ -72,6 +74,7 @@ export function RunView({ run }: { run: WritingBenchRun }) {
     [pair, showPair, vote]
   )
   const onNext = useCallback(() => showPair(null), [showPair])
+  const judged = run.pairs.filter((x) => x.judge).length
 
   return (
     <div className="mx-auto max-w-5xl space-y-5 px-6 py-6">
@@ -121,8 +124,11 @@ export function RunView({ run }: { run: WritingBenchRun }) {
           </span>
         </div>
       )}
-      <div className="text-[12.5px] text-muted tabular-nums">
-        {p.voted} of {p.pairs} pairs voted{active ? ' so far' : ''}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="text-[12.5px] text-muted tabular-nums">
+          {p.voted} of {p.pairs} pairs voted{active ? ' so far' : ''}
+        </div>
+        {p.pairs > 0 && <JudgeBar source="wbench" sourceId={run.id} items={(again) => wbenchJudgeItems(run, again)} pairs={run.pairs} />}
       </div>
 
       {view ? (
@@ -142,17 +148,17 @@ export function RunView({ run }: { run: WritingBenchRun }) {
       <section>
         <div className="mb-2 flex items-center gap-3">
           <h2 className="text-[11px] font-semibold tracking-wide text-faint uppercase">Scoreboard</h2>
-          {!scoresOpen && p.voted > 0 && (
+          {!scoresOpen && (p.voted > 0 || judged > 0) && (
             <Button size="sm" variant="ghost" onClick={() => setShowScores((v) => !v)}>
               {showScores ? 'Hide scores' : 'Show scores'}
             </Button>
           )}
         </div>
-        {scoresOpen || (showScores && p.voted > 0) ? (
+        {scoresOpen || (showScores && (p.voted > 0 || judged > 0)) ? (
           <Scoreboard run={run} />
         ) : (
           <p className="text-[12.5px] text-faint">
-            {p.voted === 0 ? 'Scores appear after your first vote.' : 'Hidden while you vote, so the lead does not sway you. Show it any time, or finish the pairs.'}
+            {p.voted === 0 && judged === 0 ? 'Scores appear after your first vote (or the judge’s first verdict).' : 'Hidden while you vote, so the lead does not sway you. Show it any time, or finish the pairs.'}
           </p>
         )}
       </section>

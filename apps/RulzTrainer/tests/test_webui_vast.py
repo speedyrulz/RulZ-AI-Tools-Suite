@@ -476,12 +476,14 @@ def test_a_run_going_here_or_a_job_name_taken_here_does_not_block_a_send(monkeyp
     from rulztrainer.config import TrainConfig
 
     monkeypatch.setattr(webui, "_running", lambda: True)
-    monkeypatch.setattr(webui, "job_name_refusal", lambda cfg, busy=frozenset(): "Job name 'a' is taken here.")
+    # (a job name taken here is a note since 4.140.0, the run is numbered: no error, and nothing to say for a send)
+    monkeypatch.setattr(webui, "job_name_note", lambda cfg, busy=frozenset(), in_use=frozenset(): "Named a_001 here.")
     cfg = TrainConfig()
-    local = [t for k, t in webui.review_issues(cfg, None, None, 1) if k == "error"]
-    assert any("already running" in t for t in local) and any("taken here" in t for t in local)
-    remote = [t for k, t in webui.review_issues(cfg, None, None, 1, remote=True) if k == "error"]
-    assert not any("already running" in t for t in remote) and not any("taken here" in t for t in remote)
+    found = webui.review_issues(cfg, None, None, 1)
+    assert any("already running" in t for k, t in found if k == "error")
+    assert ("warning", "Named a_001 here.") in found and not any("a_001" in t for k, t in found if k == "error")
+    remote = [t for k, t in webui.review_issues(cfg, None, None, 1, remote=True)]
+    assert not any("already running" in t for t in remote) and not any("a_001" in t for t in remote)
 
 
 def test_the_wizard_follows_run_on():

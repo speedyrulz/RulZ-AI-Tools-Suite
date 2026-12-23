@@ -38,7 +38,7 @@ export function RentalPage() {
   return (
     <div className="mx-auto max-w-5xl space-y-5 p-8">
       <PageTitle title="Rental">
-        Rent one RTX 50 card on vast.ai for a few hours and use it as one more card in Studio. It costs money by the hour until you stop or destroy it.
+        Rent one RTX 50 card on vast.ai for a few hours and use it as one more card in RulZ Render. It costs money by the hour until you stop or destroy it.
       </PageTitle>
       {!loaded || !state ? (
         <p className="flex items-center gap-2 text-[13px] text-muted" role="status">

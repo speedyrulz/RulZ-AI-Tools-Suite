@@ -106,6 +106,40 @@ export function readDimensions(b: Uint8Array, format: ImageFormat): { width: num
   return width > 0 && height > 0 ? { width, height } : null
 }
 
+/**
+ * How a JPEG must be turned to stand upright, from its EXIF orientation tag: 1 (as it is) to 8. Phones store a portrait
+ * photo lying on its side with this tag. 1 when there is no tag or it can't be read.
+ */
+export function jpegOrientation(b: Uint8Array): number {
+  let i = 2
+  while (i + 4 <= b.length) {
+    // A tag comes before the picture data (0xDA) and always in a segment of its own.
+    if (b[i] !== 0xff || b[i + 1] === 0xda) return 1
+    if (b[i + 1] === 0xff) {
+      i++
+      continue
+    }
+    const size = u16be(b, i + 2)
+    const end = Math.min(b.length, i + 2 + size)
+    const tiff = i + 10
+    if (b[i + 1] === 0xe1 && tiff + 8 <= end && tag(b, i + 4) === 'Exif' && b[i + 8] === 0 && b[i + 9] === 0) {
+      const little = b[tiff] === 0x49
+      const u16 = (at: number): number => (little ? u16le(b, at) : u16be(b, at))
+      const u32 = (at: number): number => (little ? u16le(b, at) + u16le(b, at + 2) * 65536 : u32be(b, at))
+      const list = tiff + u32(tiff + 4)
+      if (list + 2 > end) return 1
+      for (let n = u16(list), at = list + 2; n > 0 && at + 12 <= end; n--, at += 12) {
+        if (u16(at) !== 0x0112) continue
+        const value = u16(at + 8)
+        return value >= 1 && value <= 8 ? value : 1
+      }
+      return 1
+    }
+    i += 2 + Math.max(2, size)
+  }
+  return 1
+}
+
 /** The size that fits inside maxSide on its long side, keeping the proportions. Never bigger than the picture. */
 export function fitInside(width: number, height: number, maxSide: number): { width: number; height: number } {
   const long = Math.max(width, height)

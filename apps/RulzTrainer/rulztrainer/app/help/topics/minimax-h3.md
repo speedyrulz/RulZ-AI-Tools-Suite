@@ -13,6 +13,9 @@ settings:
 - train_frames
 - train_video_mode
 - audio_loss_weight
+- audio_preservation_weight
+- audio_preservation_every
+- ffn_chunk_rows
 replaces:
 - MiniMax H3
 dropped:
@@ -40,6 +43,10 @@ Nothing fits one 16 GB card whole. Estimates, not measured:
 - one card with **block swap** (about 25 of the 50 blocks in pinned system RAM; 64 GB of RAM advised)
 
 The text encoder spreads over the GPUs and system RAM (*Text encoder device* auto). See [Block swap](topic:block-swap) and [Multi-GPU](topic:multi-gpu).
+
+Since 4.158.0 block swap takes about 4% more page-locked RAM than the swapped weights, not 57% more: an int8 H3 block's four layers each pinned on their own were rounded up to 604 MB for 385 MB of weights. The log line reports both.
+
+**Feed-forward chunk tokens** ([ffn_chunk_rows](setting:ffn_chunk_rows), experimental, 0 = off) runs each block's feed-forward that many tokens at a time (2048 is a start) and recomputes each piece in the backward, for less VRAM on long clips and large pictures at the cost of one more pass of the feed-forward. Not in compiled or block-swapped blocks. Not measured on a GPU. It works on P-H3-Image and MiniMax-H3-Image too.
 
 ## Training adapter and recipe
 
@@ -101,6 +108,10 @@ Recordings, clips and pictures can share a folder. Pictures plus recordings trai
 ### The weight
 
 [Audio loss weight](setting:audio_loss_weight) (default 1.0) sets how much sound counts: `loss = video + audio_loss_weight x audio`. At 0, an H3 clip trains on silence as before and recordings are left out.
+
+### Keeping the sound of a picture LoRA
+
+H3 has no audio-only layers, so a LoRA trained on pictures or silent clips changes layers that also make the sound of its videos. [Audio preservation weight](setting:audio_preservation_weight) (experimental, 0 = off; 0.1 is a start) adds a pass after each batch without sound: the model gets made-up sound at a random noise level on a short silent clip (56 frames) with the batch's captions, and its audio prediction is held to the one it makes there with the LoRA off. [Audio preservation every N steps](setting:audio_preservation_every) runs it less often. The step line shows it as `audio keep`. It costs two small extra forwards and one backward. Not with a full fine-tune or a parallel race. Ported from AkaneTendo25's musubi-tuner; not tested on the real weights.
 
 ### Hearing the samples
 

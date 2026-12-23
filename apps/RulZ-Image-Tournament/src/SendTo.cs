@@ -214,8 +214,9 @@ namespace RulZ.ImageTournament
             return b.Append('"').ToString();
         }
 
-        // The request's text (the contract's file format).
-        public static string RequestJson(string appId, string to, string kind, IList<string> paths, long at)
+        // The request's text (the contract's file format). `background`: this app runs with RULZ_BACKGROUND (a coding agent
+        // is testing it), so the app that gets the pictures starts minimized and does not come in front of the user's work.
+        public static string RequestJson(string appId, string to, string kind, IList<string> paths, long at, bool background = false)
         {
             var b = new StringBuilder();
             b.Append("{\"version\":1,\"from\":").Append(Quote(appId));
@@ -223,8 +224,9 @@ namespace RulZ.ImageTournament
             b.Append(",\"kind\":").Append(Quote(kind));
             b.Append(",\"paths\":[");
             for (int i = 0; i < paths.Count; i++) b.Append(i > 0 ? "," : "").Append(Quote(paths[i]));
-            b.Append("],\"at\":").Append(at.ToString(System.Globalization.CultureInfo.InvariantCulture)).Append('}');
-            return b.ToString();
+            b.Append("],\"at\":").Append(at.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            if (background) b.Append(",\"background\":true");
+            return b.Append('}').ToString();
         }
 
         // Epoch milliseconds, now.
@@ -282,7 +284,7 @@ namespace RulZ.ImageTournament
             string problem = RequestProblem(to, kind, paths);
             if (problem != null) throw new SendError("This cannot be sent: " + problem + ".");
             // UTF-8 without a byte order mark: Encoding.UTF8 would write one.
-            byte[] body = new UTF8Encoding(false).GetBytes(RequestJson(AppId, to, kind, paths, at));
+            byte[] body = new UTF8Encoding(false).GetBytes(RequestJson(AppId, to, kind, paths, at, BackgroundMode.IsOn()));
             if (body.Length > MaxBytes) throw new SendError("The request is too long to send.");
             string requests = Path.Combine(folder, "requests");
             if (!Directory.Exists(requests))

@@ -1,11 +1,12 @@
-// <userData>/queue.json: the queue's entries and its one setting. Written with tmp + rename, one write after the other.
+// <userData>/queue.json: the queue's entries and its one setting. Written with tmp + rename (retried while Windows holds the
+// file), one write after the other.
 // A file that is missing is an empty queue. A file that cannot be read as a queue is renamed to
 // queue.damaged-<time>.json (never deleted) and the queue starts empty. A file of a newer format version is not read and not
 // overwritten: the app says so and refuses to add jobs. Only a missing file (ENOENT) means "not there"; any other read error
 // is reported, never treated as empty.
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { readFile } from 'node:fs/promises'
 import { QUEUE_VERSION, type QueueFile } from '@shared/queue'
+import { renameWithRetry, writeFileAtomic } from '../win/retry'
 import { withoutBom } from './validate'
 
 export const NEWER_QUEUE_TEXT = 'The queue file was saved by a newer version of the app, so it is not read or changed. Update the app to use the queue.'
@@ -22,7 +23,6 @@ export interface QueueLoad {
 const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
 
 export class QueueStore {
-  private seq = 0
   private chain: Promise<void> = Promise.resolve()
   private locked = false
 
@@ -62,7 +62,7 @@ export class QueueStore {
   private async setAside(what: string): Promise<QueueLoad> {
     const name = this.file.replace(/\.json$/i, '') + `.damaged-${this.now()}.json`
     try {
-      await rename(this.file, name)
+      await renameWithRetry(this.file, name)
       return { file: null, notice: `${what}. It was kept as ${name} and the queue starts empty.`, locked: null }
     } catch (e) {
       // It could not be moved: leave it alone and do not write over it.
@@ -77,15 +77,7 @@ export class QueueStore {
     const text = `${JSON.stringify({ version: QUEUE_VERSION, app: 'RulZ Model Merger', stopOnFailure: body.stopOnFailure, entries: body.entries })}\n`
     const run = this.chain.then(async () => {
       if (this.locked) throw new Error('The queue file is not changed because it could not be read as a queue.')
-      await mkdir(dirname(this.file), { recursive: true })
-      const tmp = `${this.file}.${process.pid}.${++this.seq}.tmp`
-      try {
-        await writeFile(tmp, text, 'utf8')
-        await rename(tmp, this.file)
-      } catch (e) {
-        await unlink(tmp).catch(() => undefined)
-        throw e
-      }
+      await writeFileAtomic(this.file, text)
     })
     this.chain = run.then(
       () => undefined,

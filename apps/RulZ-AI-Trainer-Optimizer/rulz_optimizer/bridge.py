@@ -20,7 +20,7 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import _proc
+from . import _proc, runs, settings
 
 IS_WINDOWS = sys.platform.startswith("win")
 HELPER = Path(__file__).resolve().parent / "_trainer_helper.py"
@@ -67,7 +67,7 @@ def read_version(root: Path) -> str | None:
 
 
 def install_from(root: Path) -> TrainerInstall | None:
-    root = Path(root).expanduser().resolve()  # absolute: the helper runs with cwd=root and also gets root
+    root = settings.expand(root).resolve()  # absolute: the helper runs with cwd=root and also gets root
     if not is_trainer_root(root):
         return None
     py = venv_python(root)
@@ -158,13 +158,8 @@ def _comfy_json(inst: TrainerInstall, args: list[str]) -> dict:
     return _helper_json(inst, args, COMFY_TIMEOUT, "Copying took too long and was stopped.")
 
 
-def _helper_json(inst: TrainerInstall, args: list[str], timeout: int, slow: str) -> dict:
-    """Run a helper command that prints one JSON object and parse it ({"ok": False, "message"} on any trouble)."""
-    code, text = _run([str(inst.python), str(HELPER), *args], inst.root, timeout)
-    if code == -1:
-        return {"ok": False, "message": slow}
-    if code == -2:
-        return {"ok": False, "message": text or "Could not start the RulZ AI Trainer's Python."}
+def _last_answer(inst: TrainerInstall, text: str) -> dict:
+    """The last line of a helper's output that is a JSON object with "ok" (explained), else a "no usable answer" one."""
     for line in reversed(text.splitlines()):
         line = line.strip()
         if line.startswith("{"):
@@ -176,6 +171,16 @@ def _helper_json(inst: TrainerInstall, args: list[str], timeout: int, slow: str)
                 return _explained(inst, data)
     tail = text.strip().splitlines()[-1] if text.strip() else ""
     return _explained(inst, {"ok": False, "message": "The RulZ AI Trainer gave no usable answer." + (f" {tail}" if tail else "")})
+
+
+def _helper_json(inst: TrainerInstall, args: list[str], timeout: int, slow: str) -> dict:
+    """Run a helper command that prints one JSON object and parse it ({"ok": False, "message"} on any trouble)."""
+    code, text = _run([str(inst.python), str(HELPER), *args], inst.root, timeout)
+    if code == -1:
+        return {"ok": False, "message": slow}
+    if code == -2:
+        return {"ok": False, "message": text or "Could not start the RulZ AI Trainer's Python."}
+    return _last_answer(inst, text)
 
 
 def comfy_target(inst: TrainerInstall, src: Path, arch: str, filename: str) -> dict:
@@ -228,13 +233,8 @@ def _run_streaming(args: list[str], cwd: Path, timeout: float, env: dict, on_lin
     """Run args with its stdout read line by line. on_line(line) and cancel() are called from THIS thread, about every
     0.2 s. Returns (state, exit code, all stdout + stderr text); state is "done", "cancelled" or "timeout" (the whole
     process tree is killed for the last two). Raises OSError when the command cannot be started."""
-    kwargs: dict = {}
-    if IS_WINDOWS:
-        kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-    else:
-        kwargs["start_new_session"] = True
     proc = subprocess.Popen(args, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, **kwargs)
+                            stderr=subprocess.PIPE, **_proc.own_group(IS_WINDOWS))
     lines: queue.Queue = queue.Queue()
     err_chunks: list[bytes] = []
 
@@ -327,17 +327,7 @@ def dataset_check_run(inst: TrainerInstall, folder: Path | str, resolutions=None
         return {"ok": False, "cancelled": True, "message": DATACHECK_STOPPED}
     if state == "timeout":
         return {"ok": False, "timed_out": True, "message": DATACHECK_SLOW}
-    for line in reversed(text.splitlines()):
-        line = line.strip()
-        if line.startswith("{"):
-            try:
-                data = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(data, dict) and "ok" in data:
-                return _explained(inst, data)
-    tail = text.strip().splitlines()[-1] if text.strip() else ""
-    return _explained(inst, {"ok": False, "message": "The RulZ AI Trainer gave no usable answer." + (f" {tail}" if tail else "")})
+    return _last_answer(inst, text)
 
 
 # (trainer root) -> (cache key, the helper's answer); only ok answers are kept
@@ -452,21 +442,33 @@ def _recent(key: tuple, started_ns: int) -> bool:
 FLEET_EXIT = {1: "refused", 2: "timed out", 3: "unreachable (no instance reachable)", -1: "timed out"}
 
 
-def fleet_command(inst: TrainerInstall, cfg_path: Path, job: str, datasets: list[Path]) -> list[str]:
+def fleet_command(inst: TrainerInstall, cfg_path: Path, job: str, datasets: list[Path],
+                  upload_files: bool = False) -> list[str]:
     """rulz_fleet.py queue add ... --push FOLDER: the fleet copies the folders to the instance and points the
-    config's dataset paths at the copy."""
+    config's dataset paths at the copy. upload_files: also send the other files of this PC the config names; only after
+    the user saw their list (needs_upload_ok)."""
     cmd = [str(inst.python), str(inst.root / "scripts" / "vast" / "rulz_fleet.py"), "queue", "add",
            "--job", job, "--config", str(cfg_path), "--label", "RulZ AI Trainer Optimizer"]
     for folder in datasets:
         cmd += ["--push", str(folder)]
+    if upload_files:
+        cmd.append("--upload-local-files")
     return cmd
 
 
-def queue_vast(inst: TrainerInstall, cfg_path: Path, job: str, datasets: list[Path]) -> tuple[bool, str]:
+def needs_upload_ok(text: str) -> str | None:
+    """When the fleet tool refused because the config names other files of this PC (references in another folder, a
+    local model file): its list of them, to show and ask about. None for any other answer."""
+    m = re.search(r"would upload these from this computer[^\n]*\n(.*?)\n[^\n]*--upload-local-files", text or "", re.S)
+    return m.group(1).strip("\n") if m else None
+
+
+def queue_vast(inst: TrainerInstall, cfg_path: Path, job: str, datasets: list[Path],
+               upload_files: bool = False) -> tuple[bool, str]:
     script = inst.root / "scripts" / "vast" / "rulz_fleet.py"
     if not script.is_file():
         return False, f"{script} not found: this RulZ AI Trainer has no vast.ai fleet tool."
-    code, text = _run(fleet_command(inst, cfg_path, job, datasets), inst.root, VAST_TIMEOUT)
+    code, text = _run(fleet_command(inst, cfg_path, job, datasets, upload_files), inst.root, VAST_TIMEOUT)
     if code == 0:
         return True, f"{_summary(text)}\n{VAST_NOTE}"
     reason = FLEET_EXIT.get(code, f"failed (exit {code})")
@@ -475,18 +477,14 @@ def queue_vast(inst: TrainerInstall, cfg_path: Path, job: str, datasets: list[Pa
 
 def _summary(text: str) -> str:
     """The fleet tool prints JSON; show which runs it queued, else the raw text."""
-    try:
-        data = json.loads(text[text.index("{"):text.rindex("}") + 1])
+    try:  # the first object only: the list of sent files may follow it
+        data = json.JSONDecoder().raw_decode(text[text.index("{"):])[0]
         queued = ", ".join(str(q.get("job")) for q in data.get("queued", []))
         if queued:
             return f"Queued on vast.ai: {queued}."
     except (ValueError, AttributeError):
         pass
     return text or "Queued on vast.ai."
-
-
-def vast_home() -> Path:
-    return Path(os.environ.get("RULZ_VAST_HOME") or Path.home() / ".rulz_vast")
 
 
 def _dph(value) -> float | None:
@@ -501,7 +499,7 @@ def fleet_instances() -> list[dict]:
     """The instances the fleet knows (read-only, from ~/.rulz_vast/fleet/state.json): id, label, gpu, status, gone,
     enabled, dph (dollars per hour, None when unknown)."""
     try:
-        data = json.loads((vast_home() / "fleet" / "state.json").read_text(encoding="utf-8"))
+        data = json.loads((runs.vast_home() / "fleet" / "state.json").read_text(encoding="utf-8"))
         raw = data.get("instances", {})
     except (OSError, ValueError, AttributeError):
         return []
@@ -519,7 +517,9 @@ def fleet_instances() -> list[dict]:
 
 def webui_running(port: int = WEBUI_PORT) -> bool:
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=1.5):
+        # no proxy: a proxy set for this PC cannot reach (or answers for) 127.0.0.1
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(f"http://127.0.0.1:{port}/", timeout=1.5):
             return True
     except Exception:  # noqa: BLE001
         return False

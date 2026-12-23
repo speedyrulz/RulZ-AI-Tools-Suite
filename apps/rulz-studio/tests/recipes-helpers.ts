@@ -13,10 +13,11 @@ export const recipes = createRecipes(RECIPES_DIR)
 export const objectInfo = JSON.parse(readFileSync(join(FIXTURES_DIR, 'object_info.json'), 'utf8')) as Record<string, unknown>
 
 export const RECIPE_IDS = ['ideogram46-t2i', 'krea2-turbo-t2i', 'minimax-h3-image-t2i', 'moss-image-t2i', 'qwen21-t2i', 'qwen21-turbo-t2i']
-/** M4: the two video recipes (text, and one reference picture). */
-export const VIDEO_IDS = ['minimax-h3-video-r2v', 'minimax-h3-video-t2v']
+/** M4: the video recipes (text, one reference picture, and extending a clip). */
+export const VIDEO_IDS = ['minimax-h3-video-r2v', 'minimax-h3-video-t2v', 'minimax-h3-video-extend']
 export const GOLDEN_IDS = [...RECIPE_IDS, ...VIDEO_IDS]
 export const EXAMPLE_REF = `input:${'b'.repeat(64)}`
+export const EXAMPLE_CLIP = `clip:${'c'.repeat(64)}`
 export const GOLDEN_CASES = ['plain', 'loras', 'combined'] as const
 export type GoldenCase = (typeof GOLDEN_CASES)[number]
 
@@ -50,6 +51,7 @@ export function goldenSettings(recipe: Recipe, c: GoldenCase): JobSettings {
     if (has('length')) values.length = 90
   }
   if (has('image')) values.image = EXAMPLE_REF
+  if (has('clip')) values.clip = EXAMPLE_CLIP
   const loras: JobSettings['loras'] =
     c === 'loras'
       ? [

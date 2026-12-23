@@ -1,12 +1,12 @@
 """Two copies (M3 contract section 2): a whole model copy on each of two cards, every optimizer step's samples shared
 between them by measured speed, the replica's LoRA gradients added onto the primary's.
 
-    shares = assign_by_tokens(lengths, balancer.speeds())   # whole samples per card, by predicted time
+    shares, probed = balancer.assign(lengths)               # whole samples per card, by predicted time
     pool = CardPool(devices, is_oom=train.is_oom)           # one worker thread per card, the serial-pass rule
     outcomes = pool.run("grad", [CardJob(card, fn, keys), ...])   # every job finishes before an error surfaces
     reduce_grads_sum(primary_lora, [replica_lora])          # ADDED onto the primary (never averaged), then cleared
     copy_lora(primary_lora, replica_lora)                   # after AdamW: the replica trains on the new factors
-    balancer.observe(card, tokens, seconds); balancer.update(step)
+    balancer.took(samples per card); balancer.observe(card, tokens, seconds); balancer.update(step)
 
 The gradient contract (M0 contract section 3, proven in spikes/twocopies): N = the trained tokens of every sample of
 the step on every card, counted before any forward; each card backpropagates its summed loss / N; the replica's
@@ -52,6 +52,7 @@ READY_AFTER = 3  # speeds are first decided once every card has this many timed 
 REFRESH_EVERY = 25  # then recomputed every 25 steps
 HYSTERESIS = 0.05  # changed only when a card's speed moved more than 5% against the speeds in use
 MAX_RATIO = 4.0  # the fastest card is never given more than 4 x the slowest one's speed
+PROBE_WAIT_MAX = 400  # a card left without samples is timed again after REFRESH_EVERY steps, then after 2 x that ...
 
 
 # ------------------------------------------------------------------------------------------------ sharing a step
@@ -341,7 +342,15 @@ class Balancer:
     measured relative to the other cards (its speed / the others' mean speed, now against then): a slow-down of both
     cards alike moves no share and is not a change, and from equal speeds the first change comes when the two cards
     differ by more than 5%. The fastest card is never given more than MAX_RATIO x the slowest one's speed. `even`
-    keeps equal speeds (and still measures, for the status and the predicted seconds)."""
+    keeps equal speeds (and still measures, for the status and the predicted seconds).
+
+    With few samples a step the speeds in use can leave a card without any (two equal samples, a card under half as
+    fast): it is then never timed again, so a card that was slow for a moment would stay out for the rest of the run.
+    After REFRESH_EVERY such steps the card is probed: `assign` hands it the step's shortest sample, one step at a
+    time. A first timing no faster than the speeds in use ends the probe; a faster one goes on to READY_AFTER timings
+    and the speeds are recomputed at once. Every probe in a row doubles the wait for the next one (PROBE_WAIT_MAX at
+    most), so a card that really is slow costs a step now and then. The trainer calls `give_up` when the card runs out
+    of memory in a probe."""
 
     def __init__(self, n: int, mode: str = "auto", *, window: int = WINDOW, ready_after: int = READY_AFTER,
                  every: int = REFRESH_EVERY, hysteresis: float = HYSTERESIS, max_ratio: float = MAX_RATIO):
@@ -354,6 +363,69 @@ class Balancer:
         self.in_use: list[float] | None = None  # tokens/s per card once decided; None = equal
         self.checked_at: int | None = None  # step of the last recomputation
         self.decided_at: int | None = None  # step at which the speeds in use were set
+        self.idle = [0] * self.n  # steps in a row the speeds in use left the card without a sample
+        self.wait = [self.every] * self.n  # that many of them start a probe
+        self.tries = [0] * self.n  # steps of the probe under way
+        self.before: list[list] = [[] for _ in range(self.n)]  # the timings a probe set aside
+
+    def probing(self, card: int) -> bool:
+        return self.idle[card] >= self.wait[card]
+
+    def assign(self, lengths: list[int]) -> tuple[list[list[int]], list[int]]:
+        """(assign_by_tokens on the speeds in use, the cards that have their sample only because they are probed)."""
+        shares, probed = assign_by_tokens(lengths, self.speeds()), []
+        for k in range(self.n):
+            if not self.probing(k) or shares[k]:
+                continue
+            donor = max(range(self.n), key=lambda c: len(shares[c]))
+            if len(shares[donor]) > 1:
+                i = min(shares[donor], key=lambda j: (int(lengths[j]), j))
+                shares[donor].remove(i)
+                shares[k].append(i)
+                probed.append(k)
+        return shares, probed
+
+    def took(self, samples: list[int]) -> None:
+        """How many samples each card had in the step just run (before its timings are observed)."""
+        if sum(samples) < self.n:  # too few for every card: says nothing about the speeds
+            return
+        for k, count in enumerate(samples):
+            if self.probing(k):
+                self.tries[k] += 1 if count else 0
+            elif count:
+                self.idle[k], self.wait[k] = 0, self.every
+            else:
+                self.idle[k] += 1
+                if self.probing(k):
+                    self.before[k] = list(self.timings[k])
+                    self.timings[k].clear()  # the probe measures anew
+
+    def give_up(self, card: int, wait: int | None = None) -> None:
+        """End `card`'s probe; the next one comes after `wait` steps without samples (twice the last wait). The card
+        keeps READY_AFTER timings (the probe's, else those from before it), or `update` would not see the other cards
+        slow down until the next probe."""
+        mine = self.timings[card]
+        if not mine:
+            mine.extend(self.before[card])
+        while mine and len(mine) < self.ready_after:
+            mine.append(mine[-1])
+        self.idle[card] = self.tries[card] = 0
+        self.wait[card] = max(self.every, min(wait or 2 * self.wait[card], PROBE_WAIT_MAX))
+
+    def _end_probes(self) -> bool:
+        """End the probes that have their answer (or got no timing: passes that ran alone are not timed); True when
+        one says its card has become faster, so that the speeds are due."""
+        due = False
+        for k in range(self.n):
+            if not self.tries[k]:
+                continue
+            m = self.measured()
+            faster = None in m or (self.relative(m)[k] > self.relative(self.speeds())[k] * (1.0 + self.hysteresis))
+            enough = self.timed(k) >= self.ready_after
+            if enough or (self.timed(k) and not faster) or self.tries[k] >= 2 * self.ready_after:
+                due = due or (enough and faster)
+                self.give_up(k)
+        return due
 
     def observe(self, card: int, tokens: int, seconds: float) -> None:
         """One timed step of `card`: its input tokens and its seconds."""
@@ -389,9 +461,10 @@ class Balancer:
 
     def update(self, step: int) -> bool:
         """After step `step`: recompute when due (module docstring); True when the speeds in use changed."""
+        due = self._end_probes()
         if not self.ready():
             return False
-        if self.checked_at is not None and step - self.checked_at < self.every:
+        if not due and self.checked_at is not None and step - self.checked_at < self.every:
             return False
         self.checked_at = int(step)
         if self.mode == "even":

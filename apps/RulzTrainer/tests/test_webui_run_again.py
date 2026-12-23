@@ -39,9 +39,10 @@ def test_a_free_job_name_follows_the_queue_rule(tmp_path):
     (out / "alice").mkdir(parents=True)
     (out / "alice" / "alice.safetensors").write_bytes(b"x")  # an earlier run's output
     assert webui.free_job_name("bob", set(), out) == "bob"
-    assert webui.free_job_name("alice", set(), out) == "alice_2"
-    assert webui.free_job_name("bob", {"bob"}, out) == "bob_2"
-    assert webui.free_job_name("bob_s1", {"bob_s1", "bob_s1_2"}, out) == "bob_s1_3"
+    assert webui.free_job_name("alice", set(), out) == "alice_001"
+    assert webui.free_job_name("bob", {"bob"}, out) == "bob_001"
+    assert webui.free_job_name("bob_s1", {"bob_s1", "bob_s1_001"}, out) == "bob_s1_002"
+    assert webui.free_job_name("bob_001", {"bob_001"}, out) == "bob_002"  # (a numbered name counts on)
 
 
 def test_config_from_dict_drops_unknown_keys_and_reads_text_numbers():

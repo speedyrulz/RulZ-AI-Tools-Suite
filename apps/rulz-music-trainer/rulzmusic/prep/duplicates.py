@@ -24,7 +24,7 @@ from pathlib import Path
 
 import numpy as np
 
-from rulzmusic.prep.store import STORE_DIR, atomic_write, dataset_lock
+from rulzmusic.prep.store import STORE_DIR, atomic_write, dataset_lock, json_bytes, song_in_dataset
 
 # larger_clap_music (0.3.0) loads with its text and audio towers out of line (every text scored about 0 against
 # every song, in transformers 4.57 and 5.19 alike); this checkpoint lines them up and has less seed noise.
@@ -162,11 +162,12 @@ class ClapEmbedder:
 
 
 def _relative(dataset, audio) -> str:
-    return Path(audio).resolve().relative_to(Path(dataset).resolve()).as_posix()
+    root, song = song_in_dataset(dataset, audio)
+    return song.relative_to(root).as_posix()
 
 
 def _cache_path(dataset, rel: str) -> Path:
-    return Path(dataset) / STORE_DIR / "embeddings" / (hashlib.sha256(rel.encode("utf-8")).hexdigest() + ".npz")
+    return Path(dataset) / STORE_DIR / "embeddings" / (hashlib.sha256(rel.encode("utf-8", "surrogatepass")).hexdigest() + ".npz")
 
 
 def _read(path: Path, default):
@@ -178,7 +179,7 @@ def _read(path: Path, default):
 
 def _write(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write(path, json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8"))
+    atomic_write(path, json_bytes(data, indent=2, allow_nan=False))
 
 
 def _meta(rel: str, size: int, mtime_ns: int, model: str) -> str:
@@ -241,8 +242,7 @@ def find_pairs(embeddings: dict[str, np.ndarray], threshold: float, ref: np.ndar
 
 def file_identity(dataset, rel: str) -> list[int] | None:
     """[size, mtime_ns] of a song of the dataset, None when it is gone or outside the dataset."""
-    root = Path(dataset).resolve()
-    path = (root / rel).resolve()
+    root, path = song_in_dataset(dataset, Path(dataset).resolve() / rel)
     try:
         if not path.is_relative_to(root):
             return None

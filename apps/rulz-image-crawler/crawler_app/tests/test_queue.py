@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 import time
 
 from review_support import (
@@ -201,7 +202,7 @@ def test_a_model_that_is_down_leaves_the_item_waiting_with_a_note(tmp_path):
         r = c.post("/api/queue", json=_body(a))
         # the page checks the model before it queues: a down model is refused or the item waits
         if r.status_code == 200:
-            # it is tried again at every look, so it flickers between waiting and running: say so, then pause
+            # the model is looked at before an item is taken: it stays waiting, and the note says why
             wait_until(lambda: "model" in c.get("/api/queue").json()["note"].lower(), what="the note")
             c.post("/api/queue/pause")
             wait_until(lambda: _states(c) == ["waiting"], what="waiting again")
@@ -268,17 +269,27 @@ def test_a_manual_start_during_a_slow_queue_start_wins_and_the_queue_item_waits(
         c.post("/api/queue/pause")
         _add(c, _body(b))
         svc.gate = asyncio.Event()  # whatever runs stays running
-        svc.health_delay = 1.0  # the queue's start takes this long to pass its health check
+        # The queue asks for the model's health twice: before it claims the item, and in the start itself. That second
+        # check is held until the manual start is done, however slow this machine is.
+        release, held, health = asyncio.Event(), threading.Event(), svc.health
+
+        async def slow_start():
+            if svc.health_calls == 1 and not held.is_set():
+                held.set()
+                await release.wait()
+            return await health()
+
+        svc.health = slow_start
         c.post("/api/queue/resume")
-        wait_until(lambda: _states(c) == ["running"] and svc.health_calls >= 1, what="the item claimed, in its health check")
-        svc.health_delay = 0.0
+        wait_until(held.is_set, what="the queue's start, in its health check")
+        assert _states(c) == ["running"]
         manual = c.post("/api/runs", json=_body(a))  # a different search, started by hand
         assert manual.status_code == 200
-        time.sleep(1.5)  # the queue's own start has finished its check by now
-        runs = [r for r in c.get("/api/runs").json() if r["status"] not in ("done", "cancelled", "failed")]
-        assert len(runs) == 1  # only the manual one
-        assert svc.seen == []
+        c.portal.call(release.set)  # the queue's own start goes on, and finds the manual one
         wait_until(lambda: _states(c) == ["waiting"], what="the item back to waiting")
+        runs = [r for r in c.get("/api/runs").json() if r["status"] not in ("done", "cancelled", "failed")]
+        assert [r["id"] for r in runs] == [manual.json()["run_id"]]  # only the manual one
+        assert svc.seen == []
         c.portal.call(svc.gate.set)
         wait_until(lambda: _states(c) == ["done"], 60, "the queued search runs after the manual one")
 
@@ -289,14 +300,23 @@ def test_pausing_while_the_queue_is_starting_an_item_stops_it(tmp_path):
     with make_client(tmp_path, svc) as c:
         c.post("/api/queue/pause")
         _add(c, _body(b))
-        svc.health_delay = 1.0
+        # As in the test above: the start's own health check, the second one, is held until the pause is in.
+        release, held, health = asyncio.Event(), threading.Event(), svc.health
+
+        async def slow_start():
+            if svc.health_calls == 1 and not held.is_set():
+                held.set()
+                await release.wait()
+            return await health()
+
+        svc.health = slow_start
         c.post("/api/queue/resume")
-        wait_until(lambda: _states(c) == ["running"] and svc.health_calls >= 1, what="the item claimed, in its health check")
-        svc.health_delay = 0.0
+        wait_until(held.is_set, what="the queue's start, in its health check")
+        assert _states(c) == ["running"]
         c.post("/api/queue/pause")  # inside the window
-        time.sleep(1.5)
-        assert svc.seen == [] and not [r for r in c.get("/api/runs").json()]
+        c.portal.call(release.set)
         wait_until(lambda: _states(c) == ["waiting"], what="the item waiting again")
+        assert svc.seen == [] and not [r for r in c.get("/api/runs").json()]
         c.post("/api/queue/resume")
         wait_until(lambda: _states(c) == ["done"], 60)
 

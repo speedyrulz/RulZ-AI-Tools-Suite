@@ -6,6 +6,7 @@ import {
   ATTACHED_AUTO_STOP,
   DEFAULT_ENGINE_TAG,
   DEFAULT_REMOTE_SETTINGS,
+  NINFER_TAG,
   STOP_COUNTDOWN_SECONDS,
   isRemoteModelId,
   type AutoStop,
@@ -25,6 +26,7 @@ import {
 } from '@shared/remote'
 import { readJson, writeJsonAtomic } from '../util/jsonFile'
 import type { ProbeResult, RentalDirectory, RentalInfo, RentalOps, Secrets, SshRoute, TransferProgress } from './contract'
+import { SshError } from './ssh'
 import { VastApiError, cleanOfferFilter, num, type VastApiClient, type VastInstanceDetail } from './vastApi'
 
 const HOUR = 3_600_000
@@ -39,6 +41,10 @@ const NOT_STARTING_GRACE_MS = 60_000
 const STOP_IGNORED_MS = 2 * MINUTE
 const VETO_MS = 10 * MINUTE
 const FLAP_MS = 10 * MINUTE
+/** How much later a start must be than the recorded one to be another start. */
+const BOOT_SLACK_MS = 10_000
+/** How long a limit that is due waits for the first look at a rental that runs (again): it may have been restarted. */
+const FIRST_LOOK_MS = 5 * MINUTE
 const BUSY_PERCENT = 10
 const KEPT = 'it is to keep running.'
 const PROGRESS_EVERY_MS = 250
@@ -151,6 +157,14 @@ interface Rec {
   awaitingSince: number | null
   /** When it was last seen to leave a billing status; a short gap is not a new period. */
   leftBillingAt: number | null
+  /** The container start this period belongs to (`at` in this PC's time); null until a probe has told it. */
+  boot: { id: string; at: number } | null
+  /** Since when it runs without having been reached; null once a probe answered. */
+  unseenSince: number | null
+  /** Loaded from disk: when the app last saw it running. A container that started later was restarted. */
+  lastSeenRunning: number | null
+  /** A restart was taken on the instance's word alone; the next needs vast.ai to have shown it stop and run. */
+  restartTaken: boolean
   /** The price the rent was confirmed at, until the contract's own price has been compared with it. */
   agreedPrice: number | null
   /** Loaded from disk: the time the app was closed (ms), counted if the rental turns out to be still running. */
@@ -188,6 +202,7 @@ interface DiskRental {
   models: RentalModel[]
   agreedPrice: number | null
   destroySent: boolean
+  boot: Rec['boot']
 }
 
 interface DiskState {
@@ -254,6 +269,9 @@ function cleanDiskRental(raw: unknown): DiskRental | null {
       models.push({ modelId: x.modelId, state, bytesDone: 0, bytesTotal: 0, stage: '' })
     }
   }
+  const b = (r.boot && typeof r.boot === 'object' ? r.boot : {}) as Record<string, unknown>
+  const bootId = strOf(b.id, 80)
+  const bootAt = time(b.at)
   const pending = typeof r.pendingModelId === 'string' && r.pendingModelId.length <= 80 && isRemoteModelId(r.pendingModelId) ? r.pendingModelId : ''
   return {
     inst,
@@ -268,7 +286,8 @@ function cleanDiskRental(raw: unknown): DiskRental | null {
     agreedPrice: time(r.agreedPrice),
     destroySent: r.destroySent === true,
     pendingModelId: pending,
-    models
+    models,
+    boot: bootId && bootAt !== null ? { id: bootId, at: bootAt } : null
   }
 }
 
@@ -384,6 +403,9 @@ export class RentalManager implements RentalDirectory {
     rec.destroySent = r.destroySent
     rec.pendingModelId = r.pendingModelId
     rec.models = r.models
+    rec.boot = r.boot
+    rec.unseenSince = isBilling(r.rentalStatus) ? this.now() : null
+    rec.lastSeenRunning = r.rentalStatus === 'running' ? r.spentAt : null
     return rec
   }
 
@@ -416,6 +438,10 @@ export class RentalManager implements RentalDirectory {
       stopRequestedAt: null,
       awaitingSince: null,
       leftBillingAt: null,
+      boot: null,
+      unseenSince: null,
+      lastSeenRunning: null,
+      restartTaken: false,
       agreedPrice: null,
       gap: 0,
       destroySent: false,
@@ -449,7 +475,8 @@ export class RentalManager implements RentalDirectory {
         pendingModelId: r.pendingModelId,
         models: r.models.filter((m) => m.state !== 'none'),
         agreedPrice: r.agreedPrice,
-        destroySent: r.destroySent
+        destroySent: r.destroySent,
+        boot: r.boot
       }))
     }
   }
@@ -571,10 +598,8 @@ export class RentalManager implements RentalDirectory {
   }
 
   log(rentalId: number): string[] {
-    const rec = this.recs.get(rentalId)
-    if (!rec) return []
-    const lines = [...this.deps.ops.log(rentalId), ...rec.notes].map((l) => this.scrub(l))
-    return lines.slice(-MAX_LOG_LINES)
+    // Scrubbed again: a secret may have been saved after the line was written.
+    return (this.recs.get(rentalId)?.notes ?? []).map((l) => this.scrub(l))
   }
 
   // ---------- RentalDirectory ----------
@@ -665,7 +690,38 @@ export class RentalManager implements RentalDirectory {
     r.spent = (r.inst.dollarsPerHour * Math.max(0, now - at)) / HOUR
     r.spentAt = now
     r.lastUsedAt = null
+    r.boot = null
+    r.lastSeenRunning = null
     r.capAt = r.autoStop.capHours !== null ? at + r.autoStop.capHours * HOUR : null
+  }
+
+  /**
+   * A restart the app did not see (it was closed, or the status changed back quickly) begins a new period too: the
+   * instance gave itself fresh limits at that start, and the old ones would stop it. Only the instance can tell this
+   * from a rental that simply ran past its limit, which must still be stopped. One such answer is believed until vast.ai
+   * shows it stop and run again, so an instance cannot put its limit off for ever. Returns whether it was a restart.
+   */
+  private noteBoot(r: Rec, boot: ProbeResult['boot']): boolean {
+    if (!boot || r.rentalStatus !== 'running' || r.boot?.id === boot.id) return false
+    const at = this.now() - boot.ageSeconds * 1000
+    // Nothing recorded (saved by an older version, or not reached before): only a start after the limit, or after the app
+    // last saw it running, is surely new.
+    const after = r.boot ? r.boot.at + BOOT_SLACK_MS : Math.min(r.capAt ?? Infinity, r.lastSeenRunning !== null ? r.lastSeenRunning + MINUTE : Infinity)
+    const restarted = at > after && !r.restartTaken
+    if (restarted) {
+      r.restartTaken = true
+      const old = r.capAt
+      this.beginPeriod(r, at)
+      // Hours added with Extend still count.
+      if (r.capAt !== null && old !== null) r.capAt = Math.max(r.capAt, old)
+      r.countdown = null
+      this.note(r.inst.id, 'It was restarted: the time limit and the cost count from that start.')
+    }
+    if (restarted || !r.boot) {
+      r.boot = { id: boot.id, at }
+      this.save()
+    }
+    return restarted
   }
 
   private applyInstance(rec: Rec, d: VastInstanceDetail | VastInstance): void {
@@ -679,9 +735,12 @@ export class RentalManager implements RentalDirectory {
     rec.inst = { id, label: rec.origin === 'app' && rec.inst.label ? rec.inst.label : label, status, statusMessage, gpuName, numGpus, gpuRamMiB, dollarsPerHour: price, storageDollarsPerHour, diskGb, startedAt, image, ...(machineId ? { machineId } : {}) }
     if ('routes' in d) rec.routes = d.routes
     const now = this.now()
+    let stopDone = false
     if (rec.stopRequestedAt !== null) {
-      if (status === 'exited' || status === 'stopped') rec.stopRequestedAt = null
-      else if (status === 'running' && now - rec.stopRequestedAt > STOP_IGNORED_MS) {
+      if (status === 'exited' || status === 'stopped') {
+        rec.stopRequestedAt = null
+        stopDone = true
+      } else if (status === 'running' && now - rec.stopRequestedAt > STOP_IGNORED_MS) {
         rec.stopRequestedAt = null
         rec.error = 'It is still running although a stop was sent.'
       }
@@ -700,16 +759,28 @@ export class RentalManager implements RentalDirectory {
     if (next === 'running' && prev !== 'running') {
       rec.ssh = { state: 'unknown' }
       rec.nextProbeAt = 0
+      // Kept over a status that flaps, so the wait for the first look ends.
+      rec.unseenSince ??= now
+      rec.restartTaken = false
       rec.watchdog = { state: 'unknown' }
       if (rec.error.startsWith('vast.ai reports') || rec.error.startsWith('It is still running')) rec.error = ''
     }
     if (next !== 'running' && prev === 'running') this.leftRunning(rec)
-    if (isBilling(prev) && !isBilling(next)) rec.leftBillingAt = now
+    // The keepalive was dropped when it left running (or a stop was sent); uses that go on need it again.
+    if (next === 'running' && prev !== 'running') {
+      rec.counted = false
+      this.syncInUse(id, rec)
+    }
+    // A stop the app sent is a real one: running again after it is never a status that flapped.
+    if (isBilling(prev) && !isBilling(next)) rec.leftBillingAt = stopDone ? null : now
     if (isBilling(next) && !isBilling(prev) && rec.periodStart !== null && prev !== 'unknown') {
       // Started again elsewhere: a new period from now (vast's start_date is the contract's). A short gap is a status
       // that flapped: the limits go on as they were, so it neither gets a fresh cap nor loses hours that were added.
       const flap = rec.leftBillingAt !== null && now - rec.leftBillingAt < FLAP_MS
-      if (!flap) this.beginPeriod(rec, now)
+      if (!flap) {
+        this.beginPeriod(rec, now)
+        rec.unseenSince = now
+      }
     }
     if (rec.gap > 0 && next !== 'unknown') {
       // It can only have cost money all along if it is still the same running period.
@@ -758,13 +829,20 @@ export class RentalManager implements RentalDirectory {
     rec.armedByProbe = p.watchdog.armed
     rec.ssh = { state: 'ok' }
     rec.lastProbeAt = this.now()
+    rec.unseenSince = null
+    // A bring-up arms by itself right after this.
+    if (this.noteBoot(rec, p.boot) && !rec.bringingUp) this.rearm(rec)
     if (!rec.setup) {
-      rec.engine = { ...rec.engine, tag: this.tag(), state: p.engines.includes(this.tag()) ? 'ready' : 'none', stage: '' }
+      const tag = this.tag()
+      // A failed setup stays on the card with its reason until it is tried again or turns out to be there after all.
+      if (p.engines.includes(tag)) rec.engine = { state: 'ready', tag, stage: '' }
+      else if (rec.engine.state !== 'failed' || rec.engine.tag !== tag) rec.engine = { state: 'none', tag, stage: '' }
       const have = new Set(p.models)
-      rec.models = rec.models.filter((m) => m.state === 'working' || have.has(m.modelId))
+      const saved = new Set(this.deps.models.list().map((m) => m.id))
+      rec.models = rec.models.filter((m) => m.state === 'working' || have.has(m.modelId) || (m.state === 'failed' && saved.has(m.modelId)))
       for (const id of p.models) {
         const m = rec.models.find((x) => x.modelId === id)
-        if (m) m.state = 'ready'
+        if (m) Object.assign(m, { state: 'ready', error: undefined })
         else rec.models.push({ modelId: id, state: 'ready', bytesDone: 0, bytesTotal: 0, stage: '' })
       }
     }
@@ -1051,6 +1129,8 @@ export class RentalManager implements RentalDirectory {
     }
     const hit = list.find((i) => i.label === intent.label)
     if (!hit) return false
+    // Another search found it while this one waited: it is in use already and must not be replaced.
+    if (!this.intents.includes(intent) && this.recs.has(hit.id)) return true
     await this.adoptContract(intent, hit.id, hit)
     return true
   }
@@ -1091,6 +1171,8 @@ export class RentalManager implements RentalDirectory {
     const list = await this.deps.api.listInstances()
     const inst = list.find((i) => i.id === instanceId)
     if (!inst) throw new Error('That instance is not on your vast.ai account.')
+    // Taken into the list while this waited (a second click, or a lost rent that was found): keep that one.
+    if (this.recs.has(instanceId)) throw new Error('That instance is already in the list.')
     const rec = this.blankRec({ ...inst }, 'attached', { ...ATTACHED_AUTO_STOP })
     this.recs.set(instanceId, rec)
     this.applyInstance(rec, inst)
@@ -1241,6 +1323,8 @@ export class RentalManager implements RentalDirectory {
     // Idle time counts from when the idle stop was switched on, not from before anyone asked for it.
     if (next.enabled && !rec.autoStop.enabled) rec.lastUsedAt = this.now()
     rec.autoStop = next
+    // API and phone requests that run now may begin or stop to count.
+    this.syncInUse(rentalId, rec)
     if (capChanged) {
       // An attached instance may have been running for days: its limit counts from the moment it is switched on.
       const from = rec.origin === 'attached' ? this.now() : rec.periodStart
@@ -1348,6 +1432,17 @@ export class RentalManager implements RentalDirectory {
 
   // ---------- bring-up and setup ----------
 
+  private sshFailed(e: unknown): Rental['ssh'] {
+    return { state: 'failed', error: this.msg(e), ...(e instanceof SshError && e.kind === 'hostkey' ? { hostKeyChanged: true } : {}) }
+  }
+
+  /** Connects again now instead of at the next try (after its host key was forgotten). */
+  reconnect(rentalId: number): RemoteState {
+    const rec = this.rec(rentalId)
+    if (rec.rentalStatus === 'running' && rec.ssh.state === 'failed' && !rec.bringingUp) this.spawn(() => this.bringUp(rec))
+    return this.state()
+  }
+
   private async bringUp(rec: Rec): Promise<void> {
     const id = rec.inst.id
     rec.bringingUp = true
@@ -1357,7 +1452,7 @@ export class RentalManager implements RentalDirectory {
       try {
         this.applyProbe(rec, await this.deps.ops.probe(id))
       } catch (e) {
-        rec.ssh = { state: 'failed', error: this.msg(e) }
+        rec.ssh = this.sshFailed(e)
         rec.nextProbeAt = this.now() + PROBE_RETRY_MS
         this.emit()
         return
@@ -1417,8 +1512,21 @@ export class RentalManager implements RentalDirectory {
   private async runSetup(rec: Rec, def: RemoteModelDef | null, abort: AbortController): Promise<void> {
     const id = rec.inst.id
     const release = this.use(id, 'setup', 'window')
-    const tag = this.tag()
+    // A NInfer model needs the NInfer build (its own engine folder); its progress shows on the model's line, and the
+    // rental's engine line stays about llama.cpp.
+    const ninfer = def?.engine === 'ninfer'
+    const tag = ninfer ? NINFER_TAG : this.tag()
     let entry: RentalModel | null = null
+    const startEntry = (d: RemoteModelDef): RentalModel => {
+      const e = rec.models.find((m) => m.modelId === d.id) ?? null
+      if (!e) {
+        const made: RentalModel = { modelId: d.id, state: 'working', bytesDone: 0, bytesTotal: 0, stage: 'Starting' }
+        rec.models.push(made)
+        return made
+      }
+      Object.assign(e, { state: 'working', stage: 'Starting', error: undefined })
+      return e
+    }
     try {
       let probe: ProbeResult
       try {
@@ -1439,18 +1547,19 @@ export class RentalManager implements RentalDirectory {
           this.note(id, `Warning: ${text} Going on anyway.`)
         }
       } else if (missing === null) this.note(id, 'The size of the model files is not known, so free disk was not checked.')
-      if (!installed) {
+      if (!installed && ninfer && def) {
+        const e = (entry = startEntry(def))
+        e.stage = 'Installing NInfer'
+        this.emit()
+        await this.deps.ops.installEngine(id, tag, (p) => this.progress(rec, e, p), abort.signal)
+      } else if (!installed) {
         rec.engine = { state: 'working', tag, stage: 'Installing the engine' }
         this.emit()
         await this.deps.ops.installEngine(id, tag, (p) => this.progress(rec, null, p), abort.signal)
         rec.engine = { state: 'ready', tag, stage: '' }
       }
       if (def) {
-        entry = rec.models.find((m) => m.modelId === def.id) ?? null
-        if (!entry) {
-          entry = { modelId: def.id, state: 'working', bytesDone: 0, bytesTotal: 0, stage: 'Starting' }
-          rec.models.push(entry)
-        } else Object.assign(entry, { state: 'working', stage: 'Starting', error: undefined })
+        entry = startEntry(def)
         this.emit()
         await this.deps.ops.transferModel(id, def, (p) => this.progress(rec, entry, p), abort.signal)
         entry.state = 'ready'
@@ -1462,12 +1571,12 @@ export class RentalManager implements RentalDirectory {
     } catch (e) {
       const text = abort.signal.aborted ? 'Cancelled.' : this.msg(e)
       this.note(id, `Setup stopped: ${text}`)
-      if (rec.engine.state === 'working') rec.engine = { ...rec.engine, state: 'failed', stage: '', error: text }
+      if (rec.engine.state === 'working' || (!def && rec.engine.state !== 'ready')) rec.engine = { tag, state: 'failed', stage: '', error: text }
       if (def && !entry) {
         entry = rec.models.find((m) => m.modelId === def.id) ?? null
         if (!entry) rec.models.push((entry = { modelId: def.id, state: 'working', bytesDone: 0, bytesTotal: 0, stage: '' }))
       }
-      if (entry && entry.state === 'working') Object.assign(entry, { state: 'failed', stage: '', error: text })
+      if (entry && entry.state !== 'ready') Object.assign(entry, { state: 'failed', stage: '', error: text })
       // A failed setup is not retried by itself after a restart: the user sees the failure and decides.
       rec.pendingModelId = ''
     } finally {
@@ -1546,7 +1655,7 @@ export class RentalManager implements RentalDirectory {
             try {
               this.applyProbe(rec, await this.deps.ops.probe(id))
             } catch (e) {
-              rec.ssh = { state: 'failed', error: this.msg(e) }
+              rec.ssh = this.sshFailed(e)
             }
             this.emit()
           })
@@ -1568,6 +1677,8 @@ export class RentalManager implements RentalDirectory {
       return
     }
     if (now < rec.suppressUntil) return
+    // Not reached yet: the limits may be those of a start before this one. Bounded, so one that stays unreachable stops too.
+    if (rec.unseenSince !== null && now - rec.unseenSince < FIRST_LOOK_MS) return
     const capDue = a.capHours !== null && rec.capAt !== null && now >= rec.capAt
     const idleDue = a.enabled && counted === 0 && now >= (rec.lastUsedAt ?? rec.periodStart ?? now) + a.idleMinutes * MINUTE
     const at = now + STOP_COUNTDOWN_SECONDS * 1000

@@ -35,12 +35,23 @@ export interface MenuItem {
   disabled?: boolean
   /** A short line under the label (why it is off). */
   note?: string
+  /** The tooltip of the item (the path a name stands for). */
+  title?: string
   sep?: boolean
   download?: boolean
 }
 
+/**
+ * The rows a menu draws. An entry marked `sep` with no label is a dividing line; one with a label is a dividing line
+ * and then that item. (Until 4.142.0 such an item was drawn as the line alone, so an instance card's menu never showed
+ * "Favorite this machine" or "Remove from the Fleet".)
+ */
+export function menuRows(items: MenuItem[]): MenuItem[] {
+  return items.flatMap((it) => (it.sep && it.label ? [{ sep: true, label: '' }, { ...it, sep: false }] : [it]))
+}
+
 /** A button that opens a menu (ARIA menu pattern: arrows, Home/End, Escape returns focus to the button). */
-export function PopMenu(props: { label: string; icon: keyof typeof I; items: MenuItem[]; align?: 'left' | 'right'; small?: boolean; className?: string; /** A button with this text instead of the icon button. */ text?: string; /** The menu opens above its button. */ up?: boolean; /** Called when the menu is opened. */ onOpen?: () => void }) {
+export function PopMenu(props: { label: string; icon: keyof typeof I; items: MenuItem[]; align?: 'left' | 'right'; small?: boolean; className?: string; /** A button with this text instead of the icon button. */ text?: string; /** The menu opens above its button. */ up?: boolean; /** Called when the menu is opened. */ onOpen?: () => void; /** The button is off (it opens nothing). */ disabled?: boolean; /** The focus goes back to the button after an item was chosen. */ refocus?: boolean }) {
   const [open, setOpen] = useState(false)
   const root = useRef<HTMLDivElement>(null)
   const btn = useRef<HTMLButtonElement>(null)
@@ -87,7 +98,7 @@ export function PopMenu(props: { label: string; icon: keyof typeof I; items: Men
       }}
     >
       {props.text ? (
-        <button ref={btn} type="button" className="rz-btn rz-btn--secondary" aria-label={props.label} title={props.label} aria-haspopup="menu" aria-expanded={open} onClick={(e) => { e.stopPropagation(); if (!open) props.onOpen?.(); setOpen(!open) }}>
+        <button ref={btn} type="button" className={`rz-btn rz-btn--secondary${props.small ? ' rz-btn--sm' : ''}`} aria-label={props.label} title={props.label} aria-haspopup="menu" aria-expanded={open} disabled={props.disabled} onClick={(e) => { e.stopPropagation(); if (!open) props.onOpen?.(); setOpen(!open) }}>
           <Icon className="rz-icon" aria-hidden />{props.text}
         </button>
       ) : (
@@ -97,7 +108,7 @@ export function PopMenu(props: { label: string; icon: keyof typeof I; items: Men
       )}
       {open && (
         <div className={`rz-menu rz-popmenu${props.align === 'left' ? ' rz-popmenu--left' : ''}${props.up ? ' rz-popmenu--up' : ''}`} role="menu" aria-label={props.label} ref={menu}>
-          {props.items.map((it, n) => {
+          {menuRows(props.items).map((it, n) => {
             if (it.sep) return <div key={n} className="rz-menu__sep" role="separator" />
             const ItIcon = it.icon ? (I[it.icon] as typeof I.More) : null
             const cls = `rz-menu__item${it.danger ? ' rz-menu__item--danger' : ''}`
@@ -119,10 +130,11 @@ export function PopMenu(props: { label: string; icon: keyof typeof I; items: Men
               )
             }
             return (
-              <button key={n} type="button" className={cls} role="menuitem" tabIndex={-1} aria-disabled={it.disabled || undefined} onClick={() => {
+              <button key={n} type="button" className={cls} role="menuitem" tabIndex={-1} title={it.title} aria-disabled={it.disabled || undefined} onClick={() => {
                 if (it.disabled) return
                 setOpen(false)
                 it.onClick?.()
+                if (props.refocus) btn.current?.focus()
               }}>{inner}</button>
             )
           })}
@@ -132,7 +144,32 @@ export function PopMenu(props: { label: string; icon: keyof typeof I; items: Men
   )
 }
 
-const TABBABLE = 'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex]:not([tabindex="-1"])'
+/**
+ * A box that scrolls by itself (a wide table on a phone, a long summary). While it holds more than fits it is a Tab
+ * stop with a name, so the arrow keys can scroll it; while everything fits it is no stop at all.
+ */
+export function ScrollBox({ className, label = 'Table', pre, children }: { className: string; label?: string; pre?: boolean; children: ReactNode }) {
+  const el = useRef<HTMLElement | null>(null)
+  const [more, setMore] = useState(false)
+  useEffect(() => {
+    const box = el.current
+    if (!box) return
+    const read = () => setMore(box.scrollWidth > box.clientWidth + 1 || box.scrollHeight > box.clientHeight + 1)
+    read()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(read)
+    ro.observe(box)
+    if (box.firstElementChild) ro.observe(box.firstElementChild)
+    return () => ro.disconnect()
+  }, [])
+  const props = { className, tabIndex: more ? 0 : undefined, role: more ? 'region' : undefined, 'aria-label': more || pre ? label : undefined }
+  return pre
+    ? <pre ref={(e) => { el.current = e }} {...props}>{children}</pre>
+    : <div ref={(e) => { el.current = e }} {...props}>{children}</div>
+}
+
+// a player with its controls is a Tab stop too (the picture viewer's video): left out, Tab would turn round before it
+const TABBABLE = 'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, video[controls], audio[controls], [tabindex]:not([tabindex="-1"])'
 
 /** The open modals, the last one on top: only it handles Escape and Tab, and the page is inert for it alone. */
 const modalStack: { el: HTMLElement | null }[] = []

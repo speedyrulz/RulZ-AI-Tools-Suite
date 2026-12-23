@@ -29,6 +29,20 @@ export interface EnqueueFile {
   role: 'model' | 'mmproj' | 'draft'
   /** The choice it was asked for with. */
   group: string
+  /** An update of a file that is already there: the old file goes to the Recycle Bin once the new one is checked. */
+  replace?: boolean
+}
+
+/** What a finished download was: Discover keeps it to tell later whether the repository changed. */
+export interface FinishedFile {
+  repo: string
+  revision: string
+  path: string
+  /** Absolute. */
+  target: string
+  size: number
+  /** The Hub's sha256, set only when the file was checked against it. */
+  sha256: string | null
 }
 
 export interface DownloadDeps {
@@ -42,8 +56,8 @@ export interface DownloadDeps {
   /** Free bytes on the drive of `dir`; null = cannot be told (no check). */
   freeBytes?: (dir: string) => Promise<number | null>
   onChange: (list: DiscoverDownload[]) => void
-  /** A file was renamed into place. */
-  onDone?: (d: DiscoverDownload) => void
+  /** A file was renamed into place (or was already there). `file` is set only for a file this manager downloaded. */
+  onDone?: (d: DiscoverDownload, file?: FinishedFile) => void
   /** Parallel connections for one file (default 4). */
   connections?: number
   /** A file is split into several ranges only when every range holds at least this much (default 32 MiB). */
@@ -73,6 +87,7 @@ interface Item {
   target: string
   size: number
   sha256: string | null
+  replace: boolean
   state: DiscoverDownloadState
   error: string | null
   note: string | null
@@ -141,6 +156,14 @@ export async function resolveTarget(root: string, rel: string): Promise<string> 
   const abs = resolve(root, ...targetSegments(rel))
   await assertInsideModels(root, abs)
   return abs
+}
+
+const isStopped = (i: Item): boolean => i.state === 'paused' || i.state === 'failed'
+
+/** Whether a listed download and a request are for the same bytes: the same checksum, or the same place in the repository. */
+function sameContent(i: Item, f: EnqueueFile): boolean {
+  if (i.size !== f.size) return false
+  return i.sha256 && f.sha256 ? i.sha256 === f.sha256 : i.repo === f.repo && i.revision === f.revision && i.path === f.path
 }
 
 export function planChunks(size: number, connections: number, minChunk: number): Chunk[] {
@@ -305,7 +328,8 @@ export class DownloadManager {
   /**
    * Queues the files. Refuses the whole request, queueing nothing, when a target is outside the models folder, a
    * different file is already there, or the disk has too little room. A file that is already there with the right size
-   * is listed as done and not fetched again; a file that is already queued comes back as it is.
+   * is listed as done and not fetched again; a file that is already queued comes back as it is. A paused or failed
+   * download of another version of the file is dropped for the new one.
    */
   enqueue(files: EnqueueFile[]): Promise<DiscoverDownload[]> {
     // One request at a time, so two calls for the same target cannot both find it missing and queue it twice.
@@ -317,20 +341,24 @@ export class DownloadManager {
   private async enqueueNow(files: EnqueueFile[]): Promise<DiscoverDownload[]> {
     const root = this.deps.modelsDir()
     const key = (p: string): string => (process.platform === 'win32' ? p.toLowerCase() : p)
-    const planned: { f: EnqueueFile; target: string; existing: Item | null; onDisk: boolean }[] = []
+    const planned: { f: EnqueueFile; target: string; existing: Item | null; stale: Item | null; onDisk: boolean }[] = []
     for (const f of files) {
       if (!Number.isSafeInteger(f.size) || f.size < 0) throw new Error('The file size is not known.')
       const target = await resolveTarget(root, f.target)
-      const existing = this.items.find((i) => key(i.target) === key(target) && i.state !== 'done' && i.state !== 'cancelled') ?? null
+      const listed = this.items.find((i) => key(i.target) === key(target) && i.state !== 'done' && i.state !== 'cancelled') ?? null
+      const stale = listed && isStopped(listed) && !sameContent(listed, f) ? listed : null
+      const existing = stale ? null : listed
       let onDisk = false
       if (!existing) {
         const st = await fs.stat(target).catch(() => null)
-        if (st) {
+        if (st && f.replace) {
+          if (!st.isFile()) throw new Error(`"${f.target.split('/').pop()}" in the models folder is not a file.`)
+        } else if (st) {
           if (!st.isFile() || st.size !== f.size) throw new Error(`A different file named "${f.target.split('/').pop()}" is already in the models folder. Move or delete it first.`)
           onDisk = true
         }
       }
-      if (!planned.some((q) => key(q.target) === key(target))) planned.push({ f, target, existing, onDisk })
+      if (!planned.some((q) => key(q.target) === key(target))) planned.push({ f, target, existing, stale, onDisk })
     }
     const fresh = planned.filter((p) => !p.existing && !p.onDisk)
     if (fresh.length) {
@@ -345,9 +373,26 @@ export class DownloadManager {
     for (const p of planned) {
       if (p.existing) {
         // Asking again for a paused or failed download continues it.
-        if (p.existing.state === 'paused' || p.existing.state === 'failed') this.resume(p.existing.id)
+        if (isStopped(p.existing)) {
+          // The same bytes, maybe under a newer revision: fetch the rest from the one asked for.
+          p.existing.repo = p.f.repo
+          p.existing.revision = p.f.revision
+          p.existing.path = p.f.path
+          p.existing.sha256 ??= p.f.sha256
+          p.existing.replace ||= !!p.f.replace
+          this.resume(p.existing.id)
+        }
         out.push(this.view(p.existing))
         continue
+      }
+      if (p.stale) {
+        // Resumed by hand while the checks above ran.
+        if (!isStopped(p.stale) && p.stale.state !== 'cancelled') {
+          out.push(this.view(p.stale))
+          continue
+        }
+        await this.drop(p.stale)
+        this.items = this.items.filter((i) => i !== p.stale)
       }
       const name = p.f.path.slice(p.f.path.lastIndexOf('/') + 1)
       const item: Item = {
@@ -361,6 +406,7 @@ export class DownloadManager {
         target: p.target,
         size: p.f.size,
         sha256: p.f.sha256,
+        replace: !!p.f.replace,
         state: p.onDisk ? 'done' : 'queued',
         error: null,
         note: p.onDisk ? 'Already in the models folder.' : null,
@@ -415,11 +461,28 @@ export class DownloadManager {
       await this.current.promise
       return
     }
-    await this.discardPart(item)
+    // Marked before the Recycle Bin is asked, so the queue cannot start it meanwhile.
     item.state = 'cancelled'
     item.chunks = []
     this.save(true)
     this.touch(true)
+    // In line with new requests: one for the same file must not start on the partial file that is being moved.
+    const run = this.enqueuing.then(async () => {
+      // A request that was already under way may have listed the file anew: the partial file is that download's now.
+      const key = (t: string): string => (process.platform === 'win32' ? t.toLowerCase() : t)
+      if (this.items.some((i) => i !== item && key(i.target) === key(item.target) && i.state !== 'done' && i.state !== 'cancelled')) return
+      await this.discardPart(item)
+    })
+    this.enqueuing = run
+    await run
+    this.touch(true)
+  }
+
+  /** Forgets a stopped download with what it saved. */
+  private async drop(item: Item): Promise<void> {
+    item.state = 'cancelled'
+    item.chunks = []
+    await this.discardPart(item)
   }
 
   /** Removes finished and cancelled entries from the list. */
@@ -496,14 +559,18 @@ export class DownloadManager {
     }
     this.save(true)
     this.touch(true)
-    if (item.state === 'done') this.deps.onDone?.(this.view(item))
+    if (item.state === 'done') {
+      const file: FinishedFile = { repo: item.repo, revision: item.revision, path: item.path, target: item.target, size: item.size, sha256: item.verified ? item.sha256 : null }
+      this.deps.onDone?.(this.view(item), file)
+    }
   }
 
   /** Downloads, checks and renames. True = the file is in place; false = stopped by pause or cancel. Throws on failure. */
   private async transfer(item: Item, rt: Runtime): Promise<boolean> {
     const root = this.deps.modelsDir()
     await assertInsideModels(root, item.target)
-    const st = await fs.stat(item.target).catch(() => null)
+    // An update downloads beside the old file, whatever its size: the old one is replaced only after the check.
+    const st = item.replace ? null : await fs.stat(item.target).catch(() => null)
     if (st) {
       if (st.isFile() && st.size === item.size) {
         item.note = 'Already in the models folder.'
@@ -596,6 +663,15 @@ export class DownloadManager {
       }
       throw new Error(`${bad} ${where} and not added to your models. Try the download again.`)
     }
+    // An update: the old file goes to the Recycle Bin only now that the new one is checked. Windows refuses while a
+    // model server has the file open; the checked download is kept, so Resume finishes it after the model is unloaded.
+    if (item.replace && (await fs.stat(item.target).then(() => true, () => false))) {
+      try {
+        await this.deps.trash(item.target)
+      } catch {
+        throw new Error('The new version is downloaded and checked, but the old file could not be moved to the Recycle Bin. Unload the model, then resume.')
+      }
+    }
     // Never replace a file that appeared meanwhile: a hard link fails when the target exists, and the partial file is
     // removed only after it. Where links are not supported, check and rename instead.
     const appeared = 'A file with this name appeared in the models folder while downloading. The download is kept as a .part file next to it.'
@@ -606,7 +682,8 @@ export class DownloadManager {
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code
       if (code === 'EEXIST') throw new Error(appeared)
-      if (code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'EXDEV' && code !== 'ENOSYS' && code !== 'EOPNOTSUPP') throw err
+      if (code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'EXDEV' && code !== 'ENOSYS' && code !== 'EOPNOTSUPP' && code !== 'EISDIR') throw err
+      // EISDIR is Node's code for Windows' ERROR_INVALID_FUNCTION, which exFAT and FAT32 answer to a hard link.
       // No hard links here: claim the name with an exclusive empty file, then rename over our own placeholder.
       try {
         await (await fs.open(item.target, 'wx')).close()
@@ -800,6 +877,7 @@ export function cleanItem(raw: unknown): Item | null {
     target,
     size,
     sha256: sha,
+    replace: r.replace === true,
     state: state === 'failed' ? 'failed' : 'paused',
     error: state === 'failed' ? (str(r.error) ?? 'The download failed.') : null,
     note: null,

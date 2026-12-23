@@ -28,6 +28,11 @@ export const PROSE_ACTIONS: ActionDef[] = [
   { id: 'rewrite:custom', action: 'rewrite', variant: 'custom', label: 'Rewrite: your way', hint: 'Say what you want in the note.', needsSelection: true, needsNote: true }
 ]
 
+/** Whether an action's result is a text to put in the scene (it is then compared with the text it was made of). */
+export function isProseAction(action: NovelAction): boolean {
+  return PROSE_ACTIONS.some((a) => a.action === action)
+}
+
 export function findAction(id: string): ActionDef {
   return PROSE_ACTIONS.find((a) => a.id === id) ?? PROSE_ACTIONS[0]
 }

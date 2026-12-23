@@ -48,6 +48,7 @@ export function runHref(id: string, view: View = 'overview'): string {
 }
 
 export const RUNS_HREF = '/app/runs'
+export const DATASETS_HREF = '/app/datasets'
 
 /** One dataset's page (phase 5): "/app/datasets/<id>". An id never carries a path. */
 export const datasetHref = (id: string): string => `/app/datasets/${encodeURIComponent(id)}`

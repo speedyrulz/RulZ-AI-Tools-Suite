@@ -266,7 +266,6 @@ class Poller:
         self.waiting: list[dict] = []
         self.error = ''
         self.last_poll: float | None = None  # wall time
-        self.polls = 0
         self._bin: dict[str, tuple] = {}  # path -> ((size, mtime_ns), is a model)
 
     def _bin_model(self, path: str, size: int, mtime_ns: int) -> bool:
@@ -290,7 +289,6 @@ class Poller:
             self.error = 'The inbox folder cannot be read: %s' % (e.strerror or e)
             return False
         self.error = ''
-        self.polls += 1
         self.last_poll = wall
         lower = {n.lower() for n in names}
         watch: dict[str, tuple] = {}
@@ -709,6 +707,7 @@ def target_root(lib) -> tuple:
 
 
 _CACHE_LOCK = threading.Lock()
+_TENSOR_CACHE_MAX = 5000  # three booleans per file; far above what one inbox lists (each list asks for all of them)
 
 
 def _tensor_facts(lib, rec: dict) -> dict:
@@ -722,7 +721,7 @@ def _tensor_facts(lib, rec: dict) -> dict:
         return got
     got = headers.tensor_facts(rec['path'], rec['format'])  # outside the lock: it reads the file's header
     with _CACHE_LOCK:
-        if len(cache) > 200:
+        if len(cache) > _TENSOR_CACHE_MAX:
             cache.clear()
         cache[key] = got
     return got
@@ -763,11 +762,13 @@ def inbox_list(lib) -> list[dict]:
     root, poller = lib._inbox_root_obj, lib._inbox_poller
     if root is None or poller is None:
         return []
-    records, by_key = _records(lib)
+    records, _ = _records(lib)
     queued, current = lib._hash.queued_keys(), lib._hash.current_key()
+    wanted = {r['sha256'] for r in records if r['root_id'] == ROOT_ID and r['sha256']}
+    listings: dict = {}  # folder -> its entries (None: cannot be read), for this list only
     by_sha: dict[str, list] = {}
-    for r in records:
-        if r['root_id'] != ROOT_ID and r['sha256'] and r['hash_state'] == 'done':
+    for r in records if wanted else []:
+        if r['sha256'] in wanted and r['root_id'] != ROOT_ID and r['hash_state'] == 'done':
             by_sha.setdefault(r['sha256'], []).append(r)
     target, target_why = target_root(lib)
     out = []
@@ -780,7 +781,11 @@ def inbox_list(lib) -> list[dict]:
                 for o in by_sha.get(rec['sha256'], []) if done]
         kind, src = suggest_kind(lib, rec)
         try:
-            found, shared = fsops.side_files(rec['path'])
+            folder = os.path.dirname(rec['path'])
+            if folder not in listings:
+                listings[folder] = None
+                listings[folder] = fsops.FolderIndex(folder)
+            found, shared = fsops.side_files(rec['path'], listings[folder]) if listings[folder] is not None else ([], '')
             side = [os.path.basename(p) for p, _ in found]
         except fsops.OpError:
             side, shared = [], ''
@@ -838,15 +843,19 @@ def _model_file(info: dict) -> dict:
     return next((f for f in info.get('files') or [] if f.get('model')), (info.get('files') or [{}])[0])
 
 
-def _ready_row(lib, key: str) -> tuple:
-    """(row, '') or (None, why not)."""
+def _ready_row(lib, key: str, look=None) -> tuple:
+    """(row, '') or (None, why not). look (a Look): one listing of the folder for a whole plan; without it the folder
+    is looked at now."""
     row = lib._index.get(key or '')
     if row is None or row['root_id'] != ROOT_ID:
         return None, 'That file is not in the Downloads inbox any more.'
     poller = lib._inbox_poller
     if poller is None or not poller.is_ready(row['path'], row['size'], row['mtime']):
         return None, 'It is not a finished download right now: wait until it has been unchanged for a minute.'
-    why = poller.fresh_problem(row['path'])  # the poll can be 30 s old: look again now
+    if look is not None and not look.done:
+        look.done, look.value = True, poller.look()
+    # the poll can be 30 s old: look again now (a listing that failed is tried again, and refuses when it fails again)
+    why = poller.fresh_problem(row['path'], look.value if look is not None else None)
     if why:
         return None, why
     return row, ''
@@ -896,6 +905,7 @@ def plan(lib, items) -> tuple:
     used: dict[str, int] = {}
     total = 0
     any_cross = False
+    look = Look()  # one for the plan; run_moves looks again right before each move
     for it in items:
         key, rid, folder = str(it.get('key') or ''), str(it.get('root_id') or ''), str(it.get('folder') or '')
         row = lib._index.get(key)
@@ -907,7 +917,7 @@ def plan(lib, items) -> tuple:
             if key in seen_keys:
                 raise ValueError('This file is listed twice.')
             seen_keys.add(key)
-            row, why = _ready_row(lib, key)
+            row, why = _ready_row(lib, key, look)
             if why:
                 raise ValueError(why)
             if not row['header_ok']:
@@ -922,7 +932,7 @@ def plan(lib, items) -> tuple:
             why = _dest_problem(lib, rid)
             if why:
                 raise ValueError(why)
-            info = lib._plan('move', key=key, root_id=rid, folder=folder)
+            info = lib._plan('move', key=key, root_id=rid, folder=folder, look=look)
             tnorm = (info['dest'].side, _norm(info['target']) if info['dest'].side == 'win' else info['target'])
             if tnorm in targets:
                 raise ValueError('Another file of this list goes to the same name in that folder.')
@@ -964,11 +974,6 @@ def plan(lib, items) -> tuple:
     answer = {'items': out, 'included': len(entries), 'refused': len(out) - len(entries), 'total_bytes': total,
               'warnings': warnings, 'fingerprint': fingerprint(entries)}
     return answer, entries
-
-
-def plan_moves(lib, items) -> dict:
-    """The plan's answer only (Library.inbox_plan_moves)."""
-    return plan(lib, items)[0]
 
 
 def _file_sig(info: dict) -> list:
@@ -1125,7 +1130,8 @@ def run_moves(lib, bid: str, entries: list, refused: list | None = None) -> None
             _row, why = _ready_row(lib, item['key'])
             if not why:
                 try:
-                    info = lib._plan('move', key=item['key'], root_id=item['root_id'], folder=item['folder'])
+                    info = lib._plan('move', key=item['key'], root_id=item['root_id'], folder=item['folder'],
+                                     warnings=False)
                     why = _changed(e['info'], info, item, moved)
                 except (ValueError, OpFailed) as err:
                     code = getattr(err, 'code', '') or 'changed'

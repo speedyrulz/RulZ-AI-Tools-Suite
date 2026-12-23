@@ -1,16 +1,15 @@
 import { Gauge, Loader2, RefreshCw } from 'lucide-react'
 import { gridPageCount, type GridJob } from '@shared/grid'
 import { sameReference } from '@shared/scores'
+import { referenceCardsText } from '../../lib/twoGpu'
 import { PURE_A_NOTE, SCORE_HELP, choiceReference, jobText, lpipsAbsentText, referenceOptions, scoreAction, serverNote, NO_REFERENCE } from '../../lib/scores'
 import { gridIsActive } from '../../lib/grid'
 import { useApp } from '../../stores/app'
 import { useGrid } from '../../stores/grid'
 import { useScores } from '../../stores/scores'
-import { Button, CancelButton, Card, Field, StatusChip } from '../ui'
+import { Button, CancelButton, Card, Field, SELECT_CLASS, StatusChip } from '../ui'
+import { LpipsInstall } from './LpipsInstall'
 import { useShownEntry } from './ScoreLine'
-
-const SELECT_CLASS =
-  'h-9 w-full rounded-lg border border-border bg-panel px-3 text-[13px] focus:border-accent disabled:cursor-not-allowed disabled:opacity-45'
 
 /** "Compare with": pick a reference, score the images, see the progress. The numbers appear under the cells. */
 export function ScoreCard({ job }: { job: GridJob }) {
@@ -97,9 +96,11 @@ export function ScoreCard({ job }: { job: GridJob }) {
         <div className="mt-3 space-y-1 text-xs text-muted">
           <p>{SCORE_HELP}</p>
           {absent && <p>{absent}</p>}
+          {(entry.lpipsAbsent?.code === 'notInstalled' || entry.lpipsAbsent?.code === 'noWeights') && <LpipsInstall />}
           {note && <p>{note}</p>}
           {entry.notes.length > 0 && <p className="break-words">{entry.notes.join(' ')}</p>}
           {ref?.kind === 'pureA' && <p>Model A alone: {gridPageCount(job.request)} {gridPageCount(job.request) === 1 ? 'image' : 'images'}, one per page.</p>}
+          {ref?.kind === 'pureA' && referenceCardsText(entry.pureA ?? scores?.pureA) && <p>{referenceCardsText(entry.pureA ?? scores?.pureA)}</p>}
         </div>
       )}
     </Card>

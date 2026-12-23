@@ -48,3 +48,26 @@ def win(boxes):
     yield w
     w.servers.stop()
     w.deleteLater()
+
+
+@pytest.fixture(autouse=True)
+def _not_background(monkeypatch):
+    """Claude's shell sets RULZ_BACKGROUND=1; the app's window tests expect the normal show/raise."""
+    monkeypatch.delenv("RULZ_BACKGROUND", raising=False)
+
+def pytest_sessionfinish(session, exitstatus):
+    """Windows the tests left behind are closed and deleted while Qt still runs. Left to Python's own exit, their
+    teardown crashed the process after every test had passed (exit code 139), which would turn CI red."""
+    import sys
+    import threading
+
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    for w in QApplication.topLevelWidgets():
+        w.close()
+        w.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    QApplication.processEvents()
+    left = [t.name for t in threading.enumerate() if t is not threading.main_thread() and t.is_alive()]
+    if left:
+        print(f"\nthreads still running at the end: {left}", file=sys.stderr)

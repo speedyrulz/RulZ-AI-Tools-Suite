@@ -60,7 +60,9 @@ the Fit planner treat the training card as one card (the planner adds the helper
 
 The job dir (default `output_dir`) gets `config.yaml` (a copy of the run's config), `status.json`, `train.log`,
 `data_cache/` (the built dataset, rulzllm.data.cache), `checkpoints/step-N/`, `export/`, and with eval: `probes/`,
-`preference/` and, with a helper, `helper.json` and `helper.log`. A `STOP` file there ends
+`preference/` and, with a helper, `helper.json` and `helper.log`. `.run.lock` there is locked while a run or a resume is
+under way (rulzllm.runlock): a second trainer in the same folder is refused. `--check` and `--fit-check` do not take
+it. A `STOP` file there ends
 the run after the step under way: checkpoint, export, state `stopped`; Ctrl+C does the same. Before the first step
 (preparing, loading, calibrating, the step-0 held-out loss) a STOP or a Ctrl+C ends the run once that phase is done,
 state `stopped`, nothing saved; during the final export a Ctrl+C lets the export finish, then the state is `stopped`.
@@ -129,19 +131,21 @@ branch, tag or commit; none = the main branch) becomes the commit it points at t
 base, the weights (fetched by that commit), the recorded base identity and the export all use that one commit, even
 if the branch moves while the run goes on.
 
-Resume (`--resume`): the newest complete checkpoint. Refused before anything in the job dir changes when the training
-settings differ (training_hash; the changed keys are named), the base model's weights do (base_identity: config.json,
-the shards' sha256 or the hub commit; the changed files are named), the device kind (cuda / cpu) or load dtype does,
-or the data does (fingerprint). A hub repo resumes on exactly the commit the checkpoint recorded, wherever its branch
-points now (check_resume_base; refused for another repo, a model.revision naming another commit, or that commit not on
-disk and not fetchable). `model.revision` is outside training_hash. The memory placement settings (memory.block_swap,
-keep_blocks, activation_offload, tile_mlp, vram_limit_gb) are outside training_hash, so a resume may change them
-(after an out-of-memory stop, for one); memory.loss and ce_chunk are not. The whole `gpus` section is outside
-training_hash too: a resume may change the mode or the cards (two copies resumed on one card, or the other way round).
-It restores the LoRA (two copies: into the primary, then copied to the replica), AdamW, the schedule, every random
-generator, the kept-layer counts (see 3.) and, on the same cards, the balancer's speeds, and continues at the next step
-of the same epoch's plan: on the CPU in fp32 a resumed one-card run is bit-identical to an uninterrupted one. A fresh
-run in a job dir that already has checkpoints is refused (the two runs' checkpoints would mix).
+Resume (`--resume`): the newest complete checkpoint that can be read (a damaged newer one, after a power loss for
+example, is moved aside as `damaged-step-N`; one whose rename into place failed at the save is moved there now). Probes
+and pairs that checkpoint was due and does not have yet are made first. Refused before anything in the job dir changes
+when the training settings differ (training_hash; the changed keys are named), the base model's weights do
+(base_identity: config.json, the shards' sha256 or the hub commit; the changed files are named), the device kind (cuda
+/ cpu) or load dtype does, or the data does (fingerprint). A hub repo resumes on exactly the commit the checkpoint
+recorded, wherever its branch points now (check_resume_base; refused for another repo, a model.revision naming another
+commit, or that commit not on disk and not fetchable). `model.revision` is outside training_hash. The memory placement
+settings (memory.block_swap, keep_blocks, activation_offload, tile_mlp, vram_limit_gb) are outside training_hash, so a
+resume may change them (after an out-of-memory stop, for one); memory.loss and ce_chunk are not. The whole `gpus`
+section is outside training_hash too: a resume may change the mode or the cards (two copies resumed on one card, or the
+other way round). It restores the LoRA (two copies: into the primary, then copied to the replica), AdamW, the schedule,
+every random generator, the kept-layer counts (see 3.) and, on the same cards, the balancer's speeds, and continues at
+the next step of the same epoch's plan: on the CPU in fp32 a resumed one-card run is bit-identical to an uninterrupted
+one. A fresh run in a job dir that already has checkpoints is refused (the two runs' checkpoints would mix).
 """
 from __future__ import annotations
 
@@ -178,7 +182,8 @@ from . import checkpoint as ckptio
 from . import config as rcfg
 from . import evals, prepare
 from .multi import twocopies as tcopies
-from .status import FINAL_STATES, STOP_NAME, StatusWriter, rel_path, stop_requested
+from .runlock import RunLock
+from .status import FINAL_STATES, STATUS_NAME, STOP_NAME, StatusWriter, rel_path, stop_requested
 
 log = logging.getLogger("rulzllm")
 
@@ -490,8 +495,15 @@ def _training_key(key: str) -> bool:
 
 def config_changes(saved: dict, cfg) -> list[str]:
     """'key: old -> new' for every training-relevant key of `cfg` that differs from `saved` (a checkpoint's config)."""
-    now = _flatten(json.loads(json.dumps(rcfg.to_dict(cfg), default=str)))
-    then = _flatten(saved or {})
+    def flat(d: dict) -> dict:
+        out = _flatten(d)
+        if isinstance(out.get("data.sources"), list):  # only the kinds count, as in training_hash: a file may move
+            out["data.sources"] = [{"kind": s.get("kind") if isinstance(s, dict) else None}
+                                   for s in out["data.sources"]]
+        return out
+
+    now = flat(json.loads(json.dumps(rcfg.to_dict(cfg), default=str)))
+    then = flat(rcfg.normalised(saved) or saved or {})  # (read as `cfg` was: "1e-4" is 0.0001)
     missing = object()
 
     def show(v) -> str:
@@ -514,7 +526,7 @@ def resolve_model(cfg_model, revision: str | None = None):
     becomes the commit it points at now, and the returned config pins that commit, so the tokenizer, the prepared base,
     the weights and the recorded base identity are all of one commit even if the branch moves during the run. A local
     folder is returned as it is."""
-    from rulzllm.model.load import resolve_source
+    from rulzllm.source import resolve_source
 
     asked = revision if revision is not None else getattr(cfg_model, "revision", None)
     src = resolve_source(cfg_model.path, weights=False, revision=asked)
@@ -531,7 +543,7 @@ def load_tokenizer(cfg_model, src=None):
     snapshot; never the weights), or of an already resolved Source (resolve_model)."""
     from transformers import AutoTokenizer
 
-    from rulzllm.model.load import resolve_source
+    from rulzllm.source import resolve_source
 
     if src is None:
         src = resolve_source(cfg_model.path, weights=False, revision=getattr(cfg_model, "revision", None))
@@ -593,10 +605,10 @@ def base_identity(cfg_model, src=None, *, pinned=_UNSET) -> dict:
     resolved, `src`; the model.revision the user asked for is recorded as `pinned` and not compared), or a local
     folder's safetensors shards by name, size and sha256. A shard's sha256 is taken from the prepared base's manifest
     when its size and modification time still match the ones hashed there (the prepared base's own rule), else
-    computed now (once per run: an 8B's bf16 shards take a minute or so). Without `src` model.path is resolved
+    computed now (once per run: several shards at a time). Without `src` model.path is resolved
     here."""
     from rulzllm.model import prepared
-    from rulzllm.model.load import resolve_source
+    from rulzllm.source import resolve_source
 
     if pinned is _UNSET:
         pinned = getattr(cfg_model, "revision", None)
@@ -609,12 +621,15 @@ def base_identity(cfg_model, src=None, *, pinned=_UNSET) -> dict:
         out.update(repo=ident.get("repo"), revision=ident.get("revision"), pinned=pinned)
         return out
     known = _prepared_shard_hashes(cfg_model, src)
-    shards = {}
+    shards, unknown = {}, []
     for name, e in ident.get("shards", {}).items():
         k = known.get(name) or {}
         same_file = (k.get("size"), k.get("mtime_ns")) == (e["size"], e["mtime_ns"]) and k.get("sha256")
-        sha = k["sha256"] if same_file else prepared.sha256_file(src.path / name)
-        shards[name] = {"size": e["size"], "sha256": sha}
+        shards[name] = {"size": e["size"], "sha256": k["sha256"] if same_file else None}
+        if not same_file:
+            unknown.append(name)
+    for name, sha in zip(unknown, prepared.sha256_files(src.path / name for name in unknown)):
+        shards[name]["sha256"] = sha
     out["shards"] = shards
     return out
 
@@ -948,6 +963,7 @@ class Trainer:
         self.calibration: dict | None = None
         self.saved_step: int | None = None
         self.resumed_from: int | None = None
+        self.resume_state: dict | None = None  # the checkpoint's trainer_state.json, until restore() has loaded it
         self.tokens_seen = 0
         self.trained_tokens = 0
         self.peak_allocated = 0
@@ -1011,7 +1027,7 @@ class Trainer:
         if build.report.get("cache"):  # hit | miss | off (rulzllm.data.cache); absent for a build passed in
             summ["cache"] = build.report["cache"]
         st.update(force=True, data=summ, train_samples=len(build.train), held_out_samples=len(build.held_out),
-                  held_out=[])
+                  held_out=[list(x) for x in (self.resume_state or {}).get("held_out") or []])
         tot = summ["totals"]
         log.info("Data: %s rows read, %s kept, %s refused, %s cut, %s dropped; %d train / %d held out samples, %s "
                  "trained tokens (fingerprint %s, cache %s)", tot.get("read"), tot.get("kept"),
@@ -1417,15 +1433,12 @@ class Trainer:
                 log.info("Balance: the speeds in use at step %s are kept (%s)", g.get("decided_at"),
                          "equal" if g.get("speeds") is None else ", ".join(f"{s:.0f}" for s in g["speeds"]) + " tok/s")
         self.saved_step = self.step
+        self.resume_state = None
         ckptio.restore_rng(ckpt)
         st = self.status
         if self.losses:  # the status file's loss history continues where the stopped run's ended
             last_lr = state.get("lr") or self.optimizer.param_groups[0]["lr"]
-            for s, loss in self.losses:
-                st.step(int(s), float(loss), float(last_lr))
-            if hasattr(st, "_dts"):  # replayed steps took no time: they must not count into the ETA
-                st._dts.clear()
-                st._last_step_time = None
+            st.set_history(self.losses, float(last_lr))
         st.update(force=True, resumed_from=self.step, held_out=list(self.held_out),
                   held_out_errors=list(self.held_out_errors), kept_blocks=kept, kept_source=self.kept_source,
                   calibration=self.calibration, epoch=self.epoch_progress(), checkpoints=self._checkpoint_list(),
@@ -1780,15 +1793,16 @@ class Trainer:
 
     def backward_copies(self, samples) -> tuple[float, int, list[dict]]:
         """Forward and backward of one step's samples on the copies (M0 contract section 3): N over every sample,
-        counted before any forward; the samples shared by assign_by_tokens on the balancer's speeds (a card may get
-        none); each card runs its share with the step-wide N in its worker thread (CardPool, the serial-pass rule);
+        counted before any forward; the samples shared by the balancer (Balancer.assign, on its speeds; a card may
+        get none); each card runs its share with the step-wide N in its worker thread (CardPool, the serial-pass rule);
         once both are done the replica's gradients are ADDED onto the primary's (out of memory there: the
         primary's). Returns (sum of every card's summed losses, N, a row per card: samples, tokens, seconds,
         predicted, waited, alone). A card's wait is the pass's wall time less its own seconds: with a pass run alone
         by the serial-pass rule, the whole of the other card's pass."""
         n_step = sum(int(s.n_trained) for s in samples)
         lengths = [len(s.input_ids) for s in samples]
-        shares = tcopies.assign_by_tokens(lengths, self.balancer.speeds())
+        shares, probed = self.balancer.assign(lengths)
+        snap = ckptio.rng_state() if probed else None
         tile = int(self.cfg.memory.tile_mlp or 0)
         jobs = []
         for pos, idx in enumerate(shares):
@@ -1798,6 +1812,17 @@ class Trainer:
                                             tcopies.samples_keys(mine, tile, fine=bool(self.fine_shapes))))
         outcomes = self.pool.run("grad", jobs)
         wall = self.pool.last_wall
+        oom = [o.card for o in outcomes if o.oom is not None]
+        if oom and set(oom) <= set(probed) and all(o.error is None for o in outcomes):
+            # only a card that the balancer was timing again (no sample was due to it) ran out: that must cost the run
+            # neither its kept layers nor its life, so the pass runs again without it
+            log.warning("Out of GPU memory on %s while its speed was measured again: the step goes on without it",
+                        ", ".join(self.cards[p].label() for p in oom))
+            for p in oom:
+                self.balancer.give_up(p, wait=tcopies.PROBE_WAIT_MAX)
+            self._free_after_oom()
+            ckptio.set_rng_state(snap)
+            return self.backward_copies(samples)
         self._raise_failed(outcomes)
         self._primary_oom(lambda: tcopies.reduce_grads_sum(self.lora, [c.lora for c in self.copies[1:]]))
         got = {o.card: o for o in outcomes}
@@ -2340,6 +2365,22 @@ class Trainer:
             self.phase = "evaluating the base model"
             self.run_eval("base model", lambda: (ev.run_probes(0), ev.run_preference(0)))
 
+    def step_events(self) -> tuple[bool, bool, bool]:
+        """What the step just done is due: (it is the last one, a held-out loss, a checkpoint)."""
+        eval_every, save_every = int(self.cfg.train.eval_every or 0), int(self.cfg.train.save_every or 0)
+        final = self.step >= self.total
+        return (final, bool(final or (eval_every and self.step % eval_every == 0)),
+                bool(final or (save_every and self.step % save_every == 0)))
+
+    def eval_resumed(self) -> None:
+        """On a resume: the probes and pairs the checkpoint's step was due and does not have, because the run was
+        ended (killed, aborted) during them. Not those of a checkpoint a STOP saved off the grid: a STOP does not wait
+        for probes."""
+        final, held_event, saved = self.step_events()
+        if self.evaluator is not None:  # (Train + helper: the helper catches up by itself)
+            self.phase = f"evaluating step {self.step}"
+            self.eval_after_step(final=final, held_event=held_event, saved=saved)
+
     def eval_after_step(self, *, final: bool, held_event: bool, saved: bool) -> None:
         """After a step (and its held-out loss and checkpoint). Train + helper: look at the helper (a crash is logged
         and recorded; the run goes on) and mirror its files into status.json. Otherwise, on the card between steps:
@@ -2360,6 +2401,9 @@ class Trainer:
         probes_now = ev.has_probes and saved and evals.probes.probes_due(
             self.step, save_every=int(self.cfg.train.save_every or 0), probe_every=int(self.cfg.eval.probe_every),
             total=self.total)
+        # a step evaluated before (a resume) is not done again
+        pairs_now = pairs_now and not ev.preference_done(self.step)
+        probes_now = probes_now and not ev.probes_done(self.step)
         if not (pairs_now or probes_now):
             return
         step = self.step
@@ -2450,8 +2494,7 @@ class Trainer:
 
     def train(self) -> str:
         """Steps until the plan's end ("done") or a STOP / Ctrl+C ("stopped")."""
-        cfg, st = self.cfg, self.status
-        eval_every, save_every = int(cfg.train.eval_every or 0), int(cfg.train.save_every or 0)
+        st = self.status
         cuda = self.device.type == "cuda"
         st.set_state("training", kept_blocks=self.card_kept(0), kept_source=self.kept_source)
         while self.step < self.total:
@@ -2479,7 +2522,7 @@ class Trainer:
             rows = self._record_cards(res, samples, cuda)
             fields.update(cards=self.card_rows(), **self.balance_status())
             st.data.update(fields)
-            st.step(self.step, res.loss, res.lr)
+            st.step(self.step, res.loss, res.lr, seconds=res.seconds)
             log.info("step %d/%d  epoch %.2f  loss %.4f  lr %.3e  grad %.3f  %d tok (%d trained)  %.1f tok/s%s%s",
                      self.step, self.total, fields["epoch"], res.loss, res.lr, res.grad_norm or 0.0, res.tokens,
                      res.n_trained, tps or 0.0,
@@ -2487,11 +2530,9 @@ class Trainer:
                      if cuda else "", self._cards_log(rows))
             if self.on_step is not None:
                 self.on_step(self, self.step)
-            final = self.step >= self.total
-            held_event = bool(final or (eval_every and self.step % eval_every == 0))
+            final, held_event, saved = self.step_events()
             if held_event:
                 self.evaluate()
-            saved = bool(final or (save_every and self.step % save_every == 0))
             if saved:
                 self.save()
             self.eval_after_step(final=final, held_event=held_event, saved=saved)
@@ -2519,6 +2560,7 @@ class Trainer:
                 c.peak_allocated = max(c.peak_allocated, row.get("peak_allocated") or 0)
                 c.peak_reserved = max(c.peak_reserved, row.get("peak_reserved") or 0)
         if self.balancer is not None:
+            self.balancer.took([r["samples"] for r in rows])
             if self.steps_run > 0 and not res.retried and not any(r["alone"] for r in rows):
                 for c, row in zip(self.cards, rows):
                     if row["samples"]:
@@ -2585,7 +2627,8 @@ class Trainer:
         from rulzllm.export.__main__ import export_job
 
         cfg, st, step = self.cfg, self.status, self.step
-        st.set_state("exporting")
+        st.data.pop("logits_check", None)  # a resume shows the last export's until here: this one makes its own
+        st.set_state("exporting", exports={})
         self.release_model()
         base_path = self.export_base_path()
 
@@ -2606,7 +2649,14 @@ class Trainer:
                     exports["logits_check"] = rel_path(self.job, Path(res2["out_dir"]) / "logits_check.json")
                     st.update(logits_check={k: check.get(k) for k in ("passed", "gap", "G", "effect", "gap_limit",
                                                                       "effect_min")})
-                    if not check.get("passed"):
+                    gap, limit = check.get("gap"), check.get("gap_limit")
+                    if not check.get("passed") and gap is not None and limit is not None and gap <= limit:
+                        # the GGUF does what the adapter does, but the adapter does next to nothing
+                        log.warning("Logits check not passed (gap %.2e, at most %.2e; effect %.2e, at least %.2e): "
+                                    "the adapter changes the model too little to prove the conversion; the PEFT "
+                                    "folder is still valid", gap, limit, check.get("effect") or 0.0,
+                                    check.get("effect_min") or 0.0)
+                    elif not check.get("passed"):
                         log.warning("Logits check FAILED (gap %.2e, G %.2e, effect %.2e): the GGUF adapter does not "
                                     "match; the PEFT folder is still valid", check.get("gap", float("nan")),
                                     check.get("G", float("nan")), check.get("effect", float("nan")))
@@ -2633,16 +2683,21 @@ class Trainer:
         why = self.stop_wanted()
         if not why:
             return None
-        kept = f" (the checkpoint step-{self.step} stands)" if self.resumed_from is not None else ""
+        step, losses, held_out, resumed = self.step, self.losses, self.held_out, self.resumed_from
+        if self.resume_state is not None:  # a resume that ends before restore(): the run stands where it was
+            old = self.resume_state
+            step = resumed = int(old["step"])
+            losses, held_out = old.get("losses") or [], old.get("held_out") or []
+        kept = f" (the checkpoint step-{step} stands)" if resumed is not None else ""
         note = f"{why} while {self.phase}: stopped before training, nothing was saved{kept}"
         log.info("%s", note)
         self.status.update(stop_reason=note)
         self.status.finish("stopped")
-        return {"state": "stopped", "step": self.step, "total_steps": self.total, "losses": list(self.losses),
-                "held_out": list(self.held_out),
-                "checkpoint": str(ckptio.step_dir(self.job, self.step)) if self.resumed_from is not None else None,
+        return {"state": "stopped", "step": step, "total_steps": self.total, "losses": list(losses),
+                "held_out": list(held_out),
+                "checkpoint": str(ckptio.step_dir(self.job, step)) if resumed is not None else None,
                 "exports": {}, "kept_blocks": self.card_kept_or_none(0), "loss_head": None,
-                "resumed_from": self.resumed_from, "job_dir": str(self.job), "stop_reason": note}
+                "resumed_from": resumed, "job_dir": str(self.job), "stop_reason": note}
 
     def run(self, *, build=None, resume_ckpt: Path | None = None) -> dict:
         """The whole run (module docstring). A first Ctrl+C anywhere is a clean stop at the next safe point (_CtrlC)."""
@@ -2671,6 +2726,8 @@ class Trainer:
                     self.phase = "measuring the step-0 held-out loss"
                     self.evaluate()  # step 0: the base's held-out loss, the line the training must come down from
             self.eval_base()  # the base model's probe answers and pair scores (not in Train + helper)
+            if resume_ckpt is not None:
+                self.eval_resumed()
             if (early := self._stopped_before_training()) is not None:
                 return early
             if self.step >= self.total:
@@ -2726,22 +2783,55 @@ def _known_errors() -> tuple[type[BaseException], ...]:
             tcopies.CardStartError, evals.ProbeFileError, evals.PairsError)
 
 
-def _resume_point(job: Path, cfg) -> tuple[Path, dict]:
-    """The newest complete checkpoint and its state, refusing (ResumeRefused) when there is none or the training
-    settings changed. The data is checked after it is built (check_resume_data)."""
-    ckpt = ckptio.latest(job)
-    if ckpt is None:
+def _resume_point(job: Path, cfg) -> tuple[Path, dict, list[Path]]:
+    """The newest complete checkpoint that can be read, its state, and the damaged newer ones that were passed over
+    (run() moves them aside once the other checks passed: a refused resume leaves the job dir as it was). Refused
+    (ResumeRefused) when there is none or the training settings changed. The data is checked after it is built
+    (check_resume_data)."""
+    damaged: list[Path] = []
+    why: list[str] = []
+    for _, ckpt in ckptio.candidates(job):
+        try:
+            state = ckptio.verify(ckpt)
+            break
+        except ckptio.DamagedCheckpoint as e:
+            damaged.append(ckpt)
+            why.append(str(e))
+        except ckptio.CheckpointError as e:
+            raise ResumeRefused(f"--resume: {e}") from e
+    else:
+        if damaged:
+            raise ResumeRefused(f"--resume: no checkpoint in {ckptio.checkpoints_dir(job)} can be read: "
+                                f"{'; '.join(why)}. Start a new run in another job dir.")
         raise ResumeRefused(f"--resume: no complete checkpoint in {ckptio.checkpoints_dir(job)}")
-    try:
-        state = ckptio.read_state(ckpt)
-    except ckptio.CheckpointError as e:
-        raise ResumeRefused(f"--resume: {e}") from e
-    if state.get("training_hash") != rcfg.training_hash(cfg):
+    for text in why:
+        log.warning("%s: it is damaged, resuming from %s instead", text, ckpt.name)
+    if not rcfg.same_training(state.get("training_hash"), state.get("config"), cfg):
         changes = config_changes(state.get("config") or {}, cfg)
         what = "; ".join(changes) if changes else "training_hash differs"
         raise ResumeRefused(f"cannot resume from {ckpt.name}: the training settings changed ({what}). Put them "
                             f"back, or start a new run in another job dir.")
-    return ckpt, state
+    return ckpt, state, damaged
+
+
+def _last_exports(job: Path) -> dict:
+    """What the status file says about the exports on disk (a checkpoint does not record them)."""
+    try:
+        old = json.loads((job / STATUS_NAME).read_text(encoding="utf-8"))
+        return {k: old[k] for k in ("exports", "logits_check") if isinstance(old.get(k), dict)}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def _continue_status(status: StatusWriter, state: dict, exports: dict) -> None:
+    """A resume's status starts where the run stands (the checkpoint's `state`), not empty: it may end before the
+    checkpoint is loaded (a STOP, a model that cannot load), and the run is still there then."""
+    status.set_history(state.get("losses") or [], float(state.get("lr") or 0.0))
+    status.update(force=True, step=int(state["step"]), steps=int(state.get("total_steps") or 0),
+                  epoch=state.get("epoch_progress"), held_out=[list(x) for x in state.get("held_out") or []],
+                  held_out_errors=[list(x) for x in state.get("held_out_errors") or []],
+                  checkpoints=[rel_path(status.job_dir, ckptio.step_dir(status.job_dir, s))
+                               for s in ckptio.list_steps(status.job_dir)], **exports)
 
 
 def check_resume_runtime(ckpt: Path, state: dict, device: torch.device, dtype: torch.dtype) -> None:
@@ -2771,8 +2861,9 @@ def check_resume_base(ckpt: Path, state: dict, cfg):
     unpinned run, or model.revision naming a branch or tag that moved, continues on the commit it trained on; the
     log says so). Refused: another repo, a model.revision that names another commit (a hash), or that commit not on
     disk and not fetchable. A local folder is compared file by file. A checkpoint without a record (none is written
-    without one since the base identity was added) is let through with a warning, resolved as configured."""
-    from rulzllm.model.load import resolve_source
+    without one since the base identity was added) is let through with a warning, resolved as configured; so are the
+    weights of a folder that has no safetensors, when the checkpoint lists none (.bin files were not listed once)."""
+    from rulzllm.source import resolve_source
 
     saved = state.get("base") or {}
     path, pin = str(cfg.model.path), getattr(cfg.model, "revision", None)
@@ -2802,6 +2893,12 @@ def check_resume_base(ckpt: Path, state: dict, cfg):
     if not saved:
         log.warning("%s records no base model identity: the model's weights cannot be checked", ckpt.name)
         return model_cfg, src, now
+    shards = now.get("shards") or {}
+    if (saved.get("kind") == now["kind"] == "local" and shards and not saved.get("shards")
+            and not any(name.endswith(".safetensors") for name in shards)):
+        log.warning("%s records no weight files of %s: whether %s changed since cannot be checked", ckpt.name,
+                    cfg.model.path, ", ".join(sorted(shards)))
+        saved = {**saved, "shards": shards}
     changes = base_changes(saved, now)
     if changes:
         raise ResumeRefused(f"cannot resume from {ckpt.name}: the model weights changed: {'; '.join(changes)} "
@@ -2845,7 +2942,10 @@ def run(cfg, job_dir=None, *, resume: bool = False, device: str | torch.device |
 
     `started_at` is when the run began (epoch seconds; the CLI passes the process's start, a call from Python the moment
     it is made): a STOP file older than that is left by an earlier stop and removed, a newer one is the user's, pressed
-    during the resume's base-model and data checks, and is kept so the run stops."""
+    during the resume's base-model and data checks, and is kept so the run stops.
+
+    The run folder is locked (rulzllm.runlock) from before its first change until this returns or raises; TrainError
+    when another trainer holds it."""
     started = time.time() if started_at is None else float(started_at)
     job = Path(job_dir or cfg.output_dir)
     # refusals first: a refused run leaves the job dir as it was
@@ -2854,22 +2954,44 @@ def run(cfg, job_dir=None, *, resume: bool = False, device: str | torch.device |
     devs = resolve_devices(cfg, device, devices)
     dev = devs[0]
     dtype = dtype or (torch.bfloat16 if dev.type == "cuda" else torch.float32)
-    ckpt, state, build, base, model_cfg, src = None, None, None, None, None, None
+    old = [] if resume else ckptio.list_steps(job, complete_only=False) + [s for s, _ in ckptio.kept_tmp(job)]
+    if old:
+        raise TrainError(f"{job} already has checkpoints (step-{max(old)}{' and more' if len(old) > 1 else ''}): "
+                         f"pass --resume to continue that run, or use another job dir")
+    if resume and not ckptio.candidates(job):
+        raise ResumeRefused(f"--resume: no complete checkpoint in {ckptio.checkpoints_dir(job)}")
+    job.mkdir(parents=True, exist_ok=True)
+    lock = RunLock(job)
+    if not lock.acquire():
+        raise TrainError(f"another trainer is running in {job} right now: wait for it to end or stop it first (a file "
+                         f"named STOP in that folder ends it after its step)")
+    try:
+        return _run_locked(cfg, job, resume=resume, devs=devs, dtype=dtype, min_dim=min_dim, on_step=on_step,
+                           started=started)
+    finally:
+        lock.release()
+
+
+def _run_locked(cfg, job: Path, *, resume: bool, devs: list, dtype: torch.dtype, min_dim: int | None,
+                on_step: Callable | None, started: float) -> dict:
+    """run() once the job dir is this process's: the resume's checks, then the run."""
+    dev = devs[0]
+    ckpt, state, build, base, model_cfg, src, damaged = None, None, None, None, None, None, []
     if resume:
-        ckpt, state = _resume_point(job, cfg)
+        ckpt, state, damaged = _resume_point(job, cfg)
         check_resume_runtime(ckpt, state, dev, dtype)
         log.info("Checking the base model and the data against %s", ckpt)
         model_cfg, src, base = check_resume_base(ckpt, state, cfg)  # the recorded commit, resolved once
         build = build_data(cfg, job, write=False, src=src)  # the cache is only read until the checks passed
         check_resume_data(ckpt, state, build)
-    else:
-        old = ckptio.list_steps(job, complete_only=False)
-        if old:
-            raise TrainError(f"{job} already has checkpoints (step-{old[-1]}{' and more' if len(old) > 1 else ''}): "
-                             f"pass --resume to continue that run, or use another job dir")
-    job.mkdir(parents=True, exist_ok=True)
     handler = _attach_log(job)
     try:
+        for bad in damaged:
+            to = ckptio.set_aside(bad)
+            log.warning("The damaged checkpoint %s was %s", bad.name, f"moved to {to.name}: it can be deleted" if to
+                        else "deleted")
+        if resume:
+            ckpt = ckptio.adopt(job, int(state["step"]), ckpt)
         try:
             stop_mtime = (job / STOP_NAME).stat().st_mtime
         except OSError:
@@ -2885,7 +3007,10 @@ def run(cfg, job_dir=None, *, resume: bool = False, device: str | torch.device |
             evals.clear_outputs(job)  # the answers of an earlier run in this folder are not this run's
         write_config_copy(cfg, job)
         store_data_cache(build, job)  # a resume's build that missed the cache (the checks have passed)
+        exports = _last_exports(job) if resume else {}
         status = StatusWriter(job, cfg.name, 0)
+        if resume:
+            _continue_status(status, state, exports)
         log.info("RulZ LLM Trainer %s: %s run %s in %s on %s", __version__, "resuming" if resume else "starting",
                  cfg.name, job, dev if len(devs) == 1 else
                  f"{' + '.join(str(d) for d in devs)} ({cfg.gpus.mode.replace('_', ' ')})")
@@ -2898,6 +3023,7 @@ def run(cfg, job_dir=None, *, resume: bool = False, device: str | torch.device |
                      src.revision, src.repo_id, f"model.revision {pin}" if pin else "the main branch")
         trainer = Trainer(cfg, job, status=status, devices=devs, dtype=dtype, min_dim=min_dim, on_step=on_step,
                           base=base, model_cfg=model_cfg, source=src)  # (a fresh run resolves in prepare_data)
+        trainer.resume_state = state
         try:
             return trainer.run(build=build, resume_ckpt=ckpt)
         except _known_errors() as e:  # the message says it all: no traceback
@@ -2932,7 +3058,7 @@ def check(config_path, job_dir=None) -> dict:
     Reads the tokenizer only: no weights, no status file; the job dir's data cache is read when valid, nothing is
     written."""
     from rulzllm.data import DataError, step_plan
-    from rulzllm.model.load import LoadError
+    from rulzllm.source import LoadError
 
     try:
         cfg = rcfg.load(config_path)

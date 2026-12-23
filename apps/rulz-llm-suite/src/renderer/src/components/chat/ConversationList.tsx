@@ -1,8 +1,9 @@
 import * as Collapsible from '@radix-ui/react-collapsible'
 import { ChevronRight, Copy, Database, Ellipsis, FileJson, FileText, Folder, FolderInput, FolderPlus, Pencil, Pin, PinOff, Plus, Search, Trash2 } from 'lucide-react'
-import { useMemo, useRef, useState } from 'react'
+import { memo, useMemo, useRef, useState } from 'react'
 import type { ChatExportScope, ConversationSummary } from '@shared/types'
 import { cn, relativeTime } from '../../lib/format'
+import { useGrowing } from '../../hooks/useGrowing'
 import { useChat } from '../../stores/chat'
 import { Button, Dialog, DropdownMenu, IconButton, Input, Select, type MenuItem } from '../ui'
 
@@ -100,9 +101,7 @@ function Section({ title, items, folders }: { title?: string; items: Conversatio
     <div>
       {title && <div className="px-2 pb-1 text-[11px] font-medium tracking-wide text-faint uppercase">{title}</div>}
       <div className="space-y-px">
-        {items.map((s) => (
-          <ChatRow key={s.id} summary={s} folders={folders} />
-        ))}
+        <ChatRows items={items} folders={folders} />
       </div>
     </div>
   )
@@ -129,24 +128,48 @@ function FolderSection({ name, items, folders, onRemove }: { name: string; items
         />
       </div>
       <Collapsible.Content className="ml-3 space-y-px border-l border-border pl-1">
-        {items.map((s) => (
-          <ChatRow key={s.id} summary={s} folders={folders} />
-        ))}
+        <ChatRows items={items} folders={folders} />
         {items.length === 0 && <div className="px-2 py-1 text-[11px] text-faint">Empty</div>}
       </Collapsible.Content>
     </Collapsible.Root>
   )
 }
 
-function ChatRow({ summary, folders }: { summary: ConversationSummary; folders: string[] }) {
+/** The rows get the open chat, the replying chat and their age from here, so only the rows where one of them changed render again. */
+function ChatRows({ items, folders }: { items: ConversationSummary[]; folders: string[] }) {
   const currentId = useChat((s) => s.current?.id)
   const generatingId = useChat((s) => s.generation?.conversationId)
+  // Hundreds of saved chats took a few tenths of a second at every start and every visit of the page.
+  const shown = useGrowing(items.length, 40, 80)
+  return items.slice(0, shown).map((s) => (
+    <ChatRow key={s.id} summary={s} folders={folders} active={currentId === s.id} generating={generatingId === s.id} age={relativeTime(s.updatedAt)} />
+  ))
+}
+
+const ChatRow = memo(function ChatRow({
+  summary,
+  folders,
+  active,
+  generating,
+  age
+}: {
+  summary: ConversationSummary
+  folders: string[]
+  active: boolean
+  generating: boolean
+  age: string
+}) {
   const { open, rename, togglePin, duplicate, remove } = useChat.getState()
   const [renaming, setRenaming] = useState(false)
   const cancelRename = useRef(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [moving, setMoving] = useState(false)
-  const active = currentId === summary.id
+  // The dialogs are only made once one is asked for: most rows never need them. They stay, so that closing one is animated.
+  const [dialogs, setDialogs] = useState(false)
+  const ask = (show: (open: boolean) => void): void => {
+    setDialogs(true)
+    show(true)
+  }
 
   const items: (MenuItem | 'sep')[] = [
     { label: 'Rename', icon: <Pencil size={13} />, onSelect: () => setRenaming(true) },
@@ -155,12 +178,12 @@ function ChatRow({ summary, folders }: { summary: ConversationSummary; folders: 
       icon: summary.pinned ? <PinOff size={13} /> : <Pin size={13} />,
       onSelect: () => void togglePin(summary.id)
     },
-    { label: 'Move to folder…', icon: <FolderInput size={13} />, onSelect: () => setMoving(true), disabled: !folders.length },
+    { label: 'Move to folder…', icon: <FolderInput size={13} />, onSelect: () => ask(setMoving), disabled: !folders.length },
     { label: 'Duplicate', icon: <Copy size={13} />, onSelect: () => void duplicate(summary.id) },
     'sep',
     ...exportItems({ type: 'chat', id: summary.id }),
     'sep',
-    { label: 'Delete', icon: <Trash2 size={13} />, onSelect: () => setConfirmDelete(true), danger: true }
+    { label: 'Delete', icon: <Trash2 size={13} />, onSelect: () => ask(setConfirmDelete), danger: true }
   ]
 
   return (
@@ -198,7 +221,7 @@ function ChatRow({ summary, folders }: { summary: ConversationSummary; folders: 
           <div className="min-w-0 flex-1">
             <div className={cn('truncate text-[13px]', active ? 'text-text' : 'text-text/85')}>{summary.title}</div>
             <div className="flex items-center gap-1 text-[10.5px] text-faint">
-              {generatingId === summary.id && <span className="size-1.5 animate-pulse rounded-full bg-accent" />}
+              {generating && <span className="size-1.5 animate-pulse rounded-full bg-accent" />}
               {summary.reOutcome && (
                 <span
                   className={cn(
@@ -210,7 +233,7 @@ function ChatRow({ summary, folders }: { summary: ConversationSummary; folders: 
                   RE
                 </span>
               )}
-              {relativeTime(summary.updatedAt)} · {summary.messageCount} msgs
+              {age} · {summary.messageCount} msgs
             </div>
           </div>
         )}
@@ -229,32 +252,36 @@ function ChatRow({ summary, folders }: { summary: ConversationSummary; folders: 
         </div>
       </div>
 
-      <Dialog
-        open={confirmDelete}
-        onOpenChange={setConfirmDelete}
-        title="Delete chat?"
-        description={`"${summary.title}" will be moved to the Recycle Bin.`}
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setConfirmDelete(false)}>
-              Cancel
-            </Button>
-            <Button
-              variant="danger"
-              onClick={() => {
-                setConfirmDelete(false)
-                void remove(summary.id)
-              }}
-            >
-              Delete
-            </Button>
-          </>
-        }
-      />
-      <MoveDialog open={moving} onOpenChange={setMoving} summary={summary} folders={folders} />
+      {dialogs && (
+        <>
+          <Dialog
+            open={confirmDelete}
+            onOpenChange={setConfirmDelete}
+            title="Delete chat?"
+            description={`"${summary.title}" will be moved to the Recycle Bin.`}
+            footer={
+              <>
+                <Button variant="ghost" onClick={() => setConfirmDelete(false)}>
+                  Cancel
+                </Button>
+                <Button
+                  variant="danger"
+                  onClick={() => {
+                    setConfirmDelete(false)
+                    void remove(summary.id)
+                  }}
+                >
+                  Delete
+                </Button>
+              </>
+            }
+          />
+          <MoveDialog open={moving} onOpenChange={setMoving} summary={summary} folders={folders} />
+        </>
+      )}
     </>
   )
-}
+})
 
 function MoveDialog({
   open,

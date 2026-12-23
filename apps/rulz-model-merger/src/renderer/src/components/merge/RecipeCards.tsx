@@ -6,11 +6,8 @@ import { cn } from '../../lib/format'
 import { BLOCK_NODE_FIT, PER_BLOCK_UNAVAILABLE_TEXT, blockValue, formulaText, groupAverage, groupBlockInputs, perBlockState, validOutputName } from '../../lib/merge'
 import { useApp } from '../../stores/app'
 import { useMerge } from '../../stores/merge'
-import { Badge, Button, Card, DebouncedInput, Field, Segmented } from '../ui'
+import { Badge, Button, Card, DebouncedInput, Field, Segmented, SELECT_CLASS } from '../ui'
 import { ModelSelect, SliderField } from './controls'
-
-const SELECT_CLASS =
-  'h-9 w-full rounded-lg border border-border bg-panel px-3 text-[13px] focus:border-accent disabled:cursor-not-allowed disabled:opacity-45'
 
 export function SourcesCard({ caps }: { caps: ServerCapabilities }) {
   const recipe = useMerge((s) => s.recipe)

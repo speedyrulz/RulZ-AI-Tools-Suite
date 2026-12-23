@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import posixpath
-import re
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
@@ -26,10 +26,6 @@ log = logging.getLogger('rulz_hf_manager')
 # Formatting
 # --------------------------------------------------------------------------------------------------
 
-def fmt_size(n: int | float | None) -> str:
-    return hub.human_size(n) if n is not None else ''
-
-
 def fmt_date(dt: datetime | None) -> str:
     if not dt:
         return ''
@@ -44,7 +40,7 @@ def fmt_ago(dt: datetime | None) -> str:
     now = datetime.now(timezone.utc)
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
-    s = (now - dt).total_seconds()
+    s = max(0.0, (now - dt).total_seconds())  # a PC clock behind the Hub's: not "-300 s ago"
     for limit, div, unit in ((60, 1, 's'), (3600, 60, 'min'), (86400, 3600, 'h'), (86400 * 30, 86400, 'd'),
                              (86400 * 365, 86400 * 30, 'mo')):
         if s < limit:
@@ -76,6 +72,15 @@ def masked_hint(secret: str, empty: str = '') -> str:
     return f'Saved: {shown} (type a new one to replace it)'
 
 
+def name_error(v: str) -> str | None:
+    """Why ``v`` cannot be a file or folder name on the Hub (None when it can): the ``validation`` of a prompt."""
+    try:
+        hub.validate_name(v)
+    except ValueError as e:
+        return str(e)
+    return None
+
+
 def browse_url(kind: str, repo_id: str, path: str = '', rev: str | None = None) -> str:
     url = f'/browse/{kind}/{quote(repo_id)}'
     params = {k: v for k, v in (('path', path.strip('/')), ('rev', rev or '')) if v}
@@ -93,6 +98,14 @@ def notify_error(e: BaseException | str, prefix: str = '') -> None:
 
 def notify_ok(msg: str) -> None:
     ui.notify(msg, type='positive')
+
+
+def start_early(fn: Callable[..., Any], *args: Any) -> asyncio.Task:
+    """Ask the Hub now, in a worker thread, for something the page needs in a moment. Its error is raised where the
+    task is awaited; one nobody awaits is dropped silently."""
+    task = asyncio.create_task(run.io_bound(fn, *args))
+    task.add_done_callback(lambda t: t.cancelled() or t.exception())
+    return task
 
 
 def in_client(client: Client, fn: Callable[[], Any]) -> None:
@@ -125,6 +138,15 @@ def run_job(title: str, fn: Callable[[Job], Any], *, icon: str = 'sync',
         in_client(client, lambda: notify_error(job.error, prefix=f'{title} failed: '))
 
     return manager.submit(title, fn, icon=icon, on_success=ok, on_error=failed, limited=limited)
+
+
+async def show_folder(path: Path) -> None:
+    """Open a folder in the file manager. In a worker thread: a sleeping network drive (or wslpath) can take seconds,
+    and on the event loop that stops every tab."""
+    client = ui.context.client  # the button can be gone by then: the list it sits in is rebuilt
+    if not await run.io_bound(open_folder, path) and not client.is_deleted:
+        with client:
+            ui.notify('Could not open the folder')
 
 
 # --------------------------------------------------------------------------------------------------
@@ -197,7 +219,57 @@ class OnceGuard:
 class KeySelectTable(ui.table):
     """A ``ui.table`` whose selection events send the row keys, not the rows. Ticking the header checkbox of a table
     with thousands of rows sent every row back, over the 1 MB the page may send in one message: the message was
-    dropped and nothing was selected. The rows are looked up here by key and handed to NiceGUI's own handler."""
+    dropped and nothing was selected. The rows are looked up here by key and handed to NiceGUI's own handler.
+
+    The other way round, every change of the table sent all its rows to the browser: one tick in a folder of 3,000
+    files was 0.75 MB. A change made inside ``same_rows()`` (a tick, the sorting, the filter, the loading bar) tells the
+    browser to keep the rows it has. So a selection or pagination handler must not edit the rows in place."""
+
+    _same_rows = False  # inside same_rows()
+    _light = False  # the update waiting to be sent goes without the rows
+    _light_props: dict | None = None  # the props of every update sent without rows (see _to_dict)
+
+    @contextmanager
+    def same_rows(self) -> Iterator[None]:
+        before, self._same_rows = self._same_rows, True
+        try:
+            yield
+        finally:
+            self._same_rows = before
+
+    def update(self) -> None:
+        client = self._client()
+        if client is not None and not client.is_deleted:
+            # Without the rows only when the browser has them: the page is connected, and no update that carries rows
+            # is still waiting (this one takes its place).
+            waiting = client.outbox.updates.get(self.id) is self
+            self._light = self._same_rows and client.has_socket_connection and (self._light or not waiting)
+        super().update()
+
+    def _to_dict(self) -> dict[str, Any]:
+        light, self._light = self._light, False
+        if light and self._light_props is None:
+            self._light_props = {}
+        if self._light_props is not None:
+            # After a dropped connection NiceGUI sends lost messages again, behind newer updates. So they must hold
+            # what is true then, not when they were made: all of them share this one dict, brought up to date here.
+            now = {k: v for k, v in self._props.items() if k != 'rows'}
+            self._light_props.clear()
+            self._light_props.update(now)
+        if not light:
+            return super()._to_dict()
+        out = super(ui.table, self)._to_dict()  # ui.table's own step only looks through the rows
+        out['props'] = self._light_props
+        out['preserved_props'] = [*out.get('preserved_props', []), 'rows']
+        return out
+
+    def _handle_filter_change(self, filter_: str) -> None:
+        with self.same_rows():
+            super()._handle_filter_change(filter_)
+
+    def set_loading(self, loading: bool) -> None:
+        with self.same_rows():
+            self.props('loading') if loading else self.props(remove='loading')
 
     def on(self, type: str, handler=None, args=None, *rest, **kwargs):  # noqa: A002
         if type == 'selection' and handler is not None and args and 'rows' in args:
@@ -213,8 +285,16 @@ class KeySelectTable(ui.table):
                     e.args['rows'] = []
                 # NiceGUI's handler drops unticked rows with ``row[key] not in keys``: on a list that is O(n^2).
                 e.args['keys'] = set(keys)
-                return inner(e)
+                with self.same_rows():
+                    return inner(e)
             handler = with_rows
+        elif type == 'update:pagination' and handler is not None:
+            change = handler
+
+            def without_rows(e):
+                with self.same_rows():
+                    return change(e)
+            handler = without_rows
         return super().on(type, handler, args, *rest, **kwargs)
 
 
@@ -302,9 +382,14 @@ async def open_location(text: str) -> None:
         kind, repo_id, path = hub.parse_location(text)
         if kind is None:
             kind = await run.io_bound(hub.detect_kind, repo_id)
-        if path and not text.strip().startswith('hf://') and re.search(r'/(?:blob|resolve)/', text):
+        if path and not text.strip().startswith('hf://'):
             # a huggingface.co link to a file: open the folder holding it
-            path = posixpath.dirname(path)
+            if kind == 'bucket':  # /tree/ links name bucket files too: only the Hub knows
+                is_file = await run.io_bound(hub.bucket_path_is_folder, repo_id, path) is False
+            else:
+                is_file = hub.link_route(text) in hub.FILE_ROUTES
+            if is_file:
+                path = posixpath.dirname(path)
         ui.navigate.to(browse_url(kind, repo_id, path, hub.parse_revision(text, kind)))
     except Exception as e:  # noqa: BLE001
         notify_error(e)
@@ -395,15 +480,101 @@ def _job_list(refs: dict | None = None) -> None:
                 with ui.row().classes('items-center gap-1'):
                     ui.label(str(result)).classes('text-xs rulz-mono rulz-muted ellipsis max-w-[250px]')
                     ui.button('Open folder', icon='folder_open',
-                              on_click=lambda r=result: open_folder(r) or ui.notify('Could not open the folder')
-                              ).props('flat dense size=sm no-caps')
+                              on_click=lambda r=result: show_folder(r)).props('flat dense size=sm no-caps')
+
+
+# --------------------------------------------------------------------------------------------------
+# The look: old or new (1.14.0 preview)
+# --------------------------------------------------------------------------------------------------
+
+_page_hooks: dict[str, dict[str, list]] = {}  # client id -> {'busy': [...], 'switch': [...]}
+
+
+def _hooks() -> dict[str, list]:
+    client = ui.context.client
+    if client.id not in _page_hooks:
+        _page_hooks[client.id] = {'busy': [], 'switch': []}
+        client.on_delete(lambda: _page_hooks.pop(client.id, None))
+    return _page_hooks[client.id]
+
+
+def on_switch_busy(check: Callable[[], str]) -> None:
+    """The page has work a reload would stop: ``check()`` says what (empty when there is none)."""
+    _hooks()['busy'].append(check)
+
+
+def on_switch(keep: Callable[[], None]) -> None:
+    """``keep()`` runs just before the page reloads in the other look, to keep what the address does not."""
+    _hooks()['switch'].append(keep)
+
+
+async def switch_look(new: bool) -> None:
+    """Save the look for every tab and the next start, and reload this page in it (same address). Asks first when
+    the reload would stop something on the page."""
+    hooks = _page_hooks.get(ui.context.client.id, {'busy': [], 'switch': []})
+    reasons = [r for check in hooks['busy'] if (r := check())]
+    if reasons and not await confirm('Switch the look now?', '\n'.join(reasons) +
+                                     '\n\nSwitching reloads this page.', ok_label='Switch anyway'):
+        return
+    settings = config.get()
+    before = settings.ui
+    settings.ui = 'new' if new else 'old'
+    try:
+        config.save()
+    except OSError as e:
+        settings.ui = before
+        notify_error(e, prefix='Could not save the look: ')
+        return
+    for keep in hooks['switch']:
+        try:
+            keep()
+        except Exception:  # noqa: BLE001
+            log.debug('keeping page state for the switch failed', exc_info=True)
+    ui.navigate.reload()
 
 
 @contextmanager
-def frame(active: str = '') -> Iterator[PageLook]:
+def frame(active: str = '', repo: tuple[str, str] | None = None) -> Iterator[PageLook]:
+    """The page's frame in the look the user chose. Yields the tab's look (dark or light); in the new look its
+    ``new`` is True and its ``frame`` draws page headers. ``repo``: (kind, id) on a repo's page."""
+    if config.get().ui == 'new':
+        from .new.frame import NewFrame
+        look = PageLook()
+        look.new = True
+        look.frame = NewFrame(look, active, repo)
+        content = look.frame.build()
+        if not config.get().look_chosen:
+            ui.timer(0.2, lambda: choose_look(look), once=True)
+        with content:
+            yield look
+        return
+    with old_frame(active) as look:
+        yield look
+
+
+def account_menu(ident: hub.Identity, small: str = 'text-xs') -> None:
+    """The menu of the account button, in both looks. ``small``: the size of its second lines."""
+    with ui.menu():
+        with ui.column().classes('p-3 gap-0'):
+            ui.label(ident.fullname or ident.name).classes('font-semibold')
+            ui.label(f'@{ident.name}').classes(f'{small} rulz-muted')
+            if ident.token_role:
+                ui.label(f'Token: {ident.token_name or "unnamed"} ({ident.token_role})').classes(f'{small} rulz-muted')
+            elif ident.is_oauth:
+                until = f' until {ident.expires:%d %b %Y}' if ident.expires else ''
+                ui.label(f'Login token (OAuth){until}').classes(f'{small} rulz-muted')
+        ui.separator()
+        ui.menu_item('Settings', on_click=lambda: ui.navigate.to('/settings'))
+        ui.menu_item('Open my profile on huggingface.co',
+                     on_click=lambda: ui.navigate.to(f'{hub.endpoint()}/{ident.name}', new_tab=True))
+
+
+@contextmanager
+def old_frame(active: str = '') -> Iterator[PageLook]:
     """Header + activity drawer + centered content column. Yields the tab's look (dark or light)."""
     look = PageLook()
     ui.page_title(APP_NAME)
+    state = {'version': -1, 'active': 0, 'shown': -1, 'shape': None}
 
     with ui.right_drawer(value=False, fixed=True).props('width=400 bordered').classes('p-3 gap-3') as drawer:
         with ui.row().classes('w-full items-center no-wrap gap-2'):
@@ -413,7 +584,9 @@ def frame(active: str = '') -> Iterator[PageLook]:
             ui.button('Clear finished', on_click=manager.clear_finished, color=None) \
                 .props('flat dense no-caps size=sm').classes('rz-icon-btn')
             ui.button(icon='close', on_click=drawer.hide, color=None).props('flat round dense').classes('rz-icon-btn')
-        jobs_view = ui.refreshable(_job_list)
+        # Empty until the drawer is first opened (tick sets the shape then): up to 60 cards nobody sees went out with
+        # every page.
+        jobs_view = ui.refreshable(lambda refs: _job_list(refs) if state['shape'] is not None else None)
         job_refs: dict = {}
         jobs_view(job_refs)
 
@@ -437,6 +610,9 @@ def frame(active: str = '') -> Iterator[PageLook]:
             with open_input.add_slot('prepend'):
                 ui.icon('search')
             open_input.on('keydown.enter', lambda: open_location(open_input.value or ''))
+            ui.button('Try the new UI', icon='auto_awesome', on_click=lambda: switch_look(True), color=None) \
+                .props('flat dense no-caps').classes('rz-icon-btn rz-try-new gt-xs') \
+                .tooltip('A preview of the new RulZ look. Settings in it has "Back to the old UI".')
             with ui.button(icon='pending_actions', on_click=drawer.toggle, color=None) \
                     .props('flat round').classes('rz-icon-btn'):
                 badge = ui.badge('', color='primary').props('floating rounded')
@@ -448,8 +624,6 @@ def frame(active: str = '') -> Iterator[PageLook]:
                 ui.icon('dark_mode').classes('rz-light-only')
                 ui.tooltip('Switch between the dark and the light look')
             avatar_slot = ui.row().classes('items-center')
-
-    state = {'version': -1, 'active': 0, 'shown': -1, 'shape': None}
 
     def tick() -> None:
         version, n = manager.version, manager.active_count
@@ -473,6 +647,7 @@ def frame(active: str = '') -> Iterator[PageLook]:
             else:
                 _update_job_cards(job_refs)
     ui.timer(0.7, tick)
+    drawer.on_value_change(lambda e: tick() if e.value else None)  # opened: show the list at once
 
     async def load_identity() -> None:
         try:
@@ -487,20 +662,7 @@ def frame(active: str = '') -> Iterator[PageLook]:
                         ui.image(ident.avatar).classes('w-8 h-8 rounded-full')
                     else:
                         ui.icon('account_circle', size='md')
-                    with ui.menu():
-                        with ui.column().classes('p-3 gap-0'):
-                            ui.label(ident.fullname or ident.name).classes('font-semibold')
-                            ui.label(f'@{ident.name}').classes('text-xs rulz-muted')
-                            if ident.token_role:
-                                ui.label(f'Token: {ident.token_name or "unnamed"} ({ident.token_role})') \
-                                    .classes('text-xs rulz-muted')
-                            elif ident.is_oauth:
-                                until = f' until {ident.expires:%d %b %Y}' if ident.expires else ''
-                                ui.label(f'Login token (OAuth){until}').classes('text-xs rulz-muted')
-                        ui.separator()
-                        ui.menu_item('Settings', on_click=lambda: ui.navigate.to('/settings'))
-                        ui.menu_item('Open my profile on huggingface.co',
-                                     on_click=lambda: ui.navigate.to(f'{hub.endpoint()}/{ident.name}', new_tab=True))
+                    account_menu(ident)
             else:
                 ui.button('Add token', icon='key', on_click=lambda: ui.navigate.to('/settings')) \
                     .props('unelevated color=primary no-caps dense').classes('px-3')

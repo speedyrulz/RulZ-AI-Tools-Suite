@@ -231,7 +231,7 @@ export function ChapterRow({ info, total }: { info: ChapterRowInfo; total: numbe
             </Field>
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
-                <h3 className="text-[11px] font-semibold tracking-wide text-faint uppercase">Scenes</h3>
+                <h3 className="text-xs font-semibold text-faint">Scenes</h3>
                 <Button size="sm" variant="ghost" disabled={blocked} onClick={() => setAdding(true)}>
                   <Plus size={14} aria-hidden /> Add scene
                 </Button>

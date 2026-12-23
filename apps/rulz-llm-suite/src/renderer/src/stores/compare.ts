@@ -1,9 +1,9 @@
 // Side-by-side chat compare: the saved sessions (and damaged files), the open session and the turn being answered. The
 // turn itself is lib/compareRunner.ts; this store gives it the model gate, the models, the chat stream and the saved files.
 import { create } from 'zustand'
+import type { JudgeVerdict } from '@shared/judge'
 import { toast } from 'sonner'
 import { adaptersLoaded, requestAdapters } from '../lib/wbenchRunner'
-import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
 import {
   adapterCapProblem,
   allRevealed,
@@ -22,10 +22,10 @@ import {
   type CompareSession,
   type CompareSlot
 } from '@shared/compare'
-import type { LoadAdapter, LoadConfig, LoadedInstance, StreamEvent } from '@shared/types'
+import type { LoadAdapter, LoadedInstance } from '@shared/types'
 import type { BenchVote } from '@shared/writingBench'
 import { aiBusyReason } from '../lib/aiBusy'
-import { errorMessage, invoke, on } from '../lib/api'
+import { errorMessage, invoke } from '../lib/api'
 import { setCompareRunning } from '../lib/compareFlag'
 import {
   runCompareTurn,
@@ -36,7 +36,9 @@ import {
   type PrepareFailure,
   type PreparedSide
 } from '../lib/compareRunner'
+import { followChat } from '../lib/chatStream'
 import { uid } from '../lib/format'
+import { savedLoadConfig } from '../lib/loadDefaults'
 import { once } from '../lib/once'
 import { acquireModelLock, isCloudModel } from '../lib/modelLock'
 import { useApp } from './app'
@@ -80,6 +82,8 @@ interface CompareState {
   /** True when the turn ran; false when it was refused for any reason (the caller keeps the typed text). */
   send: (prompt: string) => Promise<boolean>
   stop: () => void
+  /** Keeps the judge's verdict on a turn (saved shortly after, several verdicts in one write). */
+  setJudge: (sessionId: string, turnId: string, verdict: JudgeVerdict) => void
   remove: (id: string) => Promise<void>
   /** `vote` is what the columns read ('a' = column A won); it is saved as the candidate that won. */
   vote: (turnId: string, vote: BenchVote) => void
@@ -104,18 +108,9 @@ export const sessionsOf = (entries: CompareEntry[]): CompareSession[] => entries
 /** A stop is sent again this often until main says the request ended (the first one can arrive before main knows the request). */
 const ABORT_RESEND_MS = 1000
 const FLUSH_MS = 90
-const streams = new Map<string, (e: StreamEvent) => void>()
-let subscribed = false
-
-function ensureSubscribed(): void {
-  if (subscribed) return
-  subscribed = true
-  on('chat:event', (e) => streams.get(e.requestId)?.(e))
-}
 
 /** Starts one compare reply as a chat request: the candidate's own sampling and adapter strengths, pinned to its instance. */
 function startCompareReply(input: CompareReplyInput, sessionId: string): CompareReplyHandle {
-  ensureSubscribed()
   const requestId = uid()
   let finish: (r: CompareReplyResult) => void = () => undefined
   const done = new Promise<CompareReplyResult>((resolve) => (finish = resolve))
@@ -128,11 +123,11 @@ function startCompareReply(input: CompareReplyInput, sessionId: string): Compare
     if (ended) return
     ended = true
     if (resend) clearInterval(resend)
-    streams.delete(requestId)
+    unfollow()
     input.onText(text, reasoning)
     finish({ text, reasoning, ...r })
   }
-  streams.set(requestId, (e) => {
+  const unfollow = followChat(requestId, (e) => {
     if (e.type === 'delta') {
       if (e.content) text += e.content
       if (e.reasoning) reasoning += e.reasoning
@@ -171,16 +166,6 @@ function startCompareReply(input: CompareReplyInput, sessionId: string): Compare
       // stop is sent again meanwhile, in case the request had not reached main's list the first time.
       if (!resend && !ended) resend = setInterval(send, ABORT_RESEND_MS)
     }
-  }
-}
-
-/** The model's own saved load settings, else the app default, else the built-in default. */
-async function savedLoadConfig(modelId: string): Promise<LoadConfig> {
-  const fallback = useApp.getState().settings?.defaultLoadConfig ?? DEFAULT_LOAD_CONFIG
-  try {
-    return (await invoke('models:getDefaults', modelId))?.config ?? fallback
-  } catch {
-    return fallback
   }
 }
 
@@ -345,6 +330,10 @@ export function mergeAdapters(first: LoadAdapter[], second: LoadAdapter[]): Load
 // ---------------------------------------------------------------------------------------------
 // Store
 // ---------------------------------------------------------------------------------------------
+
+/** Judge verdicts that come close together are saved in one write. */
+const JUDGE_SAVE_MS = 400
+const judgeSaves = new Map<string, ReturnType<typeof setTimeout>>()
 
 export const useCompare = create<CompareState>((set, get) => {
   let stopper: AbortController | null = null
@@ -559,6 +548,19 @@ export const useCompare = create<CompareState>((set, get) => {
     },
 
     stop: () => stopper?.abort(),
+
+    setJudge: (sessionId, turnId, verdict) => {
+      const next = patchSession(sessionId, (s) => (s.turns.some((t) => t.id === turnId) ? { ...s, turns: s.turns.map((t) => (t.id === turnId ? { ...t, judge: verdict } : t)) } : s))
+      if (!next || judgeSaves.has(sessionId)) return
+      judgeSaves.set(
+        sessionId,
+        setTimeout(() => {
+          judgeSaves.delete(sessionId)
+          const cur = sessionOf(sessionId)
+          if (cur) void save(cur)
+        }, JUDGE_SAVE_MS)
+      )
+    },
 
     remove: async (id) => {
       // The session being answered stays until its turn has ended.

@@ -200,6 +200,7 @@ def main() -> int:
 
     from . import config
     from .ui import theme
+    from .ui.thumbs import ThumbLoader
 
     if sys.platform == "win32":
         try:  # own taskbar identity (icon/grouping) instead of python.exe's
@@ -221,7 +222,7 @@ def main() -> int:
     if lock is None:
         _tell(config.APP_NAME, problem)
         return 0 if problem == ALREADY_OPEN else 1
-    if theme.env_override() is None and theme.saved_choice() is None:
+    if theme.env_override() is None and theme.saved_choice() is None and not config.background_mode():
         from .ui.dialogs import choose_theme_first_run
 
         choose_theme_first_run()
@@ -236,9 +237,10 @@ def main() -> int:
         win = _open_window()
         if win is None:
             return 1
-        win.show()
+        win.showMinimized() if config.background_mode() else win.show()
         return app.exec()
     finally:
+        ThumbLoader.shutdown()
         lock.unlock()
 
 

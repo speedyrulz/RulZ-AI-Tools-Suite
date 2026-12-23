@@ -132,10 +132,18 @@ def test_decide_does_not_change_its_input():
 # ---------------------------------------------------------------- one look with a fake stop request
 
 
+@pytest.fixture(autouse=True)
+def no_real_workspace(tmp_path, monkeypatch):
+    """No test sees the /workspace of the machine it runs on: other trainers are looked for only where a test says."""
+    monkeypatch.setattr(watch, "WORKSPACE", tmp_path / "no-workspace")
+
+
 @pytest.fixture
 def root(tmp_path):
-    (tmp_path / "output" / "_watchdog").mkdir(parents=True)
-    return tmp_path
+    """The install in a parent folder of its own: pytest's shared temp folder holds other tests' job records."""
+    install = tmp_path / "workspace" / "RulzTrainer"
+    (install / "output" / "_watchdog").mkdir(parents=True)
+    return install
 
 
 def write_state(root, **kw):
@@ -247,6 +255,302 @@ def test_observe_sees_a_running_file_fetch_a_live_job_and_a_running_test(root):
     assert watch.observe(root, T0)["tests"] is True
     (test / "status.json").write_text(json.dumps({"state": "done"}))
     assert watch.observe(root, T0)["tests"] is False
+
+
+# ---------------------------------------------------------------- other RulZ trainers on the same machine
+
+DEAD = 999999999  # no such process
+
+
+def my_created():
+    """This test process's create time, as the trainers record it (psutil, else /proc)."""
+    try:
+        import psutil
+
+        return psutil.Process().create_time()
+    except ImportError:
+        info = watch.proc_stat(os.getpid())
+        if info is None:
+            pytest.skip("needs psutil or /proc for a create time")
+        return info[1]
+
+
+@pytest.fixture
+def machine(tmp_path, monkeypatch):
+    """A rented machine: RulZ AI Trainer (the watchdog's root, armed for 10 minutes) and RulZ Music Trainer side by side
+    in workspace/. The boot time is pinned; no real provisioning process is looked at."""
+    ws = tmp_path / "workspace"
+    rt, mt = ws / "RulzTrainer", ws / "RulzMusicTrainer"
+    (rt / "output" / "_watchdog").mkdir(parents=True)
+    mt.mkdir()
+    monkeypatch.setattr(watch, "WORKSPACE", ws)
+    monkeypatch.setattr(watch, "booted", lambda: BOOT)
+    monkeypatch.setattr(watch, "provisioning", lambda root, now: False)
+    write_state(rt)
+    return rt, mt
+
+
+def put(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
+    return path
+
+
+def drive(rt, places=None, minutes=15):
+    """Look once a minute (fake clock) for more than the armed 10 minutes; returns the stop calls and every look. A
+    stop that vast.ai accepted is asked again only after 10 more minutes, so an idle machine is stopped exactly once."""
+    calls, looks = [], []
+
+    def stop():
+        calls.append(1)
+        return True, "Stop sent to vast.ai."
+
+    for m in range(minutes + 1):
+        o = watch.observe(rt, T0 + m * MIN, places)
+        looks.append(o)
+        watch.step(rt, T0 + m * MIN, o, stop=stop)
+    for o in looks:  # nothing of the trainer's own: only "others" can hold it
+        assert o["running"] is False and o["tests"] is False and o["arriving"] is False and o["waiting"] == 0
+    return calls, looks
+
+
+def assert_held(rt):
+    calls, looks = drive(rt)
+    assert calls == [] and all(o["others"] is True for o in looks)
+    assert watch.read_json(rt / "output" / "_watchdog" / "state.json")["seen_running"] is False
+
+
+def assert_stopped(rt):
+    calls, looks = drive(rt)
+    assert calls == [1] and all(o["others"] is False for o in looks)
+
+
+def test_a_music_trainer_training_keeps_the_machine_on(machine):
+    rt, mt = machine
+    put(mt / ".webui_job.json", {"pid": os.getpid(), "job_dir": "output/song", "started": T0,
+                                 "create_time": my_created()})
+    assert_held(rt)
+
+
+def test_a_race_between_two_runs_keeps_the_machine_on(machine):
+    rt, mt = machine
+    put(mt / ".webui_race_job.json", {"pid": os.getpid(), "job_dir": "output/race1", "create_time": my_created()})
+    put(mt / "output" / "race1" / "race.json", {"runs": [
+        {"name": "a", "job_dir": "output/race1/a", "state": "done", "pid": DEAD, "create_time": 1.0},
+        {"name": "b", "job_dir": "output/race1/b", "state": "pending", "pid": None, "create_time": None}]})
+    assert_held(rt)
+
+
+def test_a_race_run_that_goes_on_after_its_runner_died_keeps_the_machine_on(machine):
+    rt, mt = machine
+    put(mt / ".webui_race_job.json", {"pid": DEAD, "job_dir": "output/race1", "create_time": 1.0})
+    race = put(mt / "output" / "race1" / "race.json", {"runs": [
+        {"name": "a", "state": "done", "pid": DEAD, "create_time": 1.0},
+        {"name": "b", "state": "running", "pid": os.getpid(), "create_time": my_created()}]})
+    assert_held(rt)
+    data = json.loads(race.read_text())
+    data["runs"][1]["state"] = "done"  # the race is over and its runner is gone
+    put(race, data)
+    write_state(rt)
+    assert_stopped(rt)
+
+
+def test_an_absolute_race_folder_is_read_too(machine, tmp_path):
+    rt, mt = machine
+    race = put(tmp_path / "elsewhere" / "race9" / "race.json", {"runs": [
+        {"name": "b", "state": "running", "pid": os.getpid(), "create_time": my_created()}]})
+    put(mt / ".webui_race_job.json", {"pid": DEAD, "job_dir": str(race.parent), "create_time": 1.0})
+    assert_held(rt)
+
+
+def job_without_create_time(mt, mtime=None):
+    path = put(mt / ".webui_prep_job.json", {"pid": os.getpid(), "job_dir": "output/prep"})
+    if mtime is not None:
+        os.utime(path, (mtime, mtime))
+    return path
+
+
+@pytest.mark.parametrize("case", ["dead", "dead_no_create_time", "old_file", "wrong_create_time", "finished",
+                                  "not_python", "broken_json", "a_list", "bad_values", "nan_create_time"])
+def test_jobs_that_are_not_going_on_let_the_idle_machine_stop(machine, monkeypatch, case):
+    rt, mt = machine
+    monkeypatch.setattr(watch, "command_line", lambda pid, proc=None: "/venv/main/bin/python -m rulzmusic.train")
+    if case == "dead":
+        put(mt / ".webui_job.json", {"pid": DEAD, "job_dir": "output/song", "create_time": 1.0})
+    elif case == "dead_no_create_time":
+        put(mt / ".webui_job.json", {"pid": DEAD, "job_dir": "output/song"})
+    elif case == "old_file":  # written before this start of the container: its pid is another process now
+        job_without_create_time(mt, mtime=BOOT - 100)
+    elif case == "wrong_create_time":
+        put(mt / ".webui_job.json", {"pid": os.getpid(), "create_time": my_created() + 100})
+    elif case == "finished":
+        put(mt / ".webui_job.json", {"pid": os.getpid(), "create_time": my_created(), "state": "done"})
+    elif case == "not_python":
+        monkeypatch.setattr(watch, "command_line", lambda pid, proc=None: "/bin/bash /opt/something.sh")
+        job_without_create_time(mt)
+    elif case == "broken_json":
+        put(mt / ".webui_job.json", '{"pid": %d, "create_' % os.getpid())
+    elif case == "a_list":
+        put(mt / ".webui_job.json", [{"pid": os.getpid(), "create_time": my_created()}])
+    elif case == "nan_create_time":  # json reads NaN; it must not match any process's create time
+        put(mt / ".webui_job.json", '{"pid": %d, "create_time": NaN}' % os.getpid())
+        put(mt / ".webui_race_job.json", {"pid": os.getpid(), "create_time": "nan"})
+    elif case == "bad_values":
+        put(mt / ".webui_job.json", {"pid": True, "create_time": None})
+        put(mt / ".webui_encode_job.json", {"pid": "abc", "create_time": "x"})
+        put(mt / ".webui_tryit_job.json", {"pid": os.getpid(), "create_time": "yesterday"})
+        put(mt / ".webui_race_job.json", {"pid": DEAD, "job_dir": 7})
+        put(mt / ".webui_prep_job.json", {"pid": DEAD, "job_dir": "output/r"})
+        put(mt / "output" / "r" / "race.json", {"runs": [5, None, {"pid": [1]}, {"pid": 10 ** 30, "state": "running"}]})
+        put(mt / ".webui_encode2_job.json", {"pid": DEAD, "job_dir": "output/list"})
+        put(mt / "output" / "list" / "race.json", [{"pid": os.getpid(), "state": "running"}])
+    assert_stopped(rt)
+
+
+def test_a_job_without_create_time_counts_when_python_runs_it_and_it_was_written_since_this_start(machine,
+                                                                                               monkeypatch):
+    """The counterpart of old_file and not_python above: the same record, fresh and run by python, holds it."""
+    rt, mt = machine
+    monkeypatch.setattr(watch, "command_line", lambda pid, proc=None: "/venv/main/bin/python -m rulzmusic.prep")
+    job_without_create_time(mt, mtime=BOOT + 100)
+    assert_held(rt)
+    monkeypatch.setattr(watch, "booted", lambda: None)  # boot time not known: the file's age is not asked
+    job_without_create_time(mt, mtime=BOOT - 100)
+    write_state(rt)
+    assert_held(rt)
+
+
+def test_the_watchdogs_own_install_is_not_another_trainer(machine):
+    rt, mt = machine
+    created = my_created()
+    put(rt / ".webui_job.json", {"pid": os.getpid(), "create_time": created})
+    put(rt / ".webui_race_job.json", {"pid": os.getpid(), "create_time": created})
+    o = watch.observe(rt, T0)
+    assert o["others"] is False and o["running"] is True  # its own run is "running", as before
+    assert watch.others_busy(rt) is False
+
+
+def make_link(link, target):
+    """A symbolic link to a folder; on Windows without the right to make one, a junction (realpath follows both)."""
+    try:
+        os.symlink(target, link, target_is_directory=True)
+        return
+    except (OSError, NotImplementedError) as e:
+        error = e
+    try:
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    except (ImportError, AttributeError, OSError):
+        pytest.skip(f"symbolic links cannot be made here ({type(error).__name__})")
+
+
+def test_a_music_trainer_installed_as_a_link_is_found(tmp_path, monkeypatch):
+    ws = tmp_path / "workspace"
+    rt = ws / "RulzTrainer"
+    (rt / "output" / "_watchdog").mkdir(parents=True)
+    target = tmp_path / "RulzMusicTrainer.src" / "apps" / "rulz-music-trainer"
+    target.mkdir(parents=True)
+    make_link(ws / "RulzMusicTrainer", target)
+    monkeypatch.setattr(watch, "WORKSPACE", ws)
+    monkeypatch.setattr(watch, "booted", lambda: BOOT)
+    monkeypatch.setattr(watch, "provisioning", lambda root, now: False)
+    write_state(rt)
+    put(target / ".webui_job.json", {"pid": os.getpid(), "create_time": my_created()})
+    assert_held(rt)
+
+
+def test_a_watchdog_whose_root_is_the_target_of_a_link_still_finds_its_sibling(tmp_path, monkeypatch):
+    ws = tmp_path / "workspace"
+    real_rt = tmp_path / "RulzTrainer.src" / "apps" / "RulzTrainer"
+    (real_rt / "output" / "_watchdog").mkdir(parents=True)
+    ws.mkdir()
+    make_link(ws / "RulzTrainer", real_rt)
+    mt = ws / "RulzMusicTrainer"
+    mt.mkdir()
+    monkeypatch.setattr(watch, "WORKSPACE", ws)
+    monkeypatch.setattr(watch, "booted", lambda: BOOT)
+    monkeypatch.setattr(watch, "provisioning", lambda root, now: False)
+    created = my_created()
+    put(real_rt / ".webui_race_job.json", {"pid": os.getpid(), "create_time": created})  # its own: reached by the link
+    assert watch.others_busy(real_rt) is False
+    put(mt / ".webui_job.json", {"pid": os.getpid(), "create_time": created})
+    write_state(real_rt)
+    assert_held(real_rt)
+
+
+def test_places_replace_the_default_folders(machine, tmp_path):
+    rt, mt = machine
+    put(mt / ".webui_job.json", {"pid": os.getpid(), "create_time": my_created()})
+    assert watch.others_busy(rt, places=[tmp_path / "nowhere"]) is False
+    assert watch.others_busy(rt, places=[mt.parent]) is True
+
+
+def test_a_look_at_the_other_trainers_that_breaks_never_fails_observe(machine, monkeypatch):
+    rt, _ = machine
+
+    def boom(root, places=None):
+        raise RuntimeError("disk on fire")
+
+    monkeypatch.setattr(watch, "others_busy", boom)
+    assert watch.observe(rt, T0)["others"] is False
+
+
+def test_another_trainers_job_holds_it_like_a_test_but_is_not_a_run():
+    st, acts = walk(state(), [(0, obs()), (9 * MIN, obs(others=True)), (11 * MIN, obs())])
+    assert acts == [None, None, None] and st["idle_since"] == T0 + 11 * MIN and st["seen_running"] is False
+    st, acts = walk(st, [(21 * MIN - 1, obs()), (21 * MIN, obs())])
+    assert acts == [None, "stop"]  # idle counts from the end of the other trainer's job
+    st, _ = walk(state(seen_running=True, rebooted=True, idle_since=T0), [(5 * MIN, obs(others=True))])
+    assert st["rebooted"] is True and st["idle_since"] is None and st.get("next_try") is None
+    st = state(seen_running=True, fired=True, fired_at=T0, fired_boot=BOOT)
+    st, action = watch.decide(T0 + 10 * MIN + 1, st, obs(others=True))
+    assert action is None and st["fired_at"] == T0 + 10 * MIN + 1  # fired but not stopped: the wait starts over
+
+
+def fake_proc(tmp_path, pid, state_letter, ticks, btime=1_700_000_000):
+    proc = tmp_path / "proc"
+    put(proc / "stat", "cpu  1 2 3\nbtime %d\n" % btime)
+    rest = [state_letter] + ["0"] * 18 + [str(ticks)] + ["0"] * 5
+    put(proc / str(pid) / "stat", "%d (python3) %s\n" % (pid, " ".join(rest)))
+    put(proc / str(pid) / "cmdline", "python3\0-m\0rulzmusic.train\0")
+    return proc, btime + ticks / watch.clk_tck()
+
+
+def test_without_psutil_a_zombie_is_not_alive_and_proc_gives_the_create_time(tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "psutil", None)  # import psutil fails, as in an image without it
+    proc, start = fake_proc(tmp_path, 4242, "S", 12345)
+    assert watch.pid_alive(4242, proc=str(proc)) is True
+    assert watch.pid_alive(4242, start + 1.5, proc=str(proc)) is True  # /proc's times are coarse: 2 s
+    assert watch.pid_alive(4242, start + 30, proc=str(proc)) is False
+    assert watch.pid_alive(4243, proc=str(proc)) is False  # no such process: /proc is there, so no os.kill
+    assert watch.command_line(4242, proc=str(proc)) == "python3 -m rulzmusic.train"
+    zombie, start = fake_proc(tmp_path / "z", 4242, "Z", 12345)
+    assert watch.pid_alive(4242, proc=str(zombie)) is False and watch.pid_alive(4242, start, proc=str(zombie)) is False
+    # the same through the look: a Music Trainer job whose process is a zombie lets the machine stop
+    ws = tmp_path / "workspace"
+    rt, mt = ws / "RulzTrainer", ws / "RulzMusicTrainer"
+    rt.mkdir(parents=True)
+    put(mt / ".webui_job.json", {"pid": 4242, "create_time": start})
+    monkeypatch.setattr(watch, "booted", lambda: BOOT)
+    monkeypatch.setattr(watch, "PROC", str(zombie))
+    assert watch.others_busy(rt, places=[ws]) is False
+    monkeypatch.setattr(watch, "PROC", str(proc))
+    assert watch.others_busy(rt, places=[ws]) is True
+    put(mt / ".webui_job.json", {"pid": 4242})  # no create time: python, and written since this start
+    assert watch.others_busy(rt, places=[ws]) is True
+
+
+def test_without_psutil_or_proc_windows_is_never_sent_a_signal(tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "psutil", None)
+    missing = str(tmp_path / "no-proc")
+    if os.name == "nt":
+        def no_kill(*a):
+            raise AssertionError("os.kill(pid, 0) is CTRL_C_EVENT on Windows")
+
+        monkeypatch.setattr(os, "kill", no_kill)
+    assert watch.pid_alive(os.getpid(), proc=missing) is True
+    assert watch.pid_alive(DEAD, proc=missing) is False
 
 
 # ---------------------------------------------------------------- the stop request

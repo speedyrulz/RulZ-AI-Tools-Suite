@@ -1,6 +1,6 @@
 import { ListOrdered, X } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { isVideoTask } from '@shared/video'
+import { isVideoRecipe, recipeLabelOf } from '../lib/video'
 import type { PhoneJob } from '@shared/phone'
 import { EmptyState, ProgressBar } from '../components/controls'
 import { Thumb } from '../components/Pictures'
@@ -113,8 +113,8 @@ export function Queue() {
                 <BatchCard
                   key={g.batchId}
                   group={g}
-                  recipeLabel={recipe?.label ?? g.jobs[0].recipeId}
-                  video={isVideoTask(recipe?.task)}
+                  recipeLabel={recipeLabelOf(recipe, g.jobs[0].recipeId)}
+                  video={isVideoRecipe(recipe, g.jobs[0].recipeId)}
                   serverNames={serverNames}
                   onCancelJob={(id) => void cancel(id).then((m) => setProblem(m ?? ''))}
                   onCancelBatch={() => setConfirmId(g.batchId)}

@@ -1,11 +1,8 @@
-import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_SETTINGS } from '@shared/types'
 import { checkExtract, extractSize, ramNeeded, type ExtractSource } from '../src/main/extract/check'
-import { buildExtractScript, buildFreeSpaceScript, buildListSourcesScript, parseExtractLine, parseFreeSpace, parseSummary, type ExtractSummary } from '../src/main/extract/scripts'
+import { buildDiffSpec } from '../src/main/diffmap/scripts'
+import { buildExtractSpec, minKnown, parseExtractLine, parseSummary, type ExtractSummary } from '../src/main/extract/scripts'
 import { extractFileProblem } from '../src/main/extract/verify'
 import { describeModelFile } from '../src/main/merge/inspect'
 import type { SafetensorsHeader } from '../src/main/models/safetensors'
@@ -135,52 +132,32 @@ describe('sizes', () => {
 })
 
 describe('scripts', () => {
-  const s = { ...DEFAULT_SETTINGS.ownServer, comfyDir: "~/Comfy UI's", python: 'venv/bin/python' }
-  const o = { jobDir: "/h/it's/job", scriptPath: "/h/it's/job/extract_lora.py", jobPath: "/h/it's/job/job.json", memCapBytes: 6 * GIB + 1 }
+  const s = { ...DEFAULT_SETTINGS.ownServer, comfyDir: 'C:\\Comfy UI\'s', python: 'venv\\Scripts\\python.exe' }
+  const o = { jobDir: 'D:\\it\'s\\job', scriptPath: 'D:\\it\'s\\job\\extract_lora.py', jobPath: 'D:\\it\'s\\job\\job.json', memCapBytes: 6 * GIB + 1 }
 
-  it('starts Python on the CPU with a memory limit, niced, under the printed pid', () => {
-    const t = buildExtractScript(s, o)
-    expect(t).not.toContain('\r')
-    expect(t).toContain('export CUDA_VISIBLE_DEVICES=-1')
-    expect(t).toContain('export PYTHONDONTWRITEBYTECODE=1')
-    expect(t).toContain(`cd ~/'Comfy UI'\\''s'`)
-    const cmd = `nice -n 10 "$RULZ_COMFY"/'venv/bin/python' '/h/it'\\''s/job/extract_lora.py' '/h/it'\\''s/job/job.json' "$RULZ_COMFY"`
-    expect(t).toContain(`  exec systemd-run --user --scope -q -p MemoryMax=6145M -p MemorySwapMax=0 -- ${cmd}\n`)
-    expect(t).toContain(`\nexec ${cmd}\n`)
-    expect(t.indexOf('RULZ_PID')).toBeLessThan(t.indexOf('exec '))
-    expect(t).not.toContain('timeout')
+  it('runs ComfyUI\'s Python on the CPU with a memory limit, in the job folder, with plain paths', () => {
+    const base = { PATH: 'C:\\x', CUDA_VISIBLE_DEVICES: '0', PIP_NO_INDEX: '0' }
+    const t = buildExtractSpec(s, o, base)
+    expect(t.python).toBe('C:\\Comfy UI\'s\\venv\\Scripts\\python.exe')
+    expect(t.args).toEqual(['D:\\it\'s\\job\\extract_lora.py', 'D:\\it\'s\\job\\job.json', 'C:\\Comfy UI\'s'])
+    expect(t.cwd).toBe('D:\\it\'s\\job')
+    expect(t.memLimitBytes).toBe(6 * GIB + 1)
+    // the GPU is hidden (-1: an empty value still shows the GPUs to torch on some systems), nothing is written into ComfyUI's folder
+    expect(t.env).toMatchObject({ PATH: 'C:\\x', CUDA_VISIBLE_DEVICES: '-1', PYTHONDONTWRITEBYTECODE: '1', PYTHONUTF8: '1' })
   })
 
-  it('lists the folder of the chosen kind, quoted', () => {
-    expect(buildListSourcesScript("/m/a'b/", 'checkpoint')).toContain(`cd '/m/a'\\''b/checkpoints'`)
-    expect(buildListSourcesScript('/m', 'diffusion')).toContain("cd '/m/diffusion_models'")
+  it('is the same for the comparison, which runs diff_models.py with the same arguments', () => {
+    const d = buildDiffSpec(s, { ...o, scriptPath: 'D:\\it\'s\\job\\diff_models.py' }, {})
+    expect(d.args[0]).toBe('D:\\it\'s\\job\\diff_models.py')
+    expect(d).toMatchObject({ python: buildExtractSpec(s, o, {}).python, cwd: o.jobDir, memLimitBytes: o.memCapBytes })
+    expect(d.env?.CUDA_VISIBLE_DEVICES).toBe('-1')
   })
 
-  it('takes the smaller free space', () => {
-    expect(buildFreeSpaceScript('/m x', '~/.rulz/comfy')).toContain("RULZ_DF '/m x'\nRULZ_DF ~/'.rulz/comfy'")
-    expect(parseFreeSpace('RULZ_AVAIL=500\r\nRULZ_AVAIL=40\r\n')).toBe(40)
-    expect(parseFreeSpace('RULZ_AVAIL=\n')).toBeNull()
-    expect(parseFreeSpace('')).toBeNull()
-  })
-
-  const hasBash = ((): boolean => {
-    try {
-      return execFileSync('bash', ['-c', 'echo yes'], { stdio: 'pipe' }).toString().includes('yes')
-    } catch {
-      return false
-    }
-  })()
-  it.skipIf(!hasBash)('is valid bash', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'extract-sh-'))
-    try {
-      const all = [buildExtractScript(s, o), buildListSourcesScript("/m/a'b", 'diffusion'), buildFreeSpaceScript('/m', '~/x')]
-      all.forEach((text, i) => {
-        writeFileSync(join(dir, `${i}.sh`), text)
-        execFileSync('bash', ['-n', `${i}.sh`], { cwd: dir, stdio: 'pipe' })
-      })
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
-    }
+  it('takes the smaller known size', () => {
+    expect(minKnown([500, 40, 900])).toBe(40)
+    expect(minKnown([null, 40, undefined, Number.NaN, -1])).toBe(40)
+    expect(minKnown([null])).toBeNull()
+    expect(minKnown([])).toBeNull()
   })
 })
 
@@ -199,9 +176,9 @@ const summary = (over: Partial<ExtractSummary> = {}): ExtractSummary => ({
 
 describe('output of the Python script', () => {
   it('reads every kind of line and ignores the rest', () => {
-    expect(parseExtractLine('RULZ_PID=123')).toEqual({ type: 'pid', pid: 123 })
-    expect(parseExtractLine('RULZ_START=99')).toEqual({ type: 'start', start: '99' })
-    expect(parseExtractLine('RULZ_START=')).toBeNull()
+    // the old markers of the WSL days are not lines of this script any more
+    expect(parseExtractLine('RULZ_PID=123')).toBeNull()
+    expect(parseExtractLine('RULZ_START=99')).toBeNull()
     expect(parseExtractLine('RULZ_PROGRESS=3/20')).toEqual({ type: 'progress', done: 3, total: 20 })
     expect(parseExtractLine('RULZ_ERR=No.')).toEqual({ type: 'error', message: 'No.' })
     expect(parseExtractLine(`RULZ_RESULT=${JSON.stringify(summary())}`)).toEqual({ type: 'result', summary: summary() })

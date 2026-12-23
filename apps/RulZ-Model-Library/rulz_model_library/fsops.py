@@ -18,6 +18,7 @@ run_op(request) is the one entry point both sides use; it raises OpError(code, m
 """
 from __future__ import annotations
 
+import bisect
 import ctypes
 import errno
 import hashlib
@@ -291,12 +292,42 @@ def check_expect(path: str, size, mtime) -> os.stat_result:
 
 # ------------------------------------------------------------------ side files
 
-def side_files(path: str):
+def folder_entries(folder: str, start: str = '') -> list:
+    """The entries of a folder sorted by name, for side_files. OpError('os') when it cannot be listed. start (lower
+    case): only the names that begin with it in any case."""
+    try:
+        with os.scandir(folder) as it:
+            return sorted((e for e in it if e.name.lower().startswith(start)) if start else it, key=lambda e: e.name)
+    except OSError as err:
+        raise OpError('os', 'The folder of this file cannot be read (%s: %s), so its side files cannot be checked. '
+                            'Nothing was changed.' % (folder, err.strerror or err))
+
+
+class FolderIndex:
+    """One listing of a folder that answers side_files for many of its files: folder_entries(), found by the start of
+    the name. Only for a list that shows the names, or for the dry runs of one plan."""
+
+    def __init__(self, folder: str) -> None:
+        self._names = sorted(((e.name.lower(), e.name, e) for e in folder_entries(folder)), key=lambda n: n[:2])
+
+    def starting(self, start: str) -> list:
+        """folder_entries(folder, start) as it was at the listing."""
+        out = []
+        for i in range(bisect.bisect_left(self._names, (start,)), len(self._names)):
+            low, name, e = self._names[i]
+            if not low.startswith(start):
+                break
+            out.append((name, e))
+        return [e for _name, e in sorted(out, key=lambda n: n[0])]
+
+
+def side_files(path: str, entries=None):
     """(side files, shared): the regular files next to the model named <stem> + one of SIDE_SUFFIXES, as
     [(path, suffix as written)]. When another model file in the folder has the same stem in any case (x.safetensors
     and X.safetensors on Linux, or x.gguf) the side files are shared: then none are returned and shared names that
     model file. OpError('os') when the folder cannot be listed: "no side files" would let a rename, move, copy or
-    hold go ahead with the model alone and leave its side files behind."""
+    hold go ahead with the model alone and leave its side files behind. entries: folder_entries() of the folder or
+    its FolderIndex, only for a list that shows the names or a dry run; a file action always looks at the folder again."""
     folder, name = os.path.split(path)
     ext = model_ext(name)
     if not ext:
@@ -309,12 +340,10 @@ def side_files(path: str):
         me = os.lstat(path)
     except OSError:
         me = None
-    try:
-        with os.scandir(folder) as it:
-            entries = sorted(it, key=lambda e: e.name)
-    except OSError as err:
-        raise OpError('os', 'The folder of this file cannot be read (%s: %s), so its side files cannot be checked. '
-                            'Nothing was changed.' % (folder, err.strerror or err))
+    if entries is None:
+        entries = folder_entries(folder, low_stem)
+    elif isinstance(entries, FolderIndex):
+        entries = entries.starting(low_stem)
     for e in entries:
         if not e.name.lower().startswith(low_stem):
             continue
@@ -1484,8 +1513,15 @@ def _verifier(paths, verify):
     return check_one
 
 
+def _listed(path: str, listings: dict):
+    folder = os.path.dirname(path)
+    if folder not in listings:
+        listings[folder] = FolderIndex(folder)  # one that fails is not kept: each file gets its own error
+    return listings[folder]
+
+
 def hold(path: str, holding, side: str, root_id: str, reason: str, sha256, roots, all_roots, expect_size,
-         expect_mtime, dry: bool = False, verify=None, nonce=None, check_pending=False) -> dict:
+         expect_mtime, dry: bool = False, verify=None, nonce=None, check_pending=False, listings=None) -> dict:
     """Move a model file and its side files into a new holding entry (journal first, state moving -> held).
 
     nonce (0.9.0, optional): a token of the caller's, written in the journal and listed by held-list, so the caller
@@ -1495,7 +1531,10 @@ def hold(path: str, holding, side: str, root_id: str, reason: str, sha256, roots
 
     verify: the exact files a verified copy was made of ([{'name','size','mtime_ns', 'ino'?, 'dev'?}]). Then the
     files found now must be exactly those, each unchanged, checked again right before it moves; anything changed,
-    added or missing refuses the hold (code 'changed') and nothing moves."""
+    added or missing refuses the hold (code 'changed') and nothing moves.
+
+    listings (a dry run of op_hold_plan only): folder -> its FolderIndex, filled here, so a list of files is planned
+    with one listing of each folder. A real hold never uses it."""
     path = check_path(path, 'That file')
     require_inside(path, roots)
     if not os.path.lexists(path):
@@ -1504,7 +1543,8 @@ def hold(path: str, holding, side: str, root_id: str, reason: str, sha256, roots
     check_expect(path, expect_size, expect_mtime)
     if reason not in ('delete', 'move-source'):
         raise OpError('invalid', 'bad reason')
-    sides, shared = side_files(path)  # before the holding folder may be made: a folder that cannot be listed refuses
+    # before the holding folder may be made: a folder that cannot be listed refuses
+    sides, shared = side_files(path, _listed(path, listings) if dry and listings is not None else None)
     holding = holding or default_holding(path)
     holding = _holding_ok(holding, path, all_roots, create=not dry)
     files = []
@@ -1567,9 +1607,11 @@ def _candidate_holdings(roots) -> list:
     else:
         out.append(os.path.join(os.path.expanduser('~'), HOLDING_NAME))
         for r in roots or []:
-            m = re.match(r'/mnt/([A-Za-z])(/|\Z)', os.path.abspath(r))
-            if m:
-                out.append('/mnt/%s/%s' % (m.group(1), HOLDING_NAME))
+            # the real folder too, as default_holding does: ~/ComfyUI/models may be a link to /mnt/d/models
+            for p in (os.path.abspath(r), os.path.realpath(r)):
+                m = re.match(r'/mnt/([A-Za-z])(/|\Z)', p)
+                if m:
+                    out.append('/mnt/%s/%s' % (m.group(1), HOLDING_NAME))
     seen, uniq = set(), []
     for h in out:
         if _norm(h) not in seen:
@@ -2055,9 +2097,13 @@ def _win_delete_if_same(path: str, want: dict) -> None:
         if not _same_file(os.fstat(fd), want):
             raise OpError('changed', '%s in the holding entry changed: it and the rest were left alone.'
                           % os.path.basename(path))
-        flag = ctypes.c_ubyte(1)  # FILE_DISPOSITION_INFO.DeleteFile = TRUE
-        if not k32.SetFileInformationByHandle(ctypes.c_void_p(h), 4, ctypes.byref(flag), 1):  # FileDispositionInfo
-            raise ctypes.WinError(ctypes.get_last_error())
+        # FileDispositionInfoEx: DELETE | POSIX_SEMANTICS | IGNORE_READONLY_ATTRIBUTE. The plain form below refuses a
+        # read-only file; the new one is missing on old Windows versions and on some file systems (exFAT).
+        flags = ctypes.c_uint32(0x1 | 0x2 | 0x10)
+        if not k32.SetFileInformationByHandle(ctypes.c_void_p(h), 21, ctypes.byref(flags), 4):
+            flag = ctypes.c_ubyte(1)  # FILE_DISPOSITION_INFO.DeleteFile = TRUE
+            if not k32.SetFileInformationByHandle(ctypes.c_void_p(h), 4, ctypes.byref(flag), 1):  # FileDispositionInfo
+                raise ctypes.WinError(ctypes.get_last_error())
     finally:
         os.close(fd)  # closes the handle: the file goes now
 
@@ -2379,13 +2425,14 @@ def op_hold_plan(req, side: str, progress=None) -> dict:
     if not isinstance(paths, list):
         raise OpError('invalid', 'bad idents')
     results = []
+    listings: dict = {}
     for r in reqs:
         try:
             if not isinstance(r, dict) or r.get('op') != 'hold':
                 raise OpError('invalid', 'bad request: not a hold')
             sub = dict(r, side=side, dry_run=True)
             sub.pop('verify', None)
-            results.append({'ok': True, 'plan': run_op(sub)})
+            results.append({'ok': True, 'plan': run_op(sub, listings=listings)})
         except (OpError, OSError) as e:
             results.append({'ok': False, 'code': getattr(e, 'code', 'os'),
                             'error': getattr(e, 'message', None) or str(e)})
@@ -2408,10 +2455,10 @@ def op_hold_plan(req, side: str, progress=None) -> dict:
     return {'results': results, 'idents': idents}
 
 
-def run_op(req: dict, progress=None, cancel=None, notify=None) -> dict:
+def run_op(req: dict, progress=None, cancel=None, notify=None, listings=None) -> dict:
     """Run one file operation. req['op'] is one of stat, rename, move, copy, hold, hold-plan, held-list, restore,
     empty, cleanup-partial, cleanup-dirs, free; req['dry_run'] plans it without changing anything (hold-plan is
-    always a dry run). Raises OpError."""
+    always a dry run). Raises OpError. listings: op_hold_plan's, see hold."""
     if not isinstance(req, dict):
         raise OpError('invalid', 'bad request')
     op = req.get('op')
@@ -2432,7 +2479,8 @@ def run_op(req: dict, progress=None, cancel=None, notify=None) -> dict:
             return hold(req['path'], req.get('holding') or None, side, req.get('root_id') or '',
                         req.get('reason') or 'delete', req.get('sha256'), _roots(req),
                         _roots(req, 'all_roots') or _roots(req), req.get('expect_size'), req.get('expect_mtime'),
-                        dry, req.get('verify'), req.get('nonce'), req.get('check_pending') is True)
+                        dry, req.get('verify'), req.get('nonce'), req.get('check_pending') is True,
+                        listings if dry else None)
         if op == 'confirm-held':
             return confirm_held(req, side)
         if op == 'keeper-look':  # read only: the kept copy on its own side, for confirm-held on the other side
@@ -2444,7 +2492,13 @@ def run_op(req: dict, progress=None, cancel=None, notify=None) -> dict:
             if not holdings:
                 holdings = [req['holding']] if req.get('holding') else \
                     _candidate_holdings(_roots(req) + _roots(req, 'all_roots'))
-            return {'entries': held_list(holdings, side)}
+            seen = {_norm(h) for h in holdings if isinstance(h, str)}
+            also = []  # folders used before, whose drive may have no source any more; each folder once
+            for h in req.get('also') or []:
+                if isinstance(h, str) and _norm(h) not in seen:
+                    seen.add(_norm(h))
+                    also.append(h)
+            return {'entries': held_list(list(holdings) + also, side)}
         if op == 'restore':
             return restore(req['holding'], side, req.get('id'), req.get('new_name') or '', _roots(req), dry,
                            req.get('verify'))

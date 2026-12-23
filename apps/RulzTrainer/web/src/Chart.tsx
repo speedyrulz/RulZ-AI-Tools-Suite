@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { EChartsCoreOption, EChartsType } from 'echarts/core'
 import { ChartColors, useChartColors } from './chartColors'
+import { fixChartPointer } from './chartPointer'
 
 type Echarts = typeof import('./charts').echarts
 
@@ -8,7 +9,8 @@ let loading: Promise<Echarts> | null = null
 
 /** The chart code loads once, on the first chart, in its own chunk. */
 function loadCharts(): Promise<Echarts> {
-  loading ??= import('./charts').then((m) => m.echarts)
+  // a failed load is not kept: the next chart asks again
+  loading ??= import('./charts').then((m) => m.echarts, (e: unknown) => { loading = null; throw e })
   return loading
 }
 
@@ -25,7 +27,7 @@ export function Chart(props: { label: string; make: (c: ChartColors) => EChartsC
     let dead = false
     loadCharts().then((e) => {
       if (!dead) setReady(e)
-    })
+    }, () => undefined)
     return () => {
       dead = true
     }
@@ -38,7 +40,10 @@ export function Chart(props: { label: string; make: (c: ChartColors) => EChartsC
     inst.current = chart
     const ro = new ResizeObserver(() => chart.resize())
     ro.observe(el)
+    // under a page size the mouse is reported in screen pixels: the chart gets it in its own
+    const unfix = fixChartPointer(el)
     return () => {
+      unfix()
       ro.disconnect()
       chart.dispose()
       inst.current = null

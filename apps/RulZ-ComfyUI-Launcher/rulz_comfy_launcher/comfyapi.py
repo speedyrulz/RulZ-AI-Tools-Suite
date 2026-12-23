@@ -1,6 +1,6 @@
 """Reads a running ComfyUI server's own status (queue and GPU memory) over its HTTP API.
 
-``GET /queue`` says how many jobs run and wait; ``GET /system_stats`` says how much GPU
+``GET /prompt`` says how many jobs run and wait; ``GET /system_stats`` says how much GPU
 memory the server's PyTorch holds. ``StatusPoller`` asks every watched server each
 interval without ever blocking the window (Qt network replies are asynchronous), and
 notices a server that stopped answering, so a stuck server is not mistaken for an idle one.
@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from time import monotonic
 
 from PySide6.QtCore import QObject, QTimer, QUrl, Signal
-from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
+from PySide6.QtNetwork import QNetworkAccessManager, QNetworkProxy, QNetworkReply, QNetworkRequest
 
 _GIB = 1024 ** 3
 _DOT = chr(0xB7)
@@ -46,10 +46,10 @@ class ServerStatus:
         return sum(d.torch_vram_total for d in self.devices)
 
     def text(self) -> str:
-        gb = f"{self.server_vram_bytes / _GIB:.1f} GB"
-        if not self.busy:
-            return f"Idle {_DOT} {gb}"
-        return f"{self.running} running {_DOT} {self.pending} waiting {_DOT} {gb}"
+        parts = [f"{self.running} running", f"{self.pending} waiting"] if self.busy else ["Idle"]
+        if not self.devices or any(d.vram_total > 0 for d in self.devices):   # not for a server on the CPU
+            parts.append(f"{self.server_vram_bytes / _GIB:.1f} GB")
+        return f" {_DOT} ".join(parts)
 
 
 def _count(value) -> int | None:
@@ -64,6 +64,16 @@ def parse_queue(data) -> tuple[int, int] | None:
     if running is None or pending is None:
         return None
     return running, pending
+
+
+def parse_queue_size(data) -> tuple[int, int] | None:
+    """(running, pending) from a ``GET /prompt`` answer (``{"exec_info": {"queue_remaining": n}}``), or None
+    when it is not that shape. The number counts the running job too, and ComfyUI runs one job at a time."""
+    info = data.get("exec_info") if isinstance(data, dict) else None
+    count = info.get("queue_remaining") if isinstance(info, dict) else None
+    if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+        return None
+    return min(count, 1), max(0, count - 1)
 
 
 def _int(value, default: int = 0) -> int:
@@ -85,12 +95,14 @@ def parse_system_stats(data) -> tuple[DeviceStatus, ...] | None:
     for i, d in enumerate(devices):
         if not isinstance(d, dict):
             continue
+        # For the CPU ComfyUI reports the PC's RAM in the memory fields: no GPU memory, so zero here.
+        card = d if d.get("type") not in ("cpu", "mps") else {}
         out.append(DeviceStatus(
             name=str(d.get("name", "")),
             index=_int(d.get("index"), i),
-            vram_total=_int(d.get("vram_total")),
-            vram_free=_int(d.get("vram_free")),
-            torch_vram_total=_int(d.get("torch_vram_total")),
+            vram_total=_int(card.get("vram_total")),
+            vram_free=_int(card.get("vram_free")),
+            torch_vram_total=_int(card.get("torch_vram_total")),
         ))
     return tuple(out)
 
@@ -113,6 +125,7 @@ class _Watch:
         self.answered = False                          # a round succeeded at least once
         self.responding = True
         self.fails = 0
+        self.full_queue = False                        # /prompt does not give the queue's size: read /queue
 
     @property
     def in_flight(self) -> bool:
@@ -120,7 +133,10 @@ class _Watch:
 
 
 class StatusPoller(QObject):
-    """Polls ``/queue`` and ``/system_stats`` of each watched server on a timer.
+    """Polls ``/prompt`` (the queue's size) and ``/system_stats`` of each watched server on a timer.
+
+    Not ``/queue``: its answer holds the whole workflow of every waiting job, megabytes for a long queue, made
+    by the server and parsed in the GUI thread each round. It is only read when ``/prompt`` does not have the size.
 
     ``status(profile_id, ServerStatus)`` fires when both replies of a round arrived and parsed.
     ``responding(profile_id, bool)`` fires False once after ``fail_limit`` failed rounds in a row,
@@ -132,7 +148,8 @@ class StatusPoller(QObject):
     responding = Signal(str, bool)
     round_failed = Signal(str)
 
-    _PATHS = {"queue": "/queue", "stats": "/system_stats"}
+    _PATHS = {"queue": "/prompt", "stats": "/system_stats"}
+    _FULL_QUEUE = "/queue"
 
     def __init__(self, interval_ms: int = 5000, timeout_ms: int = 3000, fail_limit: int = 3,
                  parent: QObject | None = None):
@@ -141,6 +158,8 @@ class StatusPoller(QObject):
         self._fail_limit = max(1, int(fail_limit))
         self._watches: dict[str, _Watch] = {}
         self._nam = QNetworkAccessManager(self)
+        # The user's own server: never through a system proxy (as in ui/page_opener.py).
+        self._nam.setProxy(QNetworkProxy(QNetworkProxy.ProxyType.NoProxy))
         self._timer = QTimer(self)
         self._timer.setInterval(int(interval_ms))
         self._timer.timeout.connect(self.poll_now)
@@ -186,16 +205,19 @@ class StatusPoller(QObject):
             return    # never two requests of one kind at once: wait for (or time out) the last round
         w.results = {}
         for kind, path in self._PATHS.items():
-            req = QNetworkRequest(QUrl(w.url + path))
-            req.setTransferTimeout(self._timeout_ms)
-            req.setAttribute(QNetworkRequest.Attribute.CacheLoadControlAttribute,
-                             QNetworkRequest.CacheLoadControl.AlwaysNetwork)
-            reply = self._nam.get(req)
-            w.replies[kind] = reply
-            if w.url.startswith("https:"):
-                # The user's own server on this PC, often with a self-signed certificate.
-                reply.sslErrors.connect(lambda _errs, r=reply: r.ignoreSslErrors())
-            reply.finished.connect(lambda w=w, kind=kind, reply=reply: self._on_finished(w, kind, reply))
+            self._get(w, kind, self._FULL_QUEUE if kind == "queue" and w.full_queue else path)
+
+    def _get(self, w: _Watch, kind: str, path: str) -> None:
+        req = QNetworkRequest(QUrl(w.url + path))
+        req.setTransferTimeout(self._timeout_ms)
+        req.setAttribute(QNetworkRequest.Attribute.CacheLoadControlAttribute,
+                         QNetworkRequest.CacheLoadControl.AlwaysNetwork)
+        reply = self._nam.get(req)
+        w.replies[kind] = reply
+        if w.url.startswith("https:"):
+            # The user's own server on this PC, often with a self-signed certificate.
+            reply.sslErrors.connect(lambda _errs, r=reply: r.ignoreSslErrors())
+        reply.finished.connect(lambda: self._on_finished(w, kind, reply, path))
 
     def _abort(self, w: _Watch) -> None:
         replies, w.replies = list(w.replies.values()), {}
@@ -204,18 +226,25 @@ class StatusPoller(QObject):
             r.abort()
             r.deleteLater()
 
-    def _on_finished(self, w: _Watch, kind: str, reply: QNetworkReply) -> None:
+    def _on_finished(self, w: _Watch, kind: str, reply: QNetworkReply, path: str) -> None:
         if self._watches.get(w.profile_id) is not w or w.replies.get(kind) is not reply:
             reply.deleteLater()    # unwatched (or re-watched) meanwhile: drop it
             return
         del w.replies[kind]
         parsed = None
+        code = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
         if reply.error() == QNetworkReply.NetworkError.NoError:
-            code = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
             if code is None or int(code) == 200:
                 data = _loads(reply.readAll().data())
-                parsed = parse_queue(data) if kind == "queue" else parse_system_stats(data)
+                parse = (parse_system_stats if kind == "stats"
+                         else parse_queue if path == self._FULL_QUEUE else parse_queue_size)
+                parsed = parse(data)
         reply.deleteLater()
+        if parsed is None and kind == "queue" and path != self._FULL_QUEUE and code in (200, 404, 405):
+            self._get(w, kind, self._FULL_QUEUE)   # it answers, but not with the size: same round, the long way
+            return
+        if path == self._FULL_QUEUE and parsed is not None:
+            w.full_queue = True
         w.results[kind] = parsed
         if not w.replies:
             self._finish_round(w)

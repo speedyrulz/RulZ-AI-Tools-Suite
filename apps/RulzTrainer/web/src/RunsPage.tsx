@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { AppLink } from './components'
+import { Ring } from './Rail'
 import { navigate } from './nav'
 import * as I from './icons'
 import { useSnapshot } from './store'
@@ -28,7 +29,7 @@ import type { RaceParts } from './useCompare'
 import { etaText, whenText } from './format'
 import {
   applyFilter, bestText, buildItems, ChipId, chipCounts, Filter, groupItems, GroupId, Item, NO_FILTER, percentText, placeText,
-  stateLook, stepsText, subLine, tickable
+  removeItem, stateLook, staysRunning, stepsText, subLine, tickable
 } from './runsModel'
 
 const CHIPS: { id: ChipId; label: string }[] = [
@@ -70,23 +71,39 @@ function SubLine({ item }: { item: Item }) {
   )
 }
 
+/** A running row's progress as a small ring: the share of the steps, the setup's share while it sets up, or a turning
+ *  ring while the amount is not known (a counting stage, a setup with no share). The number is in the text beside it. */
+function RowRing({ item }: { item: Item }) {
+  const live = item.live
+  const pct = percentText(item)
+  const busy = (live?.setup && live.setupFrac == null) || !!ownCountLabel(live?.stage)
+  const share = live?.setup ? (live.setupFrac ?? 0) : (pct ?? 0) / 100
+  return <Ring bar={busy ? 'busy' : share} kind="running" label={live?.setup ? 'Setup progress' : 'Progress'} />
+}
+
 function Steps({ item }: { item: Item }) {
   const live = item.live
   const pct = percentText(item)
   if (item.row?.state === 'running') {
     const left = etaText(live?.etaSeconds)
     return (
-      <>
-        <div className="rn-num">{stepsText(item)}{left && <span className="rz-faint"> {left} left</span>}</div>
-        <div className="rz-progress" role="progressbar" aria-label="Progress" aria-valuenow={pct ?? undefined}>
-          {(live?.setup && live.setupFrac == null) || ownCountLabel(live?.stage)
-            ? <div className="rz-progress__fill rz-progress__fill--busy" />
-            : <div className="rz-progress__fill" style={{ width: `${Math.max(2, live?.setup ? Math.round((live.setupFrac ?? 0) * 100) : pct ?? 0)}%` }} />}
+      <div className="rn-prog">
+        <RowRing item={item} />
+        <div className="rn-prog__t">
+          <div className="rn-num">{pct != null && !live?.setup && <b>{pct}%</b>} {stepsText(item)}</div>
+          {left && <div className="rn-prog__left">{left} left</div>}
         </div>
-      </>
+      </div>
     )
   }
   return <span className={`rn-num${item.group === 'queued' ? ' rz-faint' : ''}`}>{stepsText(item)}</span>
+}
+
+/** The second line under a row's name: the adapter, where it runs and when it started (they were columns before 4.133.0). */
+function MetaLine({ item }: { item: Item }) {
+  const r = item.row
+  const parts = [r?.adapter ?? item.queue?.adapter ?? '', [r ? placeText(r) : 'This PC', r?.where.detail ?? ''].filter(Boolean).join(', '), r?.started ? whenText(r.started) : '']
+  return <div className="rn-meta">{parts.filter(Boolean).join(' · ')}</div>
 }
 
 function Best({ item }: { item: Item }) {
@@ -162,7 +179,18 @@ function RunMenu({ item, onQueueAgain, ops, onFleet }: { item: Item; onQueueAgai
   return <PopMenu label={`Actions for ${item.name}`} icon="More" items={items.length ? items : [{ label: 'No actions for this run', disabled: true }]} small onOpen={fleet ? undefined : () => ops.loadParts(item.id)} />
 }
 
-function Row(props: { item: Item; ticked: boolean; onTick: () => void; ops: QueueOps; onQueueAgain: (id: string) => void; onFleet: (what: FleetAct, item: Item) => void }) {
+interface RowProps { item: Item; ticked: boolean; onTick: () => void; ops: QueueOps; onQueueAgain: (id: string) => void; onFleet: (what: FleetAct, item: Item) => void }
+
+/** Would the row be drawn as it is now? Every live push builds the items again; a run that moved on (`live`) or whose line
+ *  counts the minutes (`remote`) is always drawn again. The callbacks are not compared: they only reach refs and state setters. */
+function sameRow(a: RowProps, b: RowProps): boolean {
+  if (a.ticked !== b.ticked || a.item.live || b.item.live || a.item.remote || b.item.remote) return false
+  if ((Object.keys(b.item) as (keyof Item)[]).some((k) => a.item[k] !== b.item[k])) return false
+  if (a.ops.parts[a.item.id] !== b.ops.parts[b.item.id]) return false
+  return !b.item.queue || (a.ops.busy === b.ops.busy && a.ops.count === b.ops.count && a.ops.dragging === b.ops.dragging)
+}
+
+const Row = memo(function Row(props: RowProps) {
   const { item, ops } = props
   const r = item.row
   const look = stateLook(item)
@@ -180,23 +208,21 @@ function Row(props: { item: Item; ticked: boolean; onTick: () => void; ops: Queu
       onDrop={q ? (e) => { e.preventDefault(); if (ops.dragging && ops.dragging !== q.entry) ops.move(ops.dragging, q.position); ops.setDragging(null) } : undefined}
       onClick={(e) => { if (!(e.target as HTMLElement).closest('a, button, input')) navigate(href) }}
     >
-      <td>{r && r.kind !== 'fleet' ? <CheckBox checked={props.ticked} onChange={props.onTick} label={`Tick ${item.name}`} /> : null}</td>
+      <td>{r ? <CheckBox checked={props.ticked} onChange={props.onTick} label={`Tick ${item.name}`} /> : null}</td>
       <td>
         <AppLink href={href} className="rn-name">{item.name}</AppLink>
         <SubLine item={item} />
+        <MetaLine item={item} />
       </td>
-      <td className="rn-where"><b>{r ? placeText(r) : 'This PC'}</b><span>{r?.where.detail ?? ''}</span></td>
       <td><StateBadge look={look} /><ConnBadge item={item} /></td>
       <td className="rn-steps"><Steps item={item} /></td>
-      <td className="rn-num">{r?.adapter ?? item.queue?.adapter ?? ''}</td>
       <td><Best item={item} /></td>
-      <td className={`rn-num${r?.started ? '' : ' rz-faint'}`}>{r?.started ? whenText(r.started) : 'Not started'}</td>
       <td className="rn-act">{q ? <QueueButtons item={item} ops={ops} handle /> : <RunMenu item={item} onQueueAgain={props.onQueueAgain} ops={ops} onFleet={props.onFleet} />}</td>
     </tr>
   )
-}
+}, sameRow)
 
-function Card(props: { item: Item; ticked: boolean; onTick: () => void; ops: QueueOps; onQueueAgain: (id: string) => void; onFleet: (what: FleetAct, item: Item) => void }) {
+const Card = memo(function Card(props: RowProps) {
   const { item, ops } = props
   const r = item.row
   const href = runHref(item.id)
@@ -206,7 +232,7 @@ function Card(props: { item: Item; ticked: boolean; onTick: () => void; ops: Que
   return (
     <div className="rn-card" data-id={item.id} data-ticked={props.ticked} onClick={(e) => { if (!(e.target as HTMLElement).closest('a, button, input')) navigate(href) }}>
       <div className="rn-card__top">
-        {r && r.kind !== 'fleet' && <CheckBox checked={props.ticked} onChange={props.onTick} label={`Tick ${item.name}`} />}
+        {r && <CheckBox checked={props.ticked} onChange={props.onTick} label={`Tick ${item.name}`} />}
         <div className="rn-card__name">
           <AppLink href={href}>{item.name}</AppLink>
           <SubLine item={item} />
@@ -215,14 +241,13 @@ function Card(props: { item: Item; ticked: boolean; onTick: () => void; ops: Que
         <ConnBadge item={item} />
       </div>
       {running && (
-        <>
-          <div className="rz-progress" role="progressbar" aria-label="Progress" aria-valuenow={pct ?? undefined}>
-            {(item.live?.setup && item.live.setupFrac == null) || (item.row?.state === 'running' && ownCountLabel(item.live?.stage))
-              ? <div className="rz-progress__fill rz-progress__fill--busy" />
-              : <div className="rz-progress__fill" style={{ width: `${Math.max(2, pct ?? 0)}%` }} />}
+        <div className="rn-prog">
+          <RowRing item={item} />
+          <div className="rn-prog__t">
+            <div className="rn-num rn-card__prog">{pct != null && !item.live?.setup && <b>{pct}%</b>} <b>{ownCountLabel(item.live?.stage) ? '' : 'Step '}{stepsText(item)}</b></div>
+            {item.live?.etaSeconds ? <div className="rn-prog__left">{etaText(item.live.etaSeconds)} left</div> : null}
           </div>
-          <div className="rn-num rn-card__prog"><b>{ownCountLabel(item.live?.stage) ? '' : 'Step '}{stepsText(item)}</b>{item.live?.etaSeconds ? <span className="rz-faint"> {etaText(item.live.etaSeconds)} left</span> : null}</div>
-        </>
+        </div>
       )}
       <dl className="rn-card__facts">
         <div><dt>Where</dt><dd>{r ? placeText(r) : 'This PC'}{r?.where.detail ? `, ${r.where.detail}` : ''}</dd></div>
@@ -233,7 +258,7 @@ function Card(props: { item: Item; ticked: boolean; onTick: () => void; ops: Que
       {item.queue ? <QueueButtons item={item} ops={ops} /> : <RunMenu item={item} onQueueAgain={props.onQueueAgain} ops={ops} onFleet={props.onFleet} />}
     </div>
   )
-}
+}, sameRow)
 
 const EMPTY_TICKS: Set<string> = new Set()
 
@@ -280,7 +305,8 @@ export function RunsPage() {
   // Compare takes 2 to 12 runs; a race stands for its configurations, so one ticked race alone is enough
   const raceTicked = all.some((it) => validTicked.includes(it.id) && it.row?.race)
   const raceAlone = n === 1 && raceTicked
-  const compareOff = raceAlone ? '' : n < 2 ? 'Tick two or more runs to compare them' : n > MAX_RUNS ? `Compare takes at most ${MAX_RUNS} runs: untick ${n - MAX_RUNS}` : ''
+  const fleetTicked = all.filter((it) => validTicked.includes(it.id) && it.row?.kind === 'fleet').length
+  const compareOff = fleetTicked ? `Compare reads runs saved on this PC: untick the ${fleetTicked === 1 ? 'run' : `${fleetTicked} runs`} on vast.ai (download one to compare it)` : raceAlone ? '' : n < 2 ? 'Tick two or more runs to compare them' : n > MAX_RUNS ? `Compare takes at most ${MAX_RUNS} runs: untick ${n - MAX_RUNS}` : ''
   const compareLabel = raceAlone ? 'Compare configurations' : 'Compare'
   const compare = () => { if (!compareOff) navigate(compareHref(validTicked)) }
   // Fleet split parts: asked of the server only when a row's menu is opened (404: the run is not a split part, no button)
@@ -322,7 +348,7 @@ export function RunsPage() {
   const togglePause = () => queueCall(() => sendJson('POST', '/api/v1/queue/pause', { paused: !queue?.paused }).then(() => toast(queue?.paused ? 'The queue is running again.' : 'The queue is paused. The running one goes on; the next waits.')))
   const tickedItems = all.filter((it) => validTicked.includes(it.id))
   const canRename = n === 1 && tickedItems[0]?.row?.kind === 'history'
-  const canRemove = n >= 1 && tickedItems.every((it) => it.row && it.row.state !== 'running')
+  const canRemove = tickedItems.some((it) => it.row && !staysRunning(it))  // (a running one stays: the dialog says so)
   const afterRemove = () => { setTicked(new Set()); reload() }
   const againTicked = tickedItems.filter((it) => it.row?.actions?.queue_again).map((it) => it.id)
   const queueAgainFor = (ids: string[]) => { setAgainIds(ids); setDialog('again') }
@@ -384,7 +410,7 @@ export function RunsPage() {
   }
 
   return (
-    <div className="rn">
+    <div className="rn rn--list">
       <div className="rn-bar">
         <h1 className="rn-h1">Runs</h1>
         <div className="rn-chips" role="group" aria-label="Filter by state">
@@ -407,7 +433,7 @@ export function RunsPage() {
         <span className="rn-sel rn-desktop-only">{n ? `${n} ticked` : 'Tick runs to rename or remove them'}</span>
         <button type="button" className="rz-btn rz-btn--secondary rn-desktop-only" disabled={!canRename} title={canRename ? 'Name the ticked run' : 'Tick one saved run to name it'} onClick={() => setDialog('rename')}><I.Pencil className="rz-icon" aria-hidden />Rename</button>
         <button type="button" className="rz-btn rz-btn--secondary rn-desktop-only" disabled={againTicked.length === 0} title={againTicked.length ? 'Queue the ticked runs again, on this PC or on the Fleet' : 'Tick runs that can be queued again'} onClick={() => queueAgainFor(againTicked)}><I.ListPlus className="rz-icon" aria-hidden />Queue again</button>
-        <button type="button" className="rz-btn rz-btn--secondary rn-desktop-only" disabled={!canRemove} title={canRemove ? 'Remove the ticked runs from the list (their files stay)' : 'Tick saved runs to remove them from the list'} onClick={() => setDialog('remove')}><I.Trash className="rz-icon" aria-hidden />Remove</button>
+        <button type="button" className="rz-btn rz-btn--secondary rn-desktop-only" disabled={!canRemove} title={canRemove ? 'Remove the ticked runs from the list (their files stay)' : 'Tick runs that are not running to remove them from the list'} onClick={() => setDialog('remove')}><I.Trash className="rz-icon" aria-hidden />Remove</button>
         <button type="button" className="rz-btn rz-btn--secondary rn-import" disabled={!local || importing} title={!local ? LOCAL_ONLY_TEXT : importing ? 'Importing the earlier runs' : 'Bring in runs from before the history existed, and the Fleet\'s vast.ai runs'} onClick={importOld}><I.Archive className="rz-icon" aria-hidden />{importing ? 'Importing' : 'Import old runs'}</button>
         {COMPARE_READY && (
           <button type="button" className="rz-btn rz-btn--primary rn-desktop-only" disabled={!!compareOff} title={compareOff || 'Compare the ticked runs'} onClick={compare}>
@@ -434,12 +460,12 @@ export function RunsPage() {
             <thead>
               <tr>
                 <th><CheckBox checked={allTicked} onChange={flipAll} label="Tick all shown runs" /></th>
-                <th>Name</th><th>Where</th><th>State</th><th>Steps</th><th>Adapter</th><th>Best likeness</th><th>Started</th><th><span className="rz-sr">Queue actions</span></th>
+                <th>Name</th><th>State</th><th>Progress</th><th>Best likeness</th><th><span className="rz-sr">Queue actions</span></th>
               </tr>
             </thead>
             <tbody>
               {groups.map((g) => (
-                <GroupRows key={g.id} id={g.id} title={g.title} count={g.items.length} collapsed={!!collapsed[g.id]} onToggle={() => toggleGroup(g.id)} cols={9} queue={g.id === 'queued' ? { paused: !!queue?.paused, busy, onPause: togglePause, onClear: () => setDialog('clear') } : undefined}>
+                <GroupRows key={g.id} id={g.id} title={g.title} count={g.items.length} collapsed={!!collapsed[g.id]} onToggle={() => toggleGroup(g.id)} cols={6} queue={g.id === 'queued' ? { paused: !!queue?.paused, busy, onPause: togglePause, onClear: () => setDialog('clear') } : undefined}>
                   {g.items.map((it) => <Row key={it.id} item={it} ticked={ticked.has(it.id)} onTick={() => flip(it.id)} ops={ops} onQueueAgain={(id) => queueAgainFor([id])} onFleet={onFleet} />)}
                 </GroupRows>
               ))}
@@ -479,7 +505,7 @@ export function RunsPage() {
         </div>
       )}
       {dialog === 'rename' && tickedItems[0]?.row && <RenameDialog id={tickedItems[0].id} current={tickedItems[0].row.label} onClose={() => setDialog(null)} onDone={afterRemove} />}
-      {dialog === 'remove' && <RemoveDialog ids={validTicked} hasVast={tickedItems.some((it) => /vast/i.test(it.row?.where.place ?? ''))} onClose={() => setDialog(null)} onDone={afterRemove} />}
+      {dialog === 'remove' && <RemoveDialog items={tickedItems.map(removeItem)} hasVast={tickedItems.some((it) => it.row?.kind !== 'fleet' && /vast/i.test(it.row?.where.place ?? ''))} onClose={() => setDialog(null)} onDone={afterRemove} />}
       {dialog === 'again' && <QueueAgainDialog ids={againIds} names={names} vast={againVast} onClose={() => setDialog(null)} onDone={reload} />}
       {dialog === 'clear' && <ClearQueueDialog onClose={() => setDialog(null)} onDone={reload} />}
       {fleetDlg?.what === 'download' && (

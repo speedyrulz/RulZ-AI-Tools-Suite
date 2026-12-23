@@ -48,7 +48,7 @@ function Suggestions({ template }: { template: GuidedTemplateId }) {
   return (
     <section aria-label="Suggestions" className="space-y-2">
       <div className="flex items-center justify-between gap-2">
-        <h3 className="text-[11px] font-semibold tracking-wide text-faint uppercase">Suggestions</h3>
+        <h3 className="text-xs font-semibold text-faint">Suggestions</h3>
         <Button size="sm" variant="ghost" onClick={() => store.dismissCards(template)}>
           <X size={14} aria-hidden /> Dismiss all
         </Button>

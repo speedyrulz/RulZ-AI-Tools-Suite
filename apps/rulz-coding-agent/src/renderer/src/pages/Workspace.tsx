@@ -1,6 +1,7 @@
 import { ArrowLeft, ArrowUp, Binary, Brain, Check, ChevronDown, ChevronRight, Clock, Copy, CornerDownRight, FolderOpen, Github, SlidersHorizontal, History, ListChecks, ListPlus, LoaderCircle, MessageSquarePlus, NotebookPen, Package, Paperclip, Pencil, Play, RotateCcw, ScanSearch, Settings, Sparkles, Square, Trash2, Trophy, Undo2, Wrench, X } from 'lucide-react'
 import { toast } from 'sonner'
-import { memo, useEffect, useLayoutEffect, useRef, useState, type DragEvent } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react'
+import { flushSync } from 'react-dom'
 import { ApprovalDialog } from '../components/ApprovalDialog'
 import { ContextMeter } from '../components/ContextMeter'
 import { CostMeter } from '../components/CostMeter'
@@ -21,6 +22,7 @@ import { modelLabel, rentalText } from '../components/common'
 import { ReloadBar } from '../components/ReloadBar'
 import { Badge, Button, Dialog, DropdownMenu, IconButton, Kbd, Select, Textarea, Tooltip } from '../components/ui'
 import { errorMessage, invoke } from '../lib/api'
+import { EARLIER_MARGIN, EARLIER_STEP, hiddenAtFirst, SHOW_ALL_EVENT, thoughtPieces } from '../lib/conversation'
 import { cn } from '../lib/format'
 import { activeModelId, chosenRentalGone, useApp } from '../stores/app'
 import { chipsOf, useAttachments } from '../stores/attachments'
@@ -44,6 +46,7 @@ export function Workspace() {
   const running = useWorkspace((s) => s.running)
   const prompt = useWorkspace((s) => s.prompt)
   const stop = useWorkspace((s) => s.stop)
+  const projectPath = useWorkspace((s) => s.project?.path)
 
   // Esc stops the task. Dialogs and menus handle their own Esc first: Radix closes the layer and
   // marks the key as handled, and by the time it gets here the dialog may already be gone.
@@ -66,7 +69,7 @@ export function Workspace() {
       )}
       <div className="flex min-h-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col">
-          <Conversation />
+          <Conversation key={projectPath} />
           <PromptCard />
           <Composer />
           <RunPanel />
@@ -81,8 +84,9 @@ export function Workspace() {
 function TopBar() {
   const project = useWorkspace((s) => s.project)!
   const running = useWorkspace((s) => s.running)
-  const tasks = useWorkspace((s) => s.tasks)
-  const run = useWorkspace((s) => s.run)
+  // Only what the bar shows: the tasks and the run change with every piece of output.
+  const undoTask = useWorkspace((s) => undoableTask(s.tasks))
+  const appRunning = useWorkspace((s) => !!s.run?.running)
   const close = useWorkspace((s) => s.close)
   const startRun = useWorkspace((s) => s.startRun)
   const stopRun = useWorkspace((s) => s.stopRun)
@@ -99,7 +103,6 @@ function TopBar() {
   const [reOpen, setReOpen] = useState(false)
   const [confirmShare, setConfirmShare] = useState(false)
   const [githubOpen, setGithubOpen] = useState(false)
-  const undoTask = undoableTask(tasks)
   // Labels show only where all of them fit beside the project name and the model (tests/e2e/top-bar.e2e.ts measures it);
   // narrower windows keep the icons (the aria-label and the tooltip name the button).
   const label = (text: string) => <span className="hidden min-[1840px]:inline">{text}</span>
@@ -123,7 +126,7 @@ function TopBar() {
       </div>
       <ModelChip />
       <div className="flex-1" />
-      {run?.running ? (
+      {appRunning ? (
         <Button variant="danger" className="h-9.5 px-4 text-sm" onClick={() => void stopRun()}>
           <Square size={14} fill="currentColor" /> Stop my app
         </Button>
@@ -317,17 +320,62 @@ function ModelChip() {
 function Conversation() {
   const timeline = useWorkspace((s) => s.timeline)
   const running = useWorkspace((s) => s.running)
-  const fixCheck = useWorkspace((s) => s.fixCheck)
-  const changedOnPurpose = useWorkspace((s) => s.changedOnPurpose)
   const status = useWorkspace((s) => s.status)
   const ref = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
   const [editing, setEditing] = useState<string | null>(null)
+  /**
+   * How many of the oldest messages are not on the page yet. Laying out hundreds at once freezes the window for a second
+   * or more, so a project opens at its newest ones, and the earlier ones are added while the owner scrolls up. It only
+   * goes down (another project gets a Conversation of its own).
+   */
+  const [hidden, setHidden] = useState(() => hiddenAtFirst(timeline.length))
+  /** The first message shown before earlier ones were added, and where it was: it is put back there. */
+  const anchor = useRef<{ node: Element; top: number } | null>(null)
+
+  const showEarlier = (count: number): void => {
+    const node = ref.current?.firstElementChild?.firstElementChild
+    if (node) anchor.current = { node, top: node.getBoundingClientRect().top }
+    setHidden((n) => Math.max(0, n - count))
+  }
+
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el || !anchor.current) return
+    const { node, top } = anchor.current
+    anchor.current = null
+    if (node.isConnected) el.scrollTop += node.getBoundingClientRect().top - top
+  }, [hidden])
 
   useLayoutEffect(() => {
     const el = ref.current
     if (el && stick.current) el.scrollTop = el.scrollHeight
-  }, [timeline, status, running])
+  }, [timeline, status, running, hidden])
+
+  // Too little to scroll (short messages, a tall window, some deleted): the owner could not get to the earlier ones.
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el || !hidden || el.scrollHeight >= el.clientHeight + EARLIER_MARGIN) return
+    // Deleting a request with hundreds of messages can leave fewer than were hidden: straight to the newest of what is
+    // left. Step by step would be more updates in a row than React allows, and it would close the whole window's page.
+    showEarlier(Math.max(EARLIER_STEP, hidden - hiddenAtFirst(timeline.length)))
+  }, [timeline, hidden])
+
+  // A jump needs everything there: to a request from the queue, or to the top with the Home key.
+  useEffect(() => {
+    if (!hidden) return
+    const showAll = (): void => flushSync(() => showEarlier(Infinity))
+    const onKey = (e: KeyboardEvent): void => {
+      const t = e.target
+      if (e.key === 'Home' && !(t instanceof HTMLElement && t.closest('input, textarea, [contenteditable], [role="dialog"], [role="menu"]'))) showAll()
+    }
+    window.addEventListener(SHOW_ALL_EVENT, showAll)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener(SHOW_ALL_EVENT, showAll)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [hidden])
 
   if (!timeline.length && !running) return <EmptyState />
 
@@ -343,65 +391,25 @@ function Conversation() {
       onScroll={(e) => {
         const el = e.currentTarget
         stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+        if (hidden > 0 && !anchor.current && el.scrollTop < EARLIER_MARGIN) showEarlier(EARLIER_STEP)
+      }}
+      onPointerDown={(e) => {
+        // The scroll bar is about to be dragged: adding messages meanwhile would pull the page away under the pointer.
+        const el = e.currentTarget
+        if (hidden > 0 && e.target === el && e.nativeEvent.offsetX >= el.clientWidth) showEarlier(Infinity)
       }}
     >
       <div className="mx-auto max-w-3xl space-y-5 px-6 py-6">
-        {timeline.map((item) => {
+        {(hidden ? timeline.slice(Math.min(hidden, timeline.length - 1)) : timeline).map((item) => {
           if (item.kind === 'user') {
             if (editing === item.id) return <EditRequest key={item.id} item={item} onClose={() => setEditing(null)} />
-            return (
-              <div key={item.id} className="group flex flex-col items-end gap-1" data-task-request={item.taskId}>
-                {item.note && (
-                  <span className="flex items-center gap-1 text-[11px] text-faint">
-                    <CornerDownRight size={12} />
-                    {item.note === 'cut' ? 'Note: stopped my reply to add this' : 'Note added while I was working'}
-                  </span>
-                )}
-                {item.attachments?.length ? (
-                  <div className="flex max-w-[85%] flex-wrap justify-end gap-1.5">
-                    {item.attachments.map((a) => (
-                      <PdfChip key={a.id} name={a.name} pages={a.pages} image={a.kind === 'image'} width={a.width} height={a.height} />
-                    ))}
-                  </div>
-                ) : null}
-                <div className="max-w-[85%] rounded-2xl rounded-br-md bg-accent-soft px-4 py-2.5 text-[14px] whitespace-pre-wrap">{item.text}</div>
-                <MessageActions item={item} copyText={item.text} onEdit={() => setEditing(item.id)} />
-              </div>
-            )
+            return <UserItem key={item.id} item={item} onEdit={setEditing} />
           }
           if (item.kind === 'assistant') {
             const streaming = running && item.id === last?.id
             return <AssistantItem key={item.id} item={item} streaming={streaming} thinking={streaming && status.phase === 'thinking'} />
           }
-          return (
-            <div
-              key={item.id}
-              className={cn(
-                'mx-auto max-w-[90%] rounded-lg border px-3.5 py-2 text-center text-[13px]',
-                item.tone === 'error' && 'border-danger/30 bg-danger/10 text-danger',
-                item.tone === 'warn' && 'border-warn/30 bg-warn/10 text-warn',
-                item.tone === 'ok' && 'border-ok/30 bg-ok/10 text-ok',
-                item.tone === 'info' && 'border-border bg-panel-2 text-muted'
-              )}
-            >
-              <Markdown text={item.text} />
-              {item.reveal && (
-                <Button size="sm" className="mt-1.5" onClick={() => void invoke('shell:showItem', item.reveal!)}>
-                  <FolderOpen size={13} /> Show in folder
-                </Button>
-              )}
-              {item.fixCheck && item.taskId && (
-                <Button size="sm" className="mt-1.5" disabled={running} onClick={() => void fixCheck(item.taskId!)}>
-                  <Wrench size={13} /> Fix these
-                </Button>
-              )}
-              {item.changedOnPurpose && item.taskId && (
-                <Button size="sm" className="mt-1.5 ml-1.5" disabled={running} onClick={() => void changedOnPurpose(item.taskId!)}>
-                  <Check size={13} /> This changed on purpose
-                </Button>
-              )}
-            </div>
-          )
+          return <NoticeItem key={item.id} item={item} running={running} />
         })}
         {running && status.phase !== 'idle' && !thoughtsShown && (
           <div className="flex items-center gap-2.5 pl-9 text-[13px] text-muted">
@@ -417,6 +425,62 @@ function Conversation() {
     </div>
   )
 }
+
+/** A request or a note. Memoised, like the replies: streamed text must not re-render the whole conversation. */
+const UserItem = memo(function UserItem({ item, onEdit }: { item: Extract<TimelineItem, { kind: 'user' }>; onEdit: (id: string) => void }) {
+  return (
+    <div className="group flex flex-col items-end gap-1" data-task-request={item.taskId}>
+      {item.note && (
+        <span className="flex items-center gap-1 text-[11px] text-faint">
+          <CornerDownRight size={12} />
+          {item.note === 'cut' ? 'Note: stopped my reply to add this' : 'Note added while I was working'}
+        </span>
+      )}
+      {item.attachments?.length ? (
+        <div className="flex max-w-[85%] flex-wrap justify-end gap-1.5">
+          {item.attachments.map((a) => (
+            <PdfChip key={a.id} name={a.name} pages={a.pages} image={a.kind === 'image'} width={a.width} height={a.height} />
+          ))}
+        </div>
+      ) : null}
+      <div className="max-w-[85%] rounded-2xl rounded-br-md bg-accent-soft px-4 py-2.5 text-[14px] whitespace-pre-wrap">{item.text}</div>
+      <MessageActions item={item} copyText={item.text} onEdit={() => onEdit(item.id)} />
+    </div>
+  )
+})
+
+const NoticeItem = memo(function NoticeItem({ item, running }: { item: Extract<TimelineItem, { kind: 'notice' }>; running: boolean }) {
+  const fixCheck = useWorkspace((s) => s.fixCheck)
+  const changedOnPurpose = useWorkspace((s) => s.changedOnPurpose)
+  return (
+    <div
+      className={cn(
+        'mx-auto max-w-[90%] rounded-lg border px-3.5 py-2 text-center text-[13px]',
+        item.tone === 'error' && 'border-danger/30 bg-danger/10 text-danger',
+        item.tone === 'warn' && 'border-warn/30 bg-warn/10 text-warn',
+        item.tone === 'ok' && 'border-ok/30 bg-ok/10 text-ok',
+        item.tone === 'info' && 'border-border bg-panel-2 text-muted'
+      )}
+    >
+      <Markdown text={item.text} />
+      {item.reveal && (
+        <Button size="sm" className="mt-1.5" onClick={() => void invoke('shell:showItem', item.reveal!)}>
+          <FolderOpen size={13} /> Show in folder
+        </Button>
+      )}
+      {item.fixCheck && item.taskId && (
+        <Button size="sm" className="mt-1.5" disabled={running} onClick={() => void fixCheck(item.taskId!)}>
+          <Wrench size={13} /> Fix these
+        </Button>
+      )}
+      {item.changedOnPurpose && item.taskId && (
+        <Button size="sm" className="mt-1.5 ml-1.5" disabled={running} onClick={() => void changedOnPurpose(item.taskId!)}>
+          <Check size={13} /> This changed on purpose
+        </Button>
+      )}
+    </div>
+  )
+})
 
 /**
  * One reply. Memoised: while a reply streams only that one re-renders, not the whole conversation.
@@ -458,10 +522,14 @@ function MessageActions({ item, copyText, onEdit }: { item: TimelineItem; copyTe
   const [copied, setCopied] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const isUser = item.kind === 'user'
-  // Derived values, not the whole timeline: streamed text then doesn't re-render every message's actions.
-  const noDelete = useWorkspace((s) => whyNotDelete(s.timeline, s.tasks, item.id, s.running))
-  const canRedo = useWorkspace((s) => isUser && !whyNotRedo(s.timeline, s.tasks, item.id, s.running))
+  // Derived values, not the whole timeline: streamed text then doesn't re-render every message's actions. These run for
+  // every message at every change, so the conversation is searched only for a request, and never while a task runs
+  // (the answer is then the same for all, and a reply's never depends on the rest).
+  const noDelete = useWorkspace((s) => (isUser && !s.running ? whyNotDelete(s.timeline, s.tasks, item.id, false) : whyNotDelete([item], [], item.id, s.running)))
+  const canRedo = useWorkspace((s) => isUser && !s.running && s.tasks.at(-1)?.id === item.taskId && !whyNotRedo(s.timeline, s.tasks, item.id, false))
   const undoesFiles = useWorkspace((s) => {
+    // Only the redo buttons use it.
+    if (!isUser || s.running) return false
     const task = s.tasks.find((t) => t.id === item.taskId)
     return !!task?.files.length && !task.undone
   })
@@ -475,22 +543,21 @@ function MessageActions({ item, copyText, onEdit }: { item: TimelineItem; copyTe
   return (
     <div className={cn('flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100', isUser && 'justify-end')}>
       {copyText && (
-        <IconButton size="sm" label={copied ? 'Copied' : 'Copy'} onClick={copy}>
+        <IconButton label={copied ? 'Copied' : 'Copy'} onClick={copy}>
           {copied ? <Check size={13} /> : <Copy size={13} />}
         </IconButton>
       )}
       {canRedo && onEdit && item.kind === 'user' && (
         <>
-          <IconButton size="sm" label={undoesFiles ? 'Edit and run again (undoes this task’s file changes first)' : 'Edit and run again'} onClick={onEdit}>
+          <IconButton label={undoesFiles ? 'Edit and run again (undoes this task’s file changes first)' : 'Edit and run again'} onClick={onEdit}>
             <Pencil size={13} />
           </IconButton>
-          <IconButton size="sm" label={undoesFiles ? 'Run again (undoes this task’s file changes first)' : 'Run again'} onClick={() => void redo(item.taskId)}>
+          <IconButton label={undoesFiles ? 'Run again (undoes this task’s file changes first)' : 'Run again'} onClick={() => void redo(item.taskId)}>
             <RotateCcw size={13} />
           </IconButton>
         </>
       )}
       <IconButton
-        size="sm"
         label={noDelete ?? (isUser ? 'Delete this request and my replies to it' : 'Delete this reply')}
         className={cn(noDelete && 'opacity-40')}
         aria-disabled={!!noDelete}
@@ -498,31 +565,33 @@ function MessageActions({ item, copyText, onEdit }: { item: TimelineItem; copyTe
       >
         <Trash2 size={13} />
       </IconButton>
-      <Dialog
-        open={confirmDelete}
-        onOpenChange={setConfirmDelete}
-        title={isUser ? 'Delete this request?' : 'Delete this reply?'}
-        footer={
-          <>
-            <Button onClick={() => setConfirmDelete(false)}>Cancel</Button>
-            <Button
-              variant="danger"
-              onClick={() => {
-                setConfirmDelete(false)
-                void deleteItem(item.id)
-              }}
-            >
-              <Trash2 size={14} /> Delete
-            </Button>
-          </>
-        }
-      >
-        <p className="text-sm text-muted">
-          {isUser
-            ? 'This removes the request, your notes and my replies to it from the conversation, and I forget them. History still lists the task and its steps. This can’t be undone.'
-            : 'This removes the reply from the conversation and I forget what it said. The steps I took stay. This can’t be undone.'}
-        </p>
-      </Dialog>
+      {confirmDelete && (
+        <Dialog
+          open
+          onOpenChange={setConfirmDelete}
+          title={isUser ? 'Delete this request?' : 'Delete this reply?'}
+          footer={
+            <>
+              <Button onClick={() => setConfirmDelete(false)}>Cancel</Button>
+              <Button
+                variant="danger"
+                onClick={() => {
+                  setConfirmDelete(false)
+                  void deleteItem(item.id)
+                }}
+              >
+                <Trash2 size={14} /> Delete
+              </Button>
+            </>
+          }
+        >
+          <p className="text-sm text-muted">
+            {isUser
+              ? 'This removes the request, your notes and my replies to it from the conversation, and I forget them. History still lists the task and its steps. This can’t be undone.'
+              : 'This removes the reply from the conversation and I forget what it said. The steps I took stay. This can’t be undone.'}
+          </p>
+        </Dialog>
+      )}
     </div>
   )
 }
@@ -556,7 +625,10 @@ function EditRequest({ item, onClose }: { item: Extract<TimelineItem, { kind: 'u
         rows={Math.min(14, Math.max(3, text.split('\n').length))}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === 'Escape') onClose()
+          if (e.key === 'Escape') {
+            e.preventDefault() // handled here: it must not also stop a running task
+            onClose()
+          }
           if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) void submit()
         }}
         aria-label="Edit your request"
@@ -586,6 +658,7 @@ function ThinkingBlock({ text, live }: { text: string; live: boolean }) {
   if (live && !wasLive) setWasLive(true)
   const open = thinkingOpen(chosen, live, wasLive, keepOpen)
   const body = useRef<HTMLDivElement>(null)
+  const pieces = useMemo(() => (open ? thoughtPieces(text) : []), [text, open])
   useLayoutEffect(() => {
     if (live && open && body.current) body.current.scrollTop = body.current.scrollHeight
   }, [text, live, open])
@@ -603,12 +676,19 @@ function ThinkingBlock({ text, live }: { text: string; live: boolean }) {
       </button>
       {open && (
         <div ref={body} className="max-h-72 overflow-y-auto border-t border-border px-3 py-2 whitespace-pre-wrap text-muted">
-          {text}
+          {pieces.map((p, i) => (
+            <ThoughtPiece key={i} text={p} />
+          ))}
         </div>
       )}
     </div>
   )
 }
+
+/** One piece of the thoughts. Memoised: while more stream in, only the last piece changes and is laid out again. */
+const ThoughtPiece = memo(function ThoughtPiece({ text }: { text: string }) {
+  return <div>{text}</div>
+})
 
 function EmptyState() {
   const project = useWorkspace((s) => s.project)!
@@ -886,10 +966,10 @@ function Composer() {
               <Clock size={14} className="shrink-0 text-faint" />
               <span className="shrink-0 text-faint">Before my next step:</span>
               <span className="min-w-0 flex-1 truncate">{n.text}</span>
-              <IconButton size="sm" label="Send now: stop my current reply so this applies at once (running commands keep going)" onClick={interrupt}>
+              <IconButton label="Send now: stop my current reply so this applies at once (running commands keep going)" onClick={interrupt}>
                 <CornerDownRight size={14} />
               </IconButton>
-              <IconButton size="sm" label="Don't send this note" onClick={() => cancelNote(n.id)}>
+              <IconButton label="Don't send this note" onClick={() => cancelNote(n.id)}>
                 <X size={14} />
               </IconButton>
             </div>
@@ -945,7 +1025,7 @@ function Composer() {
         />
         <div className="flex items-center justify-between gap-2 px-1">
           <div className="flex min-w-0 items-center gap-1">
-            <IconButton size="sm" label="Attach PDFs and pictures" disabled={!canAttach || chips.length >= MAX_PDFS_PER_MESSAGE + MAX_IMAGES_PER_MESSAGE} onClick={() => void pickPdfs()}>
+            <IconButton label="Attach PDFs and pictures" disabled={!canAttach || chips.length >= MAX_PDFS_PER_MESSAGE + MAX_IMAGES_PER_MESSAGE} onClick={() => void pickPdfs()}>
               <Paperclip size={16} />
             </IconButton>
             <span className="min-w-0 truncate text-[11px] text-faint">

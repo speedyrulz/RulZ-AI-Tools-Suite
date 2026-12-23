@@ -13,7 +13,7 @@ export type FieldKind =
   | { t: 'num'; min: number; max: number }
   | { t: 'enum'; values: readonly (string | number)[] }
   /** Free text. Control characters are refused; line breaks only with `lines`, and never in an ini or registry store. */
-  | { t: 'text'; max: number; lines?: boolean }
+  | { t: 'text'; max: number; lines?: boolean; /** A path of a Windows program: one that only makes sense in Linux is refused. */ notLinux?: true }
   /** A folder or file on a drive letter (never a network or device path). It must exist on this PC to be restored. */
   | { t: 'path'; of: 'folder' | 'file' }
   /** An absolute path inside WSL ("/home/..."). Not looked up. */

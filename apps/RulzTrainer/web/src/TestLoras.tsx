@@ -151,7 +151,7 @@ export function TestLorasPanel({ runs, step, search, onClose }: { runs: PanelRun
 
   return (
     <div className="rz-overlay cp-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) closeGuard() }}>
-      <aside className="cp-panel tl-panel" role="dialog" aria-modal="true" aria-label="Test LoRAs" ref={box}>
+      <section className="cp-panel tl-panel" role="dialog" aria-modal="true" aria-label="Test LoRAs" ref={box}>
         <div className="cp-panel__head">
           <div>
             <h2 className="cp-panel__title">Test LoRAs</h2>
@@ -349,7 +349,7 @@ export function TestLorasPanel({ runs, step, search, onClose }: { runs: PanelRun
             <I.Play className="rz-icon" aria-hidden />{starting ? 'Starting...' : 'Start'}
           </button>
         </div>
-      </aside>
+      </section>
     </div>
   )
 }

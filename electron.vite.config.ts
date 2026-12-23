@@ -32,18 +32,43 @@ const shared = { '@shared': resolve(__dirname, 'src/shared') }
 
 export default defineConfig({
   main: {
-    resolve: { alias: shared }
+    resolve: { alias: shared },
+    build: {
+      rollupOptions: {
+        // The workflow runner is a program of its own beside the launcher (docs/workflow-runner.md).
+        // boot.ts is started (package.json main) and loads the launcher, out/main/launcher.js.
+        input: { index: resolve(__dirname, 'src/main/boot.ts'), launcher: resolve(__dirname, 'src/main/index.ts'), runner: resolve(__dirname, 'src/runner/main.ts') }
+      }
+    }
   },
   preload: {
-    resolve: { alias: shared }
+    resolve: { alias: shared },
+    build: {
+      rollupOptions: {
+        // The Workflows window has a preload of its own, which gives it window.flow and nothing else.
+        input: { index: resolve(__dirname, 'src/preload/index.ts'), flow: resolve(__dirname, 'src/preload/flow.ts') }
+      }
+    }
   },
   renderer: {
     resolve: {
       alias: {
         ...shared,
-        '@renderer': resolve(__dirname, 'src/renderer/src')
+        '@renderer': resolve(__dirname, 'src/renderer/src'),
+        // The README parser runs in a worker (lib/readme.worker.ts). This package's "browser" build needs `document`,
+        // which a worker does not have, so use its plain build (it works anywhere).
+        'decode-named-character-reference': resolve(__dirname, 'node_modules/decode-named-character-reference/index.js')
       }
     },
-    plugins: [react(), tailwindcss(), productionCsp()]
+    plugins: [react(), tailwindcss(), productionCsp()],
+    worker: { format: 'es' },
+    build: {
+      // Half the script to read and parse at each start (electron-vite leaves it off).
+      minify: 'esbuild',
+      rollupOptions: {
+        // flow.html is the Workflows window: the guide's new look, with its own stylesheet and no Tailwind.
+        input: { index: resolve(__dirname, 'src/renderer/index.html'), flow: resolve(__dirname, 'src/renderer/flow.html') }
+      }
+    }
   }
 })

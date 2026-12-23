@@ -119,7 +119,7 @@ export function runCli(d: RunnerDeps, o: CliOptions): CliRun {
   try {
     child = d.spawn(o.trainer.python, args, { cwd: o.trainer.dir, env: childEnv(d.env), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
   } catch (e) {
-    console.warn('RulZ Studio: the scoring command could not be started:', e instanceof Error ? e.message : e)
+    console.warn('RulZ Render: the scoring command could not be started:', e instanceof Error ? e.message : e)
     finish({ kind: 'error', message: 'RulZ AI Trainer could not be started.', events })
     return { done, cancel: () => undefined }
   }
@@ -223,10 +223,10 @@ export function runCli(d: RunnerDeps, o: CliOptions): CliRun {
   child.on('error', (e) => {
     // only a failure to start ends the run; an error of a child that runs (a kill that failed) is looked at and nothing more
     if (child.pid !== undefined) {
-      console.warn('RulZ Studio: an error of the scoring command:', e.message)
+      console.warn('RulZ Render: an error of the scoring command:', e.message)
       return
     }
-    console.warn('RulZ Studio: the scoring command could not be started:', e.message)
+    console.warn('RulZ Render: the scoring command could not be started:', e.message)
     finish({ kind: 'error', message: 'RulZ AI Trainer could not be started.', events })
   })
   function conclude(code: number | null): void {
@@ -238,7 +238,7 @@ export function runCli(d: RunnerDeps, o: CliOptions): CliRun {
     if (errorEvent) return finish({ kind: 'error', message: errorEvent.message, code: errorEvent.code, events })
     if (timedOut) return finish({ kind: 'error', message: stalled ? STALLED : o.timeoutMessage, events })
     if (code === 0) return finish({ kind: 'ok', events })
-    if (stderrTail) console.warn('RulZ Studio: the scoring command stopped (exit code %s). Its last output:\n%s', String(code), stderrTail)
+    if (stderrTail) console.warn('RulZ Render: the scoring command stopped (exit code %s). Its last output:\n%s', String(code), stderrTail)
     finish({ kind: 'error', message: 'The scoring command stopped without a result.', events })
   }
   child.on('close', conclude)

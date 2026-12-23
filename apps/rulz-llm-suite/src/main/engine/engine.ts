@@ -66,8 +66,33 @@ export class EngineService {
     return info
   }
 
-  private async probe(configured: string): Promise<EngineInfo> {
-    const searched = candidateDirs(configured)
+  /** Probes of builds a model is pinned to (0.73.0), by folder; only working ones are kept. */
+  private pinned = new Map<string, Promise<EngineInfo>>()
+
+  /**
+   * The status of the build in `dir` alone (no fallback to the default places), for a model pinned to it. A working answer
+   * is kept; a failed one is asked again next time, so a build that was fixed is picked up.
+   */
+  getInfoAt(dir: string, refresh = false): Promise<EngineInfo> {
+    const key = dir.trim()
+    const hit = this.pinned.get(key)
+    if (hit && !refresh) return hit
+    const info = this.probe(key, true)
+    this.pinned.set(key, info)
+    info.then(
+      (r) => {
+        if (!r.ok && this.pinned.get(key) === info) this.pinned.delete(key)
+      },
+      () => {
+        if (this.pinned.get(key) === info) this.pinned.delete(key)
+      }
+    )
+    if (this.pinned.size > 32) this.pinned.delete(this.pinned.keys().next().value as string)
+    return info
+  }
+
+  private async probe(configured: string, only = false): Promise<EngineInfo> {
+    const searched = only ? [/\.exe$/i.test(configured) || (existsSync(configured) && statSync(configured).isFile()) ? dirname(configured) : configured] : candidateDirs(configured)
     const dir = searched.find((d) => existsSync(join(d, EXE_NAME)))
     if (!dir) {
       return {
@@ -106,6 +131,17 @@ export class EngineService {
     const info = await this.getInfo()
     if (this.switching) throw new Error('The llama.cpp engine is being switched. Try again in a moment.')
     if (!info.ok || !info.exePath) throw new Error(info.error ?? 'llama-server is not available')
+    return info.exePath
+  }
+
+  /** The llama-server of a load: the build the model is pinned to, or the app's engine when `dir` is empty. */
+  async resolveExeFor(dir: string | undefined): Promise<string> {
+    if (!dir?.trim()) return this.resolveExe()
+    if (this.switching) throw new Error('The llama.cpp engine is being switched. Try again in a moment.')
+    const info = await this.getInfoAt(dir)
+    if (!info.ok || !info.exePath) {
+      throw new Error(`This model is set to load with the llama.cpp build in ${dir.trim()}, which does not work: ${info.error ?? 'llama-server is not available'} Pick another build in the model's load settings.`)
+    }
     return info.exePath
   }
 }

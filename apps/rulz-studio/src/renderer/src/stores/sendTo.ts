@@ -115,7 +115,7 @@ export const useSendTo = create<SendToState>()((set, get) => {
             id: a.id,
             tone: 'warn',
             text: online.length === 0 ? `No ComfyUI server is online, so ${shown} was not added.` : `The server chosen on this page is offline, so ${shown} was not added.`,
-            hint: 'Start ComfyUI or choose another server, then press Try again. Studio keeps it until then.',
+            hint: 'Start ComfyUI or choose another server, then press Try again. RulZ Render keeps it until then.',
             action: 'retry'
           })
           return
@@ -184,7 +184,7 @@ export const useSendTo = create<SendToState>()((set, get) => {
           id: a.id,
           tone: 'warn',
           text: `Added ${file} to the LoRAs on this page.`,
-          hint: `Studio does not know which model it was trained for, so it cannot tell if it fits ${recipe.label}.`
+          hint: `RulZ Render does not know which model it was trained for, so it cannot tell if it fits ${recipe.label}.`
         })
       } else show({ id: a.id, tone: 'ok', text: `Added ${file} to the LoRAs on this page.` })
       await finish(a.id)

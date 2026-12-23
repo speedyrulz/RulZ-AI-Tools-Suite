@@ -2,6 +2,14 @@ import type { LoraInfo, RecipeSummary } from '@shared/types'
 import { isVideoTask, videoFrames, VIDEO_FPS } from '@shared/video'
 import { defaultValues, findVariant } from './create'
 
+/** Whether a job is a video. The computer leaves the extend recipe out of the phone's list, so an unknown one goes by its id. */
+export const isVideoRecipe = (recipe: Pick<RecipeSummary, 'task'> | undefined, recipeId: string): boolean =>
+  recipe ? isVideoTask(recipe.task) : /video/i.test(recipeId)
+
+/** The name of a job's recipe; an extension is started on the computer only, so the phone knows its name itself. */
+export const recipeLabelOf = (recipe: Pick<RecipeSummary, 'label'> | undefined, recipeId: string): string =>
+  recipe?.label ?? (recipeId === 'minimax-h3-video-extend' ? 'MiniMax H3 video (extend a clip)' : recipeId)
+
 // Pure logic of Studio's Video page (apps/rulz-studio/src/renderer/src/lib/video.ts), copied for the phone.
 
 export type VideoMode = 'text' | 'reference'

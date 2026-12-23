@@ -31,7 +31,7 @@ export function PanelSection({ title, action, children }: { title: string; actio
   return (
     <section className="space-y-3 border-b border-border px-4 py-4 last:border-b-0">
       <div className="flex items-center justify-between gap-2">
-        <h3 className="text-[11px] font-semibold tracking-wide text-faint uppercase">{title}</h3>
+        <h3 className="text-xs font-semibold text-faint">{title}</h3>
         {action}
       </div>
       {children}

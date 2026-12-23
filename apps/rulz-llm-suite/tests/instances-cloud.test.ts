@@ -363,6 +363,23 @@ describe('ChatService with an OpenRouter model', () => {
     expect(e.type === 'error' && e.transport).toBeUndefined()
   })
 
+  it('adds document parts to the last user message and reports their sources (0.80.0)', async () => {
+    const { chat, events, calls } = service((call) => counting(call) ?? reply(sse([chunk({ content: 'Hi' }, 'stop')])))
+    const asked: { ids: string[]; query: string; cloud: boolean }[] = []
+    chat.setRagRetriever(async (ids, query, cloud) => {
+      asked.push({ ids, query, cloud })
+      return { block: 'DOCS\n', sources: [{ folderId: 'f', folder: 'notes', file: 'a.md', lines: [1, 2], score: 0.9 }] }
+    })
+    await chat.start(request({ rag: { folderIds: ['f'] } }))
+    expect(asked).toEqual([{ ids: ['f'], query: 'hi', cloud: true }])
+    const sent = calls.find((c) => c.path === '/v1/chat/completions')!.body.messages as { content: string }[]
+    expect(sent[sent.length - 1].content).toBe('DOCS\nhi')
+    expect(last(events)).toMatchObject({ type: 'done', ragSources: [{ file: 'a.md' }] })
+    // Without folders nothing is searched.
+    await chat.start(request({ requestId: 'q2' }))
+    expect(asked).toHaveLength(1)
+  })
+
   it('records the round with the whole id as the model when asked to', async () => {
     const recorded: unknown[] = []
     const events: StreamEvent[] = []

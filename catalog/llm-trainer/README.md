@@ -59,6 +59,10 @@ The WebUI opens at `http://localhost:7890`. It runs with a system tray icon and 
 
 Training writes its own export at the end of a run, so step 4 is only needed to export another checkpoint.
 
+When a training run that this WebUI is watching ends (done or failed; not a stopped one, not one under a minute), the app
+leaves a small job note, with no error text and no path, that the RulZ AI Tools Suite launcher shows as a Windows
+notification and in its news list. A run that ends after the WebUI was restarted leaves none.
+
 ## What it trains on
 
 Each source is one file or folder, with a kind. **auto** reads the first rows and decides.

@@ -29,7 +29,8 @@ HALLUCINATION_RE = re.compile(
     r"転載|ご視聴ありがとう|チャンネル登録|시청해 주셔서|구독)", re.I)
 
 
-LOOP_RE = re.compile(r"(?i)((?:[^,，、\s]+\s+){0,6}?[^,，、\s]+)(?:[,，、\s]+\1(?=[,，、\s]|$)){2,}")
+# a repeat starts at a whole word: in "goodbye, bye, bye" the end of "goodbye" is not the first of three
+LOOP_RE = re.compile(r"(?i)(?<![^,，、\s(\[\"“「『])((?:[^,，、\s]+\s+){0,6}?[^,，、\s]+)(?:[,，、\s]+\1(?=[,，、\s]|$)){2,}")
 
 
 def collapse_loops(text: str) -> str:
@@ -94,26 +95,35 @@ def heuristic_sections(chunks: list[tuple[float, float, str]], gap_seconds: floa
     return "\n".join(out).strip() + "\n"
 
 
+TAG_LINE_RE = re.compile(r"\s*\[[^\]]+\]\s*$")
+# tags of a part that is sung, and those of one that is played, also when they name both ("[Instrumental Bridge]")
+SUNG_TAG_RE = re.compile(r"(?i)(?<![a-z])(verse|(pre|post)?[ -]?chorus|bridge|hook|refrain|intro|outro)(?![a-z])")
+REPEAT_TAG_RE = re.compile(r"(?i)(?<![a-z])repeat(ed)?(?![a-z])")  # sung again, its lines left out
+PLAYED_TAG_RE = re.compile(r"(?i)(?<![a-z])(solo|instrumental|break|interlude)(?![a-z])")
+
+
+def _names_next_stanza(stanza: list[str]) -> bool:
+    """True for a stanza that is only the tag of a sung part, so the lines after the blank line are that part."""
+    return (len(stanza) == 1 and bool(TAG_LINE_RE.match(stanza[0])) and bool(SUNG_TAG_RE.search(stanza[0]))
+            and not PLAYED_TAG_RE.search(stanza[0]) and not REPEAT_TAG_RE.search(stanza[0]))
+
+
 def plain_to_sections(text: str) -> str:
-    """LRCLIB plain lyrics: keep blank-line structure, tag repeated stanzas as chorus."""
+    """LRCLIB plain lyrics: keep blank-line structure, tag repeated stanzas as chorus. A stanza that already starts with
+    a [tag] line, or follows the tag of a sung part that stands alone, keeps that tag."""
     stanzas = [s.strip().splitlines() for s in re.split(r"\n\s*\n", text.strip()) if s.strip()]
     if not stanzas:
         return ""
     normed = [[_norm(l) for l in s if _norm(l)] for s in stanzas]
     out = []
+    tagged = False  # the stanza before this one is this one's tag
     for i, stanza in enumerate(stanzas):
         repeated = any(i != j and _block_overlap(normed[i], normed[j]) >= 0.6 for j in range(len(stanzas)))
-        out.append("[Chorus]" if repeated else "[Verse]")
+        if not tagged and not TAG_LINE_RE.match(stanza[0]):
+            out.append("[Chorus]" if repeated else "[Verse]")
         out.extend(l.strip() for l in stanza)
+        tagged = _names_next_stanza(stanza)
+        if tagged:
+            continue
         out.append("")
     return "\n".join(out).strip() + "\n"
-
-
-SECTION_SYSTEM = """You format song lyrics for a music generation model.
-Output ONLY the lyrics with section tags such as [Intro], [Verse], [Pre-Chorus], [Chorus], [Bridge], [Outro],
-each tag on its own line before its lines, one lyric line per line, a blank line between sections.
-Repeated choruses must be written out in full each time they occur.
-Fix obvious speech-recognition errors only when the correction is certain; never invent lines, never
-add commentary, translations, chords or timestamps. If the text is clearly not lyrics, output an empty response."""
-
-

@@ -256,11 +256,6 @@ export function clarityNow(st: RunStatusData | null, record: RunRecord | null): 
   return { has: face != null || body != null, face, body, step: Math.max(fs ?? -1, bs ?? -1) >= 0 ? Math.max(fs ?? -1, bs ?? -1) : null }
 }
 
-/** The softer percent of one step of a kind in a run's chart answer, else null. */
-export function softerAt(c: ClarityChart, kind: ClarityKind, step: number): number | null {
-  return c.softer[kind]?.[String(step)] ?? null
-}
-
 // ---------- per-person table ----------
 
 /** The clarity of one person's latest probe record, as table text ("-" when missing). */
@@ -306,12 +301,6 @@ export function softerList(marks: CompareMarks, kind: ClarityKind): { step: numb
   for (const [step, runs] of Object.entries(marks.soft[kind])) for (const [id, pct] of Object.entries(runs)) out.push({ step: Number(step), id, pct })
   return out.sort((a, b) => a.step - b.step || a.id.localeCompare(b.id))
 }
-
-/** The Compare chart kinds and what they read. */
-export const CLARITY_COMPARE_KINDS: { id: 'clarity_face' | 'clarity_body'; kind: ClarityKind; title: string }[] = [
-  { id: 'clarity_face', kind: 'face', title: 'Clarity (face)' },
-  { id: 'clarity_body', kind: 'body', title: 'Clarity (body)' }
-]
 
 // ---------- the race table ----------
 

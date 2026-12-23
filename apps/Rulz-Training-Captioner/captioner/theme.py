@@ -30,13 +30,32 @@ PALETTES = {
 }
 
 _mode = DARK
+NEW = False  # the new look (2.4.0 preview) is in use: colours, sizes and the stylesheet come from ui/new/style.py
 
 
 def current():
     return _mode
 
 
+def set_mode(mode):
+    """Dark or light from now on, for current() and colors(). Call ``apply`` afterwards to show it."""
+    global _mode
+    _mode = mode if mode in PALETTES else DARK
+
+
+def set_look(new, page=None):
+    """Use the old look or the new one (at ``page`` percent). Call ``apply`` afterwards to show it."""
+    global NEW
+    NEW = bool(new)
+    if page is not None:
+        from .ui.new import style
+        style.set_page(page)
+
+
 def colors(mode=None):
+    if NEW:  # the old names, in the new look's colours
+        from .ui.new import style
+        return style.legacy(mode or _mode)
     return PALETTES[mode or _mode]
 
 
@@ -53,9 +72,16 @@ def ui_family():
     return "Segoe UI Variable Text" if "Segoe UI Variable Text" in QFontDatabase.families() else "Segoe UI"
 
 
-def display_family():
-    """Titles: Segoe UI Variable Display, else Segoe UI."""
-    return "Segoe UI Variable Display" if "Segoe UI Variable Display" in QFontDatabase.families() else "Segoe UI"
+def mark(height):
+    """The R mark (the rail's), scaled for the screen's DPI."""
+    pm = QPixmap(asset("mark-light.png" if _mode == LIGHT else "mark.png"))
+    if pm.isNull():
+        return pm
+    screen = QGuiApplication.primaryScreen()
+    dpr = screen.devicePixelRatio() if screen else 1.0
+    pm = pm.scaledToHeight(round(height * dpr), Qt.SmoothTransformation)
+    pm.setDevicePixelRatio(dpr)
+    return pm
 
 
 def logo(height):
@@ -72,13 +98,16 @@ def logo(height):
 
 def apply(app, mode=DARK):
     """Apply a theme to the whole app; can be called again at runtime to switch live."""
-    global _mode
-    _mode = mode if mode in PALETTES else DARK
+    set_mode(mode)
     c = colors()
     try:  # native title bar follows the app's choice instead of the Windows setting
         app.styleHints().setColorScheme(Qt.ColorScheme.Dark if _mode == DARK else Qt.ColorScheme.Light)
     except Exception:
         pass
+    if NEW:
+        from .ui.new import style
+        style.apply(app, _mode)
+        return
     app.setStyle("Fusion")
     f = QFont(ui_family())
     f.setPointSizeF(10.5)
@@ -101,7 +130,7 @@ def apply(app, mode=DARK):
     app.setStyleSheet(stylesheet(c))
 
 
-def _url(name):
+def _url(name):  # write it in quotes: Qt drops the rest of the sheet at an "ü" or "'" in a bare url()
     return asset(name).replace("\\", "/")
 
 
@@ -110,7 +139,6 @@ def stylesheet(c):
     BG, PANEL, CARD, BASE, BORDER = c["BG"], c["PANEL"], c["CARD"], c["BASE"], c["BORDER"]
     TEXT, MUTED = c["TEXT"], c["MUTED"]
     HOVER, STRONG_B, PRESSED, SELECT = c["HOVER"], c["BORDER_STRONG"], c["PRESSED"], c["SELECT"]
-    ACCENT_TEXT, DISPLAY = c["ACCENT_TEXT"], display_family()
     return f"""
 QMainWindow, QDialog {{ background: {BG}; }}
 QMenuBar {{ background: {BG}; border-bottom: 1px solid {BORDER}; }}
@@ -176,7 +204,7 @@ QCheckBox, QRadioButton {{ spacing: 8px; }}
 QCheckBox::indicator, QRadioButton::indicator {{ width: 16px; height: 16px; border: 1px solid {STRONG_B}; background: {CARD}; }}
 QCheckBox::indicator {{ border-radius: 4px; }}
 QRadioButton::indicator {{ border-radius: 9px; }}
-QCheckBox::indicator:checked {{ background: {RED}; border-color: {RED}; image: url({_url("check.png")}); }}
+QCheckBox::indicator:checked {{ background: {RED}; border-color: {RED}; image: url("{_url("check.png")}"); }}
 QRadioButton::indicator:checked {{ background: qradialgradient(cx:0.5, cy:0.5, radius:0.5, fx:0.5, fy:0.5,
     stop:0 white, stop:0.35 white, stop:0.45 {RED}, stop:1 {RED}); border-color: {RED}; }}
 QCheckBox::indicator:hover, QRadioButton::indicator:hover {{ border-color: {MUTED}; }}
@@ -190,10 +218,10 @@ QSpinBox::up-button, QDoubleSpinBox::up-button {{ subcontrol-position: top right
 QSpinBox::down-button, QDoubleSpinBox::down-button {{ subcontrol-position: bottom right; border-bottom-right-radius: 7px; }}
 QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
 QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover {{ background: {HOVER}; }}
-QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{ image: url({_url(c["ARROW_UP"])}); width: 8px; height: 5px; }}
-QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{ image: url({_url(c["ARROW_DOWN"])}); width: 8px; height: 5px; }}
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{ image: url("{_url(c["ARROW_UP"])}"); width: 8px; height: 5px; }}
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{ image: url("{_url(c["ARROW_DOWN"])}"); width: 8px; height: 5px; }}
 QComboBox::drop-down {{ border: none; width: 22px; }}
-QComboBox::down-arrow {{ image: url({_url(c["ARROW_DOWN"])}); width: 9px; height: 6px; }}
+QComboBox::down-arrow {{ image: url("{_url(c["ARROW_DOWN"])}"); width: 9px; height: 6px; }}
 
 QTabWidget::pane {{ border: 1px solid {BORDER}; border-radius: 8px; top: -1px; }}
 QTabBar::tab {{ background: {PANEL}; padding: 7px 16px; border: 1px solid {BORDER}; border-bottom: none;

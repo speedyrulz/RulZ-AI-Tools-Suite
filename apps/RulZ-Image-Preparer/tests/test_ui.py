@@ -10,6 +10,7 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["RULZ_SEND_DIR"] = ""  # Send to looks nowhere: never the real %APPDATA%\RulZ AI Tools Suite folder
 os.environ["RULZ_EVENTS_DIR"] = ""
+os.environ.pop("RULZ_BACKGROUND", None)  # an agent's shell sets it; these tests check the normal show/raise
 
 import cv2
 import numpy as np

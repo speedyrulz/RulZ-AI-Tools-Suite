@@ -45,6 +45,10 @@ Not available for Anima, SDXL, or Wan 2.2 A14B (T2V and I2V).
 
 When you switch it on and the learning rate is above 5e-5, the learning rate goes to 1e-5 and the optimizer to adafactor. A lower rate stays as it is, and a loaded or restored setup keeps its own values. The weights themselves move, so a LoRA's rate overcooks.
 
+The Wizard recommends 1e-5, after Fizgig. Z-Image and MiniMax-H3-Image get 5e-5, also after Fizgig. FLUX.2 Klein (9B and 4B) gets 2e-6 (since 4.148.0). In the community's logs a Klein fine-tune learned at 1e-6, slowly, and failed at 1e-5. None of these rates is tested in RulZ AI Trainer.
+
+A fine-tune of many concepts loses detail in a low-rank extraction (community reports at rank 128). Raise [`finetune_extract_ranks`](setting:finetune_extract_ranks) for one.
+
 ## Measured
 
 Fizgig measured that a LoRA extracted from a fine-tune beat one trained at the same rank, and rank 64 matched the full checkpoint.

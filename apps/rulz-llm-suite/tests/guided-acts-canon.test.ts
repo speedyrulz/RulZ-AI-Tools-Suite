@@ -1053,11 +1053,13 @@ describe('canon rules and the act line in scene requests (not continuity)', () =
     }
     // Continuity after Approve: no rules.
     const p2 = await jobsProject([json({ summary: 'Mara rows.' }), json({ newEntities: [] }), json({ changes: [] })])
-    await p2.w.store.start(p2.folder, { planning: 'full', length: 'short', canonRules: RULES } as never)
+    // autoQuestions off: else scene B's questions job (which does carry the rules) starts as this job's `then`.
+    await p2.w.store.start(p2.folder, { planning: 'full', length: 'short', canonRules: RULES, autoQuestions: false } as never)
     const v = await seedVersion(p2, p2.A.id, 'Mara rowed out at dawn.')
     const r = await p2.w.call('guided:approve', { folder: p2.folder, sceneId: p2.A.id, versionId: v.versionId, textHash: v.textHash })
     const j = jobOf(r as never)
     expect(j.kind).toBe('continuity')
+    expect(j.then).toBeNull()
     await jobEnd(p2.w, j.id)
     expect(p2.w.script.requests.length).toBeGreaterThan(0)
     for (const req of p2.w.script.requests) expect(hasCanon(req)).toBe(false)

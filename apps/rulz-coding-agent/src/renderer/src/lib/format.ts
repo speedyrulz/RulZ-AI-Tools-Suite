@@ -17,11 +17,6 @@ export function formatBytes(bytes: number | null | undefined, digits = 1): strin
   return `${v.toFixed(i >= 3 ? digits : 0)} ${units[i]}`
 }
 
-export function formatNumber(n: number | null | undefined): string {
-  if (n === null || n === undefined || !Number.isFinite(n)) return '—'
-  return n.toLocaleString('en-US')
-}
-
 export function formatCompact(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n % 1_000_000 ? 1 : 0)}M`
   if (n >= 1000) return `${(n / 1000).toFixed(n % 1000 ? 1 : 0)}K`
@@ -38,9 +33,10 @@ export function formatDuration(ms: number | null | undefined): string {
   if (ms === null || ms === undefined) return '—'
   if (ms < 1000) return `${Math.round(ms)} ms`
   const s = ms / 1000
-  if (s < 60) return `${s.toFixed(s < 10 ? 2 : 1)} s`
-  const m = Math.floor(s / 60)
-  return `${m}m ${Math.round(s % 60)}s`
+  // Rounded before it is split into minutes, so it never reads "60.0 s" or "1m 60s".
+  if (s < 59.95) return `${s.toFixed(s < 10 ? 2 : 1)} s`
+  const total = Math.round(s)
+  return `${Math.floor(total / 60)}m ${total % 60}s`
 }
 
 export function relativeTime(ts: number): string {
@@ -53,6 +49,9 @@ export function relativeTime(ts: number): string {
   return new Date(ts).toLocaleDateString()
 }
 
-export function uid(): string {
-  return crypto.randomUUID()
+/** "Today, 14:05" or "3 Dec, 14:05". */
+export function formatWhen(ts: number, today = 'Today'): string {
+  const d = new Date(ts)
+  const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+  return d.toDateString() === new Date().toDateString() ? `${today}, ${time}` : `${d.toLocaleDateString([], { day: 'numeric', month: 'short' })}, ${time}`
 }

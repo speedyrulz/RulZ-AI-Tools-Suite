@@ -21,6 +21,11 @@ export async function saveVoiceNote(characterId: string, note: string): Promise<
       toast.error('This entry can’t be changed from here (it isn’t plain UTF-8 text).')
       return false
     }
+    // Deleted on the computer: saving would make it again as an entry with nothing but the note.
+    if (file.hash === '') {
+      toast.error('This entry is not in the project any more.')
+      return false
+    }
     const next = appendVoiceNote(file.text, note)
     if (next === file.text) {
       toast.error('There was nothing to add.')
@@ -39,6 +44,13 @@ export async function saveVoiceNote(characterId: string, note: string): Promise<
   }
 }
 
+/** The note being added, with the character it was said by: the tab may show another one by the time it is saved. */
+interface VoiceNote {
+  characterId: string
+  name: string
+  text: string
+}
+
 /** Talk to one of your characters. Their answers use the story bible and the story so far. */
 export function InterviewTab() {
   const state = useProject((s) => s.state)
@@ -49,7 +61,7 @@ export function InterviewTab() {
   const waiting = useInterview((s) => s.waiting)
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
-  const [note, setNote] = useState<string | null>(null)
+  const [note, setNote] = useState<VoiceNote | null>(null)
   const end = useRef<HTMLDivElement>(null)
 
   const characters = state?.bible.filter((e) => e.kind === 'character') ?? []
@@ -68,7 +80,8 @@ export function InterviewTab() {
     if (!q || busy || sending) return
     setSending(true)
     try {
-      if (await useInterview.getState().ask(state.folder, sceneId, current.id, q)) setText('')
+      // What was typed while the question was being sent stays.
+      if (await useInterview.getState().ask(state.folder, sceneId, current.id, q)) setText((now) => (now.trim() === q ? '' : now))
     } finally {
       setSending(false)
     }
@@ -96,7 +109,7 @@ export function InterviewTab() {
               {t.text}
               {t.role === 'assistant' && !t.failed && (
                 <div className="mt-1.5">
-                  <button className="flex items-center gap-1 text-[12.5px] text-muted" onClick={() => setNote(t.text)}>
+                  <button className="flex items-center gap-1 text-[12.5px] text-muted" onClick={() => setNote({ characterId: current.id, name: current.name, text: t.text })}>
                     <Mic size={13} /> Add to voice notes
                   </button>
                 </div>
@@ -117,29 +130,29 @@ export function InterviewTab() {
           {sending ? <Spinner /> : <Send size={17} />}
         </Button>
       </div>
-      <VoiceSheet characterId={current.id} name={current.name} note={note} setNote={setNote} />
+      <VoiceSheet note={note} setNote={setNote} />
     </div>
   )
 }
 
-function VoiceSheet({ characterId, name, note, setNote }: { characterId: string; name: string; note: string | null; setNote: (n: string | null) => void }) {
+function VoiceSheet({ note, setNote }: { note: VoiceNote | null; setNote: (n: VoiceNote | null) => void }) {
   const [busy, setBusy] = useState(false)
   return (
     <Sheet
       open={note !== null}
       onOpenChange={(o) => !o && setNote(null)}
-      title={`Add to ${name}’s voice notes`}
+      title={`Add to ${note?.name ?? 'the character'}’s voice notes`}
       description="Trim it to what shows how they talk. It becomes one line in the entry’s Voice section."
       footer={
         <>
           <Button onClick={() => setNote(null)}>Cancel</Button>
           <Button
             variant="primary"
-            disabled={busy || !note?.trim()}
+            disabled={busy || !note?.text.trim()}
             onClick={async () => {
               setBusy(true)
               try {
-                if (note && (await saveVoiceNote(characterId, note))) setNote(null)
+                if (note && (await saveVoiceNote(note.characterId, note.text))) setNote(null)
               } finally {
                 setBusy(false)
               }
@@ -151,8 +164,8 @@ function VoiceSheet({ characterId, name, note, setNote }: { characterId: string;
       }
     >
       <div className="px-4 pb-4">
-        <Textarea rows={6} maxLength={500} value={note ?? ''} onChange={(e) => setNote(e.target.value)} />
-        <p className="mt-1 text-right text-[12px] text-faint">{(note ?? '').length} / 500</p>
+        <Textarea rows={6} maxLength={500} value={note?.text ?? ''} onChange={(e) => note && setNote({ ...note, text: e.target.value })} />
+        <p className="mt-1 text-right text-[12px] text-faint">{(note?.text ?? '').length} / 500</p>
       </div>
     </Sheet>
   )

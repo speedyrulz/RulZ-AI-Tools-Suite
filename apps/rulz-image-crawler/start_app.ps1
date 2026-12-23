@@ -19,6 +19,10 @@ param(
 
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
+
+# RULZ_BACKGROUND (1, true, yes or on): a coding agent is testing the app, so it opens no browser tab, as with -NoBrowser.
+function Test-BackgroundMode { return @("1", "true", "yes", "on") -contains "$env:RULZ_BACKGROUND".Trim().ToLowerInvariant() }
+if (Test-BackgroundMode) { $NoBrowser = [switch]$true }
 $logDir = Join-Path $root "logs"
 New-Item -ItemType Directory -Force $logDir | Out-Null
 
@@ -130,12 +134,24 @@ function Assert-ReusableServer([string]$url, [int]$port) {
     }
 }
 
+# When the app already answers on its port: says so, opens it, and the caller has nothing more to do.
+function Test-AppRunning([string]$appUrl) {
+    if (-not (Test-Url "${appUrl}api/health")) { return $false }
+    Write-Host "The app is already running on port $Port."
+    if (-not $NoBrowser) { Start-Process $appUrl }
+    return $true
+}
+
 # Child programs run without a window of their own: in tray mode this script has no console to share, and a
 # child that made one would show a console window.
 $childWindow = if ($Hidden) { @{ NoNewWindow = $true } } else { @{ WindowStyle = "Hidden" } }
 
 $started = @()
+$appUrl = "http://127.0.0.1:$Port/"
 try {
+    # Before a model is loaded for nothing. (Under the tray icon, the tray has just looked.)
+    if (-not $Hidden -and (Test-AppRunning $appUrl)) { return }
+
     # The app's own environment (made by the RulZ AI Tools Suite launcher) when there is one, else Python on PATH.
     $python = Join-Path $root ".venv\Scripts\python.exe"
     if (-not (Test-Path $python)) {
@@ -188,12 +204,7 @@ try {
     Write-Host " ready on GPU $(($ready | ForEach-Object { $_.Gpu }) -join ' and ')."
 
     # ---- 2. crawler app --------------------------------------------------------------------
-    $appUrl = "http://127.0.0.1:$Port/"
-    if (Test-Url "${appUrl}api/health") {
-        Write-Host "The app is already running on port $Port."
-        if (-not $NoBrowser) { Start-Process $appUrl }
-        return
-    }
+    if (Test-AppRunning $appUrl) { return }  # started by someone else while the model loaded
     $appLog = Join-Path $logDir "crawler-app.log"
     Write-Host "Starting the app (log: $appLog)" -NoNewline
     $env:LLAMA_URLS = ($ready | ForEach-Object { $_.Url }) -join ","
@@ -212,6 +223,10 @@ try {
     if ($Hidden) { Write-Host "Quit it from its tray icon (right-click) to stop everything." }
     else { Write-Host "Close this window or press Ctrl+C to stop everything." }
     Wait-Process -Id $app.Id
+    # An error exit code (1, from this throw) makes the tray show its error box and the .bat keep its window open.
+    if ($null -ne $app.ExitCode -and $app.ExitCode -ne 0) {
+        throw "The app stopped with an error (exit code $($app.ExitCode)). See $appLog"
+    }
     Write-Host "The app stopped. See $appLog"
 }
 finally {

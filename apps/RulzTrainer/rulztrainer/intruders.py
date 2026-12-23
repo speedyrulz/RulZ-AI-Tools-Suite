@@ -416,6 +416,8 @@ def _linear_modules(model) -> dict:
 
 def _resolve_modules(name: str, layers: dict[str, _Layer], fmt: str, modules: dict) -> None:
     """Set each layer's `module` (the model's name for it), refusing a layer the model does not have."""
+    from .lora import LM_PREFIX
+
     kmap = kohya_map(modules) if fmt == "kohya" else None
     missing = []
     for layer in layers.values():
@@ -426,7 +428,8 @@ def _resolve_modules(name: str, layers: dict[str, _Layer], fmt: str, modules: di
                                     f"model ({found[0]} and {found[1]})")
             layer.module = found[0] if found else None
         else:
-            layer.module = layer.name if layer.name in modules else None
+            # (Ostris MGIT's files call the model's layers.N... language_model.layers.N...: Arch.lora_file_view)
+            layer.module = next((n for n in (layer.name, layer.name.removeprefix(LM_PREFIX)) if n in modules), None)
         if layer.module is None:
             missing.append(layer.name)
     if missing:

@@ -38,7 +38,7 @@ from pathlib import Path
 log = logging.getLogger("rulzmusic")
 
 CONNECT_TIMEOUT = 120.0  # seconds a worker process gets to start and connect back (a hung import never does)
-LOAD_TIMEOUT = 900.0  # seconds a worker gets to load its stage and scorer
+LOAD_TIMEOUT = 2700.0  # seconds a worker gets to load its stage and scoring models (the first time they are downloaded)
 POLL = 0.05  # seconds between looks at the workers
 CLOSE_WAIT = 5.0  # seconds a worker gets to leave after "stop", then it is killed
 HANG_FACTOR = 3.0  # a chunk may take this many times the seconds it is expected to
@@ -46,8 +46,6 @@ HANG_FLOOR = 120.0  # ... but never less than this, and never more than the roun
 DEFAULT_DEADLINE = 1800.0  # a round that does not say its deadline
 EWMA = 0.5  # weight of the newest measurement in a GPU's seconds per song
 DEFAULT_RENDERER = "rulzmusic.renderhelper:Renderer"  # MT: C's class (amendment 11), resolved inside the worker
-
-GPU_STATES = ("loading", "ready", "rendering", "dropped", "load_failed")
 
 
 class Stopping(Exception):
@@ -426,7 +424,7 @@ class Slot:
     name: str = ""
     uuid: str = ""
     vram_gb: float | None = None
-    state: str = "loading"
+    state: str = "loading"  # loading, ready, rendering, dropped or load_failed (also in the status file's gpus)
     worker: object = None
     renders: int = 0  # chunks answered: the first is a warm-up and is not timed
     rates: dict = field(default_factory=dict)  # round kind -> seconds per song (EWMA)

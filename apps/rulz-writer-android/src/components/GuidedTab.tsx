@@ -52,7 +52,18 @@ function statusLine(job: GuidedJob): string {
 export function GuidedTab() {
   const state = useProject((s) => s.state)
   const folder = state?.folder
-  const g = useGuided()
+  // (Field by field: the store also holds the open form, which changes at every key typed in it.)
+  const g = {
+    unsupported: useGuided((s) => s.unsupported),
+    loaded: useGuided((s) => s.loaded),
+    error: useGuided((s) => s.error),
+    damaged: useGuided((s) => s.damaged),
+    story: useGuided((s) => s.story),
+    screen: useGuided((s) => s.screen),
+    listTemplate: useGuided((s) => s.listTemplate),
+    refresh: useGuided((s) => s.refresh),
+    makeGuided: useGuided((s) => s.makeGuided)
+  }
   const bibleKey = state ? state.bible.map((e) => e.id).join('|') : ''
 
   useEffect(() => {

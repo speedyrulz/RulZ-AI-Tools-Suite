@@ -1,13 +1,15 @@
-import type { TimelineItem } from '@shared/types'
+import type { PromptAnswer, TimelineItem } from '@shared/types'
 import { ArrowLeft, ArrowUp, Binary, Brain, Check, ChevronDown, ChevronRight, Clock, Cloud, CornerDownRight, EllipsisVertical, MessageSquarePlus, Paperclip, Server, SlidersHorizontal, History, ListPlus, LoaderCircle, NotebookPen, Package, Play, ScanSearch, Settings, Sparkles, Square, Trophy, Undo2, Wrench, X } from 'lucide-react'
 import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { flushSync } from 'react-dom'
 import { splitThink, thinkingOpen } from '@shared/think'
-import { CloudBadge, modelLabel, RentalBadge, RentalGoneNote } from '../components/common'
+import { CloudBadge, modelLabel, RentalBadge, RentalGoneNote, sortedModels } from '../components/common'
 import { PdfChips, SentPdfChip } from '../components/PdfChips'
 import { FileBrowser } from '../components/FileBrowser'
+import { TextBlocks } from '../components/TextBlocks'
 import { useBrowseSupported } from '../stores/browse'
 import { ReloadBar } from '../components/ReloadBar'
-import { sourceOf, usePdf, usePdfScope } from '../stores/pdf'
+import { sourceOf, usePdf } from '../stores/pdf'
 import { toast } from 'sonner'
 import { LogoMark } from '../components/Logo'
 import { MessageActions } from '../components/MessageActions'
@@ -22,6 +24,7 @@ import { CostReadout, DraftReadout, FileCount, FileList, PlanList, StepList, Tas
 import { Badge, Button, IconButton, Sheet, Textarea, TopBar } from '../components/ui'
 import { cn, formatTokens } from '../lib/format'
 import { composerMode, visibleNotes } from '../lib/composerLogic'
+import { firstShown, olderStart, PAGE } from '../lib/chatWindow'
 import { helperAnswer, helperChoices, helperMarker, helperWarning } from '../lib/stuckHelp'
 import { withQuickPrompt } from '../lib/quickPrompts'
 import { useNotesSupported, useQueueSupported } from '../stores/computerVersion'
@@ -104,7 +107,11 @@ function ModelSheet({ open, onOpenChange, current }: { open: boolean; onOpenChan
   const running = useWorkspace((s) => s.running)
   const go = useUi((s) => s.go)
   const setModelSettingsOpen = useUi((s) => s.setModelSettingsOpen)
-  const sorted = [...models].sort((a, b) => Number(b.loaded) - Number(a.loaded) || a.id.localeCompare(b.id))
+  // The model may have been changed on the computer: ask, so the tick is on the one in use.
+  useEffect(() => {
+    if (open) void useApp.getState().refreshSettings()
+  }, [open])
+  const sorted = sortedModels(models)
   return (
     <Sheet open={open} onOpenChange={onOpenChange} title="AI model" description={running ? 'You can switch once the task is done.' : undefined}>
       <div className="pb-2">
@@ -115,7 +122,8 @@ function ModelSheet({ open, onOpenChange, current }: { open: boolean; onOpenChan
             disabled={running}
             onClick={() => {
               onOpenChange(false)
-              if (m.id !== current || m.rental || m.cloud) void update({ model: m.id })
+              // Always sent: `current` can be older than a change made on the computer.
+              void update({ model: m.id })
             }}
           >
             <Check size={18} className={m.id === current ? 'text-accent' : 'invisible'} />
@@ -236,8 +244,9 @@ function Tabs() {
 
 function MoreSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const running = useWorkspace((s) => s.running)
-  const tasks = useWorkspace((s) => s.tasks)
-  const run = useWorkspace((s) => s.run)
+  // Not the whole tasks or run: this stays mounted, and both change with every piece of output.
+  const undoTask = useWorkspace((s) => undoableTask(s.tasks))
+  const appRunning = useWorkspace((s) => !!s.run?.running)
   const memory = useWorkspace((s) => s.memory)
   const startRun = useWorkspace((s) => s.startRun)
   const stopRun = useWorkspace((s) => s.stopRun)
@@ -247,7 +256,10 @@ function MoreSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open:
   const go = useUi((s) => s.go)
   const setTab = useUi((s) => s.setTab)
   const [sheet, setSheet] = useState<'undo' | 'share' | 'history' | 'notes' | 're' | 'coding' | null>(null)
-  const undoTask = undoableTask(tasks)
+  // Nothing left to undo while it asks (undone on the computer, or a newer task without a restore point).
+  useEffect(() => {
+    if (sheet === 'undo' && !undoTask) setSheet(null)
+  }, [sheet, undoTask])
 
   const row = (icon: ReactNode, label: string, onClick: () => void, opts: { disabled?: boolean; hint?: string } = {}) => (
     <button
@@ -270,7 +282,7 @@ function MoreSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open:
     <>
       <Sheet open={open} onOpenChange={onOpenChange} title="Project">
         <div className="pb-2">
-          {run?.running
+          {appRunning
             ? row(<Square size={19} />, 'Stop my app', () => void stopRun())
             : row(<Play size={19} />, 'Run my app', () => {
                 setTab('app')
@@ -349,17 +361,43 @@ function MoreSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open:
   )
 }
 
+/**
+ * The chat. Only the newest messages are on the page; older ones are added while scrolling up to them. A long
+ * conversation would otherwise take seconds to open, and slow down every tap and every piece of a reply.
+ */
 function Conversation() {
   const timeline = useWorkspace((s) => s.timeline)
   const running = useWorkspace((s) => s.running)
   const status = useWorkspace((s) => s.status)
   const ref = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
+  // The oldest message on the page, by id: new ones coming in never push it off.
+  const [first, setFirst] = useState<string | undefined>(() => timeline[olderStart(timeline.length)]?.id)
+  const before = useRef(timeline)
+  const start = firstShown(timeline, first, before.current)
 
   useLayoutEffect(() => {
+    before.current = timeline
     const el = ref.current
-    if (el && stick.current) el.scrollTop = el.scrollHeight
-  }, [timeline, status, running])
+    if (!el) return
+    if (stick.current) el.scrollTop = el.scrollHeight
+    // Too little to scroll: nothing would ever ask for the older ones.
+    if (start > 0 && el.scrollHeight < el.clientHeight * 2) setFirst(timeline[olderStart(start)].id)
+    // Following a long run at the end: the oldest go again.
+    else if (stick.current && timeline.length - start > PAGE * 5) setFirst(timeline[olderStart(timeline.length)].id)
+    else if (timeline[start]?.id !== first) setFirst(timeline[start]?.id)
+  }, [timeline, status, running, start, first])
+
+  /** Adds older messages above, with what is being read staying where it is. */
+  const showOlder = (el: HTMLDivElement): void => {
+    const height = el.scrollHeight
+    const top = el.scrollTop
+    // Moved by hand here (the browser's own anchoring does nothing at the very top).
+    el.style.overflowAnchor = 'none'
+    flushSync(() => setFirst(timeline[olderStart(start)].id))
+    el.scrollTop = top + el.scrollHeight - height
+    requestAnimationFrame(() => (el.style.overflowAnchor = ''))
+  }
 
   if (!timeline.length && !running) return <EmptyState />
 
@@ -375,10 +413,11 @@ function Conversation() {
       onScroll={(e) => {
         const el = e.currentTarget
         stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+        if (start > 0 && !stick.current && el.scrollTop < el.clientHeight * 1.5) showOlder(el)
       }}
     >
       <div className="space-y-4 px-4 py-4">
-        {timeline.map((item) => <ChatItem key={item.id} item={item} streaming={running && item.id === last.id} thinking={running && status.phase === 'thinking' && item.id === last.id} />)}
+        {(start ? timeline.slice(start) : timeline).map((item) => <ChatItem key={item.id} item={item} streaming={running && item.id === last.id} thinking={running && status.phase === 'thinking' && item.id === last.id} />)}
         {running && status.phase !== 'idle' && !thoughtsShown && (
           <div className="flex items-center gap-2.5 pl-7 text-[14px] text-muted">
             {status.phase === 'waiting' ? <span className="size-2 rounded-full bg-warn" /> : <LoaderCircle size={16} className="animate-spin text-accent" />}
@@ -494,7 +533,7 @@ function ThinkingBox({ text, live }: { text: string; live: boolean }) {
       </button>
       {open && (
         <div ref={body} className="max-h-72 overflow-y-auto overscroll-contain border-t border-border px-3 py-2 whitespace-pre-wrap text-muted">
-          {text}
+          <TextBlocks text={text} />
         </div>
       )}
     </div>
@@ -558,14 +597,16 @@ function EmptyState() {
 /** The agent asked a question, or the loop guard or step limit paused the task. */
 function PromptCard() {
   const prompt = useWorkspace((s) => s.prompt)
-  const answer = useWorkspace((s) => s.answer)
-  const [changing, setChanging] = useState(false)
-  const [text, setText] = useState('')
+  const sendAnswer = useWorkspace((s) => s.answer)
+  // "Try another way" lives in a store, for this pause only: a tab switch unmounts this card, and a failed send takes the
+  // question away for a moment.
+  const tryOther = useComposer((s) => s.tryOther)
+  const setTryOther = useComposer((s) => s.setTryOther)
+  const changing = !!prompt && tryOther?.promptId === prompt.id
+  const text = changing ? tryOther.text : ''
   const [helping, setHelping] = useState(false)
   const [helper, setHelper] = useState('')
   useEffect(() => {
-    setChanging(false)
-    setText('')
     setHelping(false)
     setHelper('')
   }, [prompt?.id])
@@ -574,6 +615,9 @@ function PromptCard() {
     return <div className="mx-4 rounded-lg border border-accent/40 bg-accent-soft/40 px-3.5 py-2.5 text-[14px]">I asked you a question above. Type your answer below.</div>
   }
   if (prompt?.kind !== 'stuck') return null
+  const answer = async (promptId: string, a: PromptAnswer): Promise<void> => {
+    if ((await sendAnswer(promptId, a)) && useComposer.getState().tryOther?.promptId === promptId) setTryOther(null)
+  }
   const limit = prompt.reason === 'limit'
   // Offered only when the computer sent other models (0.29.0 or later, never at the step limit).
   const others = helperChoices(prompt)
@@ -582,7 +626,7 @@ function PromptCard() {
     <div className="mx-4 rounded-xl border border-warn/40 bg-warn/10 p-3.5">
       <p className="text-[15px]">{prompt.message}</p>
       {changing && (
-        <Textarea className="mt-3" rows={2} autoFocus placeholder="Optional: tell me what to try instead" value={text} onChange={(e) => setText(e.target.value)} />
+        <Textarea className="mt-3" rows={2} autoFocus={!text} placeholder="Optional: tell me what to try instead" value={text} onChange={(e) => setTryOther({ promptId: prompt.id, text: e.target.value })} />
       )}
       <div className="mt-3 flex flex-wrap gap-2">
         <Button variant="primary" onClick={() => answer(prompt.id, { kind: 'stuck', decision: 'continue' })}>
@@ -592,7 +636,7 @@ function PromptCard() {
           (changing ? (
             <Button onClick={() => answer(prompt.id, { kind: 'stuck', decision: 'change', text })}>Try that</Button>
           ) : (
-            <Button onClick={() => setChanging(true)}>Try another way</Button>
+            <Button onClick={() => setTryOther({ promptId: prompt.id, text: '' })}>Try another way</Button>
           ))}
         {others.length > 0 && (
           <Button onClick={() => setHelping(true)}>
@@ -668,14 +712,14 @@ function Composer() {
   // The draft lives in a store (per project): this component unmounts when another tab or Settings is shown.
   const projectPath = useWorkspace((s) => s.project?.path ?? '')
   const text = useComposer(selectDraft(projectPath))
-  const setText = (value: string): void => useComposer.getState().setDraft(projectPath, value)
+  const setText = (value: string): void => useComposer.getState().setDraft(projectPath, value, questionId)
   const ref = useRef<HTMLTextAreaElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const answering = prompt?.kind === 'question'
+  const questionId = answering ? prompt.id : undefined
   // While a task runs, what is typed is a note for it (RulZ Coding Agent 0.11.0 or later; an older computer keeps the box as it was).
   const noting = composerMode(running, answering, notesSupported) === 'note'
   const waiting = visibleNotes(notes, running, notesSupported)
-  usePdfScope()
   const pdfChips = usePdf((s) => s.chips)
   const pdfOlder = usePdf((s) => s.older)
   const pdfBlocked = pdfChips.some((c) => c.state !== 'ready')
@@ -707,6 +751,9 @@ function Composer() {
     window.addEventListener('rulz:fill', fill)
     return () => window.removeEventListener('rulz:fill', fill)
   }, [projectPath])
+  useEffect(() => {
+    if (questionId) useComposer.getState().dropOldAnswer(projectPath, questionId)
+  }, [projectPath, questionId])
   // Grows with the text, up to about six lines.
   useLayoutEffect(() => {
     const el = ref.current

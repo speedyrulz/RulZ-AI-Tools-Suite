@@ -31,7 +31,7 @@ from rulztrainer import capabilities
 from rulztrainer import combined as _combined
 from rulztrainer import modellink
 from rulztrainer.config import (ARCH_DEFAULT_TARGETS, ARCH_FULL_SAMPLE, ARCH_SAMPLE_DEFAULTS, ARCH_TURBO_DEFAULT_OFF,
-                                AUTOMAGIC, KEEL, KEEL_FB, MEGAPIXEL_CHOICES, MODEL_PRESETS, PRESETS, SCHEDULE_FREE, VIDEO_ARCHS,
+                                AUTOMAGIC, KEEL, KEEL_FB, KEEL_ON_A3, KEEL_ON_A5, MEGAPIXEL_CHOICES, ON_A5, MODEL_PRESETS, PRESETS, SCHEDULE_FREE, VIDEO_ARCHS,
                                 VIDEO_DATA_PRESETS, WAN22_14B_FAMILIES, TrainConfig, alpha_scale_reason, apply_preset,
                                 detect_video_data_preset, effective_optimizer, sample_size_defaults, video_data_preset,
                                 module_dropout_reason, weight_noise_reason)
@@ -239,6 +239,7 @@ N_BLOCKS["ideogram4"] = 34
 N_BLOCKS["ideogram46"] = 34  # Ideogram 4.6: the same backbone
 N_BLOCKS["zimage"] = 30  # Z-Image: 30 main blocks (the 2 noise-refiner and 2 context-refiner blocks stay resident)
 N_BLOCKS["anima"] = 28  # Anima Base and Turbo: 28 blocks (the community's Anima 2.9B has 40: family_blocks)
+N_BLOCKS["ostris_mgit"] = 36  # Ostris MGIT: 36 Qwen3 blocks (read from the file's shapes; the preview's weights will change)
 for _t in ("adaln", "text_in", "embed"):
     EXTRA_TARGETS[_t] = (EXTRA_TARGETS[_t][0] + ("ideogram4", "ideogram46"), EXTRA_TARGETS[_t][1])
 N_BLOCKS["minimax_h3"] = 50
@@ -717,6 +718,7 @@ _VIDEO = {"family": list(VIDEO_ARCHS)}
 _RELAY = _T("race_follow")
 _NOT_RELAY = {"key": "race_follow", "truthy": False}
 _DRIFT = {"key": "race_drop_drift", "above": 0, "empty": 0}
+_HIGH_NOISE_ON = {"key": "high_noise_downscale", "above": 0, "empty": 0}  # the smaller-latents trio
 _PAIRED_ON = _ALL(_NOT_RELAY, _T("race_drop_lowest"))
 _MARGIN_ON = _ALL(_PAIRED_ON, {"key": "race_drop_margin", "above": 0,
                                "empty": TrainConfig.__dataclass_fields__["race_drop_margin"].default})
@@ -735,6 +737,7 @@ def _TS_USED_BY(*samplings) -> dict:
 TS_PARAMS = {"logsnr_mean": ("logsnr",), "logsnr_std": ("logsnr",), "content_power": ("content", "style"),
              "sigmoid_scale": ("sigmoid",), "logit_mean": ("logit_normal",), "logit_std": ("logit_normal",)}
 _H3_FL2VA = _ALL({"family": ["minimax_h3"]}, {"h3_fl2va": True})
+_H3_IMAGE = {"family": ["minimax_h3_image"]}
 
 VISIBLE: dict[str, dict] = {
     # ---- Model
@@ -746,6 +749,8 @@ VISIBLE: dict[str, dict] = {
     "zimage_variant": {"family": ["zimage"]},
     "sdxl_prediction": {"family": ["sdxl"]},
     "sdxl_zero_terminal_snr": {"family": ["sdxl"]},
+    **{k: {"family": ["ostris_mgit"]} for k in ("mgit_first_step_chance", "mgit_feature_weight", "mgit_feature_cutoff",
+                                                "mgit_temperature", "mgit_temperature_end")},
     "wan_experts": _WAN14,
     "expert_switch_every": _ALL(_WAN14, _IN("wan_experts", "both")),
     # ---- GPUs and memory
@@ -763,13 +768,20 @@ VISIBLE: dict[str, dict] = {
     "fused_lora": _T("int8_matmul"),
     "nvfp4_backward": _T("nvfp4_matmul"),
     "nvfp4_backward_cache": _IN("nvfp4_backward", "fp4"),
+    "nvfp4_stabilizer_rank": _T("nvfp4_matmul"),
+    "nvfp4_fused_lora": _T("nvfp4_matmul"),
+    "ffn_chunk_rows": {"family": list(capabilities.FFN_CHUNK_FAMILIES)},  # the MiniMax H3 models
     # ---- Data
     "step_up_patience": _T("resolution_step_up"),
     "step_up_stop_patience": _T("resolution_step_up"),
+    "step_up_holdout": _T("resolution_step_up"),
+    "high_noise_sigma": _HIGH_NOISE_ON,
+    "high_noise_from": _HIGH_NOISE_ON,
     "train_frames": _VIDEO,
     "train_video_mode": _VIDEO,
     "video_resolution": _VIDEO,
     "audio_loss_weight": _ALL(_VIDEO, {"family": list(capabilities.SOUND_FAMILIES)}),  # LTX-2.3 / 2.5 and MiniMax H3
+    **{k: _ALL(_VIDEO, {"family": ["minimax_h3"]}) for k in ("audio_preservation_weight", "audio_preservation_every")},
     **{k: _NOT_IN("crop_augment", "none") for k in (
         "crop_augment_min_px", "crop_face_scale", "crop_bust_scale", "crop_augment_weight", "crop_face_caption",
         "crop_bust_caption", "crop_skip_face_frac", "crop_skip_cover")},
@@ -807,17 +819,27 @@ VISIBLE: dict[str, dict] = {
     "hull_gain_body": _ALL(_IN("optimizer", "hull"), _IN("hull_regions", "parts")),
     "prodigyplus_args": _IN("optimizer", *SCHEDULE_FREE),
     **{k: _AUTOMAGIC_ON for k in ("automagic_min_lr", "automagic_max_lr", "automagic_lr_reset", "automagic_groups",
-                                  "automagic_polarity_history", "automagic_clip_threshold")},
+                                  "automagic_taper")},
+    # Automagic 5's rates by depth, and its recent moves behind Keel 5's history gate (Automagic 3 has neither)
+    "automagic_depth_rates": _ALL(_AUTOMAGIC_ON, _IN("optimizer", *ON_A5)),
+    "automagic_momentum": _ALL(_AUTOMAGIC_ON, _IN("optimizer", "automagic5")),
+    "keel_history": _ALL(_AUTOMAGIC_ON, _IN("optimizer", *KEEL_ON_A5)),
+    # Automagic 3's sign history and trust region (Automagic 5 and Keel 5 have neither)
+    **{k: _ALL(_AUTOMAGIC_ON, _IN("optimizer", "automagic3", *KEEL_ON_A3)) for k in (
+        "automagic_polarity_history", "automagic_clip_threshold")},
     "automagic_lr_reset_to": _ALL(_AUTOMAGIC_ON, _T("automagic_lr_reset")),
-    **{k: _ALL(_AUTOMAGIC_ON, _IN("optimizer", "automagic4", "keel", "keel_fb")) for k in (
-        "automagic_sensitivity_quantile", "automagic_vote", "automagic_max_lr_change", "automagic_compile_slabs")},
+    "automagic_taper_to": _ALL(_AUTOMAGIC_ON, _T("automagic_taper")),
     **{k: _ALL(_AUTOMAGIC_ON, _IN("optimizer", *KEEL)) for k in (
         "keel_gauge", "keel_gauge_eps", "keel_cautious", "keel_pair_sigma", "keel_bands", "keel_band_weights",
         "keel_consensus", "keel_consensus_power", "keel_consensus_mode", "keel_lookahead", "keel_lookahead_pullback",
         "keel_lookahead_lr", "keel_lookahead_lr_to", "keel_lookahead_lock", "keel_lookahead_grace",
-        "keel_lookahead_holdout", "keel_lookahead_switch1", "keel_lookahead_switch1_lr", "keel_lookahead_stage1_min",
-        "keel_lookahead_stage1_max", "keel_lookahead_switch2", "keel_lookahead_switch2_lr",
-        "keel_lookahead_stage2_min", "keel_lookahead_stage2_max", "keel_face_gain", "keel_face_gain_max", "keel_face_gain_beta")},
+        "keel_lookahead_holdout", "keel_lookahead_switch1", "keel_lookahead_switch1_lr",
+        "keel_lookahead_stage1_min", "keel_lookahead_stage1_max", "keel_lookahead_switch2", "keel_lookahead_switch2_lr",
+        "keel_lookahead_stage2_min", "keel_lookahead_stage2_max", "keel_face_gain", "keel_face_gain_max",
+        "keel_face_gain_beta")},
+    "keel_lookahead_holdout_band": _ALL(_AUTOMAGIC_ON, _IN("optimizer", *KEEL), _T("keel_lookahead_holdout")),
+    "keel_lookahead_step_up": _ALL(_AUTOMAGIC_ON, _IN("optimizer", *KEEL), _T("keel_lookahead"),
+                                   _T("resolution_step_up")),
     "keel_body_weight": _ALL(_AUTOMAGIC_ON, _IN("optimizer", *KEEL_FB)),
     # ---- Loss and timesteps
     **{key: _TS_USED_BY(*names) for key, names in TS_PARAMS.items()},
@@ -830,8 +852,10 @@ VISIBLE: dict[str, dict] = {
     "turbo_lora_strength": _NOT_IN("turbo_mode", "none"),
     "sample_frames": _VIDEO,
     "sample_lora": _IN("sample_lora_mode", "file"),
-    "sample_lcm_noise": _IN("sample_sampler", "lcm"),
-    "sample_lcm_noise_end": _IN("sample_sampler", "lcm"),
+    # (the sampler, speed boost and int8 attention switches act for MiniMax-H3-Image alone: trainer.py reads them there)
+    **{k: _H3_IMAGE for k in ("sample_int8_attention", "sample_speed_boost", "sample_sampler")},
+    "sample_lcm_noise": _ALL(_H3_IMAGE, _IN("sample_sampler", "lcm")),
+    "sample_lcm_noise_end": _ALL(_H3_IMAGE, _IN("sample_sampler", "lcm")),
     "sample_lora_strength": _NOT_IN("sample_lora_mode", "none"),
     # ---- Likeness scoring
     "nlf_model": _IN("body_score", "smplx", "smplx_ratio"),
@@ -846,7 +870,8 @@ VISIBLE: dict[str, dict] = {
                                        "region_steer_holdout", "region_steer_subject_ahead")},
     "look_warmup_start": _T("look_warmup"),
     "look_warmup_epochs": _T("look_warmup"),
-    **{k: _T("training_maps") for k in ("training_maps_images", "training_maps_every", "training_maps_trigger_off")},
+    **{k: _T("training_maps") for k in ("training_maps_images", "training_maps_every", "training_maps_every_unit",
+                                                     "training_maps_trigger_off")},
     **{k: _T("isolation") for k in ("isolation_class", "isolation_kind", "dop_weight", "dop_every", "isolation_pairs",
                                     "isolation_pair_weight", "isolation_balance", "isolation_keep_optimizer")},
     **{k: _T("likeness_normalize") for k in ("face_scale_span", "face_scale_curve", "body_scale_span",

@@ -15,7 +15,9 @@ Layout of a prepared folder (default `<model folder or its HF cache folder>/.rul
 
 Every load checks every shard's sha256 against the manifest and refuses with the shard's name on a mismatch: this PC
 once had RAM that silently corrupted large files (fixed 2026-12-01). A folder is written under a temporary name and
-renamed into place whole, so a crash never leaves a half-written prepared base under the real name.
+renamed into place whole, so a crash never leaves a half-written prepared base under the real name; the temporary
+folder a crash leaves is removed by a later load (remove_leftovers). Only a folder that is empty or holds nothing but
+a prepared base is ever replaced (not_replaceable): model.prepared_dir may name any folder of the user's.
 """
 from __future__ import annotations
 
@@ -23,9 +25,11 @@ import datetime as _dt
 import hashlib
 import json
 import os
+import re
 import shutil
 import uuid
-from dataclasses import dataclass
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import torch
@@ -34,11 +38,14 @@ from safetensors.torch import save_file
 from torch import nn
 
 from rulzllm.common import quant
+from rulzllm.source import Source
 
 FORMAT = "rulz-llm-prepared-base/1"
+FORMAT_PREFIX = FORMAT.partition("/")[0] + "/"  # of every version
 MANIFEST = "manifest.json"
+_OWN_FILE = re.compile(r"config\.json|manifest\.json|model-\d{5}-of-\d{5}\.safetensors")  # all that save writes
 SHARD_BYTES = 2 * 1000 ** 3  # "up to 2 GB" per shard
-HASH_CHUNK = 16 * 1024 * 1024
+HASH_WORKERS = 4  # files hashed at a time (sha256_files)
 _COMMON = Path(quant.__file__).resolve().parent
 
 
@@ -46,29 +53,25 @@ class PreparedBaseError(RuntimeError):
     """A prepared base that cannot be used (a shard that fails its sha256, a tensor the model does not have, ...)."""
 
 
-@dataclass
-class Source:
-    """Where the original weights are: a local folder, or a Hugging Face repo resolved to its cache snapshot."""
-    path: Path  # folder with config.json, tokenizer files and the safetensors shards
-    repo_id: str | None = None
-    revision: str | None = None  # the snapshot's commit hash (hub only)
-    cache_root: Path | None = None  # the repo's folder in the HF cache (models--org--name), hub only
-
-    @property
-    def is_hub(self) -> bool:
-        return self.repo_id is not None
-
-
 # --------------------------------------------------------------------------------------------------- hashing helpers
 def sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        while True:
-            block = f.read(HASH_CHUNK)
-            if not block:
-                break
-            h.update(block)
-    return h.hexdigest()
+    with open(path, "rb", buffering=0) as f:  # (file_digest reads into one buffer)
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def sha256_files(paths) -> Iterator[str]:
+    """sha256_file of every path, in order as they come (an unreadable file raises at its turn), up to HASH_WORKERS files at a time (hashing releases the GIL): one core
+    hashes slower than an SSD reads, and a base is several shards of gigabytes each."""
+    paths = list(paths)
+    workers = min(HASH_WORKERS, len(paths), os.cpu_count() or 1)
+    if workers < 2:
+        yield from map(sha256_file, paths)
+        return
+    pool = ThreadPoolExecutor(workers)
+    try:
+        yield from pool.map(sha256_file, paths)
+    finally:
+        pool.shutdown(cancel_futures=True)
 
 
 def _sha256_text_file(path: Path) -> str:
@@ -89,7 +92,8 @@ def quant_identity() -> dict:
 
 
 def source_shards(src: Source) -> list[Path]:
-    return sorted(src.path.glob("*.safetensors"))
+    """The weight files: the safetensors shards, or the pytorch_model*.bin ones from_pretrained reads without any."""
+    return sorted(src.path.glob("*.safetensors")) or sorted(src.path.glob("pytorch_model*.bin"))
 
 
 def source_identity(src: Source, *, with_sha256: bool) -> dict:
@@ -101,12 +105,13 @@ def source_identity(src: Source, *, with_sha256: bool) -> dict:
         out.update(kind="hub", repo=src.repo_id, revision=src.revision)
         return out
     shards = {}
-    for p in source_shards(src):
+    files = source_shards(src)
+    for p in files:
         st = p.stat()
-        e = {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
-        if with_sha256:
-            e["sha256"] = sha256_file(p)
-        shards[p.name] = e
+        shards[p.name] = {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
+    if with_sha256:
+        for p, sha in zip(files, sha256_files(files)):
+            shards[p.name]["sha256"] = sha
     out.update(kind="local", shards=shards)
     return out
 
@@ -149,9 +154,52 @@ def read_manifest(folder: Path) -> dict | None:
     if not p.is_file():
         return None
     try:
-        return json.loads(p.read_text(encoding="utf-8"))
+        manifest = json.loads(p.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+    return manifest if isinstance(manifest, dict) else None
+
+
+def not_replaceable(folder: Path, source: Path | None = None) -> str | None:
+    """Why `folder` must not be replaced by a prepared base (None when it may be): only a folder that does not exist,
+    is empty, or holds a prepared base's files and nothing else is ours to delete. A manifest that cannot be read
+    (a damaged prepared base) counts as ours when only a prepared base's file names are there. `source`: the folder
+    of the original weights, which is never replaced, nor a folder it is in."""
+    folder = Path(folder)
+    if source is not None and Path(source).resolve().is_relative_to(folder.resolve()):
+        return "it is the source model's folder, or contains it"
+    if not folder.exists():
+        return None
+    if not folder.is_dir():
+        return "it is a file"
+    try:
+        entries = sorted(folder.iterdir())
+        other = [p.name for p in entries if not (_OWN_FILE.fullmatch(p.name) and p.is_file())]
+    except OSError as e:
+        return f"it cannot be listed ({e})"
+    if not entries:
+        return None
+    if other:
+        return f"it holds other files ({', '.join(other[:5])}{' ...' if len(other) > 5 else ''})"
+    if folder / MANIFEST not in entries:
+        return f"it has no {MANIFEST} of a prepared base"
+    try:
+        manifest = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(manifest, dict) or not str(manifest.get("format")).startswith(FORMAT_PREFIX):
+        return f"its {MANIFEST} is not a prepared base's"
+    return None
+
+
+def check_replaceable(folder: Path, source: Path | None = None) -> None:
+    """PreparedBaseError (not an OSError, which load() takes for a failed write) when `folder` is not ours to
+    replace."""
+    why = not_replaceable(folder, source)
+    if why is not None:
+        raise PreparedBaseError(f"the prepared base cannot be written to {folder}: {why}. Writing it would delete "
+                                f"what is there. Set model.prepared_dir to a new or empty folder, or move the other "
+                                f"files out of this one.")
 
 
 def _dtype_name(dtype: torch.dtype) -> str:
@@ -217,12 +265,13 @@ def save(model: nn.Module, folder: Path, header: dict, *, log=None, shard_bytes:
         tensors, aliases = _collect(model)
         cpu = _cpu_tensors(tensors)
         plan = _plan_shards(cpu, shard_bytes)
-        shards, where = {}, {}
-        for i, names in enumerate(plan, 1):
-            fname = f"model-{i:05d}-of-{len(plan):05d}.safetensors"
+        where = {}
+        files = [f"model-{i:05d}-of-{len(plan):05d}.safetensors" for i in range(1, len(plan) + 1)]
+        for fname, names in zip(files, plan):
             save_file({n: cpu[n] for n in names}, str(tmp / fname), metadata={"format": "pt"})
-            shards[fname] = {"sha256": sha256_file(tmp / fname), "size": (tmp / fname).stat().st_size}
             where.update({n: fname for n in names})
+        shards = {fname: {"sha256": sha, "size": (tmp / fname).stat().st_size}
+                  for fname, sha in zip(files, sha256_files(tmp / f for f in files))}
         model.config.save_pretrained(tmp)
         quantized = {n: {"fmt": m.fmt, "orig_shape": list(m.orig_shape), "group": int(m.group),
                          "bias": m.bias is not None}
@@ -245,30 +294,68 @@ def save(model: nn.Module, folder: Path, header: dict, *, log=None, shard_bytes:
 
 
 def _swap_into_place(tmp: Path, folder: Path) -> None:
-    """Rename the finished temporary folder to `folder`; an older folder there is moved aside first and deleted
-    after (Windows cannot rename a folder onto an existing one)."""
+    """Rename the finished temporary folder to `folder`; an older prepared base there is moved aside first and
+    deleted after (Windows cannot rename a folder onto an existing one)."""
+    check_replaceable(folder)  # again: quantizing took minutes, and nothing else may be deleted
     old = None
     if folder.exists():
         old = folder.parent / f".{folder.name}.old-{os.getpid()}-{uuid.uuid4().hex[:8]}"
         os.replace(folder, old)
     os.replace(tmp, folder)
     if old is not None:
-        shutil.rmtree(old, ignore_errors=True)
+        _delete_base(old)
+
+
+def _delete_base(folder: Path) -> None:
+    """Delete a folder not_replaceable() let through: its files (it has no subfolders), the manifest last, so that
+    what an interruption or a locked file leaves is still recognised as ours by remove_leftovers."""
+    try:
+        for p in sorted(folder.iterdir(), key=lambda p: p.name == MANIFEST):
+            p.unlink()
+        folder.rmdir()
+    except OSError:
+        pass
+
+
+def remove_leftovers(folder: Path, *, log=None) -> None:
+    """Delete the .<name>.tmp-<pid>-<hex> and .<name>.old-<pid>-<hex> folders that a killed save of `folder` left
+    beside it (several GB each). One whose process still runs is in use. An .old- folder goes only when it holds a
+    prepared base alone: earlier versions moved whatever was at model.prepared_dir there."""
+    try:
+        import psutil
+    except ImportError:
+        return
+    folder = Path(folder)
+    name = re.compile(re.escape(f".{folder.name}.") + r"(tmp|old)-(\d{1,9})-[0-9a-f]{8}", re.ASCII)
+    try:
+        found = [(p, m) for p in folder.parent.iterdir() if (m := name.fullmatch(p.name))]
+    except OSError:
+        return
+    for p, m in found:
+        if p.is_symlink() or not p.is_dir() or psutil.pid_exists(int(m[2])):
+            continue
+        if m[1] == "tmp":
+            shutil.rmtree(p, ignore_errors=True)
+        elif not_replaceable(p) is None:
+            _delete_base(p)
+        if log is not None and not p.exists():
+            log.info("Removed %s, left by an interrupted save of the prepared base", p)
 
 
 # ------------------------------------------------------------------------------------------------------- loading
 def verify_shards(folder: Path, manifest: dict) -> None:
     """sha256 of every shard against the manifest; PreparedBaseError naming the first shard that differs."""
     folder = Path(folder)
-    for fname, meta in sorted((manifest.get("shards") or {}).items()):
-        p = folder / fname
-        if not p.is_file():
-            raise PreparedBaseError(f"prepared base {folder}: shard {fname} is missing")
-        got = sha256_file(p)
+    shards = sorted((manifest.get("shards") or {}).items())
+    missing = next((i for i, (fname, _) in enumerate(shards) if not (folder / fname).is_file()), None)
+    there = shards[:missing]  # (a damaged shard before the missing one is named first)
+    for (fname, meta), got in zip(there, sha256_files(folder / fname for fname, _ in there)):
         if got != meta.get("sha256"):
             raise PreparedBaseError(
                 f"prepared base {folder}: shard {fname} fails its sha256 check (manifest {meta.get('sha256')}, file "
                 f"{got}). The file is damaged; delete {folder} so the base is prepared again from the original.")
+    if missing is not None:
+        raise PreparedBaseError(f"prepared base {folder}: shard {shards[missing][0]} is missing")
 
 
 def build_skeleton(folder: Path, manifest: dict, dtype: torch.dtype) -> nn.Module:

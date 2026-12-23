@@ -1,8 +1,6 @@
-import { EventEmitter } from 'node:events'
-import type { ChildProcess } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, relative } from 'node:path'
+import { join, win32 } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { GridJob, GridTemplateInfo } from '@shared/grid'
 import type { MergeRecipe } from '@shared/merge'
@@ -12,33 +10,13 @@ import type { ComfyEventHandlers, HistoryEntry, HistoryImage } from '../src/main
 import { GridService, type GridClient } from '../src/main/grid/service'
 import { ScoreService, pureARecipe, type ScoreGrids } from '../src/main/grid/scores'
 import type { MergeConnection } from '../src/main/merge/runner'
-import type { WslRunner } from '../src/main/server/wsl'
+import { FakeHostFactory } from './fixtures/fakeHosted'
 import { makeGrid, multAxis, ratioAxis } from './scores-helpers'
-
-class FakeChild extends EventEmitter {
-  stdout = new EventEmitter()
-  stderr = new EventEmitter()
-  killed = 0
-  kill(): boolean {
-    this.killed++
-    return true
-  }
-  say(text: string): void {
-    this.stdout.emit('data', Buffer.from(text))
-  }
-  named(): void {
-    this.say('RULZ_PID=4242\nRULZ_START=777\n')
-  }
-}
 
 interface Fx {
   root: string
   gridsDir: string
-  child: FakeChild
-  spawned: string[]
-  scripts: string[]
-  signals: string[]
-  onSignal: (s: string) => void
+  host: FakeHostFactory
   client: GridClient & { handlers: ComfyEventHandlers | null; queued: Array<{ prompt: Record<string, unknown>; id: string }>; deleted: string[][]; interrupted: Array<string | undefined>; hold: boolean; deleteDelayMs: number; deleteGate: Promise<void> | null; deleteThrows: boolean; failWith: string | null; queueState: { running: string[]; pending: string[] }; histories: Map<string, HistoryEntry> }
   conn: MergeConnection
   built: Array<{ recipe: MergeRecipe; prompt: string; seed: number }>
@@ -47,11 +25,13 @@ interface Fx {
   svc: ScoreService
   objectInfo: Record<string, unknown>
   settings: typeof DEFAULT_SETTINGS.ownServer
-  /** The distro of every wsl call, of every engine folder lookup and of every UNC path. */
-  runDistros: string[]
-  engineDistros: string[]
-  uncDistros: string[]
+  pythonThere: boolean
+  lpipsThere: boolean
+  lpipsDir: string
 }
+
+const ENGINE = 'C:\\app\\resources\\engine'
+const img = (id: string, file: string): string => win32.join(fx.gridsDir, id, file)
 
 const unetInfo = (names: string[]): Record<string, unknown> => ({
   UNETLoader: { input: { required: { unet_name: [names, {}] } } },
@@ -87,7 +67,6 @@ const info = (): GridTemplateInfo => ({
 
 function build(): Fx {
   const root = ''
-  const child = new FakeChild()
   const client = {
     handlers: null as ComfyEventHandlers | null,
     queued: [] as Array<{ prompt: Record<string, unknown>; id: string }>,
@@ -144,11 +123,7 @@ function build(): Fx {
   return {
     root,
     gridsDir: '',
-    child,
-    spawned: [],
-    scripts: [],
-    signals: [],
-    onSignal: () => undefined,
+    host: new FakeHostFactory(),
     client,
     conn: { url: 'http://127.0.0.1:8188', reachable: true, own: true, sharedQueueAccepted: true, version: '0.46' },
     built: [],
@@ -156,10 +131,10 @@ function build(): Fx {
     states: [],
     svc: undefined as unknown as ScoreService,
     objectInfo: unetInfo(['a.safetensors']),
-    settings: { ...DEFAULT_SETTINGS.ownServer },
-    runDistros: [],
-    engineDistros: [],
-    uncDistros: []
+    pythonThere: true,
+    lpipsThere: false,
+    lpipsDir: 'D:\\data\\python-libs\\lpips',
+    settings: { ...DEFAULT_SETTINGS.ownServer, comfyDir: 'C:\\Comfy' }
   }
 }
 
@@ -169,24 +144,6 @@ async function setup(): Promise<void> {
   fx.gridsDir = join(fx.root, 'grids')
   await mkdir(fx.gridsDir, { recursive: true })
   await mkdir(join(fx.root, 'stage'), { recursive: true })
-  const wsl: WslRunner = {
-    run: async (d, script) => {
-      fx.runDistros.push(d)
-      fx.scripts.push(script)
-      const kill = /kill -s (\w+) 4242/.exec(script)
-      if (kill) {
-        expect(script).toContain("'777'")
-        fx.signals.push(kill[1])
-        fx.onSignal(kill[1])
-        return { code: 0, stdout: 'RULZ_SENT\n', stderr: '' }
-      }
-      return { code: 0, stdout: '', stderr: '' }
-    },
-    spawn: (_d, script) => {
-      fx.spawned.push(script)
-      return fx.child as unknown as ChildProcess
-    }
-  }
   const grids: ScoreGrids = {
     getJob: async (id) => {
       try {
@@ -200,19 +157,19 @@ async function setup(): Promise<void> {
     isObjectInfoCached: () => false,
     serverVersionOf: async () => '0.46'
   }
-  fx.onSignal = () => void fx.child.emit('close', 130)
   fx.svc = new ScoreService({
-    wsl,
     settings: () => fx.settings,
     appVersion: '9.9.9',
     gridsDir: fx.gridsDir,
     grids,
     client: () => fx.client,
     getConnection: async () => fx.conn,
-    engineDir: async (distro) => {
-      fx.engineDistros.push(distro)
-      return '/home/j/.rulz/mqo/abc'
-    },
+    engineDir: () => ENGINE,
+    helpersDir: 'C:\\app\\engine\\win',
+    lpipsDir: fx.lpipsDir,
+    start: fx.host.start,
+    pythonExists: () => fx.pythonThere,
+    lpipsInstalled: () => fx.lpipsThere,
     now: () => 5_000 + ++seq,
     newId: () => `score${++seq}`,
     template: {
@@ -228,12 +185,8 @@ async function setup(): Promise<void> {
     killMs: 5,
     disposeWaitMs: 200,
     progressMs: 0,
-    stagingDir: async () => '/stage',
-    toUnc: (d, p) => {
-      fx.uncDistros.push(d)
-      return join(fx.root, p)
-    },
-    toWsl: (p) => `/mnt/x/${relative(fx.gridsDir, p).replace(/\\/g, '/')}`
+    stagingDir: async () => join(fx.root, 'stage'),
+    baseEnv: { PATH: 'C:\\x', PYTHONPATH: 'C:\\mine' }
   })
   fx.svc.on('state', (s: ScoreJobState) => fx.states.push(s))
 }
@@ -243,19 +196,19 @@ const summary = (n: number, over: Record<string, unknown> = {}): string =>
 
 /** Plays the script: named, a progress line, the result. */
 async function finishScript(n: number, over: Record<string, unknown> = {}): Promise<void> {
-  fx.child.named()
-  fx.child.say(`RULZ_PROGRESS=1/${n}\n`)
-  fx.child.say(`RULZ_RESULT=${summary(n, over)}\n`)
-  fx.child.emit('close', 0)
+  fx.host.last.named()
+  fx.host.last.say(`RULZ_PROGRESS=1/${n}\n`)
+  fx.host.last.say(`RULZ_RESULT=${summary(n, over)}\n`)
+  fx.host.last.exit(0)
   await settle()
 }
 
 /** Reads the job file the script was started with: it is deleted at the end, so a spy on writes catches it. */
 async function runColumn(gridId: string, col: number): Promise<{ state: ScoreJobState; pairs: Array<{ a: string; b: string } | null> }> {
   let pairs: Array<{ a: string; b: string } | null> = []
-  fx.child = new FakeChild()
+  const before = fx.host.runs.length
   const start = await fx.svc.start(gridId, { kind: 'column', col }, false)
-  await until(() => fx.spawned.length > 0, 'spawn')
+  await until(() => fx.host.runs.length > before, 'spawn')
   const dirs = await readdir(join(fx.root, 'stage'))
   const jobPath = join(fx.root, 'stage', dirs[0], 'job.json')
   pairs = (JSON.parse(await readFile(jobPath, 'utf8')) as { pairs: typeof pairs }).pairs
@@ -284,7 +237,7 @@ describe('arguments', () => {
     await expect(fx.svc.start('g1', { kind: 'column', col: 1.5 }, false)).rejects.toThrow('Choose what to compare with')
     await expect(fx.svc.start('g1', { kind: 'column', col: -1 }, false)).rejects.toThrow('Choose what to compare with')
     await expect(fx.svc.start('g1', { kind: 'column', col: 3 }, false)).rejects.toThrow('not in this sweep')
-    expect(fx.spawned).toEqual([])
+    expect(fx.host.runs).toEqual([])
   })
 
   it('does not offer Model A alone for a Model file sweep, but a column is fine', async () => {
@@ -304,11 +257,17 @@ describe('arguments', () => {
     await expect(fx.svc.start('g2', { kind: 'column', col: 0 }, false)).rejects.toThrow('still running')
   })
 
-  it('says plainly when the app’s own WSL set-up is missing', async () => {
+  it('says plainly when ComfyUI’s Python is missing, and only that is checked', async () => {
     await makeGrid(fx.gridsDir, 'g1')
+    expect((await fx.svc.scores('g1')).setupProblem).toBeNull()
+    fx.pythonThere = false
+    await expect(fx.svc.start('g1', { kind: 'column', col: 0 }, false)).rejects.toThrow('which was not found at C:\\Comfy\\venv\\Scripts\\python.exe')
+    const problem = (await fx.svc.scores('g1')).setupProblem as string
+    expect(problem).toContain('Set the ComfyUI folder and Python on the Server page')
+    expect(problem).not.toMatch(/wsl|distro/i)
     const svc2 = new ScoreService({ ...(fx.svc as unknown as { d: ConstructorParameters<typeof ScoreService>[0] }).d, settings: () => ({ ...DEFAULT_SETTINGS.ownServer, comfyDir: '' }) })
-    await expect(svc2.start('g1', { kind: 'column', col: 0 }, false)).rejects.toThrow('own WSL set-up')
-    expect((await svc2.scores('g1')).setupProblem).toContain('own WSL set-up')
+    await expect(svc2.start('g1', { kind: 'column', col: 0 }, false)).rejects.toThrow('was not found')
+    expect(fx.host.runs).toEqual([])
   })
 })
 
@@ -319,15 +278,19 @@ describe('what a cell is compared with', () => {
     expect(state.status).toBe('done')
     // cells are row-major: row 0 holds columns 0..2, then row 1
     expect(pairs).toHaveLength(6)
-    expect(pairs[0]).toEqual({ a: '/mnt/x/g1/c0-r0.png', b: '/mnt/x/g1/c0-r0.png' })
-    expect(pairs[2]).toEqual({ a: '/mnt/x/g1/c0-r0.png', b: '/mnt/x/g1/c2-r0.png' })
-    expect(pairs[4]).toEqual({ a: '/mnt/x/g1/c0-r1.png', b: '/mnt/x/g1/c1-r1.png' })
+    expect(pairs[0]).toEqual({ a: img('g1', 'c0-r0.png'), b: img('g1', 'c0-r0.png') })
+    expect(pairs[2]).toEqual({ a: img('g1', 'c0-r0.png'), b: img('g1', 'c2-r0.png') })
+    expect(pairs[4]).toEqual({ a: img('g1', 'c0-r1.png'), b: img('g1', 'c1-r1.png') })
     const saved = (await fx.svc.scores('g1')).entries
     expect(saved).toHaveLength(1)
     expect(saved[0].ssim).toHaveLength(g.job.cells.length)
     expect(saved[0].lpips[3]).toBeCloseTo(0.03)
-    expect(fx.spawned[0]).toContain('CUDA_VISIBLE_DEVICES=-1')
-    expect(fx.spawned[0]).toContain('PYTHONDONTWRITEBYTECODE=1')
+    const spec = fx.host.runs[0].spec
+    expect(spec.target[0]).toBe('C:\\Comfy\\venv\\Scripts\\python.exe')
+    expect(spec.target.slice(2)).toEqual([expect.stringMatching(/job\.json$/), 'C:\\Comfy'])
+    expect(spec.helpersDir).toBe('C:\\app\\engine\\win')
+    expect(spec.env?.CUDA_VISIBLE_DEVICES).toBe('-1')
+    expect(spec.env?.PYTHONDONTWRITEBYTECODE).toBe('1')
   })
 
   it('with a second setting: the same Y row of the same page', async () => {
@@ -337,7 +300,7 @@ describe('what a cell is compared with', () => {
     const { pairs } = await runColumn('g2', 2)
     const idx = (col: number, row: number): number => row * 3 + col
     for (let row = 0; row < 4; row++) {
-      for (let col = 0; col < 3; col++) expect(pairs[idx(col, row)]).toEqual({ a: `/mnt/x/g2/c2-r${row}.png`, b: `/mnt/x/g2/c${col}-r${row}.png` })
+      for (let col = 0; col < 3; col++) expect(pairs[idx(col, row)]).toEqual({ a: img('g2', `c2-r${row}.png`), b: img('g2', `c${col}-r${row}.png`) })
     }
     expect(referenceTarget(g.job.request, { kind: 'column', col: 2 }, { col: 0, row: 3 })).toEqual({ kind: 'cell', col: 2, row: 3 })
     expect(referenceTarget(g.job.request, { kind: 'pureA' }, { col: 0, row: 3 })).toEqual({ kind: 'pureA', page: 1 })
@@ -366,7 +329,7 @@ describe('Model A alone', () => {
     const start = await fx.svc.start('g1', { kind: 'pureA' }, false)
     expect(start).toMatchObject({ phase: 'rendering', total: 2 })
     expect(fx.svc.renderingMessage()).toContain('Model A alone')
-    await until(() => fx.spawned.length > 0, 'scoring to start')
+    await until(() => fx.host.runs.length > 0, 'scoring to start')
     expect(fx.svc.renderingMessage()).toBeNull()
     // the prompts of the two pages, A alone each time
     expect(fx.built.map((b) => [b.prompt, b.seed])).toEqual([['one', 5], ['two', 5]])
@@ -374,8 +337,8 @@ describe('Model A alone', () => {
     const dirs = await readdir(join(fx.root, 'stage'))
     const pairs = (JSON.parse(await readFile(join(fx.root, 'stage', dirs[0], 'job.json'), 'utf8')) as { pairs: Array<{ a: string; b: string }> }).pairs
     // rows 0-1 are page 0, rows 2-3 page 1
-    expect(pairs[0].a).toBe('/mnt/x/g1/ref-a-p0.png')
-    expect(pairs[3 * 2].a).toBe('/mnt/x/g1/ref-a-p1.png')
+    expect(pairs[0].a).toBe(img('g1', 'ref-a-p0.png'))
+    expect(pairs[3 * 2].a).toBe(img('g1', 'ref-a-p1.png'))
     await finishScript(12)
     await until(() => fx.svc.state()?.status === 'done', 'done')
     const saved = await fx.svc.scores('g1')
@@ -399,23 +362,21 @@ describe('Model A alone', () => {
   it('score again does not render again; Render again does, and drops the old pure A scores', async () => {
     await makeGrid(fx.gridsDir, 'g1')
     await fx.svc.start('g1', { kind: 'pureA' }, false)
-    await until(() => fx.spawned.length === 1, 'first scoring')
+    await until(() => fx.host.runs.length === 1, 'first scoring')
     await finishScript(6)
     await until(() => fx.svc.state()?.status === 'done', 'done')
     expect(fx.client.queued).toHaveLength(2)
 
-    fx.child = new FakeChild()
     await fx.svc.start('g1', { kind: 'pureA' }, false)
     expect(fx.svc.state()?.phase).toBe('scoring')
-    await until(() => fx.spawned.length === 2, 'second scoring')
+    await until(() => fx.host.runs.length === 2, 'second scoring')
     await finishScript(6)
     await until(() => fx.svc.state()?.status === 'done', 'done again')
     expect(fx.client.queued).toHaveLength(2)
 
     // an explicit re-render: while it renders the old entry is still there, once it is done it is replaced
-    fx.child = new FakeChild()
     await fx.svc.start('g1', { kind: 'pureA' }, true)
-    await until(() => fx.client.queued.length === 4 && fx.spawned.length === 3, 'render again')
+    await until(() => fx.client.queued.length === 4 && fx.host.runs.length === 3, 'render again')
     expect((await fx.svc.scores('g1')).entries.some((e) => e.reference.kind === 'pureA')).toBe(false)
     await finishScript(6)
     await until(() => fx.svc.state()?.status === 'done', 'done third')
@@ -425,15 +386,14 @@ describe('Model A alone', () => {
   it('keeps the rendered images when scoring fails, and does not render them again', async () => {
     await makeGrid(fx.gridsDir, 'g1')
     await fx.svc.start('g1', { kind: 'pureA' }, false)
-    await until(() => fx.spawned.length === 1, 'scoring')
-    fx.child.say('RULZ_ERR=Something broke\n')
-    fx.child.emit('close', 2)
+    await until(() => fx.host.runs.length === 1, 'scoring')
+    fx.host.last.say('RULZ_ERR=Something broke\n')
+    fx.host.last.exit(2)
     await until(() => fx.svc.state()?.status === 'error', 'error')
     expect(fx.svc.state()?.error).toBe('Something broke')
     const saved = await fx.svc.scores('g1')
     expect(saved.pureA?.files).toHaveLength(2)
     expect(saved.entries).toEqual([])
-    fx.child = new FakeChild()
     await fx.svc.start('g1', { kind: 'pureA' }, false)
     expect(fx.svc.state()?.phase).toBe('scoring')
     expect(fx.client.queued).toHaveLength(2)
@@ -454,7 +414,7 @@ describe('Model A alone', () => {
     expect(fx.svc.state()?.error).toContain('out of memory')
     expect(await readFile(join(g.dir, 'ref-a-p0.png'), 'utf8')).toBe('OLD')
     expect((await readdir(g.dir)).filter((f) => f.includes('-new-'))).toEqual([])
-    expect(fx.spawned).toEqual([])
+    expect(fx.host.runs).toEqual([])
   })
 
   it('says why Model A cannot be rendered: missing file, missing node, no server, shared queue not accepted', async () => {
@@ -540,7 +500,7 @@ describe('cancel', () => {
     expect(done?.status).toBe('cancelled')
     expect(fx.client.deleted).toEqual([['p1']])
     expect(fx.client.interrupted).toEqual(['p1'])
-    expect(fx.spawned).toEqual([])
+    expect(fx.host.runs).toEqual([])
     expect((await readdir(join(fx.gridsDir, 'g1'))).filter((f) => f.startsWith('ref-a'))).toEqual([])
     expect((await fx.svc.scores('g1')).pureA).toBeNull()
   })
@@ -572,35 +532,53 @@ describe('cancel', () => {
     fx.client.hold = false
     fx.client.histories.set('p2', okEntry('p2'))
     fx.client.handlers?.onSuccess?.('p2')
-    await until(() => fx.spawned.length === 1, 'scoring')
+    await until(() => fx.host.runs.length === 1, 'scoring')
     await finishScript(6)
     await until(() => fx.svc.state()?.status === 'done', 'done')
   })
 
-  it('while scoring: stops the process by pid and start time, removes its files, keeps earlier scores', async () => {
+  it('while scoring: asks the host to stop the process (Ctrl+C first), removes its files, keeps earlier scores', async () => {
     await makeGrid(fx.gridsDir, 'g1')
     await runColumn('g1', 0)
-    fx.child = new FakeChild()
     await fx.svc.start('g1', { kind: 'column', col: 1 }, false)
-    await until(() => fx.spawned.length === 2, 'second scoring')
-    fx.child.named()
+    await until(() => fx.host.runs.length === 2, 'second scoring')
+    fx.host.last.named()
     await settle()
     const ended = await fx.svc.cancel('g1')
     expect(ended?.status).toBe('cancelled')
-    expect(fx.signals).toEqual(['INT'])
+    expect(fx.host.last.stops).toEqual([{ ctrlCTimeoutMs: 5, closeTimeoutMs: 5, killTimeoutMs: 5 }])
     expect(await readdir(join(fx.root, 'stage'))).toEqual([])
     const saved = await fx.svc.scores('g1')
     expect(saved.entries.map((e) => e.reference)).toEqual([{ kind: 'column', col: 0 }])
   })
 
-  it('cancelling before the process is named waits for its start line', async () => {
+  it('cancelling before the host named the process closes the job at once', async () => {
     await makeGrid(fx.gridsDir, 'g1')
+    fx.host.holdName = true
+    fx.host.onStop = (h) => {
+      h.closeStdin()
+      h.failStart('The program ended before it started (exit code 5).', 5)
+      return { exited: true, step: 'stdin-closed' }
+    }
     await fx.svc.start('g1', { kind: 'column', col: 0 }, false)
-    await until(() => fx.spawned.length === 1, 'scoring')
-    const p = fx.svc.cancel('g1')
-    fx.child.named()
-    expect((await p)?.status).toBe('cancelled')
-    expect(fx.signals[0]).toBe('INT')
+    await until(() => fx.host.runs.length === 1, 'scoring')
+    expect((await fx.svc.cancel('g1'))?.status).toBe('cancelled')
+    expect(fx.host.last.stdinClosed).toBe(1)
+    expect(await readdir(join(fx.root, 'stage'))).toEqual([])
+  })
+
+  it('a process that cannot be ended is reported as not confirmed, and the next scoring can start', async () => {
+    await makeGrid(fx.gridsDir, 'g1')
+    fx.host.onStop = () => ({ exited: false, step: 'taskkill' })
+    await fx.svc.start('g1', { kind: 'column', col: 0 }, false)
+    await until(() => fx.host.runs.length === 1, 'scoring')
+    const ended = await fx.svc.cancel('g1')
+    expect(ended?.status).toBe('error')
+    expect(ended?.error).toMatch(/Windows did not confirm/)
+    expect(ended?.error).not.toMatch(/wsl/i)
+    fx.host.onStop = null
+    await fx.svc.start('g1', { kind: 'column', col: 1 }, false)
+    await fx.svc.cancel('g1')
   })
 
   it('a cancel for another grid or with nothing running changes nothing', async () => {
@@ -615,9 +593,8 @@ describe('cancel', () => {
 describe('results of the script', () => {
   it('keeps a reason when LPIPS is absent, and SSIM is still given', async () => {
     await makeGrid(fx.gridsDir, 'g1')
-    fx.child = new FakeChild()
     await fx.svc.start('g1', { kind: 'column', col: 0 }, false)
-    await until(() => fx.spawned.length === 1, 'scoring')
+    await until(() => fx.host.runs.length === 1, 'scoring')
     await finishScript(6, { lpips: null, lpipsAbsent: { code: 'noWeights', message: 'weights missing' } })
     await until(() => fx.svc.state()?.status === 'done', 'done')
     const e = (await fx.svc.scores('g1')).entries[0]
@@ -629,7 +606,7 @@ describe('results of the script', () => {
   it('a result with the wrong length is an error and saves nothing', async () => {
     await makeGrid(fx.gridsDir, 'g1')
     await fx.svc.start('g1', { kind: 'column', col: 0 }, false)
-    await until(() => fx.spawned.length === 1, 'scoring')
+    await until(() => fx.host.runs.length === 1, 'scoring')
     await finishScript(2)
     await until(() => fx.svc.state()?.status === 'error', 'error')
     expect(fx.svc.state()?.error).toContain('without a usable result')
@@ -648,10 +625,10 @@ describe('results of the script', () => {
   it('reports the recovered state after a reload, and emits the events', async () => {
     await makeGrid(fx.gridsDir, 'g1')
     await fx.svc.start('g1', { kind: 'column', col: 0 }, false)
-    await until(() => fx.spawned.length === 1, 'scoring')
+    await until(() => fx.host.runs.length === 1, 'scoring')
     expect(fx.svc.state()).toMatchObject({ gridId: 'g1', status: 'running', phase: 'scoring', total: 6 })
-    fx.child.named()
-    fx.child.say('RULZ_PROGRESS=3/6\n')
+    fx.host.last.named()
+    fx.host.last.say('RULZ_PROGRESS=3/6\n')
     await settle()
     expect(fx.svc.state()?.done).toBe(3)
     await fx.svc.cancel('g1')
@@ -670,7 +647,7 @@ describe('review fixes', () => {
   async function withPureAScores(id: string): Promise<void> {
     await makeGrid(fx.gridsDir, id)
     await fx.svc.start(id, { kind: 'pureA' }, false)
-    await until(() => fx.spawned.length === 1, 'first scoring')
+    await until(() => fx.host.runs.length === 1, 'first scoring')
     await finishScript(6)
     await until(() => fx.svc.state()?.status === 'done', 'done')
     expect(Object.keys((await readScores(id)).entries)).toContain('pureA')
@@ -710,21 +687,16 @@ describe('review fixes', () => {
     expect((await fx.svc.scores('g1')).pureA).toBeNull()
   })
 
-  it('3: cancel, the stop script and the clean-up use the distro the run started with', async () => {
+  it('3: the run keeps the settings it started with: the clean-up still finds its folder after the settings changed', async () => {
     await makeGrid(fx.gridsDir, 'g1')
-    const first = fx.settings.distro
     await fx.svc.start('g1', { kind: 'column', col: 0 }, false)
-    await until(() => fx.spawned.length === 1, 'scoring')
-    fx.child.named()
-    await settle()
-    fx.settings = { ...fx.settings, distro: 'Other-Distro' }
-    fx.runDistros.length = 0
-    fx.uncDistros.length = 0
+    await until(() => fx.host.runs.length === 1, 'scoring')
+    const python = fx.host.last.spec.python
+    fx.settings = { ...fx.settings, comfyDir: 'C:\\Other' }
     expect((await fx.svc.cancel('g1'))?.status).toBe('cancelled')
-    expect(fx.runDistros.length).toBeGreaterThan(0)
-    expect(new Set(fx.runDistros)).toEqual(new Set([first]))
-    expect(new Set(fx.uncDistros)).toEqual(new Set([first]))
-    expect(new Set(fx.engineDistros)).toEqual(new Set([first]))
+    expect(fx.host.last.stops).toHaveLength(1)
+    expect(await readdir(join(fx.root, 'stage'))).toEqual([])
+    expect(python).toBe('C:\\Comfy\\venv\\Scripts\\python.exe')
   })
 
   it('5: a scores file that cannot be read is not "no scores": nothing is written over it, the page shows why', async () => {
@@ -734,7 +706,7 @@ describe('review fixes', () => {
     expect(s.blocked).toContain('could not be read')
     expect(s.entries).toEqual([])
     await expect(fx.svc.start('g1', { kind: 'column', col: 0 }, false)).rejects.toThrow('could not be read')
-    expect(fx.spawned).toEqual([])
+    expect(fx.host.runs).toEqual([])
   })
 
   it('7: an interrupted event that arrives before the cancel call returns ends as cancelled, not as an error', async () => {
@@ -781,12 +753,12 @@ describe('review fixes', () => {
     // the last image finishes while the cancel is on its way
     fx.client.histories.set('p2', okEntry('p2'))
     fx.client.handlers?.onSuccess?.('p2')
-    await until(() => fx.spawned.length === 1, 'scoring started')
-    fx.child.named()
+    await until(() => fx.host.runs.length === 1, 'scoring started')
+    fx.host.last.named()
     release()
     const done = await p
     expect(done?.status).toBe('cancelled')
-    expect(fx.signals).toContain('INT')
+    expect(fx.host.last.stops).toHaveLength(1)
   })
 
   it('11: a Model A alone start that is still reading its files already blocks a sweep; a column start does not', async () => {
@@ -797,10 +769,58 @@ describe('review fixes', () => {
     await p
     await fx.svc.cancel('g1')
     expect(fx.svc.renderingMessage()).toBeNull()
-    fx.child = new FakeChild()
     const q = fx.svc.start('g1', { kind: 'column', col: 0 }, false)
     expect(fx.svc.renderingMessage()).toBeNull()
     await q
     await fx.svc.cancel('g1')
+  })
+})
+
+describe('on Windows', () => {
+  const jobFile = async (): Promise<{ engine: string; allowDownload: boolean; pairs: unknown[] }> => {
+    const dirs = await readdir(join(fx.root, 'stage'))
+    return JSON.parse(await readFile(join(fx.root, 'stage', dirs[0], 'job.json'), 'utf8'))
+  }
+
+  it('puts the bundled engine folder in the job as it is, and the lpips folder at the end of PYTHONPATH only when it is installed', async () => {
+    await makeGrid(fx.gridsDir, 'g1')
+    await fx.svc.start('g1', { kind: 'column', col: 0 }, false)
+    await until(() => fx.host.runs.length === 1, 'scoring')
+    expect(await jobFile()).toMatchObject({ engine: ENGINE, allowDownload: false })
+    expect(fx.host.last.spec.env?.PYTHONPATH).toBe('C:\\mine')
+    await finishScript(6)
+    await until(() => fx.svc.state()?.status === 'done', 'done')
+
+    fx.lpipsThere = true
+    await fx.svc.start('g1', { kind: 'column', col: 1 }, false)
+    await until(() => fx.host.runs.length === 2, 'second scoring')
+    expect(await jobFile()).toMatchObject({ engine: ENGINE, allowDownload: true })
+    expect(fx.host.last.spec.env?.PYTHONPATH).toBe(`C:\\mine;${fx.lpipsDir}`)
+    await fx.svc.cancel('g1')
+  })
+
+  it.each([
+    [3221225495, '', 'ran out of memory'], // 0xC0000017: no memory
+    [3221225773, '', 'ran out of memory'], // 0xC000012D: the job's commit limit
+    [1, 'Traceback\nMemoryError\n', 'ran out of memory'],
+    [1, 'ImportError: no torch\n', 'ImportError: no torch']
+  ])('explains exit code %s', async (code, err, text) => {
+    await makeGrid(fx.gridsDir, 'g1')
+    await fx.svc.start('g1', { kind: 'column', col: 0 }, false)
+    await until(() => fx.host.runs.length === 1, 'scoring')
+    fx.host.last.err(err)
+    fx.host.last.exit(code)
+    await until(() => fx.svc.state()?.status === 'error', 'error')
+    expect(fx.svc.state()?.error).toContain(text)
+    expect(await readdir(join(fx.root, 'stage'))).toEqual([])
+  })
+
+  it('a program the host could not start is an error and the files are removed', async () => {
+    await makeGrid(fx.gridsDir, 'g1')
+    fx.host.throwOnStart = new Error('spawn EACCES')
+    await fx.svc.start('g1', { kind: 'column', col: 0 }, false)
+    await until(() => fx.svc.state()?.status === 'error', 'error')
+    expect(fx.svc.state()?.error).toContain('spawn EACCES')
+    expect(await readdir(join(fx.root, 'stage'))).toEqual([])
   })
 })

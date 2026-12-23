@@ -1,7 +1,7 @@
 // The Ctrl+K search without a screen: what is searchable, how a query matches, and what each result does. Every result only
 // goes somewhere (a place, a run, a topic, a setting on the Train page); nothing here starts, queues or changes anything.
 import { placeHref, PLACES } from './router'
-import { runHref, SETTINGS_HREF } from './route'
+import { SETTINGS_HREF } from './route'
 import { findSetting, hiddenReason } from './settingJump'
 import { TRAIN_BASE, type Layout } from './trainModel'
 import type { IndexTopic } from './helpStore'
@@ -161,7 +161,3 @@ export function search(entries: SearchEntry[], query: string): ResultGroup[] {
   }
   return groups
 }
-
-/** The runs path of an entry (for the tests and the palette's link). */
-export const entryHref = (e: SearchEntry): string | null =>
-  e.action.kind === 'nav' ? e.action.href : e.action.kind === 'run' ? runHref(e.action.id) : null

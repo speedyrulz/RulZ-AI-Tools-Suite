@@ -7,7 +7,6 @@ from pathlib import Path
 
 from nicegui import run, ui
 
-from .. import extract_finetune
 from . import dataset, settings, state
 from .frame import confirm, frame, notify_error
 from .jobs import JobError, job_taken, suggest_free_name
@@ -15,8 +14,9 @@ from .license_dialog import ensure_sa3_license, license_info, open_license_dialo
 from .runconfig import (ADAPTER_LABELS, AUDIO_SOURCES, BASE_PRECISIONS, DEFAULT_NEUTRAL_CAPTION, FAMILY_LABELS,
                         FINETUNE_EXPLAIN, FINETUNE_OPTIMIZER_LABELS, PROBE_DEVICES, apply_finetune_switch,
                         form_defaults, list_deltas, race_refusal, ranks_of, PROBE_SCORES, SA3_ADAPTER_LABELS, SA3_VARIANT_LABELS, SCHEDULERS, SCORE_LABELS,
-                        TRAIN_VARIANTS, TRAIN_VARIANT_LABELS, job_dir_of, run_config_fields, sa3_adapters,
-                        sa3_max_seconds, sa3_variants, to_config, to_yaml, validate)
+                        TRAIN_VARIANTS, TRAIN_VARIANT_LABELS, job_dir_of, output_root_of, run_config_fields, sa3_adapters,
+                        sa3_max_seconds, sa3_variants, to_config, to_yaml, validate, YUE2_DEFAULTS,
+                        HEARTMULA_DEFAULTS)
 from .theme import button
 from .widgets import bound_fields, card, folder_input, page_title, set_hint
 
@@ -33,6 +33,13 @@ _FALLBACK_RACE_SETTINGS: dict[str, dict[str, str]] = {
     "adapter": {"label": "Adapter (LoRA or LoKr)", "type": "adapter",
                 "note": "LoRA or LoKr; a LoKr usually needs another learning rate: give one with @, e.g. lokr@1e-3."},
 }
+
+
+def _extract(path, ranks):
+    """extract_finetune.extract, imported by the worker thread that runs it (it needs torch)."""
+    from .. import extract_finetune
+
+    return extract_finetune.extract(path, ranks)
 
 
 def _load_race():
@@ -57,7 +64,7 @@ def build() -> None:
     race_settings = _race_settings()
     default_race_setting = next(iter(race_settings), "rank")
     for key, value in (("family", "acestep15"), ("adapter", "lora"), ("dora", False), ("lokr_factor", 8),
-                       ("base_precision", "bf16"), ("probes_enabled", True), ("probes_seeds", 4),
+                       ("base_precision", "bf16"), ("section_crops", False), ("probes_enabled", True), ("probes_seeds", 4),
                        ("probes_neutral", DEFAULT_NEUTRAL_CAPTION), ("probes_scores", list(PROBE_SCORES)),
                        ("probes_device", "auto"), ("race_setting", default_race_setting), ("race_values", "")):
         form.setdefault(key, value)
@@ -162,11 +169,17 @@ def build() -> None:
             if syncing["busy"]:
                 return
             is_sa3 = str(form.get("family") or "acestep15") == "stableaudio3"
+            is_yue2 = str(form.get("family") or "acestep15") == "yue2"
+            is_heart = str(form.get("family") or "acestep15") == "heartmula"
+            is_lm = is_yue2 or is_heart  # one variant, LoRA only
             syncing["busy"] = True
             try:
                 if family_toggle.value != (form.get("family") or "acestep15"):
                     family_toggle.set_value(str(form.get("family") or "acestep15"))
-                if is_sa3:
+                if is_lm:
+                    variant_opts = {"3b": "3B"}
+                    adapter_opts = {"lora": "LoRA"}
+                elif is_sa3:
                     sa3_vars = sa3_variants()
                     variant_opts = {v: SA3_VARIANT_LABELS.get(v, v) for v in sa3_vars}
                     adapter_opts = {a: SA3_ADAPTER_LABELS.get(a, a) for a in sa3_adapters()}
@@ -194,19 +207,27 @@ def build() -> None:
             finally:
                 syncing["busy"] = False
             sync_deltas()
-            is_lokr = not is_sa3 and str(form.get("adapter") or "lora") == "lokr"
+            is_lokr = not is_sa3 and not is_lm and str(form.get("adapter") or "lora") == "lokr"
+            ace = not is_sa3 and not is_lm
             lora_row.set_visibility(not is_lokr)
             rank_num.set_visibility(not is_lokr)
             alpha_num.set_visibility(not is_lokr)
             lokr_factor_num.set_visibility(is_lokr)
             lr_lokr_hint.set_visibility(is_lokr)
-            dora_chk.set_visibility(not is_sa3)
-            xl_hint.set_visibility(not is_sa3)
-            adapter_hint.set_visibility(not is_sa3)
-            base_prec_sel.set_visibility(not is_sa3)
-            int8_hint.set_visibility(not is_sa3)
+            dora_chk.set_visibility(ace)
+            xl_hint.set_visibility(ace)
+            adapter_hint.set_visibility(ace)
+            base_prec_sel.set_visibility(ace)
+            int8_hint.set_visibility(ace)
+            loud_num.set_visibility(not is_lm)  # YuE2 and HeartMuLa train at the songs' own loudness
             grad_ckpt_sw.set_visibility(not is_sa3)
-            lyrics_hint.set_visibility(not is_sa3)
+            yue2_hint.set_visibility(is_yue2)
+            heart_hint.set_visibility(is_heart)
+            variant_sel.set_visibility(not is_lm)
+            adapter_sel.set_visibility(not is_lm)
+            section_sw.set_visibility(ace)
+            section_hint.set_visibility(ace)
+            lyrics_hint.set_visibility(ace)
             sa3_license_row.set_visibility(is_sa3)
             sa3_hint.set_visibility(is_sa3)
             if is_sa3:
@@ -259,9 +280,41 @@ def build() -> None:
             if syncing["busy"]:
                 return
             chosen_family = str(e.value or "acestep15")
+            if chosen_family == "yue2":
+                if form.get("family") != "yue2" and not await confirm_yue2_license():
+                    syncing["busy"] = True
+                    try:
+                        family_toggle.set_value(str(form.get("family") or "acestep15"))
+                    finally:
+                        syncing["busy"] = False
+                    return
+                form["family"] = "yue2"
+                form["license_accepted"] = True
+                form["variant"], form["adapter"], form["dora"] = "3b", "lora", False
+                form.update(YUE2_DEFAULTS)  # its timestep mode is set in to_config: the form keeps the others'
+                prompt_list.refresh()
+                refresh()
+                return
+            if chosen_family == "heartmula":
+                form["family"] = "heartmula"
+                form["license_accepted"] = False
+                form["variant"], form["adapter"], form["dora"] = "3b", "lora", False
+                form.update(HEARTMULA_DEFAULTS)
+                prompt_list.refresh()
+                refresh()
+                return
             if chosen_family == "stableaudio3":
                 if not bool(st.settings.sa3_license_accepted):
+                    before = str(form.get("family") or "acestep15")
                     accepted = await ensure_sa3_license(st)
+                    if not accepted and before in ("yue2", "heartmula"):  # stay on it, with its settings
+                        form["license_accepted"] = before == "yue2"  # the dialog cleared it
+                        syncing["busy"] = True
+                        try:
+                            family_toggle.set_value(before)
+                        finally:
+                            syncing["busy"] = False
+                        return
                     if not accepted:
                         syncing["busy"] = True
                         try:
@@ -295,12 +348,28 @@ def build() -> None:
                 refresh()
             else:
                 form["family"] = "acestep15"
+                form["license_accepted"] = False
                 if form.get("variant") not in TRAIN_VARIANTS:
                     form["variant"] = "base"
                 if form.get("adapter") not in ADAPTER_LABELS:
                     form["adapter"] = "lora"
                 prompt_list.refresh()
                 refresh()
+
+        async def confirm_yue2_license() -> bool:
+            with ui.dialog() as dialog, ui.card().classes("max-w-xl"):
+                ui.label("YuE2 is non-commercial").classes("text-lg")
+                ui.label("YuE2-3B's weights are under CC BY-NC 4.0: a LoRA trained on them, and the songs made with "
+                         "it, may not be used commercially. The first run downloads about 8 GB (the ComfyUI bf16 "
+                         "checkpoint, MERT-v2-FullSong and the community tokenizer head).").classes("rz-hint")
+                ui.link("YuE2-3B model page", "https://huggingface.co/m-a-p/YuE2-3B", new_tab=True).classes("rz-link")
+                with ui.row():
+                    button("I understand", kind="primary", on_click=lambda: dialog.submit(True)).mark("yue2-accept")
+                    button("Cancel", on_click=lambda: dialog.submit(False)).mark("yue2-cancel")
+            try:
+                return bool(await dialog)
+            finally:
+                dialog.delete()
 
         text, number, select, switch = bound_fields(form, lambda: refresh())
 
@@ -324,11 +393,14 @@ def build() -> None:
                     sa3_license_link = ui.link(lic_init["name"], lic_init["license_url"], new_tab=True) \
                         .classes("rz-link text-xs").mark("sa3-model-license-link")
                 sa3_license_row.set_visibility(False)
-                is_sa3_init = str(form.get("family") or "acestep15") == "stableaudio3"
-                init_variants = ({v: SA3_VARIANT_LABELS.get(v, v) for v in sa3_variants()}
-                                 if is_sa3_init else dict(TRAIN_VARIANT_LABELS))
-                init_adapters = ({a: SA3_ADAPTER_LABELS.get(a, a) for a in sa3_adapters()}
-                                 if is_sa3_init else dict(ADAPTER_LABELS))
+                family_init = str(form.get("family") or "acestep15")  # the choices must hold the form's values
+                if family_init in ("yue2", "heartmula"):
+                    init_variants, init_adapters = {"3b": "3B"}, {"lora": "LoRA"}
+                elif family_init == "stableaudio3":
+                    init_variants = {v: SA3_VARIANT_LABELS.get(v, v) for v in sa3_variants()}
+                    init_adapters = {a: SA3_ADAPTER_LABELS.get(a, a) for a in sa3_adapters()}
+                else:
+                    init_variants, init_adapters = dict(TRAIN_VARIANT_LABELS), dict(ADAPTER_LABELS)
                 variant_sel = select("Variant", "variant", init_variants, "base is the one to train")
                 variant_sel.mark("variant")
                 xl_hint = ui.label("XL: about 4B parameters, about 20 GB download") \
@@ -360,10 +432,24 @@ def build() -> None:
                 with ui.row().classes("w-full no-wrap gap-3"):
                     select("Train on", "audio_source", dict(AUDIO_SOURCES),
                            "Instrumental stems need Prepare with Stems run first").mark("audio-source")
-                    number("Loudness target (LUFS)", "loudness_lufs",
-                           hint="Empty leaves loudness as it is; -14 is typical").props("placeholder=-14 stack-label") \
-                        .mark("loudness-lufs")
+                    loud_num = number("Loudness target (LUFS)", "loudness_lufs",
+                                      hint="Empty leaves loudness as it is; -14 is typical") \
+                        .props("placeholder=-14 stack-label").mark("loudness-lufs")
                 grad_ckpt_sw = switch("Gradient checkpointing", "gradient_checkpointing")
+                yue2_hint = ui.label("YuE2: one LoRA on both experts (the one that writes the song's codec tokens and "
+                                     "the one that renders them), as ai-toolkit trains it. 60 s crops; about 24 GB "
+                                     "of GPU memory. Non-commercial weights. Not yet run on real weights.") \
+                    .classes("rz-hint rz-faint").mark("yue2-hint")
+                heart_hint = ui.label("HeartMuLa: one LoRA on the backbone and the codebook decoder, trained on "
+                                      "HeartCodec tokens from the start of each song (120 s by default). Apache-2.0 "
+                                      "weights, about 24.5 GB to download. HeartMuLa published no training code, "
+                                      "and this has not yet been run on real weights.") \
+                    .classes("rz-hint rz-faint").mark("heartmula-hint")
+                section_sw = switch("Section crops (each crop with the lyrics sung in it)", "section_crops")
+                section_sw.mark("section-crops")
+                section_hint = ui.label("Needs lyric timings: run Prepare with Time lyric lines. Songs without them "
+                                        "train as before. Not yet measured against plain crops.") \
+                    .classes("rz-hint rz-faint").mark("section-crops-hint")
 
             with card("Optimisation", "tune"):
                 with ui.row().classes("w-full no-wrap gap-3"):
@@ -381,6 +467,10 @@ def build() -> None:
                 with ui.row().classes("w-full no-wrap gap-3"):
                     number("Seed", "seed", integer=True)
                     number("Save every (steps)", "save_every", minimum=0, integer=True, hint="0 saves only at the end")
+                with ui.row().classes("w-full no-wrap gap-3"):
+                    number("Weight average (EMA decay)", "ema_decay", minimum=0, maximum=0.999, fmt="%g",
+                           hint="0 is off. 0.98: samples, probes and exports use a running average of the LoRA") \
+                        .mark("ema-decay")
 
         with card("Full fine-tune", "tune", FINETUNE_EXPLAIN):
             ft_switch = ui.switch("Full fine-tune (train the model's weights, not a LoRA)",
@@ -405,7 +495,9 @@ def build() -> None:
                            hint="Pull toward the original weights each step; 0 turns it off").mark("ft-anchor")
                     select("Optimizer", "ft_optimizer", dict(FINETUNE_OPTIMIZER_LABELS)).mark("ft-optimizer")
                 switch("Keep the delta file (finetune-delta.safetensors)", "ft_save_delta").mark("ft-save-delta")
-                ft_resume_sel = select("Continue from a delta", "ft_resume", {"": "Start fresh (no delta)"},
+                resume_init = str(form.get("ft_resume") or "")  # a choice from before; sync_deltas gives it its label
+                ft_resume_sel = select("Continue from a delta", "ft_resume",
+                                       {"": "Start fresh (no delta)", **({resume_init: resume_init} if resume_init else {})},
                                        "A delta of the same model and variant; it starts a new schedule and a fresh "
                                        "optimizer, not an exact resume")
                 ft_resume_sel.mark("ft-resume")
@@ -442,7 +534,7 @@ def build() -> None:
                 try:
                     ranks = ranks_of({"ft_extract_ranks": extract_ranks.value})
                     extract_btn.disable()
-                    paths = await run.io_bound(extract_finetune.extract, path, ranks)
+                    paths = await run.io_bound(_extract, path, ranks)
                 except Exception as e:  # FineTuneError is a ValueError; a model that cannot be found or a licence not accepted too
                     extract_btn.enable()
                     notify_error(str(e) or type(e).__name__)
@@ -589,8 +681,8 @@ def build() -> None:
             if is_race_running():
                 notify_error("A race is already running. Stop it or wait for it to end.")
                 return
-            if job_taken(form["output_root"], form["name"]):
-                new = suggest_free_name(form["output_root"], form["name"])
+            if job_taken(output_root_of(form), form["name"]):
+                new = suggest_free_name(output_root_of(form), form["name"])
                 if not await confirm("Name already used", f"{form['name']} already holds a run. Use {new} instead?",
                                      ok_label=f"Use {new}"):
                     return
@@ -659,7 +751,7 @@ def build() -> None:
                 else:
                     values = [v.strip() for v in raw_values.split(",") if v.strip()]
                 race_dir = race_mod.make_race(
-                    Path(str(form["output_root"])), str(form["name"]), setting, values, base
+                    output_root_of(form), str(form["name"]), setting, values, base
                 )
                 race_job = getattr(st, "race", None)
                 if race_job is None:
@@ -689,7 +781,7 @@ def build() -> None:
             run names are checked against the output folder. A ValueError carries the sentence."""
             from .. import race_plan
 
-            root = Path(str(form["output_root"]))
+            root = output_root_of(form)
             family = str(base.get("family") or "acestep15")
             values = race_plan.parse_values(race["setting"], race["values"], family)
             return race_plan.race_spec(base, str(form["name"]), race["setting"], values,

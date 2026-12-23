@@ -34,6 +34,9 @@ export default defineConfig({
   main: {
     resolve: { alias: shared },
     build: {
+      // Bundled rather than read from node_modules: every start loaded them from some 370 small files.
+      // Not ws: in a bundle its optional native helper becomes an empty object, and the first message then ends the app.
+      externalizeDeps: { exclude: ['@modelcontextprotocol/sdk', 'qrcode', 'zod'] },
       rollupOptions: {
         // The PDF and grep worker threads are main-process files of their own (out/main/pdfWorker.js, grepWorker.js), so they also work from inside app.asar.
         input: {

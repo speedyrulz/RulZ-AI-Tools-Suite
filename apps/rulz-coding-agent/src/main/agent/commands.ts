@@ -8,17 +8,30 @@ import { childPids } from './childPids'
 /** Cap for one tool result sent to the model. */
 export const MAX_RESULT_CHARS = 20_000
 
+/**
+ * Whether a cut at `at` would split a character stored as two halves (an emoji). Half a character
+ * in a request makes the model's server refuse all of it.
+ */
+const splitsCharacter = (text: string, at: number): boolean => /^[\ud800-\udbff][\udc00-\udfff]$/.test(text.slice(Math.max(0, at - 1), at + 1))
+
+/** The last `max` characters, or one fewer when that would start with half a character. */
+export function lastChars(text: string, max: number): string {
+  const at = Math.max(0, text.length - max)
+  return text.slice(splitsCharacter(text, at) ? at + 1 : at)
+}
+
 /** Keeps the start and the end of a long text. */
 export function headTail(text: string, max = MAX_RESULT_CHARS): string {
   if (text.length <= max) return text
-  const head = Math.floor(max * 0.4)
-  const tail = max - head
-  const omitted = text.length - head - tail
-  return `${text.slice(0, head)}\n[… ${omitted.toLocaleString('en-US')} characters omitted …]\n${text.slice(-tail)}`
+  const at = Math.floor(max * 0.4)
+  const head = text.slice(0, splitsCharacter(text, at) ? at - 1 : at)
+  const tail = lastChars(text, max - at)
+  const omitted = text.length - head.length - tail.length
+  return `${head}\n[… ${omitted.toLocaleString('en-US')} characters omitted …]\n${tail}`
 }
 
 // eslint-disable-next-line no-control-regex
-const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g
+const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g
 
 /** Removes colour codes and collapses carriage-return progress lines to their final state. */
 export function cleanOutput(text: string): string {
@@ -26,7 +39,8 @@ export function cleanOutput(text: string): string {
     .replace(ANSI, '')
     .split('\n')
     .map((line) => {
-      const parts = line.replace(/\r$/, '').split('\r')
+      // Some Windows programs end lines with \r\r\n: every trailing \r goes, or the line would count as overwritten.
+      const parts = line.replace(/\r+$/, '').split('\r')
       return parts[parts.length - 1]
     })
     .join('\n')
@@ -77,7 +91,7 @@ export function commandEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.Proces
 }
 
 /**
- * PowerShell arguments for a command, passed base64-encoded so no quoting can break it.
+ * PowerShell arguments for a command, its text base64-encoded so no quoting can break it.
  * `waitForStarted` keeps PowerShell running until the programs it started have closed: PowerShell
  * doesn't wait for programs with a window (a packaged .exe, Start-Process), so without it "Stop"
  * would find PowerShell already gone and leave the window open.
@@ -86,7 +100,8 @@ export function powershellArgs(command: string, opts: { waitForStarted?: boolean
   const script = [
     "$ProgressPreference = 'SilentlyContinue'",
     '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
-    '$OutputEncoding = [System.Text.Encoding]::UTF8',
+    // Without a byte-order mark, which would end up in front of text piped to a program.
+    '$OutputEncoding = New-Object System.Text.UTF8Encoding $false',
     command,
     '$__ok = $?',
     '$__code = $LASTEXITCODE',
@@ -101,7 +116,11 @@ export function powershellArgs(command: string, opts: { waitForStarted?: boolean
     'if ($__code) { exit $__code }',
     'if (-not $__ok) { exit 1 }'
   ].join('\n')
-  return ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')]
+  // Decoded and run by -Command, not given to -EncodedCommand: with that, Windows PowerShell 5.1 writes its
+  // errors as XML (CLIXML), whatever -OutputFormat says.
+  const encoded = Buffer.from(script, 'utf16le').toString('base64')
+  const run = `. ([ScriptBlock]::Create([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('${encoded}'))))`
+  return ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', run]
 }
 
 /** Kills a process and everything it started; resolves once it has exited (or after 5 s). */
@@ -174,6 +193,24 @@ async function endLeftovers(child: ChildProcess, kids: { pid: number }[]): Promi
   await new Promise((r) => setTimeout(r, 500))
   child.stdout?.destroy()
   child.stderr?.destroy()
+}
+
+/**
+ * Stops a shell and everything it started. When PowerShell is gone but its output is still open,
+ * what it started (e.g. through Start-Process -NoNewWindow) is still running, and killing
+ * PowerShell's tree can't reach it. `since`: when the shell was started.
+ */
+export async function stopShell(child: ChildProcess, since: number): Promise<void> {
+  if (child.exitCode === null && child.signalCode === null) {
+    await killTree(child)
+    // Something out of reach may still hold the output of a shell that is gone now: that isn't waited for.
+    if (child.exitCode !== null || child.signalCode !== null) {
+      child.stdout?.destroy()
+      child.stderr?.destroy()
+    }
+    return
+  }
+  await endLeftovers(child, (await findLeftovers(child, since)).kids)
 }
 
 /** How long an exited PowerShell's output may stay open (a program it started holds it) before that program is stopped. */
@@ -360,8 +397,9 @@ export class BackgroundCommands {
       const chunk = decoder.decode(buf, { stream: true })
       proc.output += chunk
       if (proc.output.length > 200_000) {
-        const cut = proc.output.length - 100_000
-        proc.output = proc.output.slice(cut)
+        const kept = lastChars(proc.output, 100_000)
+        const cut = proc.output.length - kept.length
+        proc.output = kept
         proc.seen = Math.max(0, proc.seen - cut)
       }
       onOutput?.(chunk)
@@ -409,12 +447,11 @@ export class BackgroundCommands {
     if (!proc) return { text: `There is no background command "${id}".`, isError: true }
     this.procs.delete(id)
     const { child } = proc
-    if (proc.running && (child.exitCode !== null || child.signalCode !== null)) {
-      // PowerShell is gone but its output is still open: what it started (e.g. through
-      // Start-Process -NoNewWindow) is still running, and killing PowerShell's tree can't reach it.
-      await endLeftovers(child, (await findLeftovers(child, proc.startedAt)).kids)
-      proc.running = false
-    } else if (proc.running) await killTree(child)
+    if (proc.running) {
+      const exited = child.exitCode !== null || child.signalCode !== null
+      await stopShell(child, proc.startedAt)
+      if (exited) proc.running = false
+    }
     return { text: `Stopped ${id} (${proc.command}).`, isError: false }
   }
 

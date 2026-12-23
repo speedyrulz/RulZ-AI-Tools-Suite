@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -20,16 +21,17 @@ def main(argv=None) -> int:
     pp.add_argument("workflow")
     pp.add_argument("--bucket", default="my-comfy-bucket")
     pp.add_argument("--user", help="HF namespace (default: whoami, else <hf-user>)")
-    pp.add_argument("--comfyui", help="ComfyUI folder (default: $COMFYUI_DIR or ~/ComfyUI)")
+    pp.add_argument("--comfyui", help="ComfyUI folder (default: $COMFYUI_DIR, else C:\\ai\\ComfyUI or ~/ComfyUI)")
     pp.add_argument("--no-pin", action="store_true", help="do not pin custom node commits")
     pp.add_argument("--offline", action="store_true", help="no network lookups at all")
     pp.add_argument("--full", action="store_true", help="include all candidates, the script and the README")
-    sub.add_parser("serve", help="start the web app on 127.0.0.1:7865")
+    sp = sub.add_parser("serve", help="start the web app on 127.0.0.1 (port $WF2BUCKET_PORT, default 7865)")
+    sp.add_argument("--port", type=int, default=int(os.environ.get("WF2BUCKET_PORT") or 7865))
     a = ap.parse_args(argv)
 
     if a.cmd == "serve":
         import uvicorn
-        uvicorn.run("wf2bucket.app:app", host="127.0.0.1", port=7865)
+        uvicorn.run("wf2bucket.app:app", host="127.0.0.1", port=a.port)
         return 0
 
     path = Path(a.workflow)

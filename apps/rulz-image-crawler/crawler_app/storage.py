@@ -10,8 +10,9 @@ import threading
 import time
 import zipfile
 from datetime import datetime
+from itertools import islice
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterable, Iterator
 
 from image_detection.rubrics import TAG_ID_RE
 
@@ -19,9 +20,12 @@ from .fetcher import FetchedImage
 from .neardup import Fingerprint, near
 from .urls import file_stem, site_key, slug
 
+SEND_BYTES = 1024 * 1024  # zip downloads are sent in pieces of at least this much
 REPLACE_TRIES = 10  # matches.json replace attempts, 50 ms apart
-# A run folder's name, as the history routes and re-checks take it: plain characters only, never a path.
-RUN_FOLDER_RE = re.compile(r"^[\w.-]{1,200}$")
+# A run folder's name, as the history routes and re-checks take it: any plain folder name (also one the user renamed,
+# "red hair (best)"), never a path. A leading space and a trailing dot or space (Windows drops those, so the name would
+# mean another folder), and with them "." and "..", are refused.
+RUN_FOLDER_RE = re.compile(r'^(?! )[^\\/:*?"<>|\x00-\x1f\x7f-\x9f]{1,200}(?<![. ])$')
 
 
 def contained(path: Path | str, root: Path | str) -> Path | None:
@@ -44,8 +48,59 @@ def json_bytes(doc: Any, **kwargs: Any) -> bytes:
     return json.dumps(doc, ensure_ascii=False, **kwargs).encode("utf-8", "backslashreplace")
 
 
+def replace_retrying(tmp: Path, target: Path) -> None:
+    """os.replace, tried again for a moment while a reader holds the target (Windows). The last PermissionError is
+    raised; `tmp` is the caller's to remove."""
+    for attempt in range(REPLACE_TRIES):
+        try:
+            os.replace(tmp, target)
+            return
+        except PermissionError:
+            if attempt == REPLACE_TRIES - 1:
+                raise
+            time.sleep(0.05)
+
+
+def move_aside(path: Path) -> Path:
+    """Renames a damaged file to <name>.bad-<time>, never over another one; its new path. OSError when it can't."""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    aside = path.with_name(f"{path.name}.bad-{stamp}")
+    n = 2
+    while aside.exists():  # two bad files in one second
+        aside = path.with_name(f"{path.name}.bad-{stamp}-{n}")
+        n += 1
+    os.replace(path, aside)
+    return aside
+
+
 def _plain_name(name: object) -> bool:
     return isinstance(name, str) and name not in ("", ".", "..") and Path(name).name == name and "\\" not in name and ":" not in name
+
+
+def joined(chunks: Iterable[bytes], size: int = SEND_BYTES) -> Iterator[bytes]:
+    """The same bytes in pieces of at least `size` (the first and the last may be smaller: a download starts at once).
+    The web server takes each piece in a worker thread and sends it by itself, which costs more than a small picture."""
+    chunks = iter(chunks)
+    yield from islice(chunks, 1)
+    held: list[bytes] = []
+    n = 0
+    for c in chunks:
+        held.append(c)
+        n += len(c)
+        if n >= size:
+            yield b"".join(held)
+            held, n = [], 0
+    if held:
+        yield b"".join(held)
+
+
+def _files_in(folder: Path) -> set[str]:
+    """The names of the files in `folder`, from one listing (a look at each file of a big run takes much longer)."""
+    try:
+        with os.scandir(folder) as found:
+            return {f.name for f in found if f.is_file()}
+    except OSError:
+        return set()
 
 
 def _unlink_quietly(path: Path) -> None:
@@ -137,6 +192,9 @@ class RunStorage:
         self.entries: list[dict[str, Any]] = []
         self.visible = 0  # entries not hidden behind a larger copy (an int: read without the lock)
         self._hidden: set[str] = set()  # sha256 of entries hidden behind a larger copy
+        # position in `entries` -> fingerprint, of the visible ones that have one: a save compares with these instead
+        # of reading every entry's "dhash" again. None: not made yet (a run read back from disk is rarely added to).
+        self._prints: dict[int, Fingerprint] | None = {}
         self._names: set[str] = set()  # files fully written (served and zipped)
         # file name -> sha256 of the picture that owns it, set before the (lock-free) write: two different
         # pictures whose names collide (same stem, same first 10 hash digits) never write the same file.
@@ -158,15 +216,18 @@ class RunStorage:
             raise ValueError("matches.json is not an object")
         entries = doc.pop("matches", [])
         st = cls(folder, doc)
+        there = _files_in(folder)
         # Plain file names only: a hand-edited "../x" or "C:\x" must never be served from outside the folder.
         st.entries = [
             e
             for e in (entries if isinstance(entries, list) else [])
-            if isinstance(e, dict) and _plain_name(e.get("file")) and (folder / e["file"]).is_file()
+            if isinstance(e, dict) and _plain_name(e.get("file"))
+            and (e["file"] in there or (folder / e["file"]).is_file())  # (the name in another case, on Windows)
         ]
         st._names = {e["file"] for e in st.entries}
         st._owners = {e["file"]: e.get("sha256") for e in st.entries}
         st.visible = sum(1 for e in st.entries if is_visible(e))
+        st._prints = None
         return st
 
     def save(self, img: FetchedImage, confidence: float, evidence: str) -> dict[str, Any]:
@@ -216,12 +277,16 @@ class RunStorage:
             entry["dhash"] = fp.to_json()
         hidden: list[dict[str, Any]] = []
         with self._list_lock:
+            prints = self._prints
+            if prints is None:
+                prints = self._prints = {
+                    k: known for k, e in enumerate(self.entries)
+                    if is_visible(e) and (known := Fingerprint.from_json(e.get("dhash"))) is not None
+                }
             if fp is not None and max_distance > 0:
                 pairs = [
-                    (k, other) for k, other in enumerate(self.entries)
-                    if is_visible(other)
-                    and (ofp := Fingerprint.from_json(other.get("dhash"))) is not None
-                    and near(fp, ofp, max_distance)
+                    (k, self.entries[k]) for k, ofp in prints.items()
+                    if (fp.hash ^ ofp.hash).bit_count() <= max_distance and near(fp, ofp, max_distance)
                 ]
                 # a larger copy that passed everything this one did stands for it
                 cover = [o for _, o in pairs if _area(o) > _area(entry) and _passed(entry) <= _passed(o)]
@@ -231,12 +296,15 @@ class RunStorage:
                     for k, other in pairs:
                         if _area(other) < _area(entry) and _passed(other) <= _passed(entry):
                             self.entries[k] = {**other, "replaced_by": entry["file"]}
+                            del prints[k]
                             hidden.append(dict(self.entries[k]))
                             self._hidden.add(other.get("sha256"))
                             self.visible -= 1
             self.entries.append(entry)
             if is_visible(entry):
                 self.visible += 1
+                if fp is not None:
+                    prints[len(self.entries) - 1] = fp
             else:
                 self._hidden.add(entry.get("sha256"))
             # matches.json is rewritten by flush() (the run's ticker, twice a second, and at the end),
@@ -319,16 +387,11 @@ class RunStorage:
             doc = self._doc()
             tmp = self.folder / "matches.json.part"
             tmp.write_bytes(json_bytes(doc, indent=2))
-            target = self.folder / "matches.json"
-            for attempt in range(REPLACE_TRIES):
-                try:
-                    os.replace(tmp, target)
-                    break
-                except PermissionError:  # a reader has it open for a few milliseconds
-                    if attempt == REPLACE_TRIES - 1:
-                        _unlink_quietly(tmp)
-                        raise
-                    time.sleep(0.05)
+            try:
+                replace_retrying(tmp, self.folder / "matches.json")
+            except PermissionError:
+                _unlink_quietly(tmp)
+                raise
             # a save made while this was written leaves it dirty: written by the next flush
             self._written = max(self._written, version)
 

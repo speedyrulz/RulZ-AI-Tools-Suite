@@ -230,11 +230,15 @@ export function planRatios(layers: DiffLayer[], inputs: readonly string[], stren
   return { values, uncovered: { names, first: inputs[0] ?? null } }
 }
 
-/** What the slider does, in words, for the live preview. */
+/** What the slider does, in words, for the live preview. Like planRatios, it leaves out the layers no input covers. */
 export function ratioPreview(blocks: DiffBlock[], strength: number): string {
-  const largest = largestChange(blocks)
-  const changed = blocks.filter((b) => isChanged(b.state))
-  if (changed.length === 0) return 'No block differs, so every block keeps model A (share of A 1).'
+  const own = blocks.filter((b) => b.covered)
+  const largest = largestChange(own)
+  const changed = own.filter((b) => isChanged(b.state))
+  if (changed.length === 0) {
+    const outside = blocks.some((b) => isChanged(b.state)) ? ' the node has an input for' : ''
+    return `No block${outside} differs, so every block keeps model A (share of A 1).`
+  }
   const shares = changed.map((b) => shareOfA(b, largest, strength))
   const least = Math.min(...shares)
   const most = Math.max(...shares)
@@ -284,8 +288,6 @@ export function mapTicks(blocks: DiffBlock[], ticked: ReadonlySet<string>, input
   return { inputs: inputs.filter((i) => hit.has(i)), dropped }
 }
 
-export const inputsOfBlocks = (blocks: DiffBlock[], ticked: ReadonlySet<string>, inputs: readonly string[]): string[] => mapTicks(blocks, ticked, inputs).inputs
-
 /** The ticks as they are on screen for the grouping `inputs`: the default ones while the user has not ticked anything;
  *  the user's own ones, made under the grouping `tickInputs`, followed to the blocks of the current grouping through
  *  their layers (a name that no longer exists is never counted or kept). Uncovered layers are never ticked. */
@@ -334,8 +336,10 @@ export function chosenNode(check: MergeCheck, blockNode: string | null): Prepare
 
 export interface StartState {
   recipe: DiffRecipe
-  /** Another heavy job (an extract) is running. */
+  /** Another heavy job (an extract, or a combine) is running. */
   otherRunning: boolean
+  /** Which one it is, for the sentence; an extract when not given. */
+  otherKind?: 'extract' | 'combine'
   running: boolean
   starting: boolean
   check: { problems: string[] } | null
@@ -350,7 +354,7 @@ export const diffKey = (r: DiffRecipe): string => [r.kind, r.a, r.b].join('\u000
 export function diffStartReason(s: StartState): string | null {
   const r = s.recipe
   if (s.running) return 'A comparison is running. Wait for it or cancel it.'
-  if (s.otherRunning) return 'An extract is running. Wait for it or cancel it.'
+  if (s.otherRunning) return `${s.otherKind === 'combine' ? 'A combine' : 'An extract'} is running. Wait for it or cancel it.`
   if (s.starting) return 'Starting.'
   if (!r.a) return 'Choose model A.'
   if (!r.b) return 'Choose model B.'

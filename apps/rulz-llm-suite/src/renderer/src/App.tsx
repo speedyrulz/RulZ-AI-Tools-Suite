@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { Toaster, toast } from 'sonner'
 import { TooltipProvider } from './components/ui'
+import { PageBoundary } from './components/PageBoundary'
 import { NavRail } from './components/shell/NavRail'
 import { TopBar } from './components/shell/TopBar'
 import { ThemeChooser } from './components/shell/ThemeChooser'
@@ -8,7 +9,6 @@ import { ModelPicker } from './components/models/ModelPicker'
 import { LogDialog } from './components/models/LogDialog'
 import { ToolApprovalDialog } from './components/chat/ToolCalls'
 import { ChatPage } from './pages/ChatPage'
-import { WritingPage } from './pages/WritingPage'
 import { AdventurePage } from './pages/AdventurePage'
 import { ModelsPage } from './pages/ModelsPage'
 import { ReversePage } from './pages/ReversePage'
@@ -19,8 +19,11 @@ import { useServer } from './stores/server'
 import { SettingsPage } from './pages/SettingsPage'
 import { VastPage } from './pages/VastPage'
 import { useRemote } from './stores/remote'
+import { DatasetPage } from './pages/DatasetPage'
 import { OpenRouterPage } from './pages/OpenRouterPage'
 import { useCloud } from './stores/cloud'
+import { useJudge } from './stores/judge'
+import { useRag } from './stores/rag'
 import { DiscoverPage } from './pages/DiscoverPage'
 import { useShortcuts } from './hooks/useShortcuts'
 import { useApp } from './stores/app'
@@ -28,6 +31,9 @@ import { useChat } from './stores/chat'
 import { useModels } from './stores/models'
 import { useAdventure } from './stores/adventure'
 import { useNovel } from './stores/novel'
+
+// Its text editor is about a third of the window's code, so it is loaded at the first visit and not at start.
+const WritingPage = lazy(() => import('./pages/WritingPage').then((m) => ({ default: m.WritingPage })))
 
 export function App() {
   const page = useApp((s) => s.page)
@@ -61,6 +67,8 @@ export function App() {
         // Not awaited: a slow or failing vast.ai read must not hold up the start (it reports its own error).
         void useRemote.getState().init()
         void useCloud.getState().init()
+        void useJudge.getState().init()
+        void useRag.getState().init().catch(() => undefined)
       } finally {
         if (!cancelled) setReady(true)
       }
@@ -88,7 +96,13 @@ export function App() {
           <TopBar />
           <main className="min-h-0 flex-1">
             {page === 'chat' && <ChatPage />}
-            {page === 'writing' && <WritingPage />}
+            {page === 'writing' && (
+              <PageBoundary name="Writing">
+                <Suspense fallback={null}>
+                  <WritingPage />
+                </Suspense>
+              </PageBoundary>
+            )}
             {page === 'adventure' && <AdventurePage />}
             {page === 're' && <ReversePage />}
             {page === 'models' && <ModelsPage />}
@@ -98,6 +112,7 @@ export function App() {
             {page === 'developer' && <DeveloperPage />}
             {page === 'vast' && <VastPage />}
             {page === 'openrouter' && <OpenRouterPage />}
+            {page === 'datasets' && <DatasetPage />}
           </main>
         </div>
       </div>

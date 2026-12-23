@@ -1,7 +1,6 @@
 import { KeyboardEvent as ReactKeyboardEvent, MouseEvent, ReactNode, useEffect, useRef, useState } from 'react'
 import { PLACES, Place, placeHref, tabHref } from './router'
 import { navigate } from './nav'
-import { ChipModel, PillModel, chipLabel, pillLabel } from './pill'
 import * as I from './icons'
 
 export const PLACE_ICON: Record<Place, typeof I.Dumbbell> = {
@@ -26,13 +25,15 @@ export function Brand({ theme }: { theme: 'light' | 'dark' }) {
   return (
     <AppLink href={placeHref('train')} className="rz-brand">
       <img src={theme === 'light' ? '/app/mark-light.png' : '/app/mark.png'} alt="" />
-      <span className="brand-label rz-brand__label">AI TRAINER</span>
+      <span className="brand-label rz-brand__label" aria-hidden>AI TRAINER</span>
       <span className="rz-sr">RulZ AI Trainer, home</span>
     </AppLink>
   )
 }
 
-export function Tabs({ place }: { place: Place | null }) {
+/** The five places. `queued` ("2 queued", from the pill's model) is the badge on Runs. */
+export function Tabs({ place, queued }: { place: Place | null; queued?: string }) {
+  const [count, ...rest] = (queued ?? '').split(' ')
   return (
     <nav className="rz-tabs" aria-label="Places">
       {PLACES.map((p) => {
@@ -41,6 +42,12 @@ export function Tabs({ place }: { place: Place | null }) {
           <AppLink key={p.id} href={tabHref(p.id, p.id === place)} className="rz-tab" current={p.id === place} title={p.label}>
             <Icon className="rz-icon" aria-hidden />
             <span className="rz-tab__label">{p.label}</span>
+            {p.id === 'runs' && queued && (
+              <span className="rz-badge rz-tab__q rz-tnum">
+                {count}
+                <span className="rz-tab__qword"> {rest.join(' ')}</span>
+              </span>
+            )}
           </AppLink>
         )
       })}
@@ -61,57 +68,6 @@ export function BottomBar({ place }: { place: Place | null }) {
         )
       })}
     </nav>
-  )
-}
-
-export function Pill({ m, stale, loading }: { m: PillModel; stale: boolean; loading: boolean }) {
-  const idle = m.dot === 'neutral' && !m.stepText && m.bar == null
-  const cls = ['rz-pill', stale || loading ? 'rz-pill--stale' : '', idle ? 'rz-pill--idle' : '', !m.stepText ? 'rz-pill--nostep' : ''].filter(Boolean).join(' ')
-  const showBadge = m.stateLabel !== 'Running' && m.stateLabel !== 'Idle'
-  const label = loading ? 'Connecting' : m.name
-  return (
-    <AppLink href={placeHref('runs')} className={cls} title={stale ? `Reconnecting\n${m.tooltip}` : m.tooltip} label={pillLabel(m, stale, loading)}>
-      <span className={`rz-dot rz-pill__dot rz-pill__dot--${m.dot}${m.dot === 'running' && !stale ? ' rz-dot--pulse' : ''}`} aria-hidden />
-      <span className="rz-pill__name">{label}</span>
-      {showBadge && !loading && <span className={`rz-badge rz-pill__state rz-pill__state--${m.dot}`}>{m.stateLabel}</span>}
-      {m.stepText && <span className="rz-pill__step rz-tnum">{m.stepText}</span>}
-      {m.bar != null && (
-        <span
-          className="rz-progress rz-pill__bar"
-          role="progressbar"
-          aria-label={m.setup ? 'Setup progress' : 'Progress'}
-          aria-valuenow={typeof m.bar === 'number' ? Math.round(m.bar * 100) : undefined}
-        >
-          {m.bar === 'busy' ? (
-            <span className="rz-progress__fill rz-progress__fill--busy" />
-          ) : (
-            <span className="rz-progress__fill" style={{ width: `${Math.round(m.bar * 100)}%` }} />
-          )}
-        </span>
-      )}
-      {m.etaText && <span className="rz-pill__eta rz-tnum">{m.etaText}</span>}
-      {stale && !loading && <span className="rz-pill__reconnect">reconnecting</span>}
-      {m.queuedText && <span className="rz-badge rz-pill__q">{m.queuedText}</span>}
-    </AppLink>
-  )
-}
-
-export function MachineChip({ c, rows, stale }: { c: ChipModel; rows: string; stale: boolean }) {
-  return (
-    <span
-      className={`rz-chip rz-gpuchip rz-gpuchip--${c.level}${stale ? ' rz-gpuchip--stale' : ''}`}
-      title={rows || 'Free disk space'}
-      role="status"
-      aria-label={chipLabel(c, stale)}
-    >
-      {c.cloud && <I.Cloud className="rz-icon" aria-hidden />}
-      <span className="rz-gpuchip__text">
-        {c.cloud && <span className="rz-faint rz-gpuchip__prefix">vast.ai · </span>}
-        <b>{c.text.replace(' free', '')}</b>
-        <span className="rz-gpuchip__free"> free</span>
-      </span>
-      {c.credit && <span className="rz-gpuchip__credit rz-faint">{c.credit}</span>}
-    </span>
   )
 }
 

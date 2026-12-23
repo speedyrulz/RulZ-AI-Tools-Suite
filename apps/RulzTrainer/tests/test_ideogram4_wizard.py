@@ -74,9 +74,9 @@ def test_isolation_on_picks_adamw_because_the_trainer_swaps_automagic():
     assert name == "adamw" and lr == 1e-5  # too low for AdamW: the reason the wizard picks 5e-5 instead
 
 
-def test_style_goal_is_adamw_8e5_and_keeps_its_noise_recipe():
+def test_style_goal_is_adamw_5e5_and_keeps_its_noise_recipe():
     r = _rec(goal="style")
-    assert (r["optimizer"][0], r["learning_rate"][0]) == ("adamw8bit", 8e-5)
+    assert (r["optimizer"][0], r["learning_rate"][0]) == ("adamw8bit", 5e-5)  # the community start for a style
     assert r["timestep_sampling"][0] == "logsnr"
     assert "network_type" not in r or r["network_type"][0] != "lokr"
     assert r["resolutions"][0] == [1.0]

@@ -8,6 +8,8 @@ logo:
 
 - `assets/logo.png`
 - `assets/logo-light.png`
+- `assets/mark.png`
+- `assets/mark-light.png`
 - `assets/logo-source.webp`
 - `assets/app.png`
 - `assets/app.ico`

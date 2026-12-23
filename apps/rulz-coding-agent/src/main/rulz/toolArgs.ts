@@ -1,5 +1,6 @@
 import type { WireMessage, WireToolCall } from '@shared/types'
 import { parseToolArgs } from '../agent/tools'
+import { wellFormedValue } from './wellFormed'
 
 /**
  * Both fixes below run over every tool call in the history before every turn. A call's result
@@ -48,12 +49,18 @@ export function validToolCallArgs(messages: WireMessage[]): WireMessage[] {
 function validCall(c: WireToolCall, raw: string): WireToolCall {
   try {
     const v: unknown = JSON.parse(raw)
-    if (v && typeof v === 'object' && !Array.isArray(v)) return c
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      // Half an emoji in the arguments (see wellFormed.ts): they are JSON inside the request's JSON, so only here can it be found.
+      if (!/\\u[dD][89a-fA-F]/.test(raw)) return c
+      const plain = JSON.stringify(v)
+      const safe = JSON.stringify(v, wellFormedValue)
+      return plain === safe ? c : { ...c, function: { ...c.function, arguments: safe } }
+    }
   } catch {
     // repaired below
   }
   const parsed = parseToolArgs(raw)
-  return { ...c, function: { ...c.function, arguments: 'args' in parsed ? JSON.stringify(parsed.args) : '{}' } }
+  return { ...c, function: { ...c.function, arguments: 'args' in parsed ? JSON.stringify(parsed.args, wellFormedValue) : '{}' } }
 }
 
 /**

@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import threading
 import time
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QEvent, QEventLoop, QObject, QTimer, Qt, QUrl, Signal
+from PySide6.QtCore import (QByteArray, QEvent, QEventLoop, QObject, QProcessEnvironment, QTimer, Qt, QUrl,
+                            Signal)
 from PySide6.QtGui import QWindowStateChangeEvent
 from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
@@ -17,14 +19,14 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDia
                                QSizePolicy, QSpinBox, QSplitter, QStackedWidget, QSystemTrayIcon,
                                QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, __version__, control, httpcontrol, startup, wsl, wslmem
+from .. import APP_NAME, __version__, control, httpcontrol, startup, winlaunch, winmem, wsl, wslmem
 from ..comfyapi import ServerStatus, StatusPoller
 from ..command import (ENV_DUMP_SCRIPT, LOG_PREFIX, build_introspection_script, diff_shell_env, instance_url,
                        launch_signature, page_url, parse_env_dump, preview_command, resolve_least_gpu,
                        taken_gpu_uuids, validate, validate_together)
 from ..control import StartResult
 from ..detachedrun import DetachedRecords, config_scope, records_path
-from ..gpus import GpuMonitor
+from ..gpus import GpuMonitor, without_vendor
 from ..gpus import read_once as read_gpus_once
 from ..httpcontrol import HttpControlService
 from ..idle import IdleTracker
@@ -34,6 +36,7 @@ from ..model import (GPU_AUTO, GPU_CPU, GPU_LEAST, THEME_DARK, THEME_LIGHT, Conf
                      default_config_dir)
 from ..notify import Notifier, autostart_refused_text
 from ..options import Catalog, builtin_catalog, parse_introspection_output
+from ..winmem import WinMemoryMonitor
 from ..wslmem import WslMemoryMonitor, is_low
 from . import theme
 from .profile_editor import ProfileEditor
@@ -148,12 +151,7 @@ def _device_label(name: str) -> str:
             text = rest
     if " : " in text:
         text = text.split(" : ", 1)[0]
-    text = text.strip()
-    for prefix in ("NVIDIA GeForce ", "NVIDIA "):
-        if text.startswith(prefix):
-            text = text[len(prefix):]
-            break
-    return text or "GPU"
+    return without_vendor(text.strip()) or "GPU"
 
 
 def gpu_summary(profile: Profile) -> str:
@@ -398,7 +396,7 @@ class PreferencesDialog(QDialog):
         self.new_token_button.setToolTip("Replace the token now, also in the running service, even if you "
                                          "press Cancel. Programs that use the old one are refused from now "
                                          "on.")
-        self.new_token_button.clicked.connect(lambda: self._make_token(replace=True))
+        self.new_token_button.clicked.connect(lambda: self._make_token())
         row = QHBoxLayout()
         row.setSpacing(6)
         row.addWidget(self.token_field, 1)
@@ -446,10 +444,9 @@ class PreferencesDialog(QDialog):
             self._token = self.pending_token = httpcontrol.make_token()
         self._refresh_control()
 
-    def _make_token(self, replace: bool):
+    def _make_token(self):
         try:
-            token = (httpcontrol.new_token(self.token_file) if replace
-                     else httpcontrol.ensure_token(self.token_file))
+            token = httpcontrol.new_token(self.token_file)
         except httpcontrol.PrivateFileError as exc:
             self._token_error = f"The token file could not be made readable only by you: {exc}"
         except OSError as exc:
@@ -492,6 +489,8 @@ class MainWindow(QMainWindow):
         self.manager = InstanceManager(job, self)
         self.gpu_monitor = GpuMonitor(job, parent=self)
         self.ram_monitor = WslMemoryMonitor(job, parent=self)
+        # Windows' memory, read while only configurations that run on Windows are active.
+        self.win_ram_monitor = WinMemoryMonitor(parent=self)
         # Server status (queue and GPU memory), "not responding", and the idle stop.
         self.status_poller = StatusPoller(STATUS_INTERVAL_MS, STATUS_TIMEOUT_MS, STATUS_FAIL_LIMIT, self)
         self.idle = IdleTracker()
@@ -505,6 +504,7 @@ class MainWindow(QMainWindow):
         self._autostart_waiter: _WslWaiter | None = None
         self._pending_tray: list[str] = []             # tray messages made before the tray icon existed
         self._load_error_pending = bool(store.load_error)
+        self._distros_asked = False                    # wsl.exe -l was started (once per launch)
         self._load_error_deferred = False              # the box waits for the first time the window shows
         self.notifier: Notifier | None = None
         self._ram_low = False                     # the last RAM reading was below the limit
@@ -516,6 +516,7 @@ class MainWindow(QMainWindow):
         self.catalogs: dict[str, Catalog] = {}
         self._catalog_busy: set[str] = set()
         self._catalog_tried: set[str] = set()
+        self._preview_cards: dict[str, int] | None = None   # the cards at the last reading (uuid -> index)
         self._env_busy: set[str] = set()   # profile ids whose ~/.bashrc import is running
         self._catalog_path = self.store.path.with_name("catalogs.json")
         self._current: Profile | None = None
@@ -542,6 +543,7 @@ class MainWindow(QMainWindow):
         self._autostart_waiting: set[str] = set()
         self._autostart_ids: list[str] | None = None   # remembered by begin_autostart
         self._autostart_refused: list[str] = []
+        self._autostart_held: set[str] = set()   # ticked, but still "Checking" when the others started
         self._quit_keeps_detached = False   # this exit leaves the servers that keep running alone
         self._orphans_told: set[str] = set()   # re-attached servers whose configuration was deleted
 
@@ -586,6 +588,8 @@ class MainWindow(QMainWindow):
         self.manager.queued_start_refused.connect(self._on_queued_start_refused)
         self.ram_monitor.updated.connect(self._on_ram)
         self.ram_monitor.unavailable.connect(self._on_ram_unavailable)
+        self.win_ram_monitor.updated.connect(self._on_ram)
+        self.win_ram_monitor.unavailable.connect(self._on_ram_unavailable)
         self.gpu_monitor.updated.connect(self._on_gpus)
         self.status_poller.status.connect(self._on_status)
         self.status_poller.responding.connect(self._on_responding)
@@ -611,7 +615,11 @@ class MainWindow(QMainWindow):
         self.gpu_monitor.start()
         self._sync_watched_ports()
         self.watcher.start()
-        wsl.list_distros(self).finished.connect(self._on_distros)
+        # The distro list (wsl.exe) only when a configuration runs in WSL: now if one does, otherwise the
+        # first time the editor shows one (a new one, "Runs in" switched to WSL).
+        self.editor.distros_wanted.connect(self._ensure_distros)
+        if any(not p.is_windows for p in self.store.profiles):
+            self._ensure_distros()
         if self.store.settings.control_http_enabled:
             self._apply_control_http()
         if self._load_error_pending:
@@ -630,6 +638,9 @@ class MainWindow(QMainWindow):
         sidebar = QWidget()
         sidebar.setObjectName("sidebar")
         sidebar.setMinimumWidth(330)
+        # Every part goes into its parent before it is filled: Qt styles a finished part all over again when it is
+        # moved into another widget.
+        splitter.addWidget(sidebar)
         side = QVBoxLayout(sidebar)
         side.setContentsMargins(0, 18, 0, 12)
         side.setSpacing(8)
@@ -711,10 +722,10 @@ class MainWindow(QMainWindow):
         row.addWidget(about)
         bottom.addLayout(row)
         side.addLayout(bottom)
-        splitter.addWidget(sidebar)
 
         # ---- main area -----------------------------------------------------
         main = QWidget()
+        splitter.addWidget(main)
         column = QVBoxLayout(main)
         column.setContentsMargins(16, 12, 6, 0)
         column.setSpacing(6)
@@ -756,6 +767,7 @@ class MainWindow(QMainWindow):
         column.addLayout(header)
 
         self.tabs = QTabWidget()
+        column.addWidget(self.tabs, 1)
         self.editor = ProfileEditor()
         self.editor.changed.connect(self._on_profile_edited)
         self.editor.refresh_catalog_requested.connect(lambda: self._request_catalog(self._current, True))
@@ -764,6 +776,7 @@ class MainWindow(QMainWindow):
 
         log_page = QWidget()
         log_page.setObjectName("page")
+        self.tabs.addTab(log_page, "Log")
         log_layout = QVBoxLayout(log_page)
         log_layout.setContentsMargins(0, 8, 10, 10)
         log_layout.setSpacing(6)
@@ -806,9 +819,6 @@ class MainWindow(QMainWindow):
         self.log_stack.addWidget(self._empty_log)
         self.log_stack.currentChanged.connect(self._on_log_shown)
         log_layout.addWidget(self.log_stack, 1)
-        self.tabs.addTab(log_page, "Log")
-        column.addWidget(self.tabs, 1)
-        splitter.addWidget(main)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
         splitter.setSizes([340, 940])
@@ -881,7 +891,7 @@ class MainWindow(QMainWindow):
             self._ensure_log(profile_id)
 
         def catalog_for(snapshot: Profile) -> Catalog:
-            return self.catalog_for(self.store.find(snapshot.id) or snapshot)
+            return self.catalog_for(snapshot)   # the settings it runs with, not later edits
 
         self.manager.reattach(catalog_for, self.store.settings.stop_timeout)
 
@@ -944,11 +954,15 @@ class MainWindow(QMainWindow):
             return
         if self._autostart_waiter is not None or not any(p.checked for p in self.store.profiles):
             return
-        self.statusBar().showMessage("Waiting for WSL, then the checked configurations start...", 0)
         checked = [p for p in self.store.profiles if p.checked]
         # The configurations WSL is waited for are the ones started: ticks changed meanwhile do not count.
         self._autostart_ids = [p.id for p in checked]
-        distros = list(dict.fromkeys(p.distro.strip() for p in checked))
+        # Only the distros of checked WSL configurations; configurations that run on Windows need no wait.
+        distros = list(dict.fromkeys(p.distro.strip() for p in checked if not p.is_windows))
+        if not distros:
+            QTimer.singleShot(0, self, lambda: self._on_autostart_wsl(True))
+            return
+        self.statusBar().showMessage("Waiting for WSL, then the checked configurations start...", 0)
         waiter = _WslWaiter(self, distros)
         waiter.answered.connect(self._on_autostart_wsl)
         self._autostart_waiter = waiter
@@ -959,11 +973,6 @@ class MainWindow(QMainWindow):
         self.statusBar().clearMessage()
         if not self.control_available():
             return   # the launcher is closing; nothing is started
-        if not answered:
-            message = "WSL did not answer, so nothing was started at sign-in."
-            self.statusBar().showMessage(message, 30000)
-            self._tray_notice(message)
-            return
         # Only the configurations remembered by begin_autostart (whose distros were waited for), still
         # ticked and not already running. Called without begin_autostart (no wait), they are the ticked
         # ones now.
@@ -971,10 +980,34 @@ class MainWindow(QMainWindow):
         self._autostart_ids = None
         if ids is None:
             ids = [p.id for p in self.store.profiles if p.checked]
+        # A server the last launcher left running may still be looked for: whether it has to be started is
+        # known when that check is done (_on_state_changed).
+        self._autostart_held = {p.id for p in self.store.profiles
+                                if p.id in ids and p.checked and self._is_checking(p.id)
+                                and (answered or p.is_windows)}
         checked = [p for p in self.store.profiles
                    if p.id in ids and p.checked and not self.manager.is_busy(p.id)]
-        if not checked:
-            return
+        if not answered:
+            # WSL is not up: the configurations that run on Windows do not need it and still start.
+            checked = [p for p in checked if p.is_windows]
+            message = ("WSL did not answer, so the WSL configurations were not started at sign-in." if checked
+                       else "WSL did not answer, so nothing was started at sign-in.")
+            self.statusBar().showMessage(message, 30000)
+            self._tray_notice(message)
+            if not checked:
+                return
+        if checked:
+            self._autostart(checked)
+
+    def _autostart_after_check(self, profile_id: str) -> None:
+        """The check of a ticked configuration that was held back is done: start it when its server is gone,
+        unless the user stopped or unticked it meanwhile."""
+        profile, inst = self.store.find(profile_id), self.manager.instance(profile_id)
+        if (self.control_available() and profile is not None and profile.checked
+                and not self.manager.is_busy(profile_id) and not (inst is not None and inst.stop_requested)):
+            self._autostart([profile])
+
+    def _autostart(self, checked: list[Profile]) -> None:
         result = self.start_unattended(checked, control.SOURCE_AUTOSTART)
         if result.unavailable:
             if result.message:   # a start question is open in the window; closing says nothing
@@ -988,8 +1021,8 @@ class MainWindow(QMainWindow):
                 self._on_output(profile.id, f"\n{LOG_PREFIX}Not started at sign-in: {' '.join(reasons)}\n")
         # A batch starts one after the other and each queued one is checked again right before it starts
         # (it can still be refused then): the tray message waits until none is waiting any more.
-        self._autostart_waiting = {pid for pid in result.started if self.manager.state(pid) == State.QUEUED}
-        self._autostart_refused = names
+        self._autostart_waiting |= {pid for pid in result.started if self.manager.state(pid) == State.QUEUED}
+        self._autostart_refused += names
         self._autostart_notice_if_done()
         if result.started:
             self.statusBar().showMessage(f"Started at sign-in: {len(result.started)}.", 10000)
@@ -1117,6 +1150,8 @@ class MainWindow(QMainWindow):
             if self._detached_inst(profile.id) is not None:
                 text += " (detached)"
         sub = f"port {profile.port}  ·  {gpu_summary(profile)}"
+        if profile.is_windows:
+            sub += "  ·  Windows"   # where it runs; a line without it runs in WSL
         if external:
             sub = "In use  ·  " + sub
         elif state != State.STOPPED:
@@ -1186,6 +1221,7 @@ class MainWindow(QMainWindow):
         base = self._current
         profile = Profile(name=self.store.unique_name("New configuration"), port=self.store.free_port())
         if base is not None:
+            profile.backend = base.backend   # with its folder and Python: a Windows install stays one
             profile.distro, profile.user = base.distro, base.user
             profile.comfy_dir, profile.python = base.comfy_dir, base.python
             profile.env = [list(pair) for pair in base.env]
@@ -1219,7 +1255,9 @@ class MainWindow(QMainWindow):
             return
         if not self._confirm("Delete configuration",
                              f"Delete the configuration '{profile.name}'?\n\n"
-                             "This only removes it from the launcher. Nothing inside WSL is touched.",
+                             "This only removes it from the launcher. "
+                             + ("Nothing in its ComfyUI folder is touched." if profile.is_windows
+                                else "Nothing inside WSL is touched."),
                              "Delete", danger=True):
             return
         if self.manager.is_busy(profile.id) or self.store.find(profile.id) is not profile:
@@ -1228,6 +1266,7 @@ class MainWindow(QMainWindow):
             return
         index = self.store.profiles.index(profile)
         self.store.remove(profile)
+        self.manager.forget(profile.id)
         log = self._logs.pop(profile.id, None)
         if log is not None:
             self.log_stack.removeWidget(log)
@@ -1350,7 +1389,11 @@ class MainWindow(QMainWindow):
             return
         catalog = self.catalog_for(profile)
         gpus = self.gpu_monitor.gpus()
-        command = preview_command(profile, catalog, self.gpu_monitor.index_by_uuid())
+        python = None
+        if profile.is_windows and not winlaunch.on_network_share(profile):   # no share lookups while typing
+            found = self.editor.python_choice(profile) or winlaunch.python_for(profile)
+            python = found.path or None
+        command = preview_command(profile, catalog, self.gpu_monitor.index_by_uuid(), python=python)
         self.editor.set_preview(command, validate(profile, catalog, gpus))
 
     def _start_current(self):
@@ -1485,11 +1528,14 @@ class MainWindow(QMainWindow):
     def _ram_reading(self, profile: Profile, budget: _Budget | None = None):
         """The monitor's reading when it is from the current run and at most 15 seconds old, else one
         blocking reading (right before a start, where waking WSL is fine), waited for at most
-        RAM_READ_DEADLINE (and what is left of ``budget``). None when it cannot be read in time."""
-        monitor = self.ram_monitor
+        RAM_READ_DEADLINE (and what is left of ``budget``). None when it cannot be read in time.
+        For a configuration that runs on Windows: Windows' memory (a reading never blocks, and no wsl.exe)."""
+        monitor = self.win_ram_monitor if profile.is_windows else self.ram_monitor
         info, age = monitor.last, monitor.last_age
         if monitor.running and info is not None and age is not None and age <= 15.0:
             return info
+        if profile.is_windows:
+            return winmem.read_once()   # looked up when it runs, so tests can replace it
         deadline = RAM_READ_DEADLINE if budget is None else min(RAM_READ_DEADLINE, budget.left())
         distro, user = profile.distro, profile.user
         # wslmem.read_once is looked up when it runs, so tests can replace it.
@@ -1504,6 +1550,10 @@ class MainWindow(QMainWindow):
         info = self._ram_reading(profile, budget)
         if info is None or not is_low(info, limit):
             return None
+        if profile.is_windows:
+            return (f"Windows has only {info.available_gb:.1f} of {info.total_gb:.1f} GB RAM available "
+                    f"(below the {limit}% set in Preferences). Starting another server may make Windows run "
+                    "out of memory.")
         return (f"WSL has only {info.available_gb:.1f} of {info.total_gb:.1f} GB RAM available "
                 f"(below the {limit}% set in Preferences). Starting another server may stop WSL "
                 "and every server in it.")
@@ -1519,7 +1569,7 @@ class MainWindow(QMainWindow):
         readings may take together."""
         errors, warnings = self._start_problems([profile], gpus, others)
         problems = errors + warnings
-        key = (profile.distro, profile.user)
+        key = ("windows",) if profile.is_windows else (profile.distro, profile.user)
         if memory is not None and key in memory:
             warning = memory[key]
         else:
@@ -1683,38 +1733,33 @@ class MainWindow(QMainWindow):
         text, whether it answers (null until known and when it is not running) and its tick."""
         entries = []
         for profile in self.store.profiles:
-            state = self.manager.state(profile.id)
             inst = self.manager.instance(profile.id)
             active = inst is not None and inst.active and inst.profile is not None
-            running = state == State.RUNNING
-            responding = self._responding.get(profile.id) if running else None
-            status = self._statuses.get(profile.id) if running and responding is not False else None
-            entries.append({
-                "name": profile.name,
-                "id": profile.id,
-                "state": state.value.lower(),
-                "port": inst.profile.port if active else profile.port,
-                "url": inst.url if active and inst.url else instance_url(profile),
-                "status": status.text() if status is not None else None,
-                "responding": responding,
-                "checked": bool(profile.checked),
-            })
+            entries.append(self._status_entry(
+                profile.id, profile.name, inst.profile.port if active else profile.port,
+                inst.url if active and inst.url else instance_url(profile), bool(profile.checked)))
         for inst in self._orphans():
             # A re-attached server whose configuration was deleted: listed so it can be seen and stopped.
-            running = inst.state == State.RUNNING
-            responding = self._responding.get(inst.profile_id) if running else None
-            status = self._statuses.get(inst.profile_id) if running and responding is not False else None
-            entries.append({
-                "name": f"{inst.profile.name} (configuration deleted)",
-                "id": inst.profile_id,
-                "state": self.manager.state(inst.profile_id).value.lower(),
-                "port": inst.profile.port,
-                "url": inst.url or instance_url(inst.profile),
-                "status": status.text() if status is not None else None,
-                "responding": responding,
-                "checked": False,
-            })
+            entries.append(self._status_entry(
+                inst.profile_id, f"{inst.profile.name} (configuration deleted)", inst.profile.port,
+                inst.url or instance_url(inst.profile), False))
         return entries
+
+    def _status_entry(self, profile_id: str, name: str, port: int, url: str, checked: bool) -> dict:
+        state = self.manager.state(profile_id)
+        running = state == State.RUNNING
+        responding = self._responding.get(profile_id) if running else None
+        status = self._statuses.get(profile_id) if running and responding is not False else None
+        return {
+            "name": name,
+            "id": profile_id,
+            "state": state.value.lower(),
+            "port": port,
+            "url": url,
+            "status": status.text() if status is not None else None,
+            "responding": responding,
+            "checked": checked,
+        }
 
     def _settle_start(self, check, cannot_title: str, ask_title: str, ok_text: str):
         """Run ``check`` and ask about its warnings until the answer still holds. Returns its payload, or
@@ -1764,9 +1809,12 @@ class MainWindow(QMainWindow):
             errors = errors + problems
             keyed = [(text, text) for text in warnings]
             if not errors:
-                memory = self._ram_warning(to_start[0])
-                if memory:
-                    keyed.append(("wsl-ram", memory))
+                # One reading for WSL (the first WSL configuration's distro) and one for Windows.
+                for windows in (False, True):
+                    first = next((p for p in to_start if p.is_windows == windows), None)
+                    memory = self._ram_warning(first) if first is not None else None
+                    if memory:
+                        keyed.append(("windows-ram" if windows else "wsl-ram", memory))
             return errors, keyed, (to_start, resolved, reasons)
 
         settled = self._settle_start(check, "Cannot start", "Start anyway?", "Start anyway")
@@ -1885,6 +1933,9 @@ class MainWindow(QMainWindow):
         if profile_id in self._autostart_waiting and self.manager.state(profile_id) != State.QUEUED:
             self._autostart_waiting.discard(profile_id)   # it left the queue: started, or stopped by the user
             self._autostart_notice_if_done()
+        if profile_id in self._autostart_held and not self._is_checking(profile_id):
+            self._autostart_held.discard(profile_id)
+            QTimer.singleShot(0, self, lambda: self._autostart_after_check(profile_id))
         self._sync_status(profile_id, inst)
         was_active = profile_id in self._was_active
         is_active = inst is not None and inst.active
@@ -2030,18 +2081,38 @@ class MainWindow(QMainWindow):
         gpus = self.gpu_monitor.gpus()
         self.gpu_strip.set_gpus(gpus)
         self.editor.set_gpus(gpus)
-        if self._current is not None and self._current.gpus:
+        # The preview and its checks use which cards there are, not how busy they are (read every 2 seconds).
+        cards = self.gpu_monitor.index_by_uuid()
+        changed, self._preview_cards = cards != self._preview_cards, cards
+        # A Windows configuration's preview also shows the Python found on disk, which can appear meanwhile.
+        profile = self._current
+        if profile is not None and profile.gpus and (changed or profile.is_windows):
             self._refresh_preview()
 
     def _sync_ram_monitor(self):
         """Read WSL's memory only while something is active (a reader keeps WSL awake). A re-attached
         server still being checked does not count: the reader would start a distro that may have stopped."""
+        # While any WSL server is active the bar shows WSL's memory ("WSL RAM"); with only servers that run
+        # on Windows, Windows' memory ("RAM"). No wsl.exe is started for a Windows server.
         active = [p for p in self.manager.active_profiles() if not self._is_checking(p.id)]
-        if active:
+        in_wsl = [p for p in active if not p.is_windows]
+        if in_wsl:
+            if self.win_ram_monitor.running:
+                self.win_ram_monitor.stop()
+                self._ram_low = False
+            self.ram_bar.set_source(wsl=True)
             if not self.ram_monitor.running:
-                self.ram_monitor.start(active[0].distro, active[0].user)
+                self.ram_monitor.start(in_wsl[0].distro, in_wsl[0].user)
+        elif active:
+            if self.ram_monitor.running:
+                self.ram_monitor.stop()
+                self._ram_low = False
+            self.ram_bar.set_source(wsl=False)
+            if not self.win_ram_monitor.running:
+                self.win_ram_monitor.start()
         else:
             self.ram_monitor.stop()
+            self.win_ram_monitor.stop()
             self.ram_bar.set_idle()
             self._ram_low = False
 
@@ -2057,6 +2128,13 @@ class MainWindow(QMainWindow):
         self._ram_low = False
         self.ram_bar.set_info(None, self.store.settings.ram_warn_percent)
 
+    def _ensure_distros(self):
+        """Start ``wsl -l -q`` for the editor's distro list, once per launch."""
+        if self._distros_asked:
+            return
+        self._distros_asked = True
+        wsl.list_distros(self).finished.connect(self._on_distros)
+
     def _on_distros(self, code: int, out: str, _err: str):
         if code == 0:
             self.editor.set_distros(wsl.parse_distros(out))
@@ -2066,6 +2144,9 @@ class MainWindow(QMainWindow):
     # ======================================================================
     @staticmethod
     def _catalog_key(profile: Profile) -> str:
+        if profile.is_windows:
+            # "<windows>" can never be a WSL distro name, so the WSL keys (and the saved cache) stay as they were.
+            return "|".join(["<windows>", profile.comfy_dir.strip(), profile.python.strip()])
         return "|".join([profile.distro, profile.user, profile.comfy_dir.strip(), profile.python.strip()])
 
     def catalog_for(self, profile: Profile) -> Catalog:
@@ -2115,9 +2196,23 @@ class MainWindow(QMainWindow):
         if profile is self._current:
             self.editor.options.set_busy(True)
         source = (Path(__file__).resolve().parent.parent / "scripts" / "introspect_args.py").read_text(encoding="utf-8")
-        script = build_introspection_script(profile, source)
-        command = wsl.run_bash(script, profile.distro, profile.user, timeout_ms=30000, parent=self)
         name = profile.name
+        if profile.is_windows:
+            # The install's own Python runs the script directly (no wsl.exe, no bash).
+            found = winlaunch.introspection_command(profile)
+            if found is None:
+                reason = winlaunch.python_missing_text(winlaunch.python_for(profile), profile.python)
+                QTimer.singleShot(0, self, lambda: self._on_catalog(key, by_user, -1, "", reason, name))
+                return
+            argv, folder = found
+            environment = QProcessEnvironment()
+            for env_name, env_value in winlaunch.child_environment(os.environ, profile.env).items():
+                environment.insert(env_name, env_value)
+            command = wsl.Command(argv[0], argv[1:], source, 30000, self, environment=environment,
+                                  working_dir=folder)
+        else:
+            script = build_introspection_script(profile, source)
+            command = wsl.run_bash(script, profile.distro, profile.user, timeout_ms=30000, parent=self)
         command.finished.connect(lambda code, out, err: self._on_catalog(key, by_user, code, out, err, name))
 
     def _on_catalog(self, key: str, by_user: bool, code: int, out: str, err: str, name: str = ""):
@@ -2129,7 +2224,8 @@ class MainWindow(QMainWindow):
         data = parse_introspection_output(out) if code == 0 else None
         if data is None:
             if by_user:
-                detail = (err or out).strip()[-600:] or "No answer from WSL."
+                detail = (err or out).strip()[-600:] or (
+                    "No answer from its Python." if key.startswith("<windows>|") else "No answer from WSL.")
                 # The configuration's current name (it may have been renamed meanwhile).
                 names = [p.name for p in self.store.profiles if self._catalog_key(p) == key]
                 who = f" of '{', '.join(names) if names else name}'" if (names or name) else ""
@@ -2149,8 +2245,10 @@ class MainWindow(QMainWindow):
     # ======================================================================
     def _import_env(self):
         profile = self._current
-        if profile is None or profile.id in self._env_busy:
-            return   # a read for this configuration is still running: a second click does nothing
+        if profile is None or profile.id in self._env_busy or profile.is_windows:
+            # A read for this configuration is still running (a second click does nothing), or it runs on
+            # Windows, where there is no ~/.bashrc (the button is hidden then).
+            return
         self._env_busy.add(profile.id)
         command = wsl.run_bash(ENV_DUMP_SCRIPT, profile.distro, profile.user, timeout_ms=30000, parent=self)
         command.finished.connect(lambda code, out, err: self._on_env(profile, code, out, err))
@@ -2348,53 +2446,59 @@ class MainWindow(QMainWindow):
         dialog = PreferencesDialog(self.store.settings, self, control_service=self.control_http,
                                    token_file=self._control_token_path(),
                                    startup_state=self._startup_state())
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            settings = self.store.settings
-            chosen = dialog.theme.currentData()
-            if chosen != settings.theme:
-                self.set_theme(chosen)
-            settings.stagger_seconds = dialog.stagger.value()
-            settings.stop_timeout = dialog.stop_timeout.value()
-            settings.log_max_lines = dialog.log_lines.value()
-            self.manager.set_stagger_seconds(settings.stagger_seconds)
-            settings.notify_ready = dialog.notify_ready.isChecked()
-            settings.notify_crash = dialog.notify_crash.isChecked()
-            settings.notify_stopped = dialog.notify_stopped.isChecked()
-            settings.ram_notify = dialog.ram_notify.isChecked()
-            settings.ram_warn_percent = dialog.ram_warn.value()
-            settings.log_file_max_mb = dialog.log_file_max_mb.value()
-            settings.log_files_keep = dialog.log_files_keep.value()
-            if self.ram_monitor.running and self.ram_monitor.last is not None:
-                self.ram_bar.set_info(self.ram_monitor.last, settings.ram_warn_percent)
-            for log in self._logs.values():
-                log.setMaximumBlockCount(settings.log_max_lines)
-            self.manager.set_log_lines(settings.log_max_lines)
-            if dialog.close_to_tray.isEnabled():
-                self._set_close_to_tray(dialog.close_to_tray.isChecked())
-            if dialog.control_enabled is not None:
-                settings.control_http_enabled = dialog.control_enabled.isChecked()
-                settings.control_http_port = dialog.control_port.value()
-                saved = True
-                if settings.control_http_enabled and dialog.pending_token:
-                    # The token shown (and maybe copied) when the box was ticked; saved only now, on OK.
-                    try:
-                        httpcontrol.save_token(self._control_token_path(), dialog.pending_token)
-                    except OSError as exc:
-                        # Never another token in its place: the one the user copied would not work. Off,
-                        # and why, in Preferences (state line), the status bar and the tray. The setting is
-                        # off too, so neither the next start nor the next OK makes a token nobody was shown;
-                        # ticking the box again shows a new one.
-                        saved = False
-                        settings.control_http_enabled = False
-                        reason = f"its token could not be saved ({exc})"
-                        self.control_http.fail(reason)
-                        self._control_http_failed(f"The control service is off: {reason}.")
-                if saved:
-                    self._apply_control_http()
-            if dialog.start_with_windows is not None:
-                settings.autostart_checked = dialog.autostart_checked.isChecked()
-                self._apply_startup_choice(dialog.startup_state, dialog.start_with_windows.isChecked())
-            self._schedule_save()
+        try:
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                self._apply_preferences(dialog)
+        finally:
+            dialog.deleteLater()   # a child of the window: it would stay until the launcher closes
+
+    def _apply_preferences(self, dialog: PreferencesDialog):
+        settings = self.store.settings
+        chosen = dialog.theme.currentData()
+        if chosen != settings.theme:
+            self.set_theme(chosen)
+        settings.stagger_seconds = dialog.stagger.value()
+        settings.stop_timeout = dialog.stop_timeout.value()
+        settings.log_max_lines = dialog.log_lines.value()
+        self.manager.set_stagger_seconds(settings.stagger_seconds)
+        settings.notify_ready = dialog.notify_ready.isChecked()
+        settings.notify_crash = dialog.notify_crash.isChecked()
+        settings.notify_stopped = dialog.notify_stopped.isChecked()
+        settings.ram_notify = dialog.ram_notify.isChecked()
+        settings.ram_warn_percent = dialog.ram_warn.value()
+        settings.log_file_max_mb = dialog.log_file_max_mb.value()
+        settings.log_files_keep = dialog.log_files_keep.value()
+        if self.ram_monitor.running and self.ram_monitor.last is not None:
+            self.ram_bar.set_info(self.ram_monitor.last, settings.ram_warn_percent)
+        for log in self._logs.values():
+            log.set_max_lines(settings.log_max_lines)
+        self.manager.set_log_lines(settings.log_max_lines)
+        if dialog.close_to_tray.isEnabled():
+            self._set_close_to_tray(dialog.close_to_tray.isChecked())
+        if dialog.control_enabled is not None:
+            settings.control_http_enabled = dialog.control_enabled.isChecked()
+            settings.control_http_port = dialog.control_port.value()
+            saved = True
+            if settings.control_http_enabled and dialog.pending_token:
+                # The token shown (and maybe copied) when the box was ticked; saved only now, on OK.
+                try:
+                    httpcontrol.save_token(self._control_token_path(), dialog.pending_token)
+                except OSError as exc:
+                    # Never another token in its place: the one the user copied would not work. Off,
+                    # and why, in Preferences (state line), the status bar and the tray. The setting is
+                    # off too, so neither the next start nor the next OK makes a token nobody was shown;
+                    # ticking the box again shows a new one.
+                    saved = False
+                    settings.control_http_enabled = False
+                    reason = f"its token could not be saved ({exc})"
+                    self.control_http.fail(reason)
+                    self._control_http_failed(f"The control service is off: {reason}.")
+            if saved:
+                self._apply_control_http()
+        if dialog.start_with_windows is not None:
+            settings.autostart_checked = dialog.autostart_checked.isChecked()
+            self._apply_startup_choice(dialog.startup_state, dialog.start_with_windows.isChecked())
+        self._schedule_save()
 
     def _startup_paths(self) -> tuple[Path, Path]:
         """This launcher's config file and the default one: a launcher with ``--config`` has its own
@@ -2482,7 +2586,8 @@ class MainWindow(QMainWindow):
             self._sync_polling()
             self.watcher.check_now()
         if self.isMinimized():
-            self.showNormal()
+            # Not showNormal(): that also ends "maximized".
+            self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
         self.show()
         self.raise_()
         self.activateWindow()
@@ -2591,6 +2696,7 @@ class MainWindow(QMainWindow):
         # Another program can cancel the logoff, and Qt does not report that. If the launcher is
         # still running a minute later, the session went on: back to normal closing.
         QTimer.singleShot(self.SESSION_CANCEL_MS, self, self._session_end_cancelled)
+        self.editor.env.commit_edit()
         self._save_timer.stop()
         self._page_opener.stop()
         self._save_now()
@@ -2621,6 +2727,8 @@ class MainWindow(QMainWindow):
     def _session_end_cancelled(self):
         if not self._closing_for_real:
             self._session_ending = False
+            if not self._quitting:
+                self._page_opener.resume()
 
     def _begin_quit(self, keep_detached: bool = False):
         """Stop the servers and exit once they have stopped. ``keep_detached``: leave the servers that keep
@@ -2671,6 +2779,7 @@ class MainWindow(QMainWindow):
         self._quitting = True
         self.control_http.stop()
         self._page_opener.stop()
+        self.editor.env.commit_edit()   # the title bar's X does not take the focus from an open cell
         while not self._save_now():
             self.setEnabled(True)
             answer = QMessageBox.warning(
@@ -2689,6 +2798,7 @@ class MainWindow(QMainWindow):
         self.status_poller.unwatched_all()
         self.gpu_monitor.stop()
         self.ram_monitor.stop()
+        self.win_ram_monitor.stop()
         for writer in self._writers.values():
             writer.close()
         self._writers.clear()

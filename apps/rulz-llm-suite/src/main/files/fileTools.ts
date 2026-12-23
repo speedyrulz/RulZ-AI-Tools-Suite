@@ -4,10 +4,13 @@
 import { promises as fs, type Dirent } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { unquotePath } from '@shared/re'
+import { cutAt } from '@shared/tools'
 import type { FileToolScope } from '@shared/types'
 import type { PdfReader } from '../pdf/reader'
 import { readPdfTool } from '../pdf/tool'
 import { runGrepInWorker } from './grepRunner'
+import { runWebTool, type WebToolDeps } from '../web/tools'
+import { runPythonTool, type PythonDeps } from '../python/sandbox'
 
 export const FILE_TOOLS_SERVER = 'rulz'
 
@@ -372,7 +375,7 @@ function shortLine(line: string, at: number): string {
   if (line.length <= GREP_SHOW_CHARS) return line
   const start = Math.max(0, Math.min(at - GREP_SHOW_CHARS / 2, line.length - GREP_SHOW_CHARS))
   const end = Math.min(line.length, start + GREP_SHOW_CHARS)
-  return `${start > 0 ? '…' : ''}${line.slice(start, end)}${end < line.length ? '…' : ''}`
+  return `${start > 0 ? '…' : ''}${line.slice(cutAt(line, start), cutAt(line, end))}${end < line.length ? '…' : ''}`
 }
 
 export async function grepFiles(
@@ -468,18 +471,21 @@ export async function grepFiles(
     try {
       const fh = await fs.open(full, 'r')
       try {
-        const head = Buffer.alloc(Math.min(8192, size))
-        const { bytesRead } = await fh.read(head, 0, head.length, 0)
-        const h = head.subarray(0, bytesRead)
+        // A small file comes whole with the first read (one byte more than its size shows that it has ended). A read that
+        // gives less than the size, on a network drive say, is carried on.
+        const first = Buffer.alloc(size < 65536 ? size + 1 : 8192)
+        const { bytesRead } = await fh.read(first, 0, first.length, null)
+        const got = first.subarray(0, bytesRead)
+        const h = got.subarray(0, 8192)
         const utf16 = h.length >= 2 && ((h[0] === 0xff && h[1] === 0xfe) || (h[0] === 0xfe && h[1] === 0xff))
         if (!utf16 && h.includes(0)) {
           binary++
           return
         }
+        buf = bytesRead < first.length && bytesRead >= size ? got : Buffer.concat([got, await fh.readFile()])
       } finally {
         await fh.close()
       }
-      buf = await fs.readFile(full)
     } catch {
       unreadable++
       return
@@ -489,7 +495,12 @@ export async function grepFiles(
     let text: string
     if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) text = buf.toString('utf16le', 2)
     else if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) text = Buffer.from(buf.subarray(2, 2 + ((buf.length - 2) & ~1))).swap16().toString('utf16le')
-    else text = buf.toString('utf8')
+    else text = buf.toString('utf8').replace(/^\uFEFF/, '')
+    // Plain text that is nowhere in the file is on none of its lines. (Not for an expression: ^ and $ differ there.)
+    if (args.regex !== true) {
+      re.lastIndex = 0
+      if (!re.test(text)) return
+    }
     const lines = text.split(/\r?\n/)
     // Matching lines, each with the positions of its matches: a short line has one, a long one every match on it.
     const hitAt = new Map<number, number[]>()
@@ -687,6 +698,10 @@ export interface FileToolDeps {
   pdf?: PdfReader
   /** Returns a loaded skill's text by name (none = no skills). It never reads anything but the skills the app holds. */
   skills?: { load(name: unknown): Promise<{ text: string; isError: boolean }> }
+  /** The web tools' settings and key (0.77.0); without them web_search and fetch_url answer that they are off. */
+  web?: WebToolDeps
+  /** The Python sandbox (0.78.0); without it run_python answers that it is off. */
+  python?: PythonDeps
 }
 
 /** Where the built grep worker file is (set by the main process at start-up). */
@@ -702,6 +717,10 @@ export function runFileTool(
   scope?: FileToolScope,
   deps: FileToolDeps = {}
 ): Promise<{ text: string; isError: boolean }> {
+  const web = runWebTool(name, args, deps.web, signal)
+  if (web) return web
+  const py = runPythonTool(name, args, deps.python, signal)
+  if (py) return py
   if (name === 'list_directory') return listDirectory(args)
   if (name === 'find_files') return findFiles(args, signal)
   // In the app grep runs in a worker thread (a slow regular expression must not freeze the window); without a path, here.

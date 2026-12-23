@@ -13,8 +13,8 @@ PATH_KEYS = {"output_dir", "models_dir", "cache_dir", "dataset_dir", "reg_dir", 
              "sample_model_path", "turbo_lora", "turbo_lora_2", "sample_lora", "training_adapter", "resume_from",
              "finetune_resume", "resume_state", "nlf_model", "sam3_model", "soup_files", "noise_files", "face_refs",
              "body_refs", "sample_start_images", "sample_end_images", "sample_reference_images", "merge_loras"}
-NOT_PATHS = {"save_state", "compile_model", "face_model", "fused_lora", "holdout_images", "training_maps_images",
-             "selftrain_images"}
+NOT_PATHS = {"save_state", "compile_model", "face_model", "fused_lora", "holdout_images", "holdout_percent",
+             "training_maps_images", "selftrain_images", "nvfp4_fused_lora"}
 # the pictures a run reads (likeness references, the sample clips' first / last frames and reference pictures): sent as
 # a dataset's files, the rest of the path settings as model files
 _REFS = {"face_refs", "body_refs", "sample_start_images", "sample_end_images", "sample_reference_images"}
@@ -334,11 +334,6 @@ def base_reading(config, overrides=None) -> dict:
     return out
 
 
-def _base_unused(config, overrides=None):
-    """The keys of the base config that no run reads (base_reading leaves them out)."""
-    return (_REFS | _MODELS) - set(base_reading(config, overrides))
-
-
 def _file_settings(row, prefix=(), effective=None, unused=None, skip=()):
     """(location, key, value, effective config) of each file setting of one settings row that the run reads: the
     model files and the reference files (_MODELS | _REFS), a list setting item by item (location ends in the index),
@@ -401,12 +396,17 @@ def local_files(config: dict, overrides: dict | None = None) -> list:
     return found
 
 
+_SECOND_GPU = ("probe_async", "sample_async", "maps_async", "sweep_async")  # rendered on a second GPU while one trains
+
+
 def plan_send(config: dict, root: Path, gpus: int = 1, datasets_root: Path | None = None,
               links: dict | None = None) -> SendPlan:
     """datasets_root: where the WebUI keeps its datasets and the Hugging Face zip sources (default root/datasets). A
     dataset folder that came from a source goes as kind "hf_zip" (the instance downloads the zip; nothing uploads),
     even when the folder is not on this PC, unless its files changed here since it was unpacked: then it is uploaded
-    as a folder and plan.notes says why.
+    as a folder and plan.notes says why. Its source carries "cache" ({path, sha256, size, commit}) when a dataset
+    cache was saved for it, and the entry "save_cache": True (with "protected": whether the zip has a password here)
+    when the source saves one (contract section 13); they are left out otherwise.
 
     links: {link as set: checked source or {"error": text}} (check_links: the network is asked there, once, never
     here). A model link (transformer_link) becomes one files entry of kind "link" {"keys", "path": <pinned link>,
@@ -491,9 +491,24 @@ def plan_send(config: dict, root: Path, gpus: int = 1, datasets_root: Path | Non
         if isinstance(row.get("device"), str) and row["device"].strip().lower() == "cpu":
             plan.changes.append({"key": "device", "path": list(prefix + ("device",)), "old": row["device"], "new": "cuda:0",
                                  "reason": "the instance trains on its GPU"})
+        # a run on several GPUs keeps one GPU per device: one that is not there takes a GPU the run does not name yet
+        there = {}  # GPU number as set -> on the instance
+        multi = effective.get("multi_gpu") not in (None, "off", False)
+        second = not multi and any(effective.get(k) for k in _SECOND_GPU)  # (one GPU trains, another renders the probes)
+        if gpus > 1 and (multi or second):
+            uses = ("devices",) if multi else ("device", "probe_device" if effective.get("probe_device") else "devices")
+            named = [int(n or 0) for k in uses for n in re.findall(r"cuda(?::(\d+))?", str(effective.get(k) or ""))]
+            if second and "cuda" not in str(effective.get("device") or ""):  # (not given, or the CPU: it trains on cuda:0)
+                named.insert(0, 0)
+            free = [n for n in range(gpus) if n not in named]
+            there = {n: free.pop(0) for n in dict.fromkeys(named) if n >= gpus and free}
         for key in ("device", "devices", "text_encoder_device", "body_device", "probe_device", "split_plan"):
             if isinstance(row.get(key), str):
-                new = re.sub(r"cuda:(\d+)", lambda m: "cuda:0" if int(m.group(1)) >= max(1, gpus) else m.group(0), row[key])
+                moved = there if second or key in ("devices", "split_plan") else {}
+                new = re.sub(r"cuda:(\d+)", lambda m: f"cuda:{moved.get(int(m.group(1)), 0)}"
+                             if int(m.group(1)) >= max(1, gpus) else m.group(0), row[key])
+                if key == "devices" and gpus > 1 and new != row[key]:  # more devices than GPUs: each GPU once
+                    new = ",".join(dict.fromkeys(d.strip() for d in new.replace(";", ",").split(",") if d.strip()))
                 if new != row[key]:
                     plan.changes.append({"key": key, "path": list(prefix + (key,)), "old": row[key], "new": new, "reason": "GPU unavailable"})
 
@@ -516,6 +531,12 @@ def plan_send(config: dict, root: Path, gpus: int = 1, datasets_root: Path | Non
             entry = {"path": str(folder) if folder.is_dir() else "", "name": src["name"], "kind": "hf_zip",
                      "files": 0, "bytes": int(src["size"]),
                      "source": {k: src[k] for k in ("repo_type", "repo_id", "path", "commit", "sha256", "size")}}
+            cache = src.get("cache")  # a saved dataset cache (contract section 13): put back on the instance
+            if isinstance(cache, dict) and all(cache.get(k) for k in ("path", "sha256", "size", "commit")):
+                entry["source"]["cache"] = {k: cache[k] for k in ("path", "sha256", "size", "commit")}
+            if src.get("save_cache"):  # and saved after the run (the send's "cache" step)
+                entry["save_cache"] = True
+                entry["protected"] = bool(src.get("has_password"))  # its pack is never uploaded unencrypted
             used.add(src["name"].casefold())
             hf_folders.append((entry, folder))
             plan.datasets.append(entry)

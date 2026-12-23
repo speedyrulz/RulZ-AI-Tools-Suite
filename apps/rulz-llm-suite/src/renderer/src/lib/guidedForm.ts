@@ -72,16 +72,6 @@ export interface ProjectBits {
 /** A template whose entries have a name of their own. */
 export const needsName = (template: GuidedTemplateId): boolean => template !== 'overview' && template !== 'style'
 
-export const WIZARD_LABELS: Record<GuidedTemplateId, string> = {
-  overview: 'Story overview',
-  style: 'Writing style',
-  character: 'Character',
-  place: 'Place',
-  world: 'World entry',
-  group: 'Group',
-  item: 'Important item'
-}
-
 /** Lists in the checklist: the plural the user sees, and the word on the Add button. */
 export const ADD_LABELS: Partial<Record<GuidedTemplateId, string>> = {
   character: 'Add a character',
@@ -520,7 +510,7 @@ export function sameFolder(a: string | null | undefined, b: string | null | unde
 
 /** The two ways to start in New project; Guided story comes first and is the recommended one. */
 export const NEW_PROJECT_CHOICES: { id: 'guided' | 'blank'; title: string; text: string; recommended?: boolean }[] = [
-  { id: 'guided', title: 'Guided story', text: 'Short forms for the overview, style, characters and places, with AI help. Recommended if you are starting a story.', recommended: true },
+  { id: 'guided', title: 'Guided story', text: 'Short forms for the overview, style, characters and places, with AI help, then a chapter plan and scenes written with you.', recommended: true },
   { id: 'blank', title: 'Blank project', text: 'An empty project. You write and organise everything yourself in the Editor.' }
 ]
 

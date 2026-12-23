@@ -344,68 +344,196 @@ function balanceComponents(up: Float64Array, down: Float64Array, out: number, in
   return { up: bu, down: bd }
 }
 
+/** Reflectors handled together: one pass over a column applies all of them, which is several times less memory traffic. */
+const BLOCK = 4
+
+interface ThinQR {
+  /**
+   * Q = B0 B1 ... in blocks of BLOCK Householder reflectors, each block I - V T V^t (compact WY). v holds V by rows
+   * (v[i * BLOCK + q], starting at row `at`), t is BLOCK x BLOCK upper triangular. See applyQ.
+   */
+  blocks: Array<{ at: number; v: Float64Array; t: Float64Array }>
+  /** k x n upper triangular, row-major (r[i * n + c]). */
+  r: Float64Array
+  k: number
+}
+
 interface Decomposition {
-  /** Orthonormal basis of up's columns: ku vectors of length out (qu[t * out + o]), ku = min(out, rank). */
-  qu: Float64Array
-  ku: number
-  /** Orthonormal basis of down's rows: kd vectors of length inFlat (qd[t * inFlat + j]), kd = min(inFlat, rank). */
-  qd: Float64Array
-  kd: number
-  /** SVD of the core K = Ru Rd^t (ku x kd): u is ku x q, vt is q x kd, s has q = min(ku, kd) values, descending. */
+  /** QR of up; its Q (out x k, k = min(out, rank)) is an orthonormal basis of up's columns. */
+  qru: ThinQR
+  /** QR of down^t; its Q (inFlat x k, k = min(inFlat, rank)) is an orthonormal basis of down's rows. */
+  qrd: ThinQR
+  /** SVD of the core K = Ru Rd^t (ku x kd, the k of each QR): u is ku x q, vt is q x kd, s has q = min(ku, kd) values, descending. */
   svd: { u: Float64Array; s: Float64Array; vt: Float64Array }
   /** Singular values of the layer's change above the numeric floor. */
   numRank: number
 }
 
+/** x -= V S V^t x for one column x[base .. base + rows), S = T, or T^t when `transposed` (H3 H2 H1 H0 instead of H0 H1 H2 H3). */
+function applyBlock(v: Float64Array, t: Float64Array, x: Float64Array, base: number, rows: number, transposed: boolean): void {
+  let d0 = 0
+  let d1 = 0
+  let d2 = 0
+  let d3 = 0
+  for (let i = 0, p = 0; i < rows; i++, p += 4) {
+    const y = x[base + i]
+    d0 += v[p] * y
+    d1 += v[p + 1] * y
+    d2 += v[p + 2] * y
+    d3 += v[p + 3] * y
+  }
+  let f0: number
+  let f1: number
+  let f2: number
+  let f3: number
+  if (transposed) {
+    f0 = t[0] * d0
+    f1 = t[1] * d0 + t[5] * d1
+    f2 = t[2] * d0 + t[6] * d1 + t[10] * d2
+    f3 = t[3] * d0 + t[7] * d1 + t[11] * d2 + t[15] * d3
+  } else {
+    f0 = t[0] * d0 + t[1] * d1 + t[2] * d2 + t[3] * d3
+    f1 = t[5] * d1 + t[6] * d2 + t[7] * d3
+    f2 = t[10] * d2 + t[11] * d3
+    f3 = t[15] * d3
+  }
+  if (f0 === 0 && f1 === 0 && f2 === 0 && f3 === 0) return
+  for (let i = 0, p = 0; i < rows; i++, p += 4) {
+    x[base + i] -= v[p] * f0 + v[p + 1] * f1 + v[p + 2] * f2 + v[p + 3] * f3
+  }
+}
+
+/**
+ * x -= V S V^t x for two columns of x that start at b0 and b1 (rows long; the same column twice is not allowed), S = T,
+ * or T^t when `transposed`. V's values are read once for both columns.
+ */
+function applyBlock2(v: Float64Array, t: Float64Array, x: Float64Array, b0: number, b1: number, rows: number, transposed: boolean): void {
+  let d0 = 0
+  let d1 = 0
+  let d2 = 0
+  let d3 = 0
+  let e0 = 0
+  let e1 = 0
+  let e2 = 0
+  let e3 = 0
+  for (let i = 0, p = 0; i < rows; i++, p += 4) {
+    const y = x[b0 + i]
+    const z = x[b1 + i]
+    const v0 = v[p]
+    const v1 = v[p + 1]
+    const v2 = v[p + 2]
+    const v3 = v[p + 3]
+    d0 += v0 * y
+    e0 += v0 * z
+    d1 += v1 * y
+    e1 += v1 * z
+    d2 += v2 * y
+    e2 += v2 * z
+    d3 += v3 * y
+    e3 += v3 * z
+  }
+  const t0 = t[0], t1 = t[1], t2 = t[2], t3 = t[3], t5 = t[5], t6 = t[6], t7 = t[7], t10 = t[10], t11 = t[11], t15 = t[15]
+  let f0: number, f1: number, f2: number, f3: number, g0: number, g1: number, g2: number, g3: number
+  if (transposed) {
+    f0 = t0 * d0
+    f1 = t1 * d0 + t5 * d1
+    f2 = t2 * d0 + t6 * d1 + t10 * d2
+    f3 = t3 * d0 + t7 * d1 + t11 * d2 + t15 * d3
+    g0 = t0 * e0
+    g1 = t1 * e0 + t5 * e1
+    g2 = t2 * e0 + t6 * e1 + t10 * e2
+    g3 = t3 * e0 + t7 * e1 + t11 * e2 + t15 * e3
+  } else {
+    f0 = t0 * d0 + t1 * d1 + t2 * d2 + t3 * d3
+    f1 = t5 * d1 + t6 * d2 + t7 * d3
+    f2 = t10 * d2 + t11 * d3
+    f3 = t15 * d3
+    g0 = t0 * e0 + t1 * e1 + t2 * e2 + t3 * e3
+    g1 = t5 * e1 + t6 * e2 + t7 * e3
+    g2 = t10 * e2 + t11 * e3
+    g3 = t15 * e3
+  }
+  for (let i = 0, p = 0; i < rows; i++, p += 4) {
+    const v0 = v[p]
+    const v1 = v[p + 1]
+    const v2 = v[p + 2]
+    const v3 = v[p + 3]
+    x[b0 + i] -= v0 * f0 + v1 * f1 + v2 * f2 + v3 * f3
+    x[b1 + i] -= v0 * g0 + v1 * g1 + v2 * g2 + v3 * g3
+  }
+}
+
+/** applyBlock on the columns first .. last - 1 of x (m long each), from row `at` on. */
+function applyBlockTo(v: Float64Array, t: Float64Array, x: Float64Array, m: number, at: number, first: number, last: number, transposed: boolean): void {
+  let c = first
+  for (; c + 1 < last; c += 2) applyBlock2(v, t, x, c * m + at, (c + 1) * m + at, m - at, transposed)
+  if (c < last) applyBlock(v, t, x, c * m + at, m - at, transposed)
+}
+
 /**
  * Thin Householder QR of an m x n matrix given by its columns (cols[c * m + i] = A[i][c], so every step walks contiguous
- * memory): A = Q R with Q m x k (orthonormal), R k x n upper triangular, k = min(m, n). Q comes back as k columns
- * (q[c * m + i]), R row-major (r[i * n + c]). Exact to rounding, with no squaring of the condition number.
+ * memory): A = Q R with Q m x k (orthonormal), R k x n upper triangular, k = min(m, n). Q is not formed: it
+ * comes back as its reflectors. Exact to rounding, with no squaring of the condition number.
  */
-function thinQR(cols: Float64Array, m: number, n: number): { q: Float64Array; r: Float64Array; k: number } {
+function thinQR(cols: Float64Array, m: number, n: number): ThinQR {
   const k = Math.min(m, n)
   const w = Float64Array.from(cols)
-  const vs: Float64Array[] = []
-  const betas = new Float64Array(k)
-  for (let j = 0; j < k; j++) {
-    const v = w.slice(j * m + j, j * m + m)
-    let norm = 0
-    for (let i = 0; i < v.length; i++) norm += v[i] * v[i]
-    norm = Math.sqrt(norm)
-    vs.push(v)
-    if (norm === 0) continue
-    const alpha = v[0] > 0 ? -norm : norm
-    v[0] -= alpha
-    let vv = 0
-    for (let i = 0; i < v.length; i++) vv += v[i] * v[i]
-    if (vv === 0) continue
-    betas[j] = 2 / vv
-    for (let c = j; c < n; c++) {
-      const base = c * m + j
-      let dot = 0
-      for (let i = 0; i < v.length; i++) dot += v[i] * w[base + i]
-      const f = betas[j] * dot
-      if (f !== 0) for (let i = 0; i < v.length; i++) w[base + i] -= f * v[i]
+  const blocks: ThinQR['blocks'] = []
+  for (let at = 0; at < k; at += BLOCK) {
+    const rows = m - at
+    const nb = Math.min(BLOCK, k - at)
+    const v = new Float64Array(rows * BLOCK)
+    const t = new Float64Array(BLOCK * BLOCK)
+    for (let q = 0; q < nb; q++) {
+      // Column at + q has had the block's earlier reflectors applied already.
+      const col = (at + q) * m + at
+      let norm = 0
+      for (let i = q; i < rows; i++) norm += w[col + i] * w[col + i]
+      norm = Math.sqrt(norm)
+      if (norm === 0) continue
+      const alpha = w[col + q] > 0 ? -norm : norm
+      let vv = 0
+      for (let i = q; i < rows; i++) {
+        const y = i === q ? w[col + i] - alpha : w[col + i]
+        v[i * BLOCK + q] = y
+        vv += y * y
+      }
+      if (vv === 0) continue
+      const beta = 2 / vv
+      for (let c = at + q; c < at + nb; c++) {
+        const base = c * m + at
+        let dot = 0
+        for (let i = q; i < rows; i++) dot += v[i * BLOCK + q] * w[base + i]
+        const f = beta * dot
+        if (f !== 0) for (let i = q; i < rows; i++) w[base + i] -= f * v[i * BLOCK + q]
+      }
+      // T grows by the column -beta T (V^t v), beta on the diagonal.
+      const z = [0, 0, 0, 0]
+      for (let i = q; i < rows; i++) for (let p = 0; p < q; p++) z[p] += v[i * BLOCK + p] * v[i * BLOCK + q]
+      for (let p = 0; p < q; p++) {
+        let sum = 0
+        for (let c = p; c < q; c++) sum += t[p * BLOCK + c] * z[c]
+        t[p * BLOCK + q] = -beta * sum
+      }
+      t[q * BLOCK + q] = beta
     }
+    blocks.push({ at, v, t })
+    applyBlockTo(v, t, w, m, at, at + nb, n, true)
   }
   const r = new Float64Array(k * n)
   for (let c = 0; c < n; c++) for (let i = 0; i <= Math.min(c, k - 1); i++) r[i * n + c] = w[c * m + i]
-  // Q = H0 H1 ... H(k-1) applied to the first k columns of the identity, last reflector first (reflector j only
-  // changes columns c >= j: the others are still zero in the rows it touches).
-  const q = new Float64Array(k * m)
-  for (let c = 0; c < k; c++) q[c * m + c] = 1
-  for (let j = k - 1; j >= 0; j--) {
-    if (betas[j] === 0) continue
-    const v = vs[j]
-    for (let c = j; c < k; c++) {
-      const base = c * m + j
-      let dot = 0
-      for (let i = 0; i < v.length; i++) dot += v[i] * q[base + i]
-      const f = betas[j] * dot
-      if (f !== 0) for (let i = 0; i < v.length; i++) q[base + i] -= f * v[i]
-    }
+  return { blocks, r, k }
+}
+
+/**
+ * Q @ X in place, for `cols` columns of length m that are zero below row k (x[c * m + i]). Q = B0 B1 ..., so the last
+ * block goes first. Applying the reflectors is about half the work of forming Q and multiplying by it.
+ */
+function applyQ({ blocks }: ThinQR, x: Float64Array, m: number, cols: number): void {
+  for (let j = blocks.length - 1; j >= 0; j--) {
+    const { at, v, t } = blocks[j]
+    applyBlockTo(v, t, x, m, at, 0, cols, false)
   }
-  return { q, r, k }
 }
 
 /**
@@ -441,7 +569,7 @@ function decomposeLayer(up: Float64Array, down: Float64Array, out: number, inFla
   let numRank = q
   while (numRank > 0 && svd.s[numRank - 1] <= floor) numRank--
   if (numRank === 0) return null
-  return { qu: qru.q, ku, qd: qrd.q, kd, svd, numRank }
+  return { qru, qrd, svd, numRank }
 }
 
 /** Share of the energy (sum of squared singular values) kept by the first k of the numRank values; 1 when all are kept. */
@@ -496,29 +624,22 @@ export function shrinkLayer(
   const dec = decomposeLayer(bal.up, bal.down, out, inFlat, rank)
   // A zero layer: keep a single zero term so the file still has a valid rank.
   if (!dec) return { up: new Float64Array(out), down: new Float64Array(inFlat), k: 1, energyKept: 1 }
-  const { qu, ku, qd, kd, svd, numRank } = dec
+  const { qru, qrd, svd, numRank } = dec
+  const { k: ku } = qru
+  const { k: kd } = qrd
   const q = svd.s.length
   const kk = Math.min(k, numRank)
   const energyKept = energyShare(svd.s, numRank, k)
   const root = new Float64Array(kk)
   for (let c = 0; c < kk; c++) root[c] = Math.sqrt(svd.s[c])
-  // up' = Qu Uk[:, :kk] diag(sqrt S)  (out x kk)
-  const newUp = new Float64Array(out * kk)
-  for (let o = 0; o < out; o++) {
-    for (let t = 0; t < ku; t++) {
-      const x = qu[t * out + o]
-      if (x === 0) continue
-      for (let c = 0; c < kk; c++) newUp[o * kk + c] += x * svd.u[t * q + c] * root[c]
-    }
-  }
+  // up' = Qu Uk[:, :kk] diag(sqrt S)  (out x kk), worked out column by column
+  const upCols = new Float64Array(kk * out)
+  for (let c = 0; c < kk; c++) for (let t = 0; t < ku; t++) upCols[c * out + t] = svd.u[t * q + c] * root[c]
+  applyQ(qru, upCols, out, kk)
+  const newUp = transpose(upCols, kk, out)
   // down' = diag(sqrt S) (Qd Vk[:, :kk])^t  (kk x inFlat); vt row c is column c of Vk
   const newDown = new Float64Array(kk * inFlat)
-  for (let j = 0; j < inFlat; j++) {
-    for (let t = 0; t < kd; t++) {
-      const x = qd[t * inFlat + j]
-      if (x === 0) continue
-      for (let c = 0; c < kk; c++) newDown[c * inFlat + j] += x * svd.vt[c * kd + t] * root[c]
-    }
-  }
+  for (let c = 0; c < kk; c++) for (let t = 0; t < kd; t++) newDown[c * inFlat + t] = svd.vt[c * kd + t] * root[c]
+  applyQ(qrd, newDown, inFlat, kk)
   return { up: newUp, down: newDown, k: kk, energyKept }
 }

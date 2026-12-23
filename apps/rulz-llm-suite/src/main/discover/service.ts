@@ -8,13 +8,15 @@ import type {
   DiscoverRepoFiles,
   DiscoverSearchResult,
   DiscoverVerdict,
-  DiscoverVerdictRequest
+  DiscoverVerdictRequest,
+  ModelUpdateReport
 } from '@shared/discover'
 import type { LoadConfig, MemoryEstimate, ModelEntry } from '@shared/types'
 import { REPO_RE, REVISION_RE, validateSource } from '../remote/models'
 import { groupRepoFiles } from './choices'
 import { DownloadManager, resolveTarget, type EnqueueFile } from './downloads'
 import { HubError, listRepoFiles, refusedMessage, repoInfo, searchRepos, type FetchFn, type HubDeps, type RepoFile } from './hub'
+import { ModelUpdates } from './updates'
 import { VerdictService } from './verdict'
 
 export interface DiscoverDeps {
@@ -31,6 +33,11 @@ export interface DiscoverDeps {
   /** A file was put into the models folder: My Models should look again. */
   onDownloaded: () => void
   onChange: (list: DiscoverDownload[]) => void
+  /** The models in the models folder, for the update check. */
+  models?: () => ModelEntry[]
+  /** True while any instance of the model runs: an update is refused then. */
+  isLoaded?: (modelId: string) => boolean
+  onUpdates?: (report: ModelUpdateReport) => void
   // For tests:
   freeBytes?: (dir: string) => Promise<number | null>
   connections?: number
@@ -68,6 +75,7 @@ export class DiscoverService {
   private readonly hub: HubDeps
   private readonly manager: DownloadManager
   private readonly verdicts: VerdictService
+  readonly updates: ModelUpdates
   private listings = new Map<string, Listing>()
   private readonly now: () => number
 
@@ -75,6 +83,14 @@ export class DiscoverService {
     this.now = deps.now ?? Date.now
     this.hub = { fetch: deps.fetch, token: deps.hfToken }
     this.verdicts = new VerdictService({ hub: this.hub, defaultLoad: deps.defaultLoad, fit: deps.fit, now: deps.now })
+    this.updates = new ModelUpdates({
+      hub: this.hub,
+      userData: deps.userData,
+      modelsDir: deps.modelsDir,
+      models: () => deps.models?.() ?? [],
+      onChange: (r) => deps.onUpdates?.(r),
+      now: deps.now
+    })
     this.manager = new DownloadManager({
       fetch: deps.fetch,
       token: deps.hfToken,
@@ -83,7 +99,10 @@ export class DiscoverService {
       trash: deps.trash,
       freeBytes: deps.freeBytes,
       onChange: deps.onChange,
-      onDone: () => deps.onDownloaded(),
+      onDone: (_d, file) => {
+        if (file) this.updates.record(file)
+        deps.onDownloaded()
+      },
       connections: deps.connections,
       minChunkBytes: deps.minChunkBytes,
       retryDelaysMs: deps.retryDelaysMs,
@@ -92,12 +111,31 @@ export class DiscoverService {
     })
   }
 
-  init(): Promise<void> {
-    return this.manager.init()
+  async init(): Promise<void> {
+    await this.manager.init()
+    await this.updates.init()
   }
 
-  dispose(): Promise<void> {
-    return this.manager.dispose()
+  async dispose(): Promise<void> {
+    await this.manager.dispose()
+    await this.updates.flush()
+  }
+
+  // ---------- Model update notices ----------
+
+  updateReport(): ModelUpdateReport {
+    return this.updates.get()
+  }
+
+  checkUpdates(modelId?: string): Promise<ModelUpdateReport> {
+    return this.updates.check(modelId)
+  }
+
+  /** Queues the newest version of a model's changed files; each replaces the old file once it is checked. */
+  async downloadUpdate(modelId: string): Promise<DiscoverDownload[]> {
+    if (this.deps.isLoaded?.(modelId)) throw new Error('Unload the model first: Windows does not let a file in use be replaced.')
+    const files = await this.updates.updateFiles(modelId)
+    return this.manager.enqueue(files)
   }
 
   // ---------- Search and files ----------
@@ -108,17 +146,23 @@ export class DiscoverService {
 
   /** The repository's files at `revision` (the newest commit when none), from the cache while it is fresh. */
   private async listing(repo: string, revision: string | null): Promise<Listing> {
+    const cached = (rev: string): Listing | null => {
+      const hit = this.listings.get(`${repo}@${rev}`)
+      return hit && this.now() - hit.at < LISTING_TTL_MS ? hit : null
+    }
+    // A verdict or download of a commit whose list is known needs nothing from the info; only the newest commit is asked for.
+    const known = revision !== null ? cached(revision) : null
+    if (known) return known
     const info = await repoInfo(this.hub, repo)
     const rev = revision ?? info.sha ?? 'main'
-    const key = `${repo}@${rev}`
-    const hit = this.listings.get(key)
-    if (hit && this.now() - hit.at < LISTING_TTL_MS) return hit
+    const hit = cached(rev)
+    if (hit) return hit
     const files = await listRepoFiles(this.hub, repo, rev)
     const listing: Listing = { repo, revision: rev, gated: info.gated, private: info.private, files, at: this.now() }
     // Only a commit id is cached for good; "main" moves.
     if (/^[0-9a-f]{40}$/.test(rev)) {
       if (this.listings.size >= LISTING_MAX) this.listings.delete(this.listings.keys().next().value as string)
-      this.listings.set(key, listing)
+      this.listings.set(`${repo}@${rev}`, listing)
     }
     return listing
   }

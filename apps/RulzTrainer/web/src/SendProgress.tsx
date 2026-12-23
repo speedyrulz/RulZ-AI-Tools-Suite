@@ -121,7 +121,11 @@ export function SendCard({ send, local, onChanged, compact = false }: { send: Se
 
 /** Active sends as a strip (the Runs page): hidden while there is none. */
 export function SendStrip({ local }: { local?: boolean }) {
-  const s = useSends(true, true)
+  return <SendStripView s={useSends(true, true)} local={local} />
+}
+
+/** The strip drawn from a sends list the caller already reads (the GPUs page shares it with its instance cards). */
+export function SendStripView({ s, local }: { s: ReturnType<typeof useSends>; local?: boolean }) {
   const list = s.data?.sends ?? []
   if (!s.available || list.length === 0) return null
   const isLocal = local ?? s.data?.local ?? false

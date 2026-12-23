@@ -1,40 +1,51 @@
 import { EventEmitter } from 'node:events'
-import { describe, expect, it } from 'vitest'
+import { join } from 'node:path'
+import { afterAll, describe, expect, it } from 'vitest'
+import { combineMemoryProblem, DEFAULT_COMBINE_RECIPE } from '@shared/combine'
 import { DEFAULT_RECIPE } from '@shared/merge'
-import { DEFAULT_SETTINGS } from '@shared/types'
 import { memoryProblem } from '../src/main/extract/check'
 import { buildAdapters, type AdapterServices } from '../src/main/queue/adapters'
+import { BusyError } from '../src/main/queue/busy'
 import { heavyBusyWhat } from '../src/main/queue/busy-what'
+import { makeLoraEnv } from './lora-env'
+
+const env = makeLoraEnv()
+afterAll(() => env.cleanup())
 
 const GIB = 1024 ** 3
 
 interface Calls {
-  scripts: string[]
+  /** Folders whose free space was asked on Windows. */
+  freeAsked: string[]
 }
 
-function make(over: Partial<Record<'merge' | 'lora' | 'extract' | 'quant' | 'grids', unknown>> = {}, opts: { free?: string; record?: boolean; readFile?: (p: string) => Promise<string> } = {}) {
-  const calls: Calls = { scripts: [] }
+const RULZ_BASE = 'C:\\Users\\j\\rulz-base'
+
+function make(
+  over: Partial<Record<'merge' | 'lora' | 'extract' | 'combine' | 'quant' | 'grids', unknown>> = {},
+  opts: {
+    /** Free bytes by folder, when it differs (the LoRA merge asks for two folders). */
+    freeFor?: (dir: string) => number | null
+    outputFree?: number | null
+    record?: boolean
+    readFile?: (p: string) => Promise<string>
+    settings?: AdapterServices['settings']
+  } = {}
+) {
+  const calls: Calls = { freeAsked: [] }
   const services = {
     merge: Object.assign(new EventEmitter(), { jobs: () => [], isBusy: () => false }, over.merge ?? {}),
     lora: Object.assign(new EventEmitter(), { jobs: () => [] }, over.lora ?? {}),
     extract: Object.assign(new EventEmitter(), { jobs: () => [] }, over.extract ?? {}),
+    combine: Object.assign(new EventEmitter(), { jobs: () => [] }, over.combine ?? {}),
     quant: Object.assign(new EventEmitter(), { jobs: () => [], cancel: () => undefined }, over.quant ?? {}),
     grids: Object.assign(new EventEmitter(), {}, over.grids ?? {}),
-    wsl: {
-      run: async (_d: string, script: string) => {
-        calls.scripts.push(script)
-        if (script.includes('RULZ_STAGING') || script.includes('models')) {
-          // resolveModelsDir answers with the models folder; the free-space script answers with the numbers
-        }
-        if (script.includes('RULZ_AVAIL')) return { code: 0, stdout: opts.free ?? '', stderr: '' }
-        return { code: 0, stdout: '/home/j/ComfyUI/models\n', stderr: '' }
-      },
-      spawn: () => {
-        throw new Error('no')
-      }
+    settings: opts.settings ?? env.settings,
+    ownRecord: () => (opts.record === false ? null : { baseDir: RULZ_BASE }),
+    freeSpace: async (dir: string) => {
+      calls.freeAsked.push(dir)
+      return opts.freeFor ? opts.freeFor(dir) : (opts.outputFree ?? null)
     },
-    settings: () => DEFAULT_SETTINGS.ownServer,
-    ownRecord: () => (opts.record === false ? null : { distro: 'Ubuntu', baseDir: '/home/j/rulz-base' }),
     readFile: opts.readFile
   }
   return { adapters: buildAdapters(services as unknown as AdapterServices), calls, services }
@@ -58,31 +69,32 @@ describe('merge adapter precheck', () => {
   })
 
   it('inspect problems are kept; the largest source against the free space of the output folder', async () => {
-    const m = make({ merge: { inspect: async () => check({ problems: ['A is not compatible with B.'] }) } }, { free: 'RULZ_AVAIL=1000\nRULZ_AVAIL=1000\n' })
+    const m = make({ merge: { inspect: async () => check({ problems: ['A is not compatible with B.'] }) } }, { outputFree: 1000 * 1024 })
     const r = await m.adapters.merge.precheck(mergeRecipe)
     expect(r.problems[0]).toBe('A is not compatible with B.')
     expect(r.problems[1]).toContain('needs about 5.0 GiB')
     // The folder asked is the own server's output folder.
-    expect(m.calls.scripts.some((s) => s.includes('/home/j/rulz-base/output'))).toBe(true)
+    expect(m.calls.freeAsked).toEqual([`${RULZ_BASE}\\output`])
   })
 
   it('unknown free space or an unknown size never blocks, and a server by URL has no folder to ask', async () => {
-    const unknownFree = make({ merge: { inspect: async () => check() } }, { free: '' })
+    const unknownFree = make({ merge: { inspect: async () => check() } }, { outputFree: null })
     expect((await unknownFree.adapters.merge.precheck(mergeRecipe)).problems).toEqual([])
-    const noSize = make({ merge: { inspect: async () => check({ a: info(null), b: info(null) }) } }, { free: 'RULZ_AVAIL=1\n' })
+    const noSize = make({ merge: { inspect: async () => check({ a: info(null), b: info(null) }) } }, { outputFree: 1 })
     expect((await noSize.adapters.merge.precheck(mergeRecipe)).problems).toEqual([])
-    const url = make({ merge: { inspect: async () => check() } }, { free: 'RULZ_AVAIL=1\n', record: false })
+    const url = make({ merge: { inspect: async () => check() } }, { outputFree: 1, record: false })
     expect((await url.adapters.merge.precheck(mergeRecipe)).problems).toEqual([])
-    expect(url.calls.scripts).toEqual([])
+    expect(url.calls.freeAsked).toEqual([])
   })
 
-  it('a merge needs a target, and WSL only when it goes to the own server', () => {
+  it('a merge needs a target, and uses local files only when it goes to the own server', () => {
     const m = make()
     expect(m.adapters.merge.needsTarget).toBe(true)
-    expect(m.adapters.merge.usesWsl({ mode: 'own' })).toBe(true)
-    expect(m.adapters.merge.usesWsl({ mode: 'url', url: 'http://h:1' })).toBe(false)
+    expect(m.adapters.merge.usesLocalFiles({ mode: 'own' })).toBe(true)
+    expect(m.adapters.merge.usesLocalFiles({ mode: 'url', url: 'http://h:1' })).toBe(false)
     expect(m.adapters.grid.needsTarget).toBe(true)
-    expect(m.adapters.grid.usesWsl({ mode: 'own' })).toBe(false)
+    expect(m.adapters.grid.usesLocalFiles({ mode: 'own' })).toBe(false)
+    for (const k of ['loraMerge', 'extract', 'quantize', 'quantMix'] as const) expect(m.adapters[k].usesLocalFiles(null)).toBe(true)
   })
 })
 
@@ -105,15 +117,52 @@ describe('extract adapter precheck', () => {
   })
 })
 
+describe('combine adapter', () => {
+  const recipe = { ...DEFAULT_COMBINE_RECIPE, a: 'a', tunes: [{ name: 'b', weight: 1 }, { name: 'c', weight: 0.5 }], outputName: 'o' }
+  const co = (needed: number | null, free: number | null, problems: string[] = []) =>
+    make({ combine: { inspect: async (r: object) => ({ a: null, tunes: [], problems: 'outputName' in r ? ['name'] : problems, warnings: [], ramNeededBytes: needed, ramFreeBytes: free }) } }).adapters.combine
+
+  it('takes the memory sentence out of the problems and hands it over as a hard memory case', async () => {
+    const text = combineMemoryProblem(3 * GIB, 1 * GIB)
+    expect(await co(3 * GIB, 1 * GIB, ['Choose fine-tune 2.', text]).precheck(recipe)).toEqual({ problems: ['Choose fine-tune 2.'], memory: { hard: true, message: text } })
+    expect(await co(1 * GIB, 3 * GIB).precheck(recipe)).toEqual({ problems: [], memory: null })
+    expect((await co(null, null).precheck(recipe)).memory).toBeNull()
+  })
+
+  it('needs no server, works on files on this PC, names the job, and takes only a whole recipe', () => {
+    const c = co(null, null)
+    expect([c.needsTarget, c.usesLocalFiles(null), c.title(recipe)]).toEqual([false, true, 'Combine: o'])
+    expect(c.validate({ ...recipe, extra: 1 })).toEqual(recipe)
+    for (const bad of [null, {}, { ...recipe, kind: 'lora' }, { ...recipe, method: 'x' }, { ...recipe, keep: 'a' }, { ...recipe, seed: NaN }, { ...recipe, textEncoder: 'b' }, { ...recipe, tunes: 'x' }, { ...recipe, tunes: [{ name: 'b' }] }, { ...recipe, tunes: Array(6).fill({ name: 'b', weight: 1 }) }]) {
+      expect(() => c.validate(bad)).toThrow()
+    }
+  })
+})
+
 describe('LoRA merge adapter precheck', () => {
   const recipe = { inputs: [{ name: 'a', weight: 1 }], mode: 'concat', rank: 8, dtype: 'source', outputName: 'o' }
-  const lm = (est: number | null, free: string) => make({ lora: { inspect: async () => ({ problems: [], warnings: [], estimatedBytes: est }) } }, { free })
+  const staging = join(env.base, 'lora-merge')
+  const lm = (est: number | null, freeFor: (dir: string) => number | null, settings?: AdapterServices['settings']) =>
+    make({ lora: { inspect: async () => ({ problems: [], warnings: [], estimatedBytes: est }) } }, { freeFor, settings })
 
-  it('the estimate against the smaller free space; unknown numbers never block', async () => {
-    expect((await lm(5 * GIB, 'RULZ_AVAIL=100000000000\nRULZ_AVAIL=1000\n').adapters.loraMerge.precheck(recipe)).problems[0]).toContain('needs about 5.0 GiB')
-    expect((await lm(5 * GIB, '').adapters.loraMerge.precheck(recipe)).problems).toEqual([])
-    expect((await lm(null, 'RULZ_AVAIL=1\n').adapters.loraMerge.precheck(recipe)).problems).toEqual([])
-    expect((await lm(1000, 'RULZ_AVAIL=100000\n').adapters.loraMerge.precheck(recipe)).problems).toEqual([])
+  it('the estimate against the smaller free space of the models folder and the staging folder; unknown numbers never block', async () => {
+    const small = lm(5 * GIB, (d) => (d === staging ? 1000 : 100_000_000_000))
+    const got = (await small.adapters.loraMerge.precheck(recipe)).problems[0]
+    expect(got).toContain('needs about 5.0 GiB')
+    expect(got).toContain('only 0.0 GiB free')
+    // The two folders asked are the models folder (as the service resolves it) and the staging folder.
+    expect(small.calls.freeAsked.sort()).toEqual([env.models, staging].sort())
+    const smallModels = lm(5 * GIB, (d) => (d === env.models ? 1000 : 100_000_000_000))
+    expect((await smallModels.adapters.loraMerge.precheck(recipe)).problems[0]).toContain('needs about 5.0 GiB')
+    expect((await lm(5 * GIB, () => null).adapters.loraMerge.precheck(recipe)).problems).toEqual([])
+    expect((await lm(5 * GIB, (d) => (d === staging ? 1000 : null)).adapters.loraMerge.precheck(recipe)).problems[0]).toContain('needs about 5.0 GiB')
+    expect((await lm(null, () => 1).adapters.loraMerge.precheck(recipe)).problems).toEqual([])
+    expect((await lm(1000, () => 100_000).adapters.loraMerge.precheck(recipe)).problems).toEqual([])
+  })
+
+  it('a missing models folder gives no disk problem (the service reports the folder itself)', async () => {
+    const nowhere = lm(5 * GIB, () => 1, () => ({ ...env.settings(), modelsDir: join(env.dir, 'nowhere') }))
+    expect((await nowhere.adapters.loraMerge.precheck(recipe)).problems).toEqual([])
   })
 })
 
@@ -185,6 +234,7 @@ describe('what counts as busy', () => {
     merge: { isBusy: () => false },
     lora: { isBusy: () => false, isTableRunning: () => false },
     extract: { isBusy: false },
+    combine: { isBusy: false },
     diff: { isBusy: false },
     quant: { isBusy: () => false },
     grids: { isBusy: () => false },
@@ -196,9 +246,49 @@ describe('what counts as busy', () => {
     expect(heavyBusyWhat({ ...idle, lora: { isBusy: () => false, isTableRunning: () => true } })).toBe('the rank table')
     expect(heavyBusyWhat({ ...idle, lora: { isBusy: () => true, isTableRunning: () => false } })).toBe('a LoRA merge')
     expect(heavyBusyWhat({ ...idle, extract: { isBusy: true } })).toBe('an extract')
+    expect(heavyBusyWhat({ ...idle, combine: { isBusy: true } })).toBe('a merge of fine-tunes')
     expect(heavyBusyWhat({ ...idle, diff: { isBusy: true } })).toBe('a comparison')
     expect(heavyBusyWhat({ ...idle, quant: { isBusy: () => true } })).toBe('a quantize run')
     expect(heavyBusyWhat({ ...idle, grids: { isBusy: () => true } })).toBe('a sweep')
     expect(heavyBusyWhat({ ...idle, scores: { isBusy: () => true } })).toBe('the scores or a reference image')
+  })
+})
+
+describe('Quantize on Windows', () => {
+  // Old: Quantize was off, so every quantize and mix-build job refused with "Quantize is not available on Windows yet"
+  // before the quantizer was asked anything. Now both kinds go to the service like the other kinds do.
+  it('quantize and mix-build jobs are checked and started through the service', async () => {
+    const asked: string[] = []
+    const quant = {
+      inspect: async (name: string) => {
+        asked.push(`inspect ${name}`)
+        return { problems: ['Not enough room.'] }
+      },
+      report: async () => {
+        asked.push('report')
+        return { meta: { source: 'x.safetensors' }, mixes: [] }
+      },
+      start: async (r: unknown) => {
+        asked.push(`start ${(r as { source: string }).source}`)
+        return { id: 'q1', status: 'running', error: null }
+      },
+      buildMix: async (r: unknown) => {
+        asked.push(`buildMix ${(r as { mixId: string }).mixId}`)
+        return { id: 'q2', status: 'running', error: null }
+      }
+    }
+    const { adapters } = make({ quant })
+    expect(await adapters.quantize.precheck({ source: 'x.safetensors' })).toEqual({ problems: ['Not enough room.'], memory: null })
+    expect(await adapters.quantMix.precheck({ reportId: 'r', mixId: 'm', outputName: 'o' })).toEqual({ problems: ['Not enough room.'], memory: null })
+    expect(await adapters.quantize.start({ source: 'x.safetensors' })).toMatchObject({ id: 'q1', status: 'running' })
+    expect(await adapters.quantMix.start({ reportId: 'r', mixId: 'm', outputName: 'o' })).toMatchObject({ id: 'q2', status: 'running' })
+    expect(asked).toEqual(['inspect x.safetensors', 'report', 'inspect x.safetensors', 'start x.safetensors', 'buildMix m'])
+  })
+
+  it('a busy quantizer is passed on as the service\'s own BusyError, so the queue waits', async () => {
+    const busy = new BusyError('A quantize run is going.')
+    const { adapters } = make({ quant: { start: async () => Promise.reject(busy), buildMix: async () => Promise.reject(busy) } })
+    await expect(adapters.quantize.start({ source: 'x.safetensors' })).rejects.toBe(busy)
+    await expect(adapters.quantMix.start({ reportId: 'r', mixId: 'm', outputName: 'o' })).rejects.toBe(busy)
   })
 })

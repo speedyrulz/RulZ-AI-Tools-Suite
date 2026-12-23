@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { toast } from 'sonner'
 import { DEFAULT_MAX_OUTPUT_TOKENS, KV_CACHE_TYPES, REASONING_EFFORTS, recommendedSampling } from '@shared/defaults'
 import { CLOUD_CONTEXT_NOTE, MODE_LABEL } from '@shared/modes'
-import { parseTensorSplit, rebalanceSplit, toPercents } from '@shared/split'
+import { clampFillLimit, fillChoices, fillSummary, MAX_FILL_GB, MIN_FILL_GB, parseTensorSplit, rebalanceSplit, splitChoice, splitChoicePatch, toPercents } from '@shared/split'
 import type { AgentMode, KvCacheType, LoadEstimate, LoadSettings, ModelLoadInfo, ModelModes, ReasoningEffort, SamplingSettings } from '@shared/types'
 import { errorMessage, invoke } from '../lib/api'
 import { formatBytes, formatTokens } from '../lib/format'
@@ -212,21 +213,67 @@ function useEstimate(model: string, info: ModelLoadInfo | null, draft: LoadSetti
   return key === '{}' ? info?.estimate : preview
 }
 
+/** Under "Fill GPU n first": the limit, what Auto does and what the fill comes to (the wording of RulZ LLM Suite's own form). */
+function FillSettings({ info, draft, estimate, change }: { info: ModelLoadInfo; draft: LoadSettings; estimate?: LoadEstimate; change: (p: Partial<LoadSettings>) => void }) {
+  const gpu = draft.mainGpu ?? 0
+  const label = `Most VRAM to use on GPU${gpu} (GB)`
+  const fill = estimate?.fill
+  return (
+    <div className="space-y-1.5 rounded-lg border border-border p-3">
+      <Field label={label} hint={info.gpus.find((g) => g.index === gpu)?.name} inline>
+        <NumberInput
+          label={label}
+          value={draft.fillLimitGb ?? null}
+          placeholder="Auto"
+          min={MIN_FILL_GB}
+          max={MAX_FILL_GB}
+          step={0.5}
+          onChange={(v) => change({ fillLimitGb: clampFillLimit(v) })}
+        />
+      </Field>
+      <p className="text-[11px] text-faint">
+        Auto fills GPU{gpu} with as many layers as fit in its free memory, leaving a 5% margin. Whole layers go there first, the rest on
+        the other GPUs, and what is still left runs from system RAM.
+      </p>
+      {fill && (
+        <p className="text-[12px] text-muted">
+          {fillSummary(fill)}
+          {fill.cpuLayers > 0 && fill.spill === 'cap' && ' (the limit keeps these off the GPU)'}
+          {fill.autoContext && fill.contextLength ? `. Context ${formatTokens(fill.contextLength)}, chosen to fit.` : ''}
+        </p>
+      )}
+      {estimate && !fill && (
+        <p className="text-[12px] text-muted">This needs two GPUs, the chosen one included, and layers on the GPU. The model loads like the split by free memory.</p>
+      )}
+      {(fill?.cacheUnneeded || estimate?.moeCache) && (
+        <p className="text-[11px] text-faint">
+          {fill?.cacheUnneeded
+            ? 'The whole model fits, so it loads without the automatic GPU cache.'
+            : 'The automatic GPU cache takes the free VRAM itself, so this limit does not apply to it.'}
+        </p>
+      )}
+    </div>
+  )
+}
+
 function GpuSplit({ info, draft, estimate, change }: { info: ModelLoadInfo; draft: LoadSettings; estimate?: LoadEstimate; change: (p: Partial<LoadSettings>) => void }) {
   const gpus = info.gpus
   // With no split saved yet, start in proportion to each card's memory.
   const totalMiB = gpus.reduce((sum, g) => sum + g.memTotalMiB, 0) || 1
   const percents = toPercents(parseTensorSplit(draft.tensorSplit ?? '', gpus.length) ?? gpus.map((g) => g.memTotalMiB / totalMiB))
-  const setMode = (mode: LoadSettings['splitMode']): void =>
-    change(mode === 'custom' && !draft.tensorSplit?.trim() ? { splitMode: mode, tensorSplit: percents.join(',') } : { splitMode: mode })
 
   return (
     <>
       <SubHeading>GPU split</SubHeading>
       <Field label="Use the graphics cards" hint="How the model is spread over your GPUs" inline>
-        <Select aria-label="GPU split" className="h-7.5 w-40 text-[13px]" value={draft.splitMode} onChange={(e) => setMode(e.target.value as LoadSettings['splitMode'])}>
+        <Select aria-label="GPU split" className="h-7.5 w-56 text-[13px]" value={splitChoice(draft)} onChange={(e) => change(splitChoicePatch(e.target.value, draft, percents))}>
           <option value="auto">All, automatically</option>
           <option value="single">One GPU only</option>
+          {fillChoices(draft, gpus).map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.label}
+            </option>
+          ))}
           <option value="custom">Custom split</option>
         </Select>
       </Field>
@@ -241,6 +288,7 @@ function GpuSplit({ info, draft, estimate, change }: { info: ModelLoadInfo; draf
           </Select>
         </Field>
       )}
+      {draft.splitMode === 'fill' && <FillSettings info={info} draft={draft} estimate={estimate} change={change} />}
       {draft.splitMode === 'custom' &&
         gpus.map((g, i) => {
           const est = estimate?.perGpu.find((p) => p.index === g.index)
@@ -326,6 +374,15 @@ function Loading({ model, mode, readOnly }: { model: string; mode?: AgentMode; r
   const [saving, setSaving] = useState(false)
   const estimate = useEstimate(model, info, draft, mode)
   const refreshModes = useModes((s) => s.refresh)
+  /** The model and mode on screen now ('' once closed): a save takes as long as the reload, and another may be picked meanwhile. */
+  const shown = useRef('')
+  const mine = `${model}|${mode ?? 'all'}`
+  useEffect(() => {
+    shown.current = mine
+    return () => {
+      shown.current = ''
+    }
+  }, [mine])
 
   useEffect(() => {
     setInfo(null)
@@ -374,12 +431,15 @@ function Loading({ model, mode, readOnly }: { model: string; mode?: AgentMode; r
     setNotice('')
     try {
       const next = await invoke('models:setLoadSettings', model, config, mode)
-      setInfo(next)
-      setDraft(next.config)
-      if (next.reloadBlocked) setNotice(`Saved, but the model was not reloaded: ${next.reloadBlocked}`)
+      if (shown.current === mine) {
+        setInfo(next)
+        setDraft(next.config)
+        if (next.reloadBlocked) setNotice(`Saved, but the model was not reloaded: ${next.reloadBlocked}`)
+      }
       void refreshModes(model, true)
     } catch (e) {
-      setError(errorMessage(e))
+      if (shown.current === mine) setError(errorMessage(e))
+      else toast.error(`The load settings of ${model} were not saved: ${errorMessage(e)}`)
     } finally {
       setSaving(false)
     }
@@ -575,7 +635,8 @@ export function ModelSettings({ model }: { model: string }) {
       <div>
         <div className="mb-1 text-[12px] font-medium tracking-wide text-muted uppercase">How it writes</div>
         <p className="mb-2 text-[11px] text-faint">Saved for this model only. Empty boxes use the value shown in grey.</p>
-        <Sampling model={model} modes={modes} />
+        {/* A box keeps the text typed in it, so each model gets its own boxes: one's text must not be saved for another. */}
+        <Sampling key={model} model={model} modes={modes} />
       </div>
       <div>
         <div className="mb-1 flex items-center gap-3">

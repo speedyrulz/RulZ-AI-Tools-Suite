@@ -1,0 +1,147 @@
+import { statfs } from 'node:fs/promises'
+import { isAbsolute, join, resolve } from 'node:path'
+import { appsOf, readState, readWorkflow, REQUEST_NAME, type RunState, type Workflow } from '@shared/flow/run'
+import { actOnProcesses } from '../main/process'
+import { findJobApp } from './apps'
+import { readKeepAwake, startHelper, Waker } from './awake'
+import { startCommand } from './command'
+import { Engine, SaveError, type EngineDeps } from './engine'
+import { hashFile, logFile, namesIn, readJson, realDisk } from './files'
+import { readCards } from './gpu'
+import { pipeName, takeLock } from './lock'
+import { listAll } from './processes'
+
+/** How the runner ends. */
+export const EXIT = { ok: 0, error: 1, usage: 2, unreadable: 3, otherRunner: 4, notSaved: 5 } as const
+
+/** How long another runner is waited for. */
+export const LOCK_MS = 10_000
+
+export function realDeps(userData: string, log: (line: string) => void): EngineDeps {
+  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+  return {
+    now: Date.now,
+    sleep,
+    disk: realDisk,
+    app: (id) => findJobApp(userData, id),
+    start: startCommand,
+    list: listAll,
+    act: actOnProcesses,
+    cards: readCards,
+    freeDisk: async (dir) => {
+      const s = await statfs(dir).catch(() => null)
+      return s && Math.floor((s.bavail * s.bsize) / (1024 * 1024))
+    },
+    hash: hashFile,
+    log,
+    // (its folder is the launcher's data, never the install folder, which it would keep from being replaced)
+    awake: new Waker({
+      setting: () => readKeepAwake(userData),
+      start: () => startHelper(join(userData, 'flow')),
+      list: listAll,
+      act: actOnProcesses,
+      sleep,
+      log
+    })
+  }
+}
+
+function load(folder: string): { workflow: Workflow; state: RunState | null } | string {
+  try {
+    const workflow = readWorkflow(readJson(join(folder, 'workflow.json'), 64 * 1024 * 1024))
+    if (!workflow) return 'workflow.json is missing, damaged or from a newer version.'
+    const x = readJson(join(folder, 'state.json'))
+    if (x === undefined) return { workflow, state: null }
+    const state = readState(x, workflow)
+    return typeof state === 'string' ? `state.json is ${state === 'newer' ? 'from a newer version' : 'damaged'}. It was left as it is.` : { workflow, state }
+  } catch (e) {
+    return `The workflow cannot be read: ${e instanceof Error ? e.message : String(e)}`
+  }
+}
+
+export interface ServeOptions {
+  userData: string
+  folder: string
+  version: string
+  lockMs?: number
+  /** Tests only. */
+  deps?: EngineDeps
+  log?: (line: string) => void
+}
+
+/** The runner's own log. */
+export function runnerLog(folder: string): (line: string) => void {
+  const write = logFile(join(folder, 'runner.log'), 1024 * 1024)
+  return (line) => write(`${new Date().toISOString()} ${line}`)
+}
+
+const whole = (e: unknown): string => (e instanceof Error ? (e.stack ?? e.message) : String(e))
+
+/** An error that nothing caught ends the runner, but never without a word. */
+export function logLastError(from: { on(event: string, then: (e: unknown) => void): unknown }, log: (line: string) => void, exit: (code: number) => void): void {
+  for (const event of ['uncaughtException', 'unhandledRejection']) {
+    from.on(event, (e) => {
+      log(`Ended by an error (${event}): ${whole(e)}`)
+      exit(EXIT.error)
+    })
+  }
+}
+
+/** Works on one run folder until nothing is left to do there. Answers the exit code. */
+export async function serve(o: ServeOptions): Promise<number> {
+  const log = o.log ?? runnerLog(o.folder)
+  let deps: EngineDeps | null = null
+  try {
+    deps = o.deps ?? realDeps(o.userData, log)
+    return await work(o, deps, log)
+  } catch (e) {
+    log(e instanceof SaveError ? e.message : `Ended by an error: ${whole(e)}`)
+    return e instanceof SaveError ? EXIT.notSaved : EXIT.error
+  } finally {
+    // The PC may sleep again once the runner is gone: its helper is waited for, or ended.
+    await deps?.awake?.close().catch(() => undefined)
+  }
+}
+
+async function work(o: ServeOptions, deps: EngineDeps, log: (line: string) => void): Promise<number> {
+  const dealt = new Set<string>()
+  for (;;) {
+    // (before the lock: who asks the pipe is told which apps the workflow uses)
+    const first = load(o.folder)
+    if (typeof first === 'string') {
+      log(first)
+      return EXIT.unreadable
+    }
+    const info = { pid: process.pid, version: o.version, folder: o.folder, apps: appsOf(first.workflow) }
+    const lock = await takeLock(pipeName(o.userData), info, o.lockMs ?? LOCK_MS)
+    if (!lock) {
+      log('Another workflow is running.')
+      return EXIT.otherRunner
+    }
+    try {
+      // Read again: another runner may have worked on it while this one waited for the pipe.
+      const now = load(o.folder)
+      if (typeof now === 'string') {
+        log(now)
+        return EXIT.unreadable
+      }
+      await new Engine(o.folder, now.workflow, now.state, deps, dealt).run()
+    } finally {
+      await lock.release()
+    }
+    // A request written just before the pipe was given back found a runner alive, so nobody else will carry it out.
+    if (!namesIn(join(o.folder, 'requests')).some((n) => REQUEST_NAME.test(n) && !dealt.has(n))) return EXIT.ok
+  }
+}
+
+/** `--data <userData> --folder <run folder>` */
+export function readArgs(argv: string[]): { userData: string; folder: string } | null {
+  const of = (flag: string): string | null => {
+    const i = argv.indexOf(flag)
+    const v = i < 0 ? undefined : argv[i + 1]
+    return v && isAbsolute(v) ? resolve(v) : null
+  }
+  const userData = of('--data')
+  const folder = of('--folder')
+  return userData && folder ? { userData, folder } : null
+}

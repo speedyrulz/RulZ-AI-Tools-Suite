@@ -28,6 +28,7 @@ import yaml
 
 # MT: the race settings, value parsing, run names and run configs live in race_plan (light, no torch at import)
 from . import race_plan
+from .prep.store import atomic_write
 from .race_plan import (MAX_VALUES, MIN_VALUES, RACE_SETTINGS, TIMESTEP_MODES, _parse_one,  # noqa: F401
                         _validate_family_model, _value_text, apply_setting, family_adapters, parse_values)
 
@@ -37,31 +38,11 @@ RACE_FILE = "race.json"
 STOP_FILE = "STOP"
 VERSION = 1
 TRAINER_ENV = "RULZ_RACE_TRAINER"
-RUN_STATES = ("pending", "running", "done", "stopped", "failed")
 TERMINATE_WAIT = 10.0  # seconds a child gets to end after terminate(), then kill()
 KILL_WAIT = 5.0
 
 
 # ---------------------------------------------------------------------------------------------------- race.json
-
-def _atomic_write(path: Path, payload: bytes) -> None:
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    try:
-        tmp.write_bytes(payload)
-        for attempt in range(6):  # on Windows a reader can briefly lock the target
-            try:
-                os.replace(tmp, path)
-                return
-            except PermissionError:
-                if attempt == 5:
-                    raise
-                time.sleep(0.05 * (attempt + 1))
-    finally:
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
-
 
 def read_race(folder: str | Path) -> dict | None:
     """The race folder's race.json, or None when it is missing, half-written or not a race."""
@@ -73,7 +54,7 @@ def read_race(folder: str | Path) -> dict | None:
 
 
 def write_race(folder: str | Path, race: dict) -> None:
-    _atomic_write(Path(folder) / RACE_FILE, json.dumps(race, indent=2, ensure_ascii=False).encode("utf-8"))
+    atomic_write(Path(folder) / RACE_FILE, json.dumps(race, indent=2).encode("utf-8"))
 
 
 def _run_names(output_root: Path, race_name: str, setting: str, values: list) -> list[str]:
@@ -173,7 +154,7 @@ def run_race(folder: str | Path, command: Callable[[Path, Path], Sequence[str]] 
              poll: float = 0.2, cwd: Path | None = None) -> str:
     """Run the pending runs of the race in `folder` one after another and return the race's final state."""
     from .status import StatusWriter
-    from .webui.jobs import LOG_FILE, _create_time, _popen, read_status, request_stop
+    from .webui.jobs import LOG_FILE, _create_time, _popen, process_alive, read_status, request_stop
     from .webui.settings import package_root
 
     folder = Path(folder)
@@ -183,6 +164,14 @@ def run_race(folder: str | Path, command: Callable[[Path, Path], Sequence[str]] 
     build = _command_builder(command)
     cwd = cwd or package_root()
     runs = race["runs"]
+    for run in runs:  # left "running" by a runner that was interrupted
+        if run["state"] != "running":
+            continue
+        if process_alive(run.get("pid"), run.get("create_time")):
+            raise ValueError(f"{run['name']} is still training (pid {run['pid']}): wait until it ends, or stop it with "
+                             f"a STOP file in {run['job_dir']}")
+        ended = (read_status(run["job_dir"]) or {}).get("state")  # its trainer may have ended by itself since
+        run.update(state=ended if ended in ("done", "stopped") else "pending", pid=None, create_time=None)
     status = StatusWriter(folder, str(race.get("name") or folder.name), len(runs))
     stop_file = folder / STOP_FILE
     stopped = False
@@ -231,6 +220,8 @@ def run_race(folder: str | Path, command: Callable[[Path, Path], Sequence[str]] 
             state = (read_status(run_dir) or {}).get("state")
             if code != 0 or state == "failed":
                 run["state"] = "failed"
+            elif state == "done":  # also when a STOP came too late to end it early
+                run["state"] = "done"
             elif state == "stopped" or stop_sent:
                 run["state"] = "stopped"
             else:
@@ -259,6 +250,7 @@ def run_race(folder: str | Path, command: Callable[[Path, Path], Sequence[str]] 
         for run in runs:
             if run["state"] == "pending":
                 run["state"] = "stopped"
+    if stopped and any(r["state"] != "done" for r in runs):
         final = "stopped"
     elif all(r["state"] == "failed" for r in runs):
         final = "failed"

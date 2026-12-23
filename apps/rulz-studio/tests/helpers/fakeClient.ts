@@ -80,6 +80,11 @@ export interface FakeComfyOptions {
   videoMeta?: NonNullable<HistoryEntry['outputs'][string][number]['meta']> | null
   /** When set, queued jobs start and finish by themselves, one at a time, each taking this many ms. */
   autoMs?: number
+  /** The bytes a video job writes (default: the first bytes of an .mp4, with no index). */
+  videoBytes?: Uint8Array
+  /** A video job's history also lists this file as an output of another node with type 'input', as ComfyUI does for
+   *  the input file of a LoadVideo ({ node: '20', file: 'rulz-studio/<sha>.mp4' }). */
+  echoInput?: { node: string; file: string }
 }
 
 interface QItem {
@@ -99,6 +104,8 @@ export class FakeComfy implements ComfyClient {
   outputs: number
   outputKind: 'image' | 'video'
   videoMeta: NonNullable<HistoryEntry['outputs'][string][number]['meta']> | null
+  videoBytes?: Uint8Array
+  echoInput?: { node: string; file: string }
   outputNode: string
   pending: QItem[] = []
   running: QItem[] = []
@@ -148,6 +155,8 @@ export class FakeComfy implements ComfyClient {
     this.outputKind = opts.outputKind ?? 'image'
     this.videoMeta = opts.videoMeta === undefined ? { width: 1024, height: 1024, duration: 124 / 24, fps: 24, frames: 124 } : opts.videoMeta
     this.autoMs = opts.autoMs
+    this.videoBytes = opts.videoBytes
+    this.echoInput = opts.echoInput
     this.stats = {
       comfyVersion: '0.0.0-test',
       ramTotalGiB: 96,
@@ -190,6 +199,13 @@ export class FakeComfy implements ComfyClient {
     if (err) throw err
     const subfolder = opts.subfolder ?? ''
     this.log.uploads.push({ name, subfolder, overwrite: !!opts.overwrite, bytes: bytes.length })
+    // like ComfyUI: without overwrite an identical file stays, and one with other content gets a new name
+    const there = this.files.get(`input/${subfolder}/${name}`)
+    if (!opts.overwrite && there && !Buffer.from(there).equals(Buffer.from(bytes))) {
+      const renamed = name.replace(/(\.[^.]+)$/, ' (1)$1')
+      this.files.set(`input/${subfolder}/${renamed}`, bytes)
+      return { name: renamed, subfolder }
+    }
     this.files.set(`input/${subfolder}/${name}`, bytes)
     return { name: this.uploadRenameTo ?? name, subfolder }
   }
@@ -327,7 +343,7 @@ export class FakeComfy implements ComfyClient {
     if (this.outputKind === 'video') {
       // SaveVideo: the file sits under `images` with animated:[true] and metadata (parse.ts classifies the .mp4 as video)
       const filename = `${base}_00001_.mp4`
-      this.files.set(`${subfolder}/${filename}`, makeMp4(1))
+      this.files.set(`${subfolder}/${filename}`, this.videoBytes ?? makeMp4(1))
       outs.push({ filename, subfolder, type: 'output', kind: 'video', ...(this.videoMeta ? { meta: { ...this.videoMeta } } : {}) })
     } else {
       for (let i = 1; i <= this.outputs; i++) {
@@ -340,7 +356,21 @@ export class FakeComfy implements ComfyClient {
     this.addHistory({
       promptId: item.promptId,
       status: 'success',
-      outputs: { [this.outputNode]: outs },
+      outputs: {
+        [this.outputNode]: outs,
+        ...(this.echoInput && this.outputKind === 'video'
+          ? {
+              [this.echoInput.node]: [
+                {
+                  filename: this.echoInput.file.slice(this.echoInput.file.lastIndexOf('/') + 1),
+                  subfolder: this.echoInput.file.slice(0, Math.max(0, this.echoInput.file.lastIndexOf('/'))),
+                  type: 'input' as const,
+                  kind: 'video' as const
+                }
+              ]
+            }
+          : {})
+      },
       execStartMs: t - execMs,
       execEndMs: t
     })

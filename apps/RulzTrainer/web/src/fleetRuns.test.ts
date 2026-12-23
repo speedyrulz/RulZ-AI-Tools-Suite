@@ -8,7 +8,8 @@ import {
   START_KEY_OK, stopLine
 } from './remoteModel'
 import { clearBlocked, deltaTo, fleetCalls, groupQueue, planBody, planSummary, removePlanSummary, stepDelta, type FleetEntry, type FleetQueue } from './fleetQueueModel'
-import { buildItems, overlayFleet, subLine, tickable } from './runsModel'
+import { buildItems, overlayFleet, removeItem, staysRunning, subLine, tickable } from './runsModel'
+import { fleetKey } from './remoteModel'
 import type { RunRow } from './runTypes'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -114,6 +115,13 @@ describe('the Fleet queue as a list', () => {
     expect(g.map((x) => [x.id, x.entries.map((e) => e.id)])).toEqual([['any', ['a', 'c']], ['7', ['b', 'd']]])
     expect(g[1].title).toBe('Instance 7, big')
   })
+  it('shows a run tied to an instance that was taken out of the Fleet, so it can be removed', () => {
+    const q = queue()
+    q.waiting.push(entry('e', 5, { instance: 9 }))
+    const g = groupQueue(q)
+    expect(g.flatMap((x) => x.entries.map((e) => e.id)).sort()).toEqual(['a', 'b', 'c', 'd', 'e'])
+    expect(g[2]).toMatchObject({ title: 'Instance 9', note: 'This instance was taken out of the Fleet: these will not start.' })
+  })
   it('moves by a delta in the whole list, also inside one group', () => {
     const q = queue()
     expect(deltaTo(q.waiting, 'a', 'c')).toBe(2)
@@ -205,11 +213,19 @@ describe('vast.ai rows in the Runs list', () => {
     expect([it.step, it.total, it.live?.etaSeconds, it.remote?.connection]).toEqual([500, 1000, 600, 'unreachable'])
     expect(overlayFleet([fleetRow({ state: 'finished' })], topic)[0].row.step).toBeNull()
   })
-  it('says the instance and connection under the name, and cannot be ticked', () => {
+  it('says the instance and connection under the name, and can be ticked (Remove forgets it; since 4.149.0)', () => {
     const [it] = buildItems([fleetRow()], null, null, topic)
     const line = subLine(it, 1000)[0]
     expect(line).toMatchObject({ icon: 'error', tone: 'err' })
     expect(line.text).toContain('Instance 4242 (big): Unreachable, last seen 2 min ago')
-    expect(tickable([it])).toEqual([])
+    expect(tickable([it])).toEqual([it])
+  })
+  it('a vast.ai run whose instance is gone is not running any more for Remove, whatever its record says', () => {
+    const [going] = buildItems([fleetRow({ state: 'running' })], null, null, topic)
+    expect(removeItem(going)).toMatchObject({ id: going.id, fleet: fleetKey(going.id) })
+    const gone = { ...going, remote: { ...going.remote!, connection: 'instance_gone' as const } }
+    expect(staysRunning(gone)).toBe(false)
+    expect(removeItem(gone).running).toBe(false)
+    expect(staysRunning({ ...going, remote: { ...going.remote!, connection: 'live' as const } })).toBe(true)
   })
 })

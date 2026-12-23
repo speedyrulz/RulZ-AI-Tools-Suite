@@ -31,8 +31,24 @@ from . import combined as CB
 log = logging.getLogger("rulztrainer")
 
 
+def _halved(entries: dict[str, tuple]) -> dict[str, tuple]:
+    """The entries with each factor that a half type holds exactly in that type (parse_comfy_lora hands out fp32, twice
+    a bf16 file's size): every reader works in fp32, so it gets the same numbers. A factor several entries share stays
+    shared."""
+    done: dict[int, torch.Tensor] = {}
+
+    def half(t: torch.Tensor) -> torch.Tensor:
+        if id(t) not in done:
+            small = (t.to(d) for d in (torch.bfloat16, torch.float16))
+            done[id(t)] = next((s for s in small if torch.equal(s.float(), t)), t)
+        return done[id(t)]
+
+    return {name: (kind, half(first), half(second), scale) for name, (kind, first, second, scale) in entries.items()}
+
+
 def read_ingredient(path) -> dict[str, tuple]:
-    """{module name: (kind, first, second, scale)} of a LoRA, LoKr or LoHa file (ComfyUI, PEFT or LyCORIS keys)."""
+    """{module name: (kind, first, second, scale)} of a LoRA, LoKr or LoHa file (ComfyUI, PEFT or LyCORIS keys). The
+    factors are bf16 or fp16 where that holds them exactly, else fp32: compute with .float()."""
     from . import lycoris_kinds as LY
     from .lora import parse_comfy_lora, read_peft_metadata
 
@@ -56,7 +72,7 @@ def read_ingredient(path) -> dict[str, tuple]:
     entries = parse_comfy_lora(state, default_alpha=peft.get("lora_alpha"), alpha_pattern=peft.get("alpha_pattern"))
     if not entries:
         raise ValueError(f"{Path(path).name}: no LoRA, LoKr or LoHa layers found")
-    return entries
+    return _halved(entries)
 
 
 def delta_of(entry: tuple, device="cpu") -> torch.Tensor:
@@ -182,7 +198,7 @@ def make_soup(paths: list, out, rank: int = 32, weights=None, strength: float = 
         from .lora import file_format
 
         formats = [file_format(p) for p in paths]
-        fmt = next((f for f in ("peft", "folded", "comfy_ab") if f in formats), "comfy")
+        fmt = next((f for f in ("peft", "folded", "comfy_ab", "kohya") if f in formats), "comfy")
     stubs, report = cook(ingredients, weights, rank, strength, device)
     report["out"] = str(save(stubs, out, paths, report, fmt, meta))
     return report

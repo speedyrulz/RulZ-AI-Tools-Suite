@@ -51,18 +51,34 @@ def ema_placement(mode: str, shadow_bytes: float, swaps_blocks: bool = False, cu
 
 
 def _worker(jobs: "queue.Queue") -> None:
-    """Runs the averaging jobs one after another; None ends it. (Takes only the queue, so the EMA can be collected.)"""
+    """Runs the averaging jobs one after another; None ends it. (Takes only the queue, so the EMA can be collected.)
+
+    A job is let go before its result is handed over, so once sync() returns this thread holds nothing of it. A job
+    holds the average's tensors (and the update's CUDA events), and PyTorch frees a tensor with the GIL released. Kept
+    until the next wake-up, the last job was freed here after the run, once the EMA itself was gone (its finalizer
+    woke the thread) and the job held the tensors' last references: if Python began shutting down meanwhile, it ended
+    the thread inside that free, and the C++ runtime aborted the process after the run had finished and saved
+    ("terminate called without an active exception", exit -6; gdb on a rented RTX 5090, 2026-12-18, named this job).
+    LoraEMA.close() ends the thread before the process exits, for an update still in flight."""
     while True:
         item = jobs.get()
         if item is None:
             return
         fut, fn = item
-        if not fut.set_running_or_notify_cancel():
-            continue
-        try:
-            fut.set_result(fn())
-        except BaseException as e:  # noqa: BLE001  (handed to whoever calls sync())
-            fut.set_exception(e)
+        item = None
+        ran, result, error = fut.set_running_or_notify_cancel(), None, None
+        if ran:
+            try:
+                result = fn()
+            except BaseException as e:  # noqa: BLE001  (handed to whoever calls sync())
+                error = e
+        fn = None  # the job and what it holds go before sync() can return (see above)
+        if ran:
+            if error is not None:
+                fut.set_exception(error)
+            else:
+                fut.set_result(result)
+        fut = error = None
 
 
 class LoraEMA:
@@ -86,6 +102,8 @@ class LoraEMA:
         self._pinned = True
         self._pending: concurrent.futures.Future | None = None
         self._jobs: "queue.Queue | None" = None
+        self._thread: threading.Thread | None = None
+        self._finalizer: weakref.finalize | None = None
         self.images = 0  # images averaged in so far
         self.updates = 0  # optimizer steps averaged in so far
         self._depth = 0  # applied() nesting
@@ -172,11 +190,28 @@ class LoraEMA:
 
         if self._jobs is None:
             self._jobs = queue.Queue()
-            threading.Thread(target=_worker, args=(self._jobs,), name="ema-cpu", daemon=True).start()
-            weakref.finalize(self, self._jobs.put, None)
+            self._thread = threading.Thread(target=_worker, args=(self._jobs,), name="ema-cpu", daemon=True)
+            self._thread.start()
+            self._finalizer = weakref.finalize(self, self._jobs.put, None)
         fut = concurrent.futures.Future()
         self._jobs.put((fut, job))
         self._pending = fut
+
+    def close(self, timeout: float = 30.0) -> bool:
+        """End the background thread (on_cpu) and wait for it, after the update in flight: at the end of a run, so
+        the thread is not still alive while Python shuts down. A failed update stays for `shadow` / sync() to raise;
+        a later update starts a new thread. Returns False when the thread did not end within `timeout` seconds."""
+        jobs, thread, fin = self._jobs, self._thread, self._finalizer
+        self._jobs = self._thread = self._finalizer = None
+        if jobs is None:
+            return True
+        if fin is not None:
+            fin.detach()
+        jobs.put(None)  # (after any queued job: the worker runs them in order)
+        if thread is None:
+            return True
+        thread.join(timeout)
+        return not thread.is_alive()
 
     @property
     def applied_now(self) -> bool:

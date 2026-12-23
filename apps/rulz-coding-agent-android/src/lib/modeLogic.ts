@@ -25,13 +25,13 @@ export function chosenRentalGone(settings: AppSettings | null, connection: Conne
 }
 
 /**
- * What a batch run needs for the model in use. A rental's model needs the owner's yes, asked for every
- * run. `rentalOk` is what `batch:start` gets. A computer older than this app does not mark rentals, so
- * `rental` is then undefined and nothing is asked.
+ * A typed sampling number as it may be saved: null for an empty box, undefined when it is out of range. The computer
+ * silently drops a value it doesn't take, the saved one with it, so a fraction is rounded first where it wants whole numbers.
  */
-export function batchRentalGate(rental: ModelInfo['rental'], yes: boolean): { needsYes: boolean; canStart: boolean; rentalOk: boolean } {
-  const needsYes = !!rental
-  return { needsYes, canStart: !needsYes || yes, rentalOk: needsYes && yes }
+export function samplingNumber(v: number | null, min: number, max: number, whole: boolean): number | null | undefined {
+  if (v === null) return null
+  const n = whole ? Math.round(v) : v
+  return n >= min && n <= max ? n : undefined
 }
 
 /** What a batch run needs for the model in use, rental or OpenRouter. */
@@ -46,7 +46,7 @@ export interface BatchGate {
 /**
  * The gate for the model in use. A rental's and an OpenRouter model both need the owner's yes for every run (OpenRouter
  * sends the code away and may cost money); a model on the computer needs none. A computer older than this app does not
- * mark OpenRouter models, so they do not show up and nothing is asked.
+ * mark rentals or OpenRouter models, so they do not show up and nothing is asked.
  */
 export function batchGate(model: Pick<ModelInfo, 'rental' | 'cloud'> | undefined, yes: boolean): BatchGate {
   const kind = model?.cloud ? 'cloud' : model?.rental ? 'rental' : null

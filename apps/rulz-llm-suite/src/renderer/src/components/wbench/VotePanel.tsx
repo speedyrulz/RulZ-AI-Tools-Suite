@@ -3,6 +3,7 @@ import { useEffect } from 'react'
 import type { BenchVote } from '@shared/writingBench'
 import { cn } from '../../lib/format'
 import type { PairSide, PairView } from '../../lib/wbenchRunner'
+import { JudgeVerdictLine } from '../judge/JudgeBar'
 import { Badge, Button, Kbd } from '../ui'
 
 const VOTE_WORDS: Record<BenchVote, string> = { a: 'You chose A.', b: 'You chose B.', tie: 'You called it a tie.', skip: 'You skipped this pair.' }
@@ -88,6 +89,12 @@ export function VotePanel({ view, onVote, onNext, hasNext }: { view: PairView; o
           {!hasNext && <span className="text-[12px] text-faint">No more pairs to vote on for now.</span>}
         </div>
       )}
+      {view.pair.judge &&
+        (voted ? (
+          <JudgeVerdictLine verdict={view.pair.judge} winnerLabel={view.pair.judge.winner === 'tie' ? 'a tie' : `${view.pair.judge.winner === 'a' ? 'A' : 'B'} is better`} />
+        ) : (
+          <p className="text-[12px] text-faint">The judge has decided this pair; you see its verdict after you vote.</p>
+        ))}
     </div>
   )
 }

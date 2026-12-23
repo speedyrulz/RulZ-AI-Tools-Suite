@@ -8,6 +8,8 @@
 set -eo pipefail
 cd "$(dirname "$0")"
 TORCH_INDEX="${1:-}"
+REINSTALL=()  # a named index: pip keeps an installed cu130 build over the same version's cu128 one ("already satisfied")
+if [ -n "$TORCH_INDEX" ]; then REINSTALL=(--force-reinstall); fi
 if [ -z "$TORCH_INDEX" ]; then  # a newer CUDA build than the driver runs installs but sees no GPU
     TORCH_INDEX="$(python3 scripts/torch_index.py --default cu128 || echo https://download.pytorch.org/whl/cu128)"
 fi
@@ -23,7 +25,7 @@ else
     PY=venv/bin/python
     "$PY" -m pip install --upgrade pip wheel
     echo "Installing PyTorch (CUDA) from $TORCH_INDEX ..."
-    "$PY" -m pip install --upgrade "torch>=2.9" torchvision --index-url "$TORCH_INDEX"
+    "$PY" -m pip install --upgrade ${REINSTALL[@]+"${REINSTALL[@]}"} "torch>=2.9" torchvision --index-url "$TORCH_INDEX"
 fi
 
 # uv installs the same packages several times faster than pip (it resolves quicker and downloads in parallel), and

@@ -13,6 +13,7 @@ export function draftKind(fileName: string): DraftKind | undefined {
 export function draftFiles(models: ModelEntry[]): SidecarFile[] {
   const byPath = new Map<string, SidecarFile>()
   for (const m of models) {
+    for (const d of m.libraryDrafts ?? []) byPath.set(d.path, d)
     if (m.draftSidecar?.kind) byPath.set(m.draftSidecar.path, m.draftSidecar)
     if (m.draft?.kind && !m.draft.builtIn) byPath.set(m.draft.path, m.draft)
   }

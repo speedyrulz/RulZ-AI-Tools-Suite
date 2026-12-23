@@ -60,23 +60,23 @@ def _resume(tmp_path, monkeypatch, cfg, params):
 
 
 def test_resume_an_automagic_state_under_isolation_starts_adamw_fresh(tmp_path, monkeypatch, caplog):
-    old_cfg = TrainConfig(optimizer="automagic4")
+    old_cfg = TrainConfig(optimizer="automagic5")
     p = [torch.nn.Parameter(torch.randn(4, 4))]
     old = build_optimizer(old_cfg, p)
-    _saved(tmp_path, old, build_scheduler(old_cfg, old), {"optimizer": "automagic4"})  # saved before the switch
-    cfg = TrainConfig(optimizer="automagic4", isolation=True, learning_rate=1e-4)
+    _saved(tmp_path, old, build_scheduler(old_cfg, old), {"optimizer": "automagic5"})  # saved before the switch
+    cfg = TrainConfig(optimizer="automagic5", isolation=True, learning_rate=1e-4)
     with caplog.at_level("WARNING", logger="rulztrainer"):
         _, opt = _resume(tmp_path, monkeypatch, cfg, [torch.nn.Parameter(torch.randn(4, 4))])
     assert type(opt) is torch.optim.AdamW and "start fresh" in caplog.text
 
 
 def test_resume_an_isolation_adamw_state(tmp_path, monkeypatch):
-    cfg = TrainConfig(optimizer="keel", isolation=True, learning_rate=1e-4)
+    cfg = TrainConfig(optimizer="keel5", isolation=True, learning_rate=1e-4)
     p = [torch.nn.Parameter(torch.randn(4, 4))]
     opt = build_optimizer(cfg, p)
     p[0].grad = torch.ones_like(p[0])
     opt.step()
-    _saved(tmp_path, opt, build_scheduler(cfg, opt), {"optimizer": "keel"}, effective="adamw")
+    _saved(tmp_path, opt, build_scheduler(cfg, opt), {"optimizer": "keel5"}, effective="adamw")
     _, again = _resume(tmp_path, monkeypatch, cfg, [torch.nn.Parameter(torch.randn(4, 4))])
     assert again.state_dict()["state"]  # AdamW's moments carried over
     off = dataclasses.replace(cfg, isolation=False)  # the same state without isolation: Keel cannot take AdamW's
@@ -85,15 +85,15 @@ def test_resume_an_isolation_adamw_state(tmp_path, monkeypatch):
 
 
 def test_no_switch_without_the_pull_back():
-    cfg = TrainConfig(isolation=True, optimizer="keel", dop_weight=0.0)
-    assert effective_optimizer(cfg) == ("keel", cfg.learning_rate, None)
+    cfg = TrainConfig(isolation=True, optimizer="keel5", dop_weight=0.0)
+    assert effective_optimizer(cfg) == ("keel5", cfg.learning_rate, None)
 
 
 def test_old_state_resumes_on_the_schedule_at_its_step(tmp_path, monkeypatch):
-    old_cfg = TrainConfig(optimizer="automagic4")
+    old_cfg = TrainConfig(optimizer="automagic5")
     old = build_optimizer(old_cfg, [torch.nn.Parameter(torch.randn(4, 4))])
-    _saved(tmp_path, old, build_scheduler(old_cfg, old), {"optimizer": "automagic4"})  # step 7
-    cfg = TrainConfig(optimizer="automagic4", isolation=True, learning_rate=1e-4, warmup_steps=20, steps=100)
+    _saved(tmp_path, old, build_scheduler(old_cfg, old), {"optimizer": "automagic5"})  # step 7
+    cfg = TrainConfig(optimizer="automagic5", isolation=True, learning_rate=1e-4, warmup_steps=20, steps=100)
     _, opt = _resume(tmp_path, monkeypatch, cfg, [torch.nn.Parameter(torch.randn(4, 4))])
     assert opt.param_groups[0]["lr"] == pytest.approx(1e-4 * 8 / 21)  # warm-up at step 7, not step 0
 

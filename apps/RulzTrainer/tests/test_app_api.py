@@ -179,7 +179,8 @@ def test_unknown_api_paths_answer_json(world):
 # ---------------------------------------------------------------- /api/v1/state
 
 
-RUN_KEYS = {"id", "job", "state", "stage", "step", "total", "frac", "eta_seconds", "setup", "setup_frac", "activity"}
+RUN_KEYS = {"id", "job", "state", "stage", "step", "total", "frac", "eta_seconds", "elapsed_seconds", "setup", "setup_frac",
+            "activity"}
 
 
 def test_state_has_every_field_when_idle(world):
@@ -190,7 +191,8 @@ def test_state_has_every_field_when_idle(world):
     assert body["version"] == "4.71.3" and body["local"] is True and body["instance"] is None
     assert set(body["run"]) == RUN_KEYS
     assert body["run"] == {"id": None, "job": "", "state": "idle", "stage": None, "step": None, "total": None,
-                           "frac": None, "eta_seconds": None, "setup": False, "setup_frac": None, "activity": None}
+                           "frac": None, "eta_seconds": None, "elapsed_seconds": None, "setup": False,
+                           "setup_frac": None, "activity": None}
     assert body["queue"] == {"waiting": 2, "paused": False}
     assert body["autostop"] == {"armed": True, "seconds_left": 125.0}
     assert body["machine"] == {"free_gb": 40.0, "level": "warning",
@@ -213,8 +215,8 @@ class LiveProc:
 def test_state_while_a_job_trains(world):
     d = world.tmp / "output" / "elena_v3"
     d.mkdir(parents=True)
-    (d / "status.json").write_text(json.dumps({"step": 1200, "total": 3000, "stage": "training", "eta": 2650.4}),
-                                   encoding="utf-8")
+    (d / "status.json").write_text(json.dumps({"step": 1200, "total": 3000, "stage": "training", "eta": 2650.4,
+                                               "elapsed": 1290.2}), encoding="utf-8")
     world.job.job_dir, world.job.proc = d, LiveProc()
     seen = []
     world.hooks.job_cpu_percent = lambda: 41.0
@@ -222,9 +224,28 @@ def test_state_while_a_job_trains(world):
         "since": 60.0, "frac": None, "quiet": 2.0, "stale": False, "text": "training 21 min", "line": "step 1200"}
     run = world.client.get("/api/v1/state").json()["run"]
     assert run == {"id": runs.local_id(d), "job": "elena_v3", "state": "running", "stage": "training", "step": 1200,
-                   "total": 3000, "frac": 0.4, "eta_seconds": 2650, "setup": False, "setup_frac": None,
+                   "total": 3000, "frac": 0.4, "eta_seconds": 2650, "elapsed_seconds": 1290, "setup": False,
+                   "setup_frac": None,
                    "activity": {"text": "training 21 min", "line": "step 1200", "stale": False}}
     assert seen == [(d, 41.0)]
+    # the elapsed time: from when the trainer says its training steps began (it keeps counting through a probe, where
+    # the trainer's own `elapsed` stands still); a trainer that does not say gives its `elapsed`, as above
+    import time as _time
+
+    from rulztrainer.app import state as app_state
+
+    (d / "status.json").write_text(json.dumps({"step": 1200, "total": 3000, "stage": "probe face seed 2/4",
+                                               "elapsed": 1290.2, "train_started": _time.time() - 1500}),
+                                   encoding="utf-8")
+    assert 1499 <= world.client.get("/api/v1/state").json()["run"]["elapsed_seconds"] <= 1503
+    assert app_state.elapsed_seconds({"train_started": 1000.0, "elapsed": 5.0}, 1600.0) == 600
+    assert app_state.elapsed_seconds({"train_started": 2000.0}, 1990.0) == 0  # (the clock went back a little)
+    assert app_state.elapsed_seconds({"train_started": 9e9, "elapsed": 5.0}, 1600.0) == 5  # (a wrong clock: not used)
+    assert app_state.elapsed_seconds({"train_started": True, "elapsed": "x"}, 1600.0) is None
+    assert app_state.elapsed_seconds({}, 1600.0) is None
+    # a finished or failed launch's status is still on disk while the next launch loads: its time is not this one's
+    assert app_state.elapsed_seconds({"train_started": 1000.0, "elapsed": 5.0, "done": True}, 1600.0) is None
+    assert app_state.elapsed_seconds({"train_started": 1000.0, "error": "out of memory"}, 1600.0) is None
     # before step 1: the setup stage's own progress
     (d / "status.json").write_text(json.dumps({"step": 0, "total": 3000, "stage": "loading transformer"}),
                                    encoding="utf-8")

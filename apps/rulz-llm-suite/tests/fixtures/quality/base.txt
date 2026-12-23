@@ -1,0 +1,16 @@
+warning: no usable GPU found, --gpu-layers option will be ignored
+warning: one possible reason is that llama.cpp was compiled without GPU support
+warning: consult docs/build.md for compilation instructions
+0.00.013.991 W load: bad special token: 'tokenizer.ggml.seperator_token_id' = 4294967295, using default id -1
+0.00.014.009 W load: bad special token: 'tokenizer.ggml.padding_token_id' = 4294967295, using default id -1
+0.00.017.275 I cmn          init: llama threadpool init, n_threads = 2
+0.00.018.769 I 
+0.00.018.882 I system_info: n_threads = 2 (n_threads_batch = 2) / 4 | CPU : SSE3 = 1 | SSSE3 = 1 | AVX = 1 | AVX_VNNI = 1 | AVX2 = 1 | F16C = 1 | FMA = 1 | BMI2 = 1 | AVX512 = 1 | AVX512_VBMI = 1 | AVX512_VNNI = 1 | AVX512_BF16 = 1 | AMX_INT8 = 1 | LLAMAFILE = 1 | OPENMP = 1 | REPACK = 1 | 
+0.00.018.942 I perplexity: saving all logits to base.kld
+0.00.018.986 I perplexity: tokenizing the input ..
+0.00.505.583 I perplexity: tokenization took 486.583 ms
+0.00.506.570 I perplexity: calculating perplexity over 16 chunks, n_ctx=512, batch_size=2048, n_seq=4
+0.00.617.231 I perplexity: 0.11 seconds per pass - ETA 0.00 minutes
+[1]129.6655,[2]105.4731,[3]109.8622,[4]101.3683,[5]107.5591,[6]106.2898,[7]109.6419,[8]114.6348,[9]113.3882,[10]115.7050,[11]117.2191,[12]114.1601,[13]110.0466,[14]105.9319,[15]103.6702,[16]101.5092,
+0.00.955.130 I Final estimate: PPL = 101.5092 +/- 5.66970
+

@@ -1,7 +1,9 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
+import { draftFiles, resolveDraft } from '@shared/draft'
 import type { GgufInfo, ModelEntry } from '@shared/types'
 import {
   classifyFile,
@@ -12,6 +14,7 @@ import {
   otherShards,
   type ScannedFile
 } from '../src/main/models/library'
+import { draftChoices, draftFileFromRemote } from '../src/main/server/helpers'
 
 const root = 'C:\\LLM'
 const info = (architecture: string, extra: Partial<GgufInfo> = {}): GgufInfo => ({
@@ -83,6 +86,30 @@ describe('groupModels', () => {
     const [m] = groupModels(root, [file('Q\\q-MTP.gguf', 17, { ...info('qwen35'), mtpLayers: 1 }), file('Q\\mtp-q.gguf', 0.2)])
     expect(m.draft).toMatchObject({ kind: 'mtp', builtIn: true, path: m.path })
     expect(m.draftSidecar?.path).toMatch(/mtp-q\.gguf$/)
+  })
+
+  it('offers drafts from folders without a model, and a second draft next to the model', () => {
+    const models = groupModels(root, [
+      file('qwen4\\Qwen4-35B-A3B-00001-of-00002.gguf', 15, info('qwen4exp')),
+      file('qwen4\\mtp-Qwen4-35B-A3B-Q4_0.gguf', 1.2, info('qwen4exp')),
+      file('qwen4\\dflash-Qwen4-35B-A3B-Q8_0.gguf', 0.4, info('dflash')),
+      file('qwen4-dflash2\\dflash-Qwen4-35B-A3B-incoai-Q8_0.gguf', 0.4, info('dflash')),
+      file('other\\llama.gguf', 4)
+    ])
+    expect(models).toHaveLength(2)
+    const alone = join(root, 'qwen4-dflash2\\dflash-Qwen4-35B-A3B-incoai-Q8_0.gguf')
+    const names = (list: typeof models): string[] => draftFiles(list).map((d) => basename(d.path))
+    const all = ['dflash-Qwen4-35B-A3B-incoai-Q8_0.gguf', 'dflash-Qwen4-35B-A3B-Q8_0.gguf', 'mtp-Qwen4-35B-A3B-Q4_0.gguf']
+    expect(names(models).sort()).toEqual([...all].sort())
+    // Any part of the library knows them all, so a filtered list still finds a saved choice.
+    expect(names([models[0]]).sort()).toEqual([...all].sort())
+    const qwen = models.find((m) => m.folder === 'qwen4')!
+    expect(resolveDraft(qwen, { ...DEFAULT_LOAD_CONFIG, draftFile: alone }, models)).toEqual({ path: alone, sizeBytes: 0.4e9, kind: 'dflash' })
+    // The automatic choice only looks next to the model.
+    expect(models.find((m) => m.folder === 'other')!.draft).toBeUndefined()
+    const id = 'qwen4-dflash2/dflash-Qwen4-35B-A3B-incoai-Q8_0.gguf'
+    expect(draftChoices(qwen, models).find((c) => c.id === id)).toMatchObject({ folder: 'qwen4-dflash2', kind: 'dflash' })
+    expect(draftFileFromRemote(id, qwen, models)).toBe(alone)
   })
 })
 

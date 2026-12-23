@@ -59,7 +59,7 @@ class CancelledDownloadTests(unittest.TestCase):
             dl.cancel()  # Cancel pressed while the server was answering
             return _Answer()  # a 200 would have truncated the part
 
-        with mock.patch.object(ai_setup.urllib.request, "urlopen", answer):
+        with mock.patch("urllib.request.urlopen", answer):
             with self.assertRaises(RuntimeError):
                 dl._fetch("http://127.0.0.1:9/m.bin", self.part, 100, 0, 100)
         self.assertEqual(self.part.read_bytes(), b"x" * 10)

@@ -66,6 +66,15 @@ export interface DetailRow {
   value: string
 }
 
+/** What the phone says about a clip that was made by extending another one (that is done on the computer only). */
+export const EXTENDED_CLIP_NOTE = "This clip was made by extending another clip. That is done on the computer, so its settings can't be used here."
+
+/** A clip that was made by extending another one: its settings hold a stored clip, which only the computer has. */
+export function isExtendedClip(item: Pick<PhoneItem, 'settings'>): boolean {
+  const clip = item.settings.values.clip
+  return typeof clip === 'string' && clip !== ''
+}
+
 /** The plain settings of a picture, in reading order; models and LoRAs are listed separately by the view. */
 export function detailRows(item: PhoneItem): DetailRow[] {
   const v = item.settings.values

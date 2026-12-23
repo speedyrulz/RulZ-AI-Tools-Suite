@@ -31,7 +31,7 @@ function InstancePick({ where, id, cid, info, label, slot, note, onClose }: { wh
   const failed = dl.state?.state === 'failed' ? dl.state.error ?? 'The copy failed.' : null
   return (
     <div className="rz-overlay cp-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
-      <aside className="cp-panel" role="dialog" aria-modal="true" aria-label={`Pick a file of ${label}`} ref={box}>
+      <section className="cp-panel" role="dialog" aria-modal="true" aria-label={`Pick a file of ${label}`} ref={box}>
         <div className="cp-panel__head">
           <div>
             <h2 className="cp-panel__title">Pick this file</h2>
@@ -72,7 +72,7 @@ function InstancePick({ where, id, cid, info, label, slot, note, onClose }: { wh
             </>
           )}
         </div>
-      </aside>
+      </section>
       {comfy.dialogs}
     </div>
   )
@@ -104,7 +104,7 @@ function PickWaiting({ box, label, error, onClose, onRetry }: { box: RefObject<H
   useModal(box, onClose)
   return (
     <div className="rz-overlay cp-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
-      <aside className="cp-panel" role="dialog" aria-modal="true" aria-label={`Pick a file of ${label}`} ref={box}>
+      <section className="cp-panel" role="dialog" aria-modal="true" aria-label={`Pick a file of ${label}`} ref={box}>
         <div className="cp-panel__head">
           <div>
             <h2 className="cp-panel__title">Pick this file</h2>
@@ -121,7 +121,7 @@ function PickWaiting({ box, label, error, onClose, onRetry }: { box: RefObject<H
             </>
           )}
         </div>
-      </aside>
+      </section>
     </div>
   )
 }

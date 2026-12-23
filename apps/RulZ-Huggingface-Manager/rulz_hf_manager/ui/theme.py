@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from nicegui import app, ui
 
@@ -299,6 +300,8 @@ class PageLook:
     def __init__(self) -> None:
         self.dark = ui.dark_mode(saved_dark())
         self._listeners: list[Callable[[bool], None]] = []
+        self.new = False  # True on a page drawn in the new look (1.14.0 preview)
+        self.frame: Any = None  # that page's NewFrame (ui/new/frame.py): its header and view tabs
 
     @property
     def light(self) -> bool:

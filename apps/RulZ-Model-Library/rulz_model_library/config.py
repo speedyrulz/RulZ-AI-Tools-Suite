@@ -82,6 +82,10 @@ class Settings:
     workflow_folders: list[WorkflowFolder] = field(default_factory=list)  # ComfyUI workflow folders (0.7.0); never scanned for models
     inbox_path: str = ''  # 0.10.0: the Downloads inbox (a Windows folder); '' = off. Never one of the roots
     inbox_target_root: str = ''  # 0.10.0: id of the turned-on comfyui source the inbox suggests; '' = the only one
+    ui: str = 'old'  # 0.12.0: the look of the page, 'old' or 'new' (the preview); left out of settings.json while 'old'
+
+
+LOOKS = ('old', 'new')
 
 
 def data_dir() -> Path:
@@ -124,8 +128,8 @@ def log_path(folder: Path | None = None) -> Path:
 
 def settings_to_dict(s: Settings) -> dict:
     d = asdict(s)
-    d['roots'] = [asdict(r) for r in s.roots]
-    d['workflow_folders'] = [asdict(f) for f in s.workflow_folders]
+    if d.get('ui') == 'old':  # 0.12.0: written only when the new look is chosen
+        del d['ui']
     return d
 
 
@@ -144,6 +148,11 @@ def _check_settings(data, dupes: list[str] | None = None) -> tuple[Settings, lis
                 setattr(s, name, data[name])
             else:
                 bad.append(name)
+    if 'ui' in data:  # 0.12.0
+        if data['ui'] in LOOKS:
+            s.ui = data['ui']
+        else:
+            bad.append('ui')
     if 'port' in data:
         p = data['port']
         if isinstance(p, int) and not isinstance(p, bool) and 0 < p < 65536:
@@ -229,7 +238,6 @@ def settings_from_dict(data) -> Settings:
     return _check_settings(data)[0]
 
 
-SETTINGS_STATES = ('ok', 'missing', 'unreadable', 'damaged', 'invalid')
 READ_TRIES = 5
 READ_RETRY_DELAY = 0.3  # 5 tries over about 1.5 s
 

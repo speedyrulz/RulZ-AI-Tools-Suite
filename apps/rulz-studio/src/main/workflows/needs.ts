@@ -113,7 +113,7 @@ export async function workflowNeed(
     })
     if (takesModel) continue
     const literal = (test: RegExp): boolean => Object.entries(node.inputs).some(([name, v]) => test.test(name) && !isLink(v))
-    if (outputs.some((t) => MODEL_TYPE.test(t))) reason ??= `"${title(id)}" loads a model Studio cannot measure`
+    if (outputs.some((t) => MODEL_TYPE.test(t))) reason ??= `"${title(id)}" loads a model RulZ Render cannot measure`
     else if (Object.entries(node.inputs).some(([name, v]) => MODEL_INPUT.test(name) && typeof v === 'string' && v !== '' && specs[name]?.type === 'COMBO')) {
       reason ??= `"${title(id)}" loads a model of its own`
     } else if (literal(OWN_MEMORY)) reason ??= `"${title(id)}" loads a model of its own`

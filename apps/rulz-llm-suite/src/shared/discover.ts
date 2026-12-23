@@ -176,6 +176,64 @@ export interface DiscoverDownloadRequest {
   extras?: string[]
 }
 
+// ---------- Model update notices (0.71.0) ----------
+
+/** Where a file in the models folder came from: written when Discover finishes a download. */
+export interface ModelSourceRecord {
+  repo: string
+  /** The commit it was downloaded from. */
+  revision: string
+  /** Path in the repository. */
+  path: string
+  /** The Hub's sha256 of the file that was downloaded; null when the Hub gave none. */
+  sha256: string | null
+  size: number
+  at: number
+}
+
+/**
+ * current: every file matches the repository's newest commit. updated: at least one file changed there. removed: a
+ * file is no longer in the repository (and none changed). unknown: the repository could not be read (see `error`).
+ */
+export type ModelUpdateState = 'current' | 'updated' | 'removed' | 'unknown'
+
+export interface ModelUpdateFile {
+  /** Absolute path in the models folder. */
+  localPath: string
+  /** Path in the repository. */
+  path: string
+  role: 'model' | 'mmproj' | 'draft'
+  state: 'same' | 'changed' | 'removed'
+  /** How it was compared: 'sha256' (a Discover download) or 'size' (a file from elsewhere, compared by size only). */
+  by: 'sha256' | 'size'
+  localBytes: number
+  /** Size of the newest version on the Hub; null when removed. */
+  remoteBytes: number | null
+}
+
+export interface ModelUpdateStatus {
+  /** `ModelEntry.id`. */
+  modelId: string
+  repo: string
+  state: ModelUpdateState
+  /** The newest commit of the repository (40 characters); null when unknown. */
+  revision: string | null
+  /** ISO date of the repository's last change, when the Hub said. */
+  lastModified: string | null
+  files: ModelUpdateFile[]
+  error: string | null
+  checkedAt: number
+}
+
+export interface ModelUpdateReport {
+  /** One entry per model whose files came from a Hugging Face repository (by Discover, or by the folder name owner/repo). */
+  models: ModelUpdateStatus[]
+  /** Models that could not be tied to a repository. */
+  skipped: number
+  checkedAt: number | null
+  running: boolean
+}
+
 // ---------- IPC ----------
 
 export interface DiscoverIpcInvoke {
@@ -197,9 +255,17 @@ export interface DiscoverIpcInvoke {
   'discover:cancel': (id: string) => void
   /** Removes finished (done) and cancelled entries from the list. */
   'discover:clear': () => void
+  /** The last update check (kept between runs). */
+  'discover:updates': () => ModelUpdateReport
+  /** Compares the models' files with their Hugging Face repositories now (one model when `modelId` is given). */
+  'discover:checkUpdates': (modelId?: string) => ModelUpdateReport
+  /** Downloads the newest version of the model's changed files. Each old file goes to the Recycle Bin only once its replacement is checked. Refused while the model is loaded. */
+  'discover:downloadUpdate': (modelId: string) => DiscoverDownload[]
 }
 
 export interface DiscoverIpcEvents {
   /** The whole download list, after any change. Progress arrives about twice a second. */
   'discover:changed': DiscoverDownload[]
+  /** After an update check, or when a model's update finished. */
+  'discover:updatesChanged': ModelUpdateReport
 }

@@ -34,13 +34,13 @@ export function RedoCard({ proposal, chapter, chapterNo }: { proposal: GuidedRed
       </div>
       <div className="grid grid-cols-2 gap-4">
         <div className="space-y-2">
-          <h4 className="text-[11px] font-semibold tracking-wide text-faint uppercase">Now</h4>
+          <h4 className="text-xs font-semibold text-faint">Now</h4>
           <Current label="Title" text={chapter.title} />
           <Current label="Act" text={chapter.act} />
           <Current label="Synopsis" text={chapter.summary} />
         </div>
         <div className="space-y-2">
-          <h4 className="text-[11px] font-semibold tracking-wide text-faint uppercase">New</h4>
+          <h4 className="text-xs font-semibold text-faint">New</h4>
           <Field label="Title">
             <Input aria-label="New title" value={text.title} disabled={off} onChange={(ev) => store.setRedoText(proposal, { title: ev.target.value })} />
           </Field>

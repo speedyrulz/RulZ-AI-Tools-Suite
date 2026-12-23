@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { triesText } from '@shared/modes'
 import type { ReKind, ReOutcome, ReOverview, ReStartRequest } from '@shared/types'
-import { errorMessage, invoke } from '../lib/api'
+import { errorMessage, invoke, on } from '../lib/api'
 import { cn, relativeTime } from '../lib/format'
 import { activeModelId, useApp } from '../stores/app'
 import { useWorkspace } from '../stores/workspace'
@@ -18,14 +18,17 @@ export const KIND_LABEL: Record<ReKind, string> = { analyse: 'Analyse', practice
  * RulZ LLM Suite's RE overview, loaded when asked for, for the model in use (the practice counts are
  * that model's; an older RulZ LLM Suite counts all models together). Asked again when the model changes.
  */
-export function useReOverview(open: boolean, model?: string): { data: ReOverview | null; error: string | null; loading: boolean; reload: () => void } {
+export function useReOverview(open: boolean, model?: string): { data: ReOverview | null; error: string | null; loading: boolean; reload: () => void; refresh: () => void } {
   const [data, setData] = useState<ReOverview | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   /** The newest question: an answer for a model picked before must not replace the current one's. */
   const latest = useRef(0)
-  const reload = useCallback(() => {
+  /** Whether an answer still on its way was asked for by hand or on opening, so a failure has to show. */
+  const showError = useRef(false)
+  const ask = useCallback((quiet: boolean) => {
     const mine = ++latest.current
+    if (!quiet) showError.current = true
     setLoading(true)
     invoke('re:overview', model || undefined)
       .then((d) => {
@@ -33,13 +36,20 @@ export function useReOverview(open: boolean, model?: string): { data: ReOverview
         setData(d)
         setError(null)
       })
-      .catch((e) => mine === latest.current && setError(errorMessage(e)))
-      .finally(() => mine === latest.current && setLoading(false))
+      .catch((e) => mine === latest.current && showError.current && setError(errorMessage(e)))
+      .finally(() => {
+        if (mine !== latest.current) return
+        showError.current = false
+        setLoading(false)
+      })
   }, [model])
+  const reload = useCallback(() => ask(false), [ask])
+  /** Newer counts if they can be had; a failure leaves what is shown as it is. */
+  const refresh = useCallback(() => ask(true), [ask])
   useEffect(() => {
     if (open) reload()
   }, [open, reload])
-  return { data, error, loading, reload }
+  return { data, error, loading, reload, refresh }
 }
 
 type Tab = 'start' | 'practice' | 'sessions'
@@ -49,7 +59,7 @@ export function ReDialog({ open, onOpenChange, initialTab = 'start' }: { open: b
   const project = useWorkspace((s) => s.project)
   const running = useWorkspace((s) => s.running)
   const modelId = useApp((s) => activeModelId(s.settings, s.connection))
-  const { data, error, loading, reload } = useReOverview(open, modelId)
+  const { data, error, loading, reload, refresh } = useReOverview(open, modelId)
   const [tab, setTab] = useState<Tab>(initialTab)
   const [record, setRecord] = useState(true)
   /** Offer the model the RE skills in a practice task started here (off: practice results stay comparable with earlier runs). */
@@ -57,6 +67,10 @@ export function ReDialog({ open, onOpenChange, initialTab = 'start' }: { open: b
   useEffect(() => {
     if (open) setTab(initialTab)
   }, [open, initialTab])
+  // A batch run that ended has changed the counts, the next task and what is still unsolved (on every tab).
+  useEffect(() => {
+    if (open) return on('batch:changed', (s) => !s.activeId && refresh())
+  }, [open, refresh])
 
   const start = async (req: ReStartRequest): Promise<void> => {
     if (!project) return

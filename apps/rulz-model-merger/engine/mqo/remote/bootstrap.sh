@@ -52,7 +52,7 @@ def gone(instance, key):
     return False
 
 
-def destroy(instance, key, attempts=40, sleep=time.sleep):
+def destroy(instance, key, attempts=10**6, sleep=time.sleep):
     delay = 5
     for _ in range(attempts):
         try:

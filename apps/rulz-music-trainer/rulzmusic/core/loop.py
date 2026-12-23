@@ -10,7 +10,7 @@ import json
 import logging
 import math
 import traceback
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
@@ -19,8 +19,10 @@ import numpy as np
 import torch
 from safetensors.torch import load_file, save_file
 
+from ..common.lora import frozen_adapters
 from .cache import atomic_write_bytes
 from .config import FinetuneConfig, LoopConfig, no_resume
+from .ema import EMA_FILE, EMA_META, ParamEMA
 from .losses import masked_ce, masked_mse
 from .stage import Stage
 from .timesteps import sample_timesteps
@@ -126,7 +128,7 @@ def eval_mode(nets: dict[str, torch.nn.Module]):
     for net in nets.values():
         net.eval()
     try:
-        with torch.no_grad():
+        with torch.no_grad(), frozen_adapters():  # DoRA's norms once per render, not once per denoising step
             yield
     finally:
         for k, net in nets.items():
@@ -210,11 +212,16 @@ def _unpack(obj: Any, tensors: dict[str, torch.Tensor]) -> Any:
 
 def save_checkpoint(path: Path, step: int, params: dict[str, torch.nn.Parameter],
                     optimizer: torch.optim.Optimizer, gen: torch.Generator,
-                    data_rng: np.random.Generator) -> Path:
+                    data_rng: np.random.Generator, ema: ParamEMA | None = None) -> Path:
     """Write trainable parameters, optimizer state, step and RNG states into folder `path`. The RNG states are the
-    loop's own generators plus torch's global one (and every CUDA device's), which dropout draws from."""
+    loop's own generators plus torch's global one (and every CUDA device's), which dropout draws from. With `ema` the
+    weight average goes in too (ema.safetensors)."""
     path = Path(path)
     path.mkdir(parents=True, exist_ok=True)
+    # a folder an earlier run wrote: incomplete until state.json is written again, and without the files that this run
+    # may not write (its weight average and probe state would be taken for this run's)
+    for name in ("state.json", EMA_FILE, EMA_META, "probes_state.json"):
+        (path / name).unlink(missing_ok=True)
     opt_tensors: dict[str, torch.Tensor] = {}
     opt_state = _pack(optimizer.state_dict(), opt_tensors)
     meta = {"format": CHECKPOINT_FORMAT, "step": step, "optimizer": opt_state,
@@ -232,6 +239,8 @@ def save_checkpoint(path: Path, step: int, params: dict[str, torch.nn.Parameter]
         tmp = path / (name + ".tmp")
         save_file(tensors, str(tmp))
         tmp.replace(path / name)
+    if ema is not None:
+        ema.save(path)
     # state.json goes last: a checkpoint folder without it is incomplete and ignored.
     atomic_write_bytes(path / "state.json", json.dumps(meta).encode("utf-8"))
     return path
@@ -360,6 +369,24 @@ def train(stage: Stage, items: Sequence[Any], cfg: LoopConfig, *, nets: dict[str
         start = load_checkpoint(Path(resume_from), params, optimizer, gen, data_rng)
         if on_resume is not None:
             on_resume(start)
+        if start >= cfg.steps:
+            log.warning("The checkpoint is already at step %d and train.steps is %d: nothing is left to train, and "
+                        "its weights are exported again. To train on, set steps to the total you want, above %d",
+                        start, cfg.steps, start)
+
+    ema = None
+    if cfg.ema_decay > 0:
+        ema = ParamEMA(params, cfg.ema_decay, total_examples=cfg.steps * cfg.batch_size * cfg.grad_accum)
+        if resume_from is not None and not ema.load(Path(resume_from)):
+            log.warning("The checkpoint has no weight average: it starts over from the restored weights")
+        log.info("Weight average (EMA) on: decay %g per example; samples, probes, checkpoints' exports and the final "
+                 "export use the average", cfg.ema_decay)
+
+    def save(done: int) -> Path:
+        return save_checkpoint(out_dir / f"checkpoint-{done:06d}", done, params, optimizer, gen, data_rng, ema)
+
+    def averaged():
+        return ema.applied() if ema is not None else nullcontext()
 
     out_dir = Path(cfg.output_dir) if cfg.output_dir else None
     result = TrainResult(step=start)
@@ -391,6 +418,8 @@ def train(stage: Stage, items: Sequence[Any], cfg: LoopConfig, *, nets: dict[str
         else:
             streak = 0
             optimizer.step()
+            if ema is not None:
+                ema.update(cfg.batch_size * cfg.grad_accum)
         del plist
         result.step = done
         if not bad:
@@ -399,31 +428,30 @@ def train(stage: Stage, items: Sequence[Any], cfg: LoopConfig, *, nets: dict[str
             on_step(done, total, lr)
         saved = False
         if out_dir is not None and ((cfg.save_every and done % cfg.save_every == 0) or done in save_steps or done == end):
-            result.checkpoints.append(save_checkpoint(out_dir / f"checkpoint-{done:06d}", done, params,
-                                                      optimizer, gen, data_rng))
+            result.checkpoints.append(save(done))
             saved = True
             if on_checkpoint is not None:
                 on_checkpoint(result.checkpoints[-1])
         if streak >= BAD_STEP_LIMIT:  # the weights are still those of the last finite step: keep them, then end
             if out_dir is not None and not saved:
-                result.checkpoints.append(save_checkpoint(out_dir / f"checkpoint-{done:06d}", done, params,
-                                                          optimizer, gen, data_rng))
+                result.checkpoints.append(save(done))
                 if on_checkpoint is not None:
                     on_checkpoint(result.checkpoints[-1])
             note = f" (the LoRA before it diverged is saved in {result.checkpoints[-1]})" if out_dir is not None else ""
             raise _diverging(streak, note)
         for every, fn in every_steps:
             if every > 0 and done % every == 0:
-                with eval_mode(nets):
+                with eval_mode(nets), averaged():
                     fn(done)
         if should_stop is not None and should_stop():
             if out_dir is not None and not saved:
-                result.checkpoints.append(save_checkpoint(out_dir / f"checkpoint-{done:06d}", done, params,
-                                                          optimizer, gen, data_rng))
+                result.checkpoints.append(save(done))
                 if on_checkpoint is not None:
                     on_checkpoint(result.checkpoints[-1])
             result.stopped = True
             break
+    if ema is not None:  # the run's own export (and a final sample set) is the average
+        ema.copy_to_params()
     return result
 
 
@@ -476,6 +504,8 @@ def _train_finetune(stage: Stage, items: Sequence[Any], cfg: LoopConfig, run: Fi
     place and their update stays in the controller), then, when output_dir is set, run.save_delta is on and a step
     was done, the delta is written (metadata stopped, partial and `error`) before the error is raised again. Saving
     it again afterwards is harmless (same contents)."""
+    if cfg.ema_decay > 0:
+        raise ValueError("ema_decay (the weight average) is for LoRA runs; a full fine-tune has none: set it to 0")
     if not no_resume(resume_from):
         raise ValueError("resume_from cannot continue a fine-tune; load a saved delta (finetune.resume) into the "
                          "controller instead (a fresh optimizer and schedule, not an exact resume)")

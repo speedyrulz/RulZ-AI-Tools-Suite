@@ -21,7 +21,9 @@ namespace RulZImageGrid
         public bool IsLight;
         public Color Back, Panel, Control, Hover, Border, BorderStrong, Text, Dim;
         public Color Accent, AccentText, AccentFill, AccentFillHover, AccentPressed, OnAccent, Workspace, WarnText, DangerText;
-        public string LogoResource;
+        // Only the new look uses these (NewUi/NewPalettes.cs); the old palettes leave them empty.
+        public Color Rail, Body, Faint, AccentSoft, AccentDisabledBg, AccentDisabledFg, Ok, DangerBg, DangerBorder, DangerHover;
+        public string LogoResource, MarkResource;
 
         public static readonly Palette Dark = new Palette
         {
@@ -79,14 +81,46 @@ namespace RulZImageGrid
         public static bool IsLight => Current.IsLight;
         public static event Action Changed;
 
-        static ResourceDictionary brushes;
+        /// <summary>True while the new look (the design guide's comfortable look, src/NewUi) is in use.</summary>
+        public static bool NewLook { get; private set; }
 
-        /// <summary>Loads the control styles (embedded Theme.xaml) and the starting palette.</summary>
-        public static void Init(Application app, Palette palette)
+        /// <summary>
+        /// The new look's page size, 0.75 to 1.10 (the design guide's slider, 90% until the user picks another). It
+        /// scales each window's content on top of Windows' own scaling; the old look is always drawn at 100%.
+        /// </summary>
+        public static double Page = 0.9;
+
+        static ResourceDictionary brushes, styles;
+
+        /// <summary>Loads the control styles of the look in use (Theme.xaml or NewUi/NewTheme.xaml) and the starting palette.</summary>
+        public static void Init(Application app, Palette palette, bool newLook = false)
         {
-            using (var s = typeof(Theme).Assembly.GetManifestResourceStream("RulZ.ImageGrid.Theme.xaml"))
-                app.Resources.MergedDictionaries.Add((ResourceDictionary)XamlReader.Load(s));
+            NewLook = newLook;
+            LoadStyles();
             Apply(palette);
+        }
+
+        /// <summary>The dark or light palette of the look in use.</summary>
+        public static Palette PaletteFor(bool light) =>
+            NewLook ? (light ? NewPalettes.Light : NewPalettes.Dark) : (light ? Palette.Light : Palette.Dark);
+
+        /// <summary>Switches between the old and the new look, keeping dark or light. Open windows restyle at once.</summary>
+        public static void SetLook(bool newLook)
+        {
+            if (newLook == NewLook) return;
+            bool light = IsLight;
+            NewLook = newLook;
+            LoadStyles();
+            Apply(PaletteFor(light));
+        }
+
+        static void LoadStyles()
+        {
+            string name = NewLook ? "RulZ.ImageGrid.NewTheme.xaml" : "RulZ.ImageGrid.Theme.xaml";
+            ResourceDictionary d;
+            using (var s = typeof(Theme).Assembly.GetManifestResourceStream(name))
+                d = (ResourceDictionary)XamlReader.Load(s);
+            Swap(ref styles, d, 0);
         }
 
         public static void Apply(Palette p)
@@ -111,14 +145,31 @@ namespace RulZImageGrid
             Add("Workspace", p.Workspace);
             Add("WarnText", p.WarnText);
             Add("DangerText", p.DangerText);
+            Add("Rail", p.Rail);
+            Add("Body", p.Body);
+            Add("Faint", p.Faint);
+            Add("AccentSoft", p.AccentSoft);
+            Add("AccentDisabledBg", p.AccentDisabledBg);
+            Add("AccentDisabledFg", p.AccentDisabledFg);
+            Add("Ok", p.Ok);
+            Add("DangerBg", p.DangerBg);
+            Add("DangerBorder", p.DangerBorder);
+            Add("DangerHover", p.DangerHover);
 
-            var merged = Application.Current.Resources.MergedDictionaries;
-            if (brushes != null) merged.Remove(brushes);
-            brushes = d;
-            merged.Add(d);
+            Swap(ref brushes, d, Application.Current.Resources.MergedDictionaries.Count);
 
             foreach (Window w in Application.Current.Windows) UseDarkTitleBar(w, !p.IsLight);
             Changed?.Invoke();
+        }
+
+        // In place: WPF restyles every open window for each change of this list, so removing and adding would do it twice.
+        static void Swap(ref ResourceDictionary current, ResourceDictionary next, int firstTime)
+        {
+            var merged = Application.Current.Resources.MergedDictionaries;
+            int at = current == null ? -1 : merged.IndexOf(current);
+            if (at >= 0) merged[at] = next;
+            else merged.Insert(firstTime, next);
+            current = next;
         }
 
         /// <summary>Themes a window: background, text color and a matching title bar.</summary>
@@ -127,9 +178,44 @@ namespace RulZImageGrid
             w.SetResourceReference(Window.BackgroundProperty, "Back");
             w.SetResourceReference(Window.ForegroundProperty, "Text");
             w.FontFamily = new FontFamily(UiFont);
-            w.FontSize = 14;
+            w.FontSize = NewLook ? 16 : 14;
             w.SourceInitialized += (s, e) => UseDarkTitleBar(w, !IsLight);
+            w.Loaded += (s, e) => ScaleContent(w);
         }
+
+        /// <summary>
+        /// Makes a window that hasn't opened yet no bigger than its screen has room for beside the taskbar: Windows moves
+        /// a window that is too tall but never shrinks it, so its bottom buttons would be out of reach.
+        /// </summary>
+        /// <param name="owner">The window it opens over, whose screen is used; null for the screen the mouse is on, where WPF centres a window.</param>
+        public static void LimitToScreen(Window w, Window owner)
+        {
+            var room = SystemParameters.WorkArea.Size; // the primary screen's, if Windows can't say
+            var hwnd = owner == null ? IntPtr.Zero : new WindowInteropHelper(owner).Handle;
+            IntPtr monitor = hwnd != IntPtr.Zero ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+                : GetCursorPos(out var mouse) ? MonitorFromPoint(mouse, MONITOR_DEFAULTTONEAREST) : IntPtr.Zero;
+            var info = new MonitorInfo { Size = Marshal.SizeOf(typeof(MonitorInfo)) };
+            try
+            {
+                if (monitor != IntPtr.Zero && GetMonitorInfo(monitor, ref info) && GetDpiForMonitor(monitor, 0, out uint dpiX, out uint dpiY) == 0)
+                    room = new Size((info.WorkRight - info.WorkLeft) * 96.0 / dpiX, (info.WorkBottom - info.WorkTop) * 96.0 / dpiY);
+            }
+            catch (DllNotFoundException) { }
+            catch (EntryPointNotFoundException) { }
+            w.Width = Math.Max(w.MinWidth, Math.Min(w.Width, room.Width));
+            w.Height = Math.Max(w.MinHeight, Math.Min(w.Height, room.Height));
+        }
+
+        /// <summary>Draws the window's content at the page size in the new look, and at 100% in the old one.</summary>
+        public static void ScaleContent(Window w)
+        {
+            if (!(w.Content is FrameworkElement content)) return;
+            content.LayoutTransform = NewLook && Math.Abs(Page - 1) > 0.001 ? new ScaleTransform(Page, Page) : Transform.Identity;
+        }
+
+        /// <summary>The R mark alone, for the top of the new look's rail.</summary>
+        public static BitmapSource LoadMark(Palette p) =>
+            LoadResourceImage(p.MarkResource ?? (p.IsLight ? "RulZ.ImageGrid.mark-light.png" : "RulZ.ImageGrid.mark.png"));
 
         // The wordmark, embedded in the .exe by build.ps1: white lettering for dark, the original black for light.
         public static BitmapSource LoadLogo(Palette p) => LoadResourceImage(p.LogoResource);
@@ -161,6 +247,33 @@ namespace RulZImageGrid
 
         [DllImport("user32.dll")]
         static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+
+        const uint MONITOR_DEFAULTTONEAREST = 2;
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct MonitorInfo
+        {
+            public int Size, Left, Top, Right, Bottom, WorkLeft, WorkTop, WorkRight, WorkBottom;
+            public uint Flags;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct MousePoint { public int X, Y; }
+
+        [DllImport("user32.dll")]
+        static extern bool GetCursorPos(out MousePoint p);
+
+        [DllImport("user32.dll")]
+        static extern IntPtr MonitorFromPoint(MousePoint p, uint flags);
+
+        [DllImport("shcore.dll")]
+        static extern int GetDpiForMonitor(IntPtr monitor, int type, out uint dpiX, out uint dpiY);
+
+        [DllImport("user32.dll")]
+        static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
+
+        [DllImport("user32.dll", EntryPoint = "GetMonitorInfoW")]
+        static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
 
         // A dark or light title bar (Windows 10 20H1+ and 11). Redraws the frame so it also applies to an open window.
         static void UseDarkTitleBar(Window w, bool dark)
@@ -263,5 +376,7 @@ namespace RulZImageGrid
         public string Get(string key, string fallback) => values.TryGetValue(key, out var v) ? v : fallback;
 
         public void Set(string key, object value) => values[key] = Convert.ToString(value, CultureInfo.InvariantCulture);
+
+        public void Remove(string key) => values.Remove(key);
     }
 }

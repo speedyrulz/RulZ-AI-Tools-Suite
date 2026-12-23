@@ -67,14 +67,16 @@ def flag_words(text):
     return tuple(w.strip() for w in re.split(r"[,\n]", text or "") if w.strip())
 
 
-def word_regex(words):
-    """A compiled pattern for `words` (whole words or phrases, any case), or None when there are none."""
+def word_regex(words, possessive=False):
+    """A compiled pattern for `words` (whole words or phrases, any case), or None when there are none. "can" is
+    not found in "can't"; "anna" is in "anna's", and with `possessive` the match takes the "'s" along."""
     words = [w for w in words if w]
     if not words:
         return None
     # longest first, so "red hair" is named rather than "red" when both are listed
     alt = "|".join(re.escape(w) for w in sorted(words, key=len, reverse=True))
-    return re.compile(rf"(?<!\w)(?:{alt})(?!\w)", re.I)
+    tail = rf"(?:{_AP}s\b)?" if possessive else ""
+    return re.compile(rf"(?<!\w)(?<!\w{_AP})(?:{alt})(?!\w)(?!{_AP}(?!s\b)\w){tail}", re.I)
 
 
 def word_finder(words):

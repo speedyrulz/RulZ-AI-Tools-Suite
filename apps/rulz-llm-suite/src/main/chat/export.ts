@@ -105,6 +105,9 @@ export function withoutImageData(c: Conversation): Conversation {
   }
 }
 
+/** A text without the blank lines around it; those inside stay (they can be part of code). */
+const block = (text: string): string => text.replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd()
+
 /** A chat as a readable Markdown document. Attachments are named, not embedded; tool calls and results are summarised. */
 export function chatToMarkdown(c: Conversation): string {
   const out: string[] = [`# ${(c.title || 'Chat').replace(/\s+/g, ' ')}`, '']
@@ -121,11 +124,12 @@ export function chatToMarkdown(c: Conversation): string {
       if (m.attachments?.length) {
         out.push(`Attachments: ${m.attachments.map((a) => `${a.name} (${a.kind}${a.sizeBytes ? `, ${sizeText(a.sizeBytes)}` : ''})`).join(', ')}`, '')
       }
-      if (m.content) out.push(m.content, '')
+      if (m.content.trim()) out.push(block(m.content), '')
       continue
     }
     if (m.role === 'system') {
-      out.push('## System', '', m.content, '')
+      out.push('## System', '')
+      if (m.content.trim()) out.push(block(m.content), '')
       continue
     }
     out.push('## Assistant', '')
@@ -134,8 +138,8 @@ export function chatToMarkdown(c: Conversation): string {
       .join(', ')
     if (note) out.push(`_${note}_`, '')
     const { reasoning, answer } = splitReply(m)
-    if (reasoning) out.push('<details>', '<summary>Thinking</summary>', '', reasoning, '', '</details>', '')
-    if (answer) out.push(answer, '')
+    if (reasoning) out.push('<details>', '<summary>Thinking</summary>', '', block(reasoning), '', '</details>', '')
+    if (answer.trim()) out.push(block(answer), '')
     if (m.toolCalls?.length) {
       out.push('Tool calls:', '')
       for (const t of m.toolCalls) {
@@ -147,7 +151,7 @@ export function chatToMarkdown(c: Conversation): string {
     if (m.interrupted) out.push('> Stopped here so the user could add a note.', '')
     if (m.error) out.push(`> Error: ${oneLine(m.error, 500)}`, '')
   }
-  return out.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd() + '\n'
+  return out.join('\n').trimEnd() + '\n'
 }
 
 /** A chat's own stored data as a plain object: no ids, no image data, the thinking as stored. */

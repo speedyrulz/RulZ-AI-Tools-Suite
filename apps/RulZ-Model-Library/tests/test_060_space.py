@@ -401,7 +401,7 @@ def test_the_schedule_starts_a_due_recheck_only_when_the_rescan_could(libs, tmp_
     assert lib._auto_verify_tick(t0 + 10, wall) is False  # the first minute after the start
     assert lib._auto_verify_tick(t0 + 100, wall) is True  # never run: due
     assert lib._verify_last_start() == wall  # set when the run starts
-    wait_until(lambda: lib.verify_status()['last'] is not None and not lib.verify_status()['running'])
+    wait_until(lambda: lib.verify_status()['last'] is not None and not lib.hash_status()['running'])
     assert lib._auto_verify_tick(t0 + 100, wall + 86400) is False  # one day of two
     assert lib._auto_verify_tick(t0 + 100, wall + 2 * 86400) is False  # exactly two days: not older than that
     assert lib._auto_verify_tick(t0 + 100, wall + 2 * 86400 + 5) is True

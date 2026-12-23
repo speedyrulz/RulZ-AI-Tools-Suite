@@ -8,6 +8,7 @@ import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 from nicegui import ui
 
@@ -19,7 +20,7 @@ from .theme import LOGO_DARK, LOGO_LIGHT, PageLook, button
 
 PAGES = (("Wizard", "auto_fix_high", "/wizard", "wizard"), ("Dataset", "library_music", "/dataset", "dataset"),
          ("Train", "tune", "/train", "train"), ("Monitor", "insights", "/monitor", "monitor"),
-         ("Compare", "compare", "/compare", "compare"), ("Rent GPUs", "cloud_queue", "/rent", "rent"),
+         ("Compare", "compare", "/compare", "compare"), ("Try it", "music_note", "/tryit", "tryit"), ("Rent GPUs", "cloud_queue", "/rent", "rent"),
          ("Fleet", "dns", "/fleet", "fleet"), ("Settings", "settings", "/settings", "settings"))
 
 # state -> (word, icon, tone). Status is always a word plus an icon, never colour alone.
@@ -27,6 +28,7 @@ STATUS = {
     "starting": ("Starting", "hourglass_top", "ok"), "downloading": ("Downloading", "download", "ok"),
     "encoding": ("Encoding", "graphic_eq", "ok"), "training": ("Training", "play_circle", "ok"),
     "analysing": ("Analysing", "equalizer", "ok"), "transcribing": ("Transcribing", "lyrics", "ok"),
+    "timing": ("Timing lyrics", "timer", "ok"),
     "captioning": ("Captioning", "subtitles", "ok"), "separating": ("Separating", "call_split", "ok"),
     "comparing": ("Comparing", "compare_arrows", "ok"),
     "sampling": ("Sampling", "music_note", "ok"), "scoring": ("Scoring", "analytics", "ok"), "exporting": ("Exporting", "inventory_2", "ok"),
@@ -44,10 +46,15 @@ class StatusBadge:
         with self.row:
             self.icon = ui.icon("radio_button_unchecked").classes("text-base")
             self.label = ui.label("")
+        self._shown: tuple | None = None
         self.set(status)
 
     def set(self, status: str) -> None:
-        word, icon, tone = STATUS.get(status, STATUS["none"])
+        look = STATUS.get(status, STATUS["none"])
+        if look == self._shown:  # the pages call this every second or two: an unchanged badge is not sent again
+            return
+        self._shown = look
+        word, icon, tone = look
         self.icon.props(f'name="{icon}"')
         self.label.set_text(word)
         for t in ("ok", "warn", "danger", "info"):
@@ -81,6 +88,29 @@ def notify_ok(message: str) -> None:
     ui.notify(message, type="positive")
 
 
+def request_is_local() -> bool:
+    """Whether the browser that sent this page's request is on this computer (every handler checks again). No request
+    counts as remote; a test client counts as local, as in app.build_kit."""
+    try:
+        req = ui.context.client.request
+    except (AttributeError, RuntimeError):
+        return False
+    if req is None:
+        return False
+    if getattr(getattr(req, "client", None), "host", "") == "testclient":
+        return True
+    return bool(vastui.is_local_viewer(req))
+
+
+async def ask(dialog: ui.dialog) -> Any:
+    """Open a dialog made for one question, wait for its answer and delete it (a closed dialog stays on the page)."""
+    try:
+        return await dialog
+    finally:
+        if not dialog.is_deleted:  # it goes by itself with its page
+            dialog.delete()
+
+
 async def confirm(title: str, message: str = "", *, ok_label: str = "OK", primary: bool = True) -> bool:
     with ui.dialog() as dialog, ui.card().classes("rulz-card w-[520px] max-w-[95vw] gap-3 p-5"):
         ui.label(title).classes("text-lg font-semibold")
@@ -89,7 +119,7 @@ async def confirm(title: str, message: str = "", *, ok_label: str = "OK", primar
         with ui.row().classes("w-full justify-end gap-2"):
             button("Cancel", on_click=lambda: dialog.submit(False))
             button(ok_label, on_click=lambda: dialog.submit(True), kind="primary" if primary else "secondary")
-    return bool(await dialog)
+    return bool(await ask(dialog))
 
 
 def running_badge_state() -> str:

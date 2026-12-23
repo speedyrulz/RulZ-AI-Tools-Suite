@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import type {
   ApiGraph,
   BatchRequest,
+  ClipInfo,
   InputInfo,
   InputRef,
   Job,
@@ -17,6 +18,7 @@ import type {
   StudioSettings
 } from '@shared/types'
 import { createHash } from 'node:crypto'
+import { clipUploadName } from '@shared/types'
 import type { BuiltJob, InputStore, RecipeService, ServerHandle } from '../../src/main/contracts'
 import { jobInputRefs } from '../../src/main/recipes/build'
 import { createLibrary } from '../../src/main/library'
@@ -106,6 +108,36 @@ export function makeVideoRecipe(): Recipe {
   return r
 }
 
+/** An extension of a clip (M4): the video recipe plus a LoadVideo, with the size and length params the real one has. */
+export function makeExtendRecipe(): Recipe {
+  const r = makeVideoRecipe()
+  r.id = 'test-extend'
+  r.task = 'extend-video'
+  r.label = 'Test Extend'
+  r.graph['20'] = { class_type: 'LoadVideo', inputs: { file: '' } }
+  r.graph['32'] = { class_type: 'EmptyImage', inputs: { width: 1024, height: 1024 } }
+  r.params = [
+    ...PROMPT_SEED,
+    { key: 'width', label: 'Width', kind: 'int', targets: [{ node: '9', input: 'width' }, { node: '32', input: 'width' }], default: 1024, min: 256, max: 1536, step: 32 },
+    { key: 'height', label: 'Height', kind: 'int', targets: [{ node: '9', input: 'height' }, { node: '32', input: 'height' }], default: 1024, min: 256, max: 1536, step: 32 },
+    { key: 'length', label: 'Length (frames)', kind: 'int', targets: [{ node: '9', input: 'length' }], default: 141, min: 56, max: 362, step: 17 },
+    { key: 'clip', label: 'Clip to extend', kind: 'video', targets: [{ node: '20', input: 'file' }], default: '' }
+  ]
+  r.graph['9'].inputs.width = 1024
+  r.graph['9'].inputs.height = 1024
+  r.graph['9'].inputs.length = 141
+  return r
+}
+
+export function makeExtendSettings(clip: string, over: Partial<JobSettings> = {}): JobSettings {
+  return makeSettings({
+    recipeId: 'test-extend',
+    variantId: 'rtx50',
+    values: { prompt: 'she keeps walking', seed: 5, width: 1024, height: 1024, length: 141, clip },
+    ...over
+  })
+}
+
 export function makeVideoSettings(over: Partial<JobSettings> = {}): JobSettings {
   return makeSettings({ recipeId: 'test-video', variantId: 'rtx50', values: { prompt: 'a gull over the sea', seed: 5, width: 1024, height: 1024, length: 124 }, ...over })
 }
@@ -134,7 +166,8 @@ export function createFakeRecipes(): FakeRecipeService {
   const edit = makeEditRecipe()
   const upscale = makeUpscaleRecipe()
   const video = makeVideoRecipe()
-  const all = [recipe, edit, upscale, video]
+  const extend = makeExtendRecipe()
+  const all = [recipe, edit, upscale, video, extend]
   const svc: FakeRecipeService = {
     buildCalls: [],
     list: () => all,
@@ -150,6 +183,11 @@ export function createFakeRecipes(): FakeRecipeService {
       if (r === edit) {
         graph['20'].inputs.image = `rulz-studio/${String(settings.values.image).slice(6)}.png`
         graph['21'].inputs.image = `rulz-studio/${String(settings.values.mask).slice(6)}.png`
+      }
+      if (r === extend) {
+        graph['20'].inputs.file = clipUploadName(String(settings.values.clip))
+        graph['32'].inputs.width = Number(settings.values.width)
+        graph['32'].inputs.height = Number(settings.values.height)
       }
       if (r === upscale) graph['20'].inputs.image = `rulz-studio/${String(settings.values.image).slice(6)}.png`
       graph['1'].inputs.unet_name = settings.models.diffusion
@@ -172,6 +210,9 @@ export function createFakeRecipes(): FakeRecipeService {
 /** An in-memory InputStore (M3): add() keeps bytes by their sha256; `drop` forgets a file (deleted from disk). */
 export interface FakeInputStore extends InputStore {
   files: Map<InputRef, Uint8Array>
+  /** Stored clips (M3 extension): putClip() keeps the bytes under 'clip:<sha256>' with the facts given. */
+  clips: Map<string, ClipInfo>
+  putClip(bytes: Uint8Array, facts: { width: number; height: number; frames: number; joins?: number[] }): string
   reads: InputRef[]
   /** read() waits for this before it answers. */
   readGate?: Promise<void>
@@ -181,8 +222,10 @@ export interface FakeInputStore extends InputStore {
 export function createFakeInputs(): FakeInputStore {
   const files = new Map<InputRef, Uint8Array>()
   const kinds = new Map<InputRef, InputInfo['kind']>()
+  const clips = new Map<string, ClipInfo>()
   const store: FakeInputStore = {
     files,
+    clips,
     reads: [],
     async add(png, kind) {
       const ref = `input:${createHash('sha256').update(png).digest('hex')}`
@@ -193,9 +236,22 @@ export function createFakeInputs(): FakeInputStore {
     async addFile() {
       throw new Error('not in the fake')
     },
+    async addClip() {
+      throw new Error('not in the fake: put the clip in with putClip()')
+    },
+    clipInfo(ref) {
+      const c = clips.get(ref)
+      return c && files.has(ref) ? { ...c, joins: [...c.joins], bytes: (files.get(ref) as Uint8Array).length } : null
+    },
+    putClip(bytes, facts) {
+      const ref = `clip:${createHash('sha256').update(bytes).digest('hex')}`
+      files.set(ref, bytes)
+      clips.set(ref, { ref, width: facts.width, height: facts.height, frames: facts.frames, joins: facts.joins ?? [], bytes: bytes.length })
+      return ref
+    },
     info(ref) {
       const b = files.get(ref)
-      return b ? { ref, kind: kinds.get(ref) ?? 'image', width: 64, height: 48, bytes: b.length } : null
+      return b && !ref.startsWith('clip:') ? { ref, kind: kinds.get(ref) ?? 'image', width: 64, height: 48, bytes: b.length } : null
     },
     path: () => null,
     async read(ref) {

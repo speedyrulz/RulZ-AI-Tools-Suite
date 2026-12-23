@@ -4,6 +4,7 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { forgetBlocks, setBlockOpen } from './blockOpen'
 import { VIEW_KEY } from './guideModel'
 import { TrainPage } from './TrainPage'
 import { draftStore, forgetFetched } from './trainData'
@@ -78,6 +79,7 @@ async function mount(path: string, d: Draft, ready: string): Promise<void> {
 }
 
 beforeEach(() => {
+  forgetBlocks()
   forgetFetched()
   helperStore.reset()
   posts = []
@@ -116,6 +118,7 @@ describe('the helpers on the Train page', () => {
 
   it('the face preview sits after the face model, and a preset select under the face probe prompt', async () => {
     localStorage.setItem(VIEW_KEY, 'all')
+    setBlockOpen('references/face-scoring', true) // (the face model is in a folded block of its card)
     await mount('/app/train/likeness?open=references,probes', draft(true), '[data-key="face_model"]')
     await until(() => document.querySelector('[data-helper="faces"]') != null, 'the faces button')
     expect(q('[data-key="face_model"]').nextElementSibling).toBe(q('[data-helper="faces"]'))

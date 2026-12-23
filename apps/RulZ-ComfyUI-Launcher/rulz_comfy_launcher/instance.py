@@ -461,18 +461,25 @@ class InstanceManager(QObject):
         return self._start_now(profile, catalog, stop_timeout)
 
     def _start_now(self, profile: Profile, catalog: Catalog, stop_timeout: int = 10) -> bool:
-        detached = bool(profile.keep_running)
+        windows = profile.is_windows
+        # "Keep running when the launcher closes" is for WSL only; a Windows server ends with the launcher.
+        detached = bool(profile.keep_running) and not windows
         inst = self._instances.get(profile.id)
-        if inst is not None and not inst.active and bool(getattr(inst, "detached", False)) != detached:
-            # The option was switched since the last run: the other kind of instance.
+        if inst is not None and not inst.active and (
+                bool(getattr(inst, "detached", False)) != detached
+                or bool(getattr(inst, "windows", False)) != windows):
+            # The option or the backend was switched since the last run: the other kind of instance.
             self._drop_instance(profile.id)
             inst = None
         if inst is None:
-            inst = self._make_instance(profile.id, detached)
+            inst = self._make_instance(profile.id, detached, windows)
         return inst.start(profile, catalog, stop_timeout)
 
-    def _make_instance(self, profile_id: str, detached: bool):
-        if detached:
+    def _make_instance(self, profile_id: str, detached: bool, windows: bool = False):
+        if windows:
+            from .wininstance import WindowsInstance
+            inst = WindowsInstance(profile_id, self._job, self)
+        elif detached:
             from .detached import DetachedInstance
             inst = DetachedInstance(profile_id, self._job, self._records, self._log_lines, self)
             inst.gone.connect(self.detached_gone)
@@ -483,6 +490,13 @@ class InstanceManager(QObject):
         inst.ready.connect(self.ready)
         self._instances[profile_id] = inst
         return inst
+
+    def forget(self, profile_id: str) -> None:
+        """Let go of what is kept for a configuration that was deleted. Nothing happens while it is busy."""
+        if self.is_busy(profile_id):
+            return
+        self._drop_instance(profile_id)
+        self._auto_times.pop(profile_id, None)
 
     def _drop_instance(self, profile_id: str) -> None:
         """Forget an instance that is not active. Its signals are disconnected at once; the object itself

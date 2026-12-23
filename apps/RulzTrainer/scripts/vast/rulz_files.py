@@ -23,6 +23,7 @@ import os
 import posixpath
 import re
 import shlex
+import subprocess
 import sys
 import threading
 import time
@@ -41,12 +42,14 @@ PIECE = 64 * 1024 * 1024  # bytes per ssh piece
 LARGE = 64 * 1024 * 1024  # files of this size or more of a folder go one by one
 SENT = "models/sent"
 BUCKET_PREFIX = "rulz-trainer"
+FIRST_POLL = 0.5  # seconds before the first look at a download on the instance, doubled each time up to `poll`
 MAX_FAILURES = 10  # consecutive dropped connections before a transfer gives up
 PUT_TIMEOUT = 3600  # seconds one 64 MB piece may take
 BATCH_FILES = 20  # small files per staged send: its shell command must stay short (ssh cuts one at ~8190 characters)
 BATCH_BYTES = 64 * 1024 * 1024
 BUCKET_BATCH_FILES = 16
 HASH_BLOCK = 8 * 1024 * 1024
+CACHE_EVERY = 5.0  # seconds between writes of filehash.json while a folder is hashed
 HOST_SUFFIXES = (".huggingface.co", ".hf.co")  # and huggingface.co itself: the hosts a signed address may name
 # Civitai's download bucket (Cloudflare R2), https only: where a Civitai model link's signed address points
 # (rulztrainer.modellink.R2_HOST; the same pattern is in rulz_agent's FETCH_PROGRAM)
@@ -126,8 +129,16 @@ def _check(cancel) -> None:
         raise Cancelled()
 
 
-def digest(path, *, home=None, progress=None, cancel=None) -> str:
-    """sha256 of a file, cached in filehash.json by (path, size, mtime_ns). progress(bytes done, size)."""
+def _keep_digests(cache: Path, rows: dict) -> None:
+    """Add rows to filehash.json."""
+    with _cache_lock:
+        _write_cache(cache, {**_read_cache(cache), **rows})
+
+
+def digest(path, *, home=None, progress=None, cancel=None, known: dict | None = None,
+           fresh: dict | None = None) -> str:
+    """sha256 of a file, cached in filehash.json by (path, size, mtime_ns). progress(bytes done, size). For many files
+    (tree_digest): known is filehash.json as read once, and a new row goes into fresh, which the caller writes."""
     p = Path(path)
     try:
         st = p.stat()
@@ -135,8 +146,10 @@ def digest(path, *, home=None, progress=None, cancel=None) -> str:
         raise FilesError(f"Cannot read {p.name}: {e.strerror or e}", "local") from e
     key = str(p.resolve())
     cache = cache_path(home)
-    with _cache_lock:
-        hit = _read_cache(cache).get(key)
+    if known is None:
+        with _cache_lock:
+            known = _read_cache(cache)
+    hit = known.get(key)
     if isinstance(hit, dict) and hit.get("size") == st.st_size and hit.get("mtime_ns") == st.st_mtime_ns \
             and re.fullmatch(r"[0-9a-f]{64}", str(hit.get("sha256"))):
         if progress:
@@ -159,10 +172,11 @@ def digest(path, *, home=None, progress=None, cancel=None) -> str:
     if done != st.st_size or p.stat().st_mtime_ns != st.st_mtime_ns:
         raise FilesError(f"{p.name} changed while it was read.", "local")
     result = h.hexdigest()
-    with _cache_lock:
-        data = _read_cache(cache)
-        data[key] = {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "sha256": result}
-        _write_cache(cache, data)
+    row = {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "sha256": result}
+    if fresh is None:
+        _keep_digests(cache, {key: row})
+    else:
+        fresh[key] = row
     return result
 
 
@@ -189,11 +203,21 @@ def tree_digest(path, *, home=None, progress=None, cancel=None) -> tuple[str, li
     files = tree_files(path)
     total, base = sum(f["size"] for f in files), 0
     lines = []
-    for f in files:
-        f["sha256"] = digest(f["path"], home=home, cancel=cancel,
-                             progress=(lambda d, t, b=base: progress(b + d, total)) if progress else None)
-        base += f["size"]
-        lines.append(f"{f['rel']}\t{f['size']}\t{f['sha256']}")
+    cache, fresh, kept = cache_path(home), {}, time.monotonic()
+    with _cache_lock:
+        known = _read_cache(cache)
+    try:
+        for f in files:
+            f["sha256"] = digest(f["path"], home=home, cancel=cancel, known=known, fresh=fresh,
+                                 progress=(lambda d, t, b=base: progress(b + d, total)) if progress else None)
+            base += f["size"]
+            lines.append(f"{f['rel']}\t{f['size']}\t{f['sha256']}")
+            if fresh and time.monotonic() - kept >= CACHE_EVERY:
+                _keep_digests(cache, fresh)
+                fresh, kept = {}, time.monotonic()
+    finally:  # (a cancel or an unreadable file too: what was hashed is not hashed again)
+        if fresh:
+            _keep_digests(cache, fresh)
     return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest(), files
 
 
@@ -225,11 +249,13 @@ def put_command(dest: str, offset: int) -> str:
             f"[ \"$(stat -c %s \"$P\")\" = {int(offset)} ] && cat >> \"$P\"; }}")
 
 
-def agent_call(remote, *args: str, config: bytes | None = None) -> tuple[int, dict | list | None]:
+def agent_call(remote, *args: str, config: bytes | None = None, timeout=None) -> tuple[int, dict | list | None]:
     """The agent's command: (exit status, its JSON answer). A dropped or hung ssh and an answer that is no JSON are
     _Transient; a refusal ("[refused] ...") is a FilesError. A command that failed but said something in JSON (a
-    checksum mismatch) is returned with its status."""
-    done = remote.agent(*args, config=config)
+    checksum mismatch) is returned with its status. timeout (seconds): for a command rulz_remote.SHORT_COMMANDS does
+    not name (None: Remote.agent's own rule)."""
+    done = remote.agent(*args, config=config) if timeout is None else remote.agent(*args, config=config,
+                                                                                    timeout=timeout)
     code = done.returncode
     out = (done.stdout or b"").decode("utf-8", "replace").strip()
     err = (done.stderr or b"").decode("utf-8", "replace").strip()
@@ -267,12 +293,12 @@ class _Retry:
     def ok(self) -> None:
         self.failures = 0
 
-    def ask(self, remote, *args: str, config: bytes | None = None):
+    def ask(self, remote, *args: str, config: bytes | None = None, timeout=None):
         """agent_call until it gets through (an answer does not clear the count: the caller's ok() does)."""
         while True:
             _check(self.cancel)
             try:
-                result = agent_call(remote, *args, config=config)
+                result = agent_call(remote, *args, config=config, timeout=timeout)
             except _Transient as e:
                 self.failed(str(e))
                 continue
@@ -711,6 +737,7 @@ def fetch_signed(remote, address, dest: str, size: int, sha256: str, *, progress
         config = json.dumps({"url": address(), "size": size, "sha256": sha256}).encode("utf-8")
         _, state = retry.ask(remote, "file-fetch", dest, config=config)
         config = b""
+        pause = min(poll, FIRST_POLL)
         while True:
             if state.get("state") == "done":
                 if progress:
@@ -720,9 +747,11 @@ def fetch_signed(remote, address, dest: str, size: int, sha256: str, *, progress
                 break  # a fresh address, and the ranges already there are kept
             if state.get("state") == "failed":
                 raise FilesError(scrub(state.get("error") or "The download on the instance failed."), "remote")
+            retry.ok()  # a good answer: the next drops count from nothing again
             if progress:
                 progress(int(state.get("done") or 0), size)
-            sleep(poll)
+            sleep(pause)
+            pause = min(poll, pause * 2)
             _check(cancel)
             _, state = retry.ask(remote, "fetch-state", dest)
     raise FilesError("The download kept expiring: try again.", "expired")
@@ -896,6 +925,7 @@ def unzip_on_instance(remote, zip_rel: str, name: str, mark: str, password: str 
                     raise FilesError(scrub(state.get("error") or "Unpacking the zip on the instance failed."), kind)
                 if st in ("interrupted", "none"):
                     break
+                retry.ok()  # a good answer: the next drops count from nothing again
                 said = scrub(state.get("note") or "")[:300] if isinstance(state.get("note"), str) else ""
                 if note and said != told:
                     told = said
@@ -945,3 +975,251 @@ def fetch_tree_from_bucket(remote, upload: dict, dest: str, *, token: str | None
     if progress:
         progress(total, total)
     return {"dest": dest, "size": total, "sha256": upload["sha256"]}
+
+
+# ---------------------------------------------------------------- saved dataset caches (contract section 13)
+
+SHORT = rr.SHORT_CALL_TIMEOUT  # cache-pack (only starts its child), cache-pack-state, cache-state: quick answers
+PLACE_TIMEOUT = 1800  # cache-place hashes the dataset's pictures in the call (tens of seconds for GBs)
+PACK_REL = re.compile(r"output/_cachepack/[A-Za-z0-9][A-Za-z0-9 _.-]{0,120}\.rulzcache\.zip")
+PULL_BLOCK = 1024 * 1024
+
+
+def _hfzip():
+    """rulztrainer.hfzip (the app's own folder on the path, as _link_signed)."""
+    app = str(HERE.parents[1])
+    if app not in sys.path:
+        sys.path.insert(0, app)
+    from rulztrainer import hfzip
+    return hfzip
+
+
+def _pack_done(state: dict) -> dict:
+    """cache-pack-state's done answer, checked: the pack's place (output/_cachepack/<file>.rulzcache.zip, nothing
+    else), its size and sha256. A hostile or broken instance cannot name another file."""
+    rel, size, sha = state.get("path"), state.get("bytes"), state.get("sha256")
+    if (not isinstance(rel, str) or not PACK_REL.fullmatch(rel) or isinstance(size, bool) or not isinstance(size, int)
+            or size <= 0 or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha)):
+        raise FilesError("The instance's answer about the packed cache is not one this computer can use.", "remote")
+    return state
+
+
+def pack_on_instance(remote, name: str, password: str | None, *, progress=None, cancel=None, sleep=time.sleep,
+                     poll: float = 5.0, restarts: int = 2) -> dict:
+    """The instance packs datasets/<name>/.rulz_cache into output/_cachepack/<name>.rulzcache.zip (`cache-pack`,
+    detached, the password in the sent config on ssh stdin: never on a command line or on disk) and
+    `cache-pack-state` is polled. A pack that was interrupted is started again (at most `restarts` times).
+    progress(bytes, total). Returns the done state ({"path", "bytes", "sha256", ...}, checked). FilesError: kind
+    "empty" (no cache there: nothing to save), "remote" (it failed there, or an answer that is not one), "ssh",
+    "cancelled". The password is dropped here once it was handed over."""
+    retry = _Retry(sleep, cancel)
+    try:
+        for _ in range(restarts + 1):
+            config = json.dumps({"password": password or ""}).encode("utf-8")
+            _, state = retry.ask(remote, "cache-pack", "--name", name, config=config, timeout=SHORT)
+            config = b""
+            while True:
+                state = _answer(state, "cache-pack")
+                st = state.get("state")
+                if st == "done":
+                    password = None
+                    done = _pack_done(state)
+                    if progress:
+                        progress(done["bytes"], done["bytes"])
+                    return done
+                if st == "failed":
+                    password = None
+                    kind = "empty" if state.get("kind") == "empty" else "remote"
+                    raise FilesError(scrub(state.get("error") or "Packing the cache on the instance failed."), kind)
+                if st in ("interrupted", "none"):
+                    break
+                retry.ok()  # a good answer: the next drops count from nothing again
+                if progress:
+                    progress(int(state.get("done") or 0), int(state.get("size") or 0))
+                sleep(poll)
+                _check(cancel)
+                _, state = retry.ask(remote, "cache-pack-state", "--name", name, timeout=SHORT)
+        raise FilesError("Packing the cache on the instance kept stopping.", "remote")
+    finally:
+        password = None
+
+
+def pull_pack(remote, rel: str, dest_dir, *, size: int, sha256: str, progress=None, cancel=None,
+              popen=subprocess.Popen, watch_every: float = 1.0) -> Path:
+    """Copy the instance's packed cache (rel: output/_cachepack/<file>.rulzcache.zip, as cache-pack-state named it)
+    into dest_dir: one `cat` over ssh into <file>.part, then size and sha256 checked and the part renamed. Unlike
+    rulz_remote.fetch the ssh process is this function's own, so a cancel (cancel() looked at every `watch_every`
+    seconds, also while the stream hangs) kills it at once: a hung copy never keeps the instance running. More bytes
+    than `size` stop it too. FilesError: kind "ssh" (the copy broke), "checksum", "remote" (a bad name), "cancelled"."""
+    if not isinstance(rel, str) or not PACK_REL.fullmatch(rel):
+        raise FilesError("Not the place of a packed cache.", "remote")
+    sha256 = str(sha256).lower()
+    dest_dir = Path(dest_dir)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    final = dest_dir / posixpath.basename(rel)
+    part = final.with_name(final.name + ".part")
+    proc = popen(remote.command(f"cat -- {shlex.quote(rel)}"), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                 stderr=subprocess.DEVNULL)
+    stop, killed = threading.Event(), []
+
+    def watch():
+        while not stop.wait(watch_every):
+            if cancel is not None and cancel():
+                killed.append(True)
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+                return
+
+    threading.Thread(target=watch, daemon=True, name="rulz-pull-pack").start()
+    digest_, got = hashlib.sha256(), 0
+    try:
+        with open(part, "wb") as f:
+            while True:
+                block = proc.stdout.read(PULL_BLOCK)
+                if not block:
+                    break
+                got += len(block)
+                if got > size:
+                    proc.kill()
+                    raise FilesError("The instance sent more of the packed cache than it said it has.", "remote")
+                digest_.update(block)
+                f.write(block)
+                if progress:
+                    progress(got, size)
+        code = proc.wait()
+    except BaseException:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        proc.wait()
+        _unlink(part)
+        raise
+    finally:
+        stop.set()
+        try:
+            proc.stdout.close()
+        except OSError:
+            pass
+    if killed:
+        _unlink(part)
+        raise Cancelled()
+    if code != 0 or got != size:
+        _unlink(part)
+        raise FilesError(f"Copying the packed cache from the instance broke ({got} of {size} bytes).", "ssh")
+    if digest_.hexdigest() != sha256:
+        _unlink(part)
+        raise FilesError("The packed cache arrived changed (checksum differs).", "checksum")
+    os.replace(part, final)
+    return final
+
+
+def _unlink(path: Path) -> None:
+    try:
+        Path(path).unlink()
+    except OSError:
+        pass
+
+
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(HASH_BLOCK), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+CHECK_TRIES = 3  # reads of the uploaded pack's HEAD before upload_pack gives up (Hugging Face may lag a moment)
+CHECK_PAUSE = 5.0  # seconds between them
+
+
+def upload_pack(source: dict, local_zip, *, api=None, progress=None, name: str | None = None, check=None,
+                sleep=time.sleep) -> dict:
+    """Upload a packed cache into the dataset source's own repository (source: {repo_type, repo_id, path, ...}), at
+    hfzip.cache_path_for(source), on hfzip.CACHE_REVISION (the default branch), with huggingface_hub's
+    HfApi.upload_file and this PC's token (never printed). Then the same HEAD as hfzip.check_remote, at the commit
+    made, gives what is recorded: {"path", "sha256", "size", "commit"}; a file there that is not the one sent is
+    refused. That read is tried CHECK_TRIES times, CHECK_PAUSE seconds apart. progress(bytes, total). FilesError kind
+    "hf" (with a scrubbed message)."""
+    hfzip = _hfzip()
+    local_zip = Path(local_zip)
+    path_in_repo = hfzip.cache_path_for(source)
+    size, sha = local_zip.stat().st_size, _file_sha256(local_zip)
+    token = hf_token()
+    if api is None:
+        try:
+            from huggingface_hub import HfApi
+        except ImportError as e:
+            raise FilesError("Saving a dataset cache needs huggingface_hub: pip install -U huggingface_hub",
+                             "hf") from e
+        api = HfApi(token=token)
+    label = name or posixpath.basename(str(source.get("path") or "")) or "a dataset"
+    if progress:
+        progress(0, size)
+    try:
+        commit = api.upload_file(path_or_fileobj=str(local_zip), path_in_repo=path_in_repo,
+                                 repo_id=source["repo_id"], repo_type=source["repo_type"],
+                                 revision=hfzip.CACHE_REVISION,
+                                 commit_message=f"RulZ AI Trainer: saved cache for {label}")
+    except Exception as e:  # noqa: BLE001  (huggingface_hub's errors: their text is scrubbed, the token never in it)
+        raise FilesError(f"Hugging Face did not take the saved cache ({type(e).__name__}: {scrub(e)})", "hf") from None
+    oid = getattr(commit, "oid", None)
+    revision = oid if isinstance(oid, str) and re.fullmatch(r"[0-9a-f]{40}", oid) else hfzip.CACHE_REVISION
+    info = {"repo_type": source["repo_type"], "repo_id": source["repo_id"], "path": path_in_repo,
+            "revision": revision}
+    try:
+        for attempt in range(CHECK_TRIES):
+            if attempt:
+                sleep(CHECK_PAUSE)
+            try:
+                head = (check or hfzip.check_remote)(info, token)
+            except ValueError as e:
+                problem = f"The saved cache could not be checked on Hugging Face: {scrub(e)}"
+                continue
+            if head.get("sha256") == sha and head.get("size") == size:
+                break
+            problem = "The saved cache on Hugging Face is not the one sent."
+        else:
+            raise FilesError(problem, "hf")
+    finally:
+        token = None
+    if progress:
+        progress(size, size)
+    return {"path": path_in_repo, "sha256": sha, "size": size, "commit": head["commit"]}
+
+
+def place_cache(remote, name: str, pack: str, *, cancel=None, sleep=time.sleep, timeout: float = PLACE_TIMEOUT,
+                tries: int = 2) -> dict:
+    """`cache-place --name <dataset folder> --pack <unpacked pack folder>` (both in datasets/): the pack's cache goes
+    into the dataset's .rulz_cache, its pictures' times put back. It hashes pictures in the call, so it has its own
+    timeout and is asked at most `tries` times (it can be repeated: a second call answers the record already there).
+    Returns the instance's record. FilesError: kind "remote" (refused, or failed there), "ssh", "cancelled"."""
+    for attempt in range(tries):
+        _check(cancel)
+        try:
+            code, data = agent_call(remote, "cache-place", "--name", name, "--pack", pack, timeout=timeout)
+            break
+        except _Transient as e:
+            if attempt + 1 >= tries:
+                raise FilesError(f"The instance could not be reached ({e}).", "ssh") from None
+            sleep(5)
+    data = _answer(data, "cache-place")
+    if code != 0:
+        raise FilesError(scrub(data.get("error") or "Putting the saved cache in place failed."), "remote")
+    return data
+
+
+def cache_state(remote, name: str, *, cancel=None, sleep=time.sleep) -> dict:
+    """`cache-state` of datasets/<name>: {"mark" (of the pack last placed, or ""), "listing" (a digest of what a pack
+    would take now), "placed_listing" (the listing right after that pack was placed)}, every value a text ("" when the
+    instance did not say)."""
+    _, data = _Retry(sleep, cancel).ask(remote, "cache-state", "--name", name, timeout=SHORT)
+    data = _answer(data, "cache-state")
+    return {k: data[k] if isinstance(data.get(k), str) else "" for k in ("mark", "listing", "placed_listing")}
+
+
+def cache_mark(remote, name: str, *, cancel=None, sleep=time.sleep) -> str:
+    """The mark of the cache last put in place in datasets/<name> (`cache-state`; "" when none)."""
+    return cache_state(remote, name, cancel=cancel, sleep=sleep)["mark"]

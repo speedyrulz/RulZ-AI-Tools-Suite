@@ -126,8 +126,7 @@ def all_faults(st) -> tuple[dict, list]:
              ("foreign", lambda: kw.pop("sample_model_path")),
              ("link", lambda: kw.pop("transformer_link")),
              ("model file", lambda: kw.pop("transformer_file")),
-             ("turbo", lambda: kw.pop("turbo_lora")),
-             ("name", lambda: kw.update(job_name="run_2"))]
+             ("turbo", lambda: kw.pop("turbo_lora"))]
     st.update(running=True, live_test="t1", hf="hf zip not here")
     return kw, fixes
 
@@ -147,12 +146,7 @@ START_TEXTS = [
     "transformer_file not found: '<tmp>/no_model.safetensors'",
     "Not started: turbo_lora: <tmp>/no_turbo.safetensors not found. Pick the file again, or set Turbo LoRA to auto or "
     "none.",
-    "Not started: Job name 'run' already has an earlier run's files in <tmp>/output/run (LoRAs, training states, "
-    "samples or probes), and a new run there would mix with them or write over them. Give this run another job name "
-    "('run_2' is free), or carry that run on from one of its state folders (Resume from training state). A run that "
-    "starts from one of its LoRA files, a seed soup and a probe noise check are runs of their own: they need their own "
-    "name too.",
-]
+]  # (the job name, whose folder holds an earlier run, was the last refusal until 4.140.0: the run is numbered now)
 
 
 def test_start_refuses_in_its_order_with_its_texts_and_writes_nothing(ui):
@@ -168,8 +162,14 @@ def test_start_refuses_in_its_order_with_its_texts_and_writes_nothing(ui):
         fix()
     assert seen == START_TEXTS
     assert st["started"] == [] and tree(st["tmp"] / "output") == before  # (nothing written or removed)
-    msg = webui.start_training(config(st, **{"name": "run", **kw}))
-    assert msg.startswith("Started job 'run_2' (pid 999999). Config saved to ") and len(st["started"]) == 1
+    earlier = tree(st["tmp"] / "output" / "run")
+    cfg = config(st, **{"name": "run", **kw})
+    msg = webui.start_training(cfg)
+    # the folder of 'run' holds an earlier run: the run takes the next free name, and the earlier run stays as it is
+    assert plain(msg, st) == ("Started job 'run_001' (pid 999999). Config saved to <tmp>/output/run_001/config.yaml It "
+                              "is named 'run_001' because 'run' already has an earlier run's files.")
+    assert len(st["started"]) == 1 and cfg.job_name == "run_001" and webui._job_dir == st["tmp"] / "output" / "run_001"
+    assert tree(st["tmp"] / "output" / "run") == earlier
     assert st["calls"][:3] == ["reattach", "running", "live_test"]
 
 
@@ -239,19 +239,25 @@ def test_a_taken_name_and_a_running_job_touch_nothing(ui):
     leftovers(job)
     saved_lora(job)
     before = tree(job)
-    assert webui.start_training(config(st)).startswith("Not started: Job name 'run' already has")
     st["running"] = True
+    assert webui.start_training(config(st)) == "A training job is already running."  # (no folder for run_001 either)
     assert webui.start_training(config(st, name="other")) == "A training job is already running."
     assert tree(job) == before and st["started"] == []
-    assert not (st["tmp"] / "output" / "other").exists()
+    assert sorted(p.name for p in (st["tmp"] / "output").iterdir()) == ["run"]
+    st["running"] = False
+    assert webui.start_training(config(st)).startswith("Started job 'run_001'")  # (numbered since 4.140.0)
+    assert tree(job) == before and len(st["started"]) == 1
 
 
 def test_a_name_waiting_in_the_queue_does_not_stop_a_start(ui):
-    """Classic Start does not refuse a job name a waiting run uses (the waiting names only shape the suggested free
-    name); its folder must be free of output, as for any start."""
+    """Classic Start does not refuse a job name a waiting run uses. Since 4.140.0 it does not start into that run's
+    folder either (it did): the waiting run keeps the name, the start takes the next free one."""
     st = ui
     webui.QUEUE.add(config(st).to_dict(), label="x")
-    assert webui.start_training(config(st)).startswith("Started job 'run'")
+    msg = webui.start_training(config(st))
+    assert msg.startswith("Started job 'run_001' ") and msg.endswith(
+        "It is named 'run_001' because 'run' is already running or queued.")
+    assert [e["job"] for e in webui.QUEUE.snapshot()["waiting"]] == ["run"]
 
 
 def test_out_of_memory_recovery_keeps_its_ledger_and_its_name(ui):
@@ -274,13 +280,7 @@ QUEUE_TEXTS = [
     "Resume folder <tmp>/no_state is not a saved training state (needs train_state.pt and lora.safetensors).",
     "Not queued: hf zip not here",
     "Not queued: Merge LoRA 1 (no_merge.safetensors): file not found: <tmp>/no_merge.safetensors",
-    "Job name 'run' is already running or queued; give this run another job name so it doesn't overwrite that one's "
-    "folder ('run_3' is free).",
-    "Job name 'run' already has an earlier run's files in <tmp>/output/run (LoRAs, training states, samples or "
-    "probes), and a new run there would mix with them or write over them. Give this run another job name ('run_3' is "
-    "free), or carry that run on from one of its state folders (Resume from training state). A run that starts from "
-    "one of its LoRA files, a seed soup and a probe noise check are runs of their own: they need their own name too.",
-]
+]  # (then the job name, in use or with an earlier run's files, until 4.140.0: the run is numbered now)
 
 
 def test_queue_refuses_in_its_order_with_its_texts_and_adds_nothing(ui):
@@ -291,27 +291,41 @@ def test_queue_refuses_in_its_order_with_its_texts_and_adds_nothing(ui):
               dataset_dir=str(tmp / "no_data"), transformer_file=str(tmp / "no_model.safetensors"),
               model_source="files")
     st.update(hf="hf zip not here")
-    webui.QUEUE.add(config(st, name="run_2").to_dict(), label="waiting")  # (a waiting name: skipped by the suggestion)
+    webui.QUEUE.add(config(st, name="run_001").to_dict(), label="waiting")  # (a waiting name: the new name skips it)
     st["running"] = True
     webui._job_dir = tmp / "output" / "run"  # the running job's folder: its name is taken
     seen = []
-    fixes = [lambda: kw.pop("resume_state"), lambda: st.update(hf=None), lambda: kw.pop("merge_loras"),
-             lambda: (st.update(running=False), saved_lora(tmp / "output" / "run")),
-             lambda: None]
+    fixes = [lambda: kw.pop("resume_state"), lambda: st.update(hf=None), lambda: kw.pop("merge_loras")]
     for fix in fixes:
         st["calls"].clear()
-        ok, text = webui.queue_run(config(st, **kw))
-        assert not ok
+        one = config(st, **kw)
+        ok, text = webui.queue_run(one)
+        assert not ok and one.job_name == "run"  # (a refused run keeps the name it came with)
         seen.append(plain(text, st))
         fix()
     assert seen == QUEUE_TEXTS, seen
-    assert [e["job"] for e in webui.QUEUE.snapshot()["waiting"]] == ["run_2"]
+    assert [e["job"] for e in webui.QUEUE.snapshot()["waiting"]] == ["run_001"]
+    # the name the running job uses: queued under the next free one (refused until 4.140.0)
+    ok, text = webui.queue_run(config(st, **kw))
+    assert ok and text == ("Queued 'run_002' (#2): it starts when the runs before it are done. It is named 'run_002' "
+                           "because 'run' is already running or queued.")
+    # a name whose folder holds an earlier run's files: the same
+    st.update(running=False)
+    saved_lora(tmp / "output" / "run")
+    earlier = tree(tmp / "output" / "run")
+    ok, text = webui.queue_run(config(st, **kw))
+    assert ok and text == ("Queued 'run_003': nothing is running, so it starts in a moment. It is named 'run_003' "
+                           "because 'run' already has an earlier run's files.")
+    assert [e["job"] for e in webui.QUEUE.snapshot()["waiting"]] == ["run_001", "run_002", "run_003"]
+    assert tree(tmp / "output" / "run") == earlier
     # the dataset, the model file: not checked now (they may come before the run starts)
-    ok, text = webui.queue_run(config(st, name="run_3", **kw))
-    assert ok and text == "Queued 'run_3': nothing is running, so it starts in a moment."
+    ok, text = webui.queue_run(config(st, name="free", **kw))
+    assert ok and text == "Queued 'free': nothing is running, so it starts in a moment."
     entry = webui.QUEUE.snapshot()["waiting"][-1]
-    cfg = config(st, name="run_3", **kw)
-    assert entry["config"] == cfg.to_dict() and entry["label"] == cfg.arch_name() and entry["job"] == "run_3"
+    cfg = config(st, name="free", **kw)
+    assert entry["config"] == cfg.to_dict() and entry["label"] == cfg.arch_name() and entry["job"] == "free"
+    numbered = webui.QUEUE.snapshot()["waiting"][-2]
+    assert numbered["config"]["job_name"] == "run_003" and numbered["job"] == "run_003"
 
 
 def test_queue_while_a_job_runs_names_its_place(ui):
@@ -323,7 +337,10 @@ def test_queue_while_a_job_runs_names_its_place(ui):
     ok, text = webui.queue_run(config(st, name="b"))
     assert ok and text == "Queued 'b' (#2): it starts when the runs before it are done."
     ok, text = webui.queue_run(config(st, name="A" if os.name == "nt" else "a"))
-    assert not ok and "already running or queued" in text
+    # a name in use (told apart as folders are: A is a on Windows) is numbered, not refused (since 4.140.0)
+    first = "A" if os.name == "nt" else "a"
+    assert ok and text == (f"Queued '{first}_001' (#3): it starts when the runs before it are done. It is named "
+                           f"'{first}_001' because '{first}' is already running or queued.")
     assert st["calls"][:1] == ["reattach"]
 
 
