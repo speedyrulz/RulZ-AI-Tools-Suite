@@ -37,6 +37,7 @@ static class WindowTests
         ClearAllDuringLoad(dir, files);
         SharpenWorkers(files);
         SharpenKeepsFinishedDecode(files);
+        SharpenInViewFirst(files);
         SwitchLooks(files);
         TypedNumbers(files);
         FitsAHugeGrid(files);
@@ -47,6 +48,7 @@ static class WindowTests
         PageSizeOnClose();
         ClearStopsReading(dir);
         LessRebuilding(files);
+        KeptHeaders(files);
         ThemeSwaps();
         StartingLook();
     }
@@ -438,6 +440,105 @@ static class WindowTests
             MainWindow.SharpenLoad = ImageLoader.Load;
             win?.Close();
         }
+    }
+
+    // The tiles in view are sharpened before the ones just outside it.
+    static void SharpenInViewFirst(List<string> files)
+    {
+        var order = new List<string>();
+        var win = ShowWindow();
+        try
+        {
+            var S = Get<GridSettings>(win, "S");
+            S.Columns = 1;
+            win.AddFiles(files);
+            PumpUntil(() => Get<int>(win, "loading") == 0, 20000);
+            var scroller = Get<ScrollViewer>(win, "scroller");
+            var timer = Get<DispatcherTimer>(win, "sharpenTimer");
+            Call(win, "SetZoom", 2.0, true);
+            win.UpdateLayout();
+            var layout = Get<GridLayout>(win, "layout");
+            scroller.ScrollToVerticalOffset((layout.RowY(4) - 10) * 2); // the fourth image ends just above the view
+            win.UpdateLayout();
+            Call(win, "RefreshSharpness");
+            PumpUntil(() => !Get<bool>(win, "sharpenBusy") && !timer.IsEnabled, 10000);
+            Get<Dictionary<ImageItem, BitmapSource>>(win, "sharp").Clear();
+            MainWindow.SharpenLoad = (path, orientation, width) =>
+            {
+                lock (order) order.Add(path);
+                return ImageLoader.Load(path, orientation, width);
+            };
+            Call(win, "RefreshSharpness");
+            PumpUntil(() => !Get<bool>(win, "sharpenBusy"), 10000);
+            var view = scroller.TransformToDescendant(Get<Canvas>(win, "canvas")).TransformBounds(new Rect(0, 0, scroller.ViewportWidth, scroller.ViewportHeight));
+            var items = Get<List<ImageItem>>(win, "items");
+            var seen = order.Select(p => layout.ImageRect(items.FindIndex(i => i.Path == p), 600, 400).IntersectsWith(view)).ToList();
+            Check(seen.Contains(true) && seen.Contains(false), "the view has tiles in it and tiles just outside it: " + string.Join(", ", seen));
+            Check(seen.SequenceEqual(seen.OrderByDescending(x => x)), "the tiles in view are sharpened first: " + string.Join(", ", seen));
+        }
+        finally
+        {
+            MainWindow.SharpenLoad = ImageLoader.Load;
+            win.Close();
+        }
+    }
+
+    // Row and column headers are kept by a rebuild, and end up as new ones would; so does the size shown for the saved image.
+    static void KeptHeaders(List<string> files)
+    {
+        var w = ShowWindow();
+        var S = Get<GridSettings>(w, "S");
+        var items = Get<List<ImageItem>>(w, "items");
+        var canvas = Get<Canvas>(w, "canvas");
+        items.AddRange(files.Select(ImageLoader.ReadInfo));
+        string State(MainWindow m) => string.Join("\n", Get<Canvas>(m, "canvas").Children.OfType<TextBlock>().Select(t => string.Join("|",
+            t.Text, t.ToolTip, t.Width, t.Height, Canvas.GetLeft(t), Canvas.GetTop(t), t.FontSize, t.FontStyle, t.Opacity, t.Foreground, t.TextAlignment)));
+        void Same(string what)
+        {
+            Call(w, "Rebuild");
+            // the same grid in a window that never had another one
+            var fresh = ShowWindow();
+            var F = Get<GridSettings>(fresh, "S");
+            foreach (var f in typeof(GridSettings).GetFields()) f.SetValue(F, f.GetValue(S));
+            Get<List<ImageItem>>(fresh, "items").AddRange(items);
+            Call(fresh, "Rebuild");
+            Check(State(w) == State(fresh), "the headers are right after " + what);
+            fresh.Close();
+            var saved = GridLayout.Compute(S.ForExport(items.Count), items);
+            string size = $"{Math.Round(saved.Width):N0} × {Math.Round(saved.Height):N0} px";
+            string info = Get<TextBlock>(w.CurrentLayout, "infoText").Text;
+            Check(info.EndsWith(size), $"and so is the saved size after {what} ({size}): {info}");
+            var kids = canvas.Children.Cast<UIElement>().Take(items.Count).ToList();
+            Check(kids.All(k => k is Image) && kids.SequenceEqual(Get<List<Image>>(w, "tileImages")), "and the pictures come first");
+        }
+        Same("the first rebuild");
+        var first = canvas.Children.OfType<TextBlock>().ToList();
+        Same("another rebuild");
+        Check(canvas.Children.OfType<TextBlock>().SequenceEqual(first), "a rebuild keeps the headers it has");
+        S.RowLabels = new List<string> { "one", "", "a much longer row label" };
+        Same("typing row labels");
+        S.Columns = 2;
+        Same("fewer columns, more rows");
+        S.ColLabels = new List<string> { "", "B" };
+        S.LabelFont = 41;
+        S.Background = Colors.Black;
+        Same("a column label, another size and colour");
+        S.Columns = 5;
+        S.Padding = 33;
+        Same("more columns, fewer rows");
+        S.RowLabels = new List<string> { "", "", "", "past the end" };
+        Same("a row label past the grid's end");
+        S.ShowColLabels = false;
+        Same("column labels off");
+        S.ShowRowLabels = false;
+        S.ShowColLabels = true;
+        items.RemoveRange(2, 3);
+        Same("row labels off and images removed");
+        S.ShowRowLabels = true;
+        S.ShowCaptions = false;
+        items.AddRange(files.Select(ImageLoader.ReadInfo));
+        Same("row labels back and images added");
+        w.Close();
     }
 
     // A number past the limit means the limit, not the digits typed before it went past ("250" used to leave 25).
