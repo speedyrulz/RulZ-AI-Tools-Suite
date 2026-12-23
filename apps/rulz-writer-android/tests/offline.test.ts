@@ -478,7 +478,7 @@ describe('the copy, and opening without the computer', () => {
   })
 
   it('without IndexedDB everything works with the computer, and nothing opens without it', async () => {
-    db = { get: async () => null, put: async () => false, delete: async () => undefined, list: async () => [], keys: async () => [], clear: async () => false, size: async () => 0 }
+    db = { get: async () => null, put: async () => false, delete: async () => undefined, map: async () => [], keys: async () => [], clear: async () => false, size: async () => 0 }
     app = await start()
     await connect()
     expect(await app.project.getState().open(F)).toBe(true)

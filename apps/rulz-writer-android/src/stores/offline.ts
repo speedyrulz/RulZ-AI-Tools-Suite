@@ -213,8 +213,7 @@ async function pass(): Promise<void> {
   if (!owner || !(await owner.ready) || !valid()) return
   const db = offlineDb()
   if (!knownFiles(computerId, folder)) {
-    const files = new Map<string, Known>()
-    for (const { value: c } of await db.list<FileCopy>(filesPrefix(computerId, folder))) files.set(c.path, knownOf(c))
+    const files = new Map(await db.map(filesPrefix(computerId, folder), (_key, c: FileCopy): [string, Known] => [c.path, knownOf(c)]))
     if (!valid()) return
     // (A file written while these were being read is newer; it is only read once more.)
     known = { key: projectId(computerId, folder), files }

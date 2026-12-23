@@ -5,7 +5,7 @@ import { errorMessage } from '../lib/format'
 import { loadPref, removePref, savePref } from '../lib/native'
 import { flatScenes, scenePath } from '../lib/outlineOps'
 import { link } from '../lib/remote'
-import { computerText, findMatches, planReplace, snippet, type ReplacePlan, type SearchOptions, type Snippet } from '../lib/search'
+import { computerText, findMatches, LazyList, packed, planReplace, snippet, type ReplacePlan, type SearchOptions, type Snippet } from '../lib/search'
 import { hasDraftFor, historyLocked, useScene } from './editor'
 import { currentComputer, linkedComputerId } from './link'
 import { useProject } from './project'
@@ -83,10 +83,7 @@ export interface SceneRef {
   sceneTitle: string
 }
 
-/**
- * One match. The sheet shows a few of each scene, and a search for a short word finds hundreds of thousands, so its
- * snippet is only made when it is asked for (from the text that was searched, which the places are of).
- */
+/** One match. Its snippet is only made when it is asked for (from the text that was searched, which the places are of). */
 export class Hit {
   constructor(
     private readonly text: string,
@@ -98,9 +95,12 @@ export class Hit {
   }
 }
 
+/** (Made out here: a function made inside a search would keep the text of every scene it read, for as long as the results.) */
+const hitList = (text: string, places: Uint32Array): LazyList<Hit> => new LazyList(places.length / 2, (i) => new Hit(text, places[i * 2], places[i * 2 + 1]))
+
 export interface SceneHits extends SceneRef {
   count: number
-  hits: Hit[]
+  hits: LazyList<Hit>
 }
 
 export interface SearchResult {
@@ -352,7 +352,10 @@ async function readScene(folder: string, path: string, useCache: boolean): Promi
   if (hit) return hit
   const v = versions.get(key) ?? 0
   const gen = linkGen
-  const file = await link.invoke('novel:readFile', folder, path)
+  const read = await link.invoke('novel:readFile', folder, path)
+  // The same text as the one kept: that one goes on, so a preview over the results of a search does not hold the book twice.
+  const kept = cache.get(key)
+  const file = kept && kept.text === read.text ? { ...read, text: kept.text } : read
   if ((versions.get(key) ?? 0) === v && gen === linkGen && !file.readOnly && file.hash !== '') cache.set(key, { hash: file.hash, text: file.text })
   return file
 }
@@ -986,7 +989,7 @@ export const useSearch = create<SearchStore>((set, get) => {
         const ms = findMatches(text, query, options)
         if (!ms.length) continue
         total += ms.length
-        scenes.push({ ...ref, count: ms.length, hits: ms.map((m) => new Hit(text, m.from, m.to)) })
+        scenes.push({ ...ref, count: ms.length, hits: hitList(text, packed(ms)) })
       }
       const order = new Map(refs.map((r, i) => [r.path, i]))
       unread.sort((x, y) => (order.get(x.ref.path) ?? 0) - (order.get(y.ref.path) ?? 0))
