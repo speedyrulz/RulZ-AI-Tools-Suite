@@ -634,7 +634,12 @@ static class TournamentTests
         using (var first = new SingleInstance(@"Local\" + name, name))
         {
             var seen = new List<string>();
-            first.Listen((paths, background) => { seen.Add(Path.GetFileName(paths[0]) + ":" + background); return true; });
+            // The copy starts to listen late (a busy PC): a launch goes on trying as long as that copy holds the lock.
+            new System.Threading.Thread(() =>
+            {
+                System.Threading.Thread.Sleep(1500);
+                first.Listen((paths, background) => { seen.Add(Path.GetFileName(paths[0]) + ":" + background); return true; });
+            }) { IsBackground = true }.Start();
             string old = Environment.GetEnvironmentVariable("RULZ_BACKGROUND");
             try
             {
