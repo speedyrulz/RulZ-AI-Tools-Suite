@@ -450,15 +450,17 @@ export interface FileIdentity {
   ino: bigint
   size: bigint
   mtimeNs: bigint
+  /** Moves with every write, also when a program puts the old modification time back. */
+  ctimeNs: bigint
 }
 
 export async function fileIdentity(path: string): Promise<FileIdentity | null> {
   const st = await fs.stat(path, { bigint: true }).catch(() => null)
-  return st?.isFile() ? { dev: st.dev, ino: st.ino, size: st.size, mtimeNs: st.mtimeNs } : null
+  return st?.isFile() ? { dev: st.dev, ino: st.ino, size: st.size, mtimeNs: st.mtimeNs, ctimeNs: st.ctimeNs } : null
 }
 
 export function sameIdentity(a: FileIdentity, b: FileIdentity): boolean {
-  return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeNs === b.mtimeNs
+  return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs
 }
 
 /**

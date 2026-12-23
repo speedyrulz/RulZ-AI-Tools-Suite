@@ -117,7 +117,7 @@ export function EngineCard({ compact = false }: { compact?: boolean }) {
       title="Engine"
       description={compact ? undefined : 'Quantizing runs on this PC with your ComfyUI Python. The first check looks at the bundled engine.'}
       actions={
-        <Button size="sm" disabled={probing} onClick={() => void runProbe()}>
+        <Button size="sm" disabled={probing} onClick={() => void runProbe(true)}>
           <RefreshCw size={14} className={probing ? 'animate-spin' : undefined} />
           Check again
         </Button>

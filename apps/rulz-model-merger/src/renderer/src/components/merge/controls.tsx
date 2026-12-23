@@ -150,6 +150,8 @@ export function ModelSelect({
                 onClick={() => pick(n)}
                 onMouseMove={() => active !== i && setActive(i)}
                 className={cn(
+                  // Rows out of sight are not laid out; 36px is the height of h-9, so change them together.
+                  '[contain-intrinsic-size:auto_36px] [content-visibility:auto]',
                   'flex h-9 w-full cursor-pointer items-center justify-between gap-2 rounded-md px-3 text-left hover:bg-hover',
                   i === active && 'bg-hover',
                   n === value && 'bg-accent-soft text-accent-text'
