@@ -50,6 +50,19 @@ if (-not $exe) {
 $env:CUDA_DEVICE_ORDER = "PCI_BUS_ID"
 $env:CUDA_VISIBLE_DEVICES = $Gpu
 
+# Two settings that only cost memory here (crawler_app\jobs.py sets the same). In the environment, not as flags: a
+# llama-server too old to know them ignores them. A value you set yourself is kept.
+# 1. VRAM: room for the pictures the service sends (at most MAX_EDGE px, one token per 32x32 px) instead of up to
+#    1472x1472 px (46 x 46 tokens). With a MAX_EDGE above 1440, llama-server's own limit stays. Restart it after
+#    raising MAX_EDGE, and set MAX_EDGE for this script too: it shrinks pictures bigger than this.
+#    With a LLAMA_ARG_IMAGE_MIN_TOKENS of yours it is left alone: the two together change how pictures are resized.
+$edge = 0
+if (-not [int]::TryParse($env:MAX_EDGE, [ref]$edge) -or $edge -lt 1) { $edge = 1024 }
+$side = [int][math]::Ceiling($edge / 32)
+if ($side -lt 46 -and -not $env:LLAMA_ARG_IMAGE_MAX_TOKENS -and -not $env:LLAMA_ARG_IMAGE_MIN_TOKENS) { $env:LLAMA_ARG_IMAGE_MAX_TOKENS = "$($side * $side)" }
+# 2. RAM: no copies of pictures already answered (llama-server keeps up to 8 GB of them; a slot still holds its last one).
+if (-not $env:LLAMA_ARG_CACHE_RAM) { $env:LLAMA_ARG_CACHE_RAM = "0" }
+
 Write-Host "llama-server: $exe"
 & $exe `
     -m (Join-Path $ModelDir $Model) `
