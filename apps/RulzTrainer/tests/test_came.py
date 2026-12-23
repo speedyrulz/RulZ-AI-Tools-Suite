@@ -99,7 +99,11 @@ def test_full_finetune_refuses_came():
 
 
 def test_a_batched_step_is_the_step_of_each_tensor_alone():
-    """Tensors of one shape step together (_step_batch): the same bits as one at a time, state included."""
+    """Tensors of one shape step together (_step_batch): the same maths as one at a time, state included. Only the last
+    digits may differ: a CPU or GPU may add up a stack's rows in another order than one tensor's (seen on an AMD CPU)."""
+    def same(x, y):
+        return float((x - y).norm()) <= 1e-5 * float(x.norm())
+
     shapes = [(4, 48), (48, 4), (4, 32), (48,), (2, 6, 6)] * 3 + [(5, 7)]
     torch.manual_seed(0)
     a = [torch.nn.Parameter(torch.randn(s) * 0.05) for s in shapes]
@@ -114,7 +118,7 @@ def test_a_batched_step_is_the_step_of_each_tensor_alone():
         alone.step()
         batched.step()
     for p, q in zip(a, b):
-        assert torch.equal(p, q)
+        assert same(p.detach(), q.detach())
         sp, sq = alone.state[p], batched.state[q]
         assert sp.keys() == sq.keys() and sp["step"] == sq["step"]
-        assert all(torch.equal(sp[n], sq[n]) for n in sp if n != "step")
+        assert all(same(sp[n], sq[n]) for n in sp if n != "step")
