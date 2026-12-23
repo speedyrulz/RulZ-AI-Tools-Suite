@@ -13,6 +13,7 @@ import re
 import shutil
 import tempfile
 import time
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -24,7 +25,7 @@ from ..jobs import Job
 from ..platform_utils import to_local_path
 from .common import (SIZE_FORMAT_JS, KeySelectTable, OnceGuard, await_dialog, browse_url, commit_fields, confirm,
                      delete_when_hidden, discard_dialog, fmt_ago, fmt_date, frame, name_error, notify_error, notify_ok,
-                     prompt, run_job)
+                     prompt, run_job, start_early)
 from .pickers import pick_local, pick_remote_folder
 from .repo_actions import delete_dialog, duplicate_dialog, rename_dialog, visibility_dialog
 from .vast_page import add_to_basket, send_dialog
@@ -585,23 +586,34 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                                                                ui.notify('Copied hf:// path'))) \
                 .props('flat round dense size=xs').tooltip('Copy hf:// path (works with the hf CLI and Python)')
 
-    def to_row(e: hub.Entry, virtual: bool = False) -> dict:
+    def to_row(e: hub.Entry, virtual: bool = False, modified: datetime | None = None) -> dict:
+        modified = e.modified or modified
         storage = ''
         if not e.is_dir and not is_bucket:
             storage = 'Xet' if e.xet_hash else ('LFS' if e.lfs else '')
         return {
             'path': e.path, 'name': e.name, 'is_dir': e.is_dir, 'size': e.size, 'icon': file_icon(e.name, e.is_dir),
-            'modified': fmt_date(e.modified), 'modified_ago': fmt_ago(e.modified),
+            'modified': fmt_date(modified), 'modified_ago': fmt_ago(modified),
             'uploaded': fmt_date(e.uploaded), 'uploaded_ago': fmt_ago(e.uploaded), 'storage': storage,
             'virtual': virtual, 'previewable': is_text_file(e.name) or _suffix(e.name) in IMAGE_EXT,
         }
 
+    early: dict = {}  # what was asked as soon as the page was made: name -> (what, when, task)
+
+    def ask_early(name: str, fn, *args) -> None:
+        early[name] = (args, time.monotonic(), start_early(fn, *args))
+
+    def asked(name: str, fn, *args):
+        """The answer asked for with the page, once, when it is for the same thing and fresh; else ask now."""
+        what, at, task = early.pop(name, (None, 0.0, None))
+        return task if task and what == args and time.monotonic() - at < 10 else run.io_bound(fn, *args)
+
     async def refresh() -> None:
         folder = state['folder']
         state['listing'] = ticket = state.get('listing', 0) + 1
-        table.props('loading')
+        table.set_loading(True)
         try:
-            entries = await run.io_bound(fs.list_dir, folder)
+            entries = await asked('entries', fs.list_dir, folder)
         except Exception as e:  # noqa: BLE001
             if state['listing'] != ticket:
                 return
@@ -610,14 +622,20 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             if not (missing and folder in state['virtual']):
                 notify_error(e)
                 if missing and folder:
-                    table.props(remove='loading')
+                    table.set_loading(False)
                     await navigate(folder.rsplit('/', 1)[0] if '/' in folder else '')
                     return
         if state['listing'] != ticket:
             # A newer listing was asked for meanwhile (a quick click into another folder): showing this older,
             # slower one would put folder A's files under folder B's breadcrumbs, and act on the wrong folder.
             return
-        table.props(remove='loading')
+        many = None
+        if len(entries) >= 1000:  # 50,000 rows take over half a second to make: not on the loop, every tab waits there
+            known = {} if is_bucket else state.setdefault('dates', {}).get((fs.revision, folder), {})
+            many = await run.io_bound(lambda: {e.path: to_row(e, modified=known.get(e.path)) for e in entries})
+            if state['listing'] != ticket:
+                return
+        table.set_loading(False)
         # A "new" folder the Hub has by now is a normal one: kept as new, it came back as a ghost once it was deleted.
         state['virtual'] -= {e.path for e in entries if e.is_dir}
         if entries:
@@ -630,7 +648,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             if e.modified is None and e.path in known:
                 e.modified = known[e.path]
         state['entries'], state['entries_folder'] = {e.path: e for e in entries}, folder
-        rows = [to_row(e) for e in entries]
+        rows = [many[e.path] for e in entries] if many is not None else [to_row(e) for e in entries]
         for v in sorted(state['virtual']):
             if posixpath.dirname(v) == folder:
                 if v not in state['entries']:
@@ -772,7 +790,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         # Several calls can overlap (the first load, then one after each change): only the newest one is shown.
         state['summary_ticket'] = ticket = state.get('summary_ticket', 0) + 1
         try:
-            s = await run.io_bound(hub.repo_summary, kind, repo_id)
+            s = await asked('summary', hub.repo_summary, kind, repo_id)
         except Exception as e:  # noqa: BLE001
             if state['summary_ticket'] == ticket:
                 notify_error(e)
@@ -805,7 +823,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
 
     async def load_branches() -> None:
         try:
-            names = await run.io_bound(fs.branches)
+            names = await asked('branches', fs.branches)
         except Exception:  # noqa: BLE001
             return
         current = fs.revision or 'main'
@@ -1626,7 +1644,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             if image:  # never saved from here, so nobody needs the commit it came from
                 data, parent_sha = await run.io_bound(fs.read_bytes, entry.path), None
             else:
-                data, parent_sha = await run.io_bound(_read_for_preview, fs, entry.path)
+                data, parent_sha = await run.io_bound(_read_for_preview, fs, entry.path, entry)
         except Exception as e:  # noqa: BLE001
             notify_error(e)
             return
@@ -1762,6 +1780,12 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
     # ======================================================================== initial load
     render_crumbs()
 
+    # Asked for now, not when the browser has drawn the page and connected: the answers are mostly there by then.
+    ask_early('entries', fs.list_dir, state['folder'])
+    ask_early('summary', hub.repo_summary, kind, repo_id)
+    if not is_bucket:
+        ask_early('branches', fs.branches)
+
     # Separate timers: each runs concurrently with its own UI context.
     ui.timer(0.01, refresh, once=True)
     ui.timer(0.01, load_summary, once=True)
@@ -1825,9 +1849,12 @@ def _pretty_json(text: str) -> str:
         return text
 
 
-def _read_for_preview(fs, path: str) -> tuple[bytes, str | None]:
+def _read_for_preview(fs, path: str, entry: hub.Entry | None = None) -> tuple[bytes, str | None]:
     """The file's bytes and, for a repo, the commit they came from (the sha is taken first: when the branch moves
-    meanwhile, the saved parent is older than the content and the Hub refuses the save, not overwrites)."""
+    meanwhile, the saved parent is older than the content and the Hub refuses the save, not overwrites). A small git file of
+    a repo comes with its commit in one answer."""
+    if entry is not None and hasattr(fs, 'read_with_sha') and (both := fs.read_with_sha(entry)):
+        return both
     sha = None
     if getattr(fs, 'kind', 'bucket') != 'bucket':
         try:
