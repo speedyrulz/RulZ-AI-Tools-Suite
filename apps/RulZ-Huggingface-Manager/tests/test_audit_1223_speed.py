@@ -157,6 +157,28 @@ def test_a_hub_that_keeps_refusing_is_not_asked_for_every_file(fake, monkeypatch
     assert f.refused <= 8 * 6 + 8
 
 
+def test_a_lost_connection_costs_only_that_file_a_second_request(fake, monkeypatch):
+    f = fake({'u/m': dict(SMALL)}, wait=0)
+    fs = hub.RepoFS('model', 'u/m')
+    plan = fs.plan_moves([(hub.Entry('c', True), 'd')])
+    monkeypatch.setattr('huggingface_hub.utils._http.close_session', lambda: pytest.fail('closed for every thread'))
+    session, once = hub.get_session(), []
+    real = session.send
+
+    def send(request, **k):
+        if request.url.path.endswith('07.txt') and not once:
+            once.append(1)
+            raise hub.httpx2.ConnectError('no route')
+        return real(request, **k)
+    monkeypatch.setattr(session, 'send', send)
+    f.cut = {'c/03.txt'}
+    fs.move(plan, 'Move')
+    assert once and not f.cut
+    done = f.committed()
+    assert done.pop(None) == sorted(SMALL) and done == {'d' + p[1:]: data for p, data in SMALL.items()}
+    assert sum('/resolve/' in r[1] for r in f.requests) == len(SMALL) + 1
+
+
 def test_a_small_file_replaced_by_a_big_one_is_not_read_whole(fake, monkeypatch):
     f = fake({'u/m': {'a.txt': b'small'}})
     fs = hub.RepoFS('model', 'u/m')
@@ -427,9 +449,37 @@ def test_a_passed_check_is_not_repeated_until_something_changes(monkeypatch, tmp
     extra.rename(tmp_path / 'gone')
     depcheck.main()
     assert len(runs) == 6
-    monkeypatch.setattr(sys, 'base_prefix', sys.prefix)  # not a virtual environment: always checked
+    packed = tmp_path / 'more.zip'
+    packed.write_bytes(b'1')
+    (site / 'broken').symlink_to(tmp_path / 'nowhere') if sys.platform != 'win32' else None
+    monkeypatch.setattr(sys, 'path', [*sys.path, str(packed)])
+    depcheck.main()
     depcheck.main()
     assert len(runs) == 7
+    packed.write_bytes(b'12')
+    depcheck.main()
+    assert len(runs) == 8
+    monkeypatch.setattr(sys, 'base_prefix', sys.prefix)  # not a virtual environment: always checked
+    depcheck.main()
+    assert len(runs) == 9
+
+
+def test_a_timer_does_not_join_a_call_older_than_a_kept_list(monkeypatch):
+    conn, gate, asked = vast.Conn(host='9.9.9.9', port=1), threading.Event(), threading.Event()
+
+    def call(self, cmd, timeout=0):
+        asked.set()
+        assert gate.wait(10)
+        return {'jobs': ['old']}
+    monkeypatch.setattr(vast.Remote, 'call', call)
+    slow = threading.Thread(target=vast.shared_jobs, args=(conn,))
+    slow.start()
+    assert asked.wait(10)
+    vast.keep_jobs(conn, time.monotonic(), ['new'])
+    threading.Timer(0.3, gate.set).start()
+    assert vast.shared_jobs(conn) == {'jobs': ['new']}
+    slow.join(10)
+    assert vast.shared_jobs(conn) == {'jobs': ['new']}
 
 
 def test_a_failed_check_is_not_remembered(monkeypatch):

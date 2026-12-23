@@ -612,6 +612,7 @@ def keep_jobs(conn: Conn, started: float, jobs: list) -> None:
                                         {'at': 0.0, 'start': 0.0, 'result': None, 'call': None})
         if started >= entry['start']:
             entry['start'], entry['at'], entry['result'] = started, time.monotonic(), {'jobs': copy.deepcopy(jobs)}
+            entry['call'] = None  # one still running asked earlier: no timer waits for its older list
 
 
 def reconnect(conn: Conn, key_changed: bool = False) -> Conn | None:

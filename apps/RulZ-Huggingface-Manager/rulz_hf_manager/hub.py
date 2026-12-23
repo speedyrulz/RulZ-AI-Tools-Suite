@@ -1150,24 +1150,32 @@ def _file_request(a: HfApi, kind: str, repo_id: str, path: str, revision: str | 
 def _git_file_content(a: HfApi, kind: str, repo_id: str, e: Any, revision: str | None, retries: int = 0,
                       stop: threading.Event | None = None) -> bytes | None:
     """A small git file's content, or None when it is not (or no longer) exactly the file ``e`` describes, or could not
-    be read: the caller then leaves the file to huggingface_hub, whose errors stay as they are. ``retries`` waits out
-    the Hub's rate limit, as huggingface_hub does for downloads. ``stop`` is set when a file could not be read, and
-    skips the rest: no further requests against a Hub that refuses them."""
-    if stop is not None and stop.is_set():
-        return None
-    data = bytearray()
-    try:
-        with http_stream_backoff('GET', max_retries=retries, **_file_request(a, kind, repo_id, e.path, revision)) as r:
-            hf_raise_for_status(r)
-            for part in r.iter_bytes():
-                data += part
-                if len(data) > e.size:  # replaced since it was listed, maybe by a model of many GB
-                    return None
-    except Exception:  # noqa: BLE001
-        if stop is not None:
-            stop.set()
-        return None
-    return bytes(data) if hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest() == e.blob_id else None
+    be read: the caller then leaves the file to huggingface_hub, whose errors stay as they are. ``retries`` is for a
+    busy Hub (its rate limit is waited out, as huggingface_hub does for downloads) and for a lost connection. ``stop``
+    is set when the Hub still refuses after that, and skips the rest: no more requests it would refuse too."""
+    request = _file_request(a, kind, repo_id, e.path, revision)
+    for left in range(retries, -1, -1):
+        if stop is not None and stop.is_set():
+            return None
+        data = bytearray()
+        try:
+            # Not for a lost connection: the helper would close the connections of every other thread and job.
+            with http_stream_backoff('GET', max_retries=retries, retry_on_exceptions=(), **request) as r:
+                hf_raise_for_status(r)
+                for part in r.iter_bytes():
+                    data += part
+                    if len(data) > e.size:  # replaced since it was listed, maybe by a model of many GB
+                        return None
+        except httpx2.TransportError:
+            if left:
+                time.sleep(0.5)
+            continue
+        except Exception as err:  # noqa: BLE001
+            if stop is not None and getattr(getattr(err, 'response', None), 'status_code', None) in (401, 403, 429):
+                stop.set()
+            return None
+        return bytes(data) if hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest() == e.blob_id else None
+    return None
 
 
 def copy_operations(a: HfApi, src: RemoteFS, plan: list[tuple[Any, str]], dest: RemoteFS,
