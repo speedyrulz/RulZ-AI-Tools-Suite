@@ -1626,6 +1626,16 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         finally:
             once.release(('preview', entry.path))
 
+    open_previews: set = set()  # what empties each preview that is open: a second one can open on top of the first
+
+    def release_with(dialog: ui.dialog, release) -> None:
+        """Empty a preview when it is closed, or when its tab is (see ``tab_closed``)."""
+        def let_go() -> None:
+            open_previews.discard(let_go)
+            release()
+        open_previews.add(let_go)
+        delete_when_hidden(dialog, release=let_go)
+
     async def preview_now(entry: hub.Entry) -> None:
         suffix = _suffix(entry.name)
         image = suffix in IMAGE_EXT
@@ -1655,6 +1665,8 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             return
         finally:
             n.dismiss()
+        if table.is_deleted:  # the tab was closed while the file loaded
+            return
 
         with ui.dialog() as dialog, \
                 ui.card().classes('rulz-card w-[1100px] max-w-[96vw] h-[85vh] p-0 gap-0 column no-wrap'):
@@ -1679,8 +1691,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                     .props('fit=contain').classes('w-full h-full')
             # Closing only hides a dialog: delete it after it has hidden, or every preview (an image is up to ~6.7 MB
             # of base64 text) stays in the tab until it closes.
-            state['release_preview'] = lambda: None if picture.is_deleted else picture.set_source('')
-            delete_when_hidden(dialog, release=state['release_preview'])
+            release_with(dialog, lambda: None if picture.is_deleted else picture.set_source(''))
             dialog.open()
             return
 
@@ -1694,6 +1705,8 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             await run.io_bound(_warm_markdown, markdown_text)
         # Indenting a few MB of JSON takes about a second: not on the event loop.
         shown = await run.io_bound(_pretty_json, content) if suffix == '.json' and not render_markdown else content
+        if dialog.is_deleted:  # the tab was closed meanwhile
+            return
 
         def show_view() -> None:
             body.clear()
@@ -1793,8 +1806,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         edit_btn.on_click(start_edit)
         save_btn.on_click(save)
         show_view()
-        state['release_preview'] = release
-        delete_when_hidden(dialog, release=release)
+        release_with(dialog, release)
         dialog.open()
 
     def tab_closed() -> None:
@@ -1806,7 +1818,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         state['dates'] = {}
         table.selected.clear()
         table.rows.clear()
-        if release := state.pop('release_preview', None):
+        for release in list(open_previews):
             release()
     ui.context.client.on_delete(tab_closed)
 
