@@ -612,7 +612,7 @@ files are the same runs as full fine-tunes.
 
 ## Recent versions
 
-- **0.24.3:** **Quit really ends everything.** Quit in the tray icon menu now also ends a program that the app started
+- **0.24.4:** **Quit really ends everything.** Quit in the tray icon menu now also ends a program that the app started
   while it was shutting down. Before, such a program could stay running after the app was gone.
 - **0.24.2:** **Faster, and fewer leftovers.** From an audit for repeated work:
   - Probe scores: the reference songs are analysed once and kept with the dataset, not at every run and resume.
