@@ -150,7 +150,7 @@ $doc = @{ Port = $Port; LlamaPort = $LlamaPort; Gpu = $Gpu; NoBrowser = $NoBrows
             encoding="ascii")
     env = {k: v for k, v in os.environ.items() if k.upper() != "RULZ_CONSOLE"}
     env.update(TEST_RECORD=str(record), TEST_TRAY=str(trayed), RULZ_BACKGROUND="1")
-    code, output = run_quiet(f'cmd.exe /d /s /c ""{tmp_path / "Start Image Crawler.bat"}" {args}"', tmp_path, env, 90)
+    code, output = run_quiet(f'cmd.exe /d /s /c ""{tmp_path / "Start Image Crawler.bat"}" {args}"', tmp_path.parent, env, 90)
     assert code == 0, output
 
     def recorded():
@@ -169,6 +169,30 @@ $doc = @{ Port = $Port; LlamaPort = $LlamaPort; Gpu = $Gpu; NoBrowser = $NoBrows
     if in_tray:
         given = json.loads(trayed.read_text(encoding="utf-8"))
         assert given[given.index("--port") + 1] == str(want["Port"])
+
+
+@windows
+@pytest.mark.parametrize("args", ["", "--console"])
+def test_the_bat_works_in_a_folder_with_an_exclamation_mark(tmp_path, tray_venv, args):
+    """1.17.8: delayed expansion took the "!" out of the folder's name. Started from another folder, as a shortcut can."""
+    home = tmp_path / "Tools! (new)"
+    home.mkdir()
+    test_the_bat_hands_its_arguments_on_as_they_are(home, tray_venv, True, args, {})
+
+
+@windows
+def test_start_service_uses_the_apps_own_python(tmp_path, tray_venv):
+    """1.17.8: it used the PATH's python, which has none of the app's packages after an install by the launcher."""
+    scripts = tmp_path / "image_detection" / "scripts"
+    scripts.mkdir(parents=True)
+    shutil.copy(APP / "image_detection" / "scripts" / "start_service.ps1", scripts)
+    shutil.copytree(tray_venv, tmp_path / ".venv")
+    (tmp_path / "image_detection" / "__main__.py").write_text(
+        "import sys\nprint('PREFIX', sys.prefix, sys.argv[1:])\n", encoding="ascii")
+    code, output = run_quiet(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                              str(scripts / "start_service.ps1"), "-Port", "8123"], tmp_path, dict(os.environ), 60)
+    assert code == 0 and "'8123'" in output, output
+    assert str(tmp_path / ".venv").lower() in output.replace("\n", "").lower()
 
 
 # ---- F36: the app ends while it is running -------------------------------------------------------------------------
