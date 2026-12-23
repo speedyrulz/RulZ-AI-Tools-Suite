@@ -1,14 +1,11 @@
 import { Check } from 'lucide-react'
 import { APPROVAL_LEVELS } from '@shared/defaults'
-import { CLOUD_NEVER_AUTO, CLOUD_NOTE, cloudText, RENTAL_NOTE } from '@shared/modes'
+import { CLOUD_BATCH_NOTE, CLOUD_NEVER_AUTO, CLOUD_NOTE, cloudText, RENTAL_NOTE, shortModelName as modelLabel } from '@shared/modes'
 import type { ApprovalLevel, ModelInfo } from '@shared/types'
 import { cn, formatTokens } from '../lib/format'
-import { Badge, Select } from './ui'
+import { Badge, Select, Switch } from './ui'
 
-/** Readable model name: no folders, no ".gguf". */
-export function modelLabel(id: string): string {
-  return (id.split(/[\\/]/).pop() ?? id).replace(/\.gguf$/i, '')
-}
+export { modelLabel }
 
 /** "on a rental", with its name and whether it is reconnecting, for a model that runs on a rented computer. */
 export function rentalText(m: Pick<ModelInfo, 'rental'>): string {
@@ -54,6 +51,36 @@ export function RentalNote({ model }: { model: Pick<ModelInfo, 'rental' | 'cloud
         <Badge tone="warn">{rentalText(model)}</Badge>
       </div>
       {RENTAL_NOTE} It is never picked for you: only when you choose it.
+    </div>
+  )
+}
+
+/** The yes an unattended run needs when its model does not run on this computer: what leaves it, and the switch. */
+export function OffMachineConsent({
+  modelId,
+  rental,
+  cloud,
+  what,
+  checked,
+  onChange
+}: Pick<ModelInfo, 'rental' | 'cloud'> & { modelId: string; what: 'practice' | 'batch'; checked: boolean; onChange: (v: boolean) => void }) {
+  const yes = cloud ? `Yes, run this ${what} on OpenRouter` : `Yes, run this ${what} on the rented computer`
+  return (
+    <div className="space-y-1.5 rounded-lg border border-warn/40 bg-warn/10 p-3 text-[13px]">
+      <div>
+        {cloud ? (
+          <>
+            <Badge tone="warn">{cloudText({ cloud })}</Badge> {modelLabel(modelId)} runs on OpenRouter. {CLOUD_BATCH_NOTE}
+          </>
+        ) : (
+          <>
+            <Badge tone="warn">{rentalText({ rental })}</Badge> {modelLabel(modelId)} runs on a rented computer. {RENTAL_NOTE.replace('This model runs on a rented computer. ', '')}
+          </>
+        )}
+      </div>
+      <label className="flex items-center gap-2">
+        <Switch checked={checked} onCheckedChange={onChange} label={yes} /> {yes}
+      </label>
     </div>
   )
 }

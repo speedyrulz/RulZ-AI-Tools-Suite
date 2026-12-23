@@ -36,7 +36,7 @@ import { attachedLabelOf, isImageAttachment, MAX_IMAGES_PER_MESSAGE, MAX_PDFS_PE
 import { friendlyServerError, RE_SESSION_HEADER, ServerError, type RulzClient, type TurnResult } from '../rulz/client'
 import { addDraft } from '../rulz/draft'
 import type { Snapshot, Snapshotter } from '../project/snapshots'
-import type { ProjectData, ProjectStore } from '../project/store'
+import { shortStepOutput, type ProjectData, type ProjectStore } from '../project/store'
 import { BackgroundCommands, commandHints, commandReport, headTail, runCommand } from './commands'
 import {
   CHARS_PER_TOKEN,
@@ -598,6 +598,9 @@ export class ProjectSession {
       taskId: task.id,
       ...(pdfs.length ? { attachments: pdfs.map((p) => ({ ...p })) } : {})
     }
+    // The earlier tasks' step outputs are shortened to what the saved file keeps of them anyway: at full length they
+    // piled up for as long as the project stayed open, until a phone could no longer take the project's state.
+    for (const t of this.data.tasks) for (const s of t.steps) if (s.output) s.output = shortStepOutput(s.output)
     this.data.tasks.push(task)
     this.data.timeline.push(item)
     if (pdfs.length) this.deps.pdf?.attachments.taken(pdfs.map((p) => p.id))
@@ -1625,10 +1628,7 @@ export class ProjectSession {
       this.updateStep(step, { status: 'skipped', note: "You didn't allow this." })
       return { why: 'you did not allow starting your app' }
     }
-    const onOutput = (chunk: string): void => {
-      step.output = ((step.output ?? '') + chunk).slice(-MAX_STEP_OUTPUT_LIVE)
-      this.emit({ type: 'output', stepId: step.id, chunk })
-    }
+    const onOutput = this.liveOutput(step)
     if (install) {
       const r = await budget.paused(() => runCommand('npm install', { cwd: this.root, timeoutMs: 10 * 60_000, signal, onOutput }))
       if (r.stopped) throw new StopTask()
@@ -2434,6 +2434,14 @@ export class ProjectSession {
     return t && this.extraServers.includes(t.server) ? t : undefined
   }
 
+  /** Shows a command's output on its step as it comes in. */
+  private liveOutput(step: Step): (chunk: string) => void {
+    return (chunk) => {
+      step.output = ((step.output ?? '') + chunk).slice(-MAX_STEP_OUTPUT_LIVE)
+      this.emit({ type: 'output', stepId: step.id, chunk })
+    }
+  }
+
   /** Starts the tool servers that aren't running; Stop ends the wait at once (they keep starting, for next time). */
   private async startToolServers(signal: AbortSignal): Promise<void> {
     const servers = this.deps.toolServers!
@@ -2441,16 +2449,7 @@ export class ProjectSession {
     if (!waiting.length) return
     this.setStatus({ phase: 'working', text: `Starting ${waiting.map(serverLabel).join(' and ')}… (the first time can take a minute)` })
     if (signal.aborted) throw new StopTask()
-    let onAbort = (): void => undefined
-    const stopped = new Promise<never>((_, reject) => {
-      onAbort = () => reject(new StopTask())
-      signal.addEventListener('abort', onAbort, { once: true })
-    })
-    try {
-      await Promise.race([servers.start(), stopped])
-    } finally {
-      signal.removeEventListener('abort', onAbort)
-    }
+    await abortable(servers.start(), signal)
   }
 
   /** Adds tools to the loaded set (newest last), unloading the oldest while they take more than their share of the context. */
@@ -2686,10 +2685,7 @@ export class ProjectSession {
           signal
         )
         if (!ok) return denied(`run "${command}"`)
-        const onOutput = (chunk: string): void => {
-          step.output = ((step.output ?? '') + chunk).slice(-MAX_STEP_OUTPUT_LIVE)
-          this.emit({ type: 'output', stepId: step.id, chunk })
-        }
+        const onOutput = this.liveOutput(step)
         if (name === 'start_background_command') {
           const id = this.background.run(command, root, onOutput)
           if (this.checking) this.checkBackgroundIds.add(id)
