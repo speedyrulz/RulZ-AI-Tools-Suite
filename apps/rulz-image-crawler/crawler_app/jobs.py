@@ -66,17 +66,15 @@ def server_args(model: Path, mmproj: Path, port: int) -> list[str]:
 
 
 def server_env(env: dict[str, str], max_edge: int) -> dict[str, str]:
-    """`env` with two llama-server settings that only cost memory here (start_llama_server.ps1 sets the same): room in
-    VRAM for the pictures the engine sends (at most max_edge px, one token per 32x32 px) instead of up to 1472x1472 px,
-    and no copies in RAM of pictures already answered (up to 8 GB; a slot still holds its last one). A value the user
-    set is kept, and with a smallest size of theirs the largest is left alone: the two together change the resizing. In the environment, not as flags: a llama-server too old to know them ignores them."""
+    """`env` with room in VRAM for the pictures the engine sends (at most max_edge px, one token per 32x32 px) instead
+    of up to 1472x1472 px (start_llama_server.ps1 sets the same). Left alone when the user set a largest size, or a
+    smallest one: the two together change the resizing. In the environment, not as a flag: a llama-server too old to
+    know it ignores it. LLAMA_ARG_CACHE_RAM=0 would save RAM too, but made searches with three descriptions 30% slower."""
     env = dict(env)
     side = -(-max_edge // 32)
     own = env.get("LLAMA_ARG_IMAGE_MAX_TOKENS") or env.get("LLAMA_ARG_IMAGE_MIN_TOKENS")
     if side < VISION_SIDE and not own:  # else its own limit: never shrink a picture
         env["LLAMA_ARG_IMAGE_MAX_TOKENS"] = str(side * side)
-    if not env.get("LLAMA_ARG_CACHE_RAM"):
-        env["LLAMA_ARG_CACHE_RAM"] = "0"
     return env
 
 
