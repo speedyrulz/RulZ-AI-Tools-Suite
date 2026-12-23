@@ -30,6 +30,7 @@ import numpy as np
 import torch
 from torch import nn
 
+from ...core.names import unique_names
 from ...core.stage import CacheField, Stage
 from ...core.window import Window
 from ..acestep15.stage import (AUDIO_RULE, custom_caption, load_audio_stereo, mono_entry_current, resolve_device,
@@ -338,7 +339,6 @@ class YuE2Stage(Stage):
         latents = cached["target_latents"][sl].float()
         return {"latents": latents, "tokens": cached["tokens"][sl].long(),
                 "song_tokens": cached["tokens"].long(), "prompt_ids": cached["prompt_ids"].long(),
-                "whole": window.start == 0 and window.end >= int(cached["song_length"]),
                 # False for a song cut at cache_max_seconds: its last frame is not the song's end
                 "complete": int(cached["song_length"]) < int(self.settings.cache_max_seconds * FRAME_RATE)}
 
@@ -348,7 +348,7 @@ class YuE2Stage(Stage):
         e = examples[0]
         return {"latents": e["latents"][None], "frame_mask": torch.ones(1, e["latents"].shape[0], dtype=torch.bool),
                 "tokens": e["tokens"][None], "song_tokens": e["song_tokens"][None],
-                "prompt_ids": e["prompt_ids"][None], "whole": e["whole"], "complete": e["complete"]}
+                "prompt_ids": e["prompt_ids"][None], "complete": e["complete"]}
 
     # ---- flow
     def _inputs(self, model: nn.Module, prompt: torch.Tensor, tokens: torch.Tensor, end: bool = True
@@ -426,8 +426,7 @@ class YuE2Stage(Stage):
         device = next(model.nar.parameters()).device
         folder = Path(out_dir) / f"step-{step:06d}"
         folder.mkdir(parents=True, exist_ok=True)
-        used: set[str] = set()
-        for prompt in prompts:
+        for prompt, name in zip(prompts, unique_names([p.get("name") for p in prompts])):
             ids = prompt_ids(self.tokenizer(), str(prompt.get("caption") or ""), str(prompt.get("lyrics") or ""))
             with torch.no_grad():
                 head = model.ar.embed(torch.tensor(ids, device=device))[None].to(model.ar.dtype)
@@ -436,11 +435,6 @@ class YuE2Stage(Stage):
                                                    min_tokens=min(200, budget), legacy_off=True) or [0]
                 latents = pipe.synthesize(head, codec, seed=int(seed), steps=int(steps))
                 wave = pipe.decode(latents)[0].cpu()
-            base = re.sub(r"[^A-Za-z0-9._-]+", "_", str(prompt.get("name") or "")).strip("._") or "prompt"
-            name, n = base, 2
-            while name.lower() in used:  # two prompts never share a file, also on Windows
-                name, n = f"{base}_{n}", n + 1
-            used.add(name.lower())
             path = folder / f"{name}.wav"
             sf.write(str(path), wave.T.numpy(), SAMPLE_RATE)
             yield {"step": int(step), "name": name, "path": str(path),

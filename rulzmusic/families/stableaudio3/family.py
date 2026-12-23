@@ -9,9 +9,10 @@ from typing import Any
 
 import torch
 
+from ...core.config import setting
 from ...core.stage import Family
-from .stage import (DOWNSAMPLING, LATENT_CHANNELS, SAMPLE_RATE, TEXT_FOLDER, VARIANTS, SA3Files, SA3Settings,
-                    StableAudio3Stage, resolve_device)
+from .stage import (SAMPLE_RATE, TEXT_FOLDER, VARIANTS, SA3Files, SA3Settings, StableAudio3Stage,
+                    resolve_device)
 
 REPOS = {v: f"stabilityai/stable-audio-3-{v}" for v in VARIANTS}
 LABELS = {"small-music-base": "Small (music)", "small-sfx-base": "Small (sound effects)", "medium-base": "Medium"}
@@ -22,8 +23,6 @@ ALLOW_PATTERNS = ("model.safetensors", "model_config.json", "LICENSE.md", "LICEN
 LICENSE_NAME = "Stability AI Community License"
 LICENSE_URL = "https://stability.ai/license"
 REGISTER_URL = "https://stability.ai/community-license"
-ENTERPRISE_URL = "https://stability.ai/enterprise"
-USE_POLICY_URL = "https://stability.ai/use-policy"
 GEMMA_URL = "https://ai.google.dev/gemma/terms"
 POWERED_BY = "Powered by Stability AI"
 # The attribution sentence of LICENSE.md section IV.a, character for character (the file has two spaces after ©)
@@ -37,11 +36,6 @@ CHANGED_TEXT = ("Changed: a LoRA (adapter) trained with RulZ Music Trainer on th
 
 class LicenseNotAccepted(PermissionError):
     """Stable Audio 3 is used only after the licence was confirmed in the WebUI."""
-
-
-def _setting(cfg: Any, name: str, default: Any = None) -> Any:
-    value = cfg.get(name) if isinstance(cfg, dict) else getattr(cfg, name, None)
-    return default if value is None else value
 
 
 def redirect_text_encoder(model_config: dict, text_dir: Path) -> dict:
@@ -78,8 +72,6 @@ class StableAudio3Codec:
 
     sample_rate = SAMPLE_RATE
     channels = 2
-    latent_rate = SAMPLE_RATE / DOWNSAMPLING
-    latent_channels = LATENT_CHANNELS
 
     def __init__(self, config_path: str | Path | None = None, ckpt_path: str | Path | None = None,
                  device: str = "auto", autoencoder: torch.nn.Module | None = None, chunked: bool | None = None) -> None:
@@ -184,18 +176,18 @@ class StableAudio3Family(Family):
         `model_dir` or `hf_cache_dir`). Refused unless `license_accepted` is True. A `model_dir` is used as it is;
         otherwise the base repo is downloaded to the Hugging Face cache without svd_bases.pt. The T5Gemma
         conditioner is pointed at the repo's own t5gemma-b-b-ul2 folder (never at the gated tuned repo)."""
-        if _setting(cfg, "license_accepted", False) is not True:
+        if setting(cfg, "license_accepted", False) is not True:
             raise LicenseNotAccepted(f"Stable Audio 3 is under the {LICENSE_NAME} ({LICENSE_URL}): accept it in the "
                                      "WebUI before the model is downloaded or used")
-        variant = _setting(cfg, "variant", self.settings.variant)
+        variant = setting(cfg, "variant", self.settings.variant)
         if variant not in self.variants:
             raise ValueError(f"variant must be one of {', '.join(self.variants)}, not {variant!r}")
-        folder = _setting(cfg, "model_dir")
+        folder = setting(cfg, "model_dir")
         if folder is None:
             from huggingface_hub import snapshot_download
 
             folder = snapshot_download(REPOS[variant], allow_patterns=list(ALLOW_PATTERNS),
-                                       cache_dir=_setting(cfg, "hf_cache_dir"))
+                                       cache_dir=setting(cfg, "hf_cache_dir"))
         return files_in(folder, variant)
 
     def configure(self, cfg: Any) -> SA3Files:

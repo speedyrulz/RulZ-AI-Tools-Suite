@@ -38,6 +38,9 @@ _notice_busy = False
 _notice_since = None
 _baseline = False
 _jobs = {}
+RUN_FIELDS = ("state", "download", "final_pull", "pull_fails")  # what the blockers need of a Fleet run's record
+RUN_FILE_AGE = 5  # seconds: a younger file is read every time, a rewrite may leave its time and size the same
+_run_files = {}  # path -> (stamp or None = read again, RUN_FIELDS of the record): replaced whole by each _fleet_runs()
 
 
 def _identity():
@@ -141,20 +144,35 @@ def _local():
     return found
 
 
+def _fleet_runs(folder):
+    """The Fleet's run records, RUN_FIELDS only and read-only. The Fleet keeps every run ever made, so only files that
+    changed are parsed again; a record that cannot be used raises and is not kept, so it raises on the next look too."""
+    global _run_files
+    kept, files, runs = _run_files, {}, []
+    if folder.exists():
+        for path in folder.glob("*.json"):
+            info = os.stat(path)  # before the read: a change in between shows as a new stamp next time
+            stamp = (info.st_mtime_ns, info.st_size, info.st_ino)
+            entry = kept.get(str(path))
+            if entry is None or entry[0] != stamp:
+                settled = time.time() - info.st_mtime >= RUN_FILE_AGE
+                rec = _read(path, {})
+                if not rec.get("key") or not rec.get("state"):
+                    raise ValueError("Invalid fleet run")
+                entry = (stamp if settled else None, {k: rec[k] for k in RUN_FIELDS if k in rec})
+            files[str(path)] = entry
+            runs.append(entry[1])
+    _run_files = files
+    return runs
+
+
 def _fleet():
     home = _identity().state_home() / "fleet"
     st = _read(home / "state.json", {})
     queue = st.get("queue", {})
     if not isinstance(queue, dict) or any(not isinstance(queue.get(k, []), list) for k in ("waiting", "active")):
         raise ValueError("Invalid fleet queue")
-    runs_dir = home / "runs"
-    runs = []
-    if runs_dir.exists():
-        for path in runs_dir.glob("*.json"):
-            rec = _read(path, {})
-            if not rec.get("key") or not rec.get("state"):
-                raise ValueError("Invalid fleet run")
-            runs.append(rec)
+    runs = _fleet_runs(home / "runs")
     snaps = _read(home / "snapshots.json", {})
     if any(not isinstance(v, dict) for v in snaps.values()):
         raise ValueError("Invalid fleet snapshots")
@@ -393,7 +411,7 @@ def _file_holds(action, command):
 
 def _step():
     global _state, _seen_busy, _since, _notice_busy, _notice_since, _blockers, _last_tick
-    global _action, _command
+    global _action, _command, _run_files
     with _lock:
         _load()
     # The slow reads (job records, Fleet and send files, processes) happen outside _lock, so after_queue_view() and
@@ -444,6 +462,7 @@ def _step():
     if fire is None:
         return
     # The re-check at 0 s, outside the lock; then nothing may have changed meanwhile (a Cancel wins).
+    _run_files = {}  # every run record is read again: this look decides about the power
     late = blockers_now()
     holds = _file_holds(fire[0], fire[1])
     with _lock:

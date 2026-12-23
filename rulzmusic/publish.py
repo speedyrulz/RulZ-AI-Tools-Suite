@@ -145,10 +145,6 @@ def check_rights(meta: dict[str, str], cfg: dict) -> dict[str, str]:
 
 
 # ---- the card
-def _yaml_str(value: str) -> str:
-    return json.dumps(value, ensure_ascii=False)
-
-
 def model_card(cfg: dict, lora: Path, meta: dict[str, str], rights: dict[str, str], repo_id: str,
                samples: list[str], tag: str = "", rights_note: bool = False, samples_step: int | None = None) -> str:
     family = str(cfg.get("family") or "acestep15")

@@ -55,7 +55,6 @@ def install_note(row: dict | None) -> str:
 PROXY_HEADERS = ("tailscale-user-login", "x-forwarded-for", "x-real-ip", "forwarded", "x-forwarded-host",
                  "x-forwarded-proto", "cf-connecting-ip", "via")  # MT: local viewer check
 MANAGE_KEYS_URL = "https://cloud.vast.ai/manage-keys/"
-CREATE_URL = "https://cloud.vast.ai/create/"
 INSTANCES_URL = "https://cloud.vast.ai/instances/"
 SET_KEY_COMMAND = "vastai set api-key"
 TAB = "Rent GPUs"
@@ -70,7 +69,6 @@ SHORT_DAYS = 3.0
 ASSUMED_UPLOAD_MBPS = 100.0  # this PC's upload speed is not known: the estimate says what it assumes
 STEP_ORDER = ("rent", "boot", "reach", "setup", "update", "files", "datasets", "check", "queue", "run", "download",
               "after")
-BEFORE_QUEUE = STEP_ORDER[:STEP_ORDER.index("queue")]
 ENDED_STATES = ("done", "failed", "cancelled")
 HOW_LABELS = {"upload": "Upload to the instance", "bucket": "Via a Hugging Face bucket",
               "standard": "Use the standard file"}

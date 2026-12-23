@@ -606,7 +606,6 @@ FILTERS: list[Filter] = [
     _f("machine_id", "More", "Machine id", "text", default="", field="machine_id"),
     _f("host_id", "More", "Host id", "text", default="", field="host_id"),
 ]
-FILTER_BY_KEY = {f.key: f for f in FILTERS}
 REQUIRED = {"type", "num_gpus", "region", "sort", "disk"}  # a value that is cleared falls back to the default
 _NAME_RE = re.compile(r"^[A-Za-z0-9 _.+()/-]{1,60}$")
 _TEXT_RE = re.compile(r"^[A-Za-z0-9 _.+-]{0,40}$")

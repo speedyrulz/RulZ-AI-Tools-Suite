@@ -104,11 +104,6 @@ class _TakenSet(set):
         return name in self
 
 
-def register_routes() -> None:
-    """Hook for app.py if called during route registration."""
-    return None
-
-
 def prefill_add(config: dict | None = None, job: str = "", race: dict | None = None,
                 split: bool = False, source: str = "form") -> None:
     """Prefill the Fleet tab's Add a run form (used when jumping from the Train page)."""
@@ -2137,6 +2132,29 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
         else:
             ui.navigate.to("/compare")
 
+    # whether the fleet's group() takes the records the page already has (then no run file is read for a race's line)
+    try:
+        group_takes_runs = {"runs", "st"} <= set(inspect.signature(fl.group).parameters)
+    except (AttributeError, TypeError, ValueError):
+        group_takes_runs = False
+
+    def race_line_text(name: str, runs: list[dict]) -> str:
+        """The line under each run of a race: every run of it with its state ("" when there is nothing to say).
+        runs: every run on record, not the filtered ones."""
+        if not callable(getattr(fl, "group", None)):
+            return ""
+        try:
+            grp = fl.group(name, runs=runs, st=fl.read()) if group_takes_runs else fl.group(name)
+            parts = []
+            for p in grp.get("runs") or grp.get("parts") or []:
+                p_name = p.get("job") or p.get("name") or "?"
+                p_st = p.get("state") or ""
+                p_pr = fleet_probe_text(p.get("last_probe") or p.get("probe_summary"))
+                parts.append(" ".join(x for x in (str(p_name), f"({p_st})" if p_st else "", p_pr) if x))
+        except Exception:  # noqa: BLE001
+            return ""
+        return f"Race {name}: " + " | ".join(parts) if parts else ""
+
     def draw_runs() -> None:
         runs = current_runs()
         run_count.set_text(f"{len(runs)} run{'s' if len(runs) != 1 else ''} on record")
@@ -2152,6 +2170,8 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
                 for f in ("job", "instance", "state", "group", "gpu")
             )
         ]
+        roots = cached_roots()
+        race_lines: dict[Any, str] = {}  # one look per race in this draw, not one per row
         runs_box.clear()
         with runs_box:
             if not filtered:
@@ -2183,7 +2203,7 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
                 if dl_kinds or dl_mb:
                     facts.append(f"downloaded {fleet_num(dl_mb or 0.0)} MB" + (f" ({dl_kinds})" if dl_kinds else ""))
                 probe_summary = fleet_probe_text(rec.get("last_probe") or rec.get("probe_summary") or rec.get("probes"))
-                folder = fleet_folder(rec, cached_roots()) or (Path(rec["folder"]) if rec.get("folder") else None)
+                folder = fleet_folder(rec, roots) or (Path(rec["folder"]) if rec.get("folder") else None)
                 net_path = is_network_path(rec.get("folder") or folder)
 
                 with ui.column().classes("rz-step-card gap-2").mark(f"fleet-run-{key}"):
@@ -2195,20 +2215,11 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
                             ui.label(f"Race: {rec['group']}").classes("q-badge rz-badge")
                     if probe_summary:
                         ui.label(f"Last probe, {probe_summary}").classes("rz-hint rz-num")
-                    if rec.get("group") and callable(getattr(fl, "group", None)):
-                        try:
-                            grp = fl.group(rec["group"])
-                            g_runs = grp.get("runs") or grp.get("parts") or []
-                            if g_runs:
-                                g_parts = []
-                                for p in g_runs:
-                                    p_name = p.get("job") or p.get("name") or "?"
-                                    p_st = p.get("state") or ""
-                                    p_pr = fleet_probe_text(p.get("last_probe") or p.get("probe_summary"))
-                                    g_parts.append(" ".join(x for x in (str(p_name), f"({p_st})" if p_st else "", p_pr) if x))
-                                ui.label(f"Race {rec['group']}: " + " | ".join(g_parts)).classes("rz-hint")
-                        except Exception:  # noqa: BLE001
-                            pass
+                    if rec.get("group"):
+                        if rec["group"] not in race_lines:
+                            race_lines[rec["group"]] = race_line_text(rec["group"], runs)
+                        if race_lines[rec["group"]]:
+                            ui.label(race_lines[rec["group"]]).classes("rz-hint")
                     if folder:
                         ui.label(f"Folder: {folder}").classes("rz-hint rulz-mono")
                     with ui.row().classes("w-full items-center gap-2 flex-wrap"):
@@ -2491,7 +2502,10 @@ def build_fleet_page(kit: Any = None, services: Any = None) -> None:
         if changed("pulls", pull_entries()):
             draw_pulls()
         # drawn from the run records, the races, the rules for every run and the folders downloads may be in
-        if changed("runs", [current_runs(), view.get("races"), page_state["dl"], [str(r) for r in cached_roots()]]):
+        # (the records by their files' stamps: their losses and probes are long, and this runs at every beat)
+        runs = current_runs()
+        runs_key = runs if page_state["runs_sig"] is None else [len(runs), page_state["runs_sig"]]
+        if changed("runs", [runs_key, view.get("races"), page_state["dl"], [str(r) for r in cached_roots()]]):
             draw_runs()
 
     refresh(force=True)
@@ -2543,6 +2557,5 @@ __all__ = [
     "watch_row",
     "watches_looking_note",
     "queue_entry_description",
-    "register_routes",
     "run_report_generate",
 ]
