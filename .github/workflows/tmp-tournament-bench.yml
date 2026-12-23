@@ -1,0 +1,28 @@
+name: Tournament bench (temporary)
+on:
+  push:
+    branches: ['claude/exciting-heisenberg-ri9r23']
+    paths: ['.github/workflows/tmp-tournament-bench.yml', 'apps/RulZ-Image-Tournament/tests/bench/**']
+permissions:
+  contents: read
+jobs:
+  bench:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults: { run: { shell: pwsh, working-directory: apps/RulZ-Image-Tournament } }
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          (Get-CimInstance Win32_Processor | Select-Object -First 1).Name; (Get-CimInstance Win32_VideoController).Name; (Get-CimInstance Win32_OperatingSystem).Caption
+          python -m pip install --quiet pillow numpy
+          python tests/bench/make_images.py "$env:RUNNER_TEMP\img"
+          Get-ChildItem "$env:RUNNER_TEMP\img" | Format-Table Name, Length
+      - run: |
+          ./build.ps1
+          $wpf = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\WPF"
+          & "$wpf\..\csc.exe" /nologo /optimize+ /unsafe /main:Explore /out:bin\Explore.exe /win32manifest:app.manifest "/resource:assets\logo.png,RulZ.ImageTournament.logo.png" /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll "/r:$wpf\PresentationCore.dll" "/r:$wpf\WindowsBase.dll" /r:System.Xaml.dll /recurse:src\*.cs tests\bench\Explore.cs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & bin\Explore.exe "$env:RUNNER_TEMP\img"
+      - run: |
+          Copy-Item "bin\RulZ Image Tournament.exe" bin\now.exe
+          ./tests/bench/startup.ps1 -Exe (Resolve-Path bin\now.exe).Path -Images "$env:RUNNER_TEMP\img"
