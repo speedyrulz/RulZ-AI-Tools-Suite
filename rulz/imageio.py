@@ -169,8 +169,11 @@ def _with_clear_gray(data: np.ndarray, img: np.ndarray) -> np.ndarray:
                 clear = img == shade
                 if not clear.any():
                     return img
-                full = np.iinfo(img.dtype).max
-                return cv2.merge([img, img, img, np.where(clear, 0, full).astype(img.dtype)])
+                # in the picture's own type: np.where() made an int64 plane first (192 MB for a 24 MP picture)
+                alpha = np.full_like(img, np.iinfo(img.dtype).max)
+                alpha[clear] = 0
+                del clear
+                return cv2.merge([img, img, img, alpha])
             if kind == b"IDAT":
                 break
     except (struct.error, IndexError, ValueError):
@@ -204,10 +207,14 @@ def can_copy_unchanged(src) -> bool:
 
 def orient(img: np.ndarray, orientation: int) -> np.ndarray:
     """Apply an EXIF orientation (1-8) the way OpenCV does."""
-    if orientation >= 5:
+    turned = orientation >= 5
+    if turned:
         img = cv2.transpose(img)
     flip = {2: 1, 3: -1, 4: 0, 6: 1, 7: -1, 8: 0}.get(orientation)
-    return img if flip is None else cv2.flip(img, flip)
+    if flip is None:
+        return img
+    # in place when the transpose made a new picture: flipping into another one held it twice
+    return cv2.flip(img, flip, dst=img) if turned else cv2.flip(img, flip)
 
 
 def _ifd_value(buf, start: int, end: int, tag: int) -> int | None:
@@ -403,26 +410,38 @@ def _icc_fits(icc: bytes, img: np.ndarray) -> bool:
             and icc[16:20] == (b"GRAY" if gray else b"RGB "))
 
 
-def _with_icc(ext: str, buf: bytes, icc: bytes) -> bytes:
-    """An encoded JPEG or PNG (as OpenCV writes them) with the ICC profile added."""
+def _icc_insert(ext: str, buf, icc: bytes) -> tuple[int, bytes] | None:
+    """(offset, bytes to put there) that adds the ICC profile to an encoded JPEG or PNG (as OpenCV writes them),
+    or None when it can't be added."""
     if ext == ".jpg":
         at = 4 + struct.unpack_from(">H", buf, 4)[0] if buf[2:4] == b"\xff\xe0" else 2  # after the JFIF header
         chunks = [icc[i:i + 65519] for i in range(0, len(icc), 65519)]  # a segment holds at most 64 KB
         if len(chunks) > 255:
-            return buf
+            return None
         segments = b"".join(b"\xff\xe2" + struct.pack(">H", 16 + len(c)) + b"ICC_PROFILE\0" + bytes((i + 1, len(chunks)))
                             + c for i, c in enumerate(chunks))
-        return buf[:at] + segments + buf[at:]
+        return at, segments
     if ext == ".png":  # an iCCP chunk straight after IHDR, before the picture data as required
         body = b"ICC Profile\0\0" + zlib.compress(icc)
         chunk = struct.pack(">I", len(body)) + b"iCCP" + body + struct.pack(">I", zlib.crc32(b"iCCP" + body))
-        at = 8 + 12 + struct.unpack_from(">I", buf, 8)[0]
-        return buf[:at] + chunk + buf[at:]
-    return buf
+        return 8 + 12 + struct.unpack_from(">I", buf, 8)[0], chunk
+    return None
 
 
-def _webp_extended(buf: bytes, icc: bytes | None, exif: bytes | None) -> bytes:
-    """An encoded WebP (OpenCV's simple lossless layout) with an ICC profile and/or an EXIF block added."""
+def _splice(buf, inserts: list[tuple[int, bytes]]) -> list:
+    """The pieces of `buf` (a memoryview: nothing is copied) with each (offset, bytes) put in at its offset;
+    inserts at the same offset stay in the order given."""
+    pieces, done = [], 0
+    for at, extra in sorted(inserts, key=lambda i: i[0]):
+        pieces += [buf[done:at], extra]
+        done = at
+    pieces.append(buf[done:])
+    return pieces
+
+
+def _webp_extended(buf, icc: bytes | None, exif: bytes | None):
+    """An encoded WebP (OpenCV's simple lossless layout) with an ICC profile and/or an EXIF block added: a list
+    of pieces for write_atomic(), or `buf` itself when nothing is added. Nothing big is copied."""
     if buf[12:16] != b"VP8L" or buf[20] != 0x2F or not (icc or exif):
         return buf
     # The simple lossless layout has no room for either: the extended one (VP8X header) does.
@@ -431,42 +450,41 @@ def _webp_extended(buf: bytes, icc: bytes | None, exif: bytes | None) -> bytes:
     flags = (0x20 if icc else 0) | (0x10 if alpha else 0) | (0x08 if exif else 0)
     vp8x = (b"VP8X" + struct.pack("<I", 10) + bytes((flags, 0, 0, 0))
             + (w - 1).to_bytes(3, "little") + (h - 1).to_bytes(3, "little"))
-    iccp = b"ICCP" + struct.pack("<I", len(icc)) + icc + b"\0" * (len(icc) & 1) if icc else b""
+    iccp = [b"ICCP" + struct.pack("<I", len(icc)), icc, b"\0" * (len(icc) & 1)] if icc else []
     # the profile before the picture data and EXIF after it, the order the WebP container sets
-    exif = b"EXIF" + struct.pack("<I", len(exif)) + exif + b"\0" * (len(exif) & 1) if exif else b""
-    body = b"WEBP" + vp8x + iccp + buf[12:] + exif
-    return b"RIFF" + struct.pack("<I", len(body)) + body
+    exif = [b"EXIF" + struct.pack("<I", len(exif)), exif, b"\0" * (len(exif) & 1)] if exif else []
+    body = [b"WEBP" + vp8x, *iccp, buf[12:], *exif]
+    return [b"RIFF" + struct.pack("<I", sum(map(len, body))), *body]
 
 
-def _tiff_with_icc(buf: bytes, icc: bytes) -> bytes:
+def _tiff_with_icc(buf, icc: bytes):
     """An encoded TIFF (as OpenCV writes it: one picture) with the ICC profile added. The profile and a new copy
     of the first IFD, with the profile's tag in it, are added at the end and the header points to the new IFD;
-    the picture data and the old IFD's values stay where they are. Left as it is when that can't be done safely
-    (BigTIFF, more than one picture, a profile already there)."""
+    the picture data and the old IFD's values stay where they are. A list of pieces for write_atomic(), with
+    nothing big copied; `buf` itself when it can't be done safely (BigTIFF, more than one picture, a profile
+    already there)."""
     try:
-        bo = {b"II": "<", b"MM": ">"}[buf[:2]]
+        bo = {b"II": "<", b"MM": ">"}[bytes(buf[:2])]
         if struct.unpack_from(bo + "H", buf, 2)[0] != 42:
             return buf
         ifd = struct.unpack_from(bo + "I", buf, 4)[0]
         n = struct.unpack_from(bo + "H", buf, ifd)[0]
-        entries = [buf[ifd + 2 + 12 * i:ifd + 14 + 12 * i] for i in range(n)]
+        entries = [bytes(buf[ifd + 2 + 12 * i:ifd + 14 + 12 * i]) for i in range(n)]
         if struct.unpack_from(bo + "I", buf, ifd + 2 + 12 * n)[0] != 0:  # a next IFD: more than one picture
             return buf
         tags = [struct.unpack_from(bo + "H", e)[0] for e in entries]
         if _ICC_TAG in tags or tags != sorted(tags):
             return buf
-        out = bytearray(buf)
-        out += b"\0" * (len(out) & 1)  # values start on an even offset
-        at = len(out)
-        out += icc + b"\0" * (len(icc) & 1)
+        pad = b"\0" * (len(buf) & 1)  # values start on an even offset
+        at = len(buf) + len(pad)
+        value = [icc, b"\0" * (len(icc) & 1)]
         entries.append(struct.pack(bo + "HHII", _ICC_TAG, 7, len(icc), at))  # UNDEFINED, count = bytes
         entries.sort(key=lambda e: struct.unpack_from(bo + "H", e)[0])
-        new = len(out)
-        out += struct.pack(bo + "H", n + 1) + b"".join(entries) + struct.pack(bo + "I", 0)
-        if len(out) >= 2 ** 32:
+        new = at + sum(map(len, value))
+        directory = struct.pack(bo + "H", n + 1) + b"".join(entries) + struct.pack(bo + "I", 0)
+        if new + len(directory) >= 2 ** 32:
             return buf
-        struct.pack_into(bo + "I", out, 4, new)
-        return bytes(out)
+        return [buf[:4], struct.pack(bo + "I", new), buf[8:], pad, *value, directory]
     except (KeyError, struct.error):
         return buf
 
@@ -623,18 +641,17 @@ def _exif_block(kept: tuple[dict, dict], img: np.ndarray) -> bytes | None:
         return None
 
 
-def _with_exif(ext: str, buf: bytes, exif: bytes) -> bytes:
-    """An encoded JPEG or PNG with the EXIF block added."""
+def _exif_insert(ext: str, buf, exif: bytes) -> tuple[int, bytes] | None:
+    """(offset, bytes to put there) that adds the EXIF block to an encoded JPEG or PNG, or None."""
     if ext == ".jpg":  # an APP1 segment right after the JFIF header, before any ICC profile segments
         at = 4 + struct.unpack_from(">H", buf, 4)[0] if buf[2:4] == b"\xff\xe0" else 2
-        return buf[:at] + b"\xff\xe1" + struct.pack(">H", 8 + len(exif)) + b"Exif\0\0" + exif + buf[at:]
+        return at, b"\xff\xe1" + struct.pack(">H", 8 + len(exif)) + b"Exif\0\0" + exif
     if ext == ".png":  # an eXIf chunk before the first picture data chunk
         for kind, start, _size in _png_chunks(buf):
             if kind == b"IDAT":
-                at = start - 8  # where the chunk's own header starts
                 chunk = struct.pack(">I", len(exif)) + b"eXIf" + exif + struct.pack(">I", zlib.crc32(b"eXIf" + exif))
-                return buf[:at] + chunk + buf[at:]
-    return buf
+                return start - 8, chunk  # where the chunk's own header starts
+    return None
 
 
 _PNG_DENSE = [cv2.IMWRITE_PNG_COMPRESSION, 3]
@@ -723,12 +740,17 @@ def save(path: str | Path, img: np.ndarray, icc: bytes | None = None,
     if not (icc or block):
         write_atomic(path, buf)
         return
-    data = buf.tobytes()
+    # Views of the encoded file with the small new parts between them: joined into new bytes, it was held about
+    # four times (520 MB for a 24 MP 16-bit TIFF).
+    data = memoryview(buf).cast("B")
     if ext == ".webp":
         data = _webp_extended(data, icc, block)
     elif ext in (".jpg", ".png"):
-        data = _with_icc(ext, data, icc) if icc else data
-        data = _with_exif(ext, data, block) if block else data  # EXIF goes in before the ICC segments
+        exif_at = _exif_insert(ext, data, block) if block else None
+        icc_at = _icc_insert(ext, data, icc) if icc else None
+        # where both go at the same place: JPEG has EXIF before the ICC segments, PNG the iCCP chunk before eXIf
+        inserts = [exif_at, icc_at] if ext == ".jpg" else [icc_at, exif_at]
+        data = _splice(data, [i for i in inserts if i])
     elif ext in (".tif", ".tiff") and icc:
         data = _tiff_with_icc(data, icc)
     write_atomic(path, data)
@@ -738,12 +760,12 @@ REPLACE_TRIES = 5  # Windows refuses to replace a file a viewer or virus scanner
 REPLACE_WAIT = 0.15  # seconds between those tries
 
 
-def write_atomic(path: str | Path, data: bytes | np.ndarray) -> None:
-    """Write `data` to `path` so that the file is either the old one or the whole new one, never half of
-    it: a crash or a full disk mid-write used to leave a cut-off picture on the final name, after the user
-    had agreed to replace the good one. Written to a side file in the same folder (a different name for every
-    call, as two pictures are saved at once, and no picture extension, so nothing else picks it up), then
-    moved over the target in one step. The side file is removed whenever anything fails.
+def write_atomic(path: str | Path, data: bytes | np.ndarray | memoryview | list) -> None:
+    """Write `data` (or, for a list, its pieces one after another) to `path` so that the file is either the old one
+    or the whole new one, never half of it: a crash or a full disk mid-write used to leave a cut-off picture on the
+    final name, after the user had agreed to replace the good one. Written to a side file in the same folder (a
+    different name for every call, as two pictures are saved at once, and no picture extension, so nothing else
+    picks it up), then moved over the target in one step. The side file is removed whenever anything fails.
 
     A link in the output folder is written through, as it was before saving became atomic: the file it points
     to is replaced (the side file goes beside that), not the link. Only a link is resolved: resolving every
@@ -755,7 +777,8 @@ def write_atomic(path: str | Path, data: bytes | np.ndarray) -> None:
     tmp = path.with_name(f".{path.stem[:40]}.{uuid.uuid4().hex}.part")
     try:
         with open(tmp, "xb") as f:
-            f.write(memoryview(data) if isinstance(data, np.ndarray) else data)
+            for piece in data if isinstance(data, list) else (data,):
+                f.write(memoryview(piece) if isinstance(piece, np.ndarray) else piece)
             f.flush()
             os.fsync(f.fileno())
         _keep_attributes(path, tmp)
