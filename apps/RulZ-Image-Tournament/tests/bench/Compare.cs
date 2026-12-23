@@ -40,6 +40,10 @@ static class Compare
     static void Run(string dir)
     {
         Application.EnableVisualStyles();
+        // DoEvents without a message loop takes this away otherwise, and the window's awaits go on in another thread.
+        WindowsFormsSynchronizationContext.AutoInstall = false;
+        SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+        AppDomain.CurrentDomain.UnhandledException += (o, e) => { Console.WriteLine("CRASH " + e.ExceptionObject); Environment.Exit(3); };
         foreach (var f in new[] { "1mp-0.jpg", "4mp-0.png", "12mp-0.jpg", "12mp-0.png", "24mp-0.jpg", "12mp-0.wdp", "12mp-turned.jpg" })
         {
             string p = Path.Combine(dir, f);
@@ -58,8 +62,8 @@ static class Compare
             form.Controls.Add(v); form.Show(); Application.DoEvents();
             v.ShowPair(A, B, true); v.Update();
             string s = size.Width + "x" + size.Height + " ";
-            Say(s + "new pair", Ms(() => { Set(v, "_stillOf", null); v.Invalidate(); v.Update(); }, 7));
-            Say(s + "repaint, same pictures", Ms(() => { v.Invalidate(); v.Update(); }, 15));
+            Say(s + "new pair", Ms(() => { Set(v, "_stillOf", null); v.Invalidate(); v.Update(); }, 15));
+            Say(s + "repaint, same pictures", Ms(() => { v.Invalidate(); v.Update(); }, 60));
             foreach (var mode in new[] { ViewMode.SideBySide, ViewMode.Split })
             {
                 v.Mode = mode; v.ResetView(); v.ZoomBy(1.01f);
@@ -127,6 +131,7 @@ static class Compare
     }
     static void Picks(string dir, string which, int pause)
     {
+        foreach (var old in new[] { "tournament.txt", "picks.txt" }) File.Delete(Path.Combine(_data, "RulZ Image Tournament", old)); // no Resume question
         string many = Path.Combine(Path.GetTempPath(), "bench-many"); Directory.CreateDirectory(many); int k = 0;
         foreach (var p in Directory.GetFiles(dir, which)) for (int i = 0; i < 16; i++) { string to = Path.Combine(many, "p" + k++ + Path.GetExtension(p)); if (!File.Exists(to)) File.Copy(p, to); }
         MainForm form; Open(new[] { "maximized=true" }, out form); form.Show(); Application.DoEvents();
@@ -136,7 +141,7 @@ static class Compare
         for (int i = 0; i < 13; i++)
         {
             double worst = 0; var c = Stopwatch.StartNew();
-            while (c.ElapsedMilliseconds < pause || !(bool)Get(form, "_ready")) { var one = Stopwatch.StartNew(); Application.DoEvents(); worst = Math.Max(worst, one.Elapsed.TotalMilliseconds); Thread.Sleep(1); }
+            while (c.ElapsedMilliseconds < pause || !(bool)Get(form, "_ready") && c.ElapsedMilliseconds < 20000) { var one = Stopwatch.StartNew(); Application.DoEvents(); worst = Math.Max(worst, one.Elapsed.TotalMilliseconds); Thread.Sleep(1); }
             if (i > 0) stalls.Add(worst);
             object before = Get(view, "_left"); c.Restart(); Call(form, "Choose", true);
             while (ReferenceEquals(before, Get(view, "_left")) || !(bool)Get(form, "_ready")) { Application.DoEvents(); if (c.ElapsedMilliseconds > 9000) break; }
