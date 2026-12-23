@@ -169,6 +169,9 @@ class _Finder:
         phash = np.array([r["phash"] for r in rows], dtype=np.int64).view(np.uint64)
         dhash = np.array([r["dhash"] for r in rows], dtype=np.int64).view(np.uint64)
         shape = np.log(np.array([r["width"] / r["height"] for r in rows], dtype=np.float64))
+        pairs = _close_pairs(phash, dhash, shape, self.check_stop)
+        if pairs is not None:
+            return self._alike_from(rows, *pairs)
         free = np.ones(n, dtype=bool)
         differs = np.empty((_ROWS, _COLS), dtype=np.uint64)  # one block, used again and again
         out = []
@@ -190,21 +193,37 @@ class _Finder:
                 js = js[np.abs(shape[js] - shape[i]) <= np.log1p(SHAPE)]
                 if not len(js):
                     continue
-                self.check_stop()
-                if not self.ok(rows[i]):
-                    free[i] = False
-                    continue
-                members, taken = [rows[i]], [i]
-                for j in js.tolist():
-                    if not self.ok(rows[j]):
-                        free[j] = False
-                    elif self.may_join(rows[j], members):
-                        members.append(rows[j])
-                        taken.append(j)
-                if len(members) > 1:
-                    out.append(self.group(ALIKE, members))
-                    free[taken] = False
+                self._alike_to(rows, i, js, free, out)
         return out
+
+    def _alike_from(self, rows: list, first: np.ndarray, second: np.ndarray) -> list[Group]:
+        free = np.ones(len(rows), dtype=bool)
+        out: list[Group] = []
+        starts = np.flatnonzero(np.diff(first, prepend=-1))
+        for a, b in zip(starts.tolist(), [*starts[1:].tolist(), len(first)]):
+            i, js = int(first[a]), second[a:b]
+            if free[i]:
+                js = js[free[js]]
+                if len(js):
+                    self._alike_to(rows, i, js, free, out)
+        return out
+
+    def _alike_to(self, rows: list, i: int, js: np.ndarray, free: np.ndarray, out: list[Group]) -> None:
+        """Make a group of photo ``i`` and the later ones ``js`` that look like it; ``free`` is who has none yet."""
+        self.check_stop()
+        if not self.ok(rows[i]):
+            free[i] = False
+            return
+        members, taken = [rows[i]], [i]
+        for j in js.tolist():
+            if not self.ok(rows[j]):
+                free[j] = False
+            elif self.may_join(rows[j], members):
+                members.append(rows[j])
+                taken.append(j)
+        if len(members) > 1:
+            out.append(self.group(ALIKE, members))
+            free[taken] = False
 
     def ok(self, row) -> bool:
         """Is the file there and still the one the library knows?"""
@@ -250,6 +269,51 @@ def _bits_by_table(a: np.ndarray) -> np.ndarray:
 
 
 _bits = getattr(np, "bitwise_count", _bits_by_table)  # how many bits are set; numpy 1.x has no function for it
+
+
+MAX_PAIRS = 20_000_000  # more pairs than this with an equal band: compare everything, in blocks of a fixed size
+
+
+def _close_pairs(phash: np.ndarray, dhash: np.ndarray, shape: np.ndarray, check_stop: Callable[[], None]
+                 ) -> tuple[np.ndarray, np.ndarray] | None:
+    """Every two photos (i, j), i < j, that look alike, sorted; None when so many have the same bits that comparing
+    all of them is the better way.
+
+    The 64 bits are cut into one band more than may differ, so two hashes that are close enough are equal in at least
+    one band: only photos with an equal band are compared."""
+    n, bands = len(phash), PHASH_BITS + 1
+    edges = [64 * b // bands for b in range(bands + 1)]
+    if max(b - a for a, b in zip(edges, edges[1:])) > 16:
+        return None
+    keys = [((phash >> np.uint64(a)) & np.uint64((1 << (b - a)) - 1)).astype(np.uint16)
+            for a, b in zip(edges, edges[1:])]
+    work = 0
+    for key in keys:
+        same = np.bincount(key).astype(np.int64)
+        work += int((same * (same - 1) // 2).sum())
+    if work > min(max(1000, n * n // 40), MAX_PAIRS):
+        return None
+    found = [np.empty(0, dtype=np.int64)]
+    for band, key in enumerate(keys):
+        order = np.argsort(key, kind="stable")  # stable: equal keys stay in order, so i < j below
+        sorted_key = key[order]
+        at, step = np.arange(n), 1
+        while True:
+            check_stop()
+            at = at[at + step < n]
+            at = at[sorted_key[at] == sorted_key[at + step]]
+            if not at.size:
+                break
+            i, j = order[at], order[at + step]
+            ok = _bits(phash[i] ^ phash[j]) <= PHASH_BITS
+            i, j = i[ok], j[ok]
+            ok = (_bits(dhash[i] ^ dhash[j]) <= DHASH_BITS) & (np.abs(shape[i] - shape[j]) <= np.log1p(SHAPE))
+            for earlier in keys[:band]:  # found there already
+                ok &= earlier[i] != earlier[j]
+            found.append(i[ok] * n + j[ok])
+            step += 1
+    pairs = np.sort(np.concatenate(found))
+    return pairs // n, pairs % n
 
 
 def _dismissed(db: Database, a: int, b: int) -> bool:

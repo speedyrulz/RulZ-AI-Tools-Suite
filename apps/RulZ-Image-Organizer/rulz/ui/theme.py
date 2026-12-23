@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 from functools import lru_cache
 
-from PySide6.QtCore import QRectF, QSize, Qt
+from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QPainter, QPalette, QPixmap
 
 # RulZ brand: logo red #ED000D. Dark (black + red) is the default look; light is white + the same red.
@@ -39,7 +39,7 @@ GLYPH = dict(
     refresh="", search="", info="", hide="", show="", merge="",
     close="", check="", more="", person="", add_person="",
     block="", stop="", face="", star="", settings="", tag="",
-    box="", sun="", moon="",
+    sun="", moon="",
     filter="",
     heart="", heart_fill="", album="",
 )
@@ -91,15 +91,6 @@ def display_family() -> str:
     """Titles: Segoe UI Variable Display, else Segoe UI."""
     families = set(QFontDatabase.families())
     return "Segoe UI Variable Display" if "Segoe UI Variable Display" in families else "Segoe UI"
-
-
-@lru_cache(maxsize=1)
-def mono_family() -> str:
-    families = set(QFontDatabase.families())
-    for fam in ("Cascadia Code", "Cascadia Mono", "Consolas"):
-        if fam in families:
-            return fam
-    return "monospace"
 
 
 def is_dark() -> bool:

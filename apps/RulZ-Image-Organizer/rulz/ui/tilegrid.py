@@ -222,8 +222,29 @@ class TileGrid(QAbstractScrollArea):
         super().resizeEvent(e)
         self._relayout()
 
-    def _on_thumb(self, _key):
-        self.viewport().update()
+    def _reach(self, rect: QRect) -> QRect:
+        """Everything a tile paints: its caption, ring and focus mark stick out of its square."""
+        return rect.adjusted(-12, -6, 12, 6 + self._caption_h())
+
+    def _update_tile(self, index: int | None) -> None:
+        if index is not None and index < len(self.flat):
+            self.viewport().update(self._reach(self._tile_rect(self._rows[self._row_of(index)],
+                                                               index - self._rows[self._row_of(index)][2])))
+
+    def _on_thumb(self, key):
+        """Repaint only the tiles that show this picture (the signal goes to every grid, hidden ones too)."""
+        if not self.isVisible():
+            return
+        top = self.verticalScrollBar().value()
+        bottom = top + self.viewport().height()
+        first = max(0, bisect.bisect_right(self._row_ys, top - self._tile - self._caption_h()) - 1)
+        for r in range(first, len(self._rows)):
+            y, _, start, n = self._rows[r]
+            if y > bottom:
+                break
+            for i in range(start, start + n):
+                if self.flat[i].image == key:
+                    self._update_tile(i)
 
     def viewportEvent(self, e):
         if e.type() == QEvent.ToolTip:
@@ -277,13 +298,14 @@ class TileGrid(QAbstractScrollArea):
             return
         h = self._hit(e.position().toPoint())
         if h != self.hover:
-            self.hover = h
-            self.viewport().update()
+            old, self.hover = self.hover, h
+            self._update_tile(old)
+            self._update_tile(h)
             self.viewport().setCursor(Qt.PointingHandCursor if h is not None else Qt.ArrowCursor)
 
     def leaveEvent(self, e):
-        self.hover = None
-        self.viewport().update()
+        old, self.hover = self.hover, None
+        self._update_tile(old)
 
     def mousePressEvent(self, e):
         self.setFocus()
@@ -528,6 +550,7 @@ class TileGrid(QAbstractScrollArea):
         cap_font.setPixelSize(13)
         cap_font.setWeight(QFont.DemiBold)
         any_selected = bool(self.selected) or self.ticks
+        dirty = e.region()
         first = max(0, bisect.bisect_right(self._row_ys, top - self._tile - self._caption_h()) - 1)
         for row in self._rows[first:]:
             if row[0] > bottom:
@@ -536,6 +559,8 @@ class TileGrid(QAbstractScrollArea):
                 i = row[2] + c
                 tile = self.flat[i]
                 rect = self._tile_rect(row, c)
+                if not dirty.intersects(self._reach(rect)):
+                    continue
                 sel = tile.key in self.selected
                 hov = self.hover == i
                 self._paint_tile(p, loader, tile, rect, sel, hov, any_selected)

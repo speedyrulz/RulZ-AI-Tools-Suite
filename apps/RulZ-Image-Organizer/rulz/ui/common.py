@@ -4,7 +4,6 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QRectF, Qt, Signal
@@ -41,6 +40,14 @@ def menu_action(menu, icon_name: str, text: str, slot=None, token: str = "text",
         else menu.addAction(theme.icon(icon_name, theme.C[token], size), text)
     a.setProperty("_rulzThemeIcon", f"{icon_name}|{token}|{size}")  # theme.retheme_widgets() reads this
     return a
+
+
+def show_menu(menu, pos) -> None:
+    """Run a menu that was made for this one click, then delete it: its parent, a page, would keep it for good."""
+    try:
+        menu.exec(pos)
+    finally:
+        menu.deleteLater()
 
 
 def label(text: str = "", name: str | None = None, wrap=False) -> QLabel:
@@ -313,16 +320,3 @@ def h_scroll(content: QWidget, height: int) -> QScrollArea:
                           "QScrollBar::handle:horizontal { background: %(border_strong)s; border-radius: 4px; "
                           "min-width: 40px; } QScrollBar::handle:horizontal:hover { background: %(muted)s; }")
     return area
-
-
-def hline() -> QFrame:
-    f = QFrame()
-    f.setFixedHeight(1)
-    theme.set_style(f, "background: %(border)s;")
-    return f
-
-
-def spacer_widget() -> QWidget:
-    w = QWidget()
-    w.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-    return w

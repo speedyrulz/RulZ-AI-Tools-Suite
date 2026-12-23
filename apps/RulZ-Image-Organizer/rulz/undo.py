@@ -527,18 +527,19 @@ class UndoMixin:
             raise
         return UndoResult("done", label, faces=faces)
 
-    def _repair_covers(self, people: set[int]) -> None:
-        """Pick the profile photo of these people again where it is missing or no longer one of their faces."""
-        for chunk in _chunks(sorted(people), 500):
-            marks = ",".join("?" * len(chunk))
-            self.x(f"UPDATE people SET cover_face_id=NULL WHERE id IN ({marks}) AND cover_face_id IS NOT NULL AND "
-                   "NOT EXISTS(SELECT 1 FROM faces f WHERE f.id=people.cover_face_id AND f.person_id=people.id "
-                   "AND f.ignored=0)", chunk)
-            self.x(f"""UPDATE people SET cover_face_id=(
+    def _repair_covers(self, people: set[int] | None) -> None:
+        """Pick the profile photo of these people (None: everyone) again where it is missing or no longer one of
+        their faces."""
+        for chunk in [None] if people is None else _chunks(sorted(people), 500):
+            who = "" if chunk is None else f" AND id IN ({','.join('?' * len(chunk))})"
+            self.x("UPDATE people SET cover_face_id=NULL WHERE cover_face_id IS NOT NULL AND NOT EXISTS("
+                   "SELECT 1 FROM faces f WHERE f.id=people.cover_face_id AND f.person_id=people.id AND f.ignored=0)"
+                   + who, chunk or ())
+            self.x("""UPDATE people SET cover_face_id=(
                         SELECT f.id FROM faces f WHERE f.person_id=people.id AND f.ignored=0
                         ORDER BY (f.assigned_by='user') DESC, (f.from_ms IS NULL) DESC, f.score * f.w * f.h DESC
                         LIMIT 1)
-                      WHERE id IN ({marks}) AND cover_face_id IS NULL""", chunk)
+                      WHERE cover_face_id IS NULL""" + who, chunk or ())
 
     def _delete_step_rows(self, step_id: int) -> None:
         lo, hi, n = self.one("SELECT MIN(id), MAX(id), COUNT(*) FROM undo_changes WHERE step_id=?", (step_id,))

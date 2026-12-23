@@ -13,6 +13,7 @@ import socket
 import time
 import urllib.error
 import urllib.request
+from functools import lru_cache
 from typing import Callable
 
 from .. import imaging
@@ -85,14 +86,17 @@ class _HTTPSHandler(urllib.request.HTTPSHandler):
         return self.do_open(_HTTPSConnection, req, context=self._context)
 
 
-_direct = urllib.request.build_opener(urllib.request.ProxyHandler({}), _HTTPHandler, _HTTPSHandler)
-_default = urllib.request.build_opener(_HTTPHandler, _HTTPSHandler)
+@lru_cache(maxsize=2)
+def _build_opener(direct: bool):
+    """Made at the first request: each one loads the system's certificates."""
+    proxies = [urllib.request.ProxyHandler({})] if direct else []
+    return urllib.request.build_opener(*proxies, _HTTPHandler, _HTTPSHandler)
 
 
 def _opener(url: str):
     # Windows' system proxy (or HTTP_PROXY) would otherwise catch requests to 127.0.0.1: the Training
     # Captioner's health checks never passed behind one.
-    return _direct if is_loopback(url) else _default
+    return _build_opener(is_loopback(url))
 
 
 def _request(url: str, api_key: str, timeout: float, body: dict | None = None) -> dict:

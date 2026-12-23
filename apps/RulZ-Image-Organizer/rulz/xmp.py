@@ -29,6 +29,7 @@ from xml.sax.saxutils import escape, quoteattr
 
 from . import checks, config, transfer
 from .db import Database
+from .transfer import _remove_quietly, _why
 
 Progress = Callable[[int, int, str], None]
 
@@ -206,13 +207,6 @@ def _new_temp(folder: str, data: bytes) -> str:
         _remove_quietly(tmp)
         raise
     return tmp
-
-
-def _remove_quietly(path: str) -> None:
-    try:
-        os.remove(path)
-    except OSError:
-        pass
 
 
 def _claim(tmp: str, final: str) -> None:
@@ -415,10 +409,6 @@ class _Folders:
         except OSError:
             return None
         return seen[1]
-
-
-def _why(e: BaseException) -> str:
-    return (getattr(e, "strerror", None) or str(e) or type(e).__name__).rstrip(".")
 
 
 def write_sidecars(db: Database, scope=None, progress: Progress | None = None,
