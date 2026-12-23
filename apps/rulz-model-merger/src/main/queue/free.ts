@@ -1,6 +1,6 @@
-// Memory between queued jobs: ask the app's OWN ComfyUI server to unload its models, but only when it was started by the app,
-// is running, and has nothing queued or running. The "never /free" rules elsewhere are about servers of others and about
-// other prompts' work; they stay true because this is the only caller and it checks all of that first.
+// Memory before a queued job or a Quantize run on this PC: ask the app's OWN ComfyUI server to unload its models, but only
+// when it was started by the app, is running, and has nothing queued or running. The "never /free" rules elsewhere are about
+// servers of others and about other prompts' work; they stay true because this is the only caller and it checks all of that first.
 import type { ServerState } from '@shared/types'
 
 export interface FreeClient {

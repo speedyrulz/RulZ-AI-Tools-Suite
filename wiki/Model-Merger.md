@@ -321,6 +321,9 @@ ComfyUI's Python, in its own process. ComfyUI does not need to be running, and y
 
 The page has three sections: **Quick** (above), **Measure** and **Mixes**.
 
+- **Its own ComfyUI makes room:** right before a build, measurement or verification on this PC, the app asks its own ComfyUI
+  server to unload its models, when nothing runs on it (the log says so). The server loads them again for its next job. A
+  server the app did not start is never asked.
 - **Memory guard:** the engine stops a run before this PC runs out of memory. It checks four times a second, so it is a
   safety net, not a hard limit. A run without the guard is refused.
 - **Layers ComfyUI recognises a model by** never go to nvfp4: nvfp4 halves a layer's stored width, and ComfyUI reads
@@ -690,6 +693,8 @@ Notes on the app's own server: GPU numbers, custom node packs, memory, extra opt
 
 ## Recent versions
 
+- **0.33.0:** Before a quick quantize, mix build, measurement or verification on this PC, the app asks its own idle ComfyUI
+  server to unload its models, as the queue already did. That frees the graphics memory and RAM of its last job.
 - **0.32.3:** Uses less memory, with the same results. In tests, an exact LoRA merge needed about 15 % less memory at its
   peak, and about 30 % less when it saves as fp32, because the check after saving no longer loads the whole file.
   Extracting a LoRA from quantized models needs less memory for each layer. **Save grid image** frees its drawing sooner,
