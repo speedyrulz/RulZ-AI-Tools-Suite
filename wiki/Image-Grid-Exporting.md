@@ -12,8 +12,11 @@ Click **Export Image…** (Ctrl+E) to save the grid as one picture.
   (up to 200; anything higher counts as 200, and the box changes to say so) in the box next to it. The **100%**, **75%**, **50%**, **25%** and **10%** buttons jump straight to
   those sizes. The **Output resolution** box shows the exact width and height in pixels of the file you'll get.
 - Above 100% the pictures are enlarged, so they'll look softer.
-- Under the size, the box shows roughly how much memory saving will need: the finished image plus a few of your
-  pictures. The pictures are drawn in one at a time, so they're never all in memory at once.
+- Under the size, the box shows roughly how much memory saving will need. Your pictures are drawn in one at a time, so
+  they're never all in memory at once. If none of them is enlarged and the scale gives each one a whole number of pixels (pictures of the same size at 100%
+  or 50%, for example), the finished image is also made a few rows at a time, which needs far less memory. Otherwise
+  (smaller pictures enlarged to fill their tiles, a scale above 100%, or one that gives a fraction of a pixel) the
+  whole finished image has to fit in memory.
 
 ## Format
 
@@ -59,7 +62,8 @@ grid, and try again. The preview still shows it, from the small copy the app kee
 The Export window warns you before you save when:
 
 - the image would be **too large to make** at all (over 500 million pixels): lower the scale;
-- it's **very large** (over 150 million pixels), so saving may take a while and use a lot of memory;
+- it's **very large** (over 150 million pixels), so saving may take a while, or saving needs a lot of memory (over
+  1 GB);
 - a **JPG** would be too wide or tall, or would lose the **transparent** background;
 - the scale is **above 100%**, so the pictures will look softer.
 

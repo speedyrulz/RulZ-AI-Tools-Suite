@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -245,8 +246,36 @@ namespace RulZImageGrid
             return item;
         }
 
-        /// <summary>Loads an image with orientation applied. displayWidth = 0 loads full resolution.</summary>
-        public static BitmapSource Load(string path, int orientation, int displayWidth)
+        /// <summary>
+        /// Loads an image with orientation applied, to keep: it holds only the final pixels. displayWidth = 0 loads full
+        /// resolution.
+        /// </summary>
+        public static BitmapSource Load(string path, int orientation, int displayWidth) =>
+            Flatten(LoadForDrawing(path, orientation, displayWidth));
+
+        /// <summary>
+        /// A turned bitmap keeps the unturned one, and WPF keeps a turned copy once it is drawn: twice the memory. This
+        /// copies the turned pixels into a plain bitmap. (A CachedBitmap would keep its source too.)
+        /// </summary>
+        static BitmapSource Flatten(BitmapSource src)
+        {
+            if (!(src is TransformedBitmap)) return src;
+            int w = src.PixelWidth, h = src.PixelHeight;
+            long stride = ((long)w * src.Format.BitsPerPixel + 31) / 32 * 4, size = stride * h;
+            if (size > int.MaxValue) return src; // more than one copy can hold
+            IntPtr buffer = Marshal.AllocHGlobal((int)size);
+            try
+            {
+                src.CopyPixels(Int32Rect.Empty, buffer, (int)size, (int)stride);
+                var flat = BitmapSource.Create(w, h, src.DpiX, src.DpiY, src.Format, src.Palette, buffer, (int)size, (int)stride);
+                flat.Freeze();
+                return flat;
+            }
+            finally { Marshal.FreeHGlobal(buffer); }
+        }
+
+        /// <summary>The same picture as <see cref="Load"/>, for drawing once: without the copy that saves memory later.</summary>
+        internal static BitmapSource LoadForDrawing(string path, int orientation, int displayWidth)
         {
             var bi = new BitmapImage();
             using (var fs = File.OpenRead(path))

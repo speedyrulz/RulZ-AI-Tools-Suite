@@ -51,7 +51,31 @@ static class WindowTests
         KeptHeaders(files);
         ThemeSwaps();
         StartingLook();
+        MemoryAfterClearAll(files);
     }
+
+    // The memory of removed images is given back soon, though the app then sits idle and never collects garbage itself.
+    static void MemoryAfterClearAll(List<string> files)
+    {
+        var win = ShowWindow();
+        try
+        {
+            win.AddFiles(files);
+            PumpUntil(() => Get<int>(win, "loading") == 0, 20000);
+            var thumbs = Thumbs(win);
+            Check(thumbs.Count == files.Count && thumbs.All(t => t.IsAlive), "the grid holds its images");
+            // These few are too small to be worth a collection: as if a lot had been let go of before them.
+            typeof(MainWindow).GetField("letGo", Private).SetValue(win, MainWindow.GiveBackBytes);
+            Call(win, "ClearAllNow");
+            Check(PumpUntil(() => thumbs.All(t => !t.IsAlive), 5000), $"Clear All gives the images' memory back ({thumbs.Count(t => t.IsAlive)} kept)");
+            Check(Get<long>(win, "letGo") == 0, "and the count starts again");
+        }
+        finally { win.Close(); }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)] // so no local here keeps an image alive
+    static List<WeakReference> Thumbs(MainWindow win) =>
+        Get<List<ImageItem>>(win, "items").Select(i => new WeakReference(i.Thumb)).ToList();
 
     // Starting in a look loads that look only: its styles and its colours, one change of the app's resources each.
     static void StartingLook()
