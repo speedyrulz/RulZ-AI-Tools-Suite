@@ -239,6 +239,7 @@ class Rtmw3dEngine:
     """RTMW3D-x through rtmlib's ONNX runner, with a YOLOX-m (HumanArt) person detector."""
 
     has_joint_conf = True
+    read_ahead = False  # it works on every processor core, so reading at the same time gains nothing
 
     def __init__(
         self,

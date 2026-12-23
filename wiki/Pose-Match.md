@@ -10,6 +10,9 @@ two people side by side with their skeletons, and a match can be dragged straigh
 
 ## Recent versions
 
+- **0.3.4**: analysing a library with NLF-L is about 25% faster, with the same saved poses: the next image is read
+  while the graphics card works on the current one (190 instead of 255 ms per 12 MP photo on an RTX 3060). RTMW3D-x
+  already uses the whole processor and is unchanged.
 - **0.3.3**: faster, with the same scores. **Adding files**: picking thousands of files for a library no longer
   freezes the window (0.04 instead of 11 seconds for 5,000 files on the test machine). **Pasting**: a pasted 12 MP
   photo is ready 3 to 5 times faster. **Large libraries**: matching a new image or another person against 20,000
