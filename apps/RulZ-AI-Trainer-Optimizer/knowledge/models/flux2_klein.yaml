@@ -3,11 +3,12 @@
 id: flux2_klein
 name: FLUX.2 Klein (9B)
 kind: image
-updated: 2026-12-19
+updated: 2026-12-23
 summary: >-
   FLUX.2 Klein 9B Base is the character model of the Klein family and still beat FLUX.3 Klein on the same photos in
-  October 2026 (a checkpoint at 200 steps beat FLUX.3 at 7,500). Train on Base and judge on Base: the distilled model looks
-  too polished and the likeness slips. The best-supported start is a LOW learning rate (1e-5 to 2e-5 gave likeness at
+  October 2026 (a checkpoint at 200 steps beat FLUX.3 at 7,500). Train on Base. Samples and probes run on the
+  distilled model (4 steps, CFG 1), as RulZ AI Trainer 5.2.0 starts: fast, but users report that it looks too polished and
+  the likeness slips, so check the final choice on Base (40 steps, CFG 4.5). The best-supported start is a LOW learning rate (1e-5 to 2e-5 gave likeness at
   1,000-1,500 steps on about 30 images) against the vendor and the trainer's 1e-4, so the file starts between them at
   5e-5 and notes both sides. High rates and 3e-4 collapse or deform bodies; Prodigy is disputed. Prefer 9B for characters: one report
   says a 4B finetune's editing died after about 20 epochs (4B has its own, unmeasured file, flux2_klein4b).
@@ -38,9 +39,9 @@ facts:
   - text: "Vendor guidance: character LoRAs at 1,500-3,000 steps, 1024+ images, varied pose, angle and lighting, start at 512 for iteration; the 4B base needs about 12 GB and the 9B base about 22 GB (bf16). An early run on a man lightened his skin tone and was fixed by caption and rank changes."
     confidence: DOC
     sources: [web_bfl_f2_training_2026_01, web_mesmertools_2026_07]
-  - text: "RulZ AI Trainer samples with Base at 20 steps and CFG 3.5 when the turbo LoRA is off; its default turbo LoRA (a rank-256 extraction, 4 steps) shows static noise above strength 0.5 on its card and has not been tried on real weights here."
+  - text: "RulZ AI Trainer 5.2.0 starts a Klein 9B setup with the distilled black-forest-labs/FLUX.2-klein-9b-fp8 as the sampling model (4 steps, CFG 1, as Fizgig previews; a gated download of about 9 GB). With the sampling model cleared it samples on Base at 40 steps, CFG 4.5 (20 and 3.5 before). It has no turbo LoRA for Klein 9B since 4.170.3: the one it used (rank 256, static noise above strength 0.5 on its card) turned every sample and probe into scraps on the real Base."
     confidence: DOC
-    sources: [doc_trainer_3_28]
+    sources: [doc_trainer_5_2]
   - text: "OneTrainer's learning-rate basis is alpha 1 (two OneTrainer developers train at alpha 1), so its numbers are not directly comparable with the alpha-equals-rank rates quoted here: convert them (rate x alpha / rank) before comparing. Community statements, not measured in RulZ AI Trainer."
     confidence: CONF
     sources: [flux2_ot_2026_02, ot_alpha_devs_2026_03]
@@ -140,29 +141,34 @@ base:
     sources: [f2_dop_2026_06, f2_lowlr_2026_01]
   turbo_lora:
     value: ""
-    why: "The LoRA looks right on Base and off on the distilled model, so samples and probes run on Base at 20 steps and CFG 3.5 (the trainer's own turbo LoRA is untested here and shows static noise above strength 0.5)."
-    confidence: REP
-    sources: [f2_lowlr_2026_01, doc_trainer_3_28]
+    why: "Not needed: samples and probes run on the distilled model itself, and the turbo LoRA the trainer used before 4.170.3 broke every preview."
+    confidence: DOC
+    sources: [doc_trainer_5_2]
+  sample_model_path:
+    value: black-forest-labs/FLUX.2-klein-9b-fp8
+    why: "The trainer's default since 5.2.0, as in Fizgig: the LoRA, trained on Base, is copied onto the distilled Klein for fast samples and probes (a gated download of about 9 GB: accept its license on Hugging Face first). Against it: users report that the distilled model looks too polished with the likeness not quite there, so check the final checkpoints on Base. To sample on Base during the run, empty this and set 40 steps, CFG 4.5 for both samples and probes."
+    confidence: DISP
+    sources: [doc_trainer_5_2, f2_lowlr_2026_01]
   sample_steps:
-    value: 20
-    why: "The vendor's Base default as the trainer uses it."
+    value: 4
+    why: "The distilled model's steps, as the trainer sets them (40 on Base)."
     confidence: DOC
-    sources: [doc_trainer_3_28]
+    sources: [doc_trainer_5_2]
   sample_cfg:
-    value: 3.5
-    why: "The vendor's guidance for Base; Klein has no guidance embedding, CFG steers it."
+    value: 1.0
+    why: "The distilled model samples without guidance (4.5 on Base in the trainer)."
     confidence: DOC
-    sources: [doc_trainer_3_28]
+    sources: [doc_trainer_5_2]
   probe_steps:
-    value: 20
+    value: 4
     why: "Probes sample as the previews do so the face score sees the look you judge."
     confidence: DOC
-    sources: [doc_trainer_3_28]
+    sources: [doc_trainer_5_2]
   probe_cfg:
-    value: 3.5
+    value: 1.0
     why: "As the samples."
     confidence: DOC
-    sources: [doc_trainer_3_28]
+    sources: [doc_trainer_5_2]
   probe_seeds:
     value: 4
     why: "A single probe swings about 10 points between seeds; four seeds give a curve you can read."
@@ -253,11 +259,12 @@ adjust:
     note: "Not run on a card this small here. The vendor says the 4B base needs about 12 GB and the 9B base about 22 GB."
 evaluate:
   strength: "1.0 (0.75 on the distilled model per the vendor); do not judge at a strength that hides a weak LoRA."
-  sampler: "Base model, not distilled; ComfyUI with the model's own scheduler."
-  steps: "20 on Base for previews (the vendor's default; 50 on the quality path); 16 steps with CFG 1 on the distilled model."
-  cfg: "3.5 on Base; 1 on the distilled model."
+  sampler: "Trainer previews use the distilled model; judge the final checkpoints on Base, in ComfyUI with the model's own scheduler."
+  steps: "4 on the distilled model for previews (the vendor's guide names 16 for final images); 40 on Base (the trainer's value; 50 in the vendor's guide)."
+  cfg: "1 on the distilled model; 4.5 on Base (the trainer's value; 3.5 in the vendor's guide)."
   notes:
-    - "Judge likeness in the samples and quality in ComfyUI on Base; the distilled model is too polished and the likeness slips."
+    - "Compare checkpoints by the previews and probes, then judge the likeness and quality of the best ones on Base in ComfyUI: users report that the distilled model is too polished and the likeness slips."
+    - "Probe scores made on the distilled model and on Base are not comparable: compare runs that used the same sampling model."
     - "Save every 100-250 steps: at 2e-5 the likeness window is about 1,000-1,500 steps for 30 images."
     - "Look for big heads on small bodies, extra legs and bad hands: they mean the rate is too high."
     - "Test with a prompt unlike every training photo, a full-body shot and a second person."
@@ -277,12 +284,12 @@ flaws:
         sources: [atk_klein_lr_2026_07]
   - symptom: no_likeness
     causes:
-      - "distilled sampling: the LoRA looks right only on Base"
+      - "distilled sampling: users report that the LoRA looks right only on Base"
       - "learning rate too high so the run collapses by step 250-500"
       - "thin captions that name only the trigger and the clothes"
     fixes:
-      - set: {turbo_lora: {value: ""}, sample_steps: {value: 20}, sample_cfg: {value: 3.5}}
-        why: "Apply and judge the LoRA on Base: distilled inference looks plastic and off."
+      - set: {sample_model_path: {value: ""}, turbo_lora: {value: ""}, sample_steps: {value: 40}, sample_cfg: {value: 4.5}, probe_steps: {value: 40}, probe_cfg: {value: 4.5}}
+        why: "Apply and judge the LoRA on Base: users report that distilled inference looks plastic and off. Test the checkpoints you have on Base first; samples and probes there take many times longer."
         confidence: REP
         sources: [f2_lowlr_2026_01]
       - set: {learning_rate: {value: 2.0e-5}}
@@ -323,8 +330,8 @@ flaws:
       - "inference on the distilled model, which is too polished"
       - "Klein's edit rendering"
     fixes:
-      - set: {turbo_lora: {value: ""}}
-        why: "Judge and use the LoRA on Base: it looks more natural than distilled."
+      - set: {sample_model_path: {value: ""}, turbo_lora: {value: ""}, sample_steps: {value: 40}, sample_cfg: {value: 4.5}, probe_steps: {value: 40}, probe_cfg: {value: 4.5}}
+        why: "Judge and use the LoRA on Base: users report that it looks more natural than distilled. Samples and probes there take many times longer."
         confidence: REP
         sources: [f2_lowlr_2026_01]
   - symptom: identity_bleed
@@ -360,9 +367,16 @@ open_questions:
   - "Rank for a person was never settled (8, 16 and 32-64 were all used). For the timestep, shift 3 beat shift 1 in OneTrainer, but nobody compared it with the trainer's size-based shift."
   - "LoKr factor 4 at 2.5e-5 (one user's 99% recipe) against this LoRA: the trainer's own tests found LoRA faster, the community A/B found LoKr better; race them."
   - "Differential guidance, DOP and regularisation are all disputed on Klein; differential guidance is not a RulZ AI Trainer setting."
-  - "The trainer's own turbo LoRA (rank 256, 4 steps) has never been tried on real weights; the Base-only sampling used here is slow."
+  - "How far do likeness probes on the distilled model agree with Base? Users report that likeness slips on the distilled model; nobody has compared the two on one run here."
   - "Does Klein's body deformation come from the rate or from Klein 9B itself? Is the 4B model (flux2_klein4b) an alternative? One report says its editing dies after about 20 epochs; unmeasured here."
 sources:
+  doc_trainer_5_2:
+    kind: official
+    where: "RulZ AI Trainer 5.2.0 documentation, wizard and config.py"
+    date: "2026-12"
+    people: null
+    url: null
+    note: "Klein 9B: distilled sampling model at 4 steps, CFG 1 by default; Base at 40 steps, CFG 4.5 when it is cleared; no turbo LoRA since 4.170.3."
   f2_lowlr_2026_01:
     kind: community
     where: "AI Toolkit Discord #training"

@@ -13,7 +13,7 @@ import pytest
 from PIL import Image, ImageOps
 
 from rulz_optimizer import _trainer_helper, dataset_scan, flawspot, main, runs, thumbs
-from test_history_helper import REAL, make_trainer, record, run_helper, write_history
+from test_history_helper import REAL, make_trainer, record, run_helper, trainer_home, write_history  # noqa: F401  trainer_home: autouse, hides this PC's real history
 
 ORIENTATION = 0x0112
 
