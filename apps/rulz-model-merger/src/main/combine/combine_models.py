@@ -413,7 +413,8 @@ class Combine:
         total[:] = 0
         for d, i, limit in zip(diffs, which, limits):
             np.bitwise_and(d.view(np.uint32), NO_SIGN, out=bits)
-            np.copyto(d, np.float32(0), where=bits < limit)
+            # Times the mask, much faster than a masked copy. A -0 it leaves is lost in the sum, which starts at +0.
+            np.multiply(d, bits >= limit, out=d)
             np.multiply(self.weights[i], d, out=d)
             np.add(total, d, out=total)
         up, down = total > 0, total < 0
@@ -422,7 +423,7 @@ class Combine:
         for d in diffs:
             agree = (up & (d > 0)) | (down & (d < 0))
             votes += agree
-            np.copyto(d, np.float32(0), where=~agree)
+            np.multiply(d, agree, out=d)
             np.add(part, d, out=part)
         np.divide(part, votes.astype(np.float32), out=part)
         np.add(a, part, out=out)
@@ -441,7 +442,7 @@ class Combine:
             fmix32(h, spare)
             np.add(h, np.uint32(k1), out=h)
             fmix32(h, spare)
-            np.copyto(d, np.float32(0), where=h < np.uint32(self.drop_below))
+            np.multiply(d, h >= np.uint32(self.drop_below), out=d)  # a -0 is harmless, see ties_slice
             np.multiply(self.weights[i], d, out=d)
             np.multiply(d, self.scale, out=d)
             np.add(total, d, out=total)

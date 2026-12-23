@@ -803,7 +803,8 @@ describe('stored verifications', () => {
     expect(existsSync(runFile(f, `${REF_NAME}.partial`))).toBe(false)
     expect(existsSync(runFile(f, OUT_NAME))).toBe(false)
     expect(fingerprint(f.target)).toEqual(target)
-    expect(readdirSync(f.runDir).sort()).toEqual(['job.json', 'recipe.json', 'run.log', 'verify', 'verify.json', 'workflow.json'])
+    // The app hands its checksum to the engine as model.sha256.json (the engine writes the same file when it hashes itself).
+    expect(readdirSync(f.runDir).sort()).toEqual(['job.json', 'model.sha256.json', 'recipe.json', 'run.log', 'verify', 'verify.json', 'workflow.json'])
     const stored = JSON.parse(await readFile(join(f.store, 'q-test-1', 'job.json'), 'utf8')) as QuantVerifyJob
     expect(stored.referenceBytes).toBeNull()
     expect(stored.result).not.toBeNull()

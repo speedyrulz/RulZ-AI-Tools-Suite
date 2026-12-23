@@ -519,7 +519,7 @@ describe('quantize page changes for mixes', () => {
   })
 
   const state = (over: Partial<QuantBlockState> = {}): QuantBlockState => ({
-    probe: { ok: true, engineVersion: '1', engineCommit: null, installed: true, python: '3', torch: '2', cuda: false, comfyKitchen: null, safetensors: '1', lpips: null, systemdRun: false, problems: [], warnings: [] },
+    probe: { ok: true, engineVersion: '1', engineCommit: null, installed: true, python: '3', torch: '2', cuda: false, comfyKitchen: null, safetensors: '1', lpips: null, problems: [], warnings: [] },
     probing: false,
     probeError: null,
     source: 'a.safetensors',

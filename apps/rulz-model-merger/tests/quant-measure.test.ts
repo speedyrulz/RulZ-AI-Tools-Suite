@@ -382,7 +382,7 @@ describe('progress and device issues', () => {
   })
 
   const gpu = (over = {}) => ({ index: 1, name: 'NVIDIA GeForce RTX 5090', busId: 'x', memoryUsedMiB: 1000, memoryTotalMiB: 32000, utilizationPct: 0, temperatureC: 40, ...over })
-  const facts = (over = {}) => ({ gpus: [gpu()], computeCaps: {}, ownServerGpu: null, systemdRun: false, lpips: '0.1', ...over })
+  const facts = (over = {}) => ({ gpus: [gpu()], computeCaps: {}, ownServerGpu: null, lpips: '0.1', ...over })
   const codes = (r: QuantMeasureRequest, f = facts()) => deviceIssues(r, f).map((i) => `${i.level}:${i.code}`)
 
   it('a healthy Blackwell card gives no issue', () => {
@@ -396,8 +396,8 @@ describe('progress and device issues', () => {
     expect(busy[0].message).toContain('29.3 GiB of 31.3 GiB')
     // Old: a memory cap without systemd-run asked to confirm 'no-mem-cap'. Now the cap always applies (the engine's
     // guard), so neither a cap nor no cap raises anything.
-    expect(codes(req(), facts({ systemdRun: false }))).toEqual([])
-    expect(codes(req({ memCapGb: null }), facts({ systemdRun: false }))).toEqual([])
+    expect(codes(req(), facts())).toEqual([])
+    expect(codes(req({ memCapGb: null }), facts())).toEqual([])
     expect(codes(req(), facts({ lpips: null }))).toEqual(['info:lpips-missing'])
     expect(codes(req(), facts({ gpus: [gpu({ name: 'NVIDIA GeForce RTX 4090' })] }))).toEqual(['info:no-nvfp4-speed'])
     expect(codes(req({ benchmark: false }), facts({ gpus: [gpu({ name: 'NVIDIA GeForce RTX 4090' })] }))).toEqual([])

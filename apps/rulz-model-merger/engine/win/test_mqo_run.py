@@ -30,7 +30,7 @@ import mqo_run  # noqa: E402
 
 def child_env(**extra) -> dict:
     env = dict(os.environ)
-    for key in ("RULZ_EXPECT_GPU", "RULZ_EXPECT_GPU_UUID", "RULZ_GPU_NAME_SHARED", "RULZ_MQO_USER_DIR"):
+    for key in ("RULZ_EXPECT_GPU", "RULZ_EXPECT_GPU_UUID", "RULZ_GPU_NAME_SHARED", "RULZ_MQO_USER_DIR", "RULZ_SHA_CACHE"):
         env.pop(key, None)
     env.update(CUDA_VISIBLE_DEVICES="-1", PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
     env.update(extra)
@@ -440,6 +440,60 @@ class ComfyEnvTests(unittest.TestCase):
                 mqo_run.install_comfy_env("x", None)
             """, tmp)
         self.assertEqual(r.returncode, 88, r.stderr)
+
+
+class ShaCacheTests(unittest.TestCase):
+    """The app's checksum of the model reaches build.build_model for ``build`` only, and the engine still checks it."""
+
+    def sha_cache_of(self, argv, cache, **kwargs):
+        from mqo import build
+
+        seen = []
+
+        def build_model(recipe, model_path, out_path, *, sha_cache=None):
+            seen.append(sha_cache)
+
+        saved, build.build_model = build.build_model, build_model
+        try:
+            mqo_run.install_sha_cache(argv, cache)
+            build.build_model("r", "m", "o", **kwargs)
+        finally:
+            build.build_model = saved
+        return seen[0]
+
+    def test_only_a_build_with_the_variable_gets_it(self):
+        self.assertEqual(self.sha_cache_of(["build", "r.json"], "c.json"), "c.json")
+        self.assertIsNone(self.sha_cache_of(["build", "r.json"], None))
+        self.assertIsNone(self.sha_cache_of(["build", "r.json"], ""))
+        self.assertIsNone(self.sha_cache_of(["verify", "job.json"], "c.json"))
+        self.assertEqual(self.sha_cache_of(["build", "r.json"], "c.json", sha_cache="own"), "own")
+
+    def test_an_engine_without_the_argument_is_left_alone(self):
+        from mqo import build
+
+        def build_model(recipe, model_path, out_path):
+            return "built"
+
+        saved, build.build_model = build.build_model, build_model
+        try:
+            mqo_run.install_sha_cache(["build"], "c.json")
+            self.assertIs(build.build_model, build_model)
+        finally:
+            build.build_model = saved
+
+    def test_the_file_as_the_app_writes_it_saves_the_hash_until_the_model_changes(self):
+        from mqo.inspect_model import file_sha256
+
+        with tempfile.TemporaryDirectory() as tmp:
+            model, cache = Path(tmp) / "m \u00e9.safetensors", Path(tmp) / "model.sha256.json"
+            model.write_bytes(b"x" * 100)
+            st = model.stat()
+            # winEngine.ts shaCacheText. The digest is not the real one, so the answer shows where it came from.
+            cache.write_text(f'{{"path": {json.dumps(str(model), ensure_ascii=False)}, "size": {st.st_size}, '
+                             f'"mtime_ns": {st.st_mtime_ns}, "sha256": "{"c" * 64}"}}\n', encoding="utf-8")
+            self.assertEqual(file_sha256(model, cache), "c" * 64)
+            os.utime(model, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+            self.assertNotEqual(file_sha256(model, cache), "c" * 64)
 
 
 class RentalStopTest(unittest.TestCase):
