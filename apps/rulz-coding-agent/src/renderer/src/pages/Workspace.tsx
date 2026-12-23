@@ -1,6 +1,7 @@
 import { ArrowLeft, ArrowUp, Binary, Brain, Check, ChevronDown, ChevronRight, Clock, Copy, CornerDownRight, FolderOpen, Github, SlidersHorizontal, History, ListChecks, ListPlus, LoaderCircle, MessageSquarePlus, NotebookPen, Package, Paperclip, Pencil, Play, RotateCcw, ScanSearch, Settings, Sparkles, Square, Trash2, Trophy, Undo2, Wrench, X } from 'lucide-react'
 import { toast } from 'sonner'
-import { memo, useEffect, useLayoutEffect, useRef, useState, type DragEvent } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react'
+import { flushSync } from 'react-dom'
 import { ApprovalDialog } from '../components/ApprovalDialog'
 import { ContextMeter } from '../components/ContextMeter'
 import { CostMeter } from '../components/CostMeter'
@@ -21,6 +22,7 @@ import { modelLabel, rentalText } from '../components/common'
 import { ReloadBar } from '../components/ReloadBar'
 import { Badge, Button, Dialog, DropdownMenu, IconButton, Kbd, Select, Textarea, Tooltip } from '../components/ui'
 import { errorMessage, invoke } from '../lib/api'
+import { EARLIER_MARGIN, EARLIER_STEP, hiddenAtFirst, SHOW_ALL_EVENT, thoughtPieces } from '../lib/conversation'
 import { cn } from '../lib/format'
 import { activeModelId, chosenRentalGone, useApp } from '../stores/app'
 import { chipsOf, useAttachments } from '../stores/attachments'
@@ -44,6 +46,7 @@ export function Workspace() {
   const running = useWorkspace((s) => s.running)
   const prompt = useWorkspace((s) => s.prompt)
   const stop = useWorkspace((s) => s.stop)
+  const projectPath = useWorkspace((s) => s.project?.path)
 
   // Esc stops the task. Dialogs and menus handle their own Esc first: Radix closes the layer and
   // marks the key as handled, and by the time it gets here the dialog may already be gone.
@@ -66,7 +69,7 @@ export function Workspace() {
       )}
       <div className="flex min-h-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col">
-          <Conversation />
+          <Conversation key={projectPath} />
           <PromptCard />
           <Composer />
           <RunPanel />
@@ -321,11 +324,55 @@ function Conversation() {
   const ref = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
   const [editing, setEditing] = useState<string | null>(null)
+  /**
+   * How many of the oldest messages are not on the page yet. Laying out hundreds at once freezes the window for a second
+   * or more, so a project opens at its newest ones, and the earlier ones are added while the owner scrolls up. It only
+   * goes down (another project gets a Conversation of its own).
+   */
+  const [hidden, setHidden] = useState(() => hiddenAtFirst(timeline.length))
+  /** The first message shown before earlier ones were added, and where it was: it is put back there. */
+  const anchor = useRef<{ node: Element; top: number } | null>(null)
+
+  const showEarlier = (count: number): void => {
+    const node = ref.current?.firstElementChild?.firstElementChild
+    if (node) anchor.current = { node, top: node.getBoundingClientRect().top }
+    setHidden((n) => Math.max(0, n - count))
+  }
+
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el || !anchor.current) return
+    const { node, top } = anchor.current
+    anchor.current = null
+    if (node.isConnected) el.scrollTop += node.getBoundingClientRect().top - top
+  }, [hidden])
 
   useLayoutEffect(() => {
     const el = ref.current
     if (el && stick.current) el.scrollTop = el.scrollHeight
-  }, [timeline, status, running])
+  }, [timeline, status, running, hidden])
+
+  // Too little to scroll (short messages, a tall window, some deleted): the owner could not get to the earlier ones.
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (el && hidden > 0 && el.scrollHeight < el.clientHeight + EARLIER_MARGIN) showEarlier(EARLIER_STEP)
+  }, [timeline, hidden])
+
+  // A jump needs everything there: to a request from the queue, or to the top with the Home key.
+  useEffect(() => {
+    if (!hidden) return
+    const showAll = (): void => flushSync(() => showEarlier(Infinity))
+    const onKey = (e: KeyboardEvent): void => {
+      const t = e.target
+      if (e.key === 'Home' && !(t instanceof HTMLElement && t.closest('input, textarea, [contenteditable], [role="dialog"], [role="menu"]'))) showAll()
+    }
+    window.addEventListener(SHOW_ALL_EVENT, showAll)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener(SHOW_ALL_EVENT, showAll)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [hidden])
 
   if (!timeline.length && !running) return <EmptyState />
 
@@ -341,10 +388,16 @@ function Conversation() {
       onScroll={(e) => {
         const el = e.currentTarget
         stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+        if (hidden > 0 && !anchor.current && el.scrollTop < EARLIER_MARGIN) showEarlier(EARLIER_STEP)
+      }}
+      onPointerDown={(e) => {
+        // The scroll bar is about to be dragged: adding messages meanwhile would pull the page away under the pointer.
+        const el = e.currentTarget
+        if (hidden > 0 && e.target === el && e.nativeEvent.offsetX >= el.clientWidth) showEarlier(Infinity)
       }}
     >
       <div className="mx-auto max-w-3xl space-y-5 px-6 py-6">
-        {timeline.map((item) => {
+        {(hidden ? timeline.slice(Math.min(hidden, timeline.length - 1)) : timeline).map((item) => {
           if (item.kind === 'user') {
             if (editing === item.id) return <EditRequest key={item.id} item={item} onClose={() => setEditing(null)} />
             return <UserItem key={item.id} item={item} onEdit={setEditing} />
@@ -602,6 +655,7 @@ function ThinkingBlock({ text, live }: { text: string; live: boolean }) {
   if (live && !wasLive) setWasLive(true)
   const open = thinkingOpen(chosen, live, wasLive, keepOpen)
   const body = useRef<HTMLDivElement>(null)
+  const pieces = useMemo(() => (open ? thoughtPieces(text) : []), [text, open])
   useLayoutEffect(() => {
     if (live && open && body.current) body.current.scrollTop = body.current.scrollHeight
   }, [text, live, open])
@@ -619,12 +673,19 @@ function ThinkingBlock({ text, live }: { text: string; live: boolean }) {
       </button>
       {open && (
         <div ref={body} className="max-h-72 overflow-y-auto border-t border-border px-3 py-2 whitespace-pre-wrap text-muted">
-          {text}
+          {pieces.map((p, i) => (
+            <ThoughtPiece key={i} text={p} />
+          ))}
         </div>
       )}
     </div>
   )
 }
+
+/** One piece of the thoughts. Memoised: while more stream in, only the last piece changes and is laid out again. */
+const ThoughtPiece = memo(function ThoughtPiece({ text }: { text: string }) {
+  return <div>{text}</div>
+})
 
 function EmptyState() {
   const project = useWorkspace((s) => s.project)!

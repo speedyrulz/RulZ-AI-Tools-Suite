@@ -62,7 +62,7 @@ import { describePageAction, formatPageReport, hasPageActions, pageCheckFailed, 
 import { resolveInProject } from './pathGuard'
 import { dropPlanNotes, parsePlan, PLAN_TOOL, planInHistory, planNote, planResult } from './plan'
 import { checkSyntax } from './syntaxCheck'
-import { backgroundNote, FIX_CHECK_SHOWN, fixCheckTask, HOW_TO_RUN_TASK, lastBackgroundNoteIn, NO_BACKGROUND_NOTE, parseProblemsLine, parseRunLine, parseShareLine, systemPrompt } from './prompt'
+import { backgroundNote, FIX_CHECK_SHOWN, fixCheckTask, HOW_TO_RUN_TASK, lastBackgroundNoteIn, NO_BACKGROUND_NOTE, parseProblemsLine, parseRunLine, parseShareLine, savedChecksNote, systemPrompt } from './prompt'
 import { approvalKey, askedEveryTime, classifyCommand, classifyStartCommand, needsApproval, type ActionKind } from './safety'
 import { attachmentBlock, imageBlock, pdfsForPrompt } from './pdfNotes'
 import { selectImages } from './imageMessages'
@@ -353,8 +353,13 @@ export class ProjectSession {
   private warnedSmallContext = false
   /** Tool servers set up in RulZ LLM Suite, read at the start of each task. */
   private extraServers: string[] = []
-  /** Tool-server tools the model has loaded, oldest first. */
+  /** Tool-server tools the model has loaded, in the order they are sent. */
   private loaded = new Map<string, ToolInfo>()
+  /** When each was last asked for (a counter): the one asked for longest ago is unloaded first. */
+  private askedFor = new Map<string, number>()
+  private askCount = 0
+  /** The connected tool servers' advice, as the system prompt has it (see readServerAdvice). */
+  private serverAdvice: { server: string; text: string }[] = []
   private nCtx = DEFAULT_CTX
   /** Notes the owner writes while the task runs. */
   private notes = new NoteQueue()
@@ -399,8 +404,6 @@ export class ProjectSession {
   private checking = false
   /** The RE skills of the running task (its `re.skills` is set): read once at the start and kept, so the prompt and the tools stay stable. Empty: none. */
   private taskSkills: ReSkillSummary[] = []
-  /** The saved checks listed in the running task's system prompt (read once at its start); null: the task doesn't offer save_check. */
-  private taskChecks: { id: string; name: string; page: string }[] | null = null
   /** Background commands started during a "Check my app" task: stopped when it ends, since a check must leave nothing behind. */
   private checkBackgroundIds = new Set<string>()
   /** The saved checks started running in this task (their page steps may change files, and a copy restore point can't see that). */
@@ -996,9 +999,6 @@ export class ProjectSession {
         return
       }
 
-      // Read once and kept, so the system prompt stays stable while the task runs.
-      this.taskChecks = this.savingOffered() ? this.activeChecks().map((c) => ({ id: c.id, name: c.name, page: pageLabel(c.page) })) : null
-
       const choice = this.resolveModel()
       const refused = this.modelCheck?.(choice)
       if (refused) throw new FriendlyError(refused, true)
@@ -1027,6 +1027,7 @@ export class ProjectSession {
       for (const [name, tool] of this.loaded) if (!this.extraServers.includes(tool.server)) this.loaded.delete(name)
       // Nor more than fit: this task's context may be smaller than the one they were loaded for (see switchModel).
       this.loadTools([])
+      this.readServerAdvice()
       await this.readTaskSkills(task, signal)
       // What the history last told the model: commands may have ended since (Undo, a crash, reopening).
       this.lastBackgroundNote = lastBackgroundNoteIn(this.data.messages)
@@ -1046,6 +1047,7 @@ export class ProjectSession {
         ...(notes.length ? { notes } : {})
       })
       delete task.unsent
+      this.tellSavedChecks()
 
       const ended = await this.loop(task, signal, snap)
       if (ended === 'cut-off') this.endCutOff = true
@@ -1098,7 +1100,6 @@ export class ProjectSession {
       this.taskSkills = []
       this.rentalOk = false
       this.checking = false
-      this.taskChecks = null
       const checksRan = this.checksStarted
       try {
         this.closeOpenCalls()
@@ -2166,10 +2167,10 @@ export class ProjectSession {
         memory: this.data.memory,
         pdfs: this.taskPdfs,
         skills: this.taskSkills,
-        savedChecks: this.taskChecks ?? undefined,
+        savedChecks: this.savingOffered(),
         instructions: this.deps.settings().instructions,
         extraTools: this.extraServers.length
-          ? { servers: this.extraServers.map(serverLabel), advice: this.deps.toolServers?.instructions().map((i) => ({ ...i, server: serverLabel(i.server) })) ?? [] }
+          ? { servers: this.extraServers.map(serverLabel), advice: this.serverAdvice }
           : undefined,
         vision: this.taskVision,
         screenshots: this.screenshotsOffered(),
@@ -2243,7 +2244,19 @@ export class ProjectSession {
     if (range.to <= this.taskStart) this.taskStart -= range.to - range.from
     // The note may have been in what was folded away; it is said again if anything still runs.
     this.lastBackgroundNote = lastBackgroundNoteIn(this.data.messages)
+    this.tellSavedChecks()
     this.remindPlan()
+  }
+
+  /**
+   * Tells the model the project's saved checks when the conversation doesn't say so already, at the end of the task's own
+   * message. That is either new (the task starts) or follows a changed summary, so nothing the server has read is lost.
+   */
+  private tellSavedChecks(): void {
+    if (!this.savingOffered()) return
+    const note = savedChecksNote(this.activeChecks().map((c) => ({ id: c.id, name: c.name, page: pageLabel(c.page) })), this.data.messages)
+    const opening = this.data.messages[this.taskStart]
+    if (note && opening) opening.content = appendText(opening.content, note)
   }
 
   /** Saves the checklist the model sent (set_plan) on the task and shows it. */
@@ -2452,22 +2465,37 @@ export class ProjectSession {
     await abortable(servers.start(), signal)
   }
 
-  /** Adds tools to the loaded set (newest last), unloading the oldest while they take more than their share of the context. */
+  /**
+   * Keeps the tool servers' advice for the system prompt. Read when a task starts and when the loaded tools change: both
+   * make the server read the request from its start anyway. Reading it at every step would do that once more for nothing.
+   */
+  private readServerAdvice(): void {
+    this.serverAdvice = this.deps.toolServers?.instructions().map((i) => ({ ...i, server: serverLabel(i.server) })) ?? []
+  }
+
+  /**
+   * Adds tools to the loaded set, unloading those asked for longest ago while they take more than their share of the context.
+   * One that is loaded already keeps its place: the tools stand at the very start of the request, so another order would
+   * make the server read the whole conversation again.
+   */
   private loadTools(tools: ToolInfo[]): ToolInfo[] {
+    const before = [...this.loaded.keys()].join('\n')
     for (const t of tools) {
-      this.loaded.delete(t.qualifiedName)
       this.loaded.set(t.qualifiedName, t)
+      this.askedFor.set(t.qualifiedName, ++this.askCount)
     }
     const budget = Math.floor(this.nCtx * LOADED_TOOLS_SHARE)
     const cost = (t: ToolInfo): number => estimateTokens(JSON.stringify({ name: t.qualifiedName, description: t.description, parameters: t.inputSchema }))
     const unloaded: ToolInfo[] = []
     let total = [...this.loaded.values()].reduce((n, t) => n + cost(t), 0)
-    for (const t of [...this.loaded.values()]) {
+    const asked = (t: ToolInfo): number => this.askedFor.get(t.qualifiedName) ?? 0
+    for (const t of [...this.loaded.values()].sort((a, b) => asked(a) - asked(b))) {
       if (total <= budget || this.loaded.size <= 1) break
       this.loaded.delete(t.qualifiedName)
       unloaded.push(t)
       total -= cost(t)
     }
+    if ([...this.loaded.keys()].join('\n') !== before) this.readServerAdvice()
     return unloaded
   }
 

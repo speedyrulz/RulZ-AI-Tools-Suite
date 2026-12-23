@@ -24,8 +24,8 @@ export interface PromptInfo {
   pdfs?: PdfAttachment[]
   /** The system prompt RulZ LLM Suite has for the model in this task's mode; goes at the very end. */
   suitePrompt?: { label: string; text: string }
-  /** The project's active saved checks, read once at the start of a task that offers save_check. Absent: no section (the tool isn't offered). */
-  savedChecks?: { id: string; name: string; page: string }[]
+  /** save_check is offered: adds the section on saved checks. The checks there are go in the conversation (see savedChecksNote). */
+  savedChecks?: boolean
   /** The task's model can see pictures (read once at the start of a task): adds the Pictures section. */
   vision?: boolean
   /** check_page offers screenshots in this task (vision, and not a "Check my app" task). */
@@ -45,19 +45,36 @@ export function visionSection(screenshots: boolean): string {
   )
 }
 
-/** The saved-checks section: how to use save_check, and the checks there are (with their ids, for `replaces`). */
-function savedChecksSection(list: { id: string; name: string; page: string }[]): string {
-  const lines = [
-    '## Saved checks',
-    'Once a feature works (you saw it work with check_page and its actions), save a short check for it with save_check. ' +
-      'After every later task that changes files, the app runs all saved checks by itself and tells the owner what still works and what broke. ' +
-      'One feature per check; skip it for tiny changes that have nothing to try out.',
-    list.length
-      ? `Saved checks of this project (id: name, page): ${list.map((c) => `${c.id}: "${c.name}", ${c.page}`).join('; ')}. ` +
-        "If the owner asks for a change that makes one of them wrong, save a new check with replaces = that check's id."
-      : 'This project has no saved checks yet.'
-  ]
-  return lines.join('\n')
+/**
+ * How to use save_check. Always the same text: the list of checks changes after almost every task, and here, before the
+ * conversation, each change would make the server read the whole conversation again. It goes in a note instead.
+ */
+const SAVED_CHECKS_SECTION = [
+  '## Saved checks',
+  'Once a feature works (you saw it work with check_page and its actions), save a short check for it with save_check. ' +
+    'After every later task that changes files, the app runs all saved checks by itself and tells the owner what still works and what broke. ' +
+    'One feature per check; skip it for tiny changes that have nothing to try out.',
+  "The project's saved checks are listed in a note in the conversation (the newest such note counts; no note: there are none yet). " +
+    "If the owner asks for a change that makes one of them wrong, save a new check with replaces = that check's id."
+].join('\n')
+
+const CHECKS_NOTE = '[Note: Saved checks of this project'
+
+/**
+ * The note that tells the model the project's saved checks (with their ids, for `replaces`), or '' when the newest one in
+ * the history already says the same. Worked out from the history each time, so Undo, Delete and tidying up can't leave it wrong.
+ */
+export function savedChecksNote(list: { id: string; name: string; page: string }[], messages: { role: string; content: string | ContentPart[] }[]): string {
+  const note = list.length
+    ? `${CHECKS_NOTE} (id: name, page): ${list.map((c) => `${c.id}: "${c.name}", ${c.page}`).join('; ')}.]`
+    : `${CHECKS_NOTE}: none any more.]`
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role !== 'user') continue
+    const text = contentText(messages[i].content)
+    const at = text.lastIndexOf(CHECKS_NOTE)
+    if (at >= 0) return text.startsWith(note, at) ? '' : note
+  }
+  return list.length ? note : ''
 }
 
 export function systemPrompt(info: PromptInfo): string {
@@ -118,7 +135,7 @@ export function systemPrompt(info: PromptInfo): string {
       ].join('\n')
     )
   }
-  if (info.savedChecks) parts.push(savedChecksSection(info.savedChecks))
+  if (info.savedChecks) parts.push(SAVED_CHECKS_SECTION)
   const skills = info.skills?.length ? skillsPromptSection(info.skills) : ''
   if (skills) parts.push(skills)
   if (info.instructions?.trim()) {

@@ -195,7 +195,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       if (e.type === 'delta') p.text += e.text
       else p.reasoning += e.text
       pendingText.set(e.itemId, p)
-      // Thoughts are shown as plain text, which is quick at any length.
+      // Thoughts are plain text, shown in pieces (see lib/conversation.ts), so only the last piece is laid out again.
       if (!flushTimer) later(e.type === 'delta' ? textDelay(e.itemId) : FLUSH_MS)
       return
     }

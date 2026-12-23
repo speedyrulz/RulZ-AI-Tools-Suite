@@ -125,9 +125,15 @@ export async function probe(url: string, apiKey: string, timeoutMs = 2500, trust
 export async function findServer(candidates: string[], apiKey: string, own: string[] = []): Promise<ConnectionInfo> {
   const urls = [...new Set(candidates.map(normalizeUrl).filter(Boolean))]
   const trusted = new Set(own.map(normalizeUrl).filter(Boolean))
-  const results = await Promise.all(urls.map((u) => probe(u, apiKey, 2500, trusted.has(u))))
-  const hit = results.findIndex((r) => r.kind === 'rulz')
-  if (hit >= 0) return { status: 'connected', url: urls[hit], models: (results[hit] as { models: ModelInfo[] }).models }
+  // All are asked at once, and read in order: when one is RulZ, every address before it has answered (or timed out) and
+  // is not. The ones after it can't win, so a program that never answers there is not waited for. (probe never rejects.)
+  const probes = urls.map((u) => probe(u, apiKey, 2500, trusted.has(u)))
+  const results: Awaited<(typeof probes)[number]>[] = []
+  for (const [i, p] of probes.entries()) {
+    const r = await p
+    if (r.kind === 'rulz') return { status: 'connected', url: urls[i], models: r.models }
+    results.push(r)
+  }
   const key = results.findIndex((r) => r.kind === 'needs-key')
   if (key >= 0) return { status: 'needs-key', url: urls[key], models: [] }
   const other = results.findIndex((r) => r.kind === 'other')

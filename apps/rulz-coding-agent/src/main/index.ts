@@ -33,6 +33,7 @@ import { ProjectStore } from './project/store'
 import { PhoneAccess } from './remote/access'
 import { findServer, normalizeUrl, RulzClient } from './rulz/client'
 import { modelAdmin } from './rulz/modelAdmin'
+import { ModelPoll } from './rulz/modelPoll'
 import { SettingsStore } from './settings'
 
 const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
@@ -147,7 +148,8 @@ async function main(): Promise<void> {
     cmapDir: () => pdfCmapDir(app.isPackaged, process.resourcesPath, __dirname)
   })
   const attachments = new AttachmentStore(userData, pdfReader, { images: nativeDecoder })
-  const hasGit = await gitInstalled()
+  // Not waited for here: starting git takes a moment, and the window must not wait for it. Await it where it is used.
+  const hasGit = gitInstalled()
   // Shells left running by a crash are stopped now. Not waited for: finding them after a crash
   // can take PowerShell a few seconds, and shells started meanwhile are recorded all the same.
   void childPids.init(join(userData, 'child-pids.json')).catch(() => undefined)
@@ -235,10 +237,8 @@ async function main(): Promise<void> {
     !!session?.isRunning ||
     phone.status().clients.length > 0 ||
     (!!mainWindow && mainWindow.isVisible() && !mainWindow.isMinimized() && mainWindow.isFocused())
-  const pollModels = (delayMs: number): void => {
-    setTimeout(() => void refreshModels().finally(() => pollModels(watched() ? 5000 : 30000)), delayMs)
-  }
-  pollModels(5000)
+  const modelPoll = new ModelPoll(refreshModels, () => (watched() ? 5000 : 30000))
+  modelPoll.start(5000)
 
   // ---- Tool servers (set up in RulZ LLM Suite) ----
   const toolServers = new ToolServers(
@@ -352,7 +352,7 @@ async function main(): Promise<void> {
   // Built from the root the calling session passes, never from whichever project is open now: an Undo that was still
   // running when the project was switched must not restore the old project's files into the new one.
   const snapshotter = async (kind: 'git' | 'copy' | 'auto', root: string): Promise<Snapshotter> => {
-    const useGit = kind === 'git' || (kind === 'auto' && hasGit)
+    const useGit = kind === 'git' || (kind === 'auto' && (await hasGit))
     return useGit ? new GitSnapshots(store.snapshotDir(root), root) : new CopySnapshots(store.backupDir(root), root, trash)
   }
 
@@ -499,7 +499,7 @@ async function main(): Promise<void> {
   }
 
   // ---- IPC ----
-  handle('app:info', () => ({ version: app.getVersion(), userData, platform: process.platform, gitInstalled: hasGit }))
+  handle('app:info', async () => ({ version: app.getVersion(), userData, platform: process.platform, gitInstalled: await hasGit }))
   handle('settings:get', () => settings.get())
   handle('settings:builtInPrompt', () =>
     systemPrompt({ projectPath: 'C:\\…\\your project', projectName: 'your project', date: new Date().toDateString() })
@@ -863,6 +863,8 @@ async function main(): Promise<void> {
     .then((gone) => codingStore.markFoldersGone(gone))
     .catch((e) => console.error('[coding] clean-up:', e))
   mainWindow = createWindow(settings.get().theme)
+  // Back from RulZ LLM Suite, where the owner may just have started the server or loaded a model: shown at once.
+  mainWindow.on('focus', () => modelPoll.now())
   // Quitting can take a few seconds after the window is gone (see before-quit): nothing may use it then.
   // Closing the main window quits, even while a hidden page-check window (check_page) is still open: that window
   // would otherwise keep the app alive, so window-all-closed would not fire. Quitting goes through before-quit.
