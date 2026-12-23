@@ -55,7 +55,7 @@ Press **Ctrl+K** to search. Use it to find a setting, a help topic or a place.
 
 ## The classic UI still exists
 
-The classic UI is still there. Its tabs follow the work in three groups: **Wizard, Train, Dataset** set a run up; **Monitor, Samples, Training maps, Previous Runs, Test LoRAs** watch it and look back; **Help** is the manual.
+The app opens in the new UI since 5.0.0. The classic UI is still there: pick **Open the classic UI** in the gear menu, or go to `/classic`. **Back to the new UI** in its header brings you back. Its tabs follow the work in three groups: **Wizard, Train, Dataset** set a run up; **Monitor, Samples, Training maps, Previous Runs, Test LoRAs** watch it and look back; **Help** is the manual.
 
 Things the classic UI shows on every tab:
 
