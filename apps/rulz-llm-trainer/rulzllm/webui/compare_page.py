@@ -223,8 +223,7 @@ def build() -> None:
     default_run = st.monitor_job if st.monitor_job in run_names else ""
     if not default_run:
         # prefer the newest run that already has probe files
-        with_probes = [r["path"] for r in runs0 if probe_steps(r["path"])]
-        default_run = with_probes[0] if with_probes else (runs0[0]["path"] if runs0 else "")
+        default_run = next((r["path"] for r in runs0 if probe_steps(r["path"])), runs0[0]["path"] if runs0 else "")
 
     view: dict[str, Any] = {
         "probes_a": {}, "probes_b": {}, "prompts": {}, "probe_ids": [], "index": 0,

@@ -100,6 +100,8 @@ class LoraLinear(nn.Module):
 
     def forward(self, x):
         out = self.base(x)
+        if self.alpha == 0.0 and not torch.is_grad_enabled():  # the base model alone (evals.probes.lora_disabled)
+            return out
         added = _LoraDelta.apply(x, self.lora_A, self.lora_B, self.scale)
         return (out + added).to(out.dtype)  # summed in fp32, rounded once (PEFT's order)
 
@@ -133,6 +135,8 @@ class LoraEmbedding(nn.Module):
 
     def forward(self, ids):
         out = self.base(ids)
+        if self.alpha == 0.0 and not torch.is_grad_enabled():
+            return out
         after_a = nn.functional.embedding(ids, self.lora_A.t(), padding_idx=self.base.padding_idx)
         return (out + (after_a @ self.lora_B.t()) * self.scale).to(out.dtype)
 

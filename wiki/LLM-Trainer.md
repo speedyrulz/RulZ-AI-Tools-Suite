@@ -307,6 +307,17 @@ The **Settings** page holds:
 
 ## Recent versions
 
+- **0.9.4:** **Faster data checks, loading and Monitor.** The results are the same; only the time changes.
+  - **Data:** building the data from long tool sessions is about 10 times faster (16 test sessions: 20 s before, 1.9 s
+    now), also with **middle** for long sessions. The data cache of an older run is built once more after the update;
+    a resume still continues exactly.
+  - **Check data** starts about 2 seconds sooner.
+  - **Loading:** the checksums of a prepared base's files are checked several files at a time, and preparing a base for
+    the first time takes about half the time for int8 and a third for 4 bit.
+  - **WebUI:** with dozens of runs in the output folder, Monitor, Compare and Export open several times faster, and the
+    list of earlier runs no longer rebuilds itself every 5 seconds.
+  - **Evaluation and export:** the logits check starts about 7 seconds sooner, preference pairs are prepared about 5
+    times faster, and the base model's own answers (step 0) skip the unused LoRA math.
 - **0.9.3:** **Quit really ends everything.** Quit in the tray icon menu now also ends a program that the app started
   while it was shutting down. Before, such a program could stay running after the app was gone.
 - **0.9.2:** Fixes from an audit of the whole app.

@@ -131,6 +131,31 @@ async def test_monitor_shows_a_finished_run_with_memory_as_numbers(env):
             user.find(kind=ui.button, content="Resume")
 
 
+async def test_monitor_keeps_the_rows_of_earlier_runs_and_updates_them(env, monkeypatch):
+    env["state"].monitor_job = str(env["old"])
+    folder = Path(env["old"])
+    clock = [time.time()]
+    monkeypatch.setattr("rulzllm.webui.monitor_page.time.time", lambda: clock[0])
+
+    def shown(user, text):
+        return [e for e in user.client.elements.values() if getattr(e, "text", None) == text and e.visible]
+
+    async with simulate() as user:
+        await user.open("/monitor")
+        status = json.loads((folder / "status.json").read_text(encoding="utf-8"))
+        line = f"step {status['step']} of {status['steps']}"
+        assert await wait_until(lambda: shown(user, line))
+        cell = shown(user, line)[0]
+        status.update(step=status["step"] + 1, state="failed")
+        tmp = folder / "status.new"
+        tmp.write_text(json.dumps(status), encoding="utf-8")
+        tmp.replace(folder / "status.json")
+        clock[0] += 10
+        want = f"step {status['step']} of {status['steps']}"
+        assert await wait_until(lambda: shown(user, want))
+        assert cell in shown(user, want) and shown(user, "Failed")  # the same element, not a new row
+
+
 async def test_monitor_shows_errors_plainly_and_offers_resume(env):
     status = json.loads((env["old"] / "status.json").read_text())
     status.update(state="failed", error="OutOfMemoryError: CUDA out of memory", export_error="RuntimeError: no llama.cpp",

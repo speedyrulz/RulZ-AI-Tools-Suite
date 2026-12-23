@@ -32,8 +32,9 @@ import torch
 from safetensors import SafetensorError
 from torch import nn
 
+from rulzllm.source import META_PATTERNS, LoadError, Source, resolve_source  # noqa: F401
+
 from . import prepared
-from .prepared import Source
 from .quantize import MIN_DIM, configure_loaded, quant_format, quantize_decoder
 from .seam import assert_plain, find_decoder, tied_embeddings
 
@@ -43,11 +44,6 @@ _log = logging.getLogger("rulzllm")
 # class) and whose text weights sit under model.language_model.* (M0 seam.md "Read first: loading")
 TEXT_CLASSES = {"gemma4": "Gemma4ForCausalLM", "gemma4_unified": "Gemma4UnifiedForCausalLM"}
 GEMMA_KEY_MAPPING = {r"^model\.language_model\.": "model."}
-META_PATTERNS = ["*.json", "*.txt", "*.model", "*.jinja", "*.tiktoken", "tokenizer*"]
-
-
-class LoadError(RuntimeError):
-    """A base model the trainer refuses to train on (missing weights, kernels swapped in, ...)."""
 
 
 @dataclass
@@ -72,27 +68,6 @@ class Loaded:
 
 
 # ---------------------------------------------------------------------------------------------------- the source
-def resolve_source(path: str, *, weights: bool, revision: str | None = None) -> Source:
-    """A local folder (config.json inside) or a Hugging Face repo id, resolved to its cache snapshot. With `weights`
-    the safetensors shards are fetched too (only needed when no usable prepared base exists). `revision`
-    (model.revision: a branch, tag or commit) pins the repo's snapshot; None is the repo's main branch. Source.revision
-    is the commit the snapshot resolved to, whatever was asked. A local folder has no revisions: `revision` is
-    ignored there (load logs it)."""
-    p = Path(path)
-    if p.is_dir():
-        if not (p / "config.json").is_file():
-            raise LoadError(f"{p} has no config.json: not a model folder")
-        return Source(p.resolve())
-    if p.exists():
-        raise LoadError(f"model.path {path} is a file; give the model folder or a Hugging Face repo id")
-    from huggingface_hub import snapshot_download
-
-    patterns = META_PATTERNS + (["*.safetensors"] if weights else [])
-    kw = {"revision": str(revision)} if revision else {}
-    snap = Path(snapshot_download(repo_id=str(path), allow_patterns=patterns, **kw))
-    return Source(snap, repo_id=str(path), revision=snap.name, cache_root=snap.parents[1])
-
-
 def text_model_class(config) -> tuple[Any, dict | None]:
     """(model class with .from_pretrained, key_mapping or None) for a checkpoint's config."""
     import transformers
