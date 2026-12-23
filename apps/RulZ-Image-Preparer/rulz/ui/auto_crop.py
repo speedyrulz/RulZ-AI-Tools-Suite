@@ -723,6 +723,9 @@ class AutoCropDialog(QDialog):
             worker.wait()  # see _finder_done
             # Its signals hold this function, which holds the worker, this screen and every mask: none of them was
             # freed before the app closed (127 KB a picture for each crop).
+            # done() may have put it with the ones still finishing, when the screen closed as the crop ended.
+            if worker in _finishing:
+                _finishing.remove(worker)
             worker.deleteLater()
             if not self._open:  # the screen was closed meanwhile
                 return

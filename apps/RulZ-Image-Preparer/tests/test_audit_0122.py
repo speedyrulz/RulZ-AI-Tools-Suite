@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import weakref
@@ -362,6 +363,32 @@ class AutoCrop(unittest.TestCase):
         _let_go()
         self.assertIsNone(mask())
         self.assertIsNone(ref())
+
+    def test_closing_as_a_crop_ends_leaves_no_deleted_thread_behind(self):
+        # its last signal is on its way to the screen, which closes before the thread has quite ended
+        sent, go = threading.Event(), threading.Event()
+        run = auto_crop.CropAll.run
+
+        def slow_end(worker):
+            run(worker)
+            sent.set()
+            go.wait(10)
+
+        self.addCleanup(go.set)
+        dlg = self._dialog()
+        self.out = self.dir / "a"
+        self.out.mkdir()
+        with mock.patch.object(auto_crop.CropAll, "run", slow_end):
+            dlg._crop()
+            self.assertTrue(sent.wait(20))  # no events handled meanwhile: finished_all stays queued
+            worker = dlg._cropper
+            dlg.done(0)
+            self.assertIn(worker, auto_crop._finishing)
+            go.set()
+            _let_go()
+        for t in auto_crop._finishing:  # raises on a deleted one, as closing the next screen and the app would
+            t.isRunning()
+        auto_crop.finish_searches()
 
     def test_moving_along_the_strip_loads_the_one_it_ends_on(self):
         dlg = self._dialog()
