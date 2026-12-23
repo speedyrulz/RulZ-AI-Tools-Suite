@@ -18,7 +18,6 @@ from posematch.contract import Box, Person, PoseEngine, validate_person
 from posematch.engine.errors import (
     EngineAnalyseError,
     EngineWorkerError,
-    NotEnoughVramError,
     build_vram_error,
     classify_vram_failure,
 )
@@ -84,7 +83,8 @@ def analyse_path(
 
 
 def _notify(on_event: Callable[[str], None] | None, name: str) -> None:
-    """Call a caller's status callback; its exceptions are ignored (one line on stderr)."""
+    """Call a caller's status callback. Its exceptions are ignored (one line on stderr): a
+    callback from a window must never end the worker."""
     if on_event is None:
         return
     try:

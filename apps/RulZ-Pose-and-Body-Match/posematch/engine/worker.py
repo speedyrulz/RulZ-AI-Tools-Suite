@@ -156,9 +156,10 @@ def main() -> int:
             send({"type": "error", "id": rid, "kind": "unreadable", "message": str(exc)})
             return
         except EngineAnalyseError as exc:
-            cause = exc.__cause__ or exc
-            # only the engine's own failure can be "not enough VRAM", never a thumbnail's
-            failure = classify_vram_failure(cause) if exc.stage == "engine" else None
+            # Only the engine's own failure can be "not enough VRAM", never a thumbnail's. The
+            # cause is not kept in a variable: its traceback refers back to this frame, and that
+            # circle kept the decoded image of every failed file in memory.
+            failure = classify_vram_failure(exc.__cause__ or exc) if exc.stage == "engine" else None
             if failure is not None:
                 send({
                     "type": "error", "id": rid, "kind": "not_enough_vram", "phase": "analyse",

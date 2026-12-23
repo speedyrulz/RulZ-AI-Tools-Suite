@@ -133,7 +133,7 @@ places.
   right-click. Then the Input, Reference and Score cards as today, at the new sizes; the per-limb table uses the `ok`
   tint for "agrees".
 - **Settings** (side panel from the gear, over the right of the window, up to 480px): *Engine* (engine, graphics card,
-  idle minutes, with **Apply**, because a change restarts the engine), *Look* (**Light mode**, **Page size**,
+  idle minutes, with **Apply**, because a changed engine or card restarts the engine), *Look* (**Light mode**, **Page size**,
   **Back to the old UI**, applied at once), *Saved results* (**Clear saved results…**, danger, greyed with its reason
   while an analysis runs).
 - **Help** (side panel, new): how to match (library, Analyse, input), what Pose, Facing and mirrored mean, getting a

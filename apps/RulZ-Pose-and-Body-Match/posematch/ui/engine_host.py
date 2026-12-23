@@ -41,13 +41,13 @@ from posematch.engine.prominence import sort_by_prominence
 from posematch.engine.registry import create_engine
 from posematch.engine.worker_client import EngineWorker
 from posematch.library import IndexSummary, InputAnalysis, index_library, load_reference_set, rank_references
+from posematch.library.rank import LastComparison
 
 from .errors import HostError
 
 RunnerFactory = Callable[[str, str, "float | None"], Any]
 
 STATUSES = ("starting", "loading", "loaded", "not loaded", "analysing")
-_KINDS = ("input", "index", "refs", "rank")
 
 
 def default_runner_factory(engine_name: str, device: str, idle_unload_s: float | None):
@@ -137,6 +137,7 @@ class EngineHost(QObject):
         self._score_cond = threading.Condition()
         self._load_slot: tuple[Any, str, int, str, bool] | None = None
         self._score_slot: tuple[Any, ...] | None = None
+        self._last_comparison = LastComparison()  # used by the scoring thread only
         # UI-thread state
         self._current: dict[str, Any] = {}
         self._status = "not loaded"
@@ -266,6 +267,14 @@ class EngineHost(QObject):
         if direct is not None:
             self._close_quietly(direct)
         self._set_status("not loaded")
+
+    def set_idle_minutes(self, idle_minutes: float) -> None:
+        """Change only the idle time: the runner, its loaded model and any work go on."""
+        with self._cond:
+            self._idle_minutes = idle_minutes
+            change = getattr(self._runner, "set_idle_unload", None)  # the InProcessRunner has no timer
+            if change is not None:
+                change(idle_minutes * 60.0)
 
     # -- public: scoring thread requests ----------------------------------------------------
     def load_references(self, token: Any, library: str) -> None:
@@ -490,27 +499,34 @@ class EngineHost(QObject):
 
     # -- the scoring thread -------------------------------------------------------------------
     def _score_loop(self) -> None:
-        while True:
-            with self._score_cond:
-                while not (self._shutdown or self._load_slot or self._score_slot):
-                    self._score_cond.wait()
-                if self._shutdown:
-                    return
-                load, self._load_slot = self._load_slot, None
-                score = None if load is not None else self._score_slot
-                if score is not None:
-                    self._score_slot = None
-            if load is not None:
-                token, library, generation, engine_id, has_conf = load
-                try:
-                    refset = load_reference_set(self._data_dir, library, engine_id, has_conf)
-                    self._post("refs", token, generation, "references_ready", refset)
-                except Exception as exc:  # noqa: BLE001
-                    self._post("refs", token, generation, "references_failed", HostError.from_exception(exc))
-            elif score is not None:
-                token, refset, query, weights, allow_mirror, generation = score
-                try:
-                    result = rank_references(refset, query, weights=weights, allow_mirror=allow_mirror)
-                    self._post("rank", token, generation, "ranked", result)
-                except Exception as exc:  # noqa: BLE001
-                    self._post("rank", token, generation, "rank_failed", HostError.from_exception(exc))
+        while self._score_once():
+            pass
+
+    def _score_once(self) -> bool:
+        """Wait for one request and answer it. False at shutdown. A call per request, so the
+        waiting thread keeps no reference set or result of the last one in its variables."""
+        with self._score_cond:
+            while not (self._shutdown or self._load_slot or self._score_slot):
+                self._score_cond.wait()
+            if self._shutdown:
+                return False
+            load, self._load_slot = self._load_slot, None
+            score = None if load is not None else self._score_slot
+            if score is not None:
+                self._score_slot = None
+        if load is not None:
+            token, library, generation, engine_id, has_conf = load
+            try:
+                refset = load_reference_set(self._data_dir, library, engine_id, has_conf)
+                self._post("refs", token, generation, "references_ready", refset)
+            except Exception as exc:  # noqa: BLE001
+                self._post("refs", token, generation, "references_failed", HostError.from_exception(exc))
+        elif score is not None:
+            token, refset, query, weights, allow_mirror, generation = score
+            try:
+                result = rank_references(
+                    refset, query, weights=weights, allow_mirror=allow_mirror, last=self._last_comparison)
+                self._post("rank", token, generation, "ranked", result)
+            except Exception as exc:  # noqa: BLE001
+                self._post("rank", token, generation, "rank_failed", HostError.from_exception(exc))
+        return True
