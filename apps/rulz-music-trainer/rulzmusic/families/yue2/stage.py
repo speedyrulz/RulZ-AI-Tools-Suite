@@ -29,6 +29,7 @@ from typing import Any
 import numpy as np
 import torch
 from torch import nn
+from torch.utils.checkpoint import checkpoint
 
 from ...core.names import unique_names
 from ...core.stage import CacheField, Stage
@@ -319,13 +320,22 @@ class YuE2Stage(Stage):
         limit = self.settings.ar_max_tokens or song.shape[0]
         limit = min(limit, song.shape[0])
         embeds, targets = self._inputs(model, prompt, song[:limit], end=complete and limit == song.shape[0])
-        _, hidden = model.ar.prefill(embeds, return_hidden=True)
+        _, hidden = model.ar.prefill(embeds, return_hidden=True, return_cache=False)
         n = targets.shape[0]
         hidden = hidden[0, -n - 1: -1]
         total = hidden.new_zeros((), dtype=torch.float32)
-        for s0 in range(0, n, 512):  # vocab-sized logits for at most 512 positions at a time
-            logits = model.ar.model.lm_head(hidden[s0: s0 + 512]).float()
-            total = total + torch.nn.functional.cross_entropy(logits, targets[s0: s0 + 512], reduction="sum")
+
+        def chunk_loss(states: torch.Tensor, ids: torch.Tensor) -> torch.Tensor:
+            logits = model.ar.model.lm_head(states).float()
+            return torch.nn.functional.cross_entropy(logits, ids, reduction="sum")
+
+        # Vocab-sized logits for at most 512 positions at a time. Checkpointed: cross entropy keeps its log-softmax
+        # for the backward pass, 0.74 MB per token (4.4 GB for a 4-minute song), so each chunk is worked out again
+        # there instead. No randomness is involved: the loss and gradients are the same bits.
+        for s0 in range(0, n, 512):
+            part = (hidden[s0: s0 + 512], targets[s0: s0 + 512])
+            total = total + (checkpoint(chunk_loss, *part, use_reentrant=False, preserve_rng_state=False)
+                             if hidden.requires_grad else chunk_loss(*part))
         return total / n
 
     def predict(self, nets: dict[str, nn.Module], batch: dict[str, Any], x_t: torch.Tensor,

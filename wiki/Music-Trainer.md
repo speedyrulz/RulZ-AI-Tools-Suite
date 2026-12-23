@@ -612,6 +612,16 @@ files are the same runs as full fine-tunes.
 
 ## Recent versions
 
+- **0.24.10:** **Less VRAM and RAM, from an audit; training, songs and scores come out the same.**
+  - VRAM, training: YuE2's lyrics-and-melody loss no longer keeps about 0.75 MB per token (an estimated 4 GB on a 4 minute
+    song), HeartMuLa's loss no longer keeps extra full-size copies of its output, and gradients are freed before samples
+    render and checkpoints save (this matters most for full fine-tunes).
+  - VRAM, samples: ACE-Step has its condition encoder on the GPU only while it runs, Stable Audio 3 loads its audio
+    decoder without the encoder and never twice, and HeartMuLa waits in system RAM while its audio decoder runs when less
+    than 10 GB of VRAM is free (slower, but it fits). The CLAP, Whisper and Audiobox scoring models take turns.
+  - RAM: `int8` base weights are made without keeping the originals, stem separation needs less than half as much, and
+    Stable Audio 3, HeartCodec and Audiobox load without a second copy.
+  - A PC that helps with renders needs this version too.
 - **0.24.9:** **HeartMuLa: preparing songs works again with newer transformers.** With transformers 5.16 to 5.19 (what a
   new install gets) turning songs into tokens stopped with "'NoneType' object is not subscriptable".
 - **0.24.8:** **Faster start, less repeated work.**

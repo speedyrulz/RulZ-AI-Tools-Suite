@@ -1,16 +1,19 @@
-"""VRAM and speed of audit findings 1, 4, 21, 22, 41, 50 and 51, on the real module classes with random weights.
+"""VRAM and speed of audit findings 1, 4, 21, 22, 41, 50 and 51 and of the 0.24.10 memory audit (ar, ce, kv, ace, same,
+scores), on the real module classes with random weights.
 
     python tools/gpu_memory_check.py <app folder> [--cpu] [--only 1,22] [--out result.json]
 
-No model weights are downloaded. Run it once per app folder (old and new) and compare the two JSON outputs. Each check
-runs in a process of its own, so one that fails (or kills CUDA) leaves the others alone. `--cpu` uses tiny sizes and no
+No model weights are downloaded, except by `scores` (the real scoring models, about 4.5 GB). Run it once per
+app folder (old and new) and compare the two JSON outputs. Each check runs in a process of its own, so one that fails
+(or kills CUDA) leaves the others alone. `--cpu` uses tiny sizes and no
 CUDA: it only proves that the script works. Needs the app's own Python environment, 14 GB of free disk in the temp folder
 and 16 GB of RAM.
 
 Sizes (without --cpu): HeartCodec's decoder at its default config (1.66 B weights, 6.2 GB fp32), YuE2's VAE (0.5 GB fp32),
 diffusers' default Oobleck (156 M, 0.3 GB bf16), Stable Audio 3's DiT at Small (1024 x 16) and Medium (1536 x 24) width
 and depth in bf16 with a rank 16 adapter, Whisper large-v3 in fp16. All fit 24 GB one at a time; nothing is scaled down.
-Not built: the language models of HeartMuLa and YuE2 and ACE-Step's DiT (stand-ins that return random codes or latents;
+The 0.24.10 checks build YuE2 (`ar`), HeartMuLa (`kv`) and ACE-Step 2B (`ace`) at their real sizes. Not built in the
+others: the language models of HeartMuLa and YuE2 and ACE-Step's DiT (stand-ins that return random codes or latents;
 the findings are about the codecs beside them), and HeartCodec's encoder (a stand-in passing random features on).
 Memory figures are MB. Equality is bit for bit; hashes compare only between runs on the same machine."""
 import argparse
@@ -586,7 +589,218 @@ def check_51(tmp):
 
 # ---------------------------------------------------------------- running
 
-CHECKS = {"1": check_1, "4": check_4, "21": check_21, "22": check_22, "41": check_41, "50": check_50, "51": check_51}
+# ---------------------------------------------------------------- the memory audit of 0.24.10: equal numbers, lower peaks
+
+def fill(model, seed=0):
+    """Small random weights drawn where the model is (a default init on the CPU takes minutes at these sizes)."""
+    import torch
+
+    g = torch.Generator(next(model.parameters()).device).manual_seed(seed)
+    with torch.no_grad():
+        for p in model.parameters():
+            p.normal_(0, 0.02, generator=g) if p.ndim > 1 else p.fill_(1.0)
+    return model
+
+
+def measured(fn):
+    """fn(), with the peak MB above what was allocated before it."""
+    before = mem()["allocated"]
+    reset_peak()
+    start = time.perf_counter()
+    result = fn()
+    sync()
+    return result, {"peak": peak(), "peak_over_start": None if CPU else round(peak() - before, 1),
+                    "seconds": round(time.perf_counter() - start, 2)}
+
+
+def check_ar(tmp):
+    """YuE2's AR loss, forward and backward, at 60 s and 240 s (old: 0.74 MB per token kept, and an unread KV cache)."""
+    import torch
+
+    from rulzmusic.families.yue2 import stage as yue
+    from rulzmusic.families.yue2.vendor import model as vendor
+
+    config = vendor.YuE2Config()
+    if CPU:
+        config.hidden_size, config.intermediate_size, config.num_hidden_layers = 32, 64, 2
+        config.num_attention_heads, config.num_key_value_heads, config.head_dim = 4, 2, 8
+    with torch.device(DEV):
+        model = vendor.YuE2Model(config).to(torch.bfloat16)
+    fill(model).requires_grad_(False)
+    model.enable_gradient_checkpointing()
+    stage = yue.YuE2Stage(yue.YuE2Settings(rank=8, device=DEV), model=model)
+    nets = stage.load_trainable()
+    params = [p for p in nets["yue2"].parameters() if p.requires_grad]
+    fill(torch.nn.ParameterList(params), 1)
+    out = {}
+    for tokens in ((600,) if CPU else (1500, 6000)):
+        g = torch.Generator().manual_seed(tokens)
+        song, prompt = torch.randint(0, 32768, (tokens,), generator=g), torch.randint(0, 1000, (300,), generator=g)
+
+        def step():
+            loss = stage.ar_loss(nets["yue2"], prompt, song)
+            loss.backward()
+            return loss.item()
+
+        loss, numbers = measured(step)
+        out[tokens] = {"loss": repr(loss), "grads": sha(torch.cat([p.grad.flatten() for p in params if p.grad is not None])),
+                       **numbers}
+        for p in params:
+            p.grad = None
+    return out
+
+
+def check_ce(tmp):
+    """The token loss on HeartMuLa's logits for 120 s and 300 s (old: float32 copies of all of them)."""
+    import torch
+
+    from rulzmusic.core.losses import masked_ce
+
+    out = {}
+    for seconds in ((20,) if CPU else (120, 300)):
+        rows = int(seconds * 12.5) * 8 + 1
+        g = torch.Generator(DEV).manual_seed(0)
+        logits = torch.randn(1, rows, 8197, generator=g, device=DEV, dtype=torch.bfloat16).mul_(3).requires_grad_()
+        targets = torch.randint(0, 8197, (1, rows), generator=g, device=DEV)
+        mask = torch.rand(1, rows, generator=g, device=DEV) > 0.1
+
+        def step():
+            loss = masked_ce(logits, targets, mask)
+            loss.backward()
+            return loss.item()
+
+        loss, numbers = measured(step)
+        out[seconds] = {"loss": repr(loss), "grads": sha(logits.grad), **numbers}
+        del logits
+    return out
+
+
+def check_kv(tmp):
+    """HeartMuLa writing frames with guidance (old: two copies of the KV cache at every step)."""
+    import torch
+
+    from rulzmusic.families.heartmula.vendor.model import HeartMuLa, HeartMuLaConfig, LlamaSpec
+
+    small = dict(text_vocab_size=1000, backbone=LlamaSpec(2, 4, 2, 64, 512, 512), decoder=LlamaSpec(2, 4, 2, 64, 96, 16))
+    with torch.device(DEV):
+        model = HeartMuLa(HeartMuLaConfig(**(small if CPU else {}))).to(torch.bfloat16)
+    fill(model).eval()
+    g = torch.Generator().manual_seed(0)
+    tokens = torch.randint(0, 1000, (1, 300, 9), generator=g).to(DEV)
+    mask = torch.zeros(1, 300, 9, dtype=torch.bool, device=DEV)
+    mask[..., -1] = True
+    with torch.no_grad():
+        codes, numbers = measured(lambda: model.generate(tokens, mask, 0, 60 if CPU else 750,
+                                                         generator=torch.Generator(DEV).manual_seed(1)))
+    return {"frames": codes.shape[1], "codes": sha(codes), **numbers}
+
+
+def check_ace(tmp):
+    """An ACE-Step base render of 30 s (old: condition encoder, tokenizer and detokenizer on the GPU throughout)."""
+    import torch
+    from diffusers import AutoencoderOobleck
+
+    from rulzmusic.families.acestep15 import stage as ace
+    from rulzmusic.families.acestep15.family import AceStepCodec
+
+    cls = ace.model_class("base")
+    small = dict(hidden_size=32, intermediate_size=64, num_hidden_layers=2, num_attention_heads=4, num_key_value_heads=2,
+                 head_dim=8, num_lyric_encoder_hidden_layers=1, num_timbre_encoder_hidden_layers=1,
+                 num_attention_pooler_hidden_layers=1, num_audio_decoder_hidden_layers=1, text_hidden_dim=16, fsq_dim=32,
+                 layer_types=["sliding_attention", "full_attention"])
+    config = cls.config_class(**(small if CPU else {}))
+    config._attn_implementation = "sdpa"
+    with ace.unfilled_weights():
+        model = cls(config).to(torch.bfloat16)
+    fill(model)
+    torch.manual_seed(0)
+    vae = AutoencoderOobleck(**(dict(encoder_hidden_size=8, decoder_channels=8) if CPU else {}))
+    vae.to(torch.bfloat16).save_pretrained(tmp / "vae")
+    codec = AceStepCodec(tmp / "vae", "bfloat16", DEV)
+    stage = ace.AceStepAcousticStage(ace.AceStepSettings(variant="base", device=DEV, rank=8), codec=codec,
+                                     silence_latent=torch.randn(1, 750, 64), model_factory=lambda: model)
+    nets = stage.load_trainable(None)
+    nets["dit"].eval()
+    g = torch.Generator().manual_seed(1)
+    text = torch.randn(1, 64, config.text_hidden_dim, generator=g)
+    stage._tokenizer_and_text_encoder = lambda device, dtype: (None, None)
+    stage._encode_text = stage._encode_lyrics = lambda *a: (text.to(torch.bfloat16), torch.ones(1, 64))
+    prompts = [{"name": "a", "caption": "x"}, {"name": "b", "caption": "y"}]
+    songs, numbers = measured(lambda: stage.render_all(nets, prompts, 1.0 if CPU else 30.0, 7, 4, 5.0, tmp / "songs", 0))
+    out = {"sha": [file_sha(s["path"]) for s in songs], "encoder_mb_left_on_gpu": tensors_mb(model.encoder, "cuda"),
+           **numbers}
+    # not in the app: is a decode in overlapping pieces the same audio on this card?
+    z = torch.randn(1, 1000 if not CPU else 160, 64, generator=g)
+    whole, out["decode_whole"] = measured(lambda: codec.decode(z))
+
+    def tiled():
+        parts, hop = [], whole.shape[-1] // z.shape[1]
+        for a in range(0, z.shape[1], 75):
+            b, first = min(a + 75, z.shape[1]), max(0, a - 25)
+            parts.append(codec.decode(z[:, first: b + 25])[..., (a - first) * hop: (b - first) * hop])
+        return torch.cat(parts, -1)
+
+    pieces, out["decode_tiled"] = measured(tiled)
+    out["tiled_equal"], out["tiled_max_difference"] = torch.equal(whole, pieces), float((whole - pieces).abs().max())
+    return out
+
+
+def check_same(tmp):
+    """Stable Audio 3's autoencoder (tiny sizes): the first decode, one after an encode and one after the offload."""
+    import torch
+
+    from rulzmusic.families.stableaudio3 import family, stage as sa3
+    from rulzmusic.families.stableaudio3.vendor import loading_utils
+    from rulzmusic.families.stableaudio3.vendor.factory import create_autoencoder_from_config
+
+    def load(config, ckpt, device="cpu"):
+        torch.manual_seed(0)
+        return create_autoencoder_from_config(sa3.tiny_model_config(medium_like=True)["model"], sa3.SAMPLE_RATE).to(device)
+
+    out = {}
+    with patched(loading_utils, "load_autoencoder", load):
+        codec = family.StableAudio3Codec(tmp / "c.json", tmp / "m.safetensors", device=DEV, chunked=True)
+        z = torch.randn(1, 200, 16, generator=torch.Generator().manual_seed(1))
+        out["first"] = sha(codec.decode(z))
+        out["encoder_mb_on_gpu_for_a_decode"] = tensors_mb(codec._autoencoder.encoder, "cuda")
+        out["encoded_shape"] = list(codec.encode(torch.randn(2, 200 * sa3.DOWNSAMPLING)).shape)
+        out["after_encode"] = sha(codec.decode(z))
+        codec.offload()
+        out["left_on_gpu_mb"] = tensors_mb(codec._autoencoder, "cuda")
+        out["after_offload"] = sha(codec.decode(z))
+    return out
+
+
+def check_scores(tmp):
+    """Scoring four renders with the real CLAP, Whisper and Audiobox (downloads about 4.5 GB; old: all on the GPU)."""
+    import numpy as np
+    import soundfile as sf
+
+    from rulzmusic import probes
+
+    if CPU:
+        return "skipped: needs the real models"
+    rng, rate = np.random.default_rng(0), 48000
+    t = np.arange(rate * 30) / rate
+    paths = []
+    for i in range(6):
+        notes = sum(np.sin(2 * np.pi * f * t) for f in rng.choice([220, 262, 330, 392, 440, 523], 3, replace=False))
+        path = tmp / f"s{i}.wav"
+        sf.write(str(path), (0.1 * notes * (1 + np.sin(2 * np.pi * (1 + i) * t)) / 2).astype("float32"), rate)
+        paths.append(path)
+    scorer = probes.Scorer(tmp, probes.ProbeSettings.from_dict({"seeds": [1], "scores": list(probes.SCORES)}),
+                           train_rels=["s0.wav", "s1.wav"], held_out=[], device=DEV)
+    out = {"sets": []}
+    for step in (0, 10):
+        renders = [{"probe": f"p{i}", "seed": 1, "path": str(p), "path_out": p.name, "caption": "slow synth chords",
+                    "lyrics": "la la la", "own": None} for i, p in enumerate(paths[2:])]
+        records, numbers = measured(lambda: scorer.score_set(step, renders))
+        out["sets"].append({"records": records, "after": mem(), **numbers})
+    return out
+
+
+CHECKS = {"1": check_1, "4": check_4, "21": check_21, "22": check_22, "41": check_41, "50": check_50, "51": check_51,
+          "ar": check_ar, "ce": check_ce, "kv": check_kv, "ace": check_ace, "same": check_same, "scores": check_scores}
 
 
 def child(name):

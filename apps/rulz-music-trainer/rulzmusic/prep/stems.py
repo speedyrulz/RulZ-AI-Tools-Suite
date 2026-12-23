@@ -272,7 +272,7 @@ def load_checkpoint(path: str | Path):
     state = package["state"]
     if state.get("__quantized"):
         raise ValueError(f"{path} is a quantized checkpoint, which is not supported")
-    model.load_state_dict({k: v.float() for k, v in state.items()})  # stored as half precision
+    model.load_state_dict(state)  # stored as half precision; copied into the float32 weights
     return model.eval()
 
 
@@ -323,7 +323,7 @@ def decode_stereo(path: str | Path, sample_rate: int = STEM_SAMPLE_RATE) -> np.n
         take(resampler.resample(None))
     if not chunks:
         return np.zeros((2, 0), dtype=np.float32)
-    return np.ascontiguousarray(np.concatenate(chunks, axis=1).astype(np.float32))
+    return np.ascontiguousarray(np.concatenate(chunks, axis=1).astype(np.float32, copy=False))
 
 
 class Separator:
@@ -386,11 +386,13 @@ class Separator:
         mix = torch.from_numpy(audio)
         ref = mix.mean(0)
         mean, std = ref.mean(), ref.std()
+        del ref
         if float(std) < 1e-8:  # one channel is the other inverted: their mean is silent, the song is not
             mean, std = mix.mean(), mix.std()
         if not torch.isfinite(std) or float(std) < 1e-8:  # silence
             return zeros
         mix = ((mix - mean) / std)[None]  # [1, 2, S], normalised the way Demucs' own separate does
+        del wave, audio
 
         sources = list(self._models[0].sources)
         vocal = sources.index("vocals")
@@ -408,17 +410,17 @@ class Separator:
                     if progress is not None:
                         progress((base + done / total) / count)
 
+                keep = [k for k, weight in enumerate(weights) if weight]
                 try:
-                    out = apply_model(model, mix, overlap=OVERLAP, device=self.device, on_segment=on_segment)[0]
+                    out = apply_model(model, mix, overlap=OVERLAP, device=self.device, on_segment=on_segment,
+                                      keep=keep)[0]
                 finally:
                     model.to("cpu")
                     if self.device.startswith("cuda"):
                         torch.cuda.empty_cache()
-                out = out * std + mean  # [S_sources, 2, S]
-                for k, weight in enumerate(weights):
-                    if not weight:
-                        continue
-                    part = out[k] * (weight / totals[k])
+                out.mul_(std).add_(mean)  # [len(keep), 2, S]
+                for row, k in enumerate(keep):
+                    part = out[row] * (weights[k] / totals[k])
                     if k == vocal:
                         vocals += part
                     else:
@@ -426,7 +428,7 @@ class Separator:
                 del out
         if progress is not None:
             progress(1.0)
-        return {"vocals": vocals.numpy().astype(np.float32), "instrumental": instrumental.numpy().astype(np.float32)}
+        return {"vocals": vocals.numpy(), "instrumental": instrumental.numpy()}
 
     def separate_file(self, path: str | Path,
                       progress: Callable[[float], None] | None = None) -> dict[str, np.ndarray]:
