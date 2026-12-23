@@ -23,7 +23,7 @@ What each source file does.
 | Path | What's in it |
 |---|---|
 | `src\Tournament.cs` | The bracket: pairing, byes, rounds, saving and loading. No UI code. |
-| `src\LoadedImage.cs` | Decodes an image fully into memory (GDI+ first, then Windows Imaging Component for WebP/HEIC), applies camera rotation, and builds smaller copies for fast drawing. |
+| `src\LoadedImage.cs` | Decodes an image fully into memory (ordinary JPG, PNG and BMP files straight through Windows Imaging Component, which takes the least memory and gives the same pixels; everything else through GDI+, then Windows Imaging Component for WebP/HEIC), applies camera rotation, and builds smaller copies for fast drawing. |
 | `src\CompareView.cs` | The custom-drawn view: side-by-side and split modes, synced zoom and pan, the divider. |
 | `src\MainForm.cs` | The main window: picking, Losers handling, undo, drag and drop, resume, the keys and the options. It builds no controls of its own: the current look does. |
 | `src\UiLayout.cs` | What every look provides (build, show the options and the status, ask a question), so the two looks can be swapped while the app runs. |
@@ -47,7 +47,7 @@ What each source file does.
 
 `.\build.ps1 -Test` covers the bracket: pairing order, byes, every image count from 0 to 70 (each image loses exactly once, and there are *n − 1* matches), saving and loading mid-tournament, undo, adding or removing images mid-round, and that file paths match regardless of capital letters. Undo snapshots are checked against full copies through random picks, adds, removes and nested undos, including that undo keeps images added after the pick. It also checks preloading across rounds, removing many images at once, refusing a damaged save file, that adding 20,000 images and taking 2,000 undo snapshots stay fast, which controls keep the arrow keys for themselves, and that a held-down key is recognised. After building, it checks that the .exe says it targets .NET Framework 4.8: the compiler doesn't add that by itself, and without it .NET falls back to older behaviour (long paths blocked, accessibility improvements off).
 
-It also opens the real window on a temporary data folder, never your own, and checks scanning, undo, settings, dialogs and mouse handling in the new look, then runs `install.bat`, `uninstall.bat` and `launch.bat` from folders with special characters in their names. Windows flash by while this runs. The classic look and how things look on screen are still checked by running the app.
+It also opens the real window on a temporary data folder, never your own, and checks scanning, undo, settings, dialogs and mouse handling in the new look, that pictures decode to the same pixels as with GDI+, and that a 24-megapixel PNG stays within its memory limit, then runs `install.bat`, `uninstall.bat` and `launch.bat` from folders with special characters in their names. Windows flash by while this runs. The classic look and how things look on screen are still checked by running the app.
 
 ## Changing the logo
 
