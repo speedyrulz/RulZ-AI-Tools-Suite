@@ -1,0 +1,34 @@
+name: Launcher diagnosis (temporary)
+on:
+  push:
+    branches: [claude/comfyui-launcher-audit-diag]
+permissions:
+  contents: read
+jobs:
+  t:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        code: [old, new]
+        n: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - shell: bash
+        run: |
+          if [ "${{ matrix.code }}" = old ]; then git checkout -q origin/main; fi
+          cd apps/RulZ-ComfyUI-Launcher
+          python -m pip install -q -r requirements.txt pytest
+          python -m pip list | grep -iE "pyside|pytest"
+          if [ -f dl_diag.py ]; then python dl_diag.py 500; echo "dl rc=$?"; fi
+          bad=0
+          for i in 1 2 3 4; do
+            python -X faulthandler -m pytest -v -s -p no:cacheprovider tests > run$i.txt 2>&1; rc=$?
+            echo "=== run $i rc=$rc"; tail -2 run$i.txt
+            if [ $rc != 0 ]; then bad=1; grep -nE "FAILED|Fatal|QThread|QObject|Qt" run$i.txt | head -20; grep -n -B25 -A12 "Fatal Python" run$i.txt; fi
+          done
+          exit $bad
