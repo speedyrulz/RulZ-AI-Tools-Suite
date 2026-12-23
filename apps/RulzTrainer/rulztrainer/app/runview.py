@@ -16,7 +16,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from rulztrainer import clarity
+from rulztrainer import clarity, trainmaps
 
 from . import jobs
 from .runs import HISTORY_STATES, FolderRun, Run, contained, safe_parts, state_of, tail_lines
@@ -691,11 +691,12 @@ def _read_maps(d: Path) -> dict | None:
     except (OSError, ValueError):
         return None
     by: dict[int, dict] = {}
+    number = trainmaps.shared_floats()  # these maps stay in _maps_cache
     try:
         with open(d / "maps.jsonl", encoding="utf-8") as f:
             for line in f:
                 try:
-                    row = json.loads(line)
+                    row = json.loads(line, parse_float=number)
                     by[int(row.get("step", 0))] = row
                 except (ValueError, TypeError):
                     continue  # a line still being written
