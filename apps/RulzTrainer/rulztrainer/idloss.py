@@ -202,11 +202,19 @@ def reference_embeddings(embedder: Embedder, face_scorer, check: bool = False, d
                     "with (the face score's %s embeds otherwise)", face_scorer.model_name)
         check = False
     out = []
-    for path, onnx_emb in face_scorer.refs:
-        faces = (detector or face_scorer).faces(path)
-        if not faces or getattr(faces[0], "kps", None) is None:
+    # set_references kept each reference's landmarks: its pictures are not searched for faces a second time
+    known = getattr(face_scorer, "ref_kps", None) if detector is None else None
+    if known is not None and len(known) != len(face_scorer.refs):
+        known = None
+    for i, (path, onnx_emb) in enumerate(face_scorer.refs):
+        if known is not None:
+            faces, kps = None, known[i]
+        else:
+            faces = (detector or face_scorer).faces(path)
+            kps = getattr(faces[0], "kps", None) if faces else None
+        if kps is None:
             continue
-        emb = embed_image(embedder, load_rgb(path), faces[0].kps).float().cpu()
+        emb = embed_image(embedder, load_rgb(path), kps).float().cpu()
         if check:
             if detector is not None:
                 onnx_emb = faces[0].normed_embedding

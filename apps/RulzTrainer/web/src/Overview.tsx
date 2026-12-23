@@ -271,17 +271,20 @@ export function Overview(p: OverviewProps) {
   // The live job's numbers (the `current` topic, every second) are newer than the answer's diffs only for step and total.
   const mode = useXMode()
   const src = (st ?? record ?? {}) as Record<string, unknown>
+  // the clock changes at every step: only a chart drawn by time is built again for it
+  const clock = mode === 'time' ? st?.clock : null
+  const racerClocks = mode === 'time' ? st?.clock_racers : null
   const lossP = useMemo(() => {
     const raw = lossSpecs(st, SMOOTHING, 'step')
     return { had: raw[0].data.length > 0, specs: placeSpecs(lossSpecs(st, SMOOTHING, mode), mode, src, {} as Left) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [st?.losses, st?.id_losses, st?.step, st?.race_step, st?.clock, st?.clock_racers, mode])
+  }, [st?.losses, st?.id_losses, st?.step, st?.race_step, clock, racerClocks, mode])
   const likeP = useMemo(() => {
     const all = new Set<Metric>(['combined', 'face', 'body'])
     const raw = likenessSpecs(st, record, all, true)
     return { had: raw.some((s) => s.data.length > 0), specs: placeSpecs(raw, mode, src, {} as Left) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [st?.probes, st?.likeness, st?.race?.names, st?.clock, st?.clock_racers, record, mode])
+  }, [st?.probes, st?.likeness, st?.race?.names, clock, racerClocks, record, mode])
   const now = likenessNow(st, record)
   const nums = keyNumbers(st, p.activity, workingRate(st, p.answer.notes?.working_rate ?? ''))
   const bannerList = banners({ status: st, rowError: p.rowError, notes: p.answer.notes, machine: p.machine, bucket: p.gpus?.bucket_download ?? null, live: p.isLive })

@@ -42,12 +42,14 @@ PIECE = 64 * 1024 * 1024  # bytes per ssh piece
 LARGE = 64 * 1024 * 1024  # files of this size or more of a folder go one by one
 SENT = "models/sent"
 BUCKET_PREFIX = "rulz-trainer"
+FIRST_POLL = 0.5  # seconds before the first look at a download on the instance, doubled each time up to `poll`
 MAX_FAILURES = 10  # consecutive dropped connections before a transfer gives up
 PUT_TIMEOUT = 3600  # seconds one 64 MB piece may take
 BATCH_FILES = 20  # small files per staged send: its shell command must stay short (ssh cuts one at ~8190 characters)
 BATCH_BYTES = 64 * 1024 * 1024
 BUCKET_BATCH_FILES = 16
 HASH_BLOCK = 8 * 1024 * 1024
+CACHE_EVERY = 5.0  # seconds between writes of filehash.json while a folder is hashed
 HOST_SUFFIXES = (".huggingface.co", ".hf.co")  # and huggingface.co itself: the hosts a signed address may name
 # Civitai's download bucket (Cloudflare R2), https only: where a Civitai model link's signed address points
 # (rulztrainer.modellink.R2_HOST; the same pattern is in rulz_agent's FETCH_PROGRAM)
@@ -127,8 +129,16 @@ def _check(cancel) -> None:
         raise Cancelled()
 
 
-def digest(path, *, home=None, progress=None, cancel=None) -> str:
-    """sha256 of a file, cached in filehash.json by (path, size, mtime_ns). progress(bytes done, size)."""
+def _keep_digests(cache: Path, rows: dict) -> None:
+    """Add rows to filehash.json."""
+    with _cache_lock:
+        _write_cache(cache, {**_read_cache(cache), **rows})
+
+
+def digest(path, *, home=None, progress=None, cancel=None, known: dict | None = None,
+           fresh: dict | None = None) -> str:
+    """sha256 of a file, cached in filehash.json by (path, size, mtime_ns). progress(bytes done, size). For many files
+    (tree_digest): known is filehash.json as read once, and a new row goes into fresh, which the caller writes."""
     p = Path(path)
     try:
         st = p.stat()
@@ -136,8 +146,10 @@ def digest(path, *, home=None, progress=None, cancel=None) -> str:
         raise FilesError(f"Cannot read {p.name}: {e.strerror or e}", "local") from e
     key = str(p.resolve())
     cache = cache_path(home)
-    with _cache_lock:
-        hit = _read_cache(cache).get(key)
+    if known is None:
+        with _cache_lock:
+            known = _read_cache(cache)
+    hit = known.get(key)
     if isinstance(hit, dict) and hit.get("size") == st.st_size and hit.get("mtime_ns") == st.st_mtime_ns \
             and re.fullmatch(r"[0-9a-f]{64}", str(hit.get("sha256"))):
         if progress:
@@ -160,10 +172,11 @@ def digest(path, *, home=None, progress=None, cancel=None) -> str:
     if done != st.st_size or p.stat().st_mtime_ns != st.st_mtime_ns:
         raise FilesError(f"{p.name} changed while it was read.", "local")
     result = h.hexdigest()
-    with _cache_lock:
-        data = _read_cache(cache)
-        data[key] = {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "sha256": result}
-        _write_cache(cache, data)
+    row = {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "sha256": result}
+    if fresh is None:
+        _keep_digests(cache, {key: row})
+    else:
+        fresh[key] = row
     return result
 
 
@@ -190,11 +203,21 @@ def tree_digest(path, *, home=None, progress=None, cancel=None) -> tuple[str, li
     files = tree_files(path)
     total, base = sum(f["size"] for f in files), 0
     lines = []
-    for f in files:
-        f["sha256"] = digest(f["path"], home=home, cancel=cancel,
-                             progress=(lambda d, t, b=base: progress(b + d, total)) if progress else None)
-        base += f["size"]
-        lines.append(f"{f['rel']}\t{f['size']}\t{f['sha256']}")
+    cache, fresh, kept = cache_path(home), {}, time.monotonic()
+    with _cache_lock:
+        known = _read_cache(cache)
+    try:
+        for f in files:
+            f["sha256"] = digest(f["path"], home=home, cancel=cancel, known=known, fresh=fresh,
+                                 progress=(lambda d, t, b=base: progress(b + d, total)) if progress else None)
+            base += f["size"]
+            lines.append(f"{f['rel']}\t{f['size']}\t{f['sha256']}")
+            if fresh and time.monotonic() - kept >= CACHE_EVERY:
+                _keep_digests(cache, fresh)
+                fresh, kept = {}, time.monotonic()
+    finally:  # (a cancel or an unreadable file too: what was hashed is not hashed again)
+        if fresh:
+            _keep_digests(cache, fresh)
     return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest(), files
 
 
@@ -714,6 +737,7 @@ def fetch_signed(remote, address, dest: str, size: int, sha256: str, *, progress
         config = json.dumps({"url": address(), "size": size, "sha256": sha256}).encode("utf-8")
         _, state = retry.ask(remote, "file-fetch", dest, config=config)
         config = b""
+        pause = min(poll, FIRST_POLL)
         while True:
             if state.get("state") == "done":
                 if progress:
@@ -726,7 +750,8 @@ def fetch_signed(remote, address, dest: str, size: int, sha256: str, *, progress
             retry.ok()  # a good answer: the next drops count from nothing again
             if progress:
                 progress(int(state.get("done") or 0), size)
-            sleep(poll)
+            sleep(pause)
+            pause = min(poll, pause * 2)
             _check(cancel)
             _, state = retry.ask(remote, "fetch-state", dest)
     raise FilesError("The download kept expiring: try again.", "expired")

@@ -162,7 +162,9 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
 
     @api.get("/runs/{run_id}/pictures")
     def api_run_pictures(run_id: str) -> Response:
-        return reply(runview.pictures_answer(get_run(run_id, allow_subrun=True), hooks))
+        run = get_run(run_id, allow_subrun=True)
+        rev = runview.images_rev(run, hooks)  # (taken before the read: a picture made meanwhile gives the topic another)
+        return reply({**runview.pictures_answer(run, hooks), "images_rev": rev})
 
     @api.get("/runs/{run_id}/maps")
     def api_run_maps(run_id: str, step: int | None = None) -> Response:
