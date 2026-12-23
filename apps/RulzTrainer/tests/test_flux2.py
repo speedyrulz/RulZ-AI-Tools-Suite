@@ -448,17 +448,31 @@ def test_detection_caches_buckets_and_downloads(tmp_path):
     assert plan == {
         "transformer_file": ("black-forest-labs/FLUX.2-klein-base-9b-fp8", "flux-2-klein-base-9b-fp8.safetensors"),
         "text_encoder_file": (comfy, "split_files/text_encoders/qwen_3_8b_fp8mixed.safetensors"),
-        "vae_file": (comfy, "split_files/vae/flux2-vae.safetensors"),
-        "turbo_lora": (ARCH_TURBO["flux2_klein"]["repo"], ARCH_TURBO["flux2_klein"]["file"])}  # no training adapter
+        "vae_file": (comfy, "split_files/vae/flux2-vae.safetensors")}  # no turbo LoRA, no training adapter
     plan = {f: (r, n) for f, r, n in planned_downloads(TrainConfig(model_path=DISTILLED, model_file_quant="bf16",
                                                                    text_encoder_file_quant="bf16"))}
     assert plan["transformer_file"] == ("black-forest-labs/FLUX.2-klein-9B", "flux-2-klein-9b.safetensors")
     assert plan["text_encoder_file"][1] == "split_files/text_encoders/qwen_3_8b.safetensors"
     with pytest.raises(ValueError, match="model_file_quant"):
         planned_downloads(TrainConfig(model_path=BASE, model_file_quant="nvfp4"))
-    assert ARCH_SAMPLE_DEFAULTS["flux2_klein"] == (4, 1.0) and ARCH_TURBO["flux2_klein"]["strength"] == 1.0
+    # vafipas663's distill LoRA at strength 1 broke every preview on the real Base: auto attaches none, 20 steps, CFG 3.5
+    assert "flux2_klein" not in ARCH_TURBO and "flux2_klein" not in ARCH_SAMPLE_DEFAULTS
     on_distilled = TrainConfig(model_path=BASE, sample_model_path=DISTILLED)
     assert "turbo_lora" not in {f for f, _, _ in planned_downloads(on_distilled)}
+
+
+@pytest.mark.parametrize("turbo", ["auto", ""])
+def test_the_wizard_samples_base_without_a_turbo_lora(turbo):
+    import webui
+    from rulztrainer.app import guide
+
+    def steps(**kw):
+        r = webui.wizard_recommendations(TrainConfig(turbo_lora=turbo, **kw), "character", [{"total": 24000}], None)
+        return r["sample_steps"][0], r["sample_cfg"][0]
+
+    assert not guide.turbo_lora_applies(TrainConfig(model_path=BASE, turbo_lora=turbo))
+    assert steps(model_path=BASE) == (20, 3.5)
+    assert steps(model_path=BASE, sample_model_path=DISTILLED) == steps(model_path=DISTILLED) == (4, 1.0)
 
 
 def test_distilled_naming_and_gated_help():
@@ -500,8 +514,8 @@ def test_wizard_review_and_block_swap(tmp_path):
     base = dict(model_path=BASE, datasets=[{"path": str(a)}])
     rec = webui.wizard_recommendations(TrainConfig(**base), "character", [{"total": 24000}], data)
     assert rec["lora_rank"][0] == 16 and rec["lora_alpha"][0] == 16.0 and rec["learning_rate"][0] == 1e-4
-    assert (rec["sample_steps"][0], rec["sample_cfg"][0]) == (4, 1.0)
-    assert (rec["probe_steps"][0], rec["probe_cfg"][0]) == (4, 1.0)
+    assert (rec["sample_steps"][0], rec["sample_cfg"][0]) == (20, 3.5)
+    assert (rec["probe_steps"][0], rec["probe_cfg"][0]) == (20, 3.5)
     assert "int8" in rec["transformer_quant"][1]
     no_turbo = webui.wizard_recommendations(TrainConfig(**base, turbo_lora=""), "character", [{"total": 24000}], data)
     assert (no_turbo["sample_steps"][0], no_turbo["sample_cfg"][0]) == (20, 3.5)

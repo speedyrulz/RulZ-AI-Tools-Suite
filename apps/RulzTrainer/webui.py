@@ -14358,8 +14358,8 @@ class Wizard(Guide):
         with self.setting("turbo_mode", "Turbo LoRA",
                           "A step-distilled LoRA used only while rendering samples and probes, never in training: "
                           "previews take seconds. The model's own is downloaded, all at CFG 1: MOSS-Image 12 steps; "
-                          "Krea 2, Qwen-Image 2.1, Ideogram 4, MiniMax H3 and SDXL (DMD2) 8; FIBO 2.0 and FLUX.2 "
-                          "Klein 9B 4. Ideogram 4.6, FLUX 3 Klein, FLUX.2 Klein 4B, Z-Image, Anima and Ostris MGIT have none (Ideogram 4.6 renders in 12 steps at CFG 1 by itself) (Anima previews on Turbo, set as the sampling model). The steps and guidance "
+                          "Krea 2, Qwen-Image 2.1, Ideogram 4, MiniMax H3 and SDXL (DMD2) 8; FIBO 2.0 4. "
+                          "Ideogram 4.6, FLUX 3 Klein, FLUX.2 Klein, Z-Image, Anima and Ostris MGIT have none (Ideogram 4.6 renders in 12 steps at CFG 1 by itself) (Anima previews on Turbo, set as the sampling model). The steps and guidance "
                           "below follow it. A new Ideogram 4 setup starts with none: community reports say its turbo "
                           "LoRA at CFG 1 wrecks character LoRAs.",
                           adv=True):
@@ -24812,7 +24812,7 @@ def build_page(local: bool = True):
                                 .tooltip("A step-distilled LoRA used only to render samples and probes, never in "
                                          "training. auto downloads the model's own, at CFG 1: MOSS-Image 12 steps; "
                                          "Krea 2, Qwen-Image 2.1, MiniMax H3, SDXL and Ideogram 4 (a new setup starts "
-                                         "with none) 8 steps; FIBO 2.0 and FLUX.2 Klein 9B 4 steps. The other models "
+                                         "with none) 8 steps; FIBO 2.0 4 steps. The other models "
                                          "have none (Ideogram 4.6 renders in 12 steps at CFG 1 by itself).")
                             path_input(f, "turbo_lora", "Turbo / step-distill LoRA file", "file", "", "w-[30rem]")
                             f.w["turbo_lora"].parent_slot.parent.bind_visibility_from(w["turbo_mode"], "value",
@@ -24936,12 +24936,11 @@ def build_page(local: bool = True):
                              "black-forest-labs/flux-3-image-klein (or its -comfy flux3-image-klein-*.safetensors) as "
                              "the sampling model below and sample 16 steps at CFG 1.").bind_visibility_from(
                             model_view, "state", lambda m: m.family == "flux3_klein")
-                        hint("FLUX.2 Klein 9B: Base samples with vafipas663's turbo LoRA (1.2 GB) at 4 steps, CFG 1. "
-                             "Its author reports static noise above strength 0.5, sometimes needing as low as 0.1: "
-                             "lower the strength if previews come out noisy. Without it, Base samples 20 steps at "
-                             "CFG 3.5; the distilled "
-                             "black-forest-labs/FLUX.2-klein-9B as the sampling model takes 4 steps at CFG 1 and "
-                             "needs no turbo LoRA.").bind_visibility_from(
+                        hint("FLUX.2 Klein 9B: no turbo LoRA. Base samples 20 steps at CFG 3.5 (about 12 s per 1 MP "
+                             "preview on an RTX 5090); the distilled "
+                             "black-forest-labs/FLUX.2-klein-9B as the sampling model below takes 4 steps at CFG 1. "
+                             "A setup saved before 4.170.3 still has 4 steps at CFG 1: raise samples and probes to "
+                             "20 steps, CFG 3.5.").bind_visibility_from(
                             model_view, "state", lambda m: m.family == "flux2_klein")
                         hint("Z-Image: Turbo samples 8 steps at CFG 1, Base 30 steps at CFG 4 with a negative prompt "
                              "(the sampler's shift of 3 is built in). No turbo LoRA applies. Which one it is comes "
@@ -28967,10 +28966,10 @@ The wizard suggests Fizgig's full-model recipe: rank 16, alpha 16, learning rate
 blocks. Fizgig finds style and composition mostly in blocks 0-9 and identity in 9-24. q, k and v are one fused layer, and
 a single block fuses its attention and feed-forward projections, so those target groups overlap there.
 
-Previews on Base use vafipas663's turbo LoRA (extracted from the distilled model, 1.2 GB) at 4 steps, CFG 1, strength 1.
-Its author reports static noise above strength 0.5, sometimes needing as low as 0.1: lower it if previews are noisy. Turn it off
-for Base's own 20 steps at CFG 3.5, or set the distilled black-forest-labs/FLUX.2-klein-9B as the sampling model, which
-needs no turbo LoRA (4 steps, CFG 1). LoRAs are saved under BFL's module
+Previews on Base take 20 steps at CFG 3.5, without a turbo LoRA (about 12 seconds per 1 MP picture on an RTX 5090). For
+quicker ones, set the distilled black-forest-labs/FLUX.2-klein-9B as the sampling model (4 steps, CFG 1). Before 4.170.3
+Auto used a turbo LoRA that turned every preview into scraps: a setup saved then still has its 4 steps at CFG 1, so set
+samples and probes to 20 steps, CFG 3.5. LoRAs are saved under BFL's module
 names (`diffusion_model.<module>.lora_A / lora_B`, the alpha folded in), the layout ai-toolkit writes, which ComfyUI's
 Load LoRA node reads for Base and the distilled model and diffusers' Flux2KleinPipeline converts. The FLUX
 Non-Commercial License covers non-commercial use: read it before you share or sell a LoRA.

@@ -10,7 +10,7 @@ settings:
 replaces:
 - FLUX.2 Klein 9B
 dropped: []
-summary: Train text-to-image LoRAs on FLUX-2-Klein-9B-Base from BFL's fp8 single files. Auto quantizes by GPU memory. Previews use a turbo LoRA or the distilled model.
+summary: Train text-to-image LoRAs on FLUX-2-Klein-9B-Base from BFL's fp8 single files. Auto quantizes by GPU memory. Previews take 20 steps, or 4 on the distilled model.
 ---
 FLUX.2 Klein 9B trains text-to-image LoRAs; the model's editing mode is not trained here. Pick **FLUX-2-Klein-9B-Base** as the model. The 4-step distilled **FLUX-2-Klein-9B** is for samples.
 
@@ -50,12 +50,11 @@ All 32 blocks are trainable. In Blocks, 0-7 are the double blocks and 8-31 the s
 
 ## Previews
 
-Previews on Base use vafipas663's turbo LoRA (extracted from the distilled model, 1.2 GB) at 4 steps, CFG 1, strength 1. Its author reports static noise above strength 0.5, sometimes needing as low as 0.1: lower it if previews are noisy. See [Turbo LoRA](topic:turbo-lora).
+Previews on Base take 20 steps at CFG 3.5, without a turbo LoRA: about 12 seconds per 1 MP picture on an RTX 5090. Probing every few epochs instead of every one keeps a run fast.
 
-Two other options:
+For quicker previews, set the distilled black-forest-labs/FLUX.2-klein-9B as the sampling model (4 steps, CFG 1). See [Sampling model](topic:sampling-model).
 
-- Turn the turbo LoRA off for Base's own 20 steps at CFG 3.5.
-- Set the distilled black-forest-labs/FLUX.2-klein-9B as the sampling model, which needs no turbo LoRA (4 steps, CFG 1). See [Sampling model](topic:sampling-model).
+Before 4.170.3, Auto used vafipas663's turbo LoRA at strength 1, which turned every preview into scraps. A setup saved then still has its 4 steps at CFG 1: set samples and probes to 20 steps, CFG 3.5. See [Turbo LoRA](topic:turbo-lora).
 
 ## Using the LoRA
 
