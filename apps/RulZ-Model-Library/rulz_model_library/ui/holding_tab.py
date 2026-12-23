@@ -98,6 +98,7 @@ class HoldingTab:
         self._busy_btns: list[Any] = []  # the drawn Restore and Empty buttons only `busy` turns off
         self._drawn_sig: Any = None  # what the list shows now: it is only rebuilt when this changes
         self._token = 0
+        self._was_read = False
         self.search = ''  # the applied filter of the list (name or original path)
         self._search_input: Any = None
         self._search_handle: Any = None  # the wait before a typed search is applied
@@ -139,13 +140,20 @@ class HoldingTab:
             for btn in self._busy_btns + ([self._empty_all_btn] if self._empty_all_btn is not None else []):
                 btn.set_enabled(not busy)
 
-    def refresh(self) -> None:
-        """Read the holding folders in the background (held() can run the WSL agent), then redraw."""
+    def show(self) -> None:
+        """The tab was opened: draw what the last read found, and read again."""
+        if self._was_read:
+            self.render()
+        self.refresh()
+
+    def refresh(self, draw: bool = True) -> None:
+        """Read the holding folders in the background (held() can run the WSL agent), then redraw. draw=False (the page
+        opens on another tab): the entries are only counted, and drawn when the tab is opened."""
         if self._list_box is None and self.on_count is None:
             return
-        background_tasks.create(self.refresh_async(), name='holding-refresh')
+        background_tasks.create(self.refresh_async(draw), name='holding-refresh')
 
-    async def refresh_async(self) -> None:
+    async def refresh_async(self, draw: bool = True) -> None:
         self._token += 1
         token = self._token
         try:
@@ -161,9 +169,11 @@ class HoldingTab:
         if token != self._token:
             return
         self.entries = list(entries or [])
+        self._was_read = True
         if self.on_count is not None:
             self.on_count(len(self.entries))
-        self.render()
+        if draw:
+            self.render()
 
     def render(self) -> None:
         if self._list_box is None:
