@@ -7,10 +7,13 @@ the app on first use, like Best quality mode's FBCNN.
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import sys
 import threading
+from collections import OrderedDict
 from pathlib import Path
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -110,6 +113,11 @@ _model = None
 _lock = threading.Lock()
 _release_pending = False
 _releases = 0  # how many times release() was called (see warm_up_task)
+# What the network answered for the last pictures, in normal memory, so that another confidence, mask threshold or
+# "best match" doesn't run it again. Used with _lock held and emptied with the model.
+_answers: OrderedDict = OrderedDict()  # (network, words, picture) -> (answer, its bytes)
+ANSWERS_MAX_BYTES = 256 << 20  # 2 MB for most pictures, 20 MB for a crowd; the oldest go first
+LOWEST_CONFIDENCE = 0.05  # the lowest the screen offers: surer matches than this are kept
 
 
 def _load():
@@ -141,6 +149,7 @@ def _drop() -> None:
     """Forget the model and hand its GPU memory back (call with _lock held)."""
     global _model, _release_pending
     _model, _release_pending = None, False
+    _answers.clear()
     free_gpu_memory()
 
 
@@ -158,15 +167,41 @@ def release() -> None:
         _lock.release()
 
 
-def _run(rgb: np.ndarray, prompt: str, confidence: float, mask_threshold: float,
-         best_only: bool) -> tuple[np.ndarray, list[float]]:
+def _keep(key, out) -> None:
+    """Remember the network's answer: only the matches some setting can still show, as all 200 take 33 MB."""
+    if getattr(out, "pred_logits", None) is None:
+        return
+    scores = out.pred_logits.sigmoid()  # scored as post_process_instance_segmentation does
+    if out.presence_logits is not None:
+        scores = scores * out.presence_logits.sigmoid()
+    sure = scores[0] > LOWEST_CONFIDENCE
+    kept = {"pred_logits": out.pred_logits[:, sure].cpu(), "pred_boxes": out.pred_boxes[:, sure].cpu(),
+            "pred_masks": out.pred_masks[:, sure].cpu(),
+            "presence_logits": None if out.presence_logits is None else out.presence_logits.cpu()}
+    _answers[key] = kept, sum(t.numel() * t.element_size() for t in kept.values() if t is not None)
+    while sum(size for _, size in _answers.values()) > ANSWERS_MAX_BYTES:
+        _answers.popitem(last=False)
+
+
+def _answer(rgb: np.ndarray, prompt: str, confidence: float):
+    """The network's answer for this picture and these words: the one kept from last time, or a new one."""
     from PIL import Image
 
-    h, w = rgb.shape[:2]
     net, proc, dev, dtype = _load()
-    inputs = proc(images=Image.fromarray(rgb), text=prompt.strip(), return_tensors="pt").to(dev, dtype)
-    out = net(**inputs)
-    res = proc.post_process_instance_segmentation(
+    key = (net, prompt, rgb.shape, hashlib.blake2b(rgb.data).digest())
+    if confidence >= LOWEST_CONFIDENCE and key in _answers:
+        _answers.move_to_end(key)
+        return SimpleNamespace(**{k: None if t is None else t.to(dev) for k, t in _answers[key][0].items()})
+    out = net(**proc(images=Image.fromarray(rgb), text=prompt, return_tensors="pt").to(dev, dtype))
+    _keep(key, out)
+    return out
+
+
+def _run(rgb: np.ndarray, prompt: str, confidence: float, mask_threshold: float,
+         best_only: bool) -> tuple[np.ndarray, list[float]]:
+    h, w = rgb.shape[:2]
+    out = _answer(rgb, prompt.strip(), confidence)
+    res = _load()[1].post_process_instance_segmentation(
         out, threshold=confidence, mask_threshold=mask_threshold, target_sizes=[(h, w)])[0]
     masks = res["masks"].bool()
     scores = [float(s) for s in res["scores"]]
