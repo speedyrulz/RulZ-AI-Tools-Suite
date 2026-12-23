@@ -452,6 +452,8 @@ The app shows a message at the top of the page in these cases.
 
 ## Recent versions
 
+- **0.13.4:** **Quit really ends everything.** Quit in the tray icon menu now also ends a program that the app started
+  while it was shutting down. Before, such a program could stay running after the app was gone.
 - **0.13.3:** Less work with a big library. A rescan that finds nothing new no longer redraws the page over and over.
   While files are hashed or moved the list is redrawn less often, so with thousands of files a new hash can show a few
   seconds later; the last change always shows. The page opens faster when there are many duplicates or problems.
