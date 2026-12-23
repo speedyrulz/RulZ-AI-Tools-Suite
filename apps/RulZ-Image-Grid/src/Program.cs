@@ -51,21 +51,8 @@ namespace RulZImageGrid
             var settings = Settings.Load();
             // RULZ_BACKGROUND: no question and nothing saved, so the user is still asked the first time they start the app.
             bool firstRun = !settings.Has("theme") && !BackgroundMode.IsOn();
-            // The new look is a preview: the old one stays the default until it is switched on (ui=new). The first-run
-            // question is asked in the old look.
-            bool newLook = settings.Get("ui", "old") == "new", light = settings.Get("theme", "dark") == "light";
-            if (newLook && !firstRun) Theme.Init(app, light ? NewPalettes.Light : NewPalettes.Dark, true);
-            else Theme.Init(app, light ? Palette.Light : Palette.Dark);
-            if (firstRun)
-            {
-                var look = ChooseLookDialog.Ask();
-                Theme.Apply(look);
-                settings.Set("theme", look.IsLight ? "light" : "dark");
-                settings.Save();
-            }
-
+            StartLook(app, settings, firstRun ? ChooseLookDialog.Ask : (Func<Palette>)null);
             Theme.Page = (int.TryParse(settings.Get("pageSize", ""), out int page) ? CleanPageSize(page) : PageDefault) / 100.0;
-            if (newLook) Theme.SetLook(true); // after a first run; otherwise it's in use already
 
             var win = new MainWindow(settings);
             if (args.Length > 0) win.Loaded += (s, e) => win.AddFiles(args);
@@ -77,6 +64,25 @@ namespace RulZImageGrid
                 win.WindowState = WindowState.Minimized;
             }
             app.Run(win);
+        }
+
+        /// <summary>
+        /// Loads the look and the colors the settings name. The new look is a preview: the old one stays the default
+        /// until it is switched on (ui=new).
+        /// </summary>
+        /// <param name="ask">On a first run, the question that picks dark or light; it is asked in the old look. Null otherwise.</param>
+        internal static void StartLook(Application app, Settings settings, Func<Palette> ask)
+        {
+            bool newLook = settings.Get("ui", "old") == "new", light = settings.Get("theme", "dark") == "light";
+            Theme.Init(app, light ? Palette.Light : Palette.Dark);
+            if (ask != null)
+            {
+                var look = ask();
+                Theme.Apply(look);
+                settings.Set("theme", look.IsLight ? "light" : "dark");
+                settings.Save();
+            }
+            if (newLook) Theme.SetLook(true);
         }
     }
 }
