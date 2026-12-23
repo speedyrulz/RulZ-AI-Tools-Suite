@@ -29,6 +29,7 @@ Output is JSON. Exit status: 0 fine, 1 refused, 2 wait timed out, 3 nothing reac
 from __future__ import annotations
 
 import argparse
+import bisect
 import copy
 import fnmatch
 import hashlib
@@ -623,6 +624,63 @@ class Lane:
                 self.jobs.task_done()
 
 
+EVENTS_TAIL = 64  # bytes of the last line read that are compared again before the file is read on (see _EventIndex)
+EVENTS_RACY_NS = 200_000_000  # an events.jsonl changed in the last 0.2 s is looked at again, whatever its stamp says
+
+
+class _EventIndex:
+    """events.jsonl as far as it has been read: each complete line's text with its seq and kind, and where the next read
+    starts. The file only grows; one that was replaced or cut is read again from its start. `plain` is False when a line
+    is not what events() expects (not an object, a seq that is not a whole number, a kind that is not text): such a
+    file is read whole, as it always was, so that its answers (and errors) stay the same."""
+
+    def __init__(self):
+        self.ident = None  # (st_ino, st_dev) of the file read
+        self.stamp = None  # (mtime_ns, size, ino, dev) of the last look
+        self.racy = True
+        self.offset = 0  # the end of the last complete line
+        self.tail = b""  # the bytes just before it
+        self.lines: list[str] = []
+        self.seqs: list[int] = []
+        self.kinds: list[str | None] = []
+        self.ordered = True  # seqs never go down: a bisect finds the first line after a seq
+        self.plain = True
+
+    def add(self, text: str) -> bool:
+        """Keep one line; False when it is not a line events() can answer from the index (then `plain` is off)."""
+        try:
+            entry = json.loads(text)
+        except ValueError:
+            return True  # (not an event: left out, as it always was)
+        seq = entry.get("seq", 0) if isinstance(entry, dict) else None
+        kind = entry.get("kind") if isinstance(entry, dict) else None
+        if type(seq) is not int or not (kind is None or isinstance(kind, str)):
+            self.plain = False
+            return False
+        if self.seqs and seq < self.seqs[-1]:
+            self.ordered = False
+        self.lines.append(text)
+        self.seqs.append(seq)
+        self.kinds.append(sys.intern(kind) if kind is not None else None)
+        return True
+
+    def pick(self, after, kinds, last: int, extra=()) -> list[str]:
+        """The texts of the lines with a seq above `after` and (when `kinds` is given) one of the kinds, the last `last`
+        of them when that is above 0. `extra`: (text, seq, kind) of the lines after the last newline (not kept)."""
+        seqs, kind_of = self.seqs, self.kinds
+        first = bisect.bisect_right(seqs, after) if self.ordered else 0
+        hit = []
+        for i in range(len(seqs) - 1, first - 1, -1):
+            if seqs[i] > after and (not kinds or kind_of[i] in kinds):
+                hit.append(i)
+                if 0 < last == len(hit):
+                    break
+        hit.reverse()
+        out = [self.lines[i] for i in hit]
+        out += [text for text, seq, kind in extra if seq > after and (not kinds or kind in kinds)]
+        return out[-last:] if last > 0 else out
+
+
 class Fleet:
     def __init__(self, home: Path | None = None, pulls: Path | None = None, key: str | None = None,
                  folder: str = remote.REMOTE_DIR, connect=None, list_instances=None, fetch=None, send=None,
@@ -648,6 +706,8 @@ class Fleet:
         self.downloads_file = self.home / "downloads.json"
         self.downloads_lock = QueueLock(self.home / "downloads.lock")
         self.events_file = self.home / "events.jsonl"
+        self._events_index: _EventIndex | None = None  # what events() has read of the file (see events)
+        self._events_lock = threading.Lock()
         self.snaps_file = self.home / "snapshots.json"
         self.runs_dir = self.home / "runs"
         self.ticker = None  # the open lock file while this object does the looking
@@ -717,6 +777,17 @@ class Fleet:
             except (OSError, ValueError):
                 continue
         return None
+
+    def resolved_roots(self) -> list[Path]:
+        """pull_roots(), each resolved now; one that cannot be resolved (an offline share) is left out. For run_folder
+        over many runs (one lookup, not one per run): hold it for one request, never longer."""
+        out: list[Path] = []
+        for root in self.pull_roots():
+            try:
+                out.append(root.resolve())
+            except (OSError, ValueError):
+                continue
+        return out
 
     def pull_folder(self, rec: dict) -> Path:
         """Where a download of this run goes: the run's own folder when it exists inside a trusted root (current,
@@ -904,6 +975,83 @@ class Fleet:
         return entry
 
     def events(self, after: int = 0, kinds=None, last: int = 0) -> list[dict]:
+        """The events with a seq above `after` (of these kinds, the last `last` of them), oldest first, each one a new
+        dict. Only what was added to events.jsonl since the last call is read (_events_sync); a half-written last line
+        is skipped until it is whole, as it was when the whole file was read each time."""
+        texts = self._event_texts(after, kinds, last)
+        if texts is None:
+            return self._events_whole(after, kinds, last)
+        return [json.loads(text) for text in texts]
+
+    def count_events(self, after: int = 0, kinds=None) -> int:
+        """len(events(after, kinds)), without making the dicts."""
+        texts = self._event_texts(after, kinds, 0)
+        return len(self._events_whole(after, kinds, 0)) if texts is None else len(texts)
+
+    def _event_texts(self, after, kinds, last: int) -> list[str] | None:
+        """The lines events() answers with; None when the file has to be read whole (an odd line, see _EventIndex).
+        An unreadable file answers no lines."""
+        try:
+            with self._events_lock:
+                ix, extra = self._events_sync()
+                return ix.pick(after, kinds, last, extra) if ix.plain else None
+        except OSError:
+            return []
+
+    def _events_sync(self) -> tuple[_EventIndex, list[tuple]]:
+        """The index brought up to the end of events.jsonl, and the lines after its last newline (a half-written one,
+        parsed here for this answer only: it is read again, whole, once its newline is there). The index starts again
+        from the file's start when the file is another one (its file index), is shorter than what was read, or no longer
+        has the bytes that were its end. Raises OSError when the file cannot be read (FileNotFoundError forgets it)."""
+        at = time.time_ns()
+        try:
+            st = os.stat(self.events_file)
+        except FileNotFoundError:
+            self._events_index = None
+            raise
+        ident = (st.st_ino, st.st_dev) if st.st_ino else None
+        stamp = (st.st_mtime_ns, st.st_size, st.st_ino, st.st_dev)
+        ix = self._events_index
+        if ix is not None and ix.ident == ident and st.st_size >= ix.offset:
+            if not ix.plain or (ix.stamp == stamp and not ix.racy and st.st_size == ix.offset):
+                return ix, []
+        with open(self.events_file, "rb") as f:
+            if ix is not None and ix.ident == ident and st.st_size >= ix.offset:
+                back = len(ix.tail)
+                f.seek(ix.offset - back)
+                data = f.read()
+                if data[:back] == ix.tail:
+                    data = data[back:]
+                else:
+                    ix = None
+            else:
+                ix = None
+            if ix is None:
+                f.seek(0)
+                data = f.read()
+        cut = data.rfind(b"\n") + 1
+        done, rest = data[:cut].decode("utf-8"), data[cut:].decode("utf-8")  # (bad bytes raise, as read_text did)
+        fresh = ix is None
+        if fresh:
+            ix = _EventIndex()
+            ix.ident = ident
+        for line in done.splitlines():
+            if not ix.add(line):
+                break
+        ix.offset += cut
+        ix.tail = (ix.tail + data[:cut])[-EVENTS_TAIL:]
+        ix.stamp, ix.racy = stamp, at - stamp[0] < EVENTS_RACY_NS
+        self._events_index = ix
+        extra = []
+        for line in rest.splitlines() if ix.plain else ():
+            probe = _EventIndex()
+            if not probe.add(line):
+                ix.plain = False
+            elif probe.seqs:
+                extra.append((line, probe.seqs[0], probe.kinds[0]))
+        return ix, extra
+
+    def _events_whole(self, after: int, kinds, last: int) -> list[dict]:
         out = []
         try:
             lines = self.events_file.read_text(encoding="utf-8").splitlines()
@@ -984,17 +1132,21 @@ class Fleet:
             raise Refused("That run is still going.")
         self.run_path(rec["key"]).unlink(missing_ok=True)
 
-    def run_folder(self, rec: dict) -> Path | None:
+    def run_folder(self, rec: dict, roots: list[Path] | None = None) -> Path | None:
         """The run's downloaded folder when it lies strictly inside one of the downloads roots (the current one,
         remote.PULLS, a marked folder left behind by a "start fresh"), else None (a record can only point at files
-        this fleet downloaded)."""
+        this fleet downloaded). `roots`: resolved_roots(), when many runs are asked about in turn."""
         folder = rec.get("folder")
         if not folder:
             return None
         try:
-            return Path(folder).resolve() if self.root_of(folder) is not None else None
+            target = Path(folder).resolve()
         except (OSError, ValueError):
             return None
+        for base in self.resolved_roots() if roots is None else roots:
+            if target != base and target.is_relative_to(base):
+                return target
+        return None
 
     def downloading(self, key: str) -> bool:
         """Whether a download of this run is going now (here or in another program)."""
@@ -3192,7 +3344,7 @@ class Fleet:
         return {"looking": self.someone_looks(), "looked": round(now - st["ticked"]) if st.get("ticked") else None,
                 "discover_error": st.get("discover_error"), "instances": instances, "queue": self.queue_view(st),
                 "watches": [{k: v for k, v in w.items() if k != "seen" and v is not None} for w in st["watches"]],
-                "settings": st["settings"], "unread_events": len(self.events(after=cursor, kinds=WAIT_KINDS))}
+                "settings": st["settings"], "unread_events": self.count_events(after=cursor, kinds=WAIT_KINDS)}
 
     def run_line(self, rec: dict) -> dict:
         """A run in a listing."""

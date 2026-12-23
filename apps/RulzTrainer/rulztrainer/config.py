@@ -780,8 +780,6 @@ MODEL_PRESETS["Wan 2.2 T2V-A14B"] = "Wan-AI/Wan2.2-T2V-A14B-Diffusers"
 MODEL_PRESETS["Wan 2.2 I2V-A14B"] = "Wan-AI/Wan2.2-I2V-A14B-Diffusers"
 ARCH_NAMES += WAN22_14B_FAMILIES
 WAN_EXPERTS = ("both", "high", "low")
-WAN22_14B_BOUNDARY = {"wan22_14b": 0.875, "wan22_14b_i2v": 0.9}  # model_index.json boundary_ratio
-WAN22_14B_FULL_SHIFT = {"wan22_14b": 12.0, "wan22_14b_i2v": 5.0}
 WAN22_14B_FULL_CFG = {"wan22_14b": (4.0, 3.0), "wan22_14b_i2v": (3.5, 3.5)}  # (high, low)
 for _fam in WAN22_14B_FAMILIES:
     ARCH_DEFAULT_TARGETS[_fam] = _CORE_TARGETS

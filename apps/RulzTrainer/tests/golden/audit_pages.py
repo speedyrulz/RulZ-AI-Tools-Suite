@@ -98,6 +98,8 @@ class Run(C.Run):
                     for c in [x.cell_contents for x in (getattr(el.callback, "__closure__", None) or ())]
                     if getattr(c, "__name__", "") == "poll")
         tmp, out = self.rec.tmp, []
+        with self.rec.client:  # (the charts are drawn for the shown Monitor tab only)
+            self.cell(self.cell(poll, "current_tab"), "tabs").value = "Monitor"
         first = {"step": 50, "total": 100, "stage": "training", "loss": 0.1, "losses": [0.1] * 50, "error": "boom",
                  "loss_watch": {"epoch": 1, "step": 1, "median": 0.1, "active": 1, "total": 1, "rows": []},
                  "probes": [{"step": 50, "combined_ema": 50, "face_ema": 50}],

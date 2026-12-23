@@ -25,8 +25,6 @@ export interface Conflicts {
   options: Record<string, OptionConflict[]>
 }
 
-export const NO_CONFLICTS: Conflicts = { conflicts: {}, options: {} }
-
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 
 function member(v: unknown): Conflict | null {

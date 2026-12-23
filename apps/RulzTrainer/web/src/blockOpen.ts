@@ -8,10 +8,6 @@ const listeners = new Set<() => void>()
 
 const emit = () => listeners.forEach((l) => l())
 
-export function isBlockOpen(key: string): boolean {
-  return open.has(key)
-}
-
 export function setBlockOpen(key: string, on: boolean): void {
   if (open.has(key) === on) return
   if (on) open.add(key)

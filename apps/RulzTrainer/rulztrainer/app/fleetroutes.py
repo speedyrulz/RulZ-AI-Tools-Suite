@@ -851,10 +851,10 @@ def register(api, ui, *, json_body=None, no_store: dict | None = None) -> None:
 
     # ---------------------------------------------------------------- past runs
 
-    def run_row(f, rec: dict, going: set) -> dict:
+    def run_row(f, rec: dict, going: set, roots: list) -> dict:
         line = f.run_line(rec)
         line.pop("folder", None)
-        folder = f.run_folder(rec)
+        folder = f.run_folder(rec, roots)
         line["key"] = rec["key"]
         line["has_files"] = bool(folder is not None and folder.is_dir())
         line["downloading"] = rec["key"] in going
@@ -888,7 +888,8 @@ def register(api, ui, *, json_body=None, no_store: dict | None = None) -> None:
             pass
         found = found[:limit]
         going = {e.get("run") for e in f.downloads() if e.get("state") == "going"}
-        return reply({"runs": [run_row(f, r, going) for r in found]})
+        roots = f.resolved_roots()  # (once for every row, not again for each)
+        return reply({"runs": [run_row(f, r, going, roots) for r in found]})
 
     @api.post("/fleet/runs/{key}/forget")
     def api_run_forget(key: str, body=Depends(json_body)) -> Response:
@@ -952,12 +953,13 @@ def register(api, ui, *, json_body=None, no_store: dict | None = None) -> None:
         """What Remove would do, read now: per run the folder, the MB and why it is skipped (webui.fleet_remove_plan)."""
         mod = rf()
         rows = []
+        roots = f.resolved_roots()
         for k in wanted:
             rec = f.load_run(k)
             if rec is None or str(rec.get("key")) != k:
                 rows.append({"key": k, "job": None, "instance": None, "folder": None, "mb": 0.0, "skip": "not on record"})
                 continue
-            folder = f.run_folder(rec)
+            folder = f.run_folder(rec, roots)
             there = folder is not None and folder.is_dir()
             skip = "still going" if rec.get("state") == "running" else \
                 "a download of it is going" if f.downloading(rec["key"]) else ""

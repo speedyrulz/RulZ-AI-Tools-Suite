@@ -19,7 +19,8 @@ import { useSends } from './useSends'
 import { SendStripView } from './SendProgress'
 import { DestroyDialog, MarkDialog, RebootDialog, RemoveFleetDialog, RenderDialog, StartDialog, StopDialog, UpdateDialog } from './GpusDialogs'
 import type { DialogProps } from './GpusDialogs'
-import { forgetOverrides, freshInstances, getOverrides, setRender, unmark, useFleetTopic, useInstances, useOverrides, useRender } from './useGpus'
+import { forgetOverrides, freshInstances, getOverrides, setRender, unmark, useInstances, useOverrides, useRender } from './useGpus'
+import { useFleetTopic } from './useRuns'
 
 const MENU_ICON: Record<MenuId, keyof typeof I> = {
   stop: 'Stop', start: 'Play', reboot: 'RotateCcw', update: 'Download', render: 'Cpu', favorite: 'Sparkles', ignore: 'EyeOff', fleet_remove: 'ListX', destroy: 'Trash'
@@ -125,7 +126,7 @@ export function sendFor(i: VastInstance, sends: Send[] | undefined): Send | null
 /** The instance cards. `local` is whether this browser is on the PC (the instances answer says it). */
 export function InstancesPanel({ onLocal }: { onLocal?: (local: boolean) => void }) {
   const inst = useInstances(true)
-  const topic = useFleetTopic(true)
+  const topic = useFleetTopic<FleetTopic>(true)
   const render = useRender(!!inst.data?.instances.some((i) => i.in_fleet))
   // the sends that are going: the strip above the cards lists their steps, and each card names the step of its own
   const sends = useSends(true, true)

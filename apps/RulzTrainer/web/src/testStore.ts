@@ -19,7 +19,6 @@ export interface SavedForm { ids: string; step: number; target: string; state: P
 let form: SavedForm | null = null
 export const savedForm = (): SavedForm | null => form
 export const saveForm = (f: SavedForm): void => { form = f }
-export const clearForm = (): void => { form = null }
 export const formFits = (f: SavedForm | null, ids: string[], step: number): f is SavedForm => !!f && f.ids === ids.join(',') && f.step === step
 
 export interface StartNote {
@@ -45,9 +44,6 @@ export const subscribeStart = (f: () => void): (() => void) => {
 }
 
 const attempt = new StartAttempt()
-/** Does a start of this draft have a key kept (an earlier press whose outcome is not known)? */
-export const keyHeld = (sig: string): boolean => attempt.holds(sig)
-
 /** For the tests. */
 export function resetTestStore(): void {
   form = null

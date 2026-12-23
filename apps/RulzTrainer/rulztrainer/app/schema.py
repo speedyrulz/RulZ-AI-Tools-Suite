@@ -62,12 +62,6 @@ def load_entries(path: Path = SCHEMA_FILE) -> list[dict]:
     return entries
 
 
-def config_fields() -> list[str]:
-    from rulztrainer.config import TrainConfig
-
-    return [f.name for f in dataclasses.fields(TrainConfig)]
-
-
 def _json_safe(value):
     if isinstance(value, (str, int, float, bool)) or value is None:
         return value

@@ -334,11 +334,6 @@ def base_reading(config, overrides=None) -> dict:
     return out
 
 
-def _base_unused(config, overrides=None):
-    """The keys of the base config that no run reads (base_reading leaves them out)."""
-    return (_REFS | _MODELS) - set(base_reading(config, overrides))
-
-
 def _file_settings(row, prefix=(), effective=None, unused=None, skip=()):
     """(location, key, value, effective config) of each file setting of one settings row that the run reads: the
     model files and the reference files (_MODELS | _REFS), a list setting item by item (location ends in the index),

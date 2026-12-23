@@ -28,7 +28,6 @@ import argparse
 import fnmatch
 import json
 import math
-import os
 import re
 import statistics
 import subprocess

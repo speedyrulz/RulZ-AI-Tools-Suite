@@ -34,6 +34,7 @@ import torch
 from .. import quant as Q
 from ..config import TrainConfig
 from ..downloads import component_ready
+from ..familycommon import auto_quant
 from ..fibo.loading import place_text_encoder
 from ..flux3.loading import _gpu_gb, gated_error, is_gated_error, pad_embeds  # noqa: F401 (pad_embeds: the same batch)
 from ..moss import loading as moss_loading
@@ -70,22 +71,10 @@ def resolve_quant(quant: str, devices, size: str = "9b") -> str:
     """`auto`: bf16 with 30 GB+, int8 from 18 GB, else nvfp4, counting the memory of every GPU the model is split over
     (Klein 4B: 20 / 10 GB). A model loaded on the CPU (a sampling model) is sized for the smallest GPU, where it will
     run."""
-    if quant != "auto" or not torch.cuda.is_available():
-        return "none" if quant == "auto" else quant
-    devices = [devices] if isinstance(devices, (str, torch.device)) else list(devices)
-    gpus = [d for d in devices if torch.device(d).type == "cuda"]
-    if gpus:
-        total, where = sum(_gpu_gb(d) for d in gpus), "+".join(str(d) for d in gpus)
-    else:
-        total = min(_gpu_gb(f"cuda:{i}") for i in range(torch.cuda.device_count()))
-        where = "the smallest GPU"
     bf16_from, int8_from = (AUTO_BF16_FROM_GB_4B, AUTO_INT8_FROM_GB_4B) if size == "4b" else (
         AUTO_BF16_FROM_GB, AUTO_INT8_FROM_GB)
-    fmt = "none" if total >= bf16_from else "int8_convrot" if total >= int8_from else "nvfp4"
-    if fmt != "none":
-        log.info("FLUX.2 Klein %s transformer: auto quantization -> %s for %.0f GB (%s)", size.upper(), fmt, total,
-                 where)
-    return fmt
+    return auto_quant(quant, devices, bf16_from, int8_from, "int8_convrot", f"FLUX.2 Klein {size.upper()} transformer",
+                      _gpu_gb)
 
 
 def resolve_text_quant(quant: str, size: str = "9b") -> str:
@@ -97,10 +86,6 @@ def resolve_text_quant(quant: str, size: str = "9b") -> str:
     largest = max(_gpu_gb(f"cuda:{i}") for i in range(torch.cuda.device_count()))
     full_from = AUTO_TEXT_FULL_FROM_GB_4B if size == "4b" else AUTO_TEXT_FULL_FROM_GB
     return "none" if largest >= full_from else "int8_convrot"
-
-
-def is_flux2_dir(model_dir: Path) -> bool:
-    return any(model_dir.glob(ROOT_FILES)) or (model_dir / "transformer" / "config.json").is_file()
 
 
 def root_file(model_dir: Path) -> Path | None:
