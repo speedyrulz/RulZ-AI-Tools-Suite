@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -341,3 +342,80 @@ def test_resume_with_the_same_toggle_changes_nothing():
     g, = opt.param_groups
     assert g["lr"] == pytest.approx(saved_lr) and g["weight_decay"] == pytest.approx(0.0025)
     assert sched.base_lrs == pytest.approx([4e-4])
+
+
+# ---------------------------------------------------------------------------- a changed learning_rate on resume (4.170.1)
+
+
+def _resume_rate(saved_cfg, now_cfg, params=None, saved_dict=None):
+    """As _resume_with, with both of the trainer's rate steps in its order."""
+    from rulztrainer import trainer
+
+    def build(c):
+        ps = params() if params else [torch.nn.Parameter(torch.ones(4, 4))]
+        opt = trainer.build_optimizer(c, ps)
+        return opt, trainer.build_scheduler(c, opt)
+
+    old, old_sched = build(saved_cfg)
+    for _ in range(5):
+        old.step()
+        old_sched.step()
+    opt, sched = build(now_cfg)
+    opt.load_state_dict(old.state_dict())
+    sched.load_state_dict(old_sched.state_dict())
+    t = trainer.Trainer.__new__(trainer.Trainer)
+    t.cfg = now_cfg
+    saved = saved_cfg.to_dict() if saved_dict is None else saved_dict
+    t._rescale_resumed_alpha_lr(opt, sched, saved)
+    t._rescale_resumed_rate(opt, sched, saved)
+    return old, old_sched, opt, sched
+
+
+@pytest.mark.parametrize("name", ["adamw", "adafactor", "muon", "normuon", "came"])
+def test_a_changed_learning_rate_takes_effect_on_resume(name, caplog):
+    base = dict(optimizer=name, lr_scheduler="cosine", warmup_steps=2, steps=50)
+    with caplog.at_level(logging.INFO):
+        old, old_sched, opt, sched = _resume_rate(cfg(**base, learning_rate=1e-4), cfg(**base, learning_rate=5e-5))
+    assert "saved with learning_rate 0.0001, the config says 5e-05" in caplog.text
+    for _ in range(10):  # now, and along the rest of the schedule
+        assert opt.param_groups[0]["lr"] == pytest.approx(old.param_groups[0]["lr"] / 2)
+        old.step(), old_sched.step(), opt.step(), sched.step()
+
+
+def test_lora_plus_groups_keep_their_ratio_on_resume():
+    def groups():
+        return [{"params": [torch.nn.Parameter(torch.ones(4, 4))], "lr": 1e-4},
+                {"params": [torch.nn.Parameter(torch.ones(4, 4))], "lr": 4e-4}]
+
+    _, _, opt, sched = _resume_rate(cfg(optimizer="adamw", learning_rate=1e-4), cfg(optimizer="adamw", learning_rate=3e-4),
+                                    params=groups)
+    assert sched.base_lrs == pytest.approx([3e-4, 12e-4])
+    assert opt.param_groups[1]["lr"] == pytest.approx(4 * opt.param_groups[0]["lr"])
+
+
+def test_the_rate_and_the_alpha_toggle_changed_together():
+    now = dict(RESUME_BASE, learning_rate=2e-4)
+    _, _, opt, sched = _resume_rate(cfg(**RESUME_BASE), cfg(**now, lr_alpha_scale=True))
+    assert sched.base_lrs == pytest.approx([8e-4]) and opt.param_groups[0]["weight_decay"] == pytest.approx(0.0025)
+
+
+@pytest.mark.parametrize("name", ["automagic3", "automagic5"])
+def test_a_self_tuned_rate_is_left_alone_on_resume(name):
+    def weights():
+        p = torch.nn.Parameter(torch.ones(4, 4))
+        p.grad = torch.full_like(p, 0.1)
+        return [p]
+
+    old, _, opt, _ = _resume_rate(cfg(optimizer=name, learning_rate=1e-4), cfg(optimizer=name, learning_rate=5e-5),
+                                  params=weights)
+    adapted = [torch.as_tensor(st["lr"]) for o in (old, opt) for st in o.state.values()]  # (kept per weight)
+    assert len(adapted) == 2 and torch.equal(*adapted)
+
+
+def test_the_same_or_an_unknown_saved_rate_resumes_exactly(caplog):
+    same = cfg(optimizer="adamw", learning_rate=1e-4)
+    with caplog.at_level(logging.INFO):
+        for saved in (None, {}):
+            old, old_sched, opt, sched = _resume_rate(same, same, saved_dict=saved)
+            assert opt.param_groups[0]["lr"] == old.param_groups[0]["lr"] and sched.base_lrs == old_sched.base_lrs
+    assert "the config says" not in caplog.text
