@@ -6,6 +6,7 @@ The pages are driven through NiceGUI's user simulation as in test_audit_2026_12_
 import hashlib
 import json
 import sys
+import threading
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -223,6 +224,41 @@ def test_recent_runs_fill_open_and_mark(env):
         await wait_for(lambda: h.state.run is not None and h.state.run.job == 'runA', what='the recent run')
         assert h.state.tabs.value == 'runs'
         assert settings.get().recent_runs[0] == str(env.tmp / 'runA')
+    env(scenario)
+
+
+def test_the_old_look_keeps_no_recent_runs_until_the_switch(env):
+    make_run(env.tmp, 'runA')
+
+    async def scenario(h):
+        select = await find_runs(h, env.tmp)
+        select.set_value(str(env.tmp / 'runA'))
+        await wait_for(lambda: h.state.run is not None, what='the run')
+        await settle(0.1)
+        assert settings.get().recent_runs == []
+        assert not settings.settings_path().exists() or 'recent_runs' not in settings.settings_path().read_text('utf-8')
+        with h.state.tabs.client:
+            common_switch(h, True)
+        assert settings.get().recent_runs == [str(env.tmp / 'runA')]
+        assert json.loads(settings.settings_path().read_text('utf-8'))['recent_runs'] == [str(env.tmp / 'runA')]
+    env(scenario)
+
+
+def test_the_header_never_reads_the_run_folder_on_the_page_thread(env):
+    new_look()
+    make_run(env.tmp, 'runA')
+    from rulz_optimizer.ui import runs_page
+    threads = []
+    real = runs_page.folder_time
+    env.monkeypatch.setattr(runs_page, 'folder_time', lambda p: threads.append(threading.get_ident()) or real(p))
+
+    async def scenario(h):
+        use_page_buttons(h)
+        select = await find_runs(h, env.tmp)
+        select.set_value(str(env.tmp / 'runA'))
+        await wait_for(lambda: h.state.run is not None, what='the run')
+        assert threads and h.loop_thread not in threads
+        assert any('ago' in e.text or 'now' in e.text for e in all_els(h, marker='rz-page-sub'))
     env(scenario)
 
 

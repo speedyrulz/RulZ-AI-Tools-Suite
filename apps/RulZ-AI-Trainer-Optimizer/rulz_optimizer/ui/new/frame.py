@@ -35,11 +35,10 @@ PLACE_NAMES = {key: name for key, name, _icon in PLACES} | {"settings": "Setting
 
 
 def remember_run(path: str) -> None:
-    """Put a run folder first in the rail's recent runs (kept in settings.json, five at most)."""
+    """Put a run folder first in the rail's recent runs (kept in settings.json, five at most). The caller saves."""
     s = settings.get()
     recent = [p for p in (s.recent_runs if isinstance(s.recent_runs, list) else []) if isinstance(p, str) and p != path]
     s.recent_runs = [path, *recent][:RECENT_MAX]
-    settings.save_quietly()
 
 
 def elapsed(seconds: float) -> str:
