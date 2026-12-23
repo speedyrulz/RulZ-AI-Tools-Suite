@@ -3,6 +3,8 @@ import { execFileSync, spawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { cpus, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { build as esbuild } from 'esbuild'
+import { createRequire } from 'node:module'
 import { _electron as electron } from 'playwright-core'
 import { expect, it } from 'vitest'
 
@@ -22,9 +24,18 @@ it.runIf(process.platform === 'win32')('on Windows', { timeout: 1_700_000 }, asy
     const r = await go(c)
     expect(r.code, r.out.slice(-3000)).toBe(0)
   }
+  // ---- end-to-end ----
+  const e2e = 'npx vitest run --config vitest.e2e.config.ts --reporter=verbose '
+  const parts = await Promise.all(['coding-kit', 'app.e2e saved-checks top-bar queue delete-safety', 'page-actions images stuck-helper coding-practice audit-pages audit-renderer long-conversation window-focus'].map((f) => go(e2e + f)))
+  for (const x of parts) console.log(x.out)
+  expect(parts.map((x) => x.code)).toEqual([0, 0, 0])
+})
+
+it.runIf(process.platform === 'win32')('timing on Windows', { timeout: 900_000 }, async () => {
   const exe = (await import('electron')).default as unknown as string
   // ---- main, built next to this branch, and both started in turns ----
-  const tree = join(mkdtempSync(join(tmpdir(), 'old-')), 'main')
+  // Next to the repository: Vite can't build from the runner's short temp path (RUNNER~1) or another drive.
+  const tree = resolve(cwd, '../../../old-main')
   const old = join(tree, 'apps', 'rulz-coding-agent')
   for (const c of ['git fetch --depth=1 origin main', `git worktree add --detach "${tree}" FETCH_HEAD`]) {
     const r = await go(c)
@@ -41,7 +52,7 @@ it.runIf(process.platform === 'win32')('on Windows', { timeout: 1_700_000 }, asy
       const t = Date.now()
       const app = await electron.launch({ executablePath: exe, args: [dir], env: { ...process.env, RULZ_AGENT_USER_DATA: ud, RULZ_AGENT_CANDIDATES: 'http://127.0.0.1:9' } as Record<string, string> })
       const page = await app.firstWindow()
-      await page.waitForFunction('document.querySelectorAll("button").length > 1', null, { polling: 10 })
+      await page.waitForFunction(() => (globalThis as any).document.querySelectorAll('button').length > 1, null, { polling: 10 })
       if (i) times[k].push(Date.now() - t)
       await app.close()
       rmSync(ud, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
@@ -56,7 +67,9 @@ it.runIf(process.platform === 'win32')('on Windows', { timeout: 1_700_000 }, asy
   for (let i = 0; i < 500; i++) writeFileSync(join(p, `f${i}.js`), `const a = ${i}`)
   writeFileSync(join(p, '.gitignore'), 'data/\n')
   for (const [k, dir] of [['main', old], ['branch', cwd], ['main', old], ['branch', cwd]]) {
-    const { GitSnapshots } = (await import(/* @vite-ignore */ `file://${join(dir, 'src/main/project/snapshots.ts').replace(/\\/g, '/').replace(/^(?=\w:)/, '/')}`)) as typeof import('../src/main/project/snapshots')
+    const file = join(dir, 'out', 'snap.cjs')
+    await esbuild({ entryPoints: [join(dir, 'src/main/project/snapshots.ts')], bundle: true, platform: 'node', format: 'cjs', external: ['electron'], alias: { '@shared': join(dir, 'src/shared') }, outfile: file, logLevel: 'silent' })
+    const { GitSnapshots } = createRequire(__filename)(file) as typeof import('../src/main/project/snapshots')
     const g = new GitSnapshots(mkdtempSync(join(tmpdir(), 'g-')), p)
     const s = await g.begin('t', 't')
     const a: number[] = []
@@ -71,9 +84,4 @@ it.runIf(process.platform === 'win32')('on Windows', { timeout: 1_700_000 }, asy
   for (let i = 0; i < 10; i++) execFileSync('git', ['--version'])
   console.log(`TIMING git --version ${Math.round((performance.now() - t) / 10)} ms`)
   await go(`git worktree remove --force "${tree}"`)
-  // ---- end-to-end ----
-  const e2e = 'npx vitest run --config vitest.e2e.config.ts --reporter=verbose '
-  const parts = await Promise.all(['coding-kit', 'app.e2e saved-checks top-bar queue delete-safety', 'page-actions images stuck-helper coding-practice audit-pages audit-renderer long-conversation window-focus'].map((f) => go(e2e + f)))
-  for (const x of parts) console.log(x.out)
-  expect(parts.map((x) => x.code)).toEqual([0, 0, 0])
 })
