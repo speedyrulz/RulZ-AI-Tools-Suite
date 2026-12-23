@@ -17,7 +17,7 @@ import cv2
 import numpy as np
 from PySide6.QtCore import QCoreApplication, QEvent, QSettings
 from PySide6.QtGui import QImage
-from PySide6.QtWidgets import QApplication, QCheckBox
+from PySide6.QtWidgets import QApplication, QCheckBox, QListWidget
 
 from rulz import ai_jpeg, ai_mask, batch, config, imageio, jobs
 
@@ -192,6 +192,15 @@ class Messages(unittest.TestCase):
 
 
 class Theme(unittest.TestCase):
+    def test_the_switch_works_with_an_older_pyside(self):
+        class OldList(QListWidget):  # as in PySide6 6.7 to 6.10.0: only update(index)
+            def update(self, index):
+                raise AssertionError("not called")
+
+        old = OldList()
+        self.addCleanup(old.deleteLater)
+        theme.apply(app)  # raised TypeError, and left the old logo and button
+
     def test_the_check_mark_shows_with_an_apostrophe_in_the_temp_folder(self):
         with tempfile.TemporaryDirectory() as d:
             check = Path(d) / "O'Brien (x)" / "check.png"

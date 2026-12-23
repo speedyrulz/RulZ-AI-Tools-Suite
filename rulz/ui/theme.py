@@ -6,6 +6,7 @@ from functools import lru_cache
 
 from PySide6.QtCore import QRect, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QIconEngine, QImage, QPainter, QPalette, QPixmap
+from PySide6.QtWidgets import QWidget
 
 # surface = panel (bars, preview panel), card = panel-2 (raised: buttons, menus, tiles), input = panel,
 # select = accent-soft blended over panel, placeholder = progress/slider track.
@@ -174,7 +175,7 @@ def apply(app, dark: bool | None = None) -> None:
     app.setFont(f)
     app.setStyleSheet(stylesheet())
     for w in app.allWidgets():  # live switch: repaint what is already on screen
-        w.update()
+        QWidget.update(w)  # a list has no update() without an argument before PySide6 6.10.1
 
 
 def _check_image() -> str:
