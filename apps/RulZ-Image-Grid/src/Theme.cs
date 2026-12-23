@@ -93,8 +93,9 @@ namespace RulZImageGrid
         static ResourceDictionary brushes, styles;
 
         /// <summary>Loads the control styles of the look in use (Theme.xaml or NewUi/NewTheme.xaml) and the starting palette.</summary>
-        public static void Init(Application app, Palette palette)
+        public static void Init(Application app, Palette palette, bool newLook = false)
         {
+            NewLook = newLook;
             LoadStyles();
             Apply(palette);
         }
@@ -119,10 +120,7 @@ namespace RulZImageGrid
             ResourceDictionary d;
             using (var s = typeof(Theme).Assembly.GetManifestResourceStream(name))
                 d = (ResourceDictionary)XamlReader.Load(s);
-            var merged = Application.Current.Resources.MergedDictionaries;
-            if (styles != null) merged.Remove(styles);
-            styles = d;
-            merged.Insert(0, d);
+            Swap(ref styles, d, 0);
         }
 
         public static void Apply(Palette p)
@@ -158,13 +156,20 @@ namespace RulZImageGrid
             Add("DangerBorder", p.DangerBorder);
             Add("DangerHover", p.DangerHover);
 
-            var merged = Application.Current.Resources.MergedDictionaries;
-            if (brushes != null) merged.Remove(brushes);
-            brushes = d;
-            merged.Add(d);
+            Swap(ref brushes, d, Application.Current.Resources.MergedDictionaries.Count);
 
             foreach (Window w in Application.Current.Windows) UseDarkTitleBar(w, !p.IsLight);
             Changed?.Invoke();
+        }
+
+        // In place: WPF restyles every open window for each change of this list, so removing and adding would do it twice.
+        static void Swap(ref ResourceDictionary current, ResourceDictionary next, int firstTime)
+        {
+            var merged = Application.Current.Resources.MergedDictionaries;
+            int at = current == null ? -1 : merged.IndexOf(current);
+            if (at >= 0) merged[at] = next;
+            else merged.Insert(firstTime, next);
+            current = next;
         }
 
         /// <summary>Themes a window: background, text color and a matching title bar.</summary>
