@@ -108,6 +108,29 @@ def _fmt_value(value: Any) -> str:
     return text if len(text) <= 120 else text[:117] + "..."
 
 
+# settings that name folders or files on this PC (a Hugging Face id among them stays as it is)
+_LOCAL_KEYS = {"datasets", "dataset_dir", "path", "face_refs", "body_refs", "control_dir", "reg_dir", "output_dir",
+               "cache_dir", "models_dir"}
+_ABSOLUTE = re.compile(r"[A-Za-z]:[\\/]|[\\/]|~")
+
+
+def _without_folders(value: Any, local: bool = False) -> Any:
+    """A setting's value as an AI may see it: a path on this PC becomes its file name, or "(local folder)" when it is a
+    folder (its name is often a person's). local: a value that is always a path here, also when it is a relative one."""
+    if isinstance(value, dict):
+        return {k: _without_folders(v, k in _LOCAL_KEYS) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_without_folders(v, local) for v in value]
+    if not isinstance(value, (str, Path)) or not str(value).strip():
+        return value
+    text = str(value).strip()
+    if not local and not _ABSOLUTE.match(text):
+        return value
+    name = re.split(r"[\\/]", text.rstrip("\\/"))[-1]
+    return name if re.search(r"\.(?:safetensors|sft|gguf|pt|pth|bin|ckpt|yaml|json|png|jpe?g|webp)$", name, re.I) \
+        else "(local folder)"
+
+
 def _choice_confidence(c: Any) -> str:
     """A recommendation row's confidence column: the code, or "your run <job>" for a setting copied from one of the
     user's runs (yourruns.apply_recipe: origin your_run, confidence None)."""
@@ -175,7 +198,7 @@ def _sampled(probes: list, most: int) -> list:
 def build_context(k: Any, model_id: str, *, scan: Any = None, rec: Any = None, run: Any = None,
                   findings: list[Any] | None = None, proposals: list[Any] | None = None, question: str = "") -> str:
     """Markdown for the AI: the model's knowledge, the dataset summary, the recommendation, the run analysis.
-    No file paths outside the run/dataset, no personal details."""
+    No folder paths: a path is cut to its file name, a folder is only called a local folder."""
     out: list[str] = ["# RulZ AI Trainer Optimizer: context", "",
                       "You are helping choose settings for a character (single person) LoRA in RulZ AI Trainer. "
                       "Confidence ratings: CONF = two or more independent sources or numbers agree, REP = one source, "
@@ -227,10 +250,10 @@ def build_context(k: Any, model_id: str, *, scan: Any = None, rec: Any = None, r
                 f"vram_gb: {_g(goals, 'vram_gb')}, steps: {_g(rec, 'steps')}", "",
                 "| key | value | confidence | why |", "| --- | --- | --- | --- |"]
         for key, c in (_g(rec, "choices", {}) or {}).items():
-            why = str(c.why or "").replace("|", "/").replace("\n", " ")
-            out.append(f"| {key} | {_fmt_value(c.value)} | {_choice_confidence(c)} | {why} |")
+            why = scrub_paths(str(c.why or "")).replace("|", "/").replace("\n", " ")
+            out.append(f"| {key} | {_fmt_value(_without_folders(c.value, key in _LOCAL_KEYS))} | {_choice_confidence(c)} | {why} |")
         out += [""] + [f"- warning: {scrub_paths(str(w))}" for w in (_g(rec, "warnings", []) or [])]
-        out += [f"- note: {n}" for n in (_g(rec, "notes", []) or [])] + [""]
+        out += [f"- note: {scrub_paths(str(n))}" for n in (_g(rec, "notes", []) or [])] + [""]
 
     if run is not None:
         out += ["## Run analysis", "", f"- job: {_g(run, 'job')}, arch: {_g(run, 'arch')}, "
@@ -259,7 +282,8 @@ def build_context(k: Any, model_id: str, *, scan: Any = None, rec: Any = None, r
             out += ["", "### Proposed fixes", ""]
             for pr in proposals:
                 fix = pr.fix
-                parts = [f"{key}={_fmt_value(s.value)}" + (f" ({s.op})" if s.op else "")
+                parts = [f"{key}={_fmt_value(_without_folders(s.value, key in _LOCAL_KEYS))}"
+                         + (f" ({s.op})" if s.op else "")
                          for key, s in (fix.set or {}).items()]
                 out.append(f"- for {pr.symptom}: " + "; ".join(parts + ([fix.action] if fix.action else []))
                            + f" [{fix.confidence}]")
@@ -269,23 +293,31 @@ def build_context(k: Any, model_id: str, *, scan: Any = None, rec: Any = None, r
     return scrub_home("\n".join(out))
 
 
-_WIN_PATH = re.compile(r"[A-Za-z]:[\\/](?:(?!: |['\"`|]).)*")
-_POSIX_PATH = re.compile(r"/(?:home|Users|root|mnt|media|tmp|var)/(?:(?!: |['\"`|]).)*")
+# the rest of a path: up to ": ", a quote or a table line; an apostrophe between two letters belongs to a name (O'Brien)
+_REST = r"(?:(?!: |[\"`|]|'(?!(?<=\w')\w)).)*"
+_WIN_PATH = re.compile(r"(?<![A-Za-z])[A-Za-z]:[\\/]" + _REST)
+_UNC_PATH = re.compile(r"\\\\+[^\s\\/'\"`|]+[\\/]" + _REST)  # a network share or a WSL folder; doubled backslashes too
+# any absolute path of two parts or more, where a word would start: not "3/4", "face / body", "org/model" or a web address
+_POSIX_PATH = re.compile(r"(?<![^\s'\"`(\[{=,])/[^\s\\/'\"`|]+[\\/]" + _REST)
 
 
 def scrub_paths(text: str) -> str:
     """Cut every file path in a text down to its file name, and hide the user's home folder."""
     def short(match: re.Match) -> str:
         return re.split(r"[\\/]", match.group(0).rstrip("\\/"))[-1]
-    text = _WIN_PATH.sub(short, text)
-    text = _POSIX_PATH.sub(short, text)
-    home = str(Path.home())
-    return text.replace(home, "~") if home else text
+    for pattern in (_WIN_PATH, _UNC_PATH, _POSIX_PATH):
+        text = pattern.sub(short, text)
+    return scrub_home(text)
 
 
 def scrub_home(text: str) -> str:
-    home = str(Path.home())
-    return text.replace(home, "~") if home else text
+    """The user's home folder as ~, also with doubled backslashes (Python's repr of a path) or forward slashes."""
+    parts = [p for p in re.split(r"[\\/]+", str(Path.home())) if p]
+    if not parts:
+        return text
+    windows = re.fullmatch(r"[A-Za-z]:", parts[0]) is not None
+    pattern = ("" if windows else r"[\\/]+") + r"[\\/]+".join(re.escape(p) for p in parts) + r"(?!\w)"
+    return re.sub(pattern, "~", text, flags=re.I if windows else 0)
 
 
 def _num(v: Any) -> str:
@@ -360,7 +392,7 @@ def ask(provider: str, context: str, question: str, model: str | None = None, ti
         command = build_command(provider, exe, model, [Path(p).name for p in images or []])
     except ValueError as e:
         return AdvisorResult(provider, False, str(e), [], 0.0)
-    q = question.strip()
+    q = scrub_home(question.strip())  # as build_context does: what is sent is what the preview showed
     # build_context already ends with the question when it was given there; add it only when it is not.
     full = context if (not q or context.rstrip().endswith(q)) else context.rstrip() + "\n\n## Question\n\n" + q + "\n"
     env = dict(os.environ, PYTHONUTF8="1")

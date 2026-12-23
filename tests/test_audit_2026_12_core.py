@@ -30,7 +30,10 @@ def _pid_alive(pid: int) -> bool:
         os.kill(pid, 0)
     except OSError:
         return False
-    return True
+    try:  # dead, but not collected yet by the init process (a container without a real one never does): not running
+        return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0] != 'Z'
+    except (OSError, IndexError):  # no /proc on this system
+        return True
 
 
 def _kill_pid(pid: int) -> None:
@@ -351,7 +354,7 @@ def test_write_without_overwrite_keeps_an_existing_file(tmp_path):
 # ---------------------------------------------------------------- P2: the faster YAML loader reads the same data
 
 def test_fast_yaml_loader_reads_the_real_knowledge_identically(monkeypatch):
-    assert knowledge._YAML_LOADER is getattr(yaml, 'CSafeLoader', yaml.SafeLoader)
+    assert issubclass(knowledge._YAML_LOADER, getattr(yaml, 'CSafeLoader', yaml.SafeLoader))
     fast = repr(knowledge.load())
     monkeypatch.setattr(knowledge, '_YAML_LOADER', yaml.SafeLoader)
     assert fast == repr(knowledge.load())
