@@ -1,0 +1,327 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+
+namespace RulZ.ImageTournament
+{
+    // Single-elimination bracket over image paths.
+    // Images are paired in order (1v2, 3v4, ...). When a round has an odd image out it
+    // advances automatically and is placed first in the next round, so it faces the winner
+    // of the first match and the bye passes to a different image.
+    //
+    // Undo snapshots (TakeSnapshot) keep references to the round and winner lists and how long
+    // they were, instead of copying them. That only works because those lists are never changed
+    // except by appending (Choose, Add): anything that removes or reorders builds new lists.
+    public sealed class Tournament
+    {
+        const string Header = "RulZImageTournament/1";
+
+        // A cheap record of the bracket for undo: O(1) to take, however many images there are.
+        public sealed class Snapshot
+        {
+            internal List<string> Round, Winners;
+            internal int RoundCount, WinnersCount, Pos, RoundNumber, Played;
+        }
+
+        List<string> _round = new List<string>();
+        List<string> _winners = new List<string>();
+        int _pos; // index of the left image of the current match
+        // How many times each path is still in the running (_round from _pos, plus _winners),
+        // so Contains stays O(1) for large sets. Paths compare case-insensitively.
+        Dictionary<string, int> _alive = NewAliveMap();
+
+        public int Round { get; private set; }
+        public int MatchesPlayed { get; private set; }
+
+        // Tells this tournament apart from any other, so picks.txt lines (see PickJournal) written for another one
+        // are never applied to it. New for each tournament started; saved as "id=" (older versions skip that line,
+        // and a file saved without it gets a new one when loaded). Settable for tests.
+        internal int Id { get; set; }
+        static readonly Random IdSource = new Random();
+
+        public Tournament()
+        {
+            Id = NewId();
+        }
+
+        static int NewId()
+        {
+            lock (IdSource) return IdSource.Next(1, int.MaxValue);
+        }
+
+        public bool HasMatch { get { return _round.Count - _pos >= 2; } }
+        public string Left { get { return HasMatch ? _round[_pos] : null; } }
+        public string Right { get { return HasMatch ? _round[_pos + 1] : null; } }
+        public int Remaining { get { return _round.Count - _pos + _winners.Count; } }
+        public bool IsEmpty { get { return Remaining == 0; } }
+        public string Champion { get { return !HasMatch && _round.Count == 1 ? _round[0] : null; } }
+        public int MatchInRound { get { return _pos / 2 + 1; } }
+        public int MatchesInRound { get { return _round.Count / 2; } }
+        public int TotalMatches { get { return MatchesPlayed + Math.Max(0, Remaining - 1); } }
+        public string ByeThisRound { get { return _round.Count % 2 == 1 ? _round[_round.Count - 1] : null; } }
+
+        public void Start(IEnumerable<string> images)
+        {
+            Id = NewId();
+            _round = images.ToList();
+            _winners = new List<string>();
+            _pos = 0;
+            Round = 1;
+            MatchesPlayed = 0;
+            RebuildAlive();
+            Advance();
+        }
+
+        // New images join the end of the current round (or face the champion if one was decided).
+        public void Add(IEnumerable<string> images)
+        {
+            if (IsEmpty) { Start(images); return; }
+            foreach (var p in images)
+            {
+                _round.Add(p);
+                MarkAlive(p);
+            }
+            Advance();
+        }
+
+        public bool Contains(string path)
+        {
+            return path != null && _alive.ContainsKey(path);
+        }
+
+        // Records the current match and returns the losing image's path.
+        public string Choose(bool keepLeft)
+        {
+            if (!HasMatch) throw new InvalidOperationException("No match in progress.");
+            string winner = keepLeft ? Left : Right;
+            string loser = keepLeft ? Right : Left;
+            _winners.Add(winner);
+            _pos += 2;
+            MatchesPlayed++;
+            MarkGone(loser);
+            Advance();
+            return loser;
+        }
+
+        // Drops an image that is still in the running (e.g. its file disappeared).
+        public bool Remove(string path)
+        {
+            if (!Contains(path)) return false;
+            // Removing builds a new list: an undo snapshot may still refer to the old one.
+            int i = IndexOf(_round, path, _pos);
+            if (i >= 0)
+            {
+                _round = new List<string>(_round);
+                _round.RemoveAt(i);
+            }
+            else
+            {
+                i = IndexOf(_winners, path, 0);
+                if (i < 0) return false;
+                _winners = new List<string>(_winners);
+                _winners.RemoveAt(i);
+            }
+            MarkGone(path);
+            Advance();
+            return true;
+        }
+
+        // Drops every listed image still in the running in one pass (Remove is O(n) per image, so removing
+        // thousands of missing files one by one took quadratic time). Returns how many were dropped.
+        public int RemoveAll(IEnumerable<string> paths)
+        {
+            var drop = new HashSet<string>(paths.Where(Contains), StringComparer.OrdinalIgnoreCase);
+            if (drop.Count == 0) return 0;
+            int before = Remaining;
+            var round = new List<string>(_round.Count);
+            for (int i = 0; i < _round.Count; i++)
+                if (i < _pos || !drop.Contains(_round[i])) round.Add(_round[i]);
+            _round = round;
+            _winners = _winners.Where(p => !drop.Contains(p)).ToList();
+            RebuildAlive();
+            Advance();
+            return before - Remaining;
+        }
+
+        public IEnumerable<string> AliveImages()
+        {
+            return _round.Skip(_pos).Concat(_winners);
+        }
+
+        // Images of the next matches after the current one, for preloading. Past the end of this round it
+        // looks into the next one, which starts with this round's bye (if any) and then the winners so far,
+        // so the first match of a new round is ready as soon as the last one of the old round is decided.
+        public IEnumerable<string> Upcoming(int count)
+        {
+            int n = 0;
+            for (int i = _pos + 2; i < _round.Count && n < count; i++, n++) yield return _round[i];
+            for (int i = 0; i < _winners.Count && n < count; i++, n++) yield return _winners[i];
+        }
+
+        public Snapshot TakeSnapshot()
+        {
+            return new Snapshot
+            {
+                Round = _round, RoundCount = _round.Count,
+                Winners = _winners, WinnersCount = _winners.Count,
+                Pos = _pos, RoundNumber = Round, Played = MatchesPlayed,
+            };
+        }
+
+        // Goes back to a snapshot taken earlier from this tournament (undo). Images that joined after it
+        // was taken and are still in the running stay in, at the end of the restored round, so undoing a
+        // pick never drops images that were added after the pick.
+        public void Restore(Snapshot s)
+        {
+            List<string> now = AliveImages().ToList();
+            _round = s.Round.GetRange(0, s.RoundCount);
+            _winners = s.Winners.GetRange(0, s.WinnersCount);
+            _pos = s.Pos;
+            Round = s.RoundNumber;
+            MatchesPlayed = s.Played;
+            RebuildAlive();
+            foreach (var p in now)
+                if (!Contains(p))
+                {
+                    _round.Add(p);
+                    MarkAlive(p);
+                }
+            Advance();
+        }
+
+        public Tournament Clone()
+        {
+            return new Tournament
+            {
+                _round = new List<string>(_round),
+                _winners = new List<string>(_winners),
+                _pos = _pos,
+                _alive = new Dictionary<string, int>(_alive, _alive.Comparer),
+                Round = Round,
+                MatchesPlayed = MatchesPlayed,
+                Id = Id,
+            };
+        }
+
+        // What Save writes, as it is now: saving it on another thread isn't disturbed by the picks made meanwhile.
+        public Tournament CopyToSave()
+        {
+            return new Tournament
+            {
+                _round = new List<string>(_round),
+                _winners = new List<string>(_winners),
+                _pos = _pos,
+                Round = Round,
+                MatchesPlayed = MatchesPlayed,
+                Id = Id,
+            };
+        }
+
+        static Dictionary<string, int> NewAliveMap()
+        {
+            return new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        }
+
+        void RebuildAlive()
+        {
+            _alive = NewAliveMap();
+            foreach (var p in AliveImages()) MarkAlive(p);
+        }
+
+        void MarkAlive(string path)
+        {
+            if (path == null) return;
+            int n;
+            _alive.TryGetValue(path, out n);
+            _alive[path] = n + 1;
+        }
+
+        void MarkGone(string path)
+        {
+            int n;
+            if (path == null || !_alive.TryGetValue(path, out n)) return;
+            if (n <= 1) _alive.Remove(path);
+            else _alive[path] = n - 1;
+        }
+
+        void Advance()
+        {
+            while (_round.Count - _pos < 2)
+            {
+                if (_pos == 0 && _winners.Count == 0) return; // zero or one image left
+                var next = new List<string>();
+                if (_pos < _round.Count) next.Add(_round[_pos]); // the bye goes first
+                next.AddRange(_winners);
+                _round = next;
+                _winners = new List<string>();
+                _pos = 0;
+                Round++;
+            }
+        }
+
+        static int IndexOf(List<string> list, string path, int start)
+        {
+            for (int i = start; i < list.Count; i++)
+                if (string.Equals(list[i], path, StringComparison.OrdinalIgnoreCase)) return i;
+            return -1;
+        }
+
+        public void Save(TextWriter w)
+        {
+            w.WriteLine(Header);
+            w.WriteLine("round=" + Round);
+            w.WriteLine("played=" + MatchesPlayed);
+            w.WriteLine("pos=" + _pos);
+            w.WriteLine("id=" + Id);
+            w.WriteLine("[round]");
+            foreach (var p in _round) w.WriteLine(PathText.Escape(p));
+            w.WriteLine("[winners]");
+            foreach (var p in _winners) w.WriteLine(PathText.Escape(p));
+        }
+
+        public static Tournament Load(TextReader r)
+        {
+            if (r.ReadLine() != Header) return null;
+            var t = new Tournament();
+            List<string> section = null;
+            string line;
+            bool hasId = false;
+            uint hash = 2166136261; // FNV-1a over the file's lines, for a file saved without an id (see below)
+            while ((line = r.ReadLine()) != null)
+            {
+                if (!hasId) // the images come after it, so their lines aren't gone through for nothing
+                {
+                    foreach (char c in line) hash = unchecked((hash ^ c) * 16777619);
+                    hash = unchecked((hash ^ '\n') * 16777619);
+                }
+                if (line.Length == 0) continue;
+                if (line == "[round]") { section = t._round; continue; }
+                if (line == "[winners]") { section = t._winners; continue; }
+                if (section != null) { section.Add(PathText.Unescape(line)); continue; }
+                int eq = line.IndexOf('=');
+                if (eq < 0) return null;
+                int value;
+                if (!int.TryParse(line.Substring(eq + 1), out value)) return null;
+                switch (line.Substring(0, eq))
+                {
+                    case "round": t.Round = value; break;
+                    case "played": t.MatchesPlayed = value; break;
+                    case "pos": t._pos = value; break;
+                    case "id": if (value > 0) { t.Id = value; hasId = true; } break;
+                }
+            }
+            // Saved by an older version, without an id: one taken from the file itself, so loading the same file
+            // again gives the same id (a pick journaled after resuming it still matches if the app ends before
+            // the file is saved with its id).
+            if (!hasId) t.Id = (int)(hash & 0x7FFFFFFF) | 1;
+            // The app only ever writes an even position (it steps two images per match), a round of at
+            // least 1, and each image once; anything else is a damaged or hand-edited file.
+            if (t._pos < 0 || t._pos > t._round.Count || t._pos % 2 != 0 || t.Round < 1 || t.MatchesPlayed < 0) return null;
+            t.RebuildAlive();
+            if (t._alive.Values.Any(n => n > 1)) return null;
+            t.Advance();
+            return t;
+        }
+    }
+}

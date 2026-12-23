@@ -11,9 +11,21 @@ New-Item -ItemType Directory -Force bin | Out-Null
 
 if ($Test) {
     (Get-CimInstance Win32_Processor).Name; (Get-CimInstance Win32_VideoController).Name; (Get-CimInstance Win32_OperatingSystem).Caption
-    & $csc /nologo /optimize+ /unsafe /out:bin\Bench.exe /r:System.Core.dll /r:System.Drawing.dll "/r:$wpf\PresentationCore.dll" "/r:$wpf\WindowsBase.dll" /r:System.Xaml.dll src\LoadedImage.cs tests\Bench.cs
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    & .\bin\Bench.exe | Out-Host
+    foreach ($v in 'old', 'new') {
+        & $csc /nologo /optimize+ /unsafe /main:Bench2 "/out:bin\B2$v.exe" /win32manifest:app.manifest `
+            "/resource:assets\logo.png,RulZ.ImageTournament.logo.png" "/resource:assets\logo-light.png,RulZ.ImageTournament.logo-light.png" `
+            "/resource:assets\mark.png,RulZ.ImageTournament.mark.png" "/resource:assets\mark-light.png,RulZ.ImageTournament.mark-light.png" `
+            /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll `
+            "/r:$wpf\PresentationCore.dll" "/r:$wpf\WindowsBase.dll" /r:System.Xaml.dll /recurse:tests\$v\*.cs tests\Bench2.cs
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
+    $old = & .\bin\B2old.exe hashes tests\fx; $new = & .\bin\B2new.exe hashes tests\fx
+    "RESULT fixtures: old $($old.Count), new $($new.Count) files"
+    Compare-Object $old $new | ForEach-Object { "RESULT DIFF $($_.SideIndicator) $($_.InputObject)" }
+    $old | Where-Object { $_ -notmatch 'x\d+:' } | ForEach-Object { "RESULT error text: $_" }
+    $d = Join-Path $env:TEMP 'rulz-b2files'; & .\bin\B2new.exe make $d
+    foreach ($f in Get-ChildItem $d\one) { foreach ($k in 1..3) { foreach ($v in 'old', 'new') { "$v " + (& ".\bin\B2$v.exe" load $f.FullName) } } }
+    foreach ($s in 'png24mp', 'jpg24mp', 'jpg121mp') { foreach ($k in 1..2) { foreach ($v in 'old', 'new') { "$v " + (& ".\bin\B2$v.exe" app "$d\$s") } } }
     exit 1 # measurement only
     # System.Web.Extensions reads the suite's shared test cases (tests\fixtures\send-to.json in the repository root).
     & $csc /nologo /unsafe /out:bin\TournamentTests.exe /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll `
