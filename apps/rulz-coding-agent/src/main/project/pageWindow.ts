@@ -608,7 +608,8 @@ export async function checkPageInWindow(
     // (A check stopped before its own filter went on opened nothing: the earlier closed filter still stands.)
     if (installed.beforeRequest) {
       ses.webRequest.onBeforeRequest(FILTER_URLS, closedFilter)
-      await bounded(ses.clearStorageData(), SETUP_TIMEOUT_MS, 'slow').catch(() => undefined)
+      // The page's files too: they would stay in memory until the next check, which clears them unread.
+      await Promise.all([ses.clearStorageData(), ses.clearCache()].map((p) => bounded(p, SETUP_TIMEOUT_MS, 'slow').catch(() => undefined)))
     }
     if (installed.completed) ses.webRequest.onCompleted(null)
     if (installed.errorOccurred) ses.webRequest.onErrorOccurred(null)

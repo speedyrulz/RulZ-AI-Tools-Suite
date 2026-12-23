@@ -948,7 +948,8 @@ export class ProjectSession {
     }
     if (task?.snapshot) {
       const snap = await this.deps.snapshotter(task.snapshot.kind, this.root)
-      out.before = decode(await snap.fileBefore(task.snapshot, target.rel))
+      // One byte more than is shown is enough to know the file is too large (see decode).
+      out.before = decode(await snap.fileBefore(task.snapshot, target.rel, MAX_DIFF_BYTES + 1))
     }
     // Size first: a huge file (a video, a model) isn't read into memory just to be refused.
     const size = await fs.stat(target.abs).then((s) => s.size, () => -1)
