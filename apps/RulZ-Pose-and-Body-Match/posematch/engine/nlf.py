@@ -183,7 +183,9 @@ class NlfEngine:
         actual = path.stat().st_size
         if actual != MODEL_SIZE:
             raise ValueError(f"model file {path} has {actual} bytes, expected {MODEL_SIZE}")
-        card = gpu.find_card(device)  # "cpu" raises GpuError: this model runs only on CUDA
+        card = gpu.handed_card(device)
+        if card is None or card.free_mib < MIN_FREE_MIB:  # too little a moment ago: look again
+            card = gpu.find_card(device)  # "cpu" raises GpuError: this model runs only on CUDA
         if card.free_mib < MIN_FREE_MIB:
             raise gpu.NotEnoughVram(
                 f"{card.name!r} has {card.free_mib} MiB free, but the NLF model needs at least "

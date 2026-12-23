@@ -203,11 +203,15 @@ that source), or with the phone plugged in and USB debugging on: `adb install -r
 Set `ANDROID_HOME` to the SDK folder, or create `android/local.properties` with
 `sdk.dir=C:\\Users\\you\\AppData\\Local\\Android\\Sdk`. To work on it in Android Studio: `npx cap open android`.
 
+The APK isn't debuggable, so Android can compile it ahead of time. To attach a debugger, or `chrome://inspect` to the
+page, make a debuggable one: `node scripts/gradle.mjs assembleDebug -PdevBuild` after `npm run android:sync` (in Android
+Studio, add `devBuild=true` to your own `~/.gradle/gradle.properties`).
+
 ## Releasing
 
 Bump `version` in `package.json` and `package-lock.json` (both places) and `versionName` (and `versionCode`, by one)
 in `android/app/build.gradle`; they must agree. (`npm run android:release` makes an unsigned release build; the
-published APK is the signed debug build.) Pushing the tag `writer-android-v<version>` makes the suite's Apps workflow build the APK and publish it
+published APK is the signed debug build, not debuggable.) Pushing the tag `writer-android-v<version>` makes the suite's Apps workflow build the APK and publish it
 as `RulZ-Writer-<version>.apk` on a release; the launcher's QR code then points to it.
 
 ## Development

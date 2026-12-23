@@ -86,6 +86,7 @@ def test_a_busy_database_keeps_the_list_and_the_choice(qapp, tmp_path, monkeypat
     assert "locked" in panel.message.text()
     monkeypatch.setattr(library_panel, "remove_library", lambda *a: locked(a))
     panel._remove_library("B")
+    pump(qapp, lambda: not panel.removing, what="the removal")
     assert "locked" in panel.message.text()
     monkeypatch.setattr(library_panel, "list_libraries", real)
     panel.refresh()
