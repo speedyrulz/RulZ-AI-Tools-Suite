@@ -40,6 +40,7 @@ class LibraryPanel(QFrame):
     analyse_requested = Signal(str)
     stop_requested = Signal()
     removing_changed = Signal(bool)  # a library is being removed in the background, or that ended
+    remove_failed = Signal()  # the library is still there; removing_changed(False) came before
     _removed = Signal(object)  # from the removing thread: the exception, or None
 
     def __init__(self, data_dir: str | Path, settings: Settings, engine_id: str, engine_name: str, parent: QWidget | None = None) -> None:
@@ -349,7 +350,10 @@ class LibraryPanel(QFrame):
         self._remove_thread = threading.Thread(target=work, name="posematch-remove", daemon=False)
         self._sync_buttons()
         self.removing_changed.emit(True)
-        self._remove_thread.start()
+        try:
+            self._remove_thread.start()
+        except RuntimeError:  # no more threads: remove it here
+            work()
 
     def _on_removed(self, error: Exception | None) -> None:
         if self._remove_thread is None:
@@ -360,7 +364,7 @@ class LibraryPanel(QFrame):
         self.removing_changed.emit(False)
         if error is not None:
             self._show_error(self._problem(error))
-            self.library_edited.emit()  # nothing was read meanwhile, and part of it may be gone
+            self.remove_failed.emit()
             return
         self._reread_after_edit()
 
@@ -368,7 +372,7 @@ class LibraryPanel(QFrame):
         """Wait for a removal that is going on (it holds the data lock: it is never cut off). For
         the window's end: its answer is not shown any more."""
         thread, self._remove_thread = self._remove_thread, None
-        if thread is not None:
+        if thread is not None and thread.ident is not None:  # (None: it could not be started)
             thread.join()
 
     def _reread_after_edit(self) -> None:
