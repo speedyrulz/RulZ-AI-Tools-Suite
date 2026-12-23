@@ -11,11 +11,12 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 import json
 
-from . import bridge, runs
+from . import marks, runs
 from .export import load_trainer_config
 from .trainer_keys import DEFAULTS
 
-# (status.json path, mtime_ns, size) -> per-run speed or None; avoids re-reading unchanged runs
+# str(status.json path) -> ((status mtime_ns, size, config mtime_ns and size), per-run speed or None): one entry per run,
+# so an unchanged run is not read again and a changed one replaces its old entry
 SPEED_CACHE: dict = {}
 # The only clock layout read (trainclock.VERSION)
 CLOCK_VERSION = 1
@@ -90,21 +91,30 @@ def _clock_speed(status: dict) -> float | None:
     return speed if speed > 0 and math.isfinite(speed) else None
 
 
-def _read_json(path: Path) -> dict:
-    try:
-        value = json.loads(path.read_text(encoding='utf-8', errors='replace'))
-    except (OSError, ValueError):
-        return {}
-    return value if isinstance(value, dict) else {}
-
-
-def _is_vast(path: Path) -> bool:
-    """A run downloaded from vast.ai: under ~/.rulz_vast or in a download folder chosen on the Fleet page."""
-    for root in [bridge.vast_home(), *runs.pull_folders()]:
+def _vast_roots() -> list[Path]:
+    """The folders whose runs came from vast.ai: ~/.rulz_vast and the download folders chosen on the Fleet page."""
+    found = []
+    for root in [runs.vast_home(), *runs.pull_folders()]:
         try:
-            Path(path).resolve().relative_to(Path(root).resolve())
+            found.append(Path(root).resolve())
+        except (ValueError, OSError, RuntimeError):
+            continue
+    return found
+
+
+def _is_vast(path: Path, roots: list[Path] | None = None) -> bool:
+    """A run downloaded from vast.ai: under one of the vast roots (looked up here when `roots` is not given)."""
+    if roots is None:
+        roots = _vast_roots()
+    try:
+        target = Path(path).resolve()
+    except (ValueError, OSError):
+        return False
+    for root in roots:
+        try:
+            target.relative_to(root)
             return True
-        except (ValueError, OSError):
+        except ValueError:
             continue
     return False
 
@@ -128,7 +138,7 @@ def training_sizes(config: dict) -> int | tuple[int, ...] | None:
 
 
 def _read_speed(folder: Path, status_path: Path) -> RunSpeed | None:
-    status = _read_json(status_path)
+    status = runs._read(status_path, json.loads, {})
     if status.get('clock_racers'):
         return None
     speed = _clock_speed(status)
@@ -140,12 +150,10 @@ def _read_speed(folder: Path, status_path: Path) -> RunSpeed | None:
     arch = str(config.get('model_arch') or '').strip()
     if arch.lower() == AUTO_ARCH:
         arch = ''
-    run_id = status.get('run_id')
     # arch '' = the trainer picked the family itself (model_arch auto or none): resolved per call from arch_of, by the
     # run_id kept here (the cached part does not depend on the mapping)
     return RunSpeed(folder, arch, speed, training_sizes(config), _int_or_default(config, 'batch_size'),
-                    False, str(run_id) if isinstance(run_id, (str, int)) and not isinstance(run_id, bool)
-                    and str(run_id).strip() else None)
+                    False, marks.status_run_id(status))
 
 
 def run_speeds(roots: list[Path], arch_of: dict | None = None) -> list[RunSpeed]:
@@ -155,6 +163,7 @@ def run_speeds(roots: list[Path], arch_of: dict | None = None) -> list[RunSpeed]
     result: list[RunSpeed] = []
     try:
         folders = runs.find_runs([Path(r) for r in roots])
+        vast_roots = _vast_roots()
     except Exception:  # noqa: BLE001
         return result
     for folder in folders:
@@ -169,11 +178,13 @@ def run_speeds(roots: list[Path], arch_of: dict | None = None) -> list[RunSpeed]
                 cfg_key = (cfg_info.st_mtime_ns, cfg_info.st_size)
             except OSError:
                 cfg_key = None
-            key = (str(status_path), info.st_mtime_ns, info.st_size, cfg_key)
-            if key in SPEED_CACHE:
-                cached = SPEED_CACHE[key]
+            signature = (info.st_mtime_ns, info.st_size, cfg_key)
+            entry = SPEED_CACHE.get(str(status_path))
+            if entry is not None and entry[0] == signature:
+                cached = entry[1]
             else:
-                cached = SPEED_CACHE[key] = _read_speed(Path(folder), status_path)
+                cached = _read_speed(Path(folder), status_path)
+                SPEED_CACHE[str(status_path)] = (signature, cached)
             if cached is None:
                 continue
             arch = cached.arch
@@ -181,7 +192,7 @@ def run_speeds(roots: list[Path], arch_of: dict | None = None) -> list[RunSpeed]
                 arch = str((arch_of or {}).get(cached.run_id) or '') if cached.run_id else ''
                 if not arch or arch.lower() == AUTO_ARCH:
                     continue
-            result.append(replace(cached, arch=arch, vast=_is_vast(Path(folder))))
+            result.append(replace(cached, arch=arch, vast=_is_vast(Path(folder), vast_roots)))
         except Exception:  # noqa: BLE001
             continue
     return result

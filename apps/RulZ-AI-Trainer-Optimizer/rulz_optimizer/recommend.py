@@ -6,7 +6,7 @@ import math
 import re
 import yaml
 from .dataset_scan import DatasetScan, trigger_warning
-from .knowledge import Knowledge, Setting
+from .knowledge import Knowledge, Setting, load_yaml
 from .trainer_keys import KEYS, DEFAULTS, MODEL_KEYS, ARCH_FULL_SAMPLE, ARCH_TURBO, family_named_in
 
 # Models that read an image's .json caption before its text caption (caption_file in the trainer's archs.py).
@@ -332,7 +332,7 @@ def recommend(k: Knowledge, model_id: str, scan: DatasetScan | None, goals: Goal
         put('model_path', path, 'Selected model path.', origin='default')
     if goals.base_config:
         try:
-            base = yaml.safe_load(goals.base_config.read_text(encoding='utf-8')) or {}
+            base = load_yaml(goals.base_config.read_text(encoding='utf-8')) or {}
             if not isinstance(base, dict):
                 raise ValueError('expected a mapping')
             kept, refused = kept_settings(base, model_id, {key: c.value for key, c in choices.items()})

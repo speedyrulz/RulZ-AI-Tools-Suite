@@ -20,7 +20,7 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import _proc, settings
+from . import _proc, runs, settings
 
 IS_WINDOWS = sys.platform.startswith("win")
 HELPER = Path(__file__).resolve().parent / "_trainer_helper.py"
@@ -158,13 +158,8 @@ def _comfy_json(inst: TrainerInstall, args: list[str]) -> dict:
     return _helper_json(inst, args, COMFY_TIMEOUT, "Copying took too long and was stopped.")
 
 
-def _helper_json(inst: TrainerInstall, args: list[str], timeout: int, slow: str) -> dict:
-    """Run a helper command that prints one JSON object and parse it ({"ok": False, "message"} on any trouble)."""
-    code, text = _run([str(inst.python), str(HELPER), *args], inst.root, timeout)
-    if code == -1:
-        return {"ok": False, "message": slow}
-    if code == -2:
-        return {"ok": False, "message": text or "Could not start the RulZ AI Trainer's Python."}
+def _last_answer(inst: TrainerInstall, text: str) -> dict:
+    """The last line of a helper's output that is a JSON object with "ok" (explained), else a "no usable answer" one."""
     for line in reversed(text.splitlines()):
         line = line.strip()
         if line.startswith("{"):
@@ -176,6 +171,16 @@ def _helper_json(inst: TrainerInstall, args: list[str], timeout: int, slow: str)
                 return _explained(inst, data)
     tail = text.strip().splitlines()[-1] if text.strip() else ""
     return _explained(inst, {"ok": False, "message": "The RulZ AI Trainer gave no usable answer." + (f" {tail}" if tail else "")})
+
+
+def _helper_json(inst: TrainerInstall, args: list[str], timeout: int, slow: str) -> dict:
+    """Run a helper command that prints one JSON object and parse it ({"ok": False, "message"} on any trouble)."""
+    code, text = _run([str(inst.python), str(HELPER), *args], inst.root, timeout)
+    if code == -1:
+        return {"ok": False, "message": slow}
+    if code == -2:
+        return {"ok": False, "message": text or "Could not start the RulZ AI Trainer's Python."}
+    return _last_answer(inst, text)
 
 
 def comfy_target(inst: TrainerInstall, src: Path, arch: str, filename: str) -> dict:
@@ -228,13 +233,8 @@ def _run_streaming(args: list[str], cwd: Path, timeout: float, env: dict, on_lin
     """Run args with its stdout read line by line. on_line(line) and cancel() are called from THIS thread, about every
     0.2 s. Returns (state, exit code, all stdout + stderr text); state is "done", "cancelled" or "timeout" (the whole
     process tree is killed for the last two). Raises OSError when the command cannot be started."""
-    kwargs: dict = {}
-    if IS_WINDOWS:
-        kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-    else:
-        kwargs["start_new_session"] = True
     proc = subprocess.Popen(args, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, **kwargs)
+                            stderr=subprocess.PIPE, **_proc.own_group(IS_WINDOWS))
     lines: queue.Queue = queue.Queue()
     err_chunks: list[bytes] = []
 
@@ -327,17 +327,7 @@ def dataset_check_run(inst: TrainerInstall, folder: Path | str, resolutions=None
         return {"ok": False, "cancelled": True, "message": DATACHECK_STOPPED}
     if state == "timeout":
         return {"ok": False, "timed_out": True, "message": DATACHECK_SLOW}
-    for line in reversed(text.splitlines()):
-        line = line.strip()
-        if line.startswith("{"):
-            try:
-                data = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(data, dict) and "ok" in data:
-                return _explained(inst, data)
-    tail = text.strip().splitlines()[-1] if text.strip() else ""
-    return _explained(inst, {"ok": False, "message": "The RulZ AI Trainer gave no usable answer." + (f" {tail}" if tail else "")})
+    return _last_answer(inst, text)
 
 
 # (trainer root) -> (cache key, the helper's answer); only ok answers are kept
@@ -497,10 +487,6 @@ def _summary(text: str) -> str:
     return text or "Queued on vast.ai."
 
 
-def vast_home() -> Path:
-    return Path(os.environ.get("RULZ_VAST_HOME") or Path.home() / ".rulz_vast")
-
-
 def _dph(value) -> float | None:
     """Dollars per hour as a float when it is a finite number above 0, else None."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -513,7 +499,7 @@ def fleet_instances() -> list[dict]:
     """The instances the fleet knows (read-only, from ~/.rulz_vast/fleet/state.json): id, label, gpu, status, gone,
     enabled, dph (dollars per hour, None when unknown)."""
     try:
-        data = json.loads((vast_home() / "fleet" / "state.json").read_text(encoding="utf-8"))
+        data = json.loads((runs.vast_home() / "fleet" / "state.json").read_text(encoding="utf-8"))
         raw = data.get("instances", {})
     except (OSError, ValueError, AttributeError):
         return []

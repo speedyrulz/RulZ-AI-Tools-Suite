@@ -63,7 +63,6 @@ class Finding:
 class Proposal:
     symptom: str
     fix: Fix
-    source_model: str | None
     alternative_of: int | None = None
     step_round_to: int | float | None = None
 
@@ -192,13 +191,17 @@ def _float(value):
         return None
 
 
+def _reader(config: dict):
+    """get(key): the run config's value, else the trainer's default."""
+    return lambda key: config[key] if config.get(key) is not None else DEFAULTS.get(key)
+
+
 def lr_at_alpha_rank(config: dict) -> float | None:
     """The learning rate a run config acts like at alpha = rank (RulZ AI Trainer's convention, scale 1):
     learning_rate x alpha / rank. Mirrors lr_at_alpha_rank in the trainer's config.py. With lr_alpha_scale on (and
     alpha differing from rank) the run trained at learning_rate x rank / alpha, so the entered rate is the one. None
     where it does not apply: a fine-tune, LoKr / OFT, a missing rank, and an optimizer that sets its own rate."""
-    def get(key):
-        return config[key] if config.get(key) is not None else DEFAULTS.get(key)
+    get = _reader(config)
     rank, alpha, lr = _float(get('lora_rank')), _float(get('lora_alpha')), _float(get('learning_rate'))
     if str(get('network_type')).lower() != 'lora' or get('finetune') or not rank or rank <= 0 or alpha is None or lr is None:
         return None
@@ -214,8 +217,7 @@ def alpha_scale_factor(config: dict) -> float:
     """rank / alpha when the run had lr_alpha_scale on and it applied (a plain LoRA with alpha not equal to rank, trained
     by an optimizer that takes the rate as set), else 1. Mirrors alpha_lr_factor in the trainer's config.py. The
     Optimizer never turns it on itself."""
-    def get(key):
-        return config[key] if config.get(key) is not None else DEFAULTS.get(key)
+    get = _reader(config)
     rank, alpha = _float(get('lora_rank')), _float(get('lora_alpha'))
     if not get('lr_alpha_scale') or str(get('network_type')).lower() != 'lora' or get('finetune'):
         return 1.0
@@ -228,8 +230,7 @@ def _trained_rate(config: dict) -> tuple[str, float | None]:
     """The optimizer and learning rate a run trains with, as the trainer's effective_optimizer: isolation (DOP) trains
     an Automagic or Keel pick with AdamW (unless isolation_keep_optimizer is on), at the learning rate when it is AdamW-sized (above 1e-6, at most 1e-3),
     else 2e-4."""
-    def get(key):
-        return config[key] if config.get(key) is not None else DEFAULTS.get(key)
+    get = _reader(config)
     name, lr = str(get('optimizer')).lower(), _float(get('learning_rate'))
     name = REMOVED_OPTIMIZERS.get(name, name)
     if get('isolation') and (_float(get('dop_weight')) or 0) > 0 and name in AUTOMAGIC \
@@ -288,14 +289,14 @@ def propose(k: Knowledge, model_id: str, symptoms: list[str], config: dict | Non
     """The fixes for the symptoms, the model's own first. config: the run's (some fixes do not fit every run)."""
     result = []
     first = {}
-    for flaws, source in ((k.models[model_id].flaws, model_id), (k.general_flaws, None)):
+    for flaws in (k.models[model_id].flaws, k.general_flaws):
         for flaw in flaws:
             if flaw.symptom in symptoms:
                 for fix in flaw.fixes:
                     if _refused(fix, model_id, config or {}):
                         continue
                     overlap = next((first[key] for key in fix.set if key in first), None)
-                    result.append(Proposal(flaw.symptom, fix, source, overlap,
+                    result.append(Proposal(flaw.symptom, fix, overlap,
                                            k.models[model_id].steps.get('round_to')))
                     for key in fix.set:
                         first.setdefault(key, len(result) - 1)
