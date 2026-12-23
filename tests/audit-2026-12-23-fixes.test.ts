@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { newState, type Workflow } from '@shared/flow/run'
+import { CATALOG } from '@shared/catalog'
+import { refsForInstalled, statusFor } from '@shared/requirements'
 import { rentalApp } from '@shared/rentals'
 import { shownName } from '@shared/settingsCheck'
 import type { InstalledInfo } from '@shared/types'
@@ -74,7 +76,7 @@ const { AppManager } = await import('../src/main/apps')
 const { Flow } = await import('../src/main/flow')
 const { CAPTION_MAX, itemsOf, ResultCache } = await import('../src/main/flowFiles')
 const { QuickBox } = await import('../src/main/quickBox')
-const { installRequirement } = await import('../src/main/requirements')
+const { installRequirement, venvVersion } = await import('../src/main/requirements')
 const { installSelfUpdate } = await import('../src/main/selfUpdate')
 const { knownFolder, shortcutPaths } = await import('../src/main/shortcuts')
 const { Store } = await import('../src/main/store')
@@ -114,6 +116,33 @@ describe('starting', () => {
     await store.init()
     expect(store.getSettings().installRoot).toMatch(/RulZ AI Tools$/)
     store.dispose()
+  })
+})
+
+describe('the Python an app needs', () => {
+  const ref = (id: string) => CATALOG.find((a) => a.id === id)!.requirements.find((r) => r.id === 'python')!
+  const path310 = { id: 'python' as const, label: 'Python', ok: true, detail: '', version: '3.10.11', canInstall: true, helpUrl: '' }
+
+  it('is the one in an environment the setup keeps, on an update', () => {
+    const venv = join(dir, '.venv')
+    mkdirSync(join(venv, 'Scripts'), { recursive: true })
+    const updated = () => statusFor(refsForInstalled([ref('pose-match')], () => venvVersion(venv))[0], path310)?.ok
+    expect(updated()).toBe(false)
+    writeFileSync(join(venv, 'pyvenv.cfg'), 'home = C:\\Python312\r\nversion = 3.12.4\r\n')
+    expect(updated()).toBe(false) // no python.exe: the setup makes a new one
+    writeFileSync(join(venv, 'Scripts', 'python.exe'), '')
+    expect(updated()).toBe(true)
+    writeFileSync(join(venv, 'pyvenv.cfg'), 'version = 3.10.11\n')
+    expect(updated()).toBe(false)
+    // Its setup makes the environment again with the Python on PATH, so that one counts.
+    expect(statusFor(refsForInstalled([ref('model-library')], () => '3.12.4')[0], path310)?.ok).toBe(false)
+  })
+
+  it('may come from the py launcher only where the setup looks there', () => {
+    const both = { ...path310, pyVersion: '3.12.4' }
+    expect(statusFor(ref('pose-match'), both)?.ok).toBe(true)
+    expect(statusFor(ref('pose-match'), { ...path310, pyVersion: '3.11.1' })?.ok).toBe(false)
+    expect(statusFor(ref('llm-trainer'), both)?.ok).toBe(false)
   })
 })
 

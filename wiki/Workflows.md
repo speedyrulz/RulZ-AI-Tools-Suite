@@ -33,7 +33,7 @@ RulZ AI Trainer 4.165.0 or newer (4.167.0 for the scores on the result page).
 - **Runs** lists every run: running, waiting for you, and finished.
 - A run's page shows each step, what happened, and the buttons that fit: **Pause**, **Resume**, **Stop**, **Close**.
 - What you untick or type while a step waits for you is kept until you press the button, also when you close the window or the
-  launcher.
+  launcher. After 90 days without a change it is dropped.
 - When a step waits for you, a Windows notification says so while the launcher runs (also from the tray).
 - **Keep this PC awake while a workflow works** (in the Workflows window's settings, on by default) stops Windows from going
   to sleep by itself while a step runs. Closing the lid or pressing the sleep button still puts it to sleep.

@@ -171,7 +171,7 @@ export const CATALOG: CatalogApp[] = [
       ]
     },
     requirements: [
-      { id: 'python', minVersion: '3.12', note: 'Python 3.12' },
+      { id: 'python', minVersion: '3.12', keepsVenv: 'venv', note: 'Python 3.12' },
       { id: 'nvidia', note: 'NVIDIA CUDA GPU with 16 GB of VRAM' },
       { id: 'git', optional: true, note: "Fetches llama.cpp's converter for GGUF export and lets the launcher update it" }
     ],
@@ -703,7 +703,7 @@ export const CATALOG: CatalogApp[] = [
     },
     launch: { target: 'start-windows.bat', icon: 'assets\\icon.ico' },
     requirements: [
-      { id: 'python', minVersion: '3.12', note: 'Python 3.12' },
+      { id: 'python', minVersion: '3.12', keepsVenv: '.venv', viaPy: true, note: 'Python 3.12' },
       { id: 'nvidia', optional: true, note: 'The NLF engine needs an NVIDIA card; the RTMW3D-x engine runs on the CPU' },
       { id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }
     ],

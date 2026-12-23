@@ -1,4 +1,4 @@
-import { existsSync, readdirSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { REQUIREMENT_GUIDES, statusFor } from '@shared/requirements'
 import type { RequirementId, RequirementRef, RequirementStatus } from '@shared/types'
@@ -11,7 +11,7 @@ interface RequirementDef {
   winget?: string
   /** Replaces the package's own silent-install switches. */
   wingetOverride?: string
-  check: () => Promise<{ ok: boolean; detail: string; version?: string }>
+  check: () => Promise<{ ok: boolean; detail: string; version?: string; pyVersion?: string }>
 }
 
 /**
@@ -27,9 +27,19 @@ function adoptPythonInstall(): boolean {
   return true
 }
 
-async function pythonVersion(): Promise<RegExpExecArray | null> {
-  const out = await capture('python', ['--version'])
+async function pythonVersion(run = ['python']): Promise<RegExpExecArray | null> {
+  const out = await capture(run[0], [...run.slice(1), '--version'])
   return out ? /Python (\d+)\.(\d+)\.(\d+)/.exec(out) : null
+}
+
+/** The Python version of the environment in `folder` ("3.12.4"), or null without a usable one. */
+export function venvVersion(folder: string): string | null {
+  try {
+    if (!existsSync(join(folder, 'Scripts', 'python.exe'))) return null
+    return /^version(?:_info)?\s*=\s*(\d+\.\d+(?:\.\d+)?)/m.exec(readFileSync(join(folder, 'pyvenv.cfg'), 'utf8'))?.[1] ?? null
+  } catch {
+    return null
+  }
 }
 
 const firstLine = (s: string): string => s.split(/\r?\n/)[0].trim()
@@ -90,7 +100,9 @@ const DEFS: Record<RequirementId, RequirementDef> = {
       if (!m) return { ok: false, detail: 'Not found on PATH' }
       const ok = Number(m[1]) === 3 && Number(m[2]) >= 10
       const version = `${m[1]}.${m[2]}.${m[3]}`
-      return { ok, version, detail: ok ? `Python ${version}` : `Python ${m[1]}.${m[2]} is too old` }
+      const py = await pythonVersion(['py', '-3'])
+      const pyVersion = py ? `${py[1]}.${py[2]}.${py[3]}` : undefined
+      return { ok, version, pyVersion, detail: ok ? `Python ${version}` : `Python ${m[1]}.${m[2]} is too old` }
     }
   },
   ffmpeg: {
