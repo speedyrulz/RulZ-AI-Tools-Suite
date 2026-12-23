@@ -20,6 +20,8 @@ app/extension ──POST /classify──▶ image_detection (127.0.0.1:8090) ─
    `llama.cpp\` folder, otherwise the newest CUDA 12 `llama-server.exe` bundled with LM Studio, and loads
    `image_detection\LLM\Qwen3-VL-8B-Instruct-abliterated.Q8_0\` with `-ngl 99 -fa on --jinja -c 8192 --parallel 2 -ctk q8_0 -ctv q8_0` (4096 tokens a slot, a q8_0 KV cache:
    about 1.8 GB less VRAM than the spec's `-c 16384` with an f16 cache; a request needs ~1.6k tokens).
+   It also sets `LLAMA_ARG_IMAGE_MAX_TOKENS`, so llama-server reserves VRAM only for pictures up to `MAX_EDGE` (about
+   260 MB less on an RTX 3090), unless you set that variable or `LLAMA_ARG_IMAGE_MIN_TOKENS` yourself.
    Options: `-Gpu 1` (index as in `nvidia-smi`), `-Ctx 16384`, `-Parallel 1`, `-KvType f16`.
 
 2. **Start the service:**
@@ -112,7 +114,7 @@ res = await svc.classify([ImageInput("a", data_b64=b64)],
 | `LLAMA_URLS` | (unset) | several llama-servers, comma-separated (e.g. one per GPU); work goes to the least busy, and a server that stops answering (or takes a request and doesn't answer within `LLAMA_TIMEOUT_S`) is skipped for 15 s while the others carry on; the image it held is tried on another |
 | `CONFIDENCE_FROM_LOGPROBS` | `1` | confidence = the model's probability of its true/false answer (from token log-probabilities) instead of the number it writes; `0` turns it off |
 | `LLAMA_TIMEOUT_S` | `60` | per model request |
-| `MAX_EDGE` | `1024` | 768 is about 40% faster but loses hand and hair detail. Use 1280 only for fine-detail tags. Changing it changes image hashes, so the cache misses. |
+| `MAX_EDGE` | `1024` | 768 is about 40% faster but loses hand and hair detail. Use 1280 only for fine-detail tags. Changing it changes image hashes, so the cache misses. Set it for `start_llama_server.ps1` too and restart that: llama-server shrinks pictures bigger than the size it was started for. |
 | `MAX_TAGS_PER_CALL` | `8` | larger tag sets are split across calls on the same image |
 | `MAX_TOKENS_BASE` / `MAX_TOKENS_PER_TAG` | `60` / `40` | |
 | `MIN_SHORT_EDGE` | `96` | |
