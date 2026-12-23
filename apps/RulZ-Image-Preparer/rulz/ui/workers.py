@@ -68,6 +68,13 @@ class _Emitter(QObject):
     done = Signal(object, object)  # (key, result or Exception)
 
 
+def without_traceback(e: BaseException) -> BaseException:
+    """`e`, to send to the GUI. Its traceback (and that of the errors it came from) holds the frames it went
+    through, and with them their pictures and GPU tensors, for as long as the GUI keeps the error."""
+    e.__traceback__ = e.__context__ = e.__cause__ = None
+    return e
+
+
 class ThumbLoad(QRunnable):
     def __init__(self, item: ImageItem, emitter: _Emitter, side: int = config.THUMB_MAX_SIDE):
         super().__init__()
@@ -81,8 +88,9 @@ class ThumbLoad(QRunnable):
         try:
             img = imageio.shrink(imageio.load(item.path, self.side), self.side)
             result = imageio.to_8bit(img)
+            del img  # a 16-bit one: not held while the signal is sent
         except Exception as e:  # noqa: BLE001 - reported on the card
-            result = e
+            result = without_traceback(e)
         emitter.done.emit(item, result)
 
 
@@ -96,12 +104,15 @@ class FullLoad(QRunnable):
         self.key = item if key is None else key
 
     def run(self):
+        item, emitter, key = self.item, self.emitter, self.key
+        self.item = self.emitter = self.key = None  # as in RenderThumb: PySide6 may never free this job
         try:
-            img = imageio.load(self.item.path)
+            img = imageio.load(item.path)
             result = (img, imageio.to_qimage(img))
+            del img
         except Exception as e:  # noqa: BLE001
-            result = e
-        self.emitter.done.emit(self.key, result)
+            result = without_traceback(e)
+        emitter.done.emit(key, result)
 
 
 class Process(QRunnable):
@@ -117,13 +128,17 @@ class Process(QRunnable):
         self.shadow, self.cache = shadow, cache
 
     def run(self):
+        img, emitter = self.img, self.emitter
+        held = [self.cache]  # popped into the call, so the old cache can go while the new one is made
+        self.img = self.cache = self.emitter = None  # as in RenderThumb: PySide6 may never free this job
         try:
-            img, cache = process_cached(self.img, self.settings, self.mode, self.shadow, self.cache)
-            result = (None if img is self.img else imageio.to_qimage(img), cache)
-        except Exception as e:  # noqa: BLE001
-            result = e
-        self.cache = self.img = None
-        self.emitter.done.emit(self.key, result)
+            out, cache = process_cached(img, self.settings, self.mode, self.shadow, held.pop())
+            result = (None if out is img else imageio.to_qimage(out), cache)
+            del out, cache
+        except Exception as e:  # noqa: BLE001 - the cache is gone then, and made again
+            result = without_traceback(e)
+        del img
+        emitter.done.emit(self.key, result)
 
 
 def make_emitter(parent: QObject | None = None) -> _Emitter:
@@ -212,9 +227,10 @@ class SaveAll(QThread):
             with lock:
                 self.progress.emit(state["done"], src.name)
             try:
-                data = imageio.read(src)  # read once for the decoding, the checks and the copy
-                batch.save_one(data, src.name, dst, settings, shadow, self.mode, lambda: self._cancel, _plan_save)
-                del data
+                # Read once for the decoding, the checks and the copy; passed straight in, so save_one can let the
+                # bytes go when it is done with them.
+                batch.save_one(imageio.read(src), src.name, dst, settings, shadow, self.mode, lambda: self._cancel,
+                               _plan_save)
                 ok = True
             except Cancelled:  # stopped mid-picture (Best quality): not written, and not a problem to list
                 return

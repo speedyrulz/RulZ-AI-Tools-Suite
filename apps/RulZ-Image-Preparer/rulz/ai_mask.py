@@ -117,6 +117,14 @@ _releases = 0  # how many times release() was called (see warm_up_task)
 _answers: dict = {}  # (network, words, picture) -> (answer, its bytes)
 ANSWERS_MAX_BYTES = 256 << 20  # 2 MB for most pictures, 20 MB for a crowd (see _keep); 0 keeps none
 LOWEST_CONFIDENCE = 0.05  # the lowest the screen offers: surer matches than this are kept
+# What the text half of the network made of the last few words (a few KB each). Used and emptied like _answers.
+_texts: dict = {}  # (network, words) -> (text embeddings, attention mask)
+TEXTS_MAX = 8
+# The text half is needed once per new words, the geometry encoder (for box prompts) never: both stay off a GPU.
+TEXT_PARTS = ("text_encoder", "text_projection")
+OFF_CARD = (*TEXT_PARTS, "geometry_encoder")
+MATCHES_AT_ONCE = 8  # masks brought to picture size together: all of a crowd at once took up to 2 GB
+_FILE_DTYPES = {"torch.bfloat16": "BF16", "torch.float16": "F16", "torch.float32": "F32"}
 
 
 def _load():
@@ -127,10 +135,121 @@ def _load():
 
         dev = pick_device(torch)
         dtype = torch.bfloat16 if dev.type == "cuda" else torch.float32
-        net = Sam3Model.from_pretrained(str(model_dir()), dtype=dtype).to(dev).eval()
+        net = Sam3Model.from_pretrained(str(model_dir()), dtype=dtype)
+        if dev.type == "cuda":
+            _keep_text_off(net, dev, model_dir() / "model.safetensors")
+        else:
+            net.to(dev)
+        net.eval()
         proc = Sam3Processor.from_pretrained(str(model_dir()))
         _model = (net, proc, dev, dtype)
     return _model
+
+
+def _text_params(net) -> list[tuple[str, object]]:
+    return [(f"{part}.{name}", p) for part in TEXT_PARTS for name, p in getattr(net, part).named_parameters()]
+
+
+def _readable(net, path: Path) -> bool:
+    """True when every text weight can be read back from the model file as it is (another Transformers version
+    may rename or convert them)."""
+    from safetensors import safe_open
+
+    if any(len(list(part.named_parameters(remove_duplicate=False))) != len(list(part.parameters()))
+           for part in (getattr(net, name) for name in TEXT_PARTS)):
+        return False  # shared weights would come back as two
+    try:
+        with safe_open(path, framework="pt") as f:
+            names = set(f.keys())
+            for name, p in _text_params(net):
+                if name not in names:
+                    return False
+                saved = f.get_slice(name)
+                if list(saved.get_shape()) != list(p.shape) or saved.get_dtype() != _FILE_DTYPES.get(str(p.dtype)):
+                    return False
+    except Exception:  # noqa: BLE001 - then they are kept in memory instead
+        return False
+    return True
+
+
+def _set_weight(net, name: str, value) -> None:
+    from torch import nn
+
+    owner, _, leaf = name.rpartition(".")
+    setattr(net.get_submodule(owner), leaf, nn.Parameter(value, requires_grad=False))
+
+
+def _keep_text_off(net, dev, path: Path) -> None:
+    """Put the network on the card without the parts in OFF_CARD. The text weights are dropped and read from the
+    file again when needed (on Windows a loaded copy is 0.7 GB of RAM), or kept in RAM when the file can't give
+    them back."""
+    for name, child in net.named_children():
+        if name not in OFF_CARD:
+            child.to(dev)
+    for p in (*net.parameters(recurse=False), *net.buffers(recurse=False)):
+        p.data = p.data.to(dev)
+    net._text_file = path if _readable(net, path) else False
+    # What stays in RAM gets memory of its own: as loaded it is a view of the whole mapped model file, which would
+    # stay open (1.7 GB) as long as SAM is loaded.
+    for part in ("geometry_encoder",) if net._text_file else OFF_CARD:
+        for p in getattr(net, part).parameters():
+            p.data = p.data.clone()
+    if net._text_file:
+        for part in TEXT_PARTS:  # the buffers are tiny and are not in the file: they wait on the card
+            for module in getattr(net, part).modules():
+                for name, buffer in module._buffers.items():
+                    if buffer is not None:
+                        module._buffers[name] = buffer.to(dev)
+        _text_away(net)
+
+
+def _text_back(net, dev) -> None:
+    """The text weights onto the device, if _keep_text_off took them away."""
+    path = getattr(net, "_text_file", None)
+    if path:
+        from safetensors import safe_open
+
+        with safe_open(path, framework="pt") as f:
+            for name, _ in _text_params(net):
+                _set_weight(net, name, f.get_tensor(name).to(dev))
+    elif path is not None:
+        for part in TEXT_PARTS:
+            getattr(net, part).to(dev)
+
+
+def _text_away(net) -> None:
+    """Take the text weights off the device again; also right after _text_back failed half way."""
+    path = getattr(net, "_text_file", None)
+    if path:
+        import torch
+
+        for name, p in _text_params(net):
+            _set_weight(net, name, torch.empty(p.shape, dtype=p.dtype, device="meta"))
+    elif path is not None:
+        for part in TEXT_PARTS:
+            getattr(net, part).to("cpu")
+
+
+def _words(net, proc, dev, dtype, prompt: str) -> tuple:
+    """The text embeddings and attention mask for these words, kept: every picture of a list is asked the same."""
+    key = (net, prompt)
+    if key not in _texts:
+        tokens = proc(text=prompt, return_tensors="pt").to(dev)  # words alone: nothing but whole numbers
+        try:
+            _text_back(net, dev)
+            # on the same device as the rest, never the CPU for a GPU: that rounds differently
+            embeds = net.get_text_features(input_ids=tokens["input_ids"], attention_mask=tokens["attention_mask"],
+                                           return_dict=True).pooler_output
+        finally:
+            _text_away(net)
+            if getattr(net, "_text_file", None) is not None and dev.type == "cuda":
+                import torch
+
+                torch.cuda.empty_cache()  # so that other programs can use it
+        while len(_texts) >= TEXTS_MAX:
+            del _texts[next(iter(_texts))]
+        _texts[key] = embeds, tokens["attention_mask"]
+    return _texts[key]
 
 
 def load() -> None:
@@ -149,6 +268,7 @@ def _drop() -> None:
     global _model, _release_pending
     _model, _release_pending = None, False
     _answers.clear()
+    _texts.clear()
     free_gpu_memory()
 
 
@@ -166,14 +286,17 @@ def release() -> None:
         _lock.release()
 
 
+def _scores(out):
+    """Every match's score, as post_process_instance_segmentation works it out."""
+    scores = out.pred_logits.sigmoid()
+    return scores if out.presence_logits is None else scores * out.presence_logits.sigmoid()
+
+
 def _keep(key, out) -> None:
     """Remember the network's answer: only the matches some setting can still show, as all 200 take 33 MB."""
     if not ANSWERS_MAX_BYTES or getattr(out, "pred_logits", None) is None:
         return
-    scores = out.pred_logits.sigmoid()  # scored as post_process_instance_segmentation does
-    if out.presence_logits is not None:
-        scores = scores * out.presence_logits.sigmoid()
-    sure = scores[0] > LOWEST_CONFIDENCE
+    sure = _scores(out)[0] > LOWEST_CONFIDENCE
     kept = {"pred_logits": out.pred_logits[:, sure].cpu(), "pred_boxes": out.pred_boxes[:, sure].cpu(),
             "pred_masks": out.pred_masks[:, sure].cpu(),
             "presence_logits": None if out.presence_logits is None else out.presence_logits.cpu()}
@@ -197,30 +320,63 @@ def _answer(rgb: np.ndarray, prompt: str, confidence: float):
     key = (net, prompt, rgb.shape, hashlib.blake2b(rgb.data).digest())
     if confidence >= LOWEST_CONFIDENCE and key in _answers:
         return SimpleNamespace(**{k: None if t is None else t.to(dev) for k, t in _answers[key][0].items()})
-    out = net(**proc(images=Image.fromarray(rgb), text=prompt, return_tensors="pt").to(dev, dtype))
+    image = Image.fromarray(rgb)
+    if hasattr(net, "text_encoder"):
+        embeds, mask = _words(net, proc, dev, dtype, prompt)
+        pixels = proc(images=image, return_tensors="pt").to(dev, dtype)["pixel_values"]
+        out = net(pixel_values=pixels, text_embeds=SimpleNamespace(pooler_output=embeds), attention_mask=mask)
+    else:  # a stand-in without the parts (tests)
+        out = net(**proc(images=image, text=prompt, return_tensors="pt").to(dev, dtype))
     _keep(key, out)
-    return out
+    if getattr(out, "pred_logits", None) is None:
+        return out
+    # only what the masks are made of: the rest (hidden states of every layer) is let go before that
+    return SimpleNamespace(pred_logits=out.pred_logits, pred_boxes=out.pred_boxes, pred_masks=out.pred_masks,
+                           presence_logits=out.presence_logits)
+
+
+def _masks(post, out, confidence: float, mask_threshold: float, size: tuple, best_only: bool):
+    """(bool masks at picture size, their scores) of the matches over the confidence, a few at a time. With
+    best_only one at a time, the surest first (the earlier one on a tie)."""
+    if getattr(out, "pred_logits", None) is None:  # a stand-in that only post-processes (tests)
+        res = post(out, threshold=confidence, mask_threshold=mask_threshold, target_sizes=[size])[0]
+        yield res["masks"].bool(), [float(s) for s in res["scores"]]
+        return
+    import torch
+
+    scores = _scores(out)[0]
+    order = (scores > confidence).nonzero()[:, 0]
+    if best_only:
+        order = order[torch.sort(scores[order], descending=True, stable=True).indices]
+    at_once = 1 if best_only else MATCHES_AT_ONCE
+    for i in range(0, len(order), at_once):
+        ids = order[i:i + at_once]
+        part = SimpleNamespace(pred_logits=out.pred_logits[:, ids], pred_boxes=out.pred_boxes[:, ids],
+                               pred_masks=out.pred_masks[:, ids], presence_logits=out.presence_logits)
+        # chosen above, so none is left out here
+        yield (post(part, threshold=-1.0, mask_threshold=mask_threshold, target_sizes=[size])[0]["masks"].bool(),
+               [float(s) for s in scores[ids]])
 
 
 def _run(rgb: np.ndarray, prompt: str, confidence: float, mask_threshold: float,
          best_only: bool) -> tuple[np.ndarray, list[float]]:
     h, w = rgb.shape[:2]
     out = _answer(rgb, prompt.strip(), confidence)
-    res = _load()[1].post_process_instance_segmentation(
-        out, threshold=confidence, mask_threshold=mask_threshold, target_sizes=[(h, w)])[0]
-    masks = res["masks"].bool()
-    scores = [float(s) for s in res["scores"]]
-    # a match can come back with no pixel above the mask threshold: it isn't a match
-    if len(scores):
-        nonempty = masks.flatten(1).any(dim=1).tolist()
-        masks = masks[[i for i, k in enumerate(nonempty) if k]]
-        scores = [s for s, k in zip(scores, nonempty) if k]
-    if best_only and scores:
-        keep = int(np.argmax(scores))
-        masks, scores = masks[keep:keep + 1], [scores[keep]]
-    if not scores:
+    post = _load()[1].post_process_instance_segmentation
+    union, scores = None, []
+    for masks, found in _masks(post, out, confidence, mask_threshold, (h, w), best_only):
+        # a match can come back with no pixel above the mask threshold: it isn't a match
+        hits = [i for i, k in enumerate(masks.flatten(1).any(dim=1).tolist()) if k]
+        if not hits:
+            continue
+        if best_only:
+            best = max(hits, key=lambda i: found[i])
+            return masks[best].cpu().numpy(), [found[best]]
+        union = masks.any(dim=0) if union is None else union | masks.any(dim=0)
+        scores += [found[i] for i in hits]
+    if union is None:
         return np.zeros((h, w), bool), []
-    return masks.any(dim=0).cpu().numpy(), scores
+    return union.cpu().numpy(), scores
 
 
 def find(img: np.ndarray, prompt: str, confidence: float = 0.5, mask_threshold: float = 0.5,
