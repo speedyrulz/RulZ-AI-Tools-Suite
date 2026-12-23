@@ -82,23 +82,23 @@ def test_a_very_long_word_is_broken_anywhere_while_it_is_in_the_log(qapp):
     _write(log, "some words\n" * 3)
     assert not _breaks_anywhere(log)
     for _ in range(3):   # no single piece is long, the line is
-        _write(log, "x" * 9000)
+        _write(log, "x" * 20000)
     assert _breaks_anywhere(log)
     _write(log, "\n" + "line\n" * 5)
     assert _breaks_anywhere(log)
     _write(log, "line\n" * 5)
     assert not _breaks_anywhere(log) and "xx" not in log.toPlainText()
-    _write(log, "x" * 30000)
+    _write(log, "x" * 60000)
     assert _breaks_anywhere(log)
     log.clear_log()
     assert not _breaks_anywhere(log)
-    _write(log, "many words " * 5000)   # a long line of short words
+    _write(log, "many words " * 10000)   # a long line of short words
     assert not _breaks_anywhere(log)
 
 
 def test_a_very_long_word_that_stays_longer_after_the_limit_was_raised(qapp):
     log = LogView(max_lines=10)
-    _write(log, "x" * 30000 + "\n" + "line\n" * 5)
+    _write(log, "x" * 60000 + "\n" + "line\n" * 5)
     log.set_max_lines(20)
     _write(log, "line\n" * 10)
     assert "xx" in log.toPlainText() and _breaks_anywhere(log)

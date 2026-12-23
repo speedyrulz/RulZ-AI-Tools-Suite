@@ -248,7 +248,7 @@ class LogHighlighter(QSyntaxHighlighter):
             self.setFormat(0, len(text), self._format)
 
 
-_LONG_WORD = 20000   # characters without a space, see LogView._choose_break
+_LONG_WORD = 50000   # characters without a space, see LogView._choose_break
 
 
 class LogView(QPlainTextEdit):
