@@ -96,3 +96,25 @@ def test_build_optimizer_returns_came_and_warns_above_1e_4(caplog):
 def test_full_finetune_refuses_came():
     with pytest.raises(ValueError, match="adafactor"):
         TrainConfig(optimizer="came", finetune=True, learning_rate=1e-5).validate()
+
+
+def test_a_batched_step_is_the_step_of_each_tensor_alone():
+    """Tensors of one shape step together (_step_batch): the same bits as one at a time, state included."""
+    shapes = [(4, 48), (48, 4), (4, 32), (48,), (2, 6, 6)] * 3 + [(5, 7)]
+    torch.manual_seed(0)
+    a = [torch.nn.Parameter(torch.randn(s) * 0.05) for s in shapes]
+    b = [torch.nn.Parameter(p.detach().clone()) for p in a]
+    alone, batched = (CAME(ps, lr=1e-3, weight_decay=0.01) for ps in (a, b))
+    alone.BATCH_MAX_NUMEL = 0
+    batched.BATCH_CHUNK_NUMEL = 2 * 4 * 48  # chunks of two, and one left over
+    for k in range(12):
+        for i, (p, q) in enumerate(zip(a, b)):
+            p.grad = None if i == k % 4 else torch.randn_like(p) * (1e-1 if k % 5 == 0 else 1e-3)
+            q.grad = None if p.grad is None else p.grad.clone()
+        alone.step()
+        batched.step()
+    for p, q in zip(a, b):
+        assert torch.equal(p, q)
+        sp, sq = alone.state[p], batched.state[q]
+        assert sp.keys() == sq.keys() and sp["step"] == sq["step"]
+        assert all(torch.equal(sp[n], sq[n]) for n in sp if n != "step")
