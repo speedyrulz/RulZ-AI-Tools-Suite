@@ -45,23 +45,37 @@ it, and you can label the rows and columns ("Step 500", "Step 1000", "CFG 4"…)
 
 | Version | Highlights |
 | --- | --- |
+| **1.6.6** | Fixes from a review of the app: pictures you edit after adding them are no longer saved stretched or turned twice, and your own pictures are better protected when you save. |
+| **1.6.5** | Uses less memory, above all while saving a grid of same-size pictures. |
+| **1.6.4** | Faster saving, and big grids respond faster. |
+
+<details>
+<summary>Every version in detail</summary>
+
+**1.6.6**
+
+- **Pictures edited after you added them.** A phone photo that another program saved the right way up is no longer turned
+  twice in the saved grid. One that got another shape (cropped, or turned on its side) is reported by name instead of
+  being saved stretched.
+- **Your own pictures.** The grid can't be saved over one of them by another path either (a mapped drive and its network
+  address, or a folder link).
+- **Show in File Explorer** tells you when the file has gone instead of opening some other folder. It always starts
+  Windows' own Explorer, never a program with that name in the pictures' folder.
+- **Settings** another program is holding for a moment as the app starts are no longer lost.
+
+| Version | Highlights |
+| --- | --- |
 | **1.6.5** | Uses less memory; the app looks and works as before, and saved pictures are the same. Saving a grid of same-size pictures at 100% or 50%, for example, now makes the image a few rows at a time: 24 photos of 12 megapixels in 4 columns at 100% used about 2.2 GB and now about 0.6 GB, in the same time. Other grids (pictures of different sizes that are enlarged to fill their tiles, scales above 100% or that give a fraction of a pixel) use somewhat less too. Photos your camera marked as turned (most upright phone photos) take half the memory while they're in the grid. After **Clear All** the memory is given back within seconds instead of sometimes staying in use. The memory shown in the Export window matches what a save really needs; it was too low before. |
 | **1.6.4** | Faster; the app looks and works as before, and saved pictures are the same. Saving uses more of the processor's cores to read your pictures: a grid of 24 photos saved as a JPG at 25% took a little over half the time in our measurements (large PNGs save about a tenth faster, as most of their time goes into the PNG file itself). Grids with hundreds of rows respond about six times faster when you type a row label or change a setting. When you zoom in on a big grid, the pictures you are looking at turn sharp before the ones just outside the view. |
 | **1.6.3** | Nothing changes in the app: an automatic test now checks the look and colours it starts in. |
 | **1.6.2** | Less repeated work; the app looks and works as before. On grids with hundreds of pictures, typing labels and changing settings responds faster. **Clear All** while pictures are loading now stops the reading too, instead of reading the rest in the background and dropping them. Cancelling a tile drag no longer redraws the grid, switching between dark and light or between the two looks does less work, and the app starts a little faster in the new look. |
 | **1.6.1** | Fixes from a review of the app. Typing a letter with **AltGr+E** or **AltGr+O** (€, ę, ó…) in a label box no longer opens Export or Add images. A number over a box's limit now means the limit: typing 250 as the export scale used to save at 25%. **Fit** shows the whole grid even when it is so big that this takes less than 1% zoom. The app's windows open no bigger than the screen has room for, so their bottom buttons are never under the taskbar. The status bar stops naming a picture once you deselect it. Pictures given on a command line by a relative path are still found after you use a file window. In the new look: long messages scroll instead of being cut off, **Clear all** can stop the first load, **Remove** turns off once the grid is empty, and a page size chosen just before closing Settings is kept. |
 | **1.6.0** | Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets `RULZ_BACKGROUND=1`, and the window then opens minimized on the taskbar without taking the keyboard focus. Started the usual way, nothing changes. |
-| **1.5.0** | A preview of the new RulZ look: **Try the new UI** at the right end of the status bar switches to it at once, and **Back to the old UI** in its Settings switches back; your pictures, labels, layout and zoom stay. The new look has a side bar, a header that names the grid and the size of the saved image, a **Layout** panel with a line under each option saying what it does, number boxes with − and + buttons, Settings and Help panels, a page size from 75% to 110% (90% until you choose another) and the app's own dialogs. The old look is unchanged and still opens by default. Fix: the status bar no longer stays on "Loading images… 8 of 9" after all the pictures have loaded. |
+| **1.5.0** | A preview of the new RulZ look: **Try the new UI** at the right end of the status bar switches to it at once, and **Back to the old UI** in its Settings switches back; your pictures, labels, layout and zoom stay. The new look has a side bar, a header that names the grid and the size of the saved image, a **Layout** panel with a line under most options saying what they do, number boxes with − and + buttons, Settings and Help panels, a page size from 75% to 110% (90% until you choose another) and the app's own dialogs. The old look is unchanged and still opens by default. Fix: the status bar no longer stays on "Loading images… 8 of 9" after all the pictures have loaded. |
 | **1.4.0** | Fixes from a review of the app. **Clear All** while pictures are still loading no longer lets them come back when they finish. Zooming in on very large pictures and scrolling around no longer piles up several full-size copies of the same picture in memory (one 108-megapixel picture used up to about 3.5 GB; now about 1 GB). A save can be stopped: **Cancel** turns into **Stop** while saving, and nothing is written. A folder you can't save into is reported before the picture is drawn, and the grid can't be saved over one of its own pictures. The light/dark choice is saved safely even if the app is closed mid-write. |
 | **1.3.0** | **New look and icon.** The same dark and light colours, fonts, buttons and keyboard focus outline as the launcher. The app has its own icon, a grid. |
 | **1.2.0** | Fixes from a review of the app. Pressing **Delete**, or pictures finishing loading, while you hold a picture to drag it no longer shows an error or moves the wrong picture. Dropping pictures in front of the selected one keeps that picture selected, and new pictures go in front of the one you dropped them on even if the grid changed while they loaded. Pictures zoomed past their full size no longer reload from disk again and again. The file name you type when saving decides PNG or JPG, so `grid.png` is always a real PNG (other endings such as `.bmp` are refused instead of getting PNG data). JPG's real limit is 65,500 pixels (65,501 to 65,535 failed at the end of the save). A save never overwrites or deletes another file in the folder. Pictures moved or deleted after you added them are listed before the export starts, and folders you can't open are listed instead of stopping the whole drop; big folders no longer freeze the window while they're read. Saving needs less memory because the pictures are drawn in one at a time, and rearranging a large grid is about twice as fast. File paths longer than 260 characters work, and the app follows each monitor's own scaling setting. |
 | **1.1.1** | The memory note under **Output resolution** in the Export window wraps onto a second line instead of running off the edge of its box. |
-
-<details>
-<summary>Older versions</summary>
-
-| Version | Highlights |
-| --- | --- |
 | **1.1.0** | Faster and lighter: big batches load about 4× faster with progress in the status bar, the export preview updates almost instantly, each picture takes less than half the memory, and **100%** zoom now shows the real, sharp detail. Fixes: row and column labels you leave empty no longer leave blank space in the saved image; pictures dropped onto the grid go where the red marker shows instead of at the end; folders are added in name order (`img2` before `img10`); closing the Export window while saving no longer shows a false error; a failed save no longer leaves a `.tmp` file or loses the old file; and the app no longer slowly leaks memory while you change the export size. |
 | **1.0.0** | First version in the RulZ AI Tools Suite: drag-and-drop grid, file names, row and column labels, layout options, PNG/JPG export from 1% to 200% with a live preview, and dark or light look. |
 

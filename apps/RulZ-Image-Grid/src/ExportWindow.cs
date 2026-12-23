@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -366,7 +367,12 @@ namespace RulZImageGrid
             if (dlg.ShowDialog(this) != true) return;
 
             string path = dlg.FileName;
-            if (IsSourceImage(path, items))
+            bool isSource;
+            checking = true; // off the UI thread too: it looks at the files
+            try { isSource = await Task.Run(() => IsSourceImage(path, items)); }
+            finally { checking = false; }
+            if (!IsVisible) return;
+            if (isSource)
             {
                 Dialogs.Show(this, "Choose another name",
                     "That file is one of the grid's images, so saving over it would replace the photo. Choose another name.",
@@ -384,15 +390,12 @@ namespace RulZImageGrid
                     MessageBoxButton.OK, MessageBoxImage.Warning, oldTitle: "Export");
                 return;
             }
-            if (named.Value != jpg)
+            jpg = named.Value;
+            if (IsJpg != jpg) (jpg ? jpgRadio : pngRadio).IsChecked = true; // shows what's saved and re-checks the size limits
+            if (!saveBtn.IsEnabled)
             {
-                (named.Value ? jpgRadio : pngRadio).IsChecked = true; // shows what's saved and re-checks the size limits
-                if (!saveBtn.IsEnabled)
-                {
-                    Dialogs.Show(this, "Can't save at this size", warnText.Text, MessageBoxButton.OK, MessageBoxImage.Warning, oldTitle: "Export");
-                    return;
-                }
-                jpg = named.Value;
+                Dialogs.Show(this, "Can't save at this size", warnText.Text, MessageBoxButton.OK, MessageBoxImage.Warning, oldTitle: "Export");
+                return;
             }
             double scale = Scale;
             string size = $"{OutW:N0} × {OutH:N0}";
@@ -427,7 +430,10 @@ namespace RulZImageGrid
             }
         }
 
-        /// <summary>True when <paramref name="path"/> is one of the grid's own source images (saving there would replace the photo).</summary>
+        /// <summary>
+        /// True when <paramref name="path"/> is one of the grid's own source images (saving there would replace the photo),
+        /// also when it is reached another way: a mapped drive and its network path, a folder junction, a link.
+        /// </summary>
         internal static bool IsSourceImage(string path, IEnumerable<ImageItem> items)
         {
             string full;
@@ -438,8 +444,37 @@ namespace RulZImageGrid
                 try { if (string.Equals(Path.GetFullPath(it.Path), full, StringComparison.OrdinalIgnoreCase)) return true; }
                 catch (Exception ex) when (ex is ArgumentException || ex is NotSupportedException || ex is PathTooLongException) { }
             }
-            return false;
+            var target = FileIdentity(full);
+            return target != null && items.Any(it => target.Equals(FileIdentity(it.Path)));
         }
+
+        /// <summary>What tells a file from every other one, whatever its path; null when that can't be found out.</summary>
+        static (uint volume, ulong index, long size)? FileIdentity(string path)
+        {
+            try
+            {
+                if (!File.Exists(path)) return null;
+                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    if (!GetFileInformationByHandle(fs.SafeFileHandle, out var info)) return null;
+                    ulong index = (ulong)info.IndexHigh << 32 | info.IndexLow;
+                    if (index == 0) return null; // some network drives don't number their files
+                    return (info.Volume, index, (long)info.SizeHigh << 32 | info.SizeLow);
+                }
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is ArgumentException
+                                       || ex is NotSupportedException || ex is System.Security.SecurityException) { return null; }
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct FileInformation
+        {
+            public uint Attributes, CreatedLow, CreatedHigh, AccessedLow, AccessedHigh, WrittenLow, WrittenHigh;
+            public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+        }
+
+        [DllImport("kernel32.dll")]
+        static extern bool GetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle file, out FileInformation info);
 
         /// <summary>Asks the running save to stop (the Stop button, Esc or the window's close button).</summary>
         void StopSave()
