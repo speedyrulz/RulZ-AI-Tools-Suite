@@ -60,7 +60,7 @@ static class AppTests
             MaximizedWhileMinimized, ChampionZoom, StartupScaling, SliderThenEscape, SliderLosesTheMouse, RightClickOnChoice, LoserLine,
             NothingFoundHint, DragDialogByTitle, HugeImage, HalfAnEmoji, SettingsHeldOpen,
             SameDecodedPixels, LoadedAsBefore, FirstPageOnly, LoadMemory, WicDecoding, PicturesDrawnOnce, DrawnAhead, DrawnAheadInTheWindow, PreloadsWithinBudget, FastDrawing, SavedWhilePlaying, ResumedPairReady, MissingInOrder, NoRepeatedLayout, LogoLoadedOnce, SettingsWrittenOnChange, UndoStopsAtDeleted, OldLookFonts, Recycling, FolderDialog,
-            ClosedBeforeShown, DismissedResume, UnpluggedDrive, LoserAlreadyGone, CopiedNotMoved, UndoDuringAScan, SendNoteCleared, ChampionFileGone, ExplorerByFullPath, ErrorTexts,
+            ClosedBeforeShown, DismissedResume, UnpluggedDrive, LoserAlreadyGone, MoveToAnotherDrive, UndoDuringAScan, SendNoteCleared, ChampionFileGone, ExplorerByFullPath, ErrorTexts,
             LaunchBat, LaunchBatFailedBuild, UninstallBat, InstallBat, InstallBatOtherAlphabet, BuildInBrackets })
         {
             _errors.Clear();
@@ -1420,7 +1420,7 @@ static class AppTests
         Close(form);
     }
 
-    static void CopiedNotMoved()
+    static void MoveToAnotherDrive()
     {
         string here = Path.GetPathRoot(_temp), other = null;
         foreach (var d in DriveInfo.GetDrives().Where(d => d.IsReady && d.DriveType == DriveType.Fixed && !string.Equals(d.Name, here, StringComparison.OrdinalIgnoreCase)))
@@ -1430,7 +1430,7 @@ static class AppTests
             catch (IOException) { other = null; }
             catch (UnauthorizedAccessException) { other = null; }
         }
-        if (other == null) { Console.WriteLine("skip: no second drive for a move that only copies"); return; }
+        if (other == null) { Console.WriteLine("skip: no second drive to move to"); return; }
         try
         {
             string p = Folder("two drives");
@@ -1440,7 +1440,7 @@ static class AppTests
             using (new FileStream(loser, FileMode.Open, FileAccess.Read, FileShare.Read))
                 PickRefused(form, "used by another process", "a move of a file that is open elsewhere");
             Check(File.Exists(loser) && Directory.GetFiles(other).Length == 0, "the original stays, and no copy");
-            // Without the right to delete there Windows can copy the file, leave the original and call it moved.
+            // Windows' documentation says such a move can end as a copy: it doesn't when the file may not be deleted.
             string me = Environment.UserDomainName + "\\" + Environment.UserName;
             RunCmd("/c icacls \"" + p + "\" /deny \"" + me + "\":(DC) & icacls \"" + loser + "\" /deny \"" + me + "\":(DE)");
             try

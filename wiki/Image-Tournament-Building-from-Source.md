@@ -71,7 +71,7 @@ What each source file does.
 **The real window** (`AppTests.cs`), on a temporary data folder:
 
 - scanning, undo, settings, dialogs and mouse handling in the new look
-- resuming, a drive that is unplugged, and moves that only copy
+- resuming, a drive that is unplugged, and moves to another drive
 - that pictures decode to the same pixels as with GDI+, and that a 24-megapixel PNG stays within its memory limit
 - `install.bat`, `uninstall.bat` and `launch.bat`, from folders with special characters in their names
 

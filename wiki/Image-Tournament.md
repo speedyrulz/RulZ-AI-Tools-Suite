@@ -31,7 +31,7 @@
 
 | Version | What changed |
 | --- | --- |
-| 1.8.7 | Fixes from an audit. In the new look, closing the *Resume your previous tournament?* question with Esc or its X no longer deletes the saved tournament. A pick made while the images' drive is unplugged, or whose loser can't be removed from its folder, is no longer counted: the app tells you instead. Clearer messages for HEIC and AVIF photos without the Windows extension, and for a champion that was moved. `install.bat` works for user names with letters from another alphabet. |
+| 1.8.7 | Fixes from an audit. In the new look, closing the *Resume your previous tournament?* question with Esc or its X no longer deletes the saved tournament. A pick made while the images' drive is unplugged is no longer counted: the app tells you instead. Clearer messages for HEIC and AVIF photos without the Windows extension, and for a champion that was moved. `install.bat` works for user names with letters from another alphabet. |
 | 1.8.6 | Uses less memory; every picture looks exactly the same. |
 | 1.8.5 | Speed-ups for zooming, picks, saving and start; settled pictures and saved data are exactly the same. |
 

@@ -1651,27 +1651,7 @@ namespace RulZ.ImageTournament
             Directory.CreateDirectory(folder);
             string dest = UniquePath(Path.Combine(folder, Path.GetFileName(path)));
             File.Move(path, dest);
-            // To another drive Windows copies the file and then deletes the original, and says it worked when only the copy did.
-            if (File.Exists(path))
-            {
-                RemoveCopy(path, dest);
-                throw new IOException("It couldn't be removed from its own folder, so it was left there. It may be open in "
-                    + "another program, or you may not have the right to delete files in that folder.");
-            }
             return dest;
-        }
-
-        // Takes back a copy just made, only when the original can be read and is as long.
-        static void RemoveCopy(string original, string copy)
-        {
-            try
-            {
-                using (var f = new FileStream(original, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-                    if (f.Length != new FileInfo(copy).Length) return;
-                if (!NativeMethods.IsSameFile(original, copy)) File.Delete(copy);
-            }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
         }
 
         void RecycleLoser(string path)
