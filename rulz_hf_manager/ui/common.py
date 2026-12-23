@@ -175,11 +175,19 @@ async def await_dialog(dialog: ui.dialog) -> Any:
         discard_dialog(dialog)
 
 
-def delete_when_hidden(dialog: ui.dialog, delay: float = 0.3) -> None:
+def delete_when_hidden(dialog: ui.dialog, delay: float = 0.3, release: Callable[[], None] | None = None) -> None:
     """For a dialog that is opened without awaiting it (a preview): delete it once it has been hidden and its closing
-    animation is over."""
+    animation is over. ``release`` runs right before that, to empty what holds much memory: a deleted element and its
+    handlers refer to each other, so Python frees them only at its next full garbage collection, maybe much later."""
+    def end() -> None:
+        try:
+            if release and not dialog.is_deleted:
+                release()
+        finally:
+            discard_dialog(dialog)
+
     def later() -> None:
-        ui.timer(delay, lambda: discard_dialog(dialog), once=True)
+        ui.timer(delay, end, once=True)
     dialog.on('hide', later)
 
 
