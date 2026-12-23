@@ -1,5 +1,7 @@
 import gzip
 import base64
+import contextlib
+import io
 import json
 import os
 import re
@@ -291,6 +293,69 @@ class RunTests(VastBase):
         # the small report may be copied early while polling; nothing else of the results is
         self.assertFalse([e for e in copies if ("results" in e[1] and not e[1].endswith("results/report.json")) or "models/." in e[1]])
 
+    def dying(self, seconds_ok, code=255):
+        """ssh that answers "running" and stops answering at ``seconds_ok`` (exit ``code``, or a timeout when None)."""
+        def ssh(host, port, command, **kwargs):
+            self.log.append(("ssh", command, kwargs.get("timeout")))
+            if "/status" in command:
+                if not seconds_ok(self.clock.t):
+                    if code is None:
+                        self.clock.t += kwargs["timeout"]
+                        raise vast.subprocess.TimeoutExpired("ssh", kwargs["timeout"])
+                    return SimpleNamespace(stdout="", returncode=code)
+                return SimpleNamespace(stdout="complete\n" if self.clock.t > 3000 else "running\n", returncode=1)
+            return SimpleNamespace(stdout="", returncode=1 if "test -f" in command else 0)
+        return ssh
+
+    def outcome(self):
+        return json.loads((self.root / "out" / "remote_run.json").read_text(encoding="utf-8"))["outcome"]
+
+    UP = {"actual_status": "running", "ssh_host": "host", "ssh_port": 22}
+
+    def test_a_machine_that_goes_down_during_the_job_is_given_up_and_destroyed(self):
+        api = Api(self.log, statuses=[self.UP, dict(self.UP, actual_status="offline")])
+        with self.assertRaisesRegex(RuntimeError, "stopped during the job .*offline"):
+            self.run_job(api, ssh=self.dying(lambda t: t < 60))
+        self.assertEqual(self.destroyed, [42])
+        self.assertLess(self.clock.t, 300)
+        self.assertEqual(self.outcome(), "failed")
+
+    def test_a_machine_vast_no_longer_knows_is_given_up(self):
+        api = Api(self.log, statuses=[self.UP, vast.VastError("gone", 404)])
+        with self.assertRaisesRegex(RuntimeError, "stopped during the job"):
+            self.run_job(api, ssh=self.dying(lambda t: t < 60))
+        self.assertEqual(self.destroyed, [42])
+
+    def test_a_dead_sshd_on_a_running_machine_is_given_up_after_ten_minutes(self):
+        for code in (255, None):
+            with self.subTest(code=code):
+                self.clock.t, self.destroyed[:] = 0.0, []
+                with self.assertRaisesRegex(RuntimeError, "did not answer over SSH"):
+                    self.run_job(Api(self.log, statuses=[self.UP]), ssh=self.dying(lambda t: t < 60, code))
+                self.assertEqual(self.destroyed, [42])
+                self.assertGreater(self.clock.t, 600)
+                self.assertLess(self.clock.t, 1500)
+
+    def test_an_ssh_drop_that_ends_and_a_single_offline_answer_do_not_end_the_run(self):
+        up, down = self.UP, dict(self.UP, actual_status="offline")
+        self.run_job(Api(self.log, statuses=[up, down, down, up]), ssh=self.dying(lambda t: not 60 < t < 400))
+        self.assertGreater(self.clock.t, 3000)
+
+    def test_this_pc_offline_does_not_end_the_run(self):
+        api = Api(self.log, statuses=[self.UP, vast.VastError("no network")])
+        self.run_job(api, ssh=self.dying(lambda t: not 60 < t < 2500))
+        self.assertGreater(self.clock.t, 3000)
+
+    def test_a_pc_that_slept_does_not_end_the_run(self):
+        ssh, slept = self.dying(lambda t: not 60 < t < 150), []
+        def sleeping(host, port, command, **kwargs):
+            if "/status" in command and self.clock.t > 130 and not slept:
+                slept.append(1)
+                self.clock.t += 2000
+                return SimpleNamespace(stdout="", returncode=255)
+            return ssh(host, port, command, **kwargs)
+        self.run_job(Api(self.log, statuses=[self.UP]), ssh=sleeping)
+
     def test_scp_timeout_bounded_by_remaining_budget(self):
         self.job["vast"]["max_hours"] = 0.2  # 720 s
         self.run_job(Api(self.log))
@@ -561,6 +626,15 @@ class RunTests(VastBase):
             with self.assertRaises(OSError):
                 self.run_job(Api(self.log), start_reaper=False)
         self.assertEqual(self.destroyed, [42])
+
+    def test_a_failed_destroy_after_a_lost_create_response_is_not_called_destroyed(self):
+        api = Api(self.log, put=lambda: (_ for _ in ()).throw(vast.VastError("lost")),
+                  instances=[{"id": 77, "label": "LABEL"}, {"id": 78, "label": "LABEL"}])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(RuntimeError) as ctx:
+            self.run_job(api, destroy=lambda instance, key, **kw: instance == 78)
+        self.assertRegex(str(ctx.exception), r"destroyed instance\(s\) \[78\] labelled mqo-.*could not destroy instance\(s\) \[77\]")
+        self.assertIn("Could not destroy instance 77; run: ", out.getvalue())
 
     def test_lost_create_response_finds_label_and_destroys(self):
         def put():
