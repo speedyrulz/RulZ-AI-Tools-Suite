@@ -64,6 +64,16 @@ A simple diffusion-model LoRA trainer with a WebUI. Supported models:
   a Hugging Face folder or one all-in-one checkpoint, saved in kohya's format for ComfyUI; not yet run on the real
   model ([details](#sdxl)).
 
+| Train, Guided | A run's page |
+| --- | --- |
+| ![Train, Guided: the path of steps, the goal tiles and the Your run ticket](docs/screenshots/09-new-ui-guided.png) | ![A run's page: the progress band above the newest pictures](docs/screenshots/11-new-ui-run-page.png) |
+
+| Runs | Train, All settings |
+| --- | --- |
+| ![The left rail beside the Runs list](docs/screenshots/08-new-ui-rail.png) | ![Train, All settings: the section strip and the setting tiles](docs/screenshots/10-new-ui-all-settings.png) |
+
+The classic UI, still there at `/classic`:
+
 | Dark | Light |
 | --- | --- |
 | ![The Train tab in the dark look](docs/screenshots/01-train-dark.png) | ![The Train tab in the light look](docs/screenshots/02-train-light.png) |
@@ -138,8 +148,10 @@ python webui.py --port 7870
 
 Open http://127.0.0.1:7870.
 
-**The new UI (preview, since 4.72.0).** A new web UI is being built beside this one, at http://127.0.0.1:7870/app/
-(the **Try the new UI** button in the header opens it). It has the five places (Train, Runs, Compare,
+**The new UI is the default (since 5.0.0).** http://127.0.0.1:7870 opens it (its own address is
+http://127.0.0.1:7870/app/). The classic UI moved to http://127.0.0.1:7870/classic: **Open the classic UI** in the new
+UI's gear menu goes there, and **Back to the new UI** in the classic header returns. Runs, datasets, the queue and saved
+configs are the same in both. The new UI, a preview from 4.72.0 to 4.170, has the five places (Train, Runs, Compare,
 Datasets, GPUs), the live run and the light/dark switch, in a left rail since 4.130.0 (a top bar before). Since 4.75.0 **Runs** works: one list of every run on
 this PC and in Previous Runs, grouped by state, with the queue; and a page per run with its numbers, loss and likeness
 charts, newest pictures, every picture by step, the training maps, the log and the saved files, plus Stop and save
@@ -400,10 +412,10 @@ show on every page (in the left rail since 4.130.0), and switching tabs keeps wh
 filters, the list) instead of loading it again.
 Since 4.109.0 a dataset warns when its `control` folder is not set as its control folder, Train shows the
 edit-training note under the datasets, and on a phone the GPU bar shows every GPU without scrolling sideways.
-For everything else, use the classic UI at `/`, which works
-exactly as before (**Back to the classic UI** is in the gear menu). The new UI answers only to `localhost`, IP addresses, this PC's name and its Tailscale name; if you reach the
+The classic UI at `/classic` works
+exactly as before (**Open the classic UI** is in the gear menu). The new UI answers only to `localhost`, IP addresses, this PC's name and its Tailscale name; if you reach the
 Trainer through another name (a reverse proxy, say), add that name to the environment variable `RULZ_ALLOWED_HOSTS`
-(comma-separated). Its rules for developers are in [docs/new-ui-contract.md](docs/new-ui-contract.md).
+(comma-separated); without it, that name opens the classic UI. Its rules for developers are in [docs/new-ui-contract.md](docs/new-ui-contract.md).
 
 New to LoRA training? Start on the **Wizard** tab. It sets up a character / person LoRA (or, since 4.19.0, a style or an
 object) in seven short pages:
@@ -1031,7 +1043,7 @@ what the rules have not downloaded by then is gone.
 
 ## Running on Google Colab
 
-Since 4.171.0 a run can also train on a GPU of [Google Colab](https://colab.research.google.com/), with free or paid
+Since 5.1.0 a run can also train on a GPU of [Google Colab](https://colab.research.google.com/), with free or paid
 compute units (Google AI Pro has some each month). Your PC packs the run into Google Drive, a notebook in your browser
 trains it, and your PC copies the results back. It was tested with stand-ins for Drive, the notebook and the trainer; **no
 run on real Colab has been made yet**.

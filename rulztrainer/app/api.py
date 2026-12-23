@@ -2,6 +2,7 @@
 
 mount(app, hooks) is called once from webui.py's __main__ block, never at import: importing webui registers nothing.
 It adds
+- GET / (since 5.0.0: a redirect to /app/, see mount's `classic`);
 - GET /app (a redirect to /app/), /app/ and any other path under /app/ (web/dist/index.html with a fresh token, or a
   file of web/dist when the path names one), /app/assets/* (files of web/dist/assets only);
 - GET /api/v1/state, /api/v1/schema, /api/v1/runs/{id}, /api/v1/runs/{id}/files/{path}, and a JSON 404 for any
@@ -50,7 +51,7 @@ DIST = Path(__file__).resolve().parents[2] / "web" / "dist"
 TOKEN_PLACEHOLDER = "__RULZ_TOKEN__"
 NO_STORE = {"Cache-Control": "no-store"}
 ALL_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
-NOT_BUILT = "The new UI is not built here (web/dist/index.html is missing). The classic UI is at /."
+NOT_BUILT = "The new UI is not built here (web/dist/index.html is missing). The classic UI is at /classic."
 # the front end's files, with explicit types: Windows' registry can map .js to text/plain, which browsers refuse for
 # module scripts
 ASSET_TYPES = {".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8",
@@ -278,10 +279,11 @@ class NewUI:
 
 
 def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | None = None,
-          timing: live.Timing | None = None, names: set[str] | None = None) -> NewUI:
+          timing: live.Timing | None = None, names: set[str] | None = None, classic: str | None = None) -> NewUI:
     """Add the new UI's routes to `app` (NiceGUI's FastAPI app). tailscale_url: the address `tailscale serve`
     published (webui.tailscale_serve), whose host joins the Host allow-list. names: this machine's names for the
-    allow-list (default: from socket.gethostname()). timing: the live connection's intervals (tests shorten them)."""
+    allow-list (default: from socket.gethostname()). classic: the classic page's path; given, GET / is added and opens
+    the new UI, or the classic page where the new one cannot be shown (not built, or a Host it does not answer to). timing: the live connection's intervals (tests shorten them)."""
     if getattr(app.state, "rulz_new_ui", None) is not None:
         raise RuntimeError("the new UI is already mounted on this app")
     inst = state.instance_view(hooks)
@@ -312,6 +314,12 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
         method = "GET" if request.method == "HEAD" else request.method
         if (method, route) not in REMOTE_ROUTES:
             raise ApiError(404, "run", remoterun.REMOTE_NOTE)
+
+    if classic is not None:
+        @app.get("/", include_in_schema=False)
+        def home(request: Request) -> Response:
+            shown = ui.policy.allowed(request.headers.get("host")) and (ui.dist / "index.html").is_file()
+            return RedirectResponse("/app/" if shown else classic, status_code=307, headers=NO_STORE)
 
     pages = APIRouter(dependencies=[Depends(page_host)])
 

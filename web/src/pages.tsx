@@ -22,7 +22,7 @@ export function PlacePage({ place, pill, showRun, stale, loading }: { place: Pla
       <h1 className="rz-h1"><Icon className="rz-icon rz-icon-lg" aria-hidden />{p.title}</h1>
       <p className="rz-lede">{p.text} It comes in {p.release.toLowerCase()} of the new UI.</p>
       {showRun && <p className="rz-runline" data-testid="runline"><span className="rz-muted">Current run</span> {runText}</p>}
-      <p><a className="rz-btn rz-btn--secondary" href="/">Back to the classic UI</a></p>
+      <p><a className="rz-btn rz-btn--secondary" href="/classic">Open the classic UI</a></p>
     </div>
   )
 }
