@@ -9,6 +9,7 @@ import logging
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -215,6 +216,9 @@ def test_a_resume_that_ends_early_keeps_the_runs_status(tmp_path, tiny_model_dir
     assert len(res["losses"]) == 3 and res["held_out"] == before["held_out"]
     assert st["stop_reason"].endswith("nothing was saved (the checkpoint step-3 stands)")
     assert {k: st[k] for k in KEEP} == before
+    # that STOP is from an earlier stop: seconds old, not within the same tick of the clock as the next resume's start
+    old = time.time() - 10
+    os.utime(job / "STOP", (old, old))
 
     with monkeypatch.context() as m:
         def fail(self):
