@@ -80,7 +80,7 @@ export const STEPS: Step[] = [
   {
     id: 'classic',
     title: 'The classic UI',
-    text: 'The classic UI is still here. Use the gear menu beside Help and pick Back to the classic UI. Runs, settings and files are the same in both.'
+    text: 'The classic UI is still here. Use the gear menu beside Help and pick Open the classic UI. Runs, settings and files are the same in both.'
   }
 ]
 export const LOOK_STEP = 'look'
