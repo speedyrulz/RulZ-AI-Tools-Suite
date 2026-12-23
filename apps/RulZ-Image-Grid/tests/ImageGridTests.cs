@@ -48,7 +48,7 @@ static class ImageGridTests
             SourceImageAsTarget(dir, files);
             SourceImageThroughAnotherPath(dir, files);
             ChangedFiles(dir);
-            ExplorerPath(dir);
+            ExplorerPath();
             SettingsFile(dir);
             MemoryAfterASave(dir, files);
             BandedExport(dir);
@@ -706,34 +706,12 @@ static class ImageGridTests
     }
 
     // Show in File Explorer starts Windows' own Explorer, not a program of that name in the current folder.
-    static void ExplorerPath(string dir)
+    static void ExplorerPath()
     {
         var info = MainWindow.ExplorerAt(@"C:\a b\c.png");
         Check(string.Equals(info.FileName, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"), StringComparison.OrdinalIgnoreCase)
               && File.Exists(info.FileName), "Explorer is started by its full path: " + info.FileName);
         Check(!info.UseShellExecute && info.Arguments == "/select,\"C:\\a b\\c.png\"", "with the file to show: " + info.Arguments);
-
-        // TEMPORARY proof: a harmless Windows program under Explorer's name in the current folder.
-        string planted = Path.Combine(dir, "planted"), was = Environment.CurrentDirectory;
-        Directory.CreateDirectory(planted);
-        using (var csc = new Microsoft.CSharp.CSharpCodeProvider())
-        {
-            var made = csc.CompileAssemblyFromSource(new System.CodeDom.Compiler.CompilerParameters { GenerateExecutable = true, OutputAssembly = Path.Combine(planted, "explorer.exe") },
-                "class P { static int Main() { return 77; } }");
-            Check(!made.Errors.HasErrors, "the stand-in is made");
-        }
-        Environment.CurrentDirectory = planted;
-        try
-        {
-            using (var p = Process.Start(info))
-            {
-                bool ended = p.WaitForExit(10000);
-                Console.WriteLine("PROOF: Show in File Explorer ended " + ended + " with " + (ended ? p.ExitCode : -1) + " (77: the planted program)");
-                Check(!ended || p.ExitCode != 77, "a planted explorer.exe doesn't run");
-            }
-        }
-        catch (Exception ex) { Console.WriteLine("PROOF: " + ex.Message); }
-        finally { Environment.CurrentDirectory = was; }
     }
 
     // The finished picture's memory is given back after a save, not whenever the idle app next collects garbage.
