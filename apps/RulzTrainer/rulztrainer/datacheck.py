@@ -35,7 +35,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from .pictures import AVIF_EXTS
+from .pictures import AVIF_EXTS, skipped
 
 log = logging.getLogger("rulztrainer")
 
@@ -76,8 +76,6 @@ class CheckCancelled(Exception):
 
 def list_images(folder, exclude_dirs: list[Path] | None = None) -> list[Path]:
     """The dataset's training images (the same ones the trainer reads: no .rulz_cache, excluded_by_look or hidden)."""
-    from .dataset import skipped
-
     root = Path(folder)
     if not root.is_dir():
         return []
