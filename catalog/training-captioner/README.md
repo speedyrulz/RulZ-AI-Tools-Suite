@@ -151,6 +151,9 @@ PATH. If that first run was interrupted, delete `.venv` and run it again: the pa
 - If one server stops responding during a run, the other servers take over its images. If none respond,
   captioning stops and the remaining images stay uncaptioned (not failed).
 - The servers close with the app, even if it crashes, so they never keep holding VRAM.
+- llama-server's prompt cache (a copy in RAM of every finished prompt, up to 8 GB per server) is off, because each
+  image makes a new prompt and the copies are never used again. To turn it on, add e.g. `--cache-ram 8192` to
+  *Extra llama-server args*.
 
 ## Caption on vast.ai
 
