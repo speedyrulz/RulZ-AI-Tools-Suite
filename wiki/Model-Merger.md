@@ -690,6 +690,8 @@ Notes on the app's own server: GPU numbers, custom node packs, memory, extra opt
 
 ## Recent versions
 
+- **0.32.2:** The setup no longer crashes now and then right after its start, before it installed anything. The app itself
+  works as before.
 - **0.32.1:** Speed fixes from a second audit. Shrinking LoRAs and the rank table took about 60 % less time in tests on a
   4-thread processor: they use up to half of the processor's threads (at most 8) and need somewhat more memory. fp16 and
   bf16 files stay the same; an fp32 result can differ in the last digits. Combine fine-tunes is up to a third faster on
