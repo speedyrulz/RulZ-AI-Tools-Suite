@@ -64,6 +64,8 @@ public class SharePlugin extends Plugin {
      */
     private final ExecutorService reader = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
+    /** The last share that could not be read: Capacitor hands over the intent the app was started with twice. */
+    private Intent unreadable = null;
 
     @Override
     public void load() {
@@ -90,7 +92,8 @@ public class SharePlugin extends Plugin {
     }
 
     private void handle(Intent intent, boolean notify) {
-        if (intent == null) return;
+        // A failed read leaves the intent half empty: a second try would only give a wrong message.
+        if (intent == null || intent == unreadable) return;
         String action = intent.getAction();
         if (!Intent.ACTION_SEND.equals(action) && !Intent.ACTION_SEND_MULTIPLE.equals(action)) return;
         // Reopened from the recent apps list: the same intent again, not a new share.
@@ -99,6 +102,7 @@ public class SharePlugin extends Plugin {
             take(intent);
         } catch (RuntimeException e) {
             // Up to Android 12, reading any extra fails when the other app put in one of a class only it knows.
+            unreadable = intent;
             publish(errorItem("What was shared could not be read. Share it again, or copy it instead."));
         }
     }
