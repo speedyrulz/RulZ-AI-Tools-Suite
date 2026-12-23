@@ -377,6 +377,8 @@ export interface PictureStep {
 
 export interface Pictures {
   rev: string
+  /** The `run.images` topic's rev as it was just before this answer was read. */
+  images_rev?: string
   source: 'folder' | 'kept' | 'none' | 'remote'
   probes: PictureStep[]
   samples: PictureStep[]

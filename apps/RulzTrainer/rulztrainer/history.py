@@ -453,9 +453,9 @@ def full_config(record: dict, job_dir=None, all_keys=None) -> tuple[dict, list[s
     if job_dir is not None:
         path = Path(job_dir) / "config.yaml"
         try:
-            import yaml
+            from .config import quick_yaml
 
-            loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+            loaded = quick_yaml(path.read_text(encoding="utf-8"))
         except Exception:  # noqa: BLE001 - missing or unreadable: the subset
             loaded = None
         if isinstance(loaded, dict) and loaded:

@@ -35,7 +35,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from .pictures import AVIF_EXTS, skipped
+from .pictures import AVIF_EXTS, keep_last, skipped
 
 log = logging.getLogger("rulztrainer")
 
@@ -518,19 +518,20 @@ def run_check(folder, *, resolutions=None, progress=None, device: str = "cpu", m
                     if nm not in unreadable:
                         unreadable.append(nm)
                     continue
-            if "faces" not in item and face_ok:
-                try:
-                    item["faces"] = [_face_record(f) for f in scorer.faces(p)]
-                except Exception as e:  # noqa: BLE001
-                    log.warning("Dataset check: could not find faces in %s: %s", p, e)
-                    if nm not in unreadable:
-                        unreadable.append(nm)
-            if not item.get("pose_done") and pose_ok:
-                try:
-                    item["pose"] = _pose_record(body.landmarks(p), item["size"])
-                    item["pose_done"] = True
-                except Exception as e:  # noqa: BLE001
-                    log.warning("Dataset check: could not find the pose in %s: %s", p, e)
+            with keep_last():  # both read the picture whole
+                if "faces" not in item and face_ok:
+                    try:
+                        item["faces"] = [_face_record(f) for f in scorer.faces(p)]
+                    except Exception as e:  # noqa: BLE001
+                        log.warning("Dataset check: could not find faces in %s: %s", p, e)
+                        if nm not in unreadable:
+                            unreadable.append(nm)
+                if not item.get("pose_done") and pose_ok:
+                    try:
+                        item["pose"] = _pose_record(body.landmarks(p), item["size"])
+                        item["pose_done"] = True
+                    except Exception as e:  # noqa: BLE001
+                        log.warning("Dataset check: could not find the pose in %s: %s", p, e)
             cur[nm] = item
     finally:
         if pending:

@@ -63,7 +63,10 @@ export function ClarityPanel({ answer, state, mode, reload, empty }: { answer: S
   const st = answer.status
   const record = answer.record
   const src = (st ?? record ?? {}) as Record<string, unknown>
-  const chart = useMemo(() => clarityChart(st, record), [st?.probes, st?.race?.names, st?.clock, st?.clock_racers, record]) // eslint-disable-line react-hooks/exhaustive-deps
+  // the clock changes at every step: only a chart drawn by time is built again for it
+  const clock = mode === 'time' ? st?.clock : null
+  const racerClocks = mode === 'time' ? st?.clock_racers : null
+  const chart = useMemo(() => clarityChart(st, record), [st?.probes, st?.race?.names, clock, racerClocks, record]) // eslint-disable-line react-hooks/exhaustive-deps
   const specs = useMemo(() => placeSpecs(chart.specs, mode, src, {} as Left), [chart, mode]) // eslint-disable-line react-hooks/exhaustive-deps
   const has = hasClarity(st, record)
   const drawn = specs.some((s) => s.data.length > 0)

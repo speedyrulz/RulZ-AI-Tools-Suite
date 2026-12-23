@@ -500,6 +500,7 @@ def cache_region_maps(items, cfg, analysis: dict[str, dict], person_mask_fn=None
     person_mask_fns: optional list of (fn, device), one per GPU, splitting the images across GPUs (each fn is
     only ever called from its own thread). parts_fn: the parser (PartsParser), giving a map its parts tensor; a
     cached map without the parts this run wants is rebuilt."""
+    from .dataset import UprightPictures
     from .multigpu import run_queue
 
     counts = {"face": 0, "person": 0, "none": 0}
@@ -510,6 +511,8 @@ def cache_region_maps(items, cfg, analysis: dict[str, dict], person_mask_fn=None
     if len(workers) > 1:
         log.info("Region maps: %d images split across %s", len(todo), ", ".join(str(d) for _, d in workers))
     done_n = [0]
+    uses = (parts_fn is not None) + any(fn is not None for fn, _ in workers)
+    pictures = UprightPictures(it.image for it in todo for _ in range(uses))
 
     def done(i, it, kind):
         counts[kind] += 1
@@ -517,11 +520,13 @@ def cache_region_maps(items, cfg, analysis: dict[str, dict], person_mask_fn=None
         if progress:
             progress(done_n[0], len(todo))
 
-    run_queue(workers, todo, lambda w, it: _region_map_for(it, cfg, analysis, w[0], parts_fn, wprint), on_done=done)
+    run_queue(workers, todo, lambda w, it: _region_map_for(it, cfg, analysis, w[0], parts_fn, wprint, pictures),
+              on_done=done)
     return counts
 
 
-def _region_map_for(it, cfg, analysis: dict[str, dict], person_mask_fn, parts_fn=None, wprint: str = "") -> str:
+def _region_map_for(it, cfg, analysis: dict[str, dict], person_mask_fn, parts_fn=None, wprint: str = "",
+                    pictures=None) -> str:
     """Build and save one item's region map; returns its kind (face | person | none)."""
     from .dataset import load_image_fit
 
@@ -535,7 +540,7 @@ def _region_map_for(it, cfg, analysis: dict[str, dict], person_mask_fn, parts_fn
     mask = None
     if person_mask_fn is not None:
         try:
-            mask = person_mask_fn(load_image_fit(it.image, it.width, it.height, it.src_box))
+            mask = person_mask_fn(load_image_fit(it.image, it.width, it.height, it.src_box, pictures))
         except Exception as e:  # noqa: BLE001
             log.warning("person mask failed for %s: %s", it.key, e)
             wprint = weights_print(cfg, False)  # built without a mask, and says so: the next run with masks rebuilds it
@@ -546,8 +551,8 @@ def _region_map_for(it, cfg, analysis: dict[str, dict], person_mask_fn, parts_fn
     rm.face_print = "1" if rec and rec.get("bbox") else "0"  # the analysis' face, as _map_stale reads it (a face
     # outside this crop counts: else the map was rebuilt on every run)
     if parts_fn is not None:
-        rm.parts = build_parts(parts_fn(load_image_fit(it.image, it.width, it.height, it.src_box)), it.width, it.height,
-                               rm.face_cells, cfg.hull_ring_cells)
+        rm.parts = build_parts(parts_fn(load_image_fit(it.image, it.width, it.height, it.src_box, pictures)), it.width,
+                               it.height, rm.face_cells, cfg.hull_ring_cells)
         rm.parts_print = parts_print(cfg, it.width, it.height)
     save_region_map(it.region_path, rm)
     return "face" if rm.face_cells else ("person" if rm.has_person else "none")

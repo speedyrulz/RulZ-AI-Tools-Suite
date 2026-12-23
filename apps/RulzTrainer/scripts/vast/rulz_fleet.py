@@ -710,6 +710,7 @@ class Fleet:
         self._events_lock = threading.Lock()
         self.snaps_file = self.home / "snapshots.json"
         self.runs_dir = self.home / "runs"
+        self._run_facts: dict[str, tuple] = {}  # run file name -> (its stamp, what runs() filters on); see _left_out
         self.ticker = None  # the open lock file while this object does the looking
         self.remotes: dict[str, object] = {}
         self.lanes: dict[tuple[str, str], Lane] = {}
@@ -1089,16 +1090,41 @@ class Fleet:
             self.save_run(rec)
             return rec
 
-    def runs(self, instance=None, state=None, job: str | None = None, group: str | None = None) -> list[dict]:
-        """Every run on record, newest first."""
+    def _run_stamp(self, path: Path):
+        """What tells one version of a run file from another (every write puts a new file in place). None: it cannot be
+        told, or it was written in the last 2 s, when a coarse clock could hide a second write."""
+        try:
+            st = path.stat()
+        except OSError:
+            return None
+        return (st.st_mtime_ns, st.st_size, st.st_ino) if time.time() - st.st_mtime > 2 else None
+
+    def runs(self, instance=None, state=None, job: str | None = None, group: str | None = None,
+             lost: bool = False) -> list[dict]:
+        """Every run on record, newest first. lost: only those lost while vast.ai meant their instance to run. A record
+        that does not match is not read again while its file is unchanged: a look asks this several times per instance,
+        and the history only grows."""
         out = []
+        filtered = instance is not None or state or lost
         for path in self.runs_dir.glob("*.json") if self.runs_dir.is_dir() else []:
+            stamp = self._run_stamp(path) if filtered else None  # (before the read: a file replaced meanwhile only
+            facts = self._run_facts.get(path.name) if stamp else None  # makes the next call read it again)
+            if facts and facts[0] == stamp:
+                _, its_instance, its_state, its_lost = facts
+                if (instance is not None and its_instance != str(instance)) or (state and its_state != state) \
+                        or (lost and not its_lost):
+                    continue
             rec = self._read_json(path)
             if not isinstance(rec, dict) or "key" not in rec:
                 continue
+            is_lost = bool(rec.get("lost_at")) and rec.get("lost_intended") == "running"
+            if stamp:
+                self._run_facts[path.name] = (stamp, str(rec.get("instance")), rec.get("state"), is_lost)
             if instance is not None and str(rec.get("instance")) != str(instance):
                 continue
             if state and rec.get("state") != state:
+                continue
+            if lost and not is_lost:
                 continue
             if job and not fnmatch.fnmatch(rec.get("job") or "", job):
                 continue
@@ -3208,7 +3234,7 @@ class Fleet:
 
     def auto_continue(self, snaps: dict) -> None:
         st = self.read()
-        for rec in self.runs():
+        for rec in self.runs(lost=True):
             iid = str(rec.get("instance"))
             inst, snap = st["instances"].get(iid) or {}, snaps.get(iid) or {}
             if (not rec.get("lost_at") or rec.get("lost_intended") != "running" or
