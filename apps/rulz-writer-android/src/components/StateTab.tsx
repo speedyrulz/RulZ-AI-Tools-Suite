@@ -1,5 +1,5 @@
 import { Check, Plus, RefreshCw, Trash2 } from 'lucide-react'
-import { useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import type { BibleEntry, StateFact, StateKind } from '@shared/novel'
 import type { WritingJob, WritingStateItem } from '@shared/phone'
@@ -25,10 +25,11 @@ export function StateTab() {
   const jobs = useProjectJobs(state?.folder).filter((j) => j.request.action === 'updateState')
   const [adding, setAdding] = useState(false)
   const [busy, setBusy] = useState(false)
+  // Kept between renders: a job that streams redraws this tab several times a second, and the facts are the same then.
+  const facts = useMemo(() => (state && sceneId && findScene(state.outline, sceneId) ? factsForScene(state, sceneId) : null), [state, sceneId])
   if (!state) return null
   const found = sceneId ? findScene(state.outline, sceneId) : null
-  if (!found) return <p className="px-6 py-10 text-center text-[14px] text-faint">Choose a scene on the Write page first.</p>
-  const facts = factsForScene(state, found.scene.id)
+  if (!found || !facts) return <p className="px-6 py-10 text-center text-[14px] text-faint">Choose a scene on the Write page first.</p>
   const running = jobs.some(isRunning)
   const problem = state.state.problem
 
@@ -68,7 +69,7 @@ export function StateTab() {
   )
 }
 
-function FactSection({ title, empty, facts, sceneId, canEnd }: { title: string; empty: string; facts: StateFact[]; sceneId: string; canEnd: boolean }) {
+const FactSection = memo(function FactSection({ title, empty, facts, sceneId, canEnd }: { title: string; empty: string; facts: StateFact[]; sceneId: string; canEnd: boolean }) {
   const bible = useProject((s) => s.state?.bible ?? NO_ENTRIES)
   const statePatch = useProject((s) => s.statePatch)
   return (
@@ -92,7 +93,7 @@ function FactSection({ title, empty, facts, sceneId, canEnd }: { title: string; 
       </ul>
     </section>
   )
-}
+})
 
 function itemText(item: WritingStateItem, bible: BibleEntry[]): string {
   if (item.op === 'add' && item.fact) {
