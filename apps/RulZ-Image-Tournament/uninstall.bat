@@ -5,14 +5,12 @@ set "APP=RulZ Image Tournament"
 
 rem The RULZ_* locations can be preset to match a custom install (used for testing).
 if not defined RULZ_INSTALL_DIR set "RULZ_INSTALL_DIR=%LOCALAPPDATA%\Programs\%APP%"
-if not defined RULZ_START_MENU call :known_folder Programs RULZ_START_MENU
-if not defined RULZ_DESKTOP call :known_folder Desktop RULZ_DESKTOP
-if not defined RULZ_SENDTO call :known_folder SendTo RULZ_SENDTO
+rem RULZ_START_MENU, RULZ_DESKTOP and RULZ_SENDTO are read by tools\shortcuts.ps1.
 if not defined RULZ_DATA_DIR set "RULZ_DATA_DIR=%APPDATA%\%APP%"
 
-del "%RULZ_START_MENU%\%APP%.lnk" 2>nul
-del "%RULZ_DESKTOP%\%APP%.lnk" 2>nul
-del "%RULZ_SENDTO%\%APP%.lnk" 2>nul
+set "LEFT="
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\shortcuts.ps1" -Do Remove <nul
+if errorlevel 1 set "LEFT=1"
 
 rem Delete only the files install.bat copied, then the folder if it's empty.
 del "%RULZ_INSTALL_DIR%\%APP%.exe" 2>nul
@@ -23,7 +21,11 @@ if exist "%RULZ_INSTALL_DIR%\%APP%.exe" (
     pause
     exit /b 1
 )
-echo Removed %APP% and its shortcuts.
+if defined LEFT (
+    echo Removed %APP%, but not every shortcut. Delete the ones that are left yourself.
+) else (
+    echo Removed %APP% and its shortcuts.
+)
 
 if exist "%RULZ_DATA_DIR%" (
     echo.
@@ -42,8 +44,4 @@ if /i "%WIPE%"=="y" (
     rmdir "%RULZ_DATA_DIR%" 2>nul
     echo Settings deleted.
 )
-exit /b 0
-
-:known_folder
-for /f "usebackq delims=" %%d in (`powershell -NoProfile -Command "[Environment]::GetFolderPath('%1')"`) do set "%2=%%d"
 exit /b 0
