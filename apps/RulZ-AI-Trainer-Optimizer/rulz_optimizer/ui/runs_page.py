@@ -3,6 +3,7 @@ flaws, flaws ticked from the images, proposed fixes and the exported next config
 
 from __future__ import annotations
 
+import logging
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -12,6 +13,8 @@ from nicegui import background_tasks, ui
 from .. import advisor, bridge, flawspot, marks, race, runs, settings, yourruns
 from . import common, theme
 from .common import AppState, Output
+
+log = logging.getLogger("rulz_optimizer")
 
 LIVE_SECONDS = 60  # how often the Live check re-reads a run that is not finished
 MAX_SETTING_ROWS = 40  # rows of "Settings that differ" shown before "and N more"
@@ -46,7 +49,7 @@ class LiveCheck:
     def __init__(self, run: Any, findings: list[Any], when: float | None, alive: Callable[[], bool],
                  reload: Callable[[], Any]) -> None:
         self.run, self.alive, self.busy, self.stopped = run, alive, False, False
-        with common.section("Live check", "monitor_heart"):
+        with common.section("Live check", "monitor_heart", view="overview"):
             self.box = ui.column().classes("w-full gap-1")
             self.draw(findings, when)
             common.secondary_button("Reload run", "refresh", reload, small=True)
@@ -240,7 +243,7 @@ def race_verdict_section(verdict: Any) -> None:
     (they always say it is one seed and name the second seed)."""
     with common.section("Race verdict", "compare_arrows",
                         f"The mean combined likeness of each row over the second half of the run (from step "
-                        f"{verdict.from_step:g}), against {verdict.reference}."):
+                        f"{verdict.from_step:g}), against {verdict.reference}.", view="overview"):
         with ui.element("table").classes("rz-set-table"):
             with ui.element("thead"), ui.element("tr"):
                 for head in ("Row", "Mean combined", "Gap to " + verdict.reference, "Verdict"):
@@ -498,7 +501,7 @@ class FlawSpotter:
 def lineage_section(info: tuple, knowledge: Any) -> None:
     """The "Did the fix work?" card. `info` comes from load_lineage (not None)."""
     kind, record = info[0], info[1]
-    with common.section("Did the fix work?", "compare_arrows"):
+    with common.section("Did the fix work?", "compare_arrows", view="overview"):
         if kind != "ok":
             text = (f"This config was made from {record.parent_job}, but that run folder was not found. "
                     "Add its folder under Find runs." if kind == "missing"
@@ -650,9 +653,62 @@ def build(state: AppState) -> None:
     cur: dict[str, Any] = {"proposals": [], "checks": [], "visual": set()}
     written: dict[str, tuple[int, int] | None] = {}  # the config files this page wrote: only these are replaced without asking
 
+    # ------------------------------------------------------------------ the new look's header and view tabs
+    head: dict[str, Any] = {"view": "overview"}  # the header's parts once built, and the view tab shown
+
+    def build_head() -> None:
+        from .new.frame import head as page_head, view_tabs
+        head["title"], head["line"], actions = page_head("Runs", "Pick a run to see how it trained.")
+        with actions:
+            reload_btn = common.secondary_button("Reload run", "refresh").classes("rz-run-only")
+            reload_btn.on_click(lambda: open_run(str(state.run.path)) if state.run is not None else None)
+            common.secondary_button("Find runs", "folder_open", open_find).classes("rz-run-only")
+        with ui.element("div").classes("rz-run-only"):
+            head["tabs"] = view_tabs([("overview", "Overview"), ("samples", "Samples"), ("fix", "Fix it")],
+                                     head["view"], show_view, "The run's views")
+        show_head()
+
+    def show_head() -> None:
+        from .new.frame import set_line
+        if not head.get("title") or head["title"].is_deleted:
+            return
+        run = state.run
+        if run is None:
+            head["title"].set_text("Runs")
+            set_line(head["line"], "Pick a run to see how it trained.")
+            return
+        head["title"].set_text(run.job or run.path.name)
+        mid = run.arch or run.config.get("model_arch")
+        age = ""
+        try:
+            age = runs.data_age_text(time.time() - run.path.stat().st_mtime)
+        except (OSError, AttributeError, TypeError, ValueError):
+            pass
+        set_line(head["line"], " · ".join(x for x in (
+            mid or "unknown model", "finished" if run.finished else "not finished (or still running)",
+            f"{len(run.probes)} probe points", age) if x))
+        samples_btn = head.get("tabs", {}).get("samples")
+        if samples_btn is not None:
+            samples_btn.set_visibility(bool(runs.sample_steps(run)))
+
+    def show_view(view: str) -> None:
+        head["view"] = view
+        detail_box.classes(remove="rz-show-overview rz-show-samples rz-show-fix", add=f"rz-show-{view}")
+
+    def open_find() -> None:
+        runs_root.classes(add="rz-find-open")
+        extra.run_method("focus")
+
+    def close_find() -> None:
+        runs_root.classes(remove="rz-find-open")
+
+    common.new_part(state, build_head)
+    state.on_escape.append(close_find)
+
     # ------------------------------------------------------------------ run list
     with common.section("Find runs", "folder_open",
-                        "Local output folders, pulled vast.ai runs and any extra folders you add."):
+                        "Local output folders, pulled vast.ai runs and any extra folders you add.") as find_card:
+        find_card.classes("rz-find")
         extra = ui.input(label="Another folder to search (a run folder or a folder of runs)") \
             .props("outlined dense clearable").classes("w-full max-w-3xl")
         with ui.row().classes("items-center gap-3"):
@@ -663,13 +719,19 @@ def build(state: AppState) -> None:
             .classes("w-full max-w-3xl")
         run_select.set_visibility(False)
         found_label = ui.label("").classes("text-xs rulz-muted")
+        common.new_part(state, lambda: common.secondary_button("Close", "close", close_find)
+                        .classes("rz-find-close"), "w-full")
 
     async def find() -> None:
         find_btn.disable()
         spinner.set_visibility(True)
         try:
             folders = extra.value or ""
-            paths = await common.io(lambda: runs.find_runs(common.run_roots(folders)))  # listing folders can be slow
+
+            def find_runs() -> list[Path]:  # listing folders can be slow (named: the running card shows it)
+                return runs.find_runs(common.run_roots(folders))
+
+            paths = await common.io(find_runs)
         except Exception as e:  # noqa: BLE001
             ui.notify(f"Search failed: {e}", type="negative")
             return
@@ -683,7 +745,10 @@ def build(state: AppState) -> None:
 
     find_btn.on_click(find)
 
-    detail_box = ui.column().classes("w-full gap-3")
+    detail_box = ui.column().classes("w-full gap-3 rz-run-detail rz-show-overview")
+    runs_root = ui.column().classes("rz-runs w-full gap-3")
+    find_card.move(runs_root)
+    detail_box.move(runs_root)
 
     # ------------------------------------------------------------------ one run
     opened = {"n": 0}  # the newest pick: a slower, older load must not render over it
@@ -696,6 +761,8 @@ def build(state: AppState) -> None:
         state.run, state.findings, state.proposals = None, [], []  # nothing of the previous run stays as the context
         cur.update(proposals=[], checks=[], visual=set())
         state.changed()
+        runs_root.classes(remove="rz-has-run")
+        show_head()
         if not path_text:
             return
         try:
@@ -734,9 +801,18 @@ def build(state: AppState) -> None:
                     common.banner(f"Could not read this run: {e}", "error", "info")
             return
         state.run, state.findings = run, findings
+        runs_root.classes(add="rz-has-run")
+        close_find()
+        show_head()
+        try:
+            from .new.frame import remember_run
+            remember_run(str(run.path))
+        except Exception:  # noqa: BLE001  (the rail's list is a convenience: the run is open anyway)
+            log.debug("could not remember the run", exc_info=True)
         state.changed()
 
     run_select.on_value_change(lambda e: open_run(e.value))
+    state.open_run = open_run
 
     def model_of(run: Any) -> str | None:
         return run.arch or run.config.get("model_arch")
@@ -811,7 +887,7 @@ def build(state: AppState) -> None:
         with common.section(run.job or run.path.name, "show_chart",
                             f"{mid or 'unknown model'} | {'finished' if run.finished else 'not finished (or still running)'}"
                             f" | {len(run.probes)} probe points | {len(run.checkpoints)} checkpoints"
-                            + (f" | {note}" if note else "")):
+                            + (f" | {note}" if note else ""), view="overview"):
             ui.label(str(run.path)).classes("text-xs rulz-muted rulz-mono")
             if mark_info is not None:
                 MarkControl(run, mark_info, lambda: opened["n"] == mine)
@@ -839,7 +915,7 @@ def build(state: AppState) -> None:
             verdict = race.race_verdict(run)
         except Exception as e:  # noqa: BLE001  (an odd race record: the rest of the page still works)
             verdict = None
-            ui.label(f"Could not read the race verdict: {e}").classes("text-xs rulz-muted")
+            ui.label(f"Could not read the race verdict: {e}").classes("text-xs rulz-muted rz-v-overview")
         if verdict is not None:
             race_verdict_section(verdict)
 
@@ -849,7 +925,7 @@ def build(state: AppState) -> None:
         best = runs.best_points(run)
         if any(best.values()):
             with common.section("Best checkpoints", "emoji_events",
-                                "By face, body and combined likeness (normalised scores where the run has them)."):
+                                "By face, body and combined likeness (normalised scores where the run has them).", view="overview"):
                 for name in ("face", "body", "combined"):
                     p = best.get(name)
                     if p is None:
@@ -886,7 +962,7 @@ def build(state: AppState) -> None:
                 return f"Step {s}" + (f" ({', '.join(tags)})" if tags else "") + f", {len(sample_groups[s])} images"
 
             with common.section("Samples", "collections",
-                                "Images the trainer rendered from your sample prompts while it trained. Pick a step."):
+                                "Images the trainer rendered from your sample prompts while it trained. Pick a step.", view="samples"):
                 picker = ui.select({s: sample_label(s) for s in steps}, value=steps[0], label="Step") \
                     .props("outlined dense").classes("w-96")
                 if best_step is not None and best_step not in sample_groups and best_step >= 0:
@@ -905,7 +981,7 @@ def build(state: AppState) -> None:
                 picker.on_value_change(lambda e: show_samples(e.value))
                 show_samples(steps[0])
 
-        with common.section("What the numbers show", "troubleshoot"):
+        with common.section("What the numbers show", "troubleshoot", view="fix"):
             if not findings:
                 ui.label("No problems detected from the numbers.").classes("text-sm rz-ok")
             for f in findings:
@@ -919,7 +995,7 @@ def build(state: AppState) -> None:
         if knowledge:
             visual = [s for s in knowledge.symptoms.values() if s.kind in ("visual", "both")]
         with common.section("What do you see in the images?", "image_search",
-                            "Tick the flaws you see in the probe or sample images; they add to the detected ones."):
+                            "Tick the flaws you see in the probe or sample images; they add to the detected ones.", view="fix"):
             if not visual:
                 ui.label("No visual flaw list: " + (kerr or "the knowledge base has none.")).classes("rulz-muted")
             flaw_boxes: dict[str, Any] = {}  # the ticks by flaw id: the AI's suggestions tick them
@@ -933,7 +1009,7 @@ def build(state: AppState) -> None:
                 FlawSpotter(run, knowledge, flaw_boxes, lambda: opened["n"] == mine)
             propose_btn = common.primary_button("Propose fixes", "build")
 
-        proposals_box = ui.column().classes("w-full gap-3")
+        proposals_box = ui.column().classes("w-full gap-3 rz-v-fix")
 
         def _toggle(sid: str, on: bool) -> None:
             (cur["visual"].add if on else cur["visual"].discard)(sid)
