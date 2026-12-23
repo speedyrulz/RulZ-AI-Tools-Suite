@@ -90,11 +90,21 @@ public class SharePlugin extends Plugin {
     }
 
     private void handle(Intent intent, boolean notify) {
-        if (intent == null || intent.getBooleanExtra(HANDLED, false)) return;
+        if (intent == null) return;
         String action = intent.getAction();
         if (!Intent.ACTION_SEND.equals(action) && !Intent.ACTION_SEND_MULTIPLE.equals(action)) return;
         // Reopened from the recent apps list: the same intent again, not a new share.
         if ((intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return;
+        try {
+            take(intent);
+        } catch (RuntimeException e) {
+            // Up to Android 12, reading any extra fails when the other app put in one of a class only it knows.
+            publish(errorItem("What was shared could not be read. Share it again, or copy it instead."));
+        }
+    }
+
+    private void take(Intent intent) {
+        if (intent.getBooleanExtra(HANDLED, false)) return;
         intent.putExtra(HANDLED, true);
 
         String type = intent.getType();
