@@ -123,6 +123,7 @@ class CropAll(QThread):
         self.find, self.crop, self.mode = find, crop, mode
         self._cancel = False
         self.release_after = False  # as in FindAll
+        self.masks: dict[int, Found] = {}  # id(item) -> what was found for the jobs that came without a mask
 
     def cancel(self):
         self._cancel = True
@@ -137,7 +138,8 @@ class CropAll(QThread):
             try:
                 data = imageio.read(it.path)  # once, for the picture, its color profile and camera details
                 if batch.crop_one(data, it.path.name, dst, self.find, self.crop, self.mode, cleanup,
-                                  it.shadow_edit(), found, lambda: self._cancel):
+                                  it.shadow_edit(), found, lambda: self._cancel,
+                                  lambda f, key=id(it): self.masks.__setitem__(key, f)):
                     saved += 1
                 else:
                     empty.append(it.path.name)
@@ -549,7 +551,9 @@ class AutoCropDialog(QDialog):
         if full:
             self._pix.move_to_end(id(it))
         else:
-            if isinstance(result, Found) and id(it) not in self._loading:  # its preview was let go
+            # Its preview was let go. One load at a time: moving quickly along the strip queued every picture
+            # passed, and the one on screen came last (_on_display goes on with it).
+            if isinstance(result, Found) and not self._loading:
                 self._loading.add(id(it))
                 self._pool.start(_DisplayLoad(it, self._emitter))
             if it.thumb is not None:
@@ -649,8 +653,9 @@ class AutoCropDialog(QDialog):
         self._loading.discard(id(it))
         if image is not None:
             self._keep_pix(it, QPixmap.fromImage(image))
-            if it is self._current():
-                self._show_current()
+        cur = self._current()
+        if (image is not None) if cur is it else (cur is not None and id(cur) not in self._pix):
+            self._show_current()  # with its preview now, or to load that of the picture moved to meanwhile
 
     def _on_found(self, it: ImageItem, result, image):
         if self._finder is None or self._finder.find != self._found_for:
@@ -716,11 +721,20 @@ class AutoCropDialog(QDialog):
 
         def finished(saved, empty, errors):
             worker.wait()  # see _finder_done
+            # Its signals hold this function, which holds the worker, this screen and every mask: none of them was
+            # freed before the app closed (127 KB a picture for each crop).
+            worker.deleteLater()
             if not self._open:  # the screen was closed meanwhile
                 return
             self._cropper = None
             self._update_buttons()
-            self._update_info()
+            # What was found is kept as Preview's is, so cropping again with another padding needs no new search;
+            # not when the user went on to other words after Cancel (their results must stay).
+            if self._found_for != f and self._finder is None and self.find_settings() == f:
+                self._found, self._found_for = {}, f
+            if self._found_for == f:
+                self._found.update(worker.masks)
+            self._show_current()
             dlg.reset()
             ai_jpeg.release()  # Best quality's model, if the clean-up used it
             msg = f"Saved {saved} of {len(jobs)} cropped picture(s) to\n{out_dir}"

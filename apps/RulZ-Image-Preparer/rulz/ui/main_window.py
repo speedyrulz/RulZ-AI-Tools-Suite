@@ -124,6 +124,8 @@ class RenderThumb(QRunnable):
             result = e
         self.thumb = None
         self.emitter.done.emit((self.it, self.key), result)
+        # PySide6 now and then never frees a job that ends quickly, and with it went the picture taken off the list
+        self.it = self.key = self.settings = self.shadow = self.emitter = None
 
 
 class CardDelegate(QStyledItemDelegate):
@@ -433,10 +435,10 @@ class MainWindow(QMainWindow):
     def _expand(paths):
         for raw in paths:
             p = Path(raw)
-            if p.is_dir():
-                yield from sorted(_images_in(p))
-            elif p.is_file() and imageio.is_image(p):
+            if imageio.is_image(p) and p.is_file():  # first, so the disk is asked once about a picture, not twice
                 yield p
+            elif p.is_dir():
+                yield from sorted(_images_in(p))
 
     # ---- Send to: pictures handed over by other RulZ apps -------------------------------------------------
     def start_receiving(self, interval_ms: int = 2000) -> bool:
@@ -535,7 +537,8 @@ class MainWindow(QMainWindow):
         out = []
         for u in e.mimeData().urls():
             p = u.toLocalFile()
-            if p and (Path(p).is_dir() or imageio.is_image(p)):
+            # the name first: asking the disk about each of thousands of dragged pictures held the window up
+            if p and (imageio.is_image(p) or Path(p).is_dir()):
                 out.append(p)
         return out
 
@@ -978,6 +981,7 @@ class MainWindow(QMainWindow):
                 QDesktopServices.openUrl(QUrl.fromLocalFile(str(out_dir)))
             if self._saver is saver:
                 self._saver = None
+            saver.deleteLater()  # its signals hold this function, which holds it: never freed, one more per save
 
         saver.finished_all.connect(finished)
         self._saver = saver

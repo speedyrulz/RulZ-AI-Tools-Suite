@@ -425,7 +425,7 @@ def lift_shadows(bgr: np.ndarray, edit: ShadowEdit, lighting: Lighting | None = 
     if lighting is None:
         lin = cv2.pow(result, GAMMA)
         lighting = _measure(lin)
-        lin = lin[box]
+        lin = lin[box].copy()  # a view would keep the whole picture's in memory through the lift
     else:
         lin = cv2.pow(result[box], GAMMA)  # pixel by pixel: the same as the whole picture's, cut to the box
     light, light_s, tint = lighting.light, lighting.light_s, lighting.tint
