@@ -70,6 +70,25 @@ static class Bench
         gs.Columns = 10;
         Say($"Render preview 400 tiles: {Ms(3, () => Renderer.Render(gs, many, 0.1, false, null, true)):0} ms");
 
+        // exported pixels, to compare before and after
+        var ls = new GridSettings { Columns = 3, ColLabels = new List<string> { "Left", "A column label far too long to fit over its tile, so it is cut", "R" }, RowLabels = new List<string> { "one", "", "row three" } };
+        var pic = Renderer.Render(ls.ForExport(7), files.Select(ImageLoader.ReadInfo).ToList(), 0.6, false, null);
+        var all = new byte[pic.PixelWidth * 4 * pic.PixelHeight]; pic.CopyPixels(all, pic.PixelWidth * 4, 0);
+        using (var sha = System.Security.Cryptography.SHA256.Create()) Say($"export {pic.PixelWidth}x{pic.PixelHeight} sha {BitConverter.ToString(sha.ComputeHash(all)).Replace("-", "").Substring(0, 24)}");
+
+        // is a saved picture's memory given back while the app sits idle?
+        long m0 = Priv();
+        Renderer.RunSta(() =>
+        {
+            using (var p = Renderer.Prepare(Path.Combine(dir, "mem.png")))
+                p.Complete(Renderer.Render(new GridSettings { Columns = 3 }, many.Take(9).ToList(), 5, false, null), false, 90, false);
+            return true;
+        }).Wait();
+        long Now() { var p = Process.GetCurrentProcess(); p.Refresh(); return p.PrivateMemorySize64; }
+        long m1 = Now(); System.Threading.Thread.Sleep(5000); long m2 = Now();
+        var gc = Stopwatch.StartNew(); GC.Collect(); GC.WaitForPendingFinalizers(); gc.Stop();
+        Say($"save memory over start: just after {(m1 - m0) >> 20} MB, idle 5 s {(m2 - m0) >> 20} MB, after one collection {(Now() - m0) >> 20} MB ({gc.ElapsedMilliseconds} ms)");
+
         foreach (bool look in new[] { false, true })
         {
             var w = new MainWindow(new Settings()) { WindowStartupLocation = WindowStartupLocation.Manual, Left = -30000, Top = 0, ShowActivated = false, ShowInTaskbar = false };
@@ -83,6 +102,8 @@ static class Bench
                 Call(w, "Rebuild"); Settle();
                 Say($"look {look} cols {cols}: Rebuild 400 {Ms(11, () => Call(w, "Rebuild")):0.0} ms; with layout+render {Ms(11, () => { Call(w, "Rebuild"); w.UpdateLayout(); Settle(); }):0.0} ms; UpdateInfo {Ms(11, () => Call(w, "UpdateInfo")):0.00} ms");
             }
+            int lab = 0; var box = Get<TextBox>(w, "colLabelsBox"); Get<GridSettings>(w, "S").Columns = 10; Call(w, "Rebuild"); Settle();
+            Say($"look {look}: column label key {Ms(11, () => { box.Text = "L" + lab++; Settle(); w.UpdateLayout(); Settle(); }):0.0} ms");
             Say($"look {look}: Theme.Apply {Ms(11, () => Theme.Apply(Theme.Current)):0.0} ms; with layout {Ms(11, () => { Theme.Apply(Theme.Current); Settle(); }):0.0} ms");
             if (look) w.SwitchLook(false);
             bool on = false;

@@ -122,6 +122,9 @@ namespace RulZImageGrid
         public static bool IsImage(string path) =>
             Extensions.Contains(System.IO.Path.GetExtension(path).ToLowerInvariant());
 
+        /// <summary>Reads one image for <see cref="ReadInfoMany"/>; a test swaps in a slow stand-in.</summary>
+        internal static Func<string, ImageItem> ReadOne = ReadInfo;
+
         static bool Rotated90(int o) => o >= 5 && o <= 8;
 
         /// <summary>
@@ -177,7 +180,7 @@ namespace RulZImageGrid
                     int i;
                     while ((i = Interlocked.Increment(ref next)) < files.Count)
                     {
-                        try { results[i] = ReadInfo(files[i]); }
+                        try { results[i] = ReadOne(files[i]); }
                         catch (Exception ex) { errors[i] = $"{System.IO.Path.GetFileName(files[i])}: {ex.Message}"; }
                         progress?.Invoke(Interlocked.Increment(ref done));
                     }

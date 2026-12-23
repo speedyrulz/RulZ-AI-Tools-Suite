@@ -182,6 +182,18 @@ static class ImageGridTests
         Check(fromThumbs.PixelWidth == fromDisk.PixelWidth && fromThumbs.PixelHeight == fromDisk.PixelHeight,
             "a preview drawn from the in-memory previews has the same size");
 
+        // An image no bigger than its in-memory preview is never read again for the preview, even where it is enlarged.
+        string small = Solid(Path.GetDirectoryName(files[0]), "small.png", 100, 100, Colors.Red);
+        string large = Solid(Path.GetDirectoryName(files[0]), "large.png", 400, 400, Colors.Green);
+        var two = new[] { small, large }.Select(ImageLoader.ReadInfo).ToList();
+        Solid(Path.GetDirectoryName(files[0]), "small.png", 100, 100, Colors.Blue); // shows whether the file is read again
+        var px = new byte[4];
+        Renderer.Render(new GridSettings { Columns = 2, Padding = 0, ShowColLabels = false, ShowRowLabels = false }, two, 1, false, null, useThumbs: true)
+            .CopyPixels(new Int32Rect(200, 200, 1, 1), px, 4, 0);
+        Check(px[2] == 255 && px[0] == 0, "an enlarged small image in the preview comes from memory, not from its file");
+        File.Delete(small);
+        File.Delete(large);
+
         var cts = new CancellationTokenSource();
         cts.Cancel();
         bool cancelled = false;
