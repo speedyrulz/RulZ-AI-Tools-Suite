@@ -1,6 +1,7 @@
 """Memory fixes: no spare full-size copies of a picture, large pictures not all decoded at once, a run's log values
-kept once, only the read parts of the trainer's run records kept, and freed picture memory given back on Linux. The
-results stay what they were: each is compared with the plain way it was made before."""
+kept once, only the read parts of the trainer's run records kept, closed pages let go, and freed picture memory given
+back on Linux. The results stay what they were: each is compared with the plain way it was made before."""
+import asyncio
 import io
 import json
 import sys
@@ -259,6 +260,29 @@ def test_the_helpers_answer_is_the_same_as_with_whole_records(tmp_path, monkeypa
     from rulz_optimizer import bridge
     monkeypatch.setattr(bridge, 'HELPER', whole)
     assert run_helper(inst) == (0, slim)
+
+
+# ------------------------------------------------------------------------------------------------- pages
+
+def test_a_closed_page_is_let_go(monkeypatch):
+    """Each page kept its state, with the run it had open, until the app was closed: a refresh added one more."""
+    pytest.importorskip('nicegui.testing.user_simulation')
+    from nicegui.testing.user_simulation import user_simulation
+    from rulz_optimizer.ui import common
+    monkeypatch.setattr(common, '_pages', {})
+    monkeypatch.setattr(common, 'get_trainer', lambda: None)
+    monkeypatch.setattr(runs, 'default_roots', lambda trainer: [])
+
+    async def visit():
+        async with user_simulation(root=common.build_main_page) as user:
+            for _ in range(2):
+                await user.open('/')
+                client = user.client
+                assert list(common._pages) == [client.id]
+                client.delete()
+                assert common._pages == {}
+            user.client = None
+    asyncio.run(visit())
 
 
 # ------------------------------------------------------------------------------------------------- Linux
