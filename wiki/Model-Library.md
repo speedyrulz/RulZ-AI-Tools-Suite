@@ -452,6 +452,10 @@ The app shows a message at the top of the page in these cases.
 
 ## Recent versions
 
+- **0.13.6:** Uses less memory, with the same results. In our test with 20,000 files the app's file list takes about 84 MB
+  instead of 230 MB, and about 100 MB instead of 285 MB at most while it is refreshed. **Hash all** and the check of old
+  PyTorch files (`.pt`, `.pth`, `.ckpt`) for unsafe code also need much less, and each open browser tab holds the list
+  once instead of twice.
 - **0.13.5:** Faster, with the same results. The app opens about one and a half seconds sooner in our test (its page no longer waits for the
   start scan, which now begins two seconds after the app is up). Scans of a big library, linking LoRAs to their training
   runs and hashing are faster: large files are read ahead while they are hashed. **Move to Holding** for many files from

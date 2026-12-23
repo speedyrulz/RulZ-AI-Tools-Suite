@@ -22,6 +22,7 @@ log = logging.getLogger(__name__)
 
 MAX_ERRORS = 30
 WSL_IDLE_TIMEOUT = 120.0  # the agent prints a heartbeat every 0.5 s: silence this long means it is gone
+QUEUE_FIELDS = ('key', 'side', 'real_path', 'size', 'is_link', 'error')  # what start() reads of a row
 LOCK_RETRIES = 5  # a finished hash is written again this many times when the index is locked or busy
 LOCK_RETRY_PAUSE = 2.0  # seconds between those tries
 WSL_STALL_TIMEOUT = 300.0  # the heartbeat comes even when read() is stuck: the bytes read must keep growing
@@ -109,10 +110,11 @@ class HashQueue:
         root_ids limits the "every file" case to the rows of those sources (the ones that are turned on); explicit
         keys are queued as given."""
         self._gate.set()
+        # only the fields used below are kept: a whole row carries the file's metadata, for every queued file
         if keys is None:
-            rows = [r for r in self.index.unhashed_files() if root_ids is None or r['root_id'] in root_ids]
+            rows = [r for r in self.index.unhashed_for_queue() if root_ids is None or r['root_id'] in root_ids]
         else:
-            rows = [r for r in (self.index.get(k) for k in keys) if r]
+            rows = [{f: r[f] for f in QUEUE_FIELDS if f in r} for r in (self.index.get(k) for k in keys) if r]
         # a broken link has no bytes to hash (its error says so already)
         rows = [r for r in rows if not (r.get('is_link') and not r.get('size') and r.get('error'))]
         added = 0

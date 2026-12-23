@@ -489,8 +489,8 @@ class LibraryTab:
         )
         rows = [_to_row(r) for r in records]
         if force or rows != self._drawn_rows:
-            self._drawn_rows = rows
             self._table.rows = rows
+            self._drawn_rows = self._table.rows  # NiceGUI keeps a copy: hold that one, not the rows twice
             self._table.update()
 
         totals = self.library.totals() or {}

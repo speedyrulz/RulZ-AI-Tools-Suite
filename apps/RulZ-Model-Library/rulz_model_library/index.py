@@ -4,12 +4,14 @@ WAL mode, one connection per thread (the scanner, the hash worker and the UI's h
 ever deleted here; model files are never touched."""
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
 import sqlite3
 import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 log = logging.getLogger(__name__)
@@ -95,6 +97,23 @@ HASH_MTIME_TOLERANCE = 1e-3
 USE_RETURNING = sqlite3.sqlite_version_info >= (3, 35, 0)  # UPDATE ... RETURNING
 
 
+def _parsed_key(raw):
+    """The key of a stored JSON text in Index._parsed: its digest, so the text itself is not held a second time. A BLOB
+    (a foreign database) has a key of its own; any other type stays itself (json.loads refuses it)."""
+    if isinstance(raw, str):
+        return hashlib.sha256(raw.encode('utf-8', 'surrogatepass')).digest()
+    if isinstance(raw, bytes):
+        return 'blob', hashlib.sha256(raw).digest()
+    return raw
+
+
+def _share_strings(meta: dict, share: dict) -> dict:
+    """meta with its keys and short text values taken from `share`: most files of a library repeat the same ones. Not
+    sys.intern: Python 3.12 never frees an interned string."""
+    return {share.setdefault(k, k): share.setdefault(v, v) if type(v) is str and len(v) <= 16 else v
+            for k, v in meta.items()}
+
+
 def same_stat(size_a, mtime_a, size_b, mtime_b) -> bool:
     if size_a is None or size_b is None or mtime_a is None or mtime_b is None:
         return False
@@ -119,7 +138,7 @@ class Index:
         self._lock = threading.Lock()
         self._revision = 0
         self._closed = False
-        self._parsed: dict = {}  # all_files(): JSON text -> its value, of the latest call
+        self._parsed: dict = {}  # all_files(): digest of a JSON text -> its value, of the latest call
         self.rebuilt: dict | None = None  # set when a damaged index was moved aside and a new one made
         self.replaced: dict | None = None  # set when a rebuild the user asked for was done at this open
         self.rebuild_failed = ''  # why a rebuild the user asked for was not done ('' = it was, or none was asked)
@@ -632,6 +651,7 @@ class Index:
         """Every row. The values of the JSON columns are shared between calls and rows (read only): the page reads all
         rows again after each change of the index, and nearly all of that text is what it was the last time."""
         before, now = self._parsed, {}
+        share: dict = {}  # strings the newly read metadata have in common
         out = []
         for row in self._conn().execute('SELECT * FROM files'):
             d = dict(row)
@@ -640,15 +660,18 @@ class Index:
                 if not raw:
                     d[c] = None
                     continue
-                value = now.get(raw, _UNREAD)
+                key = _parsed_key(raw)
+                value = now.get(key, _UNREAD)
                 if value is _UNREAD:
-                    value = before.get(raw, _UNREAD)
+                    value = before.get(key, _UNREAD)
                     if value is _UNREAD:
                         try:
                             value = json.loads(raw)
                         except ValueError:
                             value = None
-                    now[raw] = value
+                        if c == 'meta' and isinstance(value, dict):
+                            value = _share_strings(value, share)
+                    now[key] = value
                 d[c] = value
             if d.get('meta') is None:
                 d['meta'] = {}
@@ -661,7 +684,10 @@ class Index:
     def light_rows(self) -> list[dict]:
         """all_files() (same rows, same order) with only LIGHT_COLUMNS: without the headers' metadata, which is most of
         the index. For the jobs that go through every file and need no metadata."""
-        out = []
+        return list(self.iter_light_rows())
+
+    def iter_light_rows(self) -> Iterator[dict]:
+        """light_rows() one row at a time, for a job that keeps few of them. Read it to the end before writing."""
         for r in self._conn().execute('SELECT %s FROM files ORDER BY rowid' % ', '.join(LIGHT_COLUMNS)):
             d = dict(r)
             try:
@@ -669,13 +695,18 @@ class Index:
             except ValueError:
                 d['run'] = None
             d['is_link'], d['header_ok'] = bool(d['is_link']), bool(d['header_ok'])
-            out.append(d)
-        return out
+            yield d
+
+    _UNHASHED = "FROM files WHERE sha256 IS NULL OR sha256='' OR hash_state IN ('stale', 'error') ORDER BY rowid"
 
     def unhashed_files(self) -> list[dict]:
         """The rows without a current hash, in the order of all_files()."""
-        return [self._row(r) for r in self._conn().execute(
-            "SELECT * FROM files WHERE sha256 IS NULL OR sha256='' OR hash_state IN ('stale', 'error') ORDER BY rowid")]
+        return [self._row(r) for r in self._conn().execute('SELECT * ' + self._UNHASHED)]
+
+    def unhashed_for_queue(self) -> list[dict]:
+        """unhashed_files() (same rows, same order) with only what the hash queue reads: without the metadata."""
+        return [dict(r) for r in self._conn().execute(
+            'SELECT key, side, root_id, size, is_link, error, real_path ' + self._UNHASHED)]
 
     def get(self, key: str) -> dict | None:
         row = self._conn().execute('SELECT * FROM files WHERE key=?', (key,)).fetchone()

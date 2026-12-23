@@ -298,7 +298,9 @@ def test_all_files_reads_only_new_metadata_and_answers_the_same(tmp_path, monkey
     conn.execute("DELETE FROM files WHERE key='win:3'")
     conn.commit()
     assert {r['key']: r['meta'] for r in ix.all_files()}['win:1'] == {'title': 'new'}
-    assert loads == ['{"title": "new"}'] and '{"title": "M1"}' not in ix._parsed  # what is gone is forgotten
+    assert loads == ['{"title": "new"}']
+    assert hashlib.sha256(b'{"title": "M1"}').digest() not in ix._parsed  # what is gone is forgotten
+    assert hashlib.sha256(b'{"title": "new"}').digest() in ix._parsed
     ix.close()
 
 
