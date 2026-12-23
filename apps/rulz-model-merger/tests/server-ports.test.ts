@@ -1,6 +1,6 @@
 import net from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
-import { canBindLocally, findFreePort, isPortFree, scanForFreePort } from '../src/main/server/ports'
+import { canBindLocally, isPortFree, scanForFreePort } from '../src/main/server/ports'
 
 const servers: net.Server[] = []
 afterEach(() => {
@@ -52,7 +52,7 @@ describe('ports', () => {
   })
   it('skips 8188 when scanning', async () => {
     const always = async (): Promise<boolean> => true
-    expect(await findFreePort(8188, 5, always)).toBe(8189)
+    expect((await scanForFreePort(8188, 5, always)).port).toBe(8189)
   })
   it('finds no port and says why when every port is taken', async () => {
     const never = async (): Promise<boolean> => false
@@ -62,12 +62,12 @@ describe('ports', () => {
   })
   it('scans upward for the next free port', async () => {
     const p = await listen()
-    const found = await findFreePort(p, 10)
+    const found = (await scanForFreePort(p, 10)).port
     expect(found).not.toBeNull()
     expect(found).toBeGreaterThan(p)
   })
   it('returns null when the span is used up', async () => {
     const p = await listen()
-    expect(await findFreePort(p, 1)).toBeNull()
+    expect((await scanForFreePort(p, 1)).port).toBeNull()
   })
 })

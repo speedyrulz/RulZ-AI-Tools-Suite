@@ -127,7 +127,6 @@ describe('probe on Windows', () => {
       gpus: GPUS.map((g) => g.name),
       freeDiskBytes: 999999999999,
       freeRamBytes: 64 * 1024 ** 3,
-      systemdRun: false,
       problems: []
     })
     expect(p.warnings).toContain(MEMORY_GUARD_NOTE)
@@ -143,7 +142,7 @@ describe('probe on Windows', () => {
     const f = setup()
     const LPIPS_NOTE = 'The lpips package is not installed. Quantizing and measuring do not need it; Verify uses it for its LPIPS score. Install lpips adds it to a folder of this app.'
     // ComfyUI's Python has lpips, the app folder has not: the warning shows.
-    f.python = { code: 0, stdout: PROBE_OUT.replace('RULZ_LPIPS=\n', 'RULZ_LPIPS=0.1.4\n'), stderr: '' }
+    f.python = { code: 0, stdout: `${PROBE_OUT}RULZ_LPIPS=0.1.4\n`, stderr: '' }
     const none = await f.svc.probe()
     expect(none.lpips).toBeNull()
     expect(none.warnings).toContain(LPIPS_NOTE)

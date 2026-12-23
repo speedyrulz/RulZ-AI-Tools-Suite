@@ -20,6 +20,7 @@ import type {
   RecipeRecord
 } from '@shared/merge'
 import type { ComfyEventHandlers, HistoryEntry } from '../comfy/client'
+import { ObjectInfoCache } from '../comfy/objectInfoCache'
 import { parseCapabilities } from '../comfy/parse'
 import { BusyError, MaybeStartedError, TargetError } from '../queue/busy'
 import { readSafetensorsHeader, type SafetensorsHeader } from '../models/safetensors'
@@ -95,6 +96,8 @@ export interface MergeRunnerDeps {
   /** Wait between looks for the saved file after success. Default 500 ms, 6 looks. */
   findRetryMs?: number
   objectInfoTtlMs?: number
+  /** Shared with the other users of the node lists (default: a cache of its own). */
+  objectInfoCache?: ObjectInfoCache
 }
 
 /**
@@ -202,13 +205,12 @@ export class MergeRunner extends EventEmitter {
   private starting = false
   private closing = false
   private moving = new Set<string>()
-  private infoCache = new Map<string, { at: number; data: Record<string, unknown> }>()
-  /** Bumped by clearObjectInfoCache: a request that was already under way then does not refill the cache. */
-  private infoGen = 0
+  private readonly infoCache: ObjectInfoCache
   private seq = 0
 
   constructor(private readonly d: MergeRunnerDeps) {
     super()
+    this.infoCache = d.objectInfoCache ?? new ObjectInfoCache({ ttlMs: d.objectInfoTtlMs, now: () => this.now() })
   }
 
   private now(): number {
@@ -227,17 +229,10 @@ export class MergeRunner extends EventEmitter {
   /** Forget the cached node lists, for example after the app's own server was restarted (it may have other nodes now). */
   clearObjectInfoCache(): void {
     this.infoCache.clear()
-    this.infoGen++
   }
 
-  private async objectInfo(url: string, client: MergeClient, fresh = false): Promise<Record<string, unknown>> {
-    const ttl = this.d.objectInfoTtlMs ?? 60_000
-    const hit = this.infoCache.get(url)
-    if (!fresh && hit && this.now() - hit.at < ttl) return hit.data
-    const gen = this.infoGen
-    const data = await client.objectInfo()
-    if (gen === this.infoGen) this.infoCache.set(url, { at: this.now(), data })
-    return data
+  private objectInfo(url: string, client: MergeClient, fresh = false): Promise<Record<string, unknown>> {
+    return this.infoCache.get(url, client, fresh)
   }
 
   private emitJob(ctx: Ctx): void {
@@ -549,6 +544,8 @@ export class MergeRunner extends EventEmitter {
     ctx.ws = null
     ctx.logUnsub?.()
     ctx.logUnsub = null
+    // Only needed until the saved file is checked; the job stays in the list until the app closes.
+    ctx.aHeader = null
   }
 
   /** Server log text arrives in chunks that may split lines: complete lines are parsed, the rest waits for more. */

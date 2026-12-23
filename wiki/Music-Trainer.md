@@ -612,7 +612,7 @@ files are the same runs as full fine-tunes.
 
 ## Recent versions
 
-- **0.24.2:** **Quit really ends everything.** Quit in the tray icon menu now also ends a program that the app started
+- **0.24.3:** **Quit really ends everything.** Quit in the tray icon menu now also ends a program that the app started
   while it was shutting down. Before, such a program could stay running after the app was gone.
 - **0.24.1:** **Two fixes for runs sent to vast.ai.** When an upload of a changed dataset failed and the folder was put
   back as it was before **Retry**, the run was told to read a dataset that is not on the instance, or an older copy. It

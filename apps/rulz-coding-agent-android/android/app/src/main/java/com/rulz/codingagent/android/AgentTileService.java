@@ -25,7 +25,6 @@ public class AgentTileService extends TileService {
 
     /** Asks Android to call onStartListening again so the tile redraws. */
     static void refresh(Context context) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return;
         TileService.requestListeningState(context, new ComponentName(context, AgentTileService.class));
     }
 

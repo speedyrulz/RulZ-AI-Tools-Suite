@@ -1,8 +1,9 @@
 import { create } from 'zustand'
 import type { Computer } from '../lib/computers'
 import type { Observation } from '../lib/notifier'
+import { runningTask } from '../lib/projectState'
 import { link, type RemoteLink } from '../lib/remote'
-import { EMPTY_SUMMARY, Watcher, WatcherSet, type WatchSummary } from '../lib/watchers'
+import { Watcher, WatcherSet, type WatchSummary } from '../lib/watchers'
 import { useLink } from './link'
 import { useWorkspace } from './workspace'
 
@@ -69,7 +70,7 @@ useLink.subscribe((s, prev) => {
   if (s.device !== prev.device) for (const w of watchers.watchers.values()) w.setDevice(s.device)
   if (s.currentId !== prev.currentId && prev.currentId && s.computers.some((c) => c.id === prev.currentId)) {
     const ws = useWorkspace.getState()
-    const task = [...ws.tasks].reverse().find((t) => t.outcome === 'running')
+    const task = runningTask(ws.tasks)
     watchers.seed(
       prev.currentId,
       ws.project
@@ -115,9 +116,4 @@ export function watcherFor(id: string): Watcher | undefined {
 /** Every connection: the computer on screen's and each watcher's. Lifecycle hooks (app resume) go through here so no watcher misses one. */
 export function allLinks(): RemoteLink[] {
   return [link, ...[...watchers.watchers.values()].map((w) => w.link)]
-}
-
-/** A watched computer's summary, or an empty one. */
-export function summaryOf(id: string): WatchSummary {
-  return useWatchers.getState().summaries[id] ?? EMPTY_SUMMARY
 }

@@ -1,7 +1,7 @@
 // HTTP and WebSocket client for ComfyUI (checked against ComfyUI 0.46 server.py and execution.py).
 import { WebSocket } from 'ws'
-import type { GpuInfo, RunningServer, ServerCapabilities } from '@shared/types'
-import { matchGpuIndexes, normalizeServerUrl, parseCapabilities, parseSystemStats, type SystemStatsInfo } from './parse'
+import type { GpuInfo, RunningServer } from '@shared/types'
+import { matchGpuIndexes, normalizeServerUrl, parseSystemStats, type SystemStatsInfo } from './parse'
 
 export class ComfyError extends Error {
   status?: number
@@ -202,10 +202,6 @@ export class ComfyClient {
   /** GET /object_info (large; 60 s timeout). */
   async objectInfo(): Promise<Record<string, unknown>> {
     return rec(await this.getJson('/object_info', Math.max(this.timeoutMs, OBJECT_INFO_TIMEOUT_MS)))
-  }
-
-  async capabilities(): Promise<ServerCapabilities> {
-    return parseCapabilities(await this.objectInfo())
   }
 
   /** POST /prompt with `{prompt, client_id}` (plus `extra_data` when given, e.g. extra_pnginfo, and `prompt_id`, a UUID; an

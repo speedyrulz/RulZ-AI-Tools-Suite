@@ -489,8 +489,12 @@ def parse_srcset(srcset: str) -> list[tuple[str, float]]:
     return out
 
 
-def _is_svg(url: str) -> bool:
-    """A data:image/svg URL or a path ending .svg/.svgz. A malformed address (e.g. "http://[bad/x") is not."""
+def is_svg_url(url: str | None) -> bool:
+    """An SVG address (a data: URL or a path ending .svg/.svgz): vector images are never fetched, so they
+    must not count toward the image budget. .ico and .cur are not here: Pillow reads them. A malformed
+    address (e.g. "http://[bad/x") is not one."""
+    if not url:
+        return False
     if url[:15].lower() == "data:image/svg+":
         return True
     try:
@@ -506,7 +510,7 @@ def best_from_srcsets(srcsets: list[str]) -> str | None:
     best: tuple[str, tuple[bool, float]] | None = None
     for s in srcsets:
         for url, score in parse_srcset(s):
-            if _is_svg(url):
+            if is_svg_url(url):
                 continue
             rank = (url[:5].lower() != "data:", score)
             if best is None or rank > best[1]:

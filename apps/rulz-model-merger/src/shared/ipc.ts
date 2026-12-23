@@ -71,7 +71,6 @@ export interface IpcInvoke {
   /** The user agreed to share the queue of a server the app did not start, for this session. */
   'comfy:acceptSharedQueue': (url: string) => ConnectionStatus
   'comfy:capabilities': () => ServerCapabilities
-  'shell:openExternal': (url: string) => void
   /** Reads the source files' headers (own server) and checks they can be merged. Never loads weights. */
   'merge:inspect': (req: MergeInspectRequest) => MergeCheck
   /** Queues the merge on the current server. Rejects when the recipe is invalid or the queue was not accepted. */
@@ -167,7 +166,8 @@ export interface IpcInvoke {
    *  cancelled. */
   'quant:loadWorkflow': (path?: string) => QuantWorkflowInfo | null
   /** Checks a measurement before it starts: source, workflow, the files it loads, GPU and memory. Never loads weights. */
-  'quant:checkMeasure': (req: QuantMeasureRequest) => QuantMeasureCheck
+  /** `fresh` (the Check button): read the custom node packs now instead of using an answer of the last minute. */
+  'quant:checkMeasure': (req: QuantMeasureRequest, fresh?: boolean) => QuantMeasureCheck
   /** Starts a measurement. Rejects when a check blocks, a confirm code is missing, or any quantize run is going. */
   'quant:startMeasure': (req: QuantMeasureRequest) => QuantMeasureJob
   'quant:cancelMeasure': (jobId: string) => QuantMeasureJob

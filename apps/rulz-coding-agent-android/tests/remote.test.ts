@@ -185,7 +185,7 @@ describe('RemoteLink', () => {
     link.connect(computer, 'Pixel')
     last().welcome()
     await vi.advanceTimersByTimeAsync(40_000)
-    expect(last().sent.at(-1)).toMatchObject({ channel: 'server:status' })
+    expect(last().sent.at(-1)).toMatchObject({ channel: 'app:info' })
     await vi.advanceTimersByTimeAsync(10_000)
     expect(FakeSocket.all).toHaveLength(2)
     expect(link.state.kind).toBe('connecting')

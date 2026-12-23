@@ -134,12 +134,24 @@ function Assert-ReusableServer([string]$url, [int]$port) {
     }
 }
 
+# When the app already answers on its port: says so, opens it, and the caller has nothing more to do.
+function Test-AppRunning([string]$appUrl) {
+    if (-not (Test-Url "${appUrl}api/health")) { return $false }
+    Write-Host "The app is already running on port $Port."
+    if (-not $NoBrowser) { Start-Process $appUrl }
+    return $true
+}
+
 # Child programs run without a window of their own: in tray mode this script has no console to share, and a
 # child that made one would show a console window.
 $childWindow = if ($Hidden) { @{ NoNewWindow = $true } } else { @{ WindowStyle = "Hidden" } }
 
 $started = @()
+$appUrl = "http://127.0.0.1:$Port/"
 try {
+    # Before a model is loaded for nothing. (Under the tray icon, the tray has just looked.)
+    if (-not $Hidden -and (Test-AppRunning $appUrl)) { return }
+
     # The app's own environment (made by the RulZ AI Tools Suite launcher) when there is one, else Python on PATH.
     $python = Join-Path $root ".venv\Scripts\python.exe"
     if (-not (Test-Path $python)) {
@@ -192,12 +204,7 @@ try {
     Write-Host " ready on GPU $(($ready | ForEach-Object { $_.Gpu }) -join ' and ')."
 
     # ---- 2. crawler app --------------------------------------------------------------------
-    $appUrl = "http://127.0.0.1:$Port/"
-    if (Test-Url "${appUrl}api/health") {
-        Write-Host "The app is already running on port $Port."
-        if (-not $NoBrowser) { Start-Process $appUrl }
-        return
-    }
+    if (Test-AppRunning $appUrl) { return }  # started by someone else while the model loaded
     $appLog = Join-Path $logDir "crawler-app.log"
     Write-Host "Starting the app (log: $appLog)" -NoNewline
     $env:LLAMA_URLS = ($ready | ForEach-Object { $_.Url }) -join ","

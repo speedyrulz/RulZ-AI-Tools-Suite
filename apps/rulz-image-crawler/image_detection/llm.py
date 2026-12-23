@@ -6,7 +6,7 @@ import json
 import logging
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import PurePath
 from typing import Any, Sequence
 
@@ -59,11 +59,6 @@ class Stats:
     calls: int = 0
     retries: int = 0
     failures: int = 0
-    by_reason: dict[str, int] = field(default_factory=dict)
-
-    def note_retry(self, reason: str) -> None:
-        self.retries += 1
-        self.by_reason[reason] = self.by_reason.get(reason, 0) + 1
 
 
 _FENCE_RE = re.compile(r"```(?:json)?", re.IGNORECASE)
@@ -269,7 +264,7 @@ class LlamaClient:
         if reason is None:
             return self._scored(content, logprobs, tag_ids)
 
-        self.stats.note_retry(reason)
+        self.stats.retries += 1
         log.warning("classify retry (%s) image=%s tags=%s output=%r", reason, image.sha256[:12], tag_ids, content[:200])
         retry_tokens = max_tokens * 2 if reason == "truncated" else max_tokens
         self.stats.calls += 1
@@ -384,7 +379,7 @@ class LlamaClient:
             if (text and not fragment) or is_refusal(content):  # a refusal at temperature 0 would be the same again
                 return text
             if attempt == 0:
-                self.stats.note_retry("cut-off caption" if text else "empty caption")
+                self.stats.retries += 1
                 max_tokens *= 2
         return text  # after the retry: the best there is (a fragment, or "")
 
@@ -400,11 +395,10 @@ class LlamaClient:
                 return box
             # Only a cut-off answer is worth asking again (with more room): the same request at temperature 0
             # gives the same answer.
-            if attempt == 0 and finish == "length":
-                self.stats.note_retry("no box")
-                max_tokens *= 2
-                continue
-            return None
+            if attempt == 1 or finish != "length":
+                break
+            self.stats.retries += 1
+            max_tokens *= 2
         return None
 
     # ---- server info -----------------------------------------------------------------

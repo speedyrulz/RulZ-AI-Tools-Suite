@@ -41,7 +41,9 @@ from PIL import Image, ImageOps
 from pydantic import BaseModel, Field, StrictBool, ValidationError
 
 from .config import REPO_ROOT, AppSettings
-from .storage import RUN_FOLDER_RE, RunStorage, contained, is_visible, json_bytes, run_tags
+from .storage import (
+    _RESERVED, RUN_FOLDER_RE, RunStorage, _unlink_quietly, contained, is_visible, json_bytes, replace_retrying, run_tags,
+)
 
 log = logging.getLogger("crawler_app.dataset_export")
 
@@ -58,7 +60,6 @@ _NOT_TRAINABLE = {".gif", ".heic", ".heif"}
 
 # 2.. = a rotation or flip EXIF asks for (1 or none = upright)
 _ORIENTATION = 0x0112
-_RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
 
 
 # ---- options -------------------------------------------------------------------------------------------
@@ -123,18 +124,11 @@ def save_settings(path: Path, value: SavedSettings) -> None:
     with _SETTINGS_LOCK:  # two saves at once would share the .part file
         tmp = path.with_name(path.name + ".part")
         tmp.write_bytes(json_bytes(value.model_dump(), indent=2))
-        for attempt in range(10):
-            try:
-                os.replace(tmp, path)
-                return
-            except PermissionError:
-                if attempt == 9:
-                    try:
-                        tmp.unlink()
-                    except OSError:
-                        pass
-                    raise
-                time.sleep(0.05)
+        try:
+            replace_retrying(tmp, path)
+        except PermissionError:
+            _unlink_quietly(tmp)
+            raise
 
 
 # ---- which pictures, and where they go -----------------------------------------------------------------
@@ -493,7 +487,7 @@ async def _export_one(job: Job, item: Item, svc: Any) -> None:
         if min(w, h) < opts.min_side:
             job.skipped["small"] += 1
             return
-        image = ImageInput(id=item.stem, data=data)
+        image = ImageInput(id=item.stem, data=data, shared={})  # prepared once for the caption and the box
         caption = await svc.caption(image, job.prompt)
         if not caption:
             job.skipped["refused"] += 1  # the model refused, or said nothing: no caption, so no picture either
@@ -605,19 +599,19 @@ def register_export_routes(app: Any, settings: AppSettings) -> None:
 
     app.router.lifespan_context = lifespan
 
-    async def _select(name: str, min_confidence: float, tag: str | None) -> list[Item]:
-        def work() -> list[Item]:
-            st = load_run(settings.output_dir, name)
-            if tag is not None and (not TAG_ID_RE.fullmatch(tag) or tag not in st.tag_ids()):
-                raise HTTPException(422, "that search has no description with this tag name")
-            return select_items(st, min_confidence, tag)
-
-        return await asyncio.to_thread(work)
+    def _load(name: str, tag: str | None) -> RunStorage:
+        st = load_run(settings.output_dir, name)
+        if tag is not None and (not TAG_ID_RE.fullmatch(tag) or tag not in st.tag_ids()):
+            raise HTTPException(422, "that search has no description with this tag name")
+        return st
 
     @app.post("/api/export/estimate")
     async def export_estimate(body: ExportEstimateIn):
-        items = await _select(body.run, body.min_confidence, body.tag)
-        return {"total": len(items), "estimate_s": estimate_seconds(len(items), body.crop_square)}
+        # As many as export_start's select_items gives, without looking up every file on disk.
+        total = await asyncio.to_thread(
+            lambda: len(shown_matches(_load(body.run, body.tag), body.min_confidence, body.tag))
+        )
+        return {"total": total, "estimate_s": estimate_seconds(total, body.crop_square)}
 
     @app.post("/api/history/{name}/export-dataset")
     async def export_start(name: str, body: ExportStartIn, request: Request):
@@ -627,7 +621,9 @@ def register_export_routes(app: Any, settings: AppSettings) -> None:
             raise HTTPException(409, "An export is already running.")
         state["starting"] = True
         try:
-            items = await _select(name, body.min_confidence, body.tag)
+            items = await asyncio.to_thread(
+                lambda: select_items(_load(name, body.tag), body.min_confidence, body.tag)
+            )
             if not items:
                 raise HTTPException(422, "No pictures match that confidence and description.")
             target = await asyncio.to_thread(prepare_target, body.target, forbidden)

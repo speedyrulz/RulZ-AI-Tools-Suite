@@ -704,13 +704,13 @@ export function ModelSettings({ model }: { model: string }) {
   const { modes } = useModelModes()
   // "Settings for" exists only with a computer and a RulZ LLM Suite that have modes. It opens on Coding when
   // the model has load settings of its own for it, so an edit always changes what is used.
-  const [mode, setMode] = useState<AgentMode | 'all'>('all')
-  const opened = useRef('')
-  useEffect(() => {
-    if (!modes || opened.current === model) return
-    opened.current = model
+  // Chosen while rendering, not in an effect: Loading would first ask for the settings of the other choice.
+  const [mode, setMode] = useState<AgentMode | 'all'>(() => openingSettingsFor(modes))
+  const [opened, setOpened] = useState(modes ? model : '')
+  if (modes && opened !== model) {
+    setOpened(model)
     setMode(openingSettingsFor(modes))
-  }, [model, modes])
+  }
   const shownMode: AgentMode | undefined = modes && mode !== 'all' ? mode : undefined
 
   return (

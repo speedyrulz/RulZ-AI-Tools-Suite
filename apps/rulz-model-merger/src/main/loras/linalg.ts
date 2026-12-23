@@ -344,14 +344,21 @@ function balanceComponents(up: Float64Array, down: Float64Array, out: number, in
   return { up: bu, down: bd }
 }
 
+interface ThinQR {
+  /** Q as its k Householder reflectors I - betas[j] v v^t; vs[j] starts at row j. A beta of 0 is no reflection. See applyQ. */
+  vs: Float64Array[]
+  betas: Float64Array
+  /** k x n upper triangular, row-major (r[i * n + c]). */
+  r: Float64Array
+  k: number
+}
+
 interface Decomposition {
-  /** Orthonormal basis of up's columns: ku vectors of length out (qu[t * out + o]), ku = min(out, rank). */
-  qu: Float64Array
-  ku: number
-  /** Orthonormal basis of down's rows: kd vectors of length inFlat (qd[t * inFlat + j]), kd = min(inFlat, rank). */
-  qd: Float64Array
-  kd: number
-  /** SVD of the core K = Ru Rd^t (ku x kd): u is ku x q, vt is q x kd, s has q = min(ku, kd) values, descending. */
+  /** QR of up; its Q (out x k, k = min(out, rank)) is an orthonormal basis of up's columns. */
+  qru: ThinQR
+  /** QR of down^t; its Q (inFlat x k, k = min(inFlat, rank)) is an orthonormal basis of down's rows. */
+  qrd: ThinQR
+  /** SVD of the core K = Ru Rd^t (ku x kd, the k of each QR): u is ku x q, vt is q x kd, s has q = min(ku, kd) values, descending. */
   svd: { u: Float64Array; s: Float64Array; vt: Float64Array }
   /** Singular values of the layer's change above the numeric floor. */
   numRank: number
@@ -359,10 +366,10 @@ interface Decomposition {
 
 /**
  * Thin Householder QR of an m x n matrix given by its columns (cols[c * m + i] = A[i][c], so every step walks contiguous
- * memory): A = Q R with Q m x k (orthonormal), R k x n upper triangular, k = min(m, n). Q comes back as k columns
- * (q[c * m + i]), R row-major (r[i * n + c]). Exact to rounding, with no squaring of the condition number.
+ * memory): A = Q R with Q m x k (orthonormal), R k x n upper triangular, k = min(m, n). Q is not formed: it
+ * comes back as its reflectors. Exact to rounding, with no squaring of the condition number.
  */
-function thinQR(cols: Float64Array, m: number, n: number): { q: Float64Array; r: Float64Array; k: number } {
+function thinQR(cols: Float64Array, m: number, n: number): ThinQR {
   const k = Math.min(m, n)
   const w = Float64Array.from(cols)
   const vs: Float64Array[] = []
@@ -390,22 +397,25 @@ function thinQR(cols: Float64Array, m: number, n: number): { q: Float64Array; r:
   }
   const r = new Float64Array(k * n)
   for (let c = 0; c < n; c++) for (let i = 0; i <= Math.min(c, k - 1); i++) r[i * n + c] = w[c * m + i]
-  // Q = H0 H1 ... H(k-1) applied to the first k columns of the identity, last reflector first (reflector j only
-  // changes columns c >= j: the others are still zero in the rows it touches).
-  const q = new Float64Array(k * m)
-  for (let c = 0; c < k; c++) q[c * m + c] = 1
-  for (let j = k - 1; j >= 0; j--) {
+  return { vs, betas, r, k }
+}
+
+/**
+ * Q @ X in place, for `cols` columns of length m that are zero below row k (x[c * m + i]). Q = H0 H1 ... H(k-1), so the
+ * last reflector goes first. Applying the reflectors is about half the work of forming Q and multiplying by it.
+ */
+function applyQ({ vs, betas }: ThinQR, x: Float64Array, m: number, cols: number): void {
+  for (let j = vs.length - 1; j >= 0; j--) {
     if (betas[j] === 0) continue
     const v = vs[j]
-    for (let c = j; c < k; c++) {
+    for (let c = 0; c < cols; c++) {
       const base = c * m + j
       let dot = 0
-      for (let i = 0; i < v.length; i++) dot += v[i] * q[base + i]
+      for (let i = 0; i < v.length; i++) dot += v[i] * x[base + i]
       const f = betas[j] * dot
-      if (f !== 0) for (let i = 0; i < v.length; i++) q[base + i] -= f * v[i]
+      if (f !== 0) for (let i = 0; i < v.length; i++) x[base + i] -= f * v[i]
     }
   }
-  return { q, r, k }
 }
 
 /**
@@ -441,7 +451,7 @@ function decomposeLayer(up: Float64Array, down: Float64Array, out: number, inFla
   let numRank = q
   while (numRank > 0 && svd.s[numRank - 1] <= floor) numRank--
   if (numRank === 0) return null
-  return { qu: qru.q, ku, qd: qrd.q, kd, svd, numRank }
+  return { qru, qrd, svd, numRank }
 }
 
 /** Share of the energy (sum of squared singular values) kept by the first k of the numRank values; 1 when all are kept. */
@@ -496,29 +506,22 @@ export function shrinkLayer(
   const dec = decomposeLayer(bal.up, bal.down, out, inFlat, rank)
   // A zero layer: keep a single zero term so the file still has a valid rank.
   if (!dec) return { up: new Float64Array(out), down: new Float64Array(inFlat), k: 1, energyKept: 1 }
-  const { qu, ku, qd, kd, svd, numRank } = dec
+  const { qru, qrd, svd, numRank } = dec
+  const { k: ku } = qru
+  const { k: kd } = qrd
   const q = svd.s.length
   const kk = Math.min(k, numRank)
   const energyKept = energyShare(svd.s, numRank, k)
   const root = new Float64Array(kk)
   for (let c = 0; c < kk; c++) root[c] = Math.sqrt(svd.s[c])
-  // up' = Qu Uk[:, :kk] diag(sqrt S)  (out x kk)
-  const newUp = new Float64Array(out * kk)
-  for (let o = 0; o < out; o++) {
-    for (let t = 0; t < ku; t++) {
-      const x = qu[t * out + o]
-      if (x === 0) continue
-      for (let c = 0; c < kk; c++) newUp[o * kk + c] += x * svd.u[t * q + c] * root[c]
-    }
-  }
+  // up' = Qu Uk[:, :kk] diag(sqrt S)  (out x kk), worked out column by column
+  const upCols = new Float64Array(kk * out)
+  for (let c = 0; c < kk; c++) for (let t = 0; t < ku; t++) upCols[c * out + t] = svd.u[t * q + c] * root[c]
+  applyQ(qru, upCols, out, kk)
+  const newUp = transpose(upCols, kk, out)
   // down' = diag(sqrt S) (Qd Vk[:, :kk])^t  (kk x inFlat); vt row c is column c of Vk
   const newDown = new Float64Array(kk * inFlat)
-  for (let j = 0; j < inFlat; j++) {
-    for (let t = 0; t < kd; t++) {
-      const x = qd[t * inFlat + j]
-      if (x === 0) continue
-      for (let c = 0; c < kk; c++) newDown[c * inFlat + j] += x * svd.vt[c * kd + t] * root[c]
-    }
-  }
+  for (let c = 0; c < kk; c++) for (let t = 0; t < kd; t++) newDown[c * inFlat + t] = svd.vt[c * kd + t] * root[c]
+  applyQ(qrd, newDown, inFlat, kk)
   return { up: newUp, down: newDown, k: kk, energyKept }
 }

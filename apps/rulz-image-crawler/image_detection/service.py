@@ -6,7 +6,7 @@ import asyncio
 import hashlib
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Sequence, TypeVar
 
 import httpx
@@ -59,6 +59,9 @@ class ImageInput:
     mime: str | None = None  # informational; the decoder sniffs the real format
     data: bytes | None = None  # raw bytes, for in-process callers (skips the base64 round trip)
     sha256: str | None = None  # SHA-256 hex of `data` if the caller already has it (saves hashing it again)
+    # A dict the caller makes for one picture it sends in several calls (one per description, a caption and a box):
+    # the prepared picture is kept in it, so the picture is decoded and re-encoded once. It lives as long as the input.
+    shared: dict[Any, Any] | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -165,7 +168,6 @@ class DetectionService:
         self._fetch = fetch_client or httpx.AsyncClient()
         self._owns_fetch = fetch_client is None
         self._fetch_slots = asyncio.Semaphore(self.s.fetch_concurrency)
-        self._busy = 0
 
     async def aclose(self) -> None:
         for c in self.llamas:
@@ -248,8 +250,20 @@ class DetectionService:
         here: the caller (the training export) has its own."""
         if isinstance(image, PreparedImage):
             return image
-        data = await self._raw(image)
-        return await asyncio.to_thread(prepare_image, data, self.s.max_edge, 1, self.s.jpeg_quality)
+        return await self._prepare(image, await self._raw(image), 1)
+
+    async def _prepare(self, img: ImageInput, data: bytes, min_short_edge: int) -> PreparedImage:
+        """prepare_image in a worker thread; once per picture and settings when the input has a `shared` dict. Every
+        call of that input gets the result, or the same error."""
+        args = (self.s.max_edge, min_short_edge, self.s.jpeg_quality)
+        if img.shared is None:
+            return await asyncio.to_thread(prepare_image, data, *args)
+        task = img.shared.get(args)
+        if task is None:
+            task = img.shared[args] = asyncio.create_task(asyncio.to_thread(prepare_image, data, *args))
+            # Looked at here too: with every caller cancelled, asyncio would warn about an error nobody retrieved.
+            task.add_done_callback(lambda t: t.cancelled() or t.exception())
+        return await asyncio.shield(task)  # shield: one call being cancelled must not take it from the others
 
     async def caption(self, image: ImageInput | PreparedImage, prompt: str) -> str:
         """A caption for one picture (the training export): one model call through the same slot gate as
@@ -317,9 +331,10 @@ class DetectionService:
     # ---- internals -------------------------------------------------------------------
 
     async def _model_id(self) -> str:
-        """All servers run the same model; ask the first one that answers."""
+        """All servers run the same model; ask the first one that answers. Those whose id is known go first (else in
+        order), so a stalled first server doesn't hold up every call until its request times out."""
         err: ModelServerDown | None = None
-        for c in self.llamas:
+        for c in sorted(self.llamas, key=lambda c: not c._model_id):
             try:
                 return await c.model_id()
             except ModelServerDown as e:
@@ -372,11 +387,7 @@ class DetectionService:
             except Exception:  # noqa: BLE001 - a good answer is never thrown away (or the server marked down) for this
                 return out, None
 
-        self._busy += 1
-        try:
-            (results, missing), answered_by = await self.pool.call(call)
-        finally:
-            self._busy -= 1
+        (results, missing), answered_by = await self.pool.call(call)
         # The servers may run different models (one was already running on its port when the app
         # started), so the verdicts are stored under the model that gave them, not under the first
         # server's. Lookups still use the first server's id: a miss only costs a call, never a wrong answer.
@@ -420,9 +431,7 @@ class DetectionService:
         known, hits = self._known_results(raw_hash, hashes, model_id)
         if known is None or len(hits) < len(set(hashes.values())):
             try:
-                prepared = await asyncio.to_thread(
-                    prepare_image, data, self.s.max_edge, self.s.min_short_edge, self.s.jpeg_quality
-                )
+                prepared = await self._prepare(img, data, self.s.min_short_edge)
             except ImageTooSmall as e:
                 return {"status": "skipped", "cached": False, "message": str(e)}
             except ImageError as e:

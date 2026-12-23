@@ -18,9 +18,9 @@ def ask_note(parent, what, title="Ignore this machine"):
     edit = dlg.findChild(QLineEdit)
     if edit is not None:
         edit.setMaxLength(vast_ignore.NOTE_MAX)
-    if not dlg.exec():
-        return None
-    return dlg.textValue().strip()
+    note = dlg.textValue().strip() if dlg.exec() else None
+    dlg.deleteLater()
+    return note
 
 
 def ignore_machine(parent, machine_id, what, gpu="", host_id=None, note=None):

@@ -5,7 +5,6 @@ import { buildMeasureRequest, checkKey, defaultMeasureForm, measureInputsReason,
 import {
   bucketUploadError,
   capConfirmLabel,
-  capTickAfterOptionChange,
   confirmedCapAfterTick,
   currentOfferError,
   defaultSizeTag,
@@ -14,13 +13,11 @@ import {
   keysStorageReason,
   priceState,
   remoteSourceError,
-  rentalDecisionKey,
   rentalEndNotice,
   spendSoFarText,
   uploadStatus,
   vastGateReason,
   vastInputsReason,
-  vastStartReason,
   type VastGate
 } from '../src/renderer/src/lib/quantVast'
 
@@ -62,21 +59,11 @@ describe('remote source validation', () => {
 })
 
 describe('cap tick', () => {
-  it('stores the cap at the tick and clears it when the cap or a rental option changes', () => {
-    const form = vastForm()
-    const key = rentalDecisionKey(form)
-    const gpu = rentalDecisionKey({ ...form, vast: { ...form.vast, gpuNames: ['RTX 4090'] } })
-    const cap = rentalDecisionKey({ ...form, vast: { ...form.vast, maxTotalUsd: 4 } })
-    const local = rentalDecisionKey(defaultMeasureForm())
+  // That a changed cap or rental option clears the tick is a rule of the store: audit-2026-12-23-speed-ui.test.ts.
+  it('stores the cap at the tick', () => {
     expect(confirmedCapAfterTick(true, 3)).toBe(3)
     expect(confirmedCapAfterTick(false, 3)).toBeNull()
     expect(confirmedCapAfterTick(true, 0)).toBeNull()
-    expect(capTickAfterOptionChange(3, key, key, 3)).toBe(3)
-    expect(capTickAfterOptionChange(3, key, gpu, 3)).toBeNull()
-    expect(capTickAfterOptionChange(3, key, cap, 4)).toBeNull()
-    expect(capTickAfterOptionChange(3, key, key, 4)).toBeNull()
-    expect(local).toBe('local')
-    expect(rentalDecisionKey({ ...defaultMeasureForm(), vast: { ...form.vast, maxTotalUsd: 9 } })).toBe('local')
   })
 
   it('the confirm sentence names the cap, and the token sentence only when tokens are sent', () => {
@@ -91,10 +78,8 @@ describe('vast start reasons', () => {
     encryptionAvailable: true,
     vastKey: true,
     hfToken: true,
-    civitaiToken: true,
     sshKey: true,
     needsHf: false,
-    needsCivitai: false,
     price: 'ready',
     priceError: null,
     capConfirmed: true
@@ -109,13 +94,10 @@ describe('vast start reasons', () => {
     expect(vastGateReason({ ...open, vastKey: false })).toBe('Set the vast.ai API key in Settings.')
     expect(vastGateReason({ ...open, sshKey: false })).toBe('Create the app SSH key in Settings.')
     expect(vastGateReason({ ...open, needsHf: true, hfToken: false })).toBe('Set the Hugging Face token in Settings.')
-    expect(vastGateReason({ ...open, needsCivitai: true, civitaiToken: false })).toBeNull()
     expect(vastGateReason({ ...open, price: 'checking' })).toBe('The price check is running.')
     expect(vastGateReason({ ...open, price: 'failed', priceError: 'no offer' })).toBe('The price check failed: no offer')
     expect(vastGateReason({ ...open, price: 'missing' })).toBe('Check the price for these options.')
     expect(vastGateReason({ ...open, capConfirmed: false })).toBe('Tick the box to confirm the spend cap.')
-    expect(vastStartReason('Add at least one GPU name.', open)).toBe('Add at least one GPU name.')
-    expect(vastStartReason(null, { ...open, capConfirmed: false })).toContain('Tick')
   })
 
   it('treats an offer as ready only for the request it was checked against', () => {

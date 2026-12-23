@@ -22,7 +22,6 @@ from dataclasses import dataclass, field
 
 from PIL import Image, ImageOps
 
-MODES = ("off", "strict", "loose")
 MAX_DISTANCE = {"strict": 4, "loose": 8}
 ASPECT_TOLERANCE = 0.02  # aspect ratios differing by more than 2% are different pictures
 MIN_BITS, MAX_BITS = 8, 56  # outside this the hash is near-flat: treated as unique

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QLabel,
-                               QLineEdit, QMessageBox, QProgressBar, QPushButton, QRadioButton, QSpinBox,
+                               QLineEdit, QProgressBar, QPushButton, QRadioButton, QSpinBox,
                                QTableWidget, QTableWidgetItem, QVBoxLayout)
 
 from . import export, rulz_sendto
@@ -189,8 +189,8 @@ class ExportDialog(QDialog):
             lay.addWidget(w)
         lay.addLayout(buttons)
 
-        self.name_box.textChanged.connect(lambda _: self.refresh())
-        self.parent_box.textChanged.connect(lambda _: self.refresh())
+        self.name_box.textChanged.connect(lambda _: self._check())  # the plan does not depend on these two
+        self.parent_box.textChanged.connect(lambda _: self._check())
         for w in (self.r_all, self.r_selected, self.flagged_box):
             w.toggled.connect(lambda _: self.refresh())
         self._controls = (self.name_box, self.parent_box, self.browse_btn, self.use_trainer_btn, self.find_btn,
@@ -271,6 +271,10 @@ class ExportDialog(QDialog):
             self.trainer_label.setText("RulZ Trainer was not found: choose a folder.")
             self.find_btn.setVisible(True)
         self.use_trainer_btn.setVisible(self.trainer is not None)
+        self._check()
+
+    def _check(self):
+        """Say what is in the way of the export, if anything, and switch Export on or off."""
         err = self._error()
         self.error.setText(f"Cannot export yet: {err}" if err else "")
         self.export_btn.setEnabled(not err and not self._running() and self.finished_path is None)

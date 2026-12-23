@@ -140,7 +140,8 @@ export class RemoteLink implements RulzApi {
     const before = this.received
     const busy = [...this.pending.values()].some((p) => p.big)
     try {
-      await this.request('server:status', [], busy ? BUSY_CHECK_TIMEOUT_MS : CHECK_TIMEOUT_MS)
+      // Any answer will do, so the smallest one: server:status would send the computer's whole model list each time.
+      await this.request('app:info', [], busy ? BUSY_CHECK_TIMEOUT_MS : CHECK_TIMEOUT_MS)
     } catch {
       if (!this.computer || this.ws !== socket) return
       // Something else arrived meanwhile: slow, not dead. Dropping it would fail everything on its way.

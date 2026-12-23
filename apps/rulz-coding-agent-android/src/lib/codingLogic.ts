@@ -3,6 +3,7 @@
 import { codingScoreboard, scoreText, summarizeCodingRun, type CodingScoreRow } from '@shared/coding'
 import type { CodingItemStatus, CodingKit, CodingRun, CodingState } from '@shared/types'
 import type { InvokeChannel } from '@shared/ipc'
+import { baseName } from './format'
 
 /** The only requests the coding practice sheet makes. */
 export const CODING_PHONE_CHANNELS: readonly InvokeChannel[] = ['coding:state', 'coding:kit']
@@ -23,8 +24,6 @@ export const CODING_STATUS: Record<CodingItemStatus, { label: string; tone: 'neu
   error: { label: 'Error', tone: 'neutral' },
   stopped: { label: 'Stopped', tone: 'neutral' }
 }
-
-const baseName = (p: string): string => p.split(/[\\/]/).filter(Boolean).at(-1) ?? p
 
 /** One scoreboard line as the phone shows it. */
 export interface PhoneScoreLine {

@@ -164,7 +164,7 @@ export function QuantizePage() {
   // The engine is checked and the file list read each time the page opens (a source chosen elsewhere stays chosen).
   useEffect(() => {
     const q = useQuant.getState()
-    void q.runProbe()
+    void q.probeOnOpen()
     void q.loadModels()
     if (q.source && !q.info && !q.inspecting) void q.inspect()
   }, [])

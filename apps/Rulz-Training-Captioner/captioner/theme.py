@@ -66,11 +66,6 @@ def ui_family():
     return "Segoe UI Variable Text" if "Segoe UI Variable Text" in QFontDatabase.families() else "Segoe UI"
 
 
-def display_family():
-    """Titles: Segoe UI Variable Display, else Segoe UI."""
-    return "Segoe UI Variable Display" if "Segoe UI Variable Display" in QFontDatabase.families() else "Segoe UI"
-
-
 def mark(height):
     """The R mark (the rail's), scaled for the screen's DPI."""
     pm = QPixmap(asset("mark-light.png" if _mode == LIGHT else "mark.png"))
@@ -139,7 +134,6 @@ def stylesheet(c):
     BG, PANEL, CARD, BASE, BORDER = c["BG"], c["PANEL"], c["CARD"], c["BASE"], c["BORDER"]
     TEXT, MUTED = c["TEXT"], c["MUTED"]
     HOVER, STRONG_B, PRESSED, SELECT = c["HOVER"], c["BORDER_STRONG"], c["PRESSED"], c["SELECT"]
-    ACCENT_TEXT, DISPLAY = c["ACCENT_TEXT"], display_family()
     return f"""
 QMainWindow, QDialog {{ background: {BG}; }}
 QMenuBar {{ background: {BG}; border-bottom: 1px solid {BORDER}; }}
