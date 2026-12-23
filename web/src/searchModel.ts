@@ -91,7 +91,7 @@ export function buildEntries(src: SearchSources): SearchEntry[] {
   for (const p of PLACES) page(p.id, p.label, 'Place', { kind: 'nav', href: placeHref(p.id) })
   page('settings', 'Settings', 'Page: notifications, folders, keys', { kind: 'nav', href: SETTINGS_HREF }, 'tokens keys api hugging face civitai vast.ai notifications folders')
   for (const s of layout?.sections ?? []) page(`train-${s.id}`, `Train: ${s.name}`, 'Section of the Train page', { kind: 'nav', href: `${TRAIN_BASE}/${s.id}` })
-  page('classic', 'Back to the classic UI', 'Leaves the new UI', { kind: 'classic' }, 'old webui')
+  page('classic', 'Open the classic UI', 'Leaves the new UI', { kind: 'classic' }, 'old webui')
   for (const t of src.topics) {
     out.push({
       id: `topic:${t.id}`,

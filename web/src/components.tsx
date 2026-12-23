@@ -131,9 +131,9 @@ export function SettingsMenu() {
             <I.Settings className="rz-icon" aria-hidden />
             <span>Settings</span>
           </a>
-          <a className="rz-menu__item" role="menuitem" href="/" tabIndex={-1}>
+          <a className="rz-menu__item" role="menuitem" href="/classic" tabIndex={-1}>
             <I.ExternalLink className="rz-icon" aria-hidden />
-            <span>Back to the classic UI</span>
+            <span>Open the classic UI</span>
           </a>
         </div>
       )}

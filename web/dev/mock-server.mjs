@@ -382,7 +382,8 @@ const server = createServer((req, res) => {
     const h = hash(p) % 360
     return res.end(`<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><rect width="256" height="256" fill="hsl(${h} 35% 40%)"/></svg>`)
   }
-  if (p === '/') { res.writeHead(200, { 'content-type': 'text/plain' }); return res.end('classic UI (mock)') }
+  if (p === '/') { res.writeHead(307, { location: '/app/' }); return res.end() }
+  if (p === '/classic') { res.writeHead(200, { 'content-type': 'text/plain' }); return res.end('classic UI (mock)') }
   if (p === '/app') { res.writeHead(302, { location: '/app/' }); return res.end() }
   if (p.startsWith('/app/')) {
     const rel = p.slice(5)
