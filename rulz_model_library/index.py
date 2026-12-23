@@ -87,6 +87,9 @@ SCHEMA = SCHEMA_BASE + SCHEMA_PICKLE + SCHEMA_VERIFY + SCHEMA_WORKFLOWS + SCHEMA
 
 JSON_COLUMNS = ('meta', 'hf', 'run')
 BOOL_COLUMNS = ('header_ok', 'is_link')
+LIGHT_COLUMNS = ('key', 'side', 'path', 'name', 'root_id', 'size', 'mtime', 'header_ok', 'error', 'is_link', 'real_path',
+                 'sha256', 'hash_state', 'sha_size', 'sha_mtime', 'run')
+_UNREAD = object()
 MTIME_TOLERANCE = 0.002
 HASH_MTIME_TOLERANCE = 1e-3
 USE_RETURNING = sqlite3.sqlite_version_info >= (3, 35, 0)  # UPDATE ... RETURNING
@@ -116,6 +119,7 @@ class Index:
         self._lock = threading.Lock()
         self._revision = 0
         self._closed = False
+        self._parsed: dict = {}  # all_files(): JSON text -> its value, of the latest call
         self.rebuilt: dict | None = None  # set when a damaged index was moved aside and a new one made
         self.replaced: dict | None = None  # set when a rebuild the user asked for was done at this open
         self.rebuild_failed = ''  # why a rebuild the user asked for was not done ('' = it was, or none was asked)
@@ -625,7 +629,48 @@ class Index:
     # ---- reading
 
     def all_files(self) -> list[dict]:
-        return [self._row(r) for r in self._conn().execute('SELECT * FROM files')]
+        """Every row. The values of the JSON columns are shared between calls and rows (read only): the page reads all
+        rows again after each change of the index, and nearly all of that text is what it was the last time."""
+        before, now = self._parsed, {}
+        out = []
+        for row in self._conn().execute('SELECT * FROM files'):
+            d = dict(row)
+            for c in JSON_COLUMNS:
+                raw = d.get(c)
+                if not raw:
+                    d[c] = None
+                    continue
+                value = now.get(raw, _UNREAD)
+                if value is _UNREAD:
+                    value = before.get(raw, _UNREAD)
+                    if value is _UNREAD:
+                        try:
+                            value = json.loads(raw)
+                        except ValueError:
+                            value = None
+                    now[raw] = value
+                d[c] = value
+            if d.get('meta') is None:
+                d['meta'] = {}
+            for c in BOOL_COLUMNS:
+                d[c] = bool(d.get(c))
+            out.append(d)
+        self._parsed = now  # only what the index holds now; swapped whole, other threads may be reading the old one
+        return out
+
+    def light_rows(self) -> list[dict]:
+        """all_files() (same rows, same order) with only LIGHT_COLUMNS: without the headers' metadata, which is most of
+        the index. For the jobs that go through every file and need no metadata."""
+        out = []
+        for r in self._conn().execute('SELECT %s FROM files ORDER BY rowid' % ', '.join(LIGHT_COLUMNS)):
+            d = dict(r)
+            try:
+                d['run'] = json.loads(d['run']) if d['run'] else None
+            except ValueError:
+                d['run'] = None
+            d['is_link'], d['header_ok'] = bool(d['is_link']), bool(d['header_ok'])
+            out.append(d)
+        return out
 
     def unhashed_files(self) -> list[dict]:
         """The rows without a current hash, in the order of all_files()."""
@@ -1092,6 +1137,9 @@ class Index:
         conn = self._conn()
         try:
             if scanned:
+                row = conn.execute('SELECT side FROM workflow_scanned WHERE folder_id=?', (folder_id,)).fetchone()
+                if row is not None and row['side'] == side:
+                    return  # known already (every rescan says so again): nothing changed
                 cur = conn.execute('INSERT OR REPLACE INTO workflow_scanned(folder_id, side) VALUES (?, ?)',
                                    (folder_id, side))
             else:

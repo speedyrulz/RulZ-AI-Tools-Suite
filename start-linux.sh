@@ -24,10 +24,15 @@ if [ ! -x "$VENV/bin/python" ]; then
     fi
 fi
 
-if ! "$VENV/bin/python" -c "import nicegui" >/dev/null 2>&1; then
+# depcheck.py: the libraries are looked up, not imported (that takes most of a second, and the app does it again)
+if ! "$VENV/bin/python" -m rulz_model_library.depcheck >/dev/null 2>&1; then
     echo "Installing dependencies ..."
-    "$VENV/bin/python" -m pip install --upgrade pip >/dev/null
-    "$VENV/bin/python" -m pip install -r requirements.txt
+    "$VENV/bin/python" -m pip install --upgrade pip >/dev/null || true
+    if ! "$VENV/bin/python" -m pip install -r requirements.txt; then
+        # offline with other versions than asked for: they may still work
+        "$VENV/bin/python" -c "import nicegui" >/dev/null 2>&1 || exit 1
+        echo "The dependencies could not be updated; starting with the installed ones."
+    fi
 fi
 
 exec "$VENV/bin/python" -m rulz_model_library "$@"

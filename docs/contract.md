@@ -673,8 +673,8 @@ Rules:
   per WSL holding folder in the call), and may wait for the startup thread: call them off the UI loop
   (`run.io_bound`), like `add_root`.
 - **Refusals.** `rename/move/delete/restore/empty` raise `ValueError` with the plan's refusal text. `rescan` raises
-  `ValueError` while a user action runs (the UI's *Rescan* button must catch it; `main.py`'s start-up rescan cannot
-  meet one, see the auto-empty below).
+  `ValueError` while a user action runs (the UI's *Rescan* button must catch it; `main.py`'s start-up rescan
+  begins 2 seconds after the server is up (0.13.5) and is tried again later when it meets one).
 - **Auto-empty and scans.** (The auto-empty is not started at all when the settings did not read cleanly: 0.2.1.) The auto-empty shows in `action_status()` as op `auto-empty` and blocks other file
   actions while it runs, but scans may run beside it (it only touches holding folders, which scans skip).
 - **Cancel** stops a copy or the hash pass before it (the partial is removed, the original stays). Other steps (a
@@ -2481,3 +2481,29 @@ The 0.9.0 loader was run on a 0.10.0 `settings.json` (both inbox keys set): stat
 - **Page:** see "Redraw only what changed". One background read at a time on the Space and Runs tabs; a change during a
   read is read after it. `busy` switches the buttons of the Duplicates and Holding tabs without drawing the lists again.
   The three status lines in Settings are polled only while that tab is open.
+
+# 0.13.5: speed (start, scan, hashing, plans)
+
+- **Start.** The launchers run `rulz_model_library.depcheck` (metadata and files of the libraries, nothing imported; any
+  doubt = pip runs) instead of `import nicegui`. `main.start_rescan` begins the rescan of every start 2 seconds after
+  the server is up and tries again every 5 seconds while a file action or another scan runs (`rescan` returns whether it started). When
+  pip fails but NiceGUI imports, the launchers start with what is installed.
+- **Reading ahead.** `blocks.read_blocks(f, size)` gives a file's 8 MiB blocks; from 32 MiB on a thread reads the next
+  ones (three buffers) while the caller hashes. Always inside `contextlib.closing`: closing it ends the thread before
+  the file is closed. A block is only valid until the next one is asked for. Used by the hash and the re-check on both
+  sides; the checks of the opened file before and after the read are unchanged.
+- **`wsl_agent.py`** imports `fsops` and `headers` only in the commands that need them: hashing starts one process per
+  file, without a bytecode cache.
+- **One listing per plan.** `fsops.FolderIndex` answers `side_files` for many files of a folder. It is used by lists that
+  show names and by the dry runs of one `hold-plan` (now for Windows files too), and one `inbox.Look` serves one inbox
+  plan. **A real action never gets either**: `run_op` drops `listings` unless `dry_run` is set, and the re-plan and
+  `_ready_row` right before each move look at the folder again.
+- **Index.** `light_rows()` = `all_files()` without the headers' metadata, for the run links, the re-check planner and the
+  pickle list. The JSON values of `all_files()` are shared between calls: read only. `set_workflow_scanned` writes
+  nothing when the marker is there, so a rescan that finds nothing new leaves the library view as it is.
+- **`runs.load_runs`** keeps the run records it parsed and reads a file again when its size, time or identity differs, or
+  when it was written less than 5 seconds before it was read.
+- **Page.** At page open the Holding entries are counted, and drawn when the tab is opened. Opening the LoRA runs tab
+  draws the runs again only when one differs; **Refresh** always does. Only sample pictures of steps with a listed file are
+  opened.
+- A close during a scan does not link the runs any more (the next start's rescan does); a cancelled scan still does.
