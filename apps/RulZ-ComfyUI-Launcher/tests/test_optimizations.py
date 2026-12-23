@@ -355,8 +355,8 @@ def test_the_match_count_follows_the_log(qapp, monkeypatch):
     log = LogView(max_lines=3)
     log.feed("one\ntwo\n")
     reads = []
-    real = LogView.toPlainText
-    monkeypatch.setattr(LogView, "toPlainText", lambda self: (reads.append(1), real(self))[1])
+    real = LogView._plain_pieces
+    monkeypatch.setattr(LogView, "_plain_pieces", lambda self: (reads.append(1), real(self))[1])
     assert [log.count_matches("ONE"), log.count_matches("one")] == [1, 1] and len(reads) == 1
     assert log.count_matches("two") == 1
     log.feed("one ")

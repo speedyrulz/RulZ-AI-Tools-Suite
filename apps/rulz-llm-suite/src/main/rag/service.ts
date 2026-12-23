@@ -129,18 +129,33 @@ function vectorsByFile(l: Loaded | null): Map<string, Float32Array[]> {
   return out
 }
 
-/** Writes vectors one after the other; returns them as they are in the file. */
-async function writeVectors(path: string, vecs: Float32Array[], dim: number): Promise<Float32Array> {
+const WRITE_BLOCK_BYTES = 1024 * 1024
+
+/** The vectors one after the other in one array, as they are in the file. */
+function flatten(vecs: Float32Array[], dim: number): Float32Array {
   const flat = new Float32Array(vecs.length * dim)
   vecs.forEach((v, i) => flat.set(v, i * dim))
+  return flat
+}
+
+/** Writes vectors one after the other, a block at a time: a copy of all of them is hundreds of MB for a big folder. */
+export async function writeVectors(path: string, vecs: Float32Array[], dim: number): Promise<void> {
+  // Whole vectors only; one that is bigger than a block gets a block of its own.
+  const perBlock = dim > 0 ? Math.max(1, Math.floor(WRITE_BLOCK_BYTES / 4 / dim)) : 0
+  const block = new Float32Array(Math.min(perBlock, vecs.length) * dim)
   const fh = await fs.open(path, 'w')
   try {
-    await fh.writeFile(Buffer.from(flat.buffer, flat.byteOffset, flat.byteLength))
+    for (let i = 0; block.length && i < vecs.length; i += perBlock) {
+      const part = vecs.slice(i, i + perBlock)
+      block.fill(0)
+      part.forEach((v, k) => block.set(v, k * dim))
+      // On a handle this goes on where the last write ended, and writes all of it.
+      await fh.writeFile(new Uint8Array(block.buffer, 0, part.length * dim * 4))
+    }
     await fh.sync()
   } finally {
     await fh.close()
   }
-  return flat
 }
 
 export class RagService {
@@ -552,7 +567,8 @@ export class RagService {
       if (!same || !reuse!.stamped || Object.keys(next.files).length !== Object.keys(reuse!.index.files).length) {
         await fs.mkdir(this.dir(id), { recursive: true })
         const tmp = randomBytes(3).toString('hex')
-        const flat = await writeVectors(join(this.dir(id), `vectors.bin.${tmp}`), vecs, next.dim)
+        await writeVectors(join(this.dir(id), `vectors.bin.${tmp}`), vecs, next.dim)
+        const flat = flatten(vecs, next.dim)
         await writeIndex(join(this.dir(id), `index.json.${tmp}`), next)
         // Should a rename fail, the next use reads what is on the disk.
         this.unload(id)

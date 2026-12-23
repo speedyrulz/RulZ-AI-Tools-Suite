@@ -116,14 +116,15 @@ export class AttachmentStore {
     if (this.uploads.get(u.id) !== u) { await fs.rm(u.temp, { force: true }); throw new Error('Upload cancelled.') }
     u.received += data.length; u.index++; u.busy = false; this.arm(u)
   }
-  async end(id: string, owner: unknown): Promise<PdfAttachment> {
+  /** `known`: the file's bytes when the caller still has them (attachPath), so they aren't in memory twice. The PDF reader may take them over. */
+  async end(id: string, owner: unknown, known?: Buffer): Promise<PdfAttachment> {
     const u = this.get(id, owner); u.busy = true
     // Everything has arrived: counting the pages may wait its turn behind other reads, so the timeout no longer applies.
     if (u.timer) this.unschedule(u.timer)
     let target = ''
     try {
       if (u.received !== u.size) throw new Error('Upload is incomplete.')
-      const data = await fs.readFile(u.temp)
+      const data = known ?? (await fs.readFile(u.temp))
       // A picture is told by its first bytes, never by its name. It is scaled down and written anew (PNG or JPEG).
       const format = sniffImage(data)
       let item: PdfAttachment
@@ -178,7 +179,7 @@ export class AttachmentStore {
         const u = this.get(uploadId, owner); u.busy = true
         await this.append(u, data)
       }
-      return await this.end(uploadId, owner)
+      return await this.end(uploadId, owner, data)
     } catch (e) { const u = this.uploads.get(uploadId); if (u) await this.discard(u); throw e }
   }
   private async metadata(project: string, id: string): Promise<PdfAttachment | null> {

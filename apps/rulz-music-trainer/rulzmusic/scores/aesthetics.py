@@ -24,6 +24,7 @@ BATCH = 8
 
 def load_model(model_path: str, device: str):
     """`(model, target_transform)` from a folder holding config.json and model.safetensors."""
+    import torch
     from safetensors.torch import load_file
 
     from .vendor.audiobox.aes import AesMultiOutput
@@ -31,8 +32,12 @@ def load_model(model_path: str, device: str):
     folder = Path(model_path)
     config = json.loads((folder / "config.json").read_text(encoding="utf-8"))
     transform = config.pop("target_transform")
-    model = AesMultiOutput(**config, target_transform=transform)
-    model.load_state_dict(load_file(str(folder / "model.safetensors")))
+    with torch.device("meta"):  # no random weights in memory beside the checkpoint's
+        model = AesMultiOutput(**config, target_transform=transform)
+    model.load_state_dict(load_file(str(folder / "model.safetensors")), assign=True)
+    empty = [name for name, t in (*model.named_parameters(), *model.named_buffers()) if t.is_meta]
+    if empty:
+        raise RuntimeError(f"the aesthetics checkpoint does not fill {', '.join(empty[:5])}")
     model.to(device).eval()
     return model, transform
 

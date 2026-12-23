@@ -249,6 +249,9 @@ class LogHighlighter(QSyntaxHighlighter):
 
 
 _LONG_WORD = 50000   # characters without a space, see LogView._choose_break
+_PIECE_LINES = 2000   # log lines read out at a time, see LogView._plain_pieces
+# What toPlainText() does to the characters of a document.
+_PLAIN = (("\u2029", "\n"), ("\u2028", "\n"), ("\xa0", " "), ("\ufdd0", "\n"), ("\ufdd1", "\n"))
 
 
 class LogView(QPlainTextEdit):
@@ -324,17 +327,41 @@ class LogView(QPlainTextEdit):
             if old is not None and old[1] == 0 and old[0][1] == key[1] and old[0][0] in key[0]:
                 self._counted = (key, 0)   # a longer word around one that is not there
             else:
-                self._counted = (key, self.toPlainText().lower().count(key[0]))
+                if "\n" in key[0]:   # it can run from one piece into the next
+                    found = self.toPlainText().lower().count(key[0])
+                else:
+                    found = sum(piece.lower().count(key[0]) for piece in self._plain_pieces())
+                self._counted = (key, found)
         return self._counted[1]
 
     def save_to(self, path: Path) -> None:
         """Write the visible log as plain UTF-8 text. Raises OSError for the caller to show."""
         self._flush()
-        text = self.toPlainText()
-        if text and not text.endswith("\n"):
-            text += "\n"
         with open(path, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(text)
+            last = ""
+            for number, text in enumerate(self._plain_pieces()):
+                if number:
+                    text = "\n" + text
+                if text:
+                    handle.write(text)
+                    last = text[-1]
+            if last and last != "\n":
+                handle.write("\n")
+
+    def _plain_pieces(self):
+        """What toPlainText() gives, some lines at a time (join the pieces with a line break). A full log as one
+        string, and again in lower case, is well over 100 MB at 200,000 lines."""
+        document = self.document()
+        cursor = QTextCursor(document)
+        count = document.blockCount()
+        for first in range(0, count, _PIECE_LINES):
+            last = document.findBlockByNumber(min(count, first + _PIECE_LINES) - 1)
+            cursor.setPosition(document.findBlockByNumber(first).position())
+            cursor.setPosition(last.position() + last.length() - 1, QTextCursor.MoveMode.KeepAnchor)
+            text = cursor.selectedText()
+            for old, new in _PLAIN:
+                text = text.replace(old, new)
+            yield text
 
     def _choose_break(self, lines: list[str], restarted: bool):
         """Break lines anywhere while the log holds a very long word, else between words. Qt searches such a

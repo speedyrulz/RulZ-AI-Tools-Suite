@@ -21,27 +21,41 @@ def _is_supported(path: Path) -> bool:
     return path.suffix.lower() in SUPPORTED_EXTENSIONS
 
 
-# EXIF orientation -> how to turn the stored pixels upright.
+# EXIF orientation -> how a strip of stored rows is turned upright, and whether the strips then
+# follow each other backwards. From 5 on, the stored rows are the upright picture's columns.
 _UPRIGHT = {
-    2: Image.Transpose.FLIP_LEFT_RIGHT,
-    3: Image.Transpose.ROTATE_180,
-    4: Image.Transpose.FLIP_TOP_BOTTOM,
-    5: Image.Transpose.TRANSPOSE,
-    6: Image.Transpose.ROTATE_270,
-    7: Image.Transpose.TRANSVERSE,
-    8: Image.Transpose.ROTATE_90,
+    2: (Image.Transpose.FLIP_LEFT_RIGHT, False),
+    3: (Image.Transpose.ROTATE_180, True),
+    4: (Image.Transpose.FLIP_TOP_BOTTOM, True),
+    5: (Image.Transpose.TRANSPOSE, False),
+    6: (Image.Transpose.ROTATE_270, True),
+    7: (Image.Transpose.TRANSVERSE, True),
+    8: (Image.Transpose.ROTATE_90, False),
 }
+_STRIP_ROWS = 128  # rows converted at a time
 
 
-def _upright(img: Image.Image) -> Image.Image:
-    """The image turned as its EXIF orientation says. Only that one tag is read: Pillow's
+def _orientation(img: Image.Image) -> int:
+    """The EXIF orientation, 1 when there is none. Only that one tag is read: Pillow's
     exif_transpose also writes the whole EXIF block again, and fails on a good photo when any
     other tag in it is malformed."""
     try:
-        method = _UPRIGHT.get(img.getexif().get(0x0112))
+        value = img.getexif().get(0x0112)
+        return value if value in _UPRIGHT else 1
     except Exception:  # noqa: BLE001 - EXIF that cannot be parsed: the image as it is stored
-        method = None
-    return img if method is None else img.transpose(method)
+        return 1
+
+
+def _rgb_strip(img: Image.Image, transparent: bool) -> np.ndarray:
+    """A few rows as RGB: alpha composited onto white, palette and grey turned into RGB."""
+    if img.mode.startswith("I;16"):
+        # Pillow clips 16-bit grey to 8 bits (nearly everything turns white): scale it.
+        img = Image.fromarray((np.asarray(img) >> 8).astype(np.uint8))
+        transparent = False  # its transparent value is a 16-bit number
+    if img.mode in ("RGBA", "LA", "PA") or transparent:
+        rgba = img.convert("RGBA")
+        img = Image.alpha_composite(Image.new("RGBA", rgba.size, (255, 255, 255, 255)), rgba)
+    return np.asarray(img if img.mode == "RGB" else img.convert("RGB"), dtype=np.uint8)
 
 
 def _open(path: Path) -> Image.Image:
@@ -72,8 +86,11 @@ def pixel_count(path: str | Path) -> int:
 def load_image(path: str | Path) -> np.ndarray:
     """Load an image as RGB uint8 (H, W, 3) with the EXIF orientation applied.
 
-    Alpha is composited onto white; palette and grey images become RGB. Any failure raises
-    ImageReadError.
+    Alpha is composited onto white; palette and grey images become RGB. The array is contiguous,
+    writable and the caller's own. Any failure raises ImageReadError.
+
+    The pixels go into the array a strip at a time, so at most one whole copy exists beside
+    Pillow's own: turning, compositing and np.asarray on the whole picture each make another.
     """
     p = Path(path)
     try:
@@ -88,17 +105,24 @@ def load_image(path: str | Path) -> np.ndarray:
         with _open(p) as img:
             img.load()
             transparent = "transparency" in img.info
-            img = _upright(img)
-            if img.mode.startswith("I;16"):
-                # Pillow clips 16-bit grey to 8 bits (nearly everything turns white): scale it.
-                img = Image.fromarray((np.asarray(img) >> 8).astype(np.uint8))
-                transparent = False  # its transparent value is a 16-bit number
-            if img.mode in ("RGBA", "LA", "PA") or transparent:
-                rgba = img.convert("RGBA")
-                white = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
-                img = Image.alpha_composite(white, rgba)
-            rgb = img if img.mode == "RGB" else img.convert("RGB")  # convert always copies
-            return np.ascontiguousarray(np.asarray(rgb, dtype=np.uint8))
+            turn = _orientation(img)
+            width, height = img.size
+            rgb = np.empty((width, height, 3) if turn >= 5 else (height, width, 3), dtype=np.uint8)
+            for top in range(0, height, _STRIP_ROWS):
+                bottom = min(top + _STRIP_ROWS, height)
+                strip = img.crop((0, top, width, bottom))
+                place = slice(top, bottom)
+                if turn != 1:
+                    method, backwards = _UPRIGHT[turn]
+                    strip = strip.transpose(method)
+                    if backwards:
+                        place = slice(height - bottom, height - top)
+                pixels = _rgb_strip(strip, transparent)
+                if turn >= 5:
+                    rgb[:, place] = pixels
+                else:
+                    rgb[place] = pixels
+            return rgb
     except ImageReadError:
         raise
     except Exception as exc:  # Pillow raises many different types

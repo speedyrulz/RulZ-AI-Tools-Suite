@@ -19,7 +19,7 @@ from typing import Any, Iterable, Literal
 from urllib.parse import quote, urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from image_detection import DetectionService, ModelError, ModelServerDown
 from image_detection.rubrics import TAG_ID_RE
@@ -37,7 +37,7 @@ from .search_queue import QueueError, QueueNotNow, QueueRunner, QueueStore
 from .seen import SEEN_FILE
 from .storage import RUN_FOLDER_RE, RunStorage, is_visible, joined, json_bytes, run_tags, sweep_zips
 from .urls import normalize_page_url
-from . import rulz_sendto
+from . import rulz_sendto, thumbs
 from .dataset_export import register_export_routes, select_items
 from .signin import LOCAL_ONLY_MESSAGE as SIGNIN_LOCAL_ONLY
 from .signin import has_scheme, register_signin_routes
@@ -344,6 +344,7 @@ def _stamp(manifest: Path) -> tuple[int, int]:
 
 
 NearMisses = tuple[list[dict[str, Any]], bool, dict[str, dict[str, Any]]]
+KEEP_ENTRIES = 30_000  # past searches kept in memory hold at most this many matches together (the newest always stays)
 KEEP_NEAR = 4  # past searches whose near-misses are kept in memory (at most 1,000 each)
 
 
@@ -356,6 +357,7 @@ class HistoryIndex:
         self.output_dir = output_dir
         self.keep_runs = keep_runs
         self._lock = threading.Lock()
+        self._loading: dict[str, threading.Lock] = {}  # one per run folder that was asked for
         self._runs: OrderedDict[str, tuple[tuple[int, int], RunStorage]] = OrderedDict()
         self._summaries: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
         self._near: OrderedDict[str, tuple[tuple[int, int], NearMisses]] = OrderedDict()
@@ -363,19 +365,33 @@ class HistoryIndex:
     def storage(self, name: str) -> RunStorage:
         """Raises FileNotFoundError if the folder has no matches.json, ValueError if it is unreadable."""
         folder = self.output_dir / name
-        stamp = _stamp(folder / "matches.json")
+        st = self._cached(name, _stamp(folder / "matches.json"))
+        if st is not None:
+            return st
+        with self._lock:
+            guard = self._loading.setdefault(name, threading.Lock())
+        # A page of thumbnails asks for one run many times at once: one loads it, the others of this name wait.
+        with guard:
+            stamp = _stamp(folder / "matches.json")  # before reading, so a change meanwhile is read next time
+            st = self._cached(name, stamp)
+            if st is not None:
+                return st
+            st = RunStorage.load(folder)
+            with self._lock:
+                self._runs[name] = (stamp, st)
+                self._runs.move_to_end(name)
+                total = sum(len(s.entries) for _, s in self._runs.values())
+                while len(self._runs) > self.keep_runs or (len(self._runs) > 1 and total > KEEP_ENTRIES):
+                    total -= len(self._runs.popitem(last=False)[1][1].entries)
+        return st
+
+    def _cached(self, name: str, stamp: tuple[int, int]) -> RunStorage | None:
         with self._lock:
             hit = self._runs.get(name)
-            if hit is not None and hit[0] == stamp:
-                self._runs.move_to_end(name)
-                return hit[1]
-        st = RunStorage.load(folder)
-        with self._lock:
-            self._runs[name] = (stamp, st)
+            if hit is None or hit[0] != stamp:
+                return None
             self._runs.move_to_end(name)
-            while len(self._runs) > self.keep_runs:
-                self._runs.popitem(last=False)
-        return st
+            return hit[1]
 
     def near_misses(self, name: str) -> NearMisses:
         """(the near-misses, capped?, sha256 -> near-miss) of a run folder (see read_near_misses), read again only when
@@ -460,8 +476,19 @@ def _attachment(filename: str) -> str:
     return f"attachment; filename*=utf-8''{quote(filename)}"
 
 
-def _sse(event: dict[str, Any]) -> str:
-    return f"event: {event['type']}\ndata: {json_bytes(event).decode('utf-8')}\n\n"
+def _sse(event: dict[str, Any]) -> bytes:
+    return b"".join((b"event: ", event["type"].encode("utf-8"), b"\ndata: ", json_bytes(event), b"\n\n"))
+
+
+async def _picture(path: Path, thumb: str) -> Response:
+    """The picture as it is, or for ?thumb=1 (the page's cards) a small copy of a large JPEG made in memory."""
+    if thumb == "1":
+        data = await asyncio.get_running_loop().run_in_executor(thumbs.POOL, thumbs.make_thumb, path)
+        if data is not None:
+            # named as what it is: "Save image as" on a card must not pass for the original
+            name = _attachment(f"preview-{path.stem}.jpg").replace("attachment", "inline", 1)
+            return Response(data, media_type="image/jpeg", headers={"Content-Disposition": name})
+    return FileResponse(path)
 
 
 def create_app(
@@ -797,13 +824,13 @@ def create_app(
         return _send_zip(run.storage, min_confidence, tag)
 
     @app.get("/api/runs/{run_id}/files/{name}")
-    async def download_file(run_id: str, name: str, request: Request):
+    async def download_file(run_id: str, name: str, request: Request, thumb: str = ""):
         run = _run(request, run_id)
         # Only names this run saved are served, so no path can escape the run folder.
         path = run.storage.file_path(name) if run.storage is not None else None  # None also for a link leaving the folder
         if path is None or not await asyncio.to_thread(path.is_file):  # deleted by hand
             raise HTTPException(404, "no such file")
-        return FileResponse(path)
+        return await _picture(path, thumb)
 
     # ---- history: every run folder on disk, including ones from before this app was started ----
 
@@ -841,14 +868,14 @@ def create_app(
         return await asyncio.to_thread(work)
 
     @app.get("/api/history/{name}/files/{file}")
-    async def history_file(name: str, file: str):
+    async def history_file(name: str, file: str, thumb: str = ""):
         st = await asyncio.to_thread(_history_storage, name)
         # Only names listed in matches.json, so no path can escape; the listing is cached, so check
         # the file is still there (it may have been deleted by hand since).
         path = st.file_path(file)
         if path is None or not await asyncio.to_thread(path.is_file):
             raise HTTPException(404, "no such file")
-        return FileResponse(path)
+        return await _picture(path, thumb)
 
     @app.get("/api/history/{name}/zip")
     async def history_zip(name: str, min_confidence: float = 0.0, tag: str | None = None):
@@ -943,7 +970,7 @@ def create_app(
         return await _in_thread(work)
 
     @app.get("/api/history/{name}/near-miss/{sha256}")
-    async def near_miss_file(name: str, sha256: str):
+    async def near_miss_file(name: str, sha256: str, thumb: str = ""):
         def work():
             st = _history_storage(name)
             entry = history.near_misses(name)[2].get(sha256)  # only hashes listed in near_misses.json
@@ -952,7 +979,7 @@ def create_app(
                 raise HTTPException(404, "no such file")
             return path
 
-        return FileResponse(await _in_thread(work))
+        return await _picture(await _in_thread(work), thumb)
 
     @app.post("/api/history/{name}/labels")
     async def review_label(name: str, body: LabelIn):

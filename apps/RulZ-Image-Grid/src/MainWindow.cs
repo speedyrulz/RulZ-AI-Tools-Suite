@@ -51,6 +51,11 @@ namespace RulZImageGrid
         // Loads the full-size copies for the worker; a test swaps in a slow stand-in.
         internal static Func<string, int, int, BitmapSource> SharpenLoad = ImageLoader.Load;
 
+        // Memory the grid has let go of (removed images, sharp copies) that no garbage collection has freed yet.
+        readonly DispatcherTimer giveBackTimer;
+        long letGo;
+        internal const long GiveBackBytes = 32L << 20;
+
         // settings controls: made again from S for each look, and laid out by it
         internal IntBox columnsBox, paddingBox, captionFontBox, labelFontBox;
         internal CheckBox captionsCheck, colLabelsCheck, rowLabelsCheck, upscaleCheck;
@@ -112,6 +117,8 @@ namespace RulZImageGrid
             scroller.PreviewMouseWheel += Scroller_PreviewMouseWheel;
             sharpenTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(200) };
             sharpenTimer.Tick += (s, e) => RefreshSharpness();
+            giveBackTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
+            giveBackTimer.Tick += (s, e) => GiveBack();
             scroller.ScrollChanged += (s, e) => ScheduleSharpen(); // scrolling, zooming and resizing all land here
             DpiChanged += (s, e) => ScheduleSharpen();
 
@@ -131,6 +138,7 @@ namespace RulZImageGrid
                 Theme.Changed -= OnThemeChanged;
                 closed = true;
                 sharpenTimer.Stop();
+                giveBackTimer.Stop();
                 sharpenCancel?.Cancel();
                 ui.Teardown();
             };
@@ -600,6 +608,26 @@ namespace RulZImageGrid
             sharpenTimer.Start();
         }
 
+        /// <summary>
+        /// Notes a picture the grid no longer uses. WPF bitmaps can't be disposed: their memory goes with the next garbage
+        /// collection, and an app that sits idle after Clear All or zooming out may have none for a long time.
+        /// </summary>
+        void LetGo(BitmapSource bmp)
+        {
+            if (bmp == null) return;
+            letGo += (long)bmp.PixelWidth * bmp.PixelHeight * bmp.Format.BitsPerPixel / 8;
+            if (letGo < GiveBackBytes) return; // not worth a collection yet
+            giveBackTimer.Stop(); // from the last one, so a burst of zooming or scrolling ends in one collection
+            giveBackTimer.Start(); // and after the window has been drawn without them, which is when WPF lets go too
+        }
+
+        void GiveBack()
+        {
+            giveBackTimer.Stop();
+            letGo = 0;
+            Task.Run(() => { GC.Collect(); GC.WaitForPendingFinalizers(); });
+        }
+
         void SetTileSource(ImageItem it, BitmapSource src)
         {
             int i = items.IndexOf(it);
@@ -641,6 +669,7 @@ namespace RulZImageGrid
             wanted = want;
             foreach (var it in sharp.Keys.Where(k => !want.ContainsKey(k)).ToList())
             {
+                LetGo(sharp[it]);
                 sharp.Remove(it);
                 SetTileSource(it, it.Thumb);
             }
@@ -679,8 +708,14 @@ namespace RulZImageGrid
                         {
                             // A decode that was cancelled while it ran is still good if the latest view wants this tile
                             // at about this size; otherwise it's dropped.
-                            if (closed || !items.Contains(item)) return;
-                            if (!wanted.TryGetValue(item, out int need) || bmp.PixelWidth < need || bmp.PixelWidth > need * 4) return;
+                            if (closed) return;
+                            if (item.Orientation != 1) LetGo(bmp); // turning it left the unturned one behind, as big
+                            if (!items.Contains(item) || !wanted.TryGetValue(item, out int need) || bmp.PixelWidth < need || bmp.PixelWidth > need * 4)
+                            {
+                                LetGo(bmp);
+                                return;
+                            }
+                            if (sharp.TryGetValue(item, out var old)) LetGo(old);
                             sharp[item] = bmp;
                             SetTileSource(item, bmp);
                         }));
@@ -965,6 +1000,7 @@ namespace RulZImageGrid
                     if (at < 0) at = Math.Min(insertAt, items.Count); // that tile was removed meanwhile
                     var sel = selected >= 0 && selected < items.Count ? items[selected] : null;
                     items.InsertRange(at, ok);
+                    foreach (var it in ok) if (it.Orientation != 1) LetGo(it.Thumb); // the unturned copies the loading left behind
                     selected = sel == null ? -1 : items.IndexOf(sel); // the same tile stays selected
                     if (wasEmpty)
                     {
@@ -1007,6 +1043,7 @@ namespace RulZImageGrid
         {
             if (selected < 0 || selected >= items.Count) return;
             var name = items[selected].Name;
+            LetGo(items[selected].Thumb);
             items.RemoveAt(selected);
             selected = items.Count == 0 ? -1 : Math.Min(selected, items.Count - 1);
             Rebuild();
@@ -1041,6 +1078,7 @@ namespace RulZImageGrid
         internal void ClearAllNow()
         {
             loadGeneration++;
+            foreach (var it in items) LetGo(it.Thumb);
             items.Clear();
             selected = -1;
             Rebuild();

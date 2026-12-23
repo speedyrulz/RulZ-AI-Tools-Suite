@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 import os
+import sys
 import time
 import weakref
 from dataclasses import dataclass, field
@@ -28,6 +29,8 @@ from .store import (
     storable_mtime,
 )
 from .thumbs import thumb_name, thumbs_dir
+
+_STACK_ROWS = 4096  # saved people turned into arrays at a time
 
 GROUP_ORDER = (
     "missing", "not_analysed", "engine_error", "unreadable", "no_person", "not_enough_body",
@@ -106,14 +109,6 @@ def _clean(d: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _stored_valid(a, stat_result: os.stat_result) -> bool:
-    return (
-        a["status"] != "engine_error"
-        and a["size"] == stat_result.st_size
-        and a["mtime_ns"] == storable_mtime(stat_result.st_mtime_ns)
-    )
-
-
 def require_library(data_dir: str | Path, library_name: str) -> None:
     """Open the store read-only and check that the library exists, so a command can fail
     before it loads a model. Raises NoLibraryData, LibraryVersionError or LibraryNotFound."""
@@ -126,7 +121,7 @@ def require_library(data_dir: str | Path, library_name: str) -> None:
         conn.close()
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReferenceRow:
     """One scorable reference of a ReferenceSet, in the row order of the stacked arrays (sorted by
     key)."""
@@ -164,26 +159,31 @@ class ReferenceSet:
         return len(self.rows)
 
 
-def _stack_saved(rows: list[Any]) -> tuple[np.ndarray, np.ndarray]:
-    """The joints and confidences of saved people rows, as `stack_people` gives them for the
-    `Person` of each row (float64 joints, float32 confidences), read from the blobs in one go."""
-    n = len(rows)
-    for r in rows:  # joined, two damaged rows could make up for each other and shift the others
-        if len(r["joints3d"]) != NUM_JOINTS * 3 * 4 or len(r["conf"]) != NUM_JOINTS * 4:
-            raise ValueError(f"the saved person of file {r['file_id']} is damaged")
-    joints = np.frombuffer(b"".join(r["joints3d"] for r in rows), dtype="<f4")
-    conf = np.frombuffer(b"".join(r["conf"] for r in rows), dtype="<f4")
-    return (
-        joints.reshape(n, NUM_JOINTS, 3).astype(np.float64),
-        conf.reshape(n, NUM_JOINTS).astype(np.float32),
-    )
+def _stack_saved(rows: list[tuple[int, bytes, bytes]]) -> tuple[np.ndarray, np.ndarray]:
+    """The joints and confidences of saved people, given as (file id, joints3d blob, conf blob), as
+    `stack_people` gives them for the `Person` of each (float64 joints, float32 confidences)."""
+    for file_id, joints_blob, conf_blob in rows:
+        # joined, two damaged rows could make up for each other and shift the others
+        if len(joints_blob) != NUM_JOINTS * 3 * 4 or len(conf_blob) != NUM_JOINTS * 4:
+            raise ValueError(f"the saved person of file {file_id} is damaged")
+    joints = np.empty((len(rows), NUM_JOINTS, 3), dtype=np.float64)
+    conf = np.empty((len(rows), NUM_JOINTS), dtype=np.float32)
+    for at in range(0, len(rows), _STACK_ROWS):  # in parts: joined at once is another whole copy
+        part = rows[at:at + _STACK_ROWS]
+        joints[at:at + len(part)] = np.frombuffer(
+            b"".join(r[1] for r in part), dtype="<f4").reshape(-1, NUM_JOINTS, 3)
+        conf[at:at + len(part)] = np.frombuffer(
+            b"".join(r[2] for r in part), dtype="<f4").reshape(-1, NUM_JOINTS)
+    return joints, conf
 
 
-def _stat_or_none(path: str) -> os.stat_result | None:
+def _stamp_or_none(path: str) -> tuple[int, int] | None:
+    """(size, modified time) of a file as an analysis of it stores them; None when it is gone."""
     try:
-        return os.stat(path)
+        st = os.stat(path)
     except (OSError, ValueError):
         return None
+    return st.st_size, storable_mtime(st.st_mtime_ns)
 
 
 def load_reference_set(
@@ -196,6 +196,9 @@ def load_reference_set(
     """
     library_name = library_name.strip()
     conn = connect_readonly(data_dir)
+    # Plain tuples of just the columns used: a sqlite3.Row or an os.stat_result per file costs
+    # several times as much, and there is one of each per file.
+    conn.row_factory = None
     try:
         # One read transaction (a WAL snapshot) for every query below, so a commit by `index` or
         # `library remove` in another process cannot give a mix of old and new rows.
@@ -203,43 +206,38 @@ def load_reference_set(
         lib = conn.execute("SELECT id, name FROM libraries WHERE name = ?", (library_name,)).fetchone()
         if lib is None:
             raise LibraryNotFound(f"no library named {library_name!r}")
-        lid = int(lib["id"])
-        members = conn.execute(MEMBERS_SQL, (lid,)).fetchall()
+        lid, library_real_name = lib
+        members = [(m[0], m[1], m[2]) for m in conn.execute(MEMBERS_SQL, (lid,))]  # (id, key, path)
         file_ids = (
             "SELECT sf.file_id FROM source_files sf JOIN sources s ON s.id = sf.source_id "
             "WHERE s.library_id = ?"
         )
-        analyses: dict[int, Any] = {}
-        other_by_file: dict[int, list[Any]] = {}
-        for a in conn.execute(
+        # file id -> ((size, mtime_ns), status, error) of this engine's analysis
+        analyses: dict[int, tuple[tuple[Any, Any], str, str | None]] = {}
+        # file id -> [(engine id, (size, mtime_ns))] of the other engines' (not a failed one)
+        other_by_file: dict[int, list[tuple[str, tuple[Any, Any]]]] = {}
+        for file_id, by, size, mtime_ns, status, error in conn.execute(
             f"SELECT file_id, engine_id, size, mtime_ns, status, error FROM analyses "
             f"WHERE file_id IN ({file_ids})", (lid,),
         ):
-            if a["engine_id"] == engine_id:
-                analyses[a["file_id"]] = a
-            else:
-                other_by_file.setdefault(a["file_id"], []).append(a)
-        first_people = {
-            r["file_id"]: r
+            if by == engine_id:
+                analyses[file_id] = ((size, mtime_ns), sys.intern(status), error)
+            elif status != "engine_error":
+                other_by_file.setdefault(file_id, []).append((sys.intern(by), (size, mtime_ns)))
+        first_people = {  # file id -> (file id, joints3d, conf)
+            r[0]: r
             for r in conn.execute(
                 f"SELECT file_id, joints3d, conf FROM people "
                 f"WHERE engine_id = ? AND idx = 0 AND file_id IN ({file_ids})",
                 (engine_id, lid),
             )
         }
-        counts = {
-            r["file_id"]: int(r["n"])
-            for r in conn.execute(
-                f"SELECT file_id, COUNT(*) AS n FROM people WHERE engine_id = ? "
-                f"AND file_id IN ({file_ids}) GROUP BY file_id", (engine_id, lid),
-            )
-        }
+        counts = dict(conn.execute(  # only the files with more than one person
+            f"SELECT file_id, COUNT(*) FROM people WHERE engine_id = ? "
+            f"AND file_id IN ({file_ids}) GROUP BY file_id HAVING COUNT(*) > 1", (engine_id, lid),
+        ))
         conn.execute("COMMIT")  # ends the read transaction; nothing was written
-        stats = dict(zip(
-            [m["id"] for m in members], map_files(_stat_or_none, [m["path"] for m in members]), strict=True))
-        # Rows are read in full before the connection closes; the stat calls above are done.
-        member_rows = [(m["id"], m["key"], m["path"]) for m in members]
-        library_real_name = lib["name"]
+        stamps = map_files(_stamp_or_none, [path for _, _, path in members])
     finally:
         if conn.in_transaction:
             conn.execute("ROLLBACK")
@@ -248,29 +246,34 @@ def load_reference_set(
     groups: dict[str, list[GroupEntry]] = {name: [] for name in GROUP_ORDER}
     other_engines: set[str] = set()
     to_score: list[tuple[int, str, str]] = []
-    for file_id, key, path in member_rows:
-        st = stats[file_id]
-        if st is None:
+    for member, stamp in zip(members, stamps, strict=True):
+        file_id, key, path = member
+        if stamp is None:
             groups["missing"].append(GroupEntry(path, key))
             continue
-        for a in other_by_file.get(file_id, ()):
-            if _stored_valid(a, st):
-                other_engines.add(a["engine_id"])
-        a = analyses.get(file_id)
-        if a is None or a["size"] != st.st_size or a["mtime_ns"] != storable_mtime(st.st_mtime_ns):
+        for by, saved in other_by_file.get(file_id, ()):
+            if saved == stamp:
+                other_engines.add(by)
+        saved, status, error = analyses.get(file_id, (None, "", None))
+        if saved != stamp:
             groups["not_analysed"].append(GroupEntry(path, key))
-        elif a["status"] == "engine_error":
-            groups["engine_error"].append(GroupEntry(path, key, a["error"]))
-        elif a["status"] == "unreadable":
-            groups["unreadable"].append(GroupEntry(path, key, a["error"]))
-        elif a["status"] == "no_person":
+        elif status == "engine_error":
+            groups["engine_error"].append(GroupEntry(path, key, error))
+        elif status == "unreadable":
+            groups["unreadable"].append(GroupEntry(path, key, error))
+        elif status == "no_person":
             groups["no_person"].append(GroupEntry(path, key))
         elif file_id in first_people:
-            to_score.append((file_id, key, path))
+            to_score.append(member)
         else:  # status ok but no person saved: cannot be scored, treat as not analysed
             groups["not_analysed"].append(GroupEntry(path, key))
 
-    ref_joints, ref_conf = _stack_saved([first_people[fid] for fid, _, _ in to_score])
+    member_count = len(members)
+    del members, stamps, other_by_file  # one per file each: not needed beside the arrays
+    people = [first_people[fid] for fid, _, _ in to_score]
+    del first_people
+    ref_joints, ref_conf = _stack_saved(people)
+    del people
     faces = facing_batch(ref_joints, ref_conf, has_joint_conf=has_joint_conf)
     # One listing of the thumbnails folder instead of one stat per reference.
     thumb_folder = str(thumbs_dir(data_dir))
@@ -282,20 +285,19 @@ def load_reference_set(
     rows = []
     for i, (file_id, key, path) in enumerate(to_score):
         face = faces.facing(i)
-        a = analyses[file_id]
-        name = thumb_name(key, a["size"], a["mtime_ns"])
+        name = thumb_name(key, *analyses[file_id][0])
         rows.append(ReferenceRow(
             file_id=int(file_id), key=key, path=path,
             thumbnail=os.path.join(thumb_folder, name) if name in thumb_files else None,
             people_in_reference=counts.get(file_id, 1),
-            reference_facing=None if face is None else face.label,
+            reference_facing=None if face is None else sys.intern(face.label),
             reference_yaw_deg=None if face is None else face.yaw_deg,
         ))
     for arr in (ref_joints, ref_conf):  # the set is shared between threads: never written
         arr.flags.writeable = False
     return ReferenceSet(
         library=library_real_name, engine_id=engine_id, has_joint_conf=has_joint_conf,
-        members=len(member_rows), groups=groups, other_engines=tuple(sorted(other_engines)),
+        members=member_count, groups=groups, other_engines=tuple(sorted(other_engines)),
         ref_joints=ref_joints, ref_conf=ref_conf, rows=tuple(rows),
     )
 
@@ -325,7 +327,8 @@ class LastComparison:
 
 def _compare(refset: ReferenceSet, query: Person, allow_mirror: bool) -> BatchComparison:
     return compare_batch(
-        query, refset.ref_joints, refset.ref_conf, allow_mirror, has_joint_conf=refset.has_joint_conf
+        query, refset.ref_joints, refset.ref_conf, allow_mirror, has_joint_conf=refset.has_joint_conf,
+        limbs=False,  # the ranking shows the totals only
     )
 
 

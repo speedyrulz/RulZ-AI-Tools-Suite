@@ -71,25 +71,40 @@ class StableAudio3Codec:
 
     @property
     def autoencoder(self) -> torch.nn.Module:
+        """SAME, whole, on the device."""
+        return self._ready(encoder=True)
+
+    def _ready(self, encoder: bool) -> torch.nn.Module:
+        """SAME on the device, loaded when needed. Without `encoder` an encoder that is in system RAM stays there:
+        renders only decode (the encoder is about half of SAME). An autoencoder passed in is not moved."""
         if self._autoencoder is None:
             if self.config_path is None or self.ckpt_path is None:
                 raise RuntimeError("StableAudio3Codec has neither model files nor an autoencoder")
             from .vendor.loading_utils import load_autoencoder
 
-            device = str(resolve_device(self.device_name))
-            self._autoencoder = load_autoencoder(str(self.config_path), str(self.ckpt_path), device=device)
+            # Read on the CPU, then moved: reading straight onto the GPU holds SAME there twice until the load ends
+            # (SAME-L: 6.8 GB instead of 3.4)
+            self._autoencoder = load_autoencoder(str(self.config_path), str(self.ckpt_path), device="cpu")
             self._autoencoder.eval().requires_grad_(False)
-        elif self._offloaded:  # kept in system RAM by offload(): back to the device, no disk read
-            self._autoencoder.to(str(resolve_device(self.device_name)))
-        self._offloaded = False
-        return self._autoencoder
+            self._offloaded = self._encoder_parked = True
+        ae, device = self._autoencoder, str(resolve_device(self.device_name))
+        if self._offloaded:  # in system RAM (just read, or kept there by offload()): to the device, no disk read
+            for name, part in ae.named_children():
+                if name != "encoder":
+                    part.to(device)
+            self._offloaded = False
+        if encoder and self._encoder_parked:
+            ae.to(device)
+            self._encoder_parked = False
+        return ae
 
-    _offloaded = False
+    _offloaded = False  # SAME without its encoder is in system RAM
+    _encoder_parked = False  # its encoder is
 
     def release(self) -> None:
         if self.ckpt_path is not None:
             self._autoencoder = None
-            self._offloaded = False
+            self._offloaded = self._encoder_parked = False
 
     def offload(self) -> None:
         """Move SAME to system RAM, freeing its VRAM, without dropping it: the next encode or decode moves it back
@@ -97,7 +112,7 @@ class StableAudio3Codec:
         files; an autoencoder passed in stays where it is."""
         if self.ckpt_path is not None and self._autoencoder is not None:
             self._autoencoder.to("cpu")
-            self._offloaded = True
+            self._offloaded = self._encoder_parked = True
 
     @torch.no_grad()
     def encode(self, wave: torch.Tensor, chunked: bool | None = None) -> torch.Tensor:
@@ -120,8 +135,8 @@ class StableAudio3Codec:
     def decode(self, latents: torch.Tensor) -> torch.Tensor:
         """Latents [B, T, 256] -> audio [B, 2, T * 4096] float32 on the CPU, clamped to [-1, 1]. Chunked (128 frames,
         32 overlapping) when the model config's pretransform says so, as the official sampler decodes."""
-        ae = self.autoencoder
-        param = next(ae.parameters())
+        ae = self._ready(encoder=False)
+        param = next(ae.decoder.parameters())
         wave = ae.decode_audio(latents.transpose(1, 2).to(param.device, param.dtype), chunked=self.chunked)
         return wave.float().cpu().clamp(-1.0, 1.0)
 

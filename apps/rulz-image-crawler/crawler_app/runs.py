@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from image_detection import DetectionService, ImageInput, ModelServerDown, Tag
+from image_detection.decode_gate import decode_pixels
 from image_detection.preprocess import BROWSER_UA
 from playwright.async_api import Browser, BrowserContext
 
@@ -1252,6 +1253,7 @@ class Run:
             finally:
                 fetch_q.done(host)  # the download only: _accept may wait for the model
             await self._accept(img, classify_q, cand.ids)
+            del img  # not held while the next one downloads
 
     def _repeated(self, sha256: str, url: str) -> bool:
         """fetch_image's `repeated`: True when another guessed address already gave these bytes (a "not available"
@@ -1276,6 +1278,13 @@ class Run:
         if img.width and img.height and min(img.width, img.height) < self.s.min_short_edge:
             return "skipped"  # icons and thumbnails; the engine would skip them anyway
         return None
+
+    async def _fingerprint(self, data: bytes) -> Fingerprint | None:
+        """fingerprint() in a worker thread, within the service's limit on pictures decoded at once."""
+        gate = getattr(self.svc, "decode_gate", None)  # a test's stand-in service has none
+        if gate is None:
+            return await asyncio.to_thread(fingerprint, data)
+        return await gate.run(decode_pixels(data), fingerprint, data)
 
     async def _accept(
         self, img: FetchedImage, classify_q: asyncio.Queue, ids: tuple[str, ...] = (),
@@ -1320,7 +1329,7 @@ class Run:
         await self._budget.acquire(len(img.data))
         if self._neardup.enabled:
             try:
-                fp = printed[0] if printed is not None else await asyncio.to_thread(fingerprint, img.data)
+                fp = printed[0] if printed is not None else await self._fingerprint(img.data)
                 while True:
                     # Lookup and insert with no await between them: two copies arriving together can't
                     # both pass. A copy at least as large still being judged: wait for its verdict (the

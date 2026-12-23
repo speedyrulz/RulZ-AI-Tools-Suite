@@ -26,8 +26,13 @@ interface Shown {
 
 /** The file last shown, coloured and cut into pieces: leaving the Browse tab drops it from the page. Kept while it is open. */
 let last: Shown | null = null
+// Closed: let go of here, not in the component, which is not on the page when another project closes the file from another tab.
+useBrowse.subscribe((s) => {
+  if (!s.file) last = null
+})
 
-function shownFile(text: string, path: string): Shown {
+/** Exported for the tests. */
+export function shownFile(text: string, path: string): Shown {
   if (last?.path === path && last.text === text) return last
   // At most MAX_SHOWN_LINES lines are rendered (and numbered); the rest of the file is never split.
   const shown = limitLines(text)
@@ -82,10 +87,6 @@ export function FileBrowser() {
   useEffect(() => {
     void useBrowse.getState().refresh()
   }, [scopeKey, running, linked])
-
-  useEffect(() => {
-    if (!file) last = null
-  }, [file])
 
   if (!project) return null
   const act = useBrowse.getState()

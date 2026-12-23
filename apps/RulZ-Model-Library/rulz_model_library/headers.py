@@ -89,7 +89,11 @@ def read_safetensors(path) -> dict:
     if len(raw) != n:
         raise HeaderError('header is cut off')
     try:
-        data = json.loads(raw.decode('utf-8'))
+        # up to 100 MB: the bytes go before the JSON tree is built, the text right after
+        text = raw.decode('utf-8')
+        del raw
+        data = json.loads(text)
+        del text
     except (ValueError, UnicodeDecodeError) as e:
         raise HeaderError('header is not valid JSON: %s' % e)
     except RecursionError:
@@ -111,6 +115,7 @@ def read_safetensors(path) -> dict:
             raise HeaderError('tensor %r has no description' % name)
         tensors[name] = {'dtype': info.get('dtype'), 'shape': info.get('shape')}
         offsets = info.get('data_offsets')
+        data[name] = None  # the parsed entry is not needed again: free it now (same keys, so items() goes on)
         if isinstance(offsets, list) and len(offsets) == 2 and isinstance(offsets[0], int) \
                 and isinstance(offsets[1], int) and offsets[1] > end:
             end = offsets[1]
@@ -275,6 +280,8 @@ def read_gguf(path) -> dict:
 
 # ------------------------------------------------------------------ compact header (what the index keeps)
 
+SIG_SLICE = 1000  # tensor names per piece of text hashed for a signature
+
 def compact(header: dict, fmt: str) -> dict:
     """A small form of a header for the agent's output and the index: metadata, tensor count, a few hints for
     classify(), and a signature of the whole header (names, dtypes, shapes, metadata) for comparing copies."""
@@ -293,8 +300,18 @@ def compact(header: dict, fmt: str) -> dict:
         and not any(TEXT_ENCODER_NAME.match(n) for n in names),
         'diffusion': 'model.diffusion_model.' in joined and any(n.startswith('model.diffusion_model.') for n in names),
     }
-    body = [[n, tensors[n].get('dtype'), tensors[n].get('shape')] for n in sorted(names)]
-    sig = hashlib.sha1(json.dumps([meta, body], default=str).encode('utf-8')).hexdigest()
+    del joined
+    # the SHA-1 of json.dumps([meta, body], default=str), body = [name, dtype, shape] in name order, fed in pieces so
+    # that the body list, its whole text and the text's bytes are never held
+    encode = json.JSONEncoder(default=str).encode
+    sha = hashlib.sha1(('[' + encode([meta])[1:-1] + ', [').encode('utf-8'))
+    ordered = sorted(names)
+    for at in range(0, len(ordered), SIG_SLICE):
+        part = [[n, tensors[n].get('dtype'), tensors[n].get('shape')] for n in ordered[at:at + SIG_SLICE]]
+        # encoded inside one more list, so a nested shape is as deep as it was inside [meta, body]
+        sha.update(((', ' if at else '') + encode([part])[2:-2]).encode('utf-8'))
+    sha.update(b']]')
+    sig = sha.hexdigest()
     return {'metadata': meta, 'tensor_count': len(names), 'tensor_hints': hints, 'sig': sig}
 
 

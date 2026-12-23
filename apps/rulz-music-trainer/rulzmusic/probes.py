@@ -509,18 +509,31 @@ class Scorer:
                 return None
         return self.models[name]
 
-    def _move(self, device: str) -> None:
+    def _move(self, device: str, only: str | None = None) -> None:
         if self.device == "cpu":
             return
         for name, model in list(self.models.items()):
+            if only is not None and name != only:
+                continue
             try:
                 model.to(device)
             except Exception as e:
                 self._fail(name, f"moving to {device}", e)
 
     def offload(self) -> None:
-        """Move every loaded model to the CPU (training takes the GPU back)."""
+        """Move every loaded model to the CPU and give the freed GPU memory back (training takes the GPU back)."""
         self._move("cpu")
+        if self.models and str(self.device).startswith("cuda"):
+            import torch
+
+            torch.cuda.empty_cache()
+
+    def _use(self, name: str) -> None:
+        """Have only the model `name` on the device: the scorers take turns (together they are over 4 GB, beside the
+        model in training). One that is not loaded yet loads there when it is first needed."""
+        self.offload()
+        if name in self.models:
+            self._move(self.device, only=name)
 
     def close(self) -> None:
         for name, model in self.models.items():
@@ -640,46 +653,76 @@ class Scorer:
     # ---- scoring
     def score_set(self, step: int, renders: list[dict]) -> list[dict]:
         """Score the renders of one set. Each item of `renders`: {"probe", "seed", "path", "caption", "lyrics",
-        "own"}. Returns the per-render score records (JSON-safe); a step-0 set also fills the baseline."""
-        self._move(self.device)
+        "own"}. Returns the per-render score records (JSON-safe); a step-0 set also fills the baseline.
+
+        One model at a time scores the whole set (`_use`), so each render is read once per pass."""
+        records = [self._blank_record(step, r) for r in renders]
+        readable, was_read = [True] * len(renders), [False] * len(renders)
+        vectors: list[np.ndarray | None] = [None] * len(renders)
+
+        def clap(i: int, rec: dict, r: dict, wave, sr) -> None:
+            vectors[i] = self._score_clap(rec, r, wave, sr)
+
+        def words(i: int, rec: dict, r: dict, wave, sr) -> None:
+            lyrics = r.get("lyrics") or ""
+            transcript = self._score_lyrics(rec, r, wave, sr, lyrics)
+            self._score_memorization(rec, r, wave, sr, transcript, lyrics)
+
+        def aesthetics(i: int, rec: dict, r: dict, wave, sr) -> None:
+            self._score_aesthetics(rec, wave, sr)
+
         try:
+            self._use("clap")
             self.prepare_references()
-            records = [self._score_render(step, r) for r in renders]
+            for name, score in (("clap", clap), ("lyrics", words), ("aesthetics", aesthetics)):
+                if not (self.wants(name) or (name == "lyrics" and self.wants("memorization"))):
+                    continue
+                if name != "clap":
+                    self._use(name)
+                for i, (rec, r) in enumerate(zip(records, renders)):
+                    if not readable[i]:
+                        continue
+                    try:
+                        wave, sr = self._audio(Path(r["path"]))
+                    except Exception as e:
+                        readable[i] = False
+                        log.warning("score: cannot read %s (%s); its scores stay empty", r["path"], e)
+                        continue
+                    was_read[i] = True
+                    score(i, rec, r, wave, sr)
         finally:
             self.offload()
+        if step == 0:
+            for i, rec in enumerate(records):
+                if was_read[i]:
+                    self._keep_baseline(rec, vectors[i])
         return _plain(records)
 
-    def _score_render(self, step: int, r: dict) -> dict:
-        probe, seed, lyrics = r["probe"], int(r["seed"]), r.get("lyrics") or ""
-        pid = r.get("id") or probe
-        rec: dict[str, Any] = {"step": int(step), "probe": probe, "probe_id": pid, "seed": seed,
-                               "path": r.get("path_out", r["path"]),
-                               "style_train": None, "style_held_out": None, "prompt_match": None, "from_start": None,
-                               "melody": None, "melody_track": None, "lyrics": None, "lyrics_track": None,
-                               "flagged": False, "wer": None, "aesthetics": None}
-        try:
-            wave, sr = self._audio(Path(r["path"]))
-        except Exception as e:
-            log.warning("score: cannot read %s (%s); its scores stay empty", r["path"], e)
-            return rec
-        vector = self._score_clap(rec, r, wave, sr)
-        transcript = self._score_lyrics(rec, r, wave, sr, lyrics)
-        self._score_memorization(rec, r, wave, sr, transcript, lyrics)
+    @staticmethod
+    def _blank_record(step: int, r: dict) -> dict[str, Any]:
+        return {"step": int(step), "probe": r["probe"], "probe_id": r.get("id") or r["probe"], "seed": int(r["seed"]),
+                "path": r.get("path_out", r["path"]),
+                "style_train": None, "style_held_out": None, "prompt_match": None, "from_start": None,
+                "melody": None, "melody_track": None, "lyrics": None, "lyrics_track": None,
+                "flagged": False, "wer": None, "aesthetics": None}
+
+    def _keep_baseline(self, rec: dict, vector: np.ndarray | None) -> None:
+        entry: dict[str, Any] = {"wer": rec["wer"], "style_train": rec["style_train"]}
+        if vector is not None:
+            entry["vector"] = [float(x) for x in vector]
+        self.baseline.setdefault(rec["probe_id"], {})[str(rec["seed"])] = entry
+        if rec["flagged"]:
+            log.warning("memorization flag on the step-0 render %s (seed %d): the base model cannot have memorized the "
+                        "training songs, so this is a false positive (kept in the data)", rec["probe"], rec["seed"])
+
+    def _score_aesthetics(self, rec: dict, wave, sr) -> None:
         model = self._model("aesthetics")
-        if model is not None:
-            try:
-                rec["aesthetics"] = {k: float(v) for k, v in model.score(wave, sr).items()}
-            except Exception as e:
-                self._fail("aesthetics", "scoring", e)
-        if step == 0:
-            entry: dict[str, Any] = {"wer": rec["wer"], "style_train": rec["style_train"]}
-            if vector is not None:
-                entry["vector"] = [float(x) for x in vector]
-            self.baseline.setdefault(pid, {})[str(seed)] = entry
-            if rec["flagged"]:
-                log.warning("memorization flag on the step-0 render %s (seed %d): the base model cannot have "
-                            "memorized the training songs, so this is a false positive (kept in the data)", probe, seed)
-        return rec
+        if model is None:
+            return
+        try:
+            rec["aesthetics"] = {k: float(v) for k, v in model.score(wave, sr).items()}
+        except Exception as e:
+            self._fail("aesthetics", "scoring", e)
 
     def _score_clap(self, rec: dict, r: dict, wave, sr) -> np.ndarray | None:
         clap = self._model("clap")
@@ -745,7 +788,7 @@ class Scorer:
         refs.json data."""
         folder = Path(folder)
         folder.mkdir(parents=True, exist_ok=True)
-        self._move(self.device)
+        self._use("clap")
         try:
             self.prepare_references()
         finally:

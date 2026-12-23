@@ -158,7 +158,8 @@ export const useAdventure = create<AdventureStore>((set, get) => {
       const s = get()
       if (s.adventure?.id !== job.adventureId) return
       jobVersions.set(job.id, ++jobVersion)
-      set({ jobs: { ...s.jobs, [job.id]: job } })
+      // (Only the text of a running one is shown: a finished passage is in the adventure itself.)
+      set({ jobs: { ...s.jobs, [job.id]: running(job) ? job : { ...job, text: '' } } })
       if (job.resultNodeId && job.kind !== 'retryChoices') {
         const result = `${job.id}:${job.resultNodeId}`
         const seen = seenResults.has(result)

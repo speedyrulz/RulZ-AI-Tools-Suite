@@ -430,7 +430,7 @@ def shared_repair(prev, info: VideoInfo, e: ClipEntry, rx):
         old = prev[1]
         if (old.rotation, old.flip) == (rx.rotation, rx.flip):
             return old, prev
-        rx = RepairExport(old.state, rx.rotation, rx.flip, rx.source_rotation, rx.coded_size)
+        rx = old.alike(rx.rotation, rx.flip)
     return rx, (key, rx)
 
 

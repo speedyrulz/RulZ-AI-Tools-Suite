@@ -163,6 +163,8 @@ export class VoiceService {
     const entry: { key: string; ready: Promise<string>; proc: ChildProcess | null } = { key, ready: Promise.resolve(''), proc: null }
     entry.ready = (async () => {
       const port = await freePort()
+      // Stopped or replaced meanwhile: a server spawned now would not be tracked, and would hold its memory until the app closes.
+      if (this.whisper !== entry) throw new Error('The whisper-server start was cancelled: it was stopped or its settings changed. Try again.')
       const env = { ...engineEnv() }
       if (!s.whisperGpu) env.CUDA_VISIBLE_DEVICES = ''
       const proc = this.spawn(server, whisperArgs(model, port, s.language, s.whisperGpu), { cwd: dirname(server), env })
@@ -225,7 +227,7 @@ export class VoiceService {
     try {
       const base = await this.startWhisper(server, model)
       const form = new FormData()
-      form.append('file', new Blob([new Uint8Array(wav)], { type: 'audio/wav' }), 'speech.wav')
+      form.append('file', new Blob([wav as Uint8Array<ArrayBuffer>], { type: 'audio/wav' }), 'speech.wav')
       form.append('response_format', 'json')
       form.append('temperature', '0.0')
       const f = this.deps.fetch ?? fetch

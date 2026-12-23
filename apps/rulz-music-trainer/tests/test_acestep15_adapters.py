@@ -415,7 +415,8 @@ def render_args(variant, takes):
     params = ", ".join(f"{t}={defaults.get(t, '7.0')}" for t in takes)
     exec(f"def generate_audio(self, text_hidden_states, text_attention_mask, lyric_hidden_states, lyric_attention_mask, "
          f"refer_audio_acoustic_hidden_states_packed, refer_audio_order_mask, src_latents, chunk_masks, is_covers, "
-         f"silence_latent, seed, {params}):\n    captured.update(locals())\n    del captured['self']\n"
+         f"silence_latent, seed, precomputed_lm_hints_25Hz=None, {params}):\n"
+         f"    captured.update(locals())\n    del captured['self']\n"
          f"    return {{'target_latents': src_latents}}\n", {"captured": captured}, namespace)
     import types
     fake = namespace["generate_audio"]

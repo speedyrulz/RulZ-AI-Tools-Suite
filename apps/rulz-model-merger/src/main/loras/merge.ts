@@ -11,7 +11,7 @@ import type {
 } from '@shared/loraMerge'
 import { MAX_LORA_MERGE_INPUTS, MAX_SHRINK_STACKED_RANK, ONE_LORA_EXACT_PROBLEM } from '@shared/loraMerge'
 import { combinedParts, describeLoraFile, isTextEncoderLoraKey } from '../merge/inspect'
-import { allFinite, dtypeBytes, encodeValues, tensorValues } from '../models/tensors'
+import { allFinite, dtypeBytes, encodeValues, tensorValues, type TensorSlice } from '../models/tensors'
 import type { SafetensorsHeader } from '../models/safetensors'
 import { layerEnergyAtRanks, shrinkLayer } from './linalg'
 
@@ -859,10 +859,17 @@ function applyLayer(up: Float64Array, down: Float64Array, out: number, r: number
 }
 
 export function verifyMergedLora(
-  merged: { header: SafetensorsHeader; data: Buffer },
+  // With `read` the saved file is fetched a tensor at a time; what it gives is used up before the next call.
+  merged: { header: SafetensorsHeader } & ({ data: Buffer } | { read: (key: string) => TensorSlice }),
   inputs: Array<{ header: SafetensorsHeader; data: Buffer; weight: number }>,
   recipe: LoraMergeRecipe
 ): { ok: boolean; message: string; checkedModules: number; maxRelError: number } {
+  const slice = (key: string): TensorSlice => ('read' in merged ? merged.read(key) : merged)
+  // A copy of the values, so it outlives the next read.
+  const savedValues = (key: string): Float64Array => {
+    const s = slice(key)
+    return tensorValues(s.header, s.data, key)
+  }
   const fail = (message: string, checked = 0, err = 0): { ok: boolean; message: string; checkedModules: number; maxRelError: number } => ({
     ok: false,
     message,
@@ -897,14 +904,15 @@ export function verifyMergedLora(
       return fail(`The layer ${layer.base} has rank ${layer.rank} in the saved file, outside what the recipe allows.`)
     }
     if (layer.alpha === null) return fail(`The layer ${layer.base} has no alpha value in the saved file.`)
-    const alpha = tensorValues(merged.header, merged.data, layer.alpha)[0]
+    const alpha = savedValues(layer.alpha)[0]
     if (alpha !== layer.rank) return fail(`The layer ${layer.base} has alpha ${alpha} but rank ${layer.rank}.`)
     matches.push(match)
   }
   // Finite values everywhere.
   for (const layer of out.layers.values()) {
     for (const key of [layer.up, layer.down]) {
-      if (!allFinite(merged.header, merged.data, key)) return fail(`The saved file has a value that is not a finite number (${key}).`)
+      const s = slice(key)
+      if (!allFinite(s.header, s.data, key)) return fail(`The saved file has a value that is not a finite number (${key}).`)
     }
   }
   const picks = Math.min(16, matches.length)
@@ -917,8 +925,8 @@ export function verifyMergedLora(
     const v = new Float64Array(layer.inFlat)
     for (let i = 0; i < v.length; i++) v[i] = rand() * 2 - 1
     const got = applyLayer(
-      tensorValues(merged.header, merged.data, layer.up),
-      tensorValues(merged.header, merged.data, layer.down),
+      savedValues(layer.up),
+      savedValues(layer.down),
       layer.out,
       layer.rank,
       layer.inFlat,

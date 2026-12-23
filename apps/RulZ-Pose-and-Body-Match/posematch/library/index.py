@@ -17,7 +17,7 @@ from posematch.imageio import ImageReadError
 
 from .lock import DataLock
 from .scan import ScanResult, scan_library
-from .store import STATUSES, connect, get_library_id, library_members, save_analysis, storable_mtime
+from .store import MEMBERS_SQL, STATUSES, connect, get_library_id, save_analysis, storable_mtime
 from .thumbs import write_thumbnail_bytes
 
 MAX_CONSECUTIVE_ENGINE_ERRORS = 5
@@ -54,17 +54,6 @@ class IndexSummary:
     @property
     def analysed_now(self) -> int:
         return sum(self.analysed.values())
-
-
-def is_valid(analysis: sqlite3.Row | None, size: int | None, mtime_ns: int | None) -> bool:
-    """An analysis is valid when its size and mtime_ns equal the file's and it is not an
-    engine_error."""
-    return (
-        analysis is not None
-        and analysis["status"] != "engine_error"
-        and analysis["size"] == size
-        and analysis["mtime_ns"] == mtime_ns
-    )
 
 
 def index_library(
@@ -123,23 +112,26 @@ def index_library(
 def _plan(
     conn: sqlite3.Connection, library_id: int, engine_id: str, scan: ScanResult,
     summary: IndexSummary,
-) -> list[sqlite3.Row]:
-    members = library_members(conn, library_id)
-    summary.members = len(members)
+) -> list[tuple[int, str, str]]:
+    """The (id, key, path) of each file to analyse, in key order. An analysis is valid when its size
+    and mtime_ns equal the file's and it is not an engine_error. The files are gone through one by
+    one, never held together: most runs have only a few new ones among many."""
     analyses = {
-        r["file_id"]: r
-        for r in conn.execute(
+        file_id: (size, mtime_ns)
+        for file_id, size, mtime_ns, status in conn.execute(
             "SELECT file_id, size, mtime_ns, status FROM analyses WHERE engine_id = ? AND file_id IN ("
             "SELECT sf.file_id FROM source_files sf JOIN sources s ON s.id = sf.source_id "
             "WHERE s.library_id = ?)", (engine_id, library_id),
         )
+        if status != "engine_error"
     }
     todo = []
-    for m in members:
-        if is_valid(analyses.get(m["id"]), m["size"], m["mtime_ns"]):
+    for file_id, key, path, size, mtime_ns in conn.execute(MEMBERS_SQL, (library_id,)):
+        summary.members += 1
+        if analyses.get(file_id) == (size, mtime_ns):
             summary.already_valid += 1
-        elif m["id"] in scan.fresh_file_ids:
-            todo.append(m)
+        elif file_id in scan.fresh_file_ids:
+            todo.append((file_id, key, path))
         else:
             # Only known through a source that could not be listed this run: it may be
             # unreachable, so do not record anything about it.
@@ -149,7 +141,7 @@ def _plan(
 
 def _run(
     conn: sqlite3.Connection, data_dir: Path, runner,
-    todo: list[sqlite3.Row], summary: IndexSummary, should_stop, on_progress,
+    todo: list[tuple[int, str, str]], summary: IndexSummary, should_stop, on_progress,
 ) -> None:
     failures = 0
     total = len(todo)
@@ -158,12 +150,12 @@ def _run(
             summary.stopped = True
             return
         status, n_people, error, failures, exc = _analyse_one(
-            conn, data_dir, runner, m, failures, todo[done]["path"] if done < total else None,
+            conn, data_dir, runner, m, failures, todo[done][2] if done < total else None,
             should_stop,
         )
         summary.analysed[status] += 1
         if on_progress is not None:
-            on_progress(done, total, m["path"], ProgressStatus(status, n_people, error))
+            on_progress(done, total, m[2], ProgressStatus(status, n_people, error))
         if status == "engine_error" and failures >= MAX_CONSECUTIVE_ENGINE_ERRORS:
             assert exc is not None
             exc.engine_error_streak = failures  # type: ignore[attr-defined]
@@ -171,7 +163,7 @@ def _run(
 
 
 def _analyse_one(
-    conn: sqlite3.Connection, data_dir: Path, runner, m: sqlite3.Row, failures: int,
+    conn: sqlite3.Connection, data_dir: Path, runner, m: tuple[int, str, str], failures: int,
     next_path: str | None = None, should_stop: Callable[[], bool] | None = None,
 ) -> tuple[str, int, str | None, int, BaseException | None]:
     """Analyse and save one file. Returns (status, people found, error text, new consecutive
@@ -182,7 +174,7 @@ def _analyse_one(
     comes after this one, for the runner to read ahead. When that may be what broke this image (the
     worker ended, or memory ran out), it is tried once more on its own, unless the run is to stop."""
     t0 = time.perf_counter()
-    file_id, key, path = m["id"], m["key"], m["path"]
+    file_id, key, path = m
 
     def save(status, error, size, mtime_ns, width, height, analyse_s, people):
         save_analysis(

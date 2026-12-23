@@ -237,6 +237,7 @@ class CompareWindow(QDialog):
         self._input_key: tuple | None = None  # (path, size, mtime) of the input image shown
         self._pending_input_key: tuple | None = None
         self._ref_cache: tuple | None = None  # (key, image, width, height) of the last reference decoded
+        self._reference_loading = False  # the shown reference is being decoded in the background
         self._pending_ref_key: tuple | None = None
         self._placed = False
         self._input_jobs = _PreviewJobs(self._input_decoded.emit)
@@ -544,6 +545,7 @@ class CompareWindow(QDialog):
         """Input, library or engine changed: show nothing of the old result."""
         self._token = next(self._tokens)  # a decode still running is dropped
         self._ctx = None
+        self._reference_loading = False
         self._ref_people, self._pick, self._score = [], 0, None
         self._input_key = None
         self.setWindowTitle("Compare")
@@ -590,9 +592,11 @@ class CompareWindow(QDialog):
         cached = self._ref_cache
         if key is not None and cached is not None and cached[0] == key:
             self._pending_ref_key = None
+            self._reference_loading = False
             self.reference_view.show_reference(cached[1], (cached[2], cached[3]))
             return
         self._pending_ref_key = key
+        self._reference_loading = True
         self._reference_jobs.submit(self._token, path)
 
     def _fill_input(self, ctx: CompareContext) -> None:
@@ -626,6 +630,9 @@ class CompareWindow(QDialog):
     def _on_reference_decoded(self, token: int, image, width: int, height: int) -> None:
         if token != self._token or self._ctx is None:
             return
+        self._reference_loading = False
+        if self.is_flipped() and self.isVisible():  # (opened again, show_entry tells it)
+            self.flipped_shown.emit(True)  # held back by _apply_flip
         if image is None:
             self.reference_note.setText("The reference image could not be read.")
             return
@@ -715,6 +722,8 @@ class CompareWindow(QDialog):
     def _apply_flip(self) -> None:
         self.reference_view.set_flipped(self.is_flipped())
         self._update_facing()
+        if self.is_flipped() and self._reference_loading:
+            return  # told when it is decoded: the flipped copy decodes the same whole photo again
         self.flipped_shown.emit(self.is_flipped())
 
     def _update_facing(self) -> None:

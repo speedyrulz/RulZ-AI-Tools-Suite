@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import advisor
+from . import advisor, thumbs
 
 MAX_IMAGES = 6
 MAX_SIDE = 1024
@@ -47,7 +47,7 @@ def prepare_images(paths: list[Path | str], out_dir: Path | str) -> list[Path]:
     """Re-encode each image as an RGB PNG without metadata (no text chunks, EXIF or ICC profile), longest side at
     most MAX_SIDE, as img1.png, img2.png ... in out_dir. ValueError above MAX_IMAGES or for an unreadable image
     (the message names the file name only)."""
-    from PIL import Image, ImageOps
+    from PIL import Image
 
     paths = list(paths)
     if len(paths) > MAX_IMAGES:
@@ -59,8 +59,9 @@ def prepare_images(paths: list[Path | str], out_dir: Path | str) -> list[Path]:
         name = Path(src).name
         try:
             with Image.open(src) as im:
-                im = ImageOps.exif_transpose(im)
-                im = im.convert("RGB")
+                thumbs.turn_upright(im)
+                if im.mode != "RGB":  # convert() copies an RGB image too: 64 MB at 16 MP
+                    im = im.convert("RGB")
                 im.thumbnail((MAX_SIDE, MAX_SIDE), Image.LANCZOS)
                 clean = Image.new("RGB", im.size)  # a fresh image carries none of the source's info
                 clean.paste(im)

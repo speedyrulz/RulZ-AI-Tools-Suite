@@ -327,7 +327,8 @@ export async function noteOnDraft(key: string, patch: Pick<Draft, 'unanswered' |
   const next: Draft = { ...d, ...patch }
   if (!next.unanswered?.length) delete next.unanswered
   if (!next.needs) delete next.needs
-  if (JSON.stringify(next) === JSON.stringify(d)) return true
+  // (Without the text, which is the same one and can be long.)
+  if (JSON.stringify({ ...next, text: '' }) === JSON.stringify({ ...d, text: '' })) return true
   map[key] = next
   draftsChanged()
   return writeDrafts()
@@ -429,7 +430,7 @@ function storeDraft(computerId: string, b: Buffer, urgent = false, needs?: Draft
     ...(was?.projectId !== undefined ? { projectId: was.projectId } : {}),
     ...namesFor(b.folder, b.path)
   }
-  if (was && was.text === next.text && JSON.stringify({ ...was, savedAt: 0 }) === JSON.stringify({ ...next, savedAt: 0 })) {
+  if (was && was.text === next.text && JSON.stringify({ ...was, text: '', savedAt: 0 }) === JSON.stringify({ ...next, text: '', savedAt: 0 })) {
     // Nothing new (a save that could not leave the phone, after a pause that wrote the text): only what waits is written.
     if (draftWrite && atOnce) persistDrafts(true)
     return

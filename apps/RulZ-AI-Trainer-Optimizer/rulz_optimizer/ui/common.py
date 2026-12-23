@@ -11,6 +11,7 @@ import subprocess
 import threading
 import time
 import urllib.parse
+import weakref
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date
@@ -324,6 +325,18 @@ class Waiting:
 
 _waiting: dict[int, Waiting] = {}
 _pages: dict[str, AppState] = {}  # the open pages by client id (the running card finds its page's work)
+
+
+def weak_call(method: Callable) -> Callable[[], Any]:
+    """A bound method as a timer's callback that does not keep its object alive. A deleted NiceGUI timer sleeps on to
+    the end of its interval, and with the plain method its page and the opened run stayed in memory until then. Something
+    else must hold the object for as long as the timer should work."""
+    ref = weakref.WeakMethod(method)
+
+    def call() -> Any:
+        alive = ref()
+        return alive() if alive is not None else None
+    return call
 
 
 def waiting_for(client_id: str) -> list[Waiting]:
@@ -662,9 +675,11 @@ def build_main_page() -> None:
     ui.add_css(new_style.css())  # scoped to body.rz-new: it changes nothing while the page is in the old look
     ui.add_head_html(new_style.head_html(state.new))
     try:
-        _pages[ui.context.client.id] = state
+        cid = ui.context.client.id
+        _pages[cid] = state
         # on_delete, not on_disconnect: a page that lost its connection for a moment comes back as the same client
-        ui.context.client.on_delete(lambda cid=ui.context.client.id: _pages.pop(cid, None))
+        # no parameter: NiceGUI fills a handler's only one with the client, default or not, and the page stayed for good
+        ui.context.client.on_delete(lambda: _pages.pop(cid, None))
     except Exception:  # noqa: BLE001  (no client: a test that builds a page by hand)
         pass
     rail_slot = ui.element("div").classes("rz-new-only")  # the new look's rail and top bar, built on first use

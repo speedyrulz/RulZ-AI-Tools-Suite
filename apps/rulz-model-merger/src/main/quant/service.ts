@@ -266,6 +266,8 @@ export interface QuantServiceDeps {
    */
   runPython?: (python: string, args: string[], opts: { cwd?: string; env: NodeJS.ProcessEnv; timeoutMs: number }) => Promise<PythonResult>
   moveFile?: typeof moveWin
+  /** Asks the app's own ComfyUI server to unload its models when nothing runs on it; true when it was asked. */
+  freeOwnServer?: () => Promise<boolean>
   /** Free bytes of the drive holding a folder. */
   freeSpace?: (dir: string) => Promise<number | null>
   /** Memory free for new programs, in bytes. */
@@ -3637,6 +3639,12 @@ export class QuantService extends EventEmitter {
     this.emit(a.job.kind === 'measure' ? 'measureJob' : a.job.kind === 'verify' ? 'verifyJob' : 'job', copy)
   }
 
+  /** Right before the engine starts on this PC: the own idle server gives back the memory its last job left in use. */
+  private async freeOwnServer(a: Active): Promise<void> {
+    const asked = await this.d.freeOwnServer?.().catch(() => false)
+    if (asked) this.addLog(a, "The app's own ComfyUI server was asked to unload its models.")
+  }
+
   private setStage(a: Active, stage: string): void {
     ;(a.job as { stage: string }).stage = stage
     this.emitJob(a)
@@ -3786,6 +3794,8 @@ export class QuantService extends EventEmitter {
       this.setStage(a, 'build')
       job.progress = { done: 0, total }
       this.emitJob(a)
+      await this.freeOwnServer(a)
+      ensureNotCancelled()
       const spec = engineSpec(s, { helpersDir: this.helpersDir(), cwd: runDir, args: ['build', recipePath, '--model', source, '--out', builtPath], device: { kind: 'cpu' }, shaCache })
       let b: EngineOutcome
       try {
@@ -3914,6 +3924,8 @@ export class QuantService extends EventEmitter {
       ensureNotCancelled()
 
       this.setStage(a, 'prepare')
+      await this.freeOwnServer(a)
+      ensureNotCancelled()
       const spec = engineSpec(s, { helpersDir: this.helpersDir(), cwd: runDir, args: ['run', 'job.json'], device: m.device ?? { kind: 'cpu' } })
       let r: EngineOutcome
       try {
@@ -4380,6 +4392,8 @@ export class QuantService extends EventEmitter {
         throw new Error('The engine could not confirm that the file matches its recipe, so nothing was rendered. Try again; if it repeats, check the engine on the Engine card.')
       }
 
+      await this.freeOwnServer(a)
+      ensureNotCancelled()
       let rendered = 0
       const spec = engineSpec(s, {
         helpersDir: this.helpersDir(),

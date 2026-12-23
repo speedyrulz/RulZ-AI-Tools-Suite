@@ -40,6 +40,7 @@ except ImportError:
 SCORE_VERSION = 1
 THUMB_WIDTH = 96            # thumbnail width in pixels; the height follows the picture's shape
 MOTION_FRAMES = 5           # how many earlier frame differences make up the "typical" difference
+MEDIAN_ROWS = 1 << 14       # frames whose typical difference is worked out at a time
 SETTLE_FRAMES = 2           # a cut must still show this many frames after it
 LOOKBACK_FRAMES = 3         # ... against each of this many frames before it (a flash of up to 2 frames)
 MIN_SCENE = 0.5             # seconds: of two cuts closer than this, only the stronger one is kept
@@ -187,7 +188,9 @@ def motion_score(mafd: np.ndarray) -> np.ndarray:
     windows = np.lib.stride_tricks.sliding_window_view(padded, MOTION_FRAMES)[:n - 1]
     typical = np.zeros(n - 1, dtype=np.float32)
     if n > 2:
-        typical[1:] = np.nanmedian(windows[1:], axis=1)   # (frame 1 has nothing before it: 0)
+        # (frame 1 has nothing before it: 0. In pieces: nanmedian needs over 100 bytes a row meanwhile)
+        for a in range(1, n - 1, MEDIAN_ROWS):
+            typical[a:a + MEDIAN_ROWS] = np.nanmedian(windows[a:a + MEDIAN_ROWS], axis=1)
     cur = m[1:]
     out[1:] = np.minimum(cur, np.maximum(cur - typical, 0.0))
     return out

@@ -131,6 +131,9 @@ export async function composeGridPng(job: GridJob, images: Record<string, string
   }
   // toBlob compresses the PNG in the background; toDataURL blocks the window meanwhile.
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
+  // The blob is finished: the canvas's pixels (up to 96 MB) are freed before the PNG is read and sent.
+  canvas.width = 0
+  canvas.height = 0
   if (!blob) throw new Error('The image could not be drawn.')
   return new Promise((resolve, reject) => {
     const reader = new FileReader()

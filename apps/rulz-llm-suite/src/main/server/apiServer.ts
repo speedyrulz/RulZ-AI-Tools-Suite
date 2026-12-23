@@ -274,6 +274,8 @@ export class ApiServer {
       server.closeAllConnections?.()
       await new Promise<void>((resolve) => server.close(() => resolve()))
     }
+    // Parsed documents are only for requests: nothing asks for them while the server is off.
+    this.documents.clear()
     this.status = { ...this.status, running: false, error: undefined, startedAt: undefined }
     this.emit()
     return this.getStatus()
@@ -1456,7 +1458,12 @@ function readBody(req: IncomingMessage): Promise<Buffer> {
       chunks.push(c)
     }
     req.on('data', onData)
-    req.on('end', () => resolve(Buffer.concat(chunks)))
+    req.on('end', () => {
+      const body = Buffer.concat(chunks)
+      // The listeners live as long as the request: without this the body stays in RAM twice until the reply ends.
+      chunks.length = 0
+      resolve(body)
+    })
     req.on('error', reject)
   })
 }

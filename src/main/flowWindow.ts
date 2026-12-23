@@ -182,6 +182,10 @@ export function setUpWorkflows(o: WorkflowsOptions): Workflows {
     w.on('closed', () => {
       if (win === w) win = null
       watch.stop()
+      // Only the window asks for these, and the launcher may stay in the tray for days: they are made anew when it opens.
+      thumbs.clear()
+      results.clear()
+      loaded.clear()
     })
     if (o.isDev) void w.loadURL(`${process.env.ELECTRON_RENDERER_URL!}/flow.html?theme=${theme}`)
     else void w.loadFile(join(__dirname, '../renderer/flow.html'), { query: { theme } })

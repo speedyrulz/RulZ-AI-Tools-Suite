@@ -161,6 +161,21 @@ def model_class(variant: str):
     return importlib.import_module(f".vendor.{module}", __package__).AceStepConditionGenerationModel
 
 
+def _on_device_while_running(module: torch.nn.Module, device: torch.device):
+    """Keep `module` where it is and have it on `device` only during its forward. Returns a function that ends this
+    (and moves the module back if a forward failed half way)."""
+    home = next((p.device for p in module.parameters()), torch.device("cpu"))
+    hooks = [module.register_forward_pre_hook(lambda m, args: (m.to(device), None)[1]),
+             module.register_forward_hook(lambda m, args, out: (m.to(home), None)[1])]
+
+    def restore() -> None:
+        for hook in hooks:
+            hook.remove()
+        module.to(home)
+
+    return restore
+
+
 @contextmanager
 def unfilled_weights():
     """Modules built inside keep their weights unfilled (random starting values cost seconds per billion parameters)
@@ -700,7 +715,6 @@ class AceStepAcousticStage(Stage):
 
     # ---- sample renders
     PROMPT_CACHE_SIZE = 64  # sample prompts whose text encodings are kept between renders
-    RENDER_MODULES = ("encoder", "tokenizer", "detokenizer")  # what generate_audio touches besides the decoder
 
     def _reloadable(self) -> bool:
         """True when the encoders can be loaded again from `files` (so a render may free them)."""
@@ -731,8 +745,8 @@ class AceStepAcousticStage(Stage):
 
         `prompts` are dicts with `name`, `caption` and `lyrics`. `steps` and `guidance` apply to base and sft; turbo
         uses its own sampler settings. During training only the decoder and `null_condition_emb` are on the device:
-        the condition encoder and the audio tokenizer / detokenizer that `generate_audio` also runs are moved there for
-        the render and back after, and the text encoder and VAE are freed after each render set. The caller puts the
+        the condition encoder is there only while it runs (once per prompt), and the audio tokenizer / detokenizer, whose
+        output only covers use, do not run. The text encoder and VAE are freed after each render set. The caller puts the
         nets in eval mode (`rulzmusic.core.loop.eval_mode`). Returns [{"step", "name", "path", "seconds"}].
         """
 
@@ -745,7 +759,7 @@ class AceStepAcousticStage(Stage):
         length = max(1, int(round(float(seconds) * LATENT_RATE)))
         folder = Path(out_dir) / f"step-{step:06d}"
         folder.mkdir(parents=True, exist_ok=True)
-        moved: dict[str, torch.device] = {}
+        restore = None
         try:
             with torch.no_grad():
                 # The text encoder runs only for a prompt it has not encoded yet: the encodings (on the CPU, as the
@@ -771,13 +785,7 @@ class AceStepAcousticStage(Stage):
                 encoded = [tuple(t.to(device) for t in found[key]) for key in keys]
                 if self._reloadable():
                     self.release_encoders()  # the text encoder is not needed again until the next render set
-                for name in self.RENDER_MODULES:
-                    module = getattr(model, name, None)
-                    if module is None:
-                        continue
-                    params = next(module.parameters(), None)
-                    moved[name] = params.device if params is not None else torch.device("cpu")
-                    module.to(device)
+                restore = _on_device_while_running(model.encoder, device)
                 silence = self.silence_latent().to(device, dtype)
                 if silence.shape[1] < length:
                     silence = silence.repeat(1, -(-length // silence.shape[1]), 1)
@@ -800,7 +808,8 @@ class AceStepAcousticStage(Stage):
                         src_latents=silence[:, :length],
                         chunk_masks=torch.ones(1, length, LATENT_CHANNELS, device=device, dtype=dtype),
                         is_covers=torch.zeros(1, device=device, dtype=dtype), silence_latent=silence, seed=int(seed),
-                        **extra)
+                        # hints for covers (is_covers is 0): given, so the model does not compute and drop them
+                        precomputed_lm_hints_25Hz=torch.zeros_like(silence[:, :length]), **extra)
                     latents = out["target_latents"].float()
                     wave = self.get_codec().decode(latents)[0]
                     path = folder / f"{name}.wav"
@@ -809,7 +818,7 @@ class AceStepAcousticStage(Stage):
                     del out, latents, wave
                     yield {"step": int(step), "name": name, "path": str(path), "seconds": seconds_out}
         finally:
-            for name, original in moved.items():
-                getattr(model, name).to(original)
+            if restore is not None:
+                restore()
             if self._reloadable():
                 self.release_encoders()  # the text encoder and VAE are freed after each render set

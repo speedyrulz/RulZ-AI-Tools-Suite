@@ -18,6 +18,7 @@ import { folderName, runParts } from './trainParts'
 import { useModal } from './ui'
 import { ConfigMenu } from './TrainConfigMenu'
 import { SendDialog } from './SendDialog'
+import { ColabDialog } from './ColabDialog'
 import type { Summary, SummaryIssue } from './trainTypes'
 
 export interface Actions {
@@ -279,6 +280,7 @@ export function Buttons({ g, a, later, noise, runs = 0, send = { can: true, why:
   const sameWhy = startWhy.text === queueWhy.text
   const listed = g.issues.some((i) => i.message === queueWhy.text)
   const [sending, setSending] = useState(false)
+  const [colab, setColab] = useState(false)
   return (
     <div className="sp-btns">
       {a.refusal && <p className="sp-refusal" role="alert"><I.Error className="rz-icon" aria-hidden />{a.refusal}</p>}
@@ -297,10 +299,15 @@ export function Buttons({ g, a, later, noise, runs = 0, send = { can: true, why:
         <button type="button" className="rz-btn rz-btn--secondary sp-send" disabled={!send.can || a.busy != null} title={!send.can ? send.why || undefined : 'Run these settings on a vast.ai instance'} onClick={() => setSending(true)}>
           <I.Send className="rz-icon" aria-hidden />Send to vast.ai
         </button>
+        {/* not under Send's gate: a finished run can be brought back whatever the draft holds (the window says what stops packing) */}
+        <button type="button" className="rz-btn rz-btn--secondary sp-colab" disabled={a.busy != null} title="Pack these settings for a Google Colab notebook, and bring its results back" onClick={() => setColab(true)}>
+          <I.Cloud className="rz-icon" aria-hidden />Google Colab
+        </button>
       </div>
       {/* why Add to queue is off, where the status line and the issue list above do not say it already */}
       {!g.queueCan && g.queueWhy && !sameWhy && !listed && <p className="sp-why sp-why--queue">{queueWhy.text}</p>}
       {sending && <SendDialog onClose={() => setSending(false)} />}
+      {colab && <ColabDialog onClose={() => setColab(false)} />}
       {/* its own rule: LoRA files listed (the caller's `noise`) and nothing running; it needs no datasets and no steps, so the
           normal Start's gate does not apply, and the server's 409 `refused` text explains anything else */}
       {noise && a.noise && (

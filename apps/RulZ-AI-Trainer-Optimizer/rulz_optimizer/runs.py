@@ -5,6 +5,7 @@ import json
 import math
 import os
 import re
+import sys
 import yaml
 from .knowledge import load_yaml
 
@@ -278,24 +279,35 @@ def _name_order(path: Path) -> str:
     return os.path.normcase(path.name)
 
 
+def _likeness_points(path: Path) -> list[ProbePoint] | None:
+    """The points of a likeness.jsonl, read row by row (a row holds several times what is kept of it); None when it has
+    no usable row or cannot be read."""
+    points, any_row = [], False
+    try:
+        with path.open(encoding='utf-8', errors='replace') as rows:
+            for chunk in rows:
+                for line in chunk.splitlines():  # it also breaks at a few characters that reading by line does not
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(row, dict):
+                        any_row = True
+                        if (point := _point(row)) is not None:
+                            points.append(point)
+    except OSError:
+        return None
+    return points if any_row else None
+
+
 def load_run(path: Path) -> Run:
     path = Path(path)
     cfg = _read(path / 'config.yaml', load_yaml, {})
     status = _read(path / 'status.json', json.loads, {})
-    rows = []
-    try:
-        for line in (path / 'likeness.jsonl').read_text(encoding='utf-8', errors='replace').splitlines():
-            try:
-                row = json.loads(line)
-                if isinstance(row, dict):
-                    rows.append(row)
-            except ValueError:
-                continue
-    except OSError:
-        pass
-    if not rows and isinstance(status.get('probes'), list):
-        rows = [r for r in status['probes'] if isinstance(r, dict)]
-    probes = [p for r in rows if (p := _point(r)) is not None]
+    probes = _likeness_points(path / 'likeness.jsonl')
+    if probes is None:
+        rows = status['probes'] if isinstance(status.get('probes'), list) else []
+        probes = [p for r in rows if isinstance(r, dict) and (p := _point(r)) is not None]
     race = status.get('race') if isinstance(status.get('race'), dict) else _read(path / 'race.json', json.loads, {})
     names = race.get('names') if isinstance(race.get('names'), list) else []
     racers = sorted({str(n) for n in names if n} | {p.racer for p in probes if p.racer})
@@ -342,7 +354,7 @@ def load_run(path: Path) -> Run:
                         loss_value = float(match.group(3))  # nan and inf are kept: they are a finding
                     except ValueError:
                         loss_value = None
-                    logged.append((match.group(1) or '', int(match.group(2)), loss_value, _number(match.group(4))))
+                    logged.append((sys.intern(match.group(1) or ''), int(match.group(2)), loss_value, _number(match.group(4))))
                 elif ((('WARNING' in line or 'ERROR' in line) and re.search(r'\b(?:WARNING|ERROR)\b', line))
                       or ('memory' in line.lower() and OOM_LINE.search(line))) and line not in seen_errors:
                     errors.append(line)
@@ -354,15 +366,18 @@ def load_run(path: Path) -> Run:
     margin = margin if isinstance(margin, int) and margin > 0 else 10
     probes = _drop_abandoned(probes, resumed, logged[-1][1] if logged else None, margin)
     probes = _drop_replaced(probes, lambda p: (p.racer, p.step), True)
-    loss = [(step, value) for _, step, value, _ in logged if value is not None]
-    lr = [(step, value) for _, step, _, value in logged if value is not None]
+    loss, lr = [], []
     loss_by_racer: dict[str, list] = {}
     lr_by_racer: dict[str, list] = {}
-    for racer, step, loss_value, lr_value in logged:
+    for i, (racer, step, loss_value, lr_value) in enumerate(logged):
+        logged[i] = None  # the row is not needed any more: the lists below take its place
+        # one tuple for both lists: a run of 100,000 logged steps would hold 11 MB of equal ones
         if loss_value is not None:
-            loss_by_racer.setdefault(racer, []).append((step, loss_value))
+            loss.append(point := (step, loss_value))
+            loss_by_racer.setdefault(racer, []).append(point)
         if lr_value is not None:
-            lr_by_racer.setdefault(racer, []).append((step, lr_value))
+            lr.append(point := (step, lr_value))
+            lr_by_racer.setdefault(racer, []).append(point)
     return Run(path, job, cfg.get('model_arch'), cfg, status, probes, checkpoints, samples, lr, loss,
                errors, bool(status.get('done')), race or None, images_by_racer, loss_by_racer, lr_by_racer)
 

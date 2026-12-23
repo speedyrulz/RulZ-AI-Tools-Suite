@@ -51,6 +51,8 @@ const MAX_FILE_BYTES = 50 * 1024 * 1024
 const MAX_FILES = 20_000
 const MAX_FOLDERS = 100_000
 const SCAN_BUDGET_MS = 10 * 60_000
+/** Content read from git at a time while checking for secrets: about twice this is in memory at once. */
+const SCAN_BATCH_BYTES = 8 * 1024 * 1024
 /** The project changed while the save looked at it. */
 export const PROJECT_CHANGED = 'The project changed while it was being checked. Wait until nothing is changing its files, then try again.'
 export const REMOTE_CHANGED =
@@ -763,11 +765,11 @@ export class GithubSaver {
     const hits: GithubProblem[] = []
     const binaries: string[] = []
     const deadline = Date.now() + (this.deps.scanBudgetMs ?? SCAN_BUDGET_MS)
-    // A batch at a time, at most 64 MB of content each (one file is at most the size limit).
+    // A batch at a time, at most SCAN_BATCH_BYTES of content each (a bigger file goes alone; it is at most the size limit).
     for (let i = 0; i < blobs.length; ) {
       const group: typeof blobs = []
       let bytes = 0
-      while (i < blobs.length && (group.length === 0 || bytes + blobs[i].size <= 64 * 1024 * 1024)) {
+      while (i < blobs.length && (group.length === 0 || bytes + blobs[i].size <= SCAN_BATCH_BYTES)) {
         bytes += blobs[i].size
         group.push(blobs[i++])
       }

@@ -294,7 +294,12 @@ def job_dir(job_id: str) -> str:
 def job_status(job_id: str) -> dict:
     folder = job_dir(job_id)
     st = read_json(os.path.join(folder, 'status.json'), None)
-    job = read_json(os.path.join(folder, 'job.json'), {}) or {}
+    # job.json lists every file (29 MB for 100,000) and a transfer is polled every 2 s: read it only when the status
+    # lacks something, as one written by a helper from before 1.15.4 does.
+    if st is not None and all(k in st for k in ('title', 'dest', 'mode', 'created', 'token_sent')):
+        job = {}
+    else:
+        job = read_json(os.path.join(folder, 'job.json'), {}) or {}
     if st is None:
         st = {'state': 'stopped' if not os.path.isdir(folder) else 'queued'}
     st.setdefault('id', job_id)
@@ -358,7 +363,8 @@ def cmd_start(p: dict) -> dict:
         write_json(os.path.join(folder, 'job.json'), job)
         write_json(os.path.join(folder, 'status.json'),
                    {'id': job_id, 'state': 'queued', 'title': job.get('title'), 'dest': job['dest'],
-                    'mode': job.get('mode'), 'created': job['created'], 'spawned': time.time(),
+                    'mode': job.get('mode'), 'created': job['created'], 'token_sent': job['token_sent'],
+                    'spawned': time.time(),
                     'files_total': len(job.get('items', [])), 'files_done': 0, 'bytes_total': total, 'bytes_done': 0})
         # From here on only the runner writes status.json (its first write, with its pid, comes as it starts): a write
         # from this side after the spawn could put an older state back over the runner's newer one.
@@ -545,6 +551,8 @@ class Runner:
                    'bytes_total': sum(int(i.get('size') or 0) for i in self.items), 'bytes_done': 0,
                    'message': '', 'error': '', 'failed': [], 'speed': 0,
                    'replaced': self.replaced}  # in the first status too: a runner killed before its next write keeps it
+        if 'token_sent' in self.job:  # so that job_status need not read job.json for it
+            self.st['token_sent'] = self.job['token_sent']
         self.job['staging'] = self.staging
         write_json(os.path.join(folder, 'job.json'), self.job)
         write_json(self.status_path, self.st)  # "starting", with this process's pid: the status is ours now

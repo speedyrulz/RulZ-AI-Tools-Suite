@@ -16,7 +16,7 @@ resampling, tqdm.rich), no `from_pretrained` path. Edits to the upstream files (
 | --- | --- | --- |
 | `aes.py` | `model/aes.py` | `AesMultiOutput` is a plain `nn.Module` with an `__init__` taking the fields of the repo's `config.json` (upstream: a dataclass using `huggingface_hub.PyTorchModelHubMixin`); removed that import; added an optional `audio_cfg` argument (a smaller WavLM, used by the tests; the default is upstream's `DEFAULT_AUDIO_CFG`). `forward` is unchanged. |
 | `utils.py` | `model/utils.py` | Unchanged. |
-| `wavlm.py` | `model/wavlm.py` | Unchanged. |
+| `wavlm.py` | `model/wavlm.py` | `init_bert_params` leaves weights on the meta device alone, so the model can be built without memory before its checkpoint is loaded. |
 | `__init__.py` | (new) | One-line docstring. |
 
 Windowing (10 s windows, zero padding, a mask, length weights), the 16 kHz resampling and the target-transform

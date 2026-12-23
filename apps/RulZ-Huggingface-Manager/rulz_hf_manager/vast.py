@@ -1015,7 +1015,7 @@ def source_from_text(text: str) -> Source:
     return Source(kind, repo_id, revision, [path.strip('/')], [path.strip('/')] if is_dir else [])
 
 
-@dataclass
+@dataclass(slots=True)
 class PlanItem:
     kind: str
     repo: str
