@@ -502,7 +502,8 @@ def test_drive_that_is_not_connected_is_said(tmp_path):
         vm.train(tmp_path / "gone", root=tmp_path)
 
 
-@pytest.mark.parametrize("name", ["../evil", "/etc/x", "datasets/../../x", "webui.py", "models/x/y", "datasets\\a\\b"])
+@pytest.mark.parametrize("name", ["../evil", "/etc/x", "datasets/../../x", "webui.py", "models/x/y",
+                                  pytest.param("datasets\\a\\b", marks=linux)])  # (Windows' zipfile turns \\ into /)
 def test_a_package_cannot_write_outside_its_folders(tmp_path, name):
     package = tmp_path / "p.rulzrun.zip"
     with zipfile.ZipFile(package, "w") as z:
