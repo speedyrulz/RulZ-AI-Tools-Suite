@@ -740,11 +740,12 @@ def verify_fits(oom: bool, retries: int, peak_reserved: float, capacity: float, 
 
 
 def plan_kept_blocks(cal: dict | None, capacity: int, *, reserve: int = CALIBRATION_RESERVE,
-                     verify: Callable[[int], bool | None] | None = None) -> tuple[int, dict]:
+                     verify: Callable[[int], bool | None] | None = None,
+                     most: int | None = None) -> tuple[int, dict]:
     """How many layers keep their activations, from `calibrate`'s figures (bytes) and the capacity (capacity_bytes).
     Budget = capacity - reserve; choose_kept_blocks predicts the count; a prediction above the measured three is
     verified with `verify(k)` (True / False / None = undetermined; rulzllm.common.checkpointing.verify_kept_counts
-    steps it down). Returns (count, figures for status.json: the measured peaks with 1 and 3 kept and the predicted
+    steps it down). `most`: a count not to go above (another sample length settled on it). Returns (count, figures for status.json: the measured peaks with 1 and 3 kept and the predicted
     peak of the chosen count, in GiB)."""
     from rulzllm.common import checkpointing as ck
 
@@ -767,6 +768,8 @@ def plan_kept_blocks(cal: dict | None, capacity: int, *, reserve: int = CALIBRAT
                       "reason": "three kept ran out of memory while measuring"}
     figures["per_block_gb"] = round(per_block / GiB, 3)
     predicted = ck.choose_kept_blocks(n, peak_one, per_block, budget)
+    if most is not None:
+        predicted = min(predicted, most)
     kept = predicted
     if predicted > ck.MEASURED_KEPT and verify is not None:
         kept = ck.verify_kept_counts({"gpu": predicted}, {"gpu": min(ck.MEASURED_KEPT, n)},
@@ -1469,12 +1472,18 @@ class Trainer:
         return [longest, whole] if whole else [longest]
 
     def calibration_reserve(self, pos: int) -> int:
-        """Bytes left free on card `pos` when choosing its kept layers: CALIBRATION_RESERVE, more for a big LoRA (the
-        synthetic passes run without AdamW's two states and the gradients of a step's earlier samples: three fp32
-        values per LoRA parameter on the card)."""
-        copy, dev = self.copy_on(pos), self.cards[pos].device
-        params = sum(p.numel() for p in copy.lora.parameters() if p.device == dev) if copy.lora is not None else 0
-        return max(CALIBRATION_RESERVE, 12 * params + CALIBRATION_SLACK)
+        """Bytes left free on card `pos` when choosing its kept layers: CALIBRATION_RESERVE, more for a big LoRA. The
+        synthetic passes run without what a real step holds besides, per fp32 LoRA parameter on the card: the
+        gradients of the step's earlier samples, and AdamW's two states (not on a replica, which has no optimizer; not
+        those a resume has restored already, which the measured peaks include)."""
+        lora, dev = self.copy_on(pos).lora, self.cards[pos].device
+        need = 0
+        for p in lora.parameters() if lora is not None else ():
+            if p.device == dev:
+                trained = self.optimizer is not None and lora is self.lora
+                states = 2 if trained and not self.optimizer.state.get(p) else 0
+                need += 4 * p.numel() * (1 + states)
+        return max(CALIBRATION_RESERVE, need + CALIBRATION_SLACK)
 
     def calibrate_kept(self) -> None:
         """keep_blocks auto: measure and choose the kept-layer count (module docstring, 3.) of every card, one card
@@ -1521,7 +1530,8 @@ class Trainer:
                 cal = calibrate(copy.model, n, state=copy.mem)
                 free_cuda()
                 plans.append(plan_kept_blocks(cal, self.capacity(pos), reserve=self.calibration_reserve(pos),
-                                              verify=lambda k, n=n: self._verify_kept(k, pos, n)))
+                                              verify=lambda k, n=n: self._verify_kept(k, pos, n),
+                                              most=min((k for k, _ in plans), default=None)))
             return min(plans, key=lambda p: p[0])  # (a tie: the longest sample's figures)
 
         def cleanup() -> None:
@@ -1569,7 +1579,8 @@ class Trainer:
                 notes = split_cut_notes(cals, [c.label() for c in self.cards])
                 for c in self.cards:
                     found[c.pos] = plan_kept_blocks(cals[c.pos], self.capacity(c.pos),
-                                                    reserve=self.calibration_reserve(c.pos))
+                                                    reserve=self.calibration_reserve(c.pos),
+                                                    most=plans[c.pos][0] if c.pos in plans else None)
                     if notes[c.pos]:  # cut short by the other card: say so (plan_kept_blocks would blame this card)
                         found[c.pos][1].update(reason=notes[c.pos], cut_at=cals[c.pos]["cut_at"])
                 predicted = {p: k for p, (k, _) in found.items()}
@@ -1650,12 +1661,12 @@ class Trainer:
         out = msplit.verify_round_outcomes(searching, stats, ran_out)
         for p in searching:
             peak, retries, budget, ooms = stats[p]
-            self.cards[p].verified.append({"kept": int(counts[p]), "fits": out.get(p), "peak_reserved_gb":
+            self.cards[p].verified.append({"kept": int(counts[p]), "sample_len": int(n), "fits": out.get(p), "peak_reserved_gb":
                                            round(peak / GiB, 2), "capacity_gb": round(caps[p] / GiB, 2),
                                            "budget_gb": round(budget / GiB, 2), "oom": bool(ooms > 0),
                                            "alloc_retries": int(retries)})
-            log.info("keep_blocks auto: verifying %d kept on %s: %s (peak reserved %.2f GiB, budget %.2f = capacity "
-                     "%.2f less the %.2f reserve%s)", counts[p], self.cards[p].label(),
+            log.info("keep_blocks auto: verifying %d kept at %d tokens on %s: %s (peak reserved %.2f GiB, budget %.2f = capacity "
+                     "%.2f less the %.2f reserve%s)", counts[p], n, self.cards[p].label(),
                      {True: "fits", False: "does not fit"}.get(out.get(p), "not known (the other card ran out)"),
                      peak / GiB, budget / GiB, caps[p] / GiB, reserve[p] / GiB,
                      ", out of memory" if ooms > 0 else "")
@@ -1694,12 +1705,12 @@ class Trainer:
         self._clear_grads()
         free_cuda()
         ok = verify_fits(oom, retries, peak, capacity, reserve=reserve)
-        card.verified.append({"kept": int(k), "fits": bool(ok), "peak_reserved_gb": round(peak / GiB, 2),
+        card.verified.append({"kept": int(k), "sample_len": int(n), "fits": bool(ok), "peak_reserved_gb": round(peak / GiB, 2),
                               "capacity_gb": round(capacity / GiB, 2),
                               "budget_gb": round((capacity - reserve) / GiB, 2), "oom": oom,
                               "alloc_retries": int(retries)})
-        log.info("keep_blocks auto: verifying %d kept%s: %s (peak reserved %.2f GiB, budget %.2f = capacity %.2f "
-                 "less the %.2f reserve%s)", k, f" on {card.label()}" if len(self.cards) > 1 else "",
+        log.info("keep_blocks auto: verifying %d kept at %d tokens%s: %s (peak reserved %.2f GiB, budget %.2f = capacity %.2f "
+                 "less the %.2f reserve%s)", k, n, f" on {card.label()}" if len(self.cards) > 1 else "",
                  "fits" if ok else "does not fit", peak / GiB, (capacity - reserve) / GiB,
                  capacity / GiB, reserve / GiB, ", out of memory" if oom else "")
         return ok

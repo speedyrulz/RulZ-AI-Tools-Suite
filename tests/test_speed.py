@@ -302,6 +302,7 @@ def _kept_trainer(train, lengths, n_cards=1, max_tokens=100, tile=0, lora=None):
     t.model = t.mover = None
     t.mem = NS(block_swap=None)
     t.lora = lora
+    t.optimizer = NS(state={})
     t.copies = [NS(cards=list(range(n_cards)), model=None, mem=t.mem, lora=lora)]
     return t
 
@@ -324,12 +325,20 @@ def test_the_calibration_reserve_grows_with_the_lora():
 
     from rulzllm import train
 
-    def reserve(millions):
-        p = NS(numel=lambda: millions * 10 ** 6, device=torch.device("cpu"))
-        return _kept_trainer(train, [60], lora=NS(parameters=lambda: [p])).calibration_reserve(0)
+    def reserve(millions, replica=False, restored=False):
+        p = torch.empty(millions * 10 ** 6, device="meta")
+        t = _kept_trainer(train, [60], lora=NS(parameters=lambda: [p]))
+        t.cards[0].device = p.device
+        if replica:
+            t.lora = None
+        if restored:
+            t.optimizer.state = {p: {"exp_avg": 1}}
+        return t.calibration_reserve(0)
 
     assert reserve(43) == train.CALIBRATION_RESERVE  # rank 16 on an 8B: as before
     assert reserve(350) == 12 * 350 * 10 ** 6 + train.CALIBRATION_SLACK
+    # gradients only: a replica has no optimizer, and a resume's restored states are in the measured peaks
+    assert reserve(350, replica=True) == reserve(350, restored=True) == 4 * 350 * 10 ** 6 + train.CALIBRATION_SLACK
 
 
 @pytest.mark.parametrize("n_cards", [1, 2])
@@ -363,7 +372,10 @@ def test_keep_blocks_auto_keeps_what_fits_at_every_length(monkeypatch, n_cards, 
         t._calibrate_card(0)
     else:
         t._calibrate_split()
+    # peak 1 GiB + 1 (light) or 2 (heavy) per further layer: 10 or 5 layers; the second search starts at the first's count
     assert sorted(set(measured)) == [20, 60] and sorted(set(stepped)) == [20, 60]
-    light = max(c["kept"] for c in t.cards[0].verified)
-    assert all(kept[p] == min(c["kept"] for c in t.cards[p].verified) < light for p in range(n_cards))
+    few, many = {60: (5, 5), 20: (5, 10)}[heavy]
+    for p in range(n_cards):
+        assert [(v["sample_len"], v["kept"]) for v in t.cards[p].verified] == [(60, many), (20, few)]
+        assert kept[p] == few
     assert t.cards[0].calibration["sample_len"] == heavy
