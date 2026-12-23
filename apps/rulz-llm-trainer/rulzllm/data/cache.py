@@ -283,7 +283,7 @@ def prune(cache_dir, *, keep: int = KEEP, protect: str | None = None) -> list[st
 def load(cache_dir, key: str, cfg_data, tokenizer, *, max_tokens: int):
     """The DatasetBuild stored under `key`, every check passed (module docstring); None when there is no entry.
     Raises CacheInvalid for an entry that fails a check (or cannot be read)."""
-    from . import DatasetBuild, Sample, _data_config, fingerprint
+    from . import DatasetBuild, Sample, SharedInts, _data_config, fingerprint
 
     meta_path, arr_path = _paths(cache_dir, key)
     if not meta_path.is_file():
@@ -315,6 +315,7 @@ def load(cache_dir, key: str, cfg_data, tokenizer, *, max_tokens: int):
                 or int(offsets[-1]) != ids.shape[0] or bool((np.diff(offsets) <= 0).any())):
             raise CacheInvalid("the token arrays do not match the sample list")
         train, held_out = [], []
+        ints = SharedInts()
         for i, row in enumerate(rows):
             sid, source, kind, task_id, n_trained, cut, split = row
             a, b = int(offsets[i]), int(offsets[i + 1])
@@ -323,7 +324,7 @@ def load(cache_dir, key: str, cfg_data, tokenizer, *, max_tokens: int):
                 raise CacheInvalid(f"sample {sid}: n_trained does not match its labels")
             s = Sample(sample_id=str(sid), source=str(source), kind=str(kind),
                        task_id=None if task_id is None else str(task_id),
-                       input_ids=tuple(ids[a:b].tolist()), labels=tuple(lab.tolist()), n_trained=int(n_trained),
+                       input_ids=ints(ids[a:b].tolist()), labels=ints(lab.tolist()), n_trained=int(n_trained),
                        cut=None if cut is None else str(cut))
             if split == "train":
                 train.append(s)
