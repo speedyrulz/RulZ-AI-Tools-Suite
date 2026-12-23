@@ -10,6 +10,10 @@ two people side by side with their skeletons, and a match can be dragged straigh
 
 ## Recent versions
 
+- **0.3.5**: less waiting, with the same results. **Network drives**: a library whose images are on a slow drive opens
+  and is scanned many times faster, because its files are looked at 16 at a time. **Removing a library**,
+  **switching the engine or card** and **Unload now** no longer freeze the window: they go on in the background. **NLF-L** starts a
+  little faster: the graphics card is looked up once instead of twice.
 - **0.3.4**: analysing a library with NLF-L is about 25% faster, with the same saved poses: the next image is read
   while the graphics card works on the current one (190 instead of 255 ms per 12 MP photo on an RTX 3060). RTMW3D-x
   already uses the whole processor and is unchanged.

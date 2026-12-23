@@ -175,6 +175,7 @@ class EngineWorker:
         self._closed_event = threading.Event()
         self._load_failure: EngineWorkerError | None = None
         self._resolved: tuple[str, dict[str, str]] | None = None
+        self._card: gpu.Card | None = None  # as it was when _resolve looked it up
         self._ids = itertools.count(1)
         self._last_used = time.monotonic()
         self._idle_thread: threading.Thread | None = None
@@ -302,7 +303,7 @@ class EngineWorker:
             if device.lower() == "cpu":
                 self._resolved = ("cpu", {"CUDA_VISIBLE_DEVICES": "-1"})
             else:
-                card = gpu.find_card(device)  # unknown name: GpuError listing the cards
+                card = self._card = gpu.find_card(device)  # unknown name: GpuError listing the cards
                 self._resolved = (
                     card.uuid,
                     {"CUDA_DEVICE_ORDER": "PCI_BUS_ID", "CUDA_VISIBLE_DEVICES": card.uuid},
@@ -362,7 +363,10 @@ class EngineWorker:
         # request during the checks before _start is seen too.
         generation = self._request_generation
         try:
+            known = self._resolved is not None
             _device, extra = self._resolve()
+            if not known and self._card is not None:  # looked up just now: the worker need not
+                extra = {**extra, **gpu.hand_over(self._card)}
         except Exception as exc:  # noqa: BLE001 - GpuError: no such card
             if self._stop_requested(generation):  # not a failure to cache: the call was stopped
                 raise WorkerStopped("the worker was ended by unload() or close()") from exc
