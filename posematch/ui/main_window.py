@@ -133,6 +133,7 @@ class MainWindow(QMainWindow):
         self._person: int | None = None
         self._refset = None
         self._refs_pending = False
+        self._refs_skipped = False  # the saved results were wanted while the library was being removed
         self._searching = False
         self._input_failed = False  # the last search of the input ended in an error
         # The token each kind of reply must carry to be shown. The host only drops a reply that
@@ -273,6 +274,7 @@ class MainWindow(QMainWindow):
         self.library_panel.analyse_requested.connect(self._start_index)
         self.library_panel.stop_requested.connect(h.stop_index)
         self.library_panel.removing_changed.connect(self._sync_clear_button)
+        self.library_panel.remove_failed.connect(self._on_remove_failed)
         self.controls.changed.connect(self._request_score)
         self.controls.changed.connect(self._update_compare)
         self.controls.filters_changed.connect(
@@ -476,7 +478,7 @@ class MainWindow(QMainWindow):
         for before now may be shown or used."""
         self._expect["refs"] = None
         self._expect["rank"] = None
-        self._refset, self._refs_pending = None, False
+        self._refset, self._refs_pending, self._refs_skipped = None, False, False
         self._clear_compare()  # nothing it shows may be of the old input, library or engine
 
     def _reset_query(self) -> None:
@@ -502,7 +504,8 @@ class MainWindow(QMainWindow):
         library = self.library_panel.current_library()
         if not library or self._refs_pending:
             return
-        if self.library_panel.removing:  # its saved results are going: read again when that ends
+        if self.library_panel.removing:  # its saved results are going: read again if it stays
+            self._refs_skipped = True
             if message:
                 self.results.show_message("Removing the library…")
             return
@@ -581,6 +584,7 @@ class MainWindow(QMainWindow):
             return
         self._refs_pending = False
         if self.library_panel.removing:
+            self._refs_skipped = True
             return  # it is gone already; the panel says so when the removal ends
         self.results.clear(f"{error.title}. {error.message}")
 
@@ -621,6 +625,11 @@ class MainWindow(QMainWindow):
         self._sync_clear_button()
         self._index_state = (running, 0, 0, library)
         self.ui.index_changed(*self._index_state)
+
+    def _on_remove_failed(self) -> None:
+        """The library stays. What is shown stays too, unless something could not be read meanwhile."""
+        if self._refs_skipped:
+            self._reload_and_rescore()
 
     def _sync_clear_button(self, *_changed) -> None:
         """Clear saved results in the open settings: off during an analysis or a removal."""

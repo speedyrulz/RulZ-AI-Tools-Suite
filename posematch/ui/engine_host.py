@@ -363,7 +363,11 @@ class EngineHost(QObject):
                 pass
 
         thread = threading.Thread(target=work, name="posematch-closing", daemon=True)
-        thread.start()
+        try:
+            thread.start()
+        except RuntimeError:  # no more threads: end it here
+            work()
+            return
         self._closing.append(thread)
 
     def _wait_for_closing(self) -> None:
@@ -446,6 +450,8 @@ class EngineHost(QObject):
         slot for the engine loop, which serves it with the new runner."""
         in_run = runner is not None  # served inside an index run, on that run's runner
         waiting = self._search_slot
+        if in_run and waiting is not None and waiting[2] != runner_generation:
+            return  # asked after set_engine: the engine loop serves it when this old run has ended
         if waiting is not None and self._closing:
             # An unload asked for before this search must not end it. The search stays in its slot
             # meanwhile, so another Unload now can still take it back.

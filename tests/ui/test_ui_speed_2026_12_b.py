@@ -285,3 +285,78 @@ def test_unload_now_takes_back_a_search_that_waits_for_the_old_engine(qapp, tmp_
     finally:
         gate.set()
         host.shutdown()
+
+
+def test_a_search_for_the_new_engine_leaves_no_busy_status_when_it_is_taken_back(qapp, tmp_path):
+    """The old run is still between two images while its engine closes."""
+    for i in range(8):
+        make_fake_image(tmp_path / "refs" / f"{i}.png", 10.0 * i)
+    add_sources(tmp_path / "data", "L", [tmp_path / "refs"])
+    gate, made, seen, answers = threading.Event(), [], [], []
+    host = EngineHost(tmp_path / "data", "fake", "cpu",
+                      factory=lambda *_a: made.append(SlowClose(gate)) or made[-1])
+    host.input_failed.connect(lambda token, _error: answers.append(token))
+    image = make_fake_image(tmp_path / "q.png", 20)
+
+    def switch(*_args):
+        if not seen:
+            seen.append(1)
+            host.set_engine("fake", "cpu", 5)
+            host.search(2, image)
+
+    host.index_progress.connect(switch)
+    try:
+        host.start_index("run", "L")
+        pump(qapp, lambda: seen, what="the switch during the run")
+        settle(qapp, 0.3)
+        host.unload_now()
+        gate.set()
+        pump(qapp, lambda: answers == [2], what="the search to be taken back")
+        settle(qapp)
+        assert host.status == "not loaded" and host._active_run is None and len(made) == 1
+    finally:
+        gate.set()
+        host.shutdown()
+
+
+def test_a_refused_removal_keeps_what_is_shown(qapp, tmp_path, build):  # noqa: F811
+    from posematch.library.lock import DataLock
+
+    window = build()
+    panel = window.library_panel
+    create_library(qapp, window, reference_folder(tmp_path, extra=False))
+    window.input_panel.use_path(str(make_fake_image(tmp_path / "q.png", 20)))
+    pump(qapp, lambda: window._refset is not None and window._analysis is not None, what="the search")
+    settle(qapp)
+    shown = window._refset
+    with DataLock(window.data_dir):
+        panel._remove_library("Poses")
+        pump(qapp, lambda: not panel.removing, what="the refusal")
+    assert "wait for it to finish" in panel.message.text() and panel.current_library() == "Poses"
+    assert window._refset is shown
+
+
+def test_a_library_is_removed_when_no_thread_can_be_started(qapp, tmp_path, monkeypatch, build):  # noqa: F811
+    window = build()
+    panel = window.library_panel
+    create_library(qapp, window, reference_folder(tmp_path, extra=False))
+    real = threading.Thread.start
+
+    def start(self):
+        if self.name in ("posematch-remove", "posematch-closing"):
+            raise RuntimeError("can't start new thread")
+        real(self)
+
+    monkeypatch.setattr(threading.Thread, "start", start)
+    panel._remove_library("Poses")
+    panel_was_removing = panel.removing
+    pump(qapp, lambda: not panel.removing, what="the removal")
+    assert panel_was_removing and panel.current_library() is None and panel.new_button.isEnabled()
+    panel._remove_thread = threading.Thread(name="posematch-remove")
+    panel.finish_removing()  # the window closes before the answer: nothing to wait for
+    gate = threading.Event()
+    gate.set()
+    runner = SlowClose(gate)
+    window.host._runner = runner
+    window.host.set_engine("fake", "cpu", 5)
+    assert runner.done.is_set() and window.host._closing == []
