@@ -313,8 +313,8 @@ class RunTests(VastBase):
     UP = {"actual_status": "running", "ssh_host": "host", "ssh_port": 22}
 
     def test_a_machine_that_goes_down_during_the_job_is_given_up_and_destroyed(self):
-        api = Api(self.log, statuses=[self.UP, dict(self.UP, actual_status="offline")])
-        with self.assertRaisesRegex(RuntimeError, "stopped during the job .*offline"):
+        api = Api(self.log, statuses=[self.UP, dict(self.UP, actual_status="exited")])
+        with self.assertRaisesRegex(RuntimeError, "stopped during the job .*exited"):
             self.run_job(api, ssh=self.dying(lambda t: t < 60))
         self.assertEqual(self.destroyed, [42])
         self.assertLess(self.clock.t, 300)
@@ -326,18 +326,34 @@ class RunTests(VastBase):
             self.run_job(api, ssh=self.dying(lambda t: t < 60))
         self.assertEqual(self.destroyed, [42])
 
-    def test_a_dead_sshd_on_a_running_machine_is_given_up_after_ten_minutes(self):
-        for code in (255, None):
-            with self.subTest(code=code):
+    def test_a_dead_sshd_on_a_running_machine_is_given_up_after_thirty_minutes(self):
+        for code, status in ((255, "running"), (None, "running"), (255, "offline")):
+            with self.subTest(code=code, status=status):
                 self.clock.t, self.destroyed[:] = 0.0, []
                 with self.assertRaisesRegex(RuntimeError, "did not answer over SSH"):
-                    self.run_job(Api(self.log, statuses=[self.UP]), ssh=self.dying(lambda t: t < 60, code))
+                    self.run_job(Api(self.log, statuses=[self.UP, dict(self.UP, actual_status=status)]), ssh=self.dying(lambda t: t < 60, code))
                 self.assertEqual(self.destroyed, [42])
-                self.assertGreater(self.clock.t, 600)
-                self.assertLess(self.clock.t, 1500)
+                self.assertGreater(self.clock.t, 1800)
+                self.assertLess(self.clock.t, 3000)
 
-    def test_an_ssh_drop_that_ends_and_a_single_offline_answer_do_not_end_the_run(self):
-        up, down = self.UP, dict(self.UP, actual_status="offline")
+    def test_a_host_that_is_offline_for_a_while_does_not_end_the_run(self):
+        api = Api(self.log, statuses=[self.UP, dict(self.UP, actual_status="offline")])
+        self.run_job(api, ssh=self.dying(lambda t: not 60 < t < 1200))
+        self.assertGreater(self.clock.t, 3000)
+
+    def test_an_answer_without_a_machine_in_it_does_not_end_the_run(self):
+        for body in ({}, None, [], {"success": True}):
+            with self.subTest(body=body):
+                self.clock.t = 0.0
+                odd = body
+                watch = vast._MachineWatch(42, "k")
+                with patch.object(vast, "_api", lambda *a, **k: odd):
+                    for _ in range(20):
+                        watch.failed()
+                self.assertEqual(watch.down, 0)
+
+    def test_an_ssh_drop_that_ends_and_two_exited_answers_do_not_end_the_run(self):
+        up, down = self.UP, dict(self.UP, actual_status="exited")
         self.run_job(Api(self.log, statuses=[up, down, down, up]), ssh=self.dying(lambda t: not 60 < t < 400))
         self.assertGreater(self.clock.t, 3000)
 

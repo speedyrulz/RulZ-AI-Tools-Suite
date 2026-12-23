@@ -45,7 +45,7 @@ GRACE_S = 300
 LABEL = re.compile(r"mqo-[A-Za-z0-9._-]{1,80}")
 SSH_FAILS = 6  # polls in a row without an answer over ssh before vast.ai is asked about the machine
 DOWN_CHECKS = 3  # answers in a row that say the machine is down before the run gives up on it (one can be a blip)
-SSH_DEAD_S = 600  # vast.ai says the machine runs, but ssh does not answer for this long: give up on it
+SSH_DEAD_S = 1800  # the machine runs, or its host is offline and may come back, but ssh does not answer for this long: give up
 FIND_TRIES = 20  # after an interrupted rental request: about a minute of looking for the instance
 # Planning estimate for compare jobs (the step time is MiniMax H3 bf16 on an RTX PRO 6000, 832x480, 124 frames).
 COMPARE_SETUP_H = 0.6
@@ -568,12 +568,17 @@ class _MachineWatch:
             if exc.status != 404:
                 self.down, self.dead_s, self.last = 0, 0.0, None
                 return
-            data = {}
+            data = {"instances": None}
         info = data.get("instances", data.get("instance", data)) if isinstance(data, dict) else {}
         if isinstance(info, list):
-            info = info[0] if info else {}
-        status = info.get("actual_status") if isinstance(info, dict) and info else "gone"
-        self.down = self.down + 1 if status in ("exited", "offline", "gone") else 0
+            info = info[0] if info else None
+        # Gone only on a clear answer, as in reaper._gone: an odd body says nothing about the machine. "offline" is not
+        # down either: the host lost its connection, and the job may still run there.
+        if isinstance(data, dict) and "instances" in data and not info:
+            status = "gone"
+        else:
+            status = info.get("actual_status") if isinstance(info, dict) else None
+        self.down = self.down + 1 if status in ("exited", "gone", "destroying", "destroyed") else 0
         if self.down >= DOWN_CHECKS:
             raise RuntimeError(f"The rented machine stopped during the job (vast.ai says: {status}); its results were not copied")
         # Each step counts for at most one slow poll: a PC that slept in between must not end a good run.
