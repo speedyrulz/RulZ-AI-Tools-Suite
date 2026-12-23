@@ -4,7 +4,7 @@ import { extname, join, resolve, sep } from 'node:path'
 import { obj, type JobItem, type JobResult } from '@shared/flow/contract'
 import { newState, readState, readWorkflow, shownStatus, type JobStep, type RunState, type Workflow } from '@shared/flow/run'
 import { RUN_ID, type ItemView, type LogLine, type RunId, type RunRow, type StepResult } from '@shared/flow/window'
-import { readResult, realFile } from '../runner/result'
+import { insideRoot, readResult } from '../runner/result'
 
 // The run folders as the Workflows window sees them (src/shared/flow/window.ts): a RunId for each folder of runs.json,
 // the rows of the Runs page, one run, its log, its results and its pictures. Nothing the window sends is used as a path:
@@ -234,6 +234,24 @@ function problemsOf(i: JobItem): string[] {
   return Array.isArray(p) ? p.filter((x): x is string => typeof x === 'string') : []
 }
 
+/** The real place of a result folder, or null when there is none. */
+function realRoot(out: string): Promise<string | null> {
+  return realpath(out).catch(() => null)
+}
+
+/**
+ * The real place of a name inside `out`, whose real path is `root`; null when there is no such file or a link leads out
+ * of the folder (also when the folder was swapped since). The runner's realFile, without holding the window up.
+ */
+async function realFileOf(root: string, out: string, name: string): Promise<string | null> {
+  try {
+    const file = await realpath(join(out, ...name.split('/')))
+    return insideRoot(root, file) && (await stat(file)).isFile() ? file : null
+  } catch {
+    return null
+  }
+}
+
 const SHOWN_FIELDS = new Set(['id', 'state', 'reason', 'from', 'caption', 'file', 'sha256'])
 
 /** The items of a step's result for the window; a sentence when there are none to show. */
@@ -248,12 +266,13 @@ export async function itemsOf(run: LoadedRun, step: string, token: string, resul
   const fixed = s.corrections[step]?.captions ?? {}
   const id = runIdOf(run.folder)
   const attempt = s.steps[step].attempt
+  const root = await realRoot(out)
   return Promise.all(
     result.items.map(async (i): Promise<ItemView> => {
       let caption: string | null = null
       if (Object.hasOwn(fixed, i.id)) caption = cut(fixed[i.id])
       else if (i.caption) {
-        const file = realFile(out, i.caption.file)
+        const file = root && (await realFileOf(root, out, i.caption.file))
         caption = file ? await captionText(file) : null
       }
       const more = Object.fromEntries(Object.entries(i).filter(([k]) => !SHOWN_FIELDS.has(k)))
@@ -319,7 +338,8 @@ export async function findPicture(url: URL, d: PictureDeps): Promise<Picture> {
     const result = await d.results.get(out)
     const found = result?.items.find((i) => i.id === item && i.state === 'done')
     if (!found) return NOT_FOUND
-    const file = realFile(out, found.file)
+    const root = await realRoot(out)
+    const file = root && (await realFileOf(root, out, found.file))
     const type = file ? PICTURE_TYPES[extname(file).toLowerCase()] : undefined
     if (!file || !type || !PICTURE_TYPES[extname(found.file).toLowerCase()]) return NOT_FOUND
     // (the bytes must be of the kind the name says: a page never gets anything else under a picture's type)
