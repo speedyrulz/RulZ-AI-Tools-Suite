@@ -27,7 +27,7 @@ class FakeCodecOut:
 
     def __init__(self):
         self.decoded = []
-        self.released = 0
+        self.released = self.offloaded = 0
 
     def decode(self, latents):
         self.decoded.append(latents.clone())
@@ -35,6 +35,9 @@ class FakeCodecOut:
 
     def release(self):
         self.released += 1
+
+    def offload(self):
+        self.offloaded += 1
 
 
 class RecordingModule(nn.Module):
@@ -165,11 +168,14 @@ def test_encoders_are_freed_after_a_render_set_when_they_can_be_reloaded(tmp_pat
     stage, _ = fake_stage("base", files=True)
     stage.render_all({"dit": FakeGenModel()}, PROMPTS[:1], T_SECONDS, 1, 2, 1.0, tmp_path, 0)
     assert stage._text_encoder is None and stage._tokenizer is None
-    assert stage.codec.released == 2  # once before the diffusion, once after the VAE decode
+    # the VAE leaves the GPU before the diffusion and after the decode, kept in system RAM for the next set
+    assert stage.codec.offloaded == 2 and stage.codec.released == 0
+    stage.release_encoders()  # after caching it is dropped
+    assert stage.codec.released == 1
     # without files nothing could be loaded again, so what the caller passed in stays
     kept, _ = fake_stage("base", files=False)
     kept.render_all({"dit": FakeGenModel()}, PROMPTS[:1], T_SECONDS, 1, 2, 1.0, tmp_path, 0)
-    assert kept._text_encoder is not None and kept.codec.released == 0
+    assert kept._text_encoder is not None and kept.codec.released == kept.codec.offloaded == 0
 
 
 def test_file_names_are_safe_and_never_collide(tmp_path):
