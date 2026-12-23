@@ -88,7 +88,7 @@ class CompareDialog(QDialog):
         self.cut_saved = None  # called with (path, caption) for each one Save handed over
         self.cells = {}      # (image, variant) -> (status label, text label, radio)
         self.groups = []     # per image: QButtonGroup, ids KEEP_CURRENT or the variant index
-        self.run_temperature = None
+        self._thumbs = {}    # path -> thumbnail: every change of mode, count or prompt builds the grid again
 
         lay = QVBoxLayout(self)
         top = QHBoxLayout()
@@ -226,7 +226,6 @@ class CompareDialog(QDialog):
         s = dict(self.s)
         if self.mode_value() == MODE_TRIES and float(s["temperature"]) == 0:
             s["temperature"] = TRIES_TEMPERATURE  # this run only: self.s is left as it is
-        self.run_temperature = float(s["temperature"])
         variants = self.variants()
         self.n_variants = len(variants)
         self.texts, self.cut = {}, set()
@@ -284,6 +283,8 @@ class CompareDialog(QDialog):
             if w is not None:
                 w.setParent(None)
                 w.deleteLater()
+        for g in self.groups:
+            g.deleteLater()
         self.cells, self.groups = {}, []
 
     def _build_grid(self, status_text):
@@ -304,7 +305,9 @@ class CompareDialog(QDialog):
             self.grid.addWidget(head, 0, 2 + v)
         for i, path in enumerate(self.paths):
             pic = QLabel()
-            pic.setPixmap(_thumb(path))
+            if path not in self._thumbs:
+                self._thumbs[path] = _thumb(path)
+            pic.setPixmap(self._thumbs[path])
             name = QLabel(os.path.basename(path))
             name.setWordWrap(True)
             left = QWidget()

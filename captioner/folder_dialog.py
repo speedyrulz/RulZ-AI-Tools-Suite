@@ -1,6 +1,7 @@
 """Folder settings: a system prompt, user message, caption prefix, suffix and trigger word for one folder of the
 list. Anything a folder does not override comes from the main settings. Kept in the app's own settings."""
 import os
+from collections import Counter
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
@@ -42,8 +43,13 @@ class FolderSettingsDialog(QDialog):
                 self.order.append(k)
                 self.shown[k] = entry.get("path") if isinstance(entry.get("path"), str) else k
         self.order.sort(key=fs.parts_of)  # a folder is followed by what is inside it
-        for k in self.order:  # images in the folder and everything below it
-            self.counts[k] = sum(n for k2, n in direct.items() if fs.is_inside(k2, k))
+        below = Counter()  # path parts -> images in that folder and everything below it, in one pass
+        for k, n in direct.items():
+            parts = fs.parts_of(k)
+            for i in range(len(parts) + 1):
+                below[parts[:i]] += n
+        for k in self.order:
+            self.counts[k] = below[fs.parts_of(k)]
             self.work[k] = fs.overrides(self.table.get(k))
         self._set_depths()
         self.current = None
@@ -128,7 +134,12 @@ class FolderSettingsDialog(QDialog):
         return text + ("  - custom" if self.work[k] else "")
 
     def _set_depths(self):
-        self.depth = {k: sum(1 for o in self.order if o != k and fs.is_inside(k, o)) for k in self.order}
+        """How many of the listed folders each one lies in (itself not counted)."""
+        listed = Counter(map(fs.parts_of, self.order))
+        self.depth = {}
+        for k in self.order:
+            parts = fs.parts_of(k)
+            self.depth[k] = sum(listed[parts[:i]] for i in range(len(parts) + 1)) - 1
 
     def _fill_list(self):
         self.list.clear()
