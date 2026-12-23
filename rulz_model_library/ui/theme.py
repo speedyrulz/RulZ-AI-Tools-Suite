@@ -258,22 +258,21 @@ class PageLook:
     def on_change(self, fn: Callable[[bool], None]) -> None:
         self._listeners.append(fn)
 
-    async def set_dark(self, dark: bool, save: bool = True) -> None:
+    async def set_dark(self, dark: bool) -> None:
         self.dark_mode.set_value(dark)
-        if save:
-            # one field, applied under the library's lock to the current settings (never edit the live object); saved
-            # off the event loop: a locked settings.json is retried for over a second
+        # one field, applied under the library's lock to the current settings (never edit the live object); saved off
+        # the event loop: a locked settings.json is retried for over a second
+        try:
+            await run.io_bound(lambda: self._library.update_settings(dark=dark))
+        except Exception as exc:  # the look still changes; only saving it failed
             try:
-                await run.io_bound(lambda: self._library.update_settings(dark=dark))
-            except Exception as exc:  # the look still changes; only saving it failed
-                try:
-                    ui.notify('Could not save the theme: %s' % exc, type='warning')
-                except Exception:
-                    pass
-            try:
-                app.config.dark = dark
+                ui.notify('Could not save the theme: %s' % exc, type='warning')
             except Exception:
                 pass
+        try:
+            app.config.dark = dark
+        except Exception:
+            pass
         for fn in self._listeners:
             fn(dark)
 

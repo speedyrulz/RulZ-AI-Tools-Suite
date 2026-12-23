@@ -291,12 +291,23 @@ def check_expect(path: str, size, mtime) -> os.stat_result:
 
 # ------------------------------------------------------------------ side files
 
-def side_files(path: str):
+def folder_entries(folder: str) -> list:
+    """The entries of a folder sorted by name, for side_files. OpError('os') when it cannot be listed."""
+    try:
+        with os.scandir(folder) as it:
+            return sorted(it, key=lambda e: e.name)
+    except OSError as err:
+        raise OpError('os', 'The folder of this file cannot be read (%s: %s), so its side files cannot be checked. '
+                            'Nothing was changed.' % (folder, err.strerror or err))
+
+
+def side_files(path: str, entries=None):
     """(side files, shared): the regular files next to the model named <stem> + one of SIDE_SUFFIXES, as
     [(path, suffix as written)]. When another model file in the folder has the same stem in any case (x.safetensors
     and X.safetensors on Linux, or x.gguf) the side files are shared: then none are returned and shared names that
     model file. OpError('os') when the folder cannot be listed: "no side files" would let a rename, move, copy or
-    hold go ahead with the model alone and leave its side files behind."""
+    hold go ahead with the model alone and leave its side files behind. entries: folder_entries() of the folder, only
+    for a list that shows the names; a file action always looks at the folder again."""
     folder, name = os.path.split(path)
     ext = model_ext(name)
     if not ext:
@@ -309,13 +320,7 @@ def side_files(path: str):
         me = os.lstat(path)
     except OSError:
         me = None
-    try:
-        with os.scandir(folder) as it:
-            entries = sorted(it, key=lambda e: e.name)
-    except OSError as err:
-        raise OpError('os', 'The folder of this file cannot be read (%s: %s), so its side files cannot be checked. '
-                            'Nothing was changed.' % (folder, err.strerror or err))
-    for e in entries:
+    for e in folder_entries(folder) if entries is None else entries:
         if not e.name.lower().startswith(low_stem):
             continue
         try:

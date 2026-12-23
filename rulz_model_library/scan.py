@@ -184,7 +184,7 @@ def _scan_ready(root: Root, only: dict, emit, note, cancel, known) -> bool:
                             item['real_path'])
         else:
             header, error = headers.inspect_file(item['path'], item['fmt'], item['size'])
-            if not error:
+            if not error and item['fmt'] not in ('safetensors', 'sft'):  # inspect_file has just proved these whole
                 # inbox files only: curl and wget write the final name with no partial file, so a file is
                 # finished only when its format proves the whole payload is there
                 error = headers.inbox_unfinished(item['path'], item['fmt'])

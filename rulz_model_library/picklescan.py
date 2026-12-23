@@ -153,6 +153,7 @@ class _Acc:
         self.reduce = 0
         self.build = 0
         self.checked = 0
+        self.pos = 0  # where _walk_part's read position ended
 
 
 class _Limit(Exception):
@@ -428,6 +429,7 @@ def _walk_part(data: bytes, acc: _Acc, multi: bool, truncated: bool = False) -> 
         if multi and truncated:
             err = _too_large()
     acc.checked += end
+    acc.pos = stream.tell()
     return err
 
 
@@ -513,6 +515,15 @@ def _scan(path: str) -> dict:
                     and ((not _has_proto(head) and not _saw_anything(probe))
                          or (_container_header(head, size) and not probe.refs and not probe.unresolved))):
                 return _result('not-pickle')
+            if state == 'ok' and len(data) < min(size, MAX_BYTES + 1):
+                # A walk that ends before the end of these first bytes (raw tensors behind the pickles) reads the same
+                # bytes and decides the same with the whole file in memory: the rest is not read at all.
+                acc = _Acc()
+                error = _walk_part(data, acc, multi=True)
+                if acc.pos < len(data):
+                    res = _result('pickle')
+                    res['error'] = error
+                    return _finish(res, acc)
             if len(data) <min(size, MAX_BYTES + 1):
                 data += f.read(MAX_BYTES + 1 - len(data))
     except OSError as e:
