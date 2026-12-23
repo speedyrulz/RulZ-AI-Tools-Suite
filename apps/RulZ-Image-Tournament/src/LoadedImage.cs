@@ -231,7 +231,10 @@ namespace RulZ.ImageTournament
             // None: OnLoad keeps a decoded copy of every page or frame until a garbage collection.
             var decoder = BitmapDecoder.Create(data, BitmapCreateOptions.PreservePixelFormat | BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.None);
             BitmapFrame frame = decoder.Frames[0];
-            Bitmap bmp = CopyFrame(frame);
+            // Asked for premultiplied pixels, a codec may do the multiplying itself and round otherwise than WIC (WebP does,
+            // by 1). From a cached copy it is always WIC that does it.
+            bool opaque = frame.Format == System.Windows.Media.PixelFormats.Bgr24 || frame.Format == System.Windows.Media.PixelFormats.Bgr32;
+            Bitmap bmp = CopyFrame(opaque ? (BitmapSource)frame : new CachedBitmap(frame, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad));
             try
             {
                 try
