@@ -624,6 +624,10 @@ class MainWindow(QMainWindow):
             self._engine = FaceEngine()
         return self._engine
 
+    def release_engine(self) -> None:
+        """Let go of the face models (over 200 MB); the next drawn face loads them again. Only while none is read."""
+        self._engine = None
+
     # ---- copy / move to a folder -------------------------------------------------
     def copy_photos(self, photo_ids: list[int], paths: dict[int, str] | None = None) -> bool:
         """Ask where to copy or move these photos, then start the job. False if the user cancelled.
@@ -909,6 +913,7 @@ class MainWindow(QMainWindow):
 
     def ai_settings_changed(self):
         self._remote_ok = set()  # another server: ask again before sending photos to it
+        self.ai.stop_unused_server()
 
     def _ai_started(self, job: Job):
         if job.kind == "test":
@@ -958,6 +963,7 @@ class MainWindow(QMainWindow):
     def _ai_finished(self, job: Job, msg: str, ok: bool):
         self._ai_timer.stop()
         self._ai_refresh()
+        self.ai.stop_unused_server()  # the settings may have changed while it ran
         if job.kind == "test":
             return
         self.ai_box.show()
@@ -1073,6 +1079,7 @@ class MainWindow(QMainWindow):
         super().changeEvent(e)
         if e.type() == QEvent.WindowStateChange and self.isMinimized():
             self.viewer.pause_video()  # nobody is watching
+            ThumbLoader.instance().trim()
 
     def closeEvent(self, e):
         self.library.flush_settings()

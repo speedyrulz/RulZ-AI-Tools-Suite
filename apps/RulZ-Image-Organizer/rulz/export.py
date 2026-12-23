@@ -144,7 +144,7 @@ def render(path: str, boxes: list, crop: str, size: int, db_size: tuple[int, int
                 target = fit_long_side(target, size)
         if part.size != target:
             part = part.resize(target, Image.Resampling.LANCZOS)
-        out.append(part.convert("RGB"))
+        out.append(part)  # RGB already, as imaging.load gives it: a convert() would copy it once more
     return li.full_size, out
 
 
@@ -333,6 +333,7 @@ def export_training_set(db: Database, person_id: int, dest_dir: str, opts: Train
                                     opts.write_txt)
             except OSError as e:
                 _skip(res, path, f"it can't be written ({transfer._why(e)})", "not written", 1)
+        images = img = None  # at full size they are big: not kept while the next photo is read
     if progress is not None and not res.stopped:
         progress(len(faces), len(faces), f"Exporting training images… {len(faces):,} of {len(faces):,}")
     return res

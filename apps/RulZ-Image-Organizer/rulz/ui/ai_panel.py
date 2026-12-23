@@ -127,6 +127,7 @@ class AICard(QFrame):
         self.stop_srv_btn = button("Stop AI server", "stop",
                                    tooltip="Ends the llama-server RulZ started, which frees its VRAM")
         self.stop_srv_btn.clicked.connect(self._stop_server)
+        self.ctx.ai.server_stopped.connect(self._update)
         row.addWidget(self.test_btn)
         row.addWidget(self.adv_btn)
         row.addWidget(self.stop_srv_btn)

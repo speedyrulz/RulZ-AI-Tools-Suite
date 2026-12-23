@@ -171,6 +171,16 @@ class ThumbLoader(QObject):
                 if path not in self._stamp:  # not in the queue any more: being read, or its result is on the way
                     self._outdated.add(path)
 
+    def trim(self, keep_mb: int = 96) -> None:
+        """Keep only what was shown last (a few windows full): the window is minimized, maybe for a scan of hours. The
+        others are read from their small files again when they are painted."""
+        while self.cache_bytes > keep_mb * 1024 * 1024 and len(self.cache) > 1:
+            self._drop_oldest()
+
+    def _drop_oldest(self) -> None:
+        _, gone = self.cache.popitem(last=False)
+        self.cache_bytes -= _cost(gone)
+
     def _on_done(self, key: str, img: QImage, dropped: bool):
         self.pending.discard(key)
         outdated = key in self._outdated
@@ -188,8 +198,7 @@ class ThumbLoader(QObject):
             self.cache[key] = pm
             self.cache_bytes += _cost(pm)
             while self.cache_bytes > self.budget and len(self.cache) > 1:
-                _, gone = self.cache.popitem(last=False)
-                self.cache_bytes -= _cost(gone)
+                self._drop_oldest()
         self.loaded.emit(key)
 
 

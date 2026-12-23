@@ -39,11 +39,12 @@ def _components(vecs: np.ndarray, t_link: float) -> np.ndarray:
     step = _rows_per_block(n)
     for lo in range(0, n, step):
         hi = min(n, lo + step)
-        sims = vecs[lo:hi] @ vecs[lo:].T  # columns lo.. only: every pair is looked at once
-        linked = sims >= t_link
+        linked = vecs[lo:hi] @ vecs[lo:].T >= t_link  # columns lo.. only: every pair is looked at once
         linked[:, :hi - lo] = np.triu(linked[:, :hi - lo], 1)  # not itself, not pairs already seen
         r, c = np.nonzero(linked)
-        _union(parent, r + lo, c + lo)
+        r += lo  # in place: one person's many photos make millions of pairs
+        c += lo
+        _union(parent, r, c)
     return parent
 
 

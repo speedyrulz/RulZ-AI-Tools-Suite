@@ -10,6 +10,7 @@ import os
 import re
 import sqlite3
 import time
+from array import array
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -806,15 +807,20 @@ class Database(UndoMixin):
 
     def embeddings(self, where: str, params=()) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Return (face_ids, person_ids (-1 for none), embeddings[N,128]) for faces matching ``where``."""
-        rows = self.q(f"SELECT id, person_id, embedding FROM faces WHERE embedding IS NOT NULL AND ignored=0 AND {where}",
-                      params)
-        if not rows:
+        # One buffer instead of one array per face: grouping reads every face's embedding on each pass. Filled while the
+        # rows are read, so they are never all in memory next to it.
+        ids, pids, buf = array("q"), array("q"), bytearray()
+        rows = self.conn.execute("SELECT id, person_id, embedding FROM faces WHERE embedding IS NOT NULL AND ignored=0 "
+                                 f"AND {where}", params)
+        while part := rows.fetchmany(1000):
+            ids.extend([r[0] for r in part])
+            pids.extend([r[1] if r[1] is not None else -1 for r in part])
+            for r in part:
+                buf += r[2]
+        if not ids:
             return np.empty(0, np.int64), np.empty(0, np.int64), np.empty((0, 128), np.float32)
-        ids = np.fromiter((r[0] for r in rows), np.int64, len(rows))
-        pids = np.fromiter((r[1] if r[1] is not None else -1 for r in rows), np.int64, len(rows))
-        # One buffer instead of one array per face: grouping reads every face's embedding on each pass.
-        embs = np.frombuffer(b"".join(r[2] for r in rows), np.float32).reshape(len(rows), -1)
-        return ids, pids, embs
+        return (np.frombuffer(ids, np.int64), np.frombuffer(pids, np.int64),
+                np.frombuffer(memoryview(buf).toreadonly(), np.float32).reshape(len(ids), -1))
 
     # ---- people --------------------------------------------------------------
     def named_people(self) -> list[NamedPerson]:
