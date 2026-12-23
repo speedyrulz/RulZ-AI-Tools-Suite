@@ -406,7 +406,7 @@ class AutoCrop(_Window):
         _wait(lambda: dlg._cropper is None)
         self.assertTrue(worker.isFinished())
         self.assertTrue(dlg.crop_btn.isEnabled())
-        self.assertEqual(dlg.info.text(), "")
+        self.assertEqual(dlg.info.text(), "Checked 1 of 3.")  # not "Stopping…" any more; what it found is kept
         dlg._crop()
         _wait(lambda: dlg._cropper is None)
         self.assertEqual(len(list(self.out.glob("*.png"))), 3)

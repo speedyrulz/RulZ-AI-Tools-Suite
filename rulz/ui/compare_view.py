@@ -18,6 +18,7 @@ PAINT, ERASE = "paint", "erase"
 GAP = 6
 MIN_ZOOM, MAX_ZOOM = 0.02, 32.0
 OVERLAY_MAX_SIDE = 1024
+UNDO_MASKS = 8  # strokes that Undo takes back without drawing all the others again (at most 1 MB each)
 
 
 class CompareView(QWidget):
@@ -45,6 +46,7 @@ class CompareView(QWidget):
         self._overlay: QPixmap | None = None
         self._overlay_key = None  # (strokes, picture size) the overlay was drawn for
         self._overlay_mask: np.ndarray | None = None  # that overlay's painted area (uint8), kept to add strokes to
+        self._overlay_before: list[tuple] = []  # (key, mask) before each of the last strokes, for Undo
         # Fractions of the picture's width and height, not pixels: the full-size picture can replace the
         # thumbnail in the middle of a stroke, which put the points painted before it in the top-left corner.
         self._stroke: list[QPointF] = []
@@ -120,8 +122,13 @@ class CompareView(QWidget):
                 # The same picture with strokes added at the end (the usual case: one more stroke): draw only
                 # those onto the mask kept from last time. Redrawing every stroke took 0.5 s with 300 of them.
                 m = old_mask
+                self._overlay_before.append((old_key, m.copy()))
+                del self._overlay_before[:-UNDO_MASKS]
                 _draw(m, edit.strokes[n:])
+            elif self._overlay_before and self._overlay_before[-1][0] == key:
+                m = self._overlay_before.pop()[1]  # Undo: the mask from before that stroke
             else:
+                self._overlay_before.clear()
                 # Drawn at the overlay size, as render_mask(feather=False) does (its own limit is larger).
                 m = np.zeros((oh, ow), np.uint8)
                 _draw(m, edit.strokes)
@@ -131,6 +138,8 @@ class CompareView(QWidget):
             rgba[..., 3] = ((m.astype(np.float32) / 255.0) * 110).astype(np.uint8)
             q = QImage(rgba.data, ow, oh, rgba.strides[0], QImage.Format_RGBA8888)
             self._overlay = QPixmap.fromImage(q.copy())
+        else:
+            self._overlay_before.clear()
         self.update()
 
     def _stroke_target(self) -> QRectF:
