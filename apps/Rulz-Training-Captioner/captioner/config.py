@@ -4,6 +4,7 @@ Set the RULZ_CAPTIONER_DIR environment variable to use a different folder (porta
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -18,6 +19,8 @@ VIDEO_SYSTEM = ("You caption short video clips for training text-to-video models
                 "You are shown frames from one clip in time order.")
 VIDEO_USER = "Write one caption for the whole clip: the subject, what happens, and how the camera moves."
 
+# llama-server options that hold a secret, in a command line written to a log
+SECRET_ARGS = re.compile(r"((?:--(?:api-key|api-key-file|hf-token)|(?<!\S)-hft)\s+)\S+", re.I)
 APP_DIR = (Path(os.environ["RULZ_CAPTIONER_DIR"]) if os.environ.get("RULZ_CAPTIONER_DIR")
            else Path(os.environ.get("APPDATA", str(Path.home()))) / "RulzCaptioner")
 SETTINGS_FILE = APP_DIR / "settings.json"
