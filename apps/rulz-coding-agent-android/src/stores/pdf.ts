@@ -68,7 +68,7 @@ export function checkBeforeShare(): void {
   // Drops a dead connection. It may return at once (one is running already, from the app coming back), so what is
   // waited for is an answer of our own: it fails when the connection is dropped.
   void link.check()
-  invoke('server:status').then(done, done)
+  invoke('app:info').then(done, done)
 }
 
 // "Too old" is only sure while connected: its app may be updated before the next connection, which finds out again.
