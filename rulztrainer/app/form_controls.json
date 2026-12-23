@@ -499,6 +499,7 @@
   ["schedule", ["optimizer", "learning_rate"]],
   ["prodigyplus", ["optimizer"]],
   ["turbo_mode", ["turbo_mode"]],
+  ["sample_model", ["sample_model_path", "finetune"]],
   ["alpha_scale", ["isolation"]],
   ["schedule", ["isolation"]],
   ["alpha_scale", ["dop_weight"]],

@@ -556,12 +556,13 @@ def test_wizard_review_and_block_swap(tmp_path):
     base = dict(model_path=BASE, datasets=[{"path": str(a)}])
     rec = webui.wizard_recommendations(TrainConfig(**base), "character", [{"total": 24000}], data)
     assert rec["lora_rank"][0] == 16 and rec["lora_alpha"][0] == 16.0 and rec["learning_rate"][0] == 1e-4
-    assert (rec["sample_steps"][0], rec["sample_cfg"][0]) == (20, 3.5)
-    assert (rec["probe_steps"][0], rec["probe_cfg"][0]) == (20, 3.5)
+    assert (rec["sample_steps"][0], rec["sample_cfg"][0]) == (40, 4.5)
+    assert (rec["probe_steps"][0], rec["probe_cfg"][0]) == (40, 4.5)
+    assert rec["sample_model_path"][0] == "black-forest-labs/FLUX.2-klein-9b-fp8"
     assert "int8" in rec["transformer_quant"][1]
     no_turbo = webui.wizard_recommendations(TrainConfig(**base, turbo_lora=""), "character", [{"total": 24000}], data)
-    assert (no_turbo["sample_steps"][0], no_turbo["sample_cfg"][0]) == (20, 3.5)
-    assert (no_turbo["probe_steps"][0], no_turbo["probe_cfg"][0]) == (20, 3.5)
+    assert (no_turbo["sample_steps"][0], no_turbo["sample_cfg"][0]) == (40, 4.5)
+    assert (no_turbo["probe_steps"][0], no_turbo["probe_cfg"][0]) == (40, 4.5)
     distilled = TrainConfig(**base, sample_model_path=DISTILLED)
     rec = webui.wizard_recommendations(distilled, "character", [{"total": 24000}], data)
     assert (rec["sample_steps"][0], rec["sample_cfg"][0]) == (4, 1.0) and rec["probe_cfg"][0] == 1.0
