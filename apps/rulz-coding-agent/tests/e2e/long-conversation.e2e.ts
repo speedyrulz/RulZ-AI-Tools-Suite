@@ -16,7 +16,7 @@ let app: ElectronApplication
 let page: Page
 let mock: Awaited<ReturnType<typeof startMockRulz>>
 
-async function seed(userData: string, name: string, tasks: number): Promise<void> {
+async function seed(userData: string, name: string, tasks: number, lastReplies = 0): Promise<void> {
   const root = join(base, name)
   mkdirSync(root, { recursive: true })
   const store = new ProjectStore(userData)
@@ -29,6 +29,8 @@ async function seed(userData: string, name: string, tasks: number): Promise<void
     )
     data.tasks.push({ id: `t${i}`, title: `Request ${i}`, startedAt: i, endedAt: i, outcome: 'done', steps: [], files: [] } as TaskRecord)
   }
+  // One long task: its request, and hundreds of short replies.
+  for (let i = 0; i < lastReplies; i++) data.timeline.push({ id: `r${i}`, kind: 'assistant', taskId: `t${tasks - 1}`, text: `Step ${i}` } as TimelineItem)
   await store.save(data)
   await store.touch({ path: root, name, lastOpened: Date.now() }, true)
 }
@@ -48,6 +50,7 @@ beforeAll(async () => {
   mkdirSync(userData, { recursive: true })
   await seed(userData, 'long-one', TASKS)
   await seed(userData, 'short-one', 5)
+  await seed(userData, 'one-huge-task', 4, 585)
   mock = await startMockRulz({ turns: [{ content: 'All done now.' }] })
   writeFileSync(join(userData, 'settings.json'), JSON.stringify({ firstRunDone: true, projectsDir: base }))
   app = await electron.launch({
@@ -119,6 +122,17 @@ describe('a long conversation', () => {
       w.document.querySelector('[data-task-request="t3"]')!.scrollIntoView({ behavior: 'smooth', block: 'center' })
     })
     await expect.poll(() => page.locator('[data-task-request="t3"]').evaluate((e) => Math.abs(e.getBoundingClientRect().top - (globalThis as any).innerHeight / 2) < 400), { timeout: 10_000 }).toBe(true)
+  })
+
+  it('deleting a request with hundreds of replies leaves the earlier ones on the page', async () => {
+    await page.getByRole('button', { name: 'Back to your projects' }).click()
+    await page.getByText('one-huge-task', { exact: true }).first().click()
+    await page.getByText('Step 584', { exact: true }).waitFor()
+    // The request itself is not on the page: delete it the way its button does, so that most stays hidden meanwhile.
+    await page.evaluate(async (path) => (globalThis as any).rulz.invoke('task:deleteItem', path, 'u3'), join(base, 'one-huge-task'))
+    await page.getByText('Step 584', { exact: true }).waitFor({ state: 'detached' })
+    await page.getByText('Request 2', { exact: true }).first().waitFor()
+    await page.getByRole('button', { name: 'Back to your projects' }).waitFor()
   })
 
   it('another project starts afresh, and a new task stays at the end', async () => {

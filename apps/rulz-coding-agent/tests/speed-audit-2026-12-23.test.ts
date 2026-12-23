@@ -253,6 +253,30 @@ describe('the start of the request', () => {
   })
 })
 
+describe('a tool server that had stopped', () => {
+  it('gives its advice again when it is back, if its tools were still loaded', async () => {
+    let up = false
+    const session = new ProjectSession(emptyProject(join(base, 'none')), {
+      settings: () => DEFAULT_SETTINGS,
+      emit: () => undefined,
+      toolServers: {
+        status: () => ({ servers: [{ name: 's', state: up ? 'connected' : 'error' }] }),
+        start: async () => void (up = true),
+        instructions: () => (up ? [{ server: 's', text: 'advice' }] : [])
+      }
+    } as unknown as ConstructorParameters<typeof ProjectSession>[1])
+    const s = session as unknown as { extraServers: string[]; loaded: Map<string, unknown>; serverAdvice: unknown[]; startToolServers: (a: AbortSignal) => Promise<void> }
+    s.extraServers = ['s']
+    await s.startToolServers(new AbortController().signal)
+    // None of its tools loaded yet: the advice comes with the first one, which changes the request's start anyway.
+    expect(s.serverAdvice).toHaveLength(0)
+    up = false
+    s.loaded.set('s__a', { qualifiedName: 's__a', server: 's' })
+    await s.startToolServers(new AbortController().signal)
+    expect(s.serverAdvice).toHaveLength(1)
+  })
+})
+
 describe('the built main process', () => {
   it('never bundles ws: Vite would replace its optional bufferutil, and the first phone message would crash the app', () => {
     const config = readFileSync(resolve(__dirname, '../electron.vite.config.ts'), 'utf8')

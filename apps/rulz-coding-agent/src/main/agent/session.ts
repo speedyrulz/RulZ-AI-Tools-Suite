@@ -2463,6 +2463,8 @@ export class ProjectSession {
     this.setStatus({ phase: 'working', text: `Starting ${waiting.map(serverLabel).join(' and ')}… (the first time can take a minute)` })
     if (signal.aborted) throw new StopTask()
     await abortable(servers.start(), signal)
+    // A server that had stopped is back, and its tools were still loaded: nothing else would bring its advice back.
+    if ([...this.loaded.values()].some((t) => waiting.includes(t.server))) this.readServerAdvice()
   }
 
   /**

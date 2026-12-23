@@ -355,7 +355,10 @@ function Conversation() {
   // Too little to scroll (short messages, a tall window, some deleted): the owner could not get to the earlier ones.
   useLayoutEffect(() => {
     const el = ref.current
-    if (el && hidden > 0 && el.scrollHeight < el.clientHeight + EARLIER_MARGIN) showEarlier(EARLIER_STEP)
+    if (!el || !hidden || el.scrollHeight >= el.clientHeight + EARLIER_MARGIN) return
+    // Deleting a request with hundreds of messages can leave fewer than were hidden: straight to the newest of what is
+    // left. Step by step would be more updates in a row than React allows, and it would close the whole window's page.
+    showEarlier(Math.max(EARLIER_STEP, hidden - hiddenAtFirst(timeline.length)))
   }, [timeline, hidden])
 
   // A jump needs everything there: to a request from the queue, or to the top with the Home key.
