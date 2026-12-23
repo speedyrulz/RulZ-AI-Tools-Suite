@@ -1,6 +1,7 @@
 // The window's data: what `window.flow` says, kept up to date by `flow.onChanged` (no polling), and handed to the screens.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { Facts, FlowApi, FlowSettings, ItemView, Overview, Result, RunId, RunView } from '@shared/flow/window'
+import { windowShown } from './model'
 import { Toasts } from './ui/parts'
 import type { Load } from './workflow'
 
@@ -62,12 +63,13 @@ export function FlowProvider({ flow, children }: { flow: FlowApi; children: Reac
     flow.settings().then(setSettingsState, () => undefined)
     const off = flow.onChanged((c) => {
       if (c.overview) loadOverview()
-      reloadFacts()
+      // (nvidia-smi is not asked for a window nobody sees: coming back to the front reads the facts, below)
+      if (windowShown(document.visibilityState)) reloadFacts()
       listeners.current.forEach((l) => l(c))
     })
     // the cards' free memory moves without a message: read it again when the window comes back to the front
     const back = (): void => {
-      if (document.visibilityState === 'visible') reloadFacts()
+      if (windowShown(document.visibilityState)) reloadFacts()
     }
     document.addEventListener('visibilitychange', back)
     window.addEventListener('focus', back)

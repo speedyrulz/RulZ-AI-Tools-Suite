@@ -196,6 +196,27 @@ describe('readmeTrees', () => {
     expect(maker).toHaveBeenCalledTimes(2)
   })
 
+  it('parses on the page when the worker does not answer, and gives up on workers the second time', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const html = (t: Root): string => renderToStaticMarkup(toJsxRuntime(t, { Fragment, jsx, jsxs }) as never)
+    const terminate = vi.fn()
+    const maker = vi.fn((): ReadmeWorker => ({ postMessage: () => undefined, terminate, onmessage: null, onerror: null, onmessageerror: null }))
+    resetReadmeTrees(maker)
+    const one = readmeTree('a', doc('# One'))
+    vi.advanceTimersByTime(9_000)
+    expect(terminate).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1_000)
+    expect(terminate).toHaveBeenCalledTimes(1)
+    expect(html(await one)).toBe('<h1 id="one">One</h1>')
+    // Once can be a busy PC: the next document gets a new worker. Twice in a row: no more workers.
+    const two = readmeTree('b', doc('# Two'))
+    expect(maker).toHaveBeenCalledTimes(2)
+    vi.advanceTimersByTime(10_000)
+    expect(html(await two)).toBe('<h1 id="two">Two</h1>')
+    expect(html(await readmeTree('c', doc('# Three')))).toBe('<h1 id="three">Three</h1>')
+    expect(maker).toHaveBeenCalledTimes(2)
+  })
+
   it('hands a parse error to the caller and does not cache it', async () => {
     let fail = true
     const f = fakeWorker((d) => (fail ? new Error('bad readme') : treeFor(d)))

@@ -226,16 +226,20 @@ export function trackWindowState(
 }
 
 /**
- * For what the window's page asks again and again but only somebody looking needs: while the window is minimized or hidden,
- * the last answer is given again and nothing is read. (Electron does not tell the page that its window is minimized: its
- * visibilityState stays 'visible' on Windows, so the page itself cannot pause.)
+ * Whether the page says that nobody can see it: other windows cover the launcher completely, or it is on another virtual
+ * desktop. The look at the running programs waits meanwhile. Not covered until the page says so, and again whenever the
+ * window comes back to the user (reset), so a message that never came cannot leave the looks off. Anything but a boolean
+ * is ignored.
  */
-export function readWhileShown<T>(read: () => Promise<T>, shown: () => boolean): () => Promise<T> {
-  let last: { value: T } | null = null
-  return async () => {
-    if (last && !shown()) return last.value
-    const value = await read()
-    last = { value }
-    return value
+export function createCoverState(): { set(value: unknown): void; reset(): void; get(): boolean } {
+  let covered = false
+  return {
+    set(value) {
+      if (typeof value === 'boolean') covered = value
+    },
+    reset() {
+      covered = false
+    },
+    get: () => covered
   }
 }

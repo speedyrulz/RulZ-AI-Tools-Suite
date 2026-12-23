@@ -1,9 +1,9 @@
 // Tests for the speed fixes of the 2026-12-22 launcher audit in the main process:
-// the GPU panel reads nothing for a minimized window, M4 (the tray icon leaves its menu alone when nothing changed).
+// M1 (the covered flag of the window), M4 (the tray icon leaves its menu alone when nothing changed).
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { CATALOG } from '@shared/catalog'
 import type { AppView, InstalledInfo } from '@shared/types'
-import { readWhileShown } from '../src/main/windowState'
+import { createCoverState } from '../src/main/windowState'
 
 const made = vi.hoisted(() => ({ trays: [] as unknown[], menus: 0, tooltips: [] as string[] }))
 vi.mock('electron', () => {
@@ -35,27 +35,30 @@ vi.mock('electron', () => {
 
 const { TrayIcon } = await import('../src/main/trayIcon')
 
-describe('what the page asks every few seconds (the GPU panel)', () => {
-  it('is read while the window shows, and not while it is minimized or hidden: the last answer is given again', async () => {
-    let shown = true
-    let n = 0
-    const ask = readWhileShown(async () => ++n, () => shown)
-    expect([await ask(), await ask()]).toEqual([1, 2])
-    shown = false
-    expect([await ask(), await ask(), await ask()]).toEqual([2, 2, 2])
-    expect(n).toBe(2)
-    shown = true
-    expect(await ask()).toBe(3)
+describe('M1: the covered state of the window', () => {
+  it('starts not covered, and follows the booleans the page sends', () => {
+    const c = createCoverState()
+    expect(c.get()).toBe(false)
+    c.set(true)
+    expect(c.get()).toBe(true)
+    c.set(false)
+    expect(c.get()).toBe(false)
   })
 
-  it('is read once when nothing was read before, and a failed read is not kept', async () => {
-    let n = 0
-    const ask = readWhileShown(async () => {
-      if (++n === 1) throw new Error('no')
-      return n
-    }, () => false)
-    await expect(ask()).rejects.toThrow('no')
-    expect([await ask(), await ask()]).toEqual([2, 2])
+  it('ignores anything that is not a boolean', () => {
+    const c = createCoverState()
+    c.set(true)
+    for (const v of ['false', 0, 1, null, undefined, {}, [], 'true']) {
+      c.set(v)
+      expect(c.get()).toBe(true)
+    }
+  })
+
+  it('reset (show, restore, focus, a new or reloaded page) puts it back to not covered', () => {
+    const c = createCoverState()
+    c.set(true)
+    c.reset()
+    expect(c.get()).toBe(false)
   })
 })
 

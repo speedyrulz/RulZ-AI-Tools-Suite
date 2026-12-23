@@ -12,7 +12,7 @@ export interface PhoneCheckDeps {
   now: () => number
   /** Calls `fn` every `ms` until the page ends. */
   every: (fn: () => void, ms: number) => void
-  /** Whether the page is hidden: the window sits in the tray. (Windows does not tell the page about a minimized or covered window.) */
+  /** Whether the page is hidden: the window is in the tray, minimized or completely covered. */
   hidden: () => boolean
   /** `fn` runs each time the page becomes visible again. */
   onVisible: (fn: () => void) => void

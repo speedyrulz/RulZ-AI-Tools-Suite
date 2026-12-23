@@ -12,7 +12,7 @@ import { Button, Dialog } from './ui'
 
 // QR codes with the direct download links of the newest RulZ Android companion APKs (RulZ Coding Agent for Android,
 // RulZ Writer for Android and RulZ ComfyUI Android Remote). Each link comes from the newest release on GitHub, so a new release changes the code: it is
-// looked up when the launcher starts, every 30 minutes unless the window is in the tray, when it comes back after that long,
+// looked up when the launcher starts, every 30 minutes while the window can be seen, when it shows again after that long,
 // and after a finished Check for updates (see lib/phoneChecks.ts).
 
 const SAVED = 'rulz.phoneApp'

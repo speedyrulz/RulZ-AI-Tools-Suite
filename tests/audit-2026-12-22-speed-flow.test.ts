@@ -1,16 +1,12 @@
-import { EventEmitter } from 'node:events'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Obj } from '@shared/flow/contract'
 import { loadRun, RunCache, type LoadedRun } from '../src/main/flowFiles'
 import { FlowService, type FlowPort } from '../src/main/flowService'
 import { FlowSettingsStore } from '../src/main/flowSettings'
-import { listsWanted } from '../src/renderer/src/flow/model'
+import { listsWanted, windowShown } from '../src/renderer/src/flow/model'
 import { makeRun, tempDir } from './flowMainRun'
-
-vi.mock('electron', () => ({ app: {}, BrowserWindow: {}, dialog: {}, ipcMain: { handle: () => undefined }, nativeImage: {}, screen: {}, shell: {} }))
-const { restWhileMinimized } = await import('../src/main/flowWindow')
 
 // The speed audit of the Workflows window (2026-12-22): runs are read again only when their files changed, the PC's cards
 // and the apps' saved lists are asked for only when somebody looks at them.
@@ -144,40 +140,12 @@ describe('RunCache keeps its most recent runs', () => {
   })
 })
 
-describe('F2 a minimized window', () => {
-  const setUp = () => {
-    const calls: string[] = []
-    const watch = {
-      running: true,
-      start: () => void (calls.push('start'), (watch.running = true)),
-      stop: () => void (calls.push('stop'), (watch.running = false))
-    }
-    const w = new EventEmitter()
-    restWhileMinimized(w as unknown as Parameters<typeof restWhileMinimized>[0], watch, () => calls.push('read all'))
-    return { w, calls }
-  }
-
-  it('looks for nothing until it is back, then reads everything once', () => {
-    const { w, calls } = setUp()
-    w.emit('minimize')
-    expect(calls).toEqual(['stop'])
-    // Windows sends both when a minimized window comes back.
-    w.emit('restore')
-    w.emit('focus')
-    expect(calls).toEqual(['stop', 'start', 'read all'])
+describe('F2 and F3 decisions', () => {
+  it('asks for the cards only while somebody can see the window', () => {
+    expect(windowShown('visible')).toBe(true)
+    expect(windowShown('hidden')).toBe(false)
   })
 
-  it('a focus alone reads nothing again, and brings back a watch whose restore was not told', () => {
-    const { w, calls } = setUp()
-    w.emit('focus')
-    expect(calls).toEqual([])
-    w.emit('minimize')
-    w.emit('focus')
-    expect(calls).toEqual(['stop', 'start', 'read all'])
-  })
-})
-
-describe('F3 the saved lists', () => {
   it('wants the saved lists only on the set-up page', () => {
     expect(listsWanted('setup')).toBe(true)
     for (const page of ['runs', 'run', 'review', 'captions', 'result']) expect(listsWanted(page)).toBe(false)

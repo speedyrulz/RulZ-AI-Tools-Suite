@@ -15,6 +15,8 @@ export interface ReadmeWorker {
 
 const KEEP = 4
 const IDLE_MS = 30_000
+/** A long README takes about a second. A worker silent for this long is given up on: "Loading README…" must not stay for good. */
+const ANSWER_MS = 10_000
 
 // (the browser's own; declared here because the tests' typecheck knows no browser globals)
 declare const Worker: new (url: URL, options: { type: 'module' }) => ReadmeWorker
@@ -36,6 +38,9 @@ let worker: ReadmeWorker | null = null
 let broken = false
 let nextId = 1
 let idleTimer: ReturnType<typeof setTimeout> | undefined
+let answerTimer: ReturnType<typeof setTimeout> | undefined
+/** How often in a row the worker did not answer in time. Once can be a busy PC. */
+let silent = 0
 
 /** Everything the tree depends on; two documents with the same key give the same tree. */
 function keyOf(doc: ReadmeDoc): string {
@@ -49,18 +54,33 @@ function parseHere(doc: ReadmeDoc): Promise<Root> {
 
 function stopWorker(): void {
   clearTimeout(idleTimer)
+  clearTimeout(answerTimer)
   idleTimer = undefined
   worker?.terminate()
   worker = null
 }
 
-/** The worker is gone or cannot be trusted: every waiting document, and every later one, is parsed on the page. */
-function breakWorker(): void {
-  broken = true
+/** Ends the worker, and parses the documents that wait for it on the page. */
+function leaveWorker(): void {
   stopWorker()
   const waiting = [...jobs.values()]
   jobs.clear()
   for (const job of waiting) parseHere(job.doc).then(job.resolve, job.reject)
+}
+
+/** The worker is gone or cannot be trusted: every waiting document, and every later one, is parsed on the page. */
+function breakWorker(): void {
+  broken = true
+  leaveWorker()
+}
+
+/** Gives the worker ANSWER_MS from now for its next answer. The first time it is silent, the next document gets a new worker. */
+function awaitAnswer(): void {
+  clearTimeout(answerTimer)
+  answerTimer = setTimeout(() => {
+    if (++silent > 1) breakWorker()
+    else leaveWorker()
+  }, ANSWER_MS)
 }
 
 function startIdleTimer(): void {
@@ -79,7 +99,10 @@ function getWorker(): ReadmeWorker | null {
       const job = jobs.get(e.data.id)
       if (!job) return
       jobs.delete(e.data.id)
+      silent = 0
+      clearTimeout(answerTimer)
       if (jobs.size === 0) startIdleTimer()
+      else awaitAnswer()
       if (e.data.tree) job.resolve(e.data.tree)
       else job.reject(new Error(e.data.error ?? 'README parse failed'))
     }
@@ -102,6 +125,7 @@ function parse(doc: ReadmeDoc): Promise<Root> {
     jobs.set(id, { doc, resolve, reject })
     try {
       w.postMessage({ id, doc })
+      if (jobs.size === 1) awaitAnswer()
     } catch {
       breakWorker()
     }
@@ -144,5 +168,6 @@ export function resetReadmeTrees(maker?: () => ReadmeWorker): void {
   cache.clear()
   running.clear()
   broken = false
+  silent = 0
   makeWorker = maker ?? defaultMaker
 }

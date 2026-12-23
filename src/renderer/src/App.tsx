@@ -96,6 +96,15 @@ export function App() {
   const selected = apps.find((a) => a.app.id === selectedId) ?? null
   const installing = apps.find((a) => a.app.id === installId) ?? null
 
+  // Other windows cover the launcher, or none does any more: the main process looks for running programs only while somebody
+  // can see them. (Windows tells the page; the main process has no way to ask.)
+  useEffect(() => {
+    const tell = (): void => void invoke('window:covered', document.visibilityState === 'hidden').catch(() => undefined)
+    tell()
+    document.addEventListener('visibilitychange', tell)
+    return () => document.removeEventListener('visibilitychange', tell)
+  }, [])
+
   /** Remembers where the home page is scrolled to, when the home page is what is showing. */
   const rememberHomeScroll = useCallback((): void => {
     if (!useApps.getState().selectedId && !maintenanceNow.current && !rentalsNow.current) homeScroll.current = scroller.current?.scrollTop ?? 0

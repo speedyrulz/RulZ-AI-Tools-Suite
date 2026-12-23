@@ -5,14 +5,16 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CATALOG, findApp } from '@shared/catalog'
+import type { InstalledInfo } from '@shared/types'
 import { Store } from '../src/main/store'
 
-const where = vi.hoisted(() => ({ scripts: [] as string[], out: '' }))
+const where = vi.hoisted(() => ({ scripts: [] as string[], out: '', during: async (): Promise<void> => undefined }))
 vi.mock('electron', () => ({ shell: {}, app: { getPath: () => tmpdir() } }))
 vi.mock('../src/main/process', async (original) => ({
   ...(await original<typeof import('../src/main/process')>()),
   powershell: async (script: string) => {
     where.scripts.push(script)
+    await where.during()
     return where.out
   }
 }))
@@ -28,6 +30,7 @@ beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), 'rulz-uninstall-'))
   where.scripts = []
   where.out = ''
+  where.during = async () => undefined
   // No detect path of the real PC may count.
   process.env.LOCALAPPDATA = join(root, 'local')
 })
@@ -72,6 +75,21 @@ describe('the start-up search of the installed-apps list', () => {
     expect(store.getInstalled(LLM)?.dir).toBe(llmDir)
     expect(store.getInstalled(AGENT)?.dir).toBe(agentDir)
     expect(store.getInstalled(LLM)?.version).toBe('v1.2.3')
+  })
+
+  it('does not replace an install that was made while the search ran', async () => {
+    const oldDir = join(root, 'found')
+    const newDir = join(root, 'new')
+    await mkdir(oldDir, { recursive: true })
+    await writeFile(join(oldDir, findApp(LLM)!.launch.target), '')
+    where.out = line('RulZ LLM Suite', oldDir)
+    const { m, store } = await manager()
+    where.during = async () => {
+      await store.setInstalled(LLM, { dir: newDir, launchPath: join(newDir, 'a.exe'), version: 'v9.0.0', managed: true } as InstalledInfo)
+    }
+    await m.detectInstalls()
+    expect(where.scripts.length).toBe(1)
+    expect(store.getInstalled(LLM)?.dir).toBe(newDir)
   })
 
   it('does not run at all when no app needs it', async () => {
