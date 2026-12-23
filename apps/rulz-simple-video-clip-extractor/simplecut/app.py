@@ -1132,6 +1132,7 @@ class MainWindow(QMainWindow):
         frame = self._frame_image(self.dec.current)
         self.color_tables = saved
         dlg = ColorMatchDialog(frame, self)
+        del frame   # (the dialog works on a smaller copy: 33 MB less on 4K while it is open)
         accepted = dlg.exec() == QDialog.Accepted
         tables, desc = dlg.tables, (dlg.correction.describe() if dlg.correction is not None else "")
         dlg.deleteLater()   # (parented dialogs otherwise stay alive with their images until exit)
@@ -1641,6 +1642,7 @@ class MainWindow(QMainWindow):
         if self.color_tables is not None:
             buf = lut_bgra(buf, self.color_tables)
         img = QImage(buf.data, rgb.width, rgb.height, plane.line_size, QImage.Format_RGB32).copy()
+        del rgb, plane, buf   # (turning the picture makes more full-size copies)
         rot = self.total_rotation
         if rot:
             img = img.transformed(QTransform().rotate(rot))

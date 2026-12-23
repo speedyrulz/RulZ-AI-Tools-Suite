@@ -49,11 +49,12 @@ def linear_to_srgb(x: np.ndarray) -> np.ndarray:
 _SRGB2LIN = srgb_to_linear(np.arange(256) / 255.0)
 
 
-def to_srgb(img: QImage) -> QImage:
+def to_srgb(img: QImage, in_place: bool = False) -> QImage:
     """img with its pixels in sRGB. A photo carrying another colour space (Display P3 from an
     iPhone, Adobe RGB) is converted, so its skin is compared as it looks instead of being read
     as less saturated sRGB numbers. An image without a colour space is taken as sRGB already and
-    returned as it is (the video frame from the app is one)."""
+    returned as it is (the video frame from the app is one). in_place: img isn't needed any more, so its
+    own pixels may be converted: a 100 MP photo is 400 MB, and a second copy as much again."""
     cs = img.colorSpace()
     if img.isNull() or not cs.isValid():
         return img
@@ -63,6 +64,9 @@ def to_srgb(img: QImage) -> QImage:
     try:
         model = getattr(cs, "colorModel", None)  # Qt 6.8+; older Qt has RGB colour spaces only
         if model is None or model() == QColorSpace.ColorModel.Rgb:
+            if in_place:
+                img.convertToColorSpace(srgb)
+                return img
             out = img.convertedToColorSpace(srgb)
         else:  # a grey or CMYK profile: the sRGB result needs an RGB format
             out = img.convertedToColorSpace(srgb, QImage.Format_RGB32)
@@ -253,7 +257,7 @@ def load_image(path: str) -> QImage | None:
     reader.setAutoTransform(True)
     img = reader.read()
     if not img.isNull():
-        return to_srgb(img)
+        return to_srgb(img, in_place=True)
     tmp = os.path.join(temp_dir(), "ref_" + hashlib.md5(path.encode("utf-8")).hexdigest()[:12] + ".png")
     try:
         os.makedirs(os.path.dirname(tmp), exist_ok=True)
@@ -269,7 +273,7 @@ def load_image(path: str) -> QImage | None:
         os.remove(tmp)  # the pixels are in memory now
     except OSError:
         pass
-    return None if img.isNull() else to_srgb(img)  # when ffmpeg carried an ICC profile into the PNG
+    return None if img.isNull() else to_srgb(img, in_place=True)  # when ffmpeg carried an ICC profile into the PNG
 
 
 def temp_dir() -> str:

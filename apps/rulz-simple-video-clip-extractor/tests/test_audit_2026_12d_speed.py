@@ -29,8 +29,10 @@ def _old_tiltshift(plan, rgb):
     h, w = plan.shape
     lin = cv2.LUT(np.ascontiguousarray(rgb[..., :3]), plan._to_lin)
     acc = tmp = None
-    for hat, blur, *_ in plan.levels:
+    for part, blur, first, end in plan.levels:
         layer = lin
+        hat = np.zeros((h, w, 1), np.float32)      # (the plan keeps only the rows, and columns, that differ)
+        hat[first:end] = part
         if blur is not None:
             ds, k = blur
             small = lin if ds == 1 else cv2.resize(lin, (max(1, w // ds), max(1, h // ds)),
