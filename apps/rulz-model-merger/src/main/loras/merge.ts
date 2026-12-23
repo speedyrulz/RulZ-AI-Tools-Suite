@@ -11,7 +11,7 @@ import type {
 } from '@shared/loraMerge'
 import { MAX_LORA_MERGE_INPUTS, MAX_SHRINK_STACKED_RANK, ONE_LORA_EXACT_PROBLEM } from '@shared/loraMerge'
 import { combinedParts, describeLoraFile, isTextEncoderLoraKey } from '../merge/inspect'
-import { encodeValues, tensorValues } from '../models/tensors'
+import { allFinite, dtypeBytes, encodeValues, tensorValues } from '../models/tensors'
 import type { SafetensorsHeader } from '../models/safetensors'
 import { layerEnergyAtRanks, shrinkLayer } from './linalg'
 
@@ -455,6 +455,23 @@ export interface MergeOptions {
   onProgress?: (done: number, total: number) => void
   signal?: AbortSignal
   now?: () => Date
+  /**
+   * Works out the layer at an index of the merge (see layerMerger) on another thread. Default: here, one after another.
+   * A layer it gives up on with HelperLost is worked out here too.
+   */
+  layer?: (index: number) => Promise<MergedLayer>
+}
+
+/** A helper thread could not start or stopped: nothing is wrong with the layer, it can still be worked out here. */
+export class HelperLost extends Error {}
+
+/** One finished layer: its weights encoded as they are saved. */
+export interface MergedLayer {
+  down: Buffer
+  up: Buffer
+  rank: number
+  /** Share of the layer's energy that was kept (1 when nothing was dropped). */
+  energyKept: number
 }
 
 export interface MergeResult {
@@ -523,26 +540,24 @@ function assembleLayer(
   inputs: MergeInput[],
   list: LayerSource[],
   balance: boolean,
-  evenSmall = false
+  evenSmall = false,
+  /** Leave `down` empty: the caller copies the bytes (see copiedDown). */
+  skipDown = false
 ): { up: Float64Array; down: Float64Array; out: number; inFlat: number; R: number } {
   const { out, inFlat } = list[0].layer
   let R = 0
   for (const x of list) R += x.layer.rank
   const up = new Float64Array(out * R)
-  const down = new Float64Array(R * inFlat)
+  const down = new Float64Array(skipDown ? 0 : R * inFlat)
   let col = 0
   for (const x of list) {
     const inp = inputs[x.input]
     const l = x.layer
     const scale = layerScale(inp, l)
     const u = tensorValues(inp.header, inp.data, l.up)
-    const d = tensorValues(inp.header, inp.data, l.down)
+    const d = skipDown ? NO_VALUES : tensorValues(inp.header, inp.data, l.down)
     let cu = scale
     let cd = 1
-    // One broken value makes the whole decomposition NaN, which would read as a layer without a change.
-    if (balance && !(Number.isFinite(scale) && u.every(Number.isFinite) && d.every(Number.isFinite))) {
-      throw new Error(`${inp.name}: the layer ${l.base} has a value that is not a finite number, so it cannot be shrunk.`)
-    }
     if (balance || evenSmall) {
       let nu = 0
       let nd = 0
@@ -550,6 +565,15 @@ function assembleLayer(
       for (let i = 0; i < d.length; i++) nd += d[i] * d[i]
       nu = Math.sqrt(nu) * Math.abs(scale)
       nd = Math.sqrt(nd)
+      // One broken value makes the whole decomposition NaN, which would read as a layer without a change. It also makes
+      // its norm not finite, so the values are only looked at one by one then (a norm can overflow without one).
+      if (
+        balance &&
+        !(Number.isFinite(scale) && Number.isFinite(nu) && Number.isFinite(nd)) &&
+        !(Number.isFinite(scale) && u.every(Number.isFinite) && d.every(Number.isFinite))
+      ) {
+        throw new Error(`${inp.name}: the layer ${l.base} has a value that is not a finite number, so it cannot be shrunk.`)
+      }
       const small = nu < FP16_SMALL * Math.sqrt(u.length) || nd < FP16_SMALL * Math.sqrt(d.length)
       if ((balance || small) && nu > 0 && nd > 0 && Number.isFinite(nu) && Number.isFinite(nd)) {
         const c = Math.sqrt(nd / nu)
@@ -562,11 +586,88 @@ function assembleLayer(
       const dst = o * R + col
       for (let c = 0; c < l.rank; c++) up[dst + c] = cu * u[src + c]
     }
-    if (cd === 1) down.set(d, col * inFlat)
+    if (skipDown) {
+      // nothing to stack
+    } else if (cd === 1) down.set(d, col * inFlat)
     else for (let i = 0; i < d.length; i++) down[col * inFlat + i] = cd * d[i]
     col += l.rank
   }
   return { up, down, out, inFlat, R }
+}
+
+const NO_VALUES = new Float64Array(0)
+
+/**
+ * The down weights of an exact merge are the inputs' own, one below the other: when they are stored in the type of the
+ * result they are copied as they are, without a trip through doubles. Null when they must be worked out (another type,
+ * or fp16, where very small factors are scaled).
+ */
+function copiedDown(inputs: MergeInput[], list: LayerSource[], dtype: string): Buffer | null {
+  if (dtype === 'F16') return null
+  const parts: Buffer[] = []
+  for (const { input, layer } of list) {
+    const { header, data } = inputs[input]
+    const t = header.tensors[layer.down]
+    if (t.dtype !== dtype || t.offsets[1] - t.offsets[0] !== numel(t.shape) * dtypeBytes(dtype)! || t.offsets[1] > data.length) return null
+    parts.push(data.subarray(t.offsets[0], t.offsets[1]))
+  }
+  return Buffer.concat(parts)
+}
+
+/** What a thread needs to work out any layer of this merge, by its index in the merge's layer order. */
+export function layerMerger(inputs: MergeInput[], recipe: LoraMergeRecipe): (index: number) => MergedLayer {
+  const parsed = inputs.map((i) => parseLoraLayers(i.header))
+  const { order, sources } = collectSources(parsed)
+  const firstLayer = parsed[0].layers.values().next().value as LoraLayer
+  const dtype = outputDtype(recipe.dtype, inputs[0].header.tensors[firstLayer.up].dtype)
+  const shrink = recipe.mode === 'shrink'
+  return (index) => {
+    const list = sources.get(order[index])!
+    const copied = shrink ? null : copiedDown(inputs, list, dtype)
+    const asm = assembleLayer(inputs, list, shrink, dtype === 'F16', copied !== null)
+    let { up, down } = asm
+    let rank = asm.R
+    let energyKept = 1
+    if (shrink && rank > recipe.rank) {
+      const s = shrinkLayer(up, down, asm.out, asm.inFlat, rank, recipe.rank)
+      up = s.up
+      down = s.down
+      rank = s.k
+      energyKept = s.energyKept
+    }
+    return { down: copied ?? encodeValues(down, dtype), up: encodeValues(up, dtype), rank, energyKept }
+  }
+}
+
+/** Number of layers, and roughly the memory one of them takes while it is worked out (six copies of its factors as doubles). */
+export function layerNeeds(inputs: MergeInput[]): { layers: number; bytes: number } {
+  const { order, sources } = collectSources(inputs.map((i) => parseLoraLayers(i.header)))
+  let bytes = 0
+  for (const list of sources.values()) {
+    const { out, inFlat } = list[0].layer
+    bytes = Math.max(bytes, 6 * 8 * (out + inFlat) * list.reduce((n, x) => n + x.layer.rank, 0))
+  }
+  return { layers: order.length, bytes }
+}
+
+/**
+ * Gives the results of `count` layers one by one, in order. On other threads every layer is asked for at once; the
+ * results are taken in order, so the file is always the same. Layers that a lost helper leaves behind are worked out here.
+ */
+function inLayerOrder<T>(count: number, makeLocal: () => (index: number) => T, away?: (index: number) => Promise<T>): (index: number) => Promise<T> {
+  let local: ((index: number) => T) | null = null
+  const here = (index: number): T => (local ??= makeLocal())(index)
+  if (!away) return async (index) => here(index)
+  const waiting = Array.from({ length: count }, (_, i) => away(i))
+  for (const w of waiting) w.catch(() => undefined) // reported when its turn comes
+  return async (index) => {
+    try {
+      return await waiting[index]
+    } catch (e) {
+      if (e instanceof HelperLost) return here(index)
+      throw e // the layer's own error
+    }
+  }
 }
 
 export async function mergeLoras(inputs: MergeInput[], recipe: LoraMergeRecipe, opts: MergeOptions): Promise<MergeResult> {
@@ -596,26 +697,16 @@ export async function mergeLoras(inputs: MergeInput[], recipe: LoraMergeRecipe, 
   const shrink = recipe.mode === 'shrink'
   const total = order.length
   let done = 0
-  for (const match of order) {
+  const layerAt = inLayerOrder(total, () => layerMerger(inputs, recipe), opts.layer)
+  for (const [index, match] of order.entries()) {
     if (opts.signal?.aborted) throw abortError()
-    const list = sources.get(match)!
-    const ref = list[0].layer
-    const asm = assembleLayer(inputs, list, shrink, dtype === 'F16')
-    const { out, inFlat, R } = asm
-    let up: Float64Array = asm.up
-    let down: Float64Array = asm.down
-    let outRank = R
+    const ref = sources.get(match)![0].layer
+    const { out, inFlat } = ref
+    const layer = await layerAt(index)
+    const outRank = layer.rank
     if (shrink) {
-      if (R > recipe.rank) {
-        const s = shrinkLayer(up, down, out, inFlat, R, recipe.rank)
-        up = s.up
-        down = s.down
-        outRank = s.k
-        energySum += s.energyKept
-        energyMin = Math.min(energyMin, s.energyKept)
-      } else {
-        energySum += 1
-      }
+      energySum += layer.energyKept
+      energyMin = Math.min(energyMin, layer.energyKept)
     }
     rankMin = Math.min(rankMin, outRank)
     rankMax = Math.max(rankMax, outRank)
@@ -624,8 +715,8 @@ export async function mergeLoras(inputs: MergeInput[], recipe: LoraMergeRecipe, 
     const alpha = Buffer.alloc(4)
     alpha.writeFloatLE(outRank, 0)
     tensors.push({ key: `${ref.base}.alpha`, dtype: 'F32', shape: [], data: alpha })
-    tensors.push({ key: ref.base + downSuffix, dtype, shape: downShape, data: encodeValues(down, dtype) })
-    tensors.push({ key: ref.base + upSuffix, dtype, shape: upShape, data: encodeValues(up, dtype) })
+    tensors.push({ key: ref.base + downSuffix, dtype, shape: downShape, data: layer.down })
+    tensors.push({ key: ref.base + upSuffix, dtype, shape: upShape, data: layer.up })
     done++
     opts.onProgress?.(done, total)
     await new Promise((r) => setImmediate(r))
@@ -669,6 +760,16 @@ export function rankTableRanks(maxRank: number, chosen: number): number[] {
   return [...set].sort((a, b) => a - b)
 }
 
+/** What a thread needs for the energy shares of any layer, by its index in the merge's layer order. */
+export function layerEnergies(inputs: MergeInput[]): (index: number, ranks: number[]) => number[] {
+  const { order, sources } = collectSources(inputs.map((i) => parseLoraLayers(i.header)))
+  return (index, ranks) => {
+    // Assembled for every layer: it stops at a value that is not finite, as the shrink does.
+    const asm = assembleLayer(inputs, sources.get(order[index])!, true)
+    return asm.R <= ranks[0] ? ranks.map(() => 1) : layerEnergyAtRanks(asm.up, asm.down, asm.out, asm.inFlat, asm.R, ranks)
+  }
+}
+
 /**
  * The share of each layer's energy kept at several target ranks, for the weighted sum of the inputs (one input is
  * allowed). One decomposition per layer gives all ranks at once, and it is the one a shrink uses: the share at the
@@ -678,7 +779,7 @@ export function rankTableRanks(maxRank: number, chosen: number): number[] {
 export async function computeRankTable(
   inputs: MergeInput[],
   chosenRank: number,
-  opts: { onProgress?: (done: number, total: number) => void; signal?: AbortSignal } = {}
+  opts: { onProgress?: (done: number, total: number) => void; signal?: AbortSignal; energy?: (index: number, ranks: number[]) => Promise<number[]> } = {}
 ): Promise<LoraRankTable> {
   const infos = inputs.map((i) => describeMergeInput(i.name, i.header, null))
   const check = checkLoraMerge(
@@ -700,14 +801,17 @@ export async function computeRankTable(
   const min = ranks.map(() => 1)
   const total = order.length
   let done = 0
-  for (const match of order) {
+  const energyAt = inLayerOrder(
+    total,
+    () => {
+      const energies = layerEnergies(inputs)
+      return (index) => energies(index, ranks)
+    },
+    opts.energy && ((index) => opts.energy!(index, ranks))
+  )
+  for (let index = 0; index < order.length; index++) {
     if (opts.signal?.aborted) throw abortError()
-    const list = sources.get(match)!
-    let R = 0
-    for (const x of list) R += x.layer.rank
-    // Assembled for every layer: it stops at a value that is not finite, as the shrink does.
-    const asm = assembleLayer(inputs, list, true)
-    const energy = R <= ranks[0] ? ranks.map(() => 1) : layerEnergyAtRanks(asm.up, asm.down, asm.out, asm.inFlat, asm.R, ranks)
+    const energy = await energyAt(index)
     for (let i = 0; i < ranks.length; i++) {
       sum[i] += energy[i]
       min[i] = Math.min(min[i], energy[i])
@@ -800,10 +904,7 @@ export function verifyMergedLora(
   // Finite values everywhere.
   for (const layer of out.layers.values()) {
     for (const key of [layer.up, layer.down]) {
-      const vals = tensorValues(merged.header, merged.data, key)
-      for (let i = 0; i < vals.length; i++) {
-        if (!Number.isFinite(vals[i])) return fail(`The saved file has a value that is not a finite number (${key}).`)
-      }
+      if (!allFinite(merged.header, merged.data, key)) return fail(`The saved file has a value that is not a finite number (${key}).`)
     }
   }
   const picks = Math.min(16, matches.length)

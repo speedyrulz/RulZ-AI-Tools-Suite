@@ -26,7 +26,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Iterator
+import zlib
+from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -425,9 +426,10 @@ def _ssh_error(stderr: bytes | str, conn: Conn) -> str:
 
 
 def agent_program(payload: dict) -> bytes:
-    """remote_agent.py as it goes down the pipe, the call's arguments written into it."""
+    """remote_agent.py as it goes down the pipe, the call's arguments written into it (compressed: the list of a
+    2,000 file transfer is 0.8 MB, which took half a second to send at 10 Mbit/s)."""
     source = AGENT.read_text(encoding='utf-8')
-    encoded = base64.b64encode(json.dumps(payload).encode('utf-8')).decode('ascii')
+    encoded = base64.b64encode(zlib.compress(json.dumps(payload).encode('utf-8'), 6)).decode('ascii')
     if PAYLOAD_SLOT not in source:
         raise RuntimeError('remote_agent.py has no payload slot')
     return source.replace(PAYLOAD_SLOT, f"PAYLOAD = '{encoded}'", 1).encode('utf-8')
@@ -594,12 +596,26 @@ def shared_jobs(conn: Conn, fresh: bool = False, timeout: float = 45) -> dict:
         mine.set_exception(e)
         raise
     with _jobs_lock:
-        if entry['call'] is mine:
+        newest = entry['call'] is mine
+        if newest:
             entry['call'] = None
-        if started >= entry['start']:  # a slower, older call finishing after a newer one does not overwrite it
+        # A slower, older call finishing after a newer one does not overwrite it. The clock alone cannot tell: on
+        # Windows both can have started in the same 16 ms tick.
+        if newest or started > entry['start']:
             entry['start'], entry['at'], entry['result'] = started, time.monotonic(), result
     mine.set_result(result)
     return copy.deepcopy(result)
+
+
+def keep_jobs(conn: Conn, started: float, jobs: list) -> None:
+    """Share a transfer list that came with another answer, asked for at ``started`` (monotonic), as ``shared_jobs``
+    shares its own: else the next timer could reuse an older one and the list would go backwards."""
+    with _jobs_lock:
+        entry = _jobs_shared.setdefault((conn.host.lower(), int(conn.port), conn.user),
+                                        {'at': 0.0, 'start': 0.0, 'result': None, 'call': None})
+        if started >= entry['start']:
+            entry['start'], entry['at'], entry['result'] = started, time.monotonic(), {'jobs': copy.deepcopy(jobs)}
+            entry['call'] = None  # one still running asked earlier: no timer waits for its older list
 
 
 def reconnect(conn: Conn, key_changed: bool = False) -> Conn | None:
@@ -1044,14 +1060,36 @@ class Plan:
         return sorted(set(clashes))
 
 
+def _relative_to(source: Source) -> Callable[[str], str]:
+    """A function that gives a file's path relative to the folder holding the selected item it belongs to (selecting
+    ``transformer/`` keeps ``transformer/...``; selecting ``a/b/model.safetensors`` gives ``model.safetensors``): the
+    first item of ``source.paths`` that is the file or a folder above it. Looked up by path, not compared with every
+    item (0.4 s for 5,000 ticked files, four times as long for twice as many)."""
+    exact: dict[str, int] = {}
+    folders: dict[str, int] = {}
+    dirs = set(source.dirs)
+    for i, p in enumerate(source.paths):
+        exact.setdefault(p, i)
+        if p in dirs:
+            folders.setdefault(p.rstrip('/'), i)
+
+    def relative(path: str) -> str:
+        hits = [exact[path]] if path in exact else []
+        if folders:
+            cut = path.rfind('/')
+            while cut >= 0:
+                if path[:cut] in folders:
+                    hits.append(folders[path[:cut]])
+                cut = path.rfind('/', 0, cut)
+        if not hits:
+            return posixpath.basename(path)
+        parent = posixpath.dirname(source.paths[min(hits)].rstrip('/'))
+        return path[len(parent) + 1:] if parent else path
+    return relative
+
+
 def _relative(path: str, source: Source) -> str:
-    """A file's path relative to the folder holding the selected item it belongs to (selecting
-    ``transformer/`` keeps ``transformer/...``; selecting ``a/b/model.safetensors`` gives ``model.safetensors``)."""
-    for p in source.paths:
-        if path == p or (p in source.dirs and path.startswith(p.rstrip('/') + '/')):
-            parent = posixpath.dirname(p.rstrip('/'))
-            return path[len(parent) + 1:] if parent else path
-    return posixpath.basename(path)
+    return _relative_to(source)(path)
 
 
 def matches(path: str, patterns: list[str]) -> bool:
@@ -1105,25 +1143,29 @@ def list_source_files(source: Source) -> list[tuple[str, int, str, Checksum]]:
     if dirs != set(source.dirs):
         source = Source(source.kind, source.repo_id, source.revision, source.paths, sorted(dirs))
     out: list[tuple[str, int, str, Checksum]] = []
+    relative = _relative_to(source)
+    folders = [p for p in source.paths if p in dirs]
+    listed = iter(hub.each(fs.list_files, folders))  # several folders at a time, in the order of source.paths
     for p in source.paths:
         if p in dirs:
-            out += [(f.path, int(f.size or 0), _relative(f.path, source), _checksum(f.sha256, f.blob_id, commit))
-                    for f in fs.list_files(p)]
+            out += [(f.path, int(f.size or 0), relative(f.path), _checksum(f.sha256, f.blob_id, commit))
+                    for f in next(listed)]
         else:
             size, checksum = info[p]
-            out.append((p, int(size or 0), _relative(p, source), {**checksum, 'commit': commit} if commit else checksum))
+            out.append((p, int(size or 0), relative(p), {**checksum, 'commit': commit} if commit else checksum))
     return out
 
 
 def _paths_info(fs: hub.RemoteFS, paths: list[str]) -> dict[str, tuple[int | None, Checksum]]:
     """Size (None for a folder) and checksum of each path that exists."""
     found: dict[str, tuple[int | None, Checksum]] = {}
-    for i in range(0, len(paths), 500):
-        chunk = paths[i:i + 500]
+    a = fs.api
+
+    def ask(chunk: list[str]) -> list:
         if fs.is_bucket:
-            infos = fs.api.get_bucket_paths_info(fs.repo_id, chunk)
-        else:
-            infos = fs.api.get_paths_info(fs.repo_id, chunk, repo_type=fs.kind, revision=fs.revision)
+            return list(a.get_bucket_paths_info(fs.repo_id, chunk))
+        return list(a.get_paths_info(fs.repo_id, chunk, repo_type=fs.kind, revision=fs.revision))
+    for infos in hub.each(ask, hub.chunks(paths, 500), workers=4):
         for x in infos:
             is_dir = getattr(x, 'type', None) in {'directory', 'folder'} or type(x).__name__ in {'RepoFolder',
                                                                                               'BucketFolder'}
@@ -1209,8 +1251,15 @@ def _job_item(i: PlanItem) -> dict:
     return item
 
 
+def transfer_workers(items: list[PlanItem]) -> int:
+    """How many files the instance downloads at a time. Small files spend their time waiting for answers (two requests
+    each), so many of them go 8 at a time; a plan with a big file, or one so long that it could run into the Hub's
+    request limits, keeps 4."""
+    return 8 if 16 <= len(items) <= 1000 and max(i.size for i in items) < 16 * 1024 * 1024 else 4
+
+
 def start_transfer(plan: Plan, dest: str, layout: str, title: str, conn: Conn, send_token: bool,
-                   workers: int = 4) -> dict:
+                   workers: int | None = None) -> dict:
     """Hand the plan to the instance ``conn`` reaches (the one the Send dialog showed). The Hugging Face token goes
     along only when ``send_token`` is True (``token_needed``). Returns the job's first status (with its id)."""
     if not plan.items:
@@ -1222,7 +1271,7 @@ def start_transfer(plan: Plan, dest: str, layout: str, title: str, conn: Conn, s
         raise VastError(f'{len(clashes)} file(s) would land on the same name ({", ".join(clashes[:3])}...). '
                         'Pick "Keep the repo\'s folders" or "In a new folder named after the repo".')
     _refuse_if_switched(conn, 'nothing was sent', 'Open Send again.')
-    job = {'title': title, 'dest': dest, 'mode': layout, 'workers': workers,
+    job = {'title': title, 'dest': dest, 'mode': layout, 'workers': workers or transfer_workers(plan.items),
            'items': [_job_item(i) for i in plan.items]}
     token = hf_token() if send_token is True else ''
     return Remote(conn).call('start', timeout=120, job=job, token=token, source=runner_source())

@@ -35,6 +35,9 @@ The engine (engine/mqo, hash-pinned, never edited) is run from the outside with 
    (the engine's own words, REFUSED below). A run that ends by itself without the first line rented nothing.
 7. The model's checksum. For ``build`` with RULZ_SHA_CACHE set, build.build_model gets that file as its sha_cache: the
    app has just checksummed the model. The engine still hashes the model itself unless path, size and time all match.
+8. No torch for ``inspect``. It reads only a file's header and asks torch for nothing but the byte size of a type, but
+   importing torch takes a second or more. So it gets a small stand-in (TorchSizes); when the engine asks for anything
+   else, the command is run again with the real torch. inspect prints only at its end, so nothing comes twice.
 
 Exit codes of its own: 87 wrong GPU, 88 engine changed / guard did not start (86 comes from the engine's guard).
 Limit: the guard is a polled soft cap (a thread, every 0.25 s). A native call that holds the GIL, or a machine that
@@ -52,6 +55,7 @@ import re
 import runpy
 import signal
 import sys
+import types
 from pathlib import Path
 
 EXIT_WRONG_GPU = 87
@@ -373,6 +377,62 @@ def unbuffered_utf8() -> None:
             pass
 
 
+class NeedsTorch(BaseException):
+    """The engine asked for more of torch than TorchSizes has. No Exception, so no handler of the engine takes it."""
+
+
+class TorchType:
+    """A dtype of TorchSizes: told apart by identity and printed like torch's own."""
+
+    def __init__(self, name: str, size: int) -> None:
+        self.__dict__.update(_text=f"torch.{name}", _size=size)
+
+    def __repr__(self) -> str:
+        return self._text
+
+    def __getattr__(self, name: str):
+        raise NeedsTorch(name)
+
+
+class TorchSizes(types.ModuleType):
+    """Stands in for torch during ``inspect``: see 8. above. Whatever is not here raises NeedsTorch, also the
+    ``__path__`` that ``import torch.nn`` and ``from torch import ...`` look at."""
+
+    BYTES = {"uint8": 1, "int8": 1, "float8_e4m3fn": 1, "float16": 2, "bfloat16": 2, "float32": 4, "float64": 8}
+
+    def __init__(self) -> None:
+        super().__init__("torch")
+        for name, size in self.BYTES.items():
+            setattr(self, name, TorchType(name, size))
+
+    def __getattr__(self, name: str):
+        raise NeedsTorch(name)
+
+    def empty(self, shape, *, dtype):
+        if shape != () or not isinstance(dtype, TorchType):
+            raise NeedsTorch("empty")
+        return types.SimpleNamespace(element_size=lambda: dtype._size)
+
+
+def run_cli(argv: list[str]) -> None:
+    """``python -m mqo <argv>``: mqo/__main__.py ends with sys.exit(code)."""
+    if argv[:1] == ["inspect"] and "torch" not in sys.modules:
+        before = set(sys.modules)
+        sys.modules["torch"] = TorchSizes()
+        try:
+            runpy.run_module("mqo", run_name="__main__", alter_sys=True)
+            return
+        except NeedsTorch:
+            # Forget what was imported since: those modules hold the stand-in. The ones patched above stay.
+            for name in set(sys.modules) - before:
+                if name.partition(".")[0] in ("torch", "mqo"):
+                    del sys.modules[name]
+                    parent, _, child = name.rpartition(".")
+                    if parent in sys.modules:
+                        vars(sys.modules[parent]).pop(child, None)
+    runpy.run_module("mqo", run_name="__main__", alter_sys=True)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     enable_ctrl_c()
@@ -390,7 +450,7 @@ def main(argv: list[str] | None = None) -> int:
     sys.argv = ["mqo", *args]
     code: object = 0
     try:
-        runpy.run_module("mqo", run_name="__main__", alter_sys=True)  # mqo/__main__.py ends with sys.exit(code)
+        run_cli(args)
     except SystemExit as exc:
         code = exc.code
     # Only a claimed success needs the witness: a CLI that failed by itself keeps its own code and message.

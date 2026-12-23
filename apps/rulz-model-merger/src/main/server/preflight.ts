@@ -161,21 +161,25 @@ export async function runPreflight(d: PreflightDeps): Promise<PreflightReport> {
   const s = d.settings
   const isFile = d.isFile ?? isFileOnDisk
   const pathsOk = isUsableFolderPath(s.comfyDir) && !isWslPath(s.python)
-  const [comfyFound, pythonFound, gpus] = await Promise.all([
+  // nvidia-smi and the probes below (up to a second each on Windows) run at the same time.
+  const files = Promise.all([
     pathsOk ? isFile(win32.join(comfyDirOf(s), 'main.py')) : Promise.resolve(false),
     pathsOk ? isFile(pythonOf(s)) : Promise.resolve(false),
     d.listGpus().catch(() => [] as GpuInfo[])
   ])
-  const mem = (d.memory ?? (() => ({ free: freeMemoryBytes(), total: totalMemoryBytes() })))()
-  const freeRamGiB = Number.isFinite(mem.free) && mem.total > 0 ? mem.free / GIB : null
-  const totalRamGiB = Number.isFinite(mem.total) && mem.total > 0 ? mem.total / GIB : null
-
+  // Read below; a port scan that throws first must not leave this rejection unhandled.
+  files.catch(() => undefined)
   const scan = await (d.scanPorts ?? ((start: number) => scanForFreePort(start, undefined, undefined, d.reservedPorts)))(s.portStart)
   const port = d.ownRunning ? d.ownPort : scan.port
 
   const probePorts = portsToProbe(s.portStart, scan.listening, d.ownPort)
   const found = await Promise.all(probePorts.map((p) => d.probe(`http://127.0.0.1:${p}`).catch(() => null)))
   const runningServers = found.filter((x): x is RunningServer => x !== null)
+
+  const [comfyFound, pythonFound, gpus] = await files
+  const mem = (d.memory ?? (() => ({ free: freeMemoryBytes(), total: totalMemoryBytes() })))()
+  const freeRamGiB = Number.isFinite(mem.free) && mem.total > 0 ? mem.free / GIB : null
+  const totalRamGiB = Number.isFinite(mem.total) && mem.total > 0 ? mem.total / GIB : null
 
   const facts: PreflightFacts = {
     settings: s,

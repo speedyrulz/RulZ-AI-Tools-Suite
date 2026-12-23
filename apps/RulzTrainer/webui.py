@@ -12,6 +12,7 @@ import atexit
 import concurrent.futures
 import copy
 import dataclasses
+import gc
 import json
 import math
 import os
@@ -37,7 +38,7 @@ from rulztrainer.archs import get_arch
 from rulztrainer.config import (AUTOMAGIC, EVERY_KEYS, KEEL, ON_A5, KEEL_SWITCH_SAMPLINGS, SCHEDULE_FREE, alpha_differs, alpha_lr_note, effective_optimizer, lr_at_alpha_rank, trained_optimizer, LR_SCHEDULERS, KEEL_FB, KEEL_ON_A5, OPTIMIZERS, ARCH_DEFAULT_TARGETS, ARCH_TURBO, MEGAPIXEL_CHOICES, SAMPLE_MP_CHOICES,
                                 MODEL_PRESETS, ARCH_SAMPLE_LORA, VIDEO_ARCHS, VIDEO_EXTS, AUDIO_EXTS, VIDEO_DATA_PRESETS,
                                 STILL_FFN_TARGETS,
-                                PRESET_PROBE_PROMPTS, TrainConfig, mp_to_side, side_to_mp)
+                                PRESET_PROBE_PROMPTS, TrainConfig, mp_to_side, quick_yaml, read_config_text, side_to_mp)
 from rulztrainer import (__version__, blockaudit, bodysim, capabilities, ckptnames, datacheck, facesim, history, lookfilter, loratest, machine,
                          oom_recovery, promptcheck, safenames, storage, trainclock, votes)
 from rulztrainer.train_queue import StartDeferred, TrainQueue
@@ -50,7 +51,7 @@ from rulztrainer import modellink
 from rulztrainer import modelstore  # deleting downloaded models on a rental: every start holds its lock briefly
 from rulztrainer import scoreruns  # Score sample folders runs: the GPU they hold (4d)
 from rulztrainer import clarity as rz_clarity  # the Clarity score (4.106.0): logged only, no decision reads it
-from rulztrainer.dataset import skipped as dataset_skipped
+from rulztrainer.dataset import SKIP_DIRS, skipped as dataset_skipped
 from rulztrainer.caption_text import read_caption_text
 from rulztrainer.pictures import AVIF_EXTS, to_rgb
 from rulztrainer.losswatch import read_verdicts
@@ -6365,6 +6366,12 @@ class RzChart(ui.echart):
         super().update()
 
 
+def chart_points(points: list) -> tuple:
+    """A long line's points for a chart's options. NiceGUI wraps every list in the options to watch it for changes,
+    each [x, y] pair too (thousands of wrappers a redraw); it leaves a tuple alone, and the browser gets the same."""
+    return tuple(points)
+
+
 def _line(name: str, color: str, **kw) -> dict:
     return {"name": name, "type": "line", "showSymbol": False, "data": [], "itemStyle": {"color": color},
             "lineStyle": {"color": color, **kw.pop("lineStyle", {})}, **kw}
@@ -8551,13 +8558,26 @@ def list_dataset_images(folder: str, control_dir: str = "", exts=None) -> list[P
         return []
     exts = IMAGE_EXTS if exts is None else exts
     control, _ = resolve_control_dir(root, control_dir)
-    out = []
-    for p in sorted(root.rglob("*")):
-        if not p.is_file() or p.suffix.lower() not in exts or dataset_skipped(p, root):
+    found = []
+    todo = [str(root)]
+    while todo:  # (as rglob walks: no link to a folder followed; the listing itself says what is a file)
+        try:
+            with os.scandir(todo.pop()) as it:
+                for e in it:
+                    if e.name in SKIP_DIRS or e.name.startswith("."):  # (dataset_skipped, nothing below it either)
+                        continue
+                    if e.is_dir(follow_symlinks=False):
+                        todo.append(e.path)
+                    elif os.path.splitext(e.name)[1].lower() in exts and (
+                            os.path.isfile(e.path) if e.is_symlink() else e.is_file(follow_symlinks=False)):
+                        found.append(e.path)
+        except OSError:
             continue
-        if control is not None and p.resolve().is_relative_to(control):
-            continue
-        out.append(p)
+    # (the order sorted() gives paths: part by part, whatever the case on Windows)
+    found.sort(key=lambda s: (s.lower() if os.name == "nt" else s).split(os.sep))
+    out = [Path(s) for s in found]
+    if control is not None:
+        out = [p for p in out if not p.resolve().is_relative_to(control)]
     return out
 
 
@@ -9859,6 +9879,7 @@ class StepGallery:
         self.empty = empty
         self.steps: dict[int, tuple[str, list]] = {}  # step -> (summary, [(group, path, title, scores)])
         self.step: int | None = None  # the step shown; None = the newest
+        self.source: tuple | None = None  # what follow() made the steps from
         self._quiet = False
         with ui.row().classes("w-full items-center gap-1 no-wrap") as self.bar:
             self.older = ui.button(icon="chevron_left", on_click=lambda: self.move(1)) \
@@ -9879,7 +9900,15 @@ class StepGallery:
     def order(self) -> list[int]:
         return sorted(self.steps, reverse=True)
 
+    def follow(self, source: tuple, make) -> None:
+        """set(make(*source)), made again only when the source changed: the Monitor's poll asks every 2 s, and a long
+        run has hundreds of pictures. The source is kept, so nothing may change it afterwards (a read status)."""
+        if source != self.source:
+            self.set(make(*source))
+            self.source = source
+
     def set(self, steps: dict[int, tuple[str, list]]) -> None:
+        self.source = None
         if steps == self.steps:
             return
         self.steps = steps
@@ -15967,11 +15996,29 @@ def lt_job_dir_of(rec: dict, runs: list[dict], pulls: Path | None = None, base: 
     return next((c for c in existing if lt_lora_files(c)), existing[0] if existing else None)
 
 
+_lt_archs: dict = {}  # config.yaml path -> (its stamp, the family it names): the run lists ask for every run's
+
+
 def _lt_config_arch(config_path: Path) -> str:
+    """The family a job folder's config.yaml names ("" when it cannot be read), read again only when the file changed
+    (the name comes from the settings' text alone)."""
     try:
-        return TrainConfig.load(config_path).arch_name()
+        st = os.stat(config_path)
+        stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
+        kept = _lt_archs.get(str(config_path))
+        if kept is not None and kept[0] == stamp:
+            return kept[1]
+        text = read_config_text(config_path)
     except Exception:
         return ""
+    try:
+        arch = TrainConfig.from_dict(quick_yaml(text) or {}).arch_name()
+    except Exception:  # not a config, or one with a key this version no longer has: the same until the file changes
+        arch = ""
+    if len(_lt_archs) > 5000:
+        _lt_archs.clear()
+    _lt_archs[str(config_path)] = (stamp, arch)
+    return arch
 
 
 def lt_run_options(runs: list[dict], output_root: Path, job_dir_of) -> list[dict]:
@@ -22421,6 +22468,19 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
     ui.timer(3.0, while_connected(refresh))
 
 
+@contextmanager
+def collector_paused():
+    """Python's garbage collector rests while a page is built: a page is over 100,000 new objects, all of them kept,
+    and each full collection they set off walks every page and module there is (0.2 to 1 s, for nothing)."""
+    was_on = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if was_on:
+            gc.enable()
+
+
 def build_page(local: bool = True):
     global _native_dialogs, _page_local
     _native_dialogs = HAS_DISPLAY and local  # read while the widgets are built below
@@ -27358,8 +27418,8 @@ def build_page(local: bool = True):
                         clock = None  # (the losses' numbering is the loss chart's: see poll)
                     raw, sm = trainclock.remap(raw, clock), trainclock.remap(sm, clock)
                     limit = remap_flat(limit, clock, [raw]) if limit and raw else []
-                grad_chart.options["series"][0]["data"] = raw
-                grad_chart.options["series"][1]["data"] = sm
+                grad_chart.options["series"][0]["data"] = chart_points(raw)
+                grad_chart.options["series"][1]["data"] = chart_points(sm)
                 grad_chart.options["series"][2]["data"] = limit
                 grad_chart.options["legend"]["data"] = ["raw", "smoothed"] + (["clip limit"] if clip > 0 else [])
                 grad_chart.update()
@@ -27547,14 +27607,14 @@ def build_page(local: bool = True):
                     if mode == "time" and (st.get("clock_racers") or unnumbered):
                         id_pts = []
                     time_left["loss"] = loss_left
-                    loss_chart.options["series"][0]["data"] = tm(raw)
-                    loss_chart.options["series"][1]["data"] = tm(sm)
+                    loss_chart.options["series"][0]["data"] = chart_points(tm(raw))
+                    loss_chart.options["series"][1]["data"] = chart_points(tm(sm))
                     if id_pts:  # [step, id loss] (identity loss, steps with a face only)
                         ism, ema = [], None
                         for x, v in id_pts:
                             ema = v if ema is None else a * ema + (1 - a) * v
                             ism.append([x, ema])
-                        loss_chart.options["series"][2]["data"] = tm(ism)
+                        loss_chart.options["series"][2]["data"] = chart_points(tm(ism))
                         loss_chart.options["yAxis"][1]["show"] = True
                         loss_chart.options["legend"]["data"] = ["raw", "smoothed", "id loss (smoothed)"]
                     elif mode == "time" and (st.get("clock_racers") or unnumbered):
@@ -27795,10 +27855,9 @@ def build_page(local: bool = True):
                     chips += reward_change_chips(st.get("reward_change"))
                     stat_chips(probe_chips, chips, probe_sig)
                     rnames = (rc or {}).get("names") or []
-                    by_step = probe_steps(probes, rnames)
-                    probe_img_exp.visible = bool(by_step)
-                    probe_gallery.set(by_step)
-                sample_gallery.set(sample_steps(st.get("samples") or [], fscores, (rc or {}).get("names") or []))
+                    probe_gallery.follow((probes, rnames), probe_steps)
+                    probe_img_exp.visible = bool(probe_gallery.steps)
+                sample_gallery.follow((st.get("samples") or [], fscores, (rc or {}).get("names") or []), sample_steps)
                 race_src = {"label": "this run", "clock_racers": st.get("clock_racers"),
                             "config": {"race": bool(rc), "race_follow": (rc or {}).get("follow"),
                                        "race_parallel": (rc or {}).get("parallel")}}
@@ -29725,6 +29784,9 @@ if __name__ in {"__main__", "__mp_main__"}:
         app.on_shutdown(SENDTO.stop)
     # the memory plan's first count builds a model on the meta device, which spends seconds setting torch's meta
     # kernels up once: done here, off the page, so the wizard's first refresh does not stall
+    from rulztrainer import compiling
+
+    compiling.LAZY = True  # (the count needs no torch.compile, whose import held up the first page by 1-2 s)
     app.on_startup(lambda: threading.Thread(target=adapter_extra_gb, args=(TrainConfig(),), name="rulz-memplan",
                                             daemon=True).start())
     if VAST_INSTANCE is None:  # this computer looks after the vast.ai instances; an instance looks after itself
@@ -29737,7 +29799,8 @@ if __name__ in {"__main__", "__mp_main__"}:
     def index(request: Request):
         # A real page function, not NiceGUI's script mode: script mode re-executes this file for every page load,
         # which reset the job globals, so a reload lost the running job.
-        build_page(local=is_local_viewer(request))
+        with collector_paused():
+            build_page(local=is_local_viewer(request))
 
     # the new UI beside the classic page: /app/ (web/dist) and /api/v1/ (rulztrainer/app/api.py), with their own
     # token, Host and Origin checks; the classic routes are left as they are

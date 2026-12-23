@@ -16,6 +16,18 @@ from .capabilities import FRAME_KEYS, VIDEO_FAMILIES
 from .caption_text import decode_caption, encode_like, read_caption_text
 
 
+def quick_yaml(text: str):
+    """yaml.safe_load for lists that open many config files: read by libyaml (about ten times as fast) where PyYAML has
+    it. What libyaml refuses, and a text with a tab (it is laxer on those), is left to the usual reader."""
+    loader = getattr(yaml, "CSafeLoader", None)
+    if loader is not None and "\t" not in text:
+        try:
+            return yaml.load(text, Loader=loader)
+        except yaml.YAMLError:
+            pass
+    return yaml.safe_load(text)
+
+
 def read_config_text(path: str | Path) -> str:
     """A config file's text whatever an editor saved it as (since 4.156.0): UTF-8 with or without a byte-order mark,
     UTF-16 (Notepad's "Unicode", PowerShell's > and Set-Content) or the Windows ANSI code page, read as caption files

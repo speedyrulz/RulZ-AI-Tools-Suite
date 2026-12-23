@@ -7,7 +7,8 @@ result with its own code and expects the same bits. Prints RULZ_PROGRESS=<bytes 
 or RULZ_ERR=<sentence>. The finished file is written to job["out"] (through job["out"] + ".partial"); nothing else is
 written anywhere.
 
-A layer is never held whole: it is read, combined and written in slices by a few threads, each with its own buffers.
+A layer is never held whole: it is read, combined and written in slices by a few threads, each with its own buffers. A few
+layers are worked on at a time.
 Runs on Windows and on POSIX systems (the golden test): Windows has no positional reads or writes, so each thread there
 reads and writes through its own handle of a file; every file is opened in binary mode. The memory limit of the process
 host shows up as a MemoryError (or an exit code of Windows), and the app stops this process with Ctrl+C, which ends it at
@@ -22,6 +23,7 @@ sys.dont_write_bytecode = True
 
 import hashlib
 import io
+import itertools
 import json
 import math
 import shutil
@@ -33,9 +35,11 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
-# Values per slice and threads at most. The app's memory estimate (check.ts) is measured with these.
+# Values per slice and threads at most. The app's memory estimate (check.ts) is measured with these; LAYERS adds about 13 MB.
 SLICE = 1 << 20
 THREADS = 8
+# Layers worked on side by side: most layers are only a few slices, which alone would leave threads without work.
+LAYERS = 4
 WIDTH = {"BF16": 2, "F16": 2, "F32": 4}
 SPOKEN = {"BF16": "bf16", "F16": "fp16", "F32": "fp32"}
 EXPONENT = np.uint32(0x7F800000)
@@ -283,6 +287,8 @@ class Combine:
         self.slice = job.get("slice", SLICE)
         self.room = Room(self.slice, len(self.tunes))
         self.pool = ThreadPoolExecutor(job.get("threads") or max(1, min(THREADS, cpu_count() * 2 // 3)))
+        # Threads that only wait for slices, so they need a pool of their own.
+        self.layers = ThreadPoolExecutor(LAYERS)
         self.written = []  # (position, bytes, SHA-256) of every piece of the saved file
 
     def each(self, fn, count, *args):
@@ -557,7 +563,10 @@ def combine(job):
     finally:
         if "run" in held:
             # Slices not yet begun are dropped; those running end first, so no thread still uses a handle below.
+            # Layers go first, as they start slices, and are waited for last, as they wait for slices.
+            held["run"].layers.shutdown(wait=False, cancel_futures=True)
             held["run"].pool.shutdown(wait=True, cancel_futures=True)
+            held["run"].layers.shutdown(wait=True)
         if "out" in held:
             held["out"].close()
         for source in sources:
@@ -599,16 +608,20 @@ def combine_files(job, sources, held):
     # Per fine-tune (by position): its layers that hold no numbers at all, taken as no change.
     empty = {}
     run.written.append(run.put(0, head))
-    at = done = len(head)
+    done = len(head)
     shown = time.monotonic()
     say("PROGRESS", "{}/{}".format(0, total))
-    for t, layers in zip(tensors, plan):
+    starts = itertools.accumulate((layers[0].bytes for layers in plan), initial=len(head))
+
+    def work(t, layers, at):
         if t["from"]:
-            kind, pieces, none = run.layer(math.prod(t["shape"]), t["name"], layers, at)
-            for i in none:
-                empty.setdefault(i, []).append(layers[i + 1].key)
-        else:
-            kind, pieces = "-", run.copy(layers[0], at)
+            return run.layer(math.prod(t["shape"]), t["name"], layers, at)
+        return "-", run.copy(layers[0], at), []
+
+    # Taken in the order of the file, so a model with several bad layers always stops on the first one.
+    for layers, (kind, pieces, none) in zip(plan, run.layers.map(work, tensors, plan, starts)):
+        for i in none:
+            empty.setdefault(i, []).append(layers[i + 1].key)
         kinds.append(kind)
         for piece in pieces:
             run.written.append(piece)
@@ -616,7 +629,6 @@ def combine_files(job, sources, held):
             if time.monotonic() - shown >= 0.3:
                 shown = time.monotonic()
                 say("PROGRESS", "{}/{}".format(done, total))
-        at += layers[0].bytes
     say("PROGRESS", "{}/{}".format(done, total))
     if "c" not in kinds and "s" not in kinds:
         raise Stop("None of the fine-tunes differs from the base model, so there is nothing to combine. Nothing was saved.")

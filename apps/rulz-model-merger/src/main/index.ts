@@ -153,11 +153,12 @@ async function refreshStatus(): Promise<ConnectionStatus> {
 }
 
 async function preflight(snapshot: OwnServerSettings = settings.get().ownServer): Promise<PreflightReport> {
-  const gpus = await listGpus()
+  // Not waited for here: the search for other servers goes on while nvidia-smi answers.
+  const gpus = listGpus()
   const st = ownServer.state()
   return runPreflight({
     settings: snapshot,
-    listGpus: async () => gpus,
+    listGpus: () => gpus,
     probe: (url) => probeServer(url, gpus, { timeoutMs: 1000 }),
     ownRunning: st.status !== 'stopped' && st.status !== 'error',
     ownPort: st.port,
@@ -298,7 +299,7 @@ function registerIpc(): void {
   handle('diff:start', (recipe) => diff.start(recipe))
   handle('diff:cancel', (id) => diff.cancel(id))
   handle('diff:state', () => diff.state())
-  handle('quant:probe', () => quant.probe())
+  handle('quant:probe', (fresh) => quant.probe(fresh === true))
   handle('quant:listModels', () => quant.list())
   handle('quant:inspect', (name) => quant.inspect(name))
   handle('quant:start', (recipe) => quant.start(recipe))
