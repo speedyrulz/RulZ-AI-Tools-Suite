@@ -47,6 +47,7 @@ static class ImageGridTests
             SourceImageAsTarget(dir, files);
             SettingsFile(dir);
             WindowTests.Run(dir, files, Check); // last: it creates the WPF Application
+            Bench.Run(dir, files);
         }
         finally
         {
