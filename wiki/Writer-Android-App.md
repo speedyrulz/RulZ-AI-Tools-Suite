@@ -77,6 +77,7 @@ Since 0.19.0 the phone keeps a copy of every project you open while the computer
 
 | Version | Highlights |
 | --- | --- |
+| **0.20.4** (2026-12-23) | **The app is no longer a debuggable build**, so Android can compile it ahead of time, which can make it start faster. It installs over the version you have. |
 | **0.20.3** (2026-12-23) | **Faster on the phone, from a speed audit.** The **State** and **Check** pages and a guided scene being drafted stay smooth while the AI writes, also with many facts, findings or a long scene. The first search of a project and the **Replace all** preview wait less for the computer, and a preview with thousands of matches is worked out several times faster. The app no longer copies what it stores on the phone, unsent text included, to Android's system log. |
 | **0.20.2** (2026-12-23) | **Less repeated work, from an audit.** A saved scene is no longer downloaded again after every save, and a first copy of a project that was cut off goes on where it was instead of starting over. Typing no longer slows down after **Compare** in Earlier versions, in the review step of a guided scene with findings, or in the fields over a long outline or a long list of search results. A search with very many matches is faster. After **Undo** of a replace, the texts kept for it are removed from the phone. The undo steps of a very long text are limited in size. Not yet tried on a phone. |
 | **0.20.1** (2026-12-22) | **Shared code brought up to date with LLM Suite 0.95.2.** Nothing changes in the app itself. |
