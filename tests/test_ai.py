@@ -153,6 +153,43 @@ class JpegReleaseTests(unittest.TestCase):
         np.testing.assert_allclose(tiled, whole, atol=1e-5)  # one tile covers this picture
 
 
+@unittest.skipUnless(HAVE_TORCH, "needs PyTorch")
+class TileTests(unittest.TestCase):
+    """How Best quality cuts a picture into tiles, with a stand-in that returns its input."""
+
+    def setUp(self):
+        self.saved = ai_jpeg._model
+
+    def tearDown(self):
+        ai_jpeg._model = self.saved
+
+    def tiles(self, h, w):
+        import torch
+
+        seen = []
+
+        def net(t, qf):
+            seen.append(tuple(t.shape[2:]))
+            return t
+
+        ai_jpeg._model = (net, torch.device("cpu"))
+        rgb = np.random.default_rng(h * w).random((h, w, 3)).astype(np.float32)
+        np.testing.assert_array_equal(ai_jpeg._run(rgb, 0.5), rgb)  # every pixel written, in its place
+        return seen
+
+    def test_no_tile_for_a_strip_the_one_before_covers(self):
+        self.assertEqual(self.tiles(768, 768), [(768, 768)])  # was 4
+        self.assertEqual(len(self.tiles(720, 1280)), 2)  # was 4
+        self.assertEqual(len(self.tiles(1080, 1440)), 4)  # was 6
+
+    def test_every_size_is_covered(self):
+        for n in (1, 7, 8, 63, 64, 65, 703, 704, 705, 767, 768, 769, 832, 833, 1407, 1408, 1409, 1472, 1473):
+            for h, w in ((n, 40), (40, n)):
+                with self.subTest(h=h, w=w):
+                    self.assertTrue(all(max(t) <= ai_jpeg.TILE and t[0] % 8 == t[1] % 8 == 0
+                                        for t in self.tiles(h, w)))
+
+
 class _FakeInputs(dict):
     def to(self, *_):
         return self
@@ -237,6 +274,89 @@ class MaskTests(unittest.TestCase):
         go.set()
         worker.join(10)
         self.assertIsNone(ai_mask._model)
+
+
+@unittest.skipUnless(HAVE_TORCH and ai_mask.libs_installed(), "needs PyTorch, Transformers and Pillow")
+class KeptAnswerTests(unittest.TestCase):
+    """Another confidence, mask threshold or "best match" for the same picture and words doesn't run SAM again.
+    The real post-processing of Transformers, with made-up network answers."""
+
+    def setUp(self):
+        import torch
+        from transformers import Sam3ImageProcessor
+
+        self.saved, self.runs = ai_mask._model, 0
+        post = Sam3ImageProcessor().post_process_instance_segmentation
+
+        class Proc:
+            post_process_instance_segmentation = staticmethod(post)
+
+            def __call__(self, images=None, text="", **_):
+                return _FakeInputs(seed=int(np.asarray(images).sum()) + len(text))
+
+        def net(seed):
+            from types import SimpleNamespace
+
+            self.runs += 1
+            g = torch.Generator().manual_seed(seed)
+            return SimpleNamespace(pred_logits=torch.randn(1, 200, generator=g) * 3, pred_boxes=torch.rand(1, 200, 4),
+                                   pred_masks=torch.randn(1, 200, 36, 36, generator=g) * 3,
+                                   presence_logits=torch.tensor([[2.0]]))
+
+        self.net, self.proc = net, Proc()
+        self.use(net)
+        self.img = np.random.default_rng(3).integers(0, 255, (60, 80, 3), np.uint8)
+
+    def use(self, net):
+        import torch
+
+        ai_mask._model = (net, self.proc, torch.device("cpu"), torch.float32)
+
+    def tearDown(self):
+        ai_mask._answers.clear()
+        ai_mask._model = self.saved
+
+    def test_same_result_as_a_new_search(self):
+        settings = [(c, m, b) for c in (0.05, 0.3, 0.5, 0.85, 1.0) for m in (0.05, 0.5, 0.95) for b in (False, True)]
+        fresh = []
+        for c, m, b in settings:
+            ai_mask._answers.clear()
+            fresh.append(ai_mask.find(self.img, "dog", c, m, b))
+        self.assertEqual(self.runs, len(settings))
+        self.assertTrue(any(scores for _, scores in fresh))
+        for (c, m, b), (mask, scores) in zip(settings, fresh):
+            again, again_scores = ai_mask.find(self.img, "dog", c, m, b)
+            np.testing.assert_array_equal(again, mask)
+            self.assertEqual(again_scores, scores)
+        self.assertEqual(self.runs, len(settings))
+
+    def test_new_search_when_it_must(self):
+        ai_mask.find(self.img, "dog")
+        ai_mask.find(self.img, " dog ")  # the same words
+        self.assertEqual(self.runs, 1)
+        ai_mask.find(self.img, "cat")
+        other = self.img.copy()
+        other[0, 0, 0] ^= 1
+        ai_mask.find(other, "dog")
+        ai_mask.find(self.img.reshape(80, 60, 3), "dog")
+        self.assertEqual(self.runs, 4)
+        ai_mask.find(self.img, "dog", 0.01)  # less sure than what is kept
+        self.assertEqual(self.runs, 5)
+        self.use(lambda **k: self.net(**k))  # SAM was loaded again
+        ai_mask.find(self.img, "dog")
+        self.assertEqual(self.runs, 6)
+
+    def test_memory_has_a_limit_and_goes_with_the_model(self):
+        saved, ai_mask.ANSWERS_MAX_BYTES = ai_mask.ANSWERS_MAX_BYTES, 3_000_000
+        try:
+            for i in range(8):
+                ai_mask.find(np.full((60, 80, 3), i, np.uint8), "dog")
+                self.assertLessEqual(sum(size for _, size in ai_mask._answers.values()), 3_000_000)
+            self.assertTrue(1 < len(ai_mask._answers) < 8)
+        finally:
+            ai_mask.ANSWERS_MAX_BYTES = saved
+        ai_mask.release()
+        self.assertEqual(len(ai_mask._answers), 0)
 
 
 if __name__ == "__main__":
