@@ -612,6 +612,12 @@ files are the same runs as full fine-tunes.
 
 ## Recent versions
 
+- **0.24.3:** **Less GPU memory held.** After a sample set, HeartMuLa's audio codec (about 6 GB) and YuE2's (about 0.5
+  GB) move to system RAM instead of staying on the GPU for the rest of the training. Preparing songs for HeartMuLa loads
+  only the small part of the codec it needs. ACE-Step's audio decoder is read from disk once, not for every seed. Stable
+  Audio 3 renders faster when enough GPU memory is free. Lyric scoring takes half the system RAM between sample sets, and
+  a render helper whose model failed to load gives its GPU memory back.
+
 - **0.24.2:** **Faster, and fewer leftovers.** From an audit for repeated work:
   - Probe scores: the reference songs are analysed once and kept with the dataset, not at every run and resume.
   - Prepare: with Whisper lyrics and timings together, each song is transcribed once. A stopped song check keeps what it
