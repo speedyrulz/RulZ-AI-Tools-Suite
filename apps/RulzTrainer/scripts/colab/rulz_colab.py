@@ -114,7 +114,7 @@ def read_info(z: zipfile.ZipFile) -> dict:
         info = json.loads(z.read("run.json"))
         job = info["job"]
         ok = isinstance(info["format"], int) and isinstance(info["id"], str) and re.fullmatch(r"[0-9a-f]{32}", info["id"])
-        ok = ok and isinstance(job, str) and safe_parts(job) == [job] and "config.yaml" in z.namelist()
+        ok = ok and plain_name(job) and "config.yaml" in z.namelist()
     except (KeyError, ValueError, TypeError):
         ok = False
     if not ok:
@@ -122,6 +122,7 @@ def read_info(z: zipfile.ZipFile) -> dict:
     if info["format"] > FORMAT:
         raise Problem("This run was packed by a newer RulZ AI Trainer. Open the notebook from the app again, then "
                       "Runtime > Disconnect and delete runtime, and Run all.")
+    zip_rows(info)
     return info
 
 
@@ -131,6 +132,27 @@ def safe_parts(name: str) -> list[str] | None:
         return None
     parts = name.split("/")
     return None if any(p in ("", ".", "..") for p in parts) else parts
+
+
+def plain_name(name) -> bool:
+    """One folder name and nothing else: no path, no "..", no drive letter."""
+    return safe_parts(name) == [name] and not re.match(r"[A-Za-z]:", name)
+
+
+def zip_rows(info: dict) -> list[dict]:
+    """run.json's Hugging Face zip datasets, or Problem when one is not as the app writes it. A dataset's name becomes
+    a folder that is deleted and written anew, so it must not lead anywhere else."""
+    rows = info.get("zips") or []
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise Problem("The package's list of Hugging Face datasets is damaged. Pack the run again on your PC.")
+    for row in rows:
+        if not plain_name(row.get("name")):
+            raise Problem(f"The package names a dataset that is not a plain folder name: {row.get('name')!r}. Nothing "
+                          "was deleted or downloaded. Pack the run again on your PC.")
+        if not all(isinstance(row.get(k), str) for k in ("repo_type", "repo_id", "path", "commit", "sha256")):
+            raise Problem(f"The package does not say where the dataset {row['name']} comes from. Pack the run again on "
+                          "your PC.")
+    return rows
 
 
 def unpack(package: Path, root: Path) -> dict:
@@ -172,14 +194,17 @@ def unpack(package: Path, root: Path) -> dict:
 
 def fetch_zips(info: dict, root: Path, password: str = "") -> None:
     """Download the run's Hugging Face zip datasets, each at the version the PC checked."""
-    zips = info.get("zips") or []
+    zips = zip_rows(info)
     if not zips:
         return
     from rulztrainer import hfzip
 
     datasets = root / "datasets"
+    for row in zips:  # all of them before the first is touched; a link there could still lead out of the folder
+        if (datasets / row["name"]).resolve().parent != datasets.resolve():
+            raise Problem(f"The dataset folder {row['name']} leads out of {datasets}. Nothing was deleted or downloaded.")
     for row in zips:
-        name, sha = row["name"], str(row["sha256"]).lower()
+        name, sha = row["name"], row["sha256"].lower()
         folder = datasets / name
         try:
             there = (folder / hfzip.UPLOAD_MARK).read_text(encoding="utf-8").strip()
