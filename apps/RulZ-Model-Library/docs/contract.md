@@ -1019,7 +1019,7 @@ skips it), else "Removed for good on <date>" or "Kept until you empty it".
 
 ```python
 Index.upsert_files(recs: list[dict], scan_id: int) -> None   # one short transaction: BEGIN IMMEDIATE, all rows or none
-service.SCAN_BATCH = 50; service.SCAN_FLUSH_SECONDS = 0.5      # COMMIT_EVERY is no longer used
+service.SCAN_BATCH = 50; service.SCAN_FLUSH_SECONDS = 0.5
 ```
 
 The scan no longer keeps one write transaction open across the files. `emit` appends the record to an in-memory batch
@@ -1371,8 +1371,12 @@ records the request; the next start that holds the instance lock acts on it, bef
   per part, each compared with what is drawn: source and kind chips, the base-model select (replaced only when its
   options change; its value follows the filter), flag chips and *Clear filters*, the table rows (sent only when they
   differ), the totals line, the detail panel (selected key, the selected record, the reason actions are off). So an
-  open drop-down list stays open while files are hashed. An explicit refresh (a filter, a tab switch, an ended action,
-  a source change, `LibraryTab.refresh()`) redraws all parts as before.
+  open drop-down list stays open while files are hashed. An explicit refresh (a filter, an ended action, a source
+  change, `LibraryTab.refresh()`) redraws all parts as before. (0.13.3) Opening the Library tab, saving a note, tag or
+  favourite, a Civitai lookup of one file and closing the sheet send the table only when its rows differ. While a scan,
+  hashing or a file action runs, a poll redraw that took over 0.2 s is followed by a pause of 5 times its length (at
+  most 15 s) before the next one; the last change is always drawn, at the latest when the job ends. A rescan bumps the
+  index revision only for rows that differ. The Duplicates and Problems cards are drawn when their tab is opened.
 - **Search** applies 0.35 s (`actions.DEBOUNCE_SECONDS`) after the last keystroke, on the server (each keystroke
   starts the wait again); Enter and an emptied box apply at once.
 - ***Clear filters*** shows whenever any filter or a search is set and clears all of them, the search box included.
@@ -2216,7 +2220,7 @@ Rows: the index rows of the inbox whose path is ready **now** (with the same siz
   kind (`lora`, `checkpoint` (same diffusion-only override), `vae`, `text_encoder` -> `text_encoders`,
   `diffusion_model`, `clip_vision`, `controlnet`, `upscaler` -> `upscale_models`, `embedding`). `llm`, `other` and
   unknown: no suggestion (the row needs the user to pick).
-- **Diffusion-model-only** (`headers.diffusion_only`): a GGUF file; or a safetensors file with tensors, no LoRA marker,
+- **Diffusion-model-only** (`headers.tensor_facts`, key `diffusion_only`): a GGUF file; or a safetensors file with tensors, no LoRA marker,
   and no VAE or text-encoder tensors (names starting with `first_stage_model.`, `cond_stage_model.`, `conditioner.`,
   `vae.`, `text_encoders.`, `text_model.`, `encoder.`, `decoder.`). The tensor names are read from the file when needed
   (cached per path, size and mtime); the index keeps no tensor names.
@@ -2227,7 +2231,7 @@ Rows: the index rows of the inbox whose path is ready **now** (with the same siz
   directly, and a stalled one passes the 60 s rule). `ticked_by_default` = a suggestion, hash done, not
   `already_have`, not `maybe_unfinished`; `why_not_ticked` says which.
 
-## Moving: `inbox_plan_moves(items)` / `inbox_move_many(items, fingerprint)` (`inbox.plan_moves`, `inbox.move_many`)
+## Moving: `inbox_plan_moves(items)` / `inbox_move_many(items, fingerprint)` (`inbox.plan`, `inbox.move_many`)
 
 `items = [{'key', 'root_id', 'folder'}]` (the user's choice per file; the UI fills them from the suggestion).
 
@@ -2462,3 +2466,18 @@ The 0.9.0 loader was run on a 0.10.0 `settings.json` (both inbox keys set): stat
 - The tray and the start look for a running copy without the user's proxy.
 - **Known:** the kind of a file indexed before 0.13.2 stays until the file changes (the scan reuses it). A Pause pressed
   while an automatic scan is already running is undone when that scan ends and starts hashing.
+
+# 0.13.3: less work for the same result
+
+- **The index revision moves only when a row differs.** `upsert_file` writes only `seen_scan` for a row that is the same
+  (returns False), `finish_root` bumps only when it dropped a row, `put_update` only when the answer (without
+  `checked_at`) differs. The end of a scan bumps the page's own counter once, because previews and samples next to the
+  files are not in the index.
+- **`_plan(warnings=False)`** in a running batch leaves out the dialog texts (they need the whole library view, which each
+  moved file resets). Every check, dry run and identity comparison stays.
+- `side_files(path, entries)` and `local_candidates(path, by_name)` take a folder listing the caller made for that one
+  call. Only lists that show names do that; a plan or a file action always looks at the folder itself.
+- The pickle check stops at the first 64 KiB when the walk of the whole file would end there too.
+- **Page:** see "Redraw only what changed". One background read at a time on the Space and Runs tabs; a change during a
+  read is read after it. `busy` switches the buttons of the Duplicates and Holding tabs without drawing the lists again.
+  The three status lines in Settings are polled only while that tab is open.

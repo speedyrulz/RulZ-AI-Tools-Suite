@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 from collections.abc import Callable
 from typing import Any
 
@@ -94,6 +95,8 @@ class HoldingTab:
         self._summary: Any = None
         self._list_box: Any = None
         self._empty_all_btn: Any = None
+        self._busy_btns: list[Any] = []  # the drawn Restore and Empty buttons only `busy` turns off
+        self._drawn_sig: Any = None  # what the list shows now: it is only rebuilt when this changes
         self._token = 0
         self.search = ''  # the applied filter of the list (name or original path)
         self._search_input: Any = None
@@ -133,7 +136,8 @@ class HoldingTab:
     def set_busy(self, busy: bool) -> None:
         if busy != self.busy:
             self.busy = busy
-            self.render()
+            for btn in self._busy_btns + ([self._empty_all_btn] if self._empty_all_btn is not None else []):
+                btn.set_enabled(not busy)
 
     def refresh(self) -> None:
         """Read the holding folders in the background (held() can run the WSL agent), then redraw."""
@@ -187,13 +191,18 @@ class HoldingTab:
             else:
                 self._empty_all_btn.enable()
 
+        days = holding_days(self.library)
+        sig = (entries, self.search, days)
+        if sig == self._drawn_sig:
+            return
+        self._drawn_sig = copy.deepcopy(sig)
+        self._busy_btns = []
         self._list_box.clear()
         with self._list_box:
             if not entries:
                 with ui.card().classes('w-full rulz-card p-6 items-center gap-2'):
                     ui.icon('inventory', size='lg').classes('rulz-muted')
                     ui.label('Nothing in the holding folder.').classes('rz-title')
-                    days = holding_days(self.library)
                     ui.label('Files you delete or move away from their folder wait here. '
                              + ('They are removed for good after %d day%s.' % (days, '' if days == 1 else 's')
                                 if days > 0 else 'They are kept until you empty them.')) \
@@ -260,9 +269,11 @@ class HoldingTab:
                             empty.tooltip('The move into holding did not finish: use Restore.'
                                           if (e.get('state') or 'held') != 'held'
                                           else str(e.get('problem') or 'This entry cannot be emptied.'))
+                        usable = [restore, empty] if emptiable(e) else [restore]
+                        self._busy_btns += usable
                         if self.busy:
-                            restore.disable()
-                            empty.disable()
+                            for btn in usable:
+                                btn.disable()
 
     # ---- search (the same wait as the Library tab's search)
 

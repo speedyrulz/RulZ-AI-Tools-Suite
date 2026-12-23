@@ -197,7 +197,8 @@ def test_b17_duplicates_and_problems_keep_their_cards_until_the_data_changes() -
         async with user_simulation() as user:
             h = await _page(user, lib)
             page = h['page']
-            for tab in (page.duplicates_tab, page.problems_tab):
+            for name, tab in (('duplicates', page.duplicates_tab), ('problems', page.problems_tab)):
+                page._switch_tab(name)  # 0.13.3: the cards are drawn when their tab is opened
                 before = [c.id for c in tab._list_box.descendants()]
                 assert before
                 tab.refresh()
@@ -209,7 +210,7 @@ def test_b17_duplicates_and_problems_keep_their_cards_until_the_data_changes() -
                 before = [c.id for c in tab._list_box.descendants()]
                 tab.refresh()
                 assert [c.id for c in tab._list_box.descendants()] != before
-            page.duplicates_tab.set_busy(True)  # busy turns the delete buttons off: that is a change too
+            page.duplicates_tab.set_busy(True)
             h['client'].__exit__(None, None, None)
 
     asyncio.run(_run())

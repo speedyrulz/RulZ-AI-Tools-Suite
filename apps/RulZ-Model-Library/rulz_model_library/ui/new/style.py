@@ -94,7 +94,6 @@ body.rz-new .text-base { font-size: 16px; line-height: 24px; }
 body.rz-new .text-lg { font-size: 22px; line-height: 30px; }
 body.rz-new .rulz-mono { font-size: 14px; }
 body.rz-new .rz-title { font-size: 20px; line-height: 28px; font-weight: 600; }
-body.rz-new .rz-page-title { font-size: 28px; line-height: 1.25; font-weight: 700; }
 body.rz-new .q-dialog .text-lg.font-semibold { font-size: 22px; line-height: 30px; }
 body.rz-new .rz-meta-key, body.rz-new .rz-meta-val { font-size: 14px; }
 body.rz-new .rz-lucide { flex-shrink: 0; display: block; }
@@ -191,10 +190,6 @@ body.rz-new .rz-mark {
 }
 body.rz-new img.rz-mark { background: none; object-fit: contain; }
 body.rz-new .rz-brand-name { line-height: 1.15; min-width: 0; }
-body.rz-new .rz-brand-name .rz-eyebrow {
-  font-size: 14px; letter-spacing: .22em; font-weight: 600; color: var(--rz-muted); text-transform: uppercase;
-  white-space: nowrap;
-}
 body.rz-new .rz-brand-name .rz-app {
   font-size: 18px; font-weight: 600; color: var(--rz-text); white-space: nowrap;
   font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;

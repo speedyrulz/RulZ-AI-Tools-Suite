@@ -1321,7 +1321,7 @@ def test_fix11_suggestions_unmapped_civitai_types_ss_meta_and_text_encoders(libs
     assert rows['motion.safetensors']['suggest_kind'] == ''  # not a header guess either
     assert lib._index.get('win:' + str(dl / 'ssdiff.safetensors'))['kind'] == 'lora'  # the Library's kind stays
     assert rows['ssdiff.safetensors']['suggest_kind'] == 'diffusion_models'  # not loras
-    assert not headers.diffusion_only(str(dl / 'te.safetensors'), 'safetensors')
+    assert not headers.tensor_facts(str(dl / 'te.safetensors'), 'safetensors')['diffusion_only']
 
 
 def test_fix12_free_space_is_summed_per_disk_not_per_source(libs, tree, tmp_path):

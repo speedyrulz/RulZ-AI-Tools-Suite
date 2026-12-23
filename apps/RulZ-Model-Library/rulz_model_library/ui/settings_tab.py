@@ -77,6 +77,7 @@ class SettingsTab:
         self._verify_status_label: Any = None
         self._civitai_button: Any = None
         self._civitai_status: Any = None
+        self._status_timers: list[Any] = []  # the three status lines' timers: they run only while the tab is open
         self._inbox_input: Any = None  # Downloads inbox (0.10.0): the folder
         self._inbox_downloads_button: Any = None
         self._inbox_save_button: Any = None
@@ -247,7 +248,7 @@ class SettingsTab:
                     ).props('outline dense no-caps size=sm')
                 self._updates_status = ui.label('').classes('text-xs rulz-muted')
                 self._updates_status.set_visibility(False)
-                ui.timer(1.0, self._poll_updates)
+                self._status_timers.append(ui.timer(1.0, self._poll_updates, active=False))
 
                 self._auto_rescan_input = ui.number(
                     label='Rescan automatically every N minutes (0 = never)',
@@ -279,7 +280,7 @@ class SettingsTab:
                 # the count while a run goes, the reason after a run that stopped (the page's own timer refreshes it)
                 self._civitai_status = ui.label('').classes('text-xs rulz-muted')
                 self._civitai_status.set_visibility(False)
-                ui.timer(1.0, self._poll_civitai)
+                self._status_timers.append(ui.timer(1.0, self._poll_civitai, active=False))
 
             # Downloads inbox (0.10.0)
             if callable(getattr(self.library, 'inbox_settings', None)):
@@ -355,7 +356,7 @@ class SettingsTab:
                         self._verify_now_button.disable()
                 self._verify_status_label = ui.label('').classes('text-xs rulz-muted')
                 self._verify_status_label.set_visibility(False)
-                ui.timer(1.0, self._poll_verify)
+                self._status_timers.append(ui.timer(1.0, self._poll_verify, active=False))
 
             # Index
             with ui.card().classes('w-full rulz-card p-4 gap-3'):
@@ -572,7 +573,15 @@ class SettingsTab:
                 self._distro_timer.cancel()
                 self._distro_timer = None
 
+    def set_active(self, active: bool) -> None:
+        """The Settings tab was opened or left."""
+        for timer in self._status_timers:
+            timer.active = active
+
     def refresh(self) -> None:
+        self._poll_updates()
+        self._poll_civitai()
+        self._poll_verify()
         self._show_notes()
         self._show_index_state()
         self._sync_values()

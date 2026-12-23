@@ -20,6 +20,7 @@ class ProblemsTab:
         self.on_inspect = on_inspect
         self._summary: Any = None
         self._list_box: Any = None
+        self.lazy = False  # True (the page): nothing is drawn before the tab is opened, which refreshes it
         self._drawn_sig: Any = None  # what the cards show now: they are only rebuilt when this changes
         self._accept_dialog: Any = None
         self._accept_text: Any = None
@@ -37,7 +38,8 @@ class ProblemsTab:
             self._summary = ui.label('').classes('text-xs rulz-muted')
             self._list_box = ui.column().classes('w-full gap-3')
 
-        self.refresh()
+        if not self.lazy:
+            self.refresh()
 
     def refresh(self) -> None:
         if self._list_box is None:

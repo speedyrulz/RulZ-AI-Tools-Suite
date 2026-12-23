@@ -452,6 +452,11 @@ The app shows a message at the top of the page in these cases.
 
 ## Recent versions
 
+- **0.13.3:** Less work with a big library. A rescan that finds nothing new no longer redraws the page over and over.
+  While files are hashed or moved the list is redrawn less often, so with thousands of files a new hash can show a few
+  seconds later; the last change always shows. The page opens faster when there are many duplicates or problems.
+  **Move to Holding** and **Keep one copy of each** are faster for many files. Checking an old `.pth` or `.ckpt` file
+  for unsafe code needs far less memory.
 - **0.13.2:** Fixes from an audit. **Keep one copy of each** could not be confirmed (its second window closed at once),
   and open Rename, Move and Delete windows could close by themselves. Files you deleted stay in **Holding**, and are
   removed after the set days, when you remove the last source on a drive and when a WSL source is a link to a Windows
