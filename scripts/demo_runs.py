@@ -1270,15 +1270,6 @@ def demo_instance_dir(root: Path, iid: str) -> Path:
     return Path(root) / "vast" / "instances" / str(iid)
 
 
-def demo_account(now: float | None = None) -> dict:
-    """A vastui.WATCH.snapshot() as the account watch keeps it (made up; nothing is asked of vast.ai)."""
-    at = time.time() if now is None else now
-    return {"account": {"credit": 23.47, "instances": [], "hours_left": 24.2, "empty_at": at + 24.2 * 3600,
-                        "burn": {"per_hour": 0.97, "running": 2, "stopped": 0, "gpus": 2, "disks": 180,
-                                 "running_per_hour": 0.97, "stopped_per_hour": 0.0}},
-            "error": "", "at": at, "key": True, "alerts": [], "stopping": {}}
-
-
 def seed_fleet(root: Path) -> dict:
     """The demo Fleet's files under DIR/vast: its state (instances 4242 and 5150, one queued entry), the snapshots
     (4242 runs Trainer 4.100.0, 5150 an old 3.9.2), the run records (a live run on each) and, for 4242, the job

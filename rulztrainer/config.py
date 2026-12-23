@@ -502,7 +502,7 @@ ARCH_TURBO = {
                    "file": "loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors", "strength": 1.0,
                    "steps": 8, "cfg": 1.0, "shift": 12.0},
 }
-# FLUX.2 Klein 9B has none since 4.170.2. Before, auto took vafipas663/flux2-klein-base-9b-distill-lora (rank 256) at
+# FLUX.2 Klein 9B has none since 4.170.3. Before, auto took vafipas663/flux2-klein-base-9b-distill-lora (rank 256) at
 # strength 1, whose card reports static noise above strength 0.5: on the real Base (23 Dec 2026, RTX 5090, int8 and
 # nvfp4, 4 and 8 steps at CFG 1) every sample and probe was a field of scraps from step 0, with no face or body to score.
 # The same prompts and seeds without it, 20 steps at CFG 3.5 (ARCH_FULL_SAMPLE), were clean
@@ -778,8 +778,6 @@ MODEL_PRESETS["Wan 2.2 T2V-A14B"] = "Wan-AI/Wan2.2-T2V-A14B-Diffusers"
 MODEL_PRESETS["Wan 2.2 I2V-A14B"] = "Wan-AI/Wan2.2-I2V-A14B-Diffusers"
 ARCH_NAMES += WAN22_14B_FAMILIES
 WAN_EXPERTS = ("both", "high", "low")
-WAN22_14B_BOUNDARY = {"wan22_14b": 0.875, "wan22_14b_i2v": 0.9}  # model_index.json boundary_ratio
-WAN22_14B_FULL_SHIFT = {"wan22_14b": 12.0, "wan22_14b_i2v": 5.0}
 WAN22_14B_FULL_CFG = {"wan22_14b": (4.0, 3.0), "wan22_14b_i2v": (3.5, 3.5)}  # (high, low)
 for _fam in WAN22_14B_FAMILIES:
     ARCH_DEFAULT_TARGETS[_fam] = _CORE_TARGETS

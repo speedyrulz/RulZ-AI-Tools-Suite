@@ -87,7 +87,7 @@ def test_the_unfinished_probe_check_follows_the_real_turbo_lora():
         cfg = TrainConfig(model_path=model, probe_steps=8, probe_every=25, face_refs=["a"], body_refs=["b"], **kw)
         return [t for lvl, t in webui.review_issues(cfg, "character", None, 1) if "unfinished" in t]
 
-    assert issues(KLEIN9)  # a setup saved while Klein 9B still had a turbo LoRA (before 4.170.2)
+    assert issues(KLEIN9)  # a setup saved while Klein 9B still had a turbo LoRA (before 4.170.3)
     assert issues(ZIMAGE)  # "auto" attaches nothing on Z-Image: 8-step probes come out unfinished
     assert not issues(MOSS)  # MOSS-Image's turbo LoRA makes 8 steps right
     assert not issues(ZIMAGE, turbo_lora="x.safetensors")

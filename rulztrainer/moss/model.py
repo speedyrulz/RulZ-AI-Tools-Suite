@@ -15,20 +15,8 @@ from torch import nn
 from ..attention import sdpa
 from ..checkpointing import checkpointed
 from ..compiling import thread_prepare
-
-
-def _wdtype(m: nn.Module) -> torch.dtype:
-    """Compute dtype of a Linear-like module (plain, LoRA-wrapped or quantized)."""
-    d = getattr(m, "compute_dtype", None)
-    return d if d is not None else m.weight.dtype
-
-
-def _module_device(m: nn.Module):
-    p = next(m.parameters(), None)
-    if p is not None:
-        return p.device
-    b = next(m.buffers(), None)
-    return b.device if b is not None else None
+from ..multigpu import module_device as _module_device
+from ..quant import linear_compute_dtype as _wdtype
 
 
 class RMSNorm(nn.Module):

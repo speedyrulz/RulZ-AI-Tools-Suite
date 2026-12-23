@@ -4,10 +4,11 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import { ApiError, getJson, sendJson } from './api'
 import { onTopic } from './liveBus'
 import { useLiveTopics } from './store'
+import { forgetFleetTopic } from './useRuns'
 import { pressOutcome, PressKeys, REMOVED_MAX } from './gpusModel'
 import { KeptCache } from './kept'
 import type {
-  AccountAnswer, CreditTopic, DestroyCheck, DownloadsAnswer, EventsAnswer, FiltersAnswer, FleetTopic, Intent, InstancesAnswer, MachineEntry, Offer, OffersAnswer,
+  AccountAnswer, CreditTopic, DestroyCheck, DownloadsAnswer, EventsAnswer, FiltersAnswer, Intent, InstancesAnswer, Offer, OffersAnswer,
   Outcome, RenderAnswer, RentPreview, SpendAnswer, SpendSettings, UpdatePlan, WatchesAnswer
 } from './gpusModel'
 
@@ -29,12 +30,11 @@ const msg = (e: unknown): string => (e instanceof ApiError ? e.message : e insta
 
 /** The last answer of each GPUs route, by address: back on the page it is drawn at once and read again. */
 const routeKeep = new KeptCache<unknown>()
-let lastFleet: FleetTopic | null = null
 let lastCredit: CreditTopic | null = null
 /** Tests: forget the kept answers. */
 export function forgetGpuRoutes(): void {
   routeKeep.clear()
-  lastFleet = null
+  forgetFleetTopic()
   lastCredit = null
 }
 
@@ -69,8 +69,22 @@ export function useRoute<T>(path: string | null, every = 0): Route<T> {
     setSt(k != null ? { data: k, error: null, missing: false, loaded: true } : { data: null, error: null, missing: false, loaded: false })
     load()
     if (!every) return
-    const t = setInterval(load, every)
-    return () => clearInterval(t)
+    // a hidden tab does not poll; one read when it is shown again, if a read was skipped
+    let missed = false
+    const t = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) missed = true
+      else load()
+    }, every)
+    const seen = () => {
+      if (!missed || document.hidden) return
+      missed = false
+      load()
+    }
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', seen)
+    return () => {
+      clearInterval(t)
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', seen)
+    }
   }, [path, every, load])
   const setData = useCallback((d: T) => {
     seq.current += 1
@@ -78,23 +92,6 @@ export function useRoute<T>(path: string | null, every = 0): Route<T> {
     setSt({ data: d, error: null, missing: false, loaded: true })
   }, [path])
   return { ...st, reload: load, setData }
-}
-
-/** The live `fleet` topic: instances' states and the running runs (their ids give the cards their link). */
-export function useFleetTopic(enabled: boolean): FleetTopic | null {
-  // the last value is kept: back on the page it is drawn until the next push (every 2 s)
-  const [t, setT] = useState<FleetTopic | null>(lastFleet)
-  useLiveTopics(enabled ? ['fleet'] : [])
-  useEffect(() => {
-    if (!enabled) return
-    return onTopic('fleet', (d) => {
-      if (d && typeof d === 'object') {
-        lastFleet = d as FleetTopic
-        setT(lastFleet)
-      }
-    })
-  }, [enabled])
-  return t
 }
 
 /** The live `vast.credit` topic (the account watch's last look, every 10 s). */
@@ -121,7 +118,6 @@ export function freshInstances(): Promise<InstancesAnswer> {
 export const useAccount = (enabled: boolean): Route<AccountAnswer> => useRoute<AccountAnswer>(enabled ? `${VAST}/account` : null, 60_000)
 export const useSpend = (enabled: boolean): Route<SpendAnswer> => useRoute<SpendAnswer>(enabled ? `${VAST}/spend` : null)
 export const useFilters = (enabled: boolean): Route<FiltersAnswer> => useRoute<FiltersAnswer>(enabled ? `${VAST}/filters` : null)
-export const useMachines = (enabled: boolean): Route<{ favorites: MachineEntry[]; ignored: MachineEntry[]; error: string | null; note: string }> => useRoute(enabled ? `${VAST}/machines` : null)
 export const useRender = (enabled: boolean): Route<RenderAnswer> => useRoute<RenderAnswer>(enabled ? `${FLEET}/render` : null, 30_000)
 export const useDownloads = (enabled: boolean): Route<DownloadsAnswer> => useRoute<DownloadsAnswer>(enabled ? `${FLEET}/downloads` : null, 15_000)
 export const useWatches = (enabled: boolean): Route<WatchesAnswer> => useRoute<WatchesAnswer>(enabled ? `${FLEET}/watches` : null)
@@ -254,7 +250,6 @@ export const readSpend = (refresh: boolean) => getJson<SpendAnswer>(`${VAST}/spe
 
 export const setRender = (id: number, body: { on: false } | { on: true; confirm: true; gpus: number[]; model?: string; quant?: string }) => sendJson('POST', `${FLEET}/instances/${id}/render`, body)
 export const listRenderGpus = () => sendJson<{ gpus: RenderAnswer['gpus']; error: string }>('POST', `${FLEET}/render/gpus`)
-export const setAccept = (id: number, accept: boolean) => sendJson('POST', `${FLEET}/instances/${id}/accept`, { accept })
 export const putDownloads = (body: { modes?: Record<string, string>; every?: number }) => sendJson<DownloadsAnswer>('PUT', `${FLEET}/downloads`, body)
 
 export function addWatch(w: { metric: string; op: 'above' | 'below'; value: number; job?: string; instance?: number; repeat?: boolean; note?: string }): Promise<Pressed<{ watch: unknown }>> {

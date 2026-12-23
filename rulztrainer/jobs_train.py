@@ -356,7 +356,7 @@ class Train:
 
     # -- the run
     def run(self) -> dict:
-        job, long = self.job, self.job.long
+        long = self.job.long
         if long.open:
             return self.resume_open()
         carry = None
@@ -590,7 +590,7 @@ class Train:
         """Stop: STOP into the run's folder. A run that has not reached its first step is ended after FIRST_STEP_WAIT
         seconds; one that trains saves and ends, or is ended with its children after SAVE_WAIT. job.json is `ended`
         only once nothing of it runs."""
-        job, long = self.job, self.job.long
+        long = self.job.long
         if not long.app.get("folder"):
             long.ended()
             return

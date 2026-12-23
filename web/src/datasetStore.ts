@@ -356,9 +356,3 @@ export function confirmLeave(id: string, ask: (text: string) => boolean = (t) =>
   all.get(id)?.uploads.cancelAll()
   return true
 }
-
-/** Any dataset with unsaved captions or running uploads (the browser's own leave prompt). */
-export function anythingUnsaved(): boolean {
-  for (const id of all.keys()) if (leaveWarning(id)) return true
-  return false
-}

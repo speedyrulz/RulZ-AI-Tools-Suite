@@ -54,7 +54,7 @@ Previews on Base take 20 steps at CFG 3.5, without a turbo LoRA: about 12 second
 
 For quicker previews, set the distilled black-forest-labs/FLUX.2-klein-9B as the sampling model (4 steps, CFG 1). See [Sampling model](topic:sampling-model).
 
-Before 4.170.2, Auto used vafipas663's turbo LoRA at strength 1, which turned every preview into scraps. A setup saved then still has its 4 steps at CFG 1: set samples and probes to 20 steps, CFG 3.5. See [Turbo LoRA](topic:turbo-lora).
+Before 4.170.3, Auto used vafipas663's turbo LoRA at strength 1, which turned every preview into scraps. A setup saved then still has its 4 steps at CFG 1: set samples and probes to 20 steps, CFG 3.5. See [Turbo LoRA](topic:turbo-lora).
 
 ## Using the LoRA
 
