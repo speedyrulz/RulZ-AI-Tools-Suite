@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import random
 import socket
+import sys
 from pathlib import Path
 
 import pytest
@@ -198,6 +199,8 @@ def test_the_helper_starts_no_process_to_wait(bash):
     pause = next(line for line in script.split("\n") if line.startswith("rcl_pause()"))
     pipe = next(line for line in script.split("\n") if line.startswith("exec {RCL_W}"))
     test = f"{pipe}\nsleep() {{ echo slept; }}\n{pause}\nrcl_pause 0.05\nrcl_pause 0.05\necho done\n"
-    assert bash([], test).stdout.split() == [b"done"]
+    # WSL has a Linux bash. Git Bash, which runs this test on Windows, cannot open such a pipe: it must then sleep.
+    waits = [b"slept", b"slept"] if sys.platform == "win32" else []
+    assert bash([], test).stdout.split() == [*waits, b"done"]
     test = f"sleep() {{ echo slept; }}\n{pause}\nrcl_pause 0.05\necho done\n"   # no pipe: the plain way
     assert bash([], test).stdout.split() == [b"slept", b"done"]
