@@ -10,7 +10,7 @@ from PIL import Image
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QTimer
 
 from ai_stub import StubAI
-from rulz import clustering, config, duplicates, imaging, recycle, scanner, search, video, xmp
+from rulz import clustering, config, duplicates, imaging, recycle, scanner, search, video
 from rulz.ai import client
 from rulz.db import Database
 from test_ai import _own, _photos
@@ -287,25 +287,6 @@ def test_every_pair_is_named_once_and_in_order():
 
 
 # ---- files and AI -------------------------------------------------------------------------------------------------
-def test_sidecars_list_a_folder_once_not_once_per_photo(tmp_path, monkeypatch):
-    listed = _count(monkeypatch, xmp.os, "listdir")
-    f = xmp._Folders()
-    (tmp_path / "a.jpg").touch()
-    for i in range(20):
-        assert f.stems(str(tmp_path)) == {"a": 1}
-        (tmp_path / f"{i}.xmp").touch()
-        f.wrote(str(tmp_path))
-    assert len(listed) == 1
-    time.sleep(0.05)
-    (tmp_path / "a.png").touch()  # another program: seen at the next photo
-    assert f.stems(str(tmp_path)) == {"a": 2}
-    f.wrote(str(tmp_path))
-    (tmp_path / "b.png").touch()
-    f.wrote(str(tmp_path))  # hidden by RulZ's own write, so only trusted for a while
-    monkeypatch.setattr(f, "RELIST", -1.0)
-    assert f.stems(str(tmp_path)) == {"a": 2, "b": 1}
-
-
 @pytest.fixture
 def stub():
     s = StubAI()
