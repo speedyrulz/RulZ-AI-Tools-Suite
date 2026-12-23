@@ -94,7 +94,8 @@ async def open_license_dialog(st: Any = None) -> bool:
     if accepted:
         accept_sa3_license(st)
         return True
-    st.form["license_accepted"] = False
+    if st.form.get("family") != "yue2":  # with YuE2 chosen the flag is YuE2's own licence, which was not asked about
+        st.form["license_accepted"] = False
     return False
 
 

@@ -247,7 +247,7 @@ def drift_chart_options(summary: list, palette: dict[str, str]) -> dict:
 def fmt_when(ts) -> str:
     try:
         return datetime.fromtimestamp(float(ts)).strftime("%Y-%m-%d %H:%M")
-    except (TypeError, ValueError, OSError):
+    except (TypeError, ValueError, OSError, OverflowError):
         return ""
 
 

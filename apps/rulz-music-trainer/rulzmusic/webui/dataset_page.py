@@ -4,6 +4,7 @@ and Encode."""
 from __future__ import annotations
 
 import asyncio
+import math
 import shutil
 import tempfile
 from pathlib import Path
@@ -44,6 +45,8 @@ def fmt_bpm(value) -> str:
         number = float(value)
     except (TypeError, ValueError):
         return str(value)
+    if not math.isfinite(number):  # Python's json writes NaN for a missing number
+        return ""
     return str(int(number)) if number == int(number) else str(round(number, 2))
 
 

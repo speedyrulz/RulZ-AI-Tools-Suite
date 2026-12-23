@@ -363,6 +363,9 @@ class AceStepAcousticStage(Stage):
         if wave.shape[0] == 1:
             wave = wave.expand(2, -1)
         wave = wave[:, : int(s.cache_max_seconds * SAMPLE_RATE)]
+        if wave.shape[-1] < SAMPLE_RATE // int(LATENT_RATE):  # the VAE cannot encode less than one frame
+            raise ValueError(f"{item.get('audio_path') or 'the song'} is too short to train on (under 0.04 seconds): "
+                             "remove it from the dataset")
         if s.loudness_lufs is not None:
             from ...prep.loudness import match_loudness
 
