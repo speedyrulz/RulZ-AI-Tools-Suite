@@ -76,6 +76,9 @@ It loads `image_detection\LLM\Qwen3-VL-8B-Instruct-abliterated.Q8_0\` with:
 That is 4096 tokens a slot with a q8_0 KV cache; a request needs ~1.6k tokens. It takes about 1.8 GB less VRAM than the
 spec's `-c 16384` with an f16 cache.
 
+It also sets `LLAMA_ARG_IMAGE_MAX_TOKENS`, so llama-server reserves VRAM only for pictures up to `MAX_EDGE` (about
+260 MB less on an RTX 3090), unless you set that variable or `LLAMA_ARG_IMAGE_MIN_TOKENS` yourself.
+
 </details>
 
 ## API
@@ -229,7 +232,7 @@ Each image is prepared, looked up in the cache, and sent to the model only for t
 | `LLAMA_URLS` | (unset) | several llama-servers, comma-separated (e.g. one per GPU); see below |
 | `CONFIDENCE_FROM_LOGPROBS` | `1` | confidence = the model's probability of its true/false answer (from token log-probabilities) instead of the number it writes; `0` turns it off |
 | `LLAMA_TIMEOUT_S` | `60` | per model request |
-| `MAX_EDGE` | `1024` | 768 is about 40% faster but loses hand and hair detail. Use 1280 only for fine-detail tags. Changing it changes image hashes, so the cache misses. |
+| `MAX_EDGE` | `1024` | 768 is about 40% faster but loses hand and hair detail. Use 1280 only for fine-detail tags. Changing it changes image hashes, so the cache misses. Set it for `start_llama_server.ps1` too and restart that: llama-server shrinks pictures bigger than the size it was started for. |
 | `JPEG_QUALITY` | `90` | quality of the JPEG the model gets. Changing it changes image hashes, so the cache misses. |
 | `MAX_TAGS_PER_CALL` | `8` | larger tag sets are split across calls on the same image |
 | `MAX_TOKENS_BASE` / `MAX_TOKENS_PER_TAG` | `60` / `40` | |

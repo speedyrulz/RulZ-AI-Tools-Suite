@@ -174,7 +174,7 @@ $doc = @{ Port = $Port; LlamaPort = $LlamaPort; Gpu = $Gpu; NoBrowser = $NoBrows
 @windows
 @pytest.mark.parametrize("args", ["", "--console"])
 def test_the_bat_works_in_a_folder_with_an_exclamation_mark(tmp_path, tray_venv, args):
-    """1.17.8: delayed expansion took the "!" out of the folder's name. Started from another folder, as a shortcut can."""
+    """1.17.9: delayed expansion took the "!" out of the folder's name. Started from another folder, as a shortcut can."""
     home = tmp_path / "Tools! (new)"
     home.mkdir()
     test_the_bat_hands_its_arguments_on_as_they_are(home, tray_venv, True, args, {})
@@ -182,7 +182,7 @@ def test_the_bat_works_in_a_folder_with_an_exclamation_mark(tmp_path, tray_venv,
 
 @windows
 def test_start_service_uses_the_apps_own_python(tmp_path, tray_venv):
-    """1.17.8: it used the PATH's python, which has none of the app's packages after an install by the launcher."""
+    """1.17.9: it used the PATH's python, which has none of the app's packages after an install by the launcher."""
     scripts = tmp_path / "image_detection" / "scripts"
     scripts.mkdir(parents=True)
     shutil.copy(APP / "image_detection" / "scripts" / "start_service.ps1", scripts)

@@ -1,4 +1,4 @@
-"""Audit 2026-12 (fourth round), the crawl, the files a search writes, and the server: each test failed before 1.17.8."""
+"""Audit 2026-12 (fourth round), the crawl, the files a search writes, and the server: each test failed before 1.17.9."""
 
 from __future__ import annotations
 
