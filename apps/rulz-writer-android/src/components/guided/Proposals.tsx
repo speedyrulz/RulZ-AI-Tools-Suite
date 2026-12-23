@@ -1,4 +1,5 @@
 import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react'
+import { memo } from 'react'
 import type { BibleEntry } from '@shared/novel'
 import type { GuidedChaptersProposal, GuidedPlannedChapter, GuidedPlannedScene, GuidedRedoProposal, GuidedScenesProposal } from '@shared/guided'
 import { moveItem, missingNames, patchItem, removeItem, repeatRequest, sceneListNotes, scenesRetryRequest, togglePresent, characterOptions, writtenNote, type ChapterInfo } from '../../lib/guidedPlan'
@@ -197,7 +198,7 @@ function SceneCard({
   )
 }
 
-export function ScenesProposalCard({ proposal, info }: { proposal: GuidedScenesProposal; info: ChapterInfo }) {
+export const ScenesProposalCard = memo(function ScenesProposalCard({ proposal, info }: { proposal: GuidedScenesProposal; info: ChapterInfo }) {
   const bible = useProject((s) => s.state?.bible ?? [])
   const outline = useProject((s) => s.state?.outline)
   const edit = useGuidedPlan((s) => s.edits[proposal.id])
@@ -260,7 +261,7 @@ export function ScenesProposalCard({ proposal, info }: { proposal: GuidedScenesP
       </div>
     </CardShell>
   )
-}
+})
 
 // ---------------------------------------------------------------------------------------------
 // Redo one chapter
@@ -276,7 +277,7 @@ function Compare({ label, now, next }: { label: string; now: string; next: strin
   )
 }
 
-export function RedoCard({ proposal, info }: { proposal: GuidedRedoProposal; info: ChapterInfo }) {
+export const RedoCard = memo(function RedoCard({ proposal, info }: { proposal: GuidedRedoProposal; info: ChapterInfo }) {
   const accept = useGuidedPlan((s) => s.accept)
   const reject = useGuidedPlan((s) => s.reject)
   const conflict = useGuidedPlan((s) => s.conflicts[proposal.id])
@@ -302,4 +303,4 @@ export function RedoCard({ proposal, info }: { proposal: GuidedRedoProposal; inf
       </div>
     </CardShell>
   )
-}
+})

@@ -36,9 +36,9 @@ async function sceneText(sceneId: string): Promise<{ text: string; baseHash: str
   }
 }
 
-async function start(req: ReturnType<typeof cardRequest>, openSheet: boolean): Promise<WritingJob | null> {
+async function start(req: ReturnType<typeof cardRequest>): Promise<WritingJob | null> {
   const job = await useJobs.getState().run(req)
-  if (job && openSheet) useUi.getState().setJobsOpen(true)
+  if (job) useUi.getState().setJobsOpen(true)
   return job
 }
 
@@ -61,25 +61,25 @@ export async function startSummarizeScene(sceneId: string): Promise<void> {
   const snap = await sceneText(sceneId)
   if (!project || !snap) return
   if (!snap.text.trim()) return void toast.error('This scene has no text to summarize yet.')
-  await start(cardRequest(project.folder, 'summarizeScene', snap, { sceneId }), true)
+  await start(cardRequest(project.folder, 'summarizeScene', snap, { sceneId }))
 }
 
 export async function startSummarizeChapter(chapterId: string): Promise<void> {
   const project = useProject.getState().state
   if (!project) return
-  await start(cardRequest(project.folder, 'summarizeChapter', null, { chapterId }), true)
+  await start(cardRequest(project.folder, 'summarizeChapter', null, { chapterId }))
 }
 
 export async function startPlanChapters(count: number, note: string): Promise<void> {
   const project = useProject.getState().state
   if (!project) return
-  await start(cardRequest(project.folder, 'outlineChapters', null, { count, note: note.trim() }), true)
+  await start(cardRequest(project.folder, 'outlineChapters', null, { count, note: note.trim() }))
 }
 
 export async function startPlanScenes(chapterId: string, count: number, note: string): Promise<void> {
   const project = useProject.getState().state
   if (!project) return
-  await start(cardRequest(project.folder, 'outlineScenes', null, { chapterId, count, note: note.trim() }), true)
+  await start(cardRequest(project.folder, 'outlineScenes', null, { chapterId, count, note: note.trim() }))
 }
 
 /** Check and Update state read the scene as the computer has it, so unsaved text is saved first. */

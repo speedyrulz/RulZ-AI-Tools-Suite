@@ -131,6 +131,12 @@ export function mustKeep(b: Buffer): boolean {
   return isDirty(b) || b.conflict !== null || (b.saving !== null && b.saving !== b.text)
 }
 
+/** Whether a file that is being closed is still just as it was opened, with the hash `opened`: nothing about it can have changed. */
+export function untouched(b: Buffer | null, path: string, opened: string | null): boolean {
+  if (!b || opened === null || b.path !== path || b.baseHash !== opened) return false
+  return !isDirty(b) && b.saving === null && !b.conflict && !b.error && !b.waiting && b.changedOnDisk === 'none' && !b.needsReload && b.pendingChangeHash === null
+}
+
 export function edit(b: Buffer, text: string): Buffer {
   if (b.readOnly) return b
   const next = { ...b, text }

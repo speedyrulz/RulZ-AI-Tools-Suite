@@ -662,7 +662,7 @@ describe('phone outline edits carry expect', () => {
     expect(await useProject.getState().patchOutlineChecked(edit.ops, edit.expect)).toBe('error')
     // Without expectations the call is the one older computers know.
     handlers['novel:outlinePatch'] = () => projectState(READY_CHAPTERS)
-    await useProject.getState().patchOutline(ops.renameSceneOps('s1', 'X'))
+    await useProject.getState().patchOutline([{ op: 'setScene', sceneId: 's1', field: 'title', value: 'X' }])
     expect(sent('novel:outlinePatch').at(-1)!.args).toHaveLength(2)
   })
 })

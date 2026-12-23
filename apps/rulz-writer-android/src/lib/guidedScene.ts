@@ -46,7 +46,7 @@ import {
   type GuidedTrackedChange
 } from '@shared/guidedScene'
 import { errorMessage } from './format'
-import { sameFolder } from './guidedPlan'
+import { missingNames, sameFolder } from './guidedPlan'
 
 // The pure part of the phone's scene loop (guided writing S3, design section 11.7): marks, stream rules, typed texts
 // that survive a conflict, request building, the paragraph selection, tracked changes and the continuity panel. The
@@ -60,8 +60,6 @@ export function sceneError(e: unknown): string {
   const message = errorMessage(e)
   return isGuidedRefusal(message) ? GUIDED_PHONE_UPDATE_MESSAGE : message
 }
-
-export const isSceneRefusal = (message: string): boolean => message === GUIDED_PHONE_UPDATE_MESSAGE || isGuidedRefusal(message)
 
 // ---------------------------------------------------------------------------------------------
 // Step marks and the next scene
@@ -516,14 +514,7 @@ export function outlineShown(scene: Pick<NovelScene, 'beats' | 'pov' | 'present'
 }
 
 /** Names the model used that match no entry, each once (Add character). */
-export function missingInPlan(plan: Pick<GuidedScenePlan, 'missingPov' | 'missingPresent'>): string[] {
-  const out: string[] = []
-  for (const name of [plan.missingPov, ...plan.missingPresent]) {
-    const n = (name ?? '').trim()
-    if (n && !out.includes(n)) out.push(n)
-  }
-  return out
-}
+export { missingNames as missingInPlan }
 
 // ---------------------------------------------------------------------------------------------
 // The selected part: one contiguous range of paragraphs (the phone has no text selection)
@@ -682,8 +673,6 @@ export const askKey = (folder: string, sceneId: string, roundId: string): string
 // ---------------------------------------------------------------------------------------------
 // S4 (design 12): Check before approve
 // ---------------------------------------------------------------------------------------------
-
-export const CHECK_UPDATE_NOTE = 'Check needs a newer RulZ LLM Suite on the computer.'
 
 /** The last check of the scene when it is a valid one (a bad value in the file reads as none). */
 export const checkOf = (view: GuidedSceneView | null): GuidedCheck | null => (view?.index ? sceneCheckOf(view.index) : null)
