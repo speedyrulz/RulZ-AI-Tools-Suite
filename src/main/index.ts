@@ -22,7 +22,7 @@ import {
 import type { SendQuestion } from '@shared/sendTo'
 import { SETTINGS_SPEC } from '@shared/settingsSpec'
 import type { Settings, ThemeName } from '@shared/types'
-import { AppManager } from './apps'
+import { AppManager, FIRST_LOOK_MS } from './apps'
 import { backgroundLockData, isBackgroundMode, sentInBackground, showAtStart } from './backgroundMode'
 import { checkToken, rateLimitStatus, setFetch, setToken, tokenState } from './github'
 import { Flow } from './flow'
@@ -667,7 +667,11 @@ async function main(): Promise<void> {
    */
   const looked = (): Promise<void> => apps.lookAtInstalls().catch(() => undefined)
   handle('apps:list', async () => {
-    await looked()
+    // The page shows nothing until this answers, so it does not wait for a drive that is slow or off: when the look then
+    // finds something else, the views are sent again (apps:changed, which the page listens to before it asks).
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([looked(), new Promise<void>((resolve) => (timer = setTimeout(resolve, FIRST_LOOK_MS)))])
+    clearTimeout(timer)
     return apps.views()
   })
   handle('apps:refresh', async () => {

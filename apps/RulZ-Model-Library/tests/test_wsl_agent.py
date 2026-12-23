@@ -252,9 +252,9 @@ def test_agent_keeps_printing_progress_during_a_slow_read(tmp_path):
         def __init__(self, f):
             self.f = f
 
-        def read(self, n):
+        def readinto(self, buf):
             time.sleep(0.4)
-            return self.f.read(n)
+            return self.f.readinto(buf)
 
         def __enter__(self):
             return self
@@ -280,7 +280,7 @@ def test_agent_writes_no_bytecode(tmp_path):
     import shutil
     code = tmp_path / 'code'
     code.mkdir()
-    for name in ('wsl_agent.py', 'headers.py', 'fsops.py'):  # the agent imports both from its own folder
+    for name in ('wsl_agent.py', 'headers.py', 'fsops.py', 'blocks.py'):  # the agent imports them from its own folder
         shutil.copy(AGENT.parent / name, code / name)
     proc = subprocess.run([sys.executable, str(code / 'wsl_agent.py'), 'ping'], capture_output=True, text=True)
     assert proc.returncode == 0 and '"ok": true' in proc.stdout

@@ -1,6 +1,6 @@
 import { Ban, Check, ChevronRight, Circle, CircleDot, Gauge, FileMinus, FilePen, FilePlus, Hourglass, LoaderCircle, Minus, X } from 'lucide-react'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { diffLines, withContext } from '@shared/diff'
+import { diffLines, withContext, type DiffLine } from '@shared/diff'
 import { formatDollars } from '@shared/modes'
 import type { ChangedFile, FileDiff, PlanItem, Step } from '@shared/types'
 import { errorMessage, invoke } from '../lib/api'
@@ -8,6 +8,7 @@ import { draftSummary } from '../lib/drafts'
 import { cn } from '../lib/format'
 import { nearBottom } from '../lib/uiLogic'
 import { shownTask, useWorkspace } from '../stores/workspace'
+import { TextBlocks, useGrowing } from './TextBlocks'
 import { Badge, Button, Select, Sheet } from './ui'
 
 /** Which task's steps and files are shown, when there is more than one. */
@@ -193,7 +194,7 @@ const StepRow = memo(function StepRow({ step }: { step: Step }) {
                 stick.current = nearBottom(el.scrollTop, el.clientHeight, el.scrollHeight)
               }}
               className="max-h-72 overflow-auto rounded border border-border bg-code px-2 py-1.5 font-mono text-[12px] whitespace-pre-wrap text-muted">
-              {step.output}
+              <TextBlocks text={step.output} />
             </pre>
           ) : (
             step.status === 'running' && <p className="text-[12px] text-faint">No output yet.</p>
@@ -205,12 +206,12 @@ const StepRow = memo(function StepRow({ step }: { step: Step }) {
 })
 
 export function FileList() {
-  const tasks = useWorkspace((s) => s.tasks)
-  const selected = useWorkspace((s) => s.selectedTaskId)
-  const task = shownTask(tasks, selected)
+  // Not the whole tasks: they change with every piece of output.
+  const taskId = useWorkspace((s) => shownTask(s.tasks, s.selectedTaskId)?.id ?? '')
+  const files = useWorkspace((s) => shownTask(s.tasks, s.selectedTaskId)?.files)
   // The open diff keeps its own task: the list above it moves on to the next task by itself.
   const [diff, setDiff] = useState<{ taskId: string; file: ChangedFile } | null>(null)
-  const gone = !!diff && !tasks.some((t) => t.id === diff.taskId)
+  const gone = useWorkspace((s) => !!diff && !s.tasks.some((t) => t.id === diff.taskId))
   // Its task is no longer there (another project): closed for good, so it can't come back later.
   useEffect(() => {
     if (gone) setDiff(null)
@@ -218,8 +219,8 @@ export function FileList() {
 
   return (
     <>
-      {task?.files.length ? (
-        <ChangedFiles files={task.files} onPick={(file) => setDiff({ taskId: task.id, file })} />
+      {files?.length ? (
+        <ChangedFiles files={files} onPick={(file) => setDiff({ taskId, file })} />
       ) : (
         <p className="px-4 py-6 text-sm text-faint">Files I create or change will show up here. Tap one to see what changed.</p>
       )}
@@ -248,6 +249,30 @@ function ChangedFiles({ files, onPick }: { files: ChangedFile[]; onPick: (file: 
   )
 }
 
+/** Rows of a diff built in one go. */
+const DIFF_ROWS = 250
+
+/** Memoized: the rows that are there stay as they are while more are added below. */
+const DiffRows = memo(function DiffRows({ lines, from, to }: { lines: (DiffLine | null)[]; from: number; to: number }) {
+  return (
+    <div>
+      {lines.slice(from, to).map((l, i) =>
+        l === null ? (
+          <div key={i} className="border-y border-border bg-panel-2 px-3 py-0.5 text-[11px] text-faint">
+            ⋯
+          </div>
+        ) : (
+          <div key={i} className={cn('flex w-max min-w-full', l.kind === 'add' && 'diff-add', l.kind === 'del' && 'diff-del')}>
+            <span className="w-9 shrink-0 pr-1.5 text-right text-faint select-none">{l.kind === 'del' ? l.oldNo : l.newNo}</span>
+            <span className="w-3.5 shrink-0 text-faint select-none">{l.kind === 'add' ? '+' : l.kind === 'del' ? '−' : ''}</span>
+            <span className="pr-3 whitespace-pre">{l.text}</span>
+          </div>
+        )
+      )}
+    </div>
+  )
+})
+
 function DiffSheet({ taskId, file, onClose }: { taskId: string; file: ChangedFile | null; onClose: () => void }) {
   const projectPath = useWorkspace((s) => s.project?.path)
   const [diff, setDiff] = useState<FileDiff | null>(null)
@@ -275,29 +300,9 @@ function DiffSheet({ taskId, file, onClose }: { taskId: string; file: ChangedFil
     return file?.change === 'changed' ? withContext(all, 3) : all
   }, [diff, file])
 
-  // Kept while nothing in it changes: this renders again with every piece of output of a running task.
-  const rows = useMemo(
-    () =>
-      lines && (
-        <div className="overflow-x-auto rounded-lg border border-border bg-code font-mono text-[11.5px] leading-relaxed">
-          {lines.length === 0 && <p className="p-3 text-faint">(empty file)</p>}
-          {lines.slice(0, limit).map((l, i) =>
-            l === null ? (
-              <div key={i} className="border-y border-border bg-panel-2 px-3 py-0.5 text-[11px] text-faint">
-                ⋯
-              </div>
-            ) : (
-              <div key={i} className={cn('flex w-max min-w-full', l.kind === 'add' && 'diff-add', l.kind === 'del' && 'diff-del')}>
-                <span className="w-9 shrink-0 pr-1.5 text-right text-faint select-none">{l.kind === 'del' ? l.oldNo : l.newNo}</span>
-                <span className="w-3.5 shrink-0 text-faint select-none">{l.kind === 'add' ? '+' : l.kind === 'del' ? '−' : ''}</span>
-                <span className="pr-3 whitespace-pre">{l.text}</span>
-              </div>
-            )
-          )}
-        </div>
-      ),
-    [lines, limit]
-  )
+  // The first rows at once, the others right after, a piece at a time.
+  const total = Math.min(limit, lines?.length ?? 0)
+  const pieces = useGrowing(Math.ceil(total / DIFF_ROWS), lines)
 
   return (
     <Sheet
@@ -312,7 +317,16 @@ function DiffSheet({ taskId, file, onClose }: { taskId: string; file: ChangedFil
         {!diff && !error && <p className="px-2 text-sm text-faint">Loading…</p>}
         {diff?.binary && <p className="px-2 text-sm text-muted">This isn't a text file, so there's nothing to show here.</p>}
         {diff?.tooLarge && <p className="px-2 text-sm text-muted">This file is too large to show here.</p>}
-        {rows}
+        {lines && (
+          <div className="overflow-x-auto rounded-lg border border-border bg-code font-mono text-[11.5px] leading-relaxed">
+            {lines.length === 0 && <p className="p-3 text-faint">(empty file)</p>}
+            <div className="w-max min-w-full">
+              {Array.from({ length: pieces }, (_, i) => (
+                <DiffRows key={i} lines={lines} from={i * DIFF_ROWS} to={Math.min(total, (i + 1) * DIFF_ROWS)} />
+              ))}
+            </div>
+          </div>
+        )}
         {lines && lines.length > limit && <Button onClick={() => setLimit((n) => n + 2000)}>Show more</Button>}
       </div>
     </Sheet>

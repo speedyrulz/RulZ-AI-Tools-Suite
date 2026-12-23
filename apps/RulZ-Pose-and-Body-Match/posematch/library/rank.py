@@ -11,6 +11,7 @@ import os
 import time
 import weakref
 from dataclasses import dataclass, field
+from operator import attrgetter
 from pathlib import Path
 from typing import Any
 
@@ -126,7 +127,8 @@ def require_library(data_dir: str | Path, library_name: str) -> None:
 
 @dataclass(frozen=True)
 class ReferenceRow:
-    """One scorable reference of a ReferenceSet, in the row order of the stacked arrays."""
+    """One scorable reference of a ReferenceSet, in the row order of the stacked arrays (sorted by
+    key)."""
 
     file_id: int
     key: str
@@ -267,7 +269,7 @@ def load_reference_set(
     ref_joints, ref_conf = _stack_saved([first_people[fid] for fid, _, _ in to_score])
     faces = facing_batch(ref_joints, ref_conf, has_joint_conf=has_joint_conf)
     # One listing of the thumbnails folder instead of one stat per reference.
-    thumb_folder = thumbs_dir(data_dir)
+    thumb_folder = str(thumbs_dir(data_dir))
     try:
         with os.scandir(thumb_folder) as entries:
             thumb_files = {e.name for e in entries if e.is_file()}
@@ -280,7 +282,7 @@ def load_reference_set(
         name = thumb_name(key, a["size"], a["mtime_ns"])
         rows.append(ReferenceRow(
             file_id=int(file_id), key=key, path=path,
-            thumbnail=str(thumb_folder / name) if name in thumb_files else None,
+            thumbnail=os.path.join(thumb_folder, name) if name in thumb_files else None,
             people_in_reference=counts.get(file_id, 1),
             reference_facing=None if face is None else face.label,
             reference_yaw_deg=None if face is None else face.yaw_deg,
@@ -364,7 +366,8 @@ def rank_references(
             thumbnail=row.thumbnail,
             file_id=row.file_id,
         ))
-    ranked.sort(key=lambda e: (-e.total, e.key))
+    # Equal totals stay in the order of `refset.rows`, which is key order.
+    ranked.sort(key=attrgetter("total"), reverse=True)
     for entries in groups.values():
         entries.sort(key=lambda e: e.key)
 

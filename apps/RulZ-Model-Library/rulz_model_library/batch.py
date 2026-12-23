@@ -18,7 +18,7 @@ import re
 import threading
 import time
 
-from . import fsops, previews, verify
+from . import fsops, inbox, previews, verify
 from .fileops import OpFailed
 from .index import same_stat
 
@@ -250,6 +250,27 @@ def _wsl_dry_runs(lib, rows: dict, keys: list, keeper_paths: list) -> tuple:
     return hold_dry, idents, ''
 
 
+def _win_dry_runs(lib, rows: dict, keys: list) -> dict:
+    """hold_dry for the Windows files of the batch, planned in one go: each folder is listed once for the plan, not
+    once per file. Every file is still looked at itself, and planned again on its own right before it moves."""
+    reqs = []
+    look = inbox.Look()
+    for k in keys:
+        row = rows.get(k)
+        if row is not None and row['side'] == 'win' and not lib._refusal(row, look):
+            reqs.append((k, lib._hold_request(row)))
+    if len(reqs) < 2:
+        return {}
+    try:
+        results = lib._op('win', {'op': 'hold-plan', 'dry_run': True, 'requests': [r for _, r in reqs]})['results']
+    except OpFailed:
+        return {}  # each file is planned on its own, with its own error
+    hold_dry = {}
+    for (k, r), a in zip(reqs, results):
+        hold_dry[k] = (r, a['plan'] if a.get('ok') else OpFailed(a['code'], a['error']))
+    return hold_dry
+
+
 def _keeper_ident(side: str, path: str, wsl_idents: dict):
     if side == 'wsl':
         return wsl_idents.get(path)
@@ -282,6 +303,7 @@ def plan(lib, keys, keep=None, include_no_space=()) -> tuple:
             keeper_rows[kk] = r
     wsl_keepers = [r['path'] for r in keeper_rows.values() if r['side'] == 'wsl' and not r.get('is_link')]
     hold_dry, wsl_idents, wsl_error = _wsl_dry_runs(lib, rows, keys, wsl_keepers)
+    hold_dry.update(_win_dry_runs(lib, rows, keys))
     pickles = lib._index.pickle_map()
     # every kept copy of the batch: no file going to Holding may be one of them seen through another path
     keeper_phys = {}
@@ -883,9 +905,12 @@ def file_number(name: str, folder: str = '', job: str = '') -> dict:
     return out
 
 
-def _samples_by_step(job_dir: str) -> dict:
+def _samples_by_step(job_dir: str, wanted: set) -> dict:
     """step -> sample pictures in <job_dir>/samples named step<step:06d>_<i>.png (the Trainer's layout), in order of
-    i; the folder itself must be a plain folder, each picture a plain file the page may show."""
+    i; the folder itself must be a plain folder, each picture a plain file the page may show. Only the steps in wanted:
+    a long run has pictures of many steps no checkpoint is left of, and each picture is opened to check it."""
+    if not wanted:
+        return {}
     folder = os.path.join(job_dir, 'samples')
     try:
         if os.path.islink(folder) or not os.path.isdir(folder):
@@ -896,7 +921,7 @@ def _samples_by_step(job_dir: str) -> dict:
     found: dict = {}
     for n in names:
         m = _SAMPLE.match(n)
-        if m:
+        if m and int(m.group(1)) in wanted:
             found.setdefault(int(m.group(1)), []).append((int(m.group(2)), os.path.join(folder, n)))
     out = {}
     for step, pics in found.items():
@@ -978,13 +1003,13 @@ def runs_view(lib) -> list:
         except Exception:
             log.exception('finding the job folder of run %s failed', rid)
             jd = ''
-        samples = _samples_by_step(jd) if jd else {}
+        numbers = [file_number(r['name'], r.get('folder') or '', run.get('job') or '') for r in g['files']]
+        samples = _samples_by_step(jd, {n['step'] for n in numbers if n['trainer']}) if jd else {}
         if folder_runs is None and jd:
             folder_runs = _folder_runs(lib)
         shared = bool(jd) and (folder_runs or {}).get(_dir_key(jd), 0) > 1  # runs.link gave files out by mtime
         files = []
-        for r in g['files']:
-            num = file_number(r['name'], r.get('folder') or '', run.get('job') or '')
+        for r, num in zip(g['files'], numbers):
             files.append({'key': r['key'], 'name': r['name'], 'path': r['path'], 'side': r['side'],
                           'size': r['size'], 'mtime': r['mtime'], 'epoch': num['epoch'], 'step': num['step'],
                           'how': (r.get('run') or {}).get('how') or '',

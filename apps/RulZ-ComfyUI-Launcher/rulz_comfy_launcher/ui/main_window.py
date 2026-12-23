@@ -638,6 +638,9 @@ class MainWindow(QMainWindow):
         sidebar = QWidget()
         sidebar.setObjectName("sidebar")
         sidebar.setMinimumWidth(330)
+        # Every part goes into its parent before it is filled: Qt styles a finished part all over again when it is
+        # moved into another widget.
+        splitter.addWidget(sidebar)
         side = QVBoxLayout(sidebar)
         side.setContentsMargins(0, 18, 0, 12)
         side.setSpacing(8)
@@ -719,10 +722,10 @@ class MainWindow(QMainWindow):
         row.addWidget(about)
         bottom.addLayout(row)
         side.addLayout(bottom)
-        splitter.addWidget(sidebar)
 
         # ---- main area -----------------------------------------------------
         main = QWidget()
+        splitter.addWidget(main)
         column = QVBoxLayout(main)
         column.setContentsMargins(16, 12, 6, 0)
         column.setSpacing(6)
@@ -764,6 +767,7 @@ class MainWindow(QMainWindow):
         column.addLayout(header)
 
         self.tabs = QTabWidget()
+        column.addWidget(self.tabs, 1)
         self.editor = ProfileEditor()
         self.editor.changed.connect(self._on_profile_edited)
         self.editor.refresh_catalog_requested.connect(lambda: self._request_catalog(self._current, True))
@@ -772,6 +776,7 @@ class MainWindow(QMainWindow):
 
         log_page = QWidget()
         log_page.setObjectName("page")
+        self.tabs.addTab(log_page, "Log")
         log_layout = QVBoxLayout(log_page)
         log_layout.setContentsMargins(0, 8, 10, 10)
         log_layout.setSpacing(6)
@@ -814,9 +819,6 @@ class MainWindow(QMainWindow):
         self.log_stack.addWidget(self._empty_log)
         self.log_stack.currentChanged.connect(self._on_log_shown)
         log_layout.addWidget(self.log_stack, 1)
-        self.tabs.addTab(log_page, "Log")
-        column.addWidget(self.tabs, 1)
-        splitter.addWidget(main)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
         splitter.setSizes([340, 940])
@@ -2469,7 +2471,7 @@ class MainWindow(QMainWindow):
         if self.ram_monitor.running and self.ram_monitor.last is not None:
             self.ram_bar.set_info(self.ram_monitor.last, settings.ram_warn_percent)
         for log in self._logs.values():
-            log.setMaximumBlockCount(settings.log_max_lines)
+            log.set_max_lines(settings.log_max_lines)
         self.manager.set_log_lines(settings.log_max_lines)
         if dialog.close_to_tray.isEnabled():
             self._set_close_to_tray(dialog.close_to_tray.isChecked())

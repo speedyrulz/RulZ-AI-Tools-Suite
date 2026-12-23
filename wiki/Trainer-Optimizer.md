@@ -82,6 +82,7 @@ It runs on your own computer and listens only to your own computer by default.
 
 | Version | Highlights |
 | --- | --- |
+| **0.38.5** | **Faster again.** The first page opens sooner after a start. **Recommend**: scanning a folder of JPEG photos is several times faster, and scanning again after you edited captions takes a moment, because images that did not change are not read again. With RulZ AI Trainer 4.170.4 the saved dataset check shows about two seconds sooner. **Runs**: finding runs, opening a long one and its live check take less time. |
 | **0.38.4** | **FLUX.2 Klein 9B recommendations sample without a turbo LoRA**, at 20 steps and CFG 3.5, as RulZ AI Trainer 4.170.3 does: the turbo LoRA recommended before broke every preview. The app also knows the settings the Trainer added up to that version. |
 | **0.38.3** | **Quit really ends everything.** Quit in the tray icon menu now also ends a program that the app started while it was shutting down. Before, such a program could stay running after the app was gone. |
 | **0.38.2** | **Faster and lighter.** The app starts about a second sooner, because the check at every start no longer loads its largest library only to throw it away. **Runs**: a run opens faster, runs you looked at earlier no longer stay in memory until the page is reloaded, and finding the run a config came from is quick even when its folder was moved. **Recommend**: the first time estimate after a start comes several times sooner. Results and settings are unchanged. |

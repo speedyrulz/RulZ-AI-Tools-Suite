@@ -321,6 +321,63 @@ describe('OwnServer stop', () => {
     expect(h.files.records.has(BASE)).toBe(true)
   })
 
+  it('a second Stop after one that could not be confirmed tries again, and says so while it still cannot', async () => {
+    const h = await running({ staleObeysCtrlC: false, staleObeysKill: false })
+    h.proc().stopEnds = 'never'
+    const stop = async (): Promise<ServerState> => {
+      const sp = h.server.stop()
+      await tick(10000)
+      return sp
+    }
+    expect((await stop()).status).toBe('error')
+    const again = await stop()
+    expect(again.status).toBe('error')
+    expect(again.error).toContain('could not be confirmed stopped')
+    expect(h.proc().stopCalls).toHaveLength(2)
+    expect(h.server.isConfirmedStopped()).toBe(false)
+    h.proc().stopEnds = 'taskkill'
+    expect(await stop()).toMatchObject({ status: 'stopped', error: null })
+    expect(h.proc().exited).toBe(true)
+    expect(h.server.isConfirmedStopped()).toBe(true)
+    expect(h.files.records.has(BASE)).toBe(false)
+  })
+
+  it('a server without a server.json that could not be confirmed stopped is ended through its own process host', async () => {
+    const h = harness()
+    const p = h.server.start(PORT)
+    await tick(0)
+    h.proc().stopEnds = 'never'
+    const sp = h.server.stop()
+    await tick(1000)
+    expect((await sp).error).not.toContain('the next start cleans it up')
+    await p
+    const c1 = h.server.confirmStopped()
+    await tick(1000)
+    expect(await c1).toBe(false)
+    h.proc().stopEnds = 'stdin-closed'
+    const c2 = h.server.confirmStopped()
+    await tick(1000)
+    expect(await c2).toBe(true)
+    expect(h.proc().stopCalls).toHaveLength(3)
+    // Never by a process number.
+    expect([h.ctrlC, h.killed, h.table.queries]).toEqual([[], [], []])
+    expect(h.server.state().status).toBe('stopped')
+  })
+
+  it('so is one that Windows cannot be asked about', async () => {
+    const h = await running()
+    h.proc().stopEnds = 'never'
+    const sp = h.server.stop()
+    await tick(10000)
+    await sp
+    h.table.broken = 'PowerShell did not start'
+    h.proc().stopEnds = 'taskkill'
+    const c = h.server.confirmStopped()
+    await tick(10000)
+    expect(await c).toBe(true)
+    expect([h.ctrlC, h.killed]).toEqual([[], []])
+  })
+
   it('uses the launch record, not the current settings, to stop', async () => {
     const h = await running()
     h.live.settings = { ...h.live.settings, baseDir: 'D:\\somewhere\\else', stopTimeoutSec: 99 }

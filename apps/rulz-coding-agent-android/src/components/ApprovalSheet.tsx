@@ -1,10 +1,12 @@
 import { ChevronDown, ShieldAlert } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { cn } from '../lib/format'
 import { firstLinePreview, moreLines } from '../lib/uiLogic'
 import { useWorkspace } from '../stores/workspace'
-import { Markdown } from './Markdown'
 import { Button, Sheet } from './ui'
+
+/** Loaded after the first screen, with the chat (App.tsx). Until then the reason shows as plain text: a question never waits for it. */
+const Markdown = lazy(() => import('./Markdown').then((m) => ({ default: m.Markdown })))
 
 /** The buttons ignore presses this long after a question appears or changes, so a tap meant for something else can't answer it. */
 export const ARM_MS = 600
@@ -105,7 +107,9 @@ export function ApprovalSheet() {
           )}
           <div>
             <div className="mb-1 text-xs font-medium tracking-wide text-faint uppercase">Why</div>
-            <Markdown text={req.why} className="text-[14px] text-muted" />
+            <Suspense fallback={<p className="text-[14px] whitespace-pre-wrap text-muted">{req.why}</p>}>
+              <Markdown text={req.why} className="text-[14px] text-muted" />
+            </Suspense>
           </div>
           <div>
             <button className="flex items-center gap-1 py-1 text-[14px] text-muted" onClick={() => setDetails(!details)}>

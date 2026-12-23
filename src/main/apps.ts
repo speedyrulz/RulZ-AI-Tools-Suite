@@ -112,6 +112,7 @@ import {
   capture,
   launchDetached,
   listProcessesIn,
+  pidAlive,
   powershell,
   probeTrays,
   programsRunningFrom,
@@ -146,6 +147,10 @@ const PART_MAX_AGE_MS = 7 * 24 * 3600_000
 const LEFTOVER_MAX_AGE_MS = 3600_000
 /** How often leftover downloads are looked for while the launcher runs (it may stay in the tray for weeks). */
 const CLEAN_DOWNLOADS_EVERY_MS = 6 * 3600_000
+/** How long the start of the launcher waits for the first look at the installed apps' files. */
+export const FIRST_LOOK_MS = 100
+/** How often a clean Stop asks whether the app's programs are gone, before the listing that decides (a PowerShell run). */
+const CLOSE_POLL_MS = 100
 /** How long quitting waits for cancelled jobs to stop their programs. */
 const CANCEL_WAIT_MS = 15_000
 /**
@@ -289,6 +294,11 @@ export interface ProcessTools {
   /** The text of settings.json in a folder under %APPDATA% (null when it isn't there). */
   readSettings(dirName: string): Promise<string | null>
   sleep(ms: number): Promise<void>
+  /**
+   * Whether any process has this id, asked without starting a program. Only a hint for when to look (ids are used again).
+   * Left out, a clean Stop waits its full second before it looks.
+   */
+  alive?(pid: number): boolean
 }
 
 /** The real tools, but for the real path, which depends on the manager's Reach. */
@@ -303,7 +313,8 @@ const realTools: Omit<ProcessTools, 'realpath'> = {
     if (!base || /[\\/]/.test(dirName)) return null
     return readFile(join(base, dirName, 'settings.json'), 'utf8').catch(() => null)
   },
-  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  alive: pidAlive
 }
 
 /** What the last look at the PC found of one app. */
@@ -646,12 +657,13 @@ export class AppManager {
     void this.cleanDownloads()
     this.cleanTimer ??= setInterval(() => void this.cleanDownloads(), CLEAN_DOWNLOADS_EVERY_MS)
     this.cleanTimer.unref?.()
-    // The first window shows "Files missing" from this look: it gets a second to answer, not the 3 s a drive may take.
+    // The first window shows "Files missing" from this look. The window waits for it, so it gets only a moment (a drive
+    // that answers takes a few ms): what a slow or dead drive says later comes with the views lookOnce sends.
     let timer: ReturnType<typeof setTimeout> | undefined
     await Promise.race([
       this.lookAtInstalls().catch(() => undefined),
       new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, 1000)
+        timer = setTimeout(resolve, FIRST_LOOK_MS)
         timer.unref?.()
       })
     ])
@@ -3035,7 +3047,7 @@ export class AppManager {
       await acted(owners, 'close')
       for (;;) {
         const wait = Math.min(1000, deadline - performance.now())
-        if (wait > 0) await this.tools.sleep(wait)
+        if (wait > 0) await this.sleepWhileAlive(d.own, wait)
         last = await look()
         if (!last || !(await stillInside(last.raw)) || performance.now() >= deadline) break
       }
@@ -3063,6 +3075,19 @@ export class AppManager {
       return { stopped: false, remaining: [], canForce: false, leftRunning: [], unknown: true, ...(skipped.size ? { skipped: [...skipped] } : {}) }
     }
     return this.windowOutcome(app, pending, last)
+  }
+
+  /**
+   * Waits up to `ms`, less when none of the programs' ids is in use any more. All of the app's programs, not only the ones
+   * asked to close: a helper that ends a little later must not be in the listing that follows. That listing decides; this
+   * only says when to make it.
+   */
+  private async sleepWhileAlive(programs: ProcInfo[], ms: number): Promise<void> {
+    const alive = this.tools.alive
+    if (!alive) return this.tools.sleep(ms)
+    for (let left = ms; left > 0 && programs.some((p) => alive(p.pid)); left -= CLOSE_POLL_MS) {
+      await this.tools.sleep(Math.min(CLOSE_POLL_MS, left))
+    }
   }
 
   /**

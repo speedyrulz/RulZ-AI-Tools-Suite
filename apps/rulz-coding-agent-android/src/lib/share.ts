@@ -80,6 +80,8 @@ export function checkShared(files: SharedPdf[], have: number): { accepted: Share
 
 /** Decodes base64 from native. */
 export function bytesOfBase64(b64: string): Uint8Array {
+  const own = Uint8Array as typeof Uint8Array & { fromBase64?: (s: string) => Uint8Array }
+  if (typeof own.fromBase64 === 'function') return own.fromBase64(b64)
   const bin = atob(b64)
   const out = new Uint8Array(bin.length)
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)

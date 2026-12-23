@@ -3,6 +3,7 @@ import { useEffect } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { GridResultCard } from '../components/grid/ResultCards'
 import { MergeCard, PromptsCard, SecondSettingCard, TemplateCard, ValuesCard } from '../components/grid/SetupCards'
+import { TwoGpuCard, TwoGpuStatus } from '../components/grid/TwoGpuCard'
 import { AddToQueueButton } from '../components/queue/AddToQueueButton'
 import { Button, Dialog, PageTitle, Tooltip } from '../components/ui'
 import { buildBlockState, estimateText, gridBlockReason, gridQueueReason } from '../lib/grid'
@@ -30,7 +31,14 @@ export function SweepPage() {
       seed: s.seed,
       seeds: s.seeds,
       grids: s.grids,
-      starting: s.starting
+      starting: s.starting,
+      twoGpus: s.twoGpus,
+      twoSecond: s.twoSecond,
+      twoCheck: s.twoCheck,
+      twoCheckedKey: s.twoCheckedKey,
+      twoCheckError: s.twoCheckError,
+      twoTicks: s.twoTicks,
+      twoState: s.twoState
     }))
   )
   const pending = useGrid((s) => s.pendingStart)
@@ -63,6 +71,7 @@ export function SweepPage() {
       <ValuesCard />
       <SecondSettingCard />
       <PromptsCard />
+      <TwoGpuCard />
       <div className="flex items-center gap-4">
         {reason ? (
           <Tooltip content={reason}>
@@ -76,6 +85,7 @@ export function SweepPage() {
         <AddToQueueButton reason={queueReason} onAdd={() => useGrid.getState().addToQueue()} />
         {reason && <span className="text-[13px] text-muted">{reason}</span>}
       </div>
+      <TwoGpuStatus />
       <GridResultCard />
       <Dialog
         open={pending !== null}

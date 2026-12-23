@@ -203,8 +203,13 @@ def query_gpus(timeout_seconds: float = 15.0) -> tuple[bool, str]:
     return True, text
 
 
-def port_in_use(host: str, port: int, timeout: float = 2.0) -> bool:
-    """Whether something accepts a connection on host:port (the bash script's /dev/tcp test)."""
+def port_in_use(host: str, port: int, timeout: float | None = None) -> bool:
+    """Whether something accepts a connection on host:port (the bash script's /dev/tcp test).
+
+    Windows tries a refused connection again for about 2 seconds, so a free port costs the whole timeout. This PC
+    itself answers at once, so there half a second is enough."""
+    if timeout is None:
+        timeout = 0.5 if host in ("127.0.0.1", "::1", "localhost") else 2.0
     try:
         with socket.create_connection((host, int(port)), timeout=timeout):
             return True

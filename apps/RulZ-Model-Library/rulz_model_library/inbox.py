@@ -784,7 +784,7 @@ def inbox_list(lib) -> list[dict]:
             folder = os.path.dirname(rec['path'])
             if folder not in listings:
                 listings[folder] = None
-                listings[folder] = fsops.folder_entries(folder)
+                listings[folder] = fsops.FolderIndex(folder)
             found, shared = fsops.side_files(rec['path'], listings[folder]) if listings[folder] is not None else ([], '')
             side = [os.path.basename(p) for p, _ in found]
         except fsops.OpError:
@@ -843,15 +843,19 @@ def _model_file(info: dict) -> dict:
     return next((f for f in info.get('files') or [] if f.get('model')), (info.get('files') or [{}])[0])
 
 
-def _ready_row(lib, key: str) -> tuple:
-    """(row, '') or (None, why not)."""
+def _ready_row(lib, key: str, look=None) -> tuple:
+    """(row, '') or (None, why not). look (a Look): one listing of the folder for a whole plan; without it the folder
+    is looked at now."""
     row = lib._index.get(key or '')
     if row is None or row['root_id'] != ROOT_ID:
         return None, 'That file is not in the Downloads inbox any more.'
     poller = lib._inbox_poller
     if poller is None or not poller.is_ready(row['path'], row['size'], row['mtime']):
         return None, 'It is not a finished download right now: wait until it has been unchanged for a minute.'
-    why = poller.fresh_problem(row['path'])  # the poll can be 30 s old: look again now
+    if look is not None and not look.done:
+        look.done, look.value = True, poller.look()
+    # the poll can be 30 s old: look again now (a listing that failed is tried again, and refuses when it fails again)
+    why = poller.fresh_problem(row['path'], look.value if look is not None else None)
     if why:
         return None, why
     return row, ''
@@ -901,6 +905,7 @@ def plan(lib, items) -> tuple:
     used: dict[str, int] = {}
     total = 0
     any_cross = False
+    look = Look()  # one for the plan; run_moves looks again right before each move
     for it in items:
         key, rid, folder = str(it.get('key') or ''), str(it.get('root_id') or ''), str(it.get('folder') or '')
         row = lib._index.get(key)
@@ -912,7 +917,7 @@ def plan(lib, items) -> tuple:
             if key in seen_keys:
                 raise ValueError('This file is listed twice.')
             seen_keys.add(key)
-            row, why = _ready_row(lib, key)
+            row, why = _ready_row(lib, key, look)
             if why:
                 raise ValueError(why)
             if not row['header_ok']:
@@ -927,7 +932,7 @@ def plan(lib, items) -> tuple:
             why = _dest_problem(lib, rid)
             if why:
                 raise ValueError(why)
-            info = lib._plan('move', key=key, root_id=rid, folder=folder)
+            info = lib._plan('move', key=key, root_id=rid, folder=folder, look=look)
             tnorm = (info['dest'].side, _norm(info['target']) if info['dest'].side == 'win' else info['target'])
             if tnorm in targets:
                 raise ValueError('Another file of this list goes to the same name in that folder.')

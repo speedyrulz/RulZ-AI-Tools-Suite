@@ -175,13 +175,14 @@ async function runChecks(): Promise<RequirementStatus[]> {
     }
     asked.then((ok) => ok || forget(), forget)
   }
-  const hasWinget = await wingetAvailable
+  // Not waited for here: the other checks run meanwhile. (Kept in a const: `forget` clears the variable.)
+  const winget = wingetAvailable
   const ids = Object.keys(DEFS) as RequirementId[]
   return Promise.all(
     ids.map(async (id) => {
       const def = DEFS[id]
       const r = await def.check().catch(() => ({ ok: false, detail: 'Check failed' }))
-      return { id, label: def.label, ...r, canInstall: hasWinget && !!def.winget, helpUrl: def.helpUrl }
+      return { id, label: def.label, ...r, canInstall: (await winget) && !!def.winget, helpUrl: def.helpUrl }
     })
   )
 }

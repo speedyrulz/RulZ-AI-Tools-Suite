@@ -22,6 +22,8 @@ LEFT_W, LEFT_W_NARROW, NARROW_BELOW, FOLDED_W = 380, 340, 1456, 56
 SIDE_W = 440
 SIDE_W_SETTINGS = 560  # its forms need more room than the other panels
 POLL_MS = 250
+CHECK_MS = 150   # during a run, a big selection is looked through for flagged captions at most this often
+CHECK_AT_ONCE = 500  # ...and one of this size or less right away
 VAST_POLLS = 12  # Activity reads the vast.ai runs again every so many polls (3 seconds)
 SIDES = ("activity", "tags", "log", "settings", "help")
 SIDE_TITLES = {"activity": "Activity", "tags": "Tags and words", "log": "Log", "settings": "Settings", "help": "Help"}
@@ -276,9 +278,15 @@ class NewFrame(QObject):
         self.poll = QTimer(self, interval=POLL_MS)
         self.poll.timeout.connect(self._poll)
         self.poll.start()
+        # Qt tells of every group of cards that leaves the selection by itself, thousands for one Remove or one filter:
+        # the bar is brought up to date once they are done
+        self.sel_timer = QTimer(self, singleShot=True, interval=0)
+        self.sel_timer.timeout.connect(self._selection_changed)
+        self.check_timer = QTimer(self, singleShot=True, interval=CHECK_MS)
+        self.check_timer.timeout.connect(self._show_checked)
         self.sel_model = w.grid.selectionModel()
-        self.sel_model.selectionChanged.connect(self._selection_changed)
-        w.proxy.modelReset.connect(self._selection_changed)
+        self.sel_model.selectionChanged.connect(self._selection_moved)
+        w.proxy.modelReset.connect(self._selection_moved)
         self._paint_icons()
         self._fit()
         self.stats_changed()
@@ -772,21 +780,28 @@ class NewFrame(QObject):
 
     def _show_checked(self):
         w = self.w
-        self.sel_buttons["checked"].setVisible(any(w.model.items[r].get("issues") for r in w._selected_rows()))
+        self.sel_buttons["checked"].setVisible(w.model.review > 0 and any(w.model.items[r].get("issues")
+                                                                          for r in w._selected_rows()))
 
     def _chip_from_filter(self, i):
         b = self.chips.button(i)
         if b is not None and not b.isChecked():
             b.setChecked(True)
 
-    def _selection_changed(self, *_):
+    def _selection_moved(self, *_):
+        if not self.sel_timer.isActive():
+            self.sel_timer.start()
+
+    def _selection_changed(self):
         w = self.w
-        n = len(w.grid.selectionModel().selectedIndexes())
+        n = sum(g.height() for g in w.grid.selectionModel().selection())
         self.sel_bar.setVisible(n > 0)
         self.sel_count.setText(f"{n:,} selected")
-        if n:
-            self._show_checked()
         busy = w.a_stop.isEnabled()
+        if n and (n <= CHECK_AT_ONCE or not busy):
+            self._show_checked()
+        elif n and not self.check_timer.isActive():  # each caption of a run may take its card out of the selection
+            self.check_timer.start()
         for key in ("caption", "clear", "remove"):
             self.sel_buttons[key].setEnabled(not busy)
 
@@ -863,12 +878,6 @@ class NewFrame(QObject):
                                   if runs else "No open Caption on vast.ai run.")
             self.act_vast_btn.setEnabled(bool(runs))
 
-    def retheme(self):
-        """Light or dark: the frame is made again (its icons are drawn in the theme's colours), keeping the side
-        panel that was open."""
-        self.w._side_after = self.side_name
-        QTimer.singleShot(0, lambda: self.w.frame is self and self.w._install_frame(True))
-
     def _paint_icons(self):
         c = dict(theme.colors())
         c["ACCENT_FG"] = style.colors(theme.current())["accent-fg"]
@@ -912,14 +921,15 @@ class NewFrame(QObject):
         if self.side_name == "settings" and not self.side.isHidden():  # edits not applied yet: see build()
             w._settings_draft = self.settings_form.result_settings()
             w._side_after = "settings"  # two rebuilds in a row: the panel, and with it the draft, is taken up again
-        self.poll.stop()
+        for t in (self.poll, self.sel_timer, self.check_timer):
+            t.stop()
         for a in w.all_actions():
             w.removeAction(a)
         QApplication.instance().removeEventFilter(self.keys)
         self.root.removeEventFilter(self)
         for sig, slot in ((w.filter_box.currentIndexChanged, self._chip_from_filter),
-                          (self.sel_model.selectionChanged, self._selection_changed),
-                          (w.proxy.modelReset, self._selection_changed),
+                          (self.sel_model.selectionChanged, self._selection_moved),
+                          (w.proxy.modelReset, self._selection_moved),
                           (w.statusBar().messageChanged, self._status)):
             try:
                 sig.disconnect(slot)

@@ -10,6 +10,10 @@ two people side by side with their skeletons, and a match can be dragged straigh
 
 ## Recent versions
 
+- **0.3.3**: faster, with the same scores. **Adding files**: picking thousands of files for a library no longer
+  freezes the window (0.04 instead of 11 seconds for 5,000 files on the test machine). **Pasting**: a pasted 12 MP
+  photo is ready 3 to 5 times faster. **Large libraries**: matching a new image or another person against 20,000
+  images takes about 30% less time, and its saved results are read about 25% faster.
 - **0.3.2**: less work and less memory, with the same scores. **Sliders**: moving a weight slider in a large library is
   several times faster (30 instead of 160 ms for 20,000 images on the test machine). **Memory**: images that fail in
   the engine no longer stay in memory during a long analysis, and the window lets go of old results, previews and
