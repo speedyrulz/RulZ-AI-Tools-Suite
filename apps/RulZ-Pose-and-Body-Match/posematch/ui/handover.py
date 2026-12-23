@@ -323,9 +323,14 @@ def _run_job(work: Callable[[], object], on_done: Callable[[object], None]) -> N
 
 
 def to_qimage(rgb: np.ndarray) -> QImage:
+    """A QImage with its own pixels. They are written straight into it, also from a flipped view."""
     h, w = rgb.shape[:2]
-    data = np.ascontiguousarray(rgb[:, :, :3], dtype=np.uint8)
-    return QImage(data.data, w, h, 3 * w, QImage.Format.Format_RGB888).copy()
+    image = QImage(w, h, QImage.Format.Format_RGB888)
+    if image.isNull():
+        raise MemoryError(f"no memory for a {w} x {h} picture")
+    lines = np.frombuffer(image.bits(), dtype=np.uint8).reshape(h, image.bytesPerLine())
+    lines[:, :3 * w].reshape(h, w, 3)[:] = rgb[:, :, :3]
+    return image
 
 
 def copy_image(path: str, *, flipped: bool, done: Callable[[bool, str], None] | None = None) -> None:
