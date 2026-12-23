@@ -395,11 +395,11 @@ class MainWindow(QMainWindow):
     def _rebuild_frame(self):
         """The new look's frame made again in the theme and page size set now. The old frame goes first: styling it once
         more on its way out was more than half of the wait. Never call this from a signal of the frame's own widgets."""
-        old, self.frame = self.frame, None
+        old, root = self.frame, self.frame.root
+        old.teardown()  # an open caption box is saved here, and a failed save shows a box: the frame is still there then
+        self.frame = None
         self.setUpdatesEnabled(False)
         try:
-            root = old.root
-            old.teardown()
             for gone in (old, root):  # deleted now, or the stylesheet below is worked out for them too
                 QCoreApplication.sendPostedEvents(gone, QEvent.DeferredDelete)
             theme.apply(QApplication.instance(), theme.current())
@@ -893,6 +893,8 @@ class MainWindow(QMainWindow):
         for lo, hi in _runs(shown):
             again.select(self.proxy.index(lo, 0), self.proxy.index(hi, 0))
         sm.select(again, QItemSelectionModel.Select)
+        # Qt holds the newest select() as one still being made, and the next Shift+click would take its place
+        sm.select(QItemSelection(), QItemSelectionModel.Select)
 
     def _filter_changed(self, i):
         mode = FILTERS[i][0]
