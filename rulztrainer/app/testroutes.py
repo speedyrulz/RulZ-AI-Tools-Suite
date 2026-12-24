@@ -27,10 +27,11 @@ from pathlib import Path
 
 from fastapi import Depends
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import Response
 
 from rulztrainer import hfzip, loratest
 
+from .answers import JSONResponse
 from . import actions, blindpairs
 from .blind import BlindError
 from .runs import FolderRun, contained

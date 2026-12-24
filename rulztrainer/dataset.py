@@ -14,6 +14,7 @@ from pathlib import Path
 import numpy as np
 import torch
 from PIL import Image, ImageOps
+from safetensors import SafetensorError
 from safetensors.torch import load_file
 
 from .archs import get_arch
@@ -1770,6 +1771,15 @@ class LoadedBatch(tuple):
         return result
 
 
+def _load_cached(path) -> dict:
+    """A cache file's tensors; one that is cut short or damaged is named, with what to do about it."""
+    try:
+        return load_file(str(path))
+    except SafetensorError as exc:
+        raise ValueError(f"The cache file {path} is damaged ({exc}): delete it and start the run again, or turn on "
+                         "recache") from exc
+
+
 def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random, small: bool = False):
     """Returns latents [B,128,h,w], embeds [B,S,4096], mask [B,S], regions (RegionBatch | None). A batch of video clips
     gives latents [B, C, T, h, w] and no regions (the face and region features read pictures).
@@ -1807,7 +1817,7 @@ def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random, small: b
         flipped = False
         if it.latent_flip_path and rng.random() < 0.5:
             path, flipped = it.latent_flip_path, True
-        cached = load_file(str(path))
+        cached = _load_cached(path)
         if getattr(it, "audio_only", False):  # a recording: its video side is zeros (the model sizes its rows by it)
             latents.append(torch.zeros(int(getattr(arch, "video_latent_channels", 24)), it.latent_frames,
                                        it.height // 16, it.width // 16))
@@ -1821,19 +1831,19 @@ def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random, small: b
                 raise ValueError(f"The small latent of {it.image} is not cached ({spath.name}): start the run again "
                                  "to cache it (high_noise_downscale)")
             else:
-                smalls.append(load_file(str(spath))["latent"])
+                smalls.append(_load_cached(spath)["latent"])
         if i2v:  # the start picture of the latent picked (a flipped latent has its flipped condition)
             cpath = condition_path(path)
             if not cpath.exists():
                 raise ValueError(f"The first-frame condition of {it.image} is not cached ({cpath.name}): start the run "
                                  "again to cache it")
-            conds.append(load_file(str(cpath))["condition"])
+            conds.append(_load_cached(cpath)["condition"])
         if feats:  # the real picture's features for the loss, of the latent picked (the flipped picture has its own)
             fpath = arch.feature_path(path)
             if not fpath.exists():
                 raise ValueError(f"The cached picture features of {it.image} are missing ({fpath.name}): start the run "
                                  "again to cache them")
-            conds.append(load_file(str(fpath))["features"])
+            conds.append(_load_cached(fpath)["features"])
         if getattr(it, "audio_only", False):
             if "audio" not in cached:
                 raise ValueError(f"The cached sound of {it.image} holds no audio: recache (recache: true)")
@@ -1844,10 +1854,10 @@ def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random, small: b
             if not it.audio_path.exists():
                 raise ValueError(f"The cached sound of {it.image} is missing ({it.audio_path.name}): start the run "
                                  "again to cache it")
-            rows_a = load_file(str(it.audio_path))["audio"]
+            rows_a = _load_cached(it.audio_path)["audio"]
             audio.append(arch.flip_audio(rows_a) if flipped else rows_a)
         elif getattr(it, "has_audio", False):  # the sound is the same either way: kept in the plain file
-            stored = cached if not flipped else load_file(str(it.latent_path))
+            stored = cached if not flipped else _load_cached(it.latent_path)
             if "audio" not in stored:
                 raise ValueError(f"The cached latents of {it.image} hold no audio: recache (recache: true)")
             audio.append(stored["audio"])
@@ -1859,7 +1869,7 @@ def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random, small: b
         alts = getattr(it, "alt_text_paths", None)
         if alts and not drop:  # caption_lines: one of the picture's lines, drawn from the run's generator
             tp = rng.choice([it.text_path, *alts])
-        rows.append(load_file(str(tp))["embeds"])
+        rows.append(_load_cached(tp)["embeds"])
         paths.append(tp)
         if want_regions:
             rm = load_region_map(it.region_path) if it.region_path is not None else None
@@ -1873,7 +1883,7 @@ def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random, small: b
     if want_regions:
         regions = RegionBatch(torch.stack([m.weight for m in maps]), torch.stack([m.prior for m in maps]), maps,
                               [str(p) for p in paths])
-    refs = torch.stack([load_file(str(it.ref_latent_path))["latent"] for it in batch]) if batch[0].ref else None
+    refs = torch.stack([_load_cached(it.ref_latent_path)["latent"] for it in batch]) if batch[0].ref else None
     out = LoadedBatch((torch.stack(latents), embeds, mask, regions), refs, torch.stack(audio) if audio else None,
                       torch.stack(conds) if conds else None, audio_only=bool(batch) and all(only))
     out.loss_mask = batch_loss_mask(batch)

@@ -36,6 +36,7 @@ import hashlib
 import inspect
 import json
 import logging
+import math
 import os
 import queue as queue_module
 import re
@@ -315,7 +316,113 @@ def try_lock(path: Path):
 
 
 def number(value) -> float | None:
-    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    """A finite number as a float; None for anything else (text, a list, NaN, Infinity, an integer of hundreds of
+    digits)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        value = float(value)
+    except OverflowError:
+        return None
+    return value if math.isfinite(value) else None
+
+
+class Unreadable(ValueError):
+    """An instance's answer does not have the shape this file reads; its message is the reason."""
+
+
+ANSWER_DEPTH = 50  # lists and objects inside each other in an instance's answer
+RUN_KEY_MAX = 220  # characters: a run's file name, with what _write_json adds to it, has to fit in 255
+# the numbers and the other fields of a run (a job line, the running job, a status, a run's record) that readers rely on
+RUN_NUMBERS = ("step", "total", "loss", "avg_loss", "lr", "eta", "elapsed", "step_time", "probes_count", "best",
+               "best_step", "modified", "cost", "started", "first_seen", "ended")
+RUN_FIELDS = {"error": str, "stage": str, "last_probe": dict, "config": dict, "probes": list, "losses": list}
+
+
+def plain(value, depth: int = 0):
+    """What an instance sent, with None for a number JSON or a chart cannot carry: NaN, Infinity (Python's JSON reader
+    takes both), an integer over 64 bits."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, int):
+        return value if -2 ** 63 <= value < 2 ** 63 else None
+    if isinstance(value, (list, dict)):
+        if depth >= ANSWER_DEPTH:
+            raise Unreadable("its answer could not be read: it is nested too deeply")
+        if isinstance(value, list):
+            return [plain(v, depth + 1) for v in value]
+        return {k: plain(v, depth + 1) for k, v in value.items()}
+    return value
+
+
+def tidy_run(rec: dict) -> dict:
+    """The run without the numbers and fields of another type (changed in place). Records too: one written before the
+    instances' answers were checked can hold anything, and must not stop the whole list."""
+    for name in RUN_NUMBERS:
+        if rec.get(name) is not None and number(rec[name]) is None:
+            rec.pop(name)
+    for name, kind in RUN_FIELDS.items():
+        if rec.get(name) is not None and not isinstance(rec[name], kind):
+            rec.pop(name)
+    return rec
+
+
+def run_series(data: dict) -> tuple[list, list]:
+    """(losses, probes) of an instance's answer: the [step, value] points and the probe rows that can be drawn."""
+    losses, probes = data.get("losses"), data.get("probes")
+    return ([p for p in (losses if isinstance(losses, list) else [])
+             if isinstance(p, list) and len(p) == 2 and None not in (number(p[0]), number(p[1]))],
+            [p for p in (probes if isinstance(probes, list) else []) if isinstance(p, dict)])
+
+
+def read_snapshot(raw) -> dict:
+    """An instance's snapshot, checked once here so that nothing below has to. A single wrong number or text is left
+    out; Unreadable when a part has another shape than every agent sends."""
+    def wrong(name):
+        return Unreadable(f"its answer could not be read: `{name}` is not what RulZ AI Trainer sends")
+
+    def objects(name, holder, *keys):
+        for key in keys:
+            if holder.get(key) is not None and not isinstance(holder[key], dict):
+                raise wrong(name + key)
+
+    def rows(name, holder, *keys):
+        for key in keys:
+            value = holder.get(key)
+            if value is not None and not (isinstance(value, list) and all(isinstance(v, dict) for v in value)):
+                raise wrong(name + key)
+
+    if not isinstance(raw, dict):
+        raise Unreadable("its answer could not be read: it is not a JSON object")
+    snap = plain(raw)
+    objects("", snap, "job", "update", "queue", "series", "trainer", "watchdog", "autostop", "boot_timer",
+            "dataset_marks")
+    rows("", snap, "jobs", "gpus")
+    if snap.get("datasets") is not None and not isinstance(snap["datasets"], list):
+        raise wrong("datasets")
+    rows("queue.", snap.get("queue") or {}, "waiting", "recent")
+    objects("update.", snap.get("update") or {}, "from", "to")
+    objects("job.", snap.get("job") or {}, "last_probe")
+    for line in [*(snap.get("jobs") or []), *([snap["job"]] if snap.get("job") else [])]:
+        for key in ("job", "state"):
+            if line.get(key) is not None and not isinstance(line[key], str):
+                raise wrong(f"jobs.{key}")
+        if not isinstance(line.get("run_id"), (str, int, type(None))):
+            raise wrong("jobs.run_id")
+        tidy_run(line)
+    for gpu in snap.get("gpus") or []:
+        for key in ("temperature", "utilization", "memory_used_mb"):
+            if number(gpu.get(key)) is None:
+                gpu.pop(key, None)
+        if not isinstance(gpu.get("name"), str):
+            gpu.pop("name", None)
+    for key in ("disk_free_gb", "disk_total_gb", "booted", "now"):
+        if number(snap.get(key)) is None:
+            snap.pop(key, None)
+    series = snap.get("series")
+    if series:
+        series["losses"], series["probes"] = run_series(series)
+    return snap
 
 
 def metrics_of(snap: dict, dollars_per_hour=None) -> dict:
@@ -711,6 +818,7 @@ class Fleet:
         self.snaps_file = self.home / "snapshots.json"
         self.runs_dir = self.home / "runs"
         self._run_facts: dict[str, tuple] = {}  # run file name -> (its stamp, what runs() filters on); see _left_out
+        self._held_runs: set[str] = set()  # runs whose record could not be opened, said in the log (see _unseen_record)
         self.ticker = None  # the open lock file while this object does the looking
         self.remotes: dict[str, object] = {}
         self.lanes: dict[tuple[str, str], Lane] = {}
@@ -1068,7 +1176,15 @@ class Fleet:
         return out[-last:] if last > 0 else out
 
     def snapshots(self) -> dict:
-        return self._read_json(self.snaps_file, {}) or {}
+        """Each instance's last look. One kept before the answers were checked is checked here."""
+        kept = self._read_json(self.snaps_file, {})
+        out = {}
+        for iid, snap in (kept if isinstance(kept, dict) else {}).items():
+            try:
+                out[iid] = read_snapshot(snap)
+            except Unreadable as e:
+                out[iid] = {"ok": False, "error": str(e), "instance": int(iid) if iid.isdigit() else None}
+        return out
 
     # ---- runs (the history): one file per run
 
@@ -1076,7 +1192,36 @@ class Fleet:
         return self.runs_dir / f"{key}.json"
 
     def load_run(self, key: str) -> dict | None:
-        return self._read_json(self.run_path(key))
+        rec = self._read_json(self.run_path(key))
+        return tidy_run(rec) if isinstance(rec, dict) else None
+
+    def _unseen_record(self, key: str) -> tuple[dict | None, bool]:
+        """(record, held) of a run that runs() did not list. held: its file is there but cannot be opened just now (a
+        virus scan, a backup), so nothing may be written over it. A file that opens but is no record is copied aside."""
+        path = self.run_path(key)
+        try:
+            data = path.read_bytes()
+        except FileNotFoundError:
+            return None, False
+        except OSError as e:
+            if key not in self._held_runs:  # (said once per run)
+                self._held_runs.add(key)
+                LOG.warning("%s cannot be opened (%s): its run is left as it is until it can.", path, e)
+            return None, True
+        try:
+            rec = json.loads(data)
+        except (ValueError, RecursionError):
+            rec = None
+        if isinstance(rec, dict) and "key" in rec:
+            return tidy_run(rec), False
+        aside = path.with_name(f"{path.name}.corrupt-{time.strftime('%Y%m%d-%H%M%S')}")  # (runs() reads *.json only)
+        try:
+            aside.write_bytes(data)
+        except OSError as e:
+            LOG.warning("the damaged %s could not be copied to %s: %s", path, aside.name, e)
+            return None, True
+        LOG.warning("%s is damaged: it is kept as %s and a new record is made.", path, aside.name)
+        return None, False
 
     def save_run(self, rec: dict) -> None:
         self._write_json(self.run_path(rec["key"]), rec)
@@ -1117,6 +1262,7 @@ class Fleet:
             rec = self._read_json(path)
             if not isinstance(rec, dict) or "key" not in rec:
                 continue
+            tidy_run(rec)
             is_lost = bool(rec.get("lost_at")) and rec.get("lost_intended") == "running"
             if stamp:
                 self._run_facts[path.name] = (stamp, str(rec.get("instance")), rec.get("state"), is_lost)
@@ -1401,7 +1547,9 @@ class Fleet:
             if done.returncode != 0:
                 raise Refused((done.stderr or b"").decode("utf-8", "replace").strip()[-300:]
                               or f"ssh ended with {done.returncode}")
-            snap = dict(json.loads(done.stdout), ok=True)
+            snap = dict(read_snapshot(json.loads(done.stdout)), ok=True)
+        except (Unreadable, RecursionError) as e:  # it answers, so its route stays
+            snap = {"ok": False, "error": str(e) if isinstance(e, Unreadable) else "its answer could not be read"}
         except (remote.Unreachable, Refused, SystemExit, ValueError, OSError, subprocess.SubprocessError) as e:
             snap = {"ok": False, "error": str(e)[:300] or type(e).__name__}
             with self.guard:
@@ -1476,10 +1624,16 @@ class Fleet:
             if not job_name or job_name in (".", "..") or Path(job_name).name != job_name:
                 continue  # not a plain folder name: never a run of ours (its files would land outside its folder)
             key = run_key(iid, line)
-            if key in seen:
+            if key in seen or len(key) > RUN_KEY_MAX:
                 continue
             seen.add(key)
             rec, state = known.get(key), line.get("state") or "ended"
+            if rec is None:
+                rec, held = self._unseen_record(key)
+                if held:  # taken up at the next look: a new record here would drop its label, group and rules
+                    if state == "running":
+                        running_key = key
+                    continue
             before = json.dumps(rec, sort_keys=True, default=str) if rec else ""
             if rec is None:
                 # a finished run nobody saw running: there before this instance was first looked at (taken into the
@@ -1492,7 +1646,7 @@ class Fleet:
                     # history, not news (no events), but its files are fetched by the download rules like a closed run's
                     rec.update(final_pull=True, pull_fails=0)
                 if state == "running" or ours:
-                    rec["started"] = now - float(line.get("elapsed") or 0)
+                    rec["started"] = now - min(max(line.get("elapsed") or 0.0, 0.0), now)
                     rec.update((inst.get("pending") or {}).pop(line.get("job"), {}))
                     self.event(st, "run_started", instance=int(iid), job=rec["job"], run=key, group=rec.get("group"))
                 if state != "running" and ours:
@@ -2441,17 +2595,20 @@ class Fleet:
         if rec is None:
             return
         try:
-            data = self.remote_for(inst).agent_json("record", rec["job"])
+            sent = self.remote_for(inst).agent_json("record", rec["job"])
+            data = plain(sent)
+            if isinstance(sent, dict) and "config" in sent:
+                data["config"] = sent["config"]  # as it is: a setting may well be infinite (hull_clip)
         except (SystemExit, remote.Unreachable, ValueError, OSError, subprocess.SubprocessError):
             data = None
 
         def change(r):
             r["fill"] = False
-            if not data or (data.get("run_id") or r.get("run_id")) != r.get("run_id"):
+            if not isinstance(data, dict) or not data or (data.get("run_id") or r.get("run_id")) != r.get("run_id"):
                 return  # that job folder holds another run by now
-            status = data.get("status") or {}
-            r["config"] = data.get("config") or r.get("config") or {}
-            r["probes"], r["losses"] = data.get("probes") or [], data.get("losses") or []
+            status = tidy_run(data["status"]) if isinstance(data.get("status"), dict) else {}
+            r["config"] = tidy_run(data).get("config") or r.get("config") or {}
+            r["losses"], r["probes"] = run_series(data)
             for field in ("clock", "clock_racers", "clock_of"):
                 if field in data:
                     r[field] = data[field]
@@ -2459,7 +2616,7 @@ class Fleet:
                           "samples_count", "probes_count", "likeness", "stage"):
                 if status.get(field) is not None:
                     r[field] = status[field]
-            likeness = status.get("likeness") or {}
+            likeness = tidy_run(status["likeness"]) if isinstance(status.get("likeness"), dict) else {}
             for field in ("best", "best_step"):
                 if likeness.get(field) is not None:
                     r[field] = likeness[field]
@@ -3215,9 +3372,19 @@ class Fleet:
         with self.edit() as st:
             if act:
                 self.settle_uncertain(st, snaps)
-            for iid, snap in snaps.items():
-                if iid in st["instances"]:
+            for iid, snap in list(snaps.items()):
+                if iid not in st["instances"]:
+                    continue
+                before = copy.deepcopy(st["instances"][iid])
+                try:
                     self.observe(st, st["instances"][iid], snap)
+                except (AttributeError, TypeError, ValueError, LookupError, ArithmeticError) as e:
+                    # an answer read_snapshot let through: this look failed, and the other instances go on
+                    LOG.warning("instance %s: its answer could not be read: %r", iid, e)
+                    st["instances"][iid] = before
+                    snaps[iid] = {"ok": False, "error": f"its answer could not be read ({type(e).__name__})",
+                                  "instance": int(iid), "polled": snap.get("polled")}
+                    self.observe(st, before, snaps[iid])
             st["ticked"] = self.now()
             if act:
                 self.schedule(st, snaps)
@@ -3261,6 +3428,8 @@ class Fleet:
                 status = self.remote_for(inst).agent_json("job", rec["job"])
             except (SystemExit, remote.Unreachable, OSError, ValueError):
                 continue
+            if not isinstance(status, dict):
+                continue
             transient = False
             if (status.get("done") or status.get("error") or
                     not isinstance(status.get("step"), (int, float)) or
@@ -3274,6 +3443,8 @@ class Fleet:
                     note = str(e) or type(e).__name__
                     transient = isinstance(e, (SystemExit, remote.Unreachable, OSError, StateDamaged)) or (
                         isinstance(e, Refused) and isinstance(e.__cause__, (SystemExit, remote.Unreachable, OSError)))
+                except (AttributeError, TypeError, LookupError):  # (its list of training states)
+                    note = "The instance's answer could not be read."
             def mark(r):
                 if transient:
                     r["auto_continue_tries"] = r.get("auto_continue_tries", 0) + 1

@@ -97,6 +97,10 @@ It holds these shared pieces (used by both sides, so their names and behaviour a
   go to the helper (probes never carry the pictures).
 - MiniMax H3 Ref2VA sample clips on reference pictures (`sample_reference_images`, `RenderJob.ref_images` and the
   reference prompt cache in `text_path`) are never delegated either, for the same reason.
+- An image-to-video family (Wan 2.2 I2V-A14B) is never delegated, samples and probes alike: its start pictures are files
+  on the instance.
+- Samples of an edit run (`control_dir`, `RenderJob.text_path` / `context_path`) are never delegated: the control
+  pictures' caches are files on the instance. Its probes may still go to the helper.
 - Shadow round: the first probe round after the helper becomes ready is rendered on BOTH: the helper's copy is taken
   when in, the instance renders its own inline (training pauses as today); the instance's scores drive the decisions;
   the helper's pictures go to `remote_render/shadow/`, not the real out_paths.
@@ -154,6 +158,11 @@ It holds these shared pieces (used by both sides, so their names and behaviour a
     `text_cache_path(local_cfg, prompt)`, sample override if given).
   - Load failure / OOM -> not_ready with the reason (16 GB cards: no block swap in Renderer; do not add it). Then
     write ready.json.
+  - The settings come from the instance, so a network path in them (UNC, `//host/share`, `\\??\`) is never opened: the
+    run is `not_ready`. Free text (prompts, captions, trigger words) is not judged; the user's own `--models-dir` may be
+    a network folder.
+- A round whose jobs name files of their own (`start_image`, `end_image`, `ref_images`, `text_path`, `context_path`)
+  goes to `failed/` before anything is opened: on this PC those paths would be the user's own files.
 - Rounds: claim the oldest open round it may render (probes first; only kinds in its ready.json), fetch round.json
   + lora.safetensors, render with the round's `negative_kind` (Renderer.render currently hard-codes the probe
   negative; add a negative-kind argument), upload, done; on exception -> failed.

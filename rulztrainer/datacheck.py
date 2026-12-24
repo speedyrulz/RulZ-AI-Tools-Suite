@@ -621,9 +621,12 @@ def load_report(folder, exclude_dirs=None) -> dict | None:
         return None
     if not isinstance(data, dict) or data.get("version") != VERSION:
         return None
-    if not _names_inside(data, folder):  # a report naming files outside this dataset (a copied or crafted folder)
+    try:
+        if not _names_inside(data, folder):  # a report naming files outside this dataset (a copied or crafted folder)
+            return None
+        data["stale"] = is_stale(data, folder, exclude_dirs=exclude_dirs)
+    except (AttributeError, TypeError, KeyError, IndexError, ValueError):  # wrong types inside: a damaged report
         return None
-    data["stale"] = is_stale(data, folder, exclude_dirs=exclude_dirs)
     return data
 
 

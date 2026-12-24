@@ -8,10 +8,11 @@ from pathlib import Path
 
 from fastapi import Depends
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import Response
 
 from rulztrainer import clarity
 
+from .answers import JSONResponse
 from . import actions, runremove, runview, security, settings
 from .runs import Run
 from .security import ApiError, is_local_viewer, local_only
