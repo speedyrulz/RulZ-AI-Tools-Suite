@@ -1,13 +1,85 @@
-import { Images, Send, Trash2, X } from 'lucide-react'
+import type { LibraryItem } from '@shared/types'
+import { Images, Send, Tag, Trash2, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { DetailDialog } from '../components/gallery/Detail'
+import { DetailDialog, RatingStars } from '../components/gallery/Detail'
 import { Grid } from '../components/gallery/Grid'
 import { Toolbar } from '../components/gallery/Toolbar'
-import { Button, ConfirmDialog, EmptyState, Tooltip } from '../components/ui'
+import { Button, ConfirmDialog, EmptyState, Input, Select, Tooltip } from '../components/ui'
 import { api } from '../lib/api'
 import { guard } from '../lib/notify'
 import { useApp } from '../stores/app'
 import { useGallery } from '../stores/gallery'
+
+/** Stars and tags for every selected picture; the result is one line, however many there are. */
+// It has no store hooks of its own: it is only there with a selection, and SelectionBar's hooks must not depend on that.
+export function BulkEdit({
+  selected,
+  items,
+  tags,
+  busy,
+  rateMany,
+  tagMany
+}: {
+  selected: string[]
+  items: LibraryItem[]
+  tags: string[]
+  busy: boolean
+  rateMany: (ids: string[], rating: number) => Promise<void>
+  tagMany: (ids: string[], tag: string, mode: 'add' | 'remove') => Promise<void>
+}) {
+  const [text, setText] = useState('')
+  // The tags the selected pictures carry; every tag when some of them are not on the loaded list, or the list would lie.
+  const loaded = items.filter((i) => selected.includes(i.id))
+  const removable = loaded.length === selected.length ? [...new Set(loaded.flatMap((i) => i.tags))].sort() : tags
+  const add = (): void => {
+    const t = text.trim()
+    if (!t || busy) return
+    setText('')
+    void tagMany(selected, t, 'add')
+  }
+  return (
+    <fieldset disabled={busy} className="flex flex-wrap items-center gap-2">
+      <RatingStars label="Rate the selected pictures" value={0} onChange={(n) => void rateMany(selected, n)} />
+      <Button size="sm" variant="ghost" onClick={() => void rateMany(selected, 0)}>
+        Clear rating
+      </Button>
+      <Input
+        aria-label="Tag to add to the selected pictures"
+        placeholder="Tag"
+        list="studio-bulk-tags"
+        className="h-8 w-32"
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') add()
+        }}
+      />
+      <datalist id="studio-bulk-tags">
+        {tags.map((t) => (
+          <option key={t} value={t} />
+        ))}
+      </datalist>
+      <Button size="sm" disabled={!text.trim()} onClick={add}>
+        <Tag size={14} />
+        Add tag
+      </Button>
+      <Select
+        aria-label="Remove tag"
+        className="h-8 w-36"
+        value=""
+        disabled={removable.length === 0}
+        onChange={(e) => void tagMany(selected, e.target.value, 'remove')}
+      >
+        <option value="">Remove tag</option>
+        {removable.map((t) => (
+          <option key={t} value={t}>
+            {t}
+          </option>
+        ))}
+      </Select>
+    </fieldset>
+  )
+}
 
 function SelectionBar() {
   const selected = useGallery((s) => s.selected)
@@ -15,6 +87,10 @@ function SelectionBar() {
   const trash = useGallery((s) => s.trash)
   const targets = useApp((s) => s.targets)
   const items = useGallery((s) => s.items)
+  const tags = useGallery((s) => s.tags)
+  const busy = useGallery((s) => s.bulkBusy)
+  const rateMany = useGallery((s) => s.rateMany)
+  const tagMany = useGallery((s) => s.tagMany)
   const [confirm, setConfirm] = useState(false)
   // Every hook is called above: an early return before one changes the hook count when the first picture is selected.
   if (selected.length === 0) return null
@@ -25,6 +101,7 @@ function SelectionBar() {
   return (
     <div className="flex flex-wrap items-center gap-3 border-b border-border bg-panel-2 px-6 py-2">
       <span className="text-[13px] font-medium tabular-nums">{n} selected</span>
+      <BulkEdit selected={selected} items={items} tags={tags} busy={busy} rateMany={rateMany} tagMany={tagMany} />
       <Tooltip content={targets.imageTournament && !hasVideo ? 'Send the selected pictures' : disabledTip('Image Tournament')}>
         <span tabIndex={0}>
           <Button size="sm" disabled={hasVideo || !targets.imageTournament} onClick={() => void guard(() => api().handoff.imageTournament(selected))}>

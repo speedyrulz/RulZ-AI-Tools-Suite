@@ -172,8 +172,9 @@ interface Source {
 function base64Bytes(value: unknown, what: string): Buffer {
   if (typeof value !== 'string') throw new DocumentProblem(`${what} must be a base64 string.`)
   if (value.length > Math.ceil((MAX_DOCUMENT_BYTES * 4) / 3) + 1024) throw new DocumentProblem(`${what}: a document can be at most ${MAX_DOCUMENT_BYTES >> 20} MB.`)
-  // Buffer.from reads what it can and ignores the rest, so the text is checked first.
-  if (!/^[A-Za-z0-9+/\s]*={0,2}\s*$/.test(value)) throw new DocumentProblem(`${what} is not valid base64.`)
+  // Buffer.from reads what it can and ignores the rest, so the text is checked first. Whitespace may match in one place
+  // only: two overlapping runs of it make the check take minutes on a long run of spaces before a wrong character.
+  if (!/^[A-Za-z0-9+/\s]*(?:=\s*){0,2}$/.test(value)) throw new DocumentProblem(`${what} is not valid base64.`)
   return Buffer.from(value, 'base64')
 }
 

@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows.Media.Imaging;
@@ -22,6 +23,7 @@ namespace RulZ.ImageTournament
 
         const int OrientationTag = 0x0112;
         const int SmallestMip = 1024;
+        const int MaxTextChunk = 32 * 1024 * 1024; // a PNG text chunk with settings is not read beyond this
 
         readonly List<Bitmap> _mips = new List<Bitmap>();
         readonly List<Size> _sizes = new List<Size>();
@@ -36,6 +38,9 @@ namespace RulZ.ImageTournament
         public IList<Size> Sizes { get { return _sizes; } }
         public Size Size { get { return _sizes.Count > 0 ? _sizes[0] : Size.Empty; } }
         public string FileName { get { return System.IO.Path.GetFileName(Path); } }
+        public bool IsPngFile { get; private set; } // by its first bytes, whatever its name says
+        // What the image was made with, as the PNG's text says; null if it doesn't, or for another format.
+        public GenerationInfo Generation { get; private set; }
 
         public static bool IsImageFile(string path)
         {
@@ -67,6 +72,7 @@ namespace RulZ.ImageTournament
                     bmp = DecodeDirect(data) ?? DecodeGdi(data);
                     codec = bmp == null;
                     if (codec) bmp = DecodeWic(data);
+                    ReadGeneration(data, image); // from the bytes already in memory, after the pixels
                 }
                 // A codec may keep its decoded picture until its finalizer runs (WebP's does: 185 MB for 24 megapixels),
                 // and WPF offers no other way to let go of it. The managed heap is small, so this takes milliseconds.
@@ -83,11 +89,26 @@ namespace RulZ.ImageTournament
             {
                 image.Dispose();
                 image.Error = ex is NotSupportedException || ex is FileFormatException || ex is COMException
-                    ? "Unsupported or damaged image."
+                    ? (NeedsExtension(path)
+                        ? "Windows couldn't read this image. HEIC, HEIF and AVIF need an extension from the Microsoft Store. If it is installed, the file may be damaged."
+                        : "Unsupported or damaged image.")
                     : ex is OverflowException || ex is OutOfMemoryException ? "The image is too large to open."
                     : ex.Message;
             }
             return image;
+        }
+
+        // The formats Windows only opens with a codec extension the user installs.
+        static bool NeedsExtension(string path)
+        {
+            return new[] { ".heic", ".heif", ".avif" }.Contains(System.IO.Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
+        }
+
+        // GDI+ reports too little memory for the pixels as "Parameter is not valid."; the size itself is always valid here.
+        internal static Bitmap NewBitmap(int w, int h)
+        {
+            try { return new Bitmap(w, h, PixelFormat.Format32bppPArgb); }
+            catch (ArgumentException) { throw new OutOfMemoryException(); }
         }
 
         public void Dispose()
@@ -149,6 +170,66 @@ namespace RulZ.ImageTournament
             var head = new byte[8];
             data.Position = 0;
             return data.Read(head, 0, 8) == 8 && BigEndian(head, 0) == 0x89504E47 && BigEndian(head, 4) == 0x0D0A1A0A;
+        }
+
+        // The settings in a PNG's text. Only the two chunks GenerationInfo looks at are copied, behind a signature: the
+        // file itself can be huge. Nothing here may stop the image from opening.
+        static void ReadGeneration(Stream data, LoadedImage image)
+        {
+            try
+            {
+                if (!IsPng(data)) return;
+                image.IsPngFile = true;
+                var wanted = new List<KeyValuePair<long, int>>(); // where each chunk starts, and its whole size
+                bool prompt = false, parameters = false, tooLarge = false;
+                var head = new byte[8];
+                var key = new byte[11]; // "parameters" and the zero after it
+                long length = data.Length, total = 8;
+                for (long at = 8; at + 8 <= length && !(prompt && parameters); )
+                {
+                    data.Position = at;
+                    if (data.Read(head, 0, 8) != 8) break;
+                    uint size = BigEndian(head, 0), type = BigEndian(head, 4);
+                    if (size > length - at - 8 || type == 0x49454E44) break; // cut off, or IEND
+                    if (type == 0x74455874 || type == 0x7A545874 || type == 0x69545874) // tEXt, zTXt, iTXt
+                    {
+                        int n = data.Read(key, 0, (int)Math.Min(size, (uint)key.Length));
+                        int zero = Array.IndexOf(key, (byte)0, 0, n);
+                        string keyword = zero > 0 ? System.Text.Encoding.ASCII.GetString(key, 0, zero) : "";
+                        // Only the first block of each keyword counts.
+                        bool first = keyword == "prompt" && !prompt || keyword == "parameters" && !parameters;
+                        if (keyword == "prompt") prompt = true;
+                        else if (keyword == "parameters") parameters = true;
+                        if (first)
+                        {
+                            if (size > MaxTextChunk) tooLarge = true;
+                            else
+                            {
+                                int whole = (int)Math.Min(12L + size, length - at);
+                                wanted.Add(new KeyValuePair<long, int>(at, whole));
+                                total += 12L + size;
+                            }
+                        }
+                    }
+                    at += 12L + size;
+                }
+                if (wanted.Count > 0)
+                {
+                    var png = new byte[total];
+                    data.Position = 0;
+                    data.Read(png, 0, 8);
+                    int to = 8;
+                    foreach (var chunk in wanted)
+                    {
+                        data.Position = chunk.Key;
+                        data.Read(png, to, chunk.Value);
+                        to += chunk.Value;
+                    }
+                    image.Generation = GenerationInfo.Read(png);
+                }
+                if (image.Generation == null && tooLarge) image.Generation = new GenerationInfo { Problem = "too large to read" };
+            }
+            catch (Exception) { } // e.g. no memory for the text: the image simply has no settings
         }
 
         // True for a whole 8-bit RGB or RGBA PNG with nothing in it that could make GDI+ decode other pixels, or turn
@@ -263,7 +344,7 @@ namespace RulZ.ImageTournament
             int w = src.PixelWidth, h = src.PixelHeight;
             // GDI+ holds at most 2 GB in a bitmap and reports more as "Parameter is not valid."
             if ((long)w * h * 4 > int.MaxValue) throw new OverflowException();
-            var bmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+            var bmp = NewBitmap(w, h);
             try
             {
                 var bits = bmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
@@ -335,7 +416,7 @@ namespace RulZ.ImageTournament
         {
             if (src.Width < 2 || src.Height < 2 || src.PixelFormat != PixelFormat.Format32bppPArgb) return HalfGdi(src);
             int w = src.Width / 2, h = src.Height / 2;
-            var bmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+            var bmp = NewBitmap(w, h);
             try
             {
                 BitmapData s = null, d = null;
@@ -385,7 +466,7 @@ namespace RulZ.ImageTournament
         internal static Bitmap HalfGdi(Bitmap src)
         {
             int w = Math.Max(1, src.Width / 2), h = Math.Max(1, src.Height / 2);
-            var bmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+            var bmp = NewBitmap(w, h);
             try
             {
                 using (var g = Graphics.FromImage(bmp))

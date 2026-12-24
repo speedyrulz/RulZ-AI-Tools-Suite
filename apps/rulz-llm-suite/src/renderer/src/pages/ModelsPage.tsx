@@ -15,6 +15,7 @@ import { ColorDot, FilterSelect, LabelEditor, TagBadges } from '../components/mo
 import { ModeDefaultsEditor, type ModeScope } from '../components/models/ModeDefaultsEditor'
 import { Badge, Button, Dialog, DropdownMenu, IconButton, Input, type MenuItem } from '../components/ui'
 import { errorMessage, invoke, on } from '../lib/api'
+import { openFolder } from '../lib/openFolder'
 import { badgesFor, priceLine, priceShort } from '../lib/cloud'
 import { cn, formatBytes, formatTokens, relativeTime } from '../lib/format'
 import { activeFilterCount, filterOptions, matchesSearch, passesFilters, useModelFilters } from '../lib/modelFilters'
@@ -92,7 +93,7 @@ export function ModelsPage() {
               {localModels.length} models · {formatBytes(totalSize)}{models.length - cloudCount > localModels.length ? ` · ${models.length - cloudCount - localModels.length} on vast.ai` : ''}{cloudCount > 0 ? ` · ${cloudCount} at OpenRouter` : ''} · <span className="font-mono">{settings?.modelsDir}</span>
             </div>
           </div>
-          <Button size="sm" onClick={() => settings && void invoke('shell:openPath', settings.modelsDir)}>
+          <Button size="sm" onClick={() => settings && void openFolder(settings.modelsDir)}>
             <FolderOpen size={14} /> Open folder
           </Button>
           <Button

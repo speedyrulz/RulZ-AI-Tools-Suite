@@ -1,13 +1,16 @@
 import {
   Brush,
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clapperboard,
+  Columns2,
   Dices,
   ExternalLink,
   FlaskConical,
   FolderOpen,
+  ImageIcon,
   Images,
   Layers,
   LayoutGrid,
@@ -16,11 +19,12 @@ import {
   Star,
   StretchHorizontal,
   Trash2,
+  Undo2,
   Wand2,
   X
 } from 'lucide-react'
 import { extendProblem, isVideoTask } from '@shared/video'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api } from '../../lib/api'
 import { splitFile, cn, formatDateTime, formatSeconds, secondsBetween } from '../../lib/format'
 import { TAB_LABELS, canReseed, visibleTabs } from '../../lib/edit'
@@ -35,13 +39,16 @@ import { useGallery } from '../../stores/gallery'
 import { useTests } from '../../stores/tests'
 import { useVideo } from '../../stores/video'
 import { useWorkflows } from '../../stores/workflows'
-import { Badge, Button, ConfirmDialog, Dialog, Input, Spinner, Tooltip } from '../ui'
+import { Badge, Button, Checkbox, ConfirmDialog, Dialog, Input, Spinner, Tooltip } from '../ui'
 import { WorkflowSettingsRows } from '../workflows/ChangedValues'
+import { Compare } from './Compare'
+import { DETAIL_KEYS_HINT, handleDetailKey } from './keys'
+import { NO_ORIGINAL, useOriginal, type Original } from './original'
 import type { LibraryItem } from '@shared/types'
 
-export function RatingStars({ value, onChange }: { value: number; onChange: (n: number) => void }) {
+export function RatingStars({ value, onChange, label = 'Rating' }: { value: number; onChange: (n: number) => void; label?: string }) {
   return (
-    <div role="radiogroup" aria-label="Rating" className="flex items-center gap-0.5">
+    <div role="radiogroup" aria-label={label} className="flex items-center gap-0.5">
       {[1, 2, 3, 4, 5].map((n) => (
         <button
           key={n}
@@ -241,10 +248,10 @@ export function Actions({ item, onClose }: { item: LibraryItem; onClose: () => v
   const extendable = isVideo && !byWorkflow && canExtend && isVideoTask(recipes.find((r) => r.id === item.settings.recipeId)?.task)
   const extendBlocked = extendable && item.video ? extendProblem(item.video.frames) : null
   const [editOpen, setEditOpen] = useState(false)
-  const [confirm, setConfirm] = useState(false)
   const [busy, setBusy] = useState(false)
   const inFlight = useRef(false)
-  const trash = useGallery((s) => s.trash)
+  const requestDelete = useGallery((s) => s.requestDelete)
+  const showBatch = useGallery((s) => s.showBatch)
   // One batch per click: both buttons are off while a request runs, so a double-click cannot queue two.
   // A clip's "same with a new seed" moves to the Video page: the picture closes, or it would open again on the next visit.
   const run = (fn: () => Promise<boolean>, closeAfter: boolean): Promise<void> => runOnce(inFlight, setBusy, fn, closeAfter ? onClose : undefined)
@@ -386,37 +393,142 @@ export function Actions({ item, onClose }: { item: LibraryItem; onClose: () => v
           <FolderOpen size={16} />
           Show in folder
         </Button>
-        <Button variant="danger" onClick={() => setConfirm(true)}>
+        {!isGrid && item.batchId && (
+          <Button onClick={() => showBatch(item.batchId)}>
+            <Layers size={16} />
+            Show batch
+          </Button>
+        )}
+        <Button
+          variant="danger"
+          // The button stays while the next picture opens: a held Enter must not recycle one after the other.
+          onKeyDown={(e) => {
+            if (e.repeat) e.preventDefault()
+          }}
+          onClick={() => void requestDelete(item.id)}
+        >
           <Trash2 size={16} />
           Move to Recycle Bin
         </Button>
       </div>
-      <ConfirmDialog
-        open={confirm}
-        onOpenChange={setConfirm}
-        title="Move to Recycle Bin"
-        confirmLabel="Move to Recycle Bin"
-        danger
-        onConfirm={async () => {
-          await trash([item.id])
-        }}
-      >
-        The {item.kind === 'video' ? 'clip' : 'picture'} and its settings file go to the Recycle Bin. You can restore them from there.
-      </ConfirmDialog>
     </div>
   )
 }
 
-/** Whether Previous and Next can do anything: the picture must be in the loaded list, and not at that end of it. */
-export function stepAvailable(items: ReadonlyArray<{ id: string }>, detailId: string | null): { prev: boolean; next: boolean } {
+/** The question before the first delete from the detail view; it can be told not to come back in this window. */
+function DeleteConfirm({ item }: { item: LibraryItem | null }) {
+  const id = useGallery((s) => s.confirmDelete)
+  const answer = useGallery((s) => s.answerDelete)
+  const cancel = useGallery((s) => s.cancelDelete)
+  const [dontAsk, setDontAsk] = useState(false)
+  return (
+    <ConfirmDialog
+      open={id !== null}
+      onOpenChange={(open) => {
+        if (!open) cancel()
+      }}
+      title="Move to Recycle Bin"
+      confirmLabel="Move to Recycle Bin"
+      danger
+      onConfirm={async () => {
+        if (id) await answer(id, dontAsk)
+      }}
+    >
+      <div className="space-y-3">
+        <p>The {item?.kind === 'video' ? 'clip' : 'picture'} and its settings file go to the Recycle Bin. You can restore them from there.</p>
+        <Checkbox checked={dontAsk} onChange={setDontAsk}>
+          Do not ask again while this window is open
+        </Checkbox>
+      </div>
+    </ConfirmDialog>
+  )
+}
+
+/** Show original and Compare, for a picture made from another one. */
+export function OriginalButtons({ original, comparing, onCompare }: { original: Original; comparing: boolean; onCompare: () => void }) {
+  const openOriginal = useGallery((s) => s.openOriginal)
+  const gone = original.before === null
+  const sourceId = original.sourceId
+  return (
+    <div className="space-y-1">
+      <div className="flex flex-wrap gap-2">
+        {(sourceId || gone) && (
+          <Button size="sm" disabled={!sourceId} onClick={() => sourceId && void openOriginal(sourceId)}>
+            <ImageIcon size={14} />
+            Show original
+          </Button>
+        )}
+        <Button size="sm" disabled={gone} aria-pressed={comparing} onClick={onCompare}>
+          <Columns2 size={14} />
+          {comparing ? 'Close compare' : 'Compare'}
+        </Button>
+      </div>
+      {gone && <p className="text-xs text-faint">{NO_ORIGINAL}</p>}
+    </div>
+  )
+}
+
+/** The left column. Keyed by picture, so leaving a picture closes its comparison. */
+function Media({ item }: { item: LibraryItem }) {
+  const original = useOriginal(item)
+  const [comparing, setComparing] = useState(false)
+  const url = api().library.mediaUrl(item.id)
+  return (
+    <div className="min-w-0 space-y-3">
+      {comparing && original?.before ? (
+        <Compare before={original.before} after={url} width={item.width} height={item.height} />
+      ) : (
+        <div className="flex max-h-[70vh] items-center justify-center overflow-hidden rounded-xl border border-border bg-media">
+          {item.kind === 'video' ? (
+            <video src={url} controls className="max-h-[70vh] w-full object-contain" aria-label="The clip" />
+          ) : (
+            <img src={url} alt={String(item.settings.values.prompt ?? 'Picture')} className="max-h-[70vh] w-full object-contain" />
+          )}
+        </div>
+      )}
+      {original && <OriginalButtons original={original} comparing={comparing} onCompare={() => setComparing((c) => !c)} />}
+    </div>
+  )
+}
+
+/** Puts the open picture into the Gallery's selection, and shows that it is in it. */
+export function MarkButton({ id }: { id: string }) {
+  const marked = useGallery((s) => s.selected.includes(id))
+  const toggle = useGallery((s) => s.toggleSelected)
+  return (
+    <Button size="sm" aria-pressed={marked} className={cn(marked && 'border-accent text-accent-text')} onClick={() => toggle(id)}>
+      {marked && <Check size={14} />}
+      {marked ? 'Marked' : 'Mark'}
+    </Button>
+  )
+}
+
+/** The culling keys, while the detail view is the window on top. */
+function useDetailKeys(open: boolean): void {
+  useEffect(() => {
+    if (!open) return
+    const onKey = (e: KeyboardEvent): void =>
+      handleDetailKey(e, useGallery.getState(), document.querySelectorAll('[role="dialog"]').length)
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [open])
+}
+
+/** Whether Previous and Next can do anything: the picture must be in the loaded list and not at that end of it. At the
+ *  end of what is loaded, Next still works while there are more pictures (`total`) to read. */
+export function stepAvailable(items: ReadonlyArray<{ id: string }>, detailId: string | null, total = items.length): { prev: boolean; next: boolean } {
   const i = items.findIndex((x) => x.id === detailId)
-  return { prev: i > 0, next: i >= 0 && i < items.length - 1 }
+  return { prev: i > 0, next: i >= 0 && (i < items.length - 1 || items.length < total) }
 }
 
 export function DetailDialog() {
   const detailId = useGallery((s) => s.detailId)
   const items = useGallery((s) => s.items)
-  const can = stepAvailable(items, detailId)
+  const total = useGallery((s) => s.total)
+  const can = stepAvailable(items, detailId, total)
+  useDetailKeys(detailId !== null)
+  const backTo = useGallery((s) => s.backTo)
+  const openDetail = useGallery((s) => s.openDetail)
   const item = useGallery((s) => s.detail)
   const close = useGallery((s) => s.closeDetail)
   const step = useGallery((s) => s.step)
@@ -432,11 +544,18 @@ export function DetailDialog() {
       title={item ? item.recipeLabel : 'Picture'}
       footer={
         <>
-          <Button disabled={!can.prev} onClick={() => step(-1)}>
+          <span className="mr-auto self-center text-xs text-faint">{DETAIL_KEYS_HINT}</span>
+          {backTo && (
+            <Button onClick={() => void openDetail(backTo)}>
+              <Undo2 size={16} />
+              Back to the result
+            </Button>
+          )}
+          <Button disabled={!can.prev} onClick={() => void step(-1)}>
             <ChevronLeft size={16} />
             Previous
           </Button>
-          <Button disabled={!can.next} onClick={() => step(1)}>
+          <Button disabled={!can.next} onClick={() => void step(1)}>
             Next
             <ChevronRight size={16} />
           </Button>
@@ -449,15 +568,12 @@ export function DetailDialog() {
         </div>
       ) : (
         <div className="grid gap-6 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
-          <div className="flex max-h-[70vh] items-center justify-center overflow-hidden rounded-xl border border-border bg-media">
-            {item.kind === 'video' ? (
-              <video key={item.id} src={api().library.mediaUrl(item.id)} controls className="max-h-[70vh] w-full object-contain" aria-label="The clip" />
-            ) : (
-              <img src={api().library.mediaUrl(item.id)} alt={String(item.settings.values.prompt ?? 'Picture')} className="max-h-[70vh] w-full object-contain" />
-            )}
-          </div>
+          <Media key={item.id} item={item} />
           <div className="min-w-0 space-y-5">
-            <RatingStars value={item.rating} onChange={(n) => void setRating(item.id, n)} />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <RatingStars value={item.rating} onChange={(n) => void setRating(item.id, n)} />
+              <MarkButton id={item.id} />
+            </div>
             {item.kind === 'grid' && <GridInfo item={item} />}
             <TagEditor item={item} />
             <Actions item={item} onClose={close} />
@@ -465,6 +581,7 @@ export function DetailDialog() {
           </div>
         </div>
       )}
+      <DeleteConfirm item={item} />
     </Dialog>
   )
 }

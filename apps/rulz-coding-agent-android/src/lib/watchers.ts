@@ -5,7 +5,7 @@ import type { Computer } from './computers'
 import type { Observation } from './notifier'
 import { checkPress, type NotificationPress, type PressCheck } from './notificationAnswer'
 import { runningTask, samePath } from './projectState'
-import { RemoteLink, type LinkState } from './remote'
+import { RemoteLink, UnconfirmedError, type LinkState } from './remote'
 
 // Several computers at once. The computer on screen keeps the app's one connection (`link` in remote.ts) and
 // its stores; every other saved computer gets a watcher: its own connection (same handshake, backoff and
@@ -45,10 +45,11 @@ export interface WatcherHooks {
 }
 
 /**
- * How sending an answer went: `unknown` when the app itself closed the connection after the answer went out
- * (the owner chose that computer, or forgot it): the computer may have taken it.
+ * How sending an answer went: `unknown` when it went out but wasn't confirmed: the app itself closed the connection
+ * (the owner chose that computer, or forgot it), or with `dropped`, the connection was lost or the computer took
+ * too long. The computer may have taken it.
  */
-export type AnswerResult = { status: 'sent' } | { status: 'failed'; message: string } | { status: 'unknown' }
+export type AnswerResult = { status: 'sent' } | { status: 'failed'; message: string } | { status: 'unknown'; dropped?: boolean }
 
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 
@@ -162,6 +163,8 @@ export class Watcher {
         this.update({ prompt })
         this.observeEvent()
       }
+      // Lost on the way: the computer's next state tells whether the question is still open.
+      if (e instanceof UnconfirmedError) return { status: 'unknown', dropped: true }
       return { status: 'failed', message: message(e) }
     }
   }

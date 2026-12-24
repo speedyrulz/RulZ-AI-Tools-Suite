@@ -54,6 +54,8 @@ export interface GuidedForm {
   /** Overview: title and point of view (project.json); style: point of view follows the field. */
   project: ProjectFields
   projectBefore: ProjectFields
+  /** Style: the file has the new point of view, but the project did not take it yet: the next Save sends it again. */
+  povUnsaved?: boolean
   /** Overview: story length and planning style (guided.json). Null when the story is not known. */
   setup: SetupFields | null
   setupBefore: SetupFields | null
@@ -167,11 +169,17 @@ export function rebaseSetup(form: GuidedForm, story: GuidedStory): GuidedForm {
   return { ...(dropText ? rest : form), rev: story.rev, setupBefore: fresh, setup: merged as unknown as SetupFields }
 }
 
-/** The point of view the project gets from the writing style form (its "Point of view and tense" field). */
+/** The longest point of view the computer takes for the project; it refuses the whole save above it. */
+export const MAX_PROJECT_POV = 500
+
+/**
+ * The point of view the project gets from the writing style form (its "Point of view and tense" field). Only when the
+ * author changed the field (or the project did not take the change yet): the project's own may have been changed since in the overview, and is not put back.
+ */
 export function styleProjectPov(form: GuidedForm): string | null {
-  if (form.template !== 'style') return null
+  if (form.template !== 'style' || (!form.povUnsaved && same(form.values.pov ?? '', form.before.pov ?? ''))) return null
   const pov = (form.values.pov ?? '').trim()
-  return pov !== '' && !/[\r\n]/.test(pov) ? pov : null
+  return pov !== '' && pov.length <= MAX_PROJECT_POV && !/[\r\n]/.test(pov) ? pov : null
 }
 
 /** Whether the setup the form holds differs from the one it was based on (typed size text that is not a number counts). */
@@ -216,6 +224,9 @@ export function saveRefusal(form: GuidedForm): string | null {
   if (form.template === 'overview' && form.project.title.trim() === '') return 'Give the story a title first.'
   if (form.template !== 'overview' && form.template !== 'style' && form.name.trim() === '') return 'Give it a name first.'
   if (form.project.povTense.includes('\n')) return 'The point of view and tense must be one line.'
+  if (form.template === 'overview' && form.project.povTense !== form.projectBefore.povTense && form.project.povTense.length > MAX_PROJECT_POV) {
+    return `The point of view and tense can be up to ${MAX_PROJECT_POV} characters.`
+  }
   return sizeRefusal(form)
 }
 
@@ -352,8 +363,19 @@ export function endingValue(choice: GuidedEndingChoice | null, text: string): st
   return text ? `${joinEnding(choice, '')}\n${text}` : joinEnding(choice, '')
 }
 
+/** The values without the "How it ends" choice, which is kept as a line in the ending: a choice alone is no text. */
+function withoutChoice(template: GuidedTemplateId, values: GuidedValues): GuidedValues {
+  return template === 'overview' && values.ending ? { ...values, ending: splitEnding(values.ending).text } : values
+}
+
+/** A suggested ending under the choice the author made (a choice line the model wrote is dropped). */
+export function endingSuggestion(current: string, suggested: string): string {
+  return endingValue(splitEnding(current).choice, splitEnding(suggested).text)
+}
+
 /** The ids of the template's fields that have no text yet (Fill and Interview work on these). */
-export function emptyFieldIds(template: GuidedTemplateId, values: GuidedValues): string[] {
+export function emptyFieldIds(template: GuidedTemplateId, all: GuidedValues): string[] {
+  const values = withoutChoice(template, all)
   return GUIDED_TEMPLATES[template].fields.filter((f) => cleanValue(values[f.id] ?? '') === '').map((f) => f.id)
 }
 
@@ -369,8 +391,8 @@ export function buildAssistRequest(
     folder,
     kind,
     template: form.template,
-    values: form.values,
-    before: form.before,
+    values: withoutChoice(form.template, form.values),
+    before: withoutChoice(form.template, form.before),
     ...(form.template !== 'overview' && form.template !== 'style' && form.name.trim() ? { name: form.name.trim() } : {}),
     entryId,
     extra: form.extra,
@@ -381,11 +403,12 @@ export function buildAssistRequest(
 /** The suggestions of a finished job as field values (fill, interviewFill, describeStyle). */
 export function suggestedValues(values: GuidedValues, form: GuidedForm, overwrite: boolean): GuidedValues {
   const out: GuidedValues = {}
+  const has = withoutChoice(form.template, form.values)
   for (const f of GUIDED_TEMPLATES[form.template].fields) {
-    const v = values[f.id]
+    const v = withoutChoice(form.template, values)[f.id]
     if (typeof v !== 'string' || v.trim() === '') continue
-    if (!overwrite && cleanValue(form.values[f.id] ?? '') !== '') continue
-    out[f.id] = v
+    if (!overwrite && cleanValue(has[f.id] ?? '') !== '') continue
+    out[f.id] = form.template === 'overview' && f.id === 'ending' ? endingSuggestion(form.values.ending ?? '', v) : v
   }
   return out
 }

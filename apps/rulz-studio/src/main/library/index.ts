@@ -2,7 +2,8 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { mkdir, readdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { LibraryItem, LibraryPage, LibraryQuery, PromptPattern, StudioSettings, TestRun, VideoInfo } from '@shared/types'
+import type { GalleryQuery } from '@shared/gallery'
+import type { LibraryItem, LibraryPage, PromptPattern, StudioSettings, TestRun, VideoInfo } from '@shared/types'
 import { EXTEND_MAX_TOTAL_FRAMES, VIDEO_FPS } from '@shared/video'
 import { WORKFLOW_RECIPE_ID } from '@shared/workflows'
 import type { Library, NewResult } from '../contracts'
@@ -613,7 +614,7 @@ export function createLibrary(opts: LibraryOptions): Library {
     },
     has: (jobId: string, outputIndex?: number) =>
       outputIndex === undefined ? index.hasJob(jobId) : index.get(`${jobId}-${outputIndex}`) !== null,
-    query: (q: LibraryQuery, o): LibraryPage => index.query(q, o),
+    query: (q: GalleryQuery, o): LibraryPage => index.query(q, o),
     get: (id) => index.get(id),
     setRating(id, rating) {
       if (!Number.isInteger(rating) || rating < 0 || rating > 5) {
