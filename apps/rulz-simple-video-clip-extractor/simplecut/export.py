@@ -272,11 +272,15 @@ def can_hide_frame(out_path: str) -> bool:
 
 def seek_keyframe(info: VideoInfo, start: float) -> float:
     """Output time 0 of a re-encode: the keyframe at or before the clip start. The output -ss trims
-    from there to the start exactly."""
+    from there to the start exactly.
+
+    In an MP4 or MOV whose edit list hides the frames before its start (trimmed on a phone, or a lossless cut) the
+    keyframe can be one of those. ffmpeg drops them and counts from the first frame that is shown, so that is
+    output time 0: counted from the keyframe, the clip would begin that much late."""
     k = info.keyframe_at(start)
     if k is None:
         k = info.prev_keyframe(start)
-    if k is None:
+    if k is None or "mov" in info.container.split(",") and k < info.start_time - info.frame_duration / 2:
         k = info.start_time
     return min(k, start)
 
