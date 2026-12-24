@@ -27,6 +27,7 @@ import { anyJobRunning, useJobs } from './stores/jobs'
 import { useLink } from './stores/link'
 import { useOffline } from './stores/offline'
 import { listenForProjectChanges, useProject } from './stores/project'
+import { useResultPicks } from './stores/resultPicks'
 import { useResume } from './stores/resume'
 import { useUi } from './stores/ui'
 
@@ -46,6 +47,7 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
   void useChapterCheck.getState().init()
   void useOffline.getState().init()
   void useResume.getState().ready()
+  void useResultPicks.getState().ready()
   initDraftSync()
   listenForProjectChanges()
   listenForFileChanges()
@@ -78,6 +80,7 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
     if (!now) {
       void keepDraftsNow()
       void useResume.getState().flush()
+      void useResultPicks.getState().flush()
     }
   }
   if (isNative) void CapacitorApp.addListener('appStateChange', ({ isActive }) => setActive(isActive))
