@@ -47,7 +47,7 @@ When the running app stops with an error, or prints one while it runs, **Fix thi
 
 ## Check my app
 
-*New in 0.28.0.* **Check my app** makes the agent run your app, try it out and tell you in plain words what works and what is broken. It changes no files: the agent isn't even given the tools that write or delete files.
+*New in 0.28.0.* **Check my app** makes the agent run your app, try it out and tell you in plain words what works and what is broken. It changes no files: the agent isn't even given the tools that write or delete files, nor (since 0.35.0) your tool servers. Edit its request to say what it should look at, and it stays a check.
 
 <details>
 <summary>More details</summary>

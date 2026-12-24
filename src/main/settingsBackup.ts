@@ -273,11 +273,14 @@ interface OpenedFile {
   launcher: string | null
   apps: OpenedApp[]
   installs: BackupInstall[]
+  unknownInstalls: string[]
 }
 
 // ---------- The list of installed apps ----------
 
 const MAX_INSTALLS = 200
+/** The form of an app's id. What has another one is not even named. */
+const APP_ID = /^[a-z0-9][a-z0-9-]{0,59}$/i
 /** A release tag or a commit. Neither a folder nor a web address can be spelled with these characters. */
 const INSTALL_VERSION = /^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$/
 /** A release as the launcher labels it: "v1.0.0", "v1.0.0 + 3 commits". */
@@ -325,6 +328,16 @@ function readInstalls(list: unknown, catalog: readonly CatalogApp[]): BackupInst
   return out
 }
 
+/** The ids of the list that are no app of this launcher, to be named. */
+function unknownInstalls(list: unknown, catalog: readonly CatalogApp[]): string[] {
+  const out = new Set<string>()
+  for (const entry of Array.isArray(list) ? list.slice(0, MAX_INSTALLS) : []) {
+    const id = member(entry, 'id')
+    if (typeof id === 'string' && APP_ID.test(id) && !catalog.some((a) => a.id === id)) out.add(shownName(id))
+  }
+  return [...out]
+}
+
 /** What an install record says about an app that may travel: never a folder, program, argument, date or shortcut file. */
 function noteInstall(app: CatalogApp, info: InstalledInfo): BackupInstall | null {
   // A setup that did not finish has not added its shortcuts and parts yet: what Repair will add is what was asked for.
@@ -368,7 +381,7 @@ export function readBackupText(text: string, catalog: readonly CatalogApp[] = CA
   }
   const created = member(data, 'createdAt')
   const time = typeof created === 'string' && created.length <= 40 ? Date.parse(created) : NaN
-  return { createdAt: Number.isNaN(time) ? null : new Date(time).toISOString(), launcher: text_(member(data, 'launcher'), 40), apps, installs: readInstalls(member(data, 'installs'), catalog) }
+  return { createdAt: Number.isNaN(time) ? null : new Date(time).toISOString(), launcher: text_(member(data, 'launcher'), 40), apps, installs: readInstalls(member(data, 'installs'), catalog), unknownInstalls: unknownInstalls(member(data, 'installs'), catalog) }
 }
 
 // ---------- The undo record ----------
@@ -512,6 +525,8 @@ interface AppPlan {
   closed: string[]
   /** Why nothing of the app can be restored. */
   blocked: string | null
+  /** ...and starting it once would help: a store it has not made yet. */
+  neverStarted: boolean
 }
 
 type RunState = 'stopped' | 'running' | 'cantTell'
@@ -522,11 +537,16 @@ interface RunAsk {
   row: { state: RestoreState; reason: string | null }
 }
 
-interface Opened {
-  confirmId: string
-  expires: number
+/** A file that was read, kept so that a new preview of it can be made. */
+interface Kept {
+  backupId: string
   fileName: string
   file: OpenedFile
+}
+
+interface Opened extends Kept {
+  confirmId: string
+  expires: number
   /** The rows of the last preview: id -> what was there, the label and the app. */
   offered: Map<string, { now: string | null; label: string; appId: string }>
 }
@@ -632,6 +652,7 @@ function entryName(coll: CollectionSpec, entry: unknown, secrets: OpenStore['sec
 export class SettingsBackup {
   private readonly salt = randomUUID()
   private opened: Opened | null = null
+  private kept: Kept | null = null
   private readonly undoIds = new Map<string, { expires: number; record: string }>()
   private chain: Promise<unknown> = Promise.resolve()
 
@@ -929,12 +950,44 @@ export class SettingsBackup {
         const text = decodeText(live.bytes)
         const file = text === null ? 'This file is damaged or is not a settings backup.' : readBackupText(text, this.d.catalog)
         if (typeof file === 'string') return no(file)
-        const opened: Opened = { confirmId: randomUUID(), expires: this.d.now() + CONFIRM_TTL_MS, fileName: shownName(basename(path), 120), file, offered: new Map() }
-        const preview = await this.makePreview(opened)
-        this.opened = opened
+        const kept: Kept = { backupId: randomUUID(), fileName: shownName(basename(path), 120), file }
+        const preview = await this.confirmable(kept)
+        this.kept = kept
         return { ok: true, preview }
       },
       () => no(T.failed)
+    )
+  }
+
+  /** A preview with a confirm id of its own, which takes the place of the one before. */
+  private async confirmable(kept: Kept): Promise<RestorePreview> {
+    const opened: Opened = { ...kept, confirmId: randomUUID(), expires: this.d.now() + CONFIRM_TTL_MS, offered: new Map() }
+    const preview = await this.makePreview(opened)
+    this.opened = opened
+    return preview
+  }
+
+  /**
+   * Installing a backup's apps can take hours, far longer than a confirm id lives. The file that was read gives a new
+   * preview with a new id: the old one stays invalid, and a restore is still of a preview the owner has just been shown.
+   * Null when `backupId` is not the file read last.
+   */
+  again(backupId: string): Promise<RestorePreview | null> {
+    return this.queue(
+      async () => (this.kept && this.kept.backupId === backupId ? this.confirmable(this.kept) : null),
+      () => null
+    )
+  }
+
+  /** The preview was closed: the file that was read is forgotten, and its confirm id with it. */
+  close(backupId: string): Promise<void> {
+    return this.queue(
+      async () => {
+        if (this.kept?.backupId !== backupId) return
+        this.kept = null
+        this.opened = null
+      },
+      () => undefined
     )
   }
 
@@ -963,6 +1016,7 @@ export class SettingsBackup {
         name: view?.app.name ?? shownName(a.id),
         state: 'ready',
         reason: null,
+        neverStarted: false,
         backupVersion: a.version,
         installedVersion: null,
         newer: false,
@@ -991,6 +1045,7 @@ export class SettingsBackup {
       if (plan.blocked !== null) {
         out.state = 'blocked'
         out.reason = plan.blocked
+        out.neverStarted = plan.neverStarted
         continue
       }
       for (const s of plan.stores) {
@@ -1008,7 +1063,8 @@ export class SettingsBackup {
     }
     await this.setRunStates(ask)
     opened.offered = offered
-    return { confirmId: opened.confirmId, fileName: opened.fileName, createdAt: opened.file.createdAt, launcher: opened.file.launcher, apps, installs: opened.file.installs }
+    const { confirmId, backupId, fileName, file } = opened
+    return { confirmId, backupId, fileName, createdAt: file.createdAt, launcher: file.launcher, apps, installs: file.installs, unknownInstalls: file.unknownInstalls }
   }
 
   /**
@@ -1043,8 +1099,9 @@ export class SettingsBackup {
 
   private async plan(spec: AppSpec, view: AppView, backup: OpenedApp, disk: Disk): Promise<AppPlan> {
     const skipped = new Skipped()
-    const plan: AppPlan = { stores: [], skipped: [], same: new Set(), closed: [], blocked: null }
+    const plan: AppPlan = { stores: [], skipped: [], same: new Set(), closed: [], blocked: null, neverStarted: false }
     const blocked = plan.closed
+    let neverStarted = false
     const several = spec.stores.length > 1
     for (const id of Object.keys(backup.stores)) if (!spec.stores.some((s) => s.id === id)) skipped.add(`"${shownName(id)}": this launcher doesn't know these settings.`)
     for (const store of spec.stores) {
@@ -1053,12 +1110,14 @@ export class SettingsBackup {
       const look = await this.look(store, view.app.name, view.installed!.dir)
       if (!look.ok) {
         blocked.push(several ? `${store.label}: ${look.reason}` : look.reason)
+        neverStarted ||= look.missing
         continue
       }
       plan.stores.push(await this.planStore(spec.appId, look.open, from, disk, skipped, plan.same))
     }
     if (!plan.stores.length) plan.blocked = blocked[0] ?? 'The backup has no settings for it that this launcher knows.'
     else for (const b of blocked) skipped.add(b)
+    plan.neverStarted = !plan.stores.length && neverStarted
     plan.skipped = skipped.list()
     return plan
   }
@@ -1322,10 +1381,10 @@ export class SettingsBackup {
     return this.queue(
       async () => {
         const opened = this.opened
-        if (!opened || typeof confirmId !== 'string' || opened.confirmId !== confirmId) return no(T.oldList)
+        if (!opened || typeof confirmId !== 'string' || opened.confirmId !== confirmId) return { ...no(T.oldList), ranOut: true as const }
         if (this.d.now() > opened.expires) {
           this.opened = null
-          return no(T.expiredList)
+          return { ...no(T.expiredList), ranOut: true as const }
         }
         const wanted = cleanChoices(choices)
         if (!wanted.length) return no('No app was chosen.')

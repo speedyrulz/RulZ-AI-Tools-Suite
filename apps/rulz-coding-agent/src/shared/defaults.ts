@@ -18,6 +18,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   remoteToken: '',
   remoteStayAwake: false,
   keepThinkingOpen: false,
+  notifyWhenNeeded: true,
   reRecording: false,
   modelRental: false,
   modelCloud: false

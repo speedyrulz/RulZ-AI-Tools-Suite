@@ -35,6 +35,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from huggingface_hub import errors as hf_errors
+
 from . import __version__, config, hub, remote_agent
 from .platform_utils import IS_WINDOWS, config_dir, is_wsl, windows_home_in_wsl
 
@@ -1186,6 +1188,62 @@ def list_source_files(source: Source) -> list[tuple[str, int, str, Checksum]]:
             size, checksum = info[p]
             out.append((p, int(size or 0), relative(p), {**checksum, 'commit': commit} if commit else checksum))
     return out
+
+
+def list_kit_files(source: Source) -> tuple[list[tuple[str, int, str, Checksum]], list[str]]:
+    """``list_source_files`` for a setup kit, saved some time ago: a picked file or folder that is gone does not fail
+    the whole source. (The rows of what is there, the picked paths that are not.) Raises when the repo or bucket cannot
+    be listed at all."""
+    gone: set[str] = set()
+    try:
+        rows = list_source_files(source)
+    except (VastError, hf_errors.EntryNotFoundError) as e:
+        if source.whole or isinstance(e, hf_errors.LocalEntryNotFoundError):
+            raise
+        gone = _gone_paths(source)  # asked only now: a source that is all there costs no extra request
+        if not gone:
+            raise
+        left = without_paths(source, gone)
+        rows = [] if left is None else list_source_files(left)
+    if source.dirs and not source.whole:  # a bucket folder that is gone lists as nothing, without an error
+        with_files = _folders_of(rows)
+        gone |= {d for d in source.dirs if d.rstrip('/') not in with_files}
+    return rows, [p for p in source.paths if p in gone]
+
+
+def _gone_paths(source: Source) -> set[str]:
+    """The picked paths that are not there any more, or that were a folder and are a file now: one request per 500.
+    A bucket answers for files only; its folders show it when they are listed."""
+    commit = _listing_commit(source)
+    fs = hub.open_fs(source.kind, source.repo_id, commit or source.revision)
+    dirs = set(source.dirs)
+    ask = [p for p in source.paths if not (fs.is_bucket and p in dirs)]
+    info = _paths_info(fs, ask) if ask else {}
+    return {p for p in ask if (found := info.get(p.rstrip('/'))) is None or (p in dirs and found[0] is not None)}
+
+
+def _folders_of(rows: list[tuple]) -> set[str]:
+    """Every folder above a listed file, collected once: asking each picked folder of each row takes seconds with
+    thousands of both."""
+    seen: set[str] = set()
+    for row in rows:
+        path = row[0]
+        cut = path.rfind('/')
+        while cut >= 0 and path[:cut] not in seen:
+            seen.add(path[:cut])
+            cut = path.rfind('/', 0, cut)
+    return seen
+
+
+def without_paths(source: Source, gone: set[str] | list[str]) -> Source | None:
+    """The source without these picked paths; None when nothing is left, since an empty list means everything."""
+    out = set(gone)
+    if not out:
+        return source
+    paths = [p for p in source.paths if p not in out]
+    if not paths:
+        return None
+    return Source(source.kind, source.repo_id, source.revision, paths, [d for d in source.dirs if d not in out])
 
 
 def _paths_info(fs: hub.RemoteFS, paths: list[str]) -> dict[str, tuple[int | None, Checksum]]:
