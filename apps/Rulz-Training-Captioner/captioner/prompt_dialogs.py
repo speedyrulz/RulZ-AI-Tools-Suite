@@ -13,6 +13,9 @@ CURRENT = "Current prompt"
 SET_LABELS = {"prefix": "Caption prefix", "suffix": "Caption suffix", "max_tokens": "Max new tokens",
               "temperature": "Temperature", "single_line": "One line", "max_image_side": "Image size",
               "required_words": "Required words"}
+# what is done with the answers of two prompts (config.SECOND_MODES)
+SECOND_LABELS = {"refine": "Refine the first answer", "join_first": "Join, first prompt first",
+                 "join_second": "Join, second prompt first"}
 VALUE_SHOWN = 60  # characters of a text value the Save as window shows (the tooltip has all of it)
 
 
@@ -28,7 +31,7 @@ def value_text(key, value):
 
 class PromptCombo(QComboBox):
     """The saved prompts: each entry's data is the prompt's name, its text may say more after it. When the box is
-    too narrow, the name is shortened and what follows it stays readable."""
+    too narrow, the name is shortened and what follows it stays readable. Also the second prompt's box."""
 
     def paintEvent(self, e):
         painter = QStylePainter(self)
@@ -38,7 +41,7 @@ class PromptCombo(QComboBox):
         name, text = self.currentData() or "", option.currentText
         room = self.style().subControlRect(QStyle.CC_ComboBox, option, QStyle.SC_ComboBoxEditField, self).width() - 4
         metrics = self.fontMetrics()
-        if text != name and metrics.horizontalAdvance(text) > room:
+        if text.startswith(name) and metrics.horizontalAdvance(text) > room:
             tail = text[len(name):]
             option.currentText = metrics.elidedText(name, Qt.ElideRight, room - metrics.horizontalAdvance(tail)) + tail
         painter.drawControl(QStyle.CE_ComboBoxLabel, option)
@@ -122,19 +125,31 @@ class SaveAsDialog(QDialog):
 
 class PreviewDialog(QDialog):
     """What one image would be sent and get added: the prompt, the user message, the caption prefix and
-    suffix with the placeholders filled in. Read only. `texts` is (system, user, prefix, suffix)."""
+    suffix with the placeholders filled in. Read only. `texts` is (system, user, prefix, suffix). `second` is
+    (system, user, how the answers are used) of the second prompt, when the image is asked about twice."""
 
-    def __init__(self, image_path, texts, parent=None):
+    def __init__(self, image_path, texts, parent=None, second=None):
         super().__init__(parent)
         self.setWindowTitle("Preview placeholders")
-        self.setMinimumSize(520, 460)
+        self.setMinimumSize(520, 460 if second is None else 560)
+        if second is not None:  # two more boxes: taller, as far as the screen allows
+            self.resize(600, max(560, min(760, self.screen().availableGeometry().height() - 80)))
         lay = QVBoxLayout(self)
         intro = QLabel(f"The text for {os.path.basename(image_path)}, with the placeholders filled in.")
         intro.setWordWrap(True)
         lay.addWidget(intro)
-        self.boxes = []
-        for (title, stretch), text in zip((("SYSTEM PROMPT", 3), ("USER MESSAGE", 1), ("CAPTION PREFIX", 0),
-                                           ("CAPTION SUFFIX", 0)), texts):
+        self.boxes, self.second_boxes = [], []
+        parts = [(title, stretch, text, self.boxes) for (title, stretch), text in zip(
+            (("SYSTEM PROMPT", 3), ("USER MESSAGE", 1), ("CAPTION PREFIX", 0), ("CAPTION SUFFIX", 0)), texts)]
+        if second is not None:
+            system, user, how = second
+            parts[2:2] = [("SECOND SYSTEM PROMPT", 3, system, self.second_boxes),
+                          ("SECOND USER MESSAGE", 1, user, self.second_boxes)]
+            note = QLabel(f"This image is asked about twice. {how}")
+            note.setTextFormat(Qt.PlainText)
+            note.setWordWrap(True)
+            lay.addWidget(note)
+        for title, stretch, text, boxes in parts:
             lbl = QLabel(title)
             lbl.setObjectName("section")
             lay.addWidget(lbl)
@@ -145,7 +160,7 @@ class PreviewDialog(QDialog):
             else:
                 box.setFixedHeight(box.fontMetrics().lineSpacing() * 2 + 18)
                 lay.addWidget(box)
-            self.boxes.append(box)
+            boxes.append(box)
         bb = QDialogButtonBox(QDialogButtonBox.Close)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
@@ -156,9 +171,10 @@ class RecaptionDialog(QDialog):
     Nothing here is saved to the settings: the answers are for this one run.
 
     `count` images are flagged for something other than their length; `too_long` are flagged only for being too
-    long, and are re-captioned only when their box is ticked (see include_too_long)."""
+    long, and are re-captioned only when their box is ticked (see include_too_long). `second`: the name of the second
+    prompt set in the window, which this run does not use."""
 
-    def __init__(self, count, prompts, max_tokens, parent=None, too_long=0):
+    def __init__(self, count, prompts, max_tokens, parent=None, too_long=0, second=""):
         super().__init__(parent)
         self.setWindowTitle("Re-caption flagged")
         self.setMinimumWidth(420)
@@ -194,6 +210,12 @@ class RecaptionDialog(QDialog):
         self.set_note.setWordWrap(True)
         self.set_note.hide()
         lay.addWidget(self.set_note)
+        self.second_note = QLabel(f"The second prompt ({second}) is not used here: this run asks once about each image.")
+        self.second_note.setObjectName("hint")
+        self.second_note.setTextFormat(Qt.PlainText)
+        self.second_note.setWordWrap(True)
+        self.second_note.setVisible(bool(second))
+        lay.addWidget(self.second_note)
         self._main_tokens = self._filled = self.tokens.value()
         self.prompt.currentIndexChanged.connect(self._prompt_picked)
         self.buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)

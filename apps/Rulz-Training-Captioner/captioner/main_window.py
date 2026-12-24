@@ -9,8 +9,8 @@ from pathlib import Path
 from PySide6.QtCore import (QCoreApplication, QDateTime, QEvent, QItemSelection, QItemSelectionModel, QLocale, QObject,
                             Qt, QTimer, Signal)
 from PySide6.QtGui import QAction, QKeySequence
-from PySide6.QtWidgets import (QAbstractItemDelegate, QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout,
-                               QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
+from PySide6.QtWidgets import (QAbstractItemDelegate, QApplication, QBoxLayout, QCheckBox, QComboBox, QFileDialog,
+                               QFormLayout, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
                                QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton, QSlider, QVBoxLayout,
                                QWidget, QHBoxLayout)
 
@@ -24,7 +24,7 @@ from .eta import Eta
 from .export_dialog import ExportDialog
 from .folder_dialog import FolderSettingsDialog
 from .preview_window import PreviewWindow
-from .prompt_dialogs import SET_LABELS, PreviewDialog, PromptCombo, RecaptionDialog, SaveAsDialog
+from .prompt_dialogs import SECOND_LABELS, SET_LABELS, PreviewDialog, PromptCombo, RecaptionDialog, SaveAsDialog
 from .restore_dialog import RestoreDialog
 from .review_window import ReviewWindow
 from .rules_dialog import RemoveBannedDialog
@@ -59,6 +59,22 @@ REVISE_TIP = ("The model is shown each image's caption as well as the image, and
               "captioned from scratch. Every image is captioned (Skip is off), and the corrected caption replaces "
               "the old one (Undo brings it back).")
 
+REVISE_OFF_TIP = "Not together with a second prompt. Set Second prompt to Off to use this."
+SECOND_TIP = ("The model is asked about each image twice, first with the prompt above, then with this saved prompt (as it "
+              "was last saved), and one caption is saved. {previous} in the second prompt stands for the first answer. "
+              "Only its texts are used, not its remembered settings. A folder's own prompt replaces the first prompt "
+              "only. Not for clips, Compare prompts or vast.ai.")
+SECOND_OFF_TIP = "Not together with Revise. Turn Revise off to use a second prompt."
+SECOND_MODE_TIP = ("Refine: only the second answer is saved. Its prompt should hold {previous}, where the first answer "
+                   "goes.\nJoin: both answers are saved, on one line.")
+# config.SECOND_MODES as the engine takes them (backend.check_second), and in words for the log and the preview
+SECOND_JOBS = {"refine": {"mode": "refine"}, "join_first": {"mode": "join", "order": "first"},
+               "join_second": {"mode": "join", "order": "second"}}
+SECOND_WORDS = {"refine": "The second answer is the caption.",
+                "join_first": "Both answers are joined, the first prompt's first.",
+                "join_second": "Both answers are joined, the second prompt's first."}
+OLD_EDIT_HEIGHT = 52  # the old look's prompt boxes can get this low (two lines): its panel does not scroll
+
 
 class ServerBridge(QObject):
     log = Signal(str)
@@ -92,6 +108,8 @@ class MainWindow(QMainWindow):
         self.s = config.load_settings()
         self.prompts = config.load_prompts()
         self._set_undo = None  # ({key: value before}, {key: value the pick gave}) of the settings a prompt replaced
+        self.frame = None  # until _install_frame
+        self._second_note = ""  # why the second prompt was set to Off, not said yet
         self._set_live = ""  # the prompt whose remembered settings were picked or saved last
         self.model = ImageModel()
         self.model.marks_problem.connect(self._marks_problem)  # before anything can ask for marks
@@ -166,7 +184,6 @@ class MainWindow(QMainWindow):
 
         self._build_actions()
         self._build_controls()
-        self.frame = None
         self._install_frame(theme.NEW)
 
         self.engine.started.connect(lambda p: self.model.set_status(p, BUSY))
@@ -198,6 +215,7 @@ class MainWindow(QMainWindow):
         self._apply_review_options()
         self._update_stats()
         self._update_undo()
+        self._say_second_off()
         self.grid.setFocus()  # start on the content, not on a control
         if vast.open_runs():  # a vast.ai run the app was closed during (no box and no API call otherwise)
             QTimer.singleShot(0, lambda: self.open_vast_runs(at_start=True))
@@ -367,6 +385,7 @@ class MainWindow(QMainWindow):
         self.prompt_more.setMenu(more)
         row.addWidget(self.prompt_more)
         v.addLayout(row)
+        self._build_second(v)
         v.addWidget(self._section("OUTPUT", "Output"))
         form = self.prompt_form = QFormLayout()
         self.trigger = QLineEdit(self.s["trigger"])
@@ -385,10 +404,36 @@ class MainWindow(QMainWindow):
         self.revise = QCheckBox("Revise existing captions")
         self.revise.setChecked(self.s.get("revise_existing", False))
         self.revise.setToolTip(REVISE_TIP)
-        self.revise.toggled.connect(lambda on: self.skip.setEnabled(not on))
+        self.revise.toggled.connect(self._revise_toggled)
         self.skip.setEnabled(not self.revise.isChecked())
         v.addWidget(self.revise)
         self._reload_prompt_combo(self.s["last_prompt"])
+
+    def _build_second(self, v):
+        """Second prompt (2.13.0): which saved prompt, and below it, only while one is picked, how it is used."""
+        self.second_combo = PromptCombo()
+        self.second_mode = QComboBox()
+        for key in config.SECOND_MODES:
+            self.second_mode.addItem(SECOND_LABELS[key], key)
+        self.second_mode.setCurrentIndex(self.second_mode.findData(self.s["second_mode"]))
+        self.second_mode.setToolTip(SECOND_MODE_TIP)
+        self.second_combo.setAccessibleName("Second prompt")
+        self.second_mode.setAccessibleName("How the two answers are used")
+        for box in (self.second_combo, self.second_mode):
+            guard_combo(box)
+            # a long name must not push the panel wider
+            box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            box.setMinimumContentsLength(12)
+        self.second_combo.view().setTextElideMode(Qt.ElideMiddle)
+        self.second_label, self.second_mode_label = QLabel("Second prompt"), QLabel("How")
+        self._second_rows = []  # beside the box in the old look, whose panel is full; above it in the new, narrower one
+        for label, box in ((self.second_label, self.second_combo), (self.second_mode_label, self.second_mode)):
+            row = QBoxLayout(QBoxLayout.LeftToRight)
+            row.addWidget(label)
+            row.addWidget(box, 1)
+            v.addLayout(row)
+            self._second_rows.append(row)
+        self.second_combo.currentIndexChanged.connect(self._second_changed)
 
     def _section(self, text, new_text=None):
         lbl = QLabel(text)
@@ -414,10 +459,16 @@ class MainWindow(QMainWindow):
         else:
             from PySide6.QtGui import QIcon
             self.prompt_more.setIcon(QIcon())
+        for box in (self.sys_edit, self.user_edit):  # 0: as Qt has it (the new look's panel scrolls)
+            box.setMinimumHeight(0 if new else OLD_EDIT_HEIGHT)
+        for row, label in zip(self._second_rows, (self.second_label, self.second_mode_label)):
+            row.setDirection(QBoxLayout.TopToBottom if new else QBoxLayout.LeftToRight)
+            label.setObjectName("section" if new else "")
+        self._show_second()  # the frame gave Revise its own words
         self.search.setMaximumWidth(16777215 if new else 220)
         self.thumb_slider.setFixedWidth(160 if new else 130)
-        for c in (self.prompt_button["Save"], self.prompt_more, self.skip, self.revise,
-                  self.prompt_widget):  # names changed
+        for c in (self.prompt_button["Save"], self.prompt_more, self.skip, self.revise, self.second_label,
+                  self.second_mode_label, self.prompt_widget):  # names changed
             c.style().unpolish(c)
             c.style().polish(c)
 
@@ -502,6 +553,67 @@ class MainWindow(QMainWindow):
             self._prompt_selected(i)
         else:
             self.prompt_combo.setToolTip(self.prompt_combo.itemData(i, Qt.ToolTipRole) or "")
+        self._reload_second_combo()
+
+    # the second prompt: every image is asked about twice (backend.py). Never together with Revise: each switches the
+    # other off, and what is off says why in its own text.
+    def _reload_second_combo(self):
+        """Fill the box again, keeping its choice. One that is gone (deleted, or saved under another name by another
+        program) gives Off, and that is said: a run must not quietly ask once."""
+        box = self.second_combo
+        name = box.currentData() if box.count() else self.s["second_prompt"]
+        box.blockSignals(True)
+        box.clear()
+        box.addItem("Off", "")
+        for p in self.prompts:
+            box.addItem(p["name"], p["name"])
+        i = box.findData(name) if name else 0
+        if i < 0:
+            self._second_note = f"Second prompt set to Off: there is no saved prompt '{name}' any more"
+        elif i and self.revise.isChecked():  # both in the settings file
+            i, self._second_note = 0, f"Second prompt '{name}' set to Off: it can't be used together with Revise"
+        box.setCurrentIndex(max(0, i))
+        box.blockSignals(False)
+        self._show_second()
+        if self.frame is not None:
+            self._say_second_off()
+
+    def _say_second_off(self):
+        note, self._second_note = self._second_note, ""
+        if note:
+            self.statusBar().showMessage(note, 12000)
+            self._log(note)
+
+    def second_prompt(self):
+        """The saved prompt every image is also asked about, or None (Off)."""
+        i = self.second_combo.currentIndex() - 1
+        return self.prompts[i] if 0 <= i < len(self.prompts) else None
+
+    def _second_changed(self, i):
+        if i > 0 and self.revise.isChecked():
+            self.revise.setChecked(False)
+        self._show_second()
+
+    def _revise_toggled(self, on):
+        self.skip.setEnabled(not on)
+        if on:
+            self.second_combo.setCurrentIndex(0)
+        self._show_second()
+
+    def _show_second(self):
+        """What the second prompt's boxes and Revise show for the choices made."""
+        on, revise = self.second_prompt() is not None, self.revise.isChecked()
+        self.second_mode_label.setVisible(on)
+        self.second_mode.setVisible(on)
+        self.second_combo.setEnabled(not revise)
+        self.second_combo.setItemText(0, "Off (not with Revise)" if revise else "Off")
+        name = self.second_combo.currentText() + "\n\n" if on else ""  # the box may be too narrow for it
+        self.second_combo.setToolTip(SECOND_OFF_TIP if revise else name + SECOND_TIP)
+        self.revise.setEnabled(not on)
+        new = self.frame is not None and self.frame.new
+        self.revise.setText("Revise (off: second prompt)" if on else
+                            "Revise captions" if new else "Revise existing captions")
+        self.revise.setToolTip(REVISE_OFF_TIP if on else REVISE_TIP)
 
     @staticmethod
     def _set_tip(prompt):
@@ -1482,7 +1594,8 @@ class MainWindow(QMainWindow):
             # not while a job runs: its next caption would wipe what Redo holds and split the job
             a.setEnabled(bool(steps) and not self.a_stop.isEnabled())
             n = len(steps[-1]["changes"]) if steps else 0
-            a.setText(f"{name} {steps[-1]['label']}" + (f" ({n:,})" if n > 1 else "") if steps else name)
+            label = steps[-1]["label"].replace("&", "&&") if steps else ""  # a prompt's name can hold an &
+            a.setText(f"{name} {label}" + (f" ({n:,})" if n > 1 else "") if steps else name)
             a.setToolTip("Not while captioning" if self.a_stop.isEnabled() else "")
         self._update_review()  # it changes with the start and the end of a run too
 
@@ -1788,7 +1901,8 @@ class MainWindow(QMainWindow):
     def current_settings(self):
         self.s.update(prefix=self.prefix.text(), suffix=self.suffix.text(), trigger=self.trigger.text().strip(),
                       skip_existing=self.skip.isChecked(), revise_existing=self.revise.isChecked(),
-                      last_prompt=self.prompt_name())
+                      last_prompt=self.prompt_name(), second_prompt=self.second_combo.currentData() or "",
+                      second_mode=self.second_mode.currentData())
         return dict(self.s)
 
     def open_settings(self):
@@ -2074,8 +2188,57 @@ class MainWindow(QMainWindow):
         if s["backend"] == "external" and not external_endpoints(s):
             QMessageBox.warning(self, "Settings", "Add at least one endpoint URL in Settings.")
             return
-        self._start_local_job(rows, paths, self.sys_edit.toPlainText(), self.user_edit.toPlainText().strip(), s,
-                              "captioning")
+        system, user, label = self.sys_edit.toPlainText(), self.user_edit.toPlainText().strip(), "captioning"
+        if self.second_prompt() is not None:
+            job = self._with_second(s, rows)
+            if job is None:
+                self.statusBar().showMessage("Captioning was not started", 4000)
+                return
+            rows, s, label = job
+            paths = [self.model.items[r]["path"] for r in rows]
+        self._start_local_job(rows, paths, system, user, s, label)
+
+    def _ask_go_on(self, title, text, go_text):
+        """A question before a run: True for `go_text`, False for Cancel."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Question)
+        box.setWindowTitle(title)
+        box.setTextFormat(Qt.PlainText)  # it can hold a prompt's name
+        box.setText(text)
+        go = box.addButton(go_text, QMessageBox.AcceptRole)
+        cancel = box.addButton("Cancel", QMessageBox.RejectRole)
+        box.setDefaultButton(cancel)
+        box.setEscapeButton(cancel)
+        box.exec()
+        box.deleteLater()
+        return box.clickedButton() is go
+
+    def _with_second(self, s, rows):
+        """A run with the second prompt that is picked: (rows, settings with the engine's "second", the job's name), or
+        None when it is not to begin. The texts are read here, once: a prompt saved or deleted later, also while the
+        model still loads, does not change this run."""
+        prompt, mode, title = self.second_prompt(), s["second_mode"], "Second prompt"
+        second = dict(SECOND_JOBS[mode], system=prompt["system"], user=prompt["user"].strip())
+        first, name = self.prompt_name() or "the current prompt", prompt["name"]
+        images, clips = video.split_clips(rows, lambda r: self.model.items[r]["path"])
+        if not images:
+            QMessageBox.information(self, title, "A second prompt can't be used for video clips, and there are only "
+                                    "clips to caption here. Set Second prompt to Off to caption them.")
+            return None
+        if clips and not self._ask_go_on(title, (
+                f"A second prompt can't be used for video clips. Leave out the {clips:,} clip{'' if clips == 1 else 's'} "
+                f"and caption the {len(images):,} image{'' if len(images) == 1 else 's'}?"), "Leave out clips"):
+            return None
+        if mode == "refine" and not (placeholders.has_previous(second["system"])
+                                     or placeholders.has_previous(second["user"])) and not self._ask_go_on(title, (
+                f"The second prompt has no {placeholders.PREVIOUS}, so it doesn't see the first answer. The first answer "
+                f"would be lost.\n\nTo use it, write {placeholders.PREVIOUS} in the saved prompt '{name}' where the "
+                "first answer goes."), "Go on"):
+            return None
+
+        def short(text):  # the name of the undo step is an entry of a menu
+            return text if len(text) <= 32 else text[:31].rstrip() + "…"
+        return images, dict(s, second=second), f"captioning with {short(first)} + {short(name)}"
 
     def _with_revise(self, s, rows):
         """With Revise existing captions on: the settings with each row's caption as the grid shows it now
@@ -2092,6 +2255,8 @@ class MainWindow(QMainWindow):
             return
         paths = [self.model.items[r]["path"] for r in rows]
         self._begin_job(rows, self.engine, label)
+        if s.get("second"):
+            self._log(f"Two prompts for each image: {label}. {SECOND_WORDS[s['second_mode']]}")
         self.run_managed = s["backend"] == "managed"
         # the settings go with the job: ones changed while the model loads apply to the next job, not
         # to this one (whose servers were started with the old ones)
@@ -2125,7 +2290,8 @@ class MainWindow(QMainWindow):
             return
         # a caption that is only too long is a good one: replaced only when its box is ticked
         long = {r for r in rows if self.model.only_too_long(r)}
-        dlg = RecaptionDialog(len(rows) - len(long), self.prompts, s["max_tokens"], self, too_long=len(long))
+        dlg = RecaptionDialog(len(rows) - len(long), self.prompts, s["max_tokens"], self, too_long=len(long),
+                              **self._second_name())
         choice = dlg.choice() if dlg.exec() else None
         if not dlg.include_too_long:
             rows = [r for r in rows if r not in long]
@@ -2158,12 +2324,19 @@ class MainWindow(QMainWindow):
         # exactly what the job gives this image: the folder's own prompts, prefix, suffix and trigger included
         system, user, s_img = backend.fill_for_image(path, self.sys_edit.toPlainText(),
                                                      self.user_edit.toPlainText().strip(), s)
-        dlg = PreviewDialog(path, (system, user, s_img["prefix"], s_img["suffix"]), self)
+        second, clip_note = self.second_prompt(), ""
+        if second is not None and video.is_video(path):
+            second, clip_note = None, " The second prompt is not used for clips: a run with one leaves them out."
+        if second is not None:
+            sys2, user2, _ = backend.fill_for_image(path, second["system"], second["user"].strip(), s,
+                                                    folder_prompts=False, previous="(the first answer)")
+            second = (sys2, user2, SECOND_WORDS[s["second_mode"]])
+        dlg = PreviewDialog(path, (system, user, s_img["prefix"], s_img["suffix"]), self, second=second)
         key, own = folder_settings.match(path, s.get("folder_settings"))
         if video.is_video(path):  # a clip uses the video prompt: the folder's own prompts don't apply to it
             own = {k: v for k, v in own.items() if k not in ("system", "user")}
             note = QLabel("This is a video clip: the system prompt and user message are the video prompt "
-                          "(Settings \u25b8 Video clips).")
+                          "(Settings \u25b8 Video clips)." + clip_note)
             note.setWordWrap(True)
             dlg.layout().insertWidget(1, note)
         if own:
@@ -2175,6 +2348,11 @@ class MainWindow(QMainWindow):
             dlg.layout().insertWidget(1, note)
         dlg.exec()
         dlg.deleteLater()
+
+    def _second_name(self):
+        """What the windows that use no second prompt are told, so they can say so."""
+        second = self.second_prompt()
+        return {"second": second["name"]} if second is not None else {}
 
     def _compare_endpoints(self):
         """The endpoints Compare may use right now ([] when none: managed servers not loaded yet)."""
@@ -2219,7 +2397,7 @@ class MainWindow(QMainWindow):
         items = [self.model.items[r] for r in rows]
         dlg = CompareDialog([it["path"] for it in items], rows, [it["caption"] for it in items], self.prompts,
                             (self.sys_edit.toPlainText(), self.user_edit.toPlainText().strip()),
-                            self._compare_endpoints, self._save_compared, s, self)
+                            self._compare_endpoints, self._save_compared, s, self, **self._second_name())
         dlg.cut_saved = self._compare_cut_off
         if clips:
             dlg.setWindowTitle(f"{dlg.windowTitle()} ({clips} clip(s) left out: Compare works on images only)")
@@ -2624,6 +2802,10 @@ class MainWindow(QMainWindow):
             return
         if missing := vast.missing_ssh():  # before anything is rented
             QMessageBox.warning(self, "Caption on vast.ai", missing)
+            return
+        if self.second_prompt() is not None and not self._ask_go_on(
+                "Caption on vast.ai", "Caption on vast.ai can't use a second prompt. Go on with the first prompt only "
+                f"({self.prompt_name() or 'the current prompt'})?", "First prompt only"):
             return
         self._commit_open_editors()
         self._apply_search()

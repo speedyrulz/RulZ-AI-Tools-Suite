@@ -90,6 +90,7 @@ These live in the left panel and toolbar rather than the dialog:
 
 | Option | Where | Notes |
 | --- | --- | --- |
+| Second prompt, How | Left panel | Since 2.13.0. Off at first. See [Two prompts in one run](Training-Captioner-Prompts#two-prompts-in-one-run-2130) |
 | Trigger word | Left panel ▸ Output | Since 1.11.0. Fills `{trigger}`. See [Placeholders](Training-Captioner-Prompts#placeholders-1110) |
 | Caption prefix / suffix | Left panel ▸ Output | Added to every generated caption. See [Prompts](Training-Captioner-Prompts#prefix-and-suffix) |
 | Skip images that already have a caption | Left panel ▸ Output | Applies to **Caption All** only |

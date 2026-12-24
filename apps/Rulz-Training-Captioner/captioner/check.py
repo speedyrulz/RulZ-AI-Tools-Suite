@@ -63,6 +63,7 @@ _LIST_LINE = re.compile(r"^\s*([-*•]|\d{1,2}[.)])\s+\S", re.M)
 # (a tag list with a stray period) don't count.
 _SENTENCE_END = re.compile(r"(?<!\bMr)(?<!\bMrs)(?<!\bMs)(?<!\bDr)(?<!\bSt)(?<!\bvs)(?<!\b[A-Z])"
                            r"[.!?][\"'”’)\]]?\s+[\"'“‘(]?[A-Z]")
+_AFTER_STOP = re.compile(r"[.!?][\"'”’)\]]?\s+(?=\S)")
 _ENDS_WELL = re.compile(r"[.!?…][\"'”’)\]*]*$")
 _WORD = re.compile(r"\w+(?:['’]\w+)*")
 _SENTENCES = re.compile(r"[.!?]+\s+")
@@ -117,6 +118,25 @@ def has_word(text, word):
 def missing_words(text, required):
     """The words of `required` that `text` lacks (whole words or phrases, any case), in the order given."""
     return [w for w in required if w and w.strip() and not has_word(text, w.strip())]
+
+
+def unusable(reply):
+    """Why one of two replies can't be joined into a caption ("" when it can). Once joined, inspect() can't see
+    it any more: it looks at how a caption starts."""
+    low = reply.strip().lower()
+    if _REFUSAL.match(low):
+        return "the answer looks like a refusal, not a caption"
+    if _PREAMBLE.match(low) and ":" in low[:60]:
+        return "the answer starts with chat text. Tell the prompt to output only the caption"
+    return ""
+
+
+def _tags_last(core):
+    """True when what follows the last sentence is a tag list ("A dog runs. The sun is low. dog, grass"), as two
+    joined answers have it: a sentence that was cut off starts with a capital letter."""
+    ends = [m.end() for m in _AFTER_STOP.finditer(core)]
+    tail = core[ends[-1]:] if ends else ""
+    return "," in tail and not tail[0].isupper() and tail[0] not in "\"'“‘("
 
 
 def token_count(text, limit, trigger=""):
@@ -198,7 +218,7 @@ def inspect(text, find_word=None, suffix="", prefix="", required=(), find_banned
     if suffix and core.endswith(suffix):
         core = core[:-len(suffix)].rstrip()
     # prose that stops without closing its last sentence; tag lists have no sentences to stop in
-    if not _ENDS_WELL.search(core[-6:]) and _SENTENCE_END.search(core):
+    if not _ENDS_WELL.search(core[-6:]) and _SENTENCE_END.search(core) and not _tags_last(core):
         issues.append(("cut", "ends in the middle of a sentence (cut off?)"))
     preamble = False
     if start_words and start_words[0] in _STARTS:
