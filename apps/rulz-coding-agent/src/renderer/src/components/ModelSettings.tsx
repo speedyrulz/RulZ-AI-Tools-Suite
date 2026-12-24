@@ -10,7 +10,7 @@ import { samplingSaver, withSampling } from '../lib/sampling'
 import { useApp } from '../stores/app'
 import { useModelModes, useModes } from '../stores/modes'
 import { RentalNote } from './common'
-import { Badge, Button, Field, Input, NumberInput, Select, Switch } from './ui'
+import { Badge, Button, Field, Input, NumberInput, SavedText, Select, Switch } from './ui'
 
 type NumericKey = 'temperature' | 'topP' | 'topK' | 'repeatPenalty' | 'maxOutputTokens'
 
@@ -131,14 +131,16 @@ function Sampling({ model, modes }: { model: string; modes: ModelModes | null | 
       </Field>
       {own.thinkingBudget !== undefined && !thinkingOff && (
         <Field label="When the budget runs out, add" hint="Optional nudge, e.g. “Time to answer.”" inline>
-          <Input
-            aria-label="Budget message"
-            className="h-7.5 w-48 text-[13px]"
-            maxLength={500}
-            defaultValue={own.thinkingBudgetMessage ?? ''}
-            placeholder="Nothing"
-            onBlur={(e) => e.target.value !== (own.thinkingBudgetMessage ?? '') && set('thinkingBudgetMessage', e.target.value.trim() || undefined)}
-          />
+          <SavedText
+            key={model}
+            saved={own.thinkingBudgetMessage ?? ''}
+            onSave={async (text) => {
+              set('thinkingBudgetMessage', text || undefined)
+              return true
+            }}
+          >
+            {(box) => <Input aria-label="Budget message" className="h-7.5 w-48 text-[13px]" maxLength={500} placeholder="Nothing" {...box} />}
+          </SavedText>
         </Field>
       )}
 

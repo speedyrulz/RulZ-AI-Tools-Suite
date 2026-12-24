@@ -77,23 +77,57 @@ packages: `licenses\_bundled-distributions.txt` in the built folder lists the pa
 | wheel | 0.46.3 | MIT | `licenses\wheel\` | |
 | zipp | 4.1.0 | MIT | `licenses\zipp\` | |
 
+## Pose skeleton drawing
+
+`posematch\skeleton.py` draws the OpenPose picture that ControlNet reads. The point order, the 17 limb
+pairs, the 18 colours, the shapes and their sizes are taken from the body-pose drawing code of
+[ControlNet](https://github.com/lllyasviel/ControlNet) (`annotator/openpose/util.py`) and
+[controlnet_aux](https://github.com/huggingface/controlnet_aux) (`src/controlnet_aux/open_pose/util.py`),
+both under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0). The function itself is
+written for this app and differs from theirs.
+
 ## Icons
 
 The icons are drawn from the path data of [Lucide](https://lucide.dev) (lucide-react 0.544.0), copied
-into `posematch\ui\theme.py`, under the ISC License:
+into `posematch\ui\theme.py`, under the ISC License, and the MIT License for the parts derived from
+Feather (the package's LICENSE file):
 
 > ISC License
 >
-> Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as part of Feather (MIT). All
-> other copyright (c) for Lucide are held by Lucide Contributors 2022.
+> Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2023 as part of Feather (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2025.
 >
-> Permission to use, copy, modify, and/or distribute this software for any purpose with or without
-> fee is hereby granted, provided that the above copyright notice and this permission notice appear in
-> all copies.
+> Permission to use, copy, modify, and/or distribute this software for any
+> purpose with or without fee is hereby granted, provided that the above
+> copyright notice and this permission notice appear in all copies.
 >
-> THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS
-> SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE
-> AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
-> WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT,
-> NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
-> THIS SOFTWARE.
+> THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+> WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+> MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+> ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+> WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+> ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+> OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+>
+> ---
+>
+> The MIT License (MIT) (for portions derived from Feather)
+>
+> Copyright (c) 2013-2023 Cole Bemis
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.

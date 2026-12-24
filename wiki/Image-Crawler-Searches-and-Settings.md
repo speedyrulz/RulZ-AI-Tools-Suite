@@ -67,6 +67,22 @@ A copy the same size or smaller than one already checked is skipped without aski
 the smaller one is hidden from the results and the zip. Hidden files stay in the run folder; nothing is deleted.
 Cropped versions of a picture are not detected as copies.
 
+## Skip pictures already saved
+
+Since 1.20.0, for websites and folders. Tick **Skip pictures already saved by past searches** (off by default) and the
+search leaves out every picture that any earlier search in the `output` folder saved, whatever it was looking for. The
+AI model is not asked about them. A counter shows how many were skipped; open it for a list with a link to each copy you
+already have.
+
+- The very same file is skipped, and so is a resized or re-compressed copy that is not larger than yours. A **larger**
+  copy is still checked, and saved if it matches; the smaller one stays where it is.
+- Pictures you [removed](Image-Crawler-Results-and-Past-Searches#remove-wrong-matches) count as saved too. Near-misses do
+  not.
+- Skipped pictures count toward **Max images**.
+- If you later delete the older search, **Run again, new images only** checks the skipped pictures again.
+- The first time can start slowly when you have many older searches: their pictures are looked at once. The status line
+  shows how far it is, and **Cancel** works.
+
 ## Settings
 
 Every setting of a search: how sure the model must be to save a picture, how far to crawl, how many pictures to
@@ -87,11 +103,13 @@ collect, and more.
 | Min size (megapixels, 0 = any) | Skip pictures smaller than this. 1 megapixel is about 1000 × 1000 pixels | 0 |
 | Get full-size originals | Website only: see below | On |
 | Stay in this folder | Website only: only visit pages in the start address's folder and below. See below | Off |
+| Follow Next page links | Website only: read on through a gallery's Next pages, whatever Max link depth says. See below | On |
 | Only follow links containing | Website only: see [Link patterns](#link-patterns) | Empty (every link) |
 | Never follow links containing | Website only: see [Link patterns](#link-patterns) | Empty |
 | Keep a picture when | With several descriptions: any or all must match. See [Several descriptions](#several-descriptions) | Any |
 | Near-duplicates | Off, Strict or Loose. See [Near-duplicates](#near-duplicates) | Strict |
 | Respect robots.txt | Website only: skip pages and pictures the site asks robots not to visit. A picture is checked against the robots.txt of the site that serves it; if a full-size original is ruled out, the page's own copy is used. An address that redirects is checked again at every step | Off |
+| Skip pictures already saved by past searches | Leave out what an earlier search already saved. See [Skip pictures already saved](#skip-pictures-already-saved) | Off |
 
 Tiny pictures (under 96 pixels on their short side, such as icons and buttons) are always skipped. Pictures in
 the newer AVIF format, which many sites now use, are kept like JPEG, PNG and WebP ones.
@@ -114,6 +132,11 @@ original, and saves the page's own copy if that doesn't work.
 - the picture a thumbnail links to
 - the address without the site's "make it smaller" markers (it knows the ones used by Wikimedia, WordPress, Shopify,
   Google/Blogger and common image services)
+- the file a background-picture tile links to (since 1.18.0)
+- the large versions that zoom and pop-up viewers keep in the page (since 1.18.0)
+
+Since 1.18.0 it also takes picture files behind a plain text link such as "Download" or "Original". These count toward
+**Max images** like any other picture.
 
 It also saves the page's own copy when the site answers with a tiny or "not available" picture instead of the original.
 
@@ -144,6 +167,22 @@ if the site stores them somewhere else.
 With or without this option, a link that turns out to redirect to another website (or, with it, out of the folder)
 is skipped as soon as the app sees where it landed, and so is a page **Respect robots.txt** rules out at its new
 address. These count as **pages skipped** and toward **Max pages**.
+
+## Follow Next page links
+
+Since 1.18.0. Many galleries are split over pages with a **Next** link. Each click normally counts toward **Max link
+depth**, so a gallery with only Next links used to stop after four pages. With this box ticked (the default for new
+searches), Next pages of the page you start at don't count toward the depth, so the gallery is read on until **Max
+pages** or **Max images** is reached.
+
+For a long gallery, raise **Max pages** (10 by default). Next pages take turns with the other links, so a small
+**Max pages** still leaves room for the gallery's photo pages.
+
+- **Stay in this folder**, [link patterns](#link-patterns), **Respect robots.txt** and the delay between pages apply to
+  Next pages too. If you use **Only follow links containing**, include something that the Next addresses contain, such
+  as `page=`.
+- Searches made or queued before 1.18.0 keep it off, also when you run them again.
+- "Load more" buttons that stay on the same page are not pressed.
 
 ## Link patterns
 

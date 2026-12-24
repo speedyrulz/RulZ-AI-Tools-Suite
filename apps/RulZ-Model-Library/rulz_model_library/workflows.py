@@ -8,17 +8,19 @@ Three parts:
   * reading: parse(data, name) turns one workflow file (UI JSON, API JSON, or a ComfyUI picture) into a list of refs
     (the model names it uses), scan_folder() lists a folder's *.json files and parses the changed ones;
   * matching: RecordIndex finds the model files a ref points at, used_by_map() works out the "Used by" list of every
-    model file, check_refs() answers "which of this workflow's models do I have";
+    model file, check_refs() answers "which of this workflow's models do I have", unmet_refs() lists what all the
+    workflows name and ComfyUI cannot load;
   * links: missing_links() builds the search links shown for a model that is missing.
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 import struct
 import zlib
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
 try:  # the app imports this as a module of the package, the WSL agent as a plain module next to headers.py
     from . import headers as _headers
@@ -28,6 +30,7 @@ except ImportError:  # pragma: no cover - the agent
 MAX_BYTES = 32 * 1024 * 1024  # a larger file is not read
 PARSER_VERSION = 2  # raise it when parse() finds more: stored files are then read once more
 UNREADABLE = 'The file could not be read'  # the error of a file that could not be opened starts so: it is tried again
+NOT_A_WORKFLOW = 'This is not a ComfyUI workflow.'  # the error of other JSON: it names no model, nothing is lost
 MAX_REFS = 2000  # at most this many refs of one file
 MAX_FILES = 10000  # at most this many *.json files of one folder
 MODEL_EXTENSIONS = ('.safetensors', '.sft', '.gguf', '.ckpt', '.pt', '.pth', '.bin', '.onnx')
@@ -39,6 +42,7 @@ EXTRA_MODEL_DIRS = ('style_models', 'gligen', 'hypernetworks', 'photomaker', 'ip
                     'insightface', 'sams', 'ultralytics', 'model_patches', 'audio_encoders', 'latent_upscale_models',
                     'vae_approx', 'diffusers', 'configs')
 MODEL_DIRS = frozenset(set(_headers.FOLDER_KINDS) | set(EXTRA_MODEL_DIRS))
+ALSO_READ = {'controlnet': 't2i_adapter'}  # model folder -> a second one ComfyUI reads for it
 
 # node type -> model folder, used only as a hint
 NODE_DIRS = {
@@ -55,6 +59,11 @@ NODE_DIRS = {
 }
 
 LINK_HOSTS = ('huggingface.co', 'civitai.com', 'github.com')
+# The start of an address on one of them, as plain text: a parser and a browser can disagree about the host (a browser
+# reads https://evil.example\@huggingface.co/x as evil.example), so nothing but the host may stand there.
+LINK_START = re.compile(r'https://((?:[a-z0-9-]+\.)*(?:%s))(?::443)?(?=[/?#]|\Z)' % '|'.join(map(re.escape, LINK_HOSTS)),
+                        re.IGNORECASE | re.ASCII)
+LINK_REFUSED = re.compile(r'[\x00-\x1f\x7f\\]')  # browsers drop or rewrite these
 
 
 # ------------------------------------------------------------------ reading one file
@@ -277,7 +286,7 @@ def parse(data: bytes, name: str = '') -> dict:
                 _api_refs(obj, refs)
             else:
                 kind = 'unknown'
-                out['error'] = 'This is not a ComfyUI workflow.'
+                out['error'] = NOT_A_WORKFLOW
         if not is_png:
             out['kind'] = kind
         elif kind == 'unknown':
@@ -402,6 +411,11 @@ def _same_dir(wanted: str, folder: str, ci: bool) -> bool:
     return wanted in kinds and kinds.get(wanted) == kinds.get(folder)
 
 
+def utf8_text(text: str) -> str:
+    """text with every character UTF-8 cannot hold (a lone surrogate, from JSON or a file name) as '?'."""
+    return text.encode('utf-8', 'replace').decode('utf-8')
+
+
 def workflow_title(name: str) -> str:
     """The file name without .json."""
     return name[:-5] if name.lower().endswith('.json') else name
@@ -420,6 +434,33 @@ class RecordIndex:
             ci = r.get('side') == 'win'
             key = (r.get('side'), base.lower() if ci else base)
             self._by_name.setdefault(key, []).append((r, path.lower() if ci else path))
+
+    def under(self, ref: dict, root_ids) -> list:
+        """The records of the sources `root_ids` (the ComfyUI ones) that fit a ref by a model folder find() does not
+        know: the ref's own folder when that is not one of MODEL_DIRS, a second folder ComfyUI reads for it
+        (ALSO_READ), or, for a ref that gives no folder, any folder outside MODEL_DIRS (inside those, a file one folder
+        deeper has another name)."""
+        name = clean_name(ref.get('name') or '')
+        hint = _norm(ref.get('directory') or '').strip('/')
+        wanted = ALSO_READ.get(hint.lower()) or (hint if hint not in MODEL_DIRS else '')
+        if not name or not root_ids or (hint and not wanted):
+            return []
+        base = name.rsplit('/', 1)[-1]
+        out = []
+        for side in ('win', 'wsl'):
+            ci = side == 'win'
+            tail = '/' + (name.lower() if ci else name)
+            folder = wanted.lower() if ci else wanted
+            for rec, path in self._by_name.get((side, base.lower() if ci else base), ()):
+                if rec.get('root_id') not in root_ids or not path.endswith(tail):
+                    continue
+                before = path[:len(path) - len(tail)]
+                if folder:
+                    if before.endswith('/' + folder):
+                        out.append(rec)
+                elif not any(f in MODEL_DIRS for f in before.rsplit('/models/', 1)[-1].split('/')):
+                    out.append(rec)
+        return out
 
     def find(self, ref: dict) -> tuple:
         """(exact, possible): lists of records. A record is an exact match when its path ends with
@@ -480,24 +521,96 @@ def used_by_map(rows, records) -> dict:
     return out
 
 
+# ------------------------------------------------------------------ the models that are missing
+
+# folder names ComfyUI still reads for the folder that has another name now
+LEGACY_DIRS = {'lora': 'loras', 'unet': 'diffusion_models', 'clip': 'text_encoders'}
+
+
+def unmet_refs(rows, records, comfy_sides=(), comfy_roots=()) -> list:
+    """The models the workflow rows (as for used_by_map) name and ComfyUI cannot load from `records`, one entry per
+    model: {'name', 'directory', 'url', 'workflows': [{'workflow', 'side', 'path', 'folder_id'}] sorted by title,
+    'exact': [records], 'loose': [records]}.
+
+    A ref with an exact match (RecordIndex.find) is met, unless ComfyUI is detected on one side only and every exact
+    match is on the other one. A file of the sources `comfy_roots` (the ids of the ComfyUI folders) that
+    RecordIndex.under finds counts as a match too: ComfyUI has model folders that are not in MODEL_DIRS. name, directory, url and the titles hold no lone surrogates ('?' instead). Entries are grouped by the
+    cleaned name (case kept: WSL tells files apart by it) and the kind of the folder; refs that give no folder join the
+    entry of that name that has one, when there is just one. 'exact' is filled only for a model that is on the wrong
+    side; 'url' is the first address missing_links() would show."""
+    index = RecordIndex(records)
+    sides = set(comfy_sides or ())
+    roots = set(comfy_roots or ())
+    answers = {}  # type: dict  # (name, directory) -> (exact, loose, matches that can meet it)
+    groups = {}  # type: dict  # (cleaned name, folder kind; '' for none) -> entry
+    ordered = sorted(rows, key=lambda r: (workflow_title(r.get('name') or '').lower(),
+                                          workflow_title(r.get('name') or ''), r.get('path') or ''))
+    for row in ordered:
+        flow = {'workflow': utf8_text(workflow_title(row.get('name') or '')), 'side': row['side'], 'path': row['path'],
+                'folder_id': row.get('folder_id') or ''}
+        for ref in row.get('refs') or []:
+            name, directory = ref.get('name') or '', ref.get('directory') or ''
+            cleaned = clean_name(name)
+            if not cleaned.rsplit('/', 1)[-1]:
+                continue
+            asked = (name, directory)
+            if asked not in answers:
+                exact, loose = index.find(ref)
+                answers[asked] = exact, loose, exact + index.under(ref, roots)
+            exact, loose, met = answers[asked]
+            if met and not (len(sides) == 1 and all(r.get('side') not in sides for r in met)):
+                continue
+            folder = _norm(directory).strip('/').lower()
+            key = (cleaned, _headers.FOLDER_KINDS.get(folder, '/' + folder) if folder else '')
+            group = groups.get(key)
+            if group is None:
+                group = groups[key] = {'name': name, 'directory': directory, 'url': '', 'workflows': {},
+                                       'exact': {}, 'loose': {}}
+            elif LEGACY_DIRS.get(group['directory']) == directory:
+                group['directory'] = directory
+            group['workflows'][(flow['side'], flow['path'])] = flow  # one entry per file, shared (read only)
+            group['exact'].update((r['key'], r) for r in met)
+            group['loose'].update((r['key'], r) for r in loose)
+            url = ref.get('url') or ''
+            if not group['url'] and _link_start(url) is not None:
+                group['url'] = url
+    named = {}  # type: dict  # cleaned name -> its keys that have a folder
+    for name, kind in groups:
+        if kind:
+            named.setdefault(name, []).append((name, kind))
+    for name, keys in named.items():
+        if len(keys) == 1 and (name, '') in groups:
+            # what was found for it is the entry's own answer already (same file name)
+            bare, group = groups.pop((name, '')), groups[keys[0]]
+            group['workflows'].update(bare['workflows'])
+            group['url'] = group['url'] or bare['url']
+    out = []
+    for group in groups.values():
+        flows = sorted(group['workflows'].values(), key=lambda w: (w['workflow'].lower(), w['workflow'], w['path']))
+        out.append(dict(group, name=utf8_text(group['name']), directory=utf8_text(group['directory']),
+                        workflows=flows, exact=list(group['exact'].values()), loose=list(group['loose'].values())))
+    return out
+
+
 # ------------------------------------------------------------------ "Check a workflow"
+
+def _link_start(url: str):
+    """The LINK_START match of an address that may be shown as a link, else None. An address that does not encode to
+    UTF-8 (a lone surrogate) is never one."""
+    return None if LINK_REFUSED.search(url) or utf8_text(url) != url else LINK_START.match(url)
+
 
 def missing_links(ref: dict) -> list:
     """The links shown for a model that is missing: [{'label', 'url'}]. The ref's own address when it is https on
-    huggingface.co, civitai.com or github.com, else a Civitai and a Hugging Face search for the file name. Only
-    shown; nothing is requested."""
+    huggingface.co, civitai.com or github.com (see LINK_START), else a Civitai and a Hugging Face search for the file
+    name. Only shown; nothing is requested."""
     url = ref.get('url') or ''
-    try:
-        parts = urlsplit(url)
-        host = (parts.hostname or '').lower()
-    except ValueError:
-        parts, host = None, ''
-    if parts is not None and parts.scheme == 'https' and any(host == h or host.endswith('.' + h)
-                                                              for h in LINK_HOSTS):
-        return [{'label': 'Open the download page (%s)' % host, 'url': url}]
+    start = _link_start(url)
+    if start is not None:
+        return [{'label': 'Open the download page (%s)' % start.group(1).lower(), 'url': url}]
     base = clean_name(ref.get('name') or '').rsplit('/', 1)[-1]
     stem = base.rsplit('.', 1)[0] if '.' in base else base
-    q = quote(stem, safe='')
+    q = quote(utf8_text(stem), safe='')
     return [{'label': 'Search on Civitai', 'url': 'https://civitai.com/search/models?query=' + q},
             {'label': 'Search on Hugging Face', 'url': 'https://huggingface.co/models?search=' + q}]
 
@@ -512,8 +625,8 @@ def check_refs(refs, records, comfy_sides=()) -> list:
     for ref in refs:
         exact, loose = index.find(ref)
         found = [(r, 'yes') for r in exact] + [(r, 'possible') for r in loose]
-        item = {'name': ref.get('name') or '', 'node': ref.get('node') or '', 'directory': ref.get('directory') or '',
-                'url': ref.get('url') or '',
+        item = {'name': utf8_text(ref.get('name') or ''), 'node': utf8_text(ref.get('node') or ''),
+                'directory': utf8_text(ref.get('directory') or ''), 'url': utf8_text(ref.get('url') or ''),
                 'status': 'have' if exact else ('possible' if loose else 'missing'),
                 'have': [{'key': r['key'], 'name': r.get('name') or '', 'side': r.get('side') or '',
                           'path': r.get('path') or '', 'match': how} for r, how in found],

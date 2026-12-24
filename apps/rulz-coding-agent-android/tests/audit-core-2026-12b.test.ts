@@ -79,6 +79,8 @@ vi.mock('@capacitor/core', () => ({
 vi.mock('@capacitor/local-notifications', () => ({ LocalNotifications: { checkPermissions: async () => ({ display: 'granted' }), requestPermissions: async () => ({ display: 'granted' }) } }))
 vi.mock('../src/components/ApprovalSheet', () => ({ ApprovalSheet: 0 }))
 vi.mock('../src/components/LinkStatus', () => ({ LinkBanner: 0 }))
+// No test asks GitHub.
+vi.mock('../src/stores/update', () => ({ useUpdate: { getState: () => ({ load: async () => undefined, check: async () => undefined }) } }))
 vi.mock('../src/components/ShareHost', () => ({ ShareHost: 0 }))
 vi.mock('../src/components/ui', () => ({ Button: 0, Sheet: 0 }))
 vi.mock('../src/pages/Computers', () => ({ Computers: 0, Connecting: 0 }))
@@ -493,5 +495,29 @@ describe('the status bar icons', () => {
     await wait(600)
     // Again a moment later: Android puts the old colour back while it changes over.
     expect(phone.bars).toEqual(['DEFAULT', 'DEFAULT'])
+  })
+})
+
+// ---------- Unsent drafts and the app ----------
+
+describe('unsent drafts', () => {
+  it('load when the app starts, and are saved as soon as it leaves the front', async () => {
+    await boot()
+    const { useComposer, draftOf } = await import('../src/stores/composer')
+    useComposer.getState().setDraft('C:\\p', 'typed just before leaving')
+    expect(phone.prefs.composerDrafts ?? '').not.toContain('typed just before')
+    phone.listeners.appStateChange.forEach((f) => f({ isActive: false }))
+    await wait(0)
+    expect(phone.prefs.composerDrafts).toContain('typed just before')
+
+    const saved = phone.prefs.composerDrafts
+    vi.resetModules()
+    Object.assign(phone, { listeners: {} })
+    phone.prefs = { computers: phone.prefs.computers, currentComputer: '"a"', deviceName: '"Pixel"', alertsAsked: 'true', composerDrafts: saved }
+    const { App } = await import('../src/App')
+    App()
+    await wait()
+    expect((await import('../src/stores/composer')).draftOf('C:\\p')).toBe('typed just before leaving')
+    expect(draftOf('C:\\p')).toBe('typed just before leaving')
   })
 })

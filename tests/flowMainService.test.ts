@@ -1,4 +1,4 @@
-import { readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Obj } from '@shared/flow/contract'
@@ -140,6 +140,31 @@ describe('the IPC of the Workflows window', () => {
     expect(sent).toEqual([])
     const answer = (await handlers.get(FLOW_CHANNELS.overview)!({ sender: own, senderFrame: own })) as { runs: { id: string }[] }
     expect(answer.runs.map((r) => r.id)).toEqual([id()])
+  })
+})
+
+describe('the report of a step', () => {
+  it('refuses bad ids, a review step and a step never begun', async () => {
+    const s = service({ home: 'C:\\Users\\Jeff' })
+    for (const bad of ['0'.repeat(16), run.folder, '../x', 7, null]) expect(await s.stepReport(bad, '4-caption')).toEqual({ error: UNKNOWN_RUN })
+    for (const bad of ['9-none', '../4-caption', '4-caption/..', 3, null]) expect(await s.stepReport(id(), bad)).toHaveProperty('error')
+    expect(await s.stepReport(id(), '2-review')).toHaveProperty('error')
+    run.state.steps['4-caption'].attempt = 0
+    run.save()
+    expect(await s.stepReport(id(), '4-caption')).toHaveProperty('error')
+  })
+
+  it('lets nothing raw through', async () => {
+    const key = 'hf_' + 'a1B2c3D4e5F6g7H8i9J0'
+    mkdirSync(join(run.folder, 'logs'))
+    writeFileSync(join(run.folder, 'logs', '4-caption.log'), `C:\\Users\\Jeff\\a ${key}\n`)
+    writeFileSync(join(run.folder, 'runner.log'), `${new Date(1500).toISOString()} C:/Users/Jeff ${key}\n`)
+    run.state.steps['4-caption'].error = { code: 'failed', message: `C:\\Users\\Jeff refused ${key}` }
+    run.save()
+    const r = await service({ home: 'C:\\Users\\Jeff' }).stepReport(id(), '4-caption')
+    expect(r).toMatchObject({ ok: { log: ['%USERPROFILE%\\a (hidden)'], error: '%USERPROFILE% refused (hidden)' } })
+    expect(JSON.stringify(r)).not.toContain('Jeff')
+    expect(JSON.stringify(r)).not.toContain(key)
   })
 })
 

@@ -1,6 +1,8 @@
-import { Check, CodeXml, Copy, Eraser, LoaderCircle, Play, RefreshCw, Square } from 'lucide-react'
+import { ArrowUp, Check, CodeXml, Copy, Eraser, LoaderCircle, Play, Plus, RefreshCw, Square, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import type { ApiRequestLog, ApiServerSettings } from '@shared/types'
+import { isLocalModel } from '@shared/cloud'
+import { MAX_MODEL_RULES, MAX_RULE_PATTERN, type ModelNameRule } from '@shared/modelRules'
+import type { ApiRequestLog, ApiServerSettings, ModelEntry } from '@shared/types'
 import { Badge, Button, Field, IconButton, Input, NumberInput, Select, Switch, Tooltip } from '../components/ui'
 import { cn, formatDuration, relativeTime } from '../lib/format'
 import { useApp } from '../stores/app'
@@ -49,7 +51,7 @@ function Snippet({ title, code }: { title: string; code: string }) {
 }
 
 /** Text field that saves on blur or Enter, so a save in flight can't drop characters being typed. */
-function DraftInput({ value, placeholder, onCommit }: { value: string; placeholder?: string; onCommit: (v: string) => void }) {
+function DraftInput({ value, placeholder, onCommit, label, maxLength }: { value: string; placeholder?: string; onCommit: (v: string) => void; /** For screen readers, outside a Field. */ label?: string; maxLength?: number }) {
   // null while not editing: the field then shows `value`, so a generated key appears at once.
   const [draft, setDraft] = useState<string | null>(null)
   const commit = (): void => {
@@ -62,12 +64,130 @@ function DraftInput({ value, placeholder, onCommit }: { value: string; placehold
       className="font-mono text-xs"
       value={draft ?? value}
       placeholder={placeholder}
+      aria-label={label}
+      maxLength={maxLength}
       onChange={(e) => setDraft(e.target.value)}
       onBlur={commit}
       onKeyDown={(e) => {
         if (e.key === 'Enter') commit()
       }}
     />
+  )
+}
+
+/** The models a rule may use: files on this PC. `selected` is listed as missing when it is not one of them. */
+function RuleModelOptions({ models, selected }: { models: ModelEntry[]; selected: string }) {
+  const local = models.filter(isLocalModel)
+  return (
+    <>
+      {selected && !local.some((m) => m.id === selected) && <option value={selected}>{selected} (missing)</option>}
+      {local.map((m) => (
+        <option key={m.id} value={m.id}>
+          {m.name}
+        </option>
+      ))}
+    </>
+  )
+}
+
+function ModelRulesCard({ rules, models }: { rules: ModelNameRule[]; models: ModelEntry[] }) {
+  const [pattern, setPattern] = useState('')
+  const [modelId, setModelId] = useState('')
+  // From the settings of this moment: leaving a name field saves it just before the click that caused it is handled.
+  const edit = (change: (now: ModelNameRule[]) => ModelNameRule[]): void => {
+    const { settings, updateSettings } = useApp.getState()
+    if (settings) void updateSettings({ apiServer: { ...settings.apiServer, modelMap: change(settings.apiServer.modelMap ?? []) } })
+  }
+  const patch = (index: number, change: Partial<ModelNameRule>): void => edit((now) => now.map((r, i) => (i === index ? { ...r, ...change } : r)))
+  const full = rules.length >= MAX_MODEL_RULES
+  const ready = !!pattern.trim() && !!modelId && !full
+  const add = (): void => {
+    if (!ready) return
+    edit((now) => [...now, { pattern: pattern.trim(), modelId }])
+    setPattern('')
+    setModelId('')
+  }
+  return (
+    <Card title="Model rules">
+      <div className="space-y-3">
+        <div className="space-y-1.5 text-xs text-muted">
+          <p>
+            Choose which of your models answers a name that programs ask for, for example <span className="font-mono text-text">claude-haiku*</span>. <span className="font-mono text-text">*</span> stands for any text. A model&apos;s own exact name always comes first, then
+            these rules from top to bottom. A rule can only use a model on this PC, and loads it when needed.
+          </p>
+          <p>
+            With <span className="text-text">Only if already loaded</span> on, a rule is skipped while its model isn&apos;t loaded. The name then gets the usual answer, which can come from a model loaded on a rental. Programs can prevent that by sending{' '}
+            <span className="font-mono text-text">X-RulZ-Rental: deny</span>.
+          </p>
+          <p>
+            With <span className="text-text">Unload the previous model when loading another</span> on (Settings page), switching between names reloads a model each time, and an idle main model is still unloaded. A model that is in use or reserved is never
+            unloaded for a rule: the request is refused instead.
+          </p>
+          <p>
+            An embedding model may need <span className="font-mono text-text">--embeddings</span> in the extra arguments of its load settings.
+          </p>
+        </div>
+        {rules.length > 0 && (
+          <ol className="space-y-2">
+            {rules.map((r, i) => (
+              <li key={i} className="space-y-2 rounded-lg border border-border p-3">
+                <div className="flex items-center gap-1.5">
+                  <div className="min-w-0 flex-1">
+                    <DraftInput label={`Rule ${i + 1}: requested name`} maxLength={MAX_RULE_PATTERN} value={r.pattern} onCommit={(v) => v && patch(i, { pattern: v })} />
+                  </div>
+                  <Select className="min-w-0 flex-1" aria-label={`Rule ${i + 1}: model`} value={r.modelId} onChange={(e) => patch(i, { modelId: e.target.value })}>
+                    <RuleModelOptions models={models} selected={r.modelId} />
+                  </Select>
+                  <IconButton label={`Move rule ${i + 1} up`} disabled={i === 0} onClick={() => edit((now) => [...now.slice(0, i - 1), now[i], now[i - 1], ...now.slice(i + 1)])}>
+                    <ArrowUp size={14} />
+                  </IconButton>
+                  <IconButton label={`Remove rule ${i + 1}`} onClick={() => edit((now) => now.filter((_, j) => j !== i))}>
+                    <Trash2 size={14} />
+                  </IconButton>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+                  <Select
+                    className="w-64"
+                    aria-label={`Rule ${i + 1}: load settings`}
+                    value={r.mode ?? ''}
+                    onChange={(e) => patch(i, { mode: (e.target.value || undefined) as ModelNameRule['mode'] })}
+                  >
+                    <option value="">Default load settings</option>
+                    <option value="coding">Coding settings</option>
+                    <option value="re">Reverse engineering settings</option>
+                  </Select>
+                  <div className="flex items-center gap-2 text-xs text-muted">
+                    <span aria-hidden>Only if already loaded</span>
+                    <Switch aria-label={`Rule ${i + 1}: only if already loaded`} checked={r.onlyIfLoaded === true} onCheckedChange={(v) => patch(i, { onlyIfLoaded: v })} />
+                  </div>
+                </div>
+              </li>
+            ))}
+          </ol>
+        )}
+        <div className="flex items-center gap-1.5">
+          <Input
+            className="min-w-0 flex-1 font-mono text-xs"
+            aria-label="New rule: requested name"
+            placeholder="claude-haiku*"
+            maxLength={MAX_RULE_PATTERN}
+            value={pattern}
+            onChange={(e) => setPattern(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') add()
+            }}
+          />
+          <Select className="min-w-0 flex-1" aria-label="New rule: model" value={modelId} onChange={(e) => setModelId(e.target.value)}>
+            <option value="">Choose a model</option>
+            <RuleModelOptions models={models} selected={modelId} />
+          </Select>
+          <Button disabled={!ready} onClick={add}>
+            <Plus size={13} /> Add rule
+          </Button>
+        </div>
+        {full && <div className="text-[11px] text-faint">{MAX_MODEL_RULES} rules is the most there can be.</div>}
+      </div>
+    </Card>
   )
 }
 
@@ -222,7 +342,7 @@ export function DeveloperPage() {
             <Field
               inline
               label="Answer any model name"
-              hint="A request for a model you don't have (like Claude Code asking for a Claude model) gets the loaded model, or the default model below, instead of an error"
+              hint="A request for a model you don't have (like Claude Code asking for a Claude model) gets the loaded model, or the default model below, instead of an error. Model rules come first"
             >
               <Switch checked={s.unknownModelFallback} onCheckedChange={(v) => set('unknownModelFallback', v)} />
             </Field>
@@ -264,6 +384,8 @@ export function DeveloperPage() {
             )}
           </div>
         </Card>
+
+        <ModelRulesCard rules={s.modelMap ?? []} models={models} />
 
         <Card title="Examples">
           <div className="space-y-3">

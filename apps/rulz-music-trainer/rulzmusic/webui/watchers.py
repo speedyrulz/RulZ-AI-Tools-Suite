@@ -38,6 +38,7 @@ _notice_busy = False
 _notice_since = None
 _baseline = False
 _jobs = {}
+_awake = False  # Windows is kept awake for the run queue (set and released by the watcher thread)
 RUN_FIELDS = ("state", "download", "final_pull", "pull_fails")  # what the blockers need of a Fleet run's record
 RUN_FILE_AGE = 5  # seconds: a younger file is read every time, a rewrite may leave its time and size the same
 _run_files = {}  # path -> (stamp or None = read again, RUN_FIELDS of the record): replaced whole by each _fleet_runs()
@@ -122,7 +123,8 @@ def _race_children(record):
     return [r for r in runs if r.get("state") == "running" and jobs.process_alive(r.get("pid"), r.get("create_time"))]
 
 
-def _local():
+def _running():
+    """What runs on this PC now, as sentences. A record that cannot be read raises."""
     from . import state
     st = state.get()
     found = []
@@ -141,6 +143,14 @@ def _local():
     exports = getattr(sys.modules.get(f"{__package__}.compare_page"), "exports_running", None)
     if exports is not None and exports() > 0:
         found.append("A Compare export is running on this PC")
+    return found
+
+
+def _local():
+    from . import state
+    found = _running()
+    if state.get().queue.holds_power():
+        found.append("Queued runs are waiting on this PC")
     return found
 
 
@@ -365,6 +375,31 @@ def _local_events():
     _baseline = True
 
 
+def _run_queue():
+    """Let the run queue go one step (runqueue.py), and keep Windows awake while it works."""
+    from . import state
+    working = False
+    try:
+        st = state.get()
+        step = st.queue.tick(st, _running)
+        working = step["working"]
+        rec = step["started"]
+        if rec:  # seen running: a run that ends before the next tick is still reported by _local_events
+            _jobs[("jobs", rec["job_dir"], rec.get("started"))] = True
+        for event in step["failed"]:
+            post(event)
+    finally:
+        _keep_awake(working)
+
+
+def _keep_awake(on):
+    global _awake
+    if on == _awake:
+        return
+    _awake = on  # tried once: a refusal is not repeated every tick
+    importlib.import_module("rulzmusic.power").keep_awake(on)
+
+
 def job_note(name, event, rec):
     """The launcher's note for a job of this PC that ended (rulzmusic/jobnotes.py). Never raises, never blocks."""
     try:
@@ -416,7 +451,8 @@ def _step():
         _load()
     # The slow reads (job records, Fleet and send files, processes) happen outside _lock, so after_queue_view() and
     # the arm/disarm buttons never wait for them.
-    for func in (_local_events, _fleet_events, _fleet_job_notes):
+    # The queue comes after _local_events: the end of a run is seen before the next one takes its job record.
+    for func in (_local_events, _fleet_events, _fleet_job_notes, _run_queue):
         try:
             func()
         except Exception as exc:
@@ -503,9 +539,12 @@ def start(app):
         _stop = threading.Event()
         stop_event = _stop
         def loop():
-            while not stop_event.is_set():
-                tick()
-                stop_event.wait(2)
+            try:
+                while not stop_event.is_set():
+                    tick()
+                    stop_event.wait(2)
+            finally:
+                _keep_awake(False)
         _thread = threading.Thread(target=loop, name="rulz-music-watchers", daemon=True)
         _thread.start()
 

@@ -149,6 +149,17 @@ def test_start_note_and_reference_warning():
     assert level == "warning" and "no effect" in text
 
 
+def test_start_note_says_no_effect_for_families_on_their_own_levels():
+    for family in ("sdxl", "ostris_mgit", "minimax_h3_image"):  # sample_sigmas skips the shift for these
+        arch = arch_by_name(family)
+        assert T.resolution_shift_note(TrainConfig(model_arch=family), arch) == []
+        for mode in ("uniform", "reference"):
+            (level, text), = T.resolution_shift_note(TrainConfig(model_arch=family, resolution_shift=True,
+                                                                 timestep_sampling=mode), arch)
+            assert level == "warning" and text.startswith(f"resolution_shift has no effect on {arch.label}: "), text
+
+
+
 def test_capabilities_grey_it_out_where_nothing_is_sampled():
     for family in ("sdxl", "minimax_h3_image"):
         rule = caps.rules_for(family)["resolution_shift"]
