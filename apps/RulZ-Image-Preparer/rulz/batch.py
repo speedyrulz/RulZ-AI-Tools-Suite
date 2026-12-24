@@ -304,3 +304,52 @@ class Captions:
             lines.append(f"{self.left} picture(s) had no caption of their own; a caption file with their name was "
                          "already in the folder and was left as it is.")
         return "".join("\n" + line for line in lines)
+
+
+# ---- one crop per match --------------------------------------------------------------------------------------
+
+def crop_each(data: np.ndarray, name: str, targets: list, mode: str, cleanup: dict | None = None,
+              shadow: ShadowEdit | None = None, cancel=None, written=None) -> int:
+    """Cut several boxes out of one picture and write each to its own file, the same as crop_one() writes for that
+    box. `targets` is [(dst, box)]; the files of one picture are all of one type. The number of files written.
+
+    `written(dst)` is called after each one: when a later one fails or `cancel` stops the work, the error is raised
+    and those before it stay. `cancel` counts before each file, and otherwise as in crop_one()."""
+    if not targets:
+        return 0
+
+    def check():
+        if cancel is not None and cancel():
+            raise ai_jpeg.Cancelled()
+
+    img = imageio.decode(data, name)
+    check()
+    icc, exif = imageio.icc_profile(data), imageio.camera_exif(data)  # first, so the file's bytes can go
+    img = _without_mask(img, data, targets[0][0])
+    del data
+    left = top = 0  # where img starts in the picture
+    color = cleanup is not None and cleanup.get("color", 0) > 0 and not is_gray(img)
+    if color or cleanup is not None and shadow is not None and shadow.active:
+        # These steps need the whole picture (see process_crop) and take seconds: done once, for the area that has
+        # all the boxes in it, and not for every box.
+        x0, y0, x1, y1 = zip(*(box for _, box in targets))
+        left, top = min(x0), min(y0)
+        pics = [img]  # as in save_one
+        del img
+        img = process_crop(pics.pop(), (left, top, max(x1), max(y1)), cleanup, mode, shadow=shadow, cancel=cancel)
+        cleanup = None
+    for n, (dst, box) in enumerate(targets, 1):
+        check()
+        if cleanup is not None:
+            out = process_crop(img, box, cleanup, mode, cancel=cancel)
+        else:
+            x0, y0, x1, y1 = box
+            out = np.ascontiguousarray(img[y0 - top:y1 - top, x0 - left:x1 - left])
+        if n == len(targets):
+            del img  # not wanted while the last one is written
+        check()
+        imageio.save(dst, out, icc, exif)
+        del out  # not beside the next one's
+        if written is not None:
+            written(dst)
+    return len(targets)
