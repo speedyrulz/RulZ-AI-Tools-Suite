@@ -1,69 +1,85 @@
 import { AlertTriangle, ArrowUpCircle, CheckCircle2, FolderSearch, Pin, Sparkles, Wrench } from 'lucide-react'
 import type { KeyboardEvent } from 'react'
+import { badgeOf } from '@shared/badge'
+import { workText } from '@shared/running'
 import type { AppView } from '@shared/types'
 import { cn, formatVersion } from '../lib/format'
 import { AppActions } from './AppActions'
 import { Badge } from './ui'
 
 /** `showNew` is off on an app's own page, which marks the app seen: the badge must not flash there first. */
-export function StatusBadge({ view, showNew = true }: { view: AppView; showNew?: boolean }) {
-  const i = view.installed
-  if (view.running) {
-    return (
-      <Badge tone="ok">
-        {/* No pulse: an endless animation draws the page (and the blur behind the badge) at the full screen rate. */}
-        <span className="size-1.5 rounded-full bg-ok" /> Running
-      </Badge>
-    )
+/** `cap` limits how wide the badge that names an app's work may get. */
+export function StatusBadge({ view, showNew = true, cap = 'max-w-[260px]' }: { view: AppView; showNew?: boolean; cap?: string }) {
+  switch (badgeOf(view, showNew)) {
+    case 'working': {
+      const what = view.work?.state === 'busy' ? view.work.what : ''
+      return (
+        <Badge tone="ok" className={cn('min-w-0', cap)}>
+          <span className="size-1.5 shrink-0 rounded-full bg-ok" />
+          <span className="truncate" title={`Working: ${what}`}>
+            Working: {workText(what)}
+          </span>
+        </Badge>
+      )
+    }
+    case 'running':
+      return (
+        <Badge tone="ok">
+          {/* No pulse: an endless animation draws the page (and the blur behind the badge) at the full screen rate. */}
+          <span className="size-1.5 rounded-full bg-ok" /> Running
+        </Badge>
+      )
+    case 'new':
+      return (
+        <Badge tone="accent">
+          <Sparkles className="size-3" /> New
+        </Badge>
+      )
+    case 'missing':
+      return (
+        <Badge tone="warn">
+          <AlertTriangle className="size-3" /> Files missing
+        </Badge>
+      )
+    case 'setup':
+      return (
+        <Badge tone="warn">
+          <Wrench className="size-3" /> Setup incomplete
+        </Badge>
+      )
+    case 'closed':
+      return (
+        <Badge tone="warn">
+          <AlertTriangle className="size-3" /> Closed early
+        </Badge>
+      )
+    case 'update':
+      return (
+        <Badge tone="accent">
+          <ArrowUpCircle className="size-3" /> Update {view.latest ? formatVersion(view.latest.version) : ''}
+        </Badge>
+      )
+    case 'held':
+      return (
+        <Badge>
+          <Pin className="size-3" /> Held
+        </Badge>
+      )
+    case 'found':
+      return (
+        <Badge>
+          <FolderSearch className="size-3" /> Found on this PC
+        </Badge>
+      )
+    case 'installed':
+      return (
+        <Badge tone="ok">
+          <CheckCircle2 className="size-3" /> Installed
+        </Badge>
+      )
+    case null:
+      return null
   }
-  if (!i) {
-    return view.isNew && showNew ? (
-      <Badge tone="accent">
-        <Sparkles className="size-3" /> New
-      </Badge>
-    ) : null
-  }
-  if (view.missing)
-    return (
-      <Badge tone="warn">
-        <AlertTriangle className="size-3" /> Files missing
-      </Badge>
-    )
-  if (i.needsSetup)
-    return (
-      <Badge tone="warn">
-        <Wrench className="size-3" /> Setup incomplete
-      </Badge>
-    )
-  if (view.closedEarly)
-    return (
-      <Badge tone="warn">
-        <AlertTriangle className="size-3" /> Closed early
-      </Badge>
-    )
-  if (view.updateAvailable)
-    return (
-      <Badge tone="accent">
-        <ArrowUpCircle className="size-3" /> Update {view.latest ? formatVersion(view.latest.version) : ''}
-      </Badge>
-    )
-  if (view.held)
-    return (
-      <Badge>
-        <Pin className="size-3" /> Held
-      </Badge>
-    )
-  if (!i.managed)
-    return (
-      <Badge>
-        <FolderSearch className="size-3" /> Found on this PC
-      </Badge>
-    )
-  return (
-    <Badge tone="ok">
-      <CheckCircle2 className="size-3" /> Installed
-    </Badge>
-  )
 }
 
 /** Cover image for a card or header: the first screenshot, or the icon on a red-tinted backdrop. */
@@ -151,7 +167,8 @@ export function AppCard({ view, onOpen, onInstall, showCategory = true, enterHin
         )}
         {/* A solid backing: the badge's own tint is see-through, and the screenshot behind it is busy. */}
         <div className="absolute top-2.5 right-2.5 rounded-full bg-panel/90 backdrop-blur">
-          <StatusBadge view={view} />
+          {/* Narrower here: the category sits in the other corner of the picture. */}
+          <StatusBadge view={view} cap="max-w-[170px]" />
         </div>
       </div>
 

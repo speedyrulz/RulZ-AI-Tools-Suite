@@ -14,6 +14,7 @@ import { GpuPanel } from './components/GpuPanel'
 import { JobNewsPanel, useJobNews } from './components/JobNewsPanel'
 import { SettingsDialog } from './components/SettingsDialog'
 import { TopBar } from './components/TopBar'
+import { UpdateAllDialog } from './components/UpdateAllDialog'
 import { AppPage } from './pages/AppPage'
 import { HomePage } from './pages/HomePage'
 import { MaintenancePage } from './pages/MaintenancePage'
@@ -83,6 +84,7 @@ export function App() {
       setSettingsOpen(false)
       setGpuOpen(false)
       setInstallId(null)
+      useApps.setState({ updateAllPlan: null })
       setNewsOpen(true)
     }
     const off = on('jobnews:openPanel', () => {
@@ -144,6 +146,25 @@ export function App() {
     setRentalsOpen(true)
   }, [select, rememberHomeScroll])
 
+  // A click on a rentals notification: the same as the Rentals button, with the dialogs and panels closed so the page is
+  // seen. Listening first; a click from before this page had loaded is asked for once.
+  useEffect(() => {
+    const show = (): void => {
+      setSettingsOpen(false)
+      setGpuOpen(false)
+      setInstallId(null)
+      setNewsOpen(false)
+      useApps.setState({ updateAllPlan: null })
+      openRentals()
+    }
+    const off = on('rentals:open', () => {
+      void invoke('rentals:takeOpen').catch(() => undefined)
+      show()
+    })
+    void invoke('rentals:takeOpen').then((wanted) => wanted && show(), () => undefined)
+    return off
+  }, [openRentals])
+
   // A start from the taskbar's jump list that the launcher refused: that app's page, with the same toast as a failed
   // Launch button. Those refused before this page loaded are pulled once (a toast each, the last one's page); later
   // ones are sent. Listening first, so none falls between the two. The open dialogs and panels close, so the page
@@ -157,6 +178,7 @@ export function App() {
       setInstallId(null)
       setNewsOpen(false)
       setGpuOpen(false)
+      useApps.setState({ updateAllPlan: null })
       open(last.appId)
       // An empty message only opens the page (the quick-launch box sends one for an app that needs its page).
       for (const r of list) if (r.message) toast.error(r.message)
@@ -430,6 +452,10 @@ export function App() {
       {newsOpen && (
         <JobNewsPanel
           onClose={() => setNewsOpen(false)}
+          onOpenRentals={() => {
+            setNewsOpen(false)
+            openRentals()
+          }}
           onOpenApp={(id) => {
             setNewsOpen(false)
             open(id)
@@ -438,6 +464,7 @@ export function App() {
       )}
       <RequirementGuide />
       <SelfUpdateDialog />
+      <UpdateAllDialog />
       {needsTheme && <ThemeChooser />}
       <Toaster
         theme={theme}

@@ -1,5 +1,6 @@
 // The Rentals page's main-process side: the list of the vast.ai account's instances (read while the page is open, or in
-// the background for the idle warning), and Destroy for one instance after a question. Contract: src/shared/rentals.ts.
+// the background for the idle and money warnings) with the account's credit, and Destroy for one instance after a
+// question. Contract: src/shared/rentals.ts.
 //
 // The rules this file keeps:
 // - Nothing is destroyed without a confirm id of prepareDestroy, each good for one try of two minutes; one DELETE is
@@ -9,13 +10,19 @@
 //   is shown or told any more, also when its answer is still on the way (`epoch`).
 // - The API key is read anew for each use and never kept: only a salted hash of it stays in memory, to notice another
 //   key. No state, answer, error or notification holds it, or any text from a vast.ai answer but the RentalView fields.
+// - The one note kept on disk says that the low-credit warning was given, and when: no key, no hash, no amount.
 // - Everything outside (vast.ai, the key, files, clock, timers, window) is given to the constructor; nothing defaults.
 
 import { createHmac, randomBytes } from 'node:crypto'
 import {
+  creditLeft,
   IDLE_MS,
   IDLE_UTIL,
+  LOW_CREDIT_ADVICE,
+  LOW_CREDIT_CLEAR_HOURS,
+  lowCreditLine,
   rentalApp,
+  somethingBilled,
   type DestroyAsk,
   type DestroyResult,
   type RentalsAnswer,
@@ -35,6 +42,8 @@ export const CONFIRM_MS = 2 * 60_000
 export const FIRST_LOOK_MS = 3_000
 export const LOOK_EVERY_MS = 5_000
 export const PROOF_MS = 60_000
+/** A saved "warned" note older than this counts as none. */
+export const NOTE_KEEP_MS = 7 * 24 * 3_600_000
 
 export interface MachineMarks {
   ignored: number[]
@@ -67,6 +76,14 @@ export interface RentalsDeps {
   trayOn(): boolean
   /** The "Warn about idle rentals" setting. */
   warnIdle(): boolean
+  /** The "Warn about money on vast.ai" setting. */
+  warnMoney(): boolean
+  /** The text of the note about the low-credit warning (rentalNotes.ts); null = there is none. */
+  readNote(): Promise<string | null>
+  /** Saves that note, or removes it (null). */
+  writeNote(text: string | null): Promise<void>
+  /** Everything read with the key so far was dropped: others that kept something of it drop it too. */
+  keyDropped?(): void
 }
 
 interface Confirm {
@@ -110,6 +127,16 @@ const refused = (message: string): DestroyResult => ({ outcome: 'refused', messa
 /** The fixed sentence for a failed read; an error of any other kind is never quoted. */
 const textOf = (e: unknown): string => (e instanceof VastApiError ? VAST_TEXT[e.kind] : VAST_TEXT.network)
 
+/** Whether the saved note says that the warning was given, lately enough to count. */
+function toldIn(text: string | null, now: number): boolean {
+  try {
+    const o = JSON.parse(text ?? '') as { version?: unknown; lowCredit?: unknown; at?: unknown } | null
+    return o?.version === 1 && o.lowCredit === true && typeof o.at === 'number' && o.at <= now && now - o.at <= NOTE_KEEP_MS
+  } catch {
+    return false
+  }
+}
+
 const validId = (id: unknown): id is number => typeof id === 'number' && Number.isSafeInteger(id) && id > 0
 
 const gpuText = (i: { numGpus: number; gpuName: string }): string => `${i.numGpus > 1 ? `${i.numGpus}x ` : ''}${i.gpuName || 'GPU'}`
@@ -140,6 +167,8 @@ export class Rentals {
     loading: false,
     problem: null,
     message: null,
+    credit: null,
+    creditAt: null,
     listError: null,
     destroying: [],
     lastDestroy: null
@@ -151,6 +180,17 @@ export class Rentals {
   private epoch = 0
   /** The key vast.ai refused: the background asks nothing until there is another one. */
   private authHash: string | null = null
+  /** The key that may list instances but not read the account: the background does not ask for its credit. */
+  private creditRefused: string | null = null
+  /** Credit reads are numbered as they begin, as list reads are. */
+  private creditNo = 0
+  private creditApplied = 0
+  /** The low-credit warning was given and not cleared since; undefined = the saved note was not looked at yet. */
+  private lowTold: boolean | undefined = undefined
+  /** The least credit seen since that warning (in this run): more than that later means some was added. */
+  private lowest: number | null = null
+  /** Changes of the note run one after another. */
+  private noteWrites: Promise<void> = Promise.resolve()
 
   private reading: Promise<void> | null = null
   /** The number of the read in `reading`. */
@@ -187,6 +227,7 @@ export class Rentals {
 
   /** Reads the list now, or joins the read under way. Never throws. */
   async refresh(): Promise<RentalsState> {
+    this.creditRefused = null
     await this.read()
     return this.current
   }
@@ -194,6 +235,7 @@ export class Rentals {
   /** The page was opened (reads now) or left; also called for a window that was closed, reloaded or crashed. */
   watch(open: boolean): RentalsState {
     this.pageOpen = open
+    if (open) this.creditRefused = null
     if (this.watching) void this.read()
     else this.schedule()
     return this.current
@@ -206,7 +248,7 @@ export class Rentals {
     this.schedule()
   }
 
-  /** The tray or the idle warning was turned on or off. */
+  /** The tray or one of the warnings was turned on or off. */
   settingsChanged(): void {
     this.schedule()
   }
@@ -244,7 +286,7 @@ export class Rentals {
   }
 
   private backgroundOn(): boolean {
-    return this.deps.background && this.deps.trayOn() && this.deps.warnIdle()
+    return this.deps.background && this.deps.trayOn() && (this.deps.warnIdle() || this.deps.warnMoney())
   }
 
   private set(patch: Partial<Omit<RentalsState, 'seq'>>): void {
@@ -278,7 +320,12 @@ export class Rentals {
     this.appliedNo = 0
     this.spells.clear()
     this.confirms.clear()
-    this.set({ rentals: null, at: null, problem: null, message: null, lastDestroy: null })
+    this.creditRefused = null
+    this.lowTold = false
+    this.lowest = null
+    void this.saveNote(null)
+    this.deps.keyDropped?.()
+    this.set({ rentals: null, at: null, credit: null, creditAt: null, problem: null, message: null, lastDestroy: null })
   }
 
   private hashOf(key: string | null): string | null {
@@ -398,6 +445,130 @@ export class Rentals {
     if (epoch !== this.epoch) return
     if (now !== undefined && this.hashOf(now) !== hash) return this.keyChanged()
     this.apply(no, list, at, { loading: false })
+    // Not awaited: the list is on screen, and a slow or failed credit read must not hold it up.
+    void this.readCredit(key, this.hash(key), epoch).catch(() => undefined)
+  }
+
+  // ---------- the check after a job (stillBilled.ts) ----------
+
+  /** Whether a read that nobody asked for may be made now: with the tray on, or for an open page that can be seen. */
+  mayReadNow(): boolean {
+    return !this.disposed && this.deps.background && (this.deps.trayOn() || this.watching)
+  }
+
+  /** Changes with every change of the key: what was found before must not be told after. */
+  keyMark(): number {
+    return this.epoch
+  }
+
+  /**
+   * The list from a read that begins after this call; null when it failed, the key changed or there is none. A key that
+   * vast.ai refused is not asked again from here. Never throws.
+   */
+  async freshList(): Promise<RentalView[] | null> {
+    const epoch = this.epoch
+    if (this.authHash !== null) {
+      const key = await this.key()
+      if (typeof key !== 'string' || this.hash(key) === this.authHash) return null
+    }
+    const after = this.readNo
+    await this.readAgain()
+    if (this.disposed || epoch !== this.epoch || this.current.problem !== null || this.appliedNo <= after) return null
+    return this.current.rentals
+  }
+
+  isDestroying(id: number): boolean {
+    return this.destroying.has(id)
+  }
+
+  /** Whether the idle warning named this instance in its present spell. */
+  idleNamed(id: number): boolean {
+    return this.spells.get(id)?.warned === true
+  }
+
+  /** These are told about elsewhere: the idle warning leaves them out for this spell. The result takes that back. */
+  claimIdle(ids: number[]): () => void {
+    const claimed = ids.flatMap((id) => {
+      const spell = this.spells.get(id)
+      return spell && !spell.warned ? [spell] : []
+    })
+    for (const spell of claimed) spell.warned = true
+    return () => {
+      for (const spell of claimed) spell.warned = false
+    }
+  }
+
+  // ---------- credit ----------
+
+  private async readCredit(key: string, hash: string, epoch: number): Promise<void> {
+    if (epoch !== this.epoch || this.disposed) return
+    const no = ++this.creditNo
+    let credit: number | null = null
+    if (this.watching || this.creditRefused !== hash) {
+      try {
+        credit = await this.deps.api.credit(key)
+        if (epoch === this.epoch) this.creditRefused = null
+      } catch (e) {
+        // A refusal here alone says nothing about the list: no problem is shown and the list is still read.
+        if (epoch === this.epoch && e instanceof VastApiError && e.kind === 'auth') this.creditRefused = hash
+      }
+    }
+    if (epoch !== this.epoch) return
+    const still = await this.keyStill(hash, epoch)
+    if (epoch !== this.epoch || still === 'changed') return
+    if (still === 'unread') credit = null
+    // A later read is shown already, or the list went meanwhile.
+    if (no < this.creditApplied || this.current.rentals === null) return
+    this.creditApplied = no
+    this.set({ credit, creditAt: credit === null ? null : this.deps.now() })
+    await this.warnCredit(epoch)
+  }
+
+  private mayWarnMoney(): boolean {
+    return !this.disposed && this.deps.background && this.deps.trayOn() && this.deps.warnMoney()
+  }
+
+  /** One notification when the credit runs low, and none again until there was enough or nothing was billed. */
+  private async warnCredit(epoch: number): Promise<void> {
+    const { credit, rentals, problem } = this.current
+    if (credit === null || rentals === null || problem !== null) return
+    const left = creditLeft(credit, rentals)
+    // With a price not reported the hours are only an upper bound: they show that there is enough only after credit was
+    // added. Otherwise one instance without a price would keep the next warning away for good.
+    const added = this.lowest !== null && credit > this.lowest
+    const enough = left.hours !== null && left.hours >= LOW_CREDIT_CLEAR_HOURS && (left.unknownPrices === 0 || added)
+    if (this.lowTold !== false) this.lowest = Math.min(this.lowest ?? credit, credit)
+    if (enough || !somethingBilled(rentals)) {
+      if (this.lowTold !== false) {
+        this.lowTold = false
+        this.lowest = null
+        await this.saveNote(null)
+      }
+      return
+    }
+    if (!left.low || !this.mayWarnMoney()) return
+    if (this.lowTold === undefined) {
+      const text = await this.deps.readNote().catch(() => null)
+      if (epoch !== this.epoch) return
+      // (another read may have settled it meanwhile)
+      this.lowTold ??= toldIn(text, this.deps.now())
+    }
+    if (this.lowTold) return
+    this.lowTold = true
+    this.lowest = credit
+    // Saved before it is shown, so a restart does not repeat it. When that fails, this run still remembers.
+    await this.saveNote(JSON.stringify({ version: 1, lowCredit: true, at: this.deps.now() }))
+    if (epoch !== this.epoch || !this.mayWarnMoney()) return
+    try {
+      this.deps.notify({ title: 'vast.ai credit is running low', body: `${lowCreditLine(left)}.\n${LOW_CREDIT_ADVICE}` })
+    } catch {
+      // Windows shows none: the page still says it.
+    }
+  }
+
+  private saveNote(text: string | null): Promise<void> {
+    this.noteWrites = this.noteWrites.then(() => this.deps.writeNote(text)).catch(() => undefined)
+    return this.noteWrites
   }
 
   private fail(no: number, problem: RentalsProblem, message: string): void {
@@ -406,7 +577,7 @@ export class Rentals {
     this.appliedNo = no
     if (problem === 'unreachable') return this.set({ loading: false, problem, message })
     this.spells.clear()
-    this.set({ loading: false, problem, message, rentals: null, at: null })
+    this.set({ loading: false, problem, message, rentals: null, at: null, credit: null, creditAt: null })
   }
 
   /** Shows a complete list read for the current key, unless a later one is shown already. */
@@ -504,7 +675,8 @@ export class Rentals {
 
   /** One notification for the instances that are idle long enough and were not told about in this spell. */
   private warn(list: VastInstance[]): void {
-    if (this.disposed || !this.backgroundOn()) return
+    // (the background may be reading for the money warnings alone)
+    if (this.disposed || !this.backgroundOn() || !this.deps.warnIdle()) return
     const due = list.filter((i) => {
       const spell = this.spells.get(i.id)
       // (one that is being destroyed is told about only if it stays)

@@ -120,6 +120,10 @@ describe('which programs of a command are ended', () => {
     expect(remainsOf([{ ...starter, marked: false, path: '' }], [root(starter)], []).over).toBe(false)
     // Windows does not say its command line: it may be the command
     expect(remainsOf([{ ...starter, marked: false, silent: true }], [root(starter)], [])).toEqual({ over: false, names: ['p10.exe, process 10'] })
+    // nor when it started: it may still be the command, but is not certain enough to be ended
+    const blank = { ...starter, created: '' }
+    expect(remainsOf([blank], [root(starter)], [])).toEqual({ over: false, names: ['p10.exe, process 10'] })
+    expect(aliveOf([blank], [root(starter)])).toEqual([])
     // the command line of this step, though nobody wrote it down
     expect(remainsOf([proc(70, 1, 5, { marked: true })], saved, [])).toEqual({ over: false, names: ['p70.exe, process 70'] })
   })
@@ -164,6 +168,34 @@ describe('ending them', () => {
     const damaged = pc(() => [starter, child])
     expect(await endTree([root(starter)], [], () => 'damaged', damaged)).toMatchObject({ clean: false })
     expect([blind.asked, damaged.asked]).toEqual([[], []])
+  })
+
+  it('does not take a program for gone because Windows does not say when it started', async () => {
+    const blank = (p: Proc): Proc => ({ ...p, created: '' })
+    const noPath = (p: Proc): Proc => ({ ...p, created: '', path: '', silent: true, marked: false })
+    for (const hide of [blank, noPath]) {
+      // the command itself, from the start
+      const first = pc(() => [hide(starter), child])
+      expect(await endTree([root(starter)], [], () => 'none', first)).toMatchObject({ clean: false })
+      expect(first.asked).toEqual([])
+      // one that was asked to end, and one that such a program left
+      for (const rest of [[child], [proc(12, 11, 30)]]) {
+        let all = [starter, child]
+        const stays = pc(() => all, () => (all = rest.map(hide)))
+        expect(await endTree([root(starter)], [], () => 'none', stays)).toMatchObject({ clean: false })
+        expect(stays.asked).toHaveLength(1)
+      }
+      // it was only ending: gone at the next look
+      let looks = 0
+      const t = pc(() => [[starter, child], [hide(child)], [proc(9, 1, 0)]][Math.min(looks++, 2)])
+      expect(await endTree([root(starter)], [], () => 'none', t)).toMatchObject({ clean: true })
+      expect(looks).toBe(3)
+    }
+  })
+
+  it('is not held up by another program without a start time', async () => {
+    const others = [proc(10, 1, 0, { created: '', path: 'D:\\x\\other.exe' }), proc(50, 1, 0, { created: '', path: '' })]
+    expect(await endTree([root(starter, { endedAt: T0 + 9000 })], [], () => 'none', pc(() => others))).toMatchObject({ clean: true })
   })
 
   it('says so when one does not end', async () => {

@@ -1,4 +1,4 @@
-import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import { execFile, spawn, type ChildProcess, type ExecFileException } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { get as httpGet } from 'node:http'
 import { isAbsolute, join } from 'node:path'
@@ -135,16 +135,30 @@ export function runCommand(run: string[], opts: RunOptions): Promise<number> {
   })
 }
 
+/** Why a command gave no answer: how it ended and the end of what it wrote. Not err.message, which holds the whole script. */
+function failureText(err: ExecFileException, timeoutMs: number, stdout: string, stderr: string): string {
+  // (a crash of a Windows program is a number such as 0xC0000142, which nobody knows in decimal)
+  const code = typeof err.code === 'number' && err.code > 0xffff ? `0x${err.code.toString(16).toUpperCase()}` : err.code
+  const how = err.killed ? `ended after its limit of ${timeoutMs} ms` : typeof err.code === 'number' ? `exit code ${code}` : `${code ?? err.signal ?? 'unknown error'}`
+  const tail = (name: string, text: string): string => `${name}: ${text.trim().slice(-2000) || '(empty)'}`
+  return `${how}; ${tail('stderr', stderr)}; ${tail('stdout', stdout)}`
+}
+
 /**
  * Runs a short command and returns its trimmed stdout, or null if it fails or isn't found. A command that wrote nothing
  * there gives its stderr instead (some print their version to it); `stdoutOnly` when an empty answer means something.
+ * `failed` is told why there is no answer.
  */
-export function capture(file: string, args: string[], timeoutMs = 8000, env?: Record<string, string>, stdoutOnly = false): Promise<string | null> {
+export function capture(
+  file: string, args: string[], timeoutMs = 8000, env?: Record<string, string>, stdoutOnly = false, failed?: (why: string) => void
+): Promise<string | null> {
   return new Promise((resolve) => {
     const options = { timeout: timeoutMs, windowsHide: true, ...(env ? { env: { ...process.env, ...env } } : {}) }
     execFile(file, args, options, (err, stdout, stderr) => {
-      if (err) resolve(null)
-      else resolve((stdout || (stdoutOnly ? '' : stderr)).toString().trim())
+      if (err) {
+        failed?.(failureText(err, timeoutMs, String(stdout), String(stderr)))
+        resolve(null)
+      } else resolve((stdout || (stdoutOnly ? '' : stderr)).toString().trim())
     })
   })
 }
@@ -172,6 +186,36 @@ export function parseTreeRows(out: string): ProcLink[] | null {
     rows.push({ pid: Number(m[1]), ppid: Number(m[2]), created: m[3] ?? '' })
   }
   return rows.length ? rows : null
+}
+
+/** One process of the PC with its file name ("RulZ Studio.exe"), whoever it belongs to. */
+export interface NamedProc extends ProcLink {
+  name: string
+}
+
+/** As TREE_LIST_SCRIPT, with the file name as the last value (a name may hold a comma). */
+const NAMED_LIST_SCRIPT =
+  "$ErrorActionPreference = 'Stop'; foreach ($r in (Get-CimInstance Win32_Process)) { '{0},{1},{2},{3}' -f $r.ProcessId, $r.ParentProcessId, " +
+  "$(if ($r.CreationDate) { $r.CreationDate.ToUniversalTime().ToString('o') } else { '' }), $r.Name }"
+
+/** The rows of NAMED_LIST_SCRIPT's output; null when there are none or a line is not one of ours (then nothing is known). */
+export function parseNamedRows(out: string): NamedProc[] | null {
+  const rows: NamedProc[] = []
+  for (const raw of out.split(/\r?\n/)) {
+    const line = raw.trim()
+    if (!line) continue
+    const m = /^(\d+),(\d+),(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{7}Z)?,(.+)$/.exec(line)
+    if (!m) return null
+    rows.push({ pid: Number(m[1]), ppid: Number(m[2]), created: m[3] ?? '', name: m[4] })
+  }
+  return rows.length ? rows : null
+}
+
+/** Every process of this PC with its file name; null when they could not be listed. */
+export async function listEveryProcess(): Promise<NamedProc[] | null> {
+  if (process.platform !== 'win32') return null
+  const out = await powershell(NAMED_LIST_SCRIPT, TREE_LIST_TIMEOUT_MS)
+  return out === null ? null : parseNamedRows(out)
 }
 
 /** Every process of this PC; null when they could not be listed (also when WMI fails). */
@@ -280,13 +324,16 @@ export function launchDetached(target: string, args: string[], cwd: string, env?
 /**
  * Runs a PowerShell script and returns its trimmed output (null when it fails). The output is UTF-8: by default
  * PowerShell writes the console's code page, which turns "C:\Users\José" into "C:\Users\Jos?" (reg.exe does too).
+ * `failed` is told why it failed.
  */
-export function powershell(script: string, timeoutMs = 20000, env?: Record<string, string>): Promise<string | null> {
+export function powershell(script: string, timeoutMs = 20000, env?: Record<string, string>, failed?: (why: string) => void): Promise<string | null> {
   return capture(
     'powershell.exe',
     ['-NoProfile', '-NonInteractive', '-Command', `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ${script}`],
     timeoutMs,
-    env
+    env,
+    false,
+    failed
   )
 }
 
@@ -451,11 +498,13 @@ export const ACT_SCRIPT =
  * Ends programs, or asks them to close, by identity: one PowerShell run for the round. Each program is acted on only
  * if the process with that id still has the program file and start time it was listed with, and the action is made on
  * that same process object, so a program that took over a freed id is never touched. Null when the run itself failed
- * (then nothing is known to have happened).
+ * (then nothing is known to have happened); `log` is told why.
  */
-export async function actOnProcesses(items: ActItem[]): Promise<ActOutcome[] | null> {
+export async function actOnProcesses(items: ActItem[], log: (line: string) => void = (line) => console.warn(line)): Promise<ActOutcome[] | null> {
   if (process.platform !== 'win32' || !items.length) return []
-  const out = await powershell(ACT_SCRIPT, 60_000, { RULZ_ACT: JSON.stringify({ items }) })
+  const out = await powershell(ACT_SCRIPT, 60_000, { RULZ_ACT: JSON.stringify({ items }) }, (why) =>
+    log(`PowerShell failed while ending programs: ${why}`)
+  )
   if (out === null) return null
   // A program the script said nothing about was not acted on: an error, never a success.
   const said = parseActLines(out)
@@ -541,11 +590,13 @@ export async function signalTray(mutex: string, event: string): Promise<TraySign
   return 'error'
 }
 
-/** GET on this PC only: the response's status and the start of its body, or null when nothing answered within `timeoutMs`. */
-export function localGet(port: number, path: string, timeoutMs: number): Promise<{ status: number; body: string } | null> {
+type LocalAnswer = { status: number; body: string } | 'refused' | 'silent'
+
+/** One GET on this PC: the answer, or whether nothing listens there ('refused') or nothing came in time ('silent'). */
+function getOnce(port: number, path: string, timeoutMs: number): Promise<LocalAnswer> {
   return new Promise((resolve) => {
     let settled = false
-    const done = (v: { status: number; body: string } | null): void => {
+    const done = (v: LocalAnswer): void => {
       if (settled) return
       settled = true
       clearTimeout(timer)
@@ -566,16 +617,31 @@ export function localGet(port: number, path: string, timeoutMs: number): Promise
     })
     const timer = setTimeout(() => {
       req.destroy()
-      done(null)
+      done('silent')
     }, timeoutMs)
-    req.on('error', () => done(null))
+    req.on('error', (e: NodeJS.ErrnoException) => done(e.code === 'ECONNREFUSED' ? 'refused' : 'silent'))
   })
+}
+
+/** GET on this PC only: the response's status and the start of its body, or null when nothing answered within `timeoutMs`. */
+export async function localGet(port: number, path: string, timeoutMs: number): Promise<{ status: number; body: string } | null> {
+  const r = await getOnce(port, path, timeoutMs)
+  return typeof r === 'string' ? null : r
 }
 
 /** What GET /_rulz/status of a browser app on this PC's port answers; null when nothing answers within the time. */
 export async function statusPage(port: number): Promise<StatusAnswer | null> {
   const r = await localGet(port, '/_rulz/status', PROBE_TIMEOUT_MS)
   return r ? readStatusAnswer(r.status, r.body) : null
+}
+
+/** How long the question about running work waits: a busy app answers late. */
+const WORK_TIMEOUT_MS = 5000
+
+/** The same page asked about running work, where "nothing listens" and "no answer in time" mean different things. */
+export async function workPage(port: number): Promise<StatusAnswer | 'refused' | 'silent'> {
+  const r = await getOnce(port, '/_rulz/status', WORK_TIMEOUT_MS)
+  return typeof r === 'string' ? r : readStatusAnswer(r.status, r.body)
 }
 
 /** nvidia-smi's cards, or why there are none: not installed ("No NVIDIA GPU found") or its short error. */

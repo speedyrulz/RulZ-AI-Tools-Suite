@@ -138,6 +138,77 @@ function direction(v: string, installed: InstalledRelease, compare: (a: string, 
   return installed.version ? 'same' : 'older'
 }
 
+/** A version of a backup's held app: what the launcher noted of it. */
+export interface HeldAsk {
+  appId: string
+  version: string | null
+  label?: string
+}
+
+/** What of a held version can still be installed. 'older': the release itself is gone, the nearest older one is offered. */
+export type HeldMatch =
+  | {
+      found: 'exact' | 'older'
+      tag: string
+      /** "v4.110.0" */
+      version: string
+      /** Source apps: the commit the release's source tag names. */
+      sha: string | null
+      /** Installing the newest version gives this release by itself, so there is only the hold to set. */
+      onlyHold: boolean
+      /** The saved version was this release plus commits, which are not in it. */
+      commitsAfter: boolean
+    }
+  | { found: 'none' }
+  /** The list could not be read, or was not read far enough back to say that there is none. */
+  | { found: 'unknown' }
+
+export type HeldVersion = HeldMatch & { appId: string }
+
+/** The release tag a saved version would have: from its release, or for a commit from the source tag that names it. */
+export function heldTag(source: boolean, saved: Pick<HeldAsk, 'version' | 'label'>, prefix: string, sourceTags: ReadonlyMap<string, string> | null): string | null {
+  const at = installedRelease(source, { version: saved.version, versionLabel: saved.label })
+  const wanted = at.version ?? at.base
+  if (wanted) return `${prefix}${wanted.replace(/^v/, '')}`
+  const from = sourceTagPrefix(prefix)
+  if (!at.sha || !from) return null
+  const named = [...(sourceTags ?? [])].find(([tag, commit]) => tag.startsWith(from) && commit.toLowerCase().startsWith(at.sha!.toLowerCase()))
+  return named ? `${prefix}${named[0].slice(from.length)}` : null
+}
+
+/**
+ * Finds a saved version among an app's releases. `offers` is every release that can be installed, newest first, from
+ * chooseVersions with the saved version as the installed one, so a commit that a source tag names is found too.
+ */
+export function findHeld(o: {
+  source: boolean
+  saved: Pick<HeldAsk, 'version' | 'label'>
+  offers: readonly VersionOffer[]
+  sourceTags: ReadonlyMap<string, string> | null
+  prefix: string
+  /** Older releases may exist that are not in `offers`. */
+  truncated: boolean
+  /** The newest version as the last check saw it, or null. A source app's newest is its branch, which can be past the release. */
+  latest: { version: string; label: string } | null
+  compare: (a: string, b: string) => number
+}): HeldMatch {
+  const saved = installedRelease(o.source, { version: o.saved.version, versionLabel: o.saved.label })
+  const wanted = saved.version ?? saved.base
+  // The marked row first: it is the saved commit itself, also where the label names an earlier release.
+  const exact = o.offers.find((r) => r.installed) ?? (wanted ? o.offers.find((r) => o.compare(r.version, wanted) === 0) : undefined)
+  const offer = exact ?? (wanted ? o.offers.find((r) => o.compare(r.version, wanted) < 0) : undefined)
+  if (!offer) return { found: o.truncated ? 'unknown' : 'none' }
+  const sha = o.sourceTags?.get(sourceTagFor(o.prefix, offer.tag) ?? '') ?? null
+  return {
+    found: exact ? 'exact' : 'older',
+    tag: offer.tag,
+    version: offer.version,
+    sha,
+    onlyHold: offer.newest && (!o.source || (!!o.latest && (o.latest.version === sha || o.latest.label === offer.version))),
+    commitsAfter: !!exact && !offer.installed && saved.version === null && saved.base !== null
+  }
+}
+
 /**
  * Whether installing a release turns Hold on: any release but the newest does (updates would only offer to undo the
  * choice). The newest one leaves the flag as it was, so an app the user already held stays held.

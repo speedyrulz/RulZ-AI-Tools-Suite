@@ -11,12 +11,13 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from functools import partial
 from urllib.parse import urlsplit
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QImageReader, QPainter
 
-from . import check, decode_gate, folder_settings, placeholders, video, winjob
+from . import check, decode_gate, folder_settings, placeholders, video, vision_check, winjob
 from .config import SECRET_ARGS, VIDEO_SYSTEM, VIDEO_USER
 from .lazy_requests import requests
 
@@ -436,6 +437,13 @@ class Stopped(RuntimeError):
     """The job was stopped while a request waited to be retried."""
 
 
+class OutOfTokens(RuntimeError):
+    """The token limit was reached before the reply held a word of the answer."""
+
+    def __init__(self):
+        super().__init__(OUT_OF_TOKENS)
+
+
 class HTTPStatusError(RuntimeError):
     def __init__(self, status, text, retry_after=None):
         super().__init__(f"HTTP {status}: {text}")
@@ -648,9 +656,10 @@ def _read_reply(r):
     return content or "", choice.get("finish_reason")
 
 
-def request_caption(ep, image_b64, system, user, s, session):
+def request_caption(ep, image_b64, system, user, s, session, response_format=None):
     """POST one image, or the frames of one clip. `image_b64` is one base64 string or a list of them (a clip:
-    one image part per frame, in time order). Returns (reply text, finish_reason)."""
+    one image part per frame, in time order). `response_format` (the image check only): the form the answer must have.
+    Returns (reply text, finish_reason)."""
     frames = [image_b64] if isinstance(image_b64, str) else list(image_b64)
     msgs = []
     if system.strip():
@@ -672,6 +681,8 @@ def request_caption(ep, image_b64, system, user, s, session):
         body["max_tokens"] = int(s["max_tokens"]) + budget  # leave room for the answer after the thinking
     # else unlimited thinking: no cap at all, or the thinking would use up 'Max new tokens' by itself
     # (the context size still bounds the reply)
+    if response_format is not None:
+        body["response_format"] = response_format
     r = session.post(ep["url"] + "/chat/completions", json=body, headers=headers, timeout=REQUEST_TIMEOUT)
     if r.status_code != 200:
         if len(frames) > 1 and r.status_code in (400, 413, 415, 422, 500, 501) and _IMAGE_WORDS.search(r.text or ""):
@@ -680,18 +691,18 @@ def request_caption(ep, image_b64, system, user, s, session):
         raise HTTPStatusError(r.status_code, r.text[:300], r.headers.get("Retry-After"))
     content, finish = _read_reply(r)
     if not content.strip() and finish == "length":
-        raise RuntimeError(OUT_OF_TOKENS)
+        raise OutOfTokens()
     return content, finish
 
 
-def request_with_retry(ep, image_b64, system, user, s, session, wait=time.sleep):
-    """request_caption, retried with backoff on errors is_retryable() accepts.
+def request_with_retry(ep, image_b64, system, user, s, session, wait=time.sleep, **extra):
+    """request_caption, retried with backoff on errors is_retryable() accepts. `extra` goes to request_caption.
 
     `wait(seconds)` does the pause and returns True to give up (e.g. threading.Event.wait
     for a cancel flag)."""
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
-            return request_caption(ep, image_b64, system, user, s, session)
+            return request_caption(ep, image_b64, system, user, s, session, **extra)
         except Exception as e:  # noqa: BLE001
             if not is_retryable(e):
                 raise
@@ -705,7 +716,8 @@ def request_with_retry(ep, image_b64, system, user, s, session, wait=time.sleep)
 class CaptionEngine(QObject):
     started = Signal(str)          # path: its request is on its way to a server
     requeued = Signal(str)         # path: handed back to the queue (its server stopped responding)
-    captioned = Signal(str, str)   # path, caption
+    captioned = Signal(str, str)   # path, caption (never from a check)
+    checked = Signal(str, str, object)  # path, the caption text that was checked, vision_check.Finding or None
     failed = Signal(str, str)      # path, error
     warning = Signal(str, str)     # path ("" = about the whole job), message; not a failure
     progress = Signal(int, int)    # done, total
@@ -726,6 +738,8 @@ class CaptionEngine(QObject):
         self._waste = 0       # how many of those are still in the queue
         self._held = 0        # images workers took off the queue and are not done with (current and prefetched)
         self._in_flight = 0   # requests sent and not answered yet (Stop can't call one back)
+        self._plain = set()   # a check: endpoints that refuse or ignore the answer format
+        self.checking = False  # the current (or last) job is a check, not captioning
         self.active = False
         self.stop_reason = ""  # set when the engine stopped the job itself (no server responding)
 
@@ -738,6 +752,24 @@ class CaptionEngine(QObject):
             return
         if s.get("second") is not None:
             s = dict(s, second=check_second(s["second"]))
+        self.checking = False
+        self._begin(paths, endpoints, s, partial(self._caption_image, system, user))
+
+    def start_check(self, captions, endpoints, s):
+        """Check captions against their images. `captions`: [(path, caption text)]; `s`: the settings a caption job
+        would get. Every result comes by `checked`, an image that failed by `failed`; `captioned` is never emitted.
+        Queue, retries, dead servers, Stop, drop() and progress are those of a caption job."""
+        if self.active:
+            return
+        self.stop_reason = ""
+        if not endpoints:
+            return
+        captions = dict(captions)
+        self.checking, self._plain = True, set()
+        self._begin(list(captions), endpoints, vision_check.settings(s), partial(self._check_image, captions))
+
+    def _begin(self, paths, endpoints, s, work):
+        """Start the workers. `work(ep, b64, path, s, session)` asks about one image and reports the result."""
         self._cancel.clear()
         self._q = queue.Queue()
         for p in paths:
@@ -751,7 +783,7 @@ class CaptionEngine(QObject):
         self._running = sum(ep["slots"] for ep in endpoints)
         for ep in endpoints:
             for _ in range(ep["slots"]):
-                t = threading.Thread(target=self._worker, args=(ep, system, user, dict(s)), daemon=True)
+                t = threading.Thread(target=self._worker, args=(ep, dict(s), work), daemon=True)
                 self._threads.append(t)
                 t.start()
 
@@ -822,14 +854,14 @@ class CaptionEngine(QObject):
     def _refuse(why):
         raise RuntimeError(why)
 
-    def _worker(self, ep, system, user, s):
+    def _worker(self, ep, s, work):
         session = local_session(ep["url"])
         max_side = int(s["max_image_side"])
         last = False
         try:
             with ThreadPoolExecutor(max_workers=1) as pool:
                 while True:
-                    if self._run(pool, ep, system, user, s, session, max_side):
+                    if self._run(pool, ep, s, work, session, max_side):
                         return  # retired: _retire() already took this worker off the running count
                     with self._lock:
                         # a retiring worker can hand images back after this one found the queue empty;
@@ -850,16 +882,19 @@ class CaptionEngine(QObject):
                 self.finished.emit()
 
     def _ask(self, ep, b64, path, system, user, s, session, **fill):
-        """One request about `path`, counted as in flight until it is answered: (reply, finish_reason, the image's
-        settings). `fill` goes to fill_for_image."""
+        """One request about `path`: (reply, finish_reason, the image's settings). `fill` goes to fill_for_image."""
+        sys_p, user_p, s_p = fill_for_image(path, system, user, s, **fill)
+        return *self._send(ep, b64, sys_p, user_p, s_p, session), s_p
+
+    def _send(self, ep, b64, system, user, s, session, **extra):
+        """One request with its retries, counted as in flight until it is answered: (reply, finish_reason)."""
         with self._lock:
             self._in_flight += 1
         try:
-            sys_p, user_p, s_p = fill_for_image(path, system, user, s, **fill)
-            raw, finish = request_with_retry(ep, b64, sys_p, user_p, s_p, session, wait=self._cancel.wait)
+            got = request_with_retry(ep, b64, system, user, s, session, wait=self._cancel.wait, **extra)
             with self._lock:
                 self._down.discard(ep["name"])  # it answers again (another of its workers had given up)
-            return raw, finish, s_p
+            return got
         finally:
             with self._lock:
                 self._in_flight -= 1
@@ -888,8 +923,52 @@ class CaptionEngine(QObject):
             two = join_replies(two, one) if second["order"] == "second" else join_replies(one, two)
         return f"{s_p['prefix']}{two}{s_p['suffix']}", cut_one or cut_two
 
-    def _run(self, pool, ep, system, user, s, session, max_side):
-        """Caption queued images until the queue is empty or the job stops. Returns True when this
+    def _caption_image(self, system, user, ep, b64, path, s, session):
+        """The work of a caption job: the only place that emits `captioned`."""
+        if s.get("second"):
+            text, cut = self._ask_twice(ep, b64, path, system, user, s, session)
+        else:
+            raw, finish, s_p = self._ask(ep, b64, path, system, user, s, session)
+            text, cut = clean_caption(raw, s_p), finish == "length"
+        self.captioned.emit(path, text)
+        if cut:
+            self.warning.emit(path, CUT_OFF)
+
+    def _check_image(self, captions, ep, b64, path, s, session):
+        """The work of a check (start_check)."""
+        self.checked.emit(path, captions[path], self._find(ep, b64, path, captions[path], s, session))
+
+    def _find(self, ep, b64, path, caption, s, session):
+        """The Finding for `path` and its `caption`, or None when the model gave no answer that can be read."""
+        if not caption.strip():
+            raise RuntimeError("There is no caption to check")
+        s = fill_for_image(path, "", "", s)[2]  # the folder's own prefix, suffix and trigger word, filled in
+        ignore = [s.get(k, "") for k in ("trigger", "prefix", "suffix")]
+        system, user = vision_check.messages(caption, ignore, video.is_video(path))
+        try:
+            if ep["name"] not in self._plain:
+                try:
+                    raw, finish = self._send(ep, b64, system, user, s, session,
+                                             response_format=vision_check.RESPONSE_FORMAT)
+                    if finish == "length":
+                        return None
+                    if vision_check.read(raw) is not None:
+                        return vision_check.parse(raw, caption)
+                except HTTPStatusError as e:
+                    if not vision_check.format_refused(e.status, str(e)):
+                        raise
+                # refused, or answered in another form: this server is asked without it for the rest of the job
+                with self._lock:
+                    self._plain.add(ep["name"])
+                if self._cancel.is_set():
+                    raise Stopped("stopped before the caption was asked about again")
+            raw, finish = self._send(ep, b64, system, user, s, session)
+        except OutOfTokens:
+            return None
+        return None if finish == "length" else vision_check.parse(raw, caption)
+
+    def _run(self, pool, ep, s, work, session, max_side):
+        """Do `work` for queued images until the queue is empty or the job stops. Returns True when this
         worker retired because its endpoint is down and its images went back in the queue."""
         nxt = self._take(pool, max_side, s)
         while nxt is not None and not self._cancel.is_set():
@@ -900,14 +979,7 @@ class CaptionEngine(QObject):
                 if isinstance(b64, list) and self._cancel.is_set():
                     raise video.Cancelled()  # Stop came while the last frame was being cut: nothing is sent
                 self.started.emit(path)
-                if s.get("second"):
-                    text, cut = self._ask_twice(ep, b64, path, system, user, s, session)
-                else:
-                    raw, finish, s_p = self._ask(ep, b64, path, system, user, s, session)
-                    text, cut = clean_caption(raw, s_p), finish == "length"
-                self.captioned.emit(path, text)
-                if cut:
-                    self.warning.emit(path, CUT_OFF)
+                work(ep, b64, path, s, session)
             except (Stopped, video.Cancelled):
                 pass  # stopped while waiting to retry (or between two prompts): back to idle, it didn't fail
             except EndpointDown as e:
@@ -935,7 +1007,8 @@ class CaptionEngine(QObject):
             all_down = self._down >= self._names
         if all_down:
             # nothing can caption the rest; stop now instead of failing every image after its retries
-            self.stop_reason = f"No server is responding, so captioning stopped.\n\nLast error: {err}"
+            what = "the check" if self.checking else "captioning"
+            self.stop_reason = f"No server is responding, so {what} stopped.\n\nLast error: {err}"
             self._cancel.set()
             return False
         held = [path] + ([nxt[0]] if nxt is not None else [])

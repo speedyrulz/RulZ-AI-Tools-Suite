@@ -383,11 +383,37 @@ describe('destroy', () => {
   })
 })
 
+describe('credit', () => {
+  const USER = 'https://console.vast.ai/api/v0/users/current/'
+  const credit = (answer: Answer): Promise<number | null> => api([['GET', USER, answer]]).api.credit(KEY)
+
+  it('is the credit, plus a positive balance', async () => {
+    expect(await credit({ body: { credit: 12.4, balance: 0 } })).toBe(12.4)
+    expect(await credit({ body: { credit: 12.4, balance: 1.1 } })).toBeCloseTo(13.5)
+    expect(await credit({ body: { credit: 12.4, balance: -1 } })).toBe(12.4)
+    expect(await credit({ body: { credit: -0.2 } })).toBe(-0.2)
+    expect(await credit({ body: { balance: 2 } })).toBe(2)
+  })
+
+  it('is not known from an answer without a readable amount', async () => {
+    for (const body of [{}, { credit: null, balance: 0 }, { credit: 'n/a', balance: -1 }]) expect(await credit({ body })).toBeNull()
+    expect(await failure(credit({ text: '<html>' }))).toBe('unreadable')
+    expect(await failure(credit({ status: 401, body: {} }))).toBe('auth')
+  })
+
+  it('reads nothing else of the answer', async () => {
+    const body = { credit: 1, balance: 0, email: ENV_TOKEN, username: 'x', billaddress_line1: 'y' }
+    const t = api([['GET', USER, { body }]])
+    expect(await t.api.credit(KEY)).toBe(1)
+  })
+})
+
 describe('demoRentals', () => {
   it('lists the rows of the file; a destroy takes one away in memory', async () => {
     const rows = [row(), row({ id: 102 })]
     const d = demoRentals(async () => rows)
     expect(await d.readKey()).toBe('demo')
+    expect(await d.api.credit('demo')).toBe(12.4)
     expect((await d.api.list('demo')).map((i) => i.id)).toEqual([101, 102])
     expect((await d.api.show('demo', 102))?.id).toBe(102)
     expect(await d.api.destroy('demo', 102)).toEqual({ kind: 'accepted' })

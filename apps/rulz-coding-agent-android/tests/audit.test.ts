@@ -106,7 +106,7 @@ describe('A2, A9: RemoteLink timeouts, failed sends and throwing listeners', () 
 
   it('picks the timeout per channel', () => {
     expect(requestTimeoutFor('projects:recent')).toBe(120_000)
-    for (const c of ['models:reloadMode', 'models:setLoadSettings', 'pdf:uploadEnd']) expect(requestTimeoutFor(c)).toBe(600_000)
+    for (const c of ['models:reloadMode', 'models:setLoadSettings', 'pdf:uploadEnd', 'task:start']) expect(requestTimeoutFor(c)).toBe(600_000)
   })
 
   it('gives an ordinary request 120 s', async () => {
