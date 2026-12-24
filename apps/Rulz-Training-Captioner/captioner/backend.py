@@ -353,8 +353,9 @@ def external_endpoints(s):
         if u:
             if "://" not in u:  # "localhost:1234": requests has no way to send to it
                 u = f"{_default_scheme(u)}://{u}"
-            # a base URL with a version of its own (.../v1beta/openai, .../api/v3) is used as it is
-            if not re.search(r"/v\d+\w*(/|$)", u.split("://", 1)[1]):
+            # a base URL that ends in a version of its own (.../api/v3, .../v1beta/openai) is used as it is; one with
+            # a version further up (.../v2/<id>/openai) still needs its /v1
+            if not re.search(r"/v\d+\w*$|/v\d+(alpha|beta)\w*/openai$", u.split("://", 1)[1]):
                 u += "/v1"
             out.append({"url": u, "model": s["external_model"] or "default",
                         "slots": max(1, int(s["slots_per_server"])), "name": u})

@@ -106,10 +106,10 @@ def _volume_name(shown):
 
 
 def _count_in(name):
-    """The repeat count a folder name carries (5_anna: 5), or None. A number above MAX_REPEAT is a year or a date
-    (2024_trip), part of the name."""
+    """The repeat count a folder name carries (5_anna: 5), or None. A year (2024_trip) or a date (20240131_trip, six
+    digits or more) is part of the name."""
     m = REPEAT_RE.match(name)
-    return int(m.group(1)) if m and int(m.group(1)) <= MAX_REPEAT else None
+    return int(m.group(1)) if m and not re.fullmatch(r"(19|20)\d\d|\d{6,}", m.group(1)) else None
 
 
 def layout(folders, repeats=None):
@@ -148,7 +148,8 @@ def layout(folders, repeats=None):
             rel[k] = (name,)
             starts[k] = len(v) - 1
     # with a repeat anywhere the Trainer's Folder repeats is turned on, and it would read 2024_trip as 2024 times
-    used = any(repeats.get(k, 1) > 1 for k in folders) or any((_count_in(c) or 0) > 1 for v in rel.values() for c in v)
+    used = any(repeats.get(k, 1) > 1 for k in folders) or any(
+        _count_in(c) is not None for v in rel.values() for c in v)
     out, resolved, taken = {}, {}, set()
     for k in sorted(rel, key=lambda x: (len(parts[x]), cf[x])):  # ancestors first
         full, final = parts[k], ()
@@ -165,8 +166,7 @@ def layout(folders, repeats=None):
             above = _inherited(final)
             if cnt > 1:
                 name = f"{cnt}_{comp.split('_', 1)[1] if own is not None else comp}"
-            elif source and own is None and ((used and REPEAT_RE.match(comp)) or 1 < above
-                                             and (used or above <= MAX_REPEAT)):
+            elif source and own is None and used and (REPEAT_RE.match(comp) or above > 1):
                 name = f"1_{comp}"  # RulZ Trainer uses the nearest N_ folder: say "once" for this one
             else:
                 name = comp

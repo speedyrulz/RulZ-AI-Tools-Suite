@@ -49,7 +49,7 @@ llama-server.exe -m <model> --mmproj <mmproj> -ngl 99 -c <context x slots> -np <
                  --host 127.0.0.1 --port <port> --reasoning off
 ```
 
-With **Disable thinking** unticked, `--reasoning off` becomes `--reasoning-budget <Thinking limit>`. Servers only listen on `127.0.0.1` (your own machine). The exact command line for each server is printed at the top of **View ▸ Log**.
+With **Disable thinking** unticked, `--reasoning off` becomes `--reasoning-budget <Thinking limit>`. Servers only listen on `127.0.0.1` (your own machine). The command line for each server is printed at the top of **View ▸ Log** (API keys and tokens in the extra args show as `***`).
 
 The servers start the first time you caption, then **stay loaded** so later batches start instantly. They are restarted automatically if you change any model, GPU or thinking setting, and stopped when you choose **Server ▸ Stop Servers** or close the app. **Server ▸ Start Servers** loads them in advance. While a job is running on them, *Start Servers* is unavailable and *Stop Servers* asks before stopping the job and the servers. They also close if the app crashes.
 
@@ -64,7 +64,11 @@ Many recent models "think" before answering. For captioning that wastes time and
 
 Choose **External OpenAI-compatible server(s)** and fill in:
 
-- **Endpoint URLs**: one base URL per line, e.g. `http://127.0.0.1:1234/v1`. `/v1` is added if missing, and a full request URL ending in `/chat/completions` works too (since 1.5.0). Servers on this computer (`127.0.0.1`, `localhost`) are reached directly even when Windows has a proxy set.
+- **Endpoint URLs**: one base URL per line, e.g. `http://127.0.0.1:1234/v1`
+  - `/v1` is added unless the address ends in a version of its own. Addresses such as `…/api/v3` or `…/v1beta/openai` are used as they are (since 2.8.4).
+  - A full request URL ending in `/chat/completions` works too (since 1.5.0).
+  - Without `http://` or `https://` in front, a hosted address gets https, so your API key and images are not sent unencrypted. An address on this PC or your network, or one with a port, gets http (since 2.8.4).
+  - Servers on this computer (`127.0.0.1`, `localhost`) are reached directly even when Windows has a proxy set.
 - **Model name**: required by LM Studio and Ollama (the name shown in that program)
 - **API key**: only if the server asks for one
 
