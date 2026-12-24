@@ -1,9 +1,8 @@
 # RulZ ComfyUI Launcher
 
 A Windows app that starts and stops ComfyUI servers, whether ComfyUI is installed inside WSL or
-directly on Windows. Each saved
-configuration has its own port, GPUs, ComfyUI options and environment, and several
-configurations can run at the same time. Part of the RulZ AI Tools family.
+directly on Windows. Each saved configuration has its own port, GPUs, ComfyUI options and
+environment, and several can run at the same time. Part of the RulZ AI Tools family.
 
 **[Download](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases)** (or install it from the [RulZ AI Tools Suite](https://github.com/speedyrulz/RulZ-AI-Tools-Suite) launcher, under **ComfyUI**) · **[Wiki: guides, FAQ and troubleshooting](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/ComfyUI-Launcher)**
 
@@ -17,60 +16,47 @@ configurations can run at the same time. Part of the RulZ AI Tools family.
 
 ## What it does
 
-- **Configurations.** Create, duplicate, reorder and delete configurations. Changes are
-  saved as you make them. Tick the ones that belong together and start them all with
-  **Start checked**, or start and stop each one on its own.
-- **WSL or Windows.** Each configuration has a **Runs in** choice. **WSL** runs a ComfyUI installed inside a
-  WSL distro. **Windows** runs a ComfyUI installed on Windows itself: a folder with a `venv` or `.venv`, or the
-  official portable build. Configurations made before 2.1.0 run in WSL. See "ComfyUI on Windows" below.
-- **GPU selection.** Pick one or more GPUs by name, all GPUs, CPU only, or **Least used GPU**,
-  which picks the allowed card with the most free memory each time the server starts. With
-  several GPUs you choose which one is the primary card (`cuda:0` inside ComfyUI). Live memory
-  use, load and temperature of every card are shown.
-- **ComfyUI options.** Every command line option of your ComfyUI is listed with its help
-  text, grouped by topic and searchable. Options that exclude each other (for example
-  `--highvram` and `--lowvram`) switch each other off. The list is read from your own
-  ComfyUI install, so it stays correct after an update.
-- **Environment.** Set environment variables and bash commands that run before ComfyUI
-  starts. **Import from ~/.bashrc** finds the variables your terminal sets (CUDA paths
-  and the like) and adds them, because a server started from the launcher does not read
-  `~/.bashrc`. The bash commands and the import are for ComfyUI in WSL only.
-- **Log per instance,** shown the way a terminal shows it (progress bars update in place).
-  Error lines are drawn in red. Search the log with **Ctrl+F** (Enter and Shift+Enter move to
-  the next and previous match), **Save log...** writes what it shows to a text file, and a
-  configuration can also write each run to a log file on its own (see below).
-- **Restart if it crashes.** A configuration can start its server again by itself when the
-  server ends with an error, up to a number of times within a time window you set. It never
-  restarts after a Stop you pressed, after a clean exit, or when a start check failed (folder,
-  Python, port, GPU). A restart uses the settings the server was started with, and it is
-  refused (with the reason in the log) when a normal start would have asked a question: a
-  conflict on a port or GPU, an option error, or low WSL RAM. It is also not restarted when
-  ComfyUI ended because it does not know an option it was given (see below).
-- **Options a new ComfyUI no longer has.** When a start fails that way (typically after a ComfyUI
-  update), the log names the option, says to untick it under **ComfyUI options** (or remove it
-  from **Extra arguments**), and the launcher reads that install's option list again.
-- **Server status.** While a server runs, the list shows what it is doing, for example
-  "2 running · 5 waiting · 14.2 GB", read from the server's own queue every 5 seconds (every
-  15 seconds while the window is hidden in the tray). The header of the selected server adds, for
-  each card, how much memory this server holds and how much of the card is free. These are
-  different numbers: the first is what this server's PyTorch has reserved, the second is the
-  whole card.
-- **Not responding.** If a server that has answered before stops answering for three reads in a
-  row, its state becomes "Not responding" (yellow, not red) and the log says so. It may only be
-  busy loading a large model, so the launcher never stops it for this.
-- **Stop when idle.** A configuration can stop its server by itself when its queue has been empty
-  for the number of minutes you set. One minute before, the log and the status bar warn you.
-  It uses the normal stop (Ctrl+C first), and never stops a server that does not answer or whose
-  state cannot be read. Off by default.
-- **Keep running when the launcher closes.** A configuration can leave its server running when
-  the launcher exits or crashes. The next launcher that starts with the same config file finds
-  it again: its log, status, Stop and Stop all work as before. See "Servers that keep running"
-  below. Off by default.
-- **Notifications.** Messages in the notification area when a server is ready, crashes or is
-  restarted, stops, or when WSL RAM runs low. Each kind can be switched on or off in
-  Preferences; they need the notification area. The "not answering" and "not running any more"
-  (a server that keeps running) messages come with the crash setting, and the warning a minute
-  before an idle stop with the stopped setting.
+| | |
+| --- | --- |
+| **Configurations** | Create, duplicate, reorder and delete them. Changes are saved as you make them. Start one, or tick several and press **Start checked**. |
+| **WSL or Windows** | Runs a ComfyUI inside a WSL distro or one [installed on Windows](#comfyui-on-windows). |
+| **GPUs by name** | One or more cards, all, CPU only, or the [least used one](#how-gpu-selection-works) at each start. Memory, load and temperature are shown live. |
+| **ComfyUI options** | Every command line option of your own ComfyUI, with its help text, grouped and searchable. |
+| **Environment** | Variables and bash commands that run before ComfyUI starts, with an import from `~/.bashrc`. |
+| **Logs** | One per server, shown the way a terminal shows it, with search, and a file for each run if you want. |
+| **Status** | What each server is doing, for example "1 running · 5 waiting · 14.2 GB", and **Not responding** when it stops answering. |
+| **Looks after servers** | [Restart after a crash](#settings-of-a-configuration), stop when idle, tray notifications, low-RAM warnings. |
+| **Protects renders** | **Stop** and **Restart** ask first, or [wait for the queue](#stopping-when-the-queue-is-done). Keeps the PC awake. |
+| **Job messages** | A tray message when a queue finishes or a job fails. |
+| **Keeps servers running** | A server in WSL can [outlive the launcher](#servers-that-keep-running). |
+| **Automation** | [Start with Windows](#preferences), the `rcl` command and an optional HTTP service on this PC: [Remote control](#remote-control). |
+
+<details>
+<summary>More about each feature</summary>
+
+- **Checks before starting:** a port used twice, a port that another program already uses, options that conflict, missing
+  values, and two configurations on the same GPU (a warning you can accept).
+- **Options** that exclude each other (for example `--highvram` and `--lowvram`) switch each other off. The list is read
+  from your own ComfyUI install, so it stays correct after an update (**Re-read from ComfyUI**).
+- **Import from ~/.bashrc** finds the variables your terminal sets (CUDA paths and the like) and adds them, because a
+  server started from the launcher does not read `~/.bashrc`. A variable that is already in the table gets the new
+  value where it is; new ones are added at the end. The import and the bash commands are for WSL only.
+- **Log:** progress bars update in place and error lines are red. **Ctrl+F** searches (Enter and Shift+Enter move to the
+  next and previous match), **Save log...** writes what it shows to a text file.
+- **Restart if it crashes** never restarts after a Stop you pressed, after a clean exit, or when a start check failed
+  (folder, Python, port, GPU). A restart uses the settings the server was started with. It is refused (with the reason in
+  the log) when a normal start would have asked a question: a conflict on a port or GPU, an option error, or low RAM.
+- **Options a new ComfyUI no longer has.** When a start fails on one (typically after a ComfyUI update), the log names it
+  and says to untick it under **ComfyUI options** (or remove it from **Extra arguments**). The launcher then reads that
+  install's option list again and does not restart the server, as it would fail the same way.
+- **Server status** is read from the server's own queue every 5 seconds (every 15 while the window is hidden in the
+  tray). An idle server shows, for example, "Idle · 14.2 GB". The header of the selected server adds, for each card, how
+  much memory this server holds and how much of the card is free. These are different numbers: the first is what this
+  server's PyTorch has reserved, the second is the whole card.
+- **Not responding** (yellow, not red) appears when a server that has answered before stops answering for three reads in
+  a row. It may only be busy loading a large model, so the launcher never stops it for this.
+- **Stop when idle** uses the normal stop (Ctrl+C first). One minute before, the log and the status bar warn you (not
+  when it is set to 1 minute). It never stops a server that does not answer or whose state cannot be read.
 - **Queue finished and job failed.** While a server runs, the launcher reads the jobs ComfyUI has finished
   (`/api/jobs`, or `/history` on an older ComfyUI). A job that ends with an error gives a message at once, with the
   node and a short reason, at most one a minute for each server; those that fail within that minute are told together
@@ -83,38 +69,21 @@ configurations can run at the same time. Part of the RulZ AI Tools family.
   first looked are not reported, and the times are only as exact as the launcher's readings (5 seconds, 15 in the
   tray). After very many jobs between two readings (about 10 on an old ComfyUI without `/api/jobs`), or when
   ComfyUI's history is cleared, some are not counted.
-- **WSL RAM.** The status bar shows how much RAM WSL has available while a server in WSL is active
-  (while only servers on Windows run, it shows Windows RAM, labelled "RAM"), and turns red with the
-  word "low" under the limit set in Preferences. Before a start, the launcher also warns when that
-  RAM is low (Windows RAM for a Windows configuration).
-- **Log files.** With **Save the log of each run to a file** ticked, each run of a configuration
-  is written to a file in the `logs` folder, split by size, with the newest files kept.
-  **Open log folder** on the Log tab opens it.
-- **Checks before starting:** a port used twice, a port that another program already
-  uses, options that conflict, missing values, and two configurations on the same GPU
-  (a warning you can accept).
-- **Clean stop.** Stop sends Ctrl+C to ComfyUI. If it has not stopped after the waiting
-  time, the launcher forces it.
+- **WSL RAM:** the status bar shows how much RAM WSL has available while a server in WSL is active (Windows RAM, labelled
+  "RAM", while only servers on Windows run). It turns red with the word "low" under the limit set in Preferences.
+- **Clean stop:** Stop sends Ctrl+C to ComfyUI. If it has not stopped after the waiting time, the launcher forces it.
+  **Force stop**, shown while it is stopping, skips the wait.
 - **Asks before a render is stopped.** Stop, Restart and Stop all ask first when a server is rendering: now, when
   the queue is done, or not at all. **Stop when the queue is done** is also in the small menu next to Stop. What
   waits is shown in the list and in the header, with **Cancel**. See "Stopping when the queue is done" below.
 - **Keeps the PC awake.** While a server renders or has jobs waiting, Windows does not go to sleep by itself. On by
   default; it can be switched off in Preferences.
-- **RulZFlow page.** A configuration can open the RulZFlow page of its server instead of
-  ComfyUI's own page. This needs the RulZFlow extension on that ComfyUI; see the settings table.
-- **Dark and light theme.** Black and red by default, or white and red, like the other RulZ
-  apps. Switch with the button at the bottom left (or Ctrl+Shift+L, or in Preferences); it takes
-  effect at once and is remembered.
+- **RulZFlow page:** a configuration can open the RulZFlow page of its server instead of ComfyUI's own page. This needs
+  the RulZFlow extension on that ComfyUI.
+- **Dark and light theme:** black and red by default, or white and red, like the other RulZ apps. Switch with the button
+  at the bottom left, Ctrl+Shift+L, or in Preferences.
 
-- **Start with Windows.** An option in Preferences adds a shortcut to your Startup folder, so the
-  launcher opens in the tray when you sign in. A second option then starts the configurations that
-  are ticked, once WSL answers for every distro they use (right after sign-in it is often not ready yet);
-  it waits for WSL only when a ticked configuration runs in WSL. Both are off by
-  default. A configuration that a normal start would have asked about is not started (see
-  **Remote control**).
-- **Remote control.** `rcl.exe`, next to the launcher, starts and stops configurations and reads
-  their state from a terminal or a script. An optional HTTP service on `127.0.0.1` does the same
-  for programs on this PC. See **Remote control** below.
+</details>
 
 ## Requirements
 
@@ -125,13 +94,18 @@ configurations can run at the same time. Part of the RulZ AI Tools family.
 
 ## Running it
 
-- Installed from the RulZ AI Tools Suite launcher (under **ComfyUI**), or download
-  `RulZ-ComfyUI-Launcher-v<version>-win64.zip` from the suite's Releases page, unzip it anywhere
-  and double-click `RulZ ComfyUI Launcher.exe`. Keep the folder together.
-- Built yourself: `dist\RulZ ComfyUI Launcher\RulZ ComfyUI Launcher.exe` (see below).
-- From source: double-click `Launch.cmd`, or run `pythonw main.pyw`.
+- **Installed:** from the RulZ AI Tools Suite launcher (under **ComfyUI**), or download
+  `RulZ-ComfyUI-Launcher-v<version>-win64.zip` from the suite's Releases page, unzip it anywhere and double-click
+  `RulZ ComfyUI Launcher.exe`. Keep the folder together.
+- **Built yourself:** `dist\RulZ ComfyUI Launcher\RulZ ComfyUI Launcher.exe` (see [below](#building-the-exe)).
+- **From source:** double-click `Launch.cmd`, or run `pythonw main.pyw`.
 
-`--config <file>` uses another config file, which gives you a second, separate launcher.
+| Switch | Does |
+| --- | --- |
+| `--config <file>` | Uses another config file, which gives you a second, separate launcher. |
+| `--minimized` | Starts hidden in the tray. |
+| `--autostart` | What the [sign-in shortcut](#preferences) passes. |
+| `--version` | Prints the version (from source: `python main.pyw --version`). |
 
 ## Building the .exe
 
@@ -139,71 +113,111 @@ configurations can run at the same time. Part of the RulZ AI Tools family.
 .\build.ps1 -Test
 ```
 
-The script makes its own `.venv`, installs the requirements and PyInstaller into it, and builds
-the folder `dist\RulZ ComfyUI Launcher`. With `-Test` it runs the tests first (always on in
-GitHub Actions, where a failing test stops the release). To run the tests on their own:
-`python -m pip install -r requirements-dev.txt`, then `python -m pytest -q tests`.
+The script makes its own `.venv`, installs the requirements and PyInstaller into it, and builds the folder
+`dist\RulZ ComfyUI Launcher`. With `-Test` it runs the tests first (always on in GitHub Actions, where a failing test
+stops the release).
+
+To run the tests on their own:
+
+```powershell
+python -m pip install -r requirements-dev.txt
+python -m pytest -q
+```
+
+With `RULZ_BACKGROUND=1` set, the window opens minimized and never takes the keyboard focus. It is meant for a coding
+agent that tests the app while you work.
 
 ## Settings of a configuration
+
+The **Command** box always shows what will run.
+
+> **Listen on** decides who can reach ComfyUI. `127.0.0.1` is this PC only. `0.0.0.0` opens it to every device on your
+> network, and ComfyUI itself has no login.
 
 | Field | Meaning |
 | --- | --- |
 | Runs in | **WSL** (ComfyUI inside a WSL distro) or **Windows** (ComfyUI installed on Windows). Configurations made before 2.1.0 run in WSL. |
 | WSL distro | The distro ComfyUI lives in. "Default distro" is what plain `wsl` opens. WSL only. |
-| ComfyUI folder | Linux path of the folder that holds `main.py`, for example `~/ComfyUI`. For Windows: a Windows path such as `C:\ComfyUI` (**Browse** picks it); for the portable build, the `ComfyUI` folder inside `ComfyUI_windows_portable`. |
-| Python | The interpreter that runs `main.py`: a path inside the ComfyUI folder (`venv/bin/python`), a full path, or a command name. If an `activate` script sits next to it, the virtual environment is activated first. For Windows, leave it empty to find it: `venv\Scripts\python.exe`, then `.venv\Scripts\python.exe` in the folder, then the portable build's `..\python_embeded\python.exe` (run with `-s`). A **Found:** line shows the result. A path you type is used as given, absolute or relative to the folder. |
-| Port, Listen on | `--port` and `--listen`. |
+| ComfyUI folder | The folder that holds `main.py`. WSL: a Linux path, for example `~/ComfyUI`. Windows: a path such as `C:\ComfyUI` (**Browse** picks it); for the portable build, the `ComfyUI` folder inside `ComfyUI_windows_portable`. |
+| Python | WSL: a path inside the ComfyUI folder (`venv/bin/python`), a full path, or a command name. If an `activate` script sits next to it, the virtual environment is activated first. Windows: leave it [empty to find it](#comfyui-on-windows). |
+| Port | `--port`. Default 8188. |
+| Listen on | `--listen`. Default `127.0.0.1`. Separate several addresses with commas. |
 | Linux user | Leave empty for the distro's default user. WSL only. |
-| GPUs | Selected GPUs (`--cuda-device`), all GPUs (nothing is passed), CPU only (`--cpu`), or the least used GPU: the allowed card with the most free memory, picked at each start (tick cards to limit the choice, none to allow every card). |
-| ComfyUI options | Tick an option to pass it. Options with a value have a field next to them. |
-| Environment | `NAME` and value pairs, applied from top to bottom. `$NAME` and `${NAME}` are replaced by bash, so `$CUDA_HOME/bin:$PATH` works. Everything else is literal; write `\$` for a dollar sign. For Windows, every value is literal: `%NAME%` and `$NAME` are not replaced. |
-| Commands to run first | Bash lines run in the ComfyUI folder after the environment is set. WSL only. |
-| Extra arguments | Added at the end of the command, as you would type them in a terminal. |
-| Restart if it crashes | Starts the server again when it ends with an error: at most the number of restarts you set within the minutes you set. Off by default. |
-| Stop when idle for | Stops the server with a normal stop (Ctrl+C) after its queue has been empty for this many minutes (1 to 1440; ticking it starts at 30). Never stops a server that does not answer or whose state is unknown. The value the server was started with is used, so an edit applies from the next start. Off by default. |
-| Save the log of each run to a file | Writes each run's output to `logs\<configuration name>\` next to `config.json`. Off by default. |
-| Keep running when the launcher closes | The server keeps running after the launcher closes or crashes. While the launcher is closed there is no crash restart, idle stop or notification; the launcher catches up when it opens again. Applies from the next start. Off by default. Only for ComfyUI in WSL: for Windows it is greyed out, its saved setting is kept, and a Windows server always stops with the launcher. |
-| Open the RulZFlow page instead of ComfyUI's | Opens `<server address>/rulzflow/` instead of ComfyUI's own page, both when the server is ready and from **Open in browser**. Takes effect at once, without a restart. If the server has no RulZFlow extension, ComfyUI's normal page opens and the status bar says why. |
-
-The **Command** box always shows what will run.
+| GPUs | **Selected GPUs** (`--cuda-device`; the primary one is `cuda:0` inside ComfyUI), **All GPUs** (nothing is passed), **CPU only** (`--cpu`), or **Least used**: the allowed card with the most free memory at each start (tick cards to limit the choice, none to allow every card). |
+| ComfyUI options | Tick an option to pass it. Options with a value have a field next to them. On Windows, quotes around a pasted path are dropped. |
+| Environment | `NAME` and value pairs, applied from top to bottom. In WSL, `$NAME` and `${NAME}` are replaced by bash, so `$CUDA_HOME/bin:$PATH` works; everything else is literal, and `\$` is a dollar sign. On Windows every value is literal: `%NAME%` and `$NAME` are not replaced. |
+| Commands to run first | Bash lines that run in the ComfyUI folder after the environment is set. WSL only. |
+| Extra arguments | Added at the end of the command, split into words as in a terminal. In WSL a word that starts with `~/` is your home folder, here and in option values. Other shell features (`$NAME`, `*`) are passed as text. |
+| Restart if it crashes | Starts the server again when it ends with an error: at most the number of restarts you set within the minutes you set (3 in 10). Off by default. |
+| Stop when idle for | Stops the server after its queue has been empty for this many minutes (1 to 1440; ticking it starts at 30). An edit applies from the next start. Off by default. |
+| Save the log of each run to a file | Writes each run's output to `logs\<configuration name> (<id>)\` next to `config.json`. **Open log folder** on the Log tab opens it. Off by default. |
+| Keep running when the launcher closes | See [Servers that keep running](#servers-that-keep-running). WSL only. Applies from the next start. Off by default. |
+| Open the browser when the server is ready | Opens the server's page once it accepts connections. |
+| Open the RulZFlow page instead of ComfyUI's | Opens `<server address>/rulzflow/`, both when the server is ready and from **Open in browser**. Takes effect at once, without a restart. If the server has no RulZFlow extension, ComfyUI's normal page opens and the status bar says why. |
 
 ## Preferences
 
 | Setting | Meaning |
 | --- | --- |
+| Theme | Dark (default) or Light. |
+| Pause between simultaneous starts | Default 3 s (0 to 120). Also the pause between automatic restarts of several servers that crashed together. |
+| Wait for a clean stop | How long a server gets after Ctrl+C before it is forced. Default 10 s (1 to 300). |
+| Log lines kept per instance | Default 5000 (200 to 200000). |
+| Closing the window keeps the launcher in the tray | The close button hides the window; **Exit** in the tray menu quits. Also **Close to tray** in the tray icon's menu. Off by default. |
 | Notify when a queue has finished, when a job fails | The two job messages (see **Queue finished and job failed**). A queue under a minute gives no message unless a job failed. Both on by default. |
-| Notify when a server is ready, crashes or is restarted, stops, or when WSL RAM runs low | Which tray messages about the servers to show. Of these, only the crash message is on by default. The crash setting also covers the restart messages, "is not answering" and "is not running any more" (a server that keeps running); the stopped setting also covers the warning a minute before an idle stop. |
+| Notify when a server is ready, crashes or is restarted, stops, or when WSL RAM runs low | Which tray messages about the servers to show. Of these, only the crash message is on by default. The crash setting also covers the restart messages, "is not answering" and "is not running any more" (a server that keeps running); the stopped setting also covers the warning before an idle stop. They need the notification area. |
 | Warn when WSL RAM available is below | A percentage of WSL's RAM, or of Windows RAM for a Windows configuration (default 10). It drives the red state of the RAM readout, the warning before a start, the refusal of an automatic restart, and the RAM message. |
-| Log files: start a new file after, keep the last | Size of one log file in MB (default 20) and how many files are kept for each configuration (default 10). |
+| Start a new file after, Keep the last | Size of one log file in MB (default 20) and how many files are kept for each configuration (default 10). |
 | Keep the PC awake while a queue is running | Windows does not go to sleep by itself while a server renders or has jobs waiting. The screen can still turn off, and it works only while the launcher runs. After 2 hours without an answer from a server that was rendering, that server no longer keeps the PC awake. Applies at once. On by default. |
-| Pause between simultaneous starts | Also the pause between automatic restarts of several servers that crashed together. |
-| Start the launcher when I sign in to Windows | Adds or removes a shortcut in your Startup folder. It opens the launcher in the tray (`--minimized --autostart`). Shown ticked only when the shortcut starts this copy of the launcher; if the Startup folder has a shortcut for another copy, the box is unticked with a note, and ticking it replaces that shortcut. Unticking removes only a shortcut of this copy. A launcher started with `--config` manages its own shortcut. Off by default. |
-| Then start the checked configurations | Only available while the box above is ticked. At sign-in the launcher waits for WSL when a ticked configuration runs in WSL (up to 2 minutes; every distro the ticked configurations use must answer), then starts the ticked configurations with the same checks as `rcl`: one that would have needed a question (low WSL RAM, two servers on one GPU, a port in use, an option error) is not started. It says so in a tray message (always shown, whatever the notification settings, once the tray icon is there) and in that configuration's log. If WSL does not answer, nothing is started and a tray message says so. Off by default. |
-| Let programs on this PC control the launcher, Port, Token | The HTTP control service. See **Remote control**. Off by default. |
+| Let programs on this PC control the launcher, Port, Token | The HTTP [control service](#control-service). Off by default; port 8799. |
+| Start the launcher when I sign in to Windows | Adds a shortcut to your Startup folder that opens the launcher in the tray. Off by default. |
+| Then start the checked configurations | At sign-in, starts the ticked configurations once WSL answers. One that would have needed a question is not started. Off by default. |
+
+<details>
+<summary>Start with Windows, in detail</summary>
+
+- The box is ticked only when the shortcut starts this copy of the launcher. If the Startup folder has a shortcut for
+  another copy, the box is unticked with a note, and ticking it replaces that shortcut. Unticking removes only a shortcut
+  of this copy.
+- A launcher started with `--config` manages its own shortcut.
+- The launcher waits for WSL only when a ticked configuration runs in WSL: up to 2 minutes, and every distro the ticked
+  configurations use must answer.
+- If WSL does not answer, the WSL configurations are not started (Windows ones still are) and a tray message says so.
+- The checks are the same as for [`rcl`](#starts-nobody-is-watching): low RAM, two servers on one GPU, a port in use, an
+  option error. A refusal is shown in a tray message (whatever the notification settings, once the tray icon is there)
+  and in that configuration's log.
+
+</details>
 
 ## Remote control
 
 ### rcl
 
-`rcl.exe` sits next to `RulZ ComfyUI Launcher.exe` (from source: `python rcl_main.py ...`). It talks to
-the running launcher through a local pipe that only your Windows user can open. Names are matched
-without regard to case; the id works too.
+`rcl.exe` sits next to `RulZ ComfyUI Launcher.exe` (from source: `python rcl_main.py ...`). It talks to the running
+launcher through a local pipe that only your Windows user can open. Names are matched without regard to case; the id
+works too, and an id is always found first, even when another configuration is named like it.
 
 ```
 rcl --status                       prints every configuration and its state as JSON
-rcl --start "Name" [--wait 120]    starts one; with --wait, waits until it is running
+rcl --start "Name" [--wait 120]    starts one; with --wait, waits up to that many seconds until it is running
 rcl --stop "Name"                  stops one
 rcl --stop-all                     stops every configuration
 rcl --config <file> ...            talks to the launcher that was started with --config <file>
 ```
 
-`--start` and `--status` start a launcher in the tray when none is running; `--stop` and `--stop-all`
-do not: they end with 0 when nothing runs, and with 5 when the launcher left a server running that may still
-be up (**Keep running when the launcher closes**); start the launcher, then stop it again. A stop from `rcl`
-or the control service is carried out at once: it never asks, also when the server is rendering, and it drops a stop
-or restart that waits for the queue. Exit codes:
+When no launcher is running:
 
-| Code | Meaning |
+- `--start` and `--status` start one in the tray.
+- `--stop` and `--stop-all` do not. They end with 0 when nothing runs, and with 5 when the closed launcher left a server
+  running that may still be up ([Servers that keep running](#servers-that-keep-running)): start the launcher, then stop it again.
+
+`--stop` and `POST /stop` also reach a running server whose configuration was deleted ("(configuration deleted)" in the
+status), by its name or id. `--start` does not.
+
+A stop from `rcl` or the control service is carried out at once: it never asks, also when the server is rendering, and it
+drops a stop or restart that waits for the queue.
+
+| Exit code | Meaning |
 | --- | --- |
 | 0 | Done (with `--wait`: the configuration is running). |
 | 2 | Wrong arguments, or a name that matches several configurations (use the id). |
@@ -212,32 +226,50 @@ or restart that waits for the queue. Exit codes:
 | 5 | The launcher cannot be reached (for a stop: only when it left a server running), is closing, is waiting for an answer in its window (a "Start anyway?" question is open), or is too old for rcl. |
 | 6 | `--wait`: the configuration failed or stopped. |
 | 7 | `--wait`: still not running when the time was up. |
+| 130 | You pressed Ctrl+C. A start that was already sent goes on in the launcher. |
 
-A start nobody is watching (rcl, the control service, the start at sign-in) never opens a question
-box. Anything a normal start would have warned or asked about refuses the start instead: low WSL RAM,
-two servers on one GPU, a port that something else uses, an option conflict. The reasons are printed
-(rcl), returned (control service) or written in the log of the configuration, and the log says who
-started the server ("Started by rcl."). When several start one after the other (at sign-in), each is
-checked again right before it really starts; one refused then gets "Not started: ..." in its log. A
-configuration given as an id is always found by its id, even when another one is named like it.
+<details>
+<summary>Fields of the status list (<code>rcl --status</code> and <code>GET /status</code>)</summary>
+
+| Field | Content |
+| --- | --- |
+| `name`, `id` | The configuration's name and its fixed id. |
+| `state` | `stopped`, `queued`, `starting`, `running`, `stopping` or `failed`. |
+| `port`, `url` | Its port and the address of the server. |
+| `status` | The text of the list, such as `Idle · 14.2 GB`, or `null` when there is no reading. |
+| `responding` | `true`, `false` (Not responding) or `null` (not running, or not known yet). |
+| `checked` | Whether it is ticked for **Start checked**. |
+
+</details>
+
+### Starts nobody is watching
+
+A start by `rcl`, the control service or at sign-in never opens a question box. **Anything a normal start would have
+warned or asked about refuses it instead:** low RAM, two servers on one GPU, a port that something else uses, an option
+conflict.
+
+<details>
+<summary>Where the reasons are shown</summary>
+
+- `rcl` prints them, the control service returns them, and a start at sign-in writes them in the log of the
+  configuration.
+- The log also says who started the server ("Started by rcl.").
+- When several start one after the other (at sign-in), each is checked again right before it really starts. One refused
+  then gets "Not started: ..." in its log.
+
+</details>
 
 ### Control service
 
-An HTTP service for scripts and programs on this PC. It is **off by default**; switch it on in
-Preferences. It listens on `127.0.0.1` only (never on another address, and it does not try another
-port when the port is taken; Preferences, the status bar and a tray message say so).
+An HTTP service for scripts and programs on this PC. Switch it on in **Preferences**.
 
-- **Token.** Every request needs the header `Authorization: Bearer <token>`. The token is made when
-  the service is first switched on and is kept in `<config name>.control-token` next to the config
-  file (for the default config: `%APPDATA%\RulZ ComfyUI Launcher\config.control-token`), never in
-  `config.json` or a log. Only your Windows user can read that file: the launcher sets that every time
-  the service starts, and when it cannot, the service stays off and Preferences and a tray message say
-  why. Ticking the box shows a new token at once, but the file is written only when you press OK. If
-  it cannot be written then, the service stays off, the box is unticked again and the reason is shown;
-  no other token is made in its place.
-  **Copy** copies the token the running service uses; **Make a new one** replaces it at once, also in
-  the running service and also if you then press Cancel, and the old token stops working.
-- **Routes.**
+- It is **off by default** and listens on `127.0.0.1` only, never on another address.
+- The port is 8799 unless you change it. If it is taken, no other port is tried; Preferences, the status bar and a tray
+  message say so.
+- **Every request needs the token:** the header `Authorization: Bearer <token>`. **Copy** in Preferences copies it.
+- **Make a new one** replaces the token at once, also in the running service and also if you then press Cancel. The old
+  token stops working.
+- **Browsers cannot use it.** Use a script or curl, and write `127.0.0.1` rather than `localhost`.
 
 | Request | Does |
 | --- | --- |
@@ -246,65 +278,94 @@ port when the port is taken; Preferences, the status bar and a tray message say 
 | `POST /stop` with `{"name": "..."}` | Stops one. |
 | `POST /stop-all` | Stops every configuration. |
 
-- **Status codes.** 200 done. 400 wrong request (bad JSON, unknown field, a name that matches several
-  configurations). 401 token missing or wrong (many wrong tokens in a minute are answered slowly).
-  403 the Host header is not `127.0.0.1:<port>` or `localhost:<port>`, or the request has an `Origin`
-  header. 404 unknown address or no configuration with that name. 405 wrong method for that address.
-  408 the request did not arrive in time. 409 the start was refused (the reasons are in the reply), or
-  the configuration is still stopping. 411, 413, 431 length problems (a client that keeps sending far
-  past the limit may see the connection reset instead). 503 the launcher is closing, or it is waiting
-  for an answer in its window.
-- **Browsers cannot use it.** Web pages are refused (any `Origin` header gets 403) and no CORS header
-  is ever sent, so a page you have open cannot drive your servers. Use a script or curl, and write
-  `127.0.0.1` rather than `localhost`.
-
 ```
 curl.exe -H "Authorization: Bearer <token>" http://127.0.0.1:8799/status
 ```
 
+<details>
+<summary>Where the token is kept</summary>
+
+- In `<config name>.control-token` next to the config file (for the default config:
+  `%APPDATA%\RulZ ComfyUI Launcher\config.control-token`), never in `config.json` or a log.
+- Only your Windows user can read that file. The launcher sets that every time the service starts. When it cannot, the
+  service stays off, and Preferences and a tray message say why.
+- Ticking the box shows a new token at once, but the file is written only when you press OK. If it cannot be written
+  then, the service stays off, the box is unticked again and the reason is shown; no other token is made in its place.
+
+</details>
+
+<details>
+<summary>Status codes</summary>
+
+| Code | Meaning |
+| --- | --- |
+| 200 | Done. |
+| 400 | Wrong request: bad JSON, an unknown field, or a name that matches several configurations. |
+| 401 | The token is missing or wrong. Many wrong tokens in a minute are answered slowly. |
+| 403 | The Host header is not `127.0.0.1:<port>` or `localhost:<port>`, or the request has an `Origin` header (web pages send one). |
+| 404 | Unknown address, or no configuration with that name. |
+| 405 | Wrong method for that address. |
+| 408 | The request did not arrive in time. |
+| 409 | The start was refused (the reasons are in the reply), or the configuration is still stopping. |
+| 411, 413, 431 | Length problems. A client that keeps sending far past the limit may see the connection reset instead. |
+| 503 | The launcher is closing, or it is waiting for an answer in its window. |
+
+No CORS header is ever sent, so a web page you have open cannot drive your servers.
+
+</details>
+
 ## How GPU selection works
 
-The launcher identifies cards by their UUID, read from the Windows `nvidia-smi`. When an
-instance starts, the launch script looks the UUIDs up in WSL's own `nvidia-smi`, sets
-`CUDA_DEVICE_ORDER=PCI_BUS_ID`, and passes the matching numbers to `--cuda-device`.
+Cards are identified by their UUID, so "GPU 1" is the card `nvidia-smi` calls GPU 1. With **Selected GPUs** or
+**Least used**, the log of each start says which card each number is, for example `GPU 1 (PCI bus order): NVIDIA GeForce RTX 4060 Ti`.
 
-This matters because CUDA's default numbering ("fastest card first") is not the numbering
-`nvidia-smi` shows, so a hand-typed `--cuda-device 1` can mean a different card than
-"GPU 1" in `nvidia-smi`. Picking by name removes that guesswork. The log of every start
-says which card each number is, for example `GPU 1 (PCI bus order): NVIDIA GeForce RTX 4060 Ti`.
+**Least used** does not fix a card in the configuration: each start picks the allowed card with the most free memory that
+the launcher's other servers do not use. The log says which card and why.
 
-The numbers in the **Command** box are therefore `nvidia-smi` numbers. They can differ
-from the number you would type by hand for the same card.
+<details>
+<summary>Why the numbers can differ from the ones you would type</summary>
 
-**Least used GPU.** This choice does not fix a card in the configuration. Each time you start the
-server, the launcher reads the live memory of the cards (the same readings as the status bar),
-picks the allowed card with the most free memory, and writes which card and why into the log.
-A server that has just started has not loaded its models yet, so its card still looks free. For
-that reason the cards used by the servers this launcher already runs, and the cards picked earlier
-in the same **Start checked**, count as taken; a taken card is only picked when every allowed card
-is taken, and then the usual "same GPU" warning appears. Several servers started together therefore
-spread over the cards. If no card can be picked (no readings, or none of the allowed cards is
-present), the start is refused with the reason. The **Command** box shows "(picked at start)".
-A crash restart keeps the card the server was started with. For a Windows configuration the cards are matched by
-name through the Windows `nvidia-smi`; the numbers still go to `--cuda-device`.
+- The launcher reads the UUIDs from the Windows `nvidia-smi`. When a server starts, the launch script looks them up in
+  WSL's own `nvidia-smi`, sets `CUDA_DEVICE_ORDER=PCI_BUS_ID`, and passes the matching numbers to `--cuda-device`. For a
+  Windows configuration the UUIDs are looked up in the Windows `nvidia-smi`.
+- CUDA's default numbering ("fastest card first") is not the numbering `nvidia-smi` shows, so a hand-typed
+  `--cuda-device 1` can mean a different card than "GPU 1" in `nvidia-smi`.
+- The numbers in the **Command** box are `nvidia-smi` numbers. They can differ from the number you would type by hand for
+  the same card.
+
+</details>
+
+<details>
+<summary>How Least used picks a card</summary>
+
+- It uses the live memory readings, the same as the status bar.
+- A server that has just started has not loaded its models yet, so its card still looks free. The cards used by the
+  servers this launcher already runs, and the cards picked earlier in the same **Start checked**, therefore count as
+  taken, and several servers started together spread over the cards.
+- A taken card is only picked when every allowed card is taken. Then the usual "same GPU" warning appears.
+- If no card can be picked (no readings, or none of the allowed cards is present), the start is refused with the reason.
+- The **Command** box shows "(picked at start)". A crash restart keeps the card the server was started with.
+
+</details>
 
 ## How instances are run
 
-- Each WSL instance is one `wsl.exe` process with ComfyUI attached to it. They live and end
-  together, so instances belong to the launcher: **closing the launcher stops them**, except
-  the ones with **Keep running when the launcher closes** (see below).
-  Closing the window while something runs asks whether to stop everything or keep the
-  launcher running in the notification area. To always keep it there instead, tick
-  **Closing the window keeps the launcher in the tray** in Preferences (or **Close to tray**
-  in the tray icon's menu); then the close button only hides the window, and **Exit** in the
-  tray menu quits.
-- If the launcher crashes or is ended from Task Manager, Windows ends the `wsl.exe`
-  processes and WSL ends the ComfyUI servers. Nothing is left running without an owner.
-- In WSL, Stop sends SIGINT (Ctrl+C) to ComfyUI and everything it started. After the waiting time
-  from Preferences it sends SIGTERM, then SIGKILL.
-- A ComfyUI that was started somewhere else (for example from a terminal) is never touched.
-  If it uses a configuration's port, the launcher shows "Port in use (not started here)"
-  and refuses to start a second server on that port.
+- **Closing the launcher stops its servers,** except the ones that [keep running](#servers-that-keep-running). It asks
+  first while something runs: stop everything, or keep the launcher in the notification area.
+- **If the launcher crashes** or is ended from Task Manager, its servers end with it. Nothing is left running without an
+  owner.
+- **A ComfyUI started somewhere else** (for example from a terminal) is never touched. If it uses a configuration's port,
+  the launcher shows "Port in use (not started here)" and refuses to start a second server on that port.
+
+<details>
+<summary>Processes and signals</summary>
+
+- Each WSL instance is one `wsl.exe` process with ComfyUI attached to it. They live and end together: Windows ends the
+  `wsl.exe` processes with the launcher, and WSL then ends the ComfyUI servers.
+- In WSL, Stop sends SIGINT (Ctrl+C) to ComfyUI and everything it started. After the waiting time from Preferences it
+  sends SIGTERM, then SIGKILL.
+
+</details>
 
 ### Stopping when the queue is done
 
@@ -315,6 +376,10 @@ name through the Windows `nvidia-smi`; the numbers still go to `--cuda-device`.
   out, and neither is an idle stop.
 - **When the queue counts as done.** After at least two readings in a row with an empty queue, at least 15 seconds
   apart, and one more look right before. A new job, or a reading without an answer, starts the wait again.
+
+<details>
+<summary>Waiting, in detail</summary>
+
 - **Restart when the queue is done** uses the settings of the moment you clicked, not later edits; the header says from
   what time they are. Click Restart again to use newer ones. The checks of a restart are made again when it is due. If
   one fails (a changed port is looked at again), or there is a warning you have not accepted, the old server keeps
@@ -327,113 +392,154 @@ name through the Windows `nvidia-smi`; the numbers still go to `--cuda-device`.
 - Waiting needs the launcher. The question on closing it names the servers that would lose their job, and the waiting
   stops and restarts that would be dropped.
 
+</details>
+
 ## ComfyUI on Windows
 
 A configuration with **Runs in** set to **Windows** starts ComfyUI directly on Windows, with no `wsl.exe`. Two kinds of
 install work: a folder with a virtual environment, and the official portable build.
 
-- **Folder and Python.** **ComfyUI folder** is a Windows path (**Browse** picks it); for the portable build it is the
-  `ComfyUI` folder inside `ComfyUI_windows_portable`. With **Python** empty, the launcher looks for
-  `venv\Scripts\python.exe`, then `.venv\Scripts\python.exe` in the folder, then the portable build's
-  `..\python_embeded\python.exe`, which it runs with `-s` like the official `.bat` file. A **Found:** line under the
-  field shows what it found. A path typed there is used as given, absolute or relative to the folder.
-- **What works as for WSL.** GPU choice (cards are matched by name through the Windows `nvidia-smi`), options read from
-  that install, environment variables, log, status, crash restart, stop when idle, remote control and start with Windows.
-  Environment values are literal: `%NAME%` and `$NAME` are not replaced.
-- **What does not apply.** The bash commands box, **Import from ~/.bashrc**, **WSL distro** and **Linux user** are hidden.
-  **Keep running when the launcher closes** is greyed out ("Only for ComfyUI in WSL."); its saved setting is kept.
-  A Windows server always stops when the launcher closes or crashes.
-- **Stop.** Stop sends Ctrl+C to the server. After the waiting time from Preferences, the launcher ends it and every
-  process it started, including the real Python behind a venv's `python.exe`.
-- **Restart from inside ComfyUI.** When ComfyUI restarts itself (for example **Restart** in ComfyUI-Manager), the
-  launcher follows the new process: the log says "ComfyUI restarted itself", the server stays **Running**, and Stop
-  still works.
-- **RAM.** The status bar shows WSL RAM while any WSL server runs, and otherwise Windows RAM, labelled "RAM". The
-  low-RAM warning and refusal before a start use Windows RAM for a Windows configuration.
-- **Start with Windows.** The launcher waits for WSL at sign-in only when a ticked configuration runs in WSL.
-- **Not tried yet** against a real ComfyUI on Windows with a GPU.
+> **Not tried yet** against a real ComfyUI on Windows with a GPU.
+
+With **Python** empty, the launcher looks for these, in this order, and a **Found:** line under the field shows the
+result:
+
+1. `venv\Scripts\python.exe` in the ComfyUI folder
+2. `.venv\Scripts\python.exe` in the ComfyUI folder
+3. the portable build's `..\python_embeded\python.exe`, run with `-s` like the official `.bat` file
+
+A path you type is used as given, absolute or relative to the folder.
+
+| | On Windows |
+| --- | --- |
+| Works as for WSL | GPU choice, options read from that install, environment variables, log, status, crash restart, stop when idle, remote control, start with Windows |
+| Hidden | The bash commands box, **Import from ~/.bashrc**, **WSL distro**, **Linux user** |
+| Greyed out | **Keep running when the launcher closes** (its saved setting is kept): a Windows server always stops when the launcher closes or crashes |
+
+<details>
+<summary>Stop, restart from inside ComfyUI, and RAM</summary>
+
+- **Stop** sends Ctrl+C to the server. After the waiting time from Preferences, the launcher ends it and every process it
+  started, including the real Python behind a venv's `python.exe`.
+- **When ComfyUI restarts itself** (for example **Restart** in ComfyUI-Manager), the launcher follows the new process: the
+  log says "ComfyUI restarted itself", the server stays **Running**, and Stop still works.
+- **RAM:** the status bar shows WSL RAM while any WSL server runs, and otherwise Windows RAM, labelled "RAM". The low-RAM
+  warning and refusal before a start use Windows RAM for a Windows configuration.
+
+</details>
 
 ## Servers that keep running
 
-With **Keep running when the launcher closes** ticked, a configuration's server is started
-differently:
+A configuration in WSL can keep its server running when the launcher closes or crashes; the launcher finds it again the
+next time it opens with the same config file. Tick **Keep running when the launcher closes**. It is off by default and
+applies from the next start.
 
-- Its `wsl.exe` runs on its own, outside the launcher's job object, so it survives the launcher
-  closing, being ended from Task Manager or crashing. Its output goes to a log file inside WSL,
-  `~/.cache/rulz-comfy-launcher/<config hash>-<configuration id>/comfyui.log` (the hash is of the
-  config file's full path, so two config files never share a folder; the folder is readable only
-  by you). A second, short-lived `wsl.exe` that belongs to the launcher follows that file, so the
-  log view, log files and the ready message work as for any server.
-- The first thing the server's script does, before the port check and the configuration's own
-  commands, is write its process number, start time and WSL's boot id to a `pid` file in that
-  folder, so the server can be found and stopped from its first moment. If that file cannot be
-  written, the start fails (exit code 97, with a line in the log) and ComfyUI is not started.
-- The launcher lists such servers in `<config name>.detached.json` next to the config file. The
-  entry is written before the server starts, completed with the run folder before its `wsl.exe` is
-  started (if that cannot be saved, the server is not started), and removed once the server is
-  known to have ended.
-- When the launcher opens again, each listed server is "Checking" until the launcher knows whether
-  it still runs: it counts as busy for starts, GPU and port checks, `rcl` and the control service
-  from the first moment. Nothing else is read from WSL for it meanwhile (no RAM reading, no status,
-  no log file). If its distro is not running (asking does not start WSL), or its process is gone
-  (the process number, its start time and WSL's boot id must all match), the entry is dropped, its
-  log says "'<name>' was not running any more when the launcher started." and one tray message
-  says the same. When WSL's list of running distros cannot be read, or holds a name that is not one
-  of the registered distros, the server is checked anyway (that may start its distro). Otherwise it shows as **Running (detached)** again, with the last
-  lines of its log, its status, Stop, crash restart and idle stop. With **Save the log of each run to a
-  file** on, those last lines also start the new log file.
-- Stop pressed while the run folder is still being prepared (before anything is started) waits,
-  as "Stopping", until that step has ended, so a new start cannot overlap it.
-- Stop or Force stop pressed while it is "Checking" is carried out once the check says it runs;
-  Force stop also sends SIGKILL at once (the process is checked first, as for every signal). If
-  the launcher closes before that, the server keeps its entry and its log says so.
+- **WSL only.** For ComfyUI on Windows the box is greyed out ("Only for ComfyUI in WSL."), its saved setting is kept,
+  and the server always stops with the launcher.
+- **While the launcher is closed nothing looks after the server:** no crash restart, no idle stop, no notifications. Its
+  log in WSL keeps growing; it is moved to `comfyui.log.1` at each start.
+- **Closing** the window says how many servers keep running. **Exit** leaves them on, **Stop all and exit** stops them.
+  A stop or restart that waits for a server's queue is dropped then, and the question says so.
+- **These stop them too:** **Stop all**, `rcl --stop-all`, `POST /stop-all`, and signing out of or shutting down Windows.
+- **Not tested:** a distro in which no other WSL session is open. WSL may stop such a distro a while after the launcher
+  has closed; the next launcher then reports the server as gone.
+
+<details>
+<summary>How such a server is started</summary>
+
+- Its `wsl.exe` runs outside the launcher's job object, so it survives the launcher closing, crashing or being ended
+  from Task Manager.
+- Its output goes to a log file inside WSL:
+  `~/.cache/rulz-comfy-launcher/<config hash>-<configuration id>/comfyui.log`. The hash is of the config file's full
+  path, so two config files never share a folder. Only you can read the folder.
+- A second `wsl.exe`, which ends with the launcher, follows that file. The log view, log files and the ready message
+  therefore work as for any server.
+- The first thing the server's script does, before the port check and the configuration's own commands, is write its
+  process number, start time and WSL's boot id to a `pid` file in that folder. The server can be found and stopped from
+  its first moment.
+- If that `pid` file cannot be written, the start fails (exit code 97, with a line in the log) and ComfyUI is not
+  started.
+- The launcher lists such servers in `<config name>.detached.json` next to the config file. The entry is written before
+  the server starts and completed with the run folder before its `wsl.exe` is started. If that cannot be saved, the
+  server is not started. The entry is removed once the server is known to have ended.
+
+</details>
+
+<details>
+<summary>What happens when the launcher opens again</summary>
+
+Each listed server is **Checking** until the launcher knows whether it still runs. From the first moment it counts as
+busy for starts, GPU and port checks, `rcl` and the control service. Nothing else is read from WSL for it meanwhile (no
+RAM reading, no status, no log file).
+
+| The check finds | Result |
+| --- | --- |
+| The same process (process number, start time and WSL's boot id all match) | It shows as **Running (detached)** again, with the last lines of its log, its status, Stop, crash restart and idle stop. With **Save the log of each run to a file** on, those last lines also start the new log file. |
+| Its distro is not running (asking does not start WSL), or its process is gone | The entry is dropped. Its log says `'<name>' was not running any more when the launcher started.` and one tray message says the same. |
+| WSL's list of running distros cannot be read, or holds a name that is not a registered distro | The server is checked anyway. That may start its distro. |
+
+**Its configuration was deleted meanwhile:** it has no line in the list, but `rcl --status` and `GET /status` show it as
+`<name> (configuration deleted)`, the tray tip as `<name> (detached, configuration deleted)`, and a tray message says so.
+**Stop all** stops it, as does `rcl --stop` (or `POST /stop`) with its name or id. It is never stopped by itself.
+
+</details>
+
+<details>
+<summary>Stopping, in detail</summary>
+
+- **Stop** pressed while the run folder is still being prepared (before anything is started) waits, as "Stopping", until
+  that step has ended, so a new start cannot overlap it.
+- **Stop** or **Force stop** pressed while the server is "Checking" is carried out once the check says it runs. Force
+  stop also sends SIGKILL at once (the process is checked first, as for every signal). If the launcher closes before
+  that, the server keeps its entry and its log says so.
 - Such a server may be rendering while it is "Checking", so Stop, Restart and Stop all look at its queue first and
   ask when it is busy. Stop and Restart can only wait for the queue once the check is done; with Stop all it can wait
   at once.
-- A server whose configuration was deleted while the launcher was closed has no line in the list,
-  but it is shown in `rcl --status`, `GET /status` and the tray tip as "<name> (configuration
-  deleted)", a tray message says so, and **Stop all** stops it, as does `rcl --stop` (or `POST /stop`)
-  with its name or id. It is never stopped by itself.
-- While the launcher is closed nothing looks after the server: no crash restart, no idle stop,
-  no notifications. The log file in WSL keeps growing meanwhile; it is moved to `comfyui.log.1`
-  at each start.
-- If such a server ends while the launcher runs and its exit code cannot be known (it was
-  re-attached and Windows could not give the old `wsl.exe` back), the log says so and a tray
-  message reports it; it is not restarted, because nothing shows that it crashed. Its `wsl.exe`
-  ending alone does not count as the server ending: the launcher checks the process first.
-- If a stop finds the process still there after every step, the launcher sends SIGKILL again and
-  checks again later, each time a little later; Force stop stays possible.
-- Closing the window asks as before and says how many servers keep running. **Exit** leaves them
-  running (from that moment on: no crash restart or idle stop while the others stop) and still
-  waits for one you asked to stop; **Stop all and exit** stops them too. A stop or restart that waits for
-  a server's queue is dropped then, and the question says so. **Stop all**, `rcl --stop-all` and
-  `POST /stop-all` stop them as well, and so does signing out or shutting down Windows (Windows
-  would end them anyway).
-- Not tested: a distro in which no other WSL session is open. WSL may stop such a distro after a
-  while once the launcher has closed; the next launcher then reports the server as gone.
+- If a stop finds the process still there after every step, the launcher sends SIGKILL again and checks again later,
+  each time a little later. Force stop stays possible.
+- After **Exit**, the servers left running get no crash restart or idle stop from that moment on, also while the others
+  are still stopping. Exit still waits for one you asked to stop.
+- If such a server ends while the launcher runs and its exit code cannot be known (it was re-attached and Windows could
+  not give the old `wsl.exe` back), the log and a tray message say so. It is not restarted, because nothing shows that
+  it crashed.
+- Its `wsl.exe` ending does not count as the server ending: the launcher checks the process first. When `wsl.exe` itself
+  failed (exit code -1), that is not a crash either, so nothing is restarted.
+
+</details>
 
 ## Files
 
 | Path | Content |
 | --- | --- |
-| `%APPDATA%\RulZ ComfyUI Launcher\config.json` | Configurations and preferences, including the theme. |
+| `%APPDATA%\RulZ ComfyUI Launcher\config.json` | Configurations and preferences, including the theme. A damaged file is kept as `config.unreadable-<time>.json`. |
 | `%APPDATA%\RulZ ComfyUI Launcher\catalogs.json` | The option lists read from your ComfyUI installs. |
 | `%APPDATA%\RulZ ComfyUI Launcher\error.log` | Details of unexpected errors, if any happened. Also what a quiet start (`--minimized`, `--autostart`) could not show in a box. |
 | `%APPDATA%\RulZ ComfyUI Launcher\config.control-token` | The token of the control service (named after the config file, so a `--config` launcher has its own). Made when the service is first switched on; readable only by your Windows user. |
+| Inside WSL, `~/.cache/rulz-comfy-launcher/` | One folder for each server that keeps running: its start script, `pid` file and `comfyui.log`. |
 | Startup folder (`shell:startup`), `RulZ ComfyUI Launcher.lnk` | The sign-in shortcut from Preferences. A launcher with `--config` uses a name with a short code after it. |
 | `%APPDATA%\RulZ ComfyUI Launcher\config.detached.json` | The servers that keep running when the launcher closes (named after the config file). Readable only by your Windows user. An unreadable file is renamed to `config.detached.unreadable-<time>.json` and reported. |
 | `%APPDATA%\RulZ ComfyUI Launcher\logs\` | Log files of the configurations that have **Save the log of each run to a file** on, one folder for each. It sits next to the config file, so a launcher started with `--config` has its own. |
 
+> **If `config.json` cannot be read at start** because another program holds it or its drive is not there, it is left as
+> it is. The launcher shows a default configuration and saves nothing over the file. Close the launcher and start it again
+> once the file can be read.
+
 ## Code layout
+
+<details>
+<summary>What each file does</summary>
 
 | File | Role |
 | --- | --- |
+| `main.pyw`, `rulz_comfy_launcher/app.py` | The start: command line, one launcher per config file, the error log. |
 | `rulz_comfy_launcher/model.py` | Configurations, preferences, the config file. |
-| `rulz_comfy_launcher/options.py` | The option catalog and its categories. |
+| `rulz_comfy_launcher/options.py`, `builtin_catalog.json` | The option catalog and its categories, and the list used until your own ComfyUI has been read. |
 | `rulz_comfy_launcher/command.py` | Command line building, checks, the bash launch script. |
 | `rulz_comfy_launcher/instance.py` | Running instances: start, stop, restart, the start queue. |
 | `rulz_comfy_launcher/detached.py`, `detachedrun.py`, `winproc.py` | Servers that keep running when the launcher closes: the instance, the re-attach check, the record file and scripts, and the Windows process lookup. |
 | `rulz_comfy_launcher/winlaunch.py`, `wininstance.py`, `winmem.py` | ComfyUI on Windows: finding the folder and Python, the running instance, the Windows RAM reader. |
+| `rulz_comfy_launcher/ctrlc.py` | The helper that sends Ctrl+C to a server on Windows. |
+| `rulz_comfy_launcher/privatefile.py`, `sysexe.py`, `configdir.py` | Files only your Windows user can read, full paths of Windows programs, the default config folder. |
 | `rulz_comfy_launcher/wsl.py`, `gpus.py`, `winjob.py` | `wsl.exe` helpers, GPU monitor, Windows job object. |
 | `rulz_comfy_launcher/textstream.py` | Terminal-style handling of process output. |
 | `rulz_comfy_launcher/notify.py`, `wslmem.py`, `logfile.py` | Tray messages, the WSL RAM reader, log files. |
@@ -445,9 +551,11 @@ differently:
 | `rulz_comfy_launcher/startup.py` | The Startup shortcut (make, remove, read) and the wait for WSL at sign-in. |
 | `rulz_comfy_launcher/ui/` | The window. `ui/theme.py` holds the RulZ colours for the dark and light theme (logo red `#ED000D`), `ui/render_guard.py` protects running renders, `ui/stop_dialogs.py` has its questions. |
 | `rulz_comfy_launcher/assets/` | The RulZ logo and app icon (see [LOGO-NOTICE.md](LOGO-NOTICE.md)). |
-| `rulz_comfy_launcher/scripts/introspect_args.py` | Runs inside WSL and lists ComfyUI's options. |
-| `tests/` | Unit tests: `python -m pytest -q tests`. |
+| `rulz_comfy_launcher/scripts/introspect_args.py` | Runs in ComfyUI's own Python (in WSL or on Windows) and lists its options. |
+| `tests/` | Unit tests: `python -m pytest -q`. |
 | `tools/smoke_test.py` | Starts and stops a fake server inside WSL to check the process handling: `python tools/smoke_test.py`. |
+
+</details>
 
 ## Limits
 
