@@ -5,13 +5,15 @@ click, keep it up to date and start it, all from one window.
 
 ![The launcher's home page](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/docs/screenshots/home-dark.png)
 
-**Latest version: 1.54.9**, which needs less memory after a long guide and for workflows. 1.54.8's setup no longer crashes now and then before it installs anything. 1.54.7 looks for running apps with far less processor time. 1.54.6 starts faster, keeps a long install log quick and does less work while an app runs. 1.54.5 only made a test more reliable. 1.54.4 does less work for finished workflow runs. 1.54.3 no longer freezes when an app is on a network share that is switched off. 1.54.2 opens the page of an app with a long guide without a freeze and does less work in the background. 1.54.1 corrected the Python version RulZ AI Trainer Optimizer needs (3.11). 1.54.0 added [RulZ File Manager](File-Manager) in a new **Files** category. 1.53.2 brought fixes from a check of the whole launcher. 1.53.0 added a first look at [Workflows](Workflows): turn on **Workflows (preview)** in Settings. 1.45.0 added **Settings backup**: save the settings of your apps in one file, without any key, and
-put them back on this PC or another one.
+**Latest version: 1.54.10**, with fixes from a check of the whole launcher.
+
 What changed in every version is in the [release history](Settings-and-Launcher-Updates#release-history).
 
 <details>
 <summary>What changed in recent launcher versions</summary>
 
+- **1.54.10**: fixes from a check of the whole launcher: it also starts when the Documents folder can't be reached, a window
+  whose page crashed loads again, and your work on a workflow's review screen is kept when you close the window.
 - **1.54.9**: less memory after a long guide and for workflows.
 - **1.54.8**: the setup no longer crashes now and then before it installs anything.
 - **1.54.7**: looking for running apps every 10 seconds takes far less processor time.
@@ -21,7 +23,9 @@ What changed in every version is in the [release history](Settings-and-Launcher-
 - **1.54.3**: no longer freezes when an app is installed on a network share that is switched off.
 - **1.54.2**: opens the page of an app with a long guide without a freeze, asks GitHub less often, and starts fewer
   background programs while other windows cover it.
+- **1.54.1**: corrects the Python version RulZ AI Trainer Optimizer needs (3.11).
 - **1.54.0**: adds [RulZ File Manager](File-Manager), a file manager in a new **Files** category.
+- **1.53.2**: fixes from a check of the whole launcher.
 - **1.53.0**: [Workflows (preview)](Workflows), behind a setting: one workflow collects pictures, prepares and captions
   them, trains a LoRA and tests it, on this PC. Not yet tried with real models.
 - **1.52.0**: the Image Crawler, Image Preparer, Training Captioner and RulZ AI Trainer can each do their workflow step
@@ -34,15 +38,15 @@ What changed in every version is in the [release history](Settings-and-Launcher-
   app: its shortcuts and the entry in Windows' installed apps get the new name, and your settings and pictures stay.
   An older launcher does not offer RulZ Render 0.15.0: update the launcher first. See
   [RulZ Render](RulZ-Render).
+- **1.47.0**: [RulZ Model Quantization Optimizer](Model-Quantization-Optimizer) 0.3.0 has the **Job builder**, **Mix**
+  and **Verify** pages: write a job, choose the mix from its measurement and compare the result, all in the app.
+- **1.46.0** adds [RulZ Model Quantization Optimizer](Model-Quantization-Optimizer) to the **Models** category: it
+  measures which layers of a model can go to nvfp4, builds the mix and checks it, as jobs on your GPU or on vast.ai.
 - **1.45.1** brings four app guides in the launcher up to date (LLM Suite, LLM Trainer, Coding Agent, ComfyUI
   Launcher) and corrects the Music Trainer and Model Library pages.
 - **1.45.0** adds **Settings backup** to the Maintenance page. One file holds the settings of your installed apps, never a
   key. A restore shows what changes, asks for a tick where a setting belongs to one PC or opens something, and can be
   undone. See [Settings backup](Settings-and-Launcher-Updates#settings-backup).
-- **1.47.0**: [RulZ Model Quantization Optimizer](Model-Quantization-Optimizer) 0.3.0 has the **Job builder**, **Mix**
-  and **Verify** pages: write a job, choose the mix from its measurement and compare the result, all in the app.
-- **1.46.0** adds [RulZ Model Quantization Optimizer](Model-Quantization-Optimizer) to the **Models** category: it
-  measures which layers of a model can go to nvfp4, builds the mix and checks it, as jobs on your GPU or on vast.ai.
 - **1.44.0** adds **Send to**: seven apps can hand their work to the next app, from found pictures up to a trained LoRA.
   The launcher asks before it opens anything, and nothing is moved or copied. See
   [Send to](Settings-and-Launcher-Updates#send-to).
@@ -184,4 +188,5 @@ repository, and its downloads are on the [Releases page](https://github.com/spee
 - [Prerequisites](Prerequisites): Python, FFmpeg, Git, GPU drivers, and how the launcher installs them
 - [Settings and Launcher Updates](Settings-and-Launcher-Updates): every setting, dark and light mode, how the
   launcher updates itself, release history
+- [Workflows (preview)](Workflows): run several apps one after the other, from collecting pictures to a tested LoRA
 - [Development and Releases](Development-and-Releases): run the launcher from source, release an app, add a new one

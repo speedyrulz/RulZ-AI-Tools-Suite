@@ -273,6 +273,7 @@ export class Store {
   /**
    * installedOrder must be a list of distinct strings; anything else, and an empty list, leaves it unset.
    * windowState must be a usable window state; anything else leaves it unset.
+   * theme must be dark or light (anything else is unset: asked again), installRoot a folder (anything else is the default).
    * seenApps must be a usable list of ids (see cleanSeenApps); anything else is replaced by every app in the catalog.
    * trayMode and startWithWindows, when present, must be booleans (anything else is off); startWithWindows is off
    * whenever trayMode is not on. quickLaunchKey, when present, must be a usable key combination (anything else is
@@ -282,6 +283,8 @@ export class Store {
    */
   private cleanSettings(): boolean {
     const s = this.settings
+    if ('theme' in s && s.theme !== 'dark' && s.theme !== 'light') delete s.theme
+    if (typeof s.installRoot !== 'string' || !s.installRoot.trim()) s.installRoot = defaultSettings().installRoot
     if ('trayMode' in s && typeof s.trayMode !== 'boolean') s.trayMode = false
     if ('startWithWindows' in s && (typeof s.startWithWindows !== 'boolean' || s.trayMode !== true)) s.startWithWindows = false
     if ('warnIdleRentals' in s && typeof s.warnIdleRentals !== 'boolean') delete s.warnIdleRentals

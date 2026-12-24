@@ -19,6 +19,7 @@ from typing import Any, Iterable, Literal
 from urllib.parse import quote, urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from image_detection import DetectionService, ModelError, ModelServerDown
@@ -308,7 +309,10 @@ def run_in_from_meta(meta: dict[str, Any]) -> RunIn:
 def resolve_folder(folder: str) -> str:
     """The folder to scan as an absolute path; ValueError if it isn't one. Touches the disk: call it
     in a worker thread."""
-    path = Path(folder).expanduser()
+    try:
+        path = Path(folder).expanduser()
+    except RuntimeError:  # "~name" of a user this PC does not know: a folder that may really be called that
+        path = Path(folder)
     if not path.is_dir():
         raise ValueError(f"folder not found: {path}")
     return str(path.resolve())
@@ -442,6 +446,7 @@ class HistoryIndex:
                         if not isinstance(doc, dict):
                             continue
                         summary = _summary(folder.name, doc)
+                        json.dumps(summary, allow_nan=False)  # ValueError: a number no answer can hold (1e400, NaN)
                     except (OSError, ValueError, TypeError, AttributeError) as e:
                         # unreadable, or not shaped like a matches.json ("tag": "x"): that folder is left out
                         if not isinstance(e, OSError):
@@ -463,6 +468,14 @@ class HistoryIndex:
 def _host_name(host_header: str) -> str:
     try:
         return (urlsplit("//" + host_header).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def _origin_host(origin: str) -> str:
+    """The host[:port] of an Origin header; "" (which matches no Host) for one that cannot be read."""
+    try:
+        return urlsplit(origin).netloc.lower()
     except ValueError:
         return ""
 
@@ -526,7 +539,22 @@ def create_app(
             pw = await async_playwright().start()
 
             async def launch_chromium():
-                return await pw.chromium.launch(headless=settings.headless)
+                nonlocal pw
+                try:
+                    return await pw.chromium.launch(headless=settings.headless)
+                except Exception as e:  # noqa: BLE001 - perhaps only Playwright's driver process has died
+                    log.warning("Chromium did not start (%s); trying with a new Playwright driver", type(e).__name__)
+                # The old driver is stopped only once the new one has a browser: when Chromium cannot start at all,
+                # nothing that still works is ended.
+                fresh = await async_playwright().start()
+                try:
+                    started = await fresh.chromium.launch(headless=settings.headless)
+                except BaseException:
+                    await close_quietly("Playwright driver", fresh.stop)
+                    raise
+                old, pw = pw, fresh
+                await close_quietly("old Playwright driver", old.stop)
+                return started
 
             relaunch = launch_chromium
             b = await relaunch()
@@ -571,9 +599,13 @@ def create_app(
         # Origin, another site's page never may.
         origin = request.headers.get("origin")
         if origin is not None and request.method not in ("GET", "HEAD", "OPTIONS"):
-            if urlsplit(origin).netloc.lower() != host.lower():
+            if _origin_host(origin) != host.lower():
                 return SafeJSONResponse(status_code=403, content={"error": "cross-site request refused"})
-        return await call_next(request)
+        response = await call_next(request)
+        # Never inside another site's page, where a hidden frame could make the user click a button here.
+        response.headers["X-Frame-Options"] = "SAMEORIGIN"
+        response.headers["Content-Security-Policy"] = "frame-ancestors 'self'"
+        return response
 
     def _manager(request: Request) -> RunManager:
         return request.app.state.manager
@@ -588,6 +620,13 @@ def create_app(
     async def _down(_: Request, exc: ModelServerDown):
         log.warning("model server down: %s", exc)
         return SafeJSONResponse(status_code=503, content={"error": "model server down"})
+
+    @app.exception_handler(RequestValidationError)
+    async def _invalid(_: Request, exc: RequestValidationError):
+        """FastAPI's own answer repeats the refused value, which cannot be sent when it is NaN or half an emoji: that
+        would be a bare 500."""
+        detail = [{"type": e["type"], "loc": list(e["loc"]), "msg": e["msg"]} for e in exc.errors()]
+        return SafeJSONResponse(status_code=422, content={"detail": detail})
 
     @app.get("/api/health")
     async def health(request: Request):

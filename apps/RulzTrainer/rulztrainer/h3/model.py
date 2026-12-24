@@ -859,8 +859,10 @@ class MiniMaxH3Transformer(nn.Module):
         if self.has_audio:
             aud = self.audio_patch_proj(audio_states.to(device, _wdtype(self.audio_patch_proj))).to(txt.dtype)
             x = torch.cat([txt, aud, vid], dim=1)
+            del aud
         else:
             x = torch.cat([txt, vid], dim=1)
+        del rows, vid, txt  # copied into x: without gradients they would sit beside it through every block
 
         split = getattr(self, "split_devices", None)  # blocks may live on several devices (model split)
         taps = getattr(self, "_rz_taps", None)  # rulztrainer.alignment (training-only losses), on the latent cells

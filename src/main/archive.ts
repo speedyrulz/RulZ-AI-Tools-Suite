@@ -80,7 +80,16 @@ export function backupDir(dir: string): string {
   return `${dir}.rulz-old`
 }
 
-/** Extracts a zip, reporting progress as a 0..1 fraction of entries. */
+/** Whether a zip entry is a symbolic link (the Unix file type in the upper half of its attributes). */
+export function isLinkEntry(entry: { externalFileAttributes: number }): boolean {
+  return ((entry.externalFileAttributes >>> 16) & 0o170000) === 0o120000
+}
+
+/**
+ * Extracts a zip, reporting progress as a 0..1 fraction of entries. A zip with a symbolic link is refused before the
+ * link is made: extract-zip does not check where one leads, and later entries would be written through it, outside
+ * `dest` (GHSA-jmr9-qjv8-65gv, GHSA-7pqw-9j4j-h8q3; there is no fixed extract-zip).
+ */
 export async function extractZip(zip: string, dest: string, onProgress?: (fraction: number) => void): Promise<void> {
   await mkdir(dest, { recursive: true })
   let done = 0
@@ -88,7 +97,8 @@ export async function extractZip(zip: string, dest: string, onProgress?: (fracti
   const { default: extract } = await import('extract-zip')
   await extract(zip, {
     dir: dest,
-    onEntry: (_entry, zipfile) => {
+    onEntry: (entry, zipfile) => {
+      if (isLinkEntry(entry)) throw new Error(`The download holds a link (${entry.fileName}), which the launcher does not unpack.`)
       done++
       if (done % 25 === 0) onProgress?.(done / zipfile.entryCount)
     }

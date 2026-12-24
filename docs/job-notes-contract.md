@@ -5,7 +5,8 @@ Windows notification and in its news list, then deletes the file. The apps share
 copy of the same module, and the launcher is the only reader.
 
 Writers: RulZ AI Trainer, RulZ Music Trainer, RulZ LLM Trainer, Training Captioner (`rulz_events.py`, four identical
-copies), RulZ Studio and Model Merger (`src/main/rulzEvents.ts`, two identical copies). Reader:
+copies), RulZ Render and Model Merger (`src/main/rulzEvents.ts` in `apps/rulz-studio/` and `apps/rulz-model-merger/`, two
+identical copies). Reader:
 `src/main/jobNews.ts` and `src/shared/jobNews.ts` of the launcher. `tests/jobNotes.test.ts` checks that the copies are
 identical, and reads `tests/fixtures/job-notes.json` with the launcher's parser.
 

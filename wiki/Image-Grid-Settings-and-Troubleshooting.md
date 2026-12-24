@@ -2,17 +2,16 @@
 
 ## What's saved
 
-The app saves these in `%APPDATA%\RulZ Image Grid\settings.ini`:
-
-| Saved | Notes |
-| --- | --- |
-| **Dark or Light**, the look you use (old or new) and the new look's page size | |
-| Columns, background, text color, **Lines of text** and **Enlarge smaller images to fill tiles** | |
-| **Show file name under each image**, **Show column labels** and **Show row labels** | |
-| Padding, file name size and label size | Only if you set one of them by hand. **Auto-size text & padding** forgets them. |
-
-The grid itself (pictures, the text you typed under them, and row and column labels) isn't saved: each time you open
+**The grid itself isn't saved** (pictures, the text you typed under them, and row and column labels): each time you open
 the app you start a new grid, with your saved options.
+
+The app saves these, in `%APPDATA%\RulZ Image Grid\settings.ini`:
+
+- your **Dark or Light** choice, which look you use (old or new) and the new look's page size;
+- columns, background, text color, **Lines of text** and **Enlarge smaller images to fill tiles**;
+- **Show file name under each image**, **Show column labels** and **Show row labels**;
+- padding, file name size and label size, but only if you set one of them by hand. **Auto-size text & padding** forgets
+  them.
 
 To keep the settings file somewhere else (for example on a USB stick), set the `RULZ_IMAGEGRID_DATA` environment
 variable to a folder before starting the app; it then uses `RULZ_IMAGEGRID_DATA\RulZ Image Grid`.
@@ -26,7 +25,7 @@ remembers which look you used last. In the new look:
 - The buttons are in the header: **Add images**, **Sort A–Z**, **Remove**, **Clear all**, **Grid** (undo and
   redo) and **Export image**. In a
   narrow window they show only their icons; hold the mouse over one to see its name.
-- The layout options are in the **Layout** panel on the right, each with a line saying what it does.
+- The layout options are in the **Layout** panel on the right, most with a line saying what they do.
 - Zoom, **Fit** and **100%** are in the bar under the grid.
 - The buttons at the foot of the side bar open **Help** (the mouse actions and keys), switch between dark and light,
   and open **Settings**: *Light mode*, **Page size** (75% to 110%, 90% until you choose another) and
@@ -59,10 +58,14 @@ What to do when pictures won't open, export can't find a picture, or the text lo
 
 **"These could not be opened".** The picture is damaged or isn't really the type its name says, or the file or folder is gone or
 you don't have permission to open it (the message says which). HEIC/HEIF pictures need the free *HEIF Image
-Extensions* from the Microsoft Store.
+Extensions* from the Microsoft Store; iPhone photos (.heic) also need the *HEVC Video Extensions* (a small charge),
+unless your PC already has them.
 
 **Export says images can't be found.** The grid remembers where each picture was when you added it. Put the listed
 files back (or reconnect the drive they're on), or remove them from the grid, and save again.
+
+**Export says a picture's shape changed.** It was cropped, turned on its side or replaced by a picture of another shape
+after you added it. Remove it from the grid and add it again.
 
 **Export won't save a .bmp or .webp file.** It saves PNG and JPG only. End the file name with `.png` or `.jpg`.
 
@@ -78,8 +81,8 @@ too, untick **Show column labels** or **Show row labels**.
 
 **The background turned white.** JPG can't be transparent. Export as PNG to keep a transparent background.
 
-**Export says the image is too large, or saving fails.** Lower the **Scale** in the Export window, or put fewer or
-smaller pictures in the grid.
+**Export says the image is too large, or saving fails.** Lower the **Scale** in the Export window, use fewer
+pictures, or take out the largest ones: every tile is as big as the widest and tallest picture.
 
 **The app doesn't start.** It needs .NET Framework 4.8, which Windows 10 (version 1903 and later) and Windows 11
 already have. On an older Windows 10, install it from Microsoft or let the launcher's prerequisite check guide you.

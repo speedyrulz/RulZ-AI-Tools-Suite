@@ -201,6 +201,12 @@ namespace RulZImageGrid
             Make(text, size, bold, null).WidthIncludingTrailingWhitespace;
     }
 
+    /// <summary>An image's file has another shape than when it was added.</summary>
+    class ShapeChangedException : IOException
+    {
+        public ShapeChangedException(string message) : base(message) { }
+    }
+
     public static class ImageLoader
     {
         public static readonly string[] Extensions =
@@ -285,8 +291,8 @@ namespace RulZImageGrid
             return (results.Where(r => r != null).ToList(), errors.Where(e => e != null).ToList());
         }
 
-        /// <summary>Reads dimensions and EXIF orientation, then loads a small thumbnail.</summary>
-        public static ImageItem ReadInfo(string path)
+        /// <summary>Reads the size as shown (after the EXIF orientation) and the orientation, without decoding the picture.</summary>
+        static (int w, int h, int orientation) ReadHeader(string path)
         {
             int w, h, orient = 1;
             using (var fs = File.OpenRead(path))
@@ -317,8 +323,32 @@ namespace RulZImageGrid
                 catch { }
             }
             if (orient < 1 || orient > 8) orient = 1;
-            if (Rotated90(orient)) { var t = w; w = h; h = t; }
+            return Rotated90(orient) ? (h, w, orient) : (w, h, orient);
+        }
 
+        /// <summary>
+        /// The orientation the image's file has now. An editor that turns the pixels resets the tag, and turning by the
+        /// old one would turn the picture twice. A file that has another shape by now (cropped, replaced) is an error:
+        /// drawn in its old place it would be stretched. The same shape in another size is fine.
+        /// </summary>
+        internal static int CurrentOrientation(ImageItem it) => CurrentOrientation(it.Path, it.PixelW, it.PixelH);
+
+        /// <param name="wasW">The size as shown when the image was added.</param>
+        internal static int CurrentOrientation(string path, int wasW, int wasH)
+        {
+            var (w, h, orientation) = ReadHeader(path);
+            // The same shape: the height that goes with the width (or the other way round) is right to a pixel.
+            double sameH = (double)w * wasH / wasW, sameW = (double)h * wasW / wasH;
+            if (Math.Abs(h - sameH) > 1 && Math.Abs(w - sameW) > 1)
+                throw new ShapeChangedException($"its shape changed after it was added (from {wasW} × {wasH} to {w} × {h} px). " +
+                    "Remove it from the grid and add it again.");
+            return orientation;
+        }
+
+        /// <summary>Reads dimensions and EXIF orientation, then loads a small thumbnail.</summary>
+        public static ImageItem ReadInfo(string path)
+        {
+            var (w, h, orient) = ReadHeader(path);
             var item = new ImageItem
             {
                 Path = path,

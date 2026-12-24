@@ -16,7 +16,7 @@ import type {
 } from '@shared/types'
 import { errorMessage, invoke, on } from '../lib/api'
 import { notesAfterEvent } from '../lib/composerLogic'
-import { link } from '../lib/remote'
+import { link, UnconfirmedError } from '../lib/remote'
 import { keepTail } from '../lib/textBlocks'
 import { useUi } from './ui'
 
@@ -69,8 +69,8 @@ interface WorkspaceState {
   /** Delete a message (a request takes its replies with it) and run the latest request again, edited when `text` is given. Need RulZ Coding Agent 0.12.0. */
   deleteItem: (itemId: string) => Promise<boolean>
   redo: (taskId: string, text?: string) => Promise<boolean>
-  /** `onError` gets the reason when the computer didn't take the answer (a notification button shows it). */
-  answer: (promptId: string, answer: PromptAnswer, onError?: (message: string) => void) => Promise<boolean>
+  /** `onError` gets the reason when the computer didn't take the answer (a notification button shows it). `unconfirmed`: it went out, so the computer may have taken it. */
+  answer: (promptId: string, answer: PromptAnswer, onError?: (message: string, unconfirmed: boolean) => void) => Promise<boolean>
   undo: (taskId?: string) => Promise<void>
   startRun: () => Promise<void>
   stopRun: () => Promise<void>
@@ -458,7 +458,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         return true
       } catch (e) {
         if (!get().prompt && get().project?.path === project.path) set({ prompt })
-        onError?.(errorMessage(e))
+        onError?.(errorMessage(e), e instanceof UnconfirmedError)
         toast.error(errorMessage(e))
         return false
       }

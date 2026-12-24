@@ -2,19 +2,30 @@
 
 ## The page says "The model isn't running"
 
-The AI model isn't loaded. Right-click the tray icon, choose **Quit**, and launch the app again from the launcher. If it happens
-again, read the log (tray icon > **Open log**) and the other log files (below). To get a console window back, turn on **Show console window** in the launcher or start the app with `--console`.
+The AI model isn't loaded.
 
-If the model stops during a search, the page says **The model stopped** and the search pauses; nothing it saved is
-lost. If the model doesn't come back so that **Resume** works, quit the app from its tray icon and launch again. The search
-then shows as **Interrupted** under Past searches with its matches kept.
+1. Right-click the tray icon and choose **Quit**.
+2. Launch the app again from the launcher.
+3. If it happens again, read the log (tray icon > **Open log**) and the other [log files](#log-files).
 
-**Can't reach the app server** means the app itself has stopped, usually because it was quit from its tray icon (or, in a console window, because that window was closed). **Open log** on the tray icon shows why it stopped.
-Launch it again.
+To get a console window back, turn on **Show console window** in the launcher or start the app with `--console`.
+
+**The model stopped** appears when the model stops during a search. The search pauses; nothing it saved is lost.
+
+- If the model comes back, click **Resume**.
+- If it doesn't, quit the app from its tray icon and launch it again. The search then shows as **Cancelled** under Past
+  searches (**Interrupted** if the app was ended by force), with its matches kept.
+
+**Can't reach the app server** means the app itself has stopped.
+
+- Usually it was quit from its tray icon (or, in a console window, that window was closed).
+- **Open log** on the tray icon shows why it stopped. If the icon is gone, look in the [log files](#log-files).
+- Launch the app again.
 
 ## The log or console shows red text
 
-Read the error lines in the log (tray icon > **Open log**), or in the console if you started the app with **Show console window** on: this table explains the common ones and what to do.
+Read the error lines in the log (tray icon > **Open log**), or in the console if you started the app with
+**Show console window** on. The table explains the common ones and what to do.
 
 <details>
 <summary>Show the messages</summary>
@@ -46,8 +57,11 @@ make REQUIRE less strict. Check **Save if confidence ≥** and **Min size** too.
 
 ## A website gives few or no pictures
 
-- Some sites block automatic visitors or need you to log in; the app can't see those pictures.
-- **Respect robots.txt** skips pages, and pictures, the site asks robots not to visit. Pictures often come from a separate picture server, whose own robots.txt counts for them.
+- **The site needs you to log in?** Save a sign-in first:
+  [Sites that need a sign-in](Image-Crawler-Searches-and-Settings#sites-that-need-a-sign-in).
+- Some sites block automatic visitors; the app can't see those pictures.
+- **Respect robots.txt** skips pages, and pictures, the site asks robots not to visit. Pictures often come from a
+  separate picture server, whose own robots.txt counts for them.
 - Raise **Max pages** and **Max link depth** to go further into the site.
 - **Stay in this folder** keeps the app out of pages above or beside the start address; untick it to roam the whole site.
 - "Asked us to slow down" under **Problems** means the site is slowing the app down; raise **Delay between pages**.
@@ -59,8 +73,6 @@ Messages about single pictures or pages; the search carries on.
 
 <details>
 <summary>Show the messages</summary>
-
-They're about single pictures or pages; the search carries on.
 
 | Message | Meaning |
 | --- | --- |
@@ -86,5 +98,15 @@ skips small pictures before they reach the model.
 
 ## Log files
 
-In the app's folder under `logs\`: `llama-server-gpu<N>.log.err` (the model, one per card) and `crawler-app.log`
-(the app). Attach them when you [report a problem](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/issues).
+They are in the app's folder under `logs\`:
+
+| File | What's in it |
+| --- | --- |
+| `start_app.log` | Starting up, and any error that stopped it. This is what **Open log** shows |
+| `llama-server-gpu<N>.log.err` | The model, one file per graphics card |
+| `crawler-app.log` | The app itself |
+
+`start_app.log` is written only when the app starts with the tray icon. With a console window, those lines appear in
+that window instead.
+
+Attach them when you [report a problem](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/issues).

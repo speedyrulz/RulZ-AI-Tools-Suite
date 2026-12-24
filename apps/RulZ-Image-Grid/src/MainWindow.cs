@@ -50,7 +50,7 @@ namespace RulZImageGrid
         readonly HashSet<int> previewsLoading = new HashSet<int>();
         const int MaxPreviewLoads = 4;
         // Loads a preview again; a test swaps in a slow stand-in.
-        internal static Func<string, int, int, BitmapSource> PreviewLoad = ImageLoader.Load;
+        internal static Func<ImageRecord, (BitmapSource bmp, int orientation)> PreviewLoad = LoadPreview;
 
         // Sharper copies of the tiles on screen, for when they're shown bigger than their small preview.
         readonly Dictionary<int, BitmapSource> sharp = new Dictionary<int, BitmapSource>();
@@ -858,19 +858,28 @@ namespace RulZImageGrid
                 {
                     BitmapSource bmp = null;
                     string why = null;
-                    try { bmp = PreviewLoad(image.Path, image.Orientation, ImageLoader.PreviewWidth(image.PixelW, image.PixelH)); }
+                    int orientation = 1;
+                    try { (bmp, orientation) = PreviewLoad(image); }
+                    catch (ShapeChangedException) { why = "Its shape changed"; }
                     catch (Exception) { why = System.IO.File.Exists(image.Path) ? "Can't be opened" : "File not found"; }
-                    Dispatcher.BeginInvoke(new Action(() => PreviewLoaded(id, image, bmp, why)));
+                    Dispatcher.BeginInvoke(new Action(() => PreviewLoaded(id, orientation, bmp, why)));
                     return true;
                 });
             }
         }
 
-        void PreviewLoaded(int id, ImageRecord image, BitmapSource bmp, string why)
+        /// <summary>A preview from the file as it is now, with the orientation it was turned by.</summary>
+        internal static (BitmapSource bmp, int orientation) LoadPreview(ImageRecord image)
+        {
+            int orientation = ImageLoader.CurrentOrientation(image.Path, image.PixelW, image.PixelH);
+            return (ImageLoader.Load(image.Path, orientation, ImageLoader.PreviewWidth(image.PixelW, image.PixelH)), orientation);
+        }
+
+        void PreviewLoaded(int id, int orientation, BitmapSource bmp, string why)
         {
             previewsLoading.Remove(id);
             if (closed) return;
-            if (bmp != null && image.Orientation != 1) LetGo(bmp); // turning it left the unturned one behind, as big
+            if (bmp != null && orientation != 1) LetGo(bmp); // turning it left the unturned one behind, as big
             if (IndexOf(id) < 0 || thumbs.ContainsKey(id)) LetGo(bmp); // removed again meanwhile
             else
             {
@@ -951,14 +960,15 @@ namespace RulZImageGrid
                     {
                         if (cancel.IsCancellationRequested) break;
                         BitmapSource bmp;
-                        try { bmp = SharpenLoad(image.Path, image.Orientation, width >= image.PixelW ? 0 : width); }
-                        catch (Exception) { continue; } // moved or unreadable since it was added: keep the preview
+                        int orientation;
+                        try { bmp = SharpenLoad(image.Path, orientation = ImageLoader.CurrentOrientation(image.Path, image.PixelW, image.PixelH), width >= image.PixelW ? 0 : width); }
+                        catch (Exception) { continue; } // moved, unreadable or cropped since it was added: keep the preview
                         Dispatcher.BeginInvoke(new Action(() =>
                         {
                             // A decode that was cancelled while it ran is still good if the latest view wants this tile
                             // at about this size; otherwise it's dropped.
                             if (closed) return;
-                            if (image.Orientation != 1) LetGo(bmp); // turning it left the unturned one behind, as big
+                            if (orientation != 1) LetGo(bmp); // turning it left the unturned one behind, as big
                             if (IndexOf(id) < 0 || !wanted.TryGetValue(id, out int need) || bmp.PixelWidth < need || bmp.PixelWidth > need * 4)
                             {
                                 LetGo(bmp);
@@ -1166,7 +1176,7 @@ namespace RulZImageGrid
             if (S.ShowCaptions) Add("Edit text", "", () => EditText(cell.Id));
             if (S.ShowCaptions && cell.Text != null) Add("Use the file name again", "", () => SetText(cell.Id, null));
             Add("Remove from grid", "Del", RemoveSelected);
-            Add("Show in File Explorer", "", () => Process.Start("explorer.exe", $"/select,\"{cell.Image.Path}\""));
+            Add("Show in File Explorer", "", () => ShowInExplorer(cell.Image.Path));
             return menu;
         }
 
@@ -1195,6 +1205,29 @@ namespace RulZImageGrid
             statusText.Text = text == null ? $"\"{name}\" shows its file name again."
                 : text.Length == 0 ? $"\"{name}\" shows no text now." : $"Changed the text under \"{name}\".";
         }
+
+        /// <summary>Opens a file's folder with the file selected. Explorer says nothing when the file is gone and opens some other folder, so that is checked first.</summary>
+        async void ShowInExplorer(string path)
+        {
+            bool there = await Task.Run(() => System.IO.File.Exists(path)); // a drive that is gone can take a while to say so
+            if (closed) return;
+            if (there)
+            {
+                using (Process.Start(ExplorerAt(path))) { }
+                return;
+            }
+            Dialogs.Show(this, "The image can't be found",
+                "This image can't be found. It was moved, renamed or deleted after it was added, or it's on a drive that isn't available right now:\n\n" + path,
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+
+        /// <summary>
+        /// Windows' own Explorer by its full path: a bare "explorer.exe" is looked for in the current folder first, which is
+        /// the last one a file dialog showed, so a program of that name among downloaded images would run instead.
+        /// </summary>
+        internal static ProcessStartInfo ExplorerAt(string path) => new ProcessStartInfo(
+            System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"), $"/select,\"{path}\"")
+        { UseShellExecute = false };
 
         // ───────────────────────── adding / removing images ─────────────────────────
 

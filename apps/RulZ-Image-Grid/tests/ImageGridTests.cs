@@ -47,6 +47,9 @@ static class ImageGridTests
             StoppingASave(dir, files);
             PreparingASave(dir, files);
             SourceImageAsTarget(dir, files);
+            SourceImageThroughAnotherPath(dir, files);
+            ChangedFiles(dir);
+            ExplorerPath();
             SettingsFile(dir);
             MemoryAfterASave(dir, files);
             BandedExport(dir);
@@ -624,6 +627,103 @@ static class ImageGridTests
         Check(!ExportWindow.IsSourceImage(Path.Combine(folder, "other.png"), items), "a file next to a source image is not a match");
         Check(!ExportWindow.IsSourceImage(files[5], items), "an image that is not in the grid is not a match");
         Check(!ExportWindow.IsSourceImage("a|b<c>.png", items), "an invalid path is not a match");
+    }
+
+    // The same file reached another way (here a folder junction; a mapped drive or a network path is the same case).
+    static void SourceImageThroughAnotherPath(string dir, List<string> files)
+    {
+        string real = Path.Combine(dir, "real"), link = Path.Combine(dir, "link");
+        Directory.CreateDirectory(real);
+        string photo = Path.Combine(real, "photo.jpg"), copy = Path.Combine(real, "copy.jpg");
+        File.Copy(files[0], photo);
+        File.Copy(files[0], copy);
+        using (var p = Process.Start(new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{link}\" \"{real}\"") { UseShellExecute = false, RedirectStandardOutput = true }))
+        {
+            p.StandardOutput.ReadToEnd();
+            p.WaitForExit();
+        }
+        try
+        {
+            Check(File.Exists(Path.Combine(link, "photo.jpg")), "the test's folder junction works");
+            var items = new List<ImageItem> { ImageLoader.ReadInfo(photo) };
+            Check(ExportWindow.IsSourceImage(Path.Combine(link, "photo.jpg"), items), "a source image is found through a folder junction");
+            Check(!ExportWindow.IsSourceImage(Path.Combine(link, "copy.jpg"), items), "a file with the same content is not a match");
+            Check(!ExportWindow.IsSourceImage(Path.Combine(link, "new.jpg"), items), "a file that isn't there yet is not a match");
+            // This PC's own disk as a network path; only an administrator can open it (the release workflow is one).
+            string share = @"\\localhost\" + real[0] + "$" + real.Substring(2);
+            if (!File.Exists(Path.Combine(share, "photo.jpg"))) Console.WriteLine("Skipped: saving over a source image through a network path (no access to " + share + ")");
+            else
+            {
+                Check(ExportWindow.IsSourceImage(Path.Combine(share, "photo.jpg"), items), "a source image is found through a network path");
+                Check(!ExportWindow.IsSourceImage(Path.Combine(share, "copy.jpg"), items), "another file on the network path is not a match");
+                Console.WriteLine("Checked a source image through " + share);
+            }
+            using (new FileStream(copy, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                Check(!ExportWindow.IsSourceImage(copy, items), "a file that can't be opened is not a match");
+        }
+        finally { Directory.Delete(link); } // the junction only
+        Directory.Delete(real, true);
+    }
+
+    // An image edited in another program after it was added: turned the way its file says now, and never stretched.
+    static void ChangedFiles(string dir)
+    {
+        string path = Path.Combine(dir, "edited.jpg");
+        var s = new GridSettings { Columns = 1, Padding = 0, ShowCaptions = false, ShowColLabels = false, ShowRowLabels = false };
+        // Left half red, right half blue, as stored.
+        void Write(int w, int h, ushort orientation, bool blueFirst = false)
+        {
+            var px = new byte[w * h * 3];
+            for (int i = 0; i < w * h; i++) px[i * 3 + ((i % w < w / 2) != blueFirst ? 2 : 0)] = 255;
+            var md = new BitmapMetadata("jpg");
+            md.SetQuery("/app1/ifd/{ushort=274}", orientation);
+            var enc = new JpegBitmapEncoder { QualityLevel = 100 };
+            enc.Frames.Add(BitmapFrame.Create(BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgr24, null, px, w * 3), null, md, null));
+            using (var fs = File.Create(path)) enc.Save(fs);
+        }
+        string Try(IList<ImageItem> items, out BitmapSource bmp, bool preview = false)
+        {
+            bmp = null;
+            try { bmp = Renderer.Render(s, items, 1, false, null, useThumbs: preview); return null; }
+            catch (IOException ex) { return ex.Message; }
+        }
+        bool RedAt(BitmapSource bmp, int x, int y)
+        {
+            var px = new byte[4];
+            bmp.CopyPixels(new Int32Rect(x, y, 1, 1), px, 4, 0);
+            return px[2] > 200 && px[0] < 60;
+        }
+
+        // 180 degrees by the tag, then the same picture with its pixels turned and the tag reset, as image editors do.
+        Write(1200, 800, 3);
+        var added = new List<ImageItem> { ImageLoader.ReadInfo(path) };
+        Check(added[0].Orientation == 3, "the test photo is marked as turned");
+        string error = Try(added, out var before);
+        Check(error == null && !RedAt(before, 100, 400) && RedAt(before, 1100, 400), "a turned photo is drawn turned: " + error);
+        Write(1200, 800, 1, blueFirst: true);
+        error = Try(added, out var after);
+        Check(error == null && !RedAt(after, 100, 400) && RedAt(after, 1100, 400), "a photo turned by an editor since is not turned twice: " + error);
+
+        // A bigger or smaller copy of the same shape still goes in.
+        Write(600, 400, 1);
+        error = Try(added, out after);
+        Check(error == null && RedAt(after, 100, 400), "a resized photo still goes in: " + error);
+
+        // Cropped to another shape: an error that names it, not a stretched picture.
+        Write(800, 800, 1);
+        error = Try(added, out after);
+        Check(error != null && error.Contains("edited.jpg") && error.Contains("shape"), "a cropped photo is reported, not stretched: " + (error ?? "no error"));
+        Check(Try(added, out after, preview: true) == null, "its preview still renders");
+        File.Delete(path);
+    }
+
+    // Show in File Explorer starts Windows' own Explorer, not a program of that name in the current folder.
+    static void ExplorerPath()
+    {
+        var info = MainWindow.ExplorerAt(@"C:\a b\c.png");
+        Check(string.Equals(info.FileName, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"), StringComparison.OrdinalIgnoreCase)
+              && File.Exists(info.FileName), "Explorer is started by its full path: " + info.FileName);
+        Check(!info.UseShellExecute && info.Arguments == "/select,\"C:\\a b\\c.png\"", "with the file to show: " + info.Arguments);
     }
 
     // The finished picture's memory is given back after a save, not whenever the idle app next collects garbage.

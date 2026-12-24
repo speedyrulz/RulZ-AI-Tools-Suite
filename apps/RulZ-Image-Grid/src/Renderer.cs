@@ -580,12 +580,12 @@ namespace RulZImageGrid
         }
 
         /// <summary>
-        /// Loads one source image for a render. A file moved, deleted or broken since it was added falls back to the
+        /// Loads one source image for a render. A file moved, deleted, broken or cropped since it was added falls back to the
         /// in-memory preview when drawing a preview, and otherwise fails with the file's name in the message.
         /// </summary>
         static BitmapSource LoadForRender(ImageItem it, int width, bool previewOk)
         {
-            try { return ImageLoader.LoadForDrawing(it.Path, it.Orientation, width); }
+            try { return ImageLoader.LoadForDrawing(it.Path, ImageLoader.CurrentOrientation(it), width); }
             catch (Exception ex) when (!(ex is OutOfMemoryException))
             {
                 if (previewOk && it.Thumb != null) return it.Thumb;

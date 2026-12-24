@@ -233,10 +233,10 @@ static partial class WindowTests
         var go = new ManualResetEventSlim();
         int running = 0, most = 0, loads = 0;
         var gate = new object();
-        MainWindow.PreviewLoad = (path, orientation, width) =>
+        MainWindow.PreviewLoad = image =>
         {
             lock (gate) { loads++; most = Math.Max(most, ++running); }
-            try { go.Wait(20000); return ImageLoader.Load(path, orientation, width); }
+            try { go.Wait(20000); return MainWindow.LoadPreview(image); }
             finally { lock (gate) running--; }
         };
         try
@@ -245,6 +245,9 @@ static partial class WindowTests
             Check(thumbs.Count == 0, "Clear All keeps no previews");
             File.Delete(copies[1]);
             File.WriteAllText(copies[2], "not an image any more");
+            var square = new JpegBitmapEncoder(); // cropped in another program meanwhile
+            square.Frames.Add(BitmapFrame.Create(BitmapSource.Create(300, 300, 96, 96, PixelFormats.Bgr24, null, new byte[300 * 300 * 3], 900)));
+            using (var fs = File.Create(copies[3])) square.Save(fs);
             w.Undo();
             Check(Cells(w).Count == 6 && thumbs.Count == 0 && tiles.Count == 6 && tiles.All(t => t.Source is DrawingImage && t.Width > 0),
                 "the tiles are back at once, with a placeholder each");
@@ -253,7 +256,7 @@ static partial class WindowTests
             go.Set();
             Check(PumpUntil(() => thumbs.Count + why.Count == 6, 20000), $"the previews are loaded again ({thumbs.Count} + {why.Count})");
             Check(loads == 6 && most <= 4, $"each once, a few at a time ({loads}, {most} at once)");
-            Check(why.Count == 2 && why[Cells(w)[1].Id] == "File not found" && why[Cells(w)[2].Id] == "Can't be opened", "a file that is gone says so: " + string.Join(", ", why.Values));
+            Check(why.Count == 3 && why[Cells(w)[3].Id] == "Its shape changed" && why[Cells(w)[1].Id] == "File not found" && why[Cells(w)[2].Id] == "Can't be opened", "a file that is gone says so: " + string.Join(", ", why.Values));
             Check(tiles[1].Source is DrawingImage && tiles[0].Source == thumbs[Cells(w)[0].Id] && !(tiles[0].Source is DrawingImage), "on its tile; the others show their image");
             Check(thumbs[Cells(w)[0].Id].PixelWidth == ImageLoader.ThumbSide, "at the size of a preview");
             w.UpdateLayout();
@@ -280,7 +283,7 @@ static partial class WindowTests
             go.Set();
             Check(PumpUntil(() => Get<HashSet<int>>(w, "previewsLoading").Count == 0, 10000) && thumbs.Count == 0, "previews of tiles removed meanwhile are not kept");
         }
-        finally { go.Set(); MainWindow.PreviewLoad = ImageLoader.Load; w.Close(); }
+        finally { go.Set(); MainWindow.PreviewLoad = MainWindow.LoadPreview; w.Close(); }
         Directory.Delete(folder, true); // fails if a load left a file open
     }
 
