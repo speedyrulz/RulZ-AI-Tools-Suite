@@ -3824,7 +3824,7 @@ def cmd_daemon(fleet: Fleet, args) -> int:
     seen = fleet.read()["seq"]
     # notifications (the WebUI's channels, .rulz_settings.json) without the WebUI; the reader's cursor file keeps
     # the daemon and a running WebUI from sending one event twice
-    from rulztrainer import notify
+    from rulztrainer import notify, notify_media
     settings_file = HERE.parents[1] / ".rulz_settings.json"
     notifier = notify.Notifier(lambda: notify.load(settings_file))
     reader = notify.FleetEventReader(fleet.home)
@@ -3837,9 +3837,10 @@ def cmd_daemon(fleet: Fleet, args) -> int:
                 seen = entry["seq"]
                 print(json.dumps(entry, default=str), flush=True)
             try:
-                if notify.load(settings_file)["channels"]:
+                settings = notify.load(settings_file)
+                if settings["channels"]:
                     for entry in reader.poll():
-                        notifier.post(entry)
+                        notifier.post(entry, **notify_media.fleet_media(settings, settings_file, entry, lambda: fleet))
             except Exception as e:  # noqa: BLE001  (a bad channel must not stop the daemon)
                 print(f"[fleet] notify: {type(e).__name__}", file=sys.stderr, flush=True)
             job_notes.poll()  # never raises; nothing without the launcher's folder or a Fleet that ran
