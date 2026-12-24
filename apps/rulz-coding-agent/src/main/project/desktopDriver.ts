@@ -53,6 +53,8 @@ const LOAD_TIMEOUT_MS = 20_000
 const SNAPSHOT_TIMEOUT_MS = 5_000
 const STEP_SCRIPT_TIMEOUT_MS = 5_000
 const SETTLE_MS = 300
+/** An app that ends with its last window may take this long on a busy computer; after that it counts as running in the background. */
+const LAST_WINDOW_MS = 5_000
 const NAVIGATION_TIMEOUT_MS = 10_000
 /** A new window that is still hidden is waited for this long: many apps show one only once it is painted. */
 const SHOW_MS = 3_000
@@ -923,7 +925,7 @@ async function check(target: DesktopTarget, waitMs: number, signal: AbortSignal 
       if (e instanceof AtBox) addNote(`What the app shows could not be read: ${e.message}.`)
       else if (e instanceof WindowGone) {
         // An app that ends with its last window needs a moment for that.
-        if (!openWindows().length) await until(() => false, 1000).catch(ignoreBox)
+        if (!openWindows().length) await until(() => false, LAST_WINDOW_MS).catch(ignoreBox)
         Object.assign(report, { title: '', text: '', controls: [], visuals: 0, window: 0 })
         const box = openBox()
         if (box?.blocks) addNote(`The app has no open window any more: ${atBox(box)}.`)
