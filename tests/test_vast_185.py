@@ -20,7 +20,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from rulz_hf_manager import config, vast  # noqa: E402
-from rulz_hf_manager.ui import vast_page  # noqa: E402
+from rulz_hf_manager.jobs import Job, JobInterrupted  # noqa: E402
+from rulz_hf_manager.ui import follows, vast_page  # noqa: E402
 from test_vast_184 import (  # noqa: E402,F401  (fixtures are used by name)
     DIRECT, DIRECT_R, HOST_KEY_CHANGED, MOVED, MOVED_R, OTHER, PROXY, PROXY_R, SENTENCE, _card_icons, _card_shows,
     _page, addr, fresh_settings, instance, lookup, ssh)
@@ -166,13 +167,16 @@ def test_a_followed_transfer_names_the_way_that_works(monkeypatch, attached_now,
 
     monkeypatch.setattr(vast, 'follow', follow)
     vast.save_attached(attached_now)
-    with pytest.raises(vast.VastError) as caught:
-        vast_page.follow_outcome('j1', None, DIRECT)
+    works = []
+    follows.start('j1', 'To vast.ai: x', DIRECT, False, lambda work: works.append(work) or Job(1, 'x'))
+    with pytest.raises(JobInterrupted) as caught:
+        works[0](Job(1, 'x'))
+    text = caught.value.detail
     if keeps_text:
-        assert caught.value is err
+        assert text == str(err)
     else:
-        assert 'press' not in str(caught.value) and 'Attach' in str(caught.value)
-        assert str(caught.value).startswith(err.why)
+        assert 'press' not in text and 'Attach' in text
+        assert text.startswith(err.why)
 
 
 def test_a_card_action_names_the_way_that_works(monkeypatch):

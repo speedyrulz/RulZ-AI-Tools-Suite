@@ -286,6 +286,22 @@ def test_a_double_click_starts_one_save_with_what_the_dialog_showed(world):
     asyncio.run(main())
 
 
+def test_a_save_whose_tab_was_closed_meanwhile_is_followed(world, monkeypatch):
+    """Else no card and no alert would ever say how it ended."""
+    from rulz_hf_manager.ui import follows
+    followed = []
+    monkeypatch.setattr(follows, 'start', lambda *args: followed.append(args))
+
+    async def main():
+        task = await world.dialog()
+        monkeypatch.setattr(vast, 'start_upload',
+                            lambda *a, **kw: setattr(world.page.client, '_deleted', True) or {'id': 'u1'})
+        await world.page.press(world.save)
+        await asyncio.wait_for(task, 5)
+        assert followed == [('u1', 'From vast.ai: out and 1 more', A, True)] and world.page.follows == []
+    asyncio.run(main())
+
+
 @pytest.mark.parametrize('private, text', [(False, 'This model is public'),
                                            (OSError('off'), 'Could not check whether')])
 def test_a_target_not_known_to_be_private_needs_its_own_tick(world, private, text):
@@ -492,6 +508,19 @@ def test_a_start_that_failed_can_be_pressed_again_and_the_list_is_read(world):
     asyncio.run(main())
 
 
+def test_a_settings_file_that_cannot_be_written_does_not_hide_a_save_that_runs(world, monkeypatch):
+    def full(*a):
+        raise OSError('disk full')
+    monkeypatch.setattr(vast, 'remember_upload_target', full)
+
+    async def main():
+        task = await world.dialog()
+        await world.page.press(world.save)
+        await asyncio.wait_for(task, 5)
+        assert not world.page.errors and len(world.page.follows) == 1
+    asyncio.run(main())
+
+
 def test_the_last_target_is_offered_again(world):
     config.get().vast_upload_target = {'kind': 'bucket', 'repo': 'me/bucket', 'folder': 'runs'}
 
@@ -675,7 +704,7 @@ def test_a_followed_save_reports_the_proof_and_what_was_left_out(monkeypatch):
     shown, jobs, warnings = [], [], []
 
     def run_job(title, fn, success=None, after=None, **kw):
-        job = SimpleNamespace(result=None, active=False, set=lambda **k: shown.append(k.get('message')))
+        job = SimpleNamespace(result=None, active=False, status='done', set=lambda **k: shown.append(k.get('message')))
         job.result = fn(job)
         warnings.append(job.warning)
         jobs.append(success(job))
@@ -685,7 +714,6 @@ def test_a_followed_save_reports_the_proof_and_what_was_left_out(monkeypatch):
     monkeypatch.setattr(vast_page, 'run_job', run_job)
     toasts = []
     monkeypatch.setattr(ui, 'notify', lambda text, **kw: toasts.append((text, kw.get('type'))))
-    monkeypatch.setattr(vast_page, '_following', {})
     vast_page.follow_job('u1', 'From vast.ai: out', A)
     assert jobs[0].startswith('Saved: All 5 files') and 'NOT saved' not in jobs[0]
     assert shown[-1].startswith('NOT saved: ') and toasts == [(shown[-1], 'warning')] and warnings == [shown[-1]]

@@ -294,6 +294,8 @@ class NewFrame:
                 title = '1 job finished' if n == 1 else f'{n} jobs finished'
             elif cancelled:
                 title = '1 job cancelled' if n == 1 else f'{n} jobs cancelled'
+            elif any(j.unsure for j in ended_badly):  # nobody knows whether those failed
+                title = '1 job needs a look' if n == 1 else f'{n} jobs need a look'
             else:
                 title = '1 job did not finish' if n == 1 else f'{n} jobs did not finish'
             self._run_title.set_text(title)

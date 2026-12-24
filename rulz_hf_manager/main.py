@@ -248,9 +248,10 @@ def main(argv: list[str] | None = None) -> None:
     from .jobs import manager
     app.on_shutdown(manager.close)  # first, before those of the pages: no waiting job may start any more
     # (importing them registers the pages)
-    from .ui import browser, dashboard, settings_page, storage_page, theme, vast_page  # noqa: F401
+    from .ui import browser, dashboard, follows, settings_page, storage_page, theme, vast_page  # noqa: F401
 
     theme.setup()
+    manager.on_restored = follows.begin
     app.on_startup(manager.restore)
     app.on_startup(power.start)
     app.on_shutdown(power.stop)
