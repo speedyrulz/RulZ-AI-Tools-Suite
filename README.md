@@ -231,6 +231,9 @@ The cloud button lists the GPUs you rent on vast.ai with their cost and use, and
 - **Idle:** an instance whose GPU stayed under 5% for 30 minutes is marked as possibly idle (it may be downloading or
   uploading). **Warn about idle rentals** in Settings, on by default, checks every 5 minutes while the launcher stays in
   the tray. It only warns.
+- **Credit:** the header shows the account's credit and about how long it lasts at the present price. **Warn about money on
+  vast.ai** in Settings sends a notification when less than 2 hours are left, and when a rental is still billed about
+  20 minutes after its job ended. Also only while the launcher stays in the tray; nothing is stopped or destroyed.
 - **Ignore machine** puts the machine on the shared ignored list. It does not stop the instance.
 - **Destroy…** deletes everything on the instance for good. It always asks first, with Cancel selected, and an instance no
   RulZ app labelled needs an extra tick. It is sent only once: if the answer is unclear, check vast.ai yourself. Nothing

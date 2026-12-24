@@ -447,6 +447,11 @@ export interface Settings {
   startWithWindows?: boolean
   /** A Windows notification when a vast.ai instance looks idle (only while trayMode is on); undefined = on. */
   warnIdleRentals?: boolean
+  /**
+   * A Windows notification when the vast.ai credit runs low, and when a rental is still billed after its job ended
+   * (only while trayMode is on). Undefined follows warnIdleRentals (see moneyWarningOn in rentals.ts).
+   */
+  warnVastMoney?: boolean
   /** A Windows notification and a news item when a long job ends in an app; undefined = on. */
   jobNotifications?: boolean
   /** Ids of the apps (shared/jobNews JOB_APPS) whose jobs are not announced. Absent: none is muted. */

@@ -3,9 +3,10 @@ import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent }
 import { jobAppOn, jobNotificationsOn, JOB_APPS, appNameOf } from '@shared/jobNews'
 import { acceleratorFromKey, acceleratorLabel } from '@shared/accelerator'
 import type { AppInfo, GitHubLimitStatus, GitHubTokenStatus, KeyName, KeyResult, KeysStatus, KeyStatus } from '@shared/ipc'
+import { moneyWarningOn } from '@shared/rentals'
 import { TRAY_MEMORY_MB } from '@shared/tray'
 import { NOTIFY_HINT, NOTIFY_LABEL, mutedAfter } from '../lib/jobNews'
-import { idleWarningHint, idleWarningOn } from '../lib/rentals'
+import { idleWarningHint, idleWarningOn, moneyWarningHint } from '../lib/rentals'
 import { errorMessage, invoke } from '../lib/api'
 import { act, openLink, useApps } from '../stores/apps'
 import { RequirementList } from './Requirements'
@@ -106,6 +107,13 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
             checked={idleWarningOn(settings.warnIdleRentals)}
             disabled={settings.trayMode !== true}
             onChange={(v) => void act(() => update({ warnIdleRentals: v }))}
+          />
+          <Toggle
+            label="Warn about money on vast.ai"
+            hint={settings.trayMode === true ? moneyWarningHint() : `${moneyWarningHint()} Needs the launcher in the tray: turn that on first.`}
+            checked={moneyWarningOn(settings)}
+            disabled={settings.trayMode !== true}
+            onChange={(v) => void act(() => update({ warnVastMoney: v }))}
           />
           <JobNotifications />
           <ShortcutField value={settings.quickLaunchKey ?? null} onSave={(key) => update({ quickLaunchKey: key })} />
