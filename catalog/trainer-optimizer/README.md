@@ -342,6 +342,27 @@ pressing **Recommend settings** again starts clean.
 
 </details>
 
+### Hints from your runs of other people
+
+Under **Your runs**, the app also looks at runs of the same model you marked **Good** or **Bad** for *other* people. It shows a
+value when Good runs of at least 2 other people used it, and a larger share of people in Good runs than in Bad ones. It
+always gives the counts. These are your marks only, no proof of cause, and nothing changes unless you click.
+
+**Use this recipe** copies the settings of one of those runs, after a dialog that names the run, with **Undo**. The
+exported YAML says the values come from a run of another person, without that run's name.
+
+<details>
+<summary>How people are told apart</summary>
+
+- By trigger word and dataset folder names. Each person counts once, however many runs they have.
+- A placeholder trigger such as `ohwx`, or a folder such as `images`, names nobody. Two people who share one stay two, also
+  in **Your runs**.
+- A run trained on several people at once is not used, and the section says how many were left out, as it does for marked
+  runs without saved settings.
+- Learning rate is compared only among runs with the same optimizer, rank and alpha only within the same LoRA type.
+
+</details>
+
 ## Race a disputed setting
 
 Where the sources disagree about a setting (rated **Disputed**) and give a concrete value for the other side, the row
