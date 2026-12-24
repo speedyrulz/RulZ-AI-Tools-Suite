@@ -160,6 +160,16 @@ _HELP = [
     ("Minimum score and Show top", [
         "Results under the minimum score are hidden, and only the best ones up to Show top are shown.",
     ]),
+    ("Search options", [
+        "Facing wanted: look for references that face another way than the input does, for example "
+        "in profile. The pose stays the same.",
+        "Compare: turn arms, legs or head off to leave them out of the score. A part stays on when "
+        "too little of the input would be left to compare.",
+        "Show only: hide results by the way they face, by how many limbs were compared, or when "
+        "their arms or legs are not in frame. In frame means inside the picture: the app cannot "
+        "tell that an arm or a leg is hidden behind something, so such a limb still counts.",
+        "Reset options puts all of this back.",
+    ]),
     ("Into ComfyUI", [
         "Right-click a result (or use the buttons in the compare window) to copy the image, copy its "
         "path, open its folder or save a copy, flipped when the match is mirrored. Drag a result "
