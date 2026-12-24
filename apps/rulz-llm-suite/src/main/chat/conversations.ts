@@ -2,6 +2,7 @@ import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 import { shell } from 'electron'
 import { STALE_COPY_TEXT } from '@shared/batch'
+import { type ChatSearchHit, type ChatSearchResult, SEARCH_HITS_PER_CHAT, SEARCH_MAX_CHATS, type SearchPlace, searchPattern, searchPlaces, snippetAt } from '@shared/chatSearch'
 import type { Conversation, ConversationSummary } from '@shared/types'
 import { parseChatAdapters, parseSampling } from '../settings/schema'
 import { readJson, writeJsonAtomic } from '../util/jsonFile'
@@ -30,6 +31,13 @@ interface IndexEntry {
 interface IndexFile {
   v: number
   entries: Record<string, IndexEntry>
+}
+
+/** The searched text of a chat, newest message first, and the state of the file it was read from. */
+interface SearchText {
+  size: number
+  mtimeMs: number
+  places: (SearchPlace & { messageId: string })[]
 }
 
 // 2: summaries carry the RE session fields.
@@ -65,6 +73,9 @@ export class ConversationStore {
   private owned = new Set<string>()
   /** The newest poolRev the pool saved per chat (this app run); a window copy with a lower one is stale. */
   private newest = new Map<string, number>()
+  /** Text of the chats searched so far, without images; only in memory. */
+  private searchTexts = new Map<string, SearchText>()
+  private searchSeq = 0
   private foldersUnreadable = false
   private readonly foldersPath: string
   private readonly indexPath: string
@@ -145,6 +156,59 @@ export class ConversationStore {
     return c ? { ...c, sampling: parseSampling(c.sampling), ...(c.adapters === undefined ? {} : { adapters: parseChatAdapters(c.adapters) }) } : null
   }
 
+  /** Finds text inside the chats, newest chat first. The first search reads every chat, later ones only the changed files. null = a newer search took its place. */
+  async search(query: string): Promise<ChatSearchResult | null> {
+    const seq = ++this.searchSeq
+    const out: ChatSearchResult = { results: [], truncated: false, unreadable: 0 }
+    const pattern = searchPattern(query)
+    if (!pattern) return out
+    for (const s of await this.list()) {
+      // The rest of the app gets its turn between two chats.
+      await new Promise((r) => setImmediate(r))
+      if (seq !== this.searchSeq) return null
+      const places = await this.searchText(s.id)
+      if (this.deleted.has(s.id)) continue
+      if (!places) {
+        out.unreadable++
+        continue
+      }
+      let total = 0
+      const hits: ChatSearchHit[] = []
+      for (const { messageId, field, block, text } of places) {
+        const m = pattern.exec(text)
+        if (!m) continue
+        total++
+        if (hits.length < SEARCH_HITS_PER_CHAT) hits.push({ messageId, field, ...(block === undefined ? {} : { block }), ...snippetAt(text, m.index, m[0].length) })
+      }
+      if (!total) continue
+      if (out.results.length === SEARCH_MAX_CHATS) {
+        out.truncated = true
+        break
+      }
+      out.results.push({ chatId: s.id, title: s.title, updatedAt: s.updatedAt, total, hits })
+    }
+    return seq === this.searchSeq ? out : null
+  }
+
+  /** A chat's searched text, read again only when its file changed; null when the file cannot be read. */
+  private async searchText(id: string): Promise<SearchText['places'] | null> {
+    try {
+      const path = this.file(id)
+      const { size, mtimeMs } = await fs.stat(path)
+      const known = this.searchTexts.get(id)
+      if (known && known.size === size && known.mtimeMs === mtimeMs) return known.places
+      const c = await readJson<Conversation | null>(path, null)
+      if (!Array.isArray(c?.messages)) throw new Error('not a chat')
+      const places = c.messages.flatMap((m) => (m?.id ? searchPlaces(m).map((p) => ({ ...p, messageId: m.id })) : [])).reverse()
+      // Deleted while it was read: its text must not stay in memory.
+      if (!this.deleted.has(id)) this.searchTexts.set(id, { size, mtimeMs, places })
+      return places
+    } catch {
+      this.searchTexts.delete(id)
+      return null
+    }
+  }
+
   /** The pool starts writing this chat: saves and deletes from the window are refused until release(). */
   own(id: string): void {
     this.owned.add(id)
@@ -191,6 +255,7 @@ export class ConversationStore {
       await fs.rm(path, { force: true }).catch(() => undefined)
       throw new DeletedConversationError()
     }
+    this.searchTexts.delete(c.id)
     const s = summarize(c)
     ;(await this.ensureLoaded()).set(c.id, s)
     const st = await fs.stat(path).catch(() => null)
@@ -214,6 +279,7 @@ export class ConversationStore {
       throw err
     }
     ;(await this.ensureLoaded()).delete(id)
+    this.searchTexts.delete(id)
     delete this.index[`${id}.json`]
     this.saveIndexSoon()
   }
