@@ -157,6 +157,10 @@ The light look is one click away: use the sun/moon button in the top bar (or **S
 
   </details>
 
+- **Just ask** and **Plan first**: the picker beside the paperclip says what a message is for. **Just ask** reads your
+  project and answers, and changes and runs nothing. **Plan first** reads your project, asks you up to three questions and
+  writes a plan; **Review plan** opens it in a box you can edit, and **Build this** builds it. Both can only read files, so
+  they need no restore point and **Undo last task** passes over them. **Build** works as always.
 - **Tell me when you need me** (in Settings, on by default): when the agent needs your OK, has a question, is stuck or is
   done while you are in another window, Windows shows a notification and the taskbar button flashes. A queue, batch run or
   practice run tells you once, at its end or when a problem stops it, not after every task; what you stopped yourself says

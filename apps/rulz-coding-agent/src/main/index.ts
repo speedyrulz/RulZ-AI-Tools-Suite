@@ -9,7 +9,7 @@ import { ToolServers } from './mcp/toolServers'
 import { backgroundLockData, isBackgroundMode, sentInBackground } from './backgroundMode'
 import { CHECK_SHOWN, CHECK_TASK, FIX_RUN_SHOWN, fixRunTask, SHARE_SHOWN, SHARE_TASK, systemPrompt } from './agent/prompt'
 import { childPids } from './agent/childPids'
-import { ProjectSession } from './agent/session'
+import { ProjectSession, readOnlyArgument } from './agent/session'
 import { BatchRunner, BatchStore } from './agent/batch'
 import { codingKitDir } from './agent/codingKit'
 import { CODING_ACTIVE_MESSAGE, CODING_HANDS_OFF_CHANNELS, CODING_OWNER, CodingRunner, CodingStore, codingHoldsConnection, codingRefusesSettings, practiceKeys, readCodingIdentity } from './agent/codingRuns'
@@ -674,14 +674,24 @@ async function main(): Promise<void> {
     projectChanged()
   })
 
-  handle('task:start', async (path, text, ids) => {
+  handle('task:start', async (path, text, ids, mode) => {
     assertIdle()
+    const readOnly = readOnlyArgument(mode)
     const s = requireSession(path)
     // Checked before anything starts: a message with a PDF that is not known here does not start at all.
     const args = await startArguments(s, text, ids)
     assertIdle()
     if (s !== session) throw new Error('That project is not open.')
-    s.start(args.text, { attachments: args.attachments })
+    s.start(args.text, { attachments: args.attachments, readOnly })
+  })
+  handle('task:buildPlan', async (path, taskId, plan) => {
+    assertIdle()
+    const s = requireSession(path)
+    // The session waits for the model's answer about pictures: other work may have started, or the project changed, meanwhile.
+    await s.buildPlan(taskId, plan, () => {
+      assertIdle()
+      if (s !== session) throw new Error('That project is not open.')
+    })
   })
   const pdf = pdfHandlers({ store: attachments, session: requireSession, caller: currentCaller })
   handle('pdf:attachPath', (path, file) => pdf.attachPath(path, file))

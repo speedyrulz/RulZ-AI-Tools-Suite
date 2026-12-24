@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, parse, resolve, sep } from 'node:path'
+import { isReadOnlyTask } from '@shared/history'
 import type { GithubPlan, GithubProblem, GithubRepoInfo, GithubSaved, GithubStatus, TaskRecord } from '@shared/types'
 import { projectKey } from '../project/store'
 import { excludeLine, FIXED_EXCLUDES, fixedExcludeOf, leftOutMatcher, MAX_HITS_PER_FILE, scanBlob, scanText } from './secrets'
@@ -127,8 +128,9 @@ export function rootProblem(root: string, where: { home: string; userData: strin
  * a key is left out (`omitted` counts them): titles can't be edited, so it would otherwise block every save.
  */
 export function commitMessage(tasks: TaskRecord[], since: number | undefined): { message: string; omitted: number } {
+  // A question or a request for a plan changed nothing, so it is not part of what is saved.
   const all = tasks
-    .filter((t) => !t.undone && t.outcome !== 'running' && (since === undefined || (t.endedAt ?? t.startedAt) > since))
+    .filter((t) => !t.undone && !isReadOnlyTask(t) && t.outcome !== 'running' && (since === undefined || (t.endedAt ?? t.startedAt) > since))
     .map((t) => t.title.replace(/\s+/g, ' ').trim().slice(0, 120))
     .filter(Boolean)
   const titles = all.filter((t) => !scanText(t, '').length)

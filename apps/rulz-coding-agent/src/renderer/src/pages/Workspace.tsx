@@ -8,6 +8,7 @@ import { CostMeter } from '../components/CostMeter'
 import { DraftMeter } from '../components/DraftMeter'
 import { HistoryDialog } from '../components/HistoryDialog'
 import { NotesDialog } from '../components/NotesDialog'
+import { PlanDialog } from '../components/PlanDialog'
 import { ChecksDialog } from '../components/ChecksDialog'
 import { GithubDialog } from '../components/GithubDialog'
 import { PdfChip } from '../components/PdfChips'
@@ -33,8 +34,20 @@ import { ThemeToggle } from './Home'
 import { whyNotDelete, whyNotRedo } from '@shared/history'
 import { CLOUD_NOTE, CLOUD_NOTICE, cloudText, RENTAL_NOTE } from '@shared/modes'
 import { attachedLabelOf, MAX_IMAGES_PER_MESSAGE, MAX_PDFS_PER_MESSAGE } from '@shared/pdf'
-import type { StuckHelperModel, TimelineItem } from '@shared/types'
+import type { ReadOnlyMode, StuckHelperModel, TimelineItem } from '@shared/types'
 import { splitThink, thinkingOpen } from '@shared/think'
+
+type Mode = ReadOnlyMode | 'build'
+
+/** The choices beside Send, what each does in one line, and what the empty box asks. */
+const MODES: { value: Mode; label: string; hint: string; placeholder: string }[] = [
+  { value: 'build', label: 'Build', hint: 'I change files and run things to do what you ask', placeholder: 'What should I build or change?' },
+  { value: 'ask', label: 'Just ask', hint: 'I read your project and answer. I change nothing and run nothing', placeholder: 'What do you want to know about this project?' },
+  { value: 'plan', label: 'Plan first', hint: 'I read your project and write a plan. Nothing is built until you approve it', placeholder: 'What should I plan?' }
+]
+
+/** The small line above a request that wasn't started as a plain build. */
+const MODE_CAPTIONS: Record<Mode, string> = { ask: 'Just asking', plan: 'Plan first', build: 'Building your approved plan' }
 
 const EXAMPLES = [
   'Make a simple to-do list desktop app',
@@ -456,6 +469,8 @@ const UserItem = memo(function UserItem({
           {item.note === 'cut' ? 'Note: stopped my reply to add this' : 'Note added while I was working'}
         </span>
       )}
+      {item.mode && <span className="text-[11px] text-faint">{MODE_CAPTIONS[item.mode]}</span>}
+      {item.mode === 'build' && <ApprovedPlan taskId={item.taskId} />}
       {item.attachments?.length ? (
         <div className="flex max-w-[85%] flex-wrap justify-end gap-1.5">
           {item.attachments.map((a) => (
@@ -468,6 +483,37 @@ const UserItem = memo(function UserItem({
     </div>
   )
 })
+
+/** The plan a "Build this" request follows, folded away. Its own component, so only these messages watch the tasks. */
+function ApprovedPlan({ taskId }: { taskId: string }) {
+  const plan = useWorkspace((s) => s.tasks.find((t) => t.id === taskId)?.request?.approvedPlan)
+  const [open, setOpen] = useState(false)
+  if (!plan) return null
+  return (
+    <div className="flex max-w-[85%] flex-col items-end gap-1">
+      <button type="button" className="flex items-center gap-1 text-[12px] text-muted hover:text-text" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <ChevronRight size={12} className={cn('shrink-0 transition-transform', open && 'rotate-90')} />
+        The plan I follow
+      </button>
+      {open && <div className="max-h-72 overflow-y-auto rounded-lg border border-border bg-panel-2 px-3 py-2 text-[13px] whitespace-pre-wrap text-muted">{plan}</div>}
+    </div>
+  )
+}
+
+/** "Review plan" under a "Plan first" notice; nothing when the task has no plan (any more). */
+function ReviewPlan({ taskId, running }: { taskId: string; running: boolean }) {
+  const proposal = useWorkspace((s) => s.tasks.find((t) => t.id === taskId)?.proposal)
+  const [open, setOpen] = useState(false)
+  if (!proposal) return null
+  return (
+    <>
+      <Button size="sm" className="mt-1.5" disabled={running} onClick={() => setOpen(true)}>
+        <ListChecks size={13} /> Review plan
+      </Button>
+      <PlanDialog taskId={taskId} proposal={proposal} open={open} onOpenChange={setOpen} />
+    </>
+  )
+}
 
 const NoticeItem = memo(function NoticeItem({ item, running }: { item: Extract<TimelineItem, { kind: 'notice' }>; running: boolean }) {
   const fixCheck = useWorkspace((s) => s.fixCheck)
@@ -493,6 +539,7 @@ const NoticeItem = memo(function NoticeItem({ item, running }: { item: Extract<T
           <Wrench size={13} /> Fix these
         </Button>
       )}
+      {item.reviewPlan && item.taskId && <ReviewPlan taskId={item.taskId} running={running} />}
       {item.changedOnPurpose && item.taskId && (
         <Button size="sm" className="mt-1.5 ml-1.5" disabled={running} onClick={() => void changedOnPurpose(item.taskId!)}>
           <Check size={13} /> This changed on purpose
@@ -631,6 +678,7 @@ function EditRequest({ item, onClose }: { item: Extract<TimelineItem, { kind: 'u
   const running = useWorkspace((s) => s.running)
   const task = useWorkspace((s) => s.tasks.find((t) => t.id === item.taskId))
   const undoesFiles = !!task?.files.length && !task.undone
+  const stays = item.mode === 'ask' ? ' It stays a question.' : item.mode === 'plan' ? ' It stays a request for a plan.' : item.mode === 'build' ? ' It keeps the approved plan.' : ''
   useEffect(() => {
     const el = ref.current
     if (!el) return
@@ -661,6 +709,7 @@ function EditRequest({ item, onClose }: { item: Extract<TimelineItem, { kind: 'u
       <div className="flex items-center justify-between gap-2">
         <span className="text-[11px] text-faint">
           {undoesFiles ? `Running it again first undoes what “${task!.title}” changed in your files.` : 'Runs as a new task.'}
+          {stays}
         </span>
         <div className="flex gap-2">
           <Button size="sm" onClick={onClose}>
@@ -885,6 +934,9 @@ function Composer() {
   const removeChip = useAttachments((s) => s.remove)
   const clearSent = useAttachments((s) => s.clearSent)
   const addToQueue = useQueue((s) => s.add)
+  const mode = useWorkspace((s) => s.mode)
+  const setMode = useWorkspace((s) => s.setMode)
+  const chosen = MODES.find((m) => m.value === mode)!
   const text = useDrafts((s) => s.byProject[projectPath ?? ''] ?? '')
   const setDraft = useDrafts((s) => s.setDraft)
   const setText = (next: string | ((current: string) => string)): void => setDraft(projectPath ?? '', next)
@@ -944,7 +996,7 @@ function Composer() {
     const sentIds = starting ? ready.map((c) => c.id!) : []
     let ok = false
     try {
-      ok = noting ? await addNote(sent, now) : await send(sent, questionId, sentIds)
+      ok = noting ? await addNote(sent, now) : await send(sent, questionId, sentIds, starting && mode !== 'build' ? mode : undefined)
     } finally {
       sending.current = false
     }
@@ -957,7 +1009,8 @@ function Composer() {
   }
 
   /** Queued requests carry text only; adding is allowed at any time, also while a task or the queue runs. */
-  const canQueue = connected && !!projectPath && !answering && !!text.trim() && chips.length === 0
+  // They are always built: a question or a plan can't wait in the queue (while a task runs the picker is not shown).
+  const canQueue = connected && !!projectPath && !answering && !!text.trim() && chips.length === 0 && (noting || mode === 'build')
   const queueIt = async (): Promise<void> => {
     if (!canQueue || sending.current) return
     const sent = text
@@ -1056,15 +1109,29 @@ function Composer() {
             }
           }}
           rows={3}
-          placeholder={answering ? 'Type your answer…' : running ? 'I’m working on it… add a note and I’ll take it into account before my next step.' : 'What should I build or change?'}
+          placeholder={answering ? 'Type your answer…' : running ? 'I’m working on it… add a note and I’ll take it into account before my next step.' : chosen.placeholder}
           className="max-h-60 min-h-[76px] w-full resize-none bg-transparent px-2 py-1.5 text-[15px] leading-relaxed placeholder:text-faint focus:outline-none"
           aria-label="What should I build or change?"
         />
-        <div className="flex items-center justify-between gap-2 px-1">
-          <div className="flex min-w-0 items-center gap-1">
+        {/* In a narrow window the buttons move to a second line rather than past the edge. */}
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-1">
+          <div className={cn('flex flex-1 items-center gap-1', starting ? 'min-w-40' : 'min-w-9')}>
             <IconButton label="Attach PDFs and pictures" disabled={!canAttach || chips.length >= MAX_PDFS_PER_MESSAGE + MAX_IMAGES_PER_MESSAGE} onClick={() => void pickPdfs()}>
               <Paperclip size={16} />
             </IconButton>
+            {starting && (
+              <Tooltip content={chosen.hint}>
+                <div className="w-28 shrink-0">
+                  <Select aria-label="What to do with this message" value={mode} onChange={(e) => setMode(e.target.value as Mode)}>
+                    {MODES.map((m) => (
+                      <option key={m.value} value={m.value}>
+                        {m.label}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+              </Tooltip>
+            )}
             <span className="min-w-0 truncate text-[11px] text-faint">
               {noting ? (
                 <>
@@ -1077,7 +1144,7 @@ function Composer() {
               )}
             </span>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-x-3 gap-y-1.5">
             <DraftMeter />
             <CostMeter />
             <ContextMeter />
@@ -1088,7 +1155,7 @@ function Composer() {
                   <ListPlus size={16} />
                 </IconButton>
               ) : (
-                <Tooltip content={chips.length ? 'Queued requests can’t have attachments' : 'Run this after the tasks before it, one after another'}>
+                <Tooltip content={mode !== 'build' ? 'Only Build requests can be queued' : chips.length ? 'Queued requests can’t have attachments' : 'Run this after the tasks before it, one after another'}>
                   <span>
                     <Button className="h-10 px-3 text-sm" disabled={!canQueue} onClick={() => void queueIt()}>
                       <ListPlus size={15} /> Add to queue

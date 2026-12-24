@@ -25,6 +25,7 @@ The app has no accounts of its own. Your messages and files go elsewhere only wh
 
 | Version | Highlights |
 | --- | --- |
+| **0.37.4** | [Just ask and Plan first](Coding-Agent-Projects-and-Tasks#just-ask-and-plan-first): ask about your project, or get a plan you can edit before anything is built. |
 | **0.37.3** | [Tell me when you need me](Coding-Agent-Projects-and-Tasks#tell-me-when-you-need-me), **Remember this** on your own messages, and fixes for [Undo last task](Coding-Agent-Projects-and-Tasks#undo-and-history) and [Check my app](Coding-Agent-Run-and-Share#check-my-app). |
 | **0.37.2** | A garbled reply with thousands of bold or italic parts inside each other no longer freezes the window for seconds. |
 | **0.37.1** | Security fix: a [Coding practice](Coding-Agent-Coding-Practice#folders-and-your-project) page can no longer read files outside its folder. |
@@ -47,6 +48,7 @@ The full text of each version is in the box.
 
 | Version | Highlights |
 | --- | --- |
+| **0.37.4** | **[Just ask and Plan first](Coding-Agent-Projects-and-Tasks#just-ask-and-plan-first):** pick what a message is for. **Just ask** reads your project and answers, and changes and runs nothing. **Plan first** writes a plan you can edit, and builds it only when you press **Build this**. |
 | **0.37.3** | **[Tell me when you need me](Coding-Agent-Projects-and-Tasks#tell-me-when-you-need-me):** a Windows notification and a flashing taskbar button when the agent needs your OK, has a question, is stuck or is done while you are in another window. **Remember this** on your own messages adds them to the project's [Notes](Coding-Agent-Notes-and-Instructions#notes-one-project). Fixes: **[Undo last task](Coding-Agent-Projects-and-Tasks#undo-and-history)** passes over tasks that changed nothing, such as **Check my app**; an edited **[Check my app](Coding-Agent-Run-and-Share#check-my-app)** request stays a check that changes no files, and a check no longer gets your tool servers. The [phone's picture of your app](Coding-Agent-Run-and-Share#a-picture-of-your-app-on-the-phone) is no longer cut off at the bottom when this computer has a small screen. The notifications are not yet tried on a real Windows PC. |
 | **0.37.2** | **A garbled reply** from a model stuck repeating itself could freeze the window for seconds when it had thousands of bold, italic or crossed-out parts, links or pictures inside each other. It now shows as plain text at once, as lists and quotes inside each other already did. Normal replies look the same. |
 | **0.37.1** | Security fix for [Coding practice](Coding-Agent-Coding-Practice#folders-and-your-project): a practice page could read files outside its own folder through a background script (a web worker). Practice pages no longer run those. None of the built-in tasks needs one. |

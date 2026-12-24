@@ -199,6 +199,27 @@ The **Queue** list above the message box shows each request and its state: waiti
 
 **Esc** in an open dialog or menu only closes it; it stops the task only when nothing else is open (since 0.15.0).
 
+## Just ask and Plan first
+
+*New in 0.37.4.* The picker beside the paperclip says what your message is for:
+
+- **Build** changes files and runs things to do what you ask, as always.
+- **Just ask** reads your project and answers. It changes nothing and runs nothing, so the answer comes from the code, not from trying the app out.
+- **Plan first** reads your project, asks you up to three questions, and writes a numbered plan. **Review plan** opens the plan in a box where you can change it. **Build this** then builds it, with the same attachments as your request. Nothing is built before that.
+
+<details>
+<summary>More details</summary>
+
+- Both can only read: the tools that change files, run commands or open pages are not given to the model, and are refused if it tries anyway. Your tool servers and saved checks stay out of it too.
+- They need no restore point, and **Undo last task** passes over them.
+- The picker stays where you put it, so you can ask several things in a row. It goes back to **Build** after **Build this** and when you open another project.
+- **Edit** and **Run again** keep the kind of request. An edited build request keeps its approved plan.
+- **Add to queue** is for Build requests only.
+- After switching between Build and the other two, the first reply can take longer in a long project, because the model has to read the conversation again.
+- The picker is on the computer only. On the phone, right after a question or a plan, **Undo last task** is not available until the next Build request; use the computer for it.
+
+</details>
+
 ## Tell me when you need me
 
 *New in 0.37.3.* When you are in another window, a Windows notification and a flashing taskbar button tell you that the agent needs your OK, has a question, is stuck or is done.
