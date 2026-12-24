@@ -63,7 +63,7 @@ from .archs import detect_arch, get_arch, refuse_without_velocity
 from .h3.model import placeholder_seed, same_placeholder_noise
 from .idloss import effective_weight as idloss_weight
 from .readings import reader_of
-from .losses import apply_loss_mask, elementwise_loss
+from .losses import apply_loss_mask, elementwise_loss, signal_correction
 from . import blockaudit, elementboost, regionsweep, regionwatch
 from .race_parallel import RaceParallelMixin
 from .slowwatch import SlowWatch, counts_step, message as slow_message
@@ -2871,6 +2871,9 @@ class Trainer(RaceParallelMixin):
                 observe(sigma, hook=rmodel is model)  # gradient reaches take_replica, not the hook
             latents = latents.to(rdev, torch.float32)
             embeds, mask, sigma, noise = embeds.to(rdev), mask.to(rdev), sigma.to(rdev), noise.to(rdev)
+            if cfg.signal_correction_noise > 0:  # here, not at the draw: a retry's job keeps the plain noise
+                refuse_without_velocity(self.arch, "signal_correction_noise")
+                noise = signal_correction(noise, latents, sigma, cfg.signal_correction_noise)
             # what the model is given and the target, by family (Arch.corrupt): the noised latents and the velocity;
             # Ostris MGIT: the codes with a share of them hidden, and no target (its loss_map reads the codes)
             noisy_in, target = self.arch.corrupt(latents, noise, sigma)

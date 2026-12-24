@@ -375,6 +375,8 @@ _MGIT = [
                             "record", 0.0, when=("optimizer", ("keel5", "keel5_fb", "keel3", "keel3_fb"))),
     _only("loss_type", "the band loss splits the noise and the picture into frequency bands, and Ostris MGIT's loss is the "
                        "cross-entropy on the hidden codes; use mse", "mse"),
+    _only("signal_correction_noise", "it mixes the picture into the training noise, and Ostris MGIT hides picture codes "
+                                     "instead of adding noise; use 0", 0.0),
     _only("loss_weighting", "min_snr and sigma_sqrt weight a step by its noise level, which means nothing for a loss on "
                             "hidden codes; use none", "none"),
     # no such LoRA exists: auto and empty both mean none
