@@ -18,7 +18,7 @@ try:
     import cv2
 except ImportError:  # OpenCV is optional (an old source-install .venv): numpy does the colour tables then
     cv2 = None
-from PySide6.QtCore import Qt, QTimer, QThread, Signal, QRect, QEvent, QUrl, QElapsedTimer, QIODevice, QSaveFile
+from PySide6.QtCore import QBuffer, Qt, QTimer, QThread, Signal, QRect, QEvent, QUrl, QElapsedTimer, QIODevice, QSaveFile
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
 from PySide6.QtGui import QImage, QKeySequence, QAction, QActionGroup, QShortcut, QTransform
 from PySide6.QtWidgets import (
@@ -83,11 +83,14 @@ def bad_name_chars(path: str) -> bool:
 
 def save_png(img: QImage, path: str) -> bool:
     """Write a PNG. False when it isn't complete (a full disk), and then no file is left: QImage.save()
-    by itself can miss an error at the very end."""
+    by itself can miss an error at the very end. Nothing appears in the folder before the picture is encoded."""
+    data = QBuffer()
+    if not data.open(QIODevice.OpenModeFlag.WriteOnly) or not img.save(data, "PNG"):
+        return False
     f = QSaveFile(path)
     if not f.open(QIODevice.OpenModeFlag.WriteOnly):
         return False
-    if not img.save(f, "PNG"):
+    if f.write(data.data()) != data.size():
         f.cancelWriting()
         return False
     return f.commit()
