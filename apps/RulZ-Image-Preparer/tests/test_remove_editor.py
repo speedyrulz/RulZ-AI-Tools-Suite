@@ -74,6 +74,7 @@ class StrokeTests(_Editor):
     def test_a_stroke_is_filled(self):
         for mode in (SIDE, SLIDER):
             with self.subTest(mode):
+                remove.patches = remove.Patches(self.tmp / mode)  # or the same stroke would be there already
                 w, ed = self.edit()
                 it, = w.items
                 self.ready(ed)
