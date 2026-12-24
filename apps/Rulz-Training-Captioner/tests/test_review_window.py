@@ -423,10 +423,13 @@ def _delete_windows():
     QApplication.processEvents()
 
 
-@pytest.mark.parametrize("px", [14, 19, 23])
-def test_a_refusal_is_shortened_until_it_fits_whatever_the_font(tmp_path, px):
+@pytest.mark.parametrize("px, stretch", [(14, 100), (19, 100), (23, 100), (14, 260), (19, 260)])
+def test_a_refusal_is_shortened_until_it_fits_whatever_the_font(tmp_path, px, stretch):
     host = Host()
     w = opened([change(tmp_path, "a"), change(tmp_path, "b")], host)
+    font = w.error.font()
+    font.setStretch(stretch)  # GitHub's Windows machines have a font this wide
+    w.error.setFont(font)
     w.setStyleSheet(f"QLabel {{ font-size: {px}px; }}")
     w.resize(w.minimumSize())
     w.splitter.setSizes([10000, 1])
@@ -437,7 +440,8 @@ def test_a_refusal_is_shortened_until_it_fits_whatever_the_font(tmp_path, px):
     def fits():
         for _ in range(5):
             QApplication.processEvents()
-        return w.error.height() >= w.error.heightForWidth(w.error.width())
+        widest = max(w.error.fontMetrics().horizontalAdvance(x) for x in w.error.text().split())
+        return w.error.height() >= w.error.heightForWidth(w.error.width()) and widest <= w.error.width()
     small = len(w.error.text())
     assert fits() and w.error.text().startswith("Not saved") and w.error.toolTip() == "Not saved: " + host.refuse
     w.resize(1600, 1000)
