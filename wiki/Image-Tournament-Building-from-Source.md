@@ -6,7 +6,7 @@ Run these from PowerShell in the `apps\RulZ-Image-Tournament` folder of the [sui
 
 ```powershell
 .\build.ps1          # builds bin\RulZ Image Tournament.exe
-.\build.ps1 -Test    # also builds and runs the tests first
+.\build.ps1 -Test    # also runs the tests, before and after the build
 ```
 
 The build uses the C# compiler that ships with Windows (.NET Framework 4.8), so no SDK or Visual Studio is needed. Both logos (white lettering for dark, black for light) are embedded in the `.exe`, so the app is still a single file.
@@ -32,22 +32,52 @@ What each source file does.
 | `src\KeyRouting.cs` | Decides when a key press belongs to a text box or dropdown instead of the app's shortcuts. |
 | `src\ChooseLook.cs` | The first-run "Choose your look" window. |
 | `src\ThemedControls.cs` | The rounded buttons, toggles and check boxes in the RulZ look, with a 2 px ring for keyboard focus. |
+| `src\SendTo.cs` | Hands the champion to RulZ Image Preparer through the launcher. |
+| `src\Scene.cs` | Works out where both images go and draws them, on the screen or ahead of time. |
 | `src\Support.cs` | Color palettes (dark and light), settings storage, and small Windows helpers such as the folder picker and the same-file check. |
 | `src\RecycleBin.cs` | Sends a loser to the Recycle Bin, and only there: a file Windows can't recycle is left alone instead of deleted for good. |
 | `src\SingleInstance.cs` | Keeps one copy running; a later launch hands its paths to it over a pipe that only your Windows account can open. |
 | `src\Program.cs` | Entry point, long-path support and version number. |
-| `tests\TournamentTests.cs` | Tests for the bracket logic. |
+| `tests\TournamentTests.cs` | Tests for the bracket and everything that needs no window: saving, the picks journal, one running copy, memory limits. |
+| `tests\SendToTests.cs` | The suite's shared Send to cases (`tests\fixtures\send-to.json` in the repository's root). |
 | `tests\AppTests.cs` | Tests that run the window itself (new look), on a temporary data folder, and the `.bat` files. |
 | `tools\make_logo.py` | Builds the logo files from `assets\logo-source.webp` (needs Pillow). |
+| `tools\shortcuts.ps1` | Adds and removes the shortcuts, for `install.bat` and `uninstall.bat`. |
+| `build.ps1` | Builds the `.exe`; with `-Test` it also runs the tests. |
 | `launch.bat`, `install.bat`, `uninstall.bat` | Run, install and remove the app. |
 
 </details>
 
 ## Tests
 
-`.\build.ps1 -Test` covers the bracket: pairing order, byes, every image count from 0 to 70 (each image loses exactly once, and there are *n − 1* matches), saving and loading mid-tournament, undo, adding or removing images mid-round, and that file paths match regardless of capital letters. Undo snapshots are checked against full copies through random picks, adds, removes and nested undos, including that undo keeps images added after the pick. It also checks preloading across rounds, removing many images at once, refusing a damaged save file, that adding 20,000 images and taking 2,000 undo snapshots stay fast, which controls keep the arrow keys for themselves, and that a held-down key is recognised. After building, it checks that the .exe says it targets .NET Framework 4.8: the compiler doesn't add that by itself, and without it .NET falls back to older behaviour (long paths blocked, accessibility improvements off).
+`.\build.ps1 -Test` tests the bracket, saving, Send to, the real window and the `.bat` files. Windows flash by while it runs. It uses temporary folders, never your own settings or saved tournament.
 
-It also opens the real window on a temporary data folder, never your own, and checks scanning, undo, settings, dialogs and mouse handling in the new look, that pictures decode to the same pixels as with GDI+, and that a 24-megapixel PNG stays within its memory limit, then runs `install.bat`, `uninstall.bat` and `launch.bat` from folders with special characters in their names. Windows flash by while this runs. The classic look and how things look on screen are still checked by running the app.
+<details>
+<summary>What the tests check</summary>
+
+**Bracket and files** (`TournamentTests.cs`, `SendToTests.cs`), before the build:
+
+- pairing order, byes, and every image count from 0 to 70 (each image loses exactly once, and there are *n − 1* matches)
+- saving and loading mid-tournament, and refusing a damaged save file
+- undo, checked against full copies through random picks, adds, removes and nested undos, including that undo keeps images added after the pick
+- adding or removing images mid-round, removing many at once, and preloading across rounds
+- that file paths match regardless of capital letters
+- that adding 20,000 images and taking 2,000 undo snapshots stay fast
+- which controls keep the arrow keys for themselves, and that a held-down key is recognised
+- the suite's shared Send to cases
+
+**The built `.exe`:** that it says it targets .NET Framework 4.8. The compiler doesn't add that by itself, and without it .NET falls back to older behaviour (long paths blocked, accessibility improvements off).
+
+**The real window** (`AppTests.cs`), on a temporary data folder:
+
+- scanning, undo, settings, dialogs and mouse handling in the new look
+- resuming, a drive that is unplugged, and moves to another drive
+- that pictures decode to the same pixels as with GDI+, and that a 24-megapixel PNG stays within its memory limit
+- `install.bat`, `uninstall.bat` and `launch.bat`, from folders with special characters in their names
+
+</details>
+
+Most of the classic look, and how things look on screen, are still checked by running the app.
 
 ## Changing the logo
 

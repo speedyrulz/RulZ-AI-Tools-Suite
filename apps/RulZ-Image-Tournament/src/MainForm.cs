@@ -88,7 +88,10 @@ namespace RulZ.ImageTournament
         // _busy: a pick is being carried out (see Choose); _closeWhenDone: the window was closed meanwhile.
         bool _themeUnchosen;      // a background start with no saved look: the default is used and not saved
         bool _resumeDeferred;     // a background start: the "Resume?" question waits until the window is first restored
-        bool _resuming, _holdState, _deleteConfirmed, _busy, _closeWhenDone;
+        // Held from the start: a close before the window is shown (Windows shutting down) must not delete a tournament that
+        // was never offered. StartUp lets go of it.
+        bool _holdState = true;
+        bool _resuming, _deleteConfirmed, _busy, _closeWhenDone;
         string _heldNote;
         // _stateDue: tournament.txt has changes to write (the save timer writes them, and retries a failed write).
         // _settingsUnsaved: settings.ini couldn't be written; the save timer tries again.
@@ -412,6 +415,7 @@ namespace RulZ.ImageTournament
                 _pendingPaths.InsertRange(0, _startupPaths);
                 _startupPaths = new string[0];
             }
+            _holdState = false;
             await OfferResume();
             if (IsDisposed || _closing) return;
             if (deferred) AddPendingPaths();
@@ -539,6 +543,8 @@ namespace RulZ.ImageTournament
                 _t.RemoveAll(_undoneWithout);
             }
             _lostInScan.Remove(last.Loser);
+            // A scan of the Losers folder may have listed the image there before it moved back.
+            if (_collecting && last.MovedTo != null) _lostInScan[last.MovedTo] = true;
         }
 
         void StoreOptions()
@@ -708,12 +714,12 @@ namespace RulZ.ImageTournament
                 {
                     Title = "Resume your previous tournament?",
                     Text = "Resume your previous tournament?\n\n" + where,
-                    Body = where + "\n\nStarting over deletes the saved tournament. Your images are not touched.",
+                    Body = where + "\n\nStarting over deletes the saved tournament. Your images are not touched.\n\n"
+                        + "Close this question to decide later: the saved tournament is kept.",
                     Buttons = MessageBoxButtons.YesNo,
                     Icon = MessageBoxIcon.Question,
                     YesText = "Resume",
                     NoText = "Start over",
-                    DismissCancels = true,
                 });
                 if (IsDisposed || _closing) return; // closed (or logged off) while asking: the file stays for next time
                 if (answer != DialogResult.Yes && answer != DialogResult.No)
@@ -929,7 +935,8 @@ namespace RulZ.ImageTournament
 
         internal void AddImagesDialog()
         {
-            using (var d = new OpenFileDialog { Multiselect = true, Title = "Add images", Filter = LoadedImage.FileDialogFilter })
+            using (var d = new OpenFileDialog { Multiselect = true, Title = "Add images", Filter = LoadedImage.FileDialogFilter,
+                RestoreDirectory = true }) // else the pictures' folder becomes the app's current one, and can't be deleted or ejected
             {
                 string last = _settings.Get("lastFolder", "");
                 if (Directory.Exists(last)) d.InitialDirectory = last;
@@ -1421,7 +1428,12 @@ namespace RulZ.ImageTournament
             if (_layout == null || IsDisposed) return;
             bool show = CanSend();
             _layout.ShowSendButton(show);
-            if (!show && _sendNote != null) { _sendNote = null; _sendNoteTimer.Stop(); }
+            if (!show && _sendNote != null)
+            {
+                _sendNote = null;
+                _sendNoteTimer.Stop();
+                UpdateStatus(); // the timer would have taken the note off the status line
+            }
         }
 
         internal void OnSendClick()
@@ -1596,7 +1608,10 @@ namespace RulZ.ImageTournament
             else ClearHistory(); // recycled or deleted: neither this pick nor any before it can be undone
             _t.Choose(pick.KeepLeft);
             if (_collecting)
+            {
+                if (files.MovedTo != null) _lostInScan.Remove(files.MovedTo); // back there after an undo
                 _lostInScan[pick.Loser] = files.Missing || files.MovedTo != null || files.Action == LoserAction.Delete || files.Action == LoserAction.RecycleBin;
+            }
             return true;
         }
 
@@ -1614,10 +1629,26 @@ namespace RulZ.ImageTournament
             // failed write doesn't stop the pick. Also when the loser is already gone: the pick is then applied
             // on resume rather than asked about as a missing image.
             if (journal != null) PickJournal.Append(PicksPath, journal);
-            if (!File.Exists(loser)) { files.Missing = true; return files; }
+            if (IsGone(loser)) { files.Missing = true; return files; }
             if (action == LoserAction.Move) files.MovedTo = MoveToLosersFolder(loser, losersSetting);
             else if (action == LoserAction.Delete) File.Delete(loser);
             return files;
+        }
+
+        // True when the file is no longer there. Throws when that can't be told, such as with its drive unplugged: File.Exists
+        // says false then too, and the pick would count although the image comes back with the drive.
+        static bool IsGone(string path)
+        {
+            if (File.Exists(path)) return false;
+            try { return (File.GetAttributes(path) & FileAttributes.Directory) != 0; } // a folder has its name now
+            catch (FileNotFoundException) { return true; }
+            catch (DirectoryNotFoundException)
+            {
+                if (Directory.Exists(Path.GetPathRoot(path))) return true;
+                throw new IOException("The drive or network folder it is on can't be reached. Connect it, then pick again.");
+            }
+            catch (ArgumentException) { return true; } // not a path Windows can have
+            catch (NotSupportedException) { return true; }
         }
 
         // Returns the new location, or null when the Losers folder is the image's own folder (it stays put).
@@ -1764,7 +1795,7 @@ namespace RulZ.ImageTournament
         // the image is gone. Throws when it can't be moved, or when that can't be told (its drive isn't connected).
         static bool MoveBack(string from, string to)
         {
-            if (IsGone(from))
+            if (IsDeleted(from))
             {
                 if (File.Exists(to)) return true;
                 return false;
@@ -1774,9 +1805,9 @@ namespace RulZ.ImageTournament
             return true;
         }
 
-        // True only when Windows says there is no such file on a drive that is there. The Losers folder itself may be gone:
-        // the app made it, and deleting all of it is how losers are cleared out.
-        internal static bool IsGone(string path)
+        // True only when Windows says there is no such file on a drive that is there; never throws, unlike IsGone. The Losers
+        // folder itself may be gone: the app made it, and deleting all of it is how losers are cleared out.
+        internal static bool IsDeleted(string path)
         {
             try { File.GetAttributes(path); return false; }
             catch (FileNotFoundException) { return true; }
@@ -1847,10 +1878,34 @@ namespace RulZ.ImageTournament
             finally { _abandoning = false; }
         }
 
-        static void ShowInExplorer(string path)
+        void ShowInExplorer(string path)
         {
-            try { using (Process.Start("explorer.exe", "/select,\"" + path + "\"")) { } }
-            catch (System.ComponentModel.Win32Exception) { }
+            // Explorer shows some other folder, without a word, for a file that isn't there.
+            if (!File.Exists(path))
+            {
+                const string Gone = "It may have been moved or deleted, or its drive isn't connected.\n\n";
+                Ask(new Notice
+                {
+                    Title = "The champion's file could not be found",
+                    Text = "The champion's file could not be found. " + Gone + path,
+                    Body = Gone + path,
+                    Icon = MessageBoxIcon.Warning,
+                });
+                return;
+            }
+            try { using (Process.Start(ExplorerStart(path))) { } }
+            catch (System.ComponentModel.Win32Exception ex)
+            {
+                Ask(new Notice { Title = "Couldn't open Explorer", Text = "Couldn't open Explorer:\n\n" + ex.Message, Body = ex.Message, Icon = MessageBoxIcon.Warning });
+            }
+        }
+
+        // By its full path: Windows looks for a bare "explorer.exe" in the current folder first, which can be one with
+        // downloaded files.
+        internal static ProcessStartInfo ExplorerStart(string path)
+        {
+            string explorer = SendTo.ExplorerPath(Environment.GetEnvironmentVariable) ?? @"C:\Windows\explorer.exe";
+            return new ProcessStartInfo(explorer, "/select,\"" + path + "\"") { UseShellExecute = false };
         }
 
         // ---------- Losers settings ----------

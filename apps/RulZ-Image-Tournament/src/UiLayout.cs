@@ -24,7 +24,6 @@ namespace RulZ.ImageTournament
         public MessageBoxIcon Icon = MessageBoxIcon.Information;
         public MessageBoxDefaultButton Default = MessageBoxDefaultButton.Button1;
         public string YesText, NoText;
-        public bool DismissCancels; // Esc and the close button answer Cancel, not No (when No does something the user may not want)
         public bool Dangerous; // Yes removes something for good: the new UI draws it as a danger button
     }
 
