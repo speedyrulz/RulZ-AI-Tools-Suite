@@ -357,3 +357,18 @@ def test_no_usable_step_and_no_checkpoint_are_said(env):
         await wait_for(lambda: 'No checkpoint was saved near step 200.' in h.labels('runs'), what='the other run')
         assert 'Held-out photos: no results to judge yet.' in h.labels('runs')
     env(scenario)
+
+
+def test_a_flaw_shown_by_the_gap_is_only_gone_when_the_new_run_measured_it(tmp_path):
+    from rulz_optimizer import lineage
+    calm = [probe(s, 50 + s / 50) for s in (200, 400, 600)]
+    parent = runs.load_run(make(tmp_path, 'p', probes=calm))
+    assert memorized(parent).evidence['signals'] == ['gap']
+    without = runs.load_run(make(tmp_path, 'c1', probes=calm, rows=None))
+    level = runs.load_run(make(tmp_path, 'c2', probes=calm, rows=[sweep(0, first=True), *(
+        sweep(s, 0.3, 0.28) for s in (200, 400, 600))]))
+
+    def result(child):
+        return next(r for r in lineage.flaw_results(parent, child) if r.symptom == 'memorized')
+    assert result(without).status == lineage.CANNOT and 'held-out' in result(without).reason
+    assert result(level).status == lineage.GONE

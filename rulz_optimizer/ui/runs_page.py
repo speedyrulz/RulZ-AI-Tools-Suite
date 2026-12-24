@@ -3,15 +3,19 @@ flaws, flaws ticked from the images, proposed fixes and the exported next config
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable
 
 from nicegui import background_tasks, context, ui
 
-from .. import advisor, bridge, diagnose, flawspot, heldout, marks, race, runs, settings, yourruns
+from .. import (advisor, bridge, diagnose, flaws, flawspot, heldout, marks, race, races, runs, settings,
+                yourruns)
+from ..knowledge import load_yaml
 from . import common, theme
 from .common import AppState, Output
 
@@ -23,6 +27,12 @@ MARK_LOOK = (("good", "Good", "thumb_up_off_alt", "thumb_up"), ("ok", "OK", "thu
              ("bad", "Bad", "thumb_down_off_alt", "thumb_down"))  # mark, word, icon off, icon selected
 MARK_HINT = "Marks stay on this PC. The Recommend tab uses them to pick your best run."
 LIVE_HINT = "This view checks for new data every minute. A vast.ai run is only as fresh as its last pull."
+REVIEWED_LABEL = "I have looked at this run"
+REVIEWED_HINT = "Only then does a flaw you did not tick count as not there. Your ticks are saved on this PC."
+REVIEW_OUTDATED = "This run has changed since you looked at it. Look at the images again, then tick the box."
+FLAW_LOOK = {"gone": ("Gone", "check_circle", "rz-ok"), "still there": ("Still there", "error", "rz-warn"),
+             "new": ("New", "add_circle", "rz-warn"), "not reviewed": ("Not reviewed", "visibility_off", "rulz-muted"),
+             "cannot be judged": ("Cannot be judged", "help_outline", "rulz-muted")}
 
 
 def status_line(text: str, icon: str, css: str) -> ui.row:
@@ -124,7 +134,8 @@ class LiveCheck:
 
 def load_lineage(run: Any, candidates: list[Path]) -> tuple | None:
     """What links this run to the run its config was made from, for the "Did the fix work?" section. Blocking.
-    None: no export record. ("missing", record). ("error", record, text). ("ok", record, Comparison)."""
+    None: no export record. ("missing", record). ("error", record, text).
+    ("ok", record, Comparison, the parent Run)."""
     from .. import lineage
 
     record = lineage.find_parent(run.job, run=run)
@@ -134,7 +145,8 @@ def load_lineage(run: Any, candidates: list[Path]) -> tuple | None:
         folder = lineage.locate_parent_run(record, candidates, exclude=run.path)
         if folder is None:
             return ("missing", record)
-        return ("ok", record, lineage.compare(runs.load_run(folder), run, record))
+        parent = runs.load_run(folder)
+        return ("ok", record, lineage.compare(parent, run, record), parent)
     except Exception as e:  # noqa: BLE001
         return ("error", record, str(e))
 
@@ -173,6 +185,173 @@ def load_mark_info(path: Path, status: dict | None = None) -> tuple[str, str | N
     return key, None, started, None
 
 
+def load_flaws(key: str) -> tuple[dict | None, str]:
+    """(the run's saved ticks or None, why they could not be read or ''). Blocking."""
+    try:
+        return flaws.after_saves(flaws.get, key), ""
+    except OSError as e:
+        return None, str(e)
+
+
+def load_flaw_results(parent: Any, child: Any, record: Any, kinds: dict, child_flaws: dict,
+                      child_error: str = "") -> tuple:
+    """(lineage.flaw_results of the two runs, the parent run's mark or None, error text or ''). Blocking.
+    child_error: why the new run's saved ticks could not be read; then nothing is compared."""
+    from .. import lineage
+
+    mark = None
+
+    def read() -> tuple:
+        nonlocal mark
+        key, mark = load_mark_info(parent.path, parent.status)[:2]
+        if child_error:
+            return [], mark, f"your saved ticks for this run could not be read: {child_error}"
+        return lineage.flaw_results(parent, child, record, flaws.get(key), child_flaws, kinds), mark, ""
+
+    try:
+        return flaws.after_saves(read)
+    except Exception as e:  # noqa: BLE001
+        return [], mark, str(e)
+
+
+class FlawTicks:
+    """The flaw ticks and the "looked at" box of the open run. Every change is saved at once, off the UI thread and in
+    click order, as that one change; a failed save shows a muted line and is tried again with the next change (a
+    notification once another run is open). Ids the page does not show are kept as they were."""
+
+    def __init__(self, run: Any, key: str | None, loaded: tuple, known: set[str],
+                 alive: Callable[[], bool] = lambda: True) -> None:
+        entry, self.load_error = loaded
+        entry = entry or {}
+        self.run, self.key = run, key
+        self.ticked = {s for s in entry.get("ticked", []) if s in known}
+        self.hidden = [s for s in entry.get("ticked", []) if s not in known]
+        self.reviewed = flaws.looked_at(entry, run)
+        # ticked when the run was less far: the box is empty again, the saved tick stays until the next click
+        self.outdated = bool(entry.get("reviewed")) and not self.reviewed
+        self.seen = entry.get("seen")
+        self.listeners: list[Callable[[], Any]] = []
+        self.saves = 0
+        self.error: Any = None
+        self.alive, self.client = alive, context.client
+        # a change is {flaw id: ticked, None: looked at}; latest: the save that last carried each
+        self.latest: dict[str | None, int] = {}
+        self.failed: dict[str | None, bool] = {}
+
+    def entry(self) -> dict:
+        return {"ticked": sorted(self.ticked) + self.hidden, "reviewed": self.reviewed or self.outdated,
+                "seen": self.seen}
+
+    def draw(self) -> None:
+        """The "looked at" box, its hint and the line for a failure."""
+        with ui.column().classes("gap-0"):
+            ui.checkbox(REVIEWED_LABEL, value=self.reviewed, on_change=lambda e: self.set_reviewed(e.value))
+            ui.label(REVIEWED_HINT).classes("text-xs rulz-faint")
+            self.outdated_line = ui.label(REVIEW_OUTDATED).classes("text-xs rulz-muted")
+            self.outdated_line.set_visibility(self.outdated)
+        self.error = ui.label("").classes("text-xs rulz-muted")
+        self.error.set_visibility(False)
+        if self.load_error:
+            self.show_error("Could not read your saved ticks, so changes are not saved. Reload run to try again: "
+                            + self.load_error)
+
+    def show_error(self, text: str) -> None:
+        if self.error is not None and not self.error.is_deleted:
+            self.error.set_text(text)
+            self.error.set_visibility(bool(text))
+
+    def toggle(self, sid: str, on: bool) -> None:
+        (self.ticked.add if on else self.ticked.discard)(sid)
+        self.changed({sid: bool(on)})
+
+    def set_reviewed(self, on: bool) -> None:
+        self.reviewed, self.outdated, self.seen = bool(on), False, flaws.seen_state(self.run)
+        self.outdated_line.set_visibility(False)
+        self.changed({None: self.reviewed})
+
+    def changed(self, change: dict) -> None:
+        for listener in self.listeners:
+            listener()
+        if self.key is None or self.load_error:  # saving could overwrite ticks that were never shown
+            return
+        self.saves += 1
+        change = {**self.failed, **change}
+        self.failed = {}
+        self.latest.update(dict.fromkeys(change, self.saves))
+        saving = flaws.change_later(self.key, {s: on for s, on in change.items() if s is not None},
+                                    change.get(None), self.run.job, self.run.path,
+                                    self.seen)
+        background_tasks.create(self.report(saving, self.saves, change))
+
+    async def report(self, saving: Any, number: int, change: dict) -> None:
+        try:
+            await asyncio.wrap_future(saving)
+        except Exception as e:  # noqa: BLE001  (OSError, StoreUnreadable)
+            if not self.alive() or self.error is None or self.error.is_deleted:
+                with self.client:
+                    ui.notify(f"Could not save your ticks for {self.run.job}: {e}", type="negative")
+                return
+            # what a later click changed again is that save's business
+            self.failed.update({s: on for s, on in change.items() if self.latest[s] == number})
+            if self.failed:
+                self.show_error(f"Could not save your ticks: {e}")
+            return
+        if number == self.saves and not self.failed:
+            self.show_error("")
+
+
+class FlawCompare:
+    """The flaws before and after under the verdict of "Did the fix work?", with both runs' marks. refresh() redraws
+    this part only. current() gives the open run's (flaw entry, mark, why its ticks could not be read) as the page has them now."""
+
+    def __init__(self, info: tuple, knowledge: Any, run: Any, data: tuple, current: Callable[[], tuple],
+                 alive: Callable[[], bool]) -> None:
+        self.record, self.parent, self.run = info[1], info[3], run
+        self.knowledge, self.data, self.current, self.alive = knowledge, data, current, alive
+        self.newest, self.box = 0, None
+
+    def place(self) -> None:
+        self.box = ui.column().classes("w-full gap-1")
+        self.draw(self.data, self.current()[1])
+
+    def draw(self, data: tuple, mark: str | None) -> None:
+        results, before, error = data
+        words = {m: word for m, word, *_ in MARK_LOOK}
+        self.box.clear()
+        with self.box:
+            ui.label(f"Your mark: {words.get(before, 'none')} before, {words.get(mark, 'none')} now") \
+                .classes("text-sm")
+            ui.label("Flaws, before and after").classes("text-sm font-semibold")
+            if error:
+                ui.label(f"Could not compare the flaws: {error}").classes("text-xs rulz-muted")
+            elif not results:
+                ui.label("No flaws to compare.").classes("text-sm rulz-muted")
+            for result in results:
+                known = self.knowledge.symptoms.get(result.symptom) if self.knowledge else None
+                word, icon, css = FLAW_LOOK[result.status]
+                with ui.column().classes("gap-0 w-full"):
+                    status_line(f"{word}: {known.label if known else result.symptom} ({result.kind})", icon, css)
+                    if result.reason:
+                        ui.label(result.reason).classes("text-xs rulz-muted pl-8")
+
+    def refresh(self) -> None:
+        if self.box is None or self.box.is_deleted or not self.alive():
+            return
+        self.newest += 1
+        entry, mark, error = self.current()
+        background_tasks.create(self.load(self.newest, entry, mark, error))
+
+    async def load(self, number: int, entry: dict, mark: str | None, error: str) -> None:
+        data = await common.io(load_flaw_results, self.parent, self.run, self.record, kinds_of(self.knowledge), entry,
+                               error)
+        if number == self.newest and not self.box.is_deleted and self.alive():
+            self.draw(data, mark)
+
+
+def kinds_of(knowledge: Any) -> dict:
+    return {s.id: s.kind for s in knowledge.symptoms.values()} if knowledge else {}
+
+
 def folder_time(path: Path) -> float | None:
     """When the run folder last changed; None when it cannot be read. Blocking."""
     try:
@@ -195,6 +374,7 @@ class MarkControl:
         # info: load_mark_info's (key, mark, started, legacy key the shown mark came from); a 3-tuple has no legacy key
         self.key, self.mark, self.started, self.legacy = (*info, None)[:4]
         self.rows: list[tuple[dict[str, ui.button], ui.button, ui.label]] = []  # each drawn copy: buttons, Clear, error
+        self.saved: Callable[[], Any] | None = None  # called after a mark was saved
         with ui.column().classes("gap-1 w-full rz-old-only"):  # the new look has it in the page header (see draw)
             with ui.row().classes("items-center gap-2"):
                 ui.label("Your mark").classes("text-sm font-semibold")
@@ -260,6 +440,8 @@ class MarkControl:
         for _buttons, _clear, error in self.live_rows():
             error.set_visibility(False)
         self.show()
+        if self.saved is not None:
+            self.saved()
 
     def save(self, mark: str | None) -> None:
         """Save under self.key; an older per-folder mark shown for this run is removed in the same write (moved)."""
@@ -312,6 +494,133 @@ def race_verdict_section(verdict: Any) -> None:
                  + ". A row counts only when it is further than that from the reference.").classes("text-xs rulz-muted")
         for line in verdict.lines:
             ui.label(line).classes("text-sm")
+
+
+PAIRS_LOADED = 3  # other-seed runs tried until one can be read as a race
+_race_configs: dict[str, tuple] = {}  # config.yaml path -> ((mtime, size), its config or None when not a race)
+
+
+def _race_config_of(folder: Path) -> tuple[float, dict] | None:
+    """(mtime, config) of a run folder's config.yaml when it is a race, read once until the file changes."""
+    path = folder / "config.yaml"
+    try:
+        stat = path.stat()
+        mark = (stat.st_mtime_ns, stat.st_size)
+        cached = _race_configs.get(str(path))
+        if cached is None or cached[0] != mark:
+            text = path.read_text(encoding="utf-8", errors="replace")
+            config = load_yaml(text) if "race_configs" in text else None
+            cached = _race_configs[str(path)] = (mark, config if isinstance(config, dict) else None)
+    except Exception:  # noqa: BLE001 - an unreadable or damaged config is no pair
+        return None
+    return (stat.st_mtime, cached[1]) if cached[1] is not None else None
+
+
+def both_seeds(run: Any, known: list[Path], knowledge: Any) -> dict | None:
+    """The joint verdict of a race run and its other seed, saved to races.json when both ran to the end; None without a
+    pair. Reads files: run it off the UI thread."""
+    verdict = race.race_verdict(run)
+    if verdict is None or not isinstance(run.config.get("race_configs"), list):
+        return None
+    folders = list(known) or runs.find_runs(common.run_roots())
+    folders = {str(p): p for p in [*folders, *runs.find_runs([run.path.parent])]}
+    others = []
+    for folder in folders.values():
+        found = _race_config_of(folder)
+        if found:
+            when, config = found
+            others.append(SimpleNamespace(path=folder, config=config, time=when,
+                                          job=str(config.get("job_name") or folder.name)))
+    data = races.load()
+    me = SimpleNamespace(path=run.path, config=run.config, job=run.job, time=races.run_time(run))
+    matches = race.pair_candidates(me, others, lambda o: races.linked(data, me, o))
+    named = races.other_seed(data, me)
+    if named is not None:  # races.json says which run is the other seed: no other one will do
+        seed, job, earliest = named
+        matches = [m for m in matches if m.job == job and race._seed_of(m.config) == seed and m.time >= earliest]
+    pair = None
+    for match in matches[:PAIRS_LOADED]:
+        other = runs.load_run(match.path)
+        second = race.race_verdict(other)
+        if second is not None:
+            pair = (other, second)
+            break
+    if pair is None:
+        if named is None:
+            return None
+        return {"joint": None, "reason": f"The run of seed {named[0]} (job {named[1]}) was not found.", "saved": False}
+    other, second = pair
+    ordered = sorted([(run, verdict), pair], key=lambda p: (p[1].seed != race.SEEDS[0], p[1].seed or 0))
+    joint = race.joint_verdict(ordered[0][1], ordered[1][1])
+    reasons = [race.unfinished_reason(r, v, runs.run_error(r)) for r, v in ordered]
+    reason = "; ".join(x for x in reasons if x)
+    joint.final = not reason
+    info = {"joint": joint, "seeds": [v.seed for _, v in ordered], "other": other.path, "saved": False, "error": "",
+            "reason": reason[:1].upper() + reason[1:] + "." if reason else "", "unjudged": ""}
+    if joint.final and all(r.word == race.NO_VERDICT for r in joint.rows):
+        info["unjudged"] = race.no_verdict_reason(ordered[0][1], ordered[1][1], joint)
+    elif joint.final:
+        try:
+            info["saved"] = races.save_outcome(knowledge, [r for r, _ in ordered], joint)
+        except Exception as e:  # noqa: BLE001 - the card is still shown
+            info["error"] = str(e)
+    return info
+
+
+JOINT_LINES = {
+    race.AHEAD: "{name} is ahead of {ref} on both seeds.",
+    race.BEHIND: "{name} is behind {ref} on both seeds.",
+    race.CLOSE: "{name} is too close to call: it was within the ruler of {ref} on at least one seed.",
+    race.DISAGREE: "{name} was ahead on one seed and behind on the other: neither result can be trusted.",
+    race.NO_VERDICT: "{name} gets no verdict: it left a race or has too few probes on one seed.",
+}
+JOINT_ICONS = {race.AHEAD: "trending_up", race.BEHIND: "trending_down", race.CLOSE: "drag_handle",
+               race.DISAGREE: "swap_vert", race.NO_VERDICT: "help_outline"}
+PRELIMINARY_LINE = "Preliminary: both runs must finish before this counts."
+OUTCOME_SAVED_LINE = "Saved: the Recommend tab shows this result next to the raced setting."
+OUTCOME_UNKNOWN_LINE = "Not saved: these runs do not say which setting was raced."
+OUTCOME_UNJUDGED_LINE = "Not saved: no row can be judged, because {reason}."
+
+
+def both_seeds_section(info: dict) -> None:
+    joint = info["joint"]
+    if joint is None:
+        with common.section("Both seeds", "compare_arrows", view="overview"):
+            ui.label(PRELIMINARY_LINE).classes("text-sm rz-warn")
+            ui.label(info["reason"]).classes("text-sm")
+        return
+    a, b = info["seeds"]
+    with common.section("Both seeds", "compare_arrows",
+                        f"Each row's gap to {joint.reference} on seed {a} and seed {b}.", view="overview"):
+        ui.label(f"Other seed's run: {info['other']}").classes("text-xs rulz-muted rulz-mono")
+        if not joint.final:
+            ui.label(PRELIMINARY_LINE).classes("text-sm rz-warn")
+            ui.label(info["reason"]).classes("text-sm")
+        with ui.element("table").classes("rz-set-table"):
+            with ui.element("thead"), ui.element("tr"):
+                for head in ("Row", f"Gap, seed {a}", f"Gap, seed {b}", "Both seeds"):
+                    with ui.element("th"):
+                        ui.label(head)
+            with ui.element("tbody"):
+                for r in joint.rows:
+                    with ui.element("tr"):
+                        with ui.element("td").classes("key"):
+                            ui.label(r.name)
+                        for gap in (r.gap_a, r.gap_b):
+                            with ui.element("td"):
+                                ui.label(signed(gap, 1))
+                        with ui.element("td"):
+                            with ui.row().classes("items-center gap-1 no-wrap"):
+                                ui.icon(JOINT_ICONS.get(r.word, "info")).classes("rulz-muted")
+                                ui.label(r.word)
+        for r in joint.rows:
+            ui.label(JOINT_LINES[r.word].format(name=r.name, ref=joint.reference)).classes("text-sm")
+        if info["error"]:
+            ui.label(f"The result could not be saved: {info['error']}").classes("text-sm rz-warn")
+        elif info["unjudged"]:
+            ui.label(OUTCOME_UNJUDGED_LINE.format(reason=info["unjudged"])).classes("text-xs rulz-muted")
+        elif joint.final:
+            ui.label(OUTCOME_SAVED_LINE if info["saved"] else OUTCOME_UNKNOWN_LINE).classes("text-xs rulz-muted")
 
 
 def image_groups(run: Any) -> dict[int, list[Path]]:
@@ -536,7 +845,7 @@ class FlawSpotter:
                   else "Nothing ticked: no suggested flaw is selected.", type="positive" if ticked else "info")
 
 
-def lineage_section(info: tuple, knowledge: Any) -> None:
+def lineage_section(info: tuple, knowledge: Any, flaw_compare: FlawCompare | None = None) -> None:
     """The "Did the fix work?" card. `info` comes from load_lineage (not None)."""
     kind, record = info[0], info[1]
     with common.section("Did the fix work?", "compare_arrows", view="overview"):
@@ -558,6 +867,8 @@ def lineage_section(info: tuple, knowledge: Any) -> None:
             status_line(verdict, "trending_down", "rz-warn")
         else:
             common.banner(verdict, "info", "info")
+        if flaw_compare is not None:
+            flaw_compare.place()
         rows = [("Face", cmp.parent.face, cmp.child.face, cmp.deltas.get("face"), 1),
                 ("Body", cmp.parent.body, cmp.child.body, cmp.deltas.get("body"), 1),
                 ("Combined", cmp.parent.combined, cmp.child.combined, cmp.deltas.get("combined"), 1)]
@@ -852,10 +1163,27 @@ def build(state: AppState) -> None:
             except Exception:  # noqa: BLE001  (the control still works, with no mark shown)
                 mark_info = (marks.folder_key(run.path), None, None)
             changed = await common.io(folder_time, run.path)
+            try:
+                seeds = await common.io(both_seeds, run, [Path(k) for k in run_select.options], knowledge)
+            except Exception:  # noqa: BLE001  (an odd race record: the rest of the page still works)
+                seeds = None
+            if seeds and seeds["saved"]:
+                for listener in state.on_races_changed:
+                    listener()
+            if mine != opened["n"]:
+                return
+            # (mark_info[2:] is missing when the run's key could not be read: nothing is restored or saved then)
+            flaw_key = mark_info[0] if len(mark_info) > 3 else None
+            loaded = await common.io(load_flaws, flaw_key) if flaw_key else (None, "the run could not be identified")
+            flaw_data = None
+            if lineage_info is not None and lineage_info[0] == "ok":
+                flaw_data = await common.io(load_flaw_results, lineage_info[3], run, lineage_info[1],
+                                            kinds_of(knowledge), loaded[0] or {}, loaded[1])
             if mine != opened["n"]:
                 return
             with detail_box:
-                render_run(run, findings, live, lineage_info, mine, mark_info)
+                render_run(run, findings, live, lineage_info, mine, mark_info, seeds,
+                           (flaw_key, loaded, flaw_data))
         except Exception as e:  # noqa: BLE001
             if mine == opened["n"]:
                 detail_box.clear()
@@ -946,8 +1274,14 @@ def build(state: AppState) -> None:
                 btn.enable()
 
     def render_run(run: Any, findings: list[Any], live: tuple | None = None, lineage_info: tuple | None = None,
-                   mine: int = 0, mark_info: tuple | None = None) -> None:
+                   mine: int = 0, mark_info: tuple | None = None, seeds: dict | None = None,
+                   flaw_info: tuple = (None, (None, ""), None)) -> None:
         mid = model_of(run)
+        visual = [s for s in knowledge.symptoms.values() if s.kind in ("visual", "both")] if knowledge else []
+        flaw_key, loaded, flaw_data = flaw_info
+        ticks = FlawTicks(run, flaw_key, loaded, {s.id for s in visual}, lambda: opened["n"] == mine)
+        cur["visual"] = ticks.ticked  # restored ticks count in Propose fixes
+        control = None
         if live is not None:  # a run that is not finished: warnings and a timer, above the chart
             state.live_check = LiveCheck(run, live[0], live[1], lambda: opened["n"] == mine,
                                          lambda: open_run(str(run.path)))
@@ -960,7 +1294,7 @@ def build(state: AppState) -> None:
                             + (f" | {note}" if note else ""), view="overview"):
             ui.label(str(run.path)).classes("text-xs rulz-muted rulz-mono")
             if mark_info is not None:
-                head["mark"] = MarkControl(run, mark_info, lambda: opened["n"] == mine)
+                control = head["mark"] = MarkControl(run, mark_info, lambda: opened["n"] == mine)
                 draw_mark()
             if error:
                 status_line(f"The run stopped with an error: {error}", "error", "rz-err")
@@ -992,9 +1326,19 @@ def build(state: AppState) -> None:
             ui.label(f"Could not read the race verdict: {e}").classes("text-xs rulz-muted rz-v-overview")
         if verdict is not None:
             race_verdict_section(verdict)
+            if seeds is not None:
+                both_seeds_section(seeds)
 
         if lineage_info is not None:
-            lineage_section(lineage_info, knowledge)
+            compare = None
+            if flaw_data is not None:
+                compare = FlawCompare(lineage_info, knowledge, run, flaw_data,
+                                      lambda: (ticks.entry(), control.mark if control else None, ticks.load_error),
+                                      lambda: opened["n"] == mine)
+                ticks.listeners.append(compare.refresh)
+                if control is not None:
+                    control.saved = compare.refresh
+            lineage_section(lineage_info, knowledge, compare)
 
         best = runs.best_points(run)
         if any(best.values()):
@@ -1069,9 +1413,6 @@ def build(state: AppState) -> None:
                     ui.label(f"{f.symptom}: {f.detail}").classes(f"text-sm {color}")
 
         # visual flaws the user ticks
-        visual = []
-        if knowledge:
-            visual = [s for s in knowledge.symptoms.values() if s.kind in ("visual", "both")]
         with common.section("What do you see in the images?", "image_search",
                             "Tick the flaws you see in the probe or sample images; they add to the detected ones.", view="fix"):
             if not visual:
@@ -1079,18 +1420,17 @@ def build(state: AppState) -> None:
             flaw_boxes: dict[str, Any] = {}  # the ticks by flaw id: the AI's suggestions tick them
             with ui.row().classes("gap-x-6 gap-y-1"):
                 for s in visual:
-                    cb = ui.checkbox(s.label, on_change=lambda e, sid=s.id: _toggle(sid, e.value))
+                    cb = ui.checkbox(s.label, value=s.id in ticks.ticked,
+                                     on_change=lambda e, sid=s.id: ticks.toggle(sid, e.value))
                     flaw_boxes[s.id] = cb
                     with cb:
                         ui.tooltip(s.description or s.label)
             if visual and knowledge is not None:
+                ticks.draw()
                 FlawSpotter(run, knowledge, flaw_boxes, lambda: opened["n"] == mine)
             propose_btn = common.primary_button("Propose fixes", "build")
 
         proposals_box = ui.column().classes("w-full gap-3 rz-v-fix")
-
-        def _toggle(sid: str, on: bool) -> None:
-            (cur["visual"].add if on else cur["visual"].discard)(sid)
 
         async def propose() -> None:
             if knowledge is None or not mid or mid not in knowledge.models:
