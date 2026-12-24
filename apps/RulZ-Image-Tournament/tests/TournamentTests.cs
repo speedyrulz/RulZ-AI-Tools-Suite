@@ -626,6 +626,20 @@ static class TournamentTests
     // A copy running as administrator created the lock with a security that left the normal user out: a normal
     // launch couldn't wait for it and ran a second window when the hand-off failed. The lock now lets the user
     // wait on it and release it, and one this copy can't open at all counts as taken.
+    // A later launch, on a thread of its own as it would be a process of its own: the lock belongs to a thread, so on the
+    // running copy's thread a launch took it when the listener needed over a second to start, and gave up.
+    static bool LaterLaunch(string name, string path)
+    {
+        bool taken = false;
+        var launch = new System.Threading.Thread(() =>
+        {
+            using (var later = new SingleInstance(@"Local\" + name, name)) taken = later.SendToFirst(new[] { path });
+        });
+        launch.Start();
+        launch.Join();
+        return taken;
+    }
+
     // A launch started with RULZ_BACKGROUND tells the running copy so (it then doesn't bring its window forward); a
     // launch without it doesn't, whatever the running copy's own environment says.
     static void LaunchFlagTests()
@@ -634,17 +648,19 @@ static class TournamentTests
         using (var first = new SingleInstance(@"Local\" + name, name))
         {
             var seen = new List<string>();
-            first.Listen((paths, background) => { seen.Add(Path.GetFileName(paths[0]) + ":" + background); return true; });
+            // The copy starts to listen late (a busy PC): a launch goes on trying as long as that copy holds the lock.
+            new System.Threading.Thread(() =>
+            {
+                System.Threading.Thread.Sleep(1500);
+                first.Listen((paths, background) => { seen.Add(Path.GetFileName(paths[0]) + ":" + background); return true; });
+            }) { IsBackground = true }.Start();
             string old = Environment.GetEnvironmentVariable("RULZ_BACKGROUND");
             try
             {
-                using (var later = new SingleInstance(@"Local\" + name, name))
-                {
-                    Environment.SetEnvironmentVariable("RULZ_BACKGROUND", "1");
-                    Check(later.SendToFirst(new[] { "a" }), "a background launch is taken by the running copy");
-                    Environment.SetEnvironmentVariable("RULZ_BACKGROUND", null);
-                    Check(later.SendToFirst(new[] { "b" }), "a normal launch is taken by the running copy");
-                }
+                Environment.SetEnvironmentVariable("RULZ_BACKGROUND", "1");
+                Check(LaterLaunch(name, "a"), "a background launch is taken by the running copy");
+                Environment.SetEnvironmentVariable("RULZ_BACKGROUND", null);
+                Check(LaterLaunch(name, "b"), "a normal launch is taken by the running copy");
             }
             finally { Environment.SetEnvironmentVariable("RULZ_BACKGROUND", old); }
             Check(seen.Count == 2 && seen[0] == "a:True" && seen[1] == "b:False", "the running copy hears whether each launch was a background one (" + string.Join(",", seen) + ")");
@@ -694,8 +710,7 @@ static class TournamentTests
                 try
                 {
                     Environment.SetEnvironmentVariable("RULZ_BACKGROUND", "1");
-                    using (var later = new SingleInstance(@"Local\" + name, name))
-                        taken = later.SendToFirst(new[] { "a" });
+                    taken = LaterLaunch(name, "a");
                 }
                 finally { Environment.SetEnvironmentVariable("RULZ_BACKGROUND", old); }
                 server.Join(5000);
@@ -736,8 +751,7 @@ static class TournamentTests
             try
             {
                 Environment.SetEnvironmentVariable("RULZ_BACKGROUND", "1");
-                using (var later = new SingleInstance(@"Local\" + name3, name3))
-                    taken = later.SendToFirst(new[] { "c" });
+                taken = LaterLaunch(name3, "c");
             }
             finally { Environment.SetEnvironmentVariable("RULZ_BACKGROUND", old); }
             System.Threading.Thread.Sleep(500); // a second message, if one were sent, would have arrived by now
@@ -754,8 +768,7 @@ static class TournamentTests
             try
             {
                 Environment.SetEnvironmentVariable("RULZ_BACKGROUND", "1");
-                using (var later = new SingleInstance(@"Local\" + name2, name2))
-                    taken = later.SendToFirst(new[] { "b" });
+                taken = LaterLaunch(name2, "b");
             }
             finally { Environment.SetEnvironmentVariable("RULZ_BACKGROUND", old); }
             Check(!taken && asked == 1, "a copy that turns a background launch away is asked once (" + asked + ")");
