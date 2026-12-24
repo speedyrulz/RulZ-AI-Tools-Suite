@@ -18,12 +18,13 @@ namespace RulZ.ImageTournament
         FlowLayoutPanel _bar;
         TableLayoutPanel _bottom;
         LogoBox _logoBox;
-        Button _btnLeft, _btnRight, _btnUndo, _btnBrowse, _btnSend;
+        Button _btnLeft, _btnRight, _btnUndo, _btnBrowse, _btnSend, _btnMore;
         Label _lblStatus;
         ComboBox _cmbAction;
         TextBox _txtLosers;
         CheckBox _chkSubfolders, _chkShuffle, _chkKeepZoom, _chkLight, _tglSide, _tglSplit;
-        bool _syncing, _match;
+        bool _syncing, _match, _canLater, _canBoth;
+        ThemedMenu _moreMenu;
 
         // Themed controls by role, re-colored by ApplyTheme.
         readonly List<RoundButton> _buttons = new List<RoundButton>();
@@ -101,12 +102,12 @@ namespace RulZ.ImageTournament
             _tglSide.CheckedChanged += delegate
             {
                 if (_syncing) return;
-                if (_tglSide.Checked) Form.SetMode(ViewMode.SideBySide); else _tglSide.Checked = !_tglSplit.Checked;
+                if (_tglSide.Checked) Form.SetMode(ViewMode.SideBySide); else Form.SetMode(Form.Mode); // one stays on: this shows it again
             };
             _tglSplit.CheckedChanged += delegate
             {
                 if (_syncing) return;
-                if (_tglSplit.Checked) Form.SetMode(ViewMode.Split); else _tglSplit.Checked = !_tglSide.Checked;
+                if (_tglSplit.Checked) Form.SetMode(ViewMode.Split); else Form.SetMode(Form.Mode);
             };
 
             var btnFit = MakeButton("Fit", "Reset zoom and pan (F or double-click)");
@@ -133,12 +134,14 @@ namespace RulZ.ImageTournament
                     Anchor = AnchorStyles.Left,
                     Margin = new Padding(2, 3, 8, 3),
                 });
+            _btnMore = MakeButton("More ▾", "Decide later, keep both, flip view and hidden names");
+            _btnMore.Click += delegate { ShowMore(); };
             bar.Controls.AddRange(new Control[]
             {
                 btnImages, btnFolder, _chkSubfolders, _chkShuffle, MakeSeparator(),
                 MakeLabel("Loser:"), _cmbAction, _txtLosers, _btnBrowse, MakeSeparator(),
                 _tglSide, _tglSplit, btnFit, _chkKeepZoom, MakeSeparator(),
-                _btnUndo, btnNew, MakeSeparator(), _chkLight, btnNewUi,
+                _btnUndo, btnNew, _btnMore, MakeSeparator(), _chkLight, btnNewUi,
             });
 
             var bottom = _bottom = new TableLayoutPanel
@@ -186,8 +189,24 @@ namespace RulZ.ImageTournament
             Form.WireDragDrop(bar);
         }
 
+        // What the toolbar has no room for.
+        void ShowMore()
+        {
+            if (_moreMenu != null) _moreMenu.Dispose();
+            _moreMenu = new ThemedMenu(false);
+            _moreMenu.AddOption("Flip view (hold X for the other image)", "X", Form.Mode == ViewMode.Flip,
+                delegate { if (Form.Mode == ViewMode.Flip) Form.LeaveFlip(); else Form.SetMode(ViewMode.Flip); });
+            _moreMenu.AddOption("Hide names until there is a champion", null, Form.Blind, delegate { Form.SetBlind(!Form.Blind); });
+            _moreMenu.AddLine();
+            _moreMenu.Add("Decide later in this round", "Down or L", delegate { Form.DecideLater(); }).Enabled = _canLater;
+            _moreMenu.Add("Keep both for the next round", "Up or B", delegate { Form.KeepBoth(); }).Enabled = _canBoth;
+            _moreMenu.Closed += delegate { Form.FocusView(); };
+            _moreMenu.Show(_btnMore, new Point(0, _btnMore.Height));
+        }
+
         public override void Teardown()
         {
+            if (_moreMenu != null) _moreMenu.Dispose();
             Form.Controls.Remove(_bar);
             Form.Controls.Remove(_bottom);
             _bar.Dispose();
@@ -364,6 +383,8 @@ namespace RulZ.ImageTournament
 
             _btnLeft.Enabled = _btnRight.Enabled = !s.IsEmpty;
             _match = s.HasMatch;
+            _canLater = s.CanDecideLater;
+            _canBoth = s.CanKeepBoth;
             ColorBigButtons();
             _btnUndo.Enabled = s.CanUndo;
         }

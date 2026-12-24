@@ -7,11 +7,31 @@ The search box on the **Photos** page understands people, expressions, head dire
 ## The Photos page
 - Every photo, newest first, grouped by month (by the camera's date taken, or the file date if there is none).
 - `Ctrl` + mouse wheel makes the tiles bigger or smaller.
-- Click a photo to open it in the [[Photo Viewer|Image-Organizer-Photo-Viewer]]. Right-click it for **Open**, **Show in folder**, **Open with default app**, **Copy path**, **Look for something in this photo...** and **Tag with AI...** (the last two are explained in [[AI tagging and search|Image-Organizer-AI-Tagging-and-Search]]).
-- Select several (tick the circle on a tile, `Ctrl`+click, `Shift`+click for a range, or `Ctrl+A`) and a bar offers **Show in folder**, **Copy paths** (one file path per line), **Look for...** and **Tag with AI**. `Esc` clears the selection.
+- Click a photo to open it in the [[Photo Viewer|Image-Organizer-Photo-Viewer]]. Right-click it for more choices.
+- To select several, tick the circle on a tile, `Ctrl`+click, `Shift`+click for a range, or press `Ctrl+A`. A bar with buttons appears. `Esc` clears the selection.
 - The bin button in that bar (or right-click, **Move to Recycle Bin...**) removes the selected photos after asking. See [[Library and Scanning|Image-Organizer-Library-and-Scanning#move-photos-to-the-recycle-bin]].
 - Drag a photo out of the window into Explorer, a chat or an editor to copy it there. If it is one of several selected photos, they all go.
 - The **AI** button next to **Filters** opens a menu: **Look for something...**, **Tag photos with AI...** and **AI settings...** (which jumps to the AI card on the Library page).
+
+<details>
+<summary>Everything in the right-click menu and the selection bar</summary>
+
+| Choice | Right-click menu | Selection bar |
+| --- | --- | --- |
+| Open | yes | |
+| Show in folder | yes | yes |
+| Open with default app | yes | |
+| Copy path | yes | yes, **Copy paths** (one file path per line) |
+| [[Copy to folder...|Image-Organizer-Library-and-Scanning#copy-or-move-photos-to-a-folder]] | yes | yes |
+| [Send to Image Preparer](Settings-and-Launcher-Updates#send-to) (with the launcher installed) | | yes |
+| [[Write XMP sidecars|Image-Organizer-Exports-and-Sidecars#xmp-sidecars]] | yes | yes |
+| [[Add to favourites|Image-Organizer-Favourites-and-Albums]] | yes | yes, **Favourite** |
+| [[Add to album...|Image-Organizer-Favourites-and-Albums]] | yes | yes |
+| [[Look for...|Image-Organizer-AI-Tagging-and-Search#look-for-something]] | yes, **Look for something in this photo...** | yes |
+| [[Tag with AI|Image-Organizer-AI-Tagging-and-Search#tag-photos-with-ai]] | yes | yes |
+| [[Move to Recycle Bin...|Image-Organizer-Library-and-Scanning#move-photos-to-the-recycle-bin]] | yes | yes, the bin button |
+
+</details>
 
 ## How the search box works
 
@@ -55,6 +75,7 @@ Words in one group describe one person (`Peggy smiling`); separate people with a
 </details>
 
 ## Dates
+- A month works with a range of years too: `june 2018-2019`.
 - A year (`2019`) or a range of years (`2010-2014`, or `2010 to 2014`) finds photos taken in those years. Years from 1800 to 2099 count, and both ends of a range are included.
 - A month (`june`) finds that month in any year, and `June 2019` finds that month of that year. Write months in full or with three letters (`jun`).
 - `on this day` finds photos taken on today's date in earlier years. A photo taken on 29 February is found on 28 February in years without one.
@@ -73,7 +94,18 @@ A town, state or country finds the photos taken there, alone or together with pe
 A search finds photos and videos together. Add the word `videos` to find only videos: `Mom videos 2019`. See [[Videos|Image-Organizer-Videos]].
 
 ## When a word could mean two things
-RulZ reads a group in this order: text in quotes, then a person's full name, then dates, then `favourites` and `album:`, then a person with that whole word in their name, then places, then AI tags and Look for searches, then part of a name. (In a group with no place you have photos from, AI tags come before a person's single word.) So:
+RulZ reads a group in this order:
+
+1. text in quotes
+2. a person's full name
+3. dates
+4. `favourites` and `album:`
+5. a person with that whole word in their name
+6. places
+7. AI tags and Look for searches
+8. part of a name
+
+In a group with no place you have photos from, AI tags and Look for searches come before a person's single word. So:
 
 - Someone named June is found by `june`, because a full name comes before dates.
 - `June 2019` means the year 2019 and keeps June as the name.

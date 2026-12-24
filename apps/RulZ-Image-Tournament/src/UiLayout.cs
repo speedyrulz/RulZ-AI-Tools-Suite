@@ -11,6 +11,7 @@ namespace RulZ.ImageTournament
         public string Bye;               // full path of the image with a bye this round, or null
         public string SendNote;          // feedback after Send to, shown for a few seconds, or null
         public bool CanUndo;
+        public bool CanDecideLater, CanKeepBoth;
 
         public bool IsEmpty { get { return !HasMatch && Champion == null; } }
     }

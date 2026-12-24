@@ -7,7 +7,8 @@ from PySide6.QtWidgets import QHBoxLayout, QMenu, QPushButton, QStackedWidget, Q
 from .. import config
 from ..db import AlbumNameTaken
 from . import dialogs, theme
-from .common import SelectionBar, button, ctx_items, label, menu_action, month_sections, plural, show_menu
+from .common import (SelectionBar, button, button_text, ctx_items, label, menu_action, month_sections, plural,
+                     show_menu)
 from .tilegrid import Section, Tile, TileGrid
 
 
@@ -178,7 +179,7 @@ class AlbumPage(QWidget):
         a = self.ctx.db.album(self.album_id) if self.album_id else None
         if a is None:
             return False
-        self.name.setText(a.name)
+        self.name.setText(button_text(a.name))
         self.sub.setText(ctx_items(self.ctx, a.photo_count) if a.photo_count else "No photos yet")
         key = (a.id, self.ctx.data_version)
         if self._shown != key or reset_scroll:

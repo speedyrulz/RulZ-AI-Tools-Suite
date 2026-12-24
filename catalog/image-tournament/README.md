@@ -31,7 +31,16 @@ Double-click **`launch.bat`**. It builds the app first if needed. You can also d
 
 The app needs nothing beyond Windows 10/11 (.NET Framework 4.8 is built into Windows 10 version 1903 and later, and Windows 11). You can also run `bin\RulZ Image Tournament.exe` directly, or pass images and folders to it on the command line.
 
-Only one copy runs at a time. Starting it again while it's open (with **Send to**, a double-click, or files dropped on the `.exe`) brings the open window to the front and adds those images to its tournament. This works from the first start too, while the app asks which look you want; images handed over then are kept on disk until they're in the saved tournament, so they aren't lost if the app is ended before its window appears. This also holds when the open copy runs as administrator. If the open window doesn't respond for a minute (for example while it moves a very large file to another drive), the new launch says so instead of opening a second window, since two windows would overwrite each other's saved tournament; try again a moment later.
+Only one copy runs at a time. Starting it again (with **Send to**, a double-click, or files dropped on the `.exe`) brings the open window to the front and adds those images to its tournament.
+
+<details>
+<summary>More about a second start</summary>
+
+- It works from the first start too, while the app asks which look you want. Images handed over then are kept on disk until they're in the saved tournament, so they aren't lost if the app is ended before its window appears.
+- It also works when the open copy runs as administrator.
+- If the open window doesn't respond for a minute (for example while it moves a very large file to another drive), the new launch says so instead of opening a second window: two windows would overwrite each other's saved tournament. Try again a moment later.
+
+</details>
 
 ## Install (optional)
 
@@ -49,22 +58,43 @@ When the tournament is decided, a **Send to Image Preparer** button appears besi
 champion picture to RulZ Image Preparer through the RulZ AI Tools Suite launcher: the launcher asks you first, then opens
 Image Preparer with the picture. The picture itself is not changed, moved or copied.
 
-The button shows only when the launcher has been run on this PC (its shortcut in `%APPDATA%\RulZ AI Tools Suite\send`) and
-nothing else is going on in the window. The app leaves a small request file in that folder's `requests` folder and asks
-Windows to open the launcher's shortcut; it never starts the launcher or another app itself. To use another folder (tests,
-a portable copy), set `RULZ_SEND_DIR`; set and blank, it turns Send to off. The rules are in the suite's
-`docs/send-to-contract.md`, and `build.ps1 -Test` runs the suite's shared test cases for them.
+The button shows only when all of this is true:
+
+- The launcher (1.44.0 or newer) has been run on this PC.
+- Nothing else is going on in the window.
+- The launcher can take the picture. A champion on a network path (`\\server\share`) can't be sent, nor can a `.jpe`,
+  `.jfif`, `.dib`, `.ico`, `.jxr` or `.wdp` file.
+
+<details>
+<summary>How it works, and using another folder</summary>
+
+The app looks for the launcher's shortcut in `%APPDATA%\RulZ AI Tools Suite\send`. It leaves a small request file in that
+folder's `requests` folder and asks Windows to open the shortcut; it never starts the launcher or another app itself.
+
+To use another folder (tests, a portable copy), set `RULZ_SEND_DIR`; set and blank, it turns Send to off. The rules are in
+the suite's [Send to contract](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/docs/send-to-contract.md), and
+`build.ps1 -Test` runs the suite's shared test cases for them.
+
+</details>
 
 ## Build
 
 ```powershell
 .\build.ps1          # builds bin\RulZ Image Tournament.exe
-.\build.ps1 -Test    # also runs the bracket logic tests
+.\build.ps1 -Test    # also runs the tests
 ```
 
-It uses the C# compiler that ships with Windows, so no SDK or Visual Studio is needed. Both logos (white lettering for dark, black for light) are embedded in the `.exe`, so it remains a single file.
+The tests cover the bracket, saving, Send to, the real window and the `.bat` files. Windows flash by while they run; your own settings and saved tournament are not touched.
 
-`tools\make_logo.py` (needs Pillow) builds the app's logos from `assets\logo-source.webp`. It makes a transparent wordmark with white lettering for the dark UI (`logo.png`) and a light-background version (`logo-light.png`). Rerun it, then `build.ps1`, if the logo changes. The icon (`app.ico`, `app.png`) is drawn by the suite's `tools\make_app_icons.py --install --only image-tournament`.
+The build uses the C# compiler that ships with Windows, so no SDK or Visual Studio is needed. Both logos (white lettering for dark, black for light) are embedded in the `.exe`, so it remains a single file.
+
+<details>
+<summary>Changing the logo or the icon</summary>
+
+- `tools\make_logo.py` (needs Python and Pillow) builds the app's logos from `assets\logo-source.webp`: a transparent wordmark with white lettering for the dark UI (`logo.png`) and a light-background version (`logo-light.png`). Rerun it, then `build.ps1`, if the logo changes.
+- The icon (`app.ico`, `app.png`) is drawn by the suite's `tools\make_app_icons.py --install --only image-tournament`, run from the suite's root folder.
+
+</details>
 
 ## How the bracket works
 
@@ -82,12 +112,16 @@ Images you add during a tournament join the end of the current round. Images you
 |---|---|---|
 | Keep left image | **Keep Left** | `←`, `A`, `1` |
 | Keep right image | **Keep Right** | `→`, `D`, `2` |
+| Keep both for the next round | **More > Keep both** (**Keep both** in the new look) | `↑`, `B` |
+| Decide this pair later in the round | **More > Decide later** (**Decide later** in the new look) | `↓`, `L` |
 | Undo last pick | **Undo** | `Ctrl+Z`, `Backspace` |
 | Zoom (both images) | Mouse wheel (zooms toward the cursor) | `+` / `-` |
 | Pan (both images) | Click and drag | |
 | Reset zoom | Double-click, **Fit** | `F`, `0`, `Home` |
 | Side by side / split | **Side by Side**, **Split** | `V` or `S` toggles |
 | Move the split line | Drag the red divider | |
+| Flip view: one image at a time in the same spot | **More > Flip view** | `X`, then hold `X` to see the other image |
+| Show in Explorer, copy path, copy image | Right-click an image | |
 | Add images / folder | **Add Images…**, **Add Folder…**, or drag and drop | `Ctrl+O`, `Ctrl+Shift+O` |
 
 Zoom and pan stay in sync. Both images show the same spot measured as a fraction of each image's size from its center, so images of different resolutions still line up. From 300% zoom up, true pixels are shown without smoothing.
@@ -97,24 +131,45 @@ A pick needs a fresh key press or click. Holding a key down doesn't decide one m
 ## Options
 
 - **Loser:** sets what happens to the image you didn't pick:
-  - *Move to Losers folder* (default). Leave the folder box empty to use a `Losers` folder next to each image. An absolute path sends every loser to one folder. A relative name, such as `Rejects`, is created next to each image, and `\Rejects` means that folder at the root of each image's own drive. A file with the same name already there is never overwritten: the loser is saved as `name (2).jpg`.
-  - *Send to Recycle Bin*. Images that Windows can't recycle (on a network drive or most USB sticks, too big for the Recycle Bin, with a path longer than 260 characters, or on a drive whose Recycle Bin is turned off) are left alone, and the app tells you. Windows would otherwise delete them for good without asking.
+  - *Move to Losers folder* (default). Leave the folder box empty to use a `Losers` folder next to each image. A file with the same name already there is never overwritten: the loser is saved as `name (2).jpg`.
+    - An absolute path sends every loser to one folder.
+    - A relative name, such as `Rejects`, is created next to each image.
+    - `\Rejects` means that folder at the root of each image's own drive.
+  - *Send to Recycle Bin*. Images that Windows can't recycle are left alone, and the app tells you. Windows would otherwise delete them for good without asking. These are images on a network drive or most USB sticks, too big for the Recycle Bin, with a path longer than 260 characters, or on a drive whose Recycle Bin is turned off.
   - *Delete permanently*. It asks you to confirm when you choose it, and again at the first pick after the app starts if it is still selected from last time.
-  - *Leave in place*, if you only want to find a favorite
-- **Undo** works for *Move* and *Leave in place*, and moves the file back. Images you added after the pick stay in the tournament. Undo is disabled after recycling or deleting.
+  - *Leave in place*, if you only want to find a favorite.
+- **If the loser can't be handled** (it is open in another program, or its drive isn't connected), the app tells you and the pick isn't recorded.
+- **Undo** works for *Move* and *Leave in place*, and moves the file back. Images you added after the pick stay in the tournament. A pick that recycled or deleted its loser can't be undone, and neither can any pick before it. If you deleted the image from the Losers folder yourself, the app asks whether to undo the pick without it. The undo history ends when you close the app.
+- **Decide later** puts the pair at the end of the round, and **Keep both** sends both images to the next round. They touch no files, don't count as decided matches, and can be undone. Decide later is off for the round's last match, Keep both in the final. Both take effect only once the changed tournament is saved, so a crash can't lose track of later picks; if it can't be saved, the app says so and nothing changes.
 - If the same file meets itself under two names (a mapped drive and its network path, or a hard link), the loser is only taken out of the tournament. The file isn't touched. On network drives that can't tell files apart this way, two images with the same name, size and date count as the same file, so such a loser is left in place too.
 - **Subfolders** scans folders recursively. It skips the Losers folder and hidden folders (such as `$RECYCLE.BIN` on a drive's root), and it scans each folder only once even when a link or junction leads back to it.
 - **Shuffle** randomizes the order of newly added images.
 - **Keep zoom** keeps the zoom and position from one match to the next. This is handy for comparing the same detail across a burst of similar shots.
+- **Hide names until there is a champion** (under **More**) hides the file names and sizes during a match, so they can't sway you. Images you add are then shuffled. Turned on before the first pick, it also shuffles the images already there. The right-click menu is off while names are hidden.
 - **Light mode** (at the right end of the toolbar) switches between the dark look and a light one with a white background. It switches immediately and is remembered.
 
 The first time the app starts, it asks you to choose a look, Dark or Light. Closing that window without choosing keeps Dark. You can change it any time with **Light mode**.
 
 ![The first-run "Choose your look" window](docs/screenshots/05-choose-your-look.png)
 
-Progress is saved a moment after every pick, and when the app closes. If saving fails (another program holds the file, or the folder is read-only or full), the app keeps trying and tells you once: after three failed tries in a row, or when you close it with the last save failed. If the app is closed mid-tournament, it offers to resume the next time it starts (answering No there discards the saved tournament). A pick whose losing image was already moved, recycled or deleted when the app ended (a Windows shutdown or crash before the save) is recorded when you resume, rather than reported as a missing image. If some of the images can't be found then (for example, a drive isn't connected yet), it says how many and asks before going on without them. If you answer No to that second question, the saved tournament is kept until you start a new one (adding images then asks before replacing it), so you can connect the drive and start the app again. A saved tournament is never deleted without you choosing it: if another program has the file open at startup, it is left alone for the next start, and if it is damaged (or was saved by a newer version of the app), it is kept next to it as `tournament.txt.unreadable-<date>` and the app tells you. Options are saved as soon as you change them (the Losers folder box when you leave it). Settings (including the look) and progress are stored in `%APPDATA%\RulZ Image Tournament`.
+### Saving and resuming
 
-To keep them somewhere else, set the `RULZ_TOURNAMENT_DATA` environment variable to a folder before starting the app. It then uses `<that folder>\RulZ Image Tournament` and leaves the normal settings and saved tournament alone. This is handy for testing or a portable copy, for example:
+- **Progress** is saved a moment after every pick, and when the app closes. If you close it mid-tournament, it offers to resume the next time it starts.
+- **Answering No there (Start over in the new look) deletes the saved tournament.** In the new look, closing the question with Esc or its X keeps it for later.
+- **Options** are saved as soon as you change them (the Losers folder box when you leave it).
+- Settings (including the look) and progress are stored in `%APPDATA%\RulZ Image Tournament`.
+
+<details>
+<summary>Missing images, crashes, failed saves and damaged files</summary>
+
+- **Missing images:** if some of the images can't be found when you resume (for example, a drive isn't connected yet), the app says how many and asks before going on without them. Answer No (**Not now** in the new look) to keep the saved tournament until you start a new one. You can then connect the drive and start the app again; adding images asks before replacing it.
+- **After a crash or a Windows shutdown:** a pick whose losing image was already moved, recycled or deleted before the save is recorded when you resume, rather than reported as a missing image.
+- **If saving fails** (another program holds the file, or the folder is read-only or full), the app keeps trying and tells you once: after three failed tries in a row, or when you close it with the last save failed.
+- **A saved tournament is never deleted without you choosing it.** If another program has the file open at startup, it is left alone for the next start. If it is damaged (or was saved by a newer version of the app), it is kept next to it as `tournament.txt.unreadable-<date>` and the app tells you.
+
+</details>
+
+To keep settings and progress somewhere else, set the `RULZ_TOURNAMENT_DATA` environment variable to a folder before starting the app. It then uses `<that folder>\RulZ Image Tournament` and leaves the normal settings and saved tournament alone. This is handy for testing or a portable copy, for example:
 
 ```bat
 set RULZ_TOURNAMENT_DATA=D:\Portable\TournamentData
@@ -148,7 +203,7 @@ The tournament, the keys and what happens to your files are the same in both loo
 
 ## Supported formats
 
-JPEG, PNG, BMP, GIF (first frame), TIFF, WebP, ICO, and JPEG XR. HEIC/HEIF and AVIF also work when the matching Windows codec extensions are installed. Camera rotation (EXIF orientation) is applied automatically.
+JPEG, PNG, BMP, GIF (first frame), TIFF, WebP, ICO, and JPEG XR. HEIC/HEIF and AVIF also work when the matching Windows codec extensions are installed; without them the app says an extension is needed. Camera rotation (EXIF orientation) is applied automatically.
 
 Paths longer than 260 characters (deep folders, or images named after a long prompt) work when Windows long paths are turned on. That is the `LongPathsEnabled` setting. It is off by default, but some installers turn it on, such as Python's "Disable path length limit".
 

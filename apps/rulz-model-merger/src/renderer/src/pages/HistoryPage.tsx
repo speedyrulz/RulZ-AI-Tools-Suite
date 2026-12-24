@@ -9,6 +9,7 @@ import { useHistory } from '../stores/history'
 export function HistoryPage() {
   const entries = useHistory((s) => s.entries)
   const loaded = useHistory((s) => s.loaded)
+  const error = useHistory((s) => s.error)
   const filter = useHistory((s) => s.filter)
   const query = useHistory((s) => s.query)
   const setFilter = useHistory((s) => s.setFilter)
@@ -35,7 +36,15 @@ export function HistoryPage() {
             <Input aria-label="Search names" placeholder="Search names" value={query} onChange={(e) => setQuery(e.target.value)} />
           </div>
         </div>
-        {shown.length === 0 ? (
+        {error && (
+          <div role="alert" className="mb-4 flex flex-wrap items-center gap-3 text-[13px] text-danger-text">
+            <p className="break-words">{error}</p>
+            <Button size="sm" onClick={() => void useHistory.getState().refresh()}>
+              Try again
+            </Button>
+          </div>
+        )}
+        {shown.length === 0 && error && !loaded ? null : shown.length === 0 ? (
           <p className="text-[13px] text-muted">
             {!loaded ? 'Loading history.' : entries.length === 0 ? 'Nothing here yet. Finished merges and grids show up in this list.' : 'Nothing matches.'}
           </p>

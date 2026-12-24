@@ -21,13 +21,25 @@
 
 - **Two at a time:** pick the one you like more. The winner stays, the loser goes to a Losers folder you can choose.
 - **Any amount of images:** pick files, pick a folder, or drag images and folders into the window.
-- **Side by side or split view:** in split view, drag a divider to flip between the two images.
+- **Side by side, split or flip view:** drag a divider between the two images, or hold `X` to swap them in the same spot.
 - **Synced zoom and pan:** the mouse wheel zooms both images together, and dragging moves both, so you're always looking at the same spot in each.
 - **Undo, and resume where you left off:** progress is saved a moment after every pick.
 - **Dark and light looks:** black and red by default, or a white look if you prefer.
 - **The new RulZ look, as a preview:** **Try the new UI** at the right end of the toolbar switches to it, and back. See [Controls and Shortcuts](Image-Tournament-Controls-and-Shortcuts#the-new-look-preview).
 
 ## Recent versions
+
+| Version | What changed |
+| --- | --- |
+| 1.10.0 | Can't choose? **Decide later** (`↓` or `L`) puts the pair at the end of the round, and **Keep both** (`↑` or `B`) sends both images to the next round. No file is touched, and Undo takes both back. |
+| 1.9.0 | **Flip view:** press `X` to see one image at a time and hold `X` for the other one in exactly the same spot. **Hide names until there is a champion** takes file names and sizes out of the decision and shuffles the images. **Right-click** an image to show it in Explorer or copy it or its path. In the old look the new options are under **More**. |
+| 1.8.8 | Undo no longer gets stuck on an image you deleted from the Losers folder yourself: the app offers to undo the pick without it, and earlier picks can be undone again. |
+| 1.8.7 | Fixes from an audit. In the new look, closing the *Resume your previous tournament?* question with Esc or its X no longer deletes the saved tournament. A pick made while the images' drive is unplugged is no longer counted: the app tells you instead. Clearer messages for HEIC and AVIF photos without the Windows extension, and for a champion that was moved. `install.bat` works for user names with letters from another alphabet. |
+| 1.8.6 | Uses less memory; every picture looks exactly the same. |
+| 1.8.5 | Speed-ups for zooming, picks, saving and start; settled pictures and saved data are exactly the same. |
+
+<details>
+<summary>Older versions, and 1.8.6 and 1.8.5 in full</summary>
 
 | Version | What changed |
 | --- | --- |
@@ -47,12 +59,6 @@
 | 1.3.0 | New look: the same dark and light colours, fonts and keyboard focus outline as the launcher. Buttons, toggles and the checkbox are now rounded and drawn like the launcher's. The app has its own icon, a trophy. |
 | 1.2.1 | The app now tells .NET it's built for .NET Framework 4.8, so Windows' accessibility improvements for screen readers and high-contrast mode are turned on, and long paths no longer depend on a workaround at start-up. Nothing else looks or works differently. |
 | 1.2.0 | *Send to Recycle Bin* no longer deletes files for good that Windows can't recycle (network drives, most USB sticks, very long paths): they're left alone and the app tells you. Only one copy runs at a time, and a second launch hands its pictures to the open window. Undo uses far less memory and keeps pictures added after the pick; resuming asks before dropping missing pictures. Held-down keys and double-clicks no longer pick several times, the same file under two names can't remove the winner, hidden folders such as `$RECYCLE.BIN` are skipped, and paths over 260 characters work. Zooming and panning large pictures is faster. |
-
-<details>
-<summary>Older versions</summary>
-
-| Version | What changed |
-| --- | --- |
 | 1.1.1 | Arrow and number keys no longer pick a winner while a drop-down is open; mouse-wheel zoom keeps working after clicking a checkbox; adding big folders doesn't freeze the window; images load faster. |
 | 1.1.0 | A Light look next to the Dark one, and a *Choose your look* window on first launch. |
 
