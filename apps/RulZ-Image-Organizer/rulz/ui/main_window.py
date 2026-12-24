@@ -47,6 +47,10 @@ DIALOG_WAIT_MS = 1_500          # a question waits while another dialog is open
 # Library setting: the "at" of the restored_from whose first scan has been started. Until it is, a restored library is
 # not scanned by itself: the user may have to say first where a folder is now.
 RESTORE_SCANNED_KEY = "restore_scanned"
+# The sidebar's Cancel: these jobs keep nothing when stopped, the others keep what they have done.
+ALL_OR_NOTHING_JOBS = ("backup", "check", "restore")
+CANCEL_KEEPS_TIP = "Stop after the photo being worked on; what is done stays"
+CANCEL_DROPS_TIP = "Stop. Nothing is saved or changed."
 
 
 class _SendBridge(QObject):
@@ -254,7 +258,7 @@ class MainWindow(QMainWindow):
         crow = QHBoxLayout()
         crow.setContentsMargins(0, 0, 0, 0)
         self.job_cancel_btn = self._side_button("Cancel", self._cancel_job)
-        self.job_cancel_btn.setToolTip("Stop after the photo being worked on; what is done stays")
+        self.job_cancel_btn.setToolTip(CANCEL_KEEPS_TIP)
         self.job_cancel_btn.hide()
         crow.addWidget(self.job_cancel_btn)
         crow.addStretch(1)
@@ -989,11 +993,7 @@ class MainWindow(QMainWindow):
     def _paths_moved(self) -> None:
         """A folder is somewhere else now: everything that remembers file paths forgets them."""
         self.library.forget_folder_state()
-        found = self.duplicates  # its groups name the old files: look again
-        found.stop_finding()
-        found._searching, found.found = False, None
-        for view in found.views:
-            view.show([])
+        self.duplicates.forget()  # its groups name the old files: look again
         self.data_changed()
         if self.root.currentWidget() is self.viewer:
             self.viewer.close_viewer()
@@ -1025,11 +1025,16 @@ class MainWindow(QMainWindow):
         last = library_page.last_backup()
         if last and 0 <= time.time() - last < BACKUP_EVERY:
             return
+        try:
+            if self.db.one("SELECT 1 FROM photos LIMIT 1") is None:
+                return  # nothing to keep yet (or any more): a later check looks again
+        except sqlite3.Error:
+            return  # a busy library: the next check asks
         self._weekly_look.start(lambda: os.path.isdir(folder), lambda there: self._weekly_start(folder, there))
 
     def _weekly_start(self, folder: str, there) -> None:
         if (self._closing or self._closed or self.scanner.backing_up or self.scanner.restoring
-                or folder != library_page.backup_folder()):
+                or not library_page.backup_weekly() or folder != library_page.backup_folder()):
             return
         if there:
             self.scanner.back_up(folder, library_page.backup_keep(), weekly=True)
@@ -1389,6 +1394,7 @@ class MainWindow(QMainWindow):
         cancel = self.scanner.cancelable  # an export, a backup, ...: Cancel stops it
         self.job_cancel_btn.setEnabled(True)
         self.job_cancel_btn.setVisible(cancel)
+        self.job_cancel_btn.setToolTip(CANCEL_DROPS_TIP if job in ALL_OR_NOTHING_JOBS else CANCEL_KEEPS_TIP)
         self.side_status.setText("Working…" if cancel or job == "relocate" else "Scanning…")
 
     def _progress(self, done: int, total: int, msg: str):

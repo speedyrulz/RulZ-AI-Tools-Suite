@@ -27,6 +27,7 @@ Albums, Places and Undo in the sidebar.</sub>
 | Feature | In short |
 | --- | --- |
 | [Library](#library) | Add folders; new, changed, moved and deleted photos are picked up by themselves |
+| [Backup](#backup) | Your names and albums in one file, by hand or weekly, and restore |
 | [Photos and search](#photos-and-search) | A timeline by month, searched by person, expression, pose, date or place |
 | [People](#people) | Automatic face groups that you name, merge and correct |
 | [Photo viewer](#photo-viewer) | Face boxes with names; tag a face that was missed |
@@ -58,6 +59,95 @@ Add any number of folders (subfolders included). Scans run in the background on 
 - A folder that can't be read during a scan (access denied, a network drop) keeps its photos until it can be read again.
 - A photo that can't be opened while it is being analyzed (a drive or share that went away) is tried again on the next
   scan, and the scan's closing message says how many are waiting.
+
+</details>
+
+**Moved a whole folder?** (another drive letter, a new drive, a new name) Don't add it again. Select it on the Library
+page, click **Find folder…** and pick where it is now. Your names, albums and favourites stay.
+
+**Many files missing at once?** A scan keeps them and asks before it removes them. Smaller losses are removed as usual.
+
+<details><summary>Find folder: what it checks</summary>
+
+- It compares the names and sizes of the files, and the content of a sample. If a sampled file differs, it compares all.
+- This step only reads. RulZ shows how many photos it found and some names of the others. The library changes when you
+  click **Use this folder**.
+- It refuses a folder that is already in your library (or is inside or around a library folder), one with fewer than half
+  of the photos, and one where less than 95% of the compared files are the same photos.
+- Before the change it saves a small backup without face pictures in the `backups` folder of the data folder. The last 3
+  are kept. If that backup can't be saved, nothing changes.
+- Photos that weren't found keep their names. RulZ asks before it removes them, however few they are.
+
+</details>
+
+<details><summary>Missing photos: when a scan asks first</summary>
+
+In one library folder, the scan keeps the missing photos when:
+
+- at least 50 are missing and that is more than 20% of the folder, or
+- at least 10 are missing and that is more than half of the folder, or
+- all of them are missing, and there are 10 or more.
+
+RulZ then shows **Photos are missing**:
+
+- **Find folder…** if the folder moved.
+- **Remove them** removes their names, albums and favourites for good, after a second confirmation.
+- **Not now** (or Esc) keeps them. RulZ asks again by itself only if more go missing. The folder shows how many are
+  missing and kept, and **Decide…** asks again.
+
+A later scan picks up kept photos whose files come back. If another picture now has the name of a kept photo, it is added
+as a new photo. An edited copy of the kept photo takes its place.
+
+The guard does not protect a few deleted or moved files, and it is not a backup.
+
+</details>
+
+### Backup
+
+The **Backup** card on the Library page saves your names, albums, favourites, tags, face pictures and the rest of what
+RulZ found out in one zip file.
+
+> **Your photos and videos are not in it.** Keep a copy of those too.
+
+- **Back up:** click **Choose folder…** (best on another drive), then **Back up now**.
+- **Every week:** tick **Back up every week** (off by default).
+- **Restore:** click **Restore from backup…** and pick a file.
+
+<details><summary>Making backups</summary>
+
+- The file is named like `RulZ library backup 2026-12-24 1530.zip`. RulZ reads it back and checks it before it gets that
+  name. It never overwrites another file. **Cancel** in the sidebar leaves nothing behind.
+- A weekly backup is due 7 days after the last one that worked. It runs only while RulZ is open, and not while the
+  library has no photos. If it can't be made, the card says why.
+- **Keep the last** sets how many backups stay (1 to 50, 5 by default). After a new backup, older ones of this library
+  are deleted. Backups of another PC in the same folder are left alone.
+- Also not in a backup: thumbnails (made again after a restore), the AI settings and API key, the undo list, and the
+  settings of this PC (the look, the window, the backup settings).
+
+</details>
+
+<details><summary>Restoring</summary>
+
+- RulZ shows the date of the backup and how many photos and people it has, and asks first. It checks the whole file, then
+  restarts to finish. Your photos are not touched.
+- **Your library as it is now is replaced.** It is kept in a folder named `before-restore-…` in the library data folder.
+  RulZ never removes these folders, and they take space. Delete them yourself when you no longer need them.
+- You can't restore while an AI job, a copy, an export or another job runs or waits. A running scan is stopped first.
+- A backup made by a newer version of RulZ is refused. Update RulZ first.
+- After the restore RulZ does not scan by itself. It shows how many photos of each folder it found. Choose
+  **Find folder…** for a folder that moved (for example on a new PC), then **Scan now**. **Later** waits.
+- Thumbnails are made again after the scan. **Pause** stops this, and it carries on later.
+- `.xmp` sidecars that RulZ rewrote after that backup was made are left alone, as if another program had changed them.
+
+</details>
+
+<details><summary>If the library is damaged</summary>
+
+When RulZ starts and finds its library file damaged, it offers **Restore from backup…** or **Close RulZ**. Pick a backup
+and confirm with **Restore**. The damaged library is kept in a `before-restore-…` folder.
+
+With no backup, move `library.db` (and `library.db-wal` and `library.db-shm`, if they are there) out of the data folder
+and start RulZ again. It starts with an empty library. Keep the files you moved.
 
 </details>
 
@@ -445,7 +535,10 @@ applies immediately and is remembered.
 sidebar shows the last change; its arrow lists up to the last 50. There is no redo.
 
 **Not undone:** scans, **Apply and regroup**, adding or removing library folders, AI tagging and Look for, **Copy to
-folder**, **Move to Recycle Bin**, **Duplicates**, exports and XMP sidecars.
+folder**, **Move to Recycle Bin**, **Duplicates**, exports, XMP sidecars, **Remove them** for missing photos, **Find
+folder…** and restoring a backup.
+
+**Every update of RulZ clears the undo list.**
 
 <details><summary>What Undo covers, and when it can't</summary>
 
@@ -455,8 +548,9 @@ folder**, **Move to Recycle Bin**, **Duplicates**, exports and XMP sidecars.
 - Picking a change in the button's list undoes it and everything after it, newest first. After each change a short
   message at the bottom of the window offers **Undo** too.
 - The last 50 changes are kept with your library, so they can still be undone after RulZ restarts.
-- **Apply and regroup**, removing a folder, moving photos to the Recycle Bin and updating RulZ clear the list, since older
-  changes can no longer be undone safely after them. Undo waits while they run.
+- **Apply and regroup**, removing a folder, removing duplicates, moving photos to the Recycle Bin and updating RulZ clear
+  the list, since older changes can no longer be undone safely after them. Undo waits while they run.
+- **Find folder…** keeps the list: earlier changes can still be undone after it. A restore leaves the list empty.
 - RulZ checks first that nothing changed since: if a scan re-analyzed those photos, a face was grouped into a person you
   made, or a photo was removed, it says so and undoes nothing. That change and the ones before it are then taken off the
   list. Nothing is ever partly undone.
@@ -790,6 +884,8 @@ Library data lives in `%LOCALAPPDATA%\RulZ Image Organizer`:
 | Preferences (theme, window size) | `settings.ini` |
 | AI settings | `ai_settings.json` (a broken file is set aside as `ai_settings.bad-<time>.json`) |
 | AI messages | `ai.log` |
+| Small backups made by **Find folder…** | `backups` |
+| Your library from before a restore (never removed by RulZ, takes space) | `before-restore-…` folders |
 
 Set `RULZ_DATA_DIR` to use a different location, and `RULZ_THEME=light|dark` to force a theme for that run.
 
@@ -805,7 +901,10 @@ Set `RULZ_DATA_DIR` to use a different location, and `RULZ_THEME=light|dark` to 
 | Head direction: yaw/pitch/roll from the 5 face landmarks; search vocabulary | `rulz/attributes.py`, `rulz/search.py` |
 | Body pose: MediaPipe **BlazePose** person detector + 33 body landmarks, run around each face; joint-angle rules | `rulz/body.py` |
 | Grouping: match to existing people (centroid + nearest face), then link remaining faces into new groups | `rulz/clustering.py` |
-| Scanning, thumbnails, moved-file detection | `rulz/scanner.py`, `rulz/imaging.py` |
+| Scanning, thumbnails, moved-file detection, the guard for many missing files | `rulz/scanner.py`, `rulz/imaging.py` |
+| Find folder… (a library folder that moved) | `rulz/relocate.py` |
+| Backup and restore | `rulz/backup.py` |
+| Making thumbnails and face pictures again after a restore | `rulz/rebuild.py` |
 | Reading videos, and the player | `rulz/video.py`, `rulz/ui/player.py` |
 | Places: GPS position to country and town | `rulz/places.py` |
 | Undo | `rulz/undo.py` |

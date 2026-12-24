@@ -407,3 +407,92 @@ def test_the_window_can_write_while_a_backup_is_made(lib, dest):
     backup.create(dest, progress)
     assert ui.person(1).name == "Renamed meanwhile"
     ui.close()
+
+
+# ---- which old backups go ------------------------------------------------------------------------------------------
+def _dated(dest, name, created, photos=6):
+    made = backup.create(dest).path
+    path = dest / f"{backup.PREFIX} {name}.zip"
+    rewrite(made, lambda f: manifest(f, created=created, photos=photos), path)
+    os.unlink(made)
+    return path.name
+
+
+def test_the_backup_just_made_is_never_deleted(lib, dest):
+    """The clock was hours ahead once, so older backups look newer than the one just made."""
+    now = time.time()
+    ahead = [_dated(dest, f"2026-01-0{n} 0900", now + n * 3600) for n in (1, 2, 3)]
+    new = backup.create(dest).path
+    assert [os.path.basename(p) for p in backup.prune(dest, 2, new=new)] == [ahead[1], ahead[0]]
+    assert sorted(os.listdir(dest)) == sorted([ahead[2], os.path.basename(new)])
+    assert [os.path.basename(p) for p in backup.prune(dest, 1, new=new)] == [ahead[2]]
+    assert os.listdir(dest) == [os.path.basename(new)] and backup.prune(dest, 1, new=new) == []
+
+
+@pytest.mark.parametrize("told", [True, False])
+def test_a_backup_from_the_future_takes_no_place_and_stays(lib, dest, told):
+    now = time.time()
+    future = _dated(dest, "2039-01-01 0900", now + 400 * 86400)
+    old = [_dated(dest, f"2026-01-0{n} 0900", now - 9e5 + n * 86400) for n in (1, 2, 3)]
+    new = backup.create(dest).path
+    gone = backup.prune(dest, 3, new=new if told else None)
+    assert [os.path.basename(p) for p in gone] == [old[0]]
+    assert set(os.listdir(dest)) == {future, old[1], old[2], os.path.basename(new)}
+
+
+def test_an_empty_library_pushes_out_no_good_backup(lib, dest):
+    now = time.time()
+    good = [_dated(dest, f"2026-01-0{n} 0900", now - 9e5 + n * 86400) for n in (1, 2, 3)]
+    lib.x("DELETE FROM photos")
+    empty = [backup.create(dest).path for _ in range(3)]
+    assert backup.inspect(empty[0]).photos == 0
+    for path in empty:
+        assert backup.prune(dest, 1, new=path) == []
+    assert len(os.listdir(dest)) == 6
+    # and once there are photos again, the empty ones go first
+    new = _dated(dest, "2026-02-01 0900", now)
+    assert sorted(backup.prune(dest, 3, new=dest / new)) == sorted([*empty, str(dest / good[0])])
+    assert set(os.listdir(dest)) == {good[1], good[2], new}
+
+
+def test_nothing_is_deleted_when_the_new_backup_cant_be_found(lib, dest):
+    old = _dated(dest, "2026-01-01 0900", time.time() - 9e5)
+    new = backup.create(dest).path
+    with open(new, "r+b") as f:
+        f.truncate(100)
+    assert backup.prune(dest, 1, new=new) == [] and backup.prune(dest, 1, new=dest / "gone.zip") == []
+    assert old in os.listdir(dest)
+
+
+# ---- manifests somebody made up --------------------------------------------------------------------------------------
+@pytest.mark.parametrize("text", [
+    b"[" * 200_000, b'{"a":' * 200_000,
+    b'{"app": "RulZ Image Organizer", "app_version": ' + b"[" * 200_000 + b"]" * 200_000 + b"}"])
+def test_a_manifest_nested_without_end_is_refused(lib, dest, text):
+    path = rewrite(backup.create(dest).path, lambda f: f.update({"manifest.json": text}))
+    with pytest.raises(backup.BackupError):
+        backup.inspect(path)
+    assert backup.list_backups(dest) == []
+
+
+@pytest.mark.parametrize("values", [
+    {"created": 1e17}, {"created": 2 ** 61}, {"created": -5}, {"created": float("nan")}, {"created": float("inf")},
+    {"created": "now"}, {"app_version": [2]}, {"app_version": 2.0}, {"library": [[[[[["x"]]]]]]}],
+    ids=lambda v: str(v)[:30])
+def test_a_manifest_with_absurd_values_is_refused(lib, dest, values):
+    path = rewrite(backup.create(dest).path, lambda f: manifest(f, **values))
+    with pytest.raises(backup.BackupError, match="damaged"):
+        backup.inspect(path)
+    assert backup.list_backups(dest) == [] and backup.prune(dest, 1) == []
+
+
+def test_a_safety_record_that_isnt_rulzs_own_doesnt_make_the_backup_useless(lib, dest, tmp_path):
+    good = (str(tmp_path / ".rulz-guard-0123456789abcdef.jpg"), str(tmp_path / "a.jpg"))
+    for row in (good, (str(tmp_path / "diary.txt"), str(tmp_path / "a.jpg"))):
+        lib.x("INSERT INTO recycle_guards(guard_path, original_path) VALUES(?,?)", row)
+    path = backup.create(dest).path
+    backup.stage_restore(path)
+    assert backup.finish_restore().status == "done"
+    db = Database()
+    assert [tuple(r) for r in db.q("SELECT guard_path, original_path FROM recycle_guards")] == [good]
+    db.close()

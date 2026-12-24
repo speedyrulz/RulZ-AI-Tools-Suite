@@ -56,6 +56,18 @@ def backup_problem() -> str:
     return _setting("problem")
 
 
+class _NoWheelSpinBox(QSpinBox):
+    """A spin box the wheel scrolls past. For a number that decides what gets deleted: scrolling the page with the
+    pointer over it must not change it."""
+
+    def __init__(self):
+        super().__init__()
+        self.setFocusPolicy(Qt.StrongFocus)  # not WheelFocus: scrolling past doesn't take the focus either
+
+    def wheelEvent(self, e):
+        e.ignore()  # the page scrolls instead
+
+
 class Card(QFrame):
     def __init__(self, title: str, subtitle: str = ""):
         super().__init__()
@@ -286,9 +298,9 @@ class LibraryPage(QWidget):
         card.lay.addLayout(row)
         row = QHBoxLayout()
         self.weekly = QCheckBox("Back up every week")
-        self.weekly.toggled.connect(lambda on: save_backup_setting("weekly", "true" if on else "false"))
+        self.weekly.toggled.connect(self._weekly_toggled)
         keep_label = label("Keep the last")
-        self.keep_spin = QSpinBox()
+        self.keep_spin = _NoWheelSpinBox()
         self.keep_spin.setRange(1, 50)
         self.keep_spin.setFixedWidth(76)
         self.keep_spin.setAccessibleName("Keep the last backups")
@@ -333,6 +345,12 @@ class LibraryPage(QWidget):
         text = (f"Last backup: {time.strftime('%Y-%m-%d %H:%M', time.localtime(last))}" if last else "No backup yet")
         problem = backup_problem()
         self.backup_status.setText(f"{text}\n{problem}" if problem else text)
+
+    def _weekly_toggled(self, on: bool) -> None:
+        save_backup_setting("weekly", "true" if on else "false")
+        if not on:
+            save_backup_setting("problem", "")  # nothing is tried again any more, so don't say that it will be
+            self.refresh_backup()
 
     def _choose_backup_folder(self) -> None:
         path = QFileDialog.getExistingDirectory(self, "Choose a folder for your backups",
@@ -433,6 +451,11 @@ class LibraryPage(QWidget):
             row.addWidget(decide)
             self.held_box.addWidget(frame)
             self.held_rows.append((folder_id, frame, text, decide))
+        # Made after the rest of the page, so Tab would reach them last: put them after the folder buttons.
+        before = self.find_btn
+        for *_rest, decide in self.held_rows:
+            QWidget.setTabOrder(before, decide)
+            before = decide
 
     def forget_folder_state(self) -> None:
         """A folder was moved: what was seen of the old places says nothing any more."""

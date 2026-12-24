@@ -6,8 +6,9 @@ import time
 from types import SimpleNamespace
 
 import pytest
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QDialog, QFileDialog, QPushButton
+from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QPushButton
 
 from rulz import backup, config
 from rulz.ui import dialogs, library_page, worker
@@ -128,6 +129,7 @@ def test_when_the_weekly_backup_is_due(qapp, window, asked, tmp_path, days_ago, 
 
 
 def test_the_weekly_backup_is_off_until_ticked(qapp, window, tmp_path):
+    _library(qapp, window, tmp_path, n=2)
     dest = _set_folder(window, tmp_path / "backups")
     window.check_weekly_backup()
     assert not window.scanner.running and not _zips(dest)
@@ -151,6 +153,7 @@ def test_a_folder_that_cant_be_reached_is_tried_again_later(qapp, window, asked,
 
 
 def test_a_weekly_backup_that_fails_only_warns(qapp, window, asked, tmp_path, monkeypatch):
+    _library(qapp, window, tmp_path, n=2)
     _weekly(window, tmp_path)
 
     def fail(*a, **k):
@@ -165,6 +168,7 @@ def test_a_weekly_backup_that_fails_only_warns(qapp, window, asked, tmp_path, mo
 
 
 def test_a_cancelled_weekly_backup_waits_for_the_next_start(qapp, window, tmp_path):
+    _library(qapp, window, tmp_path, n=2)
     _weekly(window, tmp_path)
     window._backed_up("cancelled", "The backup was cancelled. Nothing was saved.", True)
     window.check_weekly_backup()
@@ -179,6 +183,7 @@ def test_the_weekly_backup_is_looked_at_after_the_startup_scan_and_every_hour(qa
 
 
 def test_no_weekly_backup_while_closing(qapp, window, tmp_path):
+    _library(qapp, window, tmp_path, n=2)
     dest = _weekly(window, tmp_path)
     window._closing = True
     window.check_weekly_backup()
@@ -192,6 +197,109 @@ def test_a_backup_takes_over_from_a_scan_that_carries_on(qapp, window, tmp_path)
     assert scan.stop_requested and [job for job, _ in window.scanner.queued] == ["backup", "scan"]
     assert window.scanner.backing_up
     window.scanner.thread, window.scanner.queued = None, []
+
+
+def test_no_weekly_backup_while_the_library_has_no_photos(qapp, window, asked, tmp_path):
+    dest = _weekly(window, tmp_path)
+    window.check_weekly_backup()
+    _wait_a_while(qapp, 0.3)  # the look at the folder is on a thread
+    assert not window.scanner.running and not _zips(dest) and not asked.seen
+    assert window.library.backup_status.text() == "No backup yet" and not window._note
+    window.back_up()  # asked for by hand it is still made
+    _settle(qapp, window)
+    assert len(_zips(dest)) == 1
+
+
+def test_unticking_weekly_drops_the_waiting_warning(qapp, window, asked, tmp_path):
+    _library(qapp, window, tmp_path, n=2)
+    dest = _weekly(window, tmp_path)
+    dest.rmdir()
+    window.check_weekly_backup()
+    _wait(qapp, lambda: library_page.backup_problem())
+    window.library.refresh_backup()
+    assert "can't be reached" in window.library.backup_status.text()
+    window.library.weekly.setChecked(False)
+    assert not library_page.backup_problem() and not library_page.backup_weekly()
+    assert window.library.backup_status.text() == "No backup yet"
+
+
+def test_an_answer_about_the_folder_after_unticking_weekly_is_dropped(qapp, window, tmp_path):
+    dest = _weekly(window, tmp_path)
+    window.library.refresh_backup()
+    window.library.weekly.setChecked(False)
+    window._weekly_start(str(dest), False)
+    assert not library_page.backup_problem()
+    window._weekly_start(str(dest), True)
+    assert not window.scanner.running
+
+
+def _wheel(window, widget, delta):
+    """The wheel turned over ``widget``, sent in at the window as a real one is: what a widget ignores moves on."""
+    at = QPointF(widget.mapTo(window, widget.rect().center()))
+    QTest.wheelEvent(window.windowHandle(), at, QPoint(0, delta))
+    QApplication.processEvents()
+
+
+def test_the_wheel_scrolls_past_the_keep_box(qapp, window, tmp_path):
+    _set_folder(window, tmp_path / "backups")
+    window.resize(window.minimumSize())
+    qapp.processEvents()
+    page = window.library
+    spin, bar = page.keep_spin, page.scroll_area.verticalScrollBar()
+    saved = config.settings().value("backup/keep")
+    assert spin.focusPolicy() == Qt.StrongFocus  # not WheelFocus: scrolling past doesn't take the focus
+    for focused in (False, True):
+        for widget in (spin, spin.lineEdit()):  # the pointer is over the arrows or over the number
+            for delta in (-120, 120):
+                page.scroll_area.ensureWidgetVisible(spin)
+                if focused:
+                    spin.setFocus()
+                qapp.processEvents()
+                at = bar.value()
+                _wheel(window, widget, delta)
+                assert spin.value() == 5 and config.settings().value("backup/keep") == saved
+                assert bar.value() != at  # the page moved instead
+                assert focused or not spin.hasFocus()
+    spin.stepUp()  # the arrows and the keys still change it
+    assert library_page.backup_keep() == 6
+
+
+@pytest.mark.parametrize("job, tip", [("backup", "Stop. Nothing is saved or changed."),
+                                      ("check", "Stop. Nothing is saved or changed."),
+                                      ("restore", "Stop. Nothing is saved or changed."),
+                                      ("export_family", "Stop after the photo being worked on; what is done stays")])
+def test_the_cancel_button_says_what_stopping_keeps(qapp, window, job, tip):
+    # the other kind of job first: the text follows the job that starts
+    try:
+        for running in ("sidecars" if job in ("backup", "check", "restore") else "backup", job):
+            window.scanner.thread = _Running(running)
+            window._scan_started()
+        assert window.job_cancel_btn.toolTip() == tip
+    finally:
+        window.scanner.thread = None  # a test that fails must not leave the fixture waiting for it
+
+
+def test_the_backup_job_tells_prune_which_backup_is_new(qapp, window, asked, tmp_path, monkeypatch):
+    _library(qapp, window, tmp_path, n=2)
+    dest = _set_folder(window, tmp_path / "backups")
+    calls = []
+    monkeypatch.setattr(backup, "prune", lambda *a, **k: calls.append((a, k)) or [])
+    window.back_up()
+    _settle(qapp, window)
+    (args, kwargs), = calls
+    assert args == (str(dest), 5) and [os.path.basename(kwargs["new"])] == _zips(dest)
+
+
+def test_duplicates_are_not_removed_while_a_restore_runs(qapp, window, asked, monkeypatch):
+    page = window.duplicates
+    looked = []
+    monkeypatch.setattr(page.view, "requests", lambda: looked.append(1) or [])
+    window.scanner.thread = _Running("restore", "x.zip")
+    try:
+        page.remove()
+        assert asked.titles == ["A backup is being restored"] and not looked and not window.scanner.queued
+    finally:
+        window.scanner.thread = None
 
 
 # ---- restore -------------------------------------------------------------------------------------------------------

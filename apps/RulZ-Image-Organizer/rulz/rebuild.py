@@ -190,7 +190,8 @@ def _still(row, before: tuple[int, int]) -> None:
 
 
 def _write(dest: Path, save: Callable[[Path], None]) -> None:
-    """A stopped RulZ never leaves half a picture: it would count as made."""
+    """A stopped RulZ or a full drive never leaves half a picture: it would count as made. ``save`` raises unless all of
+    it was written (imaging._write_jpeg)."""
     tmp = dest.with_name(f".{dest.name}.part")
     try:
         dest.parent.mkdir(parents=True, exist_ok=True)

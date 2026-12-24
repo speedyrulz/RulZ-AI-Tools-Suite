@@ -29,7 +29,7 @@ The app isn't code-signed (a certificate costs money). Click **More info**, then
 Make sure you unzipped the whole folder (don't run the .exe from inside the zip) and that you're on 64-bit Windows 10 or 11. Antivirus tools sometimes quarantine unsigned apps; allow the folder if so.
 
 **It says "RulZ couldn't open your library".**
-The library file may be damaged, or its drive may be full or read-only. Your photos are not affected.
+The library file may be damaged, or its drive may be full or read-only. Your photos are not affected. If RulZ can tell that the file is damaged, it offers **Restore from backup...** instead (see [below](#backup-and-restore)).
 
 1. Check the drive's free space.
 2. If you have a copy of `library.db`, put it back.
@@ -91,8 +91,8 @@ A scan was running. RulZ waits for the current step to be saved, usually a secon
 **Are my photos in the backup?**
 No. It has your names, albums, favourites, tags and face pictures. Keep a copy of your photos too. Thumbnails and the AI API key are not in it either.
 
-**My library is damaged and RulZ can't open it.**
-Close RulZ. Copy your newest backup to another folder, so that no new backup can replace it. Then move `library.db` (and `library.db-wal` and `library.db-shm`, if they are there) out of `%LOCALAPPDATA%\RulZ Image Organizer`. Start RulZ and click **Restore from backup...** on the Library page right away.
+**RulZ says "Your library is damaged".**
+Click **Restore from backup...**, pick a backup and confirm with **Restore**. The damaged library is kept in a `before-restore-...` folder. With no backup, see [The library is damaged](Image-Organizer-Backup-and-Restore#the-library-is-damaged).
 
 **It refuses my backup as newer.**
 It was made by a newer version of RulZ. Update RulZ, then restore it.

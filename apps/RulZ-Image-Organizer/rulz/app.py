@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import sys
+from dataclasses import dataclass
 
 os.environ.setdefault("OPENCV_LOG_LEVEL", "ERROR")
 
@@ -210,30 +211,156 @@ def _upgrade_library(app) -> str:
     return r
 
 
+@dataclass
+class _Starting:
+    """What main() is starting."""
+    app: object              # the QApplication
+    restored: object = None  # None, or what became of a restore (backup.RestoreOutcome), for the window
+
+
+# Set by main() while it holds the library's lock. Only then may a library be exchanged for a restored one: without the
+# lock another RulZ could have it open.
+_starting: _Starting | None = None
+
+
 def _open_window():
     """The main window, or None after telling the user why the library can't be opened: another program keeps it
     locked, or it is damaged or can't be read or written. (The first start of a new version adds its tables, so it
-    can't open a library it can't write to.)"""
+    can't open a library it can't write to.) A damaged one can be replaced from a backup here; not in the background
+    mode, where RulZ only says what is wrong."""
     import sqlite3
     import traceback
 
-    from . import config
+    from . import backup, config
     from .ui.main_window import MainWindow
 
-    try:
-        return MainWindow()
-    except sqlite3.DatabaseError as e:
-        if "locked" not in str(e) and "busy" not in str(e):
+    while True:
+        try:
+            return MainWindow()
+        except sqlite3.DatabaseError as e:
+            if "locked" in str(e) or "busy" in str(e):
+                _tell(config.APP_NAME, "RulZ couldn't open your library, because another program is using it.\n\nClose "
+                                       "other programs that use the library, then start RulZ again.")
+                return None
             traceback.print_exc()
-            _tell(config.APP_NAME, f"RulZ couldn't open your library: {e}.\n\nThe library file may be damaged, or its "
-                                   f"drive may be full or read-only:\n{config.db_path()}\n\nYour photos are not "
-                                   "affected. If you have a copy of library.db, put it back. To start with a new, "
-                                   "empty library, move library.db (and library.db-wal and library.db-shm, if they are "
-                                   "there) to another folder, then start RulZ again.")
+            why = str(e)
+            if _starting is None or config.background_mode() or not backup.is_damage(e):
+                _tell(config.APP_NAME, f"RulZ couldn't open your library: {why}.\n\nThe library file may be damaged, "
+                                       f"or its drive may be full or read-only:\n{config.db_path()}\n\nYour photos are "
+                                       f"not affected. If you have a copy of library.db, put it back. {_START_NEW}")
+                return None
+            _let_go(MainWindow)
+        if not _restore_damaged(_starting, why):
             return None
-    _tell(config.APP_NAME, "RulZ couldn't open your library, because another program is using it.\n\nClose other "
-                           "programs that use the library, then start RulZ again.")
-    return None
+
+
+_START_NEW = ("To start with a new, empty library, move library.db (and library.db-wal and library.db-shm, if they are "
+              "there) to another folder, then start RulZ again.")
+
+
+def _let_go(window_class) -> None:
+    """Close the library of a window that couldn't be finished: on Windows an open file can't be moved away."""
+    import sqlite3
+
+    from PySide6.QtCore import QEvent
+    from PySide6.QtWidgets import QApplication
+
+    for w in QApplication.topLevelWidgets():
+        if isinstance(w, window_class):
+            db = getattr(w, "db", None)
+            if db is not None:
+                try:
+                    db.close()
+                except sqlite3.Error:
+                    pass
+            w.deleteLater()
+            QApplication.sendPostedEvents(w, QEvent.DeferredDelete)
+
+
+def _restore_damaged(starting: _Starting, why: str) -> bool:
+    """The library is damaged: offer to restore a backup, as often as the user wants to try. True once one is in its
+    place; the damaged library is kept (see backup.finish_restore). False: RulZ closes. Everything that goes wrong is
+    told in a plain message."""
+    import traceback
+
+    from PySide6.QtWidgets import QFileDialog
+
+    from . import backup, config
+
+    title, folder = "Restore from backup", ""
+    try:
+        from .ui.library_page import backup_folder
+
+        folder = backup_folder()
+    except Exception:  # noqa: BLE001 - the settings can't be read: only where the picker starts
+        pass
+    while _ask_damaged(why):
+        path, _ = QFileDialog.getOpenFileName(None, title, folder or os.path.expanduser("~"), "RulZ backups (*.zip)")
+        if not path:
+            continue
+        folder = os.path.dirname(path)
+        failed: list[str] = []
+
+        def attempt(work):
+            try:
+                return work()
+            except backup.BackupError as e:
+                failed.append(str(e))
+            except Exception as e:  # noqa: BLE001 - whatever it is, the user is told
+                traceback.print_exc()
+                failed.append(f"The backup couldn't be restored ({e}). Your library wasn't changed.")
+
+        info = attempt(lambda: backup.inspect(path))
+        if info is not None and _confirm_damaged(info):
+            _run_with_note(starting.app, lambda: attempt(lambda: backup.stage_restore(path, damaged=True)),
+                           "stage-restore", "Checking the backup…\nPlease don't turn off your PC.")
+            if not failed:
+                go_on, outcome = _finish_restore(starting.app)  # tells what went wrong itself
+                if not go_on:
+                    return False
+                if outcome is not None and outcome.status == "done":
+                    starting.restored = outcome
+                    try:  # it may be from an older version
+                        _upgrade_library(starting.app)
+                    except Exception:  # noqa: BLE001 - as in main(): undo stays off
+                        traceback.print_exc()
+                    return True
+        if failed:
+            _tell(config.APP_NAME, failed[0])
+    return False
+
+
+def _ask_damaged(why: str) -> bool:
+    from . import config
+    from .ui import dialogs
+
+    dlg = dialogs._Base(None, "Your library is damaged", 500)
+    dlg.lay.addWidget(dialogs._plain(f"RulZ can't open your library, because its file is damaged ({why}):\n"
+                                     f"{config.db_path()}"))
+    dlg.lay.addWidget(dialogs._plain("Your photos are not affected. If you have a backup, RulZ can restore it now. The "
+                                     "damaged library is kept."))
+    dlg.lay.addWidget(dialogs._plain(f"If you have no backup: {_START_NEW[0].lower()}{_START_NEW[1:]}", muted=True))
+    dlg.add_buttons("Restore from backup…", cancel_text="Close RulZ")
+    dialogs._fit(dlg)
+    return dialogs.run(dlg)
+
+
+def _confirm_damaged(info) -> bool:
+    """``info``: the backup.Info of the file the user picked."""
+    from .ui import dialogs
+    from .ui.common import plural
+
+    text = f"Backup from {info.date_text}: {plural(info.photos, 'photo')}, {plural(info.people, 'person')}."
+    if not info.has_faces:
+        text += " It has no face pictures: RulZ makes them again from your photos."
+    dlg = dialogs._Base(None, "Restore this backup?", 500)
+    dlg.lay.addWidget(dialogs._plain(text))
+    dlg.lay.addWidget(dialogs._plain("It takes the place of the damaged library. That one is kept in a folder named "
+                                     "before-restore-… in the library data folder, and RulZ never deletes that folder. "
+                                     "Your photos are not touched."))
+    dlg.add_buttons("Restore")
+    dialogs._fit(dlg)
+    return dialogs.run(dlg)
 
 
 def _tell(title: str, text: str) -> None:
@@ -278,6 +405,7 @@ SELF_TEST_VIDEO = "--self-test-video"  # another, see ui.player.self_test
 
 
 def main() -> int:
+    global _starting
     if SELF_TEST in sys.argv[1:]:  # before any window or library opens
         from . import recycle
 
@@ -334,13 +462,15 @@ def main() -> int:
             import traceback
 
             traceback.print_exc()
+        _starting = _Starting(app, restored)
         win = _open_window()
         if win is None:
             return 1
-        win.restore_outcome = restored  # None, or what became of a restore that was waiting
+        win.restore_outcome = _starting.restored  # None, or what became of a restore that was waiting
         win.showMinimized() if config.background_mode() else win.show()
         code = app.exec()
     finally:
+        _starting = None
         ThumbLoader.shutdown()
         lock.unlock()
     if getattr(win, "restart_requested", False):  # e.g. to finish a restore

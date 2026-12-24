@@ -68,7 +68,9 @@ STRAY = "unexpected files"       # in before-restore-...: what turned up in the 
 
 _BLOCK = 1 << 20
 _FACE_NAME = re.compile(r"faces/([0-9a-f]{2})/([1-9]\d{0,17})\.jpg", re.ASCII)
-_MAX_MANIFEST = 1 << 20
+_MAX_MANIFEST = 1 << 20          # also of the marker
+_MAX_DATE = 32_000_000_000       # the year 2984: Windows can't show a date after 3000
+_DAY = 86400
 _MAX_CROP = 64 << 20
 _FULL = (errno.ENOSPC, errno.EFBIG, getattr(errno, "EDQUOT", errno.ENOSPC))
 _UNDO_TABLES = ("undo_values", "undo_changes", "undo_steps")
@@ -364,6 +366,10 @@ def _copy_library(library: Path, copy: Path, root: Path, meter: _Meter) -> tuple
                     for table in _UNDO_TABLES:  # the steps' set-aside pictures aren't in the backup
                         if table in have:
                             conn.execute(f"DELETE FROM {table}")
+                    if "recycle_guards" in have:  # with a row RulZ can't have made, the backup would be refused
+                        bad = [(r[0],) for r in conn.execute("SELECT id, guard_path, original_path FROM recycle_guards")
+                               if not recycle.is_guard(r[1], r[2])]
+                        conn.executemany("DELETE FROM recycle_guards WHERE id=?", bad)
                     # None is kept there today (the AI key is in ai_settings.json, which isn't backed up). In case one
                     # ever is: a backup goes to other drives and into the cloud.
                     conn.execute("DELETE FROM settings WHERE key LIKE '%api_key%' OR key LIKE '%apikey%' OR key LIKE "
@@ -394,6 +400,11 @@ def _can_be_read(library: Path) -> None:
         raise
     finally:
         conn.close()
+
+
+def is_damage(e: sqlite3.Error) -> bool:
+    """Does the error say that the library's file is damaged, so that a backup is what helps?"""
+    return _damaged(e) or "malformed" in str(e)
 
 
 def _damaged(e: sqlite3.Error) -> bool:
@@ -530,6 +541,18 @@ def _number(value, least: float = 0) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and least <= value < 1 << 62
 
 
+def _is_date(value) -> bool:
+    return _number(value) and value < _MAX_DATE
+
+
+def _shallow(value, levels: int = 4) -> bool:
+    """JSON of ours is nested three deep. One nested without end makes whatever looks at it later fail."""
+    if isinstance(value, (dict, list)):
+        return levels > 0 and all(_shallow(v, levels - 1)
+                                  for v in (value.values() if isinstance(value, dict) else value))
+    return True
+
+
 def _read_manifest(zf: zipfile.ZipFile, path: str | Path) -> dict:
     found = [i for i in zf.infolist() if i.filename == MANIFEST]
     if len(found) != 1 or found[0].file_size > _MAX_MANIFEST:
@@ -537,12 +560,14 @@ def _read_manifest(zf: zipfile.ZipFile, path: str | Path) -> dict:
     raw = b"".join(_data(zf, found[0]))
     try:
         m = json.loads(raw)
-    except ValueError as e:
+    except (ValueError, RecursionError) as e:
         raise BackupError(NOT_OURS) from e
     if not isinstance(m, dict) or m.get("app") != config.APP_NAME:
         raise BackupError(NOT_OURS)
+    if not _shallow(m) or not isinstance(m.get("app_version"), str):
+        raise BackupError(DAMAGED)
     try:
-        version = _version(m.get("app_version"))
+        version = _version(m["app_version"])
     except ValueError as e:
         raise BackupError(DAMAGED) from e
     if not isinstance(m.get("format"), int):
@@ -554,7 +579,7 @@ def _read_manifest(zf: zipfile.ZipFile, path: str | Path) -> dict:
     ok = (isinstance(parts, dict) and set(parts) == {DB_NAME, FACES} and all(
         isinstance(p, dict) and isinstance(p.get("sha256"), str) and isinstance(p.get("size"), int)
         and _number(p["size"]) for p in parts.values())
-        and isinstance(parts[FACES].get("count"), int) and _number(m.get("created"))
+        and isinstance(parts[FACES].get("count"), int) and _is_date(m.get("created"))
         and all(isinstance(m.get(k), int) and _number(m[k])
                 for k in ("photos", "people", "faces", "missing_crops", "loose_ends")))
     if not ok:
@@ -652,13 +677,33 @@ def list_backups(dest_dir: str | Path, prefix: str | None = PREFIX) -> list[Info
     return sorted(out, key=lambda i: (i.created, i.path), reverse=True)
 
 
-def prune(dest_dir: str | Path, keep: int, prefix: str = PREFIX) -> list[str]:
+def _spelled(path: str | Path) -> str:
+    return os.path.normcase(os.path.realpath(path))
+
+
+def prune(dest_dir: str | Path, keep: int, prefix: str = PREFIX, new: str | Path | None = None) -> list[str]:
     """Delete this library's oldest backups in a folder, all but the newest ``keep`` (at least one). Only files with a
     backup's name and a readable manifest of this library: never one of another PC that shares the folder, a damaged one
-    (somebody may want to look at it), or another prefix. Returns the deleted paths."""
+    (somebody may want to look at it), or another prefix. Returns the deleted paths.
+
+    ``new``: the backup just made. It always stays and is one of the kept, whatever its date says: the clock may have
+    been wrong before. For the same reason a backup from the future (more than a day) neither counts nor goes.
+
+    A backup without any photo never pushes out one that has some: after a library was lost and RulZ started with an
+    empty one, those are what the user needs. While ``new`` is empty (or can't be read) nothing goes at all, and later
+    the empty ones go first."""
     ours = [i for i in list_backups(dest_dir, prefix) if i.library == library_tag()]
+    places = max(1, int(keep))
+    if new is not None:
+        made = [i for i in ours if _spelled(i.path) == _spelled(new)]
+        if not made or not made[0].photos:
+            return []
+        ours.remove(made[0])
+        places -= 1
+    ours = [i for i in ours if i.created <= time.time() + _DAY]
+    ours.sort(key=lambda i: not i.photos)  # the newest first still, but the empty ones last
     gone = []
-    for info in ours[max(1, int(keep)):]:
+    for info in ours[places:]:
         try:
             os.unlink(info.path)
             gone.append(info.path)
@@ -669,17 +714,18 @@ def prune(dest_dir: str | Path, keep: int, prefix: str = PREFIX) -> list[str]:
 
 # ---- restore, first half: check and unpack ---------------------------------------------------------------------------
 def stage_restore(path: str | Path, progress: Progress | None = None,
-                  should_stop: Callable[[], bool] | None = None) -> None:
+                  should_stop: Callable[[], bool] | None = None, damaged: bool = False) -> None:
     """Check the backup at ``path`` completely and unpack it beside the library, for ``finish_restore`` at the next
     start. The library itself isn't changed, except that photos on their way to the Recycle Bin are dealt with. Raises
-    BackupError (Cancelled when the user stopped it); then nothing is waiting."""
+    BackupError (Cancelled when the user stopped it); then nothing is waiting. ``damaged``: the library can't be opened
+    any more (app.py found that out at the start), so nothing about it can stand in the way of the restore."""
     root = config.data_dir()
     info = inspect(path)
     meter = _Meter(progress, should_stop, "The restore was cancelled. Your library wasn't changed.")
     meter.say("Checking the backup…")
     if not cancel_staged():
         raise BackupError("An earlier restore isn't finished yet. Restart RulZ to finish it, then try again.")
-    _settle_recycle_bin(config.db_path())
+    _settle_recycle_bin(config.db_path(), damaged)
     staged, ready = root / STAGED, False
     with _writing_to(root, "The backup couldn't be unpacked"):
         _check_room(root, info)
@@ -721,7 +767,7 @@ def _check_room(root: Path, info: Info) -> None:
                           f"{root}, and {size_text(free)} are free. Your library wasn't changed.")
 
 
-def _settle_recycle_bin(library: Path) -> None:
+def _settle_recycle_bin(library: Path, damaged: bool = False) -> None:
     """Photos that a stopped RulZ left on their way to the Recycle Bin get their names back, or are finished. The row
     may be the only record of a photo's hidden second name, and the restored library wouldn't know it."""
     if not library.exists():
@@ -735,11 +781,11 @@ def _settle_recycle_bin(library: Path) -> None:
             db.close()
     except sqlite3.Error as e:
         # A damaged library can't be asked, and is what a backup is for. It is kept as it is with all it knows.
-        if _damaged(e) or "malformed" in str(e):
+        if damaged or is_damage(e):
             return
         raise BackupError("Your library can't be checked right now, because another program is using it or its drive "
                           f"can't be written to ({e}). Nothing was changed.") from e
-    if left:
+    if left and not damaged:  # a damaged one can't be scanned; the record stays in it, and it is kept
         raise BackupError(f"{left:,} {'photo is' if left == 1 else 'photos are'} still on the way to the Recycle Bin, "
                           "and only your present library knows about it. Connect the drive with your photos, close "
                           "programs that have photos open, scan the library once, then try again.")
@@ -760,6 +806,9 @@ def _prepare_library(path: Path, info: Info, restored: str, meter: _Meter) -> No
                         raise BackupError(DAMAGED)
                 if len(conn.execute("PRAGMA foreign_key_check").fetchall()) > info.manifest["loose_ends"]:
                     raise BackupError(DAMAGED)
+                if not all(recycle.is_guard(*r) for r in conn.execute(
+                        "SELECT guard_path, original_path FROM recycle_guards")):
+                    raise BackupError(DAMAGED)  # the next scan would delete or rename the files it names
                 if any(info.manifest[k] != n for k, n in _counts(conn).items()):
                     raise BackupError(DAMAGED)
         finally:
@@ -863,21 +912,26 @@ def _write_marker(root: Path, state: dict) -> None:
     _sync_folder(root)
 
 
+def _read_start(path: Path, size: int) -> bytes:
+    with open(path, "rb") as f:
+        return f.read(size)
+
+
 def _read_marker(root: Path) -> dict | None:
     data: list[bytes] = []
     try:
-        _retry(lambda: data.append((root / MARKER).read_bytes()))
+        _retry(lambda: data.append(_read_start(root / MARKER, _MAX_MANIFEST + 1)))
     except FileNotFoundError:
         return None
     try:
-        s = json.loads(data[-1])
+        s = json.loads(data[-1])  # cut off when it is too long: then it isn't JSON
         folder = s["old_dir"]
-        ok = (s["format"] == FORMAT and s["phase"] in PHASES and set(s["old"]) <= set(ITEMS) and s["new"]
-              and set(s["new"]) <= {DB_NAME, FACES} and s["new"][-1] == DB_NAME and isinstance(folder, str)
+        ok = (_shallow(s) and s["format"] == FORMAT and s["phase"] in PHASES and set(s["old"]) <= set(ITEMS)
+              and s["new"] and set(s["new"]) <= {DB_NAME, FACES} and s["new"][-1] == DB_NAME and isinstance(folder, str)
               and re.fullmatch(r"(before-restore-[\w ()-]+)?", folder)
               and (folder or s["phase"] in ("staged", "failed"))
-              and isinstance(s["db"]["sha256"], str) and isinstance(s["restored"], str) and _number(s["created"]))
-    except (ValueError, KeyError, TypeError, IndexError):
+              and isinstance(s["db"]["sha256"], str) and isinstance(s["restored"], str) and _is_date(s["created"]))
+    except (ValueError, KeyError, TypeError, IndexError, RecursionError):
         ok = False
     if not ok:
         raise _Unreadable

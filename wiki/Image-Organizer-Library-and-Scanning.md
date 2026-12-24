@@ -28,11 +28,11 @@ RulZ never edits your photos and never deletes them for good. It sends photos to
 
 Another drive letter, a new drive or a new name? Don't add it as a new folder. Select the old one, click **Find folder...** and pick where it is now.
 
-1. RulZ compares the names and sizes of the files, and the content of a sample of them. It only reads.
+1. RulZ compares the names and sizes of the files, and the content of a sample of them. If a sampled file differs, it compares all of them. It only reads.
 2. It shows how many photos it found, and some names of the missing ones.
 3. Click **Use this folder**. Your names, albums and favourites stay.
 
-RulZ refuses a folder that is already in your library (or is inside or around a library folder), one with fewer than half of the photos, and one with other photos under the same names. Before the change it saves a small [[backup|Image-Organizer-Backup-and-Restore]] without face pictures in the `backups` folder of the data folder, and keeps the last 3. Photos that weren't found keep their names, and RulZ asks before it removes them.
+RulZ refuses a folder that is already in your library (or is inside or around a library folder), one with fewer than half of the photos, and one where less than 95% of the compared files are the same photos. Before the change it saves a small [[backup|Image-Organizer-Backup-and-Restore]] without face pictures in the `backups` folder of the data folder, and keeps the last 3. If that backup can't be saved, nothing changes. Photos that weren't found keep their names, and RulZ asks before it removes them, however few they are.
 
 ## Many photos are missing
 
@@ -42,13 +42,13 @@ A scan does not remove a large loss by itself. In one library folder, it keeps t
 - at least 10 are missing and that is more than half of the folder, or
 - all of them are missing, and there are 10 or more.
 
-RulZ then shows **Photos are missing**, once per folder:
+RulZ then shows **Photos are missing**:
 
 - **Find folder...** if the folder moved.
 - **Remove them** removes their names, albums and favourites for good, after a second confirmation. Undo does not bring them back.
-- **Not now** (or Esc) keeps them. The folder shows how many are missing and kept, and **Decide...** asks again.
+- **Not now** (or Esc) keeps them. RulZ asks again by itself only if more go missing. The folder shows how many are missing and kept, and **Decide...** asks again.
 
-Kept photos whose files come back are picked up by a later scan.
+Kept photos whose files come back are picked up by a later scan. If another picture now has the name of a kept photo, it is added as a new photo. An edited copy of the kept photo takes its place.
 
 **The limits:** smaller losses are removed as before. The guard does not protect a few deleted or moved files. It is not a backup: see [[Backup and Restore|Image-Organizer-Backup-and-Restore]].
 

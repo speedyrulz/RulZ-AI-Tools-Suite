@@ -175,15 +175,15 @@ class _Thread(QThread):
         try:
             folder = config.data_dir() / SAFETY_FOLDER
             folder.mkdir(parents=True, exist_ok=True)
-            backup.create(folder, lambda done, total, _msg: self.progress.emit(done, total,
-                                                                               "Saving a safety backup first…"),
-                          stop, faces=False, prefix=SAFETY_PREFIX)
+            made = backup.create(folder, lambda done, total, _msg: self.progress.emit(done, total,
+                                                                                      "Saving a safety backup first…"),
+                                 stop, faces=False, prefix=SAFETY_PREFIX)
         except (backup.BackupError, OSError) as e:
             msg = f"RulZ couldn't save a safety backup first, so nothing was changed. {e}"
             self.done.emit(msg)
             self.relocated.emit(False, msg)
             return
-        backup.prune(folder, SAFETY_KEEP, prefix=SAFETY_PREFIX)
+        backup.prune(folder, SAFETY_KEEP, prefix=SAFETY_PREFIX, new=made.path)
         try:
             found = relocate.relocate(db, check, self.rewritten.emit, self.progress.emit, stop)
         except (relocate.RelocateError, scanner.Cancelled) as e:
@@ -209,7 +209,7 @@ class _Thread(QThread):
             traceback.print_exc()
             status, msg = "failed", f"Could not finish: {e}"
         else:
-            backup.prune(dest, keep)
+            backup.prune(dest, keep, new=res.path)
             status, msg = "done", f"{res.summary()}\n\nSaved in {dest}"
         self.done.emit(msg.split("\n")[0])
         self.backed_up.emit(status, msg, weekly)

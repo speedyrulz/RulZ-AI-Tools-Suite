@@ -1,5 +1,6 @@
 """Photos that are missing (offscreen): the question after a scan, its answers, the warning on the Library page."""
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -200,6 +201,23 @@ def test_no_question_while_another_dialog_is_open(qapp, window, asked, tmp_path,
     other.close()
     _wait(qapp, lambda: asked.seen, 10)
     assert asked.titles == ["Photos are missing"]
+
+
+def test_tab_reaches_decide_right_after_the_folder_buttons(qapp, window):
+    from PySide6.QtTest import QTest
+
+    window.navigate(window.LIBRARY)
+    page = window.library
+    kept = [SimpleNamespace(folder_id=i, path=f"D:\\f{i}", missing=12) for i in (1, 2)]
+    window.activateWindow()
+    for held in (kept[:1], kept):  # the lines are made again when they change
+        page._show_held(held)
+        qapp.processEvents()
+        page.add_btn.setFocus()  # with no folder selected the other folder buttons are off
+        _wait(qapp, lambda: qapp.focusWidget() is page.add_btn, 10)
+        for expected in [*(row[-1] for row in page.held_rows), page.scan_btn]:
+            QTest.keyClick(qapp.focusWidget(), Qt.Key_Tab)
+            assert qapp.focusWidget() is expected
 
 
 def test_each_folder_is_asked_about_once(qapp, window, asked, tmp_path):

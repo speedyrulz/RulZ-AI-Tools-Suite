@@ -297,6 +297,15 @@ class DuplicatesPage(QWidget):
         self._stop.set()
         self._query.cancel()
 
+    def forget(self) -> None:
+        """The files are somewhere else now: end a running search and drop the groups, which name the old places.
+        The next refresh looks again."""
+        self.stop_finding()
+        self._searching, self.found, self.dirty = False, None, True
+        for v in self.views:
+            v.show([])
+        self.ticks_changed()
+
     def _reported(self, title: str, *_rest) -> None:
         if title == FILE_JOBS["duplicates"]:
             self._again = self.dirty = True
@@ -397,6 +406,8 @@ class DuplicatesPage(QWidget):
                                                   "again.")
 
     def remove(self) -> None:
+        if self.ctx.refused_while_restoring():
+            return
         view = self.view
         requests = view.requests()  # what is on screen now: a search can end while the dialog is open
         if not requests or self.ctx.scanner.removing_duplicates:

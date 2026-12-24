@@ -9,7 +9,8 @@ half done is finished, as every scan does: recycle.recover_guards):
   is refused (``Check.problem``): rows on the wrong photos would be worse than rows without a photo.
 * ``relocate`` looks again and then changes every path the library holds, in one transaction: a stop at any moment
   leaves the whole old or the whole new state. Photos that weren't found move along with the folder and keep their
-  names; the scan guard keeps them until the user has decided (scanner.keep_missing).
+  names; the scan guard keeps them until the user has decided (scanner.keep_missing). When another file has the name
+  of one, its row doesn't go on that file (scanner.parked); the next scan sees whether it is an edited copy.
 
 The undo history stays as it is. Its steps are logged by row id and, for faces, by the photo's fingerprint: it holds no
 path, and this changes neither. An edit made before the move can be undone after it.
@@ -31,6 +32,7 @@ from .db import Database
 from .scanner import Cancelled, Progress, Rewritten
 
 SAMPLE = 200  # photos whose content is compared, spread over the whole folder
+SAME = 0.95   # how much of the sample has to be the same photo: below that it is another folder with the same names
 
 
 class RelocateError(Exception):
@@ -43,7 +45,7 @@ class Check:
     old: str
     new: str
     total: int = 0                 # photos and videos the library has in the folder
-    found: int = 0                 # ... that are at the new place, with the same size
+    found: int = 0                 # ... that are at the new place, with the same size (and content, as far as compared)
     missing: list[str] = field(default_factory=list)  # the others, as paths below the folder
     problem: str | None = None     # why it can't be this folder, for the user; None: relocate may run
 
@@ -55,7 +57,9 @@ class _Plan:
     rows: dict[int, tuple] = field(default_factory=dict)      # photo id -> (path, size)
     targets: dict[int, str] = field(default_factory=dict)     # photo id -> its path at the new place
     found: set[int] = field(default_factory=set)              # photos that are there
-    gone: set[int] = field(default_factory=set)               # photos without any file at their new path
+    gone: set[int] = field(default_factory=set)               # the others: no file, or that of another photo
+    names: dict[int, str] = field(default_factory=dict)       # photo id -> its path below the folder
+    pending: set[int] = field(default_factory=set)            # photos on their way to the Recycle Bin
     disk: dict[str, tuple[int, float]] = field(default_factory=dict)  # path below the new folder -> (size, date)
     spelled: dict[str, list[str]] = field(default_factory=dict)       # _key(path) -> how the disk spells it
 
@@ -146,12 +150,18 @@ def _examine(db: Database, folder_id: int, new_root: str, progress, should_stop)
     for rel in plan.disk:
         plan.spelled.setdefault(_key(rel), []).append(rel)
 
-    _match(rows, out, plan)
-    if out.found * 2 < out.total:
-        out.problem = (f"Only {out.found:,} of the {out.total:,} photos and videos are there. Choose the folder that "
-                       f"has everything that was in {out.old}.")
-        return out, plan
-    out.problem = _compare_sample([r for r in rows if r["id"] in plan.found and r["fp"]], plan, progress, should_stop)
+    plan.pending = {r[0] for r in db.q("SELECT photo_id FROM recycle_guards")}
+    _match(rows, out, plan, should_stop)
+    for look in (None, _compare):
+        if look is not None:
+            out.problem = look([r for r in rows if r["id"] in plan.found and r["fp"]], out, plan, progress, should_stop)
+        out.found = len(plan.found)
+        out.missing = [plan.names[r["id"]] for r in rows if r["id"] in plan.gone]
+        if out.problem is None and out.found * 2 < out.total:
+            out.problem = (f"Only {out.found:,} of the {out.total:,} photos and videos are there. Choose the folder "
+                           f"that has everything that was in {out.old}.")
+        if out.problem:
+            break
     return out, plan
 
 
@@ -188,49 +198,102 @@ def _photos_there(db: Database, c: Check) -> bool:
     return False
 
 
-def _match(rows, c: Check, plan: _Plan) -> None:
+def _match(rows, c: Check, plan: _Plan, should_stop) -> None:
     """Find each photo's file at the same place below the new folder. The path it gets is spelled as the disk does,
-    because the scan compares paths exactly."""
+    because the scan compares paths exactly. A file belongs to one photo at most: several rows can have had its name
+    (scanner.parked), and one of another size isn't the photo."""
     old = _forms(c.old)
-    rels = {r["id"]: _rel_of(r["path"], old) for r in rows}
-    claimed = {rel for rel in rels.values() if rel in plan.disk}  # first those spelled just like the file
     for r in rows:
-        rel = rels[r["id"]]
-        if rel is None:  # not below the folder (it never should be): it stays as it is
-            c.missing.append(r["path"])
+        rel = _rel_of(r["path"], old)
+        # Not below the folder (it never should be): it stays as it is.
+        plan.names[r["id"]] = r["path"] if rel is None else scanner.unparked(rel)
+        if rel is None:
             plan.gone.add(r["id"])
+    exact = {rel for rel in plan.names.values() if rel in plan.disk}  # first those spelled just like the file
+    wants: dict[str, list] = {}  # file -> the rows with that name
+    for r in rows:
+        if r["id"] in plan.gone:
             continue
-        at = rel if rel in plan.disk else next((s for s in plan.spelled.get(_key(rel), ()) if s not in claimed), None)
+        rel = plan.names[r["id"]]
+        at = rel if rel in plan.disk else None
+        if at is None:
+            spelled = plan.spelled.get(_key(rel), ())
+            at = next((s for s in spelled if s not in exact and s not in wants), spelled[0] if spelled else None)
         if at is not None:
-            claimed.add(at)
-        else:
-            plan.gone.add(r["id"])
-        plan.targets[r["id"]] = os.path.join(c.new, at or rel)
-        if at is not None and plan.disk[at][0] == r["size"]:
-            plan.found.add(r["id"])
-            c.found += 1
-        else:
-            c.missing.append(rel)
-
-
-def _compare_sample(rows, plan: _Plan, progress, should_stop) -> str | None:
-    """Names like IMG_0001.jpg are on every camera card, so for some of the photos the content is compared as well."""
-    n = min(SAMPLE, len(rows))
-    same = differ = 0
-    for i in range(n):
+            wants.setdefault(at, []).append(r)
+    is_at: dict[int, str] = {}
+    for at, claims in wants.items():
         if should_stop():
             raise Cancelled
-        if i % 10 == 0:
-            progress(i, n, f"Comparing photos… {i:,} of {n:,}")
-        r = rows[i * len(rows) // n]
-        fp = imaging.fingerprint(plan.targets[r["id"]], r["size"])
-        same += fp == r["fp"]
-        differ += bool(fp) and fp != r["fp"]
-    if same * 2 >= n:
-        return None
-    if differ * 2 >= n - same:
+        r = _whose(at, claims, c, plan)
+        if r is not None:
+            is_at[r["id"]] = at
+    for r in rows:
+        if r["id"] in is_at:
+            plan.found.add(r["id"])
+            plan.targets[r["id"]] = os.path.join(c.new, is_at[r["id"]])
+        elif r["id"] not in plan.gone:
+            _not_there(r, c, plan)
+
+
+def _whose(at: str, claims: list, c: Check, plan: _Plan):
+    """The row whose photo the file ``at`` is, of those with that name; None when it is none of them."""
+    # recycle.recover_guards goes by the name of a photo that is on its way to the bin: nobody else gets that. Whether
+    # the photo still has it is only seen by the content.
+    pending = [r for r in claims if r["id"] in plan.pending and not _is_parked(r)]
+    fit = [r for r in pending or claims if r["size"] == plan.disk[at][0]]
+    if len(fit) > 1 or (fit and pending):
+        fp = imaging.fingerprint(os.path.join(c.new, at), plan.disk[at][0])
+        if fp:
+            fit = [r for r in fit if r["fp"] in (None, fp)]
+    return min(fit, key=lambda r: (_is_parked(r), plan.names[r["id"]] != at), default=None)
+
+
+def _is_parked(r) -> bool:
+    return scanner.unparked(r["path"]) != r["path"]
+
+
+def _not_there(r, c: Check, plan: _Plan) -> None:
+    """The photo of this row isn't at the new place. If another file has its name there, the row must not go on it."""
+    name = plan.names[r["id"]]
+    plan.found.discard(r["id"])
+    plan.gone.add(r["id"])
+    path = os.path.join(c.new, name)
+    if _is_parked(r) or (_key(name) in plan.spelled and r["id"] not in plan.pending):
+        path = scanner.parked(path, r["id"])
+    plan.targets[r["id"]] = path
+
+
+def _compare(rows, c: Check, plan: _Plan, progress, should_stop) -> str | None:
+    """Names like IMG_0001.jpg are on every camera card, so for some of the photos the content is compared as well. As
+    soon as one of those is another photo, all of them are: each one that differs isn't there."""
+    def differing(some: list) -> tuple[list, int]:
+        """(rows whose file is another photo, how many files could be read)"""
+        other, read = [], 0
+        for i, r in enumerate(some):
+            if should_stop():
+                raise Cancelled
+            if i % 10 == 0:
+                progress(i, len(some), f"Comparing photos… {i:,} of {len(some):,}")
+            fp = imaging.fingerprint(plan.targets[r["id"]], r["size"])
+            read += bool(fp)
+            if fp and fp != r["fp"]:
+                other.append(r)
+        return other, read
+
+    n = min(SAMPLE, len(rows))
+    sample = [rows[i * len(rows) // n] for i in range(n)]
+    other, read = differing(sample)
+    if read * 2 < n:
+        return "Most of the photos there can't be read right now. Try again when the drive is ready."
+    if read - len(other) < SAME * read:
         return "The files there have the same names, but they are other photos."
-    return "Most of the photos there can't be read right now. Try again when the drive is ready."
+    if other and n < len(rows):
+        done = {r["id"] for r in sample}
+        other += differing([r for r in rows if r["id"] not in done])[0]
+    for r in other:
+        _not_there(r, c, plan)
+    return None
 
 
 # ---- changing the library --------------------------------------------------------------------------------------------
@@ -273,7 +336,7 @@ def relocate(db: Database, check: Check, rewritten: Rewritten | None = None, pro
         db.conn.executemany("DELETE FROM xmp_written WHERE path=?", [(p,) for p in gone])
         db.conn.executemany("INSERT INTO xmp_written(path, sha256, written_at) VALUES(?,?,?)", records)
         db.conn.executemany("UPDATE recycle_guards SET guard_path=?, original_path=?, state=? WHERE id=?", guards)
-        scanner.keep_missing(db, now.folder_id, plan.gone)
+        scanner.keep_missing(db, now.folder_id, plan.gone, back=plan.found)
     try:
         recycle.recover_guards(db)
     except (sqlite3.Error, OSError):

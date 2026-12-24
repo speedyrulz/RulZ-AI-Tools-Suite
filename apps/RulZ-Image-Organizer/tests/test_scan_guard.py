@@ -1,13 +1,17 @@
 """The scan guard: a scan that finds a large part of a library folder gone keeps those photos and asks first."""
 import json
 import os
+import shutil
 import sqlite3
 from dataclasses import astuple
 
+import numpy as np
 import pytest
+from PIL import Image
 
-from rulz import recycle, scanner, video
+from rulz import backup, export, imaging, recycle, scanner, transfer, video, xmp
 from rulz.db import Database
+from test_scanner import _tagged_face
 
 
 def _never():
@@ -43,6 +47,12 @@ class Library:
         for i in numbers:
             (self.root / f"{i:03d}.jpg").unlink()
 
+    def rename(self, number, to):
+        """With a date of its own, as photos have."""
+        new = self.root / f"{to:03d}.jpg"
+        (self.root / f"{number:03d}.jpg").rename(new)
+        os.utime(new, (1_600_000_000 + number * 10,) * 2)
+
     def back(self, numbers):
         self.write(*(f"{i:03d}.jpg" for i in numbers))
 
@@ -52,7 +62,16 @@ class Library:
         return n
 
     def ids(self) -> dict[str, int]:
-        return {os.path.relpath(r["path"], self.root).replace(os.sep, "/"): r["id"]
+        """Name -> photo; one whose name another photo has now is under "?" and the name it had."""
+        out = {}
+        for r in self.db.q("SELECT id, path FROM photos WHERE folder_id=?", (self.fid,)):
+            name = os.path.relpath(scanner.unparked(r["path"]), self.root).replace(os.sep, "/")
+            out[name if scanner.unparked(r["path"]) == r["path"] else "?" + name] = r["id"]
+        return out
+
+    def shows(self) -> dict[int, bytes | None]:
+        """Photo -> what is in the file its row names now."""
+        return {r["id"]: open(r["path"], "rb").read() if os.path.isfile(r["path"]) else None
                 for r in self.db.q("SELECT id, path FROM photos WHERE folder_id=?", (self.fid,))}
 
     def held(self):
@@ -91,8 +110,6 @@ def test_the_limits(db, tmp_path, total, lost, held):
 
 
 def test_an_emptied_folder_keeps_names_albums_and_favourites(lib, db):
-    from test_scanner import _tagged_face
-
     pid = lib.ids()["003.jpg"]
     db.set_favorite([pid])
     db.add_to_album(db.create_album("Trip"), [pid])
@@ -425,6 +442,15 @@ def test_answers_for_a_folder_that_is_not_held_do_nothing(lib, db):
 
 
 # ---- the state stays true ------------------------------------------------------------------------------------------
+def test_keeping_more_does_not_let_go_of_what_is_kept(lib, db):
+    ids = lib.ids()
+    lib.lose(range(60))
+    lib.scan()
+    scanner.keep_missing(db, lib.fid, [ids["070.jpg"]], back=[ids["000.jpg"]])
+    assert lib.held() == (60, 100, False)
+    assert scanner.held_folders(db)[0].ids == {ids[f"{i:03d}.jpg"] for i in (*range(1, 60), 70)}
+
+
 def test_the_state_of_a_removed_folder_goes(lib, db, tmp_path):
     lib.lose(range(60))
     lib.scan()
@@ -501,13 +527,15 @@ def test_renumbered_after_a_small_loss(lib):
     assert lib.ids()["000.jpg"] == before["003.jpg"] and lib.held() is None
 
 
-def test_renumbered_after_a_large_loss_waits(lib, db):
+def test_renumbered_after_a_large_loss(lib, db):
+    """The photos that are there take their new names at once; the ones they took them from are kept without one."""
     before = lib.ids()
     _renumber(lib, 50)
     for _ in range(2):
         lib.scan()
         assert not lib.deleted and lib.held() == (50, 100, False)
-        assert lib.ids() == before  # no row is on the wrong photo: nothing was moved half
+        assert lib.ids() == {**{f"{i:03d}.jpg": before[f"{i + 50:03d}.jpg"] for i in range(50)},
+                             **{f"?{i:03d}.jpg": before[f"{i:03d}.jpg"] for i in range(50)}}
     scanner.allow_removal(db, lib.fid)
     lib.scan()
     assert sorted(lib.deleted) == sorted(before[f"{i:03d}.jpg"] for i in range(50))
@@ -520,7 +548,8 @@ def test_a_kept_photo_whose_name_was_taken_is_still_kept(lib, db):
     _renumber(lib, 1)
     for _ in range(2):
         lib.scan()
-        assert not lib.deleted and lib.held() == (1, 100, False) and lib.ids() == before
+        assert not lib.deleted and lib.held() == (1, 100, False)
+        assert lib.ids()["?000.jpg"] == before["000.jpg"] and lib.ids()["000.jpg"] == before["001.jpg"]
     scanner.allow_removal(db, lib.fid)
     lib.scan()
     assert lib.deleted == [before["000.jpg"]] and lib.ids()["000.jpg"] == before["001.jpg"] and lib.held() is None
@@ -544,8 +573,267 @@ def test_both_kinds_of_loss_count_together(db, tmp_path):
     for i in range(30, 60):
         (lib.root / f"{i:03d}.jpg").rename(lib.root / f"{i - 30:03d}.jpg")
         os.utime(lib.root / f"{i - 30:03d}.jpg", (1_600_000_000 + i * 10,) * 2)
+    before = lib.ids()
     lib.scan()
-    assert len(lib.deleted) == 30 and lib.held()[0] == 30
+    assert not lib.deleted and lib.held() == (60, 100, False)
+    assert lib.ids()["000.jpg"] == before["030.jpg"] and lib.ids()["?000.jpg"] == before["000.jpg"]
+
+
+def test_a_few_names_taken_among_many_missing_do_not_go_first(lib):
+    """60 of 100 gone, 9 of their names taken: those 9 alone would be a small loss."""
+    lib.lose(range(60))
+    for i in range(9):
+        lib.rename(60 + i, i)
+    lib.scan()
+    assert not lib.deleted and lib.held() == (60, 100, False)
+
+
+def test_no_row_is_ever_on_another_photo(db, tmp_path):
+    """200 photos: 60 deleted, the other 140 numbered from 000 again, so that some names of the moved ones are taken
+    by moved ones too."""
+    lib = Library(db, tmp_path / "pics", 200)
+    was = lib.shows()
+    db.set_favorite([lib.ids()["060.jpg"]])
+    lib.lose(range(60))
+    for i in range(60, 200):
+        lib.rename(i, i - 60)
+    for _ in range(3):
+        lib.scan()
+        assert lib.held() == (60, 200, lib.held()[2]) and not lib.deleted
+        assert all(now in (None, was[i]) for i, now in lib.shows().items())
+        assert sum(now is None for now in lib.shows().values()) == 60
+        scanner.mark_asked(db, lib.fid)
+    assert db.favorite_ids() == {lib.ids()["000.jpg"]}
+
+
+def test_a_stop_between_the_renames_and_the_question_loses_nothing(lib):
+    was = lib.shows()
+    _renumber(lib, 50)
+    calls = []
+
+    def stop():
+        calls.append(1)
+        return any("?" in name for name in lib.ids())  # as soon as the names are changed
+
+    with pytest.raises(scanner.Cancelled):
+        lib.scan(stop)
+    assert not lib.deleted and len(lib.ids()) == 100
+    assert all(now in (None, was[i]) for i, now in lib.shows().items())
+    lib.scan()
+    assert not lib.deleted and lib.held() == (50, 100, False)
+
+
+# ---- another file under the name of a photo that is kept -----------------------------------------------------------
+def test_other_photos_with_the_old_names_are_new_photos(db, tmp_path):
+    """A camera card: IMG_0001.jpg is on every one of them."""
+    lib = Library(db, tmp_path / "pics", 30)
+    before, was = lib.ids(), lib.shows()
+    db.set_favorite([before["000.jpg"]])
+    lib.lose(range(30))
+    lib.scan()
+    for i in range(30):
+        lib.content[f"{i:03d}.jpg"] = b"card two %d" % i
+    lib.back(range(30))
+    assert lib.scan() == 30
+    for _ in range(2):
+        assert not lib.deleted and lib.held() == (30, 60, False)
+        assert {n[1:]: i for n, i in lib.ids().items() if n[0] == "?"} == before
+        assert all(lib.shows()[i] is None for i in was)
+        assert lib.scan() == 0
+    assert db.favorite_ids() == {before["000.jpg"]}
+    scanner.allow_removal(db, lib.fid)
+    lib.scan()
+    assert sorted(lib.deleted) == sorted(before.values()) and len(lib.ids()) == 30 and lib.held() is None
+
+
+def test_another_photo_with_the_same_size_and_date_is_seen(lib):
+    before = lib.ids()
+    lib.lose(range(60))
+    lib.scan()
+    lib.content["000.jpg"] = b"PHOTO 000.JPG"  # Library.write gives every file the same date
+    lib.back([0])
+    assert lib.scan() == 1
+    assert lib.held() == (60, 101, False) and lib.ids()["?000.jpg"] == before["000.jpg"]
+
+
+def test_the_photo_itself_comes_back_after_all(lib, db):
+    """First another photo has its name, then its own file is there again: under a new name, or in place of it."""
+    before = lib.ids()
+    lib.lose(range(60))
+    lib.scan()
+    own = {i: lib.content[f"{i:03d}.jpg"] for i in range(3)}
+    for i in range(3):
+        lib.content[f"{i:03d}.jpg"] = b"another photo %d" % i
+    lib.back(range(3))
+    lib.scan()
+    other = lib.ids()["001.jpg"]
+    lib.content["found.jpg"] = own[0]
+    lib.write("found.jpg")
+    lib.content["001.jpg"] = own[1]
+    lib.back([1])
+    (lib.root / "002.jpg").unlink()
+    lib.content["002.jpg"] = own[2]
+    lib.back([2])
+    os.utime(lib.root / "001.jpg", (1_600_001_000,) * 2)
+    os.utime(lib.root / "002.jpg", (1_600_001_000,) * 2)
+    lib.scan()
+    ids = lib.ids()
+    assert [ids[n] for n in ("found.jpg", "001.jpg", "002.jpg")] == [before[f"{i:03d}.jpg"] for i in range(3)]
+    assert lib.held()[0] >= 57 and before["003.jpg"] in ids.values()
+    assert ids.get("?001.jpg") == other  # part of the loss that is asked about, like the rest
+
+
+def _picture(path, seed, brighter=0, date=1_600_000_000):
+    noise = np.random.default_rng(seed).integers(20, 220, (6, 8, 3), dtype=np.uint8)
+    img = Image.fromarray(noise).resize((320, 240), Image.Resampling.BICUBIC)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    img.point(lambda v: min(255, v + brighter)).save(path, quality=92)
+    os.utime(path, (date, date))
+
+
+@pytest.fixture
+def pictures(db, tmp_path):
+    """12 real pictures, analyzed as far as an edit is recognised by, then gone and kept."""
+    lib = Library(db, tmp_path / "pics", 0)
+    for i in range(12):
+        _picture(lib.root / f"{i:03d}.jpg", i)
+    lib.scan()
+    for r in db.q("SELECT id, path FROM photos"):
+        db.x("UPDATE photos SET phash=?, dhash=? WHERE id=?",
+             (*imaging.look_hashes(imaging.load(r["path"], 1600).image), r["id"]))
+    lib.lose(range(12))
+    lib.scan()
+    assert lib.held() == (12, 12, False)
+    return lib
+
+
+@pytest.mark.parametrize("name_taken_first", [False, True])
+def test_an_edited_copy_that_comes_back_is_the_photo(pictures, db, name_taken_first):
+    lib, before = pictures, pictures.ids()
+    db.set_favorite([before["000.jpg"]])
+    if name_taken_first:
+        _picture(lib.root / "000.jpg", 99)
+        lib.scan()
+        assert lib.ids()["?000.jpg"] == before["000.jpg"]
+        other = lib.ids()["000.jpg"]
+        (lib.root / "000.jpg").unlink()
+        db.delete_photos([other])
+    _picture(lib.root / "000.jpg", 0, brighter=12, date=1_600_005_000)
+    n = scanner.sync_files(db, _quiet, _never)
+    assert n == 1 and lib.ids()["000.jpg"] == before["000.jpg"] and lib.held() == (11, 12, False)
+    assert db.one("SELECT faces_done FROM photos WHERE id=?", (before["000.jpg"],))[0] == 0  # looked at again
+
+
+def test_another_picture_is_not_taken_for_an_edit(pictures):
+    lib, before = pictures, pictures.ids()
+    _picture(lib.root / "000.jpg", 77)
+    (lib.root / "001.jpg").write_bytes(b"no picture at all")
+    lib.scan()
+    assert lib.held() == (12, 14, False)
+    assert lib.ids()["?000.jpg"] == before["000.jpg"] and lib.ids()["?001.jpg"] == before["001.jpg"]
+
+
+def test_a_renamed_photo_is_found_beside_another_one_with_its_old_name(lib):
+    """The same name and size in another folder, as pictures without compression have, don't make it the same photo."""
+    before = lib.ids()
+    (lib.root / "000.jpg").rename(lib.root / "zoo.jpg")
+    lib.content["trip/000.jpg"] = b"PHOTO 000.JPG"
+    lib.write("trip/000.jpg")
+    lib.scan()
+    assert lib.ids()["zoo.jpg"] == before["000.jpg"] and not lib.deleted and len(lib.ids()) == 101
+
+
+def test_a_file_that_cannot_be_read_now_is_left_for_later(lib, monkeypatch):
+    before = lib.ids()
+    lib.lose(range(60))
+    lib.scan()
+    lib.back([0])
+    with monkeypatch.context() as m:
+        m.setattr(imaging, "fingerprint", lambda *_a: "")
+        lib.scan()
+    assert lib.held() == (60, 100, False) and lib.ids() == before
+    lib.scan()
+    assert lib.held() == (59, 100, False) and lib.ids() == before
+
+
+def test_looking_at_what_came_back_goes_on_after_a_stop(lib, monkeypatch):
+    lib.lose(range(60))
+    lib.scan()
+    lib.back(range(60))
+    read, real = [], imaging.fingerprint
+    monkeypatch.setattr(imaging, "fingerprint", lambda p, s: read.append(p) or real(p, s))
+    with pytest.raises(scanner.Cancelled):
+        lib.scan(lambda: len(read) >= 40)
+    assert lib.held() == (20, 100, False)
+    lib.scan()
+    assert lib.held() is None and len(read) == 60 and not lib.deleted
+
+
+def test_a_name_in_other_upper_and_lower_case(lib, db, monkeypatch):
+    """On Windows "000.JPG" is what is opened for "000.jpg": the kept row must let go of the name."""
+    before = lib.ids()
+    lib.lose(range(60))
+    (lib.root / "000.JPG").write_bytes(b"another photo")
+    monkeypatch.setattr(scanner.os.path, "normcase", str.lower)
+    lib.scan()
+    assert lib.held() == (60, 101, False)
+    assert lib.ids()["?000.jpg"] == before["000.jpg"] and "000.JPG" in lib.ids()
+    (lib.root / "001.JPG").write_bytes(b"one more")   # after the photo is kept already
+    lib.scan()
+    assert lib.held() == (60, 102, False) and lib.ids()["?001.jpg"] == before["001.jpg"]
+
+
+def test_a_different_file_that_turns_up_during_the_scan_does_not_get_the_row(lib, monkeypatch):
+    before = lib.ids()
+    lib.lose(range(3))
+    lib.write("new.jpg")
+    real = imaging.fingerprint
+
+    def fingerprint(path, size):
+        if path.endswith("new.jpg"):
+            (lib.root / "000.jpg").write_bytes(b"something else entirely")
+        return real(path, size)
+
+    monkeypatch.setattr(imaging, "fingerprint", fingerprint)
+    lib.scan()
+    assert sorted(lib.deleted) == [before["001.jpg"], before["002.jpg"]]
+    lib.scan()
+    assert lib.ids()["?000.jpg"] == before["000.jpg"] and "000.jpg" in lib.ids()
+
+
+def test_everything_else_takes_a_row_without_a_name_for_a_missing_photo(db, tmp_path):
+    lib = Library(db, tmp_path / "pics", 30)
+    pid = lib.ids()["000.jpg"]
+    db.set_favorite([pid])
+    lib.lose(range(30))
+    lib.scan()
+    lib.content["000.jpg"] = b"another photo"
+    lib.back([0])
+    lib.scan()
+    ph = db.photo(pid)
+    assert os.path.basename(ph.path) == "000.jpg" and not os.path.exists(ph.path) and not ph.is_video
+    assert ph.path.startswith(str(lib.root) + os.sep) and "?" in ph.path  # no file on Windows can have that
+    for keep in (True, False):
+        got = transfer.transfer_photos(db, [pid], str(tmp_path / "out"), keep)
+        assert got.skipped == 1 and not os.listdir(tmp_path / "out")
+    side = xmp.write_sidecars(db, ("photos", [pid]))
+    assert side.written == 0 and not [p for p in lib.root.iterdir() if p.suffix == ".xmp"]
+    mom = db.create_person("Mom")
+    _tagged_face(db, pid, mom)
+    export.export_family_tree(db, mom, str(tmp_path / "family"))
+    assert not [f for _, _, files in os.walk(tmp_path / "family") for f in files if f == "000.jpg"]
+    shutil.rmtree(tmp_path / "family")
+    db.add_folder(str(tmp_path))      # a folder around it
+    lib.fid = db.one("SELECT id FROM folders")[0]
+    lib.scan()
+    assert pid in lib.ids().values() and [h.missing for h in scanner.held_folders(db)] == [30]
+
+
+def test_the_name_without_the_mark():
+    path = os.path.join(os.sep + "pics", "a", "IMG_1.jpg")
+    parked = scanner.parked(path, 12)
+    assert parked != path and scanner.unparked(parked) == path and scanner.unparked(path) == path
+    assert scanner.parked(parked, 12) == parked and scanner.unparked(os.path.join(".missing?12", "a.jpg")) == "a.jpg"
 
 
 # ---- what isn't a loss ---------------------------------------------------------------------------------------------
@@ -560,6 +848,102 @@ def test_clips_that_are_left_out_are_no_loss(db, tmp_path, monkeypatch):
     lib.write(*(f"{i:03d}.jpg" for i in range(60)))
     lib.scan()
     assert set(lib.ids()) == {f"{i:03d}.jpg" for i in range(60)} and lib.held() is None
+
+
+def _damaged_videos(db, tmp_path, n, favourites):
+    lib = Library(db, tmp_path / "pics", 0)
+    for i in range(n):
+        lib.content[f"{i:03d}.mts"] = (b"\x47" + b"a" * 187) * 2 + b"%d" % i
+    lib.write(*lib.content, *(f"{i:03d}.jpg" for i in range(60)))
+    lib.scan()
+    assert len(lib.ids()) == n + 60
+    db.set_favorite([lib.ids()[f"{i:03d}.mts"] for i in range(favourites)])
+    for i in range(n):
+        (lib.root / f"{i:03d}.mts").write_bytes(b"\0" * 377)
+    return lib
+
+
+@pytest.mark.parametrize("favourites, held", [(60, 60), (55, 55), (12, None), (0, None)])
+def test_damaged_videos_with_work_of_the_user_are_a_loss(db, tmp_path, favourites, held):
+    """A file that isn't a video any more is left out. What the user did with it would go with its row."""
+    lib = _damaged_videos(db, tmp_path, 60, favourites)
+    before = lib.ids()
+    for _ in range(2):
+        lib.scan()
+        assert (lib.held() and lib.held()[0]) == held
+        assert len(db.favorite_ids()) == (held or 0)
+    if held:
+        lib.write(*(f"{i:03d}.mts" for i in range(60)))
+        lib.scan()
+        assert lib.held() is None and db.favorite_ids() == {before[f"{i:03d}.mts"] for i in range(favourites)}
+
+
+def test_rulzs_own_pictures_are_no_loss(db, tmp_path, data_dir):
+    """The library folder holds the data folder: what an older version took in from there goes without a question."""
+    assert {backup.WORK, backup.STAGED} <= set(scanner.OWN_FOLDERS)
+    own = ["thumbs/01/1.jpg", "faces/01/1.jpg", "undo/x/1.jpg", f"{backup.STAGED}/faces/01/1.jpg",
+           f"{backup.WORK}/1.jpg", "before-restore-2026-12-24 1530/thumbs/01/1.jpg"]
+    lib = Library(db, tmp_path, 3)
+    for sub in own:
+        p = data_dir / sub
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"own " + sub.encode())
+    lib.scan()
+    assert len(lib.ids()) == 3  # none is taken in
+    for sub in own:
+        for i in range(20):
+            db.x("INSERT INTO photos(folder_id, path, size, mtime, fp, faces_done) VALUES(?,?,1,1,'x',1)",
+                 (lib.fid, str(data_dir / sub).replace("1.jpg", f"{i}.jpg")))
+    lib.scan()
+    assert len(lib.ids()) == 3 and lib.held() is None and len(lib.deleted) == 120
+
+
+# ---- the last look before the question -----------------------------------------------------------------------------
+def test_the_last_look_is_cheap_when_whole_folders_are_gone(db, tmp_path, monkeypatch):
+    lib = Library(db, tmp_path / "pics", 5)
+    lib.write(*(f"trip/{d}/{i}.jpg" for d in range(5) for i in range(100)))
+    lib.scan()
+    shutil.rmtree(lib.root / "trip")
+    asked, real, isfile = [], os.scandir, os.path.isfile
+    monkeypatch.setattr(scanner.os, "scandir", lambda p: asked.append(p) or real(p))
+    monkeypatch.setattr(scanner.os.path, "isfile", lambda p: asked.append(p) or isfile(p))
+    lib.scan()
+    assert lib.held() == (500, 505, False) and len(asked) < 10
+
+
+def test_the_last_look_can_be_stopped(db, tmp_path):
+    lib = Library(db, tmp_path / "pics", 0)
+    lib.write(*(f"{d}/{i}.jpg" for d in range(30) for i in range(5)))
+    lib.scan()
+    for d in range(30):
+        for i in range(5):
+            (lib.root / f"{d}/{i}.jpg").unlink()
+    said = []
+
+    def progress(_n, _total, text):
+        said.append(text)
+
+    with pytest.raises(scanner.Cancelled):
+        scanner.sync_files(db, progress, lambda: any("missing" in t for t in said))
+    assert len(lib.ids()) == 150 and lib.held() is None
+    lib.scan()
+    assert lib.held() == (150, 150, False)
+
+
+def test_a_folder_that_goes_away_during_the_scan_is_no_loss(lib, tmp_path, monkeypatch):
+    lib.lose(range(5))
+    lib.write("new.jpg")
+    real = imaging.fingerprint
+
+    def fingerprint(path, size):
+        got = real(path, size)
+        if lib.root.exists():
+            lib.root.rename(tmp_path / "away")
+        return got
+
+    monkeypatch.setattr(imaging, "fingerprint", fingerprint)
+    lib.scan()
+    assert not lib.deleted and len(lib.ids()) == 101
 
 
 def test_a_photo_on_its_way_to_the_recycle_bin_is_left_to_that(lib, db, monkeypatch):

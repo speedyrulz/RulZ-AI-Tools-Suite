@@ -13,10 +13,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from rulz import backup, config
+from rulz import app as app_mod, backup, config
 from rulz.db import Database
 from test_backup import dump, fill, manifest, rewrite
 
+REAL_OPEN = app_mod._open_window  # the fixture ``started`` puts another one there
 STAYS = {"rulz.lock": b"1", "settings.ini": b"[x]", "ai_settings.json": b"{}", "ai.log": b"log",
          "library-before-1.10.0.db": b"old copy"}
 
@@ -773,3 +774,291 @@ def test_how_rulz_starts_itself_again(monkeypatch, tmp_path, frozen):
         assert len(cmd) == 2 and dlls == [None, bundle]
     else:
         assert os.path.isfile(cmd[1]) and os.path.basename(cmd[1]) == "run.py" and dlls == []
+
+
+# ---- a backup somebody made up ---------------------------------------------------------------------------------------
+@pytest.mark.parametrize("guard, original, state", [
+    ("diary.txt", "gone.txt", 1), ("diary.txt", "gone.txt", 0), ("sub/.rulz-guard-0123456789abcdef.txt", "gone.txt", 0),
+    (".rulz-guard-0123456789abcdef.jpg", "gone.txt", 0), (".rulz-guard-my-diary.txt", "gone.txt", 1)])
+def test_a_backup_that_names_other_files_as_safety_copies_is_refused(world, here, tmp_path, guard, original, state):
+    """The next scan would delete or rename them."""
+    def change(c):
+        c.execute("INSERT INTO recycle_guards(guard_path, original_path, state) VALUES(?,?,?)",
+                  (f"{tmp_path}/{guard}", f"{tmp_path}/{original}", state))
+
+    refused(world, here, "damaged", rewrite(world.backup.zip, with_library(change), tmp_path / "bad.zip"))
+
+
+def test_real_safety_records_in_a_backup_are_kept(world, here, tmp_path):
+    row = (str(tmp_path / ".rulz-guard-0123456789abcdef.JPG"), str(tmp_path / "a.JPG"), 7, 0)
+    path = rewrite(world.backup.zip, with_library(lambda c: c.execute(
+        "INSERT INTO recycle_guards(guard_path, original_path, photo_id, state) VALUES(?,?,?,?)", row)),
+        tmp_path / "good.zip")
+    backup.stage_restore(path)
+    assert backup.finish_restore().status == "done"
+    db = Database()
+    assert [tuple(r) for r in db.q("SELECT guard_path, original_path, photo_id, state FROM recycle_guards")] == [row]
+    db.close()
+
+
+@pytest.mark.parametrize("raw", [b"[" * 200_000, b'{"old_dir":' * 200_000, b"[" * (3 << 20)],
+                         ids=["list", "dict", "too long"])
+def test_a_marker_nested_without_end_is_only_a_damaged_one(world, raw):
+    data = world.start()
+    (data / backup.MARKER).write_bytes(raw)
+    assert_old(world, data, backup.finish_restore())
+
+
+@pytest.mark.parametrize("values", [{"created": 1e17}, {"created": -1}, {"created": 2 ** 61}, {"why": [[[[[["x"]]]]]]}],
+                         ids=["float", "negative", "int", "nested"])
+def test_a_marker_with_absurd_values_is_only_a_damaged_one(world, values):
+    data = world.start()
+    marker = data / backup.MARKER
+    marker.write_text(json.dumps({**json.loads(marker.read_text()), **values}))
+    assert_old(world, data, backup.finish_restore())
+
+
+# ---- the library is damaged when RulZ starts -------------------------------------------------------------------------
+CLOSE, RESTORE = "Close RulZ", "Restore from backup\u2026"
+
+
+@pytest.fixture
+def damaged(world, here, qapp, monkeypatch):
+    """RulZ starting with a damaged library. ``answers``: the button to press in each window, in order, or (at a file
+    picker) the file; ``shown`` hears every window's texts. ``open()`` is what main() does."""
+    from PySide6.QtWidgets import QFileDialog, QLabel, QPushButton, QWidget
+
+    from rulz.ui import dialogs, main_window
+
+    (here / "rulz.lock").unlink()
+    raw = (here / "library.db").read_bytes()
+    (here / "library.db").write_bytes(b"this is not a library " * 900)
+    box = SimpleNamespace(app=app_mod, data=here, answers=[], shown=[], told=[], built=[], good=raw,
+                          bad=(here / "library.db").read_bytes(), primary=[])
+
+    def run(dlg):
+        box.shown.append("\n".join(x.text() for x in dlg.findChildren(QLabel)))
+        found = {b.text(): b for b in dlg.findChildren(QPushButton)}
+        box.primary.append([t for t, b in found.items() if b.isDefault()])
+        found[box.answers.pop(0)].click()
+        return dlg.result() == dlg.DialogCode.Accepted
+
+    class Window(QWidget):
+        """Opens the library as the real one does, and holds on to it when it can't be read."""
+
+        def __init__(self):
+            super().__init__()
+            self.db = Database()
+            self.restore_outcome = None
+            box.built.append(self)
+            self.names = [p.name for p in self.db.named_people()]
+
+    monkeypatch.setattr(dialogs, "run", run)
+    monkeypatch.setattr(main_window, "MainWindow", Window)
+    monkeypatch.setattr(app_mod, "_tell", lambda title, text: box.told.append(text))
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: (box.answers.pop(0), ""))
+
+    def go():
+        lock, _ = app_mod.single_instance_lock()
+        app_mod._starting = app_mod._Starting(qapp)
+        try:
+            return app_mod._open_window()
+        finally:
+            app_mod._starting = None
+            lock.unlock()
+
+    box.open = go
+    yield box
+    for w in box.built:
+        w.db.close()
+
+
+def test_a_damaged_library_is_restored_at_the_start(world, damaged):
+    damaged.answers = [RESTORE, world.backup.zip, "Restore"]
+    win = damaged.open()
+    assert win.names == ["From the backup"] and not damaged.told and not damaged.answers
+    assert win.restore_outcome is None  # main() sets it
+    offer, sure = damaged.shown
+    assert "damaged" in offer and str(config.db_path()) in offer and "photos are not affected" in offer
+    assert backup.inspect(world.backup.zip).date_text in sure and "4 photos" in sure and "1 person" in sure
+    assert "before-restore-" in sure and "restarts" not in sure
+    assert damaged.primary == [[RESTORE], ["Restore"]]
+    kept, = damaged.data.glob("before-restore-*")
+    assert (kept / "library.db").read_bytes() == damaged.bad and (kept / "undo" / "3" / "5.jpg").exists()
+    assert not (damaged.data / backup.MARKER).exists() and not (damaged.data / backup.STAGED).exists()
+
+
+def test_the_window_hears_of_a_restore_at_the_start(world, damaged, started, monkeypatch):
+    damaged.answers = [RESTORE, world.backup.zip, "Restore"]
+    wins = []
+    monkeypatch.setattr(damaged.app, "_open_window", lambda: wins.append(REAL_OPEN()) or wins[0])
+    from PySide6 import QtWidgets
+
+    monkeypatch.setattr(QtWidgets.QApplication, "topLevelWidgets", staticmethod(lambda: []), raising=False)
+    code, did = started.run()
+    assert (code, did) == (0, ["exec"]) and wins[0].names == ["From the backup"]
+    assert wins[0].restore_outcome.status == "done" and "before-restore-" in wins[0].restore_outcome.message
+    lock, _ = started.app.single_instance_lock()
+    assert lock is not None
+    lock.unlock()
+
+
+def test_the_user_can_close_or_think_again(world, damaged):
+    for answers in ([CLOSE], [RESTORE, "", CLOSE], [RESTORE, world.backup.zip, "Cancel", CLOSE]):
+        damaged.answers = answers
+        assert damaged.open() is None and not damaged.answers and not damaged.told
+        assert (damaged.data / "library.db").read_bytes() == damaged.bad
+        assert not list(damaged.data.glob("before-restore-*")) and backup.finish_restore() is None
+
+
+def test_a_file_that_is_no_good_backup_is_said_and_another_can_be_chosen(world, damaged, tmp_path):
+    other, cut = tmp_path / "holiday.zip", tmp_path / "cut.zip"
+    other.write_bytes(b"no zip")
+    rewrite(world.backup.zip, lambda f: f.update({"faces/01/1.jpg": f["faces/01/1.jpg"][:-1] + b"?"}), cut)
+    damaged.answers = [RESTORE, str(other), RESTORE, str(cut), "Restore", RESTORE, world.backup.zip, "Restore"]
+    assert damaged.open().names == ["From the backup"] and not damaged.answers
+    assert len(damaged.told) == 2
+    assert "isn't a RulZ" in damaged.told[0] and "backup is damaged" in damaged.told[1]
+
+
+@pytest.mark.parametrize("where", ["inspect", "stage_restore", "_prepare_library"])
+def test_whatever_goes_wrong_ends_in_a_plain_message(world, damaged, monkeypatch, where):
+    def broken(*a, **k):
+        raise RuntimeError("something nobody thought of")
+
+    monkeypatch.setattr(backup, where, broken)
+    damaged.answers = [RESTORE, world.backup.zip, *([] if where == "inspect" else ["Restore"]), CLOSE]
+    assert damaged.open() is None and not damaged.answers
+    told, = damaged.told
+    assert "something nobody thought of" in told and "wasn't changed" in told and "Traceback" not in told
+    assert (damaged.data / "library.db").read_bytes() == damaged.bad
+    assert backup.finish_restore() is None
+
+
+def test_files_that_stay_in_use_give_the_damaged_library_back(world, damaged):
+    damaged.answers = [RESTORE, world.backup.zip, "Restore", CLOSE]
+    with Power(None, fails=in_use(damaged.data, backup.STAGED, "library.db")):
+        assert damaged.open() is None
+    assert len(damaged.told) == 1 and "as it was before" in damaged.told[0]
+    assert (damaged.data / "library.db").read_bytes() == damaged.bad
+    assert (damaged.data / "undo" / "3" / "5.jpg").exists() and not list(damaged.data.glob("before-restore-*"))
+
+
+def test_nothing_opens_while_the_library_is_neither(world, damaged):
+    damaged.answers = [RESTORE, world.backup.zip, "Restore"]
+
+    def locked(op, args):
+        return op == "rename" and not (damaged.data / "library.db").exists()
+
+    with Power(None, fails=locked):
+        assert damaged.open() is None
+    assert len(damaged.built) == 0 and "Nothing is lost" in damaged.told[0] and not damaged.answers
+    assert backup.finish_restore().usable and (damaged.data / "library.db").read_bytes() == damaged.bad
+
+
+@pytest.mark.parametrize("error, code", [
+    ("database or disk is full", sqlite3.SQLITE_FULL),
+    ("attempt to write a readonly database", sqlite3.SQLITE_READONLY),
+    ("unable to open database file", sqlite3.SQLITE_CANTOPEN), ("database is locked", sqlite3.SQLITE_BUSY)])
+def test_a_drive_that_is_full_or_read_only_is_no_damaged_library(damaged, monkeypatch, error, code):
+    from rulz.ui import main_window
+
+    def fail():
+        e = sqlite3.OperationalError(error)
+        e.sqlite_errorcode = code
+        raise e
+
+    monkeypatch.setattr(main_window, "MainWindow", fail)
+    assert damaged.open() is None and len(damaged.told) == 1 and not damaged.shown
+
+
+def test_in_the_background_it_is_only_said(damaged, monkeypatch):
+    monkeypatch.setenv("RULZ_BACKGROUND", "1")
+    assert damaged.open() is None and not damaged.shown
+    assert len(damaged.told) == 1 and "photos are not affected" in damaged.told[0]
+
+
+def test_without_the_lock_no_library_is_exchanged(damaged):
+    assert damaged.app._open_window() is None and not damaged.shown and len(damaged.told) == 1
+
+
+def test_a_library_damaged_further_in_can_be_replaced_too(world, damaged):
+    """It opens, and only reading the people fails: the window that couldn't be made must let go of the file. And a
+    photo on its way to the Recycle Bin can't be waited for: this library can't be scanned any more."""
+    path = damaged.data / "library.db"
+    path.write_bytes(damaged.good)
+    c = sqlite3.connect(str(path), isolation_level=None)
+    away = damaged.data.parent / "drive that is away"
+    c.execute("INSERT INTO recycle_guards(guard_path, original_path) VALUES(?,?)",
+              (str(away / ".rulz-guard-2.jpg"), str(away / "b.jpg")))
+    page = c.execute("SELECT rootpage FROM sqlite_master WHERE name='people'").fetchone()[0]
+    size = c.execute("PRAGMA page_size").fetchone()[0]
+    c.close()
+    with open(path, "r+b") as f:
+        f.seek((page - 1) * size)
+        f.write(b"\xaa" * size)
+    was = path.read_bytes()
+    damaged.answers = [RESTORE, world.backup.zip, "Restore"]
+    win = damaged.open()
+    assert win.names == ["From the backup"] and not damaged.told
+    kept, = damaged.data.glob("before-restore-*")
+    assert (kept / "library.db").read_bytes()[(page - 1) * size:page * size] == b"\xaa" * size and len(was)
+    with pytest.raises(sqlite3.ProgrammingError):
+        damaged.built[0].db.one("SELECT 1")
+
+
+def test_the_whole_app_with_a_damaged_library(world, here, tmp_path):
+    """The real windows, in a process of its own: nothing closes early, and the restored library opens."""
+    (here / "rulz.lock").unlink()
+    (here / "library.db").write_bytes(b"this is not a library " * 900)
+    env = {**os.environ, "RULZ_THEME": "dark", "QT_QPA_PLATFORM": "offscreen",
+           "PYTHONPATH": os.path.dirname(os.path.dirname(os.path.abspath(__file__)))}
+    got = subprocess.run([sys.executable, "-c", WHOLE_APP, world.backup.zip], env=env, capture_output=True, text=True,
+                         timeout=25)
+    assert got.returncode == 0, got.stderr[-3000:]
+    assert got.stdout.split("\n")[:4] == [
+        "Your library is damaged > Restore from backup\u2026", "Restore this backup? > Restore",
+        "window: From the backup, done", "closed 0"], got.stdout + got.stderr[-3000:]
+
+
+WHOLE_APP = """
+import sys
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QPushButton
+sys.stdout.reconfigure(encoding="utf-8")
+from rulz import app
+from rulz.ui import dialogs, main_window
+
+app._tell = lambda title, text: print("told:", text, flush=True)
+QFileDialog.getOpenFileName = staticmethod(lambda *a, **k: (sys.argv[1], ""))
+wanted = ["Restore from backup\u2026", "Restore"]
+real_exec = QDialog.exec
+
+def run(dlg):
+    def press():
+        text = wanted.pop(0)
+        print(dlg.windowTitle(), ">", text, flush=True)
+        next(b for b in dlg.findChildren(QPushButton) if b.text() == text).click()
+    QTimer.singleShot(50, press)
+    return dlg.exec() == QDialog.Accepted
+
+dialogs.run = run
+join = app._run_with_note
+
+def slow(a, work, name, text):  # long enough for the note to show, and to be the last window that closes
+    import time
+    join(a, lambda: (time.sleep(1.2), work()), name, text)
+
+app._run_with_note = slow
+
+def start_up(self, had_folders):
+    names = ", ".join(p.name for p in self.db.named_people())
+    print(f"window: {names}, {self.restore_outcome.status}", flush=True)
+    self.close()
+
+main_window.MainWindow._start_up = start_up
+argv, sys.argv = sys.argv, sys.argv[:]
+code = app.main()
+print("closed", code, flush=True)
+sys.exit(code)
+"""

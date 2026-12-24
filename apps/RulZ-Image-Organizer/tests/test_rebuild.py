@@ -364,3 +364,45 @@ def test_after_a_restore_everything_is_made_again(lib, tmp_path):
     assert rebuild.rebuild_files(db, quiet, never) == 8
     assert pictures() == was and not rebuild.needed(db)
     db.close()
+
+
+# ---- a drive that is full in the middle of a picture -----------------------------------------------------------------
+def _noise():
+    return Image.fromarray(np.random.default_rng(3).integers(0, 256, (900, 1200, 3), np.uint8))
+
+
+SAVES = {"thumbnail": lambda dest: imaging.save_thumbnail(_noise(), dest),
+         "face": lambda dest: imaging.save_face_crop(_noise(), (.2, .2, .5, .5), dest)}
+
+
+@pytest.mark.parametrize("what", SAVES)
+def test_a_picture_cut_short_is_never_taken_for_a_finished_one(tmp_path, monkeypatch, what):
+    """Pillow writes to a file by itself, and doesn't always say that not all of it went there."""
+    SAVES[what](tmp_path / "whole.jpg")
+    real = Image.Image.save
+
+    def save(self, fp, *a, **k):
+        real(self, fp, *a, **k)
+        if isinstance(fp, (str, os.PathLike)):  # straight to the disk: the end is missing, and nobody says so
+            os.truncate(fp, os.path.getsize(fp) // 2)
+
+    monkeypatch.setattr(Image.Image, "save", save)
+    rebuild._write(tmp_path / "a.jpg", SAVES[what])
+    assert (tmp_path / "a.jpg").read_bytes() == (tmp_path / "whole.jpg").read_bytes()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs a limit for the size of files")
+@pytest.mark.parametrize("what", SAVES)
+def test_a_write_that_really_fails_leaves_the_picture_missing(tmp_path, what):
+    import resource
+
+    was = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (4096, was[1]))
+    try:
+        with pytest.raises((rebuild._Later, rebuild._Full)):
+            rebuild._write(tmp_path / "a.jpg", SAVES[what])
+        with pytest.raises(OSError):  # as the scan saves it
+            SAVES[what](tmp_path / "b.jpg")
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, was)
+    assert os.listdir(tmp_path) == []

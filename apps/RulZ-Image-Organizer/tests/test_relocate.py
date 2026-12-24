@@ -4,6 +4,7 @@ import shutil
 import sqlite3
 import unicodedata
 
+import numpy as np
 import pytest
 from PIL import Image
 
@@ -176,17 +177,108 @@ def test_a_photo_that_is_under_another_name_there_is_found_by_the_scan(lib, db, 
     assert lib.paths()[c_id] == str(new / "renamed.jpg") and scanner.held_folders(db) == [] and not lib.deleted
 
 
-def test_an_edited_photo_is_not_counted_and_keeps_its_faces(lib, db, tmp_path):
-    a = lib.id("a.jpg")
+def _noise(path, seed, brighter=0, date=OLD_DATE):
+    img = Image.fromarray(np.random.default_rng(seed).integers(20, 220, (6, 8, 3), dtype=np.uint8))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    img.resize((320, 240), Image.Resampling.BICUBIC).point(lambda v: min(255, v + brighter)).save(path)
+    os.utime(path, (date, date))
+
+
+@pytest.mark.parametrize("edited", [True, False])
+def test_a_file_of_another_size_is_the_photo_only_when_it_is_an_edit(db, tmp_path, edited):
+    old, new = tmp_path / "old", tmp_path / "new"
+    for i in range(4):
+        _noise(old / f"{i}.jpg", i)
+    lib = Library(db, old, [])
+    scanner.full_scan(db, NoFaces(), _quiet, lambda: None, _never)
+    scanner.process_pending(db, _quiet, lambda: None, _never, NoFaces)
+    a = lib.id("0.jpg")
     _tagged_face(db, a, db.create_person("Mom"))
-    new = tmp_path / "new"
-    lib.root.rename(new)
-    write(new / "a.jpg", b"an edited, longer photo", NEW_DATE)
+    old.rename(new)
+    _noise(new / "0.jpg", 0 if edited else 50, brighter=12, date=NEW_DATE)
     c = lib.check(new)
-    assert c.found == 3 and c.missing == ["a.jpg"]
+    assert c.found == 3 and c.missing == ["0.jpg"]
     relocate.relocate(db, c)
-    assert scanner.held_folders(db) == []  # there is a file: nothing is lost
-    assert lib.scan() == 1 and db.one("SELECT COUNT(*) FROM faces WHERE photo_id=?", (a,))[0] == 1
+    assert scanner.held_folders(db)[0].ids == {a}
+    assert not os.path.exists(lib.paths()[a])  # until the scan looked at the picture it is on nothing
+    assert lib.scan() == 1 and not lib.deleted
+    assert db.one("SELECT COUNT(*) FROM faces WHERE photo_id=?", (a,))[0] == 1
+    if edited:
+        assert lib.paths()[a] == str(new / "0.jpg") and scanner.held_folders(db) == [] and len(lib.paths()) == 4
+    else:
+        assert not os.path.exists(lib.paths()[a]) and scanner.held_folders(db)[0].ids == {a}
+        assert len(lib.paths()) == 5
+
+
+def _shows(lib):
+    return {i: open(p, "rb").read() if os.path.isfile(p) else None for i, p in lib.paths().items()}
+
+
+def test_half_of_the_names_are_other_photos(db, tmp_path):
+    lib = Library(db, tmp_path / "old", [f"{i:02d}.jpg" for i in range(20)])
+    was, new = _shows(lib), tmp_path / "new"
+    db.set_favorite([lib.id("15.jpg")])
+    lib.root.rename(new)
+    for i in range(10, 20):
+        write(new / f"{i:02d}.jpg", b"an unrelated picture of a car %d" % i)
+    assert lib.go(new) == 10
+    for n in (20, 30, 30):
+        assert len(lib.paths()) == n and scanner.held_folders(db)[0].missing == 10
+        assert all(_shows(lib)[i] in (None, was[i]) for i in was)
+        lib.scan()
+    assert not lib.deleted and db.favorite_ids() <= was.keys() and db.favorite_ids()
+
+
+@pytest.mark.parametrize("others, ok", [(5, True), (6, False), (50, False)])
+def test_the_content_has_to_be_the_same_nearly_everywhere(db, tmp_path, others, ok):
+    """The same names and sizes, but some of the files are other photos."""
+    lib = Library(db, tmp_path / "old", [f"{i:03d}.jpg" for i in range(100)])
+    was, new = _shows(lib), tmp_path / "new"
+    lib.root.rename(new)
+    for i in range(others):
+        write(new / f"{i * 2:03d}.jpg", b"PHOTO %03d.jpg" % (i * 2))
+    if not ok:
+        refused(lib, new, "other photos")
+        return
+    c = lib.check(new)
+    assert (c.problem, c.found, c.missing) == (None, 95, [f"{i * 2:03d}.jpg" for i in range(5)])
+    assert relocate.relocate(db, c) == 95
+    for _ in range(2):
+        assert scanner.held_folders(db)[0].missing == 5
+        assert all(_shows(lib)[i] in (None, was[i]) for i in was)
+        lib.scan()
+    assert not lib.deleted and len(lib.paths()) == 105
+
+
+def test_one_difference_in_the_sample_has_all_of_them_compared(db, tmp_path):
+    lib = Library(db, tmp_path / "old", [f"{i:03d}.jpg" for i in range(400)])
+    was, new = _shows(lib), tmp_path / "new"
+    lib.root.rename(new)
+    for i in (0, 1, 201, 399):  # only the even ones are in the sample
+        write(new / f"{i:03d}.jpg", b"PHOTO %03d.jpg" % i)
+    assert lib.go(new) == 396
+    lib.scan()
+    assert all(_shows(lib)[i] in (None, was[i]) for i in was) and scanner.held_folders(db)[0].missing == 4
+
+
+def test_kept_photos_whose_names_were_taken_are_found_at_the_new_place(db, tmp_path):
+    """Another camera card was copied over the emptied folder; then the user points at the drive that has the photos."""
+    lib = Library(db, tmp_path / "old", [f"{i}.jpg" for i in range(12)])
+    was, new = _shows(lib), tmp_path / "new"
+    lib.root.rename(new)
+    lib.root.mkdir()
+    lib.scan()
+    for i in range(12):
+        write(lib.root / f"{i}.jpg", b"card two %d" % i)
+    lib.scan()
+    assert len(lib.paths()) == 24 and scanner.held_folders(db)[0].missing == 12
+    cards = lib.paths().keys() - was.keys()
+    assert lib.go(new) == 12
+    shows = _shows(lib)
+    assert {i: shows[i] for i in was} == was and {shows[i] for i in cards} == {None}
+    assert scanner.held_folders(db)[0].ids == cards
+    lib.scan()
+    assert not lib.deleted and scanner.held_folders(db)[0].ids == cards
 
 
 def test_what_was_held_before_is_settled_by_the_move(db, tmp_path):

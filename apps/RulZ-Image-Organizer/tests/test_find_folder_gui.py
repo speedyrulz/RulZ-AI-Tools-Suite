@@ -43,6 +43,28 @@ def _found(window):
     window.library.find_btn.click()
 
 
+def test_the_duplicates_page_forgets_what_names_the_old_places(qapp, window):
+    page = window.duplicates
+    page.found, page._searching, page.dirty = duplicates.Found([], [], 0), True, False
+    stop = page._stop
+    page.forget()
+    assert stop.is_set() and page.found is None and not page._searching and page.dirty
+    assert not any(v.groups for v in page.views) and page.bar.isHidden()
+
+
+def test_the_safety_backup_tells_prune_which_one_is_new(qapp, window, asked, tmp_path, data_dir, monkeypatch):
+    folder = _library(qapp, window, tmp_path)
+    _pick(monkeypatch, _move(tmp_path, folder))
+    calls = []
+    monkeypatch.setattr(backup, "prune", lambda *a, **k: calls.append(k) or [])
+    asked.answers = ["Use this folder"]
+    _found(window)
+    _settle(qapp, window)
+    name, = _safety(data_dir)
+    kwargs, = calls
+    assert kwargs["prefix"] == worker.SAFETY_PREFIX and os.path.basename(kwargs["new"]) == name
+
+
 def test_the_button_needs_a_folder_to_be_selected(qapp, window, asked, tmp_path):
     _library(qapp, window, tmp_path, n=3)
     window.navigate(window.LIBRARY)

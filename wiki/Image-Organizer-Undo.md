@@ -28,6 +28,8 @@ A text box you are typing in keeps Ctrl+Z for its own text.
 - **Find folder...** is not undone either, but it keeps the list: earlier changes can still be undone after it.
 - **Apply and regroup**, removing a folder, removing duplicates, moving photos to the Recycle Bin and updating RulZ clear the list, because older changes can no longer be undone safely after them. Undo waits while they run.
 
+**Every update of RulZ clears the undo list.**
+
 ## Undo never overwrites newer changes
 
 Before undoing anything, RulZ checks that nothing changed since. If a scan re-analyzed those photos, a photo file was replaced, a face was grouped into a person you made, or a photo or face was removed, it says so and undoes nothing. That change and the ones before it are then taken off the list. Nothing is ever partly undone.
