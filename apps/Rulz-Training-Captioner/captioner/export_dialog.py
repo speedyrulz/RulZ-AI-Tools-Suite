@@ -325,7 +325,8 @@ class ExportDialog(QDialog):
         why = TRIGGER_WHY.get(why, "") if plan.files else ""
         self.trigger_note.setText(why)
         self.trigger_note.setVisible(bool(why))
-        return export.drop_trigger(plan, trigger) if self.trigger_box.isChecked() else plan
+        self._left_out = trigger if self.trigger_box.isChecked() else ""
+        return export.drop_trigger(plan, trigger) if self._left_out else plan
 
     def _trigger_toggled(self, on):
         self._want_trigger = on
@@ -428,8 +429,13 @@ class ExportDialog(QDialog):
         if self._running():
             return
         if self.fresh:  # captions changed since the dialog was opened are exported as they are now
+            shown = self._left_out
             self.set_items(self.fresh())
             self._busy_at_open = self._live_state()[0]
+            if self._left_out != shown and not self._error():  # what the box said is not what would be written now
+                self.error.setText("The trigger word changed since this was shown. Check its box above, then press "
+                                   "Export again.")
+                return
         if self._error():
             return
         parent, name = self.parent_dir(), self.dataset_name()

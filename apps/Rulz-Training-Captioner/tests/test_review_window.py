@@ -421,3 +421,14 @@ def _delete_windows():
             w.close()
             w.deleteLater()
     QApplication.processEvents()
+
+
+def test_zoom_keys_work_from_the_caption_boxes(tmp_path, monkeypatch):
+    w = opened(three(tmp_path))
+    seen = []
+    monkeypatch.setattr(w.view, "zoom_key", lambda e: seen.append(e.key()) or True)
+    for box in (w.now, w.before):
+        key(w, Qt.Key_Plus, Qt.ControlModifier, box)
+        key(w, Qt.Key_0, Qt.ControlModifier, box)
+    assert [k for k in seen if k != Qt.Key_Control] == [Qt.Key_Plus, Qt.Key_0] * 2
+    w.close()
