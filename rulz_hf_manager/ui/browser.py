@@ -23,7 +23,7 @@ from nicegui.elements import markdown as nicegui_markdown
 
 from .. import alerts, config, hub, space, transfers, vast
 from ..jobs import Job, manager
-from ..platform_utils import disk_room, to_local_path
+from ..platform_utils import disk_room, to_local_path, typed_local_path as _typed_local_path
 from .common import (SIZE_FORMAT_JS, KeySelectTable, OnceGuard, await_dialog, browse_url, commit_fields, confirm,
                      delete_when_hidden, discard_dialog, fmt_ago, fmt_date, frame, name_error, notify_error, notify_ok,
                      prompt, public_warning, repo_privacy, run_job, start_early)
@@ -142,6 +142,14 @@ app.timer(30 * 60, _sweep_while_running, immediate=False)
 app.on_shutdown(_cleanup_temp_downloads)
 
 
+# A previewed README is somebody else's HTML. NiceGUI's sanitizer (DOMPurify) takes the scripts out, but left a <style>
+# that restyled the app and a <form> that sent what was typed to another site; and an element could cover the whole
+# window, also with Quasar's own classes. "contain" keeps everything inside the preview, whatever its position.
+README_GUARD = '''<style>.rz-readme { contain: paint; overflow-x: auto; }</style>
+<script type="module">
+import DOMPurify from 'dompurify';
+DOMPurify.setConfig({FORBID_TAGS: ['style', 'form']});
+</script>'''
 MARKDOWN_EXTRAS = ['fenced-code-blocks', 'tables']
 
 
@@ -202,24 +210,6 @@ def is_text_file(name: str) -> bool:
 
 
 # ---------------------------------------------------------------- upload safety (decisions the page closure calls)
-
-_DRIVE_RELATIVE = re.compile(r'^[A-Za-z]:(?![\\/])')  # "C:" or "C:foo": relative to that drive's current folder
-
-
-def _typed_local_path(text: str) -> str:
-    """The typed folder as a full path, cleaned and converted but not normalised (".." still in it). Raises
-    ValueError for an empty box or a path that is not a full one. Does not check that the folder exists."""
-    cleaned = (text or '').strip().strip('"').strip("'").strip()
-    if not cleaned:  # also a quoted blank (" ")
-        raise ValueError('Choose a local folder first.')
-    # Checked before to_local_path: under WSL it turns "C:" into /mnt/c and "C:foo" into /mnt/c/foo, the whole drive.
-    if _DRIVE_RELATIVE.match(cleaned):
-        raise ValueError(f'Enter the folder\'s full path, not "{cleaned}".')
-    local_dir = to_local_path(cleaned)
-    if not Path(local_dir).is_absolute():
-        raise ValueError(f'Enter the folder\'s full path, not "{local_dir}".')
-    return local_dir
-
 
 def _full_local_path(text: str) -> str:
     """The typed folder as a full, normalised path ("." and ".." collapsed the way the system reads them, see
@@ -377,6 +367,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
     def current_url(folder: str | None = None) -> str:
         return browse_url(kind, repo_id, state['folder'] if folder is None else folder, fs.revision)
 
+    ui.add_head_html(README_GUARD)
     with frame('browse', repo=(kind, repo_id)) as look:
         new = look.new
         if new:  # the new look: the way back to My Hub above the page's header
@@ -1652,6 +1643,23 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         if dk == kind and target == repo_id:
             notify_error('Use "Copy" (not "Copy to...") to copy inside the same repo.')
             return
+        n = ui.notification('Checking the destination...', spinner=True, timeout=None)
+        failed = False
+        try:
+            conflicts = await run.io_bound(hub.copy_to_conflicts, fs, sel, dk, target, folder_, drev)
+        except Exception:  # noqa: BLE001
+            conflicts, failed = [], True
+        finally:
+            n.dismiss()
+        if conflicts or failed:
+            to_bucket = dk == 'bucket'
+            warning = overwrite_check_warning(failed, to_bucket) or (
+                f'{len(conflicts)} file(s) already exist there and will be overwritten.'
+                + (' A bucket keeps no earlier version.' if to_bucket else ''))
+            if not await confirm('Overwrite files?' if conflicts else 'Copy without the check?',
+                                 f'To: {target} / {folder_.strip("/") or "(root)"}', ok_label='Copy',
+                                 ok_color='warning', items=conflicts or None, warning=warning):
+                return
         title, need_bytes, volume = f'Copy {len(sel)} item(s) to {target}', 0, ''
         if is_bucket and dk != 'bucket':  # through the temp folder on this computer
             go_on, need_bytes, volume = await check_room(page_client, title, Path(tempfile.gettempdir()),
@@ -1808,7 +1816,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             body.clear()
             with body:
                 if render_markdown:
-                    with ui.column().classes('w-full p-6 max-w-[900px] mx-auto'):
+                    with ui.column().classes('w-full p-6 max-w-[900px] mx-auto rz-readme'):
                         ui.markdown(markdown_text, extras=MARKDOWN_EXTRAS)
                 else:
                     if lang == 'Markdown':
