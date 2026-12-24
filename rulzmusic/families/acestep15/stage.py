@@ -26,6 +26,7 @@ from ...core.names import unique_names
 from ...core.stage import CacheField, Stage
 from ...core.window import Window
 from ...prep.textlength import warn_if_cut
+from ...runsettings import MIN_KEPT_SECONDS
 from . import finetune as ace_finetune
 from .settings import (  # noqa: F401 - also read from here
     custom_caption, DEFAULT_TARGETS, AUDIO_SOURCES, VARIANTS, TRAIN_VARIANTS, ADAPTERS, BASE_PRECISIONS, SAMPLE_RATE,
@@ -115,6 +116,24 @@ def load_audio_stereo(path: str | Path, sample_rate: int = SAMPLE_RATE, max_seco
     if wave.shape[0] == 1:
         wave = wave.repeat(2, 1)
     return wave if limit is None else wave[:, :limit]
+
+
+def load_item_audio(item: dict, sample_rate: int, max_seconds: float | None = None) -> torch.Tensor:
+    """A dataset item's audio (load_audio_stereo of its "audio_path"), cut to its "trim" ([start, end or None] in
+    seconds) when it has one: `max_seconds` then counts from the start of the trimmed part. A ValueError naming the
+    song when the trim leaves too little of the file (it may have been replaced by a shorter one)."""
+    if not item.get("trim"):
+        return load_audio_stereo(item["audio_path"], sample_rate, max_seconds)
+    start, end = item["trim"]
+    stops = [t for t in (end, None if max_seconds is None else start + max_seconds) if t is not None]
+    wave = load_audio_stereo(item["audio_path"], sample_rate, min(stops) if stops else None)
+    wave = wave[:, round(start * sample_rate):]
+    least = MIN_KEPT_SECONDS if max_seconds is None else min(MIN_KEPT_SECONDS, max_seconds)
+    if wave.shape[1] < (least - 0.05) * sample_rate:
+        song = item.get("song_name") or Path(str(item["audio_path"])).name
+        raise ValueError(f"The trim of {song} leaves only {wave.shape[1] / sample_rate:.1f} s of audio (at least "
+                         f"{MIN_KEPT_SECONDS:g} s is needed): change it on the Dataset page.")
+    return wave
 
 
 def mono_entry_current(entry: dict, item: dict) -> bool:
@@ -332,7 +351,7 @@ class AceStepAcousticStage(Stage):
 
     def build_cache(self, item: dict) -> dict[str, Any]:
         """Encode one item: {"audio_path" or "waveform" [C, S] at 48 kHz, "caption", "lyrics", "bpm", "keyscale",
-        "timesignature", "duration", "custom_tag", optional "timing"}. Returns the cached tensors and "song_length" in
+        "timesignature", "duration", "custom_tag", optional "timing" and "trim"}. Returns the cached tensors and "song_length" in
         frames. With section crops and the item's lyric "timing", also one condition per section window
         ("segment_starts" in frames, "segment_states", "segment_masks", "segment_lyrics"; see make_example)."""
         s = self.settings
@@ -340,7 +359,7 @@ class AceStepAcousticStage(Stage):
         dtype = torch_dtype(s.model_dtype)
         wave = item.get("waveform")
         if wave is None:
-            wave = load_audio_stereo(item["audio_path"], SAMPLE_RATE, s.cache_max_seconds)
+            wave = load_item_audio(item, SAMPLE_RATE, s.cache_max_seconds)
         wave = wave.float()
         if wave.ndim == 1:
             wave = wave.unsqueeze(0)

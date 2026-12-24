@@ -217,23 +217,18 @@ def sa3_workflow(variant: str, lora_name: str, caption: str, *, seconds: float =
 
 
 def _first_prompt(cfg: Any) -> dict[str, Any]:
-    """The prompt a workflow starts with: the run's first sample prompt, else the first training song (held-out
-    songs skipped): its caption as training sees it (with the custom tag), lyrics, BPM, key and time signature.
+    """The prompt a workflow starts with: the run's first sample prompt, else the first training song (excluded and
+    held-out songs skipped): its caption as training sees it (with the custom tag), lyrics, BPM, key and time signature.
     Never raises: an empty prompt is the fallback."""
-    from .runsettings import read_sidecars, scan_dataset
+    from .runsettings import read_sidecars, run_songs
 
     out: dict[str, Any] = {"caption": "", "lyrics": "", "bpm": None, "keyscale": None, "timesignature": None,
                            "language": "en"}
     model = dict(getattr(cfg, "model", None) or {})
     try:
         root = Path(cfg.dataset)
-        files = scan_dataset(root)
-        held: set[str] = set()
-        if getattr(cfg, "probes", None) is not None:
-            from .probes import held_out_songs
-
-            held = set(held_out_songs(cfg.dataset, (cfg.probes or {}).get("held_out")))
-        files = [f for f in files if f.relative_to(root).as_posix() not in held] or files
+        songs = run_songs(cfg)
+        files = songs.training or [root / rel for rel in songs.held_out]
         side = read_sidecars(files[0]) if files else {}
     except Exception:  # noqa: BLE001 (the dataset may not be on this machine: a run downloaded from vast.ai)
         side = {}

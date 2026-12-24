@@ -550,8 +550,8 @@ _NOT_COMPARED = ("model.license_accepted", "finetune.resume", "probes.held_out")
 def form_from_config(cfg: dict[str, Any], hf_cache_dir: str = "") -> tuple[dict[str, Any], list[str]]:
     """The reverse of `to_config`: a whole form with this run config's settings, and a sentence for every setting of
     it that the form does not carry. The name, dataset and output folder are not set here. Nothing that continues an
-    earlier run (`resume_from`, a fine-tune's delta, fixed held-out songs), no rights statement and no licence
-    acceptance is carried. ValueError when the config is not one this version can read."""
+    earlier run (`resume_from`, a fine-tune's delta, fixed held-out, excluded or trimmed songs), no rights statement and
+    no licence acceptance is carried. ValueError when the config is not one this version can read."""
     family = str(cfg.get("family") or "")
     if family not in FAMILIES:
         raise ValueError(f"unknown family {family!r}; expected one of {', '.join(FAMILIES)}")
@@ -592,6 +592,8 @@ def form_from_config(cfg: dict[str, Any], hf_cache_dir: str = "") -> tuple[dict[
                      "you want it.")
     if probes is not None and probes["held_out"] is not None:
         notes.append("Its fixed list of held-out songs is not loaded: the dataset's own held-out choice applies.")
+    if cfg.get("exclude") or cfg.get("trim"):
+        notes.append("Its fixed list of excluded and trimmed songs is not loaded: what the Dataset page says now applies.")
     if cfg.get("rights") is not None:
         notes.append("Its rights statement is not loaded: the trainer reads the rights from the dataset folder.")
     for section, was in had.items():

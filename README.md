@@ -158,6 +158,34 @@ last one back.
 The old texts are kept in `.rulz_prep/.bulk_undo.json` in the dataset folder. Regular expressions and rewriting by a model
 are not included.
 
+### Exclude and trim songs
+
+Leave a song out, or use only a part of it, without touching the files.
+
+- **Exclude:** the tick in a song's row, at a pair under **Possible duplicates** and at a song in the **Health check**.
+  An excluded song is not encoded, trained on, held out or used for prompts, and the counts leave it out. The last song
+  that is left cannot be excluded.
+- **Trim:** open a song and give a start and an end, in seconds (83.5) or minutes and seconds (1:23.5). An empty field
+  keeps that end. **Fill from silence** fills them from the silence at the start and the end of the song, and **Trim
+  silence** in the Health check does the same in one click for a song with a long silence; what your own trim already cuts
+  stays cut. At least 5 s must be left.
+- **Lyrics are not cut.** The page says so when a trimmed song has lyrics: take out the lines sung in the part you cut.
+  Lyric timings move along with the start.
+- Both are saved in `.rulz_dataset.json` in the dataset folder and apply to every run that starts after that, also one that
+  waits in the run queue or goes on from an earlier run (**Continue**). A race fixes its lists when it starts, so all its
+  runs use the same songs.
+- Only a song whose trim changed is encoded again. All other songs keep their cache.
+- **On vast.ai** the lists travel in the run's settings. An instance with an app version before 0.29.0 cannot read them: the
+  send or the queue says so before anything is uploaded, as soon as the version is known. The audio of an excluded song
+  still goes up with the folder. On the command line, `rulz_fleet.py queue add --push FOLDER` puts the lists in too;
+  `rulz_remote.py start --config` sends a config as it is, so write `exclude` and `trim` into it yourself.
+- A run's `status.json` records what it left out and trimmed, and the run report lists the songs by that, not by the ticks
+  of today.
+
+Prepare, Bulk edit and the Health check still look at every song and at whole files, and the style and memorization scores
+compare with the whole file of a trimmed song. Cutting out a middle part, weights for songs and trimming by dragging are not
+included.
+
 ### Health check
 
 The **Health check** card on the Dataset page (or `python -m rulzmusic.prep.health <folder>`) looks for songs that
@@ -252,7 +280,8 @@ checkpoint. It always makes a new run folder (`my-style` becomes `my-style-2`) a
 - **After a crash** it goes on from the last saved checkpoint; the steps after that are trained again.
 - **The songs are read as they are now.** The new run keeps the held-out songs of the old one. If your Held out ticks
   would now put one of them into training, the dialog says so and does not start. Songs you ticked since then are held
-  out too.
+  out too. [Excluded and trimmed songs](#exclude-and-trim-songs) are also taken as they are now, except for a run of a race,
+  which keeps its fixed lists.
 - **A full fine-tune** has no checkpoints, so it trains on from its saved delta file: you give the steps to add, and it
   starts a new schedule with a fresh optimizer (not an exact resume).
 - A run of a race can be continued by itself; the race is not extended. Runs trained on vast.ai cannot be continued
@@ -569,8 +598,8 @@ then be the one on the account.
   that rents on vast.ai (`%APPDATA%\RulZ AI Tools Suite\vast-machines.json`).
 - **Send to vast.ai** (Train page, or the wizard's vast.ai switch) sends one run to an instance: one you pick or a new
   rental. The dialog shows what goes up (the dataset, with its stems in `.rulz_stems/`; the encode cache stays here),
-  which settings change for the instance (paths become instance paths; the rights note and the held-out songs are
-  pinned so they stay as on this PC), what happens after the run (stop the instance, destroy it, or leave it running)
+  which settings change for the instance (paths become instance paths; the rights note and the excluded, trimmed
+  and held-out songs are pinned so they stay as on this PC), what happens after the run (stop the instance, destroy it, or leave it running)
   and what it costs. An optional safety stop on the instance itself stops it after a number of idle minutes in case
   this PC is off. After-run stop or destroy waits until every result is downloaded.
 - **A machine this PC never reaches stops itself** (0.23.0). A machine rented with stop or destroy carries a timer in
@@ -749,6 +778,9 @@ behaviour.
 
 ## What has been checked
 
+- 0.29.0 adds [Exclude and trim songs](#exclude-and-trim-songs), checked with tests on the CPU only (short generated audio,
+  tiny stand-in models for all four families, a stand-in for vast.ai), not yet on Windows, on a GPU, on a real dataset or
+  with a real training.
 - 0.28.0 adds [bulk caption editing and the trigger word](#bulk-edit-and-trigger-word), checked with tests on the CPU and
   tried on four test songs in a browser on Linux. It has not been tried on Windows, on a real dataset or with a real training yet.
 - 0.27.0 adds [Reuse settings](#reuse-settings), checked with tests on the CPU only, not yet on a GPU or on Windows.

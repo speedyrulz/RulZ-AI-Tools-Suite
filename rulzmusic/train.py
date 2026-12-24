@@ -21,10 +21,12 @@ The config (YAML):
     probes: {seeds: [42, 7, 1234, 99], held_out: null, neutral: "...", scores: [clap, memorization, lyrics,
              aesthetics], device: auto}       # optional: probe sets and scores (needs samples; see rulzmusic.probes)
     rights: {source: own, note: ""}       # own | licensed | public-domain | other; written into the exports
+    exclude: [sub/demo.wav]               # songs this run leaves out
+    trim: {live.wav: [4.5, 180]}          # the part of a song that is used, in seconds (null: to its end)
 
 Without a `samples` section no audio is rendered. Without a `probes` section the sample sets are the plain ones
 (no held-out songs, no scores). Without `rights` the dataset's `.rulz_dataset.json` is read, then
-"unknown" is recorded.
+"unknown" is recorded. `exclude` and `trim` also come from that file when the config does not have them.
 
 Hidden files and folders (a name starting with ".") never train, as in RulZ AI Trainer.
 
@@ -63,7 +65,7 @@ from .runsettings import (  # noqa: F401 - also read from here
     AUDIO_EXTS, META_KEYS, scan_dataset, _read_text, read_sidecars, RIGHTS_SOURCES, RIGHTS_DATASET_FILE,
     SampleSettings, check_rights, RunConfig, check_finetune_config, check_resume, loop_settings, FILE_KEYS,
     FAMILY_LOOP_DEFAULTS, check_loop_for_family, _cache_name, _item_key, is_cache_name,
-    resolve_rights)
+    resolve_rights, run_songs, song_edits, trim_item)
 from .status import StatusWriter, by_step, rel_path, stop_requested
 
 log = logging.getLogger("rulzmusic")
@@ -92,15 +94,9 @@ def _audio_source(cfg: RunConfig, stage: Any = None, family: Any = None) -> str:
 
 def default_sample_prompts(cfg: RunConfig, stage, held_out: list[str] | None = None) -> list[dict]:
     """"in_style" (the first dataset item's caption and lyrics) and "instrumental" (its caption, no lyrics). With
-    probes on, the first *training* song: the held-out songs (`held_out`, else resolved here) are skipped."""
-    files = scan_dataset(cfg.dataset)
-    if cfg.probes is not None:
-        from .probes import held_out_songs
-
-        held = set(held_out if held_out is not None
-                   else held_out_songs(cfg.dataset, (cfg.probes or {}).get("held_out")))
-        root = Path(cfg.dataset)
-        files = [f for f in files if f.relative_to(root).as_posix() not in held]
+    probes on, the first *training* song: the held-out songs (`held_out`, else resolved here) are skipped. An excluded
+    song is always skipped."""
+    files = run_songs(cfg, held_out).training
     first = read_sidecars(files[0]) if files else {}
     caption_of = getattr(stage, "sample_caption", None)  # the stage may apply the item's custom tag
     caption = caption_of(first) if callable(caption_of) else first.get("caption", "")
@@ -119,25 +115,21 @@ class StopRequested(Exception):
 def encode_dataset(cfg: RunConfig, family, stage, progress: Callable[[int, int], None] | None = None,
                    should_stop: Callable[[], bool] | None = None, held_out: list[str] | None = None,
                    on_encoded: Callable[[float], None] | None = None) -> list[dict]:
-    """Encode every audio file into the cache folder (reusing valid entries) and return the cached items.
+    """Encode every training song into the cache folder (reusing valid entries) and return the cached items.
     `progress(done, total)` is called before the first file and after each one. `should_stop()` is asked before each
     file; when it returns True the encoders are released and StopRequested is raised (the entries written so far
-    stay in the cache). With probes on, the held-out songs (`held_out`, else resolved here) are not encoded, and a
-    folder with no training song left is refused. `on_encoded(seconds)` is called for each song that was really encoded."""
+    stay in the cache). With probes on, the held-out songs (`held_out`, else resolved here) are not encoded;
+    excluded songs never are, and a folder with no training song left is refused. `on_encoded(seconds)` is called for
+    each song that was really encoded."""
     dataset = Path(cfg.dataset)
-    files = scan_dataset(dataset)
-    if not files:
+    if not scan_dataset(dataset):
         raise ValueError(f"no audio files ({', '.join(AUDIO_EXTS)}) in {dataset}")
     instrumental = _audio_source(cfg, stage, family) == "instrumental"
-    held: set[str] = set()
-    if cfg.probes is not None:
-        from .probes import held_out_songs
-
-        held = set(held_out if held_out is not None else held_out_songs(dataset, (cfg.probes or {}).get("held_out")))
-    training = [f for f in files if f.relative_to(dataset).as_posix() not in held]
-    if not training:
-        raise ValueError("no training song is left: every song is held out (change probes.held_out or the "
-                         "Held out ticks on the Dataset page)")
+    songs = run_songs(cfg, held_out)
+    songs.check()
+    training = songs.training
+    if songs.excluded or songs.trim:
+        log.info("%d song(s) excluded, %d trimmed", len(songs.excluded), len(songs.trim))
     if instrumental:
         from .prep.stems import stem_path, stems_current
 
@@ -150,8 +142,7 @@ def encode_dataset(cfg: RunConfig, family, stage, progress: Callable[[int, int],
                 f"{len(missing)} of {len(training)} song(s) have no current instrumental stem ({shown}{more}): "
                 "run Prepare with Stems first"
             )
-        no_stem = [audio.relative_to(dataset).as_posix() for audio in files
-                   if audio not in training and not stems_current(dataset, audio)]
+        no_stem = [rel for rel in songs.held_out if not stems_current(dataset, dataset / rel)]
         if no_stem:
             log.warning("held-out song(s) without a current instrumental stem: %s; their scores have no reference",
                         ", ".join(no_stem))
@@ -196,6 +187,7 @@ def encode_dataset(cfg: RunConfig, family, stage, progress: Callable[[int, int],
             if lines:
                 sidecars["timing"] = lines
                 timed += 1
+        trim_item(sidecars, songs.trim.get(audio.relative_to(dataset).as_posix()))
         key = _item_key(source_audio, sidecars, settings)
         if target.is_file():
             try:
@@ -307,7 +299,7 @@ def _probe_setup(cfg: RunConfig) -> tuple[Any, list[str], dict | None]:
     if cfg.resume_from is not None:
         path = probes.resume_state_path(cfg.resume_from)  # only the file inside the checkpoint being continued
         state = probes.read_state(path) if path is not None else None
-    held = probes.resume_held_out(cfg.dataset, settings.held_out, state)
+    held = probes.resume_held_out(cfg.dataset, settings.held_out, state, cfg.exclude)
     if state is None:
         return settings, held, None
     if list(state["seeds"]) != list(settings.seeds) or state.get("neutral", settings.neutral) != settings.neutral:
@@ -340,8 +332,7 @@ def _make_scorer(cfg: RunConfig, stage, family, nets: dict, settings, held_out: 
 
     source = _audio_source(cfg, stage, family)
     root = Path(cfg.dataset)
-    train_rels = [p.relative_to(root).as_posix() for p in scan_dataset(root)]
-    train_rels = [r for r in train_rels if r not in set(held_out)]
+    train_rels = [p.relative_to(root).as_posix() for p in run_songs(cfg, held_out).training]
     device = "cpu" if settings.device == "cpu" else (train_device or _training_device(nets))
     scorer = Scorer(root, settings, train_rels=train_rels, held_out=held_out, audio_source=source, device=device,
                     hf_cache_dir=(cfg.model or {}).get("hf_cache_dir"),
@@ -431,15 +422,18 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
          status: StatusWriter | None) -> dict:
     ft = check_finetune_config(cfg)  # before anything is written: a refused fine-tune leaves no run folder
     check_resume(cfg)
+    written_cfg = {k: v for k, v in dataclasses.asdict(cfg).items() if v is not None or k not in ("exclude", "trim")}
     atomic_write_bytes(Path(cfg.output_dir) / "run_config.json",
-                       json.dumps(dataclasses.asdict(cfg), default=str, indent=2).encode("utf-8"))
+                       json.dumps(written_cfg, default=str, indent=2).encode("utf-8"))
+    exclude, trim = song_edits(cfg.dataset, cfg.exclude, cfg.trim)
+    cfg = dataclasses.replace(cfg, exclude=exclude, trim=trim)  # read once: a tick made during the run changes nothing
     loop_cfg = LoopConfig.from_dict(loop_settings(cfg, ft))
     check_loop_for_family(cfg.family, loop_cfg)
     samples = None if cfg.samples is None else SampleSettings.from_dict(cfg.samples)
     rights = resolve_rights(cfg)
     if status is not None:
         status.micro_batches = loop_cfg.grad_accum * loop_cfg.batch_size
-        status.update(steps=loop_cfg.steps)
+        status.update(steps=loop_cfg.steps, excluded=exclude, trim=trim)
         status.set_state("downloading")  # family_factory resolves (and may download) the model files
     def stop_seen() -> bool:
         return status is not None and stop_requested(status.job_dir)
@@ -1010,9 +1004,10 @@ def check_run_config(path: str | Path) -> dict[str, Any]:
         cfg = RunConfig.from_yaml(path)
         if not Path(cfg.dataset).is_dir():
             return {"ok": False, "error": f"Dataset folder not found: {cfg.dataset}"}
-        files = scan_dataset(cfg.dataset)
-        if not files:
+        if not scan_dataset(cfg.dataset):
             raise ValueError(f"no audio files ({', '.join(AUDIO_EXTS)}) in {cfg.dataset}")
+        songs = run_songs(cfg)
+        songs.check()
         ft = check_finetune_config(cfg)
         check_resume(cfg)
         loop = LoopConfig.from_dict(loop_settings(cfg, ft))
@@ -1028,7 +1023,7 @@ def check_run_config(path: str | Path) -> dict[str, Any]:
             raise ValueError(f"output_dir must be output/<job name> for a run on this machine, not {cfg.output_dir!r}")
         variant = (cfg.model or {}).get("variant") or ""
         return {"ok": True, "job": parts[1], "family": cfg.family, "name": cfg.name, "steps": loop.steps,
-                "dataset": cfg.dataset, "output_dir": str(cfg.output_dir), "files": len(files),
+                "dataset": cfg.dataset, "output_dir": str(cfg.output_dir), "files": len(songs.training) + len(songs.held_out),
                 "arch": f"{cfg.family}-{variant}" if variant else cfg.family,
                 **({"finetune": True} if ft is not None else {})}
     except (ValueError, TypeError, OSError, yaml.YAMLError) as e:

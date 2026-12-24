@@ -46,8 +46,9 @@ from ...core.names import unique_names
 from ...core.stage import CacheField, Stage
 from ...core.window import Window
 from ...prep.textlength import warn_if_cut
-from ..acestep15.stage import (AUDIO_RULE, fingerprint, load_audio_stereo, mono_entry_current,
-                               resolve_device, torch_dtype, unfilled_weights, weight_files)
+from ..acestep15.stage import (  # noqa: F401 - tools/sa3_real_check.py reads load_audio_stereo from here
+    AUDIO_RULE, fingerprint, load_audio_stereo, load_item_audio, mono_entry_current, resolve_device, torch_dtype,
+    unfilled_weights, weight_files)
 from .vendor.models.conditioners import Conditioner
 from .settings import (  # noqa: F401 - also read from here
     SAMPLE_RATE, DOWNSAMPLING, FRAME_RATE, LATENT_CHANNELS, TEXT_TOKENS, TEXT_DIM, VARIANTS, ADAPTERS, AUDIO_SOURCES,
@@ -264,7 +265,7 @@ class StableAudio3Stage(Stage):
         s = self.settings
         wave = item.get("waveform")
         if wave is None:
-            wave = load_audio_stereo(item["audio_path"], SAMPLE_RATE)
+            wave = load_item_audio(item, SAMPLE_RATE)
         wave = torch.as_tensor(wave).float()
         if wave.ndim == 1:
             wave = wave.unsqueeze(0)
