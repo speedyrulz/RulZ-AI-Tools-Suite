@@ -18,7 +18,7 @@ from typing import Any
 from nicegui import ui
 
 from ..runlock import is_held
-from . import state
+from . import presets, state
 from .export_page import EFFECT_TOO_SMALL, check_lines, checkpoint_rows
 from .frame import STATUS, StatusBadge, frame, notify_error, notify_ok, open_folder
 from .jobs import (ACTIVE_STATES, CONSOLE_FILE, LOG_FILE, JobError, display_state, has_resume_point, list_checkpoints,
@@ -588,6 +588,7 @@ def build() -> None:
                     stop_btn = button("Stop", icon="stop")
                     resume_btn = button("Resume", icon="play_arrow", kind="primary")
                     folder_btn = button("Open run folder", icon="folder_open")
+                    reuse_btn = button("Use these settings", icon="content_copy").mark("use-shown-run")
                 stop_hint = ui.label("Stop asks the trainer to finish the step, save a checkpoint, export and end. "
                                      "It can be resumed.").classes("rz-hint")
 
@@ -665,6 +666,16 @@ def build() -> None:
             st.monitor_job = path
             tick()
 
+        def use_settings(path: str | Path) -> None:
+            try:
+                st.loaded_notes = presets.use_run(st.form, path, st.output_root(), cwd=st.jobs.cwd,
+                                                  llama_cpp_dir=st.settings.effective_llama_cpp_dir())
+            except presets.LoadError as e:
+                notify_error(f"The settings were not loaded. {e}")
+                return
+            st.save_form()
+            ui.navigate.to("/train")
+
         def open_compare() -> None:
             if view["dir"] is not None:
                 st.monitor_job = str(view["dir"])  # the Compare page opens on the run shown here
@@ -701,6 +712,7 @@ def build() -> None:
         stop_btn.on_click(do_stop)
         resume_btn.on_click(do_resume)
         folder_btn.on_click(do_folder)
+        reuse_btn.on_click(lambda: use_settings(view["dir"]) if view["dir"] is not None else None)
 
         def path_row(box, label: str, job_dir: Path, rel: str | Path, *, absolute: bool = False) -> None:
             """A line "label: path" with an Open folder button, when the path is safe and inside the run folder."""
@@ -761,7 +773,11 @@ def build() -> None:
                             cells["step"] = ui.label("").classes("text-sm rz-num w-32")
                             cells["when"] = ui.label("").classes("text-sm rulz-muted w-40")
                             ui.space()
-                            button("Open", icon="open_in_new", on_click=lambda _e=None, p=r["path"]: open_run(p))
+                            button("Use these settings", icon="content_copy",
+                                   on_click=lambda _e=None, p=r["path"]: use_settings(p)) \
+                                .props("no-wrap").classes("shrink-0").mark(f"use-{r['name']}")
+                            button("Open", icon="open_in_new", on_click=lambda _e=None, p=r["path"]: open_run(p)) \
+                                .props("no-wrap").classes("shrink-0")
             for r in runs:
                 path = Path(r["path"])
                 is_active = running_dir == path

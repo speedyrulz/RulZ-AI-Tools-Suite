@@ -20,7 +20,7 @@ from nicegui import run, ui
 
 from rulzllm import config as rcfg
 
-from . import runconfig, state
+from . import presets, runconfig, state
 from .data_page import show_problem, step_shape_lines, step_shape_of
 from .frame import confirm, frame, notify_error, notify_ok
 from .jobs import (check_dir, job_name_error, job_taken, safe_job_name, suggest_free_name, tail_lines)
@@ -543,6 +543,96 @@ def build() -> None:
         page_title("Train", "Set up the LoRA, check that it fits the card, then start.")
         text, number, select, switch = bound_fields(form, lambda: preview(), registry)
 
+        notes, st.loaded_notes = st.loaded_notes, []
+        if notes:
+            with card("Loaded settings", "history"):
+                for kind, line in notes:
+                    with ui.row().classes("items-start gap-2 no-wrap"):
+                        if kind == "warn":
+                            ui.icon("warning").classes("text-base rz-warn")
+                        ui.label(line).classes("text-sm")
+
+        def reload_with(*lines: str) -> None:
+            """Build the page again from the changed form, and say what changed on it."""
+            st.loaded_notes = [("info", line) for line in lines]
+            st.save_form()
+            ui.navigate.to("/train")
+
+        with card("Presets", "bookmarks", "Model, longest sample, LoRA, training, memory, export and GPU settings. "
+                                          "The rest of the Data page and the probes and pairs "
+                                          "files are not part of a preset."):
+            with ui.row().classes("w-full items-center gap-3"):
+                preset_sel = ui.select(list(presets.list_presets()), label="Preset").props("outlined dense") \
+                    .classes("w-72").mark("preset-select")
+                apply_btn = button("Apply", icon="check").mark("preset-apply")
+                save_as_btn = button("Save as", icon="save").mark("preset-save-as")
+                delete_btn = button("Delete", icon="delete").mark("preset-delete")
+                ui.space()
+                reset_btn = button("Reset to defaults", icon="restart_alt").mark("reset-defaults")
+
+        def apply_preset() -> None:
+            name = preset_sel.value
+            values = presets.list_presets().get(name) if name else None
+            if values is None:
+                notify_error("Choose a preset first.")
+                return
+            presets.apply_preset(form, values)
+            reload_with(f"Applied the preset {name}.")
+
+        async def save_as() -> None:
+            with ui.dialog() as dialog, ui.card().classes("rulz-card w-[520px] max-w-[95vw] gap-3 p-5"):
+                ui.label("Save as a preset").classes("text-lg font-semibold")
+                name_in = ui.input("Preset name", value=preset_sel.value or "").props("outlined dense") \
+                    .classes("w-full").mark("preset-name")
+                with ui.row().classes("w-full justify-end gap-2"):
+                    button("Cancel", on_click=lambda: dialog.submit(None))
+                    button("Save", on_click=lambda: dialog.submit(name_in.value or ""), kind="primary") \
+                        .mark("preset-save-ok")
+            answer = await dialog
+            if answer is None:
+                return
+            name = answer.strip()
+            if name in presets.list_presets() and not await confirm(
+                    "Replace this preset?", f"{name} is saved already.", ok_label="Replace"):
+                return
+            try:
+                name = presets.save_preset(name, form)
+            except (OSError, ValueError) as e:
+                notify_error(f"Could not save the preset: {e}")
+                return
+            preset_sel.set_options(list(presets.list_presets()), value=name)
+            notify_ok(f"Saved the preset {name}.")
+
+        async def delete() -> None:
+            name = preset_sel.value
+            if not name:
+                notify_error("Choose a preset first.")
+                return
+            if not await confirm("Delete this preset?", name, ok_label="Delete", primary=False):
+                return
+            try:
+                presets.delete_preset(name)
+            except OSError as e:
+                notify_error(f"Could not delete the preset: {e}")
+                return
+            preset_sel.set_options(list(presets.list_presets()), value=None)
+            notify_ok(f"Deleted the preset {name}.")
+
+        async def reset_form() -> None:
+            if not await confirm("Reset to defaults?",
+                                 "Every field of the Data and Train pages goes back to its default, data sources "
+                                 "included. Presets and runs are kept.", ok_label="Reset", primary=False):
+                return
+            root = st.output_root()
+            form.clear()
+            form.update(runconfig.form_defaults(str(root)))
+            reload_with("Every field is back at its default.")
+
+        apply_btn.on_click(apply_preset)
+        save_as_btn.on_click(save_as)
+        delete_btn.on_click(delete)
+        reset_btn.on_click(reset_form)
+
         with card("Run", "label"):
             text("Run name", "name", "A folder of this name is made in the output folder. Letters, digits, dot, dash, "
                                      "underscore.", mono=True)
@@ -580,7 +670,7 @@ def build() -> None:
 
         with card("Training", "model_training"):
             with ui.row().classes("w-full gap-3 items-start"):
-                for label, key, kw in (("Epochs", "epochs", {"minimum": 0.01}),
+                for label, key, kw in (("Epochs", "epochs", {"minimum": 0}),
                                        ("Maximum steps (optional)", "max_steps", {"minimum": 1, "integer": True}),
                                        ("Tokens per step", "tokens_per_step", {"minimum": 1, "integer": True}),
                                        ("Learning rate", "lr", {"minimum": 0}),
@@ -854,6 +944,7 @@ def build() -> None:
             return runconfig.check_config_text(form, work, llama_cpp_dir=st.settings.effective_llama_cpp_dir())
 
         def start_training() -> None:
+            st.save_form()
             name = str(form.get("name") or "").strip()
             err = job_name_error(name)
             if err:
@@ -993,4 +1084,5 @@ def build() -> None:
         refresh()
         fill_gpus()
         ui.timer(1.0, refresh)
+        ui.timer(2.0, st.save_form)
         ui.timer(0.1, load_gpu, once=True)
