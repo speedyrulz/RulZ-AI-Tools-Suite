@@ -873,8 +873,7 @@ class LibraryTab:
         if update.get('url'):
             ui.link('Open the new version', update['url'], new_tab=True).classes('text-xs rz-link')
 
-    @staticmethod
-    def _recheck_lines(rec: dict[str, Any]) -> None:
+    def _recheck_lines(self, rec: dict[str, Any]) -> None:
         """The disk health re-check, in words: when the file was last re-checked, and for a file whose contents changed
         on disk both hashes. Only for a file with a current hash."""
         if (rec.get('hash_state') or '') != 'done':
@@ -885,8 +884,18 @@ class LibraryTab:
             return
         when = fmt_date(v.get('checked_at'))
         if v.get('state') == 'changed':
-            ui.label(f'Changed on disk: found at the re-check of {when}. The file was not changed by the app.') \
-                .classes('text-xs rz-err')
+            blocker = str(self._lib('repair_blocker', rec, default='') or '')
+            refusal = str(self._lib('repair_refusal', rec, default='') or '')
+            if blocker:  # the app may have moved it to Holding, or put the good copy in its place
+                ui.label(f'Changed on disk: found at the re-check of {when}.').classes('text-xs rz-err')
+                ui.label('A repair of this file is not finished: see the message at the top of the page.') \
+                    .classes('text-xs rz-warn')
+            else:
+                ui.label(f'Changed on disk: found at the re-check of {when}. The app has not changed the file.') \
+                    .classes('text-xs rz-err')
+                ui.label(('You can accept the new contents on the Problems tab. ' + refusal) if refusal else
+                         'You can repair it from a healthy copy, or accept the new contents, on the Problems tab.') \
+                    .classes('text-xs rulz-muted')
             ui.label(f"Stored hash: {v.get('expected') or ''}").classes('text-xs rulz-mono rulz-muted break-all')
             ui.label(f"Hash found now: {v.get('found') or ''}").classes('text-xs rulz-mono rz-err break-all')
         elif v.get('state') == 'error':

@@ -132,7 +132,8 @@ test, 208 LoRAs and cache files (87 GB) took about 2 minutes on a fast SSD with 
   - **Changed on disk** (since 0.6.0): the disk health re-check read the file again and got a different SHA-256,
     while its size and modified date stayed the same. See *Disk health re-check* below.
 
-Files listed there are only reported, never removed. Some Hugging Face caches store files under a name that is not
+Files listed there are never removed. A file that is **Changed on disk** can be repaired (see *Repair from a healthy
+copy*). Some Hugging Face caches store files under a name that is not
 their SHA-256; those files are not checked.
 
 </details>
@@ -167,7 +168,7 @@ Since 0.15.0, with WSL folders, a **WSL disk** card shows how much room the Wind
 ## Disk health re-check (since 0.6.0)
 
 Finds files whose bytes changed on the disk while their size and modified date did not: a sign of a failing disk or
-memory errors. It never changes a file. It is off until you turn it on in **Settings**.
+memory errors. A re-check never changes a file. It is off until you turn it on in **Settings**.
 
 <details>
 <summary>More details</summary>
@@ -188,14 +189,76 @@ memory errors. It never changes a file. It is off until you turn it on in **Sett
   - **Accept the new contents** (after a confirm) makes the new hash the file's hash, but only if the file on disk
     still has exactly the size and date the re-check saw. Notes, tags and favourite are copied to the new hash when it
     has none. The old hash keeps them too, because another copy may still have the old, good contents.
-  - The app does not repair or delete the file. If **Duplicates** shows another copy with the old hash, that copy may
-    be the good one.
+  - **Repair from a healthy copy** (since 0.17.0) replaces the file with a checked good copy. See below.
 - **Settings, Disk health re-check:**
   - **Re-check every N days**: 0 means never, the default; otherwise 1 to 365.
   - **Read at most N GB** per run: 10 to 100,000.
   - **Re-check now** starts a run.
   - A line shows the last run (date, files checked, GB read, changes found) and when the next one is due.
   - A scheduled run starts only when nothing else is running, and never in the first minute after start.
+
+</details>
+
+## Repair from a healthy copy (since 0.17.0)
+
+A file flagged **Changed on disk** can be replaced by a checked healthy copy: press **Repair from a healthy copy** in
+**Problems**. The damaged file is kept in **Holding**. **Not tested on real Windows or WSL drives by the author.**
+
+<details>
+<summary>More details</summary>
+
+**You need a healthy copy.** It is one of these:
+
+- Another file in your library with the SHA-256 the damaged file should have, and no problem flag (**Unsafe pickle** is
+  only a warning). A Hugging Face cache file can be used. A link or a hard link of the damaged file cannot.
+- Your backup of that content, when the backup drive is connected.
+
+**A Windows file whose only healthy copy is on WSL's own disk** is not repaired straight from there. Back up that copy
+first (**Backup**), then repair from the backup.
+
+**What happens**
+
+1. The damaged file is read once more. If it reads correctly now, nothing is changed. If it reads differently from the
+   last re-check, the repair is refused: that points to trouble with the memory or the drive.
+2. The healthy copy is copied next to the damaged file, read back and compared with the SHA-256. Until here the damaged
+   file is not touched, and you can cancel.
+3. The damaged file goes to **Holding** and the good copy gets its name. Nothing is overwritten. The healthy copy and
+   the backup drive are only read.
+
+**The damaged file** waits in **Holding**, in the holding folder of its drive. It is never removed automatically, and
+**Empty all** leaves it out. It stays until you press **Empty** on that entry. Do that once the repaired file works.
+
+**If ComfyUI has this model loaded, restart it.** It may go on using the damaged contents until then.
+
+**After a crash, a power cut or a lost answer from WSL** the app keeps a note of the open repair (`repairs.json`). At
+the next start it looks at it before anything is scanned. It finishes the repair, undoes it, or leaves the files alone
+and says what is where. A message on the page has the result. While something is still open, a message at the top of the
+page stays, with two buttons:
+
+- **Try again** looks once more, for example after you connect the drive or start WSL.
+- **Stop tracking** gives the repair up. The app reads the file first, which takes a while for a large one:
+  - It is the good copy: the flag is cleared.
+  - It still has the damaged contents: the flag stays, and you can repair it again.
+  - It is another file, is not there or cannot be read: the app says so. It drops the old SHA-256 and re-check result, so
+    the file is hashed as it is.
+
+  The message names the places and the SHA-256 the file should have. A damaged file in Holding stays there. The good
+  copy next to it is kept when nothing has the name of the file: rename it to that name to use it.
+
+While a repair is open, the app does nothing else with that file: no rename, move, delete, re-check or **Accept**. Its
+source cannot be turned off or removed, and the index cannot be rebuilt.
+
+**Limits**
+
+- Only for **Changed on disk**. Other flags have no trusted SHA-256.
+- Not for Hugging Face cache files (they are look-only) or for links (repair the file the link points to).
+- The file's drive needs free space for the file plus 1 GiB.
+- A file with several hard links is repaired under this name only. The other names keep the damaged contents.
+- On Windows, a file that another program has open is not repaired: close that program and try again.
+- If the app is stopped before it has noted the repair, the damaged file is untouched, but an unfinished copy
+  (`<name>.rulz-repair.rulz-partial-...`) may stay next to it.
+- **Not tested on real Windows or WSL drives by the author.** It was built and tested on Linux. It was not tried with a
+  model that ComfyUI has open, or with a real power cut.
 
 </details>
 
@@ -282,7 +345,8 @@ looked, the app shows the new plan and asks again.
 
 ## The Holding tab
 
-Deleted files wait here until you empty it or 30 days pass (you choose how many), so you can still restore them.
+Deleted files wait here until you empty it or 30 days pass (you choose how many), so you can still restore them. The
+damaged file of a repair also waits here, but is never removed automatically.
 
 <details>
 <summary>More details</summary>
@@ -294,6 +358,8 @@ is there, when it was held and when it will be removed for good.
   is still one of the app's sources and switched on. Rescan afterwards to list them again.
 - **Empty** and **Empty all** remove entries for good, after a confirm that lists every file and the total size.
   **Empty all** removes the entries that can be removed and lists the ones it leaves.
+- **The damaged file of a repair** has no removal date. Auto-empty and **Empty all** leave it. Only **Empty** on that
+  entry removes it.
 - **Auto-empty:** at each start, entries older than **Settings > Keep deleted files for N days** (default 30; 0 = keep
   until you empty them; up to 3650) are removed for good, but only when the settings file was read without a problem
   at that start. On a first start, or after a settings problem (see **If something goes wrong** below), nothing is
@@ -563,6 +629,8 @@ library).
   leaves it untouched, notes become read-only and a message offers **Use the backup** when the backup is good.
 - `previews`: downloaded Civitai pictures (since 0.3.0).
 - `backups.json` and `backups.json.bak`: the list of your backups and their last results (since 0.16.0).
+- `repairs.json` and `repairs.json.bak`: the repairs that are not finished (since 0.17.0). If this file cannot be read,
+  the app leaves it as it is, starts no repair and says so.
 - `app.lock`: an empty file that lets the app tell it is already running (since 0.2.1).
 
 </details>
@@ -638,6 +706,10 @@ The app tells you in these cases, mostly with a message at the top of the page.
 
 ## Recent versions
 
+- **0.17.0:** **Repair from a healthy copy.** A file flagged **Changed on disk** can be replaced by a verified copy from
+  your library or your backup. The damaged file goes to **Holding** and stays until you empty it yourself. A repair that
+  is cut off is finished, undone or reported at the next start. If ComfyUI has the model loaded, restart it. Not tested
+  on real Windows or WSL drives by the author. See *Repair from a healthy copy* above.
 - **0.16.0:** **Verified backup.** The new **Backup** tab (a view of **Clean up** in the new look) copies chosen models
   to a folder on another drive, reads every copy back and compares it, checks backups later and copies them back
   without overwriting. **Missing** offers **Copy back** for a file you have a backup of. Not yet tried on a real USB drive
