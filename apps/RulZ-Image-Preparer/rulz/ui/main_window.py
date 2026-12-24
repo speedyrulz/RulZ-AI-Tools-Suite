@@ -23,7 +23,9 @@ from .ai_setup import cpu_warning, ensure_crop_ready, ensure_ready, finish_downl
 from .auto_crop import AutoCropDialog, finish_searches
 from .controls import AdjustRow, ModeSwitch
 from .editor_page import EditorPage
-from .workers import ImageItem, SaveAll, ThumbLoad, make_emitter, output_paths, path_key, problem_list
+from .saving import FileTypesBox, confirm_replace, stored_file_types
+from .workers import (ImageItem, SaveAll, ThumbLoad, make_emitter, output_paths, path_key, plan_captions,
+                      problem_list)
 
 ITEM_ROLE = Qt.UserRole + 1
 CARD_W, CARD_H, PAD = 220, 250, 10
@@ -264,9 +266,10 @@ class MainWindow(QMainWindow):
         page = QWidget(objectName="Page")
 
         top = QFrame(objectName="TopBar")
+        top.setProperty("compact", True)  # narrower buttons, so the bar fits a narrow window
         tl = QHBoxLayout(top)
-        tl.setContentsMargins(16, 10, 16, 10)
-        tl.setSpacing(10)
+        tl.setContentsMargins(16, 6, 16, 6)
+        tl.setSpacing(6)
         self.logo = QLabel()
         self._update_logo()
         tl.addWidget(self.logo)
@@ -290,6 +293,14 @@ class MainWindow(QMainWindow):
                                  "selected, every picture is used.")
         tl.addWidget(add)
         tl.addWidget(self.clear_btn)
+        self.file_types = FileTypesBox()
+        label = QLabel("File types", objectName="FieldLabel")  # above the box: beside it, the bar got too wide
+        label.setBuddy(self.file_types)
+        choice = QVBoxLayout()
+        choice.setSpacing(1)
+        choice.addWidget(label)
+        choice.addWidget(self.file_types)
+        tl.addLayout(choice)
         tl.addWidget(self.crop_btn)
         tl.addWidget(self.save_btn)
 
@@ -875,6 +886,7 @@ class MainWindow(QMainWindow):
         QThreadPool.globalInstance().start(ai_mask.warm_up_task())  # load the model while the screen opens
         dlg = AutoCropDialog(items, self.globals, self.mode, self, library=self.items)
         dlg.exec()
+        self.file_types.refresh()  # it may have been changed on that screen
         dlg.deleteLater()  # it's the window's child: kept, with every picture's mask, until the app closed
 
     # ---- saving ----------------------------------------------------------
@@ -903,12 +915,9 @@ class MainWindow(QMainWindow):
             return
         config.settings().setValue(SAVE_DIR_KEY, out)
         out_dir = Path(out)
-        dests = output_paths(self.items, out_dir)
-        existing = [d for d in dests if d.exists()]
-        if existing and QMessageBox.question(
-            self, "Replace files?",
-            f"{len(existing)} file(s) with the same name already exist in that folder. Replace them?",
-        ) != QMessageBox.Yes:
+        dests = output_paths(self.items, out_dir, file_types=stored_file_types())
+        captions = plan_captions(self.items, dests, out_dir)
+        if not confirm_replace(self, dests, captions):
             return
         if self._still_saving():
             return
@@ -920,6 +929,7 @@ class MainWindow(QMainWindow):
         dlg.setMinimumDuration(0)
         dlg.setMinimumWidth(420)
         saver = SaveAll(jobs, self.mode)
+        saver.captions = captions
 
         current = {"name": ""}
 
@@ -949,7 +959,7 @@ class MainWindow(QMainWindow):
             ai_jpeg.release()  # Best quality's model, if it was used; the editor loads it again when needed
             if self._closing:  # queued before the application's quit: no message after the window has gone
                 return
-            msg = f"Saved {saved} of {len(jobs)} image(s) to\n{out_dir}"
+            msg = f"Saved {saved} of {len(jobs)} image(s) to\n{out_dir}" + captions.summary()
             if errors:
                 msg += problem_list(errors)
             if cancelled["yes"]:

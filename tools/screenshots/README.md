@@ -330,6 +330,9 @@ in the dark theme and `04-settings-light.png`, `05-log-light.png` and `06-prefer
 theme, to `--out` (the catalog set) and, if given, `--readme` (the same files for the app's `docs` folder). Look
 at every image, then copy the ones you keep into `catalog/comfyui-launcher/screenshots/` with `finalize.py`.
 
+The app's README names three of them differently, in `apps/RulZ-ComfyUI-Launcher/docs/screenshots/`: `01-settings.png`
+is `01-settings-dark.png`, `04-settings-light.png` is `02-settings-light.png`, and `02-log.png` is `03-log.png`.
+
 ## rulz-music-trainer (NiceGUI)
 
 ```bat

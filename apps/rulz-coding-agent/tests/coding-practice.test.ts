@@ -958,7 +958,7 @@ describe('coding practice: second review fixes', () => {
     for (const patch of [{ model: 'x' }, { serverUrl: 'http://x' }, { apiKey: 'k' }, { modelSampling: {} }, { instructions: 'y' }, { approval: 'careful' }, { maxSteps: 3 }, { theme: 'dark', model: 'x' }]) {
       expect(codingRefusesSettings(patch), JSON.stringify(patch)).toBe(true)
     }
-    for (const patch of [{ theme: 'dark' }, { keepThinkingOpen: true }, { remoteEnabled: true }, {}]) expect(codingRefusesSettings(patch), JSON.stringify(patch)).toBe(false)
+    for (const patch of [{ theme: 'dark' }, { keepThinkingOpen: true }, { remoteEnabled: true }, { remoteStayAwake: true }, {}]) expect(codingRefusesSettings(patch), JSON.stringify(patch)).toBe(false)
     for (const c of ['models:setLoadSettings', 'models:reloadMode', 'server:connect']) expect(CODING_HANDS_OFF_CHANNELS.has(c), c).toBe(true)
     const index = readFileSync(join(__dirname, '..', 'src', 'main', 'index.ts'), 'utf8')
     expect(index).toMatch(/if \(channel === 'settings:update' && codingRefusesSettings\(args\[0\]\)\) coding\.assertHandsOff\(\)/)

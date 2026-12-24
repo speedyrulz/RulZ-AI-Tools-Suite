@@ -8,13 +8,15 @@ import { Button, Card, Segmented } from '../ui'
 import { useCellUrl } from './parts'
 
 /** A picture in a frame. Wheel zooms at the pointer and a drag pans; the view is shared, so panes show the same region. */
-function ZoomPane({
+export function ZoomPane({
   url,
   alt,
   view,
   onView,
   badge,
-  onTap
+  onTap,
+  label,
+  emptyText = 'No image'
 }: {
   url: string | undefined
   alt: string
@@ -23,6 +25,9 @@ function ZoomPane({
   badge: string
   /** Called for a click that was not a drag. */
   onTap?: () => void
+  /** The accessible name of the frame, when it is not the usual one. */
+  label?: string
+  emptyText?: string
 }) {
   const frame = useRef<HTMLDivElement>(null)
   const latest = useRef({ view, onView })
@@ -52,7 +57,7 @@ function ZoomPane({
       ref={frame}
       tabIndex={0}
       role="group"
-      aria-label={`${alt}. Plus and minus zoom, 0 resets.`}
+      aria-label={label ?? `${alt}. Plus and minus zoom, 0 resets.`}
       onKeyDown={(e) => {
         if (e.ctrlKey || e.metaKey || e.altKey) return
         const next = zoomKey(latest.current.view, e.key)
@@ -101,7 +106,7 @@ function ZoomPane({
           style={{ transform: viewTransform(view), transformOrigin: '0 0' }}
         />
       ) : (
-        <div className="flex aspect-square items-center justify-center text-xs text-muted">No image</div>
+        <div className="flex aspect-square items-center justify-center text-xs text-muted">{emptyText}</div>
       )}
       <span className="pointer-events-none absolute top-2 left-2 inline-flex h-7 min-w-7 items-center justify-center rounded-md bg-accent px-2 text-sm font-bold text-accent-fg">
         {badge}

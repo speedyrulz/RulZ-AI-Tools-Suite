@@ -11,6 +11,7 @@ import { protectImages, useGrid } from '../../stores/grid'
 import { useMerge } from '../../stores/merge'
 import { Button, CancelButton, Card, StatusChip, Tooltip } from '../ui'
 import { progressOfRow, rowCardText } from '../../lib/twoGpu'
+import { FinishMissingButton } from './FinishMissing'
 import { LanesPanel } from './LanesPanel'
 import { PageSwitch } from './PageSwitch'
 import { SweepWarnings } from './SweepWarnings'
@@ -141,6 +142,7 @@ export function GridResultCard() {
           {running && (
             <CancelButton onCancel={() => cancel(job.id)} />
           )}
+          <FinishMissingButton job={job} />
           {hasFailedImages(failedImages, job.id) && (
             <Button size="sm" onClick={() => retryImages(job.id, missingFiles(job, page))}>
               <RefreshCw size={14} />
