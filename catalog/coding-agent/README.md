@@ -53,23 +53,34 @@ The light look is one click away: use the sun/moon button in the top bar (or **S
 - **Files changed**: every file the task created, changed or deleted. Click one to see what changed.
 - **Run my app** starts the project (`npm start` / `npm run dev`, after `npm install` when `node_modules` is missing;
   `main.py`, `app.py`, `gui.py` or `run.py` with the project's `.venv` when it has one; or opens `index.html`,
-  `public/index.html` or `src/index.html`), with its output in a panel and an **Open in browser** button for web
-  servers. If it can't tell how, **Ask the AI to work it out** finds the command and remembers it, or
+  `public/index.html` or `src/index.html` in the preview window), with its output in a panel, and **Preview** and
+  **Open in browser** buttons for web servers. If it can't tell how, **Ask the AI to work it out** finds the command and remembers it, or
   **I know the command** lets you type it; **Show details → Reset how to run** forgets the saved command.
   A command the agent would refuse is never started, whoever wrote it. A command the AI worked out is also turned
   down when it hides what it runs, and a page it names (`open:`) must be an `.html` file in the project.
   When the app crashes or prints an error, **Fix this** stops it and hands the error to the agent to find and fix.
+- **Preview window**: your web pages open in a window of the app, with **Open in browser** one click away. The panel
+  lists the page's errors and missing files, and **Fix this** hands them to the agent. After a task that changed files, a
+  page of your project is loaded again. The page can't read files outside the project folder, or files that may hold keys
+  or passwords, and links to other sites open in your browser. A page that reads its own `.json`, `.csv` or `.txt` file
+  is refused there, because that also fails when you double-click the page; the panel says so. A phone's
+  **Run my app** opens a page in the computer's browser instead.
 - **Undo last task** puts the project back exactly as it was before the last task (press again to go further back).
   A task that changed nothing, such as **Check my app**, is passed over (this needs Git for Windows; the phone's Undo
   still takes the very last task).
+- **Bring it back**, on the newest Undo notice, returns what that Undo removed: the files, the saved checks and the
+  Second look reports. Several undos come back one at a time, newest first, also after a restart. If you changed files
+  since, or something is in the way, it names them and changes nothing. It is gone once a new task that can change files
+  starts, and after **Run again**. It needs Git for Windows and is only in this window, not on the phone.
 - **History** lists every task in the project, newest first, with when it ran and how many files it changed.
   **Go back to before this** on any task puts the project back to how it was then, undoing that task and every
   later one in a single step (after a confirmation that lists them).
 - **Check my app** runs your app, tries it out and tells you in plain words what works and what is broken, without
   changing any file (the agent isn't even given the tools that write or delete files, nor your tool servers). Edit its request to say what
   to look at, and it stays a check. For websites it opens the
-  pages and tries the main features (add, click, fill in, reload to see what was saved); for apps with their own
-  window it starts them and reads their output for errors, but it can't click buttons in those windows. Commands ask
+  pages and tries the main features (add, click, fill in, reload to see what was saved), and for desktop apps made with
+  Electron it does the same in the app's own window. Other apps with a window (tkinter and the like) it starts and reads
+  their output for errors, but it can't click buttons in them. Commands ask
   first, as usual. When it finds problems, the conversation shows **Fix these**, which starts a normal task that
   fixes them. If something did change while it ran (a command can), a warning names the files and **Undo last
   task** puts them back. Changes in folders the restore point skips (such as `dist/`, caches and very large files)
@@ -392,7 +403,7 @@ else is open.
   the first request ("Loading the model…").
 - **Agent loop**: streams `/v1/chat/completions` with tools (`list_files`, `find_files`, `search_text`, `read_file`,
   `write_file`, `edit_file`, `delete_path`, `run_command`, `start_background_command`, `check_background_command`,
-  `stop_background_command`, `check_page`, `set_plan`, `ask_user`, plus `find_tools` and `load_tools` when tool servers
+  `stop_background_command`, `check_page`, `set_plan`, `ask_user`, `check_app` in an Electron project, plus `find_tools` and `load_tools` when tool servers
   are set up) until the model answers without a tool call.
 - **Checklist**: with `set_plan` the model sends its whole list of steps as text, one per line, each marked `[x]`
   done, `[>]` doing or `[ ]` to do. It is kept on the task and shown as **Plan**. Updating it isn't listed under Steps,
@@ -419,6 +430,14 @@ else is open.
   prompt otherwise). The picture is taken after the page's steps, scaled to at most 1,280 pixels, and comes back in one
   message after the step's tool results. Only the newest screenshot of a task is sent to the model; older ones are
   deleted from disk and become text. "Check my app" and saved checks take none.
+- **Trying out desktop apps**: in an Electron project the agent also gets `check_app`. It opens the project's own app in
+  its real window with an empty data folder, runs the same steps as `check_page`, reports, and ends the app and everything
+  it started. It asks every time, at every approval level, without **Allow for this task**, and names the places outside
+  that folder the code seems to use (Documents, Windows' settings, web addresses…). That look can miss things. An app that has to
+  be built is built first, as a step of its own with the usual command rules. If the code changes while the question is
+  open, the app is not started. Not offered in batch runs, practice, reverse engineering, **Just ask** and **Plan first**.
+  Python windows, Tauri, .NET, Flutter and Electron Forge apps that need a build are not supported, nor are saved checks of
+  desktop apps.
 - **Checking pages**: `check_page` opens a local address (`localhost`) or an HTML file in the project in a hidden,
   sandboxed window with its own throwaway storage. It reports script errors, files that failed to load, and the text,
   buttons and fields the page shows, so the agent sees a broken or empty page that a server log wouldn't reveal.

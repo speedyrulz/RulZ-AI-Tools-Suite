@@ -124,6 +124,11 @@ export interface IpcInvoke {
    * task id, to before that task (undoing it and every later task).
    */
   'task:undo': (projectPath: string, taskId?: string) => ProjectState
+  /**
+   * "Bring it back": returns what the newest Undo took away; `noticeId` is that Undo's notice (this computer only).
+   * Refused with the reason, and nothing changed, whenever something newer could be lost.
+   */
+  'task:bringBack': (projectPath: string, noticeId: string) => ProjectState
   /** Deletes a message from the conversation (a request takes its replies with it; see shared/history). */
   'task:deleteItem': (projectPath: string, itemId: string) => ProjectState
   /** Runs the latest request again, edited when `text` is given, after undoing its file changes. */
@@ -188,11 +193,17 @@ export interface IpcInvoke {
   'run:state': (projectPath: string) => RunState
   'run:start': (projectPath: string) => RunState
   'run:stop': (projectPath: string) => RunState
+  /** Shows the running app's own address in the preview window (this computer only). */
+  'run:preview': (projectPath: string) => RunState
+  /** Opens the plain web page "Run my app" shows in the default browser (this computer only). */
+  'run:openInBrowser': (projectPath: string) => RunState
   'run:setCommand': (projectPath: string, command: string | null) => RunState
   /** Starts a task that asks the agent how to run the project and saves the answer. */
   'run:askAgent': (projectPath: string) => void
   /** Stops the app if it is still running and starts a task to fix the error it showed. */
   'run:fix': (projectPath: string) => void
+  /** Starts a task that fixes the problems of the page in the preview, as it is now (this computer only). */
+  'run:fixPage': (projectPath: string) => void
   /** Stops the app if it is running and starts a task that packages it to give to other people. */
   'run:share': (projectPath: string) => void
   /** Stops the app if it is running and starts a read-only task that tries it out and reports what works and what doesn't. */

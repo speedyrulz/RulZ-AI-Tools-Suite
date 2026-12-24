@@ -29,10 +29,16 @@ const COMPUTER_ONLY = new Set([
   'pdf:attachPath',
   // "Build this": the box the plan is read and changed in is this computer's window.
   'task:buildPlan',
+  // "Bring it back": its button and the warning before a delete are in this computer's window.
+  'task:bringBack',
   // "Second look": the report and its buttons are this computer's window.
   'review:start',
   'review:stop',
   'review:fix',
+  // The preview is a window on this computer, and its pages are only shown here.
+  'run:preview',
+  'run:openInBrowser',
+  'run:fixPage',
   'checks:list',
   'checks:run',
   'checks:delete',

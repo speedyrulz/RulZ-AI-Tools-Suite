@@ -14,7 +14,8 @@ import type {
   RunEvent,
   RunState,
   TaskRecord,
-  TimelineItem
+  TimelineItem,
+  UndoInfo
 } from '@shared/types'
 import { isReadOnlyTask } from '@shared/history'
 import { errorMessage, invoke, on } from '../lib/api'
@@ -32,6 +33,10 @@ interface WorkspaceState {
   running: boolean
   /** The second look going on (not a task: `running` stays false). */
   reviewing: ReviewProgress | null
+  /** The undos that can still be brought back, newest last. */
+  undos: UndoInfo[]
+  /** True from the press on "Bring it back" until its work is back (or was refused). */
+  bringingBack: boolean
   status: AgentStatus
   prompt: PendingPrompt | null
   /** Notes waiting for the running task's next step. */
@@ -72,6 +77,8 @@ interface WorkspaceState {
   answer: (answer: PromptAnswer) => void
   /** Undoes the last task, or with an id goes back to before that task (undoing every later one too). */
   undo: (taskId?: string) => Promise<void>
+  /** "Bring it back" on the notice of the newest undo. */
+  bringBack: (noticeId: string) => Promise<void>
   /** Deletes a message (a request takes its replies with it). */
   deleteItem: (itemId: string) => Promise<void>
   /** Runs the latest request again, edited when `text` is given, after undoing its file changes. */
@@ -81,6 +88,12 @@ interface WorkspaceState {
   askHowToRun: () => Promise<void>
   /** "Fix this": stops the app if needed and asks the agent to fix the error it showed. */
   fixRun: () => Promise<void>
+  /** "Preview": shows the running app's page in the preview window. */
+  openPreview: () => Promise<void>
+  /** "Open in browser" for a plain page. */
+  openInBrowser: () => Promise<void>
+  /** "Fix this" for the problems of the page in the preview. */
+  fixPage: () => Promise<void>
   /** "Share my app": asks the agent to package the app to give to other people. */
   share: () => Promise<void>
   /** "Check my app": a read-only task that tries the app out and reports what works and what doesn't. */
@@ -108,6 +121,7 @@ const CLOSED = {
   tasks: [],
   running: false,
   reviewing: null,
+  undos: [],
   prompt: null,
   notes: [],
   run: null,
@@ -131,6 +145,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       tasks: state.tasks,
       running: state.running,
       reviewing: state.reviewing ?? null,
+      undos: state.undos ?? [],
       prompt: state.prompt,
       notes: state.notes ?? [],
       runCommand: state.runCommand,
@@ -289,6 +304,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       case 'review':
         set({ reviewing: e.review })
         break
+      case 'undos':
+        set({ undos: e.undos })
+        break
       case 'plan':
         set((s) => ({ tasks: updateTask(s.tasks, e.taskId, (t) => ({ ...t, plan: e.plan })) }))
         break
@@ -329,6 +347,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     tasks: [],
     running: false,
     reviewing: null,
+    undos: [],
+    bringingBack: false,
     status: { phase: 'idle' },
     prompt: null,
     notes: [],
@@ -485,6 +505,21 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       }
     },
 
+    bringBack: async (noticeId) => {
+      const project = get().project
+      // Checked here too: a second click can come before the button is drawn as busy.
+      if (!project || get().bringingBack) return
+      set({ bringingBack: true })
+      try {
+        apply(await invoke('task:bringBack', project.path, noticeId))
+        toast.success('It is back. Your project is as it was before you undid it.')
+      } catch (e) {
+        toast.error(errorMessage(e), { duration: 12_000 })
+      } finally {
+        set({ bringingBack: false })
+      }
+    },
+
     startRun: async () => {
       const project = get().project
       if (!project) return
@@ -523,6 +558,36 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       if (!project) return
       try {
         await invoke('run:fix', project.path)
+      } catch (e) {
+        toast.error(errorMessage(e))
+      }
+    },
+
+    openPreview: async () => {
+      const project = get().project
+      if (!project) return
+      try {
+        set({ run: await invoke('run:preview', project.path) })
+      } catch (e) {
+        toast.error(errorMessage(e))
+      }
+    },
+
+    openInBrowser: async () => {
+      const project = get().project
+      if (!project) return
+      try {
+        set({ run: await invoke('run:openInBrowser', project.path) })
+      } catch (e) {
+        toast.error(errorMessage(e))
+      }
+    },
+
+    fixPage: async () => {
+      const project = get().project
+      if (!project) return
+      try {
+        await invoke('run:fixPage', project.path)
       } catch (e) {
         toast.error(errorMessage(e))
       }

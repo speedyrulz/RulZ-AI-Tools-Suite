@@ -28,18 +28,20 @@ import type {
   ReviewReport,
   TaskRecord,
   TimelineItem,
+  UndoInfo,
   WireMessage,
   WireToolCall
 } from '@shared/types'
 import { DEFAULT_MAX_OUTPUT_TOKENS, MAX_INSTRUCTION_CHARS, MAX_PLAN_CHARS } from '@shared/defaults'
 import { appendText, contentText, imageIds } from '@shared/content'
-import { dropExchange, dropReply, exchangeRange, forModel, isReadOnlyTask, requestItem, REVIEW_BUSY, whyNotDelete, whyNotFixReview, whyNotRedo, whyNotReview } from '@shared/history'
+import { dropExchange, dropReply, exchangeRange, forModel, isReadOnlyTask, requestItem, REVIEW_BUSY, undosLostWith, whyNotDelete, whyNotFixReview, whyNotRedo, whyNotReview } from '@shared/history'
 import { chooseModel, CLOUD_NEEDS_YES, describeModeUse, isCloudCode, isCloudFatalCode, modeHeaders, modeOfTask, modePrompt, RENTAL_NEEDS_YES, requestSkipsThinking, shortModelName, taskSamplingFields, withApiOverride } from '@shared/modes'
 import { splitThink } from '@shared/think'
 import { attachedLabelOf, isImageAttachment, MAX_IMAGES_PER_MESSAGE, MAX_PDFS_PER_MESSAGE, MAX_SCREENSHOTS_PER_STEP, NO_VISION_SENTENCE, PDF_ID, type PdfAttachment } from '@shared/pdf'
 import { friendlyServerError, RE_SESSION_HEADER, ServerError, type RulzClient, type TurnResult } from '../rulz/client'
 import { addDraft } from '../rulz/draft'
-import type { Snapshot, Snapshotter } from '../project/snapshots'
+import { HalfWay, noBringBackText, notStarted } from '../project/bringBack'
+import type { Snapshot, Snapshotter, UndonePoint } from '../project/snapshots'
 import { shortStepOutput, type ProjectData, type ProjectStore } from '../project/store'
 import { BackgroundCommands, commandHints, commandReport, headTail, runCommand } from './commands'
 import {
@@ -102,6 +104,7 @@ import {
 } from './savedChecks'
 import { findDesktopApp, mainIsThere, savedPlaces, startsApp, usesElectron, type DesktopTarget } from '../project/desktopApp'
 import { desktopCheckRunning, type CheckDesktopOptions, type DesktopReport } from '../project/desktopDriver'
+import { andLater, dropNotesOf, laterTasks, MAX_UNDOS, takeBackUndo, undoInfos, usableUndos, type Notice, type UndoEntry } from './undos'
 import { detectRunCommand, findLocalUrl, OPEN_PREFIX } from '../project/runApp'
 import type { ReSkillSummary } from '../rulz/skills'
 import { toolSummary } from '../mcp/config'
@@ -165,6 +168,9 @@ export interface SessionDeps {
 }
 
 const CLOSED_MESSAGE = 'That project was closed.'
+/** What the project is busy with (see busyWith) while files and the tasks' marks change together. */
+const UNDOING = 'the undo'
+const BRINGING_BACK = '"Bring it back"'
 /** The status line while "Second look" waits for the model's answer. */
 const REVIEW_STATUS = 'Taking a second look…'
 
@@ -426,6 +432,10 @@ export class ProjectSession {
   private nCtx = DEFAULT_CTX
   /** Notes the owner writes while the task runs. */
   private notes = new NoteQueue()
+  /** Undos whose saved files are not there now: no button until the project is opened again. */
+  private lostUndos = new Set<string>()
+  /** Git was not found when the project was opened: no button either, but nothing is lost. */
+  private noGit = false
   /** Set while Undo, Redo or Delete change the project or its history, so nothing else starts meanwhile. */
   private busy: string | null = null
   /** Ends the second look going on (its own Stop; task:stop is for tasks). */
@@ -493,7 +503,9 @@ export class ProjectSession {
   constructor(
     public data: ProjectData,
     private readonly deps: SessionDeps
-  ) {}
+  ) {
+    if (data.undos !== undefined) data.undos = usableUndos(data)
+  }
 
   get root(): string {
     return this.data.path
@@ -506,6 +518,14 @@ export class ProjectSession {
   /** What Undo, Redo or Delete is doing now ("the undo"), or null. A project is not closed while this is set. */
   get busyWith(): string | null {
     return this.busy
+  }
+
+  /**
+   * True while an undo, or bringing one back, is at work. The files change before the project is saved with it, so the
+   * app should not end in between.
+   */
+  get restoring(): boolean {
+    return this.busy === UNDOING || this.busy === BRINGING_BACK
   }
 
   /** True once close() has been called. */
@@ -552,7 +572,8 @@ export class ProjectSession {
       memory: this.data.memory,
       context: this.data.context,
       notes: this.notes.pending,
-      reviewing: this.reviewProgress
+      reviewing: this.reviewProgress,
+      undos: this.undosShown()
     }
   }
 
@@ -583,8 +604,10 @@ export class ProjectSession {
     this.scheduleSave()
   }
 
-  private notice(text: string, tone: 'info' | 'ok' | 'warn' | 'error', taskId?: string, reveal?: string, fixCheck?: boolean): void {
-    this.addItem({ id: randomUUID(), kind: 'notice', text, tone, taskId, ...(reveal ? { reveal } : {}), ...(fixCheck ? { fixCheck } : {}) })
+  private notice(text: string, tone: 'info' | 'ok' | 'warn' | 'error', taskId?: string, reveal?: string, fixCheck?: boolean): string {
+    const id = randomUUID()
+    this.addItem({ id, kind: 'notice', text, tone, taskId, ...(reveal ? { reveal } : {}), ...(fixCheck ? { fixCheck } : {}) })
+    return id
   }
 
   private addStep(task: TaskRecord, step: Omit<Step, 'id' | 'taskId'>): Step {
@@ -704,6 +727,7 @@ export class ProjectSession {
     this.taskMode = null
     this.abort = new AbortController()
     this.emit({ type: 'task-start', task, item })
+    if (!readOnly) this.setUndos([])
     void this.run(task, trimmed, opts.howToRun ?? false, opts.share ?? false, pdfs, opts.check ?? false, opts.savedChecks)
   }
 
@@ -917,13 +941,14 @@ export class ProjectSession {
   /** "Undo last task" with no id; History's "Go back to before this" with one (that task and every later one are undone). */
   undo(taskId?: string, prepare?: () => Promise<void>): Promise<void> {
     // `prepare` (stopping the running app) runs inside the reservation: a project switch during it is refused.
-    return this.exclusive('the undo', async () => {
+    return this.exclusive(UNDOING, async () => {
       await prepare?.()
       await this.undoNow(taskId)
     })
   }
 
-  private async undoNow(taskId?: string): Promise<void> {
+  /** `again`: the request is about to be run again, so there is nothing to bring back. */
+  private async undoNow(taskId?: string, again = false): Promise<void> {
     if (this.running) throw new Error('Wait for the current task to finish (or press Stop) before undoing.')
     const target = taskId ? this.data.tasks.find((t) => t.id === taskId) : this.canUndo()
     if (!target) throw new Error('There is nothing to undo.')
@@ -940,49 +965,175 @@ export class ProjectSession {
     // Running programs can hold files open.
     await this.background.stopAll()
     if (this.closed) throw new Error(CLOSED_MESSAGE)
+    let point: UndonePoint | null = null
     for (const t of restores) {
       const snap = await this.deps.snapshotter(t.snapshot!.kind, this.root)
-      await snap.restore(t.snapshot!, t.title)
+      point = await snap.restore(t.snapshot!, t.title)
     }
     for (const t of tasks) t.undone = true
     const gone = new Set(tasks.map((t) => t.id))
-    this.undoChecks(gone)
+    const checks = this.undoChecks(gone)
     // A second look was at work that is not there any more.
+    const reviews = tasks.flatMap((t) => (t.review ? [{ task: t.id, report: t.review }] : []))
     for (const t of tasks) delete t.review
-    this.data.timeline = this.data.timeline.filter((i) => !(i.kind === 'notice' && i.review && i.taskId && gone.has(i.taskId)))
+    const isGone = (i: TimelineItem): i is Notice => i.kind === 'notice' && !!i.review && !!i.taskId && gone.has(i.taskId)
+    const notices = this.data.timeline.flatMap((item, k, all) => (isGone(item) ? [{ item, after: all[k - 1]?.id ?? null }] : []))
+    this.data.timeline = this.data.timeline.filter((i) => !isGone(i))
     // Tasks that changed nothing are marked undone with the rest, but there is nothing to say about them.
-    const later = tasks.slice(1).filter((t) => !t.unchanged).map((t) => `"${t.title}"`)
-    this.data.notes.push(
+    const later = laterTasks(tasks, target.id)
+    const note =
       (taskId && later.length
         ? `The owner used History to go back, so the project files are back to how they were before the task "${target.title}"` +
           ` (the later tasks ${later.join(', ')} were undone too)`
         : `The owner clicked "Undo last task", so the project files are back to how they were before the task "${target.title}"`) +
-        '. Everything those tasks created or changed is gone; check the files again before relying on earlier results.'
-    )
+      '. Everything those tasks created or changed is gone; check the files again before relying on earlier results.'
+    this.data.notes.push(note)
     // Without git, only the files the agent changed with its file tools were copied aside.
     const copied = target.snapshot.kind === 'copy' ? " Changes made by commands aren't covered without Git for Windows, so check those files." : ''
-    this.notice(
-      `Undone: "${target.title}"${later.length ? ` and ${later.length} later task${later.length > 1 ? 's' : ''}` : ''}. The project is back to how it was before that task.${copied}`,
+    const notice = this.notice(
+      `Undone: "${target.title}"${andLater(later)}. The project is back to how it was before that task.${copied}`,
       'ok',
       target.id
     )
+    // Without a way back over this undo there is none to the older ones either: the files are not as after those any
+    // more. (What git saved of them stays, as it always did, so it can still be recovered by hand.)
+    const list: UndoEntry[] =
+      point && !again
+        ? [...(this.data.undos ?? []), { point, notice, title: target.title, tasks: tasks.map((t) => t.id), last: this.data.tasks.at(-1)!.id, note, ...checks, reviews, notices }]
+        : []
+    this.setUndos(list.slice(-MAX_UNDOS))
     this.emit({ type: 'tasks', tasks: this.data.tasks })
     await this.saveNow()
+    await this.forgetUndos(list.slice(0, -MAX_UNDOS))
   }
 
-  /** Deletes a message: a request takes its whole exchange with it (History keeps the task), a reply only itself. */
-  deleteItem(itemId: string): Promise<void> {
+  /** What "Bring it back" can return, for the window: also when git is missing now, for the warning before a delete. */
+  private undosShown(): UndoInfo[] {
+    const list = this.data.undos ?? []
+    if (!list.length || this.lostUndos.has(list.at(-1)!.point.id)) return []
+    const infos = undoInfos(list, this.data.tasks)
+    return this.noGit ? infos.map((u) => ({ ...u, noGit: true })) : infos
+  }
+
+  private setUndos(list: UndoEntry[]): void {
+    if (!list.length && !this.data.undos?.length) return
+    this.data.undos = list
+    this.emit({ type: 'undos', undos: this.undosShown() })
+  }
+
+  /** Lets git go of undos that are off the list for good. It only keeps them longer if that fails. */
+  private async forgetUndos(list: UndoEntry[]): Promise<void> {
+    if (!list.length) return
+    const snap = await this.deps.snapshotter('git', this.root)
+    for (const u of list) await snap.forgetUndone?.(u.point).catch(() => undefined)
+  }
+
+  /** The button goes, until the project is opened again (the cause may be gone by then, so the entry stays). */
+  private hideUndo(undo: UndoEntry): void {
+    this.lostUndos.add(undo.point.id)
+    this.emit({ type: 'undos', undos: this.undosShown() })
+  }
+
+  /** Takes the button away when git, or what it saved for the newest undo, is not there. Run when the project opens. */
+  async checkUndos(): Promise<void> {
+    const newest = this.data.undos?.at(-1)
+    if (!newest) return
+    // When git can't tell, the button stays and a press says why it doesn't work.
+    const there = await this.deps
+      .snapshotter('auto', this.root)
+      .then((snap) => (snap.hasUndone ? snap.hasUndone(newest.point) : null))
+      .catch(() => true)
+    if (this.closed) return
+    if (there === false) this.hideUndo(newest)
+    else if (this.noGit !== (there === null)) {
+      this.noGit = there === null
+      this.emit({ type: 'undos', undos: this.undosShown() })
+    }
+  }
+
+  /** The undo whose notice this is, when it is the one that can be brought back now. */
+  private undoOf(notice: unknown): UndoEntry {
+    const list = this.data.undos ?? []
+    const undo = list.find((u) => u.notice === notice)
+    if (!undo) {
+      const at = this.data.timeline.findIndex((i) => i.id === notice)
+      const started = at >= 0 && this.data.timeline.slice(at).some((i) => i.kind === 'user' && !i.note && i.mode !== 'ask' && i.mode !== 'plan')
+      throw new Error(
+        started
+          ? "A task that can change your files has started since that undo, so I can't bring its work back safely. Nothing was changed."
+          : "That undo can't be brought back any more. Nothing was changed."
+      )
+    }
+    if (this.running) throw new Error('Wait for the current task to finish (or press Stop) first.')
+    if (undo !== list.at(-1)) throw new Error('Something else was undone after this. Bring that back first.')
+    return undo
+  }
+
+  /**
+   * "Bring it back" on the notice of the newest undo: the files, and then what the undo did to the tasks, the saved
+   * checks and the reports. Refuses whenever something newer could be lost. `prepare` stops the running app.
+   */
+  bringBack(notice: unknown, prepare?: () => Promise<void>): Promise<void> {
+    return this.exclusive(BRINGING_BACK, async () => {
+      const undo = this.undoOf(notice)
+      const snap = await this.deps.snapshotter('auto', this.root)
+      if (!snap.whyNotBringBack || !snap.bringBack) throw new Error("I can't bring this back without Git for Windows, and I can't find that on this computer now. Nothing was changed.")
+      // Asked before anything is stopped; bringBack asks again, as the app may still have written files.
+      const why = await snap.whyNotBringBack(undo.point).catch((e: unknown) => {
+        throw notStarted(e)
+      })
+      if (why?.reason === 'missing') this.hideUndo(undo)
+      if (why) throw new Error(noBringBackText(why))
+      await prepare?.()
+      await this.background.stopAll()
+      if (this.closed) throw new Error(CLOSED_MESSAGE)
+      await snap.bringBack(undo.point).catch(async (e: unknown) => {
+        // The message in the window goes away; which files it was about must stay readable.
+        if (e instanceof HalfWay) {
+          this.notice(e.message, 'error')
+          await this.saveNow().catch(() => this.scheduleSave())
+        }
+        throw e
+      })
+      const later = takeBackUndo(this.data, undo)
+      this.notice(`Brought back: "${undo.title}"${andLater(later)}. The project is back to how it was before that undo.`, 'ok', undo.tasks[0])
+      this.setUndos(this.data.undos!.filter((u) => u !== undo))
+      this.emit({ type: 'tasks', tasks: this.data.tasks })
+      // The work is back whether or not this can be written now, so it must not read like a failure.
+      const saved = await this.saveNow().then(() => true, () => false)
+      if (saved) await this.forgetUndos([undo])
+      else this.scheduleSave()
+      await this.checkUndos()
+    })
+  }
+
+  /**
+   * Deletes a message: a request takes its whole exchange with it (History keeps the task), a reply only itself.
+   * `fromPhone`: the phone app doesn't say that an undo can't be brought back after it, so there that is refused.
+   */
+  deleteItem(itemId: string, fromPhone = false): Promise<void> {
     return this.exclusive('the delete', async () => {
       const why = whyNotDelete(this.data.timeline, this.data.tasks, itemId, this.running)
       if (why) throw new Error(why)
       const item = this.data.timeline.find((i) => i.id === itemId)!
+      if (fromPhone && item.kind === 'user' && undosLostWith(this.undosShown(), item.taskId))
+        throw new Error('You undid this request, and its work can still be brought back, but not after deleting it. Delete it on your computer if you are sure. Nothing was deleted.')
       let gone: PdfAttachment[] = []
+      let forgotten: UndoEntry[] = []
       if (item.kind === 'assistant') dropReply(this.data, itemId)
       else if (item.kind === 'user') {
         gone = [...this.pdfsOfTask(item.taskId), ...this.imagesOfExchange(item.taskId)] as PdfAttachment[]
         this.forgetExchange(item.taskId, item.text)
+        // Their work could only come back without the request, so the way back goes with it (the window said so before).
+        const undos = this.data.undos ?? []
+        const lost = undosLostWith(undoInfos(undos, this.data.tasks), item.taskId)
+        if (lost) {
+          this.setUndos(undos.slice(lost))
+          forgotten = undos.slice(0, lost)
+        }
       }
       await this.saveNow()
+      await this.forgetUndos(forgotten)
       // The request's PDFs go with it, unless another message still uses one.
       await this.releasePdfs(gone)
     })
@@ -1033,10 +1184,10 @@ export class ProjectSession {
       if (pdfs.some(isImageAttachment)) await this.requireVision()
       const changed = task.files.length > 0 && !task.undone
       if (changed) {
-        await this.undoNow(task.id)
+        await this.undoNow(task.id, true)
         // The exchange goes too (or the model never had it), so the model has nothing left to be told about, unless the summary describes part of it.
         const range = exchangeRange(this.data.messages, task.id)
-        if (range ? !this.data.messages[range.from].folded : neverSent(task)) this.data.notes.pop()
+        if (range ? !this.data.messages[range.from].folded : neverSent(task)) dropNotesOf(this.data.notes, task.title)
       }
       this.forgetExchange(task.id, item.text, true)
       if (changed) this.notice(`Put back the files “${task.title}” changed, then ran your request again.`, 'info')
@@ -1460,7 +1611,7 @@ export class ProjectSession {
     const text = ended !== 'done' ? '' : isPlan ? reply : marked() || reply
     const whole = parsePlanReply(text)
     const proposal = headChars(whole, MAX_PLAN_CHARS).trim()
-    if (!proposal) return this.notice(NO_PLAN_NOTICE, 'warn', task.id)
+    if (!proposal) return void this.notice(NO_PLAN_NOTICE, 'warn', task.id)
     task.proposal = proposal
     const cut = whole.length > MAX_PLAN_CHARS
     this.addItem({ id: randomUUID(), kind: 'notice', text: cut ? LONG_PLAN_NOTICE : PLAN_NOTICE, tone: cut ? 'warn' : 'ok', taskId: task.id, reviewPlan: true })
@@ -1719,21 +1870,27 @@ export class ProjectSession {
     return !r?.howToRun && !r?.share && !r?.check && !r?.savedChecks
   }
 
-  /** Undo of `gone` tasks: the checks they saved go, the ones they retired come back, and every last result is cleared. */
-  private undoChecks(gone: Set<string>): void {
-    if (!this.data.checks?.length && !this.data.checkRuns?.length) return
+  /** Undo of `gone` tasks: the checks they saved go, the ones they retired come back, and every last result is cleared. Returns what went and how the changed ones were. */
+  private undoChecks(gone: Set<string>): Pick<UndoEntry, 'removed' | 'changed' | 'runs'> {
+    const removed = (this.data.checks ?? []).filter((c) => gone.has(c.createdBy))
+    const runs = (this.data.checkRuns ?? []).filter((r) => gone.has(r.taskId))
+    const changed: SavedCheck[] = []
     // Results of the undone tasks' runs no longer apply; those of earlier runs (and their buttons) stay.
-    const stale = new Set((this.data.checkRuns ?? []).filter((r) => gone.has(r.taskId)).flatMap((r) => r.results.map((x) => `${x.id}@${r.at}`)))
+    const stale = new Set(runs.flatMap((r) => r.results.map((x) => `${x.id}@${r.at}`)))
+    if (!this.data.checks?.length && !this.data.checkRuns?.length) return { removed, changed, runs }
     this.data.checks = (this.data.checks ?? []).filter((c) => !gone.has(c.createdBy))
     for (const c of this.data.checks) {
       const retiredByGone = !!c.retiredBy && gone.has(c.retiredBy)
+      const staleResult = !!c.last && (retiredByGone || stale.has(`${c.id}@${c.last.at}`))
+      if (retiredByGone || staleResult) changed.push({ ...c })
       if (retiredByGone) {
         delete c.retiredBy
         delete c.retiredAt
       }
-      if (c.last && (retiredByGone || stale.has(`${c.id}@${c.last.at}`))) delete c.last
+      if (staleResult) delete c.last
     }
     this.data.checkRuns = (this.data.checkRuns ?? []).filter((r) => !gone.has(r.taskId))
+    return { removed, changed, runs }
   }
 
   /** True when the conversation has a saved-checks results notice of this task (one with its buttons). */
