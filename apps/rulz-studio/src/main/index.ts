@@ -9,6 +9,7 @@ import { defaultLibraryFolder } from './dataFolder'
 import { backgroundLockData, isBackgroundMode, sentInBackground } from './backgroundMode'
 import { clipRefFromMediaUrl, createInputStore, inputRefFromMediaUrl } from './inputs'
 import { createLibrary } from './library'
+import { createDatasetExport } from './library/exportDataset'
 import { isVideoPath, videoResponse } from './media'
 import { createRecipes } from './recipes'
 import { createScheduler } from './scheduler'
@@ -545,7 +546,20 @@ async function main(): Promise<void> {
     openPath: (p) => shell.openPath(p)
   })
 
+  const datasets = createDatasetExport({
+    getItem: (id) => lib.get(id),
+    recipeTask: (recipeId) => recipes.get(recipeId)?.task,
+    libraryDir: () => settings.get().libraryDir,
+    chooseDirectory: async () => {
+      const opts = { title: 'Choose the folder for the training pictures', properties: ['openDirectory' as const, 'createDirectory' as const] }
+      const r = mainWindow ? await dialog.showOpenDialog(mainWindow, opts) : await dialog.showOpenDialog(opts)
+      return r.canceled || r.filePaths.length === 0 ? null : r.filePaths[0]
+    },
+    openPath: (p) => shell.openPath(p)
+  })
+
   const handlers = createHandlers({
+    datasets,
     modelsCheck,
     servers,
     scheduler: sched,

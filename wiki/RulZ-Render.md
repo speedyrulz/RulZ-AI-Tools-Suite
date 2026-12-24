@@ -8,6 +8,9 @@ your servers, shows live previews and files every result in a gallery that remem
 
 ## Recent versions
 
+- **0.21.0**: two new buttons for the pictures selected in the Gallery. **Upscale** enlarges up to 64 at once, each with
+  its own prompt, LoRAs and model. **Export for training** copies them to a folder with a caption file each, ready for RulZ
+  AI Trainer (`RulZ-Render-Setup-0.21.0.exe`).
 - **0.20.0**: several takes of a video clip at once (**Clips**, 1 to 8), side by side, with **Keep only this one**. A
   **Rescan** button finds model files you just copied, and the LoRA list shows the newest first. Windows notifications
   about a rental: ready, setup failed, about to be stopped or destroyed, stopped, gone. Fixed: the Video page hid the
@@ -155,6 +158,11 @@ your servers, shows live previews and files every result in a gallery that remem
    - **Keys in the detail view:** Left and Right move, 1 to 5 rate, 0 clears the rating, M marks (adds to the selection),
      Delete moves to the Recycle Bin and opens the next picture. It asks first, unless you switch that off for as long as
      the window is open.
+   - **Upscale** many pictures: Ctrl+click the pictures, press **Upscale**, choose the size and whether each picture's model
+     adds detail. The list shows what each one becomes, or why it is skipped.
+   - **Export for training:** select the pictures, press the button and choose a folder. You get `001.png` with `001.txt` and
+     so on; the caption is your prompt without the trigger words. Nothing in the folder is replaced. Look over the captions
+     marked **Inpaint** or **Source gone** before you train.
    - **Selected pictures** (Ctrl- or Shift-click, or M): rate them all, add or remove a tag, send them on, or delete them.
    - **Show batch** lists the pictures queued together with this one.
    - **Show original** and **Compare**, on pictures made on the Edit page: before and after in one frame with a divider to
