@@ -11,9 +11,10 @@ import { WebToolsSection } from '../components/settings/WebToolsSection'
 import { PythonToolSection } from '../components/settings/PythonToolSection'
 import { RagSection } from '../components/settings/RagSection'
 import { VoiceSection } from '../components/settings/VoiceSection'
-import { Button, Field, Input, Kbd, Select, Switch, Textarea } from '../components/ui'
+import { Button, Field, Input, Kbd, NumberInput, Select, Switch, Textarea } from '../components/ui'
 import { SHORTCUTS } from '../hooks/useShortcuts'
 import { invoke } from '../lib/api'
+import { openFolder } from '../lib/openFolder'
 import { useApp } from '../stores/app'
 
 /** The page's sections in order, for the "On this page" links; each Card's id is its entry here. */
@@ -165,7 +166,7 @@ export function SettingsPage() {
           {info?.decensorDir && (
             <div className="mt-3 flex items-center gap-2 text-xs text-muted">
               Decensor maps: <span className="font-mono">{info.decensorDir}</span>
-              <Button size="sm" variant="ghost" onClick={() => void invoke('shell:openPath', info.decensorDir!)}>
+              <Button size="sm" variant="ghost" onClick={() => void openFolder(info.decensorDir!)}>
                 <FolderOpen size={12} /> Open folder
               </Button>
             </div>
@@ -207,11 +208,11 @@ export function SettingsPage() {
             />
           </Field>
           <div className="grid grid-cols-2 gap-4">
-            <NumberSetting label="Temperature" value={settings.defaultSampling.temperature} step={0.05} onChange={(v) => void update({ defaultSampling: withSampling(settings.defaultSampling, 'temperature', v) })} />
-            <NumberSetting label="Top P" value={settings.defaultSampling.topP} step={0.01} onChange={(v) => void update({ defaultSampling: withSampling(settings.defaultSampling, 'topP', v) })} />
-            <NumberSetting label="Top K" value={settings.defaultSampling.topK} step={1} onChange={(v) => void update({ defaultSampling: withSampling(settings.defaultSampling, 'topK', Math.round(v)) })} />
-            <NumberSetting label="Min P" value={settings.defaultSampling.minP} step={0.01} onChange={(v) => void update({ defaultSampling: withSampling(settings.defaultSampling, 'minP', v) })} />
-            <NumberSetting label="Repeat penalty" value={settings.defaultSampling.repeatPenalty} step={0.01} onChange={(v) => void update({ defaultSampling: withSampling(settings.defaultSampling, 'repeatPenalty', v) })} />
+            <NumberSetting label="Temperature" value={settings.defaultSampling.temperature} min={0} max={2} step={0.05} onChange={(v) => void update({ defaultSampling: withSampling(settings.defaultSampling, 'temperature', v) })} />
+            <NumberSetting label="Top P" value={settings.defaultSampling.topP} min={0} max={1} step={0.01} onChange={(v) => void update({ defaultSampling: withSampling(settings.defaultSampling, 'topP', v) })} />
+            <NumberSetting label="Top K" value={settings.defaultSampling.topK} min={0} max={200} step={1} onChange={(v) => void update({ defaultSampling: withSampling(settings.defaultSampling, 'topK', Math.round(v)) })} />
+            <NumberSetting label="Min P" value={settings.defaultSampling.minP} min={0} max={1} step={0.01} onChange={(v) => void update({ defaultSampling: withSampling(settings.defaultSampling, 'minP', v) })} />
+            <NumberSetting label="Repeat penalty" value={settings.defaultSampling.repeatPenalty} min={0.8} max={2} step={0.01} onChange={(v) => void update({ defaultSampling: withSampling(settings.defaultSampling, 'repeatPenalty', v) })} />
           </div>
           <VarietyFields
             sampling={{ ...settings.defaultSampling, ...thinking }}
@@ -264,12 +265,7 @@ export function SettingsPage() {
               >
                 <FolderSearch size={14} /> Change…
               </Button>
-              <Button
-                onClick={async () => {
-                  const root = await invoke('novel:root')
-                  await invoke('shell:openPath', root)
-                }}
-              >
+              <Button onClick={() => void openFolder(invoke('novel:root'))}>
                 <FolderOpen size={14} /> Open folder
               </Button>
             </div>
@@ -326,7 +322,7 @@ export function SettingsPage() {
             <div className="flex items-center gap-2">
               Data folder: <span className="font-mono">{info?.userData}</span>
               {info && (
-                <Button size="sm" variant="ghost" onClick={() => void invoke('shell:openPath', info.userData)}>
+                <Button size="sm" variant="ghost" onClick={() => void openFolder(info.userData)}>
                   <FolderOpen size={12} /> Open
                 </Button>
               )}
@@ -353,24 +349,11 @@ function withSampling<K extends keyof SamplingParams>(s: SamplingParams, key: K,
   return { ...s, [key]: value }
 }
 
-function NumberSetting({ label, value, step, onChange }: { label: string; value: number; step: number; onChange: (v: number) => void }) {
-  const [draft, setDraft] = useState(String(value))
-  useEffect(() => {
-    setDraft(String(value))
-  }, [value])
+/** A value typed outside the range is pulled back to its nearest end; an emptied field keeps the old value. */
+function NumberSetting({ label, value, min, max, step, onChange }: { label: string; value: number; min: number; max: number; step: number; onChange: (v: number) => void }) {
   return (
-    <Field label={label}>
-      <Input
-        type="number"
-        step={step}
-        value={draft}
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={() => {
-          const n = Number(draft)
-          if (draft !== '' && Number.isFinite(n) && n !== value) onChange(n)
-          else setDraft(String(value))
-        }}
-      />
+    <Field label={label} hint={`${min} to ${max}`}>
+      <NumberInput className="h-8.5 w-full text-left" value={value} min={min} max={max} step={step} onChange={(v) => v !== null && onChange(v)} />
     </Field>
   )
 }

@@ -1,6 +1,8 @@
 import { mkdirSync, mkdtempSync, renameSync } from 'node:fs'
+import type { IncomingMessage } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { Duplex } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WebSocket } from 'ws'
 import { DEFAULT_SETTINGS } from '../src/shared/defaults'
@@ -180,6 +182,30 @@ describe('PhoneServer', () => {
     const other = new WebSocket(`ws://127.0.0.1:${server!.port}/rulz`)
     const status = await new Promise<number>((resolve) => other.once('unexpected-response', (_req, res) => resolve(res.statusCode ?? 0)).once('error', () => resolve(-1)))
     expect(status).toBe(404)
+  })
+
+  it('survives a client that resets its connection while it is refused', async () => {
+    await start()
+    const refuse = (url: string, origin?: string): { answer: string; reset: () => void } => {
+      const out = { answer: '', reset: () => void socket.emit('error', new Error('read ECONNRESET')) }
+      const socket = new Duplex({
+        read: () => undefined,
+        write: (chunk, _enc, done) => {
+          out.answer += String(chunk)
+          done()
+        }
+      })
+      const req = { url, headers: { origin }, socket: { remoteAddress: '127.0.0.1' } } as unknown as IncomingMessage
+      // As Node hands it over: with no error listener left on the socket.
+      ;(server as unknown as { upgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void }).upgrade(req, socket, Buffer.alloc(0))
+      return out
+    }
+    const cases = [refuse('/nope'), refuse(PHONE_PATH, 'https://evil.example')]
+    phones.push(...(await Promise.all(Array.from({ length: 8 }, () => Phone.connect(server!.port!)))))
+    cases.push(refuse(PHONE_PATH))
+    expect(cases.map((c) => c.answer.split(' ')[1])).toEqual(['404', '403', '503'])
+    // An 'error' event nobody listens for is thrown.
+    for (const c of cases) expect(c.reset).not.toThrow()
   })
 
   it('caps connections that have not paired yet, and drops them when phone access stops', async () => {

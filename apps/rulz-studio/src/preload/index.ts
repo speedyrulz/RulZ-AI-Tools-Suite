@@ -65,6 +65,8 @@ const api: StudioApi = {
   handoff: {
     targets: call('handoff.targets'),
     imageTournament: call('handoff.imageTournament'),
+    tournamentFolder: call('handoff.tournamentFolder'),
+    openTournamentFolder: call('handoff.openTournamentFolder'),
     imageGrid: call('handoff.imageGrid'),
     openInComfy: call('handoff.openInComfy')
   },

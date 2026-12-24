@@ -25,6 +25,7 @@ import {
   type EngineInstallInput,
   type NinferInstallInput
 } from './scripts'
+import { hfBearer } from './secrets'
 import { marker, markers, type RunResult, type ScriptRunner, type SshProcess } from './ssh'
 import { cachedHash, localSource, sharedHashCache, uploadFile, type HashCache } from './transfer'
 
@@ -55,6 +56,14 @@ const KEEPALIVE_MS = 60_000
 const KEEP_CONNECTED_MS = 20_000
 /** How often a gated download asks for a fresh signed address. */
 const GATED_TRIES = 12
+/** How long a lookup at GitHub or Hugging Face may take. */
+const LOOKUP_MS = 30_000
+
+/** Ends a lookup when the setup is cancelled, or when no answer comes. */
+const lookupSignal = (signal?: AbortSignal): AbortSignal => {
+  const limit = AbortSignal.timeout(LOOKUP_MS)
+  return signal ? AbortSignal.any([signal, limit]) : limit
+}
 
 const parseUrl = (u: string, base: string): URL | null => (URL.canParse(u, base) ? new URL(u, base) : null)
 const isHfHost = (u: URL): boolean => u.protocol === 'https:' && u.hostname === 'huggingface.co' && u.port === ''
@@ -194,13 +203,14 @@ export class SshRentalOps implements RentalOps {
   // ---------- Engine ----------
 
   /** Both packages of a llama.cpp release with the sha256 digests the release API reports. */
-  async releaseDigests(tag: string): Promise<EngineInstallInput> {
+  async releaseDigests(tag: string, signal?: AbortSignal): Promise<EngineInstallInput> {
     const cached = this.digests.get(tag)
     if (cached) return cached
     let res: Response
     try {
       res = await this.fetchFn(`https://api.github.com/repos/${LLAMA_REPO}/releases/tags/${encodeURIComponent(tag)}`, {
-        headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'rulz-llm-suite', 'X-GitHub-Api-Version': '2022-11-28' }
+        headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'rulz-llm-suite', 'X-GitHub-Api-Version': '2022-11-28' },
+        signal: lookupSignal(signal)
       })
     } catch (err) {
       throw new Error(`Could not reach GitHub to look up llama.cpp ${tag}: ${(err as Error).message}`)
@@ -208,7 +218,10 @@ export class SshRentalOps implements RentalOps {
     if (res.status === 404) throw new Error(`llama.cpp has no release ${tag}. Set another build under Settings on the vast.ai page.`)
     if (res.status === 403 || res.status === 429) throw new Error('GitHub refused the lookup of the llama.cpp release (rate limit). Try again in a few minutes.')
     if (!res.ok) throw new Error(`GitHub answered ${res.status} for the llama.cpp release ${tag}.`)
-    const body = (await res.json()) as { assets?: Array<{ name?: string; digest?: string | null; size?: number }> }
+    const body = (await res.json().catch(() => {
+      signal?.throwIfAborted()
+      throw new Error('GitHub sent an answer that could not be read. Try again.')
+    })) as { assets?: Array<{ name?: string; digest?: string | null; size?: number }> }
     const names = llamaAssetNames(tag)
     const pick = (name: string): { url: string; sha256: string; size: number } => {
       const a = body.assets?.find((x) => x.name === name)
@@ -223,13 +236,14 @@ export class SshRentalOps implements RentalOps {
   }
 
   /** The NInfer build this app version pins (NINFER_ENGINE), with the sha256 digest the release API reports. */
-  async ninferRelease(): Promise<NinferInstallInput> {
+  async ninferRelease(signal?: AbortSignal): Promise<NinferInstallInput> {
     if (this.ninferInput) return this.ninferInput
     const rel = ninferReleaseTag()
     let res: Response
     try {
       res = await this.fetchFn(`https://api.github.com/repos/${NINFER_RELEASE_REPO}/releases/tags/${rel}`, {
-        headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'rulz-llm-suite', 'X-GitHub-Api-Version': '2022-11-28' }
+        headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'rulz-llm-suite', 'X-GitHub-Api-Version': '2022-11-28' },
+        signal: lookupSignal(signal)
       })
     } catch (err) {
       throw new Error(`Could not reach GitHub to look up the NInfer build: ${(err as Error).message}`)
@@ -237,7 +251,10 @@ export class SshRentalOps implements RentalOps {
     if (res.status === 404) throw new Error(`The NInfer build ${NINFER_ENGINE.commit.slice(0, 12)} is not published yet, so it cannot be installed. Update LLM Suite or try again later.`)
     if (res.status === 403 || res.status === 429) throw new Error('GitHub refused the lookup of the NInfer build (rate limit). Try again in a few minutes.')
     if (!res.ok) throw new Error(`GitHub answered ${res.status} for the NInfer build.`)
-    const body = (await res.json()) as { assets?: Array<{ name?: string; digest?: string | null; size?: number }> }
+    const body = (await res.json().catch(() => {
+      signal?.throwIfAborted()
+      throw new Error('GitHub sent an answer that could not be read. Try again.')
+    })) as { assets?: Array<{ name?: string; digest?: string | null; size?: number }> }
     const name = ninferAssetName()
     const a = body.assets?.find((x) => x.name === name)
     if (!a) throw new Error(`The NInfer release has no package ${name}.`)
@@ -262,11 +279,11 @@ export class SshRentalOps implements RentalOps {
       let script: string
       let total: number
       if (ninfer) {
-        const input = await this.ninferRelease()
+        const input = await this.ninferRelease(t.ctl.signal)
         script = ninferInstallScript(input)
         total = input.size
       } else {
-        const input = await this.releaseDigests(tag)
+        const input = await this.releaseDigests(tag, t.ctl.signal)
         script = engineInstallScript(input)
         total = input.llama.size + input.cudart.size
       }
@@ -309,18 +326,26 @@ export class SshRentalOps implements RentalOps {
    * Hugging Face redirects to: the instance downloads from that, so the token never leaves this PC ('' = there is no
    * such address). Redirects within huggingface.co (a renamed repository) are followed; no other host sees the token.
    */
-  async headFile(url: string, token: string | null): Promise<HeadResult> {
+  async headFile(url: string, token: string | null, signal?: AbortSignal): Promise<HeadResult> {
     let res: Response
     let gated = false
+    let badToken: Error | null = null
     try {
-      res = await this.hfHead(url, null)
+      res = await this.hfHead(url, null, signal)
       if (token && (res.status === 401 || res.status === 403 || res.status === 404)) {
-        res = await this.hfHead(url, token)
+        try {
+          hfBearer(token)
+        } catch (err) {
+          badToken = err as Error
+        }
+        res = badToken ? res : await this.hfHead(url, token, signal)
         gated = true
       }
     } catch {
+      signal?.throwIfAborted()
       return { size: null, sha256: null }
     }
+    if (badToken) throw badToken
     if (res.status === 401 || res.status === 403) throw new Error('Hugging Face refused access to this file. A gated or private repository needs a token with access: add it under Settings on the vast.ai page.')
     if (res.status === 404) throw new Error('Hugging Face has no such file. Check the repository, the file name and the revision.')
     const num = (v: string | null): number | null => (v && /^\d+$/.test(v) ? Number(v) : null)
@@ -332,9 +357,10 @@ export class SshRentalOps implements RentalOps {
     if (res.status >= 400) return { size: null, sha256: null }
     if (size === null && res.status >= 300 && res.status < 400 && loc && /^https:\/\//.test(loc)) {
       try {
-        const next = await this.fetchFn(loc, { method: 'HEAD', redirect: 'follow', headers: { 'User-Agent': 'rulz-llm-suite' } })
+        const next = await this.fetchFn(loc, { method: 'HEAD', redirect: 'follow', headers: { 'User-Agent': 'rulz-llm-suite' }, signal: lookupSignal(signal) })
         size = num(next.headers.get('content-length'))
       } catch {
+        signal?.throwIfAborted()
         // the script asks again
       }
     }
@@ -344,12 +370,12 @@ export class SshRentalOps implements RentalOps {
   }
 
   /** A HEAD request to huggingface.co, following its redirects only within that host. */
-  private async hfHead(url: string, token: string | null): Promise<Response> {
+  private async hfHead(url: string, token: string | null, signal?: AbortSignal): Promise<Response> {
     const headers: Record<string, string> = { 'User-Agent': 'rulz-llm-suite' }
-    if (token) headers.Authorization = `Bearer ${token}`
+    if (token) headers.Authorization = hfBearer(token)
     let at = url
     for (let hop = 0; ; hop++) {
-      const res = await this.fetchFn(at, { method: 'HEAD', redirect: 'manual', headers })
+      const res = await this.fetchFn(at, { method: 'HEAD', redirect: 'manual', headers, signal: lookupSignal(signal) })
       const loc = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null
       const next = loc ? parseUrl(loc, at) : null
       // Only a redirect to another address of the Hub itself; the one to the file's storage is the answer.
@@ -358,22 +384,22 @@ export class SshRentalOps implements RentalOps {
     }
   }
 
-  private async resolveHf(files: RemoteFile[]): Promise<void> {
+  private async resolveHf(files: RemoteFile[], signal?: AbortSignal): Promise<void> {
     const token = (await this.deps.secrets.hfToken())?.value ?? null
     const todo = files.filter((f) => f.url && (f.size === null || f.sha256 === null))
-    await this.headFiles(todo, token, (f, h) => {
+    await this.headFiles(todo, token, signal, (f, h) => {
       f.size ??= h.size
       f.sha256 ??= h.sha256
     })
   }
 
   /** headFile for each file, four at a time. Also notes whether the file is gated, unless there was no usable answer. */
-  private async headFiles(files: RemoteFile[], token: string | null, each?: (f: RemoteFile, h: HeadResult) => void): Promise<void> {
+  private async headFiles(files: RemoteFile[], token: string | null, signal?: AbortSignal, each?: (f: RemoteFile, h: HeadResult) => void): Promise<void> {
     let next = 0
     const worker = async (): Promise<void> => {
       while (next < files.length) {
         const f = files[next++]
-        const h = await this.headFile(f.url as string, token)
+        const h = await this.headFile(f.url as string, token, signal)
         if (h.signedUrl !== undefined) f.gated = true
         else if (h.size !== null || h.sha256 !== null) f.gated = false
         each?.(f, h)
@@ -382,10 +408,10 @@ export class SshRentalOps implements RentalOps {
     await Promise.all([worker(), worker(), worker(), worker()])
   }
 
-  async missingBytes(rentalId: number, def: RemoteModelDef): Promise<number | null> {
+  async missingBytes(rentalId: number, def: RemoteModelDef, signal?: AbortSignal): Promise<number | null> {
     const files = this.filesOf(def)
-    await this.resolveHf(files)
-    const res = await this.deps.ssh.run(rentalId, modelStateScript(slugOf(def.id)), { timeoutMs: 30_000 })
+    await this.resolveHf(files, signal)
+    const res = await this.deps.ssh.run(rentalId, modelStateScript(slugOf(def.id)), { timeoutMs: 30_000, signal })
     const have = new Map<string, number>()
     const part = new Map<string, number>()
     for (const v of markers(res.stdout, 'FILE')) {
@@ -417,7 +443,7 @@ export class SshRentalOps implements RentalOps {
     let downloading = false
     try {
       onProgress({ stage: 'Looking at the files', bytesDone: 0, bytesTotal: 0 })
-      await this.resolveHf(files)
+      await this.resolveHf(files, t.ctl.signal)
       const total = files.reduce((a, f) => a + (f.size ?? 0), 0)
       let base = 0
       let stage = 'Starting'
@@ -490,7 +516,7 @@ export class SshRentalOps implements RentalOps {
           )
         const token = (await this.deps.secrets.hfToken())?.value ?? null
         // Not asked before (size and sha256 were known), or the request failed: a gated file must not go with the open ones.
-        if (token) await this.headFiles(downloads.filter((f) => f.gated === undefined), token)
+        if (token) await this.headFiles(downloads.filter((f) => f.gated === undefined), token, t.ctl.signal)
         const open = downloads.filter((f) => !f.gated)
         const gated = downloads.filter((f) => f.gated)
         if (open.length) {
@@ -501,7 +527,7 @@ export class SshRentalOps implements RentalOps {
           // A fresh address for each try: they expire while a long download runs; the next try resumes.
           for (let tries = 1; ; tries++) {
             t.ctl.signal.throwIfAborted()
-            const { signedUrl } = await this.headFile(f.url as string, token)
+            const { signedUrl } = await this.headFile(f.url as string, token, t.ctl.signal)
             if (!signedUrl) throw new Error(`Hugging Face gives no download address for ${f.name} that works without your token, and the token is not sent to the instance. Download it to this PC and add it from here.`)
             const res = await fetchOnto([f], signedUrl)
             if (res.code === 0) break

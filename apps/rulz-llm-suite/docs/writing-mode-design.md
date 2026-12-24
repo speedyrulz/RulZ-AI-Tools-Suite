@@ -1,8 +1,9 @@
 # Writing mode: design
 
-Status: stage 1 shipped in 0.20.0, stage 2 in 0.21.0; stage 3 in 0.22.0; stage 4 built for 0.23.0 (2026-11-22). Covers the
-novel-writing features planned for LLM Suite 0.21.0 to 0.23.0. Stage 1 (0.20.0, fiction samplers: DRY, XTC, avoid
-words) is separate and landed first.
+Status: **all four stages built.** Stage 1 (fiction samplers: DRY, XTC, avoid words) shipped in 0.20.0, stage 2 in 0.21.0,
+stage 3 in 0.22.0 and stage 4 in 0.23.0 (2026-11-22). This document covers stages 2 to 4; the "What stage ... changed"
+sections win over the text around them. The guided mode on top of it is in
+[guided-writing-design.md](guided-writing-design.md), which also adds guided drafts to the recording and the export.
 
 ### What stage 2 changed from this design
 
@@ -78,7 +79,7 @@ Projects root: setting `writingRoot`, default `<Documents>\RulZ Novels`. One fol
   "modelId": null,               // null = the active chat model
   "sampling": { /* full SamplingParams; new projects get the fiction preset */ },
   "adapters": null,              // LoadAdapter[] like Conversation.adapters
-  "budget": { "replyTokens": 1024, "proseTailTokens": 3000, "bibleShare": 0.35, "summaryShare": 0.25 }
+  "budget": { "replyTokens": 1024, "proseShare": 0.35, "bibleShare": 0.3 }
 }
 ```
 
@@ -143,16 +144,19 @@ Revised after the principal engineer's review (2026-11-22).
    **Save failed** and retries every 5 s and on the next edit. Nothing is dropped on failure.
 2. **Bytes, not strings.** Hashes are of the raw file bytes. On read the store records the file's encoding facts
    (UTF-8 BOM yes/no, line ending CRLF/LF, decided by the majority, LF for new files) and hands the editor
-   LF-normalised text plus a `fileMeta`; on write it restores BOM and line endings. A document the user did not edit
+   LF-normalised text plus its `meta` (`NovelFileMeta`); on write it restores BOM and line endings. A document the user did not edit
    is never written. A file that is not valid UTF-8 opens read-only with a notice.
 3. **External edits win until the user says otherwise.** The main process remembers the byte hash of each file as
-   last read or written by the app. A save re-reads the file first: if the hash differs from the remembered one, the
-   save is refused with a conflict and the editor offers **Reload from disk** or **Keep mine** (writes the user's
-   text after snapshotting the disk version). A folder watcher (fs.watch, debounced 300 ms) plus a full recheck of
-   open files on window focus reloads files that changed on disk **only if** the editor has no unsaved edits, no
-   pending AI change and no generation running for that file; otherwise it marks the file "Changed on disk" and the
-   next save goes through the conflict path. Every pending AI change records the base hash and document version it
-   was made against; Accept is refused if either moved (user is offered **Regenerate**).
+   last read or written by the app.
+   - **Saving.** A save re-reads the file first: if the hash differs from the remembered one, the save is refused with a
+     conflict and the editor offers **Reload from disk** or **Keep mine** (writes the user's text after snapshotting the
+     disk version).
+   - **Watching.** A folder watcher (fs.watch, debounced 300 ms) plus a full recheck of open files on window focus
+     reloads files that changed on disk **only if** the editor has no unsaved edits, no pending AI change and no
+     generation running for that file; otherwise it marks the file "Changed on disk" and the next save goes through the
+     conflict path.
+   - **Pending AI changes.** Each records the base hash and document version it was made against; Accept is refused if
+     either moved (user is offered **Regenerate**).
 4. **No loss on quit or crash.** The renderer journals each dirty buffer (debounced 300 ms) to
    `<project>\.rulz\unsaved\<file>.json` (text + base hash + time) through IPC; a successful save deletes the
    journal. On close, main asks the renderer to flush (`novel:flush` → ack, timeout 3 s) before letting the window
@@ -169,7 +173,7 @@ Revised after the principal engineer's review (2026-11-22).
    (stage 3): shown as a pending proposal in their panel with **Accept** / **Edit** / **Reject**; nothing reaches disk
    until accepted.
 7. **Main owns the app JSON.** `outline.json` and `project.json` are held in the main process and changed only by
-   patch IPC calls addressed by id (`novel:outlinePatch` with ops such as `setSceneField {sceneId, field, value}`,
+   patch IPC calls addressed by id (`novel:outlinePatch` with ops such as `setScene {sceneId, field, value}`,
    `addScene`, `moveScene`, `deleteScene`), so a late Summarize can't overwrite a beat typed meanwhile. Main applies
    ops in order and writes the whole file atomically, with the hash check; an external edit of the JSON reloads it
    in main and the renderer is sent the new state. Unknown keys survive.
@@ -294,7 +298,7 @@ building; its fixes are folded in below. The contract types are in `src/shared/n
 - `from`: the scene where the fact became true. `until`: the scene where it stopped being true, or null.
 - Unknown keys on the file and on each fact are kept when main rewrites it.
 - **A fact that does not validate on read** (bad kind, empty value, missing id, …) is kept verbatim in the file on
-  every rewrite and reported in `stateInvalid` (index + reason); the State tab lists it as "could not be read" with
+  every rewrite and reported in the state file's `invalid` list (index + reason); the State tab lists it as "could not be read" with
   **Remove** (op `removeInvalid` by index + its JSON hash). It is never silently dropped.
 
 **Damaged / missing**
@@ -548,7 +552,7 @@ Event lines joined by `id` at export. `id` = 16 lowercase hex chars made in the 
 - **Candidates** (2-6 per run): model, adapters with strengths, sampling (current defaults or a preset), label.
 - **Run**: chosen prompts × candidates × seeds (1-3; one seed list per run shared by all candidates), max tokens
   per output (default 600). Requests: fixed benchmark system prompt + the brief; thinking off.
-- **Loop** in the renderer with injected deps (the `runBatchLoop` pattern): one output at a time, grouped by
+- **Loop** in the renderer with injected deps (`lib/wbenchRunner.ts`): one output at a time, grouped by
   candidate so each model / adapter set loads once; Stop after this / Stop now (a "now" output goes back to
   pending). Finish reason recorded per output.
 - **Busy**: one shared check, `aiBusy()` in `lib/aiBusy.ts`, true while a Writing generation, a chat reply, a

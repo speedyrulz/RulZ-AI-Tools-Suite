@@ -124,6 +124,12 @@ export function CaptureBody() {
 
   const hasText = !!cleanNote(text)
 
+  // What is in the box and not kept as a note is kept by the store, for when Android closes the app. (Before the effect
+  // below, which takes a shared text off the store's list.)
+  useEffect(() => {
+    useCapture.getState().setBox(phase === 'kept' ? draftAfterAdd(submitted.current, text, draftGen.current === submittedGen.current) : text)
+  }, [text, phase])
+
   // Shared text: the next one goes in the box once it is empty and the note being added (if any) is kept on the phone;
   // a text is never merged into another one or dropped. A share during the "saved on the phone" message starts a new
   // note. (An add that finishes later keeps the text in the box: it is not the text that was added.)
@@ -137,6 +143,7 @@ export function CaptureBody() {
     draftGen.current++
     setText(next.text)
     setError('')
+    useCapture.getState().setBox(next.text)
     useCapture.getState().dropIncoming(next.id)
   }, [incoming, phase, asking, text])
 
@@ -250,7 +257,10 @@ export function CaptureBody() {
         text: sent,
         // Kept on the phone: Back and Cancel work again while it is on its way.
         onKept: () => {
-          if (alive.current) setPhase('kept')
+          if (!alive.current) return
+          // It is a note on the phone now: the box must not bring it back after a restart.
+          useCapture.getState().setBox(draftAfterAdd(sent, textRef.current, draftGen.current === submittedGen.current))
+          setPhase('kept')
         }
       })
       if (!alive.current) {
