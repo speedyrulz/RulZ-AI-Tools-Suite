@@ -13,7 +13,9 @@ export const CLIPS_URL = "Clips need the app's own server (Server page). On a se
 /** What the form says about the frame rate and the sound. */
 export function clipFacts(clip: GridClipInfo): string {
   const fps = Math.round(clip.fps * 100) / 100
-  const rate = clip.fpsAssumed ? `The workflow does not say its frame rate, so ${fps} frames per second is assumed.` : `${fps} frames per second, from the workflow.`
+  const rate = clip.fpsLink
+    ? `The frame rate comes from another node of the workflow. When the app cannot read it, the clips play at ${fps} frames per second.`
+    : clip.fpsAssumed ? `The workflow does not say its frame rate, so ${fps} frames per second is assumed.` : `${fps} frames per second, from the workflow.`
   return `${rate} ${clip.audio ? "The workflow's sound comes along." : 'The workflow has no sound.'}`
 }
 
@@ -26,8 +28,8 @@ export function cellClip(job: GridJob, cell: GridCellRef | null | undefined): Gr
 }
 
 /** Fetches a clip and hands out a blob URL for it. The returned function ends that: the URL is revoked, also one that would
- *  only have come later. */
-export function openClip(fetch: () => Promise<Uint8Array>, onUrl: (url: string) => void, onError: (e: unknown) => void): () => void {
+ *  only have come later, and `onEnd` has to forget it: the same clip opened again gets another one. */
+export function openClip(fetch: () => Promise<Uint8Array>, onUrl: (url: string) => void, onError: (e: unknown) => void, onEnd?: () => void): () => void {
   let url: string | null = null
   let closed = false
   fetch().then(
@@ -44,7 +46,23 @@ export function openClip(fetch: () => Promise<Uint8Array>, onUrl: (url: string) 
     closed = true
     if (url) URL.revokeObjectURL(url)
     url = null
+    onEnd?.()
   }
+}
+
+/** What to say about clips that cannot be shown. With two cells it says which one is meant. */
+export function clipProblems(clips: Array<{ error: string | null; broken: boolean }>, two: boolean): string[] {
+  return clips.flatMap(({ error, broken }, i) => {
+    const text = error ?? (broken ? 'This clip cannot be played, so only the image is shown.' : null)
+    return text === null ? [] : [two ? `${'AB'[i]}: ${text}` : text]
+  })
+}
+
+/** The mouse let go of the scrub bar: in the full size view the arrow keys move between the cells again. Who came to the bar with
+ *  the keyboard keeps them there. */
+export function leaveScrubBar(bar: { closest: (selector: string) => unknown }): void {
+  const dialog = bar.closest('[role="dialog"]') as { focus: (o: { preventScroll: boolean }) => void } | null
+  dialog?.focus({ preventScroll: true })
 }
 
 /** "0:03.4" */
@@ -114,11 +132,12 @@ export class ClipPlayer {
         const fix = stepFix(lead.currentTime, lead.duration, e.currentTime, e.duration)
         if (fix !== null) e.currentTime = fix
       }
-      // A shorter clip that is over stays at its end until the other starts again.
+      // A shorter clip that is over stays at its end until the other starts again. It can get there a moment before the leader
+      // does, and play() would then show its first frame.
       const over = !same && lead.currentTime >= e.duration
       if (!this.playing || over) {
         if (!e.paused) e.pause()
-      } else if (e.paused && ready) void e.play().catch(() => undefined)
+      } else if (e.paused && ready && (same || e.currentTime < e.duration - CLIP_DRIFT)) void e.play().catch(() => undefined)
     }
     return { time: lead.currentTime, duration: lead.duration }
   }

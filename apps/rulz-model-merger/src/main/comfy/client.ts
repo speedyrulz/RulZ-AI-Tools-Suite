@@ -108,8 +108,14 @@ function describePromptError(body: unknown): string {
     const details = str(e.details)
     head = details && details !== message ? `${message}: ${details}` : message
   }
+  const lines = nodeErrorLines(b.node_errors)
+  return lines.length > 0 ? `${head}. ${lines.slice(0, 5).join('; ')}` : head
+}
+
+/** One text for every problem in a `node_errors` object. */
+function nodeErrorLines(nodeErrors: unknown): string[] {
   const lines: string[] = []
-  for (const [nodeId, value] of Object.entries(rec(b.node_errors))) {
+  for (const [nodeId, value] of Object.entries(rec(nodeErrors))) {
     const ne = rec(value)
     const cls = str(ne.class_type)
     const errs = Array.isArray(ne.errors) ? ne.errors : []
@@ -120,7 +126,15 @@ function describePromptError(body: unknown): string {
       lines.push(`node ${nodeId}${cls ? ` (${cls})` : ''}: ${m}${d ? ` ${d}` : ''}`)
     }
   }
-  return lines.length > 0 ? `${head}. ${lines.slice(0, 5).join('; ')}` : head
+  return lines
+}
+
+/** ComfyUI's answer to a prompt it took. */
+export interface QueuedPrompt {
+  promptId: string
+  number: number
+  /** Nodes with an error. The outputs that need them are not made; the others are. Absent: there are none. */
+  dropped?: Array<{ nodeId: string; message: string }>
 }
 
 export class ComfyClient {
@@ -214,7 +228,7 @@ export class ComfyClient {
     clientId: string,
     extraData?: Record<string, unknown>,
     wantedId?: string
-  ): Promise<{ promptId: string; number: number }> {
+  ): Promise<QueuedPrompt> {
     const path = '/prompt'
     const body = { prompt, client_id: clientId, ...(extraData ? { extra_data: extraData } : {}), ...(wantedId ? { prompt_id: wantedId } : {}) }
     return this.call(
@@ -237,7 +251,10 @@ export class ComfyClient {
         const promptId = str(data.prompt_id)
         if (!promptId) throw new ComfyError(`${this.baseUrl}${path} did not return a prompt_id.`, { status: res.status })
         const number = typeof data.number === 'number' ? data.number : 0
-        return { promptId, number }
+        // Accepted, but ComfyUI leaves out the outputs that need these nodes.
+        const errors = rec(data.node_errors)
+        const dropped = Object.keys(errors).map((id) => ({ nodeId: id, message: nodeErrorLines({ [id]: errors[id] }).join('; ') || `node ${id}: error` }))
+        return { promptId, number, ...(dropped.length > 0 ? { dropped } : {}) }
       },
       // Without an id of its own the prompt cannot be found again after a timeout, so a busy server gets longer.
       wantedId ? this.timeoutMs : this.submitTimeoutMs

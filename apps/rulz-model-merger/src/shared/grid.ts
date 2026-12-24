@@ -69,6 +69,9 @@ export interface GridClipInfo {
   /** Frames per second, from the workflow's own video node; GRID_CLIP_FPS when that does not say it (`fpsAssumed`). */
   fps: number
   fpsAssumed: boolean
+  /** The node output the rate comes from, when that is no number the app can read (`fpsAssumed` then). A server that says it
+   *  is one CreateVideo takes gets the link itself. */
+  fpsLink?: [string, number]
   /** The node output that holds the sound, or null. */
   audio: [string, number] | null
 }
@@ -158,7 +161,7 @@ export interface GridCellClip {
   /** File name inside the grid folder, always the cell's own (gridClipName). */
   file: string
   bytes: number
-  /** The workflow's sound was passed along. */
+  /** The file has a sound track. */
   sound?: true
 }
 

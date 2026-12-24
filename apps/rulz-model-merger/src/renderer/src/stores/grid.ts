@@ -878,7 +878,8 @@ function requestFromForm(s: GridStore, report: boolean): GridRequest | null {
     seeds: s.seeds,
     seed: s.seed,
     templatePath: s.template.path,
-    clips: s.template.clip ? s.clips : undefined
+    // On a server reached by URL the switch is off: there are no clips, whatever was chosen before.
+    clips: s.template.clip ? s.clips && useApp.getState().settings?.connection.mode !== 'url' : undefined
   })
   if (!s.twoGpus) return req
   // On two cards the request carries the cards of the latest check, never a guess: no current answer, no request.
@@ -943,8 +944,10 @@ async function openWorkflow(path: string, of: 'grid' | 'test set'): Promise<bool
     const info = await invoke('grid:loadTemplate', path)
     if (seq !== templateSeq) return false
     if (!info) throw new Error('The file was not found.')
-    // Without a video there is nothing to choose: the setting waits at its default for the next workflow.
-    useGrid.setState({ template: info, ...(info.clip ? {} : { clips: true }) })
+    // Without a video there is nothing to choose: the setting waits at its default for the next workflow. A test set says nothing
+    // about clips, so another workflow starts with its default too.
+    const anew = !info.clip || (of === 'test set' && info.path !== useGrid.getState().template?.path)
+    useGrid.setState({ template: info, ...(anew ? { clips: true } : {}) })
     if (info.error) {
       toast.error(`The workflow ${info.name} has a problem: ${info.error}`)
       return false

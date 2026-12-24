@@ -2,7 +2,7 @@ import { AlertTriangle, Loader2, Pause, Play, Volume2, VolumeX } from 'lucide-re
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import type { GridCellRef, GridJob } from '@shared/grid'
 import { errText, invoke } from '../../lib/api'
-import { cellClip, clipTime, ClipPlayer, openClip } from '../../lib/clips'
+import { cellClip, clipProblems, clipTime, ClipPlayer, leaveScrubBar, openClip } from '../../lib/clips'
 import { cn } from '../../lib/format'
 import { IconButton } from '../ui'
 
@@ -32,11 +32,12 @@ function useClip(job: GridJob, cell: GridCellRef | null): LoadedClip | null {
     return openClip(
       () => invoke('grid:clip', id, file),
       (url) => setGot({ key, url, error: null }),
-      (e) => setGot({ key, url: null, error: errText(e) })
+      (e) => setGot({ key, url: null, error: errText(e) }),
+      () => setGot(null)
     )
   }, [key, id, file])
   if (!clip) return null
-  // What an earlier cell had is not shown (and its URL is gone already).
+  // What an earlier cell had is not shown.
   const mine = got?.key === key ? got : null
   return { url: mine?.url ?? null, error: mine?.error ?? null, sound: clip.sound === true }
 }
@@ -107,10 +108,10 @@ export function useClips(
     ) : null
   })
 
-  const problems = clips.flatMap((c) => (c?.error ? [c.error] : c?.url && broken[c.url] ? ['This clip cannot be played, so only the image is shown.'] : []))
   const loading = clips.some((c) => c && !c.url && !c.error)
   const any = clips.some((c) => c !== null)
   const two = cells[0] !== null && cells[1] !== null
+  const problems = clipProblems(clips.map((c) => ({ error: c?.error ?? null, broken: !!c?.url && !!broken[c.url] })), two)
   const missing = two && any && clips.some((c) => c === null)
 
   const controls = any ? (
@@ -137,6 +138,7 @@ export function useClips(
             }}
             // The arrow keys move the clip here, not to the next cell.
             onKeyDown={(e) => e.stopPropagation()}
+            onPointerUp={(e) => leaveScrubBar(e.currentTarget)}
             className="h-9 min-w-0 flex-1 cursor-pointer accent-accent disabled:cursor-not-allowed disabled:opacity-40"
           />
           <span className="text-xs whitespace-nowrap text-muted tabular-nums">
@@ -155,7 +157,7 @@ export function useClips(
           Loading clip
         </p>
       )}
-      {[...new Set(problems)].map((p) => (
+      {problems.map((p) => (
         <p key={p} className="flex items-start gap-1.5 text-left text-xs text-warn-text">
           <AlertTriangle size={14} className="mt-px shrink-0" />
           {p}

@@ -1,6 +1,6 @@
 // "Keep video clips" in the main process: the real GridService with real files over a ComfyUI that makes video. Two rules are
 // looked at everywhere: a clip never costs an image, and nothing stays behind or is removed that should not be.
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, readdir, readFile, rm, stat, symlink, truncate, unlink, writeFile } from 'node:fs/promises'
 import * as nativePath from 'node:path'
 import { dirname, join } from 'node:path'
@@ -17,17 +17,21 @@ import {
   CLIPS_NO_SOUND,
   CLIPS_NOT_OWN,
   CLIPS_RATE_ASSUMED,
+  CLIPS_RATE_UNREAD,
   CLIPS_TOO_MANY,
+  clipsMutedNote,
   dropDamagedClips,
   fetchServerClip,
+  hasSound,
   newServerClip,
+  removeOldServerClips,
   removeServerClip,
   storeClip,
   wholeMp4
 } from '../src/main/grid/clips'
 import type { OwnFolders } from '../src/main/grid/inputs'
 import { GridService, type GridServiceDeps } from '../src/main/grid/service'
-import { clipNode, mp4, OLD_NODES, VIDEO_WORKFLOW, VideoComfy, type Prompt } from './fixtures/videoComfy'
+import { box, clipNode, mp4, OLD_NODES, track, VIDEO_WORKFLOW, VideoComfy, withSound, type Prompt } from './fixtures/videoComfy'
 import { makeRig, until, WORKFLOW, type Rig } from './fixtures/twoGpu'
 
 const hooks = vi.hoisted(() => ({ write: null as ((path: string) => Promise<void> | void) | null }))
@@ -185,6 +189,48 @@ describe('a sweep with clips', () => {
     expect(comfy.sent.every((p) => !p['20'])).toBe(true)
   })
 
+  describe('with a frame rate from another node', () => {
+    const useRate = async (output: string[] | undefined): Promise<void> => {
+      const w: Prompt = { ...VIDEO_WORKFLOW, '9': { class_type: 'VHS_VideoCombine', inputs: { images: ['8', 0], frame_rate: ['21', 1] } }, '21': { class_type: 'VideoRate', inputs: { video: ['22', 0] } }, '22': { class_type: 'LoadVideo', inputs: { file: 'in.mp4' } } }
+      await writeFile(templatePath, JSON.stringify(w))
+      comfy.info.LoadVideo = { input: { required: {} }, output: ['VIDEO'] }
+      comfy.info.VideoRate = { input: { required: {} }, output }
+      await mkdir(join(r.root, 'comfy', 'input'), { recursive: true })
+      await writeFile(join(r.root, 'comfy', 'input', 'in.mp4'), 'v')
+    }
+    const rates = (): unknown[] => [...new Set(comfy.sent.map((p) => JSON.stringify(Object.values(p).find((n) => n.class_type === 'CreateVideo')?.inputs.fps)))]
+
+    it('passes it on, and brings over the file it is read from', async () => {
+      await useRate(['IMAGE', 'FLOAT'])
+      const job = await run()
+      await imagesFine(job)
+      expect(job.notes).toBeUndefined()
+      expect(rates()).toEqual(['["21",1]'])
+      expect(await clips(job.id)).toEqual(ALL)
+      const staged = comfy.sent[0]['22'].inputs.file as string
+      expect(existsSync(join(comfy.base, 'input', staged))).toBe(true)
+      expect(staged).not.toBe('in.mp4')
+    })
+
+    it.each([[['IMAGE', 'INT']], [undefined]])('plays at 24 and says that it cannot be read when the output is %j', async (output) => {
+      await useRate(output)
+      const job = await run()
+      await imagesFine(job)
+      expect(job.notes).toEqual([CLIPS_RATE_UNREAD])
+      expect(rates()).toEqual(['24'])
+      expect(await clips(job.id)).toEqual(ALL)
+    })
+
+    it('plays at 24 when the file it is read from is gone', async () => {
+      await useRate(['IMAGE', 'FLOAT'])
+      await unlink(join(r.root, 'comfy', 'input', 'in.mp4'))
+      const job = await run()
+      await imagesFine(job)
+      expect(job.notes).toEqual([CLIPS_RATE_UNREAD])
+      expect(rates()).toEqual(['24'])
+    })
+  })
+
   it('works with the nodes of an older ComfyUI', async () => {
     comfy.info = { ...comfy.info, ...OLD_NODES, ResizeImageMaskNode: undefined }
     const job = await run()
@@ -276,7 +322,154 @@ describe('no clips, and the images as always', () => {
   })
 })
 
+describe('sound that fails while the sweep runs', () => {
+  beforeEach(async () => {
+    const w: Prompt = { ...VIDEO_WORKFLOW, '9': { class_type: 'VHS_VideoCombine', inputs: { images: ['8', 0], frame_rate: 8, audio: ['20', 0] } }, '20': { class_type: 'MakeSound', inputs: {} } }
+    await writeFile(templatePath, JSON.stringify(w))
+    for (const c of [comfy, comfy2]) c.info.MakeSound = { input: { required: {} }, output: ['AUDIO'] }
+  })
+  /** What each prompt asked for: a clip with sound, a silent one, or the image alone. */
+  const asked = (c = comfy): string[] => c.sent.map((p) => (withSound(p) ? 'sound' : clipNode(p) ? 'silent' : 'image'))
+  const muted = (job: GridJob): void => {
+    expect(job.notes).toHaveLength(1)
+    expect(job.notes?.[0].startsWith(clipsMutedNote(''))).toBe(true)
+    expect(job.cells.every((c) => c.clip && c.clip.sound === undefined)).toBe(true)
+  }
+  /** The prompt an image was made with had the sound in it. */
+  const firstKept = async (job: GridJob): Promise<boolean> => (await readFile(join(dir(job.id), 'c0-r0.png'))).toString('latin1').includes('MakeSound')
+
+  it('costs the sound and no clip: one silent prompt more, then none has sound. The first image stays', async () => {
+    comfy.sound = 'fail'
+    const job = await run()
+    await imagesFine(job)
+    muted(job)
+    expect(job.notes?.[0]).toContain('no encoder')
+    expect(asked()).toEqual(['sound', 'silent', 'silent', 'silent', 'silent'])
+    expect(await clips(job.id)).toEqual(ALL)
+    expect(await firstKept(job)).toBe(true)
+    expect(job.progress).toBeNull()
+    await emptied()
+  })
+
+  it.each(['late', 'refused'] as const)('the same when it is %s: the image comes with the silent clip', async (how) => {
+    comfy.sound = how
+    const job = await run()
+    await imagesFine(job)
+    muted(job)
+    expect(asked()).toEqual(['sound', 'silent', 'silent', 'silent', 'silent'])
+    expect(await firstKept(job)).toBe(false)
+    await emptied()
+  })
+
+  it('the same when ComfyUI takes the prompt and leaves the clip out', async () => {
+    comfy.sound = 'dropped'
+    const job = await run()
+    await imagesFine(job)
+    muted(job)
+    expect(job.notes?.[0]).toContain('Value not in list')
+    expect(asked()).toEqual(['sound', 'silent', 'silent', 'silent', 'silent'])
+  })
+
+  it('when the sound is not what is wrong, only the first cell is tried once more', async () => {
+    comfy.clip = 'fail'
+    const job = await run()
+    await noClips(job, CLIP_FAILED)
+    expect(asked()).toEqual(['sound', 'silent', 'sound', 'sound', 'sound'])
+    expect(await firstKept(job)).toBe(true)
+    comfy.sent.length = 0
+    comfy.clip = 'late'
+    await noClips(await run(), CLIP_FAILED)
+    expect(asked()).toEqual(['sound', 'silent', 'image', 'sound', 'image', 'sound', 'image', 'sound', 'image'])
+    comfy.sent.length = 0
+    comfy.clip = 'refused'
+    await noClips(await run(), CLIP_FAILED)
+    expect(asked()).toEqual(['sound', 'silent', 'image', 'image', 'image', 'image'])
+  })
+
+  it('an image that fails says nothing about the sound of the next cells', async () => {
+    comfy.sound = 'fail'
+    comfy.refuse = 3
+    const job = await run()
+    expect(asked()).toEqual(['sound', 'silent', 'image', 'sound', 'silent', 'silent', 'silent'])
+    expect(job.cells.map((c) => c.status).sort()).toEqual(['done', 'done', 'done', 'error'])
+    expect(await clips(job.id)).toHaveLength(3)
+    expect(job.notes?.[0].startsWith(clipsMutedNote(''))).toBe(true)
+  })
+
+  it('leaves no part of a silent clip that failed as well', async () => {
+    comfy.clip = 'fail'
+    comfy.partial = true
+    await noClips(await run(), CLIP_FAILED)
+    await emptied()
+  })
+
+  it('a cancel during the silent try keeps the image and leaves no clip', async () => {
+    comfy.sound = 'fail'
+    comfy.hold = true
+    const { id } = await r.grids.start(sweep())
+    await until(() => comfy.holding === 1)
+    comfy.release()
+    comfy.hold = true
+    await until(() => comfy.holding === 1)
+    expect(asked()).toEqual(['sound', 'silent'])
+    await r.grids.cancel(id)
+    const job = await r.ended(id)
+    expect(job.status).toBe('cancelled')
+    expect(at(job, 0, 0)).toMatchObject({ status: 'done', file: 'c0-r0.png' })
+    expect(job.notes).toBeUndefined()
+    expect(await names(id)).toEqual(['c0-r0.png', 'grid.json', 'template.json'])
+    expect(asked()).toHaveLength(2)
+    await emptied()
+  })
+
+  it('a quit during the silent try does not wait for the server', async () => {
+    comfy.sound = 'fail'
+    comfy.hold = true
+    const { id } = await r.grids.start(sweep())
+    await until(() => comfy.holding === 1)
+    comfy.release()
+    comfy.hold = true
+    await until(() => comfy.holding === 1)
+    r.grids.close()
+    await r.grids.clipsIdle()
+    expect(comfy.holding).toBe(1)
+    expect(await names(id)).toEqual(['c0-r0.png', 'grid.json', 'template.json'])
+  })
+
+  it('two cards: each one gets on, and every image has its clip', async () => {
+    comfy.sound = comfy2.sound = 'fail'
+    const job = await run({ ...sweep(), twoGpus: r.req().twoGpus })
+    await imagesFine(job)
+    muted(job)
+    expect(await clips(job.id)).toEqual(ALL)
+    for (const c of [comfy, comfy2]) expect(asked(c).filter((a) => a === 'sound').length).toBeLessThanOrEqual(1)
+  })
+})
+
+it('tells why ComfyUI left the clip out of a prompt it took', async () => {
+  comfy.clip = 'dropped'
+  const job = await run()
+  await noClips(job, CLIP_FAILED)
+  expect(job.notes?.[0]).toContain('Value not in list')
+  expect(comfy.sent).toHaveLength(4)
+})
+
 describe('limits', () => {
+  it('counts the clips that an added sweep brings along', async () => {
+    const job = await run()
+    const size = mp4('clip of one').length
+    const service = r.grids as unknown as { keepClip: (ctx: { clips: { bytes: number }; job: GridJob }, ...rest: unknown[]) => Promise<void> }
+    const real = service.keepClip.bind(service)
+    const seen: Array<[number, number]> = []
+    service.keepClip = (ctx, ...rest) => {
+      seen.push([ctx.clips.bytes, ctx.job.cells.reduce((n, c) => n + (c.clip?.bytes ?? 0), 0)])
+      return real(ctx, ...rest)
+    }
+    await add(job.id, [0, 0.5, 1])
+    expect(seen.map(([counted]) => counted)).toEqual(seen.map(([, there]) => there))
+    expect(seen).toEqual([[4 * size, 4 * size], [5 * size, 5 * size]])
+  })
+
   it('leaves out a clip of more than 100 MB', async () => {
     comfy.onFile = async (file) => {
       if ((await readFile(file)).includes('clip of two')) await truncate(file, CLIP_MAX_BYTES + 1)
@@ -383,6 +576,23 @@ describe('cancel and quit', () => {
     comfy.dead = true
     expect((await r.ended(id)).status).toBe('error')
     await emptied()
+  })
+
+  it('a server that does not answer and still writes: the file goes when the app closes', async () => {
+    comfy.hold = true
+    const { id } = await r.grids.start(sweep())
+    await until(() => comfy.holding === 1)
+    const prefix = clipNode(comfy.sent[0])?.inputs.filename_prefix as string
+    const removed = vi.spyOn(r.grids as unknown as { clipJob: (w: Promise<unknown>) => Promise<unknown> }, 'clipJob')
+    comfy.dead = true
+    expect((await r.ended(id)).status).toBe('error')
+    await until(() => removed.mock.calls.length > 0)
+    await Promise.all(removed.mock.calls.map(([work]) => work))
+    await mkdir(join(comfy.base, 'output', 'rulz-clips'), { recursive: true })
+    await writeFile(join(comfy.base, 'output', ...`${prefix}_00001_.mp4`.split('/')), 'late')
+    r.grids.close()
+    await r.grids.clipsIdle()
+    expect(await left()).toEqual([])
   })
 
   it('a crash in the middle of a copy: the leftover goes when the sweep is read again', async () => {
@@ -536,6 +746,53 @@ describe('the copy in the output folder', () => {
     expect(existsSync(join(big, 'rulz-clips', clip.name))).toBe(false)
   })
 
+  it('is cleared away when a server starts: only files with the name of a clip', async () => {
+    const [one, two] = [newServerClip(folders()).name, newServerClip(folders()).name]
+    const others = ['other.mp4', one.replace('_00001_', '_00002_'), `${one}.tmp`, `x${one}`, one.replace('.mp4', '.webm')]
+    for (const n of [one, two, ...others]) await place(n)
+    const outside = join(folders().base, 'output', two)
+    await writeFile(outside, 'x')
+    // One that is a folder is left alone and does not stop the rest.
+    const odd = `0${one.slice(1)}` === one ? `1${one.slice(1)}` : `0${one.slice(1)}`
+    await mkdir(join(folders().base, 'output', 'rulz-clips', odd))
+    await removeOldServerClips(folders().base, nativePath)
+    expect((await left()).sort()).toEqual([...others, odd].sort())
+    expect(existsSync(outside)).toBe(true)
+    // Nothing there yet: nothing to do.
+    await removeOldServerClips(join(r.root, 'nowhere'), nativePath)
+  })
+
+  it('is not cleared away through a link', async () => {
+    const elsewhere = join(r.root, 'elsewhere')
+    const { name } = newServerClip(folders())
+    await mkdir(elsewhere)
+    await mkdir(join(folders().base, 'output'), { recursive: true })
+    await writeFile(join(elsewhere, name), 'private')
+    await symlink(elsewhere, join(folders().base, 'output', 'rulz-clips'), 'junction')
+    await removeOldServerClips(folders().base, nativePath)
+    expect(existsSync(join(elsewhere, name))).toBe(true)
+  })
+
+  it('is never cleared away while a sweep runs', async () => {
+    const { name } = newServerClip(folders())
+    await place(name)
+    comfy.hold = true
+    const { id } = await r.grids.start(sweep())
+    await until(() => comfy.holding === 1)
+    await r.grids.removeOldClips(folders().base, nativePath)
+    expect(await left()).toEqual([name])
+    await r.grids.cancel(id)
+    await r.grids.removeOldClips(folders().base, nativePath)
+    expect(await left()).toEqual([])
+  })
+
+  it('both servers of the app do that when they start', () => {
+    const src = readFileSync(join(__dirname, '../src/main/index.ts'), 'utf8')
+    const deps = src.slice(src.indexOf('const serverDeps ='), src.indexOf('ownServer = new OwnServer(serverDeps('))
+    expect(deps).toContain('beforeStart: (baseDir) => grids.removeOldClips(baseDir)')
+    expect(src).toContain('new OwnServer({ ...serverDeps(own), inputDirectory })')
+  })
+
   it('is taken only when it fits', async () => {
     const clip = newServerClip(folders())
     await expect(fetchServerClip(clip, 1e9)).rejects.toThrow('did not save a clip')
@@ -555,6 +812,38 @@ describe('what is read back', () => {
     expect(wholeMp4(long)).toBe(true)
     expect(wholeMp4(Buffer.concat([mp4('x'), Buffer.from([0, 0, 0, 0]), Buffer.from('free and the rest')]))).toBe(true)
     expect(wholeMp4(new Uint8Array(new Uint8Array([9, 9, ...mp4('x')]).buffer, 2))).toBe(true)
+  })
+
+  it('a sound track is told from the file, whatever else is in it', () => {
+    expect(hasSound(mp4('x', true))).toBe(true)
+    expect(hasSound(mp4('x'))).toBe(false)
+    const file = (...parts: Buffer[]): Buffer => Buffer.concat([box('ftyp', Buffer.from('isom')), box('moov', Buffer.concat(parts))])
+    expect(hasSound(file(track('vide')))).toBe(false)
+    expect(hasSound(file(track('soun')))).toBe(true)
+    // The word alone is no track, and neither is one outside the index.
+    expect(hasSound(mp4('hdlr soun'))).toBe(false)
+    expect(hasSound(Buffer.concat([file(track('vide')), track('soun')]))).toBe(false)
+    // Damaged, cut off or endless: no sound, and no error.
+    const whole = mp4('x', true)
+    for (let n = 0; n < whole.length; n++) expect(hasSound(whole.subarray(0, n))).toBe(false)
+    for (let n = 0; n < whole.length; n++) {
+      const bad = Buffer.from(whole)
+      bad[n] ^= 0xff
+      expect(() => hasSound(bad)).not.toThrow()
+    }
+    expect(hasSound(Buffer.concat([...Array.from({ length: 5000 }, () => box('free', Buffer.alloc(0))), whole]))).toBe(false)
+  })
+
+  it('sound is only recorded when the saved file has it, also for a copied clip', async () => {
+    const w: Prompt = { ...VIDEO_WORKFLOW, '9': { class_type: 'VHS_VideoCombine', inputs: { images: ['8', 0], frame_rate: 8, audio: ['20', 0] } }, '20': { class_type: 'MakeSound', inputs: {} } }
+    await writeFile(templatePath, JSON.stringify(w))
+    comfy.info.MakeSound = { input: { required: {} }, output: ['AUDIO'] }
+    comfy.bytes = (p) => mp4(`clip of ${p['3'].inputs.text}`, p['3'].inputs.text === 'two')
+    const job = await run()
+    expect(comfy.sent.every(withSound)).toBe(true)
+    expect(job.cells.map((c) => [c.row, c.clip?.sound])).toEqual([[0, undefined], [0, undefined], [1, true], [1, true]])
+    const added = await add(job.id, [0, 1, 0.5])
+    expect(added.cells.filter((c) => c.reused).map((c) => [c.row, c.clip?.sound])).toEqual([[0, undefined], [0, undefined], [1, true], [1, true]])
   })
 
   it('damaged words about clips are dropped, never the sweep or an image', async () => {

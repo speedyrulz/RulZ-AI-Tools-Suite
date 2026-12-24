@@ -1,7 +1,7 @@
 // The part of a sweep cell that does not depend on a grid: queue one prompt, wait for its end, fetch its image. Shared by
 // GridService (sweep cells) and the reference renderer (Model A alone). Behaviour is the one runCell always had.
 import { randomUUID } from 'node:crypto'
-import { ComfyError, type ComfyEventHandlers, type HistoryEntry, type HistoryImage } from '../comfy/client'
+import { ComfyError, type ComfyEventHandlers, type HistoryEntry, type HistoryImage, type QueuedPrompt } from '../comfy/client'
 import type { MergeClient } from '../merge/runner'
 
 /** The part of ComfyClient the grid uses: the runner's, plus a prompt id of its own and reading an image. */
@@ -11,7 +11,7 @@ export interface GridClient extends MergeClient {
     clientId: string,
     extraData?: Record<string, unknown>,
     promptId?: string
-  ): Promise<{ promptId: string; number: number }>
+  ): Promise<QueuedPrompt>
   viewImage(img: HistoryImage): Promise<Buffer>
 }
 
@@ -168,12 +168,15 @@ export async function renderPrompt(
   if (st.cancelled) return { status: 'cancelled' }
   let promptId: string
   let accepted = true
+  /** Why the server leaves the extra nodes out, when it does. */
+  let dropped: string | null = null
   // An id made here, so a submit that got no answer (too slow, or lost on the way) can still be found (and stopped) on the server.
   const wantedId = randomUUID()
   try {
     const submit = st.client.queuePrompt(prompt, clientId, undefined, wantedId).then(
       (r) => {
         st.promptId = r.promptId
+        dropped = r.dropped?.find((d) => extras?.has(d.nodeId))?.message ?? null
         return r.promptId
       },
       (e: unknown) => {
@@ -201,7 +204,7 @@ export async function renderPrompt(
   // worked the cell is cancelled (cancelUnfinished), not an error.
   if (!outcome.ok && st.cancelRequested && st.cancelling) await st.cancelling.catch(() => undefined)
   if (st.cancelled) return { status: 'cancelled' }
-  const extraError = !outcome.ok && outcome.nodeId && extras?.has(outcome.nodeId) ? outcome.message : null
+  const extraError = outcome.ok ? (dropped as string | null) : outcome.nodeId && extras?.has(outcome.nodeId) ? outcome.message : null
   if (!outcome.ok && extraError === null) return { status: 'error', message: outcome.message }
   // ComfyUI sends execution_success before it writes the history entry, so the entry may appear a moment later.
   let found: { nodeId: string; image: HistoryImage } | undefined

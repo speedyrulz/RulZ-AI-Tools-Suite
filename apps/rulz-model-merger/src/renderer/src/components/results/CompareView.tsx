@@ -3,6 +3,7 @@ import { Fragment, useEffect, useRef, type CSSProperties, type KeyboardEvent, ty
 import type { GridCellRef, GridJob } from '@shared/grid'
 import { cn } from '../../lib/format'
 import { cellTitle, panBy, viewTransform, wheelFactor, wheelZooms, zoomAt, zoomKey, type ZoomView } from '../../lib/results'
+import { useDialogs } from '../../stores/dialogs'
 import { useResults, type CompareMode } from '../../stores/results'
 import { Button, Card, Segmented } from '../ui'
 import { useClips, type ClipLayer } from './ClipPlayer'
@@ -131,7 +132,7 @@ export function CompareView({ job, a, b }: { job: GridJob; a: GridCellRef; b: Gr
   const urlA = useCellUrl(job, a)
   const urlB = useCellUrl(job, b)
   const flipB = useResults((s) => s.mode === 'flip' && s.flipShows === 'B')
-  const covered = useResults((s) => s.open !== null)
+  const covered = useDialogs((s) => s.open > 0)
   const clips = useClips(job, [a, b], { heard: flipB ? 1 : 0, covered })
   return (
     <CompareFrame

@@ -8,7 +8,7 @@ import type { HistoryEntry } from '../src/shared/history'
 import { DEFAULT_RECIPE } from '../src/shared/merge'
 import { applyAdd } from '../src/shared/gridAdd'
 import { applyZoom } from '../src/shared/zoom'
-import { CLIP_DRIFT, cellClip, clipFacts, ClipPlayer, clipTime, openClip, stepFix, type ClipElement } from '../src/renderer/src/lib/clips'
+import { CLIP_DRIFT, cellClip, clipFacts, ClipPlayer, clipProblems, clipTime, leaveScrubBar, openClip, stepFix, type ClipElement } from '../src/renderer/src/lib/clips'
 
 const clip: GridClipInfo = { frames: ['8', 0], fps: 16, fpsAssumed: false, audio: null }
 const template = (over: object = {}) => ({
@@ -55,6 +55,15 @@ describe('words', () => {
     expect(clipFacts(clip)).toBe('16 frames per second, from the workflow. The workflow has no sound.')
     expect(clipFacts({ ...clip, fps: 24, fpsAssumed: true, audio: ['1', 0] })).toBe("The workflow does not say its frame rate, so 24 frames per second is assumed. The workflow's sound comes along.")
     expect(clipFacts({ ...clip, fps: 23.976023976 })).toContain('23.98 frames')
+    expect(clipFacts({ ...clip, fps: 24, fpsAssumed: true, fpsLink: ['21', 1] })).toBe('The frame rate comes from another node of the workflow. When the app cannot read it, the clips play at 24 frames per second. The workflow has no sound.')
+  })
+  it('says which of two clips cannot be shown', () => {
+    const [fine, gone, broken] = [{ error: null, broken: false }, { error: 'It is gone.', broken: false }, { error: null, broken: true }]
+    expect(clipProblems([gone, fine], false)).toEqual(['It is gone.'])
+    expect(clipProblems([fine, gone], true)).toEqual(['B: It is gone.'])
+    expect(clipProblems([gone, gone], true)).toEqual(['A: It is gone.', 'B: It is gone.'])
+    expect(clipProblems([broken, fine], true)).toEqual(['A: This clip cannot be played, so only the image is shown.'])
+    expect(clipProblems([fine, fine], true)).toEqual([])
   })
   it('writes times', () => {
     expect([0, 3.45, 59.99, 61, 0.3, Number.NaN, -1].map(clipTime)).toEqual(['0:00.0', '0:03.4', '0:59.9', '1:01.0', '0:00.3', '0:00.0', '0:00.0'])
@@ -128,6 +137,30 @@ describe('the setting', () => {
       expect(useGrid.getState().clips).toBe(true)
     })
 
+    it('another workflow from a test set puts it back on, the same one keeps the answer', async () => {
+      const useGrid = await stores()
+      const rows = { rowKind: 'prompts', prompts: ['one'], seed: 1, seeds: [] }
+      await useGrid.getState().chooseTemplate()
+      useGrid.getState().setClips(false)
+      await useGrid.getState().loadTestRows(rows, 'C:\\w\\video.json')
+      expect(useGrid.getState().clips).toBe(false)
+      loaded = template({ path: 'C:\\w\\other.json' })
+      await useGrid.getState().loadTestRows(rows, 'C:\\w\\other.json')
+      expect(useGrid.getState().clips).toBe(true)
+    })
+
+    it('is sent as off on a server reached by URL, and the choice is kept for the own server', async () => {
+      const useGrid = await stores()
+      const { useApp } = await import(/* @vite-ignore */ at('stores/app'))
+      await useGrid.getState().chooseTemplate()
+      useApp.setState({ settings: { connection: { mode: 'url' } } } as never)
+      expect((await sent(useGrid)).clips).toBe(false)
+      await useGrid.getState().addToQueue()
+      expect((calls('queue:add')[0][1] as { recipe: GridRequest }).recipe.clips).toBe(false)
+      useApp.setState({ settings: { connection: { mode: 'own' } } } as never)
+      expect((await sent(useGrid)).clips).toBe(true)
+    })
+
     it('is not sent with a workflow that makes no video', async () => {
       const useGrid = await stores()
       loaded = template({ clip: undefined })
@@ -179,6 +212,61 @@ describe('the setting', () => {
         for (const t of [template({ clip: undefined }), template({ error: 'broken' }), null]) expect(await draw('grid/SetupCards', 'TemplateCard', {}, { template: t }, own)).not.toContain('Keep video clips')
       })
 
+      describe('below a dialog', () => {
+        afterEach(() => {
+          for (const m of ['react', '@radix-ui/react-dialog', `${at('components/results/ClipPlayer')}`]) vi.doUnmock(m)
+        })
+
+        it('the clips of the compare view stop, whichever dialog it is', async () => {
+          const covered: unknown[] = []
+          vi.doMock(at('components/results/ClipPlayer'), () => ({
+            useClips: (_j: unknown, _c: unknown, o: { covered?: boolean }) => {
+              covered.push(o.covered)
+              return { layers: [() => null, () => null], controls: null }
+            }
+          }))
+          const { useDialogs, dialogOpened } = await import(/* @vite-ignore */ at('stores/dialogs'))
+          const props = { job: gridJob(), a: { col: 0, row: 0 }, b: { col: 1, row: 0 } }
+          const [one, two] = [dialogOpened(), dialogOpened()]
+          one()
+          for (const open of [useDialogs.getState().open, (two(), useDialogs.getState().open)]) {
+            seed(useDialogs, { open })
+            await draw('results/CompareView', 'CompareView', props, {})
+          }
+          expect(covered).toEqual([true, false])
+        })
+
+        it('every kind of dialog says that it is there, and that it is gone', async () => {
+          // A server render runs no effects and draws no portals: both are done here by hand.
+          const ends: Array<() => void> = []
+          vi.doMock('react', async (original) => ({
+            ...(await original<typeof import('react')>()),
+            useEffect: (fn: () => (() => void) | undefined) => {
+              if (/dialogOpened/.test(String(fn))) ends.push(fn() as () => void)
+            }
+          }))
+          vi.doMock('@radix-ui/react-dialog', () => {
+            const show = ({ children }: { children?: unknown }): unknown => children ?? null
+            return { Root: ({ open, children }: { open: boolean; children: unknown }) => (open ? children : null), Portal: show, Overlay: show, Content: show, Title: show, Description: show, Close: show }
+          })
+          const { useDialogs } = await import(/* @vite-ignore */ at('stores/dialogs'))
+          const count = async (file: string, name: string, props: object, results: object = {}): Promise<number> => {
+            await draw(file, name, props, {}, {}, results)
+            const n = useDialogs.getState().open
+            for (const end of ends.splice(0)) end()
+            expect(useDialogs.getState().open).toBe(0)
+            return n
+          }
+          const ui = { onOpenChange: () => undefined, title: 'x' }
+          expect(await count('ui', 'Dialog', { ...ui, open: true })).toBe(1)
+          expect(await count('ui', 'Dialog', { ...ui, open: false })).toBe(0)
+          expect(await count('results/BlindDialog', 'BlindDialog', { job: gridJob() })).toBe(1)
+          const frame = { cols: 1, rows: 1, title: 'x', description: 'x', done: true, image: null }
+          expect(await count('results/FullSizeOverlay', 'FullSizeFrame', frame, { open: { col: 0, row: 0 } })).toBe(1)
+          expect(await count('results/FullSizeOverlay', 'FullSizeFrame', frame, { open: null })).toBe(0)
+        })
+      })
+
       it('only a tile with a clip has the mark', async () => {
         const out = await draw('results/ResultsGrid', 'ResultsGrid', { job: gridJob(), starredOnly: false }, {})
         expect(out.match(/Has a video clip/g)).toHaveLength(1)
@@ -211,6 +299,17 @@ describe('fetching a clip', () => {
     expect(gone.mock.calls).toEqual([[url]])
   })
 
+  it('tells the view to forget the URL when it takes it back: the same clip can be opened again', async () => {
+    const { gone } = spies()
+    const told: string[] = []
+    const close = openClip(async () => new Uint8Array(1), () => told.push('url'), () => undefined, () => told.push(`end ${gone.mock.calls.length}`))
+    await new Promise((r) => setTimeout(r, 5))
+    close()
+    expect(told).toEqual(['url', 'end 1'])
+    // The view hands that in.
+    expect(readFileSync(resolve(__dirname, '../src/renderer/src/components/results/ClipPlayer.tsx'), 'utf8')).toContain('() => setGot(null)')
+  })
+
   it('makes none for a clip that comes too late, and tells an error only to a view that is there', async () => {
     const { made, gone } = spies()
     const [onUrl, onError] = [vi.fn(), vi.fn()]
@@ -231,7 +330,13 @@ describe('playing', () => {
     muted = false
     seeks = 0
     constructor(readonly duration: number) {}
+    /** How often it was started from its end, which goes back to the first frame, as in a <video>. */
+    rewinds = 0
     async play(): Promise<void> {
+      if (this.currentTime >= this.duration) {
+        this.currentTime = 0
+        this.rewinds++
+      }
       this.paused = false
     }
     pause(): void {
@@ -311,6 +416,39 @@ describe('playing', () => {
     }
     for (const [x, y] of seen) expect(Math.abs(x - Math.min(y, 1))).toBeLessThanOrEqual(CLIP_DRIFT)
     expect([a.loop, b.loop]).toEqual([false, true])
+  })
+
+  it('a shorter clip that ends a moment before the leader gets there is not started again', () => {
+    const [a, b] = [new Fake(1), new Fake(2)]
+    const p = both(a, b)
+    p.tick()
+    // It runs a few milliseconds ahead, which is near enough to be left alone.
+    a.pass(0.01)
+    let rounds = 0
+    for (let i = 0; i < 2000; i++) {
+      const before = b.currentTime
+      a.pass(0.004)
+      b.pass(0.004)
+      if (b.currentTime < before) rounds++
+      p.tick()
+    }
+    expect(rounds).toBeGreaterThan(2)
+    expect(a.rewinds).toBe(0)
+    // And it does play in every round.
+    p.seek(0.5)
+    p.tick()
+    expect(a.paused).toBe(false)
+  })
+
+  it('the mouse gives the arrow keys back to the full size view when it lets go of the scrub bar', () => {
+    const focus = vi.fn()
+    const closest = vi.fn((): unknown => ({ focus }))
+    leaveScrubBar({ closest })
+    expect(closest).toHaveBeenCalledWith('[role="dialog"]')
+    expect(focus).toHaveBeenCalledTimes(1)
+    // Compare is no dialog: the focus stays.
+    expect(() => leaveScrubBar({ closest: () => null })).not.toThrow()
+    expect(readFileSync(resolve(__dirname, '../src/renderer/src/components/results/ClipPlayer.tsx'), 'utf8')).toContain('leaveScrubBar(e.currentTarget)')
   })
 
   it('scrubs both, within each one, and lets one be heard', () => {

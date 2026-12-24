@@ -525,7 +525,8 @@ async function main(): Promise<void> {
       }),
     queryProcess: (pid) => queryProcess(pid),
     sendCtrlC: (pid, created) => sendCtrlC(pythonOf(settings.get().ownServer), helpersDir(), pid, pythonEnv(), created),
-    killTree: (pid) => killProcessTree(pid)
+    killTree: (pid) => killProcessTree(pid),
+    beforeStart: (baseDir) => grids.removeOldClips(baseDir)
   })
   ownServer = new OwnServer(serverDeps(() => settings.get().ownServer))
   ownServer.on('state', (st: ServerState) => {

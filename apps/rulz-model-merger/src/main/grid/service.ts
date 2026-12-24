@@ -80,16 +80,21 @@ import {
   CLIPS_NO_SOUND,
   CLIPS_NOT_OWN,
   CLIPS_RATE_ASSUMED,
+  CLIPS_RATE_UNREAD,
   CLIPS_TOO_MANY,
   ClipLeftOut,
   clipBytes,
   clipFailedNote,
   clipServerOf,
+  clipsMutedNote,
   dropDamagedClips,
   fetchServerClip,
+  hasSound,
   newServerClip,
+  rateLinkFits,
   readClip,
   removeClipParts,
+  removeOldServerClips,
   removeServerClip,
   secondFolders,
   storeClip,
@@ -217,7 +222,7 @@ interface Ctx {
   /** Settles when the run has let go of the folder, which can be a moment after a cancel. */
   ended?: Promise<void>
   /** How clips are made and what they take so far; null: this sweep keeps none. */
-  clips: (ClipPlan & { bytes: number }) | null
+  clips: (ClipPlan & { bytes: number; /** Without sound a clip failed too, so the sound is not what is wrong. */ silentFailed?: true }) | null
 }
 
 /** How the clips of a sweep are made (see clips.ts). */
@@ -225,7 +230,15 @@ interface ClipPlan {
   server: ClipServer
   /** The own server's; the second server's follow from them. */
   folders: OwnFolders
+  /** The frame rate comes from the workflow's own link. */
+  fpsLink: boolean
   sound: boolean
+}
+
+/** A prompt that also saves a clip, and how it ended. */
+interface ClipTry {
+  clip: ServerClip
+  rendered: RenderOutcome
 }
 
 /** What a look at a stopped sweep found (see finishPlan). `run` and `prompts` are there when nothing blocks it. */
@@ -1095,39 +1108,54 @@ export class GridService extends EventEmitter {
         notes = loraCheck.notes
       }
     }
-    const { plan: clips, notes: aboutClips } = this.clipPlan(req, info, conn.own, folders, objectInfo)
+    const { plan: clips, notes: aboutClips } = this.clipPlan(req, info, conn.own, folders, objectInfo, template)
     return { conn, url, client, objectInfo, check, template, info, blockInputs, serverNames, folders, notes: [...notes, ...aboutClips], clips }
   }
 
   /** Whether this sweep keeps clips, and what the user has to know about that. Never a reason not to start. */
-  private clipPlan(req: GridRequest, info: GridTemplateInfo, own: boolean, folders: OwnFolders | null, objectInfo: Record<string, unknown>): { plan: ClipPlan | null; notes: string[] } {
+  private clipPlan(req: GridRequest, info: GridTemplateInfo, own: boolean, folders: OwnFolders | null, objectInfo: Record<string, unknown>, template: Record<string, unknown>): { plan: ClipPlan | null; notes: string[] } {
     if (req.clips !== true || !info.clip) return { plan: null, notes: [] }
     const no = (why: string): { plan: null; notes: string[] } => ({ plan: null, notes: [why] })
     if (!own) return no(CLIPS_NOT_OWN)
     if (!folders) return no(CLIPS_NO_FOLDERS)
     const server = clipServerOf(objectInfo)
     if (!server) return no(CLIPS_NO_NODES)
-    return { plan: { server, folders, sound: info.clip.audio !== null }, notes: info.clip.fpsAssumed ? [CLIPS_RATE_ASSUMED] : [] }
+    const fpsLink = rateLinkFits(objectInfo, template, info.clip.fpsLink)
+    const notes = !info.clip.fpsAssumed || fpsLink ? [] : [info.clip.fpsLink ? CLIPS_RATE_UNREAD : CLIPS_RATE_ASSUMED]
+    return { plan: { server, folders, fpsLink, sound: info.clip.audio !== null }, notes }
   }
 
   /**
-   * Brings over the input files that only the clips' sound reads. The images do not need them, so whatever is missing there
-   * costs the sound and never the sweep.
+   * Brings over the input files that only the clips read, for their frame rate and their sound. The images do not need them, so
+   * whatever is missing there costs the rate or the sound and never the sweep.
    */
-  private async stageSound(req: GridRequest, run: RunCheck, inputs: InputRename[]): Promise<{ clips: ClipPlan | null; inputs: InputRename[]; notes: string[] }> {
-    const { clips, folders } = run
-    if (!clips?.sound || !folders) return { clips, inputs, notes: [] }
-    try {
-      const f = { ...run, inputs: [] }
-      const nodes = { prefix: 'x', ...clips.server }
-      const cell = { col: 0, row: 0 }
-      const without = this.cellPrompt(req, f, cell, { ...nodes, sound: false })
-      const only = Object.fromEntries(Object.entries(this.cellPrompt(req, f, cell, { ...nodes, sound: true })).filter(([id]) => !(id in without)))
-      if (Object.values(only).some((n) => !(String(recOf(n).class_type) in run.objectInfo))) throw new Error('A node is missing.')
-      return { clips, inputs: [...inputs, ...(await stageInputs([only], folders)).renames], notes: [] }
-    } catch {
-      return { clips: { ...clips, sound: false }, inputs, notes: [CLIPS_NO_SOUND] }
+  private async stageClips(req: GridRequest, run: RunCheck, inputs: InputRename[]): Promise<{ clips: ClipPlan | null; inputs: InputRename[]; notes: string[] }> {
+    const { folders } = run
+    if (!run.clips || !folders) return { clips: run.clips, inputs, notes: [] }
+    const clips = { ...run.clips }
+    const notes: string[] = []
+    /** What the second one needs and the first one does not. False: something of that is not there. */
+    const bring = async (less: Pick<ClipNodes, 'fpsLink' | 'sound'>, more: Pick<ClipNodes, 'fpsLink' | 'sound'>): Promise<boolean> => {
+      try {
+        const prompt = (want: typeof less): Record<string, unknown> => this.cellPrompt(req, { ...run, inputs: [] }, { col: 0, row: 0 }, { prefix: 'x', ...clips.server, ...want })
+        const without = prompt(less)
+        const only = Object.fromEntries(Object.entries(prompt(more)).filter(([id]) => !(id in without)))
+        if (Object.values(only).some((n) => !(String(recOf(n).class_type) in run.objectInfo))) return false
+        inputs = [...inputs, ...(await stageInputs([only], folders)).renames]
+        return true
+      } catch {
+        return false
+      }
     }
+    if (clips.fpsLink && !(await bring({ fpsLink: false, sound: false }, { fpsLink: true, sound: false }))) {
+      clips.fpsLink = false
+      notes.push(CLIPS_RATE_UNREAD)
+    }
+    if (clips.sound && !(await bring({ ...clips, sound: false }, clips))) {
+      clips.sound = false
+      notes.push(CLIPS_NO_SOUND)
+    }
+    return { clips, inputs, notes }
   }
 
   /** The rest of a start: brings the input files over, starts the second server, writes the folder and lets the sweep run. */
@@ -1147,9 +1175,9 @@ export class GridService extends EventEmitter {
       const both = recordsForBoth(add.source, req, files ?? [])
       files = both.length ? both : undefined
     }
-    const sound = await this.stageSound(req, run, inputs)
-    inputs = sound.inputs
-    const notes = [...run.notes, ...sound.notes]
+    const forClips = await this.stageClips(req, run, inputs)
+    inputs = forClips.inputs
+    const notes = [...run.notes, ...forClips.notes]
 
     this.checkpoint(start)
     const two = start ? await this.startSecond(req, start, { conn, objectInfo, template, info, blockInputs, serverNames, inputs, check: (i) => check(i, false) }) : null
@@ -1202,7 +1230,7 @@ export class GridService extends EventEmitter {
       refs: new Map(),
       refError: null,
       stopLog: null,
-      clips: sound.clips ? { ...sound.clips, bytes: 0 } : null,
+      clips: forClips.clips ? { ...forClips.clips, bytes: 0 } : null,
       ...(add ? { firstNote: addedNote(add.differences) } : {})
     }
     const copied: string[] = []
@@ -1219,6 +1247,8 @@ export class GridService extends EventEmitter {
       this.checkpoint(start)
       // The record is there first and calls no image made: a crash half way leaves a sweep without images, never a wrong one.
       if (add) await this.copyImages(ctx, add, copied)
+      // The copied clips count for the limit too.
+      if (ctx.clips) ctx.clips.bytes = clipBytes(job.cells)
       this.checkpoint(start)
     } catch (e) {
       // A sweep that never ran leaves no folder behind.
@@ -1387,7 +1417,7 @@ export class GridService extends EventEmitter {
     const file = gridClipName(cell)
     copied.push(file)
     try {
-      if (await storeClip(ctx.dir, file, bytes)) cell.clip = { file, bytes: bytes.length, ...(clip.sound ? { sound: true } : {}) }
+      if (await storeClip(ctx.dir, file, bytes)) cell.clip = { file, bytes: bytes.length, ...(hasSound(bytes) ? { sound: true } : {}) }
     } catch (e) {
       this.noteClip(ctx, e as Error)
     }
@@ -1494,8 +1524,8 @@ export class GridService extends EventEmitter {
       checkStagedInputs(c.job, staged.records)
       inputs = staged.renames
     }
-    const sound = await this.stageSound(c.job.request, run, inputs)
-    inputs = sound.inputs
+    const forClips = await this.stageClips(c.job.request, run, inputs)
+    inputs = forClips.inputs
     const dir = join(this.d.gridsDir, id)
     const file = join(dir, 'grid.json')
     const saved = await readFile(file)
@@ -1505,7 +1535,7 @@ export class GridService extends EventEmitter {
     const scoring = this.d.deleteBlocked?.(id) ?? null
     if (scoring) throw new Error(scoring)
     const ctx: Ctx = {
-      job: resumedJob(c.job, c.missing, this.now(), [...run.notes, ...sound.notes]),
+      job: resumedJob(c.job, c.missing, this.now(), [...run.notes, ...forClips.notes]),
       dir,
       template: run.template,
       info: run.info,
@@ -1522,7 +1552,7 @@ export class GridService extends EventEmitter {
       refs: new Map(),
       refError: null,
       stopLog: null,
-      clips: sound.clips ? { ...sound.clips, bytes: 0 } : null,
+      clips: forClips.clips ? { ...forClips.clips, bytes: 0 } : null,
       later: { note: laterNote(c.differences) }
     }
     if (ctx.clips) ctx.clips.bytes = clipBytes(ctx.job.cells)
@@ -1962,6 +1992,12 @@ export class GridService extends EventEmitter {
     for (const c of [...this.serverClips]) if (await removeServerClip(c)) this.serverClips.delete(c)
   }
 
+  /** The own server (or the second one) is about to start in this base folder: clips a crash left there go. Never while a sweep
+   *  runs, which may still fetch one. */
+  async removeOldClips(base: string, path?: OwnFolders['path']): Promise<void> {
+    if (!this.jobs.some((c) => c.job.status === 'running')) await removeOldServerClips(base, path)
+  }
+
   /** One failed clip is told once per sweep, a limit too. */
   private noteClip(ctx: Ctx, e: Error): void {
     if (e instanceof ClipLeftOut) addNote(ctx.job, e.message)
@@ -1989,19 +2025,87 @@ export class GridService extends EventEmitter {
         }
       }
       if (await removeServerClip(c)) {
-        this.serverClips.delete(c)
+        // The server did not say that it is done with it: a file it still writes goes when the app closes.
+        if (silent < 3) this.serverClips.delete(c)
         return
       }
     }
   }
 
-  /** Copies the clip of a finished cell into the sweep's folder. Never rejects, and never changes the cell's image. */
-  private async keepClip(ctx: Ctx, lane: Lane, cell: GridCell, from: ServerClip, extraError: string | undefined): Promise<void> {
+  /** Before one more prompt for the same cell: false when the sweep was stopped. */
+  private async mayGoOn(lane: Lane): Promise<boolean> {
+    while (lane.cancelRequested && !lane.cancelled) await sleep(5)
+    if (lane.cancelled || this.closing) return false
+    lane.promptId = null
+    return true
+  }
+
+  private render(ctx: Ctx, lane: Lane, prompt: Record<string, unknown>, extras?: Set<string>): Promise<RenderOutcome> {
+    lane.lastPrompt = prompt
+    return renderPrompt(lane, prompt, new Set(ctx.info.imageOutputs), `rulz-model-merger-${ctx.job.id}`, { pollMs: this.d.pollMs, historyRetryMs: this.d.historyRetryMs }, extras)
+  }
+
+  /** Makes a cell's image together with its clip. `plain`: the prompt of the image alone. */
+  private async renderWithClip(ctx: Ctx, lane: Lane, cell: GridCell, plain: Record<string, unknown>, sound: boolean): Promise<ClipTry> {
+    const { server, folders, fpsLink } = ctx.clips as ClipPlan
+    const clip = newServerClip(lane.index === 0 ? folders : secondFolders(folders))
+    const prompt = this.cellPrompt(ctx.job.request, ctx, cell, { ...server, prefix: clip.prefix, fpsLink, sound })
+    this.serverClips.add(clip)
+    let rendered: RenderOutcome | null = null
+    try {
+      rendered = await this.render(ctx, lane, prompt, new Set(Object.keys(prompt).filter((id) => !(id in plain))))
+      return { clip, rendered }
+    } finally {
+      // Given up, or lost: nobody waits for this clip any more.
+      if (!rendered || rendered.status === 'cancelled' || lane.cancelled) void this.clipJob(this.dropServerClip(clip, lane))
+      else if (rendered.status === 'error') void this.clipJob(this.dropServerClip(clip))
+    }
+  }
+
+  /**
+   * A clip with sound failed because of `why`. That may be all about the sound (a video without a sound track, say), so it is made
+   * once more without. When that works the rest of the sweep goes without sound; when not, no later cell tries it. Null: not tried.
+   */
+  private async renderSilent(ctx: Ctx, lane: Lane, cell: GridCell, plain: Record<string, unknown>, why: string): Promise<ClipTry | null> {
+    const clips = ctx.clips as NonNullable<Ctx['clips']>
+    // The other card may have found out about the sound while this clip was made with it.
+    if (clips.sound && clips.silentFailed) return null
+    if (!(await this.mayGoOn(lane))) return null
+    const made = await this.renderWithClip(ctx, lane, cell, plain, false)
+    const { rendered } = made
+    if (lane.cancelled || rendered.status === 'cancelled') return made
+    // An error may be about the image just as well: the caller finds out.
+    if (rendered.status === 'error') return made
+    if (rendered.extraError !== undefined) clips.silentFailed = true
+    else if (clips.sound) {
+      clips.sound = false
+      addNote(ctx.job, clipsMutedNote(why))
+    }
+    return made
+  }
+
+  /** Copies the clip of a finished cell into the sweep's folder. `silent`: makes it once more without its sound. Never rejects, and
+   *  never changes the cell's image. */
+  private async keepClip(ctx: Ctx, lane: Lane, cell: GridCell, from: ServerClip, extraError: string | undefined, silent: ((why: string) => Promise<ClipTry | null>) | null): Promise<void> {
     const clips = ctx.clips as NonNullable<Ctx['clips']>
     const stopped = (): boolean => lane.cancelled || this.closing
     let taken = 0
     try {
-      if (extraError !== undefined) throw new Error(extraError)
+      if (extraError !== undefined) {
+        // A quit does not wait for a server that has stopped.
+        const again = stopped() ? null : await Promise.race([silent?.(extraError), this.closed])
+        if (stopped()) return
+        if (again?.rendered.status !== 'ok' || again.rendered.extraError !== undefined) {
+          // The same image was made before, so an error is about the clip.
+          if (again?.rendered.status === 'error' && again.rendered.extra) clips.silentFailed = true
+          // What it saved of the clip before it failed.
+          if (again?.rendered.status === 'ok') void this.clipJob(this.dropServerClip(again.clip))
+          throw new Error(extraError)
+        }
+        // Its image is the one that is kept already.
+        void this.clipJob(this.dropServerClip(from))
+        from = again.clip
+      }
       if (stopped()) return
       const bytes = await fetchServerClip(from, CLIPS_MAX_BYTES - clips.bytes)
       // Counted before anything else is awaited: the other card keeps clips too.
@@ -2010,9 +2114,11 @@ export class GridService extends EventEmitter {
       clips.bytes += taken
       const file = gridClipName(cell)
       if (!(await storeClip(ctx.dir, file, bytes, stopped))) return
-      cell.clip = { file, bytes: bytes.length, ...(clips.sound && ctx.info.clip?.audio ? { sound: true } : {}) }
+      cell.clip = { file, bytes: bytes.length, ...(hasSound(bytes) ? { sound: true } : {}) }
     } catch (e) {
       if (!stopped()) this.noteClip(ctx, e as Error)
+      // The server may only be silent: what it was sent should not hold up the next image.
+      if (e instanceof ConnectionLost) this.dropPrompt(lane)
     } finally {
       if (!cell.clip) clips.bytes -= taken
       void this.clipJob(this.dropServerClip(from))
@@ -2040,43 +2146,35 @@ export class GridService extends EventEmitter {
       fail((e as Error).message)
       return null
     }
-    const render = (p: Record<string, unknown>, extras?: Set<string>): Promise<RenderOutcome> => {
-      lane.lastPrompt = p
-      return renderPrompt(lane, p, new Set(ctx.info.imageOutputs), `rulz-model-merger-${job.id}`, { pollMs: this.d.pollMs, historyRetryMs: this.d.historyRetryMs }, extras)
-    }
     lane.lastPrompt = prompt
     if (lane.cancelled) return null
-    let rendered: RenderOutcome | null = null
+    let rendered: RenderOutcome
     let clip: ServerClip | null = null
+    let silent: ((why: string) => Promise<ClipTry | null>) | null = null
     if (ctx.clips && !lane.noClips) {
-      clip = newServerClip(lane.index === 0 ? ctx.clips.folders : secondFolders(ctx.clips.folders))
-      const more = this.cellPrompt(job.request, ctx, cell, { ...ctx.clips.server, prefix: clip.prefix, sound: ctx.clips.sound })
-      this.serverClips.add(clip)
-      try {
-        rendered = await render(more, new Set(Object.keys(more).filter((id) => !(id in prompt))))
-      } finally {
-        // Given up, or lost: nobody waits for this clip any more.
-        if (!rendered || rendered.status === 'cancelled' || lane.cancelled) void this.clipJob(this.dropServerClip(clip, lane))
-      }
-      if (rendered.status === 'error' && !lane.cancelled) {
-        void this.clipJob(this.dropServerClip(clip))
-        clip = null
-        if (rendered.extra) {
-          // The clip's part may be all that is wrong, so the image is made without it.
-          const why = rendered.message
-          while (lane.cancelRequested && !lane.cancelled) await sleep(5)
-          if (lane.cancelled || this.closing) return null
+      if (ctx.clips.sound) silent = (why) => this.renderSilent(ctx, lane, cell, prompt, why)
+      let made = await this.renderWithClip(ctx, lane, cell, prompt, ctx.clips.sound)
+      if (made.rendered.status === 'error' && made.rendered.extra && !lane.cancelled) {
+        // The clip's part may be all that is wrong: first only its sound is left out, then all of it.
+        const why = made.rendered.message
+        const quiet = (await silent?.(why)) ?? null
+        made = quiet ?? made
+        silent = null
+        if (made.rendered.status === 'error' && !lane.cancelled) {
           const refused = lane.promptId === null
-          lane.promptId = null
-          rendered = await render(prompt)
-          if (rendered.status === 'ok') {
+          if (!(await this.mayGoOn(lane))) return null
+          const plain = await this.render(ctx, lane, prompt)
+          if (plain.status === 'ok') {
             lane.noClips = refused
+            if (quiet) ctx.clips.silentFailed = true
             this.noteClip(ctx, new Error(why))
           }
-        }
-      }
-    }
-    rendered ??= await render(prompt)
+          made = { ...made, rendered: plain }
+          clip = null
+        } else clip = made.clip
+      } else if (made.rendered.status === 'ok') clip = made.clip
+      rendered = made.rendered
+    } else rendered = await this.render(ctx, lane, prompt)
     // A lane that was stopped meanwhile: the end of the sweep has recorded this cell already, so nothing about it may change.
     if (rendered.status === 'cancelled' || lane.cancelled) return null
     if (rendered.status === 'error') {
@@ -2112,7 +2210,7 @@ export class GridService extends EventEmitter {
     if (ctx.later) await quietly(() => unlink(join(ctx.dir, gridClipName(cell))))
     if (!clip) return null
     const [from, { frames, extraError }] = [clip, rendered]
-    if (frames > 1) return () => this.keepClip(ctx, lane, cell, from, extraError)
+    if (frames > 1) return () => this.keepClip(ctx, lane, cell, from, extraError, silent)
     // A single frame is no video: the image is all of it.
     void this.clipJob(this.dropServerClip(from))
     return null

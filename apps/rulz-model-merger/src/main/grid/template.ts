@@ -113,11 +113,14 @@ function clipOf(nodes: Nodes, id: string): GridClipInfo | undefined {
   const from = !isLink(own.images) && isLink(own.video) ? nodes[own.video[0]].inputs : own
   const rate = literalNumber(nodes, from.fps) ?? literalNumber(nodes, from.frame_rate)
   const known = rate !== null && rate > 0
+  const link = [from.fps, from.frame_rate].find((v) => isLink(v) && nodes[v[0]]) as Link | undefined
   return {
     frames: [...frames],
     // The range CreateVideo takes.
     fps: known ? Math.min(120, Math.max(1, rate)) : GRID_CLIP_FPS,
     fpsAssumed: !known,
+    // A number that is no rate (0) is not passed on.
+    ...(rate === null && link ? { fpsLink: [...link] as Link } : {}),
     audio: isLink(from.audio) && nodes[from.audio[0]] ? [...from.audio] : null
   }
 }
@@ -135,6 +138,8 @@ export interface ClipNodes extends ClipServer {
   /** SaveVideo's filename_prefix. */
   prefix: string
   sound: boolean
+  /** The server takes the workflow's own link for the frame rate (see rateLinkFits in clips.ts). */
+  fpsLink: boolean
 }
 
 /** Adds the nodes that save the frames as an H.264 mp4 and returns the last one's id. The rest of the prompt stays as it is. */
@@ -147,7 +152,7 @@ function addClipNodes(all: Nodes, clip: GridClipInfo, c: ClipNodes): string {
     all[`${name}_even`] = { class_type: 'ResizeImageMaskNode', inputs: { input: images, resize_type: 'scale to multiple', 'resize_type.multiple': 2, scale_method: 'area' } }
     images = [`${name}_even`, 0]
   }
-  all[`${name}_make`] = { class_type: 'CreateVideo', inputs: { images, fps: clip.fps, ...(c.sound && clip.audio ? { audio: clip.audio } : {}) } }
+  all[`${name}_make`] = { class_type: 'CreateVideo', inputs: { images, fps: (c.fpsLink && clip.fpsLink) || clip.fps, ...(c.sound && clip.audio ? { audio: clip.audio } : {}) } }
   const format = c.nested ? { format: 'mp4', 'format.codec': 'h264' } : { format: 'mp4', codec: 'h264' }
   all[`${name}_save`] = { class_type: 'SaveVideo', inputs: { video: [`${name}_make`, 0], filename_prefix: c.prefix, ...format } }
   return `${name}_save`

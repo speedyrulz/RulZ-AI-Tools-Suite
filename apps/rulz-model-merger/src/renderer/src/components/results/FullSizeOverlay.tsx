@@ -8,7 +8,7 @@ import { zoomOffReason } from '../../lib/zoom'
 import { cellWhereText, columnLabel, keyDirection, neighbour, neighbourOnPage, rowLabel, sameCell, slotOf, type Direction } from '../../lib/results'
 import { useGrid } from '../../stores/grid'
 import { useResults } from '../../stores/results'
-import { Badge, Button } from '../ui'
+import { Badge, Button, DialogMark } from '../ui'
 import { saveCellImage, saveMix } from './actions'
 import { useClips } from './ClipPlayer'
 import { CellImage, StarButton } from './parts'
@@ -125,6 +125,7 @@ export function FullSizeFrame({
             if (!sameCell(next, open)) setOpen(next)
           }}
         >
+          <DialogMark />
           {open && (
             <>
               <div className="flex items-start justify-between gap-4 border-b border-border px-5 py-3">

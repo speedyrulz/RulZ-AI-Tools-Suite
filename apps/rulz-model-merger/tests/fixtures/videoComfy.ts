@@ -28,17 +28,23 @@ export const VIDEO_WORKFLOW: Prompt = {
   '9': { class_type: 'VHS_VideoCombine', inputs: { images: ['8', 0], frame_rate: 16, loop_count: 0, filename_prefix: 'x', format: 'video/h264-mp4' } }
 }
 
-const box = (type: string, body: Buffer): Buffer => {
+export const box = (type: string, body: Buffer): Buffer => {
   const head = Buffer.alloc(8)
   head.writeUInt32BE(8 + body.length)
   head.write(type, 4, 'latin1')
   return Buffer.concat([head, body])
 }
-/** A file with the parts of an mp4 and `text` in it. */
-export const mp4 = (text: string): Buffer => Buffer.concat([box('ftyp', Buffer.from('isom')), box('mdat', Buffer.from(text)), box('moov', Buffer.from('index'))])
+/** One track of an mp4: 'vide' or 'soun'. */
+export const track = (kind: string): Buffer => box('trak', Buffer.concat([box('tkhd', Buffer.alloc(12)), box('mdia', Buffer.concat([box('mdhd', Buffer.alloc(4)), box('hdlr', Buffer.from(`\0\0\0\0\0\0\0\0${kind}\0`))]))]))
+/** A file with the parts of an mp4 and `text` in it, and with a sound track when asked. */
+export const mp4 = (text: string, sound = false): Buffer =>
+  Buffer.concat([box('ftyp', Buffer.from('isom')), box('mdat', Buffer.from(text)), box('moov', sound ? Buffer.concat([box('mvhd', Buffer.alloc(8)), track('vide'), track('soun')]) : Buffer.from('index'))])
 
 const png = (text: string): Buffer =>
   Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from(text), Buffer.from([0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82])])
+
+/** The prompt saves a clip with sound. */
+export const withSound = (p: Prompt): boolean => Object.values(p).some((n) => n.class_type === 'CreateVideo' && 'audio' in n.inputs)
 
 export const clipNode = (p: Prompt): Prompt[string] | undefined => Object.values(p).find((n) => n.class_type === 'SaveVideo')
 
@@ -46,10 +52,12 @@ export class VideoComfy {
   info: Record<string, unknown> = { ...objectInfo(), EmptyHunyuanLatentVideo: { input: { required: {} } }, VHS_VideoCombine: { input: { required: {} } }, ...NEW_NODES }
   readonly sent: Prompt[] = []
   frames = 3
-  /** What the clip's nodes do; 'late' fails before the still image is there. */
-  clip: 'ok' | 'fail' | 'late' | 'nothing' | 'refused' = 'ok'
+  /** What the clip's nodes do; 'late' fails before the still image is there, 'dropped' takes the prompt without them. */
+  clip: 'ok' | 'fail' | 'late' | 'nothing' | 'refused' | 'dropped' = 'ok'
+  /** The same for a clip with sound, when that is another matter. */
+  sound: VideoComfy['clip'] | null = null
   /** What SaveVideo writes. */
-  bytes: (prompt: Prompt) => Buffer = (p) => mp4(`clip of ${p['3'].inputs.text}`)
+  bytes: (prompt: Prompt) => Buffer = (p) => mp4(`clip of ${p['3'].inputs.text}`, withSound(p))
   /** Called with the file SaveVideo has just written. */
   onFile: (file: string) => Promise<void> | void = () => undefined
   /** Prompts wait until release(). */
@@ -57,6 +65,10 @@ export class VideoComfy {
   /** An interrupted prompt goes on saving its clip until finishEncoding(). */
   slowToStop = false
   dead = false
+  /** So many of the next prompts are refused because of the image. */
+  refuse = 0
+  /** A clip that fails leaves a part of its file. */
+  partial = false
   /** Sent and not in the history yet, as in ComfyUI: a prompt is always in one of the two. */
   private readonly running = new Set<string>()
   private readonly held = new Map<string, Prompt>()
@@ -69,6 +81,10 @@ export class VideoComfy {
 
   get holding(): number {
     return this.held.size
+  }
+
+  private does(p: Prompt): VideoComfy['clip'] {
+    return (withSound(p) ? this.sound : null) ?? this.clip
   }
 
   private async save(p: Prompt): Promise<void> {
@@ -84,9 +100,10 @@ export class VideoComfy {
     const names = Array.from({ length: this.frames }, (_, i) => `${id}-${i}.png`)
     // The image says which prompt made it, without the clip's nodes.
     for (const n of names) this.stills.set(n, png(JSON.stringify(Object.entries(p).filter(([k]) => !k.startsWith('clip')))))
-    const fails = node !== undefined && (this.clip === 'fail' || this.clip === 'late')
-    if (node && this.clip === 'ok') await this.save(p)
-    const images = node && this.clip === 'late' ? [] : names.map((filename) => ({ nodeId: '9', image: { filename, subfolder: '', type: 'temp' } as HistoryImage }))
+    const does = this.does(p)
+    const fails = node !== undefined && (does === 'fail' || does === 'late')
+    if (node && (does === 'ok' || (does === 'fail' && this.partial))) await this.save(p)
+    const images = node && does === 'late' ? [] : names.map((filename) => ({ nodeId: '9', image: { filename, subfolder: '', type: 'temp' } as HistoryImage }))
     this.histories.set(id, { promptId: id, completed: !fails, statusStr: fails ? 'error' : 'success', images, error: fails ? 'SaveVideo: no encoder' : null })
     this.running.delete(id)
     if (fails) this.handlers?.onError?.({ promptId: id, message: 'SaveVideo: no encoder', nodeId: node as string })
@@ -119,11 +136,13 @@ export class VideoComfy {
       this.check()
       const p = structuredClone(prompt) as Prompt
       this.sent.push(p)
-      if (clipNode(p) && this.clip === 'refused') throw new ComfyError('Prompt outputs failed validation', { status: 400 })
+      if (this.refuse > 0 && this.refuse--) throw new ComfyError('Prompt outputs failed validation', { status: 400 })
+      if (clipNode(p) && this.does(p) === 'refused') throw new ComfyError('Prompt outputs failed validation', { status: 400 })
       this.running.add(id)
       if (this.hold) this.held.set(id, p)
       else setTimeout(() => void this.run(id, p), 0)
-      return { promptId: id, number: this.sent.length }
+      const node = Object.entries(p).find(([, n]) => n.class_type === 'SaveVideo')?.[0]
+      return { promptId: id, number: this.sent.length, ...(node && this.does(p) === 'dropped' ? { dropped: [{ nodeId: node, message: 'node x (SaveVideo): Value not in list' }] } : {}) }
     },
     history: async (id: string) => {
       this.check()

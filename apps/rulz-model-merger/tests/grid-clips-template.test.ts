@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest'
 import type { GridClipInfo, GridTemplateInfo } from '@shared/grid'
 import { DEFAULT_RECIPE, type MergeRecipe } from '@shared/merge'
-import { clipServerOf } from '../src/main/grid/clips'
+import { clipServerOf, rateLinkFits } from '../src/main/grid/clips'
 import { buildGridPrompt, buildModelFilePrompt, inspectTemplate, type ClipNodes } from '../src/main/grid/template'
 import { objectInfo, WORKFLOW } from './fixtures/twoGpu'
 import { NEW_NODES, OLD_NODES, VIDEO_WORKFLOW, type Prompt } from './fixtures/videoComfy'
@@ -22,7 +22,7 @@ const look = (t: Prompt): GridTemplateInfo => {
   expect(info.error).toBeNull()
   return info
 }
-const how = (over: Partial<ClipNodes> = {}): ClipNodes => ({ nested: true, even: true, prefix: 'rulz-clips/x', sound: true, ...over })
+const how = (over: Partial<ClipNodes> = {}): ClipNodes => ({ nested: true, even: true, prefix: 'rulz-clips/x', sound: true, fpsLink: false, ...over })
 const both = (t: Prompt, over: Partial<ClipNodes> = {}): { plain: Prompt; clip: Prompt; only: Prompt } => {
   const info = look(t)
   const plain = buildGridPrompt(t, info, recipe, 'a dog', 7) as Prompt
@@ -50,7 +50,9 @@ describe('what a workflow says about its clip', () => {
     ],
     ['a rate from a primitive', flow({ '9': node('VHS_VideoCombine', { images: ['8', 0], frame_rate: ['30', 0] }), '30': node('PrimitiveFloat', { value: 18 }) }), info({ fps: 18 })],
     ['a rate from a node that only holds a number', flow({ '9': node('SaveWEBM', { images: ['8', 0], fps: ['30', 0] }), '30': node('INTConstant', { value: 10 }) }), info({ fps: 10 })],
-    ['a rate that is worked out', flow({ '9': node('SaveWEBM', { images: ['8', 0], fps: ['30', 0] }), '30': node('MathExpression', { value: 10, expression: 'a*2' }) }), info({ fpsAssumed: true })],
+    ['a rate that is worked out', flow({ '9': node('SaveWEBM', { images: ['8', 0], fps: ['30', 0] }), '30': node('MathExpression', { value: 10, expression: 'a*2' }) }), info({ fpsAssumed: true, fpsLink: ['30', 0] })],
+    ['a rate of 0 from a primitive', flow({ '9': node('SaveWEBM', { images: ['8', 0], fps: ['30', 0] }), '30': node('PrimitiveFloat', { value: 0 }) }), info({ fpsAssumed: true })],
+    ['a rate link that leads nowhere', flow({ '9': node('SaveWEBM', { images: ['8', 0], fps: ['99', 0] }) }), info({ fpsAssumed: true })],
     ['no rate', flow({ '9': node('SaveAnimatedPNG', { images: ['8', 0] }) }), info({ fpsAssumed: true })],
     ['a rate CreateVideo does not take', flow({ '9': node('SaveWEBM', { images: ['8', 0], fps: 240 }) }), info({ fps: 120 })],
     ['a sound link that leads nowhere', flow({ '9': node('VHS_VideoCombine', { images: ['8', 0], frame_rate: 8, audio: ['99', 0] }) }), info({ fps: 8 })],
@@ -97,6 +99,16 @@ describe('the prompt with a clip', () => {
     expect(Object.keys(both(t, { sound: false }).only)).toEqual(['clip_even', 'clip_make', 'clip_save'])
   })
 
+  it('takes its rate from the link of the workflow when the server allows it, with what that needs', () => {
+    const t = flow({ '9': node('VHS_VideoCombine', { images: ['8', 0], frame_rate: ['31', 2] }), '31': node('GetVideoComponents', { video: ['32', 0] }), '32': node('LoadVideo', { file: 'v.mp4' }) })
+    const { only } = both(t, { fpsLink: true })
+    expect(only.clip_make.inputs.fps).toEqual(['31', 2])
+    expect(Object.keys(only).sort()).toEqual(['31', '32', 'clip_even', 'clip_make', 'clip_save'])
+    expect(both(t).only.clip_make.inputs.fps).toBe(24)
+    // A rate that is known stays the number it is.
+    expect(both(flow({}), { fpsLink: true }).only.clip_make.inputs.fps).toBe(16)
+  })
+
   it('finds free names', () => {
     const { only } = both(flow({ '3': node('CLIPTextEncode', { text: 'x', clip: ['clip_make', 0] }), clip_make: node('CLIPLoader', { clip_name: 'clip.safetensors' }) }))
     expect(Object.keys(only)).toEqual(['clip___even', 'clip___make', 'clip___save'])
@@ -126,6 +138,16 @@ describe('what a server can do', () => {
     // Lists as older servers write them.
     const { video, filename_prefix } = OLD_NODES.SaveVideo.input.required
     expect(clipServerOf(info({ ...OLD_NODES, SaveVideo: { input: { required: { video, filename_prefix, format: [['auto', 'mp4'], {}], codec: [['h264'], {}] } } } }))).toEqual({ nested: false, even: false })
+  })
+
+  it('takes the link of the frame rate only for one number with decimals', () => {
+    const t = flow({ '31': node('Rate', {}) })
+    const fits = (rate: unknown, link: [string, number] = ['31', 1]): boolean => rateLinkFits(info({ Rate: rate }), t, link)
+    expect(fits({ output: ['IMAGE', 'FLOAT'], output_is_list: [true, false] })).toBe(true)
+    expect(fits({ output: ['IMAGE', 'FLOAT'] })).toBe(true)
+    for (const bad of [undefined, null, {}, { output: 'FLOAT' }, { output: ['FLOAT', 'INT'] }, { output: ['IMAGE', '*'] }, { output: ['FLOAT'] }, { output: ['IMAGE', 'FLOAT'], output_is_list: [false, true] }]) expect(fits(bad), JSON.stringify(bad)).toBe(false)
+    expect(fits({ output: ['FLOAT', 'FLOAT'] }, ['77', 1])).toBe(false)
+    expect(rateLinkFits(info({}), t, undefined)).toBe(false)
   })
 
   it('says no when a node, mp4 or h264 is missing, or the list is odd', () => {

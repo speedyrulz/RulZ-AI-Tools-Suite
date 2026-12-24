@@ -3,8 +3,8 @@
 // the rules for those files. A clip is an extra: nothing that goes wrong with one may cost an image.
 import { randomBytes, randomUUID } from 'node:crypto'
 import { lstat, readFile, readdir, realpath, unlink, writeFile } from 'node:fs/promises'
-import { join, win32 } from 'node:path'
-import { gridClipName, type GridCell, type GridJob, type GridRequest } from '@shared/grid'
+import { join, win32, type PlatformPath } from 'node:path'
+import { gridClipName, type GridCell, type GridClipInfo, type GridJob, type GridRequest } from '@shared/grid'
 import { comboOptions } from '../comfy/parse'
 import { renameWithRetry, unlinkWithRetry } from '../win/retry'
 import type { OwnFolders } from './inputs'
@@ -20,15 +20,18 @@ export const CLIP_NAME = /^c\d+-r\d+\.mp4$/
 const PART_NAME = /^\.rulz-clip-[0-9a-f]{16}\.tmp$/
 const SERVER_NAME = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}_00001_\.mp4$/
 
+const firstLine = (why: string): string => why.split('\n')[0].slice(0, 300)
 export const CLIPS_NOT_OWN = 'No video clips were kept: the app did not start this server, so it cannot reach the files it saves. Each image shows the first frame.'
 export const CLIPS_NO_FOLDERS = 'No video clips were kept: the folders of the own server are not known.'
 export const CLIPS_NO_NODES = 'No video clips were kept: this ComfyUI cannot save an H.264 mp4 with its own nodes (CreateVideo and SaveVideo). A newer version can.'
 export const CLIPS_RATE_ASSUMED = 'The workflow does not say how many frames per second its video has, so the clips play at 24.'
+export const CLIPS_RATE_UNREAD = 'The app cannot read how many frames per second the workflow uses for its video, so the clips play at 24.'
 export const CLIPS_NO_SOUND = "The clips have no sound: what the workflow's sound needs is not there."
+export const clipsMutedNote = (why: string): string => `Some clips have no sound: ComfyUI could not save a clip with the workflow's sound, so the sweep went on without it. The reason: ${firstLine(why)}`
 export const CLIP_TOO_LARGE = 'Some clips were left out: a clip can have at most 100 MB. The images are all kept.'
 export const CLIPS_TOO_MANY = 'Some clips were left out: the clips of one sweep can take at most 2 GB. The images are all kept.'
 export const CLIP_GONE = 'The clip of this image is missing or damaged, so only the image is shown.'
-export const clipFailedNote = (why: string): string => `Some clips could not be made or saved. Their images are not affected. The first reason: ${why.split('\n')[0].slice(0, 300)}`
+export const clipFailedNote = (why: string): string => `Some clips could not be made or saved. Their images are not affected. The first reason: ${firstLine(why)}`
 /** How clipFailedNote starts: one such note is enough for a sweep. */
 export const CLIP_FAILED = clipFailedNote('').trimEnd()
 
@@ -61,28 +64,69 @@ export function clipServerOf(info: Record<string, unknown>): ClipServer | null {
   return comboOptions(format).includes('mp4') && comboOptions(inputOf(info, 'SaveVideo', 'codec')).includes('h264') ? { nested: false, even } : null
 }
 
+/** Whether CreateVideo takes the link the workflow gets its frame rate from: only one number with decimals fits, any other
+ *  type is refused. `template`: the workflow the link is in. */
+export function rateLinkFits(info: Record<string, unknown>, template: Record<string, unknown>, link: GridClipInfo['fpsLink']): boolean {
+  if (!link) return false
+  const node = recOf(info[String(recOf(template[link[0]]).class_type)])
+  const at = (list: unknown): unknown => (Array.isArray(list) ? list[link[1]] : undefined)
+  // A list of rates would make a clip of each.
+  return at(node.output) === 'FLOAT' && at(node.output_is_list) !== true
+}
+
 // ---------------------------------------------------------------- the file
+
+/** The part of an mp4 at `at`: its type, where its content starts and where it ends (which can be past the end of the file). */
+function boxAt(b: Uint8Array, at: number, end: number): { type: string; from: number; to: number } | null {
+  if (at + 8 > end) return null
+  const view = new DataView(b.buffer, b.byteOffset, b.byteLength)
+  const type = String.fromCharCode(b[at + 4], b[at + 5], b[at + 6], b[at + 7])
+  let size = view.getUint32(at)
+  let head = 8
+  // 0: up to the end. 1: the size is in the 8 bytes that follow.
+  if (size === 0) size = end - at
+  else if (size === 1) {
+    if (at + 16 > end) return null
+    size = Number(view.getBigUint64(at + 8))
+    head = 16
+  }
+  return size < head ? null : { type, from: at + head, to: at + size }
+}
 
 /** True for a whole mp4: its parts fill the file to the last byte, and the index a player needs is one of them. */
 export function wholeMp4(b: Uint8Array): boolean {
-  const view = new DataView(b.buffer, b.byteOffset, b.byteLength)
   const seen = new Set<string>()
   let at = 0
   while (at + 8 <= b.length) {
-    const type = String.fromCharCode(b[at + 4], b[at + 5], b[at + 6], b[at + 7])
-    if (at === 0 && type !== 'ftyp') return false
-    let size = view.getUint32(at)
-    // 0: up to the end of the file. 1: the size is in the 8 bytes that follow.
-    if (size === 0) size = b.length - at
-    else if (size === 1) {
-      if (at + 16 > b.length) return false
-      size = Number(view.getBigUint64(at + 8))
-    }
-    if (size < 8) return false
-    seen.add(type)
-    at += size
+    const box = boxAt(b, at, b.length)
+    if (!box || (at === 0 && box.type !== 'ftyp')) return false
+    seen.add(box.type)
+    at = box.to
   }
   return at === b.length && seen.has('moov') && seen.has('mdat')
+}
+
+/** What a look for a sound track reads at most. An mp4 ComfyUI saves has a handful of parts on that way. */
+const MAX_BOXES = 1000
+
+/** True when one of the tracks of an mp4 is sound. What cannot be read counts as none. */
+export function hasSound(b: Uint8Array): boolean {
+  let left = MAX_BOXES
+  // A track says what it is in moov > trak > mdia > hdlr.
+  const find = (path: string[], from: number, end: number): boolean => {
+    for (let at = from; left-- > 0; ) {
+      const box = boxAt(b, at, end)
+      if (!box || box.to > end) return false
+      if (box.type === path[0]) {
+        // After a version and an empty field of 4 bytes each.
+        if (path.length === 1) return box.from + 12 <= box.to && String.fromCharCode(...b.subarray(box.from + 8, box.from + 12)) === 'soun'
+        if (find(path.slice(1), box.from, box.to)) return true
+      }
+      at = box.to
+    }
+    return false
+  }
+  return find(['moov', 'trak', 'mdia', 'hdlr'], 0, b.length)
 }
 
 /** Puts a clip into a sweep's folder: under another name first, so a clip that is there is always a whole one. */
@@ -144,8 +188,13 @@ export function newServerClip(folders: OwnFolders): ServerClip {
 /** The second server of a sweep on two cards has a base folder of its own (secondServer.ts). */
 export const secondFolders = (f: OwnFolders): OwnFolders => ({ ...f, base: `${f.base}-2` })
 
+interface ClipPlace {
+  folders: Pick<OwnFolders, 'base' | 'path'>
+  name: string
+}
+
 /** The file, or null when there is none. Throws when it is not a plain file right inside the app's own subfolder. */
-async function findServerClip(c: ServerClip): Promise<{ file: string; size: number } | null> {
+async function findServerClip(c: ClipPlace): Promise<{ file: string; size: number } | null> {
   const path = c.folders.path ?? win32
   if (!SERVER_NAME.test(c.name)) throw new Error('That is not the name of a clip.')
   const output = path.join(c.folders.base, 'output')
@@ -171,6 +220,18 @@ export async function removeServerClip(c: ServerClip): Promise<boolean> {
     return true
   } catch {
     return false
+  }
+}
+
+/** The own server is about to start: removes the clips a crash left in its output folder. Never rejects. What is locked now goes
+ *  at a later start, so a start does not wait for it. */
+export async function removeOldServerClips(base: string, path: PlatformPath = win32): Promise<void> {
+  for (const name of await readdir(path.join(base, 'output', CLIP_FOLDER)).catch(() => [] as string[])) {
+    if (!SERVER_NAME.test(name)) continue
+    await quietly(async () => {
+      const found = await findServerClip({ folders: { base, path }, name })
+      if (found) await unlink(found.file)
+    })
   }
 }
 
