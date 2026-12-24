@@ -8,6 +8,8 @@ Decisions taken (owner, 2026-11-22): a tab in RulZ AI Trainer, not a separate ap
 this PC's GPUs or on a vast.ai instance; first version has the grid with likeness scores, a strength sweep, seed soup
 and export.
 
+In the new UI it is under Compare > Test LoRAs (4.99.0); the text below is the scope as written for the classic UI.
+
 ## Goal
 
 Answer "which of my finished LoRAs is best, and at what strength?" with the same renderer and the same scores as the
