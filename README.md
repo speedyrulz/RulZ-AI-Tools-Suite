@@ -191,6 +191,18 @@ set `RULZ_HF_CONFIG_DIR` to a folder before starting the app.
   over ssh, inside the transfer process's environment only (never on a command line or on the instance's disk). The
   first transfer installs `huggingface_hub` into `~/.rulz-hf` on the instance (about 30 MB); the instance's own Python
   environments are not touched.
+- **Setup kits**: do you send the same models to every new rental? Fill in the Send dialog once and press **Save as
+  kit**. The kit keeps the repos, files, folder, layout and filters under a name; on the next instance, **Send** on its
+  card fills the dialog in for you, and nothing goes until you press **Send** there. It always sends the newest files,
+  except for a repo you picked at a fixed commit. What is no longer on the Hub is named, and you decide whether to send
+  the rest. A kit is kept in the settings file on your computer, without any token.
+- **Save from the instance**: before you end a rental, tick files and folders on the instance and save them to a model,
+  dataset or bucket of yours. The instance uploads them itself, also when you close the app. The card says **saved**
+  only when every file was compared with its copy on the Hub, and lists what was **NOT saved**: links to folders,
+  unfinished files, keys and logins, files with a Hugging Face token in them, and files that were made in the ticked
+  folders meanwhile. A different file of the same name is replaced only when you tick **Replace**, and a public place
+  asks for an extra tick each time. Your token goes to the instance for this (in memory only): set an **upload token**
+  in Settings that can write to little, and that one goes instead. The app never ends an instance.
 - **Command prompt** on the vast.ai page: run shell commands on the attached instance (`nvidia-smi`, `ls`, `df -h`,
   `pip list`...) and watch their output as it comes, with progress bars shown as one live line. Commands run in bash
   with the instance's `/venv/main` Python on PATH; `cd` carries over to the next command (variables do not). ↑ / ↓
@@ -261,6 +273,7 @@ rulz_hf_manager/
   config.py          settings file (token, download folder, preferences)
   hub.py             huggingface_hub wrapper: one file-system interface for repos and buckets
   vast.py            vast.ai: instances, ssh, planning a transfer, following it, command prompt
+  kits.py            setup kits: saved Send dialogs
   remote_agent.py    the instance's side (standard library only, piped over ssh on every call)
   jobs.py            background jobs with progress
   space.py           how much disk space a download still needs
