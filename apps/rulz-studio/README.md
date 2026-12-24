@@ -116,8 +116,17 @@ the prompt (other clothes, extra jewellery).
   column is chosen for you only when the likeness scores name a clear one. **Set up again** puts an old test back on the
   page with its own prompts, seeds and card, and names every file that is not there any more. When two training runs
   both have a "step 1000" column, the labels also carry the name of the run.
+
+  **Extend** puts a finished test back on the page to add seeds, strengths or prompts, and renders only the pictures it
+  does not have yet. **Fill the gaps** renders only those that failed, were cancelled or were deleted. Both make a new
+  test; the old one stays as it was. Before you start, the page says how many pictures it reuses and renders, and why.
+  A picture is reused only when it would come out the same now, so a replaced LoRA file, other trigger words or a changed
+  recipe means it is rendered again. When a LoRA file's date is not known, the page says so.
 - **Queue:** every job with its server, state, live preview and why it is waiting. Cancel one job, one batch or
-  everything.
+  everything. **Retry** queues a failed or cancelled job again with the same settings and seed, in its old place;
+  **Retry failed** does it for a whole batch. The button next to it chooses another card, and a job that was for a rental
+  always asks first, because a rental costs money. **Whole error** shows the full message, with **Copy**. A failed picture
+  of a LoRA test has **Fill the gaps** instead, which opens the test.
 - **Gallery:** filter by prompt text, recipe, model family, model file, LoRA, tag, rating and date. The detail view
   shows every setting. **Use these settings** puts them back on the Create page; **New seed** does the same with a
   new seed. Rate (stars), tag, move to the Recycle Bin, send pictures to RulZ Image Tournament or RulZ Image Grid,

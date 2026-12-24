@@ -19,6 +19,14 @@ FOLDER_REPEATS_REMINDER = ("Turn on Folder repeats in RulZ Trainer to use the N_
                            "(Kohya and OneTrainer read them too).")
 
 
+TRIGGER_TEXT = "Leave the trigger word out (RulZ Trainer adds it)"
+TRIGGER_WHY = {
+    "none": "The images to export have no trigger word.",
+    "differ": "The images to export have different trigger words (or some have none), and RulZ Trainer adds one "
+              "trigger to the whole dataset.",
+}
+
+
 def show_in_explorer(path):
     # one string, quoted here: a list leaves a path with a comma and no space unquoted, and Explorer cuts it there
     subprocess.Popen(f'explorer "{os.path.normpath(str(path))}"')
@@ -60,14 +68,15 @@ class ExportDialog(QDialog):
     Send to (docs/send-to-contract.md): the window sets `send_to(folder)`, which asks the launcher to open the exported
     folder in RulZ AI Trainer and returns what to tell the user (or None when it could not), and `live()`, which says
     (captioning is running now, images that failed to caption). Without `send_to` there is no button.
-    `fresh()`, also set by the window, returns the items as they are now: asked when Export is pressed."""
+    `fresh()`, also set by the window, returns the items as they are now: asked when Export is pressed.
+    `trigger_of(path)` says the trigger word of an image (its folder may have its own)."""
 
     send_to = None
     live = None
     fresh = None
 
     def __init__(self, items, selected, trainer_dir="", state=None, save_state=None, save_trainer=None,
-                 selected_only=False, busy=False, app_dir=None, parent=None):
+                 selected_only=False, busy=False, app_dir=None, parent=None, trigger_of=None):
         super().__init__(parent)
         self.setWindowTitle("Export dataset")
         self.setMinimumWidth(640)
@@ -76,6 +85,9 @@ class ExportDialog(QDialog):
         self.state = dict(state or {})
         self.save_state, self.save_trainer = save_state, save_trainer
         self.app_dir = app_dir
+        self.trigger_of = trigger_of
+        # what was ticked, kept apart from the box: the box shows off while it cannot be used
+        self._want_trigger = bool(self.state.get("leave_out_trigger"))
         self.repeats = {k: int(v) for k, v in (self.state.get("repeats") or {}).items()
                         if isinstance(v, int) and 1 < v <= export.MAX_REPEAT}
         self.trainer = export.find_trainer(trainer_dir, app_dir)
@@ -119,6 +131,12 @@ class ExportDialog(QDialog):
         (self.r_selected if selected_only and self.selected else self.r_all).setChecked(True)
         self.flagged_box = QCheckBox()
         self.flagged_box.setChecked(bool(self.state.get("leave_out_flagged")))
+        self.trigger_box = QCheckBox(TRIGGER_TEXT)
+        self.trigger_box.setToolTip("Only the exported copies change. The trigger word is left out where a caption "
+                                    "starts with it and a comma.")
+        self.trigger_note = QLabel()
+        self.trigger_note.setObjectName("hint")
+        self.trigger_note.setWordWrap(True)
         self.meta_box = QCheckBox("Also write metadata.jsonl")
         self.meta_box.setToolTip("One line per image, {\"file_name\": ..., \"text\": ...}, in the dataset's top "
                                  "folder: the Hugging Face image-folder format, for other trainers. RulZ "
@@ -182,7 +200,7 @@ class ExportDialog(QDialog):
         lay.addWidget(intro)
         lay.addLayout(trainer_row)
         lay.addLayout(form)
-        for w in (self.r_all, self.r_selected, self.flagged_box, self.meta_box):
+        for w in (self.r_all, self.r_selected, self.flagged_box, self.trigger_box, self.trigger_note, self.meta_box):
             lay.addWidget(w)
         lay.addWidget(self.table, 1)
         for w in (self.summary, self.notes, self.error, self.bar, self.result_label, self.send_label):
@@ -193,9 +211,20 @@ class ExportDialog(QDialog):
         self.parent_box.textChanged.connect(lambda _: self._check())
         for w in (self.r_all, self.r_selected, self.flagged_box):
             w.toggled.connect(lambda _: self.refresh())
+        self.trigger_box.toggled.connect(self._trigger_toggled)
         self._controls = (self.name_box, self.parent_box, self.browse_btn, self.use_trainer_btn, self.find_btn,
-                          self.r_all, self.r_selected, self.flagged_box, self.meta_box, self.table)
+                          self.r_all, self.r_selected, self.flagged_box, self.trigger_box, self.meta_box,
+                          self.table)
         self.refresh()
+
+    def showEvent(self, e):
+        """Qt's first size is at most two thirds of the screen's height, which can be less than the wrapped texts need:
+        they would be drawn over the table."""
+        super().showEvent(e)
+        self._fit_rows()  # the boxes have their style only now
+        need = min(self.layout().totalHeightForWidth(self.width()), self.screen().availableGeometry().height() - 40)
+        if need > self.height():
+            self.resize(self.width(), need)
 
     # ------------------------------------------------------------------ defaults
     def _default_name(self):
@@ -248,7 +277,8 @@ class ExportDialog(QDialog):
         flagged = export.count_flagged(scope)
         self.flagged_box.setText(f"Leave out flagged images ({flagged:,})")
         self.flagged_box.setEnabled(not self._running() and flagged > 0)
-        self.plan = plan = export.build_plan(scope, self.repeats, self.flagged_box.isChecked() and flagged > 0)
+        plan = export.build_plan(scope, self.repeats, self.flagged_box.isChecked() and flagged > 0)
+        self.plan = plan = self._apply_trigger(plan)
         self._fill_table(plan)
         left = []
         if plan.left_nocaption:
@@ -280,6 +310,28 @@ class ExportDialog(QDialog):
         self.use_trainer_btn.setVisible(self.trainer is not None)
         self._check()
 
+    def _apply_trigger(self, plan):
+        """Set the trigger word box for these images and return the plan as it will be written."""
+        trigger, why = export.common_trigger(plan, self.trigger_of)
+        text = TRIGGER_TEXT
+        if trigger:
+            n = sum(export.starts_with_trigger(f[2], trigger) for f in plan.files)
+            text += f": {n:,} caption{' starts' if n == 1 else 's start'} with it"
+        self.trigger_box.setText(text)
+        self.trigger_box.blockSignals(True)  # setting it here is not the user's choice
+        self.trigger_box.setChecked(bool(trigger) and self._want_trigger)
+        self.trigger_box.blockSignals(False)
+        self.trigger_box.setEnabled(not self._running() and bool(trigger))
+        why = TRIGGER_WHY.get(why, "") if plan.files else ""
+        self.trigger_note.setText(why)
+        self.trigger_note.setVisible(bool(why))
+        self._left_out = trigger if self.trigger_box.isChecked() else ""
+        return export.drop_trigger(plan, trigger) if self._left_out else plan
+
+    def _trigger_toggled(self, on):
+        self._want_trigger = on
+        self.refresh()
+
     def _check(self):
         """Say what is in the way of the export, if anything, and switch Export on or off."""
         err = self._error()
@@ -305,10 +357,18 @@ class ExportDialog(QDialog):
                 self.table.setCellWidget(r, 2, spin)
                 self.table.setItem(r, 3, QTableWidgetItem(name))
                 self.rows.append((key, spin))
+            self._fit_rows()
         else:
             for r, (key, shown, count, name) in enumerate(plan.folders):
                 self.table.item(r, 1).setText(f"{count:,}")
                 self.table.item(r, 3).setText(name)
+
+    def _fit_rows(self):
+        """The new look's repeat box is taller than a plain row."""
+        for r, (_key, spin) in enumerate(self.rows):
+            need = 1 + max(spin.sizeHint().height(), spin.minimumHeight())  # 1: the grid line
+            if self.table.rowHeight(r) < need:
+                self.table.setRowHeight(r, need)
 
     def _repeat_changed(self, key, value):
         if value > 1:
@@ -369,14 +429,20 @@ class ExportDialog(QDialog):
         if self._running():
             return
         if self.fresh:  # captions changed since the dialog was opened are exported as they are now
+            shown = self._left_out
             self.set_items(self.fresh())
             self._busy_at_open = self._live_state()[0]
+            if self._left_out != shown and not self._error():  # what the box said is not what would be written now
+                self.error.setText("The trigger word changed since this was shown. Check its box above, then press "
+                                   "Export again.")
+                return
         if self._error():
             return
         parent, name = self.parent_dir(), self.dataset_name()
         if self.save_state:
             self.save_state({"parent": parent, "metadata": self.meta_box.isChecked(),
                              "leave_out_flagged": self.flagged_box.isChecked(),
+                             "leave_out_trigger": self._want_trigger,
                              "repeats": dict(self.repeats)})
         self.worker = w = ExportWorker(self.plan, parent, name, self.meta_box.isChecked(), self)
         w.progress.connect(self._progress)

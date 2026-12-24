@@ -18,14 +18,20 @@ namespace RulZImageGrid
         public readonly string Name;         // the file name without its extension
         public readonly int PixelW, PixelH;  // display size (after EXIF orientation)
         public readonly int Orientation;     // EXIF orientation tag
+        /// <summary>For an image that opening a grid file didn't find: the other place that file has for it, or null.</summary>
+        public readonly string Beside;
+        /// <summary>The image is on a network share that the user chose not to look at, so nothing may open or look for it.</summary>
+        public readonly bool Refused;
 
-        public ImageRecord(string path, string name, int pixelW, int pixelH, int orientation)
+        public ImageRecord(string path, string name, int pixelW, int pixelH, int orientation, string beside = null, bool refused = false)
         {
             Path = path;
             Name = name;
             PixelW = pixelW;
             PixelH = pixelH;
             Orientation = orientation;
+            Beside = beside;
+            Refused = refused;
         }
     }
 
@@ -61,6 +67,9 @@ namespace RulZImageGrid
         /// <summary>The same cell with another text under it.</summary>
         public Cell WithText(string text) => text == Text ? this : new Cell(Id, Image, text);
 
+        /// <summary>The same cell, once its image is in another file.</summary>
+        public Cell WithImage(ImageRecord image) => image == Image ? this : new Cell(Id, image, Text);
+
         /// <summary>What is written under the image; nothing in an empty slot.</summary>
         public string Caption => IsEmpty ? "" : Text ?? Image.Name;
 
@@ -73,8 +82,55 @@ namespace RulZImageGrid
             PixelW = Image.PixelW,
             PixelH = Image.PixelH,
             Orientation = Image.Orientation,
+            Refused = Image.Refused,
             Thumb = thumb,
         };
+
+        /// <summary>True when both are the same place with the same image and text.</summary>
+        public bool SameAs(Cell other) => this == other || (Id == other.Id && Image == other.Image && Text == other.Text);
+    }
+
+    /// <summary>
+    /// The grid that was started, opened or built, through all its changes: which file it is in, and what is in that file.
+    /// Every state of it refers to it, so an undo to before a grid was opened or cleared also goes back to the file of then.
+    /// </summary>
+    sealed class GridDocument
+    {
+        /// <summary>The grid file, or null while it has none.</summary>
+        public string Path;
+        /// <summary>The grid as it is in the file.</summary>
+        public GridState Saved;
+        /// <summary>The grid as it started: its labels and gaps weren't made by hand.</summary>
+        public GridState Start;
+
+        /// <summary>
+        /// The options that the grid file came with, and the ones the next start would have had without it: an option is
+        /// remembered only when it was changed after the file was opened. Null when no file was opened.
+        /// </summary>
+        public GridSettings FromFile, Usual;
+
+        /// <param name="before">The grid that was in the window, whose options go on in this one; null for the first.</param>
+        public GridDocument(GridDocument before = null)
+        {
+            FromFile = before?.FromFile;
+            Usual = before?.Usual;
+        }
+
+        /// <summary>
+        /// True when closing <paramref name="now"/> would lose something: changes since it was saved or, when it never
+        /// was, texts, labels or gaps made by hand. Images that were only dropped are quickly dropped again.
+        /// </summary>
+        public bool Unsaved(GridState now)
+        {
+            if (Path != null) return !now.SameAs(Saved);
+            if (now.Cells.Any(c => c.Text != null)) return true;
+            int last = now.Cells.Count - 1;
+            while (last >= 0 && now.Cells[last].IsEmpty) last--; // the ones at the end only fill the last row
+            var began = new HashSet<int>(Start.Cells.Select(c => c.Id));
+            if (now.Cells.Take(last + 1).Any(c => c.IsEmpty && !began.Contains(c.Id))) return true;
+            // Labels that were there at the start count once there are images under them: they came from a grid before this one.
+            return now.HasLabels && (!now.SameLabels(Start) || (now.Cells.Count > 0 && Start.Cells.Count == 0));
+        }
     }
 
     /// <summary>
@@ -84,19 +140,35 @@ namespace RulZImageGrid
     public sealed class GridState
     {
         public readonly IReadOnlyList<Cell> Cells;
+        internal readonly GridDocument Document;
         readonly GridSettings settings;
 
-        public GridState(IEnumerable<Cell> cells, GridSettings settings)
+        public GridState(IEnumerable<Cell> cells, GridSettings settings) : this(cells, settings, null) { }
+
+        internal GridState(IEnumerable<Cell> cells, GridSettings settings, GridDocument document)
         {
             Cells = cells.ToArray();
             this.settings = settings.Clone();
+            Document = document;
         }
 
         /// <summary>A copy of the settings, to use and change.</summary>
         public GridSettings CopySettings() => settings.Clone();
 
+        /// <summary>The same grid with other cells in it; itself when <paramref name="other"/> gives every cell back.</summary>
+        internal GridState WithCells(Func<Cell, Cell> other)
+        {
+            var now = Cells.Select(other).ToArray();
+            return now.SequenceEqual(Cells) ? this : new GridState(now, settings, Document);
+        }
+
         /// <summary>True when both show the same grid with the same options.</summary>
-        public bool SameAs(GridState other) => settings.SameAs(other.settings) && Cells.SequenceEqual(other.Cells);
+        public bool SameAs(GridState other) => settings.SameAs(other.settings)
+            && Cells.Count == other.Cells.Count && Cells.Zip(other.Cells, (a, b) => a.SameAs(b)).All(same => same);
+
+        internal bool HasLabels => settings.ColLabels.Concat(settings.RowLabels).Any(l => l.Trim().Length > 0);
+        internal bool SameLabels(GridState other) =>
+            settings.ColLabels.SequenceEqual(other.settings.ColLabels) && settings.RowLabels.SequenceEqual(other.settings.RowLabels);
     }
 
     /// <summary>
@@ -184,8 +256,30 @@ namespace RulZImageGrid
             return changed;
         }
 
-        static readonly string[] TextColors = { "auto", "black", "white", "gray" }; // in the order of GridSettings.TextColorMode
+        internal static readonly string[] TextColors = { "auto", "black", "white", "gray" }; // in the order of GridSettings.TextColorMode
 
-        static string BackgroundName(Color c, bool transparent) => transparent ? "transparent" : $"#{c.R:X2}{c.G:X2}{c.B:X2}";
+        internal static string BackgroundName(Color c, bool transparent) => transparent ? "transparent" : $"#{c.R:X2}{c.G:X2}{c.B:X2}";
+
+        /// <summary>
+        /// The options to store while a grid from a file is open. One that still has the file's value is the grid's, not the
+        /// user's choice: the option of before stays. The sizes go together, as they are remembered together.
+        /// </summary>
+        public static GridSettings Own(GridSettings now, GridSettings fromFile, GridSettings usual)
+        {
+            var own = now.Clone();
+            if (now.Columns == fromFile.Columns) own.Columns = usual.Columns;
+            if (now.CaptionLines == fromFile.CaptionLines) own.CaptionLines = usual.CaptionLines;
+            if (now.Upscale == fromFile.Upscale) own.Upscale = usual.Upscale;
+            if (now.ShowCaptions == fromFile.ShowCaptions) own.ShowCaptions = usual.ShowCaptions;
+            if (now.ShowColLabels == fromFile.ShowColLabels) own.ShowColLabels = usual.ShowColLabels;
+            if (now.ShowRowLabels == fromFile.ShowRowLabels) own.ShowRowLabels = usual.ShowRowLabels;
+            if (now.TextColorMode == fromFile.TextColorMode) own.TextColorMode = usual.TextColorMode;
+            if (now.Background == fromFile.Background && now.Transparent == fromFile.Transparent)
+                (own.Background, own.Transparent) = (usual.Background, usual.Transparent);
+            bool sameSizes = now.Padding == fromFile.Padding && now.CaptionFont == fromFile.CaptionFont && now.LabelFont == fromFile.LabelFont;
+            if (now.UserSized == fromFile.UserSized && (sameSizes || !now.UserSized)) // automatic sizes are never the user's
+                (own.UserSized, own.Padding, own.CaptionFont, own.LabelFont) = (usual.UserSized, usual.Padding, usual.CaptionFont, usual.LabelFont);
+            return own;
+        }
     }
 }

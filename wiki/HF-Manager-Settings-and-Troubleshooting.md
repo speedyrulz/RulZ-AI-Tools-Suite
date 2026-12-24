@@ -31,6 +31,8 @@ Once saved, the token itself is never shown again: the box shows `Saved: hf_...a
 | Look | Dark or Light (same as the sun / moon button) |
 | Show hidden files | Names starting with `.`; on by default |
 | Show when repo files were last updated | On by default; the dates appear a moment after the list, a few seconds for a big folder |
+| Windows notification when a transfer finishes or fails | On by default; needs the tray icon (since 1.16.0) |
+| Keep this PC awake while files transfer | On by default; Windows only, and the screen may still turn off (since 1.16.0) |
 | Rows per page | In the file list: 50, 100 (default), 250 or 0 for all |
 | Port | 8765; 1024 to 65535. Click **Save**; applies the next time you start the app |
 | Listen on | Who can reach the app. An address set in the settings file is shown too (since 1.15.6). Click **Save**; applies the next time you start the app |
@@ -83,6 +85,8 @@ What the common error messages mean and what to do about them.
 | "N file(s) of M were not downloaded (first: …)" | Some files did not arrive or arrived with the wrong size. Download again; files that arrived complete are skipped. |
 | "Nothing was downloaded: N file(s) of M have names Windows cannot store" | A file name ends in a dot or a space, or contains `< > : " \| ? *`. Tick the other files and download those, or download the repo under WSL. |
 | The log says it is installing the libraries again at start | Since 1.8.2 each start checks the installed versions against `requirements.txt` and installs the right ones when an installed version is outside the bounds (for example an old NiceGUI). This happens once. |
+| "Not enough free space" | The download needs more room than the drive has. Free some space or pick another download folder in Settings, then try again. **Download anyway** starts it all the same. |
+| No Windows notifications | They need the tray icon: not with `--console` or **Show console window**, and not under WSL or Linux. Successes under 30 seconds give none. Check that **Do not disturb** is off and that Windows Settings ▸ System ▸ Notifications allows them. |
 | Nothing happens in the page | The app was quit from its tray icon (or, in a console window, the window was closed). Launch it again. |
 | You want to see what the app did | Right-click the tray icon and choose **Open log** (the file is `logs\hf-manager.log` in the app's folder). For a live view, turn on **Show console window** in the launcher, or start the app with `start-windows.bat --console`. |
 | A huge upload through the browser is slow or fails | Use **Upload ▸ Files or folders from this computer**: it reads from disk instead. |
