@@ -21,6 +21,7 @@ import { DiffService } from './diffmap/service'
 import { DiffStore } from './diffmap/store'
 import { ExtractService } from './extract/service'
 import { finalNoter } from './finalNote'
+import { ownFoldersOf } from './grid/inputs'
 import { GridService } from './grid/service'
 import { ScoreService } from './grid/scores'
 import { HistoryStore } from './history/store'
@@ -692,7 +693,8 @@ async function main(): Promise<void> {
       const err = await shell.openPath(path)
       if (err) throw new Error(err)
     },
-    second: secondServer
+    second: secondServer,
+    ownFolders: () => ownFoldersOf(ownServer.launchSettings())
   })
   grids.on('job', (job: GridJob) => broadcast('grid:job', job))
   grids.on('twoGpuState', (state: GridTwoGpuState | null) => broadcast('grid:twoGpuState', state))
@@ -705,7 +707,8 @@ async function main(): Promise<void> {
     getConnection: () => connectionStatus(),
     engineDir,
     helpersDir: helpersDir(),
-    lpipsDir: lpipsDirOf(app.getPath('userData'))
+    lpipsDir: lpipsDirOf(app.getPath('userData')),
+    ownFolders: () => ownFoldersOf(ownServer.launchSettings())
   })
   scores.on('state', (state: ScoreJobState) => broadcast('grid:score', state))
   // LPIPS is installed on a button press into the app's own folder, never into ComfyUI's Python.
