@@ -64,8 +64,12 @@ computer or to OpenRouter.
 - **Focus mode** (0.16.0): the button at the top of the Write page hides the bars while you write; the small button in
   the corner, or Android's back button, brings them back.
 - **Read aloud** (0.17.0): the speaker button on the Write page reads the scene, or the selected text, with the
-  phone's own voice. The bar above the buttons has the speed and **Stop**; reading stops when you leave the scene or
-  the app. The phone needs a text-to-speech voice (Android's settings, Text-to-speech).
+  phone's own voice. The bar at the bottom has pause, a paragraph back or on, the speed and **Stop**. Since 0.24.0 it
+  stays while you use the other pages of the project, and the screen stays on while it reads. Leaving the app, locking
+  the phone, a call or pulling out the headphones pauses it; it never starts again by itself. Other music pauses while
+  it reads. Opening another scene stops the reading of a scene. **Listen** on a chapter in **Chapters and scenes**
+  (0.24.0) reads its scenes in order, each with its title, also offline; scenes whose text can't be read are skipped and
+  named. The phone needs a text-to-speech voice (Android's settings, Text-to-speech).
 - **Story bible while writing** (0.21.0): the bookmark button beside the scene title lists who and what is in the scene,
   with each entry's text and the facts true at that point. Find any other entry by name. It only reads, and it works
   without the computer too.
@@ -128,6 +132,10 @@ computer or to OpenRouter.
 - **Adventures** lets you play branching stories on your computer's model. Start with an idea or a Writing project,
   choose a path or type an action, and use the map to return to earlier passages. Export shares the current path
   through Android's share sheet.
+  Since 0.24.0 an adventure opens at the start of its latest passage, each passage shows what it changed ("+ lantern",
+  "Health 10 → 8"), and the map shows a preview of every passage, **You are here** and **The end**. Tap the speaker on a
+  passage to hear it, or turn on **Read new passages aloud** in the adventure's Settings: only passages you start on this
+  phone are read, once, without the choices.
 
 </details>
 

@@ -9,6 +9,7 @@ import dataclasses
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 from pathlib import Path
@@ -37,6 +38,121 @@ def scan_dataset(folder: str | Path) -> list[Path]:
             if not name.startswith(".") and p.suffix.lower() in AUDIO_EXTS and p.is_file():
                 found.append(p)
     return sorted(found)
+
+
+MIN_KEPT_SECONDS = 5.0  # what a trim leaves of a song at least (the health check calls a shorter song too short)
+
+
+def check_exclude(value: Any) -> list[str]:
+    """An `exclude` list checked: the songs' paths in the dataset folder, with "/", sorted."""
+    if not isinstance(value, list) or not all(isinstance(p, str) for p in value):
+        raise ValueError("exclude must be a list of song paths")
+    return sorted({p.replace("\\", "/") for p in value})
+
+
+def check_trim(value: Any) -> dict[str, list]:
+    """A `trim` mapping checked: {song path: [start, end or None]} in seconds. A trim that cuts nothing is left out."""
+    if not isinstance(value, dict):
+        raise ValueError("trim must be a mapping of song paths to [start, end]")
+    out: dict[str, list] = {}
+    for song, times in value.items():
+        if not (isinstance(song, str) and isinstance(times, (list, tuple)) and len(times) == 2):
+            raise ValueError("trim must be a mapping of song paths to [start, end]")
+        start, end = times
+        if not all(isinstance(t, (int, float)) and not isinstance(t, bool) and 0 <= t < math.inf
+                   for t in (start, 0 if end is None else end)):
+            raise ValueError(f"trim of {song}: the times must be seconds from 0 up")
+        start, end = round(float(start), 3), None if end is None else round(float(end), 3)
+        if end is not None and end - start < MIN_KEPT_SECONDS - 0.001:
+            raise ValueError(f"trim of {song}: at least {MIN_KEPT_SECONDS:g} s of the song must be left")
+        if start > 0 or end is not None:
+            out[song.replace("\\", "/")] = [start, end]
+    return dict(sorted(out.items()))
+
+
+def song_edits(dataset: str | Path, exclude: list | None = None, trim: dict | None = None
+               ) -> tuple[list[str], dict[str, list]]:
+    """(excluded songs, trims): the config's values, and for a None the dataset file's (`.rulz_dataset.json`). A
+    ValueError when that file holds values that cannot be used: a run must not train on what was excluded."""
+    if exclude is None or trim is None:
+        path = Path(dataset) / RIGHTS_DATASET_FILE
+        text = _read_text(path) or "{}"
+        try:
+            data = json.loads(text)
+        except ValueError as e:
+            if '"exclude"' in text or '"trim"' in text:
+                raise ValueError(f"{path} is not valid JSON ({e}), so the excluded and trimmed songs are not known. "
+                                 "Fix or delete it.") from e
+            data = {}
+        data = data if isinstance(data, dict) else {}
+        try:
+            exclude = check_exclude(data.get("exclude") or []) if exclude is None else exclude
+            trim = check_trim(data.get("trim") or {}) if trim is None else trim
+        except ValueError as e:
+            raise ValueError(f"{path}: {e}") from e
+    return check_exclude(exclude), check_trim(trim)
+
+
+@dataclasses.dataclass
+class RunSongs:
+    """The songs one run uses (`run_songs`). `held_out`, `excluded` and the keys of `trim` are paths in the dataset."""
+
+    training: list[Path]
+    held_out: list[str]
+    excluded: list[str]
+    trim: dict[str, list]
+
+    def check(self) -> None:
+        """Raises ValueError when no song is left to train on."""
+        if self.training:
+            return
+        if not self.held_out and not self.excluded:
+            raise ValueError(f"no audio files ({', '.join(AUDIO_EXTS)}) in the dataset folder")
+        why = "every song is excluded (change the Exclude ticks on the Dataset page)" if not self.held_out else \
+            ("every song is " + ("excluded or " if self.excluded else "") + "held out (change probes.held_out or the "
+             "Held out ticks on the Dataset page)")
+        raise ValueError(f"no training song is left: {why}")
+
+
+def run_songs(cfg: "RunConfig", held_out: list[str] | None = None) -> RunSongs:
+    """The songs a run uses: the folder's songs without the excluded ones, split into training and held-out songs, and
+    the trims. Only a run with probes holds songs out: `held_out`, else as rulzmusic.probes resolves them. Everything
+    that trains on, encodes, sends or counts the songs of a run asks here."""
+    root = Path(cfg.dataset)
+    songs = {p.relative_to(root).as_posix(): p for p in scan_dataset(root)}
+    exclude, trim = song_edits(root, getattr(cfg, "exclude", None), getattr(cfg, "trim", None))
+    probes = getattr(cfg, "probes", None)
+    if probes is None:
+        held_out = []
+    elif held_out is None:
+        from .probes import held_out_songs
+
+        held_out = held_out_songs(root, probes.get("held_out"), exclude=exclude)
+    kept = {rel: p for rel, p in songs.items() if rel not in exclude}
+    held = [rel for rel in held_out if rel in kept]
+    return RunSongs(training=[p for rel, p in kept.items() if rel not in held], held_out=held,
+                    excluded=[rel for rel in songs if rel not in kept],
+                    trim={rel: times for rel, times in trim.items() if rel in kept})
+
+
+def kept_seconds(seconds: float, trim: list | None) -> float:
+    """The length of a song after its trim."""
+    if not trim:
+        return seconds
+    start, end = trim
+    return max(0.0, (seconds if end is None else min(seconds, end)) - start)
+
+
+def trim_item(item: dict[str, Any], trim: list | None) -> None:
+    """Write a song's trim into its sidecar item, so that it is part of the cache key and the stage cuts the audio. The
+    lyric timings move with the start; the sidecar's length is the whole song's, so it goes. Without a trim the item
+    stays as it is, and so does the key of its cached entry."""
+    if not trim:
+        return
+    item["trim"] = list(trim)
+    item.pop("duration", None)
+    if item.get("timing"):
+        item["timing"] = [{**line, "start": round(line["start"] - trim[0], 3)} for line in item["timing"]]
 
 
 def _read_text(path: Path) -> str | None:
@@ -153,6 +269,10 @@ class RunConfig:
     remote_render: str = "auto"
     # full fine-tune (M10): None or {enabled: false}: a LoRA run; see core.config.FinetuneConfig and check_finetune_config
     finetune: dict | None = None
+    # songs left out of the run, and the part of a song that is used ({song: [start, end or null]}, in seconds). None:
+    # the dataset's .rulz_dataset.json. Written only into the config of a race and of a run sent to vast.ai
+    exclude: list | None = None
+    trim: dict | None = None
 
     @classmethod
     def from_dict(cls, d: dict) -> "RunConfig":
@@ -169,6 +289,10 @@ class RunConfig:
             SampleSettings.from_dict(d["samples"])  # refuse a bad section now, not after the encoding
         if d.get("rights") is not None:
             check_rights(d["rights"])
+        if d.get("exclude") is not None:
+            check_exclude(d["exclude"])
+        if d.get("trim") is not None:
+            check_trim(d["trim"])
         if d.get("probes") is not None:
             from .probes import ProbeSettings
 

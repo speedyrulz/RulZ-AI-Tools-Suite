@@ -68,6 +68,6 @@ it('says the trash is empty only when the computer said so', async () => {
   expect(trashLine('failed', 0)).toMatch(/could not be read/)
   expect(trashLine('failed', 2)).toMatch(/list from before/)
   const { useProject } = await import('../src/stores/project')
-  useProject.setState({ state: { folder: 'F' } as never })
+  useProject.setState({ state: { folder: 'F', project: { id: 'p', title: 'T' } } as never })
   expect(await useProject.getState().loadTrash()).toBe(false)
 })

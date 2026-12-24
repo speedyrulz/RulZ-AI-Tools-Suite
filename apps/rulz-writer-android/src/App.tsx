@@ -30,6 +30,7 @@ import { useOffline } from './stores/offline'
 import { listenForProjectChanges, useProject } from './stores/project'
 import { useResultPicks } from './stores/resultPicks'
 import { useResume } from './stores/resume'
+import { listenForLeaving } from './lib/speech'
 import { useSavedNotes } from './stores/savedNotes'
 import { useUi } from './stores/ui'
 
@@ -52,6 +53,8 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
   void useResultPicks.getState().ready()
   void useSavedNotes.getState().ready()
   initDraftSync()
+  // Switching apps or locking the phone pauses reading aloud.
+  listenForLeaving()
   listenForProjectChanges()
   listenForFileChanges()
   listenForAdventureChanges()

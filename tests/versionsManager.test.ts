@@ -137,26 +137,19 @@ describe('Hold', () => {
   })
 
   it('applies only to apps the launcher installed, and not while a job runs', async () => {
-    serve([])
-    const { m, store, jobs } = await manager()
+    const { m, store } = await manager()
     await expect(m.setHold('image-organizer', true)).rejects.toThrow(/wasn't installed by the launcher/)
     await store.setInstalled('image-organizer', installed(join(dir, 'a'), { managed: false, method: 'external' }))
     await expect(m.setHold('image-organizer', true)).rejects.toThrow(/wasn't installed by the launcher/)
     await store.setInstalled('image-organizer', installed(join(dir, 'a')))
+    serve([release('image-organizer-v1.3.0')])
     // A job running (here: held from its first check) would write the record back as it was.
     const reserved = m.update('image-organizer')
     await expect(m.setHold('image-organizer', true)).rejects.toThrow(/Wait for/)
-    const started = await reserved.then(
-      () => true,
-      () => false
-    )
-    // On Windows the job goes on by itself. It must end here: left running, it sent its later requests to the next tests' answers.
-    if (started) {
-      await vi.waitFor(() => expect(['done', 'error', 'cancelled']).toContain(jobs.filter((j) => j.appId === 'image-organizer').at(-1)?.phase), {
-        timeout: 20_000,
-        interval: 20
-      })
-    }
+    await reserved.catch(() => undefined)
+    // The update has begun by now: left alone, its download would go on into the tests after this one.
+    await m.cancelAll()
+    expect(m.hasActiveJobs()).toBe(false)
   })
 })
 
