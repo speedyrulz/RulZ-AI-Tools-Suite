@@ -7,7 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (QPainter, QPen, QPolygonF, QSyntaxHighlighter, QTextCharFormat, QTextCursor,
                            QTextDocument, QTextOption)
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QFrame,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFrame,
                                QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPlainTextEdit,
                                QProgressBar, QPushButton, QRadioButton, QSizePolicy, QSpinBox,
                                QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
@@ -34,6 +34,16 @@ class NoWheelSpinBox(QSpinBox):
         super().__init__(parent)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
+
+    def wheelEvent(self, event):
+        event.ignore()
+
+
+class NoWheelDoubleSpinBox(QDoubleSpinBox):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
 
     def wheelEvent(self, event):
         event.ignore()
@@ -244,7 +254,9 @@ class LogHighlighter(QSyntaxHighlighter):
         self._format.setForeground(theme.colour("danger-text"))
 
     def highlightBlock(self, text: str) -> None:
-        if text and not text.startswith(_LAUNCHER_PREFIX) and _ERROR_LINE.search(text):
+        if (text and not text.startswith(_LAUNCHER_PREFIX)
+                and (_ERROR_LINE.search(text) or "IMPORT FAILED" in text
+                     or ("Cannot import " in text and " module for custom nodes" in text))):
             self.setFormat(0, len(text), self._format)
 
 
