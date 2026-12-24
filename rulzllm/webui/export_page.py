@@ -1,6 +1,9 @@
 """Export page: pick a run and a checkpoint, export it (PEFT folder + GGUF adapter, optionally checked against
 llama.cpp), and copy the GGUF file to a folder (LLM Suite's models folder by default).
 
+The checkpoints are marked **Best** (lowest held-out loss) and **Pinned** (never deleted), and can be pinned here and
+on the Monitor page, which uses the same helpers.
+
 **Export** runs `python -m rulzllm.export <run> --step N --gguf [--check] --out <run>/exports/step-N-<stamp>`; each
 export gets a fresh folder, so nothing is overwritten. The logits check compares llama.cpp with the trained model and
 needs a lot of RAM, so only one export runs at a time and none beside training or a fit check.
@@ -14,11 +17,13 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
 from nicegui import run, ui
 
+from rulzllm import keep as keepio
 from rulzllm.export import gguf as gguf_mod
 from . import settings as settings_mod
 from . import state
@@ -30,6 +35,9 @@ from .widgets import card, folder_input, page_title
 
 LOG_LINES = 14
 _copy_lock = threading.Lock()
+PINS_RETRY_SECONDS = 5.0  # reading a locked pins file waits a moment, so it is not tried again at every tick
+_status_cache: dict[str, tuple[tuple, dict]] = {}  # status.json -> ((inode, mtime_ns, size), content)
+_pins_cache: dict[str, tuple[tuple, float, set[int] | None, str]] = {}  # pins.json -> (stamp, read at, pins, why not)
 # What os.link raises on Linux where the file system has no hard links (exFAT, FAT, SMB and VM shares)
 _NO_LINKS = {getattr(errno, name, None) for name in ("EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EMLINK")}
 
@@ -213,10 +221,165 @@ def unavailable_checkpoints_text(run_dir: str | Path) -> str:
 def gguf_options(run_dir: str | Path) -> dict[str, str]:
     """`{path: label}` of every GGUF file the run has exported, newest folder first."""
     out: dict[str, str] = {}
-    for e in list_exports(run_dir):
+    exports, status = list_exports(run_dir), cached_status(run_dir)
+    tags, best = export_tags(exports, status, run_dir), _best_to_have(exports, status, run_dir)
+    for e in exports:
         for g in e["gguf"]:
-            out[g] = f"{Path(g).name}  ({e['name']})"
+            # export/ of a stopped and resumed run has a GGUF of each end: each file's own name says its step
+            marks, m = tags[e["path"]], _GGUF_STEP.search(Path(g).name)
+            if m is not None:
+                step = int(m.group(1))
+                marks = (["Last step"] if e["name"] == "export" and step == _ended_step(status) else []) \
+                    + (["Best"] if step == best else [])
+            out[g] = f"{Path(g).name}  ({', '.join([e['name'], *(t.lower() for t in marks)])})"
     return out
+
+
+def _stamp(path: Path) -> tuple | None:
+    """What changes when a file is replaced; None when it cannot be looked at."""
+    try:
+        info = path.stat()
+    except OSError:
+        return None
+    return info.st_ino, info.st_mtime_ns, info.st_size
+
+
+def cached_status(run_dir: str | Path) -> dict | None:
+    """status.json, parsed again only when it was replaced: it holds every loss, too much to parse every second."""
+    path = Path(run_dir) / "status.json"
+    stamp = _stamp(path)
+    hit = _status_cache.get(str(path))
+    if hit is not None and hit[0] == stamp:
+        return hit[1]
+    status = read_status(run_dir)
+    if status is not None and stamp is not None:
+        _status_cache[str(path)] = (stamp, status)
+    return status
+
+
+def pins_state(run_dir: str | Path) -> tuple[set[int] | None, str]:
+    """(pinned steps, "") as pins.json says, or (None, why) when the file cannot be read: then nothing is known."""
+    path = keepio.pins_path(run_dir)
+    stamp = _stamp(path)
+    hit = _pins_cache.get(str(path))
+    if hit is not None and hit[0] == stamp and (hit[2] is not None or time.monotonic() - hit[1] < PINS_RETRY_SECONDS):
+        return hit[2], hit[3]
+    try:
+        pins, why = keepio.read_pins(run_dir), ""  # no file: no pins
+    except keepio.PinError as e:
+        pins, why = None, f"{e}. Until then no checkpoint of this run is deleted."
+    _pins_cache[str(path)] = (stamp, time.monotonic(), pins, why)
+    return pins, why
+
+
+def pin_and_say(run_dir: str | Path, step: int, on: bool) -> None:
+    """A click on Pin or Unpin: write it, and say what happened."""
+    try:
+        keepio.set_pin(run_dir, step, on)
+    except keepio.PinError as e:
+        notify_error(e)
+    else:
+        notify_ok(f"Pinned step {step}: it is not deleted." if on else
+                  f"Unpinned step {step}: it can be deleted again when newer checkpoints are saved.")
+    _pins_cache.pop(str(keepio.pins_path(run_dir)), None)  # show what the file says now
+
+
+def checkpoint_marks(status: dict | None, run_dir: str | Path, pins: set[int] | None) -> list[dict]:
+    """checkpoint_rows plus `loss` (the held-out loss at that step, or None), `best` (the lowest of them among the
+    checkpoints on disk) and `pinned` (None when the pins are not known)."""
+    rows = checkpoint_rows(status, run_dir)
+    held = (status or {}).get("held_out")
+    best = keepio.best_of(held, [r["step"] for r in rows if r["on_disk"]])
+    for r in rows:
+        own = keepio.best_of(held, [r["step"]])
+        r.update(loss=None if own is None else own[1], best=best is not None and r["step"] == best[0],
+                 pinned=None if pins is None else r["step"] in pins)
+    return rows
+
+
+def best_note(status: dict | None, rows: list[dict]) -> str:
+    """One sentence when the Best mark alone would mislead: nothing beat the base model, or the best measurement has no
+    checkpoint here. Empty otherwise, and for a run without checkpoints or held-out loss."""
+    held = (status or {}).get("held_out")
+    best = keepio.best_of(held)
+    if best is None or not rows:
+        return ""
+    if keepio.beats_base(held, best[0]) is False:
+        return (f"No checkpoint beat the starting point: the base model's held-out loss of "
+                f"{keepio.base_loss(held):.4f} is still the lowest.")
+    if not any(r["on_disk"] and r["step"] == best[0] for r in rows):
+        return (f"The lowest held-out loss was at step {best[0]} ({best[1]:.4f}), but there is no checkpoint of that "
+                "step here.")
+    return ""
+
+
+def checkpoint_labels(rows: list[dict], options: dict[int, str]) -> dict[int, str]:
+    """The picker's labels: run_checkpoint_options with the marks of checkpoint_marks."""
+    marks = {r["step"]: r for r in rows}
+    out = {}
+    for step, label in options.items():
+        r = marks.get(step, {})
+        bits = [label]
+        if r.get("best"):
+            bits.append(f"Best (held-out {r['loss']:.4f})")
+        if r.get("pinned"):
+            bits.append("Pinned")
+        out[step] = ", ".join(bits)
+    return out
+
+
+_EXPORT_STEP = re.compile(r"^step-(\d+)-")
+_GGUF_STEP = re.compile(r"-step(\d+)-lora")
+
+
+def _export_step(entry: dict, status: dict | None) -> int | None:
+    """The step an export folder holds: from its name (`exports/step-N-...`). The trainer's own `export/` holds the last
+    step of a run that ended (its GGUF can be older: a conversion may have failed); until then, what its newest GGUF
+    says."""
+    m = _EXPORT_STEP.match(entry["name"])
+    if m is None and _ended_step(status) is not None and entry["name"] == "export":
+        return _ended_step(status)
+    if m is None and entry["gguf"]:
+        m = _GGUF_STEP.search(Path(entry["gguf"][0]).name)
+    return None if m is None else int(m.group(1))
+
+
+def _ended_step(status: dict | None) -> int | None:
+    """The last step of a run that is over; None while it trains (again) or after a failure."""
+    st = status or {}
+    return st["step"] if st.get("state") in ("done", "stopped") and isinstance(st.get("step"), int) else None
+
+
+def _best_to_have(exports: list[dict], status: dict | None, run_dir: str | Path) -> int | None:
+    """The step with the lowest held-out loss among what can still be had: a checkpoint on disk or an export."""
+    have = set(list_checkpoints(run_dir)) | {s for e in exports if (s := _export_step(e, status)) is not None}
+    best = keepio.best_of((status or {}).get("held_out"), have)
+    return None if best is None else best[0]
+
+
+def export_tags(exports: list[dict], status: dict | None, run_dir: str | Path) -> dict[str, list[str]]:
+    """{export path: ["Last step", "Best"]}: Last step is the trainer's own export/ of a run that is over (a resumed
+    run's holds an older step until it ends); Best as in _best_to_have."""
+    best, last = _best_to_have(exports, status, run_dir), _ended_step(status)
+    return {e["path"]: (["Last step"] if e["name"] == "export" and last is not None else [])
+            + (["Best"] if best is not None and _export_step(e, status) == best else []) for e in exports}
+
+
+def export_title(name: str, tags: list[str]) -> None:
+    """The heading of one export: its folder's name and what it is."""
+    with ui.row().classes("items-center gap-2 no-wrap pt-2"):
+        ui.label(name).classes("rz-card-title")
+        for tag in tags:
+            ui.badge(tag, color=None).classes("rz-badge rz-new" if tag == "Best" else "rz-badge")
+
+
+def best_export_error(status: dict | None) -> str:
+    """What to say when the trainer's export of the best checkpoint failed; empty when it did not."""
+    info = (status or {}).get("best_export")
+    if not isinstance(info, dict) or not info.get("error"):
+        return ""
+    return (f"The export of the best checkpoint (step {info.get('step')}) failed: {info['error']}. The run and its own "
+            "export are not affected; the Export page can try again.")
 
 
 def cache_text(files: int, size: int) -> str:
@@ -266,7 +429,12 @@ def build() -> None:
                 ui.label("No run with a checkpoint yet. Train one first, or set the output folder in Settings.") \
                     .classes("rz-hint")
             run_sel = ui.select(names, label="Run", value=form["run"] or None).props("outlined dense").classes("w-full")
-            step_sel = ui.select({}, label="Checkpoint").props("outlined dense").classes("w-64")
+            with ui.row().classes("items-center gap-3 no-wrap"):
+                step_sel = ui.select({}, label="Checkpoint").props("outlined dense").classes("w-96")
+                pin_btn = button("Pin", icon="push_pin").props("no-wrap").classes("shrink-0").mark("pin-button")
+                pin_btn.tooltip("A pinned checkpoint is never deleted by the training run")
+            pins_warning = ui.label("").classes("text-sm rz-warn")
+            best_hint = ui.label("").classes("rz-hint")
             missing_hint = ui.label("").classes("rz-hint")
             check_sw = ui.switch("Check the GGUF adapter against llama.cpp (needs a lot of RAM: about 32 GB for an "
                                  "8B model)", value=True)
@@ -301,29 +469,77 @@ def build() -> None:
             copy_status = ui.label("").classes("text-sm rulz-mono")
 
         # ----------------------------------------------------------------------------------------------------------
+        shown: dict[str, Any] = {}
+
         def fill_steps() -> None:
             run_dir = run_sel.value
-            opts = run_checkpoint_options(run_dir) if run_dir else {}
-            step_sel.set_options(opts, value=next(iter(opts), None))
-            note = unavailable_checkpoints_text(run_dir) if run_dir else ""
-            missing_hint.set_text(note)
-            missing_hint.set_visibility(bool(note))
+            step_sel.set_options({}, value=None)  # another run: start at its newest checkpoint again
+            shown.pop("marks", None)
+            shown.pop("marks_run", None)
+            refresh_marks()
             if run_dir:
                 check_sw.set_value(run_wants_check(run_dir))
             fill_results()
 
-        def fill_results() -> None:
+        def refresh_marks() -> None:
+            """The picker, the pin button and the sentences under them, when a checkpoint, a mark or a pin changed."""
+            run_dir = run_sel.value
+            status_now = cached_status(run_dir) if run_dir else None
+            pins, why = pins_state(run_dir) if run_dir else (None, "")
+            rows = checkpoint_marks(status_now, run_dir, pins) if run_dir else []
+            st_ = status_now or {}
+            sig = (run_dir, repr(rows), why, best_note(status_now, rows), repr(st_.get("best_export")),
+                   repr(st_.get("exports")))
+            if shown.get("marks") == sig:
+                return
+            shown["marks"] = sig
+            options = checkpoint_labels(rows, run_checkpoint_options(run_dir)) if run_dir else {}
+            step = step_sel.value if step_sel.value in options else next(iter(options), None)
+            step_sel.set_options(options, value=step)
+            for label, line in ((pins_warning, why), (best_hint, sig[3]),
+                                (missing_hint, unavailable_checkpoints_text(run_dir) if run_dir else "")):
+                label.set_text(line)
+                label.set_visibility(bool(line))
+            refresh_pin()
+            if shown.get("marks_run") == run_dir:  # the run moved on while the page is open
+                fill_results(keep_choice=True)
+            shown["marks_run"] = run_dir
+
+        def refresh_pin() -> None:
+            run_dir, step = run_sel.value, step_sel.value
+            pins = pins_state(run_dir)[0] if run_dir else None
+            pin_btn.set_visibility(pins is not None and step is not None)  # unknown pins: no button claims either
+            pin_btn.set_text("Unpin" if pins is not None and step in pins else "Pin")
+
+        def toggle_pin() -> None:
+            run_dir, step = run_sel.value, step_sel.value
+            if not run_dir or step is None:
+                return
+            pin_and_say(run_dir, int(step), pin_btn.text == "Pin")  # what the button offered
+            refresh_marks()
+            refresh_pin()
+
+        pin_btn.on_click(toggle_pin)
+        step_sel.on_value_change(lambda _e: refresh_pin())
+
+        def fill_results(keep_choice: bool = False) -> None:
             run_dir = run_sel.value
             exports = list_exports(run_dir) if run_dir else []
+            status_now = cached_status(run_dir) if run_dir else None
+            tags = export_tags(exports, status_now, run_dir) if run_dir else {}
             results_box.clear()
             gg = gguf_options(run_dir) if run_dir else {}
-            gguf_sel.set_options(gg, value=next(iter(gg), None))
+            chosen = gguf_sel.value if keep_choice and gguf_sel.value in gg else next(iter(gg), None)
+            gguf_sel.set_options(gg, value=chosen)
             with results_box:
+                failed = best_export_error(status_now)
+                if failed:
+                    ui.label(failed).classes("text-sm rz-err")
                 if not exports:
                     ui.label("Nothing exported yet.").classes("rz-hint")
                 for e in exports:
                     with ui.column().classes("w-full gap-1"):
-                        ui.label(e["name"]).classes("rz-card-title")
+                        export_title(e["name"], tags[e["path"]])
                         if e["peft"]:
                             row("PEFT folder", e["peft"], run_dir)
                         for g in e["gguf"]:
@@ -437,9 +653,9 @@ def build() -> None:
             notify_ok(f"Copied to {written}")
 
         copy_btn.on_click(do_copy)
-        shown: dict[str, Any] = {}
 
         def tick() -> None:
+            refresh_marks()
             running = st.export.is_running()
             gpu_busy = st.jobs.is_running() or st.fit.is_running()
             export_btn.set_enabled(not running and not gpu_busy and step_sel.value is not None)

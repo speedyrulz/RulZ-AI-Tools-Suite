@@ -59,11 +59,12 @@ gone. With neither eval.probes nor eval.pairs no helper is started (a warning sa
 the Fit planner treat the training card as one card (the planner adds the helper card's inference estimate).
 
 The job dir (default `output_dir`) gets `config.yaml` (a copy of the run's config), `status.json`, `train.log`,
-`data_cache/` (the built dataset, rulzllm.data.cache), `checkpoints/step-N/`, `export/`, and with eval: `probes/`,
-`preference/` and, with a helper, `helper.json` and `helper.log`. `.run.lock` there is locked while a run or a resume is
-under way (rulzllm.runlock): a second trainer in the same folder is refused. `--check` and `--fit-check` do not take
-it. A `STOP` file there ends
-the run after the step under way: checkpoint, export, state `stopped`; Ctrl+C does the same. Before the first step
+`data_cache/` (the built dataset, rulzllm.data.cache), `checkpoints/step-N/`, `export/`, with export.best `exports/`,
+and with eval: `probes/`, `preference/` and, with a helper, `helper.json` and `helper.log`. `pins.json` there is the
+WebUI's (rulzllm.keep): the trainer reads it before it deletes a checkpoint; a fresh run removes an old one.
+`.run.lock` there is locked while a run or a resume is under way (rulzllm.runlock): a second trainer in the same folder
+is refused. `--check` and `--fit-check` do not take it. A `STOP` file there ends the run after the step under way:
+checkpoint, export, state `stopped`; Ctrl+C does the same. Before the first step
 (preparing, loading, calibrating, the step-0 held-out loss) a STOP or a Ctrl+C ends the run once that phase is done,
 state `stopped`, nothing saved; during the final export a Ctrl+C lets the export finish, then the state is `stopped`.
 A second Ctrl+C aborts at once. `--check` validates the config, builds the data with the tokenizer alone (no weights)
@@ -114,12 +115,28 @@ A run, in order:
 5. evaluating: held-out loss = sum of loss_sum over the held-out samples / their trained tokens (no grad; two copies:
    the samples shared over both cards by the balancer's speeds), at step 0 (a fresh run), every eval_every steps and
    at the end; one that runs out of memory is skipped and recorded (`held_out_errors`).
-6. checkpoints every save_every steps, at STOP and at the end (rulzllm.checkpoint; newest keep_checkpoints kept): the
-   primary's LoRA, AdamW and schedule (the format of 0.1.0); trainer_state.json adds `gpus` (mode, cards with name
-   and total memory, balance and the speeds in use, kept layers per card).
+6. checkpoints every save_every steps, at STOP and at the end (rulzllm.checkpoint; newest keep_checkpoints kept, and
+   every one pinned in `pins.json`, rulzllm.keep): the primary's LoRA, AdamW and schedule (the format of 0.1.0);
+   trainer_state.json adds `gpus` (mode, cards with name and total memory, balance and the speeds in use, kept layers
+   per card). train.keep_best (or export.best): the checkpoint with the lowest held-out loss of those on disk stays
+   too. When a held-out loss beats that one and no checkpoint is due at its step, one is saved for it, marked
+   `extra`: it takes no keep_checkpoints place, goes when a better one is in place, and gets no probes or pairs of its
+   own (one card and Train + helper alike).
 7. exporting: rulzllm.export.export_job on the last checkpoint: the PEFT folder always (a failure fails the run), the
    GGUF adapter and the logits check when export.gguf / export.logits_check say so (a failure or a failed check is
-   logged and recorded in status.json; the training run stays done: the PEFT folder is valid).
+   logged and recorded in status.json; the training run stays done: the PEFT folder is valid). With export.best a run
+   that ends as done then exports its best checkpoint on disk the same way into a new `exports/step-N-<time>/`
+   (nothing when that is the last step); status.json `best_export` says how it went ({step, peft, gguf, logits_check:
+   the check's figures, error}; a failure changes nothing else).
+
+Early stop (train.early_stop, 0 = off): after a held-out loss, when that many measurements in a row brought no new best
+(rulzllm.keep.early_stop_due), the step just done becomes the run's last: the final checkpoint, probes, pairs and
+export are made there and the state is `done`. Nothing about a step changes: the learning rate follows the planned
+steps to the end. status.json keeps the planned number in `steps` and says `early_stopped` {step, best_step, patience,
+planned_steps}; trainer_state.json has the real end in `total_steps` (Train + helper reads it there), the plan in
+`planned_steps`, and `early_stopped` as well. A resume counts the steps from the config again: while the rule still
+holds for the recorded history there is nothing left to train and only what is missing is made; with early_stop
+raised or off, training goes on as if it had never stopped.
 
 Steps: one epoch is len(step_plan) steps; the run is `epochs` epochs (a fractional last epoch stops at
 ceil(fraction x its steps)), capped by max_steps (epochs 0 with max_steps: max_steps steps). Learning rate per
@@ -164,6 +181,7 @@ import logging
 import math
 import random
 import re
+import shutil
 import signal
 import sys
 import threading
@@ -181,6 +199,7 @@ from . import __version__
 from . import checkpoint as ckptio
 from . import config as rcfg
 from . import evals, keepawake, prepare
+from . import keep as keepio
 from .multi import twocopies as tcopies
 from .runlock import RunLock
 from .status import FINAL_STATES, STATUS_NAME, STOP_NAME, StatusWriter, rel_path, stop_requested
@@ -959,7 +978,9 @@ class Trainer:
         self.build = None
         self.model = self.info = self.lora = self.mem = self.optimizer = self.scheduler = None
         self._plans: dict[int, list[list[int]]] = {}
-        self.total = 0
+        self.total = 0  # the run's last step: the planned one, or the step early stop ended it at
+        self.planned = 0  # the steps the config asks for: the learning rate always follows these
+        self.early_stopped: dict | None = None  # {step, best_step, patience, planned_steps} once early stop ended it
         self.step = 0  # optimizer steps done
         self.pos = (0, 0)  # (epoch, index) of the next step in its epoch's plan
         self.last_pos: tuple[int, int] | None = None  # (epoch, index) of the last step done
@@ -1048,7 +1069,10 @@ class Trainer:
             note = "no held-out samples (data.held_out.every 0 and no ids): no held-out loss is measured"
             log.info(note)
             st.update(held_out_note=note)
-        self.total = total_steps(lambda e: len(self.plan(e)), epochs=float(self.cfg.train.epochs or 0),
+        warning = rcfg.held_out_warning(self.cfg, len(build.held_out))
+        if warning:
+            log.warning("%s", warning)
+        self.total = self.planned = total_steps(lambda e: len(self.plan(e)), epochs=float(self.cfg.train.epochs or 0),
                                  max_steps=self.cfg.train.max_steps)
         st.update(force=True, steps=self.total, steps_per_epoch=len(self.plan(0)), epochs=self.cfg.train.epochs)
         log.info("Plan: %d steps (%d per epoch, epochs %s, max_steps %s), up to %d tokens per step", self.total,
@@ -1080,7 +1104,7 @@ class Trainer:
         params = self.lora.parameters()
         self.optimizer = torch.optim.AdamW(params, lr=float(cfg.train.lr), betas=(0.9, 0.999), eps=1e-8,
                                            weight_decay=float(cfg.train.weight_decay))
-        total, warmup, schedule = self.total, int(cfg.train.warmup_steps), cfg.train.schedule
+        total, warmup, schedule = self.planned, int(cfg.train.warmup_steps), cfg.train.schedule
         self.scheduler = torch.optim.lr_scheduler.LambdaLR(
             self.optimizer, lambda s: lr_factor(s, total=total, warmup=warmup, schedule=schedule))
         n_params = sum(p.numel() for p in params)
@@ -2492,6 +2516,43 @@ class Trainer:
             self.eval_errors.append("the helper ended with an error (see helper.log)")
         self.sync_eval_status(force=True)
 
+    # ---- the best step and early stop
+    def new_best(self) -> bool:
+        """Whether the held-out loss just measured beats every measured checkpoint on disk (or there is none), so this
+        step is worth a checkpoint."""
+        now = keepio.best_of(self.held_out, [self.step])
+        if now is None:  # not a number
+            return False
+        best = keepio.best_of(self.held_out, [s for s in ckptio.list_steps(self.job) if s != self.step])
+        return best is None or now[1] < best[1]
+
+    def check_early_stop(self) -> bool:
+        """End the run at the step just done when early stop's rule says so: from here on it is the last one for
+        everything (step_events, the checkpoint's total_steps, probes_due, the loop)."""
+        patience = int(self.cfg.train.early_stop or 0)
+        if self.step >= self.total or not keepio.early_stop_due(self.held_out, patience):
+            return False
+        best = keepio.best_of(self.held_out)
+        self.total = self.step
+        self.early_stopped = {"step": self.step, "best_step": best[0] if best else None, "patience": patience,
+                              "planned_steps": self.planned}
+        log.info("Early stop: %d held-out measurements in a row without a new best (%s). The run ends at step %d of %d "
+                 "planned", keepio.since_best(self.held_out),
+                 f"best: {best[1]:.4f} at step {best[0]}" if best else "none was a number", self.step, self.planned)
+        self.status.update(force=True, early_stopped=dict(self.early_stopped), eta_seconds=0)
+        return True
+
+    def resume_early_stop(self) -> None:
+        """After restore(): a run early stop ended stays ended while its rule still holds under the config as it is now;
+        otherwise it goes on to the planned steps."""
+        if self.check_early_stop():
+            self.save()  # (already there: marked as the last one, which the helper looks for)
+        elif self.status.data.pop("early_stopped", None) is not None:
+            self.status.write(force=True)
+            if self.step < self.total:
+                log.info("Early stop ended this run at step %d; train.early_stop is %s now, so it goes on to step %d",
+                         self.step, self.cfg.train.early_stop or "off", self.total)
+
     # ---- checkpoints
     def _checkpoint_list(self) -> list[str]:
         return [rel_path(self.job, ckptio.step_dir(self.job, s)) for s in ckptio.list_steps(self.job)]
@@ -2500,7 +2561,8 @@ class Trainer:
         e, i = self.last_pos if self.last_pos is not None else (0, -1)
         return {
             "epoch": e, "index": i, "steps_in_epoch": len(self.plan(e)), "epoch_progress": self.epoch_progress(),
-            "total_steps": self.total, "kept_blocks": self.card_kept(0) if self.mem is not None else 0,
+            "total_steps": self.total, "planned_steps": self.planned, "early_stopped": self.early_stopped,
+            "kept_blocks": self.card_kept(0) if self.mem is not None else 0,
             "keep_blocks": self.cfg.memory.keep_blocks, "kept_source": self.kept_source,
             "calibration": self.calibration, "vram_limit": self.vram_limit,
             "data_fingerprint": self.build.fingerprint, "training_hash": rcfg.training_hash(self.cfg),
@@ -2514,25 +2576,58 @@ class Trainer:
             "loss_head": getattr(self.mem, "loss_head", None), "gpus": self.gpus_record(),
         }
 
-    def save(self, rng: dict | None = None) -> Path:
+    def save(self, rng: dict | None = None, *, extra: bool = False) -> Path:
         """Checkpoint the last completed step (once per step), prune to keep_checkpoints. `rng`: the generators'
         state to record instead of the current one (step_with_retry passes the state the last completed step left).
-        When the step is already saved and the run has since stopped out of memory, that checkpoint's
-        trainer_state.json gets `oom_stop: true` (its kept count is the one the step ran with, and stays)."""
+        `extra`: saved only because its held-out loss is a new best. When the step is already saved, only its
+        trainer_state.json is brought up to date (_update_saved)."""
         if self.saved_step == self.step:
             path = ckptio.step_dir(self.job, self.step)
-            if self.oom_stop and ckptio.is_complete(path):
-                ckptio.update_state(path, oom_stop=True)
-                log.info("Checkpoint %s marked: the run stopped out of GPU memory after it", rel_path(self.job, path))
+            if ckptio.is_complete(path):
+                self._update_saved(path, extra)
             return path
+        state = self.trainer_state()
+        if extra:
+            state["extra"] = True
         path = ckptio.save(self.job, self.step, lora_set=self.lora, info=self.info, optimizer=self.optimizer,
-                           scheduler=self.scheduler, state=self.trainer_state(),
-                           keep=int(self.cfg.train.keep_checkpoints), rng=rng)
+                           scheduler=self.scheduler, state=state, keep=int(self.cfg.train.keep_checkpoints), rng=rng,
+                           held_out=self._best_among())
         self.saved_step = self.step
         self.status.add_checkpoint(path)
         self.status.update(force=True, checkpoints=self._checkpoint_list())
-        log.info("Checkpoint %s", rel_path(self.job, path))
+        log.info("Checkpoint %s%s", rel_path(self.job, path), " (the best held-out loss so far)" if extra else "")
         return path
+
+    def _update_saved(self, path: Path, extra: bool) -> None:
+        """What changed about a checkpoint since it was saved, written into its trainer_state.json. The run stopped out
+        of GPU memory after it: `oom_stop: true` (its kept count is the one the step ran with, and stays). It was an
+        extra one and is an ordinary one now (a STOP, the end). It turned out to be the run's last: `total_steps`."""
+        fields = {}
+        try:
+            state = ckptio.read_state(path)
+            if self.oom_stop:
+                fields["oom_stop"] = True
+            if state.get("extra") is True and not extra:
+                fields["extra"] = False
+            if self.early_stopped is not None and state.get("early_stopped") != self.early_stopped:
+                fields.update(total_steps=self.total, planned_steps=self.planned, early_stopped=self.early_stopped)
+            if fields:
+                ckptio.update_state(path, **fields)
+        except (OSError, ckptio.CheckpointError) as e:
+            if self.oom_stop:  # (a resume would keep a memory setting that does not fit)
+                raise
+            log.warning("Checkpoint %s is whole, but its %s could not be brought up to date (%s)",
+                        rel_path(self.job, path), ckptio.STATE_FILE, e)
+            return
+        if self.oom_stop:
+            log.info("Checkpoint %s marked: the run stopped out of GPU memory after it", rel_path(self.job, path))
+        if "extra" in fields:  # it counts for keep_checkpoints from now on
+            ckptio.prune(self.job, int(self.cfg.train.keep_checkpoints), held_out=self._best_among())
+            self.status.update(force=True, checkpoints=self._checkpoint_list())
+
+    def _best_among(self) -> list[list] | None:
+        """The held-out history when the best measured checkpoint is to stay (config.keeps_best), for the pruning."""
+        return self.held_out if rcfg.keeps_best(self.cfg) else None
 
     # ---- the loop
     def stop_wanted(self) -> str | None:
@@ -2581,10 +2676,13 @@ class Trainer:
             if self.on_step is not None:
                 self.on_step(self, self.step)
             final, held_event, saved = self.step_events()
-            if held_event:
-                self.evaluate()
+            measured = held_event and self.evaluate() is not None
+            if measured and self.check_early_stop():
+                final, held_event, saved = self.step_events()  # this step is the last one now
             if saved:
                 self.save()
+            elif measured and rcfg.keeps_best(self.cfg) and self.new_best():
+                self.save(extra=True)  # (`saved` stays False: no probes or pairs that would not have run without it)
             self.eval_after_step(final=final, held_event=held_event, saved=saved)
             if not final:
                 why = self.stop_wanted()
@@ -2679,7 +2777,8 @@ class Trainer:
         from rulzllm.export.__main__ import export_job
 
         cfg, st, step = self.cfg, self.status, self.step
-        st.data.pop("logits_check", None)  # a resume shows the last export's until here: this one makes its own
+        for key in ("logits_check", "best_export"):  # a resume shows the last export's until here
+            st.data.pop(key, None)
         st.set_state("exporting", exports={})
         self.release_model()
         self.build = None  # the export reads the checkpoint: the tokenized dataset is not kept in RAM beside it
@@ -2701,19 +2800,7 @@ class Trainer:
                 check = res2.get("logits_check")
                 if check is not None:
                     exports["logits_check"] = rel_path(self.job, Path(res2["out_dir"]) / "logits_check.json")
-                    st.update(logits_check={k: check.get(k) for k in ("passed", "gap", "G", "effect", "gap_limit",
-                                                                      "effect_min")})
-                    gap, limit = check.get("gap"), check.get("gap_limit")
-                    if not check.get("passed") and gap is not None and limit is not None and gap <= limit:
-                        # the GGUF does what the adapter does, but the adapter does next to nothing
-                        log.warning("Logits check not passed (gap %.2e, at most %.2e; effect %.2e, at least %.2e): "
-                                    "the adapter changes the model too little to prove the conversion; the PEFT "
-                                    "folder is still valid", gap, limit, check.get("effect") or 0.0,
-                                    check.get("effect_min") or 0.0)
-                    elif not check.get("passed"):
-                        log.warning("Logits check FAILED (gap %.2e, G %.2e, effect %.2e): the GGUF adapter does not "
-                                    "match; the PEFT folder is still valid", check.get("gap", float("nan")),
-                                    check.get("G", float("nan")), check.get("effect", float("nan")))
+                    st.update(logits_check=self._check_figures(check))
             except Exception as e:  # noqa: BLE001  (llama.cpp missing, a converter error, too little RAM ...)
                 log.error("GGUF export / logits check failed: %s: %s (the PEFT folder %s is valid; run python -m "
                           "rulzllm.export %s --step %d to try again)", type(e).__name__, e, exports["peft"],
@@ -2721,6 +2808,67 @@ class Trainer:
                 st.update(export_error=f"{type(e).__name__}: {e}")
         st.update(force=True, exports=exports)
         return exports
+
+    @staticmethod
+    def _check_figures(check: dict) -> dict:
+        """What the status file says about a logits check; one that did not pass is logged."""
+        gap, limit = check.get("gap"), check.get("gap_limit")
+        if not check.get("passed") and gap is not None and limit is not None and gap <= limit:
+            # the GGUF does what the adapter does, but the adapter does next to nothing
+            log.warning("Logits check not passed (gap %.2e, at most %.2e; effect %.2e, at least %.2e): the adapter "
+                        "changes the model too little to prove the conversion; the PEFT folder is still valid", gap,
+                        limit, check.get("effect") or 0.0, check.get("effect_min") or 0.0)
+        elif not check.get("passed"):
+            log.warning("Logits check FAILED (gap %.2e, G %.2e, effect %.2e): the GGUF adapter does not match; the "
+                        "PEFT folder is still valid", check.get("gap", float("nan")), check.get("G", float("nan")),
+                        check.get("effect", float("nan")))
+        return {k: check.get(k) for k in ("passed", "gap", "G", "effect", "gap_limit", "effect_min")}
+
+    def export_best(self) -> dict | None:
+        """export.best, after export(): the best measured checkpoint on disk, exported with the same settings into a new
+        `exports/step-N-<time>/`. Returns (and records) status.json `best_export`; None when there is nothing to do. A
+        failure is logged and recorded there: the run is done and its own export stands."""
+        from rulzllm.export.__main__ import _fresh_export_dir, export_job
+
+        cfg, st = self.cfg, self.status
+        best = keepio.best_of(self.held_out, ckptio.list_steps(self.job))
+        if best is None:
+            log.info("Best checkpoint: no checkpoint on disk has a held-out loss, nothing more to export")
+            return None
+        step = best[0]
+        if step == self.step:
+            log.info("Best checkpoint: it is the last one (step %d), which is exported already", step)
+            return None
+        log.info("Exporting the best checkpoint too: step %d, held-out loss %.4f", step, best[1])
+        out = {"step": step, "peft": None, "gguf": None, "logits_check": None, "error": None}
+        folder = None
+
+        def say(msg):
+            log.info("%s", msg)
+
+        try:
+            base_path = self.export_base_path()
+            folder, _ = _fresh_export_dir(self.job, step, None)
+            res = export_job(self.job, step, do_gguf=False, do_check=False, out_dir=folder, base_path=base_path,
+                             log=say)
+            out["peft"] = rel_path(self.job, res["peft_dir"])
+            st.update(force=True, best_export=dict(out))
+            if cfg.export.gguf or cfg.export.logits_check:
+                res = export_job(self.job, step, peft_dir=res["peft_dir"], do_gguf=True,
+                                 do_check=bool(cfg.export.logits_check), out_dir=folder, base_path=base_path, log=say)
+                if res.get("gguf"):
+                    out["gguf"] = rel_path(self.job, res["gguf"])
+                if res.get("logits_check") is not None:
+                    out["logits_check"] = self._check_figures(res["logits_check"])
+        except Exception as e:  # noqa: BLE001  (a full disk, llama.cpp missing, too little RAM ...)
+            out["error"] = f"{type(e).__name__}: {e}"
+            log.error("The export of the best checkpoint (step %d) failed: %s (the run and its own export are not "
+                      "affected; run python -m rulzllm.export %s --step %d to try again)", step, out["error"], self.job,
+                      step)
+            if folder is not None and out["peft"] is None:  # nothing usable in it, and it is this export's own
+                shutil.rmtree(folder, ignore_errors=True)
+        st.update(force=True, best_export=dict(out))
+        return out
 
     # ---- everything
     def _ctrl_c_says(self) -> str:
@@ -2767,6 +2915,8 @@ class Trainer:
                 self.restore(resume_ckpt)
             if (early := self._stopped_before_training()) is not None:
                 return early
+            if resume_ckpt is not None:
+                self.resume_early_stop()  # (before the helper starts: it reads the last step from the checkpoint)
             self.setup_eval()  # (Train + helper: the helper starts now and loads while this card calibrates)
             if resume_ckpt is not None:
                 if self.recalibrate:  # keep_blocks auto after a memory placement change (resume_kept)
@@ -2798,6 +2948,11 @@ class Trainer:
             asked_before = self.ctrl_c.requested  # (during the last step: the run had nothing left but the export)
             self.drain_helper()  # (the helper works on the last checkpoint while the export runs)
             exports = self.export()
+            if self.cfg.export.best and state == "done":
+                if self.stop_wanted():
+                    log.info("Best checkpoint: not exported, the run was asked to stop")
+                else:
+                    self.export_best()
             self.finish_helper()
             if state == "done" and self.ctrl_c.requested and not asked_before:  # the export finished, then the stop
                 state = "stopped"
@@ -2805,8 +2960,10 @@ class Trainer:
         self.ctrl_c = None
         self.status.update(loss_head=loss_head)
         self.status.finish(state)
-        log.info("Run %s at step %d of %d", state, self.step, self.total)
-        return {"state": state, "step": self.step, "total_steps": self.total, "losses": list(self.losses),
+        log.info("Run %s at step %d of %d%s", state, self.step, self.planned,
+                 " (early stop)" if self.early_stopped else "")
+        return {"state": state, "step": self.step, "total_steps": self.total, "planned_steps": self.planned,
+                "early_stopped": self.early_stopped, "losses": list(self.losses),
                 "held_out": list(self.held_out), "held_out_errors": list(self.held_out_errors),
                 "checkpoint": str(ckptio.step_dir(self.job, self.step)),
                 "exports": exports, "kept_blocks": kept, "loss_head": loss_head, "resumed_from": self.resumed_from,
@@ -2873,7 +3030,7 @@ def _last_exports(job: Path) -> dict:
     """What the status file says about the exports on disk (a checkpoint does not record them)."""
     try:
         old = json.loads((job / STATUS_NAME).read_text(encoding="utf-8"))
-        return {k: old[k] for k in ("exports", "logits_check") if isinstance(old.get(k), dict)}
+        return {k: old[k] for k in ("exports", "logits_check", "best_export") if isinstance(old.get(k), dict)}
     except (OSError, ValueError, AttributeError):
         return {}
 
@@ -2882,7 +3039,10 @@ def _continue_status(status: StatusWriter, state: dict, exports: dict) -> None:
     """A resume's status starts where the run stands (the checkpoint's `state`), not empty: it may end before the
     checkpoint is loaded (a STOP, a model that cannot load), and the run is still there then."""
     status.set_history(state.get("losses") or [], float(state.get("lr") or 0.0))
-    status.update(force=True, step=int(state["step"]), steps=int(state.get("total_steps") or 0),
+    if isinstance(state.get("early_stopped"), dict):  # (until the run knows whether it goes on: resume_early_stop)
+        status.update(early_stopped=dict(state["early_stopped"]))
+    status.update(force=True, step=int(state["step"]),
+                  steps=int(state.get("planned_steps") or state.get("total_steps") or 0),
                   epoch=state.get("epoch_progress"), held_out=[list(x) for x in state.get("held_out") or []],
                   held_out_errors=[list(x) for x in state.get("held_out_errors") or []],
                   checkpoints=[rel_path(status.job_dir, ckptio.step_dir(status.job_dir, s))
@@ -3060,6 +3220,7 @@ def _run_locked(cfg, job: Path, *, resume: bool, devs: list, dtype: torch.dtype,
                 log.info("A STOP file was put here after this run started: kept, the run will stop")
         if not resume:
             evals.clear_outputs(job)  # the answers of an earlier run in this folder are not this run's
+            keepio.clear_pins(job)  # (nor are its pins: a fresh run needs a folder without checkpoints)
         write_config_copy(cfg, job)
         store_data_cache(build, job)  # a resume's build that missed the cache (the checks have passed)
         exports = _last_exports(job) if resume else {}
@@ -3110,7 +3271,8 @@ def _run_locked(cfg, job: Path, *, resume: bool, devs: list, dtype: torch.dtype,
 def check(config_path, job_dir=None) -> dict:
     """What `--check` prints: {"ok": True, name, model, job_dir, steps, steps_per_epoch, epochs, max_steps,
     tokens_per_step, training_hash, warnings, data (the summary)} or {"ok": False, "error"}. `warnings`: what the
-    config allows but should not be left as it is (config.two_copies_warning: Two copies with steps of one sample).
+    config allows but should not be left as it is (config.two_copies_warning: Two copies with steps of one sample;
+    config.held_out_warning: early stop or the best checkpoint without held-out samples).
     Reads the tokenizer only: no weights, no status file; the job dir's data cache is read when valid, nothing is
     written."""
     from rulzllm.data import DataError, step_plan
@@ -3122,11 +3284,11 @@ def check(config_path, job_dir=None) -> dict:
         summ = prepare.summary(build)
         if build.report.get("cache"):
             summ["cache"] = build.report["cache"]
-        warning = rcfg.two_copies_warning(cfg)
+        warnings = [w for w in (rcfg.two_copies_warning(cfg), rcfg.held_out_warning(cfg, len(build.held_out))) if w]
         out = {"ok": True, "name": cfg.name, "model": cfg.model.path, "base_format": cfg.model.base_format,
                "job_dir": str(job_dir or cfg.output_dir), "epochs": cfg.train.epochs, "max_steps": cfg.train.max_steps,
                "tokens_per_step": cfg.train.tokens_per_step, "training_hash": rcfg.training_hash(cfg),
-               "warnings": [warning] if warning else []}
+               "warnings": warnings}
         if not build.train:
             return {**out, "ok": False, "error": "no training samples: every sample was refused or held out",
                     "steps": 0, "data": summ}

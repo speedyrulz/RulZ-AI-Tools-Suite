@@ -43,7 +43,11 @@ train:
   seed: 1234
   eval_every: 25                          # held-out loss (also at step 0 and at the end)
   save_every: 25                          # checkpoint (also at STOP and at the end)
-  keep_checkpoints: 3
+  keep_checkpoints: 3                     # the newest ones; a checkpoint pinned in the WebUI always stays
+  keep_best: false                        # true: the checkpoint with the lowest held-out loss stays too; one is saved
+                                          # for it when no checkpoint is due at that step
+  early_stop: 0                           # end the run after this many held-out measurements in a row without a new
+                                          # best (0 = off); the learning rate still follows the planned steps
 memory:
   tile_mlp: 2048                          # the MLP runs over 2,048-token slices
   activation_offload: true                # checkpointed layer inputs wait in pinned RAM (about 4.5 GiB at 16k)
@@ -58,3 +62,5 @@ export:
   gguf: true                              # GGUF adapter through llama.cpp's convert_lora_to_gguf.py
   llama_cpp_dir: null                     # export.llama_cpp_dir, then LLM Suite's enginePath, then C:/coding/llama.cpp
   logits_check: true                      # needs about 32 GB of free RAM for the 8B on the CPU
+  best: false                             # true: a finished run also exports its best checkpoint, into exports/
+                                          # (it is kept for that, as with keep_best)

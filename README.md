@@ -59,6 +59,20 @@ The WebUI opens at `http://localhost:7890`. It runs with a system tray icon and 
 
 Training writes its own export at the end of a run, so step 4 is only needed to export another checkpoint.
 
+**Keeping the right checkpoint.** A run keeps its newest checkpoints (**Checkpoints kept**, 3 by default) and deletes older
+ones. These stay as well:
+
+- **Keep the best checkpoint** (Train page, on for new runs) keeps the one with the lowest held-out loss. When a new
+  best is measured between two saves, it is saved there and then. That needs disk space for one more checkpoint.
+- **Pin** on the Monitor and Export pages: a pinned checkpoint is never deleted by the run. When the list of pins cannot
+  be read, the run deletes nothing.
+
+**Stop early after** (Train page, off by default; 4 is a good start) ends the run when that many held-out measurements in
+a row bring no improvement. The learning rate follows the planned steps either way, so the steps before that are the same
+with and without it. To go on after all, run the trainer's `--resume` on a config with it raised or off.
+**Also export the best checkpoint** writes a second export into `exports/` when the best checkpoint is not the last one.
+The held-out loss needs held-out samples; without them these three do nothing, and Check data and the log say so.
+
 **Using settings again.** **Use these settings** on a run in the Monitor's list fills the Data and Train pages with
 that run's settings under a new run name; the Train page then lists what could not come along (a data file that is
 gone, for example). **Presets** on the Train page keep the model, longest sample, LoRA, training, memory, export and
@@ -265,6 +279,12 @@ tasks that were never in the data, or over all tasks when there are none or it c
 takes at least 6 tasks that came out differently. A set of only trained tasks says little about new ones: create a new
 set with another seed.
 
+**Several adapters at once.** **Add another** compares up to 6 variants, each an adapter at a strength, with one run of the
+base model: two checkpoints of a run, for example, or one adapter at strength 0.5 and 1. The page shows one table with
+every variant beside the base. The more variants you compare, the more likely one looks better by luck, so the bar for a
+verdict gets stricter: p below 0.05 divided by the number of variants, which takes 7 or 8 tasks that differ, not 6. A
+variant that fails is noted and the next one goes on; **Stop** ends the whole comparison and keeps what is finished.
+
 A try whose reply was cut off at the token limit (status `cutoff` in RulZ LLM Suite) counts as a failed try in both
 runs, like a wrong answer or a run out of time; errors and stopped tries do not count and make the runs not comparable.
 The two runs share one set, context length, tool-round limit and options. When they differ, or a run did not finish,
@@ -283,18 +303,19 @@ venv\Scripts\python -m rulzllm.taskscores <run folder> --model Qwen3-8B --adapte
 | Flag | Meaning |
 | --- | --- |
 | `--model M` | The base model: a RulZ LLM Suite model id, file name or part of it |
-| `--adapter A` | The adapter's name in RulZ LLM Suite (the file name without `.gguf`), or the path of the GGUF file |
+| `--adapter A` | The adapter's name in RulZ LLM Suite (the file name without `.gguf`), or the path of the GGUF file. Give it up to 6 times to compare several with one base run |
 | `--set-id ID` | Score on this task set; without it a new set is generated |
 | `--per-family N`, `--seed N` | For a new set: tasks per family (default 3) and its seed (default random) |
 | `--attempts N` | Tries per task (default 2; also `--tries`) |
 | `--minutes-per-task M` | A task still running after this long is stopped (default 30; also `--minutes`) |
 | `--max-tasks N` | At most this many tasks per try, spread over the families (default all) |
-| `--scale S` | The adapter's strength (default 1.0) |
+| `--scale S` | The adapter's strength (default 1.0): once for all adapters, or once per `--adapter` |
 | `--out FILE` | The comparison file (default `<run>/taskscores/<id>.json`) |
 | `--url`, `--api-key` | Where RulZ LLM Suite listens (default: read from its settings, else `http://127.0.0.1:1234`) |
 
 Exit codes: 0 done, 1 another error, 2 RulZ LLM Suite is not running, 3 it does not know the model, the adapter or the
-set, 4 another run is going on in RulZ LLM Suite, 5 a run did not finish.
+set, 4 another run is going on in RulZ LLM Suite, 5 a run did not finish (with several adapters: at least
+one of them).
 
 **Sample length speed.** `python -m rulzllm.bench_lengths config.yaml` is a measurement, not a feature. It times a
 forward and backward pass on one card at sample lengths of 512, 1,024, 2,048, 4,096, 8,192 and 16,384 tokens
@@ -314,7 +335,8 @@ A run lives in a folder named after it in the output folder (set in **Settings**
 | `status.json`, `train.log`, `console.log` | What the Monitor reads, the trainer's log and the process's own output |
 | `checkpoints/step-N/` | The raw LoRA factors, the optimizer and schedule state, the random states and the position in the data: enough to resume exactly |
 | `export/` | `peft/` (a PEFT adapter folder), `<name>-stepN-lora-f32.gguf` (a GGUF adapter) and `logits_check.json` |
-| `exports/step-N-<time>/` | The same, for each export you start on the Export page; nothing is overwritten |
+| `pins.json` | The checkpoints you pinned |
+| `exports/step-N-<time>/` | The same, for each export you start on the Export page and for the best checkpoint; nothing is overwritten |
 | `probes/` | `step-N.jsonl` with the answers to the probes (`step-0.jsonl` is the base model) and `prompts.jsonl`, a copy of what each probe asked |
 | `preference/` | `step-N.json` with the preference accuracy and the numbers for each pair |
 | `helper.json`, `helper.log` | The evaluation helper's state and log (Train + helper only) |
