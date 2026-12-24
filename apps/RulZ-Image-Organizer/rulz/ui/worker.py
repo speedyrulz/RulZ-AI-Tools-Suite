@@ -1,11 +1,11 @@
-"""Background thread that runs library scans, regrouping and folder removal."""
+"""Background thread that runs library scans, regrouping, folder removal and moves, backups and restores."""
 from __future__ import annotations
 
 import traceback
 
 from PySide6.QtCore import QObject, QThread, Signal
 
-from .. import clustering, duplicates, export, remove, scanner, transfer, xmp
+from .. import backup, clustering, config, duplicates, export, rebuild, relocate, remove, scanner, transfer, xmp
 from ..db import Database
 from ..faces import FaceEngine
 
@@ -17,6 +17,12 @@ FILE_JOBS = {"export_training": "Export training set", "export_family": "Export 
              "recycle": "Move to Recycle Bin"}
 BIN_JOBS = ("duplicates", "recycle")
 EXPORT_JOBS = ("export_training", "export_family")
+CANCEL_JOBS = (*FILE_JOBS, "backup", "check", "restore")  # the sidebar's Cancel button stops these
+
+# The backup made before a folder is moved in the library: without face pictures, in the data folder, only the last few.
+SAFETY_PREFIX = "Before moving a folder"
+SAFETY_FOLDER = "backups"
+SAFETY_KEEP = 3
 
 
 class _Thread(QThread):
@@ -27,20 +33,38 @@ class _Thread(QThread):
     transferred = Signal(str, list)  # transfer: summary, [(path, problem)]
     # an export or sidecar job: title, summary, [(path, problem)], the folder files were saved in ("" if none)
     reported = Signal(str, str, list, str)
+    checked = Signal(object)  # relocate.Check, what went wrong as text, or None when it was cancelled
+    relocated = Signal(bool, str)  # moved, message
+    backed_up = Signal(str, str, bool)  # "done" / "failed" / "cancelled", message, was the weekly one
+    staged = Signal(str, str)  # a restore: "done" / "failed" / "cancelled", message
 
     def __init__(self, job: str, arg):
         super().__init__()
         self.job = job
         # regroup: match threshold (or None); remove: folder id; transfer: (ids, dest, keep, paths);
         # exports: (person id, dest[, options]); sidecars: None (all), ("photos", ids) or ("person", id);
-        # duplicates: a tuple of duplicates.Request; recycle: a tuple of remove.Doomed
+        # duplicates: a tuple of duplicates.Request; recycle: a tuple of remove.Doomed; check: (folder id, new path);
+        # relocate: a relocate.Check; backup: (folder, how many to keep, weekly); restore: the backup file
         self.arg = arg
         self.stop_requested = False
 
     def run(self):
         db = None
         try:
+            # Neither needs the library open here, and a restore must work when it can't be opened.
+            if self.job == "backup":
+                self._run_backup()
+                return
+            if self.job == "restore":
+                self._run_restore()
+                return
             db = Database()
+            if self.job == "check":
+                self._run_check(db)
+                return
+            if self.job == "relocate":
+                self._run_relocate(db)
+                return
             if self.job == "regroup":
                 self.progress.emit(0, 0, "Regrouping faces…")
                 # Steps made before the regroup can't be undone safely after it, nor while it runs (the window
@@ -85,6 +109,8 @@ class _Thread(QThread):
             # A factory: the models only load if old faces still need expressions or poses.
             msg = scanner.full_scan(db, FaceEngine, self.progress.emit, self.changed.emit,
                                     lambda: self.stop_requested, self.rewritten.emit)
+            if rebuild.needed(db):  # after a restore: the thumbnails and face pictures that aren't in a backup
+                self._run_rebuild(db)
             self.done.emit(msg)
         except scanner.Cancelled:
             self.changed.emit()
@@ -97,11 +123,105 @@ class _Thread(QThread):
             elif self.job in FILE_JOBS:
                 self.done.emit(f"Could not finish: {e}")
                 self._report_failure(f"Could not finish: {e}")
+            elif self.job == "check":
+                self.done.emit(f"Could not finish: {e}")
+                self.checked.emit(f"RulZ couldn't look at the folder: {e}")
+            elif self.job == "relocate":
+                self.done.emit(f"Could not finish: {e}")
+                self.relocated.emit(False, f"Could not finish: {e}")
+            elif self.job == "backup":
+                self.done.emit(f"Could not finish: {e}")
+                self.backed_up.emit("failed", f"Could not finish: {e}", self.arg[2])
+            elif self.job == "restore":
+                self.done.emit(f"Could not finish: {e}")
+                self.staged.emit("failed", f"Could not finish: {e}")
             else:
                 self.done.emit(f"Scan failed: {e}")
         finally:
             if db is not None:
                 db.close()
+
+    def _run_rebuild(self, db: Database) -> None:
+        def remade(photo_ids: list, face_ids: list) -> None:
+            self.rewritten.emit(photo_ids, face_ids)
+            self.changed.emit()
+
+        if rebuild.rebuild_files(db, self.progress.emit, lambda: self.stop_requested, remade):
+            self.changed.emit()
+
+    def _run_check(self, db: Database) -> None:
+        folder_id, new_root = self.arg
+        try:
+            result = relocate.check(db, folder_id, new_root, self.progress.emit, lambda: self.stop_requested)
+        except scanner.Cancelled:
+            self.done.emit("Stopped looking for the folder")
+            self.checked.emit(None)
+            return
+        self.done.emit("Folder checked")
+        self.checked.emit(result)
+
+    def _run_relocate(self, db: Database) -> None:
+        """A safety backup first, then the move. Neither is stopped by closing RulZ."""
+        check: relocate.Check = self.arg
+        stop = lambda: self.stop_requested  # noqa: E731
+        try:
+            folder = config.data_dir() / SAFETY_FOLDER
+            folder.mkdir(parents=True, exist_ok=True)
+            backup.create(folder, lambda done, total, _msg: self.progress.emit(done, total,
+                                                                               "Saving a safety backup first…"),
+                          stop, faces=False, prefix=SAFETY_PREFIX)
+        except (backup.BackupError, OSError) as e:
+            msg = f"RulZ couldn't save a safety backup first, so nothing was changed. {e}"
+            self.done.emit(msg)
+            self.relocated.emit(False, msg)
+            return
+        backup.prune(folder, SAFETY_KEEP, prefix=SAFETY_PREFIX)
+        try:
+            found = relocate.relocate(db, check, self.rewritten.emit, self.progress.emit, stop)
+        except (relocate.RelocateError, scanner.Cancelled) as e:
+            msg = str(e) or "Nothing was changed."
+            self.done.emit(msg)
+            self.relocated.emit(False, msg)
+            return
+        self.changed.emit()
+        msg = f"Your library now uses {check.new}: {found:,} of {check.total:,} found there."
+        self.done.emit(msg)
+        self.relocated.emit(True, msg)
+
+    def _run_backup(self) -> None:
+        dest, keep, weekly = self.arg
+        self.progress.emit(0, 0, "Backing up your library…")
+        try:
+            res = backup.create(dest, self.progress.emit, lambda: self.stop_requested)
+        except backup.Cancelled as e:
+            status, msg = "cancelled", str(e)
+        except backup.BackupError as e:
+            status, msg = "failed", str(e)
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            status, msg = "failed", f"Could not finish: {e}"
+        else:
+            backup.prune(dest, keep)
+            status, msg = "done", f"{res.summary()}\n\nSaved in {dest}"
+        self.done.emit(msg.split("\n")[0])
+        self.backed_up.emit(status, msg, weekly)
+
+    def _run_restore(self) -> None:
+        """Check and unpack the backup; the next start puts it in place."""
+        self.progress.emit(0, 0, "Checking the backup…")
+        try:
+            backup.stage_restore(self.arg, self.progress.emit, lambda: self.stop_requested)
+        except backup.Cancelled as e:
+            status, msg = "cancelled", str(e)
+        except backup.BackupError as e:
+            status, msg = "failed", str(e)
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            status, msg = "failed", f"Could not finish: {e}"
+        else:
+            status, msg = "done", ""
+        self.done.emit(msg or "Restarting to finish the restore…")
+        self.staged.emit(status, msg)
 
     def _report_failure(self, msg: str) -> None:
         self.reported.emit(FILE_JOBS[self.job], msg, [], "")
@@ -166,12 +286,18 @@ class ScanController(QObject):
     transferred = Signal(str, list)  # a copy / move ended: summary, [(path, problem)]
     # an export or sidecar job ended: title, summary, [(path, problem)], the folder files were saved in ("" if none)
     reported = Signal(str, str, list, str)
+    checked = Signal(object)  # as in _Thread
+    relocated = Signal(bool, str)
+    backed_up = Signal(str, str, bool)
+    staged = Signal(str, str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.thread: _Thread | None = None
         self.queued: list[tuple[str, object]] = []
         self.last_message = ""
+        self.locked = False  # a restore waits for the next start: nothing else may run any more
+        self._scanned = False  # a scan got to its end since take_scanned() was last asked
 
     @property
     def running(self) -> bool:
@@ -225,8 +351,55 @@ class ScanController(QObject):
 
     @property
     def cancelable(self) -> bool:
-        """An export, a sidecar job or a move to the Recycle Bin is running: the sidebar's Cancel button stops it."""
-        return self.thread is not None and self.thread.job in FILE_JOBS
+        """A job of CANCEL_JOBS is running (an export, a backup, ...): the sidebar's Cancel button stops it."""
+        return self.thread is not None and self.thread.job in CANCEL_JOBS
+
+    def _jobs(self) -> list[tuple[str, object]]:
+        """What runs and what waits."""
+        running = [] if self.thread is None else [(self.thread.job, getattr(self.thread, "arg", None))]
+        return running + list(self.queued)
+
+    @property
+    def busy_besides_scan(self) -> bool:
+        return any(job != "scan" for job, _ in self._jobs())
+
+    @property
+    def backing_up(self) -> bool:
+        return any(job == "backup" for job, _ in self._jobs())
+
+    @property
+    def restoring(self) -> bool:
+        """A restore runs, waits, or has unpacked a backup that the next start puts in place."""
+        return self.locked or any(job == "restore" for job, _ in self._jobs())
+
+    @property
+    def finding(self) -> set[int]:
+        """Folder ids that are being looked for at a new place, or moved there."""
+        return ({arg[0] for job, arg in self._jobs() if job == "check"}
+                | {arg.folder_id for job, arg in self._jobs() if job == "relocate"})
+
+    def take_scanned(self) -> bool:
+        """Did a scan run to its end since this was last asked?"""
+        scanned, self._scanned = self._scanned, False
+        return scanned
+
+    def check_folder(self, folder_id: int, new_root: str):
+        """Look for a library folder at ``new_root`` (the answer arrives as ``checked``)."""
+        self._file_job("check", (folder_id, new_root))
+
+    def move_folder(self, check: "relocate.Check"):
+        """Use the folder that ``check`` looked at (see relocate.py)."""
+        self._file_job("relocate", check)
+
+    def back_up(self, dest: str, keep: int, weekly: bool = False):
+        self._file_job("backup", (dest, keep, weekly))
+
+    def restore(self, path: str):
+        """Unpack the backup at ``path`` for the next start. A running scan stops and isn't started again."""
+        self.queued = [q for q in self.queued if q[0] != "scan"]
+        if self.thread is not None and self.thread.job == "scan":
+            self.thread.stop_requested = True
+        self._enqueue("restore", path)
 
     def cancel_job(self):
         """Stop the running job at its next photo (what is done stays)."""
@@ -239,8 +412,9 @@ class ScanController(QObject):
         return [arg[1] for job, arg in jobs if job in EXPORT_JOBS]
 
     def _file_job(self, job: str, arg):
-        """Queue an export, sidecar or duplicates job. It takes over from a running scan, which carries on
-        afterwards. An export never lands in a library folder (it is refused), so nothing is scanned because of it."""
+        """Queue a job the user is waiting for (an export, a backup, ...). It takes over from a running scan, which
+        carries on afterwards. An export never lands in a library folder (it is refused), so nothing is scanned because
+        of it."""
         scan_after = any(q[0] == "scan" for q in self.queued) or (
             self.thread is not None and self.thread.job == "scan")
         self.queued = [q for q in self.queued if q[0] != "scan"]
@@ -277,17 +451,20 @@ class ScanController(QObject):
     def pause(self):
         """The Pause button: stop scanning. Everything else that waits was confirmed by the user and still runs."""
         self.queued = [q for q in self.queued if q[0] != "scan"]
-        if self.thread:
+        if self.thread and self.thread.job != "relocate":
             self.thread.stop_requested = True
 
     def stop(self):
         # Closing drops what is queued, but a removal or a copy the user confirmed still happens (a running
-        # copy finishes its current file and stops there).
+        # copy finishes its current file and stops there). A folder that is being moved is finished; a backup, a
+        # restore or a look for a folder is cancelled.
         self.queued = [q for q in self.queued if q[0] in ("remove", "transfer")]
-        if self.thread:
+        if self.thread and self.thread.job != "relocate":
             self.thread.stop_requested = True
 
     def _enqueue(self, job: str, arg):
+        if self.locked:
+            return
         if self.thread is None:
             self._start(job, arg)
         elif (job, arg) not in self.queued:
@@ -303,6 +480,10 @@ class ScanController(QObject):
         t.rewritten.connect(self.rewritten)
         t.transferred.connect(self.transferred)
         t.reported.connect(self.reported)
+        t.checked.connect(self.checked)
+        t.relocated.connect(self.relocated)
+        t.backed_up.connect(self.backed_up)
+        t.staged.connect(self._on_staged)
         t.done.connect(self._on_done)
         t.finished.connect(self._on_finished)
         self.thread = t
@@ -312,9 +493,15 @@ class ScanController(QObject):
     def _on_done(self, msg: str):
         self.last_message = msg
 
+    def _on_staged(self, status: str, msg: str):
+        if status == "done":  # before anything else can start
+            self.locked, self.queued = True, []
+        self.staged.emit(status, msg)
+
     def _on_finished(self):
         t, self.thread = self.thread, None
         if t is not None:
+            self._scanned = self._scanned or (t.job == "scan" and not t.stop_requested)
             t.deleteLater()
         if self.queued:
             job, arg = self.queued.pop(0)

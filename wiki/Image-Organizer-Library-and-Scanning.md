@@ -9,9 +9,38 @@ The **Library** page controls which folders RulZ watches and how it groups faces
 - **Remove from library** stops showing a folder's photos and deletes RulZ's face tags for them. **The files on your PC are never deleted.** It runs in the background (the folder shows **Removing…**); a scan that is running stops first and carries on with your other folders afterwards.
 - Double-click a folder (or select it and click **Open**) to open it in Explorer.
 - Each folder shows how many photos it holds, or **folder not found** if it isn't there right now.
+- **Find folder...** tells RulZ that a folder is somewhere else now (see below).
 - Files and folders whose names start with `.` or `$` are skipped.
 
 RulZ never edits your photos and never deletes them for good. It sends photos to the Recycle Bin only when you ask, with **Move to Recycle Bin...** (below) or under [[Duplicates|Image-Organizer-Duplicates]], and only copies or moves them when you ask with **Copy to folder...** (below) or an [[export|Image-Organizer-Exports-and-Sidecars]]. It adds `.xmp` files next to them only when you ask for [[sidecars|Image-Organizer-Exports-and-Sidecars#xmp-sidecars]].
+
+## A folder moved
+
+Another drive letter, a new drive or a new name? Don't add it as a new folder. Select the old one, click **Find folder...** and pick where it is now.
+
+1. RulZ compares the names and sizes of the files, and the content of a sample of them. It only reads.
+2. It shows how many photos it found, and some names of the missing ones.
+3. Click **Use this folder**. Your names, albums and favourites stay.
+
+RulZ refuses a folder that is already in your library (or is inside or around a library folder), one with fewer than half of the photos, and one with other photos under the same names. Before the change it saves a small [[backup|Image-Organizer-Backup-and-Restore]] without face pictures in the `backups` folder of the data folder, and keeps the last 3. Photos that weren't found keep their names, and RulZ asks before it removes them.
+
+## Many photos are missing
+
+A scan does not remove a large loss by itself. In one library folder, it keeps the missing photos when:
+
+- at least 50 are missing and that is more than 20% of the folder, or
+- at least 10 are missing and that is more than half of the folder, or
+- all of them are missing, and there are 10 or more.
+
+RulZ then shows **Photos are missing**, once per folder:
+
+- **Find folder...** if the folder moved.
+- **Remove them** removes their names, albums and favourites for good, after a second confirmation. Undo does not bring them back.
+- **Not now** (or Esc) keeps them. The folder shows how many are missing and kept, and **Decide...** asks again.
+
+Kept photos whose files come back are picked up by a later scan.
+
+**The limits:** smaller losses are removed as before. The guard does not protect a few deleted or moved files. It is not a backup: see [[Backup and Restore|Image-Organizer-Backup-and-Restore]].
 
 ## Copy or move photos to a folder
 
@@ -56,9 +85,9 @@ Each scan notices:
 | New photo | Detects its faces, adds it to the timeline |
 | Edited photo (including a rating or tags another program writes into the file) | Finds its faces again. Your corrections move over to the same faces found in the same places: names, "not this person", "not a face" and profile photos. Faces you tagged by hand stay unless the picture was rotated, mirrored or cropped. |
 | Only the file date changed (a backup or copy tool, a clock change on a memory card) | Nothing: the picture is the same, so its faces and tags stay as they are. (BMP and TIFF files are analyzed again to be safe, keeping your corrections as for an edited photo.) |
-| Deleted photo | Removes it from the library |
+| Deleted photo | Removes it from the library. If very many are missing at once, keeps them and [asks first](#many-photos-are-missing). |
 | Moved or renamed photo (inside the same library folder) | Recognizes it as the same photo and **keeps its face tags**, duplicate copies included, also when photos swap names or are renumbered. A photo moved in Explorer to a different library folder counts as deleted and new; one moved with **Copy to folder...** keeps its tags. |
-| Folder missing (drive unplugged) | Leaves everything as it is until the folder is back |
+| Folder missing (drive unplugged) | Leaves everything as it is until the folder is back. If it moved, use **Find folder...**. |
 | Folder or file that can't be read right now (access denied, network drop) | Keeps its photos and tags, and looks again on the next scan |
 | Photo that can't be opened while it is analyzed (the drive or share went away mid-scan) | Stays waiting and is tried again on the next scan; the scan's closing message says how many are waiting |
 
@@ -83,6 +112,6 @@ This slider sets how similar two faces must be to count as the same person. It g
 The new setting is saved straight away and used whenever faces are grouped from then on, for example during the next scan. Click **Apply and regroup** to rebuild the **unnamed** groups with it now (it is greyed out while a scan runs). Named people, groups you merged or hid, and all of your manual corrections are kept. **Reset to default** puts the slider back to 0.40.
 
 ## Where your data lives
-`%LOCALAPPDATA%\RulZ Image Organizer` holds the library database (`library.db`), thumbnails, face crops, your preferences (`settings.ini`) and, if you use AI tagging, `ai_settings.json` and `ai.log` (see [[AI tagging and search|Image-Organizer-AI-Tagging-and-Search]]). The **About** box at the bottom of the Library page shows the app's version and this folder, with an **Open** button for it. To start completely fresh, close the app and delete that folder. Your photos are not affected.
+`%LOCALAPPDATA%\RulZ Image Organizer` holds the library database (`library.db`), thumbnails, face crops, your preferences (`settings.ini`) and, if you use AI tagging, `ai_settings.json` and `ai.log` (see [[AI tagging and search|Image-Organizer-AI-Tagging-and-Search]]). The **About** box at the bottom of the Library page shows the app's version and this folder, with an **Open** button for it. It can also hold a `backups` folder (made by **Find folder...**) and `before-restore-...` folders (your library from before a restore). RulZ never removes the `before-restore-...` folders, and they take space. To start completely fresh, close the app and delete the data folder. This also deletes what is in those folders. Your photos are not affected.
 
 Advanced: set the environment variable `RULZ_DATA_DIR` to keep the data somewhere else.

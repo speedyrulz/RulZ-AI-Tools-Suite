@@ -8,8 +8,8 @@ from typing import Callable
 
 from PySide6.QtCore import QObject, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QDialog, QFileDialog, QHBoxLayout, QLabel,
-                               QLineEdit, QListWidget, QListWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QDialog, QFileDialog, QFrame, QHBoxLayout,
+                               QLabel, QLineEdit, QListWidget, QListWidgetItem, QScrollArea, QVBoxLayout, QWidget)
 
 from .. import export, transfer
 from ..db import AlbumNameTaken, Database, Person
@@ -842,6 +842,176 @@ def ask_album_name(parent, db: Database, title: str, ok_text: str, text: str = "
             text = name
             continue
         return name
+
+
+# ---- missing photos, moved folders, backups -------------------------------------------
+def _plain(text: str, muted: bool = False) -> QLabel:
+    """A wrapping label for text with file names in it: shown as it is, never read as formatting."""
+    lb = QLabel(text)
+    lb.setTextFormat(Qt.PlainText)
+    lb.setWordWrap(True)
+    if muted:
+        lb.setProperty("muted", True)
+    return lb
+
+
+def _fit(dlg: _Base) -> None:
+    """Make the window as high as its wrapped text needs: Qt doesn't work that out for a window by itself, and the
+    text was cut off."""
+    width = dlg.minimumWidth()
+    dlg.lay.activate()
+    height = dlg.lay.totalHeightForWidth(width)
+    dlg.resize(width, height)
+    dlg.setMinimumHeight(height)
+
+
+def _button_row(dlg: _Base, *left, right=()) -> None:
+    row = QHBoxLayout()
+    for b in left:
+        row.addWidget(b)
+    row.addStretch(1)
+    for b in right:
+        row.addWidget(b)
+    dlg.lay.addSpacing(6)
+    dlg.lay.addLayout(row)
+
+
+class HeldDialog(_Base):
+    """A scan kept photos whose files are gone. ``choice``: "find", "remove" or "later" (also Esc)."""
+
+    def __init__(self, parent, path: str, missing: int, total: int, noun: str):
+        super().__init__(parent, "Photos are missing", 500)
+        self.choice = "later"
+        one = missing == 1
+        self.text = _plain(f"{missing:,} of {total:,} {noun} in {path} {'is' if one else 'are'} not there any more. "
+                           f"RulZ kept {'its' if one else 'their'} names, albums and favourites.")
+        self.lay.addWidget(self.text)
+        self.remove_btn = button("Remove it" if one else "Remove them", danger=True)
+        self.later_btn = button("Not now")
+        self.find_btn = button("Find folder…", primary=True)
+        self.remove_btn.clicked.connect(lambda: self._answer("remove"))
+        self.later_btn.clicked.connect(self.reject)
+        self.find_btn.clicked.connect(lambda: self._answer("find"))
+        _button_row(self, self.remove_btn, right=(self.later_btn, self.find_btn))
+        self.find_btn.setDefault(True)
+        self.find_btn.setFocus()
+        _fit(self)
+
+    def _answer(self, choice: str) -> None:
+        self.choice = choice
+        self.accept()
+
+
+def ask_held(parent, path: str, missing: int, total: int, noun: str) -> str:
+    dlg = HeldDialog(parent, path, missing, total, noun)
+    run(dlg)
+    return dlg.choice
+
+
+def confirm_remove_missing(parent, missing: int, noun: str) -> bool:
+    one = missing == 1
+    what = f"this {noun[:-1]}" if one else f"these {missing:,} {noun}"
+    return confirm(parent, "Remove it for good?" if one else "Remove them for good?",
+                   f"The names, albums and favourites of {what} are removed from RulZ for good, and Undo doesn't cover "
+                   f"this. RulZ deletes no files: if one turns up again, it is added as a new {noun[:-1]}.",
+                   ok_text="Remove it" if one else "Remove them", danger=True)
+
+
+class FoundDialog(_Base):
+    """What a look at the new place of a folder found (relocate.Check): use it, or not."""
+
+    SHOWN = 10  # missing file names listed
+
+    def __init__(self, parent, check, noun: str):
+        super().__init__(parent, "Find folder", 520)
+        self.text = _plain(f"{check.found:,} of {check.total:,} {noun} found in {check.new}.")
+        self.lay.addWidget(self.text)
+        self.missing = None
+        if check.missing:
+            names = check.missing[:self.SHOWN]
+            more = len(check.missing) - len(names)
+            self.missing = _plain("\n".join(names + ([f"…and {more:,} more"] if more else [])), muted=True)
+            self.lay.addWidget(self.missing)
+            self.lay.addWidget(_plain("Photos that weren't found keep their names; RulZ asks before it removes them."))
+        self.ok = self.add_buttons("Use this folder")
+        _fit(self)
+
+
+def ask_use_folder(parent, check, noun: str) -> bool:
+    return run(FoundDialog(parent, check, noun))
+
+
+class RestoredDialog(_Base):
+    """The first start after a restore: what is on the disk, before anything scans. ``rows``: (folder id, path, found,
+    total). ``choice``: "scan", "later" (also Esc) or the id of the folder to look for."""
+
+    SCROLL_FROM = 6  # folders
+
+    def __init__(self, parent, message: str, rows: list, noun: str):
+        super().__init__(parent, "Your library was restored", 560)
+        self.choice: str | int = "later"
+        self.message = _plain(message)
+        self.lay.addWidget(self.message)
+        self.labels: list[QLabel] = []
+        self.find_btns: dict[int, object] = {}
+        box = QWidget()
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        for folder_id, path, found, total in rows:
+            row = QHBoxLayout()
+            lb = _plain(f"{path}: {found:,} of {total:,} {noun} found")
+            self.labels.append(lb)
+            row.addWidget(lb, 1)
+            if found < total:
+                b = button("Find folder…", "open_folder")
+                b.clicked.connect(lambda _=False, f=folder_id: self._answer(f))
+                self.find_btns[folder_id] = b
+                row.addWidget(b)
+            lay.addLayout(row)
+        if len(rows) > self.SCROLL_FROM:
+            area = QScrollArea()
+            area.setWidgetResizable(True)
+            area.setFrameShape(QFrame.NoFrame)
+            area.setWidget(box)
+            area.setMinimumHeight(260)
+            self.lay.addWidget(area)
+        else:
+            self.lay.addWidget(box)
+        self.lay.addWidget(_plain("Scan now checks your photos and makes the thumbnails again.", muted=True))
+        self.later_btn = button("Later")
+        self.scan_btn = button("Scan now", primary=True)
+        self.later_btn.clicked.connect(self.reject)
+        self.scan_btn.clicked.connect(lambda: self._answer("scan"))
+        _button_row(self, right=(self.later_btn, self.scan_btn))
+        self.scan_btn.setDefault(True)
+        self.scan_btn.setFocus()
+        _fit(self)
+
+    def _answer(self, choice) -> None:
+        self.choice = choice
+        self.accept()
+
+
+def ask_restored(parent, message: str, rows: list, noun: str):
+    dlg = RestoredDialog(parent, message, rows, noun)
+    run(dlg)
+    return dlg.choice
+
+
+def confirm_restore(parent, info_) -> bool:
+    """``info_``: the backup.Info of the file the user picked."""
+    text = f"Backup from {info_.date_text}: {plural(info_.photos, 'photo')}, {plural(info_.people, 'person')}."
+    if not info_.has_faces:
+        text += " It has no face pictures: RulZ makes them again from your photos."
+    dlg = _Base(parent, "Restore this backup?", 500)
+    dlg.lay.addWidget(_plain(text))
+    dlg.lay.addWidget(_plain("Your library as it is now is replaced. It is kept in a folder named before-restore-… in "
+                             "the library data folder, and RulZ never deletes that folder. Your photos are not "
+                             "touched. RulZ restarts to finish."))
+    dlg.add_buttons("Restore", danger=True)
+    _fit(dlg)
+    return run(dlg)
 
 
 # ---- first run: choose Dark or Light -------------------------------------------------
