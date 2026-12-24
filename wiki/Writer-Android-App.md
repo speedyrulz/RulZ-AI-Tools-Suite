@@ -6,7 +6,7 @@ The phone reaches the computer over [Tailscale](https://tailscale.com), so it wo
 
 ## What you need
 
-- An Android phone with Android 7.0 or later.
+- An Android phone with Android 7.0 or later and an up-to-date **Android System WebView** (version 111 or later; the Play Store updates it).
 - RulZ LLM Suite **0.26.0** or later on the computer, running (its window may be in the tray). Adventures need **0.28.0** or later; with an older version the Adventures screen says the computer needs an update. **Guided** needs **0.52.0** or later, and **0.61.0** or later for all of it.
 - Tailscale on the computer and on the phone, signed in to the same account.
 
@@ -128,7 +128,7 @@ Since 0.19.0 the phone keeps a copy of every project you open while the computer
 
 | Version | Highlights |
 | --- | --- |
-| **0.20.6** (2026-12-23) | **Fixes from an audit.** Quick notes: a note you haven't added yet is there again after Android closed the app, and **Forget this computer** counts waiting notes. Guided: saving the Writing style no longer puts an old point of view back, **Let the AI suggest one** gets an ending from the AI, and suggestions you closed can be opened again with **Show the suggestions**. The writing streak counts past 60 days. The outline gives back what you typed when the computer can't be reached. Adventures: the map stays on the screen in long stories, and a failed job is told also after you left. Pairing: an address that can't work is refused, and a link can't bring a second, hidden address. Not yet tried on a phone. |
+| **0.20.6** (2026-12-23) | **Fixes from an audit.** Quick notes: a note you haven't added yet is there again after Android closed the app, and **Forget this computer** counts waiting notes. Guided: saving the Writing style no longer puts an old point of view back, **Let the AI suggest one** gets an ending from the AI, and suggestions you closed can be opened again with **Show the suggestions**. The writing streak counts past 60 days. The outline gives back what you typed when the computer can't be reached. Adventures: the map stays on the screen in long stories, and a failed job is told also after you left. Pairing: an address that can't work is refused, and a link can't bring a second, hidden address. When the phone's Android System WebView is too old for the app, it says so instead of staying black. Keeping a quick note was tried on an Android 11 emulator; nothing yet on a phone. |
 | **0.20.5** (2026-12-23) | **Less memory, from an audit.** Undo in a long scene, comparing two versions, a search with many matches and the **Replace all** preview, a long scene while the AI writes it, a large shared file that waits to be sent, and the start of an offline copy each take a good part less of the phone's memory. Nothing looks or works differently. |
 | **0.20.4** (2026-12-23) | **The app is no longer a debuggable build**, so Android can compile it ahead of time, which can make it start faster. It installs over the version you have. |
 

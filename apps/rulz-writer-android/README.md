@@ -5,7 +5,8 @@ scenes, let the AI continue, rewrite or draft, keep your story bible, tracked st
 interview your characters. The AI and your files stay on the computer; the phone is the screen.
 
 The phone reaches the computer over [Tailscale](https://tailscale.com), so it works from anywhere without opening
-anything to the internet. It needs Android 7.0 or later.
+anything to the internet. It needs Android 7.0 or later with an up-to-date **Android System WebView** (version 111 or
+later; the Play Store updates it).
 
 Design and the message contract: `apps/rulz-llm-suite/docs/phone-access-design.md` and
 `apps/rulz-llm-suite/src/shared/phone.ts`.
