@@ -165,14 +165,16 @@ def test_config_keys():
     assert (blank.train.keep_best, blank.train.early_stop, blank.export.best) == (False, 0, False)
     assert _cfg({"early_stop": "3"}).train.early_stop == 3
     _cfg({"early_stop": 0, "eval_every": 0, "keep_best": True})
+    quoted = _cfg({"keep_best": "yes"}, {"best": "false"})  # read as switches, as everywhere in the config
+    assert (quoted.train.keep_best, quoted.export.best) == (True, False)
 
 
 @pytest.mark.parametrize("train,export,match", [
     ({"keep_best": 1}, None, "keep_best must be true or false"),
-    ({"keep_best": "yes"}, None, "keep_best must be true or false"),
-    (None, {"best": "false"}, "export.best must be true or false"),
+    ({"keep_best": "maybe"}, None, "keep_best must be true or false"),
+    (None, {"best": "maybe"}, "export.best must be true or false"),
     ({"early_stop": -1}, None, "early_stop must be 0"), ({"early_stop": True}, None, "early_stop must be 0"),
-    ({"early_stop": 1.5}, None, "early_stop must be 0"), ({"early_stop": "x"}, None, "early_stop must be a whole"),
+    ({"early_stop": 1.5}, None, "early_stop must be a whole number"), ({"early_stop": "x"}, None, "early_stop must be a whole"),
     ({"early_stop": 2, "eval_every": 0}, None, "set train.eval_every above 0")])
 def test_config_refusals(train, export, match):
     with pytest.raises(rcfg.ConfigError, match=match):
