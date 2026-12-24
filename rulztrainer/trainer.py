@@ -600,6 +600,9 @@ def resolution_shift_note(cfg: TrainConfig, arch) -> list[tuple[str, str]]:
     """What the trainer says once at the start of a run with resolution_shift on, as (level, text) lines."""
     if not cfg.resolution_shift:
         return []
+    if arch.reference_sigmas_exact:  # (sample_sigmas skips the shift for these: SDXL, Ostris MGIT, MiniMax-H3-Image)
+        return [("warning", f"resolution_shift has no effect on {arch.label}: it trains on its own sampling noise levels "
+                            "as drawn")]
     if cfg.timestep_sampling == "reference":
         return [("warning", "resolution_shift has no effect with timestep_sampling: reference: the reference curve "
                             "already carries the model family's own shift")]
@@ -1335,8 +1338,13 @@ def load_train_state(path) -> dict:
             raise ValueError(
                 f"This training state came from vast.ai instance {shown} and could not be read safely; "
                 "it was not loaded.") from exc
-        if not _weights_only_refused(exc):
+        if isinstance(exc, (PermissionError, MemoryError, torch.OutOfMemoryError)):  # (nothing is wrong with the file)
             raise
+        empty = pt.stat().st_size == 0  # (PyTorch 2.16 refuses an empty file as an unsafe one)
+        if empty or not _weights_only_refused(exc):
+            why = "the file is empty" if empty else f"{type(exc).__name__}: {exc}"
+            raise ValueError(f"{pt} could not be read: it is damaged or incomplete ({why}). "
+                             "Resume from an earlier state_ folder.") from exc
         found = re.search(r"Unsupported global: GLOBAL (\S+)", str(exc))
         reason = f"it holds {found.group(1)}" if found else type(exc).__name__
         if os.environ.get("RULZ_ALLOW_UNSAFE_STATE") != "1":
@@ -2484,12 +2492,9 @@ class Trainer(RaceParallelMixin):
         self._attach_training_adapter(model, log_it=True)
         if self.pair is not None:  # Wan 2.2 A14B: its own draw, and a line naming what it leaves out
             self._log_pair_sigmas(cfg)
-        elif cfg.resolution_shift and not (self.arch.reference_sigmas_exact and not self.arch.reference_exact_curriculum):
+        else:
             for level, text in resolution_shift_note(cfg, self.arch):
                 (log.warning if level == "warning" else log.info)("%s", text)
-        elif cfg.resolution_shift:
-            log.warning("resolution_shift has no effect on %s: it trains on its own sampling noise levels as drawn",
-                        self.arch.label)
         if self.arch.reference_sigmas_exact and self.arch.reference_exact_curriculum:
             for level, text in self.arch.reference_exact_note(cfg):  # SDXL: its own wording (Arch.reference_exact_note)
                 (log.warning if level == "warning" else log.info)("%s", text)
@@ -4451,11 +4456,16 @@ class Trainer(RaceParallelMixin):
                                  f"5 and Keel states convert into each other)")
         if lrtaper.due(self.cfg, int(st["step"])):  # resumed within the late taper: Min lr as it stood there, or the
             lrtaper.set_floor(self.cfg, optimizer, int(st["step"]))  # load would lift the rate back to it
+        # the config's weight decay and Adam betas, which the load replaces with the saved ones (not Prodigy's betas: its
+        # averaged weights are worked out from the saved weights with the beta they were trained at)
+        keys = ("weight_decay", "betas") if now_opt in ("adamw", "adamw8bit") else ("weight_decay",)
+        fresh = [{k: g[k] for k in keys if k in g} for g in optimizer.param_groups]
         optimizer.load_state_dict(st["optimizer"])
         scheduler.load_state_dict(st["scheduler"])
         if fresh_at is None:
             self._rescale_resumed_alpha_lr(optimizer, scheduler, st.get("config") or {})
             self._rescale_resumed_rate(optimizer, scheduler, st.get("config") or {})
+            self._restore_config_decay(optimizer, fresh)
         if fresh_at is not None and getattr(scheduler, "lr_lambdas", None):  # the schedule's rate at that step
             for g, base, fn in zip(optimizer.param_groups, scheduler.base_lrs, scheduler.lr_lambdas):
                 g["lr"] = base * fn(fresh_at)
@@ -4566,6 +4576,23 @@ class Trainer(RaceParallelMixin):
         if getattr(scheduler, "base_lrs", None):
             scheduler.base_lrs = [b * r for b in scheduler.base_lrs]
         log.info("Training state was saved with %s %g, the config says %g: the run goes on at %g", key, saved, now, now)
+
+    def _restore_config_decay(self, optimizer, fresh: list[dict]) -> None:
+        """Puts the config's weight decay and Adam betas (`fresh`: each group's, as built) back after a load, which
+        brought back the saved ones. Runs after _rescale_resumed_alpha_lr: the built weight decay already holds
+        lr_alpha_scale's factor."""
+        changed = {}
+        for g, new in zip(optimizer.param_groups, fresh):
+            for k, v in new.items():
+                old = g.get(k)
+                pair = (old, v) if k == "betas" else ([old or 0.0], [v or 0.0])
+                if len(pair[0]) != len(pair[1]) or not all(
+                        math.isclose(a, b, rel_tol=1e-9) for a, b in zip(*pair)):
+                    changed.setdefault(k, (old, v))
+                g[k] = v
+        for k, (old, v) in changed.items():
+            log.info("The config's %s changed since this training state was saved: %s, now %s",
+                     "Adam betas" if k == "betas" else k, old, v)
 
     def _resume_controller(self) -> None:
         """A resumed run carries on with the likeness controller it had: its scale, best scores, patience, smoothing
@@ -10191,6 +10218,9 @@ class Trainer(RaceParallelMixin):
             samples = False  # (the reference pictures and their cached features are on this machine)
             log.info("Remote render: MiniMax H3 sample clips on reference pictures (sample_reference_images) render "
                      "here, never on a helper")
+        if samples and getattr(self, "edit_pairs", None):
+            samples = False  # (the control pictures' cached features and latents are on this machine)
+            log.info("Remote render: samples of an edit run (control_dir) render here, never on a helper")
         probes = self.controller is not None and cfg.probe_every > 0
         if probes and getattr(self, "person_likeness", None) is not None:
             probes = False
@@ -10198,6 +10228,8 @@ class Trainer(RaceParallelMixin):
                      "; samples may still go to one" if samples else "")
         why = ("a race switches configurations at each probe" if self.race_rows is not None else
                "merge_loras: a helper has no copy of the LoRAs merged into this model" if lora_merge.rows(cfg) else
+               "an image-to-video model renders from start pictures, which are files on this machine"
+               if getattr(self.arch, "i2v", False) else
                "a fine-tune has no LoRA to copy" if self.ft is not None else
                f"multi_gpu {cfg.multi_gpu} uses both GPUs already" if cfg.multi_gpu != "off" else
                "no samples or probes are due while training" if not (samples or probes) else "")
@@ -10456,8 +10488,9 @@ class Trainer(RaceParallelMixin):
         if started is None:  # the second GPU's process failed: render here, as the log line says (no remote helper)
             return self.sample_images(model, step)
         rr = self.remote
-        if rr is None or getattr(self, "keyframe_starts", None) or getattr(self, "reference_jobs", None):
-            # (H3 keyframe and reference clips: never on a helper)
+        if (rr is None or getattr(self, "keyframe_starts", None) or getattr(self, "reference_jobs", None)
+                or getattr(self, "edit_pairs", None)):
+            # (H3 keyframe and reference clips, edit samples: never on a helper)
             return self.sample_images(model, step)
         rr.poll()
         if not (rr.can_delegate("sample") and len(self.remote_samples) < RR.MAX_SAMPLE_ROUNDS):

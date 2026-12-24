@@ -11,10 +11,15 @@ Link this folder into ComfyUI's `custom_nodes` from the RulZ AI Trainer checkout
 link), then restart ComfyUI:
 
 ```bash
-ln -s /mnt/c/ai/RulzTrainer/comfyui/rulztrainer_likeness ~/ComfyUI/custom_nodes/rulztrainer_likeness
+ln -s /path/to/RulZ-AI-Tools-Suite/apps/RulzTrainer/comfyui/rulztrainer_likeness ~/ComfyUI/custom_nodes/rulztrainer_likeness
 ```
 
-On Windows: `mklink /J C:\path\to\ComfyUI\custom_nodes\rulztrainer_likeness C:\ai\RulzTrainer\comfyui\rulztrainer_likeness`.
+On Windows, in a Command Prompt:
+
+```bat
+mklink /J C:\path\to\ComfyUI\custom_nodes\rulztrainer_likeness C:\path\to\RulZ-AI-Tools-Suite\apps\RulzTrainer\comfyui\rulztrainer_likeness
+```
+
 A copied folder instead needs the checkout's path in `repo_path.txt` (one line) next to `__init__.py`, or in the
 `RULZTRAINER_DIR` environment variable.
 
@@ -90,4 +95,4 @@ hips).
   - **References**: which references were usable.
 - or the same as three CSV files.
 
-Paths are as the ComfyUI process sees them: a ComfyUI running in WSL reads `C:\ai` as `/mnt/c/ai`.
+Paths are as the ComfyUI process sees them: a ComfyUI running in WSL reads `C:\photos` as `/mnt/c/photos`.
