@@ -11,6 +11,29 @@
 - Right-clicking a picture on the main screen offers **Open**, **Auto crop (N)…** for the selected pictures,
   **Use global settings** (only when a selected picture has its own values) and **Remove from list (N)**.
 
+## The list is kept
+
+Close the app and start it again: your pictures are still in the list, with their own values and painted areas.
+
+<details>
+<summary>More details</summary>
+
+- The list is saved as you work, in a file that holds paths and settings, never pictures
+  ([where it is](Image-Preparer-Settings-and-Data#the-list-file)). To start empty, click **Clear**. When painted
+  areas or own values would be lost, the question says how many pictures have them.
+- **Not found** on a card means the file isn't there now, for example because it was moved or its drive isn't
+  connected. Its settings are kept, and it is looked for again when you come back to the window. You can't open it
+  meanwhile, and the arrows skip it. The count at the top says how many are not found.
+- **Changed** on a card means the file changed since you last had it here. Check its painted areas. Opening the
+  picture removes the mark.
+- A **second window** opened while one is running starts empty and is not remembered. The first window keeps the
+  list, and pictures sent by other RulZ apps go to it while it is open.
+- When **pictures arrive from another RulZ app** while the restored list is showing and you haven't done anything
+  with it yet, the app asks: **Add to the list** (the default, also with Esc) or **Start fresh with these**. It says
+  when painted areas or own values would be lost by starting fresh.
+
+</details>
+
 ## Thumbnails only show color noise and shadows
 
 The cards on the main screen show **Color noise removal** and any [painted shadow areas](Image-Preparer-Shadow-Areas) only. JPEG squares and fine detail are far too small to
@@ -55,8 +78,8 @@ being worked out, its label says **Processing…** instead of **Processed**.
 <summary>More details</summary>
 
 Click **Save all…** and pick a folder. Every picture in the list is written there with its own settings, and a
-progress window lets you **Cancel** part-way. At the end, the app tells you how many it saved, how many caption
-files it copied or kept, lists the first 10 that failed (and says how many more did) and offers **Open folder**.
+progress window lets you **Cancel** part-way. Pictures that are **Not found** are left out. At the end, the app tells you how many it saved, how many caption
+files it copied or kept and how many pictures were left out, lists the first 10 that failed (and says how many more did) and offers **Open folder**.
 
 - **Names are kept.** `beach.jpg` is saved as `beach.jpg` in the folder you picked. The type can change: see
   [File formats](#file-formats).
@@ -70,7 +93,7 @@ files it copied or kept, lists the first 10 that failed (and says how many more 
   `beach.jpg`). A `.txt` file alone does not count.
 - **Files already in the output folder:** the app asks before writing over them. Saving the same list into the
   same folder again gives the same names.
-- **Every picture is saved**, including ones with no changes (*No changes* on the card), so the output folder holds
+- **Every picture that is found is saved**, including ones with no changes (*No changes* on the card), so the output folder holds
   the whole set. Those are copied exactly as they are, so they don't lose any quality to being saved again. (A
   photo marked as turned sideways is saved again the right way up, as is a CMYK JPG. A TIFF that's saved as PNG
   is written anew too.)
