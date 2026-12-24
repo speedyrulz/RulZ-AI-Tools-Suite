@@ -228,6 +228,35 @@ Shift+click to pin, hide or save copies of all of them at once.
 
 </details>
 
+### Match many images at once
+
+Click **Batch** on the input, or drop several images on the app. Choose how many matches each image gets
+and press **Start**. Each image gets a row with its best matches.
+
+![The Batch window](docs/images/batch-window.png)
+*A finished batch with one match left out, taken with the built-in test engine and drawn stick figures.*
+
+Every match starts picked. Click the ones you do not want, then press **Save picks**.
+
+<details>
+<summary>How a batch works</summary>
+
+- It uses the main window's library, sliders and options as they are when you press **Start**, also
+  **Group similar poses** and hidden pictures. Later changes do not reach a batch that is running.
+- When an image shows several people, **Person 1 of 2** under it chooses who is matched. That row is then
+  matched again and all of its matches are picked.
+- Double-click a match, or press Enter, to compare it.
+- An image without a person, or one that cannot be read, says so in its row; the others go on. **Stop**
+  ends the batch after the image it is at and keeps the finished rows.
+- You can close the Batch window and search as usual meanwhile. Analysing, clearing saved results and
+  changing libraries are off until the batch ends.
+- **Save picks** names each copy after its input, the match's number and the reference, for example
+  `portrait__1__pose_04.png`. Nothing is overwritten. Mirrored matches are saved flipped, unless you
+  switch that off.
+- **Start again** matches every image anew and picks every match.
+
+</details>
+
 ### Compare view
 
 Double-click a result, or select it and press Enter. You see the input and the reference side by
