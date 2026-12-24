@@ -184,6 +184,11 @@ export class QueueService {
     return this.snapshot()
   }
 
+  /** Whether the loop is going: it runs a job or waits for one of the app's own to end. False once paused or stopped. */
+  isRunning(): boolean {
+    return this.running
+  }
+
   private snapshot(): QueueState {
     return {
       ...emptyQueueState(),

@@ -383,6 +383,25 @@ describe('the loop', () => {
     expect(names(r.q)).toEqual(['a:done', 'b:running'])
   })
 
+  it('isRunning: true while it runs or waits for another job, false once paused or out of jobs', async () => {
+    const r = rig()
+    r.host.busy = 'a merge'
+    await r.q.add(req('extract', 'a'))
+    expect(r.q.isRunning()).toBe(false)
+    r.q.start()
+    await flush()
+    expect(r.q.isRunning()).toBe(true)
+    r.q.pause()
+    await flush()
+    expect(r.q.isRunning()).toBe(false)
+    r.host.busy = null
+    r.q.start()
+    await flush()
+    r.adapters.extract.emit('extract-1', 'done')
+    await flush()
+    expect(r.q.isRunning()).toBe(false)
+  })
+
   it('a pause before the job has started stops it from starting', async () => {
     const r = rig()
     r.host.busy = 'a merge'
