@@ -171,7 +171,8 @@ run and the light/dark switch.
   there, and **Back to the new UI** in the classic header returns. It works exactly as before.
 - **Runs, datasets, the queue and saved configs are the same in both.**
 - **Other names for this PC.** The Trainer, the classic UI included, answers only to `localhost`, IP addresses, this
-  PC's name and its Tailscale name. If you reach it through another name (a reverse proxy, say), add that name to the
+  PC's short name and, when the trainer was started with `--tailscale`, its Tailscale name. If you reach it through
+  another name (a reverse proxy, `mypc.fritz.box`, your own `tailscale serve`), add that name to the
   environment variable `RULZ_ALLOWED_HOSTS` (comma-separated) and restart it; without it, that name gets an error page.
 - **For developers:** its rules are in [docs/new-ui-contract.md](docs/new-ui-contract.md).
 
