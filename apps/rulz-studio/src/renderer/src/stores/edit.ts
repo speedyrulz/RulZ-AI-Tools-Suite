@@ -42,7 +42,7 @@ import {
 import { guard, notifyError } from '../lib/notify'
 import { useApp } from './app'
 import { useCatalog } from './catalog'
-import { currentCardView, lostRental, rentalLost } from './cards'
+import { currentCardView, fallbackCard, lostRental, rentalLost } from './cards'
 import { selectOnlineIds, useServers } from './servers'
 import { useWorkflows } from './workflows'
 
@@ -344,7 +344,9 @@ export const useEdit = create<EditState>()((set, get) => {
       get().setSource(info, { itemId: item.id, fromRecipeId: item.settings.recipeId })
       const secondPass = effectiveSecondPass(recipes, get().secondPass)
       const recipe = pickRecipe(recipesForTab(recipes, tab, secondPass), { recipeId: item.settings.recipeId, family: itemRecipe?.family })
-      set({ tab, secondPass, upscaleFactor: DEFAULT_UPSCALE_FACTOR, seed: randomSeed(), seedMode: 'random', count: 1, batchId: null })
+      // The card that made the picture, if it is an own one that answers. A rental is never picked here: it costs money.
+      const gpu = selectOnlineIds(useServers.getState()).includes(item.server.id) ? item.server.id : fallbackCard()
+      set({ tab, secondPass, gpu, upscaleFactor: DEFAULT_UPSCALE_FACTOR, seed: randomSeed(), seedMode: 'random', count: 1, batchId: null })
       if (recipe) {
         const carry = carryFromItem(recipe, item, itemRecipe, tab)
         const infoByFile = new Map(useCatalog.getState().loras.map((l) => [l.file, l]))
