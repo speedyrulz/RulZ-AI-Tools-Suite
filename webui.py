@@ -46,6 +46,7 @@ from rulztrainer import (__version__, blockaudit, bodysim, capabilities, ckptnam
 from rulztrainer.train_queue import StartDeferred, TrainQueue
 from rulztrainer.listenport import free_port as _free_port
 from rulztrainer import ledger as rulz_ledger, notify as rulz_notify, power as rulz_power
+from rulztrainer import awake as rulz_awake  # Windows' "do not sleep" while this PC works
 from rulztrainer import jobnotes as rulz_jobnotes  # a note for the launcher when a run ends (rulz_events.py)
 from rulztrainer import renderhelper_ctl as rulz_renderctl
 from rulztrainer import combined as CB
@@ -326,40 +327,104 @@ def _after_queue_save(action: str, command: str) -> None:
 AFTER_QUEUE = rulz_power.AfterQueue(save=_after_queue_save)  # the one-shot "when the queue is empty" action
 
 
-def after_queue_blockers() -> list[str]:
-    """Why the after-queue action must not run now (rulz_power.blockers): this PC's runs, a LoRA test, the Fleet's
-    runs, sends and Render on this PC. What cannot be read counts as not blocking."""
+def pc_downloads() -> int:
+    """The downloads from vast.ai going now (0 when that cannot be read)."""
+    try:
+        return sum(1 for d in fleet().downloads() if d.get("state") == "going")
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+# the sends that keep the PC awake; not "interrupted" ones, which can stay so for days
+KEEP_AWAKE_SENDS = ("going", "waiting", "running")
+
+
+def pc_remote_work(keep_awake: bool = False) -> dict:
+    """The vast.ai part of pc_work, as rulz_power.blockers takes it: the Fleet's runs and queue, the sends that are not
+    over and the downloads. For keep_awake_tick only the KEEP_AWAKE_SENDS count, and the runs waiting in a paused Fleet
+    queue do not (they start only when the user resumes it). What cannot be read counts as none."""
     fleet_runs = fleet_waiting = sends = 0
     try:
         f = fleet()
         q = f.read()["queue"]
         fleet_runs = max(len(f.runs(state="running")), len(q.get("active") or []))
-        fleet_waiting = len(q.get("waiting") or [])
+        fleet_waiting = 0 if keep_awake and q.get("paused") else len(q.get("waiting") or [])
     except Exception:  # noqa: BLE001
         pass
     try:
         mgr = getattr(vastui.SERVICES, "manager", None) if vastui is not None else None
-        sends = len(mgr.sends(active=True)) if mgr is not None else 0
+        live = mgr.sends(active=True) if mgr is not None else []
+        sends = sum(1 for s in live if s.get("state") in KEEP_AWAKE_SENDS) if keep_awake else len(live)
     except Exception:  # noqa: BLE001
         pass
+    return {"fleet_runs": fleet_runs, "fleet_waiting": fleet_waiting, "sends": sends, "downloads": pc_downloads()}
+
+
+def pc_work(waiting: int, remote: dict | None = None) -> list[str]:
+    """What this PC is doing now (rulz_power.blockers): its own runs, `waiting` queued ones, a LoRA test, Render on this
+    PC, and `remote` (pc_remote_work, read when not given). What cannot be read counts as not busy."""
+    remote = pc_remote_work() if remote is None else remote
     rendering = False
     try:
         if _RENDER_HELPERS is not None:
             rendering = any(_RENDER_HELPERS.running(i) for i in list(_RENDER_HELPERS._procs))
     except Exception:  # noqa: BLE001
         pass
-    return rulz_power.blockers(run_active=_running(), waiting=len(QUEUE.snapshot()["waiting"]),
+    return rulz_power.blockers(run_active=_running(), waiting=waiting,
                                # (a Score sample folders run counts as a test here: the PC must not sleep under it)
                                lora_test=lt_live_test() is not None or scoreruns.holder(sf_root()) is not None,
-                               fleet_runs=fleet_runs,
-                               fleet_waiting=fleet_waiting, sends=sends, remote_render=rendering)
+                               remote_render=rendering, **remote)
+
+
+def after_queue_blockers(remote: dict | None = None) -> list[str]:
+    """Why the after-queue action must not run now: pc_work with every waiting run, those of a paused queue too."""
+    return pc_work(len(QUEUE.snapshot()["waiting"]), remote)
+
+
+AWAKE = rulz_awake.Awake()  # used by queue_loop's thread only: Windows' request belongs to the thread that made it
+REMOTE_WORK_SECONDS = 15.0  # the Fleet and the sends are read this often for keep_awake_tick, not every tick
+_remote_work: dict = {"at": 0.0, "data": None}
+
+
+def keep_awake_tick() -> None:
+    """Keep Windows from sleeping while this PC works or the after-queue countdown is on, unless that is switched off
+    (.rulz_settings.json "pc"); else let it sleep again. queue_loop calls it. A vast.ai instance has no such thing."""
+    if VAST_INSTANCE is not None or not AWAKE.supported:
+        return
+    busy = False
+    if rulz_awake.load(SETTINGS_FILE)["keep_awake"]:
+        busy = AFTER_QUEUE.counting()
+        if not busy:
+            now = time.monotonic()
+            if _remote_work["data"] is None or now - _remote_work["at"] >= REMOTE_WORK_SECONDS:
+                _remote_work.update(at=now, data=pc_remote_work(keep_awake=True))
+            q = QUEUE.snapshot()
+            # (the runs of a paused queue start only when the user resumes it)
+            busy = bool(pc_work(0 if q.get("paused") else len(q["waiting"]), _remote_work["data"]))
+    AWAKE.set(busy)
 
 
 def after_queue_tick() -> None:
-    """The countdown's end (queue_loop calls it): look again at what runs, then act or say why not."""
+    """The countdown (queue_loop calls it). While only a download from vast.ai is in the way it is held, and a full one
+    starts again when the download ends. At its end: look again at what runs, then act or say why not."""
+    if not AFTER_QUEUE.counting():
+        return
+    if not (AFTER_QUEUE.due() or AFTER_QUEUE.held() or pc_downloads()):
+        return
+    remote = pc_remote_work()
+    other = after_queue_blockers({**remote, "downloads": 0})
+    if remote["downloads"] and not other:
+        if AFTER_QUEUE.hold():
+            print("[after queue] waiting for a download from vast.ai to finish", flush=True)
+        return
+    if AFTER_QUEUE.resume():
+        print("[after queue] the countdown starts again", flush=True)
+        return
     if not AFTER_QUEUE.due():
         return
-    status, text = AFTER_QUEUE.finish(after_queue_blockers())
+    AWAKE.set(False)  # dropped before the PC is told to sleep or shut down
+    _remote_work["data"] = None
+    status, text = AFTER_QUEUE.finish(other + rulz_power.blockers(downloads=remote["downloads"]))
     print(f"[after queue] {status}: {text}", flush=True)
 
 
@@ -1837,6 +1902,11 @@ def _queue_tick_locked() -> None:
             rulz_jobnotes.post_local_end(ended, ended_run[0], ended_run[1], ended_run[2], ended_run[3])
     slow_notify()
     if became_empty:
+        if countdown:  # a download still going holds the countdown (after_queue_tick): do not promise a time
+            remote = pc_remote_work()
+            if remote["downloads"] and not pc_work(0, {**remote, "downloads": 0}):
+                countdown = (f"The PC will {rulz_power.VERBS.get(AFTER_QUEUE.action, 'act')} after the download from "
+                             "vast.ai has finished")
         notify_post({"kind": "queue_empty", "source": "local", **({"countdown": countdown} if countdown else {})})
 
 
@@ -1886,6 +1956,10 @@ def queue_loop() -> None:
         except Exception as e:  # noqa: BLE001  (a bad tick must not end the queue)
             print(f"[queue] {e}", flush=True)
         try:
+            keep_awake_tick()
+        except Exception as e:  # noqa: BLE001
+            print(f"[keep awake] {type(e).__name__}: {e}", flush=True)
+        try:
             after_queue_tick()
         except Exception as e:  # noqa: BLE001
             print(f"[after queue] {type(e).__name__}: {e}", flush=True)
@@ -1895,7 +1969,7 @@ def queue_loop() -> None:
                 print(f"[autostop] {stopped[1]}", flush=True)
         except Exception as e:  # noqa: BLE001
             print(f"[autostop] {e}", flush=True)
-        time.sleep(1.0 if AFTER_QUEUE.counting() else 3.0)
+        time.sleep(1.0 if AFTER_QUEUE.seconds_left() is not None else 3.0)
 
 
 STAMP_SETTLE_NS = 100_000_000  # a file changed less than this ago may change again in the clock's tick, unseen
@@ -26729,8 +26803,21 @@ def build_page(local: bool = True):
                             after_command.visible = AFTER_QUEUE.action == "command"
                             hint(f"Once, when the queue next runs empty: a {rulz_power.COUNTDOWN_SECONDS} s countdown "
                                  "you can cancel, then this PC does it. Nothing happens while a run, a LoRA test, a "
-                                 "vast.ai run or send, or rendering on this PC is still going. It switches itself "
-                                 "back to Do nothing afterwards.")
+                                 "vast.ai run or send, or rendering on this PC is still going. A download from vast.ai "
+                                 "is waited for. It switches itself back to Do nothing afterwards.")
+                    if VAST_INSTANCE is None and local and AWAKE.supported:
+                        def keep_awake_changed(e):
+                            try:
+                                rulz_awake.save(SETTINGS_FILE, {"keep_awake": bool(e.value)})
+                            except OSError as err:
+                                ui.notify(f"Could not save the setting: {err}", type="negative")
+
+                        with ui.column().classes("rz-intro w-full gap-2"):
+                            ui.switch("Keep this PC awake while it works",
+                                      value=rulz_awake.load(SETTINGS_FILE)["keep_awake"], on_change=keep_awake_changed)
+                            hint("Windows does not go to sleep by itself during a run, a queue that is not paused, a "
+                                 "LoRA test or vast.ai work, or while Render on this PC is switched on. The screen can "
+                                 "still turn off.")
                     autostop_switch = None
                     if VAST_INSTANCE is not None and VAST_INSTANCE["can_stop"]:
                         # a rental bills while it sits idle: let it stop itself after the last run
@@ -27333,10 +27420,13 @@ def build_page(local: bool = True):
 
             def after_draw():
                 left = AFTER_QUEUE.seconds_left()
-                after_box.visible = left is not None
+                after_box.visible = AFTER_QUEUE.counting()
                 if left is not None:
                     after_label.text = (f"The PC will {rulz_power.VERBS.get(AFTER_QUEUE.action, 'act')} in {left} s "
                                         "because the queue is empty.")
+                elif AFTER_QUEUE.held():
+                    after_label.text = ("Waiting for a download from vast.ai to finish. Then the PC will "
+                                        f"{rulz_power.VERBS.get(AFTER_QUEUE.action, 'act')} after a new countdown.")
                 if after_select is not None and after_select.value != AFTER_QUEUE.action:
                     after_select.value = AFTER_QUEUE.action  # fired or cancelled: back to Do nothing
                 note = AFTER_QUEUE.take_notice()
@@ -28483,7 +28573,9 @@ keep `adamw8bit`.
    The Queue section's **Notifications** button sends a message (ntfy, Discord or a webhook) when a run finishes, fails
    or is stopped, when a vast.ai run needs you, or when the queue is empty: only job names, steps and instance numbers
    leave this PC, and nothing is sent until you add a channel. **When the queue is empty** can sleep, hibernate or
-   shut down the PC, or run a command, once, after a 60 s countdown you can cancel (not while anything still runs).
+   shut down the PC, or run a command, once, after a 60 s countdown you can cancel (not while anything still runs; a
+   vast.ai download is waited for). On Windows, *Keep this PC awake while it works* (same section, on by default) stops
+   the PC going to sleep by itself during runs, tests and vast.ai work; the screen can still turn off.
    The URLs are secrets kept in `.rulz_settings.json`.
 4. LoRAs are written to `output/<job>/<job>_<step>.safetensors` and `output/<job>/<job>.safetensors` (bf16 by default).
 

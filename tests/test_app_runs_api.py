@@ -650,6 +650,31 @@ def test_after_queue_and_pick_folder(world):
     assert post(world, "/settings/pick-folder", {}).status_code == 503  # no desktop in the demo
 
 
+def test_this_pc_settings(world, monkeypatch):
+    from rulztrainer import awake
+
+    monkeypatch.setattr(awake, "supported", lambda platform=None: True)
+    assert get(world, "/settings").json()["pc"] == {"keep_awake": True, "windows": True}  # on by default
+    r = post(world, "/settings/pc", {"keep_awake": False}, method="PUT")
+    assert r.status_code == 200 and r.json() == {"ok": True, "keep_awake": False, "windows": True}
+    assert get(world, "/settings").json()["pc"]["keep_awake"] is False
+    assert awake.load(world.hooks.settings_file) == {"keep_awake": False}
+    for bad in ({}, {"keep_awake": "yes"}, {"keep_awake": 1}, []):
+        assert post(world, "/settings/pc", bad, method="PUT").status_code == 400, bad
+    assert get(world, "/settings").json()["pc"]["keep_awake"] is False  # nothing was saved
+    assert world.client.put("/api/v1/settings/pc", json={"keep_awake": True}).status_code == 401  # no page token
+    world.hooks.instance = lambda: {"id": 7}  # a rental has no such switch
+    assert post(world, "/settings/pc", {"keep_awake": True}, method="PUT").status_code == 409
+    assert get(world, "/settings").json()["pc"]["windows"] is False
+
+
+def test_the_this_pc_card_is_for_windows_only(world, monkeypatch):
+    from rulztrainer import awake
+
+    monkeypatch.setattr(awake, "supported", lambda platform=None: False)
+    assert get(world, "/settings").json()["pc"]["windows"] is False
+
+
 def test_comfyui_folder_settings(world, tmp_path):
     first = get(world, "/settings/comfyui").json()
     assert first == {"folder": "", "subfolders": first["subfolders"], "available": True}
@@ -699,7 +724,8 @@ def test_autostop_is_for_an_instance_only(world):
 
 
 LOCAL_ROUTES = [("GET", "/settings/notify"), ("PUT", "/settings/notify"), ("POST", "/settings/notify/test"),
-                ("PUT", "/settings/after"), ("POST", "/settings/after/cancel"), ("POST", "/settings/pick-folder")]
+                ("PUT", "/settings/after"), ("POST", "/settings/after/cancel"), ("PUT", "/settings/pc"),
+                ("POST", "/settings/pick-folder")]
 
 
 def test_the_local_only_routes_are_registered_and_refuse_a_proxied_request(world):
