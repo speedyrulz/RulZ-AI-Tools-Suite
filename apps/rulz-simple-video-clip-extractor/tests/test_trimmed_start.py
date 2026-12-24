@@ -12,6 +12,7 @@ import subprocess
 import numpy as np
 import pytest
 
+import test_reencode_seek
 from test_core import APP  # noqa: F401  (sets up Qt, the settings file and sys.path)
 from test_open_gop_cuts import KINDS, Source, _ffmpeg, hashes  # noqa: E402
 from test_reencode_seek import (NVENC, cpu_encoder, end_of, indices, md5, piped_clip, reference_pngs,  # noqa: E402
@@ -106,14 +107,22 @@ def beep(path):
     return np.flatnonzero(np.abs(np.frombuffer(pcm, "<f4")) > 0.3)[0] / 48000
 
 
+def mp4_encoder(cmd, out):
+    """cpu_encoder with a codec that every ffmpeg puts in an .mp4."""
+    return ["libx264" if x == "ffv1" else x for x in cpu_encoder(cmd, out)]
+
+
 @needs_ffmpeg
 @each
-def test_the_sound_and_the_repaired_picture_stay_in_step(trimmed, tmp_path, kind, hidden, ext):
+def test_the_sound_and_the_repaired_picture_stay_in_step(trimmed, tmp_path, monkeypatch, kind, hidden, ext):
+    """In an .mp4, which is what the app writes: ffmpeg 9 itself puts copied sound of such a video too early in an
+    .mkv, by the hidden length."""
+    monkeypatch.setattr(test_reencode_seek, "cpu_encoder", mp4_encoder)      # (for piped_clip)
     src = trimmed(kind, hidden, ext)
     for a in ins(src)[:4]:
         b = end_of(src, a, 80)
-        out = tmp_path / "o.mkv"
-        for make in (lambda: run(cpu_encoder(build_command(src.info, a, b, str(out), NVENC), out)),
+        out = tmp_path / "o.mp4"
+        for make in (lambda: run(mp4_encoder(build_command(src.info, a, b, str(out), NVENC), out)),
                      lambda: piped_clip(src, a, b, out)):
             make()
             assert abs(beep(out) - (src.beep - a)) < 0.025, a
