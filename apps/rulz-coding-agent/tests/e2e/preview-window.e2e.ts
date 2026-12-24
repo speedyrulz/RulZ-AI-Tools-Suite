@@ -749,6 +749,32 @@ describe('closing', () => {
     expect(await closeTime('close')).toBeLessThan(5000)
   })
 
+  it('a quiet page can save its work also when the app itself was held up just before', async () => {
+    for (let i = 0; i < 3; i++) {
+      await openFile(`<script>addEventListener('pagehide', () => { localStorage.quiet = '${i}' })</script>x`, 'quiet.html')
+      await js('delete localStorage.quiet; 0')
+      await pause(600)
+      await h.run(async () => {
+        const hold = (ms: number): void => { const t = Date.now(); while (Date.now() - t < ms); }
+        hold(500)
+        // Lets the late beat run first, then closes.
+        await new Promise((r) => setTimeout(r, 1))
+        await (globalThis as unknown as G).__p.close()
+      })
+      await openFile('x')
+      expect(await js('localStorage.quiet')).toBe(String(i))
+    }
+  })
+
+  it('one whose worker sends messages without end closes soon, time after time', async () => {
+    for (let i = 0; i < 4; i++) {
+      await openFile('<p id="p">fine</p>')
+      await js(`addEventListener('pagehide', () => { while (true) alert('no') }); new Worker(URL.createObjectURL(new Blob(['const b = new BroadcastChannel("x"); while (true) b.postMessage(1)']))); 0`)
+      await pause(1200)
+      expect(await closeTime('close')).toBeLessThan(5000)
+    }
+  })
+
   it('a page that is busy making big files is left alone, also while the app needs memory itself', async () => {
     await openFile('<p id="p">fine</p>')
     await js('window.made = []; const step = () => { const t = Date.now(); while (Date.now() - t < 120); made.push(new Blob([new Uint8Array(12e6).fill(made.length + 1)])); if (made.length < 25) setTimeout(step, 0); }; step(); 0')

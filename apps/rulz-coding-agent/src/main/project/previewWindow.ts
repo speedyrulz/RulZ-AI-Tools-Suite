@@ -65,6 +65,8 @@ const MAX_CLOSING_EVENTS = 2_000
 /** How often it is checked that this process still gets its turn, how late that may be, and what is much too late. */
 const BEAT_MS = 250
 const LATE_MS = 150
+/** The same while the window closes. */
+const CLOSING_BEAT_MS = 50
 const VERY_LATE_MS = 1_000
 /** This process grows by more than this (bytes) when messages of a page pile up in it. */
 const PILE = 30_000_000
@@ -280,7 +282,7 @@ export class PreviewWindow {
   private turn = 0
   private closes = 0
   /** Set from the moment the window is closing until it is gone. */
-  private closing: { done: Promise<void>; finish: () => void; timer: ReturnType<typeof setTimeout>; until: number } | null = null
+  private closing: { done: Promise<void>; finish: () => void; timer: ReturnType<typeof setTimeout>; beat: ReturnType<typeof setInterval> | null; until: number; cut: boolean } | null = null
 
   private loading = false
   private problem: string | undefined
@@ -307,8 +309,8 @@ export class PreviewWindow {
 
   /** What the page made happen in the last two seconds. */
   private events = { since: 0, count: 0 }
-  /** Checks that the page leaves this process some time. `late`: how things stood at the last beat, when that was late. */
-  private beat: { timer: ReturnType<typeof setInterval>; at: number; late: { ms: number; cpu: number; memory: number } | null; pile: PileWatch } | null = null
+  /** Checks that the page leaves this process some time. `at` and `cpu`: the last beat, and the page's processor time then. `late`: how things stood at the last beat, when that was late. */
+  private beat: { timer: ReturnType<typeof setInterval>; at: number; cpu: number | null; late: { ms: number; cpu: number; memory: number; busy: boolean } | null; pile: PileWatch } | null = null
   /** Why we ended the page, said instead of "crashed". */
   private stoppedFor: string | null = null
 
@@ -618,10 +620,46 @@ export class PreviewWindow {
   }
 
   private stop(wc: Electron.WebContents): void {
-    if (!this.closing) {
-      this.stoppedFor = 'The page kept the preview busy without end (with messages or log lines, for example), so the preview stopped it. Press F5 to open it again.'
-    }
+    if (this.closing) return this.cutShort()
+    this.stoppedFor = 'The page kept the preview busy without end (with messages or log lines, for example), so the preview stopped it. Press F5 to open it again.'
     this.endProcess(wc)
+  }
+
+  /** The page has had its moment to close: its process is ended and the window taken down, once. */
+  private cutShort(): void {
+    const { win, closing } = this
+    if (!win || !closing || closing.cut || win.isDestroyed()) return
+    closing.cut = true
+    this.endProcess(win.webContents)
+    // Not at once: this may run inside an event of that very window. What still waits from the page goes with the window.
+    setImmediate(() => {
+      if (!win.isDestroyed()) win.destroy()
+    })
+  }
+
+  /**
+   * A page gets a moment to save its work when its window closes, but not one that keeps this process from its turn: then
+   * the time limit of beginClose() comes seconds late as well. Late once is enough here, when the page is busy.
+   */
+  private watchClosing(wc: Electron.WebContents): void {
+    const cpu = this.cpuOf(wc)
+    if (cpu === null) return
+    const from = Date.now()
+    const beat = this.beat
+    const passed = beat ? from - beat.at : 0
+    // It was at it already, or is right now.
+    if (beat?.late?.busy) return this.cutShort()
+    if (beat && beat.cpu !== null && passed - BEAT_MS > LATE_MS && cpu - beat.cpu >= passed / 2 / 1000) return this.cutShort()
+    let at = from
+    this.closing!.beat = setInterval(() => {
+      if (wc.isDestroyed()) return
+      const now = Date.now()
+      const ms = now - at - CLOSING_BEAT_MS
+      at = now
+      if (ms <= LATE_MS) return
+      const used = this.cpuOf(wc)
+      if (used !== null && used - cpu >= (now - from) / 2 / 1000) this.cutShort()
+    }, CLOSING_BEAT_MS)
   }
 
   /**
@@ -638,16 +676,18 @@ export class PreviewWindow {
       const passed = now - beat.at
       const ms = passed - BEAT_MS
       const before = beat.late
-      const cpu = ms > LATE_MS ? this.cpuOf(wc) : null
+      const cpu = this.cpuOf(wc)
+      const busy = cpu !== null && beat.cpu !== null && cpu - beat.cpu >= passed / 2 / 1000
       beat.at = now
-      if (beat.pile.endless(now, process.memoryUsage.rss(), () => this.cpuOf(wc))) return this.stop(wc)
-      beat.late = cpu === null ? null : { ms, cpu, memory: process.memoryUsage.rss() }
+      beat.cpu = cpu
+      if (beat.pile.endless(now, process.memoryUsage.rss(), () => cpu)) return this.stop(wc)
+      beat.late = cpu === null || ms <= LATE_MS ? null : { ms, cpu, memory: process.memoryUsage.rss(), busy }
       if (!before || !beat.late || beat.late.cpu - before.cpu < passed / 2 / 1000) return
       if (beat.late.memory - before.memory < PILE && Math.min(ms, before.ms) < VERY_LATE_MS) return
       beat.late = null
       this.stop(wc)
     }, BEAT_MS)
-    this.beat = { timer, at: Date.now(), late: null, pile: new PileWatch() }
+    this.beat = { timer, at: Date.now(), cpu: this.cpuOf(wc), late: null, pile: new PileWatch() }
   }
 
   private endWatch(): void {
@@ -669,6 +709,8 @@ export class PreviewWindow {
   private countEvents(wc: Electron.WebContents): void {
     const emit = wc.emit
     wc.emit = (name: string | symbol, ...args: unknown[]): boolean => {
+      // Tens of thousands of these can still wait when a page is ended, and going through them held up the whole app.
+      if (this.closing?.cut && (name === 'console-message' || name === '-console-message')) return false
       // The owner's mouse and keys are not the page's doing.
       if (name !== 'input-event' && !(typeof name === 'string' && name.startsWith('before-'))) this.busy(wc)
       return (emit as (name: string | symbol, ...args: unknown[]) => boolean).call(wc, name, ...args)
@@ -911,12 +953,9 @@ export class PreviewWindow {
     if (this.closing) return this.closing
     let finish = (): void => undefined
     const done = new Promise<void>((r) => (finish = r))
-    const timer = setTimeout(() => {
-      if (win.isDestroyed()) return
-      this.endProcess(win.webContents)
-      win.destroy()
-    }, CLOSE_LIMIT_MS)
-    this.closing = { done, finish, timer, until: Date.now() + CLOSE_LIMIT_MS }
+    const timer = setTimeout(() => this.cutShort(), CLOSE_LIMIT_MS)
+    this.closing = { done, finish, timer, beat: null, until: Date.now() + CLOSE_LIMIT_MS, cut: false }
+    this.watchClosing(win.webContents)
     // What the page did before says nothing about how it closes.
     this.events = { since: Date.now(), count: 0 }
     this.picker?.cancel('closed')
@@ -928,7 +967,10 @@ export class PreviewWindow {
   private gone(win: BrowserWindow): void {
     if (this.win !== win) return
     const closing = this.closing
-    if (closing) clearTimeout(closing.timer)
+    if (closing) {
+      clearTimeout(closing.timer)
+      if (closing.beat) clearInterval(closing.beat)
+    }
     this.endWatch()
     this.picker?.dispose()
     this.picker = null
@@ -949,6 +991,8 @@ export class PreviewWindow {
     this.messageUrl = null
     this.pageUrl = ''
     this.problem = undefined
+    // Not for the next page that crashes.
+    this.stoppedFor = null
     try {
       // What the page saved, before the app might quit.
       g?.ses.flushStorageData()
