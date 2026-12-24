@@ -14,6 +14,7 @@ from PySide6.QtCore import QObject, QRunnable, QThread, Signal
 from .. import batch, config, imageio
 from ..ai_jpeg import Cancelled
 from ..filters import ADJUSTMENTS, BEST, process_cached
+from ..session import file_stamp, plain_key
 from ..shadows import MASK_MAX_SIDE, ShadowEdit, render_mask  # noqa: F401 - the tests read MASK_MAX_SIDE here
 
 # A file of these types takes its name: captions go by name alone, so a picture saved as photo.png beside
@@ -42,6 +43,9 @@ def _total_memory() -> int | None:
         return None
 
 
+# What is known of a picture's file (ImageItem.state); "" when there is nothing to say
+MISSING, CHANGED, CHECKING = "missing", "changed", "checking"
+
 # A 24 MP picture takes about 1.7 GB while it's cleaned, a 50 MP one twice that: two at once only with 16 GB.
 SAVE_WORKERS = 2 if (_total_memory() or 0) >= 15 * 2 ** 30 else 1
 
@@ -56,6 +60,20 @@ class ImageItem:
     preview_key: tuple | None = None
     error: str | None = None
     removed: bool = False  # taken out of the list (its thumbnail isn't loaded any more)
+    key: str = ""  # path_key(path) as worked out when it was added
+    stamp: tuple[int, int] | None = None  # the file's size and time changed when it was added or last looked at
+    read_stamp: tuple[int, int] | None = None  # the same, just before the file was last read (set by the workers)
+    state: str = ""  # MISSING, CHANGED or CHECKING
+
+    @property
+    def absent(self) -> bool:
+        """Its file isn't there now, as far as is known: nothing may be asked of it (a dead drive would hang)."""
+        return self.state in (MISSING, CHECKING)
+
+    @property
+    def edited(self) -> bool:
+        """It has work of the user's in it: own values or painted areas."""
+        return bool(self.custom) or (self.shadow is not None and bool(self.shadow.strokes))
 
     def value(self, key: str, globals_: dict[str, int]) -> int:
         return self.custom.get(key, globals_[key])
@@ -89,6 +107,8 @@ class ThumbLoad(QRunnable):
         self.item = self.emitter = None  # as in RenderThumb: PySide6 may never free this job
         if item.removed:
             return
+        if item.stamp is None:  # one that is known stays: it is what the painted areas were made for
+            item.read_stamp = file_stamp(item.path)
         try:
             img = imageio.shrink(imageio.load(item.path, self.side), self.side)
             result = imageio.to_8bit(img)
@@ -110,6 +130,7 @@ class FullLoad(QRunnable):
     def run(self):
         item, emitter, key = self.item, self.emitter, self.key
         self.item = self.emitter = self.key = None  # as in RenderThumb: PySide6 may never free this job
+        item.read_stamp = file_stamp(item.path)
         try:
             img = imageio.load(item.path)
             result = (img, imageio.to_qimage(img))
@@ -192,7 +213,10 @@ def _media_in(folder: Path) -> dict[str, set[str]]:
 
 def output_paths(items: list[ImageItem], out_dir: Path, others=(), file_types: str = batch.KEEP) -> list[Path]:
     """Same file names in out_dir, with the extension `file_types` asks for; never overwrite any picture in the
-    batch or in `others` (the paths of the rest of the list).
+    batch or in `others` (the rest of the list: paths, or ImageItems).
+
+    An ImageItem in `others` whose file isn't there now may come back, so its name is kept free as if it were. Its disk
+    isn't asked, as a dead network drive would hang: the key it was added with says where it is.
 
     No two of them get the same name without extension, nor one that another picture or video in out_dir has
     (only the very file being replaced may have it): a.txt is the caption of a.jpg and of a.png alike.
@@ -201,7 +225,15 @@ def output_paths(items: list[ImageItem], out_dir: Path, others=(), file_types: s
     must not put Y's result over X's original - also when only Y/a.jpg is being saved. Links count as the
     file they point to, both in the list and in out_dir."""
     folders: dict = {}
-    sources = {path_key(it.path, folders) for it in items} | {path_key(Path(p), folders) for p in others}
+    sources = {path_key(it.path, folders) for it in items}
+    gone = set()  # where the pictures that aren't there now were, without the extension
+    for o in others:
+        if isinstance(o, ImageItem) and o.absent:
+            keys = {o.key or plain_key(o.path), plain_key(o.path)}
+            sources |= keys
+            gone |= {os.path.splitext(k)[0].lower() for k in keys}
+        else:
+            sources.add(path_key(o.path if isinstance(o, ImageItem) else Path(o), folders))
     there = _media_in(out_dir)
     used: set[str] = set()
     paths = []
@@ -209,7 +241,8 @@ def output_paths(items: list[ImageItem], out_dir: Path, others=(), file_types: s
         stem, ext = it.path.stem, batch.output_ext(it.path.suffix, file_types)
         new, n = stem, 1
         while new.lower() in used or there.get(new.lower(), set()) - {f"{new}{ext}".lower()} \
-                or path_key(dest := out_dir / f"{new}{ext}", folders) in sources:
+                or (key := path_key(dest := out_dir / f"{new}{ext}", folders)) in sources \
+                or os.path.splitext(key)[0].lower() in gone:
             new = f"{stem}{'_prepared' if n == 1 else f'_prepared_{n}'}"
             n += 1
         used.add(new.lower())

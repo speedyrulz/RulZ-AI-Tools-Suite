@@ -67,7 +67,8 @@ look at the picture at **100%**. It starts at **0** (off). Too much gives bright
 
 The main screen's sliders set every picture; open a picture to give just that one its own values.
 
-Per-picture values last while the app is open. They aren't kept when you close it, so **save before you close**.
+Per-picture values are kept after you close the app (see
+[The list is kept](Image-Preparer-Comparing-and-Saving#the-list-is-kept)).
 
 <details>
 <summary>More details</summary>
