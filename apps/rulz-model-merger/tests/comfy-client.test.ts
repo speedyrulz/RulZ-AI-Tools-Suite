@@ -85,6 +85,19 @@ describe('ComfyClient HTTP', () => {
     expect(s.seen[0]).toMatchObject({ method: 'POST', url: '/prompt', body: { prompt: { '1': { class_type: 'KSampler', inputs: {} } }, client_id: 'client-1' } })
   })
 
+  it('names the nodes that ComfyUI leaves out of a prompt it takes', async () => {
+    const node_errors = { '7': { class_type: 'LoadAudio', errors: [{ message: 'Value not in list', details: "audio: 'x.wav'" }], dependent_outputs: ['9'] }, '8': 'odd' }
+    const s = await startServer((_req, res) => json(res, { prompt_id: 'abc', number: 7, node_errors }))
+    expect(await new ComfyClient(s.url).queuePrompt({}, 'c')).toEqual({
+      promptId: 'abc',
+      number: 7,
+      dropped: [
+        { nodeId: '7', message: "node 7 (LoadAudio): Value not in list audio: 'x.wav'" },
+        { nodeId: '8', message: 'node 8: error' }
+      ]
+    })
+  })
+
   it('sends extra_data only when given', async () => {
     const s = await startServer((_req, res) => json(res, { prompt_id: 'abc', number: 1 }))
     const c = new ComfyClient(s.url)

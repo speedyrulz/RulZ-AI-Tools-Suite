@@ -82,17 +82,30 @@ class Notifier(QObject):
             self._show(APP_NAME, f"Free memory is low: {available_gb:.1f} GB of {total_gb:.1f} GB "
                                  "is available.", info=False)
 
+    def wants_job_failed(self) -> bool:
+        return self._tray is not None and self._settings().notify_job_failed
+
+    def job_failed(self, name: str, text: str) -> bool:
+        """True when it was shown."""
+        return self.wants_job_failed() and self._show(name, text, info=False)
+
+    def queue_finished(self, name: str, text: str) -> bool:
+        if not self._settings().notify_queue_done:
+            return False
+        return self._show(name, text, info=True)
+
     # -- internals ----------------------------------------------------------
-    def _show(self, title: str, text: str, info: bool) -> None:
+    def _show(self, title: str, text: str, info: bool) -> bool:
         if self._tray is None:
-            return
+            return False
         now = _clock()
         # Forget old entries so the table cannot grow without end.
         self._shown = {k: t for k, t in self._shown.items() if now - t < _REPEAT_SECONDS}
         key = (title, text)
         if key in self._shown:
-            return
+            return False
         self._shown[key] = now
         icon = (QSystemTrayIcon.MessageIcon.Information if info
                 else QSystemTrayIcon.MessageIcon.Warning)
         self._tray.showMessage(title, text, icon, _SHOW_MS)
+        return True
