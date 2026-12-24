@@ -196,7 +196,7 @@ def cached_embedding(dataset, audio) -> np.ndarray | None:
             if str(data["meta"]) != _meta(rel, stat.st_size, stat.st_mtime_ns, CLAP_REPO):
                 return None
             return _windows(data["windows"])
-    except (OSError, ValueError, KeyError, TypeError):
+    except Exception:  # noqa: BLE001 - also EOFError and BadZipFile of a damaged file: it is made again
         return None
 
 

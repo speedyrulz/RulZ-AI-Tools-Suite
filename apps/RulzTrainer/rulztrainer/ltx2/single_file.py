@@ -9,17 +9,30 @@ as `diffusion_model.<module>.lora_A.weight` / `.lora_B.weight`.
 """
 import json
 import struct
+from pathlib import Path
 
 PREFIX = 'model.diffusion_model.'
 CONNECTORS = ('video_embeddings_connector.', 'audio_embeddings_connector.')
 PARTS = ('vae', 'audio_vae', 'vocoder')
+MAX_HEADER = 100 * 1024 * 1024  # safetensors' own limit
 
 
 def read_header(path):
-    """The safetensors header: {tensor name: {dtype, shape, data_offsets}, '__metadata__': {...}}."""
+    """The safetensors header: {tensor name: {dtype, shape, data_offsets}, '__metadata__': {...}}. ValueError naming
+    the file when it is not a safetensors file."""
+    header = None
     with open(path, 'rb') as f:
-        size = struct.unpack('<Q', f.read(8))[0]
-        return json.loads(f.read(size))
+        head = f.read(8)
+        size = struct.unpack('<Q', head)[0] if len(head) == 8 else 0
+        if 0 < size <= MAX_HEADER:  # (text read as a length asks for more memory than there is)
+            try:
+                header = json.loads(f.read(size))
+            except ValueError:  # cut off, or not JSON
+                pass
+    if not isinstance(header, dict):
+        raise ValueError(f'{Path(path).name} is not a .safetensors file (an unfinished download, a git-LFS pointer '
+                         'or a saved web page?)')
+    return header
 
 
 def metadata(header):

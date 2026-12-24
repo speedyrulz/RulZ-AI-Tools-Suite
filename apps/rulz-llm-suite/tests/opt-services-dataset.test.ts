@@ -20,7 +20,7 @@ vi.mock('../src/renderer/src/lib/api', () => ({
   errorMessage: (e: unknown) => String(e)
 }))
 
-import { DatasetService, type DatasetDeps } from '../src/main/dataset/service'
+import { DatasetService, type DatasetDeps, type DatasetEnded } from '../src/main/dataset/service'
 
 const N = 40
 const config: DatasetConfig = { template: 'Say {{input}}', systemPrompt: '', models: [{ modelId: 'm1', temperature: 0.7, topP: null, maxTokens: 100 }], samples: 1, thinkingOff: true }
@@ -175,6 +175,41 @@ describe('a dataset run', () => {
     await new Promise((r) => setTimeout(r, 50))
     expect([changes.length, itemEvents.length]).toEqual(sent)
     expect(existsSync(join(dir, 'datasets', `${id}.json`))).toBe(false)
+  })
+
+  it('says once that it ended: by itself, after Stop, or by an error; and a throw there changes nothing', async () => {
+    const ended: DatasetEnded[] = []
+    const onEnded = (e: DatasetEnded): void => {
+      ended.push(e)
+      throw new Error('no notifications')
+    }
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const s = service({ onEnded })
+    const { id } = await s.create({ title: 'T', config, inputs: inputs(3) })
+    await s.start(id)
+    await until(() => ended.length > 0)
+    expect(ended).toEqual([{ kind: 'write', id, title: 'T', stopped: false, complete: true, done: 3, failed: 0, total: 3 }])
+    expect((await s.read(id)).status).toBe('done')
+    // The gate and the service are free again.
+    holdFrom = 4
+    const second = await s.create({ title: 'U', config, inputs: inputs(3) })
+    await s.start(second.id)
+    await until(() => held.length === 1)
+    s.stop(second.id, true)
+    await until(() => ended.length > 1)
+    expect(ended[1]).toMatchObject({ id: second.id, stopped: true, complete: false, done: 1, total: 3 })
+
+    const noModel = service({ onEnded, models: { list: () => [{ id: 'm1', name: 'One' }], ensure: () => Promise.reject(new Error('out of memory')) } as never })
+    const third = await noModel.create({ title: 'V', config, inputs: inputs(2) })
+    await noModel.start(third.id)
+    await until(() => ended.length > 2)
+    expect(ended[2]).toMatchObject({ id: third.id, stopped: false, done: 0 })
+    await until(async () => (await noModel.read(third.id)).status !== 'running')
+    expect(ended).toHaveLength(3)
+    expect(warn).toHaveBeenCalledTimes(3)
+    warn.mockRestore()
+    await s.stopAll()
+    await noModel.stopAll()
   })
 })
 
