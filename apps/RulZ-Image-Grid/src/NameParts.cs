@@ -145,9 +145,13 @@ namespace RulZImageGrid
             {
                 if (!p.General) return p;
                 string name = p.Name;
-                if (name == null) name = nameless == 1 ? "Number" : "Number " + ++number;
+                if (name == null && nameless > 1)
+                    do name = "Number " + ++number; while (taken.Contains(name));
                 else
-                    for (int k = 2; taken.Contains(name); k++) name = p.Name + " " + k;
+                {
+                    string word = name = name ?? "Number";
+                    for (int k = 2; taken.Contains(name); k++) name = word + " " + k;
+                }
                 taken.Add(name);
                 return p.Renamed(name);
             }).ToList();
@@ -172,6 +176,14 @@ namespace RulZImageGrid
             var found = new TrainerName { Number = Trimmed(t[n - 1]) };
             int racer; // how many pieces the racer's name takes
             string before = t[n - 2];
+            // A check's name can have underscores in it: it is everything from "check-" after the step (and person) on.
+            for (int k = n - 2; k > 0; k--)
+            {
+                if (!t[k].StartsWith("check-", StringComparison.Ordinal) || !(IsStep(t[k - 1]) || (k > 1 && IsStep(t[k - 2]) && LettersAndDigits(t[k - 1])))) continue;
+                before = string.Join("_", t, k, n - 1 - k);
+                n = k + 2;
+                break;
+            }
             if (IsStep(before))
             {
                 found.Step = Trimmed(before.Substring(4));
@@ -252,7 +264,10 @@ namespace RulZImageGrid
             public string Pattern => string.Join("\0", Text);
         }
 
-        /// <summary>The numbers in a name and the text around them. Digits with a single dot between them are one decimal number.</summary>
+        /// <summary>
+        /// The numbers in a name and the text around them. Digits with a single dot between them are one decimal number. A
+        /// minus counts only where it can't be a dash between words: at the start, or after "_", "=" or "(".
+        /// </summary>
         static Split Numbers(string name)
         {
             var s = new Split();
@@ -268,7 +283,8 @@ namespace RulZImageGrid
                     if (name[end] == '.') dots.Add(end);
                     end++;
                 }
-                s.Text.Add(name.Substring(text, i - text));
+                bool minus = dots.Count < 2 && i > text && name[i - 1] == '-' && (i == 1 || (i - 1 > text && "_=(".IndexOf(name[i - 2]) >= 0));
+                s.Text.Add(name.Substring(text, i - text - (minus ? 1 : 0)));
                 if (dots.Count == 1)
                 {
                     string whole = Trimmed(name.Substring(i, dots[0] - i)), rest = name.Substring(dots[0] + 1, end - dots[0] - 1).TrimEnd('0');
@@ -285,6 +301,7 @@ namespace RulZImageGrid
                     }
                     s.Numbers.Add(Trimmed(name.Substring(from, end - from)));
                 }
+                if (minus && s.Numbers[s.Numbers.Count - 1] != "0") s.Numbers[s.Numbers.Count - 1] = "-" + s.Numbers[s.Numbers.Count - 1];
                 text = i = end;
             }
             s.Text.Add(name.Substring(text));
@@ -301,25 +318,30 @@ namespace RulZImageGrid
             var parts = new List<Raw>();
             if (groups.Count == 0) return parts;
 
-            // All names have as many numbers: the text that differs is a part too, and they all fit.
-            bool all = groups.Sum(g => g.images.Count) == names.Count && groups.All(g => g.numbers == groups[0].numbers);
-            var main = groups.OrderByDescending(g => g.images.Count).ThenByDescending(g => g.numbers)
+            // The names with as many numbers as most have fit; where their text differs, that is a part too.
+            int most = groups.GroupBy(g => g.numbers).OrderByDescending(g => g.Sum(x => x.images.Count)).ThenByDescending(g => g.Key).First().Key;
+            groups = groups.Where(g => g.numbers == most).ToList();
+            var main = groups.OrderByDescending(g => g.images.Count)
                 .ThenBy(g => g.pattern, StringComparer.OrdinalIgnoreCase).First();
             for (int i = 0; i < names.Count; i++)
-                fits[i] = all || string.Equals(patterns[i], main.pattern, StringComparison.OrdinalIgnoreCase);
+                fits[i] = split[i].Numbers.Count == most;
 
             var first = split[main.images[0]];
             var differs = new bool[first.Text.Count];
-            if (all && groups.Count > 1)
+            // The word before a number names it when all of them have the same one there.
+            var words = first.Text.Take(most).Select(Word).ToArray();
+            for (int k = 0; k < most; k++)
+                if (words[k] != null && groups.Any(g => !string.Equals(Word(split[g.images[0]].Text[k]), words[k], StringComparison.OrdinalIgnoreCase))) words[k] = null;
+            if (groups.Count > 1)
             {
                 for (int k = 0; k < differs.Length; k++)
                     differs[k] = groups.Any(g => !string.Equals(split[g.images[0]].Text[k], first.Text[k], StringComparison.OrdinalIgnoreCase));
-                parts.Add(TextPart(split, groups.Select(g => (g.pattern, g.images[0])).ToList(), differs));
+                parts.Add(TextPart(split, fits, groups.Select(g => (g.pattern, g.images[0])).ToList(), differs, words));
             }
-            for (int k = 0; k < main.numbers; k++)
+            for (int k = 0; k < most; k++)
             {
                 int at = k;
-                string word = differs[k] ? null : Word(first.Text[k]);
+                string word = words[k];
                 bool step = word != null && new[] { "step", "steps", "epoch", "iter" }.Contains(word, StringComparer.OrdinalIgnoreCase);
                 parts.Add(new Raw
                 {
@@ -334,11 +356,16 @@ namespace RulZImageGrid
             return parts;
         }
 
-        /// <summary>The text that tells the patterns apart: "cat" and "dog" for cat_1 and dog_1.</summary>
-        static Raw TextPart(Split[] split, List<(string pattern, int image)> patterns, bool[] differs)
+        /// <summary>The text that tells the patterns apart: "cat" and "dog" for cat_1 and dog_1, and for cat_step1 and dog_step1.</summary>
+        /// <param name="words">The words that name the numbers after them.</param>
+        static Raw TextPart(Split[] split, bool[] fits, List<(string pattern, int image)> patterns, bool[] differs, string[] words)
         {
-            string Differing(Split s, bool trim) => string.Join(" ", s.Text.Where((t, k) => differs[k])
-                .Select(t => trim ? t.Trim(Separators) : t).Where(t => t.Length > 0));
+            string Short(string t, int k)
+            {
+                t = t.Trim(Separators);
+                return k < words.Length && words[k] != null ? t.Substring(0, t.Length - words[k].Length).TrimEnd(Separators) : t;
+            }
+            string Differing(Split s, bool trim) => string.Join(" ", s.Text.Select((t, k) => !differs[k] ? "" : trim ? Short(t, k) : t).Where(t => t.Length > 0));
             var shown = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var alike = patterns.GroupBy(p => Differing(split[p.image], true), StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
@@ -353,7 +380,7 @@ namespace RulZImageGrid
                 Name = "Text",
                 Noun = "text",
                 Nouns = "texts",
-                Keys = split.Select(s => s.Pattern).ToArray(),
+                Keys = split.Select((s, i) => fits[i] ? s.Pattern : null).ToArray(),
                 Shown = k => shown[k],
                 Order = (a, b) => { int c = TextOrder(shown[a], shown[b]); return c != 0 ? c : TextOrder(a, b); },
             };
@@ -420,6 +447,9 @@ namespace RulZImageGrid
         /// <summary>By value, for numbers without extra zeros: the longer whole part is the bigger one.</summary>
         static int NumberOrder(string a, string b)
         {
+            bool minusA = a[0] == '-', minusB = b[0] == '-';
+            if (minusA != minusB) return minusA ? -1 : 1;
+            if (minusA) return NumberOrder(b.Substring(1), a.Substring(1));
             int dotA = a.IndexOf('.'), dotB = b.IndexOf('.');
             int wholeA = dotA < 0 ? a.Length : dotA, wholeB = dotB < 0 ? b.Length : dotB;
             if (wholeA != wholeB) return wholeA - wholeB;
@@ -437,14 +467,16 @@ namespace RulZImageGrid
 
         // ───────────────────────── arranging ─────────────────────────
 
-        /// <summary>What goes across at first: the steps if they change, else the last part.</summary>
+        /// <summary>What goes across at first: the steps if they change, else the last part that isn't too wide; -1 when all are.</summary>
         public int StartAcross
         {
             get
             {
                 for (int p = 0; p < Parts.Count; p++)
-                    if (Parts[p].IsStep) return p;
-                return Parts.Count - 1;
+                    if (Parts[p].IsStep && Parts[p].Values.Length <= Limits.Columns) return p;
+                for (int p = Parts.Count - 1; p >= 0; p--)
+                    if (Parts[p].Values.Length <= Limits.Columns) return p;
+                return -1;
             }
         }
 

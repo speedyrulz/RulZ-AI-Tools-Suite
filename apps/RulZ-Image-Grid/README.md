@@ -17,8 +17,10 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 - **Add images**: click *Add Images…* (Ctrl+O), or drag files or folders onto the window.
 - **Copy and paste**: Ctrl+V adds copied files or a copied picture; Ctrl+C copies the finished grid as one image.
 - **Grids from folders**: drop two or more folders to line them up in rows or columns, by file name or position.
-- **Rearrange**: drag a tile to a new slot, or use the **Arrange** menu (*Swap rows and columns*, *Sort A–Z*). Delete
-  removes the selected tile.
+- **Rearrange**: drag a tile to a new slot, or use the **Arrange** menu (*Swap rows and columns*, *By numbers in the
+  names…*, *Sort A–Z*). Delete removes the selected tile.
+- **Grids by file name**: line images up by what changes in their names, such as the steps across and the sample number
+  down.
 - **Empty slots**: leave a gap where an image is missing, and keep every image in its row and column.
 - **Undo and redo**: Ctrl+Z and Ctrl+Y, up to 50 steps.
 - **Save and open grids** (Ctrl+S): keep a grid in a `.rulzgrid` file and go on with it later.
@@ -37,7 +39,8 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
 - Dropping onto the grid inserts the images at the slot marked in red.
 - Big batches load several images at once, with progress in the status bar.
 - Right-click a tile to edit its text, remove it, *Remove and leave a gap* or show it in File Explorer.
-- **Arrange**, in both looks, has *From folders…*, *Swap rows and columns* and *Sort A–Z* (img2 before img10 too).
+- **Arrange**, in both looks, has *From folders…*, *Swap rows and columns*, *By numbers in the names…* and *Sort A–Z*
+  (img2 before img10 too).
 - Undo (Ctrl+Z) and redo (Ctrl+Y or Ctrl+Shift+Z) are also in the **Grid** menu, in both looks. They cover the images, their
   text, the labels and the layout options. While you type in a box, Ctrl+Z stays with that box.
 - Tiles shown bigger than their small preview load a sharper copy in the background, so 100% shows the real detail.
@@ -79,6 +82,28 @@ A Windows app for arranging images into a labelled grid and exporting it as one 
   screen and are blank in the saved image.
 - With *Keep rows and columns* on, removing leaves a gap, dragging swaps two images, and added files fill the empty
   slots or start a new row. Changing *Columns* or sorting asks first, then switches it off.
+
+</details>
+
+<details>
+<summary>Arranging by numbers in the names</summary>
+
+- **Arrange** > *By numbers in the names…* (two images or more) lines the images up by what changes in their file names.
+  With training samples: the steps across, the person, kind and sample number down, labels such as *Step 500*, and an
+  empty slot where a sample is missing.
+- It knows the names RulzTrainer writes: `step000500_1`, `step000500_face_1` (or `body`, or
+  `check-<name>`), `step000500_<person>_face_1` and `edit_<name>_step000500_1`, each also with a racer's name in front.
+  This is used when at least half the names are like these.
+- In other names every number that changes is a part, named after the word before it (`cfg7` is *Cfg*). Text that
+  differs between the names can be a part too (*Text*).
+- With any names, the folder is a part (*Folder*) when images that are otherwise the same are in different folders.
+- You choose what goes *Across* and what goes *Down*, with a preview. The steps start across. If two different images
+  would land in one slot, *OK* stays greyed out until you tick the part it names.
+- Images with the same parts as another, and names that don't fit, go in rows at the end. None is dropped.
+- It reads file and folder names, not the text you wrote under an image.
+- It sets *Columns*, replaces the row and column labels and switches *Keep rows and columns* on. Undo brings the old
+  grid back.
+- A grid has at most 100 columns and 10,000 slots.
 
 </details>
 
@@ -194,7 +219,7 @@ labels, every layout option, the selection and the zoom stay as they are. **Back
   .NET SDK needed.
 - The .exe lands in `bin\`.
 - `.\build.ps1 -Test` also builds and runs the tests in `tests\` first (export layout, saving, loading, previews,
-  background threads, undo, grid files, copy and paste, and the main window shown off screen). The release workflow does this.
+  background threads, undo, grid files, copy and paste, arranging by file names, and the main window shown off screen). The release workflow does this.
 
 ## Source
 
@@ -208,6 +233,8 @@ labels, every layout option, the selection and the zoom stay as they are. **Back
 | `src/FolderWindow.cs` | The *From folders* window and its preview, and the labels of a grid from folders |
 | `src/FolderPicker.cs` | Windows' folder dialog, for picking one folder or several at once |
 | `src/Matrix.cs` | Lines up groups of items in rows or columns, with empty slots |
+| `src/NameParts.cs` | Reads the parts that differ in file names, and lines the images up by them |
+| `src/NumbersWindow.cs` | The *By numbers in the names* window |
 | `src/Models.cs` | Settings, image loading (with EXIF rotation), the shared layout maths |
 | `src/Cells.cs` | The grid's cells, a whole grid as one undo step, which file it is in, and the layout options kept between starts |
 | `src/MainWindow.GridFile.cs` | Saving and opening a grid, asking before changes are lost, and *Find missing images* |
@@ -229,6 +256,7 @@ labels, every layout option, the selection and the zoom stay as they are. **Back
 | `tests/SlotTests.cs`, `tests/WindowTests.Slots.cs` | Tests for empty slots, *Keep rows and columns*, grids from folders and the Arrange menu |
 | `tests/GridFileTests.cs`, `tests/WindowTests.Files.cs` | Tests for grid files, missing images, network shares and the question before changes are lost |
 | `tests/ClipboardTests.cs`, `tests/WindowTests.Clipboard.cs` | Tests for copy and paste and the pasted pictures |
+| `tests/NamePartsTests.cs`, `tests/WindowTests.Numbers.cs` | Tests for arranging by numbers in the names |
 | `tests/PinTests.cs` | Tests that pin the layout and pixels of a grid, so they don't change by accident |
 | `tools/make_logo.py` | Makes the wordmarks from the original artwork |
 | `docs/new-ui-plan.md` | The plan for the new look and its releases |

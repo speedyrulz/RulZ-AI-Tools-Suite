@@ -25,6 +25,7 @@ static partial class WindowTests
         NumbersWindowStates(files);
         NumbersApplied(files);
         NumbersTooLate(files);
+        NumbersTooWide(folder);
     }
 
     /// <summary>Picks the menu item, and answers the window that opens by <paramref name="answer"/>. Returns how many opened.</summary>
@@ -134,6 +135,25 @@ static partial class WindowTests
         Check(ByNumbers(w, Accept) == 1 && Shown(w) == before && UndoName(w) == undo && Status(w).Contains("already"), "what is there already is no step: " + Status(w));
         w.Undo();
         Check(UndoName(w) != "arranging by numbers", "so one undo still takes it back");
+        w.Close();
+    }
+
+    static void NumbersTooWide(string folder)
+    {
+        string one = Solid(folder, "one.png", Colors.Green);
+        var w = ShowWindow();
+        // The same small file under 101 names: only the names matter here.
+        var items = Read(Enumerable.Repeat(one, 101));
+        for (int i = 0; i < items.Count; i++) items[i].Name = "shot_" + i;
+        Insert(w, items);
+        int opened = ByNumbers(w, d =>
+        {
+            Check(Across(d, "Nothing (one column)").IsChecked == true && d.okButton.IsEnabled && d.downChecks.Single().Visibility == Visibility.Visible,
+                "with more values than columns there can be, it starts with one column: " + d.summary.Text);
+            Across(d, "shot").IsChecked = true;
+            Check(!d.okButton.IsEnabled && d.warning.Text.Contains("101 columns"), "across they don't fit: " + d.warning.Text);
+        });
+        Check(opened == 1, "the window opened");
         w.Close();
     }
 

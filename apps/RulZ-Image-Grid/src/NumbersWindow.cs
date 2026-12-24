@@ -78,7 +78,8 @@ namespace RulZImageGrid
             result.Children.Add(warning);
 
             var body = new StackPanel { Orientation = Orientation.Horizontal };
-            body.Children.Add(choices);
+            // With many parts, or on a low screen, the choices scroll: the result and the buttons stay in view.
+            body.Children.Add(new ScrollViewer { Content = choices, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false });
             body.Children.Add(result);
 
             var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 12, 0, 0) };
@@ -99,13 +100,16 @@ namespace RulZImageGrid
                 DockPanel.SetDock(title, Dock.Top);
                 root.Children.Add(title);
             }
-            // On a screen too low for all of it the choices scroll and the buttons stay in view.
-            root.Children.Add(new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false });
+            root.Children.Add(body);
             Content = root;
 
-            acrossRadios[across].IsChecked = true;
-            downChecks[across].IsChecked = false;
-            downChecks[across].Visibility = Visibility.Collapsed;
+            var first = acrossRadios[across < 0 ? acrossRadios.Count - 1 : across];
+            first.IsChecked = true;
+            if (across >= 0)
+            {
+                downChecks[across].IsChecked = false;
+                downChecks[across].Visibility = Visibility.Collapsed;
+            }
             for (int i = 0; i < acrossRadios.Count; i++)
             {
                 int picked = i < parts.Parts.Count ? i : -1;
@@ -117,7 +121,6 @@ namespace RulZImageGrid
                 c.Unchecked += (s, e) => Refresh();
             }
             Refresh();
-            var first = acrossRadios[across];
             Loaded += (s, e) => first.Focus();
         }
 
@@ -155,7 +158,7 @@ namespace RulZImageGrid
             okButton.IsEnabled = a.CanApply;
             warning.SetResourceReference(TextBlock.ForegroundProperty, a.CanApply ? "Dim" : "WarnText");
             if (a.TooWide)
-                warning.Text = $"That takes {a.Columns:N0} columns, and a grid has at most {Limits.Columns}. Put another part across.";
+                warning.Text = $"That takes {a.Columns:N0} columns, and a grid has at most {Limits.Columns}. Put another part across, or nothing.";
             else if (a.TooBig)
                 warning.Text = $"That takes {a.SlotCount:N0} slots, and a grid holds at most {NameParts.MostSlots:N0}. Put another part across.";
             else if (a.Tick != null)

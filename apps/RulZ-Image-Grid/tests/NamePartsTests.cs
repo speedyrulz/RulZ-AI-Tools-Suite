@@ -62,6 +62,10 @@ static class NamePartsTests
         p = Read("step000500_Ann2_face_0", "r_step000500_bob_face_0", "step000500_face_0");
         Check(Parts(p) == "Racer=|r Person=|Ann2|bob", "probes of people: " + Parts(p));
 
+        // RulzTrainer's own checks have names such as full_walking.
+        p = Read("step000500_check-full_walking_0", "r_step000500_ann_check-full_walking_0", "step000500_check-my_face_0", "step000500_face_0", "lr_check-1_step000500_check-a_step000100_0");
+        Check(Parts(p) == "Racer=|lr_check-1|r Person=|ann Kind=check-a_step000100|check-full_walking|check-my_face|face", "checks with underscores in their names: " + Parts(p));
+
         p = Read("edit_my-dog_step000500_3", "r_edit_cat_step001000_3", "step000500_3");
         Check(Parts(p) == "Racer=|r Kind=edit|sample Edit name=|cat|my-dog Step=500|1000", "edit samples: " + Parts(p));
 
@@ -180,6 +184,15 @@ static class NamePartsTests
         p = Read("seed1_seed1", "seed2_seed3");
         Check(Parts(p) == "seed=1|2 seed 2=1|3", "names stay unique: " + Parts(p));
 
+        p = Read("img_number1_5", "img_number2_6", "img_number1_6");
+        Check(Parts(p) == "number=1|2 Number 2=5|6", "also beside a word that is \"number\": " + Parts(p));
+
+        // Below zero, but a dash is no minus.
+        p = Read("lora_1", "lora_-0.5", "lora_0", "lora_-1", "lora_0.5", "lora_-0");
+        Check(Parts(p) == "lora=-1|-0.5|0|0.5|1", "strengths below zero come first: " + Parts(p));
+        p = Read("photo-1", "photo-2", "photo-10");
+        Check(Parts(p) == "photo=1|2|10", "a dash is no minus: " + Parts(p));
+
         string big = new string('9', 60), bigger = "1" + new string('0', 60);
         p = Read("n" + bigger, "n" + big, "n000" + big);
         Check(p.Parts.Count == 1 && p.Parts[0].Values.SequenceEqual(new[] { big, bigger }), "numbers of any length: " + Parts(p));
@@ -203,6 +216,12 @@ static class NamePartsTests
         Check(Parts(p) == "Text=cat|dog Number=1|2", "the text that differs is a part: " + Parts(p));
         var a = Arrange(p, "Number");
         Check(Slots(a, n) == "cat_1 cat_2 / dog_1 -" && Labels(a.RowLabels) == "cat | dog", "and lines them up: " + Slots(a, n));
+
+        p = Read("dog_1", "dog_2", "cat_1", "cat_2", "reference");
+        Check(Parts(p) == "Text=cat|dog Number=1|2" && Arrange(p, "Number", "Text").Misfits == 1, "one odd name doesn't stop that: " + Parts(p));
+
+        p = Read("cat_step500_1", "cat_step1000_2", "dog_step500_2", "dog_step1000_1");
+        Check(Parts(p) == "Text=cat|dog step=500|1000 Number=1|2" && p.Parts[p.StartAcross].Name == "step", "a word they share still names its number: " + Parts(p));
 
         p = Read("x-1", "x_1");
         // (Which of the two comes first is up to Windows.)
@@ -233,6 +252,9 @@ static class NamePartsTests
 
     static void TooBig()
     {
+        Check(Read(Enumerable.Range(0, 150).Select(i => $"shot_{i:00000}").ToArray()).StartAcross == -1, "a part that is too wide doesn't start across");
+        var steps = Read(Enumerable.Range(0, 600).Select(i => $"step{i / 4:000000}_{i % 4}").ToArray());
+        Check(steps.Parts[steps.StartAcross].Name == "Number" && Arrange(steps, "Number", "Step").CanApply, "nor do steps when there are too many");
         var wide = Read(Enumerable.Range(0, 101).Select(i => "s_" + i).ToArray());
         var a = wide.Arrange(0, new int[0]);
         Check(a.TooWide && !a.CanApply && a.Columns == 101, "more than 100 columns can't be made");
