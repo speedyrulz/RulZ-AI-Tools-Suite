@@ -729,11 +729,11 @@ static partial class WindowTests
     {
         var w = ShowWindow();
         string On() => string.Join(", ", w.GridMenu().Items.OfType<MenuItem>().Where(i => i.IsEnabled).Select(i => (string)i.Header));
-        Check(On() == "Open grid…", "an empty grid can only be opened: " + On());
+        Check(On() == "Paste, Open grid…", "an empty grid can only be pasted in or opened: " + On());
         var pictures = Pictures(Path.Combine(dir, "menu"));
         w.AddFiles(pictures);
         Loaded(w);
-        Check(On() == "Undo: adding 4 images, Save grid, Save grid as…, Open grid…", "with images it can be saved: " + On());
+        Check(On() == "Undo: adding 4 images, Copy grid, Paste, Save grid, Save grid as…, Open grid…", "with images it can be copied and saved: " + On());
         string path = Path.Combine(dir, "menu.rulzgrid");
         MainWindow.PickSaveFile = (o, now) => path;
         Click(w.GridMenu(), "Save grid");

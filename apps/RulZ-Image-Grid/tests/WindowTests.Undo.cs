@@ -423,11 +423,11 @@ static partial class WindowTests
             Check(button.IsVisible && button.ActualWidth > 0, "the Grid button is there");
             var menu = w.GridMenu();
             var items = menu.Items.OfType<MenuItem>().ToList();
-            Check(items.Count == 6 && items.Take(2).All(i => !i.IsEnabled) && items[0].InputGestureText == "Ctrl+Z" && items[1].InputGestureText == "Ctrl+Y",
+            Check(items.Count == 8 && items.Take(2).All(i => !i.IsEnabled) && items[0].InputGestureText == "Ctrl+Z" && items[1].InputGestureText == "Ctrl+Y",
                 "its menu shows the keys, and is off while there is nothing to undo");
             w.columnsBox.Value++;
             menu = w.GridMenu();
-            Check(Headers(menu).SequenceEqual(new[] { "Undo: columns", "Redo", "Save grid", "Save grid as…", "Open grid…", "Find missing images…" }), "the menu says what it undoes: " + string.Join(", ", Headers(menu)));
+            Check(Headers(menu).SequenceEqual(new[] { "Undo: columns", "Redo", "Copy grid", "Paste", "Save grid", "Save grid as…", "Open grid…", "Find missing images…" }), "the menu says what it undoes: " + string.Join(", ", Headers(menu)));
             Click(menu, "Undo: columns");
             Check(Headers(w.GridMenu()).Take(2).SequenceEqual(new[] { "Undo", "Redo: columns" }), "and undoes it");
             menu = w.ShowGridMenu(button);
