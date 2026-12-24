@@ -82,6 +82,7 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 | Version | What changed |
 | --- | --- |
+| 5.15.0 | Notifications can now carry a picture and a link. |
 | 5.13.1 | Nothing changes in the app. Adds a plan and a developer script for trying SaladCloud; training there is not available yet. |
 | 5.13.0 | Security and stability fixes from an audit. |
 | 5.7.0 | Test your LoRA together with others. |
@@ -105,6 +106,7 @@ The newest versions in short. The boxes under the table hold the details and eve
 
 <details><summary>Details of 5.x and 4.170</summary>
 
+- **5.15.0: Notifications can now carry a picture and a link.** Each channel has two new boxes, *Send pictures* and *Link to the run*, both off. They add to the finished, failed and stopped messages: a small copy, without metadata, of the run's best probe (else its newest sample), and a link that opens the run over Tailscale. If a picture fails, the text still arrives. A picture leaves your PC: anyone who knows a public ntfy topic can see it. The old *Send pictures* box did nothing, so tick the new one if you want them. Not yet tried with real ntfy, Discord, a phone or a vast.ai instance.
 - **5.13.0: Security and stability fixes from an audit.**
   - *Security:* the classic UI now checks the address it is opened under, as the new UI does, so a web page you visit cannot reach it by pointing its own name at your PC. **If you open it through a name of your own (a reverse proxy, `mypc.fritz.box`, a full Tailscale name while the trainer runs without `--tailscale`), add that name to `RULZ_ALLOWED_HOSTS`;** the refusal says so. `localhost`, IP addresses, this PC's short name and a page published with `--tailscale` work as before. The render helper no longer opens files on this PC, or on a network share, that a rented instance names, and a score spreadsheet holds no formulas.
   - *Files that are busy for a moment:* the queue, webhook and ComfyUI settings, helper presets, look marks, uploaded datasets and their passwords, and the lists of hidden runs are no longer emptied when another program (a virus scan, a backup) holds the file while the app reads it. A damaged file is kept aside, and a move of the storage folder that was interrupted can be resumed.

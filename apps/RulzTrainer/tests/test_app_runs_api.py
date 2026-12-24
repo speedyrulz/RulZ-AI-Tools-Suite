@@ -641,6 +641,16 @@ def test_notify_roundtrip_masks_the_address_and_keeps_it_on_an_empty_save(world)
     assert post(world, "/settings/notify", {"nope": 1}, method="PUT").status_code == 400
 
 
+def test_notify_pictures_and_link_are_off_until_ticked_and_the_old_key_is_ignored(world):
+    ch = {"id": "p1", "kind": "ntfy", "url": "https://ntfy.example/t", "pictures": True}  # the box that did nothing
+    got = post(world, "/settings/notify", {"channels": [ch]}, method="PUT").json()["channels"][0]
+    assert got["send_pictures"] is False and got["link"] is False and "pictures" not in got
+    on = post(world, "/settings/notify", {"channels": [{**ch, "url": "", "send_pictures": True, "link": True}]},
+              method="PUT").json()["channels"][0]
+    assert on["send_pictures"] is True and on["link"] is True
+    assert get(world, "/settings/notify").json()["channels"][0]["send_pictures"] is True
+
+
 def test_after_queue_and_pick_folder(world):
     from rulztrainer import power
 
