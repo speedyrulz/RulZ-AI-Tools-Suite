@@ -746,7 +746,13 @@ async function main(): Promise<void> {
 
   app.on('second-instance', (_e, _argv, _cwd, data) => {
     // A second copy started with RULZ_BACKGROUND (an agent testing the app) must not bring the window to the front.
-    if (!mainWindow || sentInBackground(data)) return
+    if (sentInBackground(data)) return
+    // No window here means that the app is closing and still stopping its work: say so instead of doing nothing (the quit
+    // guard answers a repeated quit with its question).
+    if (!mainWindow) {
+      app.quit()
+      return
+    }
     if (mainWindow.isMinimized()) mainWindow.restore()
     mainWindow.show()
     mainWindow.focus()
@@ -760,7 +766,7 @@ async function main(): Promise<void> {
         type: 'question',
         title: 'RulZ Model Merger',
         message: 'The app is still stopping its work.',
-        detail: 'It closes by itself when partial files are removed, the history is saved and a rented machine is dealt with. Quitting now can leave these undone.',
+        detail: 'It closes by itself when partial files are removed, the history is saved and a rented machine is dealt with; you can start it again after that. Quitting now can leave these undone.',
         buttons: ['Keep waiting', 'Quit now'],
         defaultId: 0,
         cancelId: 0,

@@ -16,6 +16,15 @@ dragged straight onto ComfyUI's page.
 
 ## Recent versions
 
+**0.6.0**: **Check everyone in a photo**, a switch in **Search options**. It is off at the start, and the results are then
+the same as before.
+
+- On, a picture is ranked by the best matching person in it. Before, only the main person was compared.
+- A result matched by someone else says *Person 2 of 3* and outlines that person.
+- The compare view opens on the matched person and follows when a slider makes another one win. A person you click there
+  stays.
+- The pose skeleton is of the matched person.
+
 **0.5.0**: a notice for new images, and pose skeletons for ControlNet.
 
 - **New images**: the Library panel says how many images are new or changed since the last **Analyse**, for example *12
@@ -32,6 +41,9 @@ the same as before.
 - **Compare** leaves the arms, the legs or the head out of the score.
 - **Show only** keeps the results that face a chosen way, have the arms or legs in frame, or had enough limbs to compare.
 - The compare view follows the same choices.
+
+**0.3.9**: after a graphics driver reset or another CUDA failure, the next image or **Analyse** starts the engine
+again. Before, every image failed until you pressed **Unload** or restarted the app.
 
 **0.3.8**: fixes from an audit.
 
@@ -215,6 +227,8 @@ To search for something else than the input shows, click **Search options** by t
   three-quarter or back. Left and right are the image's. **Same as input** is the default.
 - **Compare**: turn **Arms**, **Legs** or **Head** off to leave them out of the score. A part stays on when too little of
   the input would be left to compare, and the app says so.
+- **Check everyone in a photo**: rank each picture by the best matching person in it, not only the main one. People much
+  smaller than the main person are skipped. ComfyUI still gets the whole picture.
 - **Show only**: hide results by the way they face, when their legs or arms are not in frame, or when fewer limbs were
   compared than you ask for. The counts show how many results face each way. *In frame* means inside the picture; with
   the NLF engine a limb hidden behind something still counts.
