@@ -107,6 +107,9 @@ export function useFavourites(job: GridJob): GridCellRef[] | undefined {
 /** Star changes run one after the other, so quick clicks do not overwrite each other (each save is the full list). */
 let favQueue: Promise<void> = Promise.resolve()
 
+/** Settles when every star clicked so far is saved (or was refused). */
+export const starsSaved = (): Promise<void> => favQueue
+
 /** Stars or un-stars a cell: shown at once, saved in grid.json; undone with a message when saving fails. */
 export function toggleStar(gridId: string, cell: GridCellRef): Promise<void> {
   const job = useGrid.getState().grids.find((g) => g.id === gridId)

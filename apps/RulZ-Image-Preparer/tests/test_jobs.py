@@ -206,7 +206,7 @@ class Scenarios(unittest.TestCase):
         cls.results: dict = {}
         jobs = {"crop": cls.crop, "keep": cls.keep, "plain": cls.plain, "stop": cls.stop_resume,
                 "stdin": cls.stdin_closed, "kill": cls.killed, "nocuda": cls.no_cuda, "checks": cls.checks,
-                "many": cls.nothing_left}
+                "many": cls.nothing_left, "tiff": cls.tiff}
         with ThreadPoolExecutor(len(jobs)) as pool:
             futures = {k: pool.submit(f) for k, f in jobs.items()}
             for k, f in futures.items():
@@ -308,6 +308,15 @@ class Scenarios(unittest.TestCase):
         return cmd, cmd.wait(), out
 
     @classmethod
+    def tiff(cls):
+        src, _ = make_source(cls.root, "tiff-source", [("0001", "0001.tif", _encoded(".tif", _picture(1))),
+                                                       ("0002", "0002.jfif", _encoded(".jpg", _picture(2)))])
+        (src / "0001.txt").write_bytes(b"a caption")
+        out = cls.root / "tiff-out"
+        cmd = Command(cls.root, "run", make_request(src, words="", clean_up="none"), out, state="no_torch", tag="tiff")
+        return cmd, cmd.wait(), out, src
+
+    @classmethod
     def checks(cls):
         """check and options, with the state of the folders before and after."""
         local = cls.root / "check-local"
@@ -392,6 +401,16 @@ class Scenarios(unittest.TestCase):
             self.assertEqual((out / items[pid]["file"]).read_bytes(), self.data[pid], pid)  # byte for byte
         self.assertEqual(cmd.searches(), [])
         self.assertEqual(items["0005"]["state"], "left-out")
+
+    def test_tiff_becomes_png_and_jfif_jpg(self):
+        cmd, code, out, src = self.get("tiff")
+        self.assertEqual((code, cmd.last()), (0, {"event": "done"}), cmd.stderr())
+        items = {i["id"]: i for i in finished(out)["items"]}
+        self.assertEqual((items["0001"]["file"], items["0002"]["file"]), ("0001.png", "0002.jpg"))
+        self.assertEqual((out / "0001.png").read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+        np.testing.assert_array_equal(cv2.imread(str(out / "0001.png")), _picture(1))
+        self.assertEqual((out / "0002.jpg").read_bytes(), (src / "0002.jfif").read_bytes())
+        self.assertFalse((out / "0001.txt").exists())  # captions are not the command's to carry
 
     def test_nothing_left_when_every_picture_is_unticked(self):
         cmd, code, out = self.get("many")

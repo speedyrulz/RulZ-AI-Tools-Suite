@@ -16,6 +16,10 @@ from ..ai_jpeg import Cancelled
 from ..filters import ADJUSTMENTS, BEST, process_cached
 from ..shadows import MASK_MAX_SIDE, ShadowEdit, render_mask  # noqa: F401 - the tests read MASK_MAX_SIDE here
 
+# A file of these types takes its name: captions go by name alone, so a picture saved as photo.png beside
+# another picture or a video "photo" would take over its caption.
+_TAKES_NAME = imageio.IMAGE_EXTS | {".gif", ".heic", ".heif", ".avif", ".jxl",
+                                    ".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}
 
 
 def _total_memory() -> int | None:
@@ -172,42 +176,90 @@ def path_key(path: Path, folders: dict) -> str:
     return os.path.normcase(os.path.join(real, name))
 
 
-def output_paths(items: list[ImageItem], out_dir: Path, others=()) -> list[Path]:
-    """Same file names in out_dir; never overwrite any picture in the batch or in `others` (the paths of the
-    rest of the list) and never reuse a name in it.
+def _media_in(folder: Path) -> dict[str, set[str]]:
+    """{name without extension: file names} of the pictures and videos in `folder`, all lower case. Listed once."""
+    found: dict[str, set[str]] = {}
+    try:
+        with os.scandir(folder) as entries:
+            for e in entries:
+                stem, ext = os.path.splitext(e.name)
+                if ext.lower() in _TAKES_NAME and not e.is_dir():
+                    found.setdefault(stem.lower(), set()).add(e.name.lower())
+    except OSError:  # not there (yet): nothing in it
+        pass
+    return found
+
+
+def output_paths(items: list[ImageItem], out_dir: Path, others=(), file_types: str = batch.KEEP) -> list[Path]:
+    """Same file names in out_dir, with the extension `file_types` asks for; never overwrite any picture in the
+    batch or in `others` (the paths of the rest of the list).
+
+    No two of them get the same name without extension, nor one that another picture or video in out_dir has
+    (only the very file being replaced may have it): a.txt is the caption of a.jpg and of a.png alike.
 
     Every source counts, not just the picture's own: with X/a.jpg and Y/a.jpg in the list, saving into X
     must not put Y's result over X's original - also when only Y/a.jpg is being saved. Links count as the
     file they point to, both in the list and in out_dir."""
     folders: dict = {}
     sources = {path_key(it.path, folders) for it in items} | {path_key(Path(p), folders) for p in others}
+    there = _media_in(out_dir)
     used: set[str] = set()
     paths = []
     for it in items:
-        stem, ext = it.path.stem, it.path.suffix
-        name = f"{stem}{ext}"
-        n = 1
-        while name.lower() in used or path_key(dest := out_dir / name, folders) in sources:
-            name = f"{stem}{'_prepared' if n == 1 else f'_prepared_{n}'}{ext}"
+        stem, ext = it.path.stem, batch.output_ext(it.path.suffix, file_types)
+        new, n = stem, 1
+        while new.lower() in used or there.get(new.lower(), set()) - {f"{new}{ext}".lower()} \
+                or path_key(dest := out_dir / f"{new}{ext}", folders) in sources:
+            new = f"{stem}{'_prepared' if n == 1 else f'_prepared_{n}'}"
             n += 1
-        used.add(name.lower())
+        used.add(new.lower())
         paths.append(dest)
     return paths
 
 
-def _plan_save(data: np.ndarray, name: str, settings: dict, shadow: ShadowEdit | None):
+def _same_bytes(a: Path, b: Path) -> bool:
+    try:
+        return a.read_bytes() == b.read_bytes()
+    except OSError:  # can't tell: taken to differ, so it is asked about
+        return False
+
+
+def plan_captions(items: list[ImageItem], dests: list[Path], out_dir: Path, others=()) -> batch.Captions:
+    """The captions that go with `items` to `dests` in out_dir, and what is in the way there. A caption that
+    belongs to a picture in the batch or in `others` is never a destination, also through a link."""
+    paths = [it.path for it in items]
+    captions = batch.find_captions([*paths, *map(Path, others)])
+    folders: dict = {}
+    sources = {path_key(c, folders) for c in captions.values()}
+    there = batch.text_files(out_dir)
+    copy, differ, without = {}, set(), set()
+    for path, dst in zip(paths, dests):
+        caption, old = captions.get(path), there.get(batch.caption_key(dst.stem))
+        if caption is None:
+            if old is not None:
+                without.add(dst)
+        elif path_key(dst.with_suffix(".txt"), folders) not in sources:
+            copy[dst] = caption
+            if old is not None and not _same_bytes(caption, old):
+                differ.add(dst)
+    return batch.Captions(copy, differ, without)
+
+
+def _plan_save(data: np.ndarray, name: str, settings: dict, shadow: ShadowEdit | None, dst: Path | None = None):
     """batch.plan_save with this module's render_mask (the tests look at what it draws)."""
-    return batch.plan_save(data, name, settings, shadow, render_mask)
+    return batch.plan_save(data, name, settings, shadow, render_mask, dst)
 
 
 class SaveAll(QThread):
     progress = Signal(int, str)  # pictures done so far, file name being started ("" at the end)
     finished_all = Signal(int, list)  # saved count, [(name, error)]
 
-    def __init__(self, jobs: list[tuple[Path, Path, dict, ShadowEdit | None]], mode: str):
+    def __init__(self, jobs: list[tuple[Path, Path, dict, ShadowEdit | None]], mode: str,
+                 captions: batch.Captions | None = None):
         super().__init__()
         self.jobs = jobs  # (source, destination, settings, shadow areas)
         self.mode = mode
+        self.captions = captions or batch.Captions()
         self._cancel = False
 
     def cancel(self):
@@ -244,7 +296,10 @@ class SaveAll(QThread):
                 ok = False
                 with lock:
                     errors.append((i, src.name, batch.problem_text(e)))
+            problem = self.captions.carry(dst) if ok else None  # also after a Cancel: this picture is saved
             with lock:
+                if problem:
+                    errors.append((i, src.name, problem))
                 state["done"] += 1
                 state["saved"] += ok
 

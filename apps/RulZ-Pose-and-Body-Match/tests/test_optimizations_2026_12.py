@@ -189,12 +189,14 @@ def test_the_reference_arrays_are_those_of_the_saved_people(tmp_path):
     try:
         people = [
             person_from_row(conn.execute(
-                "SELECT * FROM people WHERE file_id = ? AND engine_id = ? AND idx = 0", (r.file_id, ENGINE)
+                "SELECT * FROM people WHERE file_id = ? AND engine_id = ? AND idx = ?",
+                (r.file_id, ENGINE, r.person),
             ).fetchone()) for r in refset.rows
         ]
     finally:
         conn.close()
-    assert len(people) == 6
+    assert [r.person for r in refset.rows] == [0] * 6 + [1] * 3  # the main people first
+    assert len(people) == 9
     for got, wanted in zip((refset.ref_joints, refset.ref_conf), stack_people(people)):
         assert got.dtype == wanted.dtype and got.shape == wanted.shape and got.tobytes() == wanted.tobytes()
 
