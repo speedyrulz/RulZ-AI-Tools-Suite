@@ -35,6 +35,9 @@ not_utf8 = pytest.mark.skipif(sys.platform != 'linux', reason='only Linux has fi
     ("[Errno 13] Permission denied: '/srv/jane/a.png'", "[Errno 13] Permission denied: 'a.png'"),
     (r"C:\Users\Jane O'Brien\photos\a.png: bad", 'a.png: bad'),
     ("not used: 'C:\\x\\a.png', 'D:\\y\\b.png'", "not used: 'a.png', 'b.png'"),
+    ('/srv/sets/Jane Doe: Permission denied', '(local folder): Permission denied'),
+    ('file:///home/bob/Jane Doe/x.png', 'file://x.png'),
+    ('dir:/home/bob/Jane Doe', 'dir:(local folder)'),
 ])
 def test_every_kind_of_path_is_cut_to_the_file_name(text, left):
     assert advisor.scrub_paths(text) == left
@@ -127,6 +130,16 @@ def test_nesting_without_end_counts_as_damaged(tmp_path):
     path.write_text(deep, encoding='utf-8')
     assert marks.load_marks(path) == {}
     assert marks._read_for_write(path) == {} and list(tmp_path.glob('marks.unreadable-*'))
+
+
+def test_a_folder_in_a_scan_warning_keeps_its_name_to_itself(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / 'Jane').mkdir()
+    (tmp_path / 'Jane' / 'x.png').write_bytes(b'no picture')
+    scanned = dataset_scan.scan([Path('Jane'), tmp_path / 'Jane Doe', Path('Janet')])  # relative, and two that are missing
+    text = advisor.build_context(knowledge.load(), 'krea2', scan=scanned, question='Why?')
+    assert 'x.png: cannot identify' in text and text.count('- warning: (local folder): ') == 2
+    assert 'Jane' not in text
 
 
 @pytest.mark.parametrize('text', ['[' * 200_000, '- ' * 100_000 + 'a', '{a: ' * 100_000], ids=['lists', 'items', 'maps'])

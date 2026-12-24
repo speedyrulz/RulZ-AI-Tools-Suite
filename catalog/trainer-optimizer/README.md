@@ -400,7 +400,8 @@ not signed in or out of quota, the tab says so.
 that will be sent*.
 
 - Folder paths are left out: a dataset folder is sent as "(local folder)", and a file in a warning by its name only.
-- The trigger word and the run's job name are sent as they are, so they give away a name you used in them.
+- The trigger word and the run's job name are sent as they are, so they give away a name you used in them. An empty
+  trigger box takes the trigger from the first dataset folder's name.
 
 The AI's answer is advice, not an order.
 

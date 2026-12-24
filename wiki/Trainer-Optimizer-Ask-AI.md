@@ -74,7 +74,8 @@ Open **Context that will be sent** to read it before you ask. It is plain Markdo
 name only.
 
 **Sent as they are:** the trigger word, the job name and anything you type in the question. If one of them is a person's
-name, the AI service sees it.
+name, the AI service sees it. If you leave the trigger box empty, the app makes the trigger from the first dataset
+folder's name, so type a neutral one if that folder is named after a person.
 
 The text goes to the AI service behind the tool you chose, the same as anything else you type into that tool. Don't
 ask if you wouldn't use that tool for it.

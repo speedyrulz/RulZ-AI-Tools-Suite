@@ -31,9 +31,10 @@ PC for a second opinion. It does not train anything and needs no graphics card.
   recipe.
 - It does not change your dataset, your trainer install or your run folders. Everything it writes to the trainer goes
   through the trainer's own code, so the file formats stay the trainer's.
-- It does not send your dataset images anywhere. The scan counts and measures them and compares near-duplicates, and
-  only that summary can be sent to an AI.
-- One button does send images: **Ask AI to look at these samples** on the Runs tab sends up to 6 probe or sample images
+- It does not send your dataset images to an AI. The scan counts and measures them and compares near-duplicates, and
+  only that summary can be sent. (**Queue on vast.ai** does copy your dataset folders to your rented instance, because
+  the run trains there.)
+- One button does send images to an AI: **Ask AI to look at these samples** on the Runs tab sends up to 6 probe or sample images
   of a run. It shows them and asks you first, every time.
 
 ## How it fits with RulZ AI Trainer
@@ -84,7 +85,7 @@ It runs on your own computer and listens only to your own computer by default.
 
 | Version | Highlights |
 | --- | --- |
-| **0.40.1** | **Fixes from an audit.** **Start**: an app folder whose Python environment lost `pip` repairs itself, a port that is not a number gives a clear message, and Pillow 13 closes known security holes in older versions. On Linux `./start-linux.sh` works as documented instead of being refused. **Queue**: a damaged trainer queue file is kept aside instead of being written over, and a queue that cannot be written says why. **Ask AI**: folder names in the recommendation and the proposed fixes are no longer sent. **Runs**: a damaged file in a run no longer stops the page or, when it is nested without end, closes the app, a run that fails to open has a **Try again** button, and the **Run** list follows the run you opened from the recent runs. On Windows, **Quit** no longer closes a RulZ AI Trainer you opened from the app. |
+| **0.40.1** | **Fixes from an audit.** **Start**: an app folder whose Python environment lost `pip` repairs itself, a port that is not a number gives a clear message, and Pillow 13 closes known security holes in older versions. On Linux `./start-linux.sh` works as documented instead of being refused. **Queue**: a damaged trainer queue file is kept aside instead of being written over, and a queue that cannot be written says why. **Ask AI**: folder names in the recommendation, the scan warnings and the proposed fixes are no longer sent. **Runs**: a damaged file in a run no longer stops the page or, when it is nested without end, closes the app, a run that fails to open has a **Try again** button, and the **Run** list follows the run you opened from the recent runs. On Windows, **Quit** no longer closes a RulZ AI Trainer you opened from the app. |
 | **0.40.0** | **FLUX.2 Klein 9B samples and probes on the distilled model**, at 4 steps and CFG 1, as RulZ AI Trainer 5.2.0 does. It is much faster, but the distilled model is a gated download of about 9 GB: accept its license on Hugging Face first. Users report that likeness looks better on Base, so check your final checkpoints there. The fixes for no likeness and plastic skin switch a run to Base, now at 40 steps and CFG 4.5. Probe scores from the two are not comparable. |
 | **0.39.1** | **Less memory.** Results are the same. **Runs**: making the small copies of probe and sample images takes about a third of the memory it did for ordinary images, a run with a very long log takes about half, and preparing images for an AI takes less too. **Recommend**: scanning very large images no longer decodes them all at once, and reading a trainer history of hundreds of runs takes up to two thirds less. A page you close or refresh no longer stays in memory, with the run it had open, until the app is closed. On Linux the app gives memory back after it has read pictures, instead of keeping it until it is closed. |
 | **0.39.0** | **Try the new UI (preview).** A button at the top right switches to the new RulZ look: a rail on the left with your recent runs, what is running and the state of RulZ AI Trainer; **Recommend** with your choices at the left and the result at the right; **Runs** in three views (Overview, Samples, Fix it); a page size setting. The page is not reloaded, so nothing you were doing is lost. The old look stays the default. See [The new look](Trainer-Optimizer-Getting-Started#the-new-look-preview). |
