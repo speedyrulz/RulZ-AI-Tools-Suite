@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Linq;
 using System.Windows.Forms;
 
 namespace RulZ.ImageTournament
@@ -89,6 +90,12 @@ namespace RulZ.ImageTournament
             return new NText { Text = text, Font = font, Tone = tone };
         }
 
+        // Two or more choices side by side, one of them picked. picked gets the number of the one the user picks.
+        public ChoiceRow Choice(string name, string[] labels, Action<int> picked)
+        {
+            return new ChoiceRow(this, labels, picked) { AccessibleName = name };
+        }
+
         // ---------- Painting ----------
 
         public void Box(Graphics g, Rectangle r, int radius, Color fill, Color wash, Color border, float borderWidth)
@@ -114,6 +121,67 @@ namespace RulZ.ImageTournament
         }
     }
 
+    // The new look's segmented control, or toggles as the old look has them for the view. See LookKit.Choice.
+    sealed class ChoiceRow : Panel
+    {
+        readonly NSegmented _segmented;
+        readonly List<RoundToggle> _toggles = new List<RoundToggle>();
+        int _selected;
+
+        public ChoiceRow(LookKit kit, string[] labels, Action<int> picked)
+        {
+            BackColor = Theme.Panel;
+            AccessibleRole = AccessibleRole.Grouping;
+            if (kit.NewLook)
+            {
+                _segmented = new NSegmented(labels) { Location = Point.Empty };
+                Size = _segmented.Size = _segmented.GetPreferredSize(Size.Empty);
+                _segmented.SelectedChanged += delegate { _selected = _segmented.SelectedIndex; picked(_selected); };
+                Controls.Add(_segmented);
+                return;
+            }
+            int x = 0, height = kit.Px(36);
+            for (int i = 0; i < labels.Length; i++)
+            {
+                int index = i;
+                int width = TextRenderer.MeasureText(labels[i], kit.Small, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine).Width + kit.Px(24);
+                var t = new RoundToggle
+                {
+                    Text = labels[i], Font = kit.Small, UseMnemonic = false, AutoCheck = false, Checked = i == 0, Radius = 6, AccessibleRole = AccessibleRole.RadioButton,
+                    BackColor = Theme.Control, ForeColor = Theme.Text, HoverBorderColor = Theme.BorderStrong, Bounds = new Rectangle(x, 0, width, height),
+                };
+                t.FlatAppearance.BorderColor = Theme.Border;
+                t.FlatAppearance.CheckedBackColor = Theme.AccentFill;
+                t.FlatAppearance.MouseOverBackColor = Theme.Hover;
+                t.FlatAppearance.MouseDownBackColor = Theme.Border;
+                t.Click += delegate
+                {
+                    if (index == _selected) return;
+                    Selected = index;
+                    picked(index);
+                };
+                _toggles.Add(t);
+                Controls.Add(t);
+                x += width + kit.Px(2);
+            }
+            Size = new Size(x - kit.Px(2), height);
+        }
+
+        public int Selected
+        {
+            get { return _selected; }
+            set
+            {
+                _selected = value;
+                if (_segmented != null) _segmented.SelectedIndex = value;
+                for (int i = 0; i < _toggles.Count; i++) _toggles[i].Checked = i == value;
+            }
+        }
+
+        // The buttons themselves, for tests.
+        internal IList<ButtonBase> Parts { get { return (_segmented != null ? _segmented.Controls : Controls).OfType<ButtonBase>().ToList(); } }
+    }
+
     // A modal window in either look: a title with a line of text under it, something in the middle that takes the room, and
     // a foot. Everything sizes itself in device pixels, so the form's own scaling is off.
     abstract class LookWindow : Form
@@ -122,6 +190,7 @@ namespace RulZ.ImageTournament
         internal readonly NText Heading, Line;
         bool _ready;
         Rectangle _middle;
+        protected Control Corner; // at the right end of the title's row, or null
 
         protected LookWindow(IWin32Window owner, bool newLook, string title, string line)
         {
@@ -162,10 +231,14 @@ namespace RulZ.ImageTournament
             base.OnLayout(levent);
             if (!_ready || WindowState == FormWindowState.Minimized) return;
             int w = ClientSize.Width - 2 * Pad, y = Kit.Px(12, 20);
-            Heading.Bounds = new Rectangle(Pad, y, w, Heading.GetPreferredSize(new Size(w, 0)).Height);
-            y = Heading.Bottom + Kit.Px(2, 4);
+            int titleWidth = Corner == null ? w : Math.Max(1, w - Corner.Width - Kit.Px(16));
+            int title = Heading.GetPreferredSize(new Size(titleWidth, 0)).Height, row = Corner == null ? title : Math.Max(title, Corner.Height);
+            Heading.Bounds = new Rectangle(Pad, y + (row - title) / 2, titleWidth, title);
+            if (Corner != null) Corner.Location = new Point(ClientSize.Width - Pad - Corner.Width, y + (row - Corner.Height) / 2);
+            y += row + Kit.Px(2, 4);
             Line.Bounds = new Rectangle(Pad, y, w, Line.GetPreferredSize(new Size(w, 0)).Height);
             y = Line.Bottom + Kit.Px(12, 16);
+            y += ArrangeTop(y);
             int footPad = Kit.Px(12, 16);
             int foot = ClientSize.Height - footPad - ArrangeFoot(0, false);
             ArrangeFoot(foot, true);
@@ -174,6 +247,9 @@ namespace RulZ.ImageTournament
             ArrangeMiddle(_middle);
             Invalidate();
         }
+
+        // Places what stands between the text and the middle, if anything, and returns its height with the space below it.
+        protected virtual int ArrangeTop(int y) { return 0; }
 
         // Places the foot's controls from y down when `place`, and returns its height either way.
         protected abstract int ArrangeFoot(int y, bool place);

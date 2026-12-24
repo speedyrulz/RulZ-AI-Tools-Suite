@@ -12,19 +12,25 @@ using System.Windows.Forms;
 
 namespace RulZ.ImageTournament
 {
-    // How far every image got, with copies of the best ones and a CSV file to take away.
+    // Two tabs: how far every image got, with copies of the best ones, and the wins per folder, LoRA, model or sampler. Each can
+    // be saved as a CSV file.
     sealed class StandingsWindow : LookWindow
     {
         const string Tied = "Images that went out in the same round are tied: a knockout doesn't rank them.";
         const string SomeMissing = "Earlier matches weren't recorded, so some images may be missing.";
+        const string OnlyAHint = "This is a hint, not a test: strong images play more matches than weak ones.";
         const int MaxListed = 20;
+        const int WinsTab = 1; // the other tab is 0
 
         readonly Standings _standings;
         internal Func<Notice, IWin32Window, DialogResult> Ask;
         internal readonly ThumbGrid Grid;
         internal readonly NText CountText;
         internal readonly Button Chooser, CopyButton, CsvButton, CloseButton;
+        internal readonly ChoiceRow Tabs, By;
+        internal readonly TallyList Wins;
         readonly NText _downTo;
+        readonly Tally[] _tallies = new Tally[Enum.GetValues(typeof(TallyBy)).Length]; // made when the tab is first shown
         ThemedMenu _menu;
         int _group;
         CancellationTokenSource _copying; // set while files are copied
@@ -45,6 +51,8 @@ namespace RulZ.ImageTournament
             : base(owner, newLook, "Standings", About(standings))
         {
             _standings = standings;
+            // Taller than other windows at least are: the tabs and the longer foot leave little for the list.
+            MinimumSize = new Size(MinimumSize.Width, Math.Min((owner == null ? Screen.PrimaryScreen : Screen.FromHandle(owner.Handle)).WorkingArea.Height, Kit.Px(560)));
             Ask = ask;
             ShowFile = ShowInExplorer;
             PickFolder = () => FolderPicker.Show(this, "Choose where to copy the images", null);
@@ -57,6 +65,11 @@ namespace RulZ.ImageTournament
             // The largest group of at most ten images, so a click on Copy doesn't take hundreds.
             for (int g = 0; g < standings.Groups.Count; g++)
                 if (standings.Groups[g].Top <= 10) _group = g;
+
+            Wins = new TallyList(Kit) { Visible = false };
+            Corner = Tabs = Kit.Choice("What to show", new[] { "Images", "Wins by group" }, ShowTab);
+            By = Kit.Choice("Wins by", Enum.GetValues(typeof(TallyBy)).Cast<TallyBy>().Select(Tally.Label).ToArray(), by => ShowWins((TallyBy)by));
+            By.Visible = false;
 
             _downTo = Kit.Label("Copy down to:", Kit.Body, NTone.Text);
             Chooser = Kit.Button("", null, NKind.Secondary);
@@ -71,7 +84,7 @@ namespace RulZ.ImageTournament
             CloseButton.DialogResult = DialogResult.Cancel;
             CancelButton = CloseButton;
 
-            Controls.AddRange(new Control[] { Grid, _downTo, Chooser, CountText, CopyButton, CsvButton, CloseButton });
+            Controls.AddRange(new Control[] { Tabs, By, Grid, Wins, _downTo, Chooser, CountText, CopyButton, CsvButton, CloseButton });
             ShowState();
             Ready();
             ActiveControl = Grid;
@@ -80,6 +93,50 @@ namespace RulZ.ImageTournament
         static string About(Standings s)
         {
             return Tied + (s.Culled > 0 ? "\n" + s.Culled.ToString(CultureInfo.CurrentCulture) + " removed in the cull." : "") + (s.Incomplete ? "\n" + SomeMissing : "");
+        }
+
+        // ---------- The tabs ----------
+
+        bool OnWins { get { return Tabs.Selected == WinsTab; } }
+
+        void ShowTab(int tab)
+        {
+            bool wins = tab == WinsTab;
+            foreach (Control c in new Control[] { Grid, _downTo, Chooser, CountText, CopyButton }) c.Visible = !wins;
+            By.Visible = Wins.Visible = wins;
+            if (!wins)
+            {
+                Line.Text = About(_standings);
+                ShowState();
+                PerformLayout();
+                return;
+            }
+            if (_tallies[0] == null)
+            {
+                for (int i = 0; i < _tallies.Length; i++) _tallies[i] = Tally.Of(_standings.Results, (TallyBy)i);
+                By.Selected = Math.Max(0, Array.FindIndex(_tallies, t => t.Groups.Count > 0)); // images are often all in one folder
+            }
+            ShowWins((TallyBy)By.Selected);
+        }
+
+        void ShowWins(TallyBy by)
+        {
+            Tally t = _tallies[(int)by];
+            string leftOut = t.LeftOut;
+            Line.Text = OnlyAHint + (leftOut != null ? "\n" + leftOut : "") + (_standings.Incomplete ? "\nEarlier matches weren't recorded, so they are missing here." : "");
+            Wins.AccessibleName = "Wins by " + (by == TallyBy.Lora ? "LoRA" : Tally.Label(by).ToLowerInvariant());
+            Wins.SetTally(t, t.NotInFile + t.NotRecorded > 0
+                ? "There is nothing to compare. Settings are read from PNG files made with ComfyUI or A1111/Forge."
+                : "There is nothing to compare: no match was between two different groups.");
+            CsvButton.Enabled = t.Groups.Count > 0;
+            PerformLayout();
+        }
+
+        protected override int ArrangeTop(int y)
+        {
+            if (!OnWins) return 0;
+            By.Location = new Point(Pad, y);
+            return By.Height + Kit.Px(12, 16);
         }
 
         ThumbGroup Tiles(StandingGroup group)
@@ -152,6 +209,7 @@ namespace RulZ.ImageTournament
             Chooser.Text = any ? GroupLabel(_standings.Groups[_group]) + "  ▾" : "None  ▾";
             Chooser.AccessibleName = "Copy down to: " + (any ? GroupLabel(_standings.Groups[_group]) : "none");
             Chooser.Enabled = CsvButton.Enabled = any && !busy;
+            Tabs.Enabled = !busy; // Cancel and the progress are on this tab
             CopyButton.Text = busy ? "Cancel" : "Copy to a folder…";
             CopyButton.Enabled = busy ? !_copying.IsCancellationRequested : can > 0;
             if (!busy) SetCount(can + (can == 1 ? " image" : " images") + " will be copied" + (cannot > 0 ? ", " + cannot + " can't be." : "."));
@@ -165,6 +223,12 @@ namespace RulZ.ImageTournament
 
         protected override int ArrangeFoot(int y, bool place)
         {
+            if (OnWins)
+            {
+                var two = new[] { CsvButton, CloseButton };
+                RowRight(y, place, two, two.Select(b => Kit.ButtonSize(b, null).Width).ToArray());
+                return Kit.ButtonSize(CloseButton, null).Height;
+            }
             var buttons = new[] { CopyButton, CsvButton, CloseButton };
             // As wide as its widest text, so nothing moves when it changes.
             var widths = new[]
@@ -196,7 +260,7 @@ namespace RulZ.ImageTournament
             text.Bounds = new Rectangle(x, y + (height - h) / 2, width, h);
         }
 
-        protected override void ArrangeMiddle(Rectangle area) { Grid.Bounds = area; }
+        protected override void ArrangeMiddle(Rectangle area) { Grid.Bounds = Wins.Bounds = area; }
 
         // ---------- Copying ----------
 
@@ -324,7 +388,8 @@ namespace RulZ.ImageTournament
 
         string AskForCsv()
         {
-            using (var d = new SaveFileDialog { Title = "Save the standings", Filter = "CSV file|*.csv", DefaultExt = "csv", FileName = "Standings.csv" })
+            using (var d = new SaveFileDialog { Title = OnWins ? "Save the wins" : "Save the standings", Filter = "CSV file|*.csv", DefaultExt = "csv",
+                FileName = OnWins ? "Wins by " + Tally.Label((TallyBy)By.Selected) + ".csv" : "Standings.csv" })
                 return d.ShowDialog(this) == DialogResult.OK ? d.FileName : null;
         }
 
@@ -333,13 +398,13 @@ namespace RulZ.ImageTournament
             string path = PickCsv();
             if (path == null) return;
             string error = null;
-            try { File.WriteAllText(path, _standings.ToCsv(), new UTF8Encoding(true)); } // without the mark Excel reads it as ANSI
+            try { File.WriteAllText(path, OnWins ? _tallies[By.Selected].ToCsv() : _standings.ToCsv(), new UTF8Encoding(true)); } // without the mark Excel reads it as ANSI
             catch (IOException ex) { error = ex.Message; }
             catch (UnauthorizedAccessException ex) { error = ex.Message; }
             catch (ArgumentException ex) { error = ex.Message; }
             catch (NotSupportedException ex) { error = ex.Message; }
             if (error == null) return;
-            const string title = "Couldn't save the standings";
+            string title = OnWins ? "Couldn't save the wins" : "Couldn't save the standings";
             Ask(new Notice { Title = title, Text = title + ".\n\n" + error, Body = error, Icon = MessageBoxIcon.Warning }, this);
         }
     }

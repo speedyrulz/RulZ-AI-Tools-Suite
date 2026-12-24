@@ -363,6 +363,7 @@ static class TournamentTests
         try
         {
             ResultsTests.Run(Check, temp);
+            TallyTests.Run(Check, temp);
             SameFileTests(temp);
             SavedStateTests(temp);
             SettingsSaveTests(temp);

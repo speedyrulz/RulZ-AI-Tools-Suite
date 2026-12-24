@@ -5,14 +5,15 @@ click, keep it up to date and start it, all from one window.
 
 ![The launcher's home page](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/docs/screenshots/home-dark.png)
 
-**Latest version: 1.55.6**, with new pictures of RulZ Image Grid.
+**Latest version: 1.55.8**, with new pictures of RulZ Image Grid.
 
 What changed in every version is in the [release history](Settings-and-Launcher-Updates#release-history).
 
 <details>
 <summary>What changed in recent launcher versions</summary>
 
-- **1.55.6**: new pictures on RulZ Image Grid's page, which show the app as it looks now.
+- **1.55.8**: new pictures on RulZ Image Grid's page, which show the app as it looks now.
+- **1.55.7**: the page of RulZ ComfyUI Launcher says what really happens to your servers when you close it.
 - **1.55.5**: only repairs a script that makes screenshots; the launcher works as before.
 - **1.55.2**: only corrects a note in the source code on what a settings backup leaves out; the launcher works as before.
 - **1.55.0**: the **Updates** list also shows what each release brings for apps installed from source, such as RulZ AI
